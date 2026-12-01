@@ -5,7 +5,7 @@ import { join } from 'node:path';
 import { FleetError, safeLine } from '../application/errors.js';
 import { stateRoot } from '../paths.js';
 
-export type WebControlCommand = 'revoke-all' | 'link-device';
+export type WebControlCommand = 'revoke-all' | 'link-device' | 'link-device-target' | 'link-device-bound';
 
 export const webControlPath = (dir = join(stateRoot(), 'web')) => privateSocketPath(join(dir, 'control.sock'));
 
@@ -16,7 +16,8 @@ export interface WebControlServer {
 
 export async function startWebControlServer(options: {
   dir?: string;
-  onLinkDevice?(): Record<string, unknown> | Promise<Record<string, unknown>>;
+  onLinkDevice?(expectedOrigin?:string): Record<string, unknown> | Promise<Record<string, unknown>>;
+  onLinkDeviceTarget?(): Record<string,unknown>;
   onRevokeAll(): void | Promise<void>;
   now?: () => number;
   rateLimit?: number;
@@ -43,9 +44,15 @@ export async function startWebControlServer(options: {
           if (now() - windowStart >= 60_000) { windowStart = now(); used = 0; }
           used++;
           if (used > rateLimit) throw new FleetError('rate_limited', 'local web control rate limit exceeded');
-          const parsed = JSON.parse(body.slice(0, body.indexOf('\n'))) as { command?: unknown };
+          const parsed = JSON.parse(body.slice(0, body.indexOf('\n'))) as { command?: unknown; expectedOrigin?:unknown };
           let result: Record<string,unknown> | undefined;
-          if (parsed.command === 'link-device' && options.onLinkDevice) result = await options.onLinkDevice();
+          if(parsed.expectedOrigin!==undefined && typeof parsed.expectedOrigin!=='string')throw new FleetError('invalid_request','invalid expected workspace origin');
+          if(parsed.command==='link-device-target' && options.onLinkDeviceTarget)result=options.onLinkDeviceTarget();
+          else if(parsed.command==='link-device-bound' && options.onLinkDevice){
+            if(typeof parsed.expectedOrigin!=='string')throw new FleetError('invalid_request','expected workspace origin is required');
+            result=await options.onLinkDevice(parsed.expectedOrigin);
+          }
+          else if (parsed.command === 'link-device' && options.onLinkDevice) result = await options.onLinkDevice();
           else if (parsed.command === 'revoke-all') await options.onRevokeAll();
           else throw new FleetError('invalid_request', 'unknown local web control command');
           socket.end(JSON.stringify({ ok: true, result }) + '\n');
@@ -75,6 +82,7 @@ export async function requestWebControl(
   command: WebControlCommand,
   path = webControlPath(),
   timeoutMs = 5_000,
+  expectedOrigin?:string,
 ): Promise<Record<string,unknown> | void> {
   return await new Promise<Record<string,unknown> | void>((resolve, reject) => {
     const socket = createConnection(path);
@@ -90,7 +98,7 @@ export async function requestWebControl(
       clearTimeout(timer);
       if (error) reject(error); else resolve(result);
     };
-    socket.once('connect', () => socket.write(JSON.stringify({ command }) + '\n'));
+    socket.once('connect', () => socket.write(JSON.stringify({ command, ...(expectedOrigin===undefined?{}:{expectedOrigin}) }) + '\n'));
     socket.on('data', chunk => { response += chunk.toString('utf8'); });
     socket.once('error', error => finish(new FleetError(
       'control_unavailable', `running web console control is unavailable: ${safeLine(error.message)}`,

@@ -173,6 +173,17 @@ still accepted because installed service units pass it; it has no effect. Linux
 login persistence requires linger; the installer reports when it is missing but
 never enables it or requests root privileges.
 
+`ours-fleet link-device` prints the running Fleet's workspace address and state
+directory before its private code. Use `ours-fleet link-device --check` to inspect
+that target without creating an enrollment. To prevent a code for a different
+workspace, run `ours-fleet link-device --workspace-origin https://your-workspace.example`.
+The expected address is checked by the running backend before minting; it never
+retargets a service or changes registration. This option and `--check` require an
+updated running backend and fail safely against older ones. Ordinary linking
+continues to work with a 2.4.0 backend. Managed tunnel addresses must match local
+tunnel configuration; standalone local HTTP and custom HTTPS proxies without a
+managed tunnel retain their existing behavior. Never post a private code in logs.
+
 Use `ours-fleet web revoke-all` to revoke every linked device and active
 session. Only a domain-separated SHA-256 device-secret hash and bounded
 timestamps are stored in the owner-private fleet state directory (`0700`

@@ -1,3 +1,4 @@
+import {mintWorkspaceLink,workspaceLinkTarget} from './workspace-link.js';
 import { ConversationRoleObserver, type ConversationRoleState } from '../application/conversation-role-observer.js';
 import { replaceFileAtomically } from '../atomic-file.js';
 import {validateAccountOrigin} from '../account-origin.js';
@@ -292,7 +293,8 @@ export async function startWebConsole(options: StartWebOptions): Promise<Running
   try {
     if (options.control !== false) control = await startWebControlServer({
       dir: webDir,
-      onLinkDevice() { return {version:1,origin:browserOrigin,...server.auth.workspaceEnrollment()}; },
+      onLinkDeviceTarget() {return workspaceLinkTarget(browserOrigin);},
+      onLinkDevice(expectedOrigin) { return mintWorkspaceLink(browserOrigin,()=>server.auth.workspaceEnrollment(),expectedOrigin); },
       onRevokeAll() { server.auth.revokeAllTrustedDevices(); },
     });
   } catch (error) {

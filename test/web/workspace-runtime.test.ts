@@ -44,6 +44,8 @@ it.each(['https://app.ours.network','https://app.ours-tunnel.com'].flatMap(appOr
    expect(reservation.listening).toBe(true);
   }else expect(bound.port).toBe(port);
   const origin='http://127.0.0.1:'+bound.port,host='fixture.ours-tunnel.com';
+  expect(await requestWebControl('link-device-target')).toEqual({origin:'https://fixture.ours-tunnel.com',stateRoot:join(dir,'.ours-fleet')});
+  await expect(requestWebControl('link-device-bound',undefined,undefined,'https://different.invalid')).rejects.toThrow(/no connection code was created/);
   const link=await requestWebControl('link-device');if(!link)throw Error('Expected a device enrollment code');
   const enrolled=await browserRequest(origin+'/fleet/api/v1/devices/enroll',{method:'POST',headers:{Host:host,Origin:appOrigin,'Content-Type':'application/json','Sec-Fetch-Site':'cross-site'},body:JSON.stringify({...link,label:'Browser fixture'})});expect(enrolled.status, enrolled.status===200?undefined:await enrolled.clone().text()).toBe(200);const first=await enrolled.json() as {token:string;device:{id:string}};
   const opposite=appOrigin==='https://app.ours.network'?'https://app.ours-tunnel.com':'https://app.ours.network';
