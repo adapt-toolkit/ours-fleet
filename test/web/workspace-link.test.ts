@@ -222,3 +222,34 @@ it("never prints a code from a backend that returns a different bound origin", a
     await control.close();
   }
 });
+
+it("check preserves configuration errors and unavailable-socket advice instead of suggesting a restart", async () => {
+  const root = home();
+  const run = (r: string) =>
+    promisify(execFile)(
+      process.execPath,
+      [resolve("dist/cli.js"), "link-device", "--check"],
+      { env: { ...process.env, OURS_FLEET_HOME: r }, timeout: 15000 },
+    );
+  const control = await startWebControlServer({
+    dir: join(root, ".ours-fleet", "web"),
+    onRevokeAll() {},
+    onLinkDeviceTarget() {
+      throw Error(
+        "Running Fleet address differs from its workspace tunnel configuration",
+      );
+    },
+  });
+  try {
+    await expect(run(root)).rejects.toMatchObject({
+      stderr: expect.stringContaining(
+        "differs from its workspace tunnel configuration",
+      ),
+    });
+    await expect(run(home())).rejects.toMatchObject({
+      stderr: expect.stringContaining("unavailable"),
+    });
+  } finally {
+    await control.close();
+  }
+});
