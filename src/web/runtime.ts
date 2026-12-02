@@ -1,3 +1,5 @@
+import { NativeConversations } from '../application/native-conversations.js';
+import { NativeParticipation, nativeHostProfile, nativeParticipationRoot } from '../native-participation.js';
 import { ConversationRoleObserver, type ConversationRoleState } from '../application/conversation-role-observer.js';
 import { replaceFileAtomically } from '../atomic-file.js';
 import {validateAccountOrigin} from '../account-origin.js';
@@ -129,7 +131,10 @@ export async function startWebConsole(options: StartWebOptions): Promise<Running
   const events = new FleetEventBus();
   const roleMutations = new Set<() => void>();
   const signalRoleMutation = () => { for (const listener of roleMutations) listener(); };
-  const observeRole = (roleId: string, listener: (state: ConversationRoleState) => void) => new ConversationRoleObserver({
+  const native = new NativeConversations();
+  try { if (existsSync(nativeParticipationRoot())) await native.initialize(); }
+  catch (error) { lock.release(); throw error; }
+  const observeRole = (roleId: string, listener: (state: ConversationRoleState) => void) => native.list().some(row => row.name === roleId) ? native.observe(roleId, listener) : new ConversationRoleObserver({
     roleId, configPath: options.configPath,
     subscribeMutations: changed => { roleMutations.add(changed); return () => { roleMutations.delete(changed); }; },
   }, listener);
@@ -160,6 +165,11 @@ export async function startWebConsole(options: StartWebOptions): Promise<Running
     repository, supervisor: backend,
     capabilityContext: {},
     watchdogFindings,
+    nativeParticipants: async () => {
+      if (!existsSync(nativeParticipationRoot())) return [];
+      await native.initialize();
+      return native.list();
+    },
   });
   const ops = { backend, binPath: options.binPath, log };
   const creation = new RoleCreationService({
@@ -214,7 +224,7 @@ export async function startWebConsole(options: StartWebOptions): Promise<Running
   try {
     server = await buildWebServer({
     query, repository, logs, commands, creation, removal, audit, events, watchdogs, configuration, observeRole,
-    resourceScope:{configPath:configuration.path,subscribeMutations:listener=>events.subscribeResources(listener)},
+    resourceScope:{configPath:configuration.path,roots:[agentsRoot(),tmpRoot(),nativeParticipationRoot()],subscribeMutations:listener=>events.subscribeResources(listener)},
     invalidateResourceCaches:()=>{watchdogConfigProvider.invalidate();watchdogFindings.invalidate();},
     taskRooms,
     roomLayouts: new RoomLayoutDefinitions(options.configPath),
@@ -233,13 +243,14 @@ export async function startWebConsole(options: StartWebOptions): Promise<Running
     },
     codexModels: createCodexModelDiscovery(),
     subscriptions: new SubscriptionService({
-      agents: async () => (await query.list(true)).map(({ role, status }) => ({
+      agents: async () => (await query.list(true)).filter(({role}) => !role.nativeParticipation).map(({ role, status }) => ({
         roleId: role.id, stateDir: repository.stateDir(role), running: status.supervisor.liveness === 'running',
       })),
       onChange: () => events.publish('subscription.changed', {}),
     }),
     async session(roleId) {
       const role = await repository.get(roleId);
+      if (!role) { await native.initialize(); const participant = await native.session(roleId); if (participant) return participant; }
       if (!role) throw new FleetError('role_not_found', `no such role '${roleId}'`);
       if (role.configuredBackend === 'acp'
           || role.configuredBackend === 'codex-app-server') {
@@ -310,9 +321,25 @@ export async function startWebConsole(options: StartWebOptions): Promise<Running
   }
   const notifications = notificationConfig ? new FleetNotificationProducer(
     [agentsRoot(), tmpRoot()], resolve(webDir, 'notification-outboxes'), notificationConfig, options.log) : undefined;
+  // Lease expiry is a state change even when a crashed discovery process writes no file.
+  let nativeMembership = '';
+  let checkingNative = false;
+  const nativeExpiry = setInterval(async () => {
+    if (checkingNative || !existsSync(nativeParticipationRoot())) return;
+    checkingNative = true;
+    try {
+      const rows = new NativeParticipation(await nativeHostProfile()).list();
+      const membership = JSON.stringify(rows.map(row => [row.name, row.cid]).sort());
+      if (membership !== nativeMembership) { nativeMembership = membership; events.publish('role.changed', {}); }
+    } catch { /* Reads report the error; do not turn an unavailable grant into an empty snapshot. */ }
+    finally { checkingNative = false; }
+  }, 5_000);
+  nativeExpiry.unref();
   return {
     ...server, address: browserOrigin,
     async close() {
+      clearInterval(nativeExpiry);
+      native.close();
       try { await stopTunnel(); await notifications?.close(); await control?.close(); await gateway?.close(); await server.close(); }
       finally { lock.release(); }
     },

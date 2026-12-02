@@ -1,0 +1,56 @@
+import {expect,it} from 'vitest';
+import {mkdtempSync,writeFileSync,rmSync} from 'node:fs';
+import {tmpdir} from 'node:os';
+import {join} from 'node:path';
+import {NativeClaudeConversation} from '../../src/application/native-claude-conversation.js';
+import {readCodexHistory} from '../../src/native-codex-history.js';
+it('reads only visible native Claude text, claims input once, and rejects withdrawn grants',async()=>{
+ const dir=mkdtempSync(join(tmpdir(),'claude-bridge-')),id='native-session',path=join(dir,id+'.jsonl');let connected=true;
+ const bridge=new NativeClaudeConversation(join(dir,'bridge'),id,()=>{if(!connected)throw Error('withdrawn');});
+ const state={transcriptPath:path,lastMessageId:'a',status:'idle' as const,ready:true,correlations:{u:'command'},finished:[],at:Date.now()};
+ try{
+ writeFileSync(path,[{type:'user',sessionId:id,uuid:'u',message:{content:'hello'}},{type:'assistant',sessionId:id,uuid:'a',message:{content:[{type:'thinking',thinking:'secret'},{type:'text',text:'world'}]}},{type:'user',sessionId:'other',uuid:'foreign',message:{content:'not ours'}}].map(x=>JSON.stringify(x)).join('\n')+'\n');
+ await bridge.pulse(state);await bridge.submit('new prompt','two');
+ expect((await bridge.pulse(state)).command).toMatchObject({text:'new prompt',clientId:'two'});
+ expect((await bridge.pulse(state)).command).toBeUndefined();
+ await bridge.submit('first prompt','first');await bridge.submit('second prompt','second');
+ expect((await bridge.pulse(state)).command?.clientId).toBe('first');
+ expect((await bridge.pulse(state)).command?.clientId).toBe('second');
+ expect((await bridge.read()).messages).toEqual([{id:'u',role:'user',text:'hello',clientId:'command'},{id:'a',role:'assistant',text:'world'}]);
+ connected=false;await expect(bridge.submit('bad','three')).rejects.toThrow('withdrawn');
+ }finally{rmSync(dir,{recursive:true,force:true});}
+});
+it('reads Codex item envelopes and actual completion without exposing reasoning or duplicate API rows',async()=>{
+ const dir=mkdtempSync(join(tmpdir(),'codex-history-')),path=join(dir,'history.jsonl');
+ try{
+ const rows=[{type:'session_meta',payload:{id:'thread'}},{type:'event_msg',payload:{type:'item_completed',thread_id:'thread',turn_id:'turn',item:{type:'UserMessage',id:'u',client_id:'command',content:[{type:'text',text:'hello'}]}}},{type:'response_item',payload:{type:'message',role:'user',content:'duplicate'}},{type:'event_msg',payload:{type:'item_completed',thread_id:'thread',turn_id:'turn',item:{type:'Reasoning',id:'hidden',text:'secret'}}},{type:'event_msg',payload:{type:'task_complete',turn_id:'turn'}}];
+ writeFileSync(path,rows.map(r=>JSON.stringify(r)).join('\n')+'\n');
+ expect(await readCodexHistory(path,'thread')).toEqual({messages:[{id:'u',role:'user',text:'hello',clientId:'command'}],finished:[{clientId:'command',outcome:'completed'}]});
+ await expect(readCodexHistory(path,'wrong')).rejects.toThrow('identity mismatch');
+ }finally{rmSync(dir,{recursive:true,force:true});}
+});
+it('does not expose a PWA echo before its correlation pulse',async()=>{
+ const dir=mkdtempSync(join(tmpdir(),'claude-pulse-race-')),id='session',path=join(dir,id+'.jsonl');
+ const bridge=new NativeClaudeConversation(join(dir,'bridge'),id,()=>{});
+ const row=(uuid:string,text:string)=>({uuid,sessionId:id,type:'user',message:{content:text}});
+ try{
+ writeFileSync(path,[row('old','terminal'),row('new','PWA')].map(r=>JSON.stringify(r)).join('\n')+'\n');
+ const state={transcriptPath:path,lastMessageId:'old',status:'idle' as const,ready:false,correlations:{},finished:[],at:Date.now()};
+ await bridge.pulse(state);expect((await bridge.read()).messages.map(m=>m.id)).toEqual(['old']);
+ await bridge.pulse({...state,lastMessageId:'new',correlations:{new:'command'}});
+ expect((await bridge.read()).messages.at(-1)).toMatchObject({id:'new',clientId:'command'});
+ await bridge.pulse({...state,lastMessageId:'new'});
+ expect((await bridge.read()).messages.at(-1)).toMatchObject({clientId:'command'});
+ }finally{rmSync(dir,{recursive:true,force:true});}
+});
+it('reads an existing session without the new plugin, but refuses native input until it loads',async()=>{
+ const dir=mkdtempSync(join(tmpdir(),'claude-legacy-')),id='6c28988d-2921-436b-904d-a6213861bae4';
+ const {mkdirSync}=await import('node:fs');const projects=join(dir,'projects'),project=join(projects,'project');mkdirSync(project,{recursive:true});
+ const path=join(project,id+'.jsonl');
+ const bridge=new NativeClaudeConversation(join(dir,'bridge'),id,()=>{},projects);
+ try{
+ writeFileSync(path,JSON.stringify({sessionId:id,uuid:'u',type:'user',message:{content:'existing conversation'}})+'\n');
+ expect((await bridge.read()).messages).toEqual([{id:'u',role:'user',text:'existing conversation'}]);
+ await expect(bridge.submit('new input','one')).rejects.toMatchObject({code:'capability_unavailable'});
+ }finally{rmSync(dir,{recursive:true,force:true});}
+});

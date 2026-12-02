@@ -1,0 +1,183 @@
+import {createHash} from 'node:crypto';
+import {NativeClaudeConversation,type ClaudePulse} from './application/native-claude-conversation.js';
+import { realpathSync } from 'node:fs';
+import { join, resolve } from 'node:path';
+import { homedir } from 'node:os';
+import { setTimeout as sleep } from 'node:timers/promises';
+import { Command, InvalidArgumentError } from 'commander';
+import { inspectCodexThread, listLoadedCodexThreads, validateCodexSocket, verifyCodexBinding, wakeCodexThread } from './native-codex-wake.js';
+import { NativeParticipation, nativeHostProfile, nativeParticipationRoot, wakePrompt, type NativeHarness } from './native-participation.js';
+
+function harness(value: string): NativeHarness {
+  if (value === 'claude' || value === 'codex') return value;
+  throw new InvalidArgumentError('Choose claude or codex.');
+}
+
+function nativeId(value: unknown): string {
+  if (typeof value !== 'string' || !/^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(value)) {
+    throw new InvalidArgumentError('Expected a native session UUID.');
+  }
+  return value;
+}
+
+async function hookInput(): Promise<{ session: string; event: string;title?:string;cwd?:string }> {
+  let input = '';
+  process.stdin.setEncoding('utf8');
+  for await (const chunk of process.stdin) {
+    input += chunk;
+    if (input.length > 128 * 1024) throw new Error('Native hook payload exceeded 128 KiB.');
+  }
+  const value = JSON.parse(input) as { session_id?: unknown; hook_event_name?: unknown;session_title?:unknown;cwd?:unknown };
+  if (typeof value.hook_event_name !== 'string') throw new Error('Expected a native hook event.');
+  return { session: nativeId(value.session_id), event: value.hook_event_name,...(typeof value.session_title==='string'?{title:value.session_title}:{}),...(typeof value.cwd==='string'?{cwd:value.cwd}:{}) };
+}
+
+export function claudeNativeHooks(executable: string, entry: string) {
+  function hook(asyncRewake = false) {
+    return { type: 'command', command: executable, args: [entry, 'participation', 'hook'],
+      ...(asyncRewake ? { asyncRewake, timeout: 86_400 } : { timeout: 30 }) };
+  }
+  return { hooks: {
+    SessionStart: [{ hooks: [hook(true)] }],
+    Stop: [{ hooks: [hook(true)] }],
+    SessionEnd: [{ hooks: [hook()] }],
+    UserPromptSubmit: [{ hooks: [hook()] }],
+  } };
+}
+
+async function serveCodex(store: NativeParticipation): Promise<void> {
+  const grant = store.authorization();
+  if (!grant?.codexSocket) throw new Error('Enable participation with --codex first.');
+  const workers = new Map<string, {task:Promise<void>;controller:AbortController}>();
+  const retryAfter = new Map<string,number>();
+  while (store.authorization()?.grant === grant.grant) {
+    let ids: string[];
+    try {
+      ids = await listLoadedCodexThreads(grant.codexSocket,(id,metadata)=>store.setMetadata('codex',id,metadata));
+    } catch (error) {
+      console.error('Waiting for the Codex App Server:', (error as Error).message);
+      await sleep(2500);
+      continue;
+    }
+    for (const [id,worker] of workers) if(!ids.includes(id))worker.controller.abort();
+    for (const id of retryAfter.keys()) if (!ids.includes(id)) retryAfter.delete(id);
+    for (const id of ids) {
+      if (workers.has(id) || (retryAfter.get(id)??0)>Date.now()) continue;
+      const controller=new AbortController();
+      const task = watch(store, 'codex', nativeId(id),controller.signal).then(() => { retryAfter.set(id,Date.now()+30_000); })
+        .catch((error: unknown) => {retryAfter.set(id,Date.now()+30_000);console.error('Codex participant:', (error as Error).message);})
+        .finally(() => workers.delete(id));
+      workers.set(id, {task,controller});
+    }
+    await sleep(1000);
+  }
+  for(const worker of workers.values())worker.controller.abort();
+  await Promise.all([...workers.values()].map(worker=>worker.task));
+}
+
+async function watch(store: NativeParticipation, host: NativeHarness, session: string, signal?:AbortSignal): Promise<void> {
+  const grant = store.authorization();
+  if (!grant) return;
+  await store.watch(host, session, async () => {
+    const socket = grant.codexSocket;
+    if (host === 'codex' && (!socket || await inspectCodexThread(socket, session) === 'absent')) return;
+    let binding: { cid: string; name: string } | undefined;
+    if (!await store.start(host, session, host === 'codex' && socket ? async (cid, name) => {
+      binding = { cid, name };
+      return verifyCodexBinding(socket, session, cid, name);
+    } : undefined)) return;
+    let unreachable = 0;
+    while (!signal?.aborted && store.authorization()?.grant === grant.grant) {
+      try {
+        if (host === 'codex' && socket && await inspectCodexThread(socket, session) === 'absent') {
+          if (++unreachable >= 3) break;
+          await sleep(1000);
+          continue;
+        }
+        const result = await store.poll(host, session,
+          host === 'codex' && socket ? async wakeId => {
+            if (!binding || !await verifyCodexBinding(socket, session, binding.cid, binding.name))
+              throw new Error('The target Codex runtime no longer has the authorized Ours identity.');
+            return wakeCodexThread(socket, session, wakeId);
+          } : async () => true, signal);
+        unreachable = 0;
+        if (result === 'end') return;
+        if (result === 'wake' && host === 'claude') {
+          console.error(wakePrompt);
+          process.exitCode = 2;
+          return;
+        }
+      } catch (error) {
+        if(signal?.aborted)break;
+        if (++unreachable >= 3) {
+          console.error('Native participation watcher stopped:', (error as Error).message);
+          break;
+        }
+      }
+      await sleep(1000);
+    }
+    await store.leave(host, session, false);
+  });
+}
+
+export function registerNativeParticipationCommands(program: Command): void {
+  const participation = program.command('participation')
+    .description('Experiment for ordinary terminal sessions that join Fleet voluntarily');
+  const store = async () => new NativeParticipation(await nativeHostProfile());
+  participation.command('enable')
+    .description('Authorize automatic registration and peer-triggered wake under one Human')
+    .requiredOption('--human-cid <cid>', 'Human root CID from this Ours MCP profile')
+    .requiredOption('--authorize-registration-and-wake', 'explicitly grant both capabilities')
+    .option('--codex', 'discover sessions on the standard local Codex App Server')
+    .option('--codex-socket <absolute-path>', 'private socket of the App Server serving the Codex terminal')
+    .action(async ({ humanCid, codex, codexSocket }: { humanCid: string; codex?: boolean; codexSocket?: string }) => {
+      if (codex && codexSocket) throw new Error('Choose --codex or --codex-socket, not both.');
+      if (codex) codexSocket = join(process.env.CODEX_HOME ?? join(homedir(), '.codex'),
+        'app-server-control', 'app-server-control.sock');
+      if (codexSocket) validateCodexSocket(codexSocket);
+      await (await store()).authorize(humanCid, codexSocket);
+    });
+  participation.command('disable').description('Revoke the local grant and withdraw its sessions')
+    .action(async () => (await store()).disable());
+  participation.command('ls').description('List currently connected native participants')
+    .option('--json', 'output JSON')
+    .action(async ({ json }: { json?: boolean }) => {
+      const rows = (await store()).list();
+      if (json) console.log(JSON.stringify(rows));
+      else if (rows.length === 0) console.log('No connected native participants.');
+      else for (const row of rows) console.log(`${row.name}\t${row.harness}\t${row.cid}`);
+    });
+  participation.command('leave').description('Withdraw one session while keeping its native conversation open')
+    .argument('<harness>', 'claude or codex', harness)
+    .argument('<session-id>', 'native session UUID', nativeId)
+    .action(async (host: NativeHarness, session: string) => (await store()).leave(host, session));
+  participation.command('hooks').description('Print Claude Code user-scope hook configuration')
+    .argument('<harness>', 'claude', harness)
+    .action((host: NativeHarness) => {
+      if (host !== 'claude') throw new Error('Codex discovery uses participation serve-codex.');
+      console.log(JSON.stringify(claudeNativeHooks(process.execPath, realpathSync(resolve(process.argv[1]))), null, 2));
+    });
+  participation.command('hook', { hidden: true })
+    .action(async () => {
+      const { event, session, title, cwd } = await hookInput();
+      const registry = await store();
+      if(event!=='SessionEnd')registry.setMetadata('claude',session,{title,cwd});
+      if (event === 'SessionEnd') await registry.leave('claude', session, false);
+      else if (event === 'SessionStart' || event === 'Stop') await watch(registry, 'claude', session);
+    });
+  participation.command('claude-bridge',{hidden:true}).argument('<session-id>','native session UUID',nativeId).action(async(session:string)=>{
+    let input='';for await(const chunk of process.stdin){input+=chunk;if(input.length>1024*1024)throw Error('Claude bridge payload too large');}
+    const registry=await store(),grant=registry.authorization();
+    const row=registry.list().find(r=>r.harness==='claude'&&registry.participant(r.name)?.nativeId===session);
+    if(!row||!grant){console.log('{}');return;}
+    const state=JSON.parse(input) as ClaudePulse;
+    if(typeof state.transcriptPath!=='string'||!['idle','busy','waiting'].includes(state.status)||typeof state.correlations!=='object'||!Array.isArray(state.finished))throw Error('Invalid Claude bridge state');
+    const key=`${grant.rootCid}:${row.cid}:${grant.grant}`;
+    const guard=()=>{if(registry.authorization()?.grant!==grant.grant||!registry.list().some(r=>r.cid===row.cid))throw Error('Native participation withdrawn');};
+    const bridge=new NativeClaudeConversation(join(nativeParticipationRoot(),'native-conversations',createHash('sha256').update(key).digest('hex'),'bridge'),session,guard);
+    console.log(JSON.stringify(await bridge.pulse(state)));
+  });
+  participation.command('serve-codex')
+    .description('Discover native conversations on the authorized local Codex App Server and wake them on mail')
+    .action(async () => serveCodex(await store()));
+}

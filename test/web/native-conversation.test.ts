@@ -1,0 +1,52 @@
+import {expect,it} from 'vitest';
+import {mkdtempSync,rmSync} from 'node:fs';
+import {join} from 'node:path';
+import {tmpdir} from 'node:os';
+import {NativeConversation} from '../../src/application/native-conversation.js';
+
+it('imports terminal history, correlates queued Human input, and completes only after native execution',async()=>{
+ const directory=mkdtempSync(join(tmpdir(),'native-history-'));
+ let connected=true, sends=0;
+ let snapshot:any={status:'idle',messages:[{id:'u0',role:'user',text:'remember blue'},{id:'a0',role:'assistant',text:'remembered'}],queued:[]};
+ const native={read:async()=>snapshot,submit:async(text:string,clientId:string)=>{sends++;snapshot={...snapshot,status:'busy',queued:[clientId]};}};
+ const options={id:'native',cid:'a'.repeat(64),harness:'codex' as const,directory,connected:()=>connected,native};
+ let c=new NativeConversation(options);
+ try{
+  let page=await c.conversationTail({});
+  expect(page.events.filter(e=>e.kind==='message.replace').map(e=>(e.payload as any).content.text)).toEqual(['remember blue','remembered']);
+  const request={commandId:'one',text:'what color?',actorBrowserSession:'test',source:'owner_admin_console' as const};
+  const receipt=await c.submitPromptV2(request);expect(sends).toBe(1);
+  page=await c.conversationTail({});expect(page.snapshot.pendingPromptCount).toBe(1);expect(page.events.some(e=>e.kind==='turn.completed')).toBe(false);
+  const clientId=snapshot.queued[0];snapshot={status:'busy',queued:[],messages:[...snapshot.messages,{id:'u1',clientId,role:'user',text:request.text},{id:'a1',role:'assistant',text:'bl'}]};
+  page=await c.conversationTail({});expect(page.events.filter(e=>e.kind==='message.replace'&&(e.payload as any).role==='user')).toHaveLength(1);
+  c.close();c=new NativeConversation(options);expect(await c.submitPromptV2(request)).toEqual(receipt);expect(sends).toBe(1);
+  snapshot.messages.at(-1).text='blue';snapshot.status='idle';snapshot.finished=[{clientId,outcome:'completed'}];page=await c.conversationTail({});
+  expect(page.snapshot.pendingPromptCount).toBe(0);expect(page.events.filter(e=>e.kind==='turn.completed')).toHaveLength(1);
+  expect(page.events.filter(e=>e.messageId==='native:a1').at(-1)?.payload).toMatchObject({content:{text:'blue'}});
+  connected=false;await expect(c.submitPromptV2({...request,commandId:'two'})).rejects.toMatchObject({code:'role_not_found'});expect(sends).toBe(1);
+ }finally{c.close();rmSync(directory,{recursive:true,force:true});}
+});
+
+it('never blindly resubmits after a lost native queue acknowledgement',async()=>{
+ const directory=mkdtempSync(join(tmpdir(),'native-uncertain-'));let sends=0;
+ const options={id:'native',cid:'b'.repeat(64),harness:'codex' as const,directory,connected:()=>true,native:{read:async()=>({status:'idle' as const,queued:[],messages:[]}),submit:async()=>{sends++;throw Error('ack lost');}}};
+ let c=new NativeConversation(options);const request={commandId:'one',text:'hello',actorBrowserSession:'test',source:'owner_admin_console' as const};
+ try{await expect(c.submitPromptV2(request)).rejects.toThrow('ack lost');c.close();c=new NativeConversation(options);await expect(c.submitPromptV2(request)).rejects.toMatchObject({code:'conflict'});expect(sends).toBe(1);}
+ finally{c.close();rmSync(directory,{recursive:true,force:true});}
+});
+
+it('imports earlier terminal text before direct POST and reconciles lost acknowledgements with native outcomes',async()=>{
+ const directory=mkdtempSync(join(tmpdir(),'native-reconcile-'));let sends=0,clientId='';
+ const snapshot:any={status:'idle',queued:[],messages:[{id:'old',role:'user',text:'earlier'}],finished:[]};
+ const c=new NativeConversation({id:'native',cid:'c'.repeat(64),harness:'codex',directory,connected:()=>true,native:{read:async()=>snapshot,submit:async(_text,id)=>{sends++;clientId=id;snapshot.queued=[id];throw Error('ack lost');}}});
+ const request={commandId:'one',text:'later',actorBrowserSession:'test',source:'owner_admin_console' as const};
+ try{
+  await expect(c.submitPromptV2(request)).rejects.toThrow('ack lost');
+  const receipt=await c.submitPromptV2(request);expect(sends).toBe(1);
+  let page=await c.conversationTail({});expect(page.events.slice(0,2).map(e=>e.kind)).toEqual(['message.replace','prompt.admitted']);
+  snapshot.messages.push({id:'new',role:'user',text:'later',clientId});snapshot.queued=[];
+  page=await c.conversationTail({});expect(page.events.some(e=>e.kind==='turn.completed')).toBe(false);
+  snapshot.finished=[{clientId,outcome:'cancelled'}];page=await c.conversationTail({});
+  expect(page.events.find(e=>e.kind==='turn.completed')).toMatchObject({promptId:receipt.promptId,payload:{outcome:'cancelled'}});
+ }finally{c.close();rmSync(directory,{recursive:true,force:true});}
+});

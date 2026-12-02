@@ -27,7 +27,8 @@
     "LICENSE",
     "docs/acp-files.md",
     "docs/self-reminders.md",
-    "docs/task-progress-review.md"
+    "docs/task-progress-review.md",
+    "docs/native-session-participation.md"
   ],
   "engines": {
     "node": ">=22.23.4 <23 || >=24.22.1 <25 || >=26.12.1 <27"

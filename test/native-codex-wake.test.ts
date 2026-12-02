@@ -1,0 +1,100 @@
+import { afterEach, beforeEach, expect, it, vi } from 'vitest';
+import { mkdtempSync, rmSync } from 'node:fs';
+import { createServer } from 'node:http';
+import { once } from 'node:events';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { WebSocketServer } from 'ws';
+import {NativeCodexConversation} from '../src/application/native-codex-conversation.js';
+import { cancelCodexWakes, listLoadedCodexThreads, wakeCodexThread } from '../src/native-codex-wake.js';
+
+let root: string, socket: string;
+let server: ReturnType<typeof createServer>, websocket: WebSocketServer;
+let loseAck: boolean, dispatched: boolean, additions: number;
+let supportsQueue: boolean;
+let queue: Array<{ id: string; clientUserMessageId: string }>;
+let items: Array<{ item: { type: string; clientId?: string;id?:string;content?:unknown[];text?:string }; turnId: string }>;
+beforeEach(async () => {
+  root = mkdtempSync(join(process.platform === 'darwin' ? '/private/tmp' : tmpdir(), 'ours-codex-queue-'));
+  vi.stubEnv('OURS_FLEET_HOME', root);
+  socket = root + '/app.sock';
+  loseAck = false; dispatched = false; additions = 0; queue = []; items = [];
+  supportsQueue = true;
+  server = createServer();
+  websocket = new WebSocketServer({ server });
+  websocket.on('connection', ws => ws.on('message', raw => {
+    const { id, method, params } = JSON.parse(String(raw));
+    if (id === undefined) return;
+    let result: unknown = {};
+    switch (method) {
+      case 'initialize': expect(params.capabilities.experimentalApi).toBe(true); break;
+      case 'thread/loaded/list': result = { data: ['eligible', 'unrelated'], nextCursor: null }; break;
+      case 'thread/read': result = { thread: { id: params.threadId, source: 'vscode',
+        name:'Research',cwd:'/work/ours',status: { type: 'active' }, turns: [{ status:'inProgress',items:items.map(entry=>entry.item) }] } }; break;
+      case 'thread/items/list': result = params.cursor
+        ? { data: items, nextCursor: null }
+        : { data: [], nextCursor: 'older' }; break;
+      case 'mcpServerStatus/list':
+        expect(params.serverName).toBe('ours');
+        result = { data: params.threadId === 'eligible' ? [{ name: 'ours', runtimeStatus: 'connected',
+          tools: { get_messages: {}, send_message: {} } }] : [] }; break;
+      case 'thread/queue/list':
+        if (!supportsQueue) { ws.send(JSON.stringify({ id, error: { message: 'Queue unsupported' } })); return; }
+        result = { data: queue, nextCursor: null }; break;
+      case 'thread/queue/add': {
+        additions++;
+        const entry = { id: String(additions), clientUserMessageId: params.clientUserMessageId };
+        if (dispatched) items.push({ item: { type: 'userMessage', clientId: params.clientUserMessageId }, turnId: 'native-turn' });
+        else queue.push(entry);
+        if (loseAck) { loseAck = false; ws.close(); return; }
+        result = { queuedSubmission: entry }; break;
+      }
+      case 'thread/queue/delete': queue = queue.filter(x => x.id !== params.queuedSubmissionId);
+        result = { deleted: true }; break;
+      default: ws.send(JSON.stringify({ id, error: { message: 'Unexpected method: ' + method } })); return;
+    }
+    ws.send(JSON.stringify({ id, result }));
+  }));
+  server.listen(socket); await once(server, 'listening');
+});
+afterEach(async () => {
+  for (const ws of websocket.clients) ws.terminate();
+  await new Promise<void>(resolve => websocket.close(() => resolve()));
+  await new Promise<void>(resolve => server.close(() => resolve()));
+  vi.unstubAllEnvs(); rmSync(root, { recursive: true, force: true });
+});
+
+it('discovers only roots whose actual runtime has the Ours integration', async () => {
+  const metadata=vi.fn();
+  expect(await listLoadedCodexThreads(socket,metadata)).toEqual(['eligible']);
+  expect(metadata).toHaveBeenCalledTimes(1);
+  expect(metadata).toHaveBeenCalledWith('eligible',{title:'Research',cwd:'/work/ours'});
+});
+it('reports missing queue capability before discovering a participant', async () => {
+  supportsQueue = false;
+  await expect(listLoadedCodexThreads(socket)).rejects.toThrow('Queue unsupported');
+});
+it('queues behind an active human turn and withdraws only this grant work', async () => {
+  queue.push({ id: 'human', clientUserMessageId: 'operator' });
+  expect(await wakeCodexThread(socket, 'eligible', 'ours-fleet:grant:eligible:1')).toBe(true);
+  expect(queue.map(x => x.clientUserMessageId)).toEqual(['operator', 'ours-fleet:grant:eligible:1']);
+  await cancelCodexWakes(socket, 'eligible', 'grant');
+  expect(queue).toEqual([{ id: 'human', clientUserMessageId: 'operator' }]);
+});
+it.each([false, true])('reconciles an unacknowledged add without duplicate submission (dispatched=%s)', async sent => {
+  loseAck = true; dispatched = sent;
+  await expect(wakeCodexThread(socket, 'eligible', 'ours-fleet:grant:eligible:1')).rejects.toThrow('disconnected');
+  expect(await wakeCodexThread(socket, 'eligible', 'ours-fleet:grant:eligible:1')).toBe(true);
+  expect(additions).toBe(1);
+});
+it('does not requeue an acknowledged wake when the notification cursor retries', async () => {
+  expect(await wakeCodexThread(socket, 'eligible', 'ours-fleet:grant:eligible:1')).toBe(true);
+  expect(await wakeCodexThread(socket, 'eligible', 'ours-fleet:grant:eligible:1')).toBe(true);
+  expect(additions).toBe(1);
+});
+
+it('reads the native thread item envelope as Human history without taking terminal ownership',async()=>{
+ items=[{turnId:'one',item:{type:'userMessage',id:'u',content:[{type:'text',text:'remember blue'}]}},{turnId:'one',item:{type:'agentMessage',id:'a',text:'remembered'}},{turnId:'one',item:{type:'reasoning',id:'hidden',text:'private'}}];
+ const native=new NativeCodexConversation(socket,'eligible','cid','name',()=>{});
+ expect(await native.read()).toEqual({status:'busy',queued:[],finished:[],messages:[{id:'u',role:'user',text:'remember blue'},{id:'a',role:'assistant',text:'remembered'}]});
+});
