@@ -1626,9 +1626,31 @@ cOpt(program.command('setup-tunnel').argument('[payload]', 'minimal one-use v2 A
   .action(async (payload, opts) => workspaceEnrollmentCommand(opts, true, payload));
 
 program.command('link-device').description('create a single-use workspace device connection code (expires in five minutes)')
-  .action(async () => {
+  .option('--check','show the target address and Fleet state directory without creating a code')
+  .option('--workspace-origin <origin>','require the selected workspace origin (HTTP supported for standalone Fleet)')
+  .action(async (opts) => {
     try {
-      const link=await requestWebControl('link-device');
+      if(opts.check) {
+        let target:Record<string,unknown>|void;
+        try{target=await requestWebControl('link-device-target');}catch(error){
+          if(error instanceof Error && error.message.includes('unknown local web control command'))throw Error('Target inspection requires an updated running Fleet web service; update/restart that service, then retry --check');
+          throw error;
+        }
+        if(!target || typeof target.origin!=='string' || typeof target.stateRoot!=='string')throw Error('Running Fleet cannot report its workspace target');
+        process.stdout.write('Workspace address: '+JSON.stringify(validatePublicOrigin(target.origin).origin)+'\nFleet state directory: '+JSON.stringify(target.stateRoot)+'\n');
+        return;
+      }
+      const expected=opts.workspaceOrigin===undefined?undefined:validatePublicOrigin(opts.workspaceOrigin).origin;
+      let link:Record<string,unknown>|void;
+      try{link=await requestWebControl(expected===undefined?'link-device':'link-device-bound',undefined,undefined,expected);}
+      catch(error){
+        if(expected!==undefined && error instanceof Error && error.message.includes('unknown local web control command'))throw Error('Workspace-bound linking requires an updated running Fleet web service; update/restart that service. No connection code was created');
+        throw error;
+      }
+      if(!link || typeof link.origin!=='string')throw Error('Running Fleet returned no workspace address; a code may have been created and expires in five minutes; code not displayed');
+      const targetOrigin=validatePublicOrigin(link.origin).origin;
+      if(expected!==undefined && targetOrigin!==expected)throw Error('Running Fleet returned a different workspace address; a code may have been created and expires in five minutes; code not displayed');
+      process.stdout.write('Workspace address: '+JSON.stringify(targetOrigin)+'\nCLI state directory: '+JSON.stringify(stateRoot())+'\n');
       process.stdout.write('Private connection code; share only with the intended device.\n');
       const code=Buffer.from(JSON.stringify(link)).toString('base64url');
       process.stdout.write(await QRCode.toString(code,{type:'terminal',small:true}));

@@ -1,3 +1,4 @@
+import {createRequire} from 'node:module';
 import {it,expect} from 'vitest';
 import {createServer,request} from 'node:http';
 import {mkdtempSync,mkdirSync,writeFileSync,readFileSync,rmSync} from 'node:fs';
@@ -44,6 +45,15 @@ it.each(['https://app.ours.network','https://app.ours-tunnel.com'].flatMap(appOr
    expect(reservation.listening).toBe(true);
   }else expect(bound.port).toBe(port);
   const origin='http://127.0.0.1:'+bound.port,host='fixture.ours-tunnel.com';
+  expect(await requestWebControl('link-device-target')).toEqual({origin:'https://fixture.ours-tunnel.com',stateRoot:join(dir,'.ours-fleet')});
+  await expect(requestWebControl('link-device-bound',undefined,undefined,'https://different.invalid')).rejects.toThrow(/no connection code was created/);
+  const tunnelFile=join(dir,'.ours-fleet','workspace','tunnel.json'),savedTunnel=readFileSync(tunnelFile,'utf8');
+  writeFileSync(tunnelFile,JSON.stringify({...JSON.parse(savedTunnel),origin:'https://different.invalid'}));
+  await expect(requestWebControl('link-device')).rejects.toThrow(/no connection code was created/);
+  const {DatabaseSync}=createRequire(import.meta.url)('node:sqlite');
+  const db=new DatabaseSync(join(webDir,'workspace-devices.db'),{readOnly:true});
+  expect(db.prepare('SELECT count(*) as n FROM enrollments').get().n).toBe(0);db.close();
+  writeFileSync(tunnelFile,savedTunnel);
   const link=await requestWebControl('link-device');if(!link)throw Error('Expected a device enrollment code');
   const enrolled=await browserRequest(origin+'/fleet/api/v1/devices/enroll',{method:'POST',headers:{Host:host,Origin:appOrigin,'Content-Type':'application/json','Sec-Fetch-Site':'cross-site'},body:JSON.stringify({...link,label:'Browser fixture'})});expect(enrolled.status, enrolled.status===200?undefined:await enrolled.clone().text()).toBe(200);const first=await enrolled.json() as {token:string;device:{id:string}};
   const opposite=appOrigin==='https://app.ours.network'?'https://app.ours-tunnel.com':'https://app.ours.network';
