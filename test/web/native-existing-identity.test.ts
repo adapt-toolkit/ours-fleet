@@ -12,6 +12,10 @@ vi.mock('@ours.network/mcp/dist/native-session.js',()=>({
   endNativeSession:async()=>{attachment.calls++;},
 }));
 
+const attached=vi.hoisted(()=>({options:[] as unknown[]}));
+vi.mock('@ours.network/sdk/client',async original=>({...await original<object>(),
+  attachOursClient:async(options:unknown)=>{attached.options.push(options);return {listIdentities:async()=>[],readNotificationPage:async()=>({cursor:0,events:[]}),close:async()=>{}};}}));
+
 const ROOT='A'.repeat(64),OTHER_ROOT='B'.repeat(64),CID='D'.repeat(64),SESSION='6c28988d-2921-436b-904d-a6213861bae4';
 const profile={endpoint:'ws://127.0.0.1:1',expectedInstanceId:'88888888-8888-4888-8888-888888888888',credentialPath:'/nonexistent'} as any;
 const bound=(name='claude-session-identity',cid=CID,root='human')=>`Bound to "${name}" (${cid}) — role "${name}" under root "${root}".
@@ -125,5 +129,17 @@ it('does not open the native attachment to read peer correspondence',async()=>{
   const {parseCurrentIdentity}=await import('../../src/native-participation.js');
   await store.start('claude',SESSION,parseCurrentIdentity(bound()));
   await expect(store.correspondence('claude-session-identity')).rejects.toMatchObject({code:'capability_unavailable'});
+  expect(attachment.calls).toBe(0);
+});
+
+it('uses its own local-mode API client, which registers no external owner',async()=>{
+  attached.options.length=0;
+  const {NativeParticipation,parseCurrentIdentity}=await import('../../src/native-participation.js');
+  const store=new NativeParticipation(profile);
+  await store.authorize(ROOT);
+  vi.spyOn(console,'error').mockImplementation(()=>{});
+  await store.start('claude',SESSION,parseCurrentIdentity(bound()));
+  expect(attached.options).toEqual([{endpoint:profile.endpoint,expectedInstanceId:profile.expectedInstanceId,credentialPath:profile.credentialPath,
+    sessionMode:'local',requiredCapabilities:['root-first-identities-v1'],env:{}}]);
   expect(attachment.calls).toBe(0);
 });

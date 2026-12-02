@@ -43,8 +43,9 @@ export async function nativeHostProfile(): Promise<HostProfile> {
 
 async function daemonConnection(profile: HostProfile): Promise<DaemonClient> {
   const { attachOursClient } = await import('@ours.network/sdk/client');
+  // Local mode registers no external owner; listIdentities and the notification page need only API auth.
   return attachOursClient({ endpoint: profile.endpoint, expectedInstanceId: profile.expectedInstanceId,
-    credentialPath: profile.credentialPath, sessionMode: 'external', leaseToken: `fleet-native-${randomUUID()}`, env: {} });
+    credentialPath: profile.credentialPath, sessionMode: 'local', requiredCapabilities: ['root-first-identities-v1'], env: {} });
 }
 
 /** What the native session's own Ours integration reports through its read-only current_identity tool. */
@@ -250,17 +251,21 @@ export class NativeParticipation {
         return refuse(`is now bound to a different Ours identity than the one Fleet joined; run \`ours-fleet participation leave ${harness} ${session}\`, ${again}.`);
       if (!observed.temporary || !observed.rootName)
         return refuse(`is bound to "${observed.name}", which is not a temporary identity under a Human root; Fleet did not join it. Use a session whose Ours integration binds its own temporary identity, ${again}.`);
-      const client = await this.connect(this.profile);
       let eligible = false, cursor = previous?.cursor;
       try {
-        const tree = await client.listIdentities();
-        const root = tree.find(row => 'kind' in row && row.kind === 'root' && sameCid(row.cid, grant.rootCid));
-        const own = tree.find(row => 'kind' in row && row.kind === 'role' && row.name === observed.name && sameCid(row.cid, observed.cid));
-        eligible = !!root && 'name' in root && root.name === observed.rootName && !!own && 'temp' in own && own.temp !== null;
-        // Only mail that arrives after joining wakes the session; nothing is read or marked read.
-        if (eligible && cursor === undefined) cursor = (await client.readNotificationPage(observed.name, { since: 'tip' })).cursor;
-      } finally {
-        await client.close();
+        const client = await this.connect(this.profile);
+        try {
+          const tree = await client.listIdentities();
+          const root = tree.find(row => 'kind' in row && row.kind === 'root' && sameCid(row.cid, grant.rootCid));
+          const own = tree.find(row => 'kind' in row && row.kind === 'role' && row.name === observed.name && sameCid(row.cid, observed.cid));
+          eligible = !!root && 'name' in root && root.name === observed.rootName && !!own && 'temp' in own && own.temp !== null;
+          // Only mail that arrives after joining wakes the session; nothing is read or marked read.
+          if (eligible && cursor === undefined) cursor = (await client.readNotificationPage(observed.name, { since: 'tip' })).cursor;
+        } finally {
+          await client.close();
+        }
+      } catch (error) {
+        return refuse(`could not be checked with the local Ours daemon (${(error as Error).message}); nothing was joined. Make sure the Ours daemon for this profile is running, ${again}.`);
       }
       if (!eligible)
         return refuse(`is bound to "${observed.name}", which is not a temporary identity under the Human root this participation was enabled for; Fleet did not join it. Enable participation for that Human root, or ${again.replace(/^then /, '')} under this one.`);

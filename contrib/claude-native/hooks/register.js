@@ -1,4 +1,6 @@
 let polling = false;
+// Set by the first failed bridge operation: this session's pulse stops and is never retried.
+let stopped = null;
 let submitting = null;
 let active = null;
 let activeTurn = null;
@@ -22,8 +24,24 @@ async function currentIdentity($) {
   return { error };
 }
 
+function stop($, reason) {
+  stopped = `Ours Fleet participation stopped for this session: ${reason}. Fleet will not retry; fix the cause, then restart or resume this Claude session.`;
+  try { $.ui.log(stopped); } catch {}
+}
+
+async function bridged($, run) {
+  let response;
+  try { response = await run(); } catch (error) { stop($, `the Fleet bridge could not run (${error?.message ?? error})`); return undefined; }
+  if (response.exitCode !== 0) {
+    const detail = String(response.stderr ?? '').trim().split('\n').at(-1) || `exit code ${response.exitCode}`;
+    stop($, `the Fleet bridge failed (${detail})`);
+    return undefined;
+  }
+  try { return JSON.parse(response.stdout); } catch { stop($, 'the Fleet bridge returned an unreadable reply'); return undefined; }
+}
+
 async function pulse($) {
-  if (polling) return;
+  if (polling || stopped) return;
   polling = true;
   try {
     const id = await $.session.id();
@@ -34,15 +52,15 @@ async function pulse($) {
     const bridge = extra => $.process.run(['ours-fleet', 'participation', 'claude-bridge', id], {
       stdin: JSON.stringify({ ...state, ...extra }), timeoutMs: 10000,
     });
-    let response = await bridge({});
-    if (response.exitCode !== 0) return;
-    if (JSON.parse(response.stdout).identity === 'required') {
+    let reply = await bridged($, () => bridge({}));
+    if (!reply) return;
+    if (reply.identity === 'required') {
       // Fleet joins only the identity this session already uses: read it through the session's own
       // Ours MCP connection with the read-only current_identity tool. Fleet decides once; no retry.
-      response = await bridge({ identity: await currentIdentity($) });
-      if (response.exitCode !== 0) return;
+      reply = await bridged($, async () => bridge({ identity: await currentIdentity($) }));
+      if (!reply) return;
     }
-    const command = JSON.parse(response.stdout).command;
+    const command = reply.command;
     if (!command || submitting !== null || active !== null) return;
     submitting = command.clientId;
     // Never claim terminal-local consent. The authenticated PWA Human supplies
@@ -54,6 +72,8 @@ async function pulse($) {
       finished.push({ clientId: command.clientId, outcome: 'failed' });
       submitting = null;
     });
+  } catch (error) {
+    stop($, `the session state could not be read (${error?.message ?? error})`);
   } finally { polling = false; }
 }
 
