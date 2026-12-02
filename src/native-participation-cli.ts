@@ -48,31 +48,37 @@ export function claudeNativeHooks(executable: string, entry: string) {
 async function serveCodex(store: NativeParticipation): Promise<void> {
   const grant = store.authorization();
   if (!grant?.codexSocket) throw new Error('Enable participation with --codex first.');
+  const socket = grant.codexSocket;
   const workers = new Map<string, {task:Promise<void>;controller:AbortController}>();
-  const retryAfter = new Map<string,number>();
+  // A thread whose watcher ended (refused, failed or left) is not restarted
+  // automatically while it stays loaded; it is rediscovered only after Codex
+  // unloads and loads it again.
+  const settled = new Set<string>();
+  let failure: Error | undefined;
   while (store.authorization()?.grant === grant.grant) {
     let ids: string[];
     try {
-      ids = await listLoadedCodexThreads(grant.codexSocket,(id,metadata)=>store.setMetadata('codex',id,metadata));
+      ids = await listLoadedCodexThreads(socket,(id,metadata)=>store.setMetadata('codex',id,metadata));
     } catch (error) {
-      console.error('Waiting for the Codex App Server:', (error as Error).message);
-      await sleep(2500);
-      continue;
+      failure = new Error(`The Codex App Server at ${socket} could not list its loaded threads: ${(error as Error).message}. `
+        + 'Start Codex with its App Server, then run `ours-fleet participation serve-codex` again.');
+      break;
     }
     for (const [id,worker] of workers) if(!ids.includes(id))worker.controller.abort();
-    for (const id of retryAfter.keys()) if (!ids.includes(id)) retryAfter.delete(id);
+    for (const id of settled) if (!ids.includes(id)) settled.delete(id);
     for (const id of ids) {
-      if (workers.has(id) || (retryAfter.get(id)??0)>Date.now()) continue;
+      if (workers.has(id) || settled.has(id)) continue;
       const controller=new AbortController();
-      const task = watch(store, 'codex', nativeId(id),controller.signal).then(() => { retryAfter.set(id,Date.now()+30_000); })
-        .catch((error: unknown) => {retryAfter.set(id,Date.now()+30_000);console.error('Codex participant:', (error as Error).message);})
-        .finally(() => workers.delete(id));
+      const task = watch(store, 'codex', nativeId(id),controller.signal)
+        .catch((error: unknown) => {console.error(`Codex participant ${id}:`, (error as Error).message);})
+        .finally(() => {workers.delete(id);settled.add(id);});
       workers.set(id, {task,controller});
     }
     await sleep(1000);
   }
   for(const worker of workers.values())worker.controller.abort();
   await Promise.all([...workers.values()].map(worker=>worker.task));
+  if (failure) throw failure;
 }
 
 async function watch(store: NativeParticipation, host: NativeHarness, session: string, signal?:AbortSignal): Promise<void> {
@@ -86,21 +92,16 @@ async function watch(store: NativeParticipation, host: NativeHarness, session: s
       binding = { cid, name };
       return verifyCodexBinding(socket, session, cid, name);
     } : undefined)) return;
-    let unreachable = 0;
     while (!signal?.aborted && store.authorization()?.grant === grant.grant) {
       try {
-        if (host === 'codex' && socket && await inspectCodexThread(socket, session) === 'absent') {
-          if (++unreachable >= 3) break;
-          await sleep(1000);
-          continue;
-        }
+        // The thread was unloaded: the conversation ended, so Fleet leaves it.
+        if (host === 'codex' && socket && await inspectCodexThread(socket, session) === 'absent') break;
         const result = await store.poll(host, session,
           host === 'codex' && socket ? async wakeId => {
             if (!binding || !await verifyCodexBinding(socket, session, binding.cid, binding.name))
               throw new Error('The target Codex runtime no longer has the authorized Ours identity.');
             return wakeCodexThread(socket, session, wakeId);
           } : async () => true, signal);
-        unreachable = 0;
         if (result === 'end') return;
         if (result === 'wake' && host === 'claude') {
           console.error(wakePrompt);
@@ -109,10 +110,12 @@ async function watch(store: NativeParticipation, host: NativeHarness, session: s
         }
       } catch (error) {
         if(signal?.aborted)break;
-        if (++unreachable >= 3) {
-          console.error('Native participation watcher stopped:', (error as Error).message);
-          break;
-        }
+        // The first failure is terminal for this watcher: no retry, and Fleet leaves the session.
+        console.error(`Native participation stopped for ${host} session ${session}: ${(error as Error).message}. `
+          + 'Fleet left this session; resolve the cause, then '
+          + (host === 'claude' ? 'start the next Claude turn or session to rejoin.' : 'reload the Codex thread to rejoin.'));
+        if (host === 'claude') process.exitCode = 1;
+        break;
       }
       await sleep(1000);
     }

@@ -28,6 +28,11 @@ type Session = {
   lastSeen?: number;
   closed?: true;
   withdrawn?: true;
+  /**
+   * The identity already existed: the native session's own Ours integration created it, and Fleet found
+   * it through the session's existing attachment. Fleet never closes it; leaving only removes Fleet state.
+   */
+  adopted?: true;
 };
 type Watcher = ProcessIncarnation & { pid: number; token: string };
 type SessionClient = Pick<OursClient, 'listIdentities' | 'currentIdentity' | 'createTemporaryIdentity' |
@@ -199,6 +204,8 @@ export class NativeParticipation {
 
   async start(harness: NativeHarness, session: string,
     verify?: (cid: string, name: string) => Promise<boolean>): Promise<boolean> {
+    // A refusal is reported once, with what to do; it is never retried automatically.
+    const refuse = (message: string) => { console.error(`Native participation: ${message}`); return false; };
     const grant = this.authorization();
     if (!grant || (harness === 'codex' && !grant.codexSocket)) return false;
     const path = this.sessionPath(harness, session);
@@ -209,13 +216,18 @@ export class NativeParticipation {
       const client = await this.connect(this.profile, session);
       try {
         const current = await boundIdentity(client);
-        if ((previous?.cid && current?.cid !== previous.cid) || (current && (!previous || !current.temporary
-          || current.name !== previous.name || current.rootCid !== grant.rootCid))) return false;
+        // An identity this session's attachment is already bound to is joined as it is (adopted, never
+        // replaced or closed by Fleet). A changed identity for a known session is refused, clearly.
+        const adopt = !previous && !!current;
+        if (previous?.cid && current?.cid !== previous.cid)
+          return refuse(`Native ${harness} session ${session} is now bound to a different Ours identity; leave it in Fleet and rejoin.`);
+        if (current && (!current.temporary || current.rootCid !== grant.rootCid || (previous && current.name !== previous.name)))
+          return refuse(`Native ${harness} session ${session} is bound to an Ours identity that is not a temporary identity under this workspace's Human root; Fleet did not join it.`);
         const root = (await client.listIdentities()).find(row => 'kind' in row && row.kind === 'root');
         if (!root || !('cid' in root) || root.cid !== grant.rootCid || this.authorization()?.grant !== grant.grant) return false;
         const pending: Session = previous ?? {
-          harness, nativeId: session, name: `fleet-${harness}-${key(this.profile.expectedInstanceId, session).slice(0, 12)}`,
-          rootCid: grant.rootCid, grant: grant.grant, cursor: 0, codexSocket: grant.codexSocket,
+          harness, nativeId: session, name: adopt ? current!.name : `fleet-${harness}-${key(this.profile.expectedInstanceId, session).slice(0, 12)}`,
+          rootCid: grant.rootCid, grant: grant.grant, cursor: 0, codexSocket: grant.codexSocket, ...(adopt ? { adopted: true as const } : {}),
         };
         // Persist intent before creating the role so a retry can recover a committed result.
         if (!previous) atomicPrivateWrite(path, pending);
@@ -224,9 +236,15 @@ export class NativeParticipation {
           exposeLocal: true, localAutoAccept: false,
         })).info;
         let verified = true;
-        try { verified = !verify || await verify(identity.cid, pending.name); }
+        try { verified = !verify || await verify(identity.cid, adopt ? identity.name : pending.name); }
         catch { verified = false; }
         if (identity.rootCid !== grant.rootCid || this.authorization()?.grant !== grant.grant || !verified) {
+          // An adopted identity is never closed by Fleet: only Fleet's own row is dropped.
+          if (pending.adopted) {
+            rmSync(path, { force: true });
+            return refuse(verified ? `Native participation changed while joining ${harness} session ${session}; nothing was joined.`
+              : `Native ${harness} session ${session}: its Ours identity could not be verified through the live session; nothing was joined.`);
+          }
           atomicPrivateWrite(path, { ...pending, cid: identity.cid, closed: true });
           await client.closeTemporaryIdentityOp({ name: pending.name });
           await this.visibility.remove(pending.name);
@@ -234,7 +252,7 @@ export class NativeParticipation {
           if (!verified) console.error('Native participation declined: target MCP identity could not be verified.');
           return false;
         }
-        await this.visibility.add(pending.name);
+        if (!pending.adopted) await this.visibility.add(pending.name);
         atomicPrivateWrite(path, { ...pending, cid: identity.cid, lastSeen: Date.now() });
         return true;
       } finally {
@@ -251,6 +269,16 @@ export class NativeParticipation {
       if (!row || row.withdrawn || (grant && row.grant !== grant)) return;
       atomicPrivateWrite(path, { ...row, closed: true });
       let queueFailure: unknown;
+      if (row.adopted) {
+        // Fleet did not create this identity: its CID, inbox and owner stay with the native session.
+        if (harness === 'codex' && row.codexSocket) {
+          const { cancelCodexWakes } = await import('./native-codex-wake.js');
+          await cancelCodexWakes(row.codexSocket, session, row.grant, row.cid);
+        }
+        if (withdraw) atomicPrivateWrite(path, { ...row, closed: true, withdrawn: true });
+        else rmSync(path, { force: true });
+        return;
+      }
       if (harness === 'codex' && row.codexSocket) {
         try {
           const { cancelCodexWakes } = await import('./native-codex-wake.js');
@@ -286,6 +314,7 @@ export class NativeParticipation {
     try {
       const identity = await boundIdentity(client);
       if (identity?.cid !== row.cid || !identity.temporary || identity.rootCid !== row.rootCid) {
+        console.error(`Native participation: ${harness} session ${session} is no longer bound to ${row.name}; Fleet left it. Rejoin to participate again.`);
         await this.leave(harness, session, false, row.grant);
         return 'end';
       }

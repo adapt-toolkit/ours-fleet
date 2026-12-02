@@ -99,7 +99,15 @@ Withdraw one connected session by running
 `ours-fleet participation leave claude <session-uuid>` or
 `ours-fleet participation leave codex <thread-uuid>`. Alternatively,
 `ours-fleet participation disable` revokes the grant and closes the experiment's
-registered identities. The terminal can keep running after either command.
+registered identities. A session whose native attachment was already bound to a
+temporary identity under the same Human root joins with that identity and CID;
+Fleet never closes it, and leaving only removes Fleet's participation state.
+Any other existing binding is refused with a message naming the next step.
+
+A watcher, wake or discovery failure is reported once with the action to take
+and ends that operation. Fleet does not retry it or restart the watcher; a new
+Claude turn or session, a reloaded Codex thread, or a new `serve-codex` run
+starts again. The terminal can keep running after either command.
 Claude's `SessionEnd` and Codex thread unload trigger teardown for a conversation.
 
 The experiment runs entirely in Fleet against the existing Ours APIs. The
@@ -130,12 +138,10 @@ native conversation; it is not sent as Ours peer mail. Peer correspondence stays
 in the existing contacts/history views, read under the participant's own verified
 CID. Tool approvals and interruption remain in the native client.
 
-Codex uses its native input queue. Some default-daemon builds advertise history
-methods in their generated schema but reject them at runtime. Fleet then reads
-the owned rollout file named by `thread/read`, verifies its embedded thread ID,
-and projects visible completed message items and explicit turn outcomes. It does
-not import system instructions, reasoning or raw tool results. This fallback
-updates as message items are completed, not token by token.
+Codex uses its native input queue and reads history with `thread/read`
+including turns. If the running Codex rejects turn listing (for example
+`list_turns is not supported`), the App reports that native error with the
+action to update Codex; Fleet does not read history another way.
 
 Claude uses the bundled `ours-fleet-native` plugin and its official mods API.
 Install it once from the local packaged marketplace:
