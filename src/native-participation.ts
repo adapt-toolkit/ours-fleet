@@ -62,7 +62,7 @@ const claudeReadTimeoutMs = 15_000;
 
 export type NativeToolResult = { isError?: boolean; structuredContent?: unknown; content?: Array<{ type: string; text?: string }> };
 /** A read-only Ours tool result from the native session, with its current_identity text before and after. */
-export type NativeToolRead = { before?: string; result: NativeToolResult; after?: string };
+export type NativeToolRead = { before?: string; result: NativeToolResult; after?: string; /** A failure produced by the bridge, not the tool. */ local?: true };
 
 function key(...parts: string[]): string {
   return createHash('sha256').update(JSON.stringify(parts)).digest('hex');
@@ -182,13 +182,14 @@ export class NativeParticipation {
     const changed=()=>new FleetError('conflict','The native session is no longer bound to this participant\'s Ours identity, or its participation was withdrawn; no data was returned.');
     const blocks=read.result.content??[];
     const update='Update the Ours integration in that session to the release whose '+tool+' supports format:"json", then restart or reload the session.';
-    if(read.result.isError){
-      const text=blocks.find(item=>item.type==='text')?.text;
-      // An empty refusal is the session-side identity/consent gate declining to run the read.
-      if(text===undefined&&(!same(read.before)||!granted()))throw changed();
-      throw new FleetError('rejected',`The session's Ours ${tool} failed: ${text??'no detail'}`);
-    }
-    if(!same(read.before)||!same(read.after)||!granted())throw changed();
+    // Nothing from the session, not even its error text, is shown once consent is gone.
+    if(!granted())throw changed();
+    const text=blocks.find(item=>item.type==='text')?.text;
+    if(read.local)throw new FleetError('rejected',`The ${tool} read failed in the session: ${text??'no detail'}`);
+    // An empty refusal is the session-side identity/consent gate declining to run the read; any Ours tool
+    // result, an error included, counts only with the participant's identity read before and after it.
+    if((read.result.isError&&text===undefined)||!same(read.before)||!same(read.after))throw changed();
+    if(read.result.isError)throw new FleetError('rejected',`The session's Ours ${tool} failed: ${text??'no detail'}`);
     // Codex passes structuredContent through. Claude's plugin API carries only content, so there the single
     // JSON text block the provider writes in json mode is the result.
     let data:unknown=read.result.structuredContent;

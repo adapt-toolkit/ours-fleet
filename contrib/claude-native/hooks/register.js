@@ -46,8 +46,9 @@ async function answer($, request) {
 // fails that request (the App reports it); it never stops this session's participation.
 const ANSWER_LIMIT = 900 * 1024; // under the bridge's 1 MiB input cap
 let reading = false;
+// A failure produced here, not by the Ours tool; Fleet shows it only while consent still holds.
 function failed(request, before, text) {
-  return { id: request.id, value: { before, result: { isError: true, content: [{ type: 'text', text }] } } };
+  return { id: request.id, value: { before, local: true, result: { isError: true, content: [{ type: 'text', text }] } } };
 }
 function serve($, bridge, request) {
   if (reading || !['list_contacts', 'list_history'].includes(request?.tool)) return;
@@ -58,11 +59,8 @@ function serve($, bridge, request) {
     catch (error) { reply = failed(request, undefined, `the read could not run in this session (${error?.message ?? error})`); }
     if (JSON.stringify(reply).length > ANSWER_LIMIT)
       reply = failed(request, reply.value.before, 'the result is too large to hand to Fleet; request a smaller history page');
-    try {
-      const response = await bridge({ reads: [reply] });
-      if (response.exitCode !== 0 && reply.value.result.isError !== true)
-        await bridge({ reads: [failed(request, reply.value.before, 'Fleet could not accept the result')] });
-    } catch { /* the App's own deadline reports it */ }
+    // Exactly one answer; a failed handoff is reported by the App's own deadline, never resent.
+    try { await bridge({ reads: [reply] }); } catch {}
   })().finally(() => { reading = false; });
 }
 
