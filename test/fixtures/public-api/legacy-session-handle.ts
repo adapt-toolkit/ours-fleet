@@ -27,7 +27,7 @@ class LegacySession implements SessionHandle {
     return { promptId: 'p1', queuedBehind: 0, completion: Promise.resolve(completed) };
   }
   async submitPrompt(): Promise<TurnResult> { return completed; }
-  async interrupt(): Promise<number> { return 1; }
+  async interrupt(): Promise<void> {}
   respondPermission(): boolean { return false; }
   eventsSince(): SessionEvent[] { return []; }
   subscribe(): () => void { return () => undefined; }
