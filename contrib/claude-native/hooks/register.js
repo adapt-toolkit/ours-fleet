@@ -27,13 +27,30 @@ async function oursCall($, tool, args) {
   return { isError: true, content: [{ type: 'text', text: error }] };
 }
 
-/** One read-only Ours tool the Fleet App asked for, run on this session's own MCP, with current_identity around it. */
+/**
+ * One read-only Ours tool the Fleet App asked for, run on this session's own MCP only while current_identity
+ * still shows the participant's identity, and read again afterwards.
+ */
 async function answer($, request) {
   const identity = async () => (await oursCall($, 'current_identity', {}))?.content?.find(item => item.type === 'text')?.text;
   const before = await identity();
+  const expected = request.expect;
+  if (typeof expected?.name !== 'string' || typeof expected?.cid !== 'string' || !before?.startsWith(`Bound to "${expected.name}" (${expected.cid})`))
+    return { id: request.id, value: { before, result: { isError: true, content: [] } } };
   const result = await oursCall($, request.tool, request.arguments ?? {});
   const after = await identity();
-  return { id: request.id, value: { before, result: { isError: !!result?.isError, structuredContent: result?.structuredContent, content: result?.content }, after } };
+  return { id: request.id, value: { before, result: { isError: !!result?.isError, content: result?.content }, after } };
+}
+
+// One App read at a time, off the pulse, so normal input and state keep flowing.
+let reading = false;
+function serve($, bridge, request) {
+  if (reading || !['list_contacts', 'list_history'].includes(request?.tool)) return;
+  reading = true;
+  answer($, request)
+    .then(value => bridged($, () => bridge({ reads: [value] })))
+    .catch(error => stop($, `an App read failed (${error?.message ?? error})`))
+    .finally(() => { reading = false; });
 }
 
 async function currentIdentity($) {
@@ -75,7 +92,7 @@ async function pulse($) {
     const info = await $.session.info();
     const tail = await $.session.messages({ last: 1 });
     if (!Array.isArray(tail)) return;
-    const state = { transcriptPath: info.transcriptPath, lastMessageId: tail.at(-1)?.uuid ?? null, status: info.state?.status ?? 'busy', correlations, finished, ready: info.state?.status === 'idle' && submitting === null && active === null };
+    const state = { transcriptPath: info.transcriptPath, lastMessageId: tail.at(-1)?.uuid ?? null, status: info.state?.status ?? 'busy', correlations, finished, ready: info.state?.status === 'idle' && submitting === null && active === null, canRead: !reading };
     const bridge = extra => $.process.run(['ours-fleet', 'participation', 'claude-bridge', id], {
       stdin: JSON.stringify({ ...state, ...extra }), timeoutMs: 10000,
     });
@@ -87,12 +104,7 @@ async function pulse($) {
       reply = await bridged($, async () => bridge({ identity: await currentIdentity($) }));
       if (!reply) return;
     }
-    if (Array.isArray(reply.reads)) {
-      const reads = [];
-      for (const request of reply.reads) if (['list_contacts', 'list_history'].includes(request?.tool)) reads.push(await answer($, request));
-      await bridged($, () => bridge({ reads }));
-      return;
-    }
+    if (reply.read) serve($, bridge, reply.read);
     const command = reply.command;
     if (!command || submitting !== null || active !== null) return;
     submitting = command.clientId;

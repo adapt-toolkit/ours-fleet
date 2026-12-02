@@ -138,7 +138,7 @@ it.each([
   await store.start('codex',SESSION,parseCurrentIdentity(bound()));
   codexReads.calls.length=0;codexReads.next={before:bound(),result,after:bound()};
   expect(await store.correspondence('claude-session-identity',request)).toEqual({identity:{name:'claude-session-identity',cid:CID,generation:expect.any(String)},...expected});
-  expect(codexReads.calls).toEqual([['/nonexistent/app-server-control.sock',SESSION,request?'list_history':'list_contacts',request??{}]]);
+  expect(codexReads.calls).toEqual([['/nonexistent/app-server-control.sock',SESSION,request?'list_history':'list_contacts',{...(request??{}),format:'json'},{name:'claude-session-identity',cid:CID}]]);
   expect(attachment.calls).toBe(0);
 });
 
@@ -147,7 +147,7 @@ it('does not parse text-only contacts and refuses a read whose identity changed 
   const {parseCurrentIdentity}=await import('../../src/native-participation.js');
   await store.start('codex',SESSION,parseCurrentIdentity(bound()));
   codexReads.next={before:bound(),result:textOnlyContacts,after:bound()};
-  await expect(store.correspondence('claude-session-identity')).rejects.toMatchObject({code:'capability_unavailable',message:expect.stringMatching(/text only.*typed list_contacts/)});
+  await expect(store.correspondence('claude-session-identity')).rejects.toMatchObject({code:'capability_unavailable',message:expect.stringMatching(/did not return typed contacts.*supports format:"json"/)});
   codexReads.next={before:bound(),result:{structuredContent:{contacts:[]}},after:'No identity bound to this session. Call choose_identity (or create_identity) first.'};
   await expect(store.correspondence('claude-session-identity')).rejects.toMatchObject({code:'conflict'});
   codexReads.next={before:bound(),result:{isError:true,content:[{type:'text',text:'daemon unavailable'}]},after:bound()};
@@ -155,19 +155,44 @@ it('does not parse text-only contacts and refuses a read whose identity changed 
   expect(attachment.calls).toBe(0);
 });
 
-it('hands a Claude read to the plugin through the bridge mailbox and returns its one answer',async()=>{
+it('hands a Claude read to the plugin once through the bridge mailbox and keeps no answer after it ends',async()=>{
   const store=await registry(daemon());
   const {parseCurrentIdentity}=await import('../../src/native-participation.js');
   await store.start('claude',SESSION,parseCurrentIdentity(bound()));
+  const claim=async()=>{for(let i=0;i<50;i++){const read=store.claimRead(SESSION);if(read)return read;await new Promise(r=>setTimeout(r,20));}throw Error('no read');};
   const pending=store.correspondence('claude-session-identity',{peer_cid:'f'.repeat(64),limit:5});
-  let reads:Array<{id:string;tool:string;arguments:object}>=[];
-  for(let i=0;i<50&&!reads.length;i++){await new Promise(r=>setTimeout(r,20));reads=store.pendingReads(SESSION);}
-  expect(reads).toEqual([{id:expect.any(String),tool:'list_history',arguments:{peer_cid:'f'.repeat(64),limit:5}}]);
-  store.answerRead(SESSION,reads[0].id,{before:bound(),result:{structuredContent:{count:0,items:[],next_cursor:null}},after:bound()});
-  expect(store.pendingReads(SESSION)).toEqual([]);
-  await expect(pending).resolves.toEqual({identity:expect.objectContaining({cid:CID}),items:[],next_cursor:null});
-  expect(store.pendingReads(SESSION)).toEqual([]);
+  const read=await claim();
+  expect(read).toEqual({id:expect.any(String),tool:'list_history',arguments:{peer_cid:'f'.repeat(64),limit:5,format:'json'},expect:{name:'claude-session-identity',cid:CID}});
+  // Claimed exactly once.
+  expect(store.claimRead(SESSION)).toBeUndefined();
+  // Claude's plugin API carries only content: the provider's single JSON text block is the typed result.
+  await store.answerRead(SESSION,read.id,{before:bound(),result:{content:[{type:'text',text:JSON.stringify({count:1,items:[{seq:9}],next_cursor:null},null,2)}]},after:bound()});
+  await expect(pending).resolves.toEqual({identity:expect.objectContaining({cid:CID}),items:[{seq:9}],next_cursor:null});
+  // A late answer after the request ended leaves nothing on disk.
+  await store.answerRead(SESSION,read.id,{before:bound(),result:{content:[{type:'text',text:'{"count":0,"items":[],"next_cursor":null}'}]},after:bound()});
+  const {readdirSync}=await import('node:fs');
+  const {nativeParticipationRoot}=await import('../../src/native-participation.js');
+  const leftovers=(dir:string):string[]=>readdirSync(dir,{withFileTypes:true}).flatMap(e=>e.isDirectory()?leftovers(join(dir,e.name)):[e.name]);
+  expect(leftovers(nativeParticipationRoot()).filter(name=>/result|claimed|request/.test(name))).toEqual([]);
+  // Presentation text (a provider without json mode) is refused with the action, not parsed.
+  const contacts=store.correspondence('claude-session-identity');
+  const second=await claim();
+  await store.answerRead(SESSION,second.id,{before:bound(),result:textOnlyContacts,after:bound()});
+  await expect(contacts).rejects.toMatchObject({code:'capability_unavailable',message:expect.stringMatching(/did not return typed contacts/)});
+  const two=store.correspondence('claude-session-identity');
+  const third=await claim();
+  await store.answerRead(SESSION,third.id,{before:bound(),result:{content:[{type:'text',text:'{"contacts":[]}'},{type:'text',text:'extra'}]},after:bound()});
+  await expect(two).rejects.toMatchObject({code:'capability_unavailable'});
   expect(attachment.calls).toBe(0);
+});
+
+it('refuses a history page larger than the provider supports before asking the session',async()=>{
+  const store=await registry(daemon());
+  const {parseCurrentIdentity}=await import('../../src/native-participation.js');
+  await store.start('codex',SESSION,parseCurrentIdentity(bound()));
+  codexReads.calls.length=0;
+  await expect(store.correspondence('claude-session-identity',{peer_cid:'f'.repeat(64),limit:201})).rejects.toMatchObject({code:'invalid_request',message:expect.stringMatching(/at most 200/)});
+  expect(codexReads.calls).toEqual([]);
 });
 
 it('uses its own local-mode API client, which registers no external owner',async()=>{

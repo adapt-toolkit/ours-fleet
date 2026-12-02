@@ -205,15 +205,16 @@ export function registerNativeParticipationCommands(program: Command): void {
     }
     const row=registry.list().find(r=>r.harness==='claude'&&registry.participant(r.name)?.nativeId===session);
     if(!row||!grant){console.log('{}');return;}
-    // On-demand App reads (peer contacts/history): answers from the plugin, then any waiting requests.
-    if(Array.isArray(state.reads)){for(const answer of state.reads)registry.answerRead(session,answer.id,answer.value);console.log('{}');return;}
-    const reads=registry.pendingReads(session);
-    if(reads.length){console.log(JSON.stringify({reads}));return;}
+    // An answer to an on-demand App read (peer contacts/history) is a side call, not a pulse.
+    if(Array.isArray(state.reads)){for(const answer of state.reads)await registry.answerRead(session,answer.id,answer.value);console.log('{}');return;}
     if(typeof state.transcriptPath!=='string'||!['idle','busy','waiting'].includes(state.status)||typeof state.correlations!=='object'||!Array.isArray(state.finished))throw Error('Invalid Claude bridge state');
     const key=`${grant.rootCid}:${row.cid}:${grant.grant}`;
     const guard=()=>{if(registry.authorization()?.grant!==grant.grant||!registry.list().some(r=>r.cid===row.cid))throw Error('Native participation withdrawn');};
     const bridge=new NativeClaudeConversation(join(nativeParticipationRoot(),'native-conversations',createHash('sha256').update(key).digest('hex'),'bridge'),session,guard);
-    console.log(JSON.stringify(await bridge.pulse(state)));
+    const reply=await bridge.pulse(state);
+    // The normal pulse runs first; at most one waiting read is claimed (once) and handed over with it.
+    const read=(state as {canRead?:unknown}).canRead===true?registry.claimRead(session):undefined;
+    console.log(JSON.stringify(read?{...reply,read}:reply));
   });
   participation.command('serve-codex')
     .description('Discover native conversations on the authorized local Codex App Server and wake them on mail')

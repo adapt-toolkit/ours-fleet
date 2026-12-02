@@ -155,13 +155,16 @@ export async function readCodexIdentity(path: string, threadId: string): Promise
 }
 
 /** One read-only Ours tool call on the thread's own MCP connection, bracketed by current_identity readbacks. */
-export async function readCodexOursTool(path: string, threadId: string, tool: string, args: object): Promise<NativeToolRead> {
+export async function readCodexOursTool(path: string, threadId: string, tool: string, args: object,
+  expect: { name: string; cid: string }): Promise<NativeToolRead> {
   return withCodex(path, async request => {
     const call = async (name: string, value: object) => await request('mcpServer/tool/call', {
       threadId, server: 'ours', tool: name, arguments: value,
     }) as NativeToolResult;
     const text = (result: NativeToolResult) => result.content?.find(item => item.type === 'text')?.text;
     const before = text(await call('current_identity', {}));
+    // The read runs only while the thread is still bound to the participant's identity.
+    if (!before?.startsWith(`Bound to "${expect.name}" (${expect.cid})`)) return { before, result: { isError: true, content: [] } };
     const result = await call(tool, args);
     const after = text(await call('current_identity', {}));
     return { before, result, after };

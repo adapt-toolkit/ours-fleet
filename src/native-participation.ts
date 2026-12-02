@@ -1,5 +1,5 @@
 import { createHash, randomUUID } from 'node:crypto';
-import { mkdirSync, readFileSync, readdirSync, rmSync } from 'node:fs';
+import { mkdirSync, readFileSync, readdirSync, renameSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
 import type { OursClient } from '@ours.network/sdk';
 import type { HostProfile } from '@ours.network/mcp/dist/types/host-profile.d.ts';
@@ -165,64 +165,90 @@ export class NativeParticipation {
   async correspondence(name:string,request?:{peer_cid:string;limit?:number;before_seq?:number}):Promise<unknown>{
     const row=this.participant(name),grant=this.authorization();
     if(!row?.cid||!grant)throw new FleetError('role_not_found','Native participant is disconnected');
+    if(request?.limit!==undefined&&request.limit>200)
+      throw new FleetError('invalid_request','A native participant\'s history page holds at most 200 messages (its Ours list_history limit); request 200 or fewer.');
     const tool=request?'list_history':'list_contacts';
-    const args=request?{peer_cid:request.peer_cid,...(request.limit!==undefined?{limit:request.limit}:{}),...(request.before_seq!==undefined?{before_seq:request.before_seq}:{})}:{};
+    // format:'json' asks the provider for its machine-readable result; default responses are left untouched.
+    const args=request?{peer_cid:request.peer_cid,...(request.limit!==undefined?{limit:request.limit}:{}),...(request.before_seq!==undefined?{before_seq:request.before_seq}:{}),format:'json'}:{format:'json'};
     let read:NativeToolRead;
     if(row.harness==='codex'){
       if(!row.codexSocket)throw new FleetError('role_not_found','Native participant is disconnected');
       const {readCodexOursTool}=await import('./native-codex-wake.js');
-      read=await readCodexOursTool(row.codexSocket,row.nativeId,tool,args);
-    } else read=await this.claudeRead(row.nativeId,tool,args);
+      read=await readCodexOursTool(row.codexSocket,row.nativeId,tool,args,{name:row.name,cid:row.cid});
+    } else read=await this.claudeRead(row.nativeId,tool,args,{name:row.name,cid:row.cid});
     const same=(text?:string)=>{const seen=parseCurrentIdentity(text);return !!seen&&sameCid(seen.cid,row.cid!)&&seen.name===row.name;};
     if(!same(read.before)||!same(read.after)||this.authorization()?.grant!==grant.grant||!this.participant(name))
       throw new FleetError('conflict','The native session is no longer bound to this participant\'s Ours identity; nothing was read.');
-    const message=read.result.content?.find(item=>item.type==='text')?.text;
-    if(read.result.isError)throw new FleetError('rejected',`The session's Ours ${tool} failed: ${message??'no detail'}`);
-    const data=read.result.structuredContent as {contacts?:unknown;items?:unknown;next_cursor?:unknown}|undefined;
-    const identity={name,cid:row.cid,generation:row.grant};
-    if(!request){
-      if(!Array.isArray(data?.contacts))throw new FleetError('capability_unavailable','This session\'s Ours MCP returns contacts as text only. Peer contacts need the Ours MCP release with typed list_contacts; update the Ours integration, then restart the session.');
-      return {identity,contacts:data.contacts};
+    const blocks=read.result.content??[];
+    const update='Update the Ours integration in that session to the release whose '+tool+' supports format:"json", then restart or reload the session.';
+    if(read.result.isError)throw new FleetError('rejected',`The session's Ours ${tool} failed: ${blocks.find(item=>item.type==='text')?.text??'no detail'}. ${update}`);
+    // Codex passes structuredContent through. Claude's plugin API carries only content, so there the single
+    // JSON text block the provider writes in json mode is the result.
+    let data:unknown=read.result.structuredContent;
+    if(row.harness==='claude'){
+      if(blocks.length!==1||blocks[0].type!=='text'||typeof blocks[0].text!=='string')data=undefined;
+      else try{data=JSON.parse(blocks[0].text);}catch{data=undefined;}
     }
-    if(!Array.isArray(data?.items))throw new FleetError('capability_unavailable','This session\'s Ours MCP did not return typed history items; update the Ours integration, then restart the session.');
-    return {identity,items:data.items,next_cursor:data.next_cursor??null};
+    const identity={name,cid:row.cid,generation:row.grant};
+    const value=data as {contacts?:unknown;count?:unknown;items?:unknown;next_cursor?:unknown}|undefined;
+    if(!request){
+      const contacts=value?.contacts;
+      if(!Array.isArray(contacts)||!contacts.every(c=>!!c&&typeof c==='object'&&typeof (c as {name?:unknown}).name==='string'&&typeof (c as {container_id?:unknown}).container_id==='string'))
+        throw new FleetError('capability_unavailable',`The session's Ours list_contacts did not return typed contacts. ${update}`);
+      return {identity,contacts:contacts.map(c=>({name:(c as {name:string}).name,container_id:(c as {container_id:string}).container_id}))};
+    }
+    if(typeof value?.count!=='number'||!Array.isArray(value.items)||!(value.next_cursor===null||typeof value.next_cursor==='number'))
+      throw new FleetError('capability_unavailable',`The session's Ours list_history did not return typed history. ${update}`);
+    return {identity,items:value.items,next_cursor:value.next_cursor};
   }
 
   private readsDirectory(session:string){return `${this.sessionPath('claude',session)}.reads`;}
 
-  /** A bounded on-demand request to the Claude plugin, answered on its next pulse; never repeated. */
-  private async claudeRead(session:string,tool:string,args:object):Promise<NativeToolRead>{
+  /** A bounded on-demand request to the Claude plugin, answered once off its pulse; never repeated. */
+  private async claudeRead(session:string,tool:string,args:object,expect:{name:string;cid:string}):Promise<NativeToolRead>{
     const directory=this.readsDirectory(session),id=randomUUID();
     mkdirSync(directory,{recursive:true,mode:0o700});
-    const request=join(directory,`${id}.request.json`),answer=join(directory,`${id}.result.json`);
-    atomicPrivateWrite(request,{tool,arguments:args});
+    const request=join(directory,`${id}.request.json`),claimed=join(directory,`${id}.claimed.json`),answer=join(directory,`${id}.result.json`);
+    atomicPrivateWrite(request,{tool,arguments:args,expect});
     try{
       for(const deadline=Date.now()+claudeReadTimeoutMs;Date.now()<deadline;){
         const result=read<NativeToolRead>(answer);
         if(result)return result;
         await new Promise(resolve=>setTimeout(resolve,200));
       }
-      throw new FleetError('timeout',`The Claude session did not answer within ${claudeReadTimeoutMs/1000} s. Its ours-fleet-native plugin may be stopped; check the terminal. Fleet did not retry.`);
+      throw new FleetError('timeout',`The Claude session did not answer within ${claudeReadTimeoutMs/1000} s. Its ours-fleet-native plugin may be stopped or busy; check the terminal. Fleet did not retry.`);
     } finally {
-      rmSync(request,{force:true});rmSync(answer,{force:true});
+      // Under the request's lock, so a late answer can never land after this cleanup.
+      await withFileLock(join(directory,`${id}.lock`),()=>{for(const path of [request,claimed,answer])rmSync(path,{force:true});});
     }
   }
 
-  /** Requests waiting for the Claude plugin (claude-bridge hands them over on a pulse). */
-  pendingReads(session:string):Array<{id:string;tool:string;arguments:object}>{
-    try{
-      return readdirSync(this.readsDirectory(session)).flatMap(file=>{
-        const match=/^([0-9a-f-]{36})[.]request[.]json$/.exec(file);
-        const value=match&&!read(join(this.readsDirectory(session),`${match[1]}.result.json`))?read<{tool:string;arguments:object}>(join(this.readsDirectory(session),file)):undefined;
-        return match&&value&&['list_contacts','list_history'].includes(value.tool)?[{id:match[1],...value}]:[];
-      });
-    }catch(error){if((error as NodeJS.ErrnoException).code==='ENOENT')return [];throw error;}
+  /**
+   * Claims at most one waiting request for the Claude plugin. The claim is an atomic rename, so each request
+   * is handed out exactly once; the App's deadline governs how long it waits for the answer.
+   */
+  claimRead(session:string):{id:string;tool:string;arguments:object;expect:{name:string;cid:string}}|undefined{
+    const directory=this.readsDirectory(session);
+    let files:string[];
+    try{files=readdirSync(directory);}catch(error){if((error as NodeJS.ErrnoException).code==='ENOENT')return undefined;throw error;}
+    for(const file of files){
+      const match=/^([0-9a-f-]{36})[.]request[.]json$/.exec(file);
+      if(!match)continue;
+      const claimed=join(directory,`${match[1]}.claimed.json`);
+      try{renameSync(join(directory,file),claimed);}catch(error){if((error as NodeJS.ErrnoException).code==='ENOENT')continue;throw error;}
+      const value=read<{tool:string;arguments:object;expect:{name:string;cid:string}}>(claimed);
+      if(value&&['list_contacts','list_history'].includes(value.tool))return {id:match[1],...value};
+    }
+    return undefined;
   }
 
-  answerRead(session:string,id:string,value:NativeToolRead):void{
+  /** Stores the plugin's answer only while the App still waits for it (the claim exists), under the request's lock. */
+  async answerRead(session:string,id:string,value:NativeToolRead):Promise<void>{
     if(!/^[0-9a-f-]{36}$/.test(id))return;
     const directory=this.readsDirectory(session);
-    if(read(join(directory,`${id}.request.json`)))atomicPrivateWrite(join(directory,`${id}.result.json`),value);
+    await withFileLock(join(directory,`${id}.lock`),()=>{
+      if(read(join(directory,`${id}.claimed.json`)))atomicPrivateWrite(join(directory,`${id}.result.json`),value);
+    });
   }
 
   setMetadata(harness:NativeHarness,session:string,metadata:{title?:string;cwd?:string}):void {

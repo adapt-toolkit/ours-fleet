@@ -41,14 +41,28 @@ it('reads the identity through the session\'s own MCP only when the bridge asks,
   expect(p.logs).toEqual([]);
 });
 
-it('answers an App read on the session\'s own MCP with current_identity around it, then returns to idle observation',async()=>{
-  const replies:any[]=[{reads:[{id:'11111111-1111-4111-8111-111111111111',tool:'list_contacts',arguments:{}},{id:'x',tool:'send_message',arguments:{}}]},{},{}];
-  const calls:string[]=[];
-  const p=await plugin(async()=>({exitCode:0,stdout:JSON.stringify(replies.shift()??{})}),async(_server:string,tool:string)=>{calls.push(tool);return {content:[{type:'text',text:tool}],isError:false};});
+const BOUND=`Bound to "claude-session-identity" (${'D'.repeat(64)}) \u2014 role "x" under root "human".`;
+const READ={id:'11111111-1111-4111-8111-111111111111',tool:'list_contacts',arguments:{format:'json'},expect:{name:'claude-session-identity',cid:'D'.repeat(64)}};
+it('answers one App read off the pulse, on the session\'s own MCP, with current_identity checked first and after',async()=>{
+  const replies:any[]=[{read:READ},{read:{...READ,id:'22222222-2222-4222-8222-222222222222'}},{},{}];
+  const calls:string[]=[];let release!:()=>void;const gate=new Promise<void>(r=>{release=r;});
+  const p=await plugin(async()=>({exitCode:0,stdout:JSON.stringify(replies.shift()??{})}),async(_server:string,tool:string)=>{calls.push(tool);if(tool==='list_contacts')await gate;return {content:[{type:'text',text:tool==='current_identity'?BOUND:'{"contacts":[]}'}],isError:false};});
   await p.tick();
+  // The pulse is not held by a slow read, and it advertises that it cannot take another one.
+  await p.tick();
+  expect(JSON.parse(p.$.process.run.mock.calls[1][1].stdin).canRead).toBe(false);
+  release();await new Promise(r=>setTimeout(r,10));
   expect(calls).toEqual(['current_identity','list_contacts','current_identity']);
-  const sent=JSON.parse(p.$.process.run.mock.calls[1][1].stdin);
-  expect(sent.reads).toEqual([{id:'11111111-1111-4111-8111-111111111111',value:{before:'current_identity',result:{isError:false,content:[{type:'text',text:'list_contacts'}]},after:'current_identity'}}]);
-  await p.tick();
+  const answer=p.$.process.run.mock.calls.map((c:any)=>JSON.parse(c[1].stdin)).find((x:any)=>x.reads);
+  expect(answer.reads).toEqual([{id:READ.id,value:{before:BOUND,result:{isError:false,content:[{type:'text',text:'{"contacts":[]}'}]},after:BOUND}}]);
   expect(p.logs).toEqual([]);
+});
+
+it('does not run the read when current_identity no longer shows the participant',async()=>{
+  const replies:any[]=[{read:READ},{}];const calls:string[]=[];
+  const p=await plugin(async()=>({exitCode:0,stdout:JSON.stringify(replies.shift()??{})}),async(_server:string,tool:string)=>{calls.push(tool);return {content:[{type:'text',text:'No identity bound to this session. Call choose_identity (or create_identity) first.'}]};});
+  await p.tick();await new Promise(r=>setTimeout(r,10));
+  expect(calls).toEqual(['current_identity']);
+  const answer=p.$.process.run.mock.calls.map((c:any)=>JSON.parse(c[1].stdin)).find((x:any)=>x.reads);
+  expect(answer.reads[0].value.result).toEqual({isError:true,content:[]});
 });

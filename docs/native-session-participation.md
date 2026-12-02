@@ -144,9 +144,14 @@ native conversation; it is not sent as Ours peer mail. Peer contacts and peer
 history are read on demand, when the App asks, through the session's own Ours
 MCP connection (`list_contacts`, `list_history`, with `current_identity` checked
 before and after): Codex through the App Server, Claude through the
-`ours-fleet-native` plugin on its next pulse (15 s limit, never repeated). Fleet
-never opens or rebinds the session's attachment. Only typed results are used; a
-session whose Ours MCP returns text only is reported as unavailable. Tool
+`ours-fleet-native` plugin, off its pulse, one read at a time (15 s limit,
+never repeated). The read runs only while `current_identity` shows the
+participant's identity. Fleet never opens or rebinds the session's attachment.
+Both reads ask for the provider's machine-readable result (`format: "json"`):
+Codex returns it as structured content, Claude's plugin API as the single JSON
+text block. Anything else, including an Ours integration without json mode, is
+reported as unavailable with the update action. A native history page holds at
+most 200 messages. Native peer views are read-only. Tool
 approvals and interruption remain in the native client.
 
 Codex uses its native input queue and reads history with `thread/read`
