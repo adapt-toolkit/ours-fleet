@@ -5,8 +5,8 @@ import { join, resolve } from 'node:path';
 import { homedir } from 'node:os';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { Command, InvalidArgumentError } from 'commander';
-import { inspectCodexThread, listLoadedCodexThreads, validateCodexSocket, verifyCodexBinding, wakeCodexThread } from './native-codex-wake.js';
-import { NativeParticipation, nativeHostProfile, nativeParticipationRoot, wakePrompt, type NativeHarness } from './native-participation.js';
+import { inspectCodexThread, listLoadedCodexThreads, readCodexIdentity, validateCodexSocket, verifyCodexBinding, wakeCodexThread } from './native-codex-wake.js';
+import { NativeParticipation, nativeHostProfile, nativeParticipationRoot, parseCurrentIdentity, wakePrompt, type NativeHarness } from './native-participation.js';
 
 function harness(value: string): NativeHarness {
   if (value === 'claude' || value === 'codex') return value;
@@ -65,7 +65,7 @@ async function serveCodex(store: NativeParticipation): Promise<void> {
       break;
     }
     for (const [id,worker] of workers) if(!ids.includes(id))worker.controller.abort();
-    for (const id of settled) if (!ids.includes(id)) settled.delete(id);
+    for (const id of settled) if (!ids.includes(id)) { settled.delete(id); store.clearRefusal('codex', id); }
     for (const id of ids) {
       if (workers.has(id) || settled.has(id)) continue;
       const controller=new AbortController();
@@ -81,17 +81,41 @@ async function serveCodex(store: NativeParticipation): Promise<void> {
   if (failure) throw failure;
 }
 
+/**
+ * Claude joins through the ours-fleet-native plugin, which reads the session's own identity with
+ * current_identity over the session's live MCP connection. The hook only waits for that join.
+ */
+async function claudeJoined(store: NativeParticipation, session: string, grant: string, signal?: AbortSignal): Promise<boolean> {
+  for (let waited = 0; !signal?.aborted && store.authorization()?.grant === grant; waited++) {
+    if (store.joined('claude', session)) return true;
+    const refusal = store.takeRefusal('claude', session);
+    if (refusal) { console.error(refusal); process.exitCode = 1; return false; }
+    if (store.refused('claude', session)) return false;
+    if (waited === 60) {
+      console.error(`Native participation: Claude session ${session} has not joined. Its identity is read by the ours-fleet-native plugin; `
+        + 'install it with `claude plugin install ours-fleet-native --marketplace <ours-fleet package>/contrib --scope user`, then restart or resume this session.');
+      process.exitCode = 1;
+      return false;
+    }
+    await sleep(1000);
+  }
+  return false;
+}
+
 async function watch(store: NativeParticipation, host: NativeHarness, session: string, signal?:AbortSignal): Promise<void> {
   const grant = store.authorization();
   if (!grant) return;
   await store.watch(host, session, async () => {
     const socket = grant.codexSocket;
-    if (host === 'codex' && (!socket || await inspectCodexThread(socket, session) === 'absent')) return;
     let binding: { cid: string; name: string } | undefined;
-    if (!await store.start(host, session, host === 'codex' && socket ? async (cid, name) => {
-      binding = { cid, name };
-      return verifyCodexBinding(socket, session, cid, name);
-    } : undefined)) return;
+    if (host === 'codex') {
+      if (!socket || await inspectCodexThread(socket, session) === 'absent') return;
+      // The thread's own live Ours integration reports its identity; Fleet never opens the attachment.
+      const { text, error } = await readCodexIdentity(socket, session);
+      const observed = parseCurrentIdentity(text);
+      if (!await store.start(host, session, observed, observed ? undefined : error ?? text)) return;
+      binding = observed;
+    } else if (!await claudeJoined(store, session, grant.grant, signal)) return;
     while (!signal?.aborted && store.authorization()?.grant === grant.grant) {
       try {
         // The thread was unloaded: the conversation ended, so Fleet leaves it.
@@ -111,15 +135,16 @@ async function watch(store: NativeParticipation, host: NativeHarness, session: s
       } catch (error) {
         if(signal?.aborted)break;
         // The first failure is terminal for this watcher: no retry, and Fleet leaves the session.
-        console.error(`Native participation stopped for ${host} session ${session}: ${(error as Error).message}. `
-          + 'Fleet left this session; resolve the cause, then '
-          + (host === 'claude' ? 'start the next Claude turn or session to rejoin.' : 'reload the Codex thread to rejoin.'));
+        store.recordRefusal(host, session, `Native participation stopped for ${host} session ${session}: ${(error as Error).message}. `
+          + 'Fleet left this session and does not retry; resolve the cause, then '
+          + (host === 'claude' ? 'restart or resume this Claude session to rejoin.' : 'reload the Codex thread to rejoin.'));
+        console.error(store.takeRefusal(host, session));
         if (host === 'claude') process.exitCode = 1;
         break;
       }
       await sleep(1000);
     }
-    await store.leave(host, session, false);
+    await store.leave(host, session, false, grant.grant);
   });
 }
 
@@ -171,9 +196,15 @@ export function registerNativeParticipationCommands(program: Command): void {
   participation.command('claude-bridge',{hidden:true}).argument('<session-id>','native session UUID',nativeId).action(async(session:string)=>{
     let input='';for await(const chunk of process.stdin){input+=chunk;if(input.length>1024*1024)throw Error('Claude bridge payload too large');}
     const registry=await store(),grant=registry.authorization();
+    const state=JSON.parse(input) as ClaudePulse&{identity?:{text?:string;error?:string}};
+    if(grant&&!registry.joined('claude',session)&&!registry.refused('claude',session)){
+      // Join with the identity the plugin read through this session's own MCP connection (current_identity).
+      if(!state.identity){console.log(JSON.stringify({identity:'required'}));return;}
+      const observed=parseCurrentIdentity(state.identity.text);
+      await registry.start('claude',session,observed,observed?undefined:state.identity.error??state.identity.text);
+    }
     const row=registry.list().find(r=>r.harness==='claude'&&registry.participant(r.name)?.nativeId===session);
     if(!row||!grant){console.log('{}');return;}
-    const state=JSON.parse(input) as ClaudePulse;
     if(typeof state.transcriptPath!=='string'||!['idle','busy','waiting'].includes(state.status)||typeof state.correlations!=='object'||!Array.isArray(state.finished))throw Error('Invalid Claude bridge state');
     const key=`${grant.rootCid}:${row.cid}:${grant.grant}`;
     const guard=()=>{if(registry.authorization()?.grant!==grant.grant||!registry.list().some(r=>r.cid===row.cid))throw Error('Native participation withdrawn');};

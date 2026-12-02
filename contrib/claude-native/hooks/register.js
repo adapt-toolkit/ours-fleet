@@ -5,6 +5,23 @@ let activeTurn = null;
 const correlations = {};
 const finished = [];
 
+// The Ours plugin's server, or a directly configured "ours" server.
+const OURS_SERVERS = ['plugin:ours.network:ours', 'ours'];
+
+async function currentIdentity($) {
+  let error = 'no connected Ours MCP server in this session';
+  for (const server of OURS_SERVERS) {
+    try {
+      const result = await $.mcp.call(server, 'current_identity', {});
+      const text = result?.content?.find(item => item.type === 'text')?.text;
+      return result?.isError ? { error: text ?? 'current_identity failed' } : { text };
+    } catch (failure) {
+      if (!/no connected MCP/.test(String(failure?.message ?? failure))) return { error: String(failure?.message ?? failure) };
+    }
+  }
+  return { error };
+}
+
 async function pulse($) {
   if (polling) return;
   polling = true;
@@ -13,11 +30,18 @@ async function pulse($) {
     const info = await $.session.info();
     const tail = await $.session.messages({ last: 1 });
     if (!Array.isArray(tail)) return;
-    const response = await $.process.run(['ours-fleet', 'participation', 'claude-bridge', id], {
-      stdin: JSON.stringify({ transcriptPath: info.transcriptPath, lastMessageId: tail.at(-1)?.uuid ?? null, status: info.state?.status ?? 'busy', correlations, finished, ready: info.state?.status === 'idle' && submitting === null && active === null }),
-      timeoutMs: 5000,
+    const state = { transcriptPath: info.transcriptPath, lastMessageId: tail.at(-1)?.uuid ?? null, status: info.state?.status ?? 'busy', correlations, finished, ready: info.state?.status === 'idle' && submitting === null && active === null };
+    const bridge = extra => $.process.run(['ours-fleet', 'participation', 'claude-bridge', id], {
+      stdin: JSON.stringify({ ...state, ...extra }), timeoutMs: 10000,
     });
+    let response = await bridge({});
     if (response.exitCode !== 0) return;
+    if (JSON.parse(response.stdout).identity === 'required') {
+      // Fleet joins only the identity this session already uses: read it through the session's own
+      // Ours MCP connection with the read-only current_identity tool. Fleet decides once; no retry.
+      response = await bridge({ identity: await currentIdentity($) });
+      if (response.exitCode !== 0) return;
+    }
     const command = JSON.parse(response.stdout).command;
     if (!command || submitting !== null || active !== null) return;
     submitting = command.clientId;

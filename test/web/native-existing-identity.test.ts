@@ -3,70 +3,127 @@ import {mkdtempSync,rmSync} from 'node:fs';
 import {join} from 'node:path';
 import {tmpdir} from 'node:os';
 
-// Synthetic only: a private Fleet home and a fake attachment client. No daemon or native client is reached.
-const ROOT='a'.repeat(64),SESSION='6c28988d-2921-436b-904d-a6213861bae4';
+// Synthetic only: a private Fleet home and a fake daemon client. No daemon, attachment or native client is reached.
+// Any use of the native attachment module would be counted here; Fleet must never load it.
+const attachment=vi.hoisted(()=>({calls:0}));
+vi.mock('@ours.network/mcp/dist/native-session.js',()=>({
+  nativeClientFor:async()=>{attachment.calls++;throw Error('native attachment opened');},
+  nativeClientForAtRoot:async()=>{attachment.calls++;throw Error('native attachment opened');},
+  endNativeSession:async()=>{attachment.calls++;},
+}));
+
+const ROOT='A'.repeat(64),OTHER_ROOT='B'.repeat(64),CID='D'.repeat(64),SESSION='6c28988d-2921-436b-904d-a6213861bae4';
 const profile={endpoint:'ws://127.0.0.1:1',expectedInstanceId:'88888888-8888-4888-8888-888888888888',credentialPath:'/nonexistent'} as any;
+const bound=(name='claude-session-identity',cid=CID,root='human')=>`Bound to "${name}" (${cid}) — role "${name}" under root "${root}".
+TEMPORARY identity owned by this session — session-scoped local lifetime: closed (best-effort remove-me to each contact, then full local deletion) on close_temporary_identity or an authoritative owner release. Native MCP/stdio exit alone retains it for resume.`;
 let home:string;
-beforeEach(()=>{home=mkdtempSync(join(tmpdir(),'native-existing-'));vi.stubEnv('OURS_FLEET_HOME',join(home,'fleet'));});
+beforeEach(()=>{home=mkdtempSync(join(tmpdir(),'native-existing-'));vi.stubEnv('OURS_FLEET_HOME',join(home,'fleet'));attachment.calls=0;});
 afterEach(()=>{vi.unstubAllEnvs();vi.restoreAllMocks();rmSync(home,{recursive:true,force:true});});
 
-function attachment(bound?:{cid:string;name:string;temporary:boolean;rootCid:string}){
-  const calls={created:[] as string[],closed:[] as string[]};
-  const connect=async()=>({
-    currentIdentity:async()=>{if(!bound)throw Object.assign(Error('unbound'),{code:'NOT_BOUND'});return bound;},
-    listIdentities:async()=>[{kind:'root',cid:ROOT,name:'root'}],
-    createTemporaryIdentity:async({name}:{name:string})=>{calls.created.push(name);bound={cid:'c'.repeat(64),name,temporary:true,rootCid:ROOT};return {info:bound};},
-    closeTemporaryIdentityOp:async({name}:{name:string})=>{calls.closed.push(name);},
-    readNotificationPage:async()=>({cursor:0,events:[]}),
+function daemon(tree:unknown[]=[{name:'human',cid:ROOT,kind:'root',temp:null,session:null},{name:'claude-session-identity',cid:CID,kind:'role',temp:{state:'other-live',ownerPid:7},session:null}]){
+  const calls={connects:0,creator:[] as string[],pages:[] as Array<number|'tip'|undefined>};
+  let events:Array<{event:string}>=[],cursor=40;
+  const creator=(name:string)=>async()=>{calls.creator.push(name);throw Error(`${name} must never be called`);};
+  const connect=async()=>{calls.connects++;return {
+    listIdentities:async()=>tree,
+    readNotificationPage:async(_name:string,{since}:{since?:number|'tip'})=>{calls.pages.push(since);const page={cursor,events};events=[];return page;},
     close:async()=>{},
-  }) as any;
-  const visibility={added:[] as string[],removed:[] as string[],add:async(n:string)=>{visibility.added.push(n);},remove:async(n:string)=>{visibility.removed.push(n);}};
-  return {calls,connect,visibility};
+    currentIdentity:creator('currentIdentity'),createTemporaryIdentity:creator('createTemporaryIdentity'),
+    closeTemporaryIdentityOp:creator('closeTemporaryIdentityOp'),chooseIdentity:creator('chooseIdentity'),
+    ensureSessionIdentity:creator('ensureSessionIdentity'),releaseLease:creator('releaseLease'),
+  } as any;};
+  return {calls,connect,mail(){events=[{event:'message_received'}];cursor+=10;}};
 }
-async function registry(a:ReturnType<typeof attachment>){
+async function registry(d:ReturnType<typeof daemon>){
   const {NativeParticipation}=await import('../../src/native-participation.js');
-  const store=new NativeParticipation(profile,undefined,a.connect,a.visibility as any);
-  await store.authorize(ROOT);
+  const store=new NativeParticipation(profile,undefined,d.connect);
+  await store.authorize(ROOT,'/nonexistent/app-server-control.sock');
   return store;
 }
+const errors=()=>{const lines:string[]=[];vi.spyOn(console,'error').mockImplementation((line:string)=>{lines.push(line);});return lines;};
 
-it('joins an identity the session is already bound to, keeps its CID, and never creates or closes it',async()=>{
-  const existing={cid:'d'.repeat(64),name:'claude-session-identity',temporary:true,rootCid:ROOT};
-  const a=attachment(existing);const store=await registry(a);
-  expect(await store.start('claude',SESSION)).toBe(true);
-  expect(store.list()).toEqual([expect.objectContaining({harness:'claude',cid:existing.cid,name:existing.name})]);
-  expect(a.calls.created).toEqual([]);
-  // A later lifecycle event finds the same row.
-  expect(await store.start('claude',SESSION)).toBe(true);
-  // Leaving (SessionEnd) and disabling only remove Fleet's state: the CID stays with the native session.
+it('reads the identity format current_identity reports through the live session',async()=>{
+  const {parseCurrentIdentity}=await import('../../src/native-participation.js');
+  expect(parseCurrentIdentity(bound())).toEqual({name:'claude-session-identity',cid:CID,temporary:true,rootName:'human'});
+  expect(parseCurrentIdentity(`Bound to "human" (${ROOT}) — the ROOT identity of this host.`)).toEqual({name:'human',cid:ROOT,temporary:false});
+  expect(parseCurrentIdentity('No identity bound to this session. Call choose_identity (or create_identity) first.')).toBeUndefined();
+  expect(parseCurrentIdentity(undefined)).toBeUndefined();
+});
+
+it('joins the identity the live session already uses, wakes on new mail only, and leaves without touching the identity',async()=>{
+  const d=daemon();const store=await registry(d);
+  const {parseCurrentIdentity}=await import('../../src/native-participation.js');
+  expect(await store.start('claude',SESSION,parseCurrentIdentity(bound()))).toBe(true);
+  expect(store.list()).toEqual([expect.objectContaining({harness:'claude',cid:CID,name:'claude-session-identity'})]);
+  // The join starts at the inbox tip: earlier mail does not start a turn, and nothing is read or marked read.
+  expect(d.calls.pages).toEqual(['tip']);
+  const wake=vi.fn(async()=>true);
+  expect(await store.poll('claude',SESSION,wake)).toBe('wait');
+  expect(wake).not.toHaveBeenCalled();
+  d.mail();
+  expect(await store.poll('claude',SESSION,wake)).toBe('wake');
+  expect(wake).toHaveBeenCalledTimes(1);
+  expect(d.calls.pages).toEqual(['tip',40,40]);
+  // SessionEnd, explicit leave and disable only remove Fleet's state.
   await store.leave('claude',SESSION,false);
   expect(store.list()).toEqual([]);
-  expect(a.calls.closed).toEqual([]);expect(a.visibility.removed).toEqual([]);
-  expect(await store.start('claude',SESSION)).toBe(true);
+  expect(await store.start('claude',SESSION,parseCurrentIdentity(bound()))).toBe(true);
+  await store.leave('claude',SESSION);
   await store.disable();
-  expect(a.calls.closed).toEqual([]);
+  expect(d.calls.creator).toEqual([]);
+  expect(attachment.calls).toBe(0);
 });
 
-it('still creates and later closes its own identity for an unbound session (the original path)',async()=>{
-  const a=attachment();const store=await registry(a);
-  expect(await store.start('claude',SESSION)).toBe(true);
-  expect(a.calls.created).toHaveLength(1);
-  await store.leave('claude',SESSION,false);
-  expect(a.calls.closed).toEqual(a.calls.created);
+it('refuses an unbound session once, with the next step, never creating an identity or retrying',async()=>{
+  const lines=errors();const d=daemon();const store=await registry(d);
+  expect(await store.start('codex',SESSION,undefined,'No identity bound to this session. Call choose_identity (or create_identity) first.')).toBe(false);
+  expect(lines).toHaveLength(1);
+  expect(lines[0]).toMatch(/has no Ours identity bound in its own Ours integration \(No identity bound to this session\. Call choose_identity \(or create_identity\) first\.\).*never creates one\. In that terminal, bind one with the session's own Ours tool create_temporary_identity.*reload this Codex thread/);
+  // Not tried again for this session, and nothing reaches the daemon or the attachment.
+  const {parseCurrentIdentity}=await import('../../src/native-participation.js');
+  expect(await store.start('codex',SESSION,parseCurrentIdentity(bound()))).toBe(false);
+  expect(lines).toHaveLength(1);
+  expect(d.calls.connects).toBe(0);expect(d.calls.creator).toEqual([]);expect(attachment.calls).toBe(0);
+  // The session ending clears the refusal; a new session decides again.
+  await store.leave('codex',SESSION,false);
+  expect(store.refused('codex',SESSION)).toBe(false);
 });
 
-it('refuses, with an actionable message and no retry, an identity that is not a temporary identity under this root or that changed',async()=>{
-  const errors:string[]=[];vi.spyOn(console,'error').mockImplementation((line:string)=>{errors.push(line);});
-  const durable={cid:'d'.repeat(64),name:'someone',temporary:false,rootCid:ROOT};
-  const a=attachment(durable);const store=await registry(a);
-  expect(await store.start('claude',SESSION)).toBe(false);
-  expect(errors.at(-1)).toMatch(/not a temporary identity under this workspace's Human root/);
-  expect(a.calls.created).toEqual([]);expect(store.list()).toEqual([]);
-  // Joined, then the session's attachment moves to another identity: refused, with the next step.
-  const moving={cid:'d'.repeat(64),name:'claude-session-identity',temporary:true,rootCid:ROOT};
-  const b=attachment(moving);const other=await registry(b);
-  expect(await other.start('claude',SESSION)).toBe(true);
-  moving.cid='e'.repeat(64);
-  expect(await other.start('claude',SESSION)).toBe(false);
-  expect(errors.at(-1)).toMatch(/different Ours identity; leave it in Fleet and rejoin/);
+it('Claude refusals are kept for the hook to show once',async()=>{
+  const lines=errors();const store=await registry(daemon());
+  expect(await store.start('claude',SESSION,undefined)).toBe(false);
+  expect(lines).toEqual([]);
+  expect(store.takeRefusal('claude',SESSION)).toMatch(/restart or resume this Claude session/);
+  expect(store.takeRefusal('claude',SESSION)).toBeUndefined();
+  expect(store.refused('claude',SESSION)).toBe(true);
+});
+
+it.each([
+  ['a durable identity',`Bound to "someone" (${CID}) — role "someone" under root "human".`,undefined,/not a temporary identity under a Human root/],
+  ['the Human root itself',`Bound to "human" (${ROOT}) — the ROOT identity of this host.`,undefined,/not a temporary identity under a Human root/],
+  ['a temporary identity under another root',bound('claude-session-identity',CID,'other'),[{name:'other',cid:OTHER_ROOT,kind:'root',temp:null,session:null},{name:'human',cid:ROOT,kind:'root',temp:null,session:null},{name:'claude-session-identity',cid:CID,kind:'role',temp:{state:'other-live',ownerPid:7},session:null}],/not a temporary identity under the Human root this participation was enabled for/],
+  ['a name whose CID the daemon does not confirm',bound('claude-session-identity','E'.repeat(64)),undefined,/not a temporary identity under the Human root this participation was enabled for/],
+])('refuses %s without joining it',async(_label,text,tree,message)=>{
+  const lines=errors();const d=daemon(tree as unknown[]|undefined);const store=await registry(d);
+  const {parseCurrentIdentity}=await import('../../src/native-participation.js');
+  expect(await store.start('codex',SESSION,parseCurrentIdentity(text))).toBe(false);
+  expect(lines.at(-1)).toMatch(message);
+  expect(store.list()).toEqual([]);expect(d.calls.creator).toEqual([]);expect(attachment.calls).toBe(0);
+});
+
+it('refuses a session whose identity changed after joining',async()=>{
+  const lines=errors();const d=daemon([{name:'human',cid:ROOT,kind:'root',temp:null,session:null},{name:'claude-session-identity',cid:CID,kind:'role',temp:{state:'other-live',ownerPid:7},session:null},{name:'next',cid:'E'.repeat(64),kind:'role',temp:{state:'other-live',ownerPid:7},session:null}]);
+  const store=await registry(d);
+  const {parseCurrentIdentity}=await import('../../src/native-participation.js');
+  expect(await store.start('codex',SESSION,parseCurrentIdentity(bound()))).toBe(true);
+  expect(await store.start('codex',SESSION,parseCurrentIdentity(bound('next','E'.repeat(64))))).toBe(false);
+  expect(lines.at(-1)).toMatch(/now bound to a different Ours identity.*participation leave codex/);
+});
+
+it('does not open the native attachment to read peer correspondence',async()=>{
+  const d=daemon();const store=await registry(d);
+  const {parseCurrentIdentity}=await import('../../src/native-participation.js');
+  await store.start('claude',SESSION,parseCurrentIdentity(bound()));
+  await expect(store.correspondence('claude-session-identity')).rejects.toMatchObject({code:'capability_unavailable'});
+  expect(attachment.calls).toBe(0);
 });

@@ -2,9 +2,17 @@
 
 This experiment enrolls ordinary interactive Claude Code and Codex
 conversations in Ours. The terminal stays open with its context, input,
-interrupt controls and approval settings. Fleet gives an enrolled conversation
-a temporary CID under the explicitly authorized Human root. Peers use normal
-Ours contacts and message APIs to address that CID.
+interrupt controls and approval settings. An enrolled conversation keeps the
+temporary identity its own Ours integration is bound to, under the explicitly
+authorized Human root; Fleet reads it with the session's read-only
+`current_identity` tool and never creates, binds or closes an identity. Peers use
+normal Ours contacts and message APIs to address that CID.
+
+A session with no bound identity is refused once with this action: in that
+terminal, bind one with the session's own Ours tool `create_temporary_identity`
+under the Human root, then restart or resume the Claude session (or reload the
+Codex thread). A durable identity, the Human root itself, or an identity under
+another root is refused the same way.
 
 ## One-time setup
 
@@ -98,22 +106,20 @@ session owner and the harness's normal permission policy.
 Withdraw one connected session by running
 `ours-fleet participation leave claude <session-uuid>` or
 `ours-fleet participation leave codex <thread-uuid>`. Alternatively,
-`ours-fleet participation disable` revokes the grant and closes the experiment's
-registered identities. A session whose native attachment was already bound to a
-temporary identity under the same Human root joins with that identity and CID;
-Fleet never closes it, and leaving only removes Fleet's participation state.
-Any other existing binding is refused with a message naming the next step.
+`ours-fleet participation disable` revokes the grant and withdraws its sessions.
+Leaving only removes Fleet's participation state: the identity, its CID and its
+inbox stay with the native session. Claude's `SessionEnd` and Codex thread
+unload trigger teardown for a conversation. The terminal can keep running
+after either command.
 
-A watcher, wake or discovery failure is reported once with the action to take
-and ends that operation. Fleet does not retry it or restart the watcher; a new
-Claude turn or session, a reloaded Codex thread, or a new `serve-codex` run
-starts again. The terminal can keep running after either command.
-Claude's `SessionEnd` and Codex thread unload trigger teardown for a conversation.
+A refusal, or a watcher, wake or discovery failure, is reported once with the
+action to take and ends that operation. Fleet does not retry it or restart the
+watcher; restarting or resuming the Claude session, reloading the Codex thread,
+or a new `serve-codex` run starts again.
 
-The experiment runs entirely in Fleet against the existing Ours APIs. The
-opt-in specifies the Human root and the original terminal retains control. Following a hard process failure, a stale entry
-drops out of the participant list and explicit withdrawal can retry removal of
-its temporary identity.
+Wake reads the identity's notification page with Fleet's own API-authenticated
+daemon client, from the inbox tip at joining. Mail stays unread; only mail that
+arrives after joining starts a turn.
 
 ## Local verification
 
@@ -134,9 +140,11 @@ withdrawal. They need permission to bind localhost and Unix sockets.
 
 The main chat in the existing App projects the native terminal's user and
 assistant text. Input from the authenticated workspace Human enters that same
-native conversation; it is not sent as Ours peer mail. Peer correspondence stays
-in the existing contacts/history views, read under the participant's own verified
-CID. Tool approvals and interruption remain in the native client.
+native conversation; it is not sent as Ours peer mail. Peer contacts and peer
+history are session-scoped and stay in the terminal (its `list_contacts` and
+`list_history` tools); the App reports them as unavailable for a native
+participant rather than opening the session's attachment. Tool approvals and
+interruption remain in the native client.
 
 Codex uses its native input queue and reads history with `thread/read`
 including turns. If the running Codex rejects turn listing (for example
@@ -156,7 +164,9 @@ cannot provide shared Human input. The plugin submits through `prompt.submit`,
 keeps its native plugin provenance, and preserves Claude's permission and Stop
 behavior. It publishes a transcript watermark alongside input correlation so a
 PWA echo cannot race into the history twice. Commands retain durable admission
-order. The old registration/mail hooks remain enabled independently.
+order. The plugin also joins the session: it reads the session's identity with
+`current_identity` through the session's own Ours MCP connection, and the
+registration/mail hooks wait for that join.
 
 An ambiguous queue or plugin handoff is never blindly repeated. The operator
 must inspect the terminal before creating a new command after an uncertain

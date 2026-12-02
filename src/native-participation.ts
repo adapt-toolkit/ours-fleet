@@ -2,12 +2,12 @@ import { createHash, randomUUID } from 'node:crypto';
 import { mkdirSync, readFileSync, readdirSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
 import type { OursClient } from '@ours.network/sdk';
-import { ApplicationIdentityStore } from '@ours.network/mcp/application-identities';
 import type { HostProfile } from '@ours.network/mcp/dist/types/host-profile.d.ts';
 import { atomicPrivateWrite } from './agent-ours/state.js';
 import { withFileLock } from './atomic-file.js';
 import { incarnationEnded, procIncarnationProbe, processIncarnation, type ProcessIncarnation } from './process-incarnation.js';
 import { stateRoot } from './paths.js';
+import { FleetError } from './application/errors.js';
 
 export type NativeHarness = 'claude' | 'codex';
 export type NativeWake = (wakeId: string) => Promise<boolean>;
@@ -28,17 +28,11 @@ type Session = {
   lastSeen?: number;
   closed?: true;
   withdrawn?: true;
-  /**
-   * The identity already existed: the native session's own Ours integration created it, and Fleet found
-   * it through the session's existing attachment. Fleet never closes it; leaving only removes Fleet state.
-   */
-  adopted?: true;
 };
 type Watcher = ProcessIncarnation & { pid: number; token: string };
-type SessionClient = Pick<OursClient, 'listIdentities' | 'currentIdentity' | 'createTemporaryIdentity' |
-  'closeTemporaryIdentityOp' | 'readNotificationPage' | 'close'>;
+/** Fleet's own API-authenticated daemon client: it never opens, binds or allocates a native attachment. */
+type DaemonClient = Pick<OursClient, 'listIdentities' | 'readNotificationPage' | 'close'>;
 
-const nativeModule = '@ours.network/mcp/dist/native-session.js';
 const profileModule = '@ours.network/mcp/dist/host-profile.js';
 
 export async function nativeHostProfile(): Promise<HostProfile> {
@@ -47,11 +41,22 @@ export async function nativeHostProfile(): Promise<HostProfile> {
   return hostProfileFromEnv();
 }
 
-async function nativeConnection(profile: HostProfile, session: string): Promise<SessionClient> {
-  const { nativeClientFor }: typeof import('@ours.network/mcp/dist/types/native-session.d.ts') =
-    await import(nativeModule);
-  return nativeClientFor(profile, session);
+async function daemonConnection(profile: HostProfile): Promise<DaemonClient> {
+  const { attachOursClient } = await import('@ours.network/sdk/client');
+  return attachOursClient({ endpoint: profile.endpoint, expectedInstanceId: profile.expectedInstanceId,
+    credentialPath: profile.credentialPath, sessionMode: 'external', leaseToken: `fleet-native-${randomUUID()}`, env: {} });
 }
+
+/** What the native session's own Ours integration reports through its read-only current_identity tool. */
+export type ObservedIdentity = { name: string; cid: string; temporary: boolean; rootName?: string };
+
+export function parseCurrentIdentity(text: string | undefined): ObservedIdentity | undefined {
+  const bound = /^Bound to "([^"\n]+)" \(([0-9a-fA-F]{64})\)(?: \u2014 role "[^"\n]*" under root "([^"\n]+)")?/.exec(text ?? '');
+  if (!bound) return undefined;
+  return { name: bound[1], cid: bound[2], temporary: /\nTEMPORARY identity/.test(text!), ...(bound[3] ? { rootName: bound[3] } : {}) };
+}
+
+const sameCid = (a: string, b: string) => a.toLowerCase() === b.toLowerCase();
 
 function key(...parts: string[]): string {
   return createHash('sha256').update(JSON.stringify(parts)).digest('hex');
@@ -66,21 +71,11 @@ function read<T>(path: string): T | undefined {
   }
 }
 
-async function boundIdentity(client: SessionClient) {
-  try {
-    return await client.currentIdentity();
-  } catch (error) {
-    if ((error as { code?: string }).code === 'NOT_BOUND') return undefined;
-    throw error;
-  }
-}
-
 export class NativeParticipation {
   constructor(
     private readonly profile: HostProfile,
     private readonly directory = nativeParticipationRoot(),
-    private readonly connect = nativeConnection,
-    private readonly visibility = new ApplicationIdentityStore({ instanceId: profile.expectedInstanceId }),
+    private readonly connect: (profile: HostProfile) => Promise<DaemonClient> = daemonConnection,
   ) {}
 
   private get profileDirectory(): string {
@@ -156,14 +151,10 @@ export class NativeParticipation {
     return this.sessions().find(row=>row.name===name&&row.grant===grant.grant&&!row.closed);
   }
 
-  async correspondence(name:string,request?:{peer_cid:string;limit?:number;before_seq?:number}):Promise<unknown>{
-    const row=this.participant(name),grant=this.authorization();
-    if(!row?.cid||!grant)throw Error('Native participant is disconnected');
-    const {nativeClientFor}:typeof import('@ours.network/mcp/dist/types/native-session.d.ts')=await import(nativeModule);
-    const client=await nativeClientFor(this.profile,row.nativeId);
-    const verify=async()=>{const identity=await client.currentIdentity();if(identity.cid!==row.cid||identity.rootCid!==grant.rootCid||this.authorization()?.grant!==grant.grant||!this.participant(name))throw Error('Native identity changed');};
-    try{await verify();const data=request?await client.listHistory(request):await client.listContacts();await verify();return {identity:{name,cid:row.cid,generation:row.grant},...data};}
-    finally{await client.close();}
+  async correspondence(name:string,_request?:{peer_cid:string;limit?:number;before_seq?:number}):Promise<unknown>{
+    if(!this.participant(name))throw Error('Native participant is disconnected');
+    // Contacts and peer history are session-scoped: reading them here would open the native attachment.
+    throw new FleetError('capability_unavailable','Peer contacts and history of a native participant are read in its own terminal session (its Ours tools list_contacts and list_history); Fleet does not open the session\'s attachment to read them.');
   }
 
   setMetadata(harness:NativeHarness,session:string,metadata:{title?:string;cwd?:string}):void {
@@ -202,101 +193,102 @@ export class NativeParticipation {
     }
   }
 
-  async start(harness: NativeHarness, session: string,
-    verify?: (cid: string, name: string) => Promise<boolean>): Promise<boolean> {
-    // A refusal is reported once, with what to do; it is never retried automatically.
-    const refuse = (message: string) => { console.error(`Native participation: ${message}`); return false; };
+  private refusalPath(harness: NativeHarness, session: string): string {
+    return `${this.sessionPath(harness, session)}.refused`;
+  }
+
+  /** A refusal not yet shown to the person, returned once; the session is not tried again until it ends. */
+  takeRefusal(harness: NativeHarness, session: string): string | undefined {
+    const path = this.refusalPath(harness, session);
+    const refusal = read<{ message: string; shown?: true }>(path);
+    if (!refusal || refusal.shown) return undefined;
+    atomicPrivateWrite(path, { ...refusal, shown: true });
+    return refusal.message;
+  }
+
+  recordRefusal(harness: NativeHarness, session: string, message: string): void {
+    atomicPrivateWrite(this.refusalPath(harness, session), { message });
+  }
+
+  refused(harness: NativeHarness, session: string): boolean {
+    return !!read(this.refusalPath(harness, session));
+  }
+
+  clearRefusal(harness: NativeHarness, session: string): void {
+    rmSync(this.refusalPath(harness, session), { force: true });
+  }
+
+  joined(harness: NativeHarness, session: string): boolean {
+    const row = read<Session>(this.sessionPath(harness, session));
+    return !!row?.cid && !row.closed && row.grant === this.authorization()?.grant;
+  }
+
+  /**
+   * Joins the identity the native session is already bound to, as its own live Ours integration reports it.
+   * Fleet never creates, binds or closes an identity: an unbound or ineligible session is refused once, with
+   * what to do, and is not tried again automatically.
+   */
+  async start(harness: NativeHarness, session: string, observed: ObservedIdentity | undefined, detail?: string): Promise<boolean> {
     const grant = this.authorization();
     if (!grant || (harness === 'codex' && !grant.codexSocket)) return false;
     const path = this.sessionPath(harness, session);
+    const again = harness === 'claude' ? 'then restart or resume this Claude session' : 'then reload this Codex thread';
+    const refuse = (message: string) => {
+      this.recordRefusal(harness, session, `Native participation: ${harness} session ${session} ${message}`);
+      // Claude shows it from its hook (the plugin's bridge output is not visible); Codex in serve-codex.
+      if (harness === 'codex') console.error(this.takeRefusal(harness, session));
+      return false;
+    };
     return withFileLock(`${path}.lock`, async () => {
-      if (this.authorization()?.grant !== grant.grant) return false;
+      if (this.authorization()?.grant !== grant.grant || this.refused(harness, session)) return false;
       const previous = read<Session>(path);
       if (previous?.closed || (previous && previous.grant !== grant.grant)) return false;
-      const client = await this.connect(this.profile, session);
+      if (!observed)
+        return refuse(`has no Ours identity bound in its own Ours integration${detail ? ` (${detail})` : ''}. `
+          + `Fleet joins only the identity the session already uses and never creates one. In that terminal, bind one with the session's own Ours tool create_temporary_identity (under this Human root), ${again}.`);
+      if (previous && !sameCid(previous.cid ?? '', observed.cid))
+        return refuse(`is now bound to a different Ours identity than the one Fleet joined; run \`ours-fleet participation leave ${harness} ${session}\`, ${again}.`);
+      if (!observed.temporary || !observed.rootName)
+        return refuse(`is bound to "${observed.name}", which is not a temporary identity under a Human root; Fleet did not join it. Use a session whose Ours integration binds its own temporary identity, ${again}.`);
+      const client = await this.connect(this.profile);
+      let eligible = false, cursor = previous?.cursor;
       try {
-        const current = await boundIdentity(client);
-        // An identity this session's attachment is already bound to is joined as it is (adopted, never
-        // replaced or closed by Fleet). A changed identity for a known session is refused, clearly.
-        const adopt = !previous && !!current;
-        if (previous?.cid && current?.cid !== previous.cid)
-          return refuse(`Native ${harness} session ${session} is now bound to a different Ours identity; leave it in Fleet and rejoin.`);
-        if (current && (!current.temporary || current.rootCid !== grant.rootCid || (previous && current.name !== previous.name)))
-          return refuse(`Native ${harness} session ${session} is bound to an Ours identity that is not a temporary identity under this workspace's Human root; Fleet did not join it.`);
-        const root = (await client.listIdentities()).find(row => 'kind' in row && row.kind === 'root');
-        if (!root || !('cid' in root) || root.cid !== grant.rootCid || this.authorization()?.grant !== grant.grant) return false;
-        const pending: Session = previous ?? {
-          harness, nativeId: session, name: adopt ? current!.name : `fleet-${harness}-${key(this.profile.expectedInstanceId, session).slice(0, 12)}`,
-          rootCid: grant.rootCid, grant: grant.grant, cursor: 0, codexSocket: grant.codexSocket, ...(adopt ? { adopted: true as const } : {}),
-        };
-        // Persist intent before creating the role so a retry can recover a committed result.
-        if (!previous) atomicPrivateWrite(path, pending);
-        const identity = current ?? (await client.createTemporaryIdentity({
-          name: pending.name, bio: `Live Fleet participant in a ${harness} terminal session`,
-          exposeLocal: true, localAutoAccept: false,
-        })).info;
-        let verified = true;
-        try { verified = !verify || await verify(identity.cid, adopt ? identity.name : pending.name); }
-        catch { verified = false; }
-        if (identity.rootCid !== grant.rootCid || this.authorization()?.grant !== grant.grant || !verified) {
-          // An adopted identity is never closed by Fleet: only Fleet's own row is dropped.
-          if (pending.adopted) {
-            rmSync(path, { force: true });
-            return refuse(verified ? `Native participation changed while joining ${harness} session ${session}; nothing was joined.`
-              : `Native ${harness} session ${session}: its Ours identity could not be verified through the live session; nothing was joined.`);
-          }
-          atomicPrivateWrite(path, { ...pending, cid: identity.cid, closed: true });
-          await client.closeTemporaryIdentityOp({ name: pending.name });
-          await this.visibility.remove(pending.name);
-          rmSync(path, { force: true });
-          if (!verified) console.error('Native participation declined: target MCP identity could not be verified.');
-          return false;
-        }
-        if (!pending.adopted) await this.visibility.add(pending.name);
-        atomicPrivateWrite(path, { ...pending, cid: identity.cid, lastSeen: Date.now() });
-        return true;
+        const tree = await client.listIdentities();
+        const root = tree.find(row => 'kind' in row && row.kind === 'root' && sameCid(row.cid, grant.rootCid));
+        const own = tree.find(row => 'kind' in row && row.kind === 'role' && row.name === observed.name && sameCid(row.cid, observed.cid));
+        eligible = !!root && 'name' in root && root.name === observed.rootName && !!own && 'temp' in own && own.temp !== null;
+        // Only mail that arrives after joining wakes the session; nothing is read or marked read.
+        if (eligible && cursor === undefined) cursor = (await client.readNotificationPage(observed.name, { since: 'tip' })).cursor;
       } finally {
         await client.close();
       }
+      if (!eligible)
+        return refuse(`is bound to "${observed.name}", which is not a temporary identity under the Human root this participation was enabled for; Fleet did not join it. Enable participation for that Human root, or ${again.replace(/^then /, '')} under this one.`);
+      if (this.authorization()?.grant !== grant.grant) return false;
+      atomicPrivateWrite(path, {
+        harness, nativeId: session, name: observed.name, cid: observed.cid, rootCid: grant.rootCid, grant: grant.grant,
+        cursor: cursor ?? 0, codexSocket: grant.codexSocket, lastSeen: Date.now(),
+      } satisfies Session);
+      return true;
     });
   }
 
+  /** Removes only Fleet's participation state; the identity, its CID and its inbox stay with the native session. */
   async leave(harness: NativeHarness, session: string, withdraw = true, grant?: string): Promise<void> {
     const path = this.sessionPath(harness, session);
+    if (!grant) this.clearRefusal(harness, session);
     if (!read<Session>(path) && !this.authorization()) return;
     await withFileLock(`${path}.lock`, async () => {
       const row = read<Session>(path);
       if (!row || row.withdrawn || (grant && row.grant !== grant)) return;
       atomicPrivateWrite(path, { ...row, closed: true });
-      let queueFailure: unknown;
-      if (row.adopted) {
-        // Fleet did not create this identity: its CID, inbox and owner stay with the native session.
-        if (harness === 'codex' && row.codexSocket) {
-          const { cancelCodexWakes } = await import('./native-codex-wake.js');
-          await cancelCodexWakes(row.codexSocket, session, row.grant, row.cid);
-        }
-        if (withdraw) atomicPrivateWrite(path, { ...row, closed: true, withdrawn: true });
-        else rmSync(path, { force: true });
-        return;
-      }
+      // A failure here is surfaced; the closed row keeps the session out of the list and an explicit leave repeats it.
       if (harness === 'codex' && row.codexSocket) {
-        try {
-          const { cancelCodexWakes } = await import('./native-codex-wake.js');
-          await cancelCodexWakes(row.codexSocket, session, row.grant, row.cid);
-        } catch (error) { queueFailure = error; }
+        const { cancelCodexWakes } = await import('./native-codex-wake.js');
+        await cancelCodexWakes(row.codexSocket, session, row.grant, row.cid);
       }
-      const client = await this.connect(this.profile, session);
-      try {
-        await client.closeTemporaryIdentityOp({ name: row.name });
-        await this.visibility.remove(row.name);
-        // Keep the closed ownership record for an explicit cleanup retry even
-        // though the CID is already withdrawn and can no longer receive mail.
-        if (queueFailure) throw queueFailure;
-        if (withdraw) atomicPrivateWrite(path, { ...row, closed: true, withdrawn: true });
-        else rmSync(path, { force: true });
-      } finally {
-        await client.close();
-      }
+      if (withdraw) atomicPrivateWrite(path, { ...row, closed: true, withdrawn: true });
+      else rmSync(path, { force: true });
     });
   }
 
@@ -310,14 +302,8 @@ export class NativeParticipation {
       await this.leave(harness, session, false, row.grant);
       return 'end';
     }
-    const client = await this.connect(this.profile, session);
+    const client = await this.connect(this.profile);
     try {
-      const identity = await boundIdentity(client);
-      if (identity?.cid !== row.cid || !identity.temporary || identity.rootCid !== row.rootCid) {
-        console.error(`Native participation: ${harness} session ${session} is no longer bound to ${row.name}; Fleet left it. Rejoin to participate again.`);
-        await this.leave(harness, session, false, row.grant);
-        return 'end';
-      }
       const page = await client.readNotificationPage(row.name, {
         since: row.cursor, signal, requestTimeoutMs: 50_000,
       });
@@ -333,9 +319,7 @@ export class NativeParticipation {
           atomicPrivateWrite(path, { ...current, pendingCursor });
         const accepted = hasMail && await withFileLock(this.authorizationLock, async () => {
           if (current.grant !== this.authorization()?.grant) return false;
-          const binding = await boundIdentity(client);
-          return !!binding && binding.cid === row.cid && binding.temporary
-            && await wake(`ours-fleet:${row.grant}:${session}:${row.cursor}:${pendingCursor}`);
+          return await wake(`ours-fleet:${row.grant}:${session}:${row.cursor}:${pendingCursor}`);
         });
         atomicPrivateWrite(path, {
           ...current, lastSeen: Date.now(), pendingCursor: accepted ? undefined : pendingCursor,

@@ -140,6 +140,20 @@ export async function inspectCodexThread(path: string, threadId: string): Promis
   return withCodex(path, request => inspectThread(request, threadId));
 }
 
+/**
+ * The thread's own Ours identity, read through its live MCP connection (the read-only
+ * current_identity tool). Fleet never opens or allocates the native attachment itself.
+ */
+export async function readCodexIdentity(path: string, threadId: string): Promise<{ text?: string; error?: string }> {
+  return withCodex(path, async request => {
+    const result = await request('mcpServer/tool/call', {
+      threadId, server: 'ours', tool: 'current_identity', arguments: {},
+    }) as { isError?: boolean; content?: Array<{ type: string; text?: string }> };
+    const text = result.content?.find(item => item.type === 'text')?.text;
+    return result.isError ? { error: text ?? 'current_identity failed' } : { text };
+  });
+}
+
 /** Read-only verification through the target runtime's actual MCP connection. */
 export async function verifyCodexBinding(path: string, threadId: string, cid: string, name: string): Promise<boolean> {
   return withCodex(path, async request => {
