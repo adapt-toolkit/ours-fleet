@@ -1,0 +1,66 @@
+import {createHash} from 'node:crypto';
+import {existsSync,readFileSync,readdirSync,mkdirSync,constants} from 'node:fs';
+import {open} from 'node:fs/promises';
+import {join,basename} from 'node:path';
+import {homedir} from 'node:os';
+import {createInterface} from 'node:readline';
+import {atomicPrivateWrite} from '../agent-ours/state.js';
+import {withFileLock} from '../atomic-file.js';
+import type {NativeConversationTransport,NativeTranscript,NativeMessage} from './native-conversation.js';
+import {FleetError} from './errors.js';
+
+export type ClaudePulse={transcriptPath:string;lastMessageId:string|null;status:'idle'|'busy'|'waiting';correlations:Record<string,string>;finished:NonNullable<NativeTranscript['finished']>;ready:boolean;at:number};
+type Queued={text:string;clientId:string;sequence:number;claimed?:boolean};
+export class NativeClaudeConversation implements NativeConversationTransport{
+ constructor(private directory:string,private nativeId:string,private guard:()=>void,private projects=join(process.env.CLAUDE_CONFIG_DIR??join(homedir(),'.claude'),'projects')){}
+ private snapshot(){this.guard();const path=join(this.directory,'state.json');if(!existsSync(path))throw new FleetError('capability_unavailable','Enable the Ours native Claude plugin and restart this Claude session');return JSON.parse(readFileSync(path,'utf8')) as ClaudePulse;}
+ private existingTranscript():string{
+  if(!/^[a-f0-9]{8}(-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i.test(this.nativeId))throw new FleetError('capability_unavailable','Invalid native session identity');
+  const paths=existsSync(this.projects)?readdirSync(this.projects,{withFileTypes:true}).filter(entry=>entry.isDirectory()).map(entry=>join(this.projects,entry.name,this.nativeId+'.jsonl')).filter(existsSync):[];
+  if(paths.length!==1)throw new FleetError('capability_unavailable','A unique saved transcript for this Claude session is unavailable');
+  return paths[0];
+ }
+ async read():Promise<NativeTranscript>{
+  this.guard();
+  const bridged=existsSync(join(this.directory,'state.json'));
+  const state:ClaudePulse=bridged?this.snapshot():{transcriptPath:this.existingTranscript(),lastMessageId:null,status:'idle',correlations:{},finished:[],ready:false,at:0};const messages:NativeMessage[]=[];
+  if(basename(state.transcriptPath)!==this.nativeId+'.jsonl')throw Error('Claude transcript identity mismatch');
+  if((!bridged||state.lastMessageId)&&existsSync(state.transcriptPath)){
+   const file=await open(state.transcriptPath,constants.O_RDONLY|constants.O_NOFOLLOW);
+   try{
+    const stat=await file.stat();if(!stat.isFile()||stat.uid!==process.getuid?.())throw Error('Claude transcript must be an owned regular file');
+    const lines=createInterface({input:file.createReadStream(),crlfDelay:Infinity});
+    for await(const line of lines){let row:any;try{row=JSON.parse(line);}catch{continue;}
+     const boundary=row.uuid===state.lastMessageId;
+     if(boundary&&!(row.sessionId===this.nativeId&&!row.isSidechain&&!row.isMeta&&['user','assistant'].includes(row.type)))break;
+     if(row.sessionId!==this.nativeId||row.isSidechain||row.isMeta||!row.uuid||!['user','assistant'].includes(row.type))continue;
+     const content=row.message?.content;const text=typeof content==='string'?content:Array.isArray(content)?content.filter((b:any)=>b.type==='text').map((b:any)=>b.text).join('\n'):'';
+     if(text)messages.push({id:row.uuid,role:row.type,text,clientId:state.correlations[row.uuid],at:row.timestamp});
+     if(boundary)break;
+    }
+   }finally{await file.close().catch(()=>{});}
+  }
+  this.guard();
+  // If the plugin appeared while reading, use its correlation watermark before
+  // publishing anything that could be a newly accepted PWA input echo.
+  if(!bridged&&existsSync(join(this.directory,'state.json')))return this.read();
+  const queued=this.commands().filter(c=>!state.finished.some(f=>f.clientId===c.clientId)&&!Object.values(state.correlations).includes(c.clientId)).map(c=>c.clientId);
+  return {messages,queued,finished:state.finished,status:bridged?state.status:'unavailable'};
+ }
+ private commands(){if(!existsSync(this.directory))return [];return readdirSync(this.directory).filter(n=>/^input-[a-f0-9]+\.json$/.test(n)).map(n=>JSON.parse(readFileSync(join(this.directory,n),'utf8')) as Queued).sort((a,b)=>a.sequence-b.sequence);}
+ async submit(text:string,clientId:string){const state=this.snapshot();if(Date.now()-state.at>10000)throw new FleetError('capability_unavailable','Native Claude bridge is not responding');this.guard();await withFileLock(join(this.directory,'input.lock'),()=>{this.guard();const sequence=Math.max(0,...this.commands().map(row=>row.sequence))+1;atomicPrivateWrite(join(this.directory,'input-'+createHash('sha256').update(clientId).digest('hex')+'.json'),{text,clientId,sequence});});}
+ async pulse(state:ClaudePulse){
+  this.guard();mkdirSync(this.directory,{recursive:true,mode:0o700});
+  return withFileLock(join(this.directory,'pulse.lock'),()=>{
+   this.guard();const path=join(this.directory,'state.json');
+   const previous=existsSync(path)?JSON.parse(readFileSync(path,'utf8')) as ClaudePulse:undefined;
+   state={...state,correlations:{...previous?.correlations,...state.correlations},finished:[...new Map([...(previous?.finished??[]),...state.finished].map(row=>[row.clientId,row])).values()]};
+   atomicPrivateWrite(path,{...state,at:Date.now()});
+   if(!state.ready)return {};
+   const command=this.commands().find(c=>!c.claimed);if(!command)return {};
+   const inputPath=join(this.directory,'input-'+createHash('sha256').update(command.clientId).digest('hex')+'.json');
+   // Claim before handing off: a lost local process reply must not duplicate a turn.
+   atomicPrivateWrite(inputPath,{...command,claimed:true});return {command};
+  });
+ }
+}

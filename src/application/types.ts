@@ -13,12 +13,15 @@ export interface ResolvedRoleView {
   coordinator?: string;
   model?: string;
   cwd?: string;
-  permissions: CommonPermissions;
+  /** Absent when native terminal permissions are not controlled or observed by Fleet. */
+  permissions?: CommonPermissions;
   nativeRuntime?: { approval?: string; permissionMode?: string; sandbox?: string };
   oversee?: Array<{ agent: string; interval: string }>;
 }
 
 export interface RoleRecord {
+  /** Independent native runtime; mail is addressed by CID, never a managed supervisor. */
+  nativeParticipation?: { harness: 'claude' | 'codex'; cid: string };
   id: string;
   lifetime: RoleLifetime;
   configured: boolean;

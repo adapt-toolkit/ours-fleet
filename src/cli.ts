@@ -85,6 +85,7 @@ import {
 import './harness/claude-code.js';   // registers the claude-code adapter
 import './harness/codex.js';         // registers the codex adapter
 import './harness/hermes.js';
+import { registerNativeParticipationCommands } from './native-participation-cli.js';
 import { registerLayoutCommands } from './rooms-tasks/layout-cli.js';
 import {
   MANAGED_CONFIGURATION_FLAG, assertPinnedConfiguration, enableManagedCli, managedCliReport,
@@ -1673,6 +1674,7 @@ function configureWebAccess(opts: {
 }
 
 // ── rooms & tasks ──────────────────────────────────────────────────────────
+registerNativeParticipationCommands(program);
 registerLayoutCommands(program, cOpt);
 registerTemplateCommands(program, cOpt);
 registerTaskCommands(program, cOpt);

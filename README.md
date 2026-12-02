@@ -3,6 +3,8 @@
 **Run a fleet of persistent, securely isolated, identity-bound AI agents — across different agent
 harnesses — from one declarative file.**
 
+For the experiment that enrolls a human-operated terminal in Fleet, see [Native terminal participation](docs/native-session-participation.md).
+
 ## What is this?
 
 An AI coding agent in a terminal dies when you close the laptop. `ours-fleet`

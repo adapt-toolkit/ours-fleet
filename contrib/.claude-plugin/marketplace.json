@@ -1,0 +1,1 @@
+{"name":"ours-fleet-experiment","owner":{"name":"Ours Fleet local experiment"},"plugins":[{"name":"ours-fleet-native","source":"./claude-native","description":"Shared native Human conversation with local Fleet"}]}

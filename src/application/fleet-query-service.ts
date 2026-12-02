@@ -1,5 +1,5 @@
 import { lstatSync, readFileSync } from 'node:fs';
-import { join } from 'node:path';
+import { basename, join } from 'node:path';
 import type { SupervisorBackend } from '../supervisor/types.js';
 import { classifyActivity } from '../session/activity.js';
 import { controlRequest } from '../session/control.js';
@@ -79,6 +79,7 @@ function sessionOverall(
 }
 
 export interface FleetQueryOptions {
+  nativeParticipants?: () => Promise<Array<{harness: 'claude' | 'codex'; cid: string; name: string; lastSeen: number;title?:string;cwd?:string}>>;
   repository: RoleRepository;
   supervisor: SupervisorBackend;
   control?: typeof controlRequest;
@@ -101,14 +102,26 @@ export class FleetQueryService {
   async list(includeTemporary = false, strict = false): Promise<Array<{ role: RoleRecord; status: RoleStatus; capabilities: RoleCapabilities }>> {
     const roles = (await this.options.repository.list(strict))
       .filter(role => (role.configured && role.lifetime === 'permanent') || (includeTemporary && role.lifetime === 'temporary'));
-    return Promise.all(roles.map(async role => {
+    const managed = await Promise.all(roles.map(async role => {
       const status = await this.status(role);
       return { role, status, capabilities: roleCapabilities(role, status, this.options.capabilityContext) };
     }));
+    const native = includeTemporary ? await this.nativeRows() : [];
+    return [...managed, ...native.filter(row => !roles.some(role => role.id === row.role.id))];
+  }
+
+  private async nativeRows() {
+    const rows=await this.options.nativeParticipants?.() ?? [];
+    const labels=rows.map(nativeParticipantLabel);
+    return rows.map((row,index)=>nativeParticipantView(row,labels.filter(label=>label===labels[index]).length>1 ? `${labels[index]} · ${row.name.slice(-6)}` : labels[index]));
   }
 
   async detail(id: string): Promise<{ role: RoleRecord; status: RoleStatus; capabilities: RoleCapabilities }> {
     const role = await this.options.repository.get(id);
+    if (!role) {
+      const native = (await this.nativeRows()).find(row => row.role.id === id);
+      if (native) return native;
+    }
     if (!role) throw new FleetError('role_not_found', `no such role '${id}'`, { provesOffline: false });
     const status = await this.status(role);
     return { role, status, capabilities: roleCapabilities(role, status, this.options.capabilityContext) };
@@ -223,4 +236,28 @@ export class FleetQueryService {
       activity: { state: 'unobservable' },
     };
   }
+}
+
+
+function nativeParticipantLabel(row:{harness:string;title?:string;cwd?:string}) {
+  const harness=row.harness==='codex'?'Codex':'Claude';
+  return row.title?.trim()?`${clean(row.title,160)} · ${harness}`:`${harness} · ${row.cwd?clean(basename(row.cwd),160):'Session'}`;
+}
+function nativeParticipantView(row: {harness: 'claude' | 'codex'; cid: string; name: string; lastSeen: number;title?:string;cwd?:string},label:string): {role: RoleRecord; status: RoleStatus; capabilities: RoleCapabilities} {
+  return {
+    role: {id: row.name, lifetime: 'temporary', configured: false, stateHealth: 'present',
+      config:{name:label,harness:row.harness==='codex'?'codex':'claude-code',session:row.harness==='codex'?'codex-app-server':'acp',identity:row.name,cwd:row.cwd,mission:'Independent terminal session; Ours correspondence'},
+      detectedBackend: 'none', compatibility: {compatible: true}, problems: [],
+      nativeParticipation: {harness: row.harness, cid: row.cid}},
+    status: {roleId: row.name, observedAt: new Date(row.lastSeen).toISOString(), overall: 'unknown',
+      supervisor: {backend: 'none', liveness: 'unknown', detail: 'Independently launched native session'},
+      session: {backend: 'unknown', reachability: 'online', readiness: 'unknown', evidence: 'authoritative', activity: {state: 'unobservable'}},
+      restart: {circuit: 'closed', consecutiveImmediateFailures: 0, nextDelayMs: 0},
+      monitor: {mode: 'native', health: 'armed', stale: false}, isolation: {degraded: false}, problems: []},
+    capabilities: {protocolVersion: 1, inventory: true, status: true,
+      output: {recent: true, stream: true, structured: true, replayCursor: true},
+      input: {text: true, interrupt: false, steering: false}, permissions: {observe: false, respond: false},
+      lifecycle: {start: false, stop: false, restartResume: false, restartFresh: false, remove: false},
+      logs: {tail: false, follow: false, cursor: false}},
+  };
 }

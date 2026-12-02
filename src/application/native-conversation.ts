@@ -1,0 +1,155 @@
+import {createHash,randomUUID} from 'node:crypto';
+import {existsSync,readFileSync,readdirSync} from 'node:fs';
+import {join} from 'node:path';
+import {atomicPrivateWrite} from '../agent-ours/state.js';
+import {ConversationEventStore} from '../session/conversation-store.js';
+import {startConversationReplay, type ConversationReplayRequest} from '../session/conversation-replay.js';
+import type {ConversationEventV1,ConversationObservationState,PromptReceipt} from '../session/conversation-types.js';
+import type {SessionSnapshot} from '../session/types.js';
+import type {RoleSessionControl,LegacyConversationFollowRequest,PassiveConversationFollow} from './session-control.js';
+import {conversationTailPage} from './conversation-history.js';
+import {FleetError} from './errors.js';
+
+export interface NativeMessage {id:string;role:'user'|'assistant';text:string;clientId?:string;at?:string}
+export interface NativeTranscript {status:'idle'|'busy'|'waiting'|'unavailable';messages:NativeMessage[];queued:string[];finished?:Array<{clientId:string;outcome:'completed'|'cancelled'|'failed'}>}
+export interface NativeConversationTransport {read():Promise<NativeTranscript>;submit(text:string,clientId:string):Promise<void>}
+interface Options {id:string;cid:string;harness:'claude'|'codex';directory:string;connected():boolean;native:NativeConversationTransport;correspondence?:(request?:{peer_cid:string;limit?:number;before_seq?:number})=>Promise<unknown>}
+type Command = {digest:string;receipt:PromptReceipt;status:'intent'|'sent';clientId:string};
+const textBlock = (text:string) => ({type:'text' as const,text,bytes:Buffer.byteLength(text)});
+
+/** Native Human conversation implementation of Fleet's existing conversation contract. It never controls the native terminal. */
+export class NativeConversation implements RoleSessionControl {
+  private store:ConversationEventStore;
+  private generation:string;
+  private seen=new Map<string,string>();
+  private commands=new Map<string,Command>();
+  private completed=new Set<string>();
+  private nativeState:NativeTranscript={status:'idle',messages:[],queued:[]};
+  private listeners=new Set<(state:ConversationObservationState)=>void>();
+  private revision=0;
+  private syncing?:Promise<void>;
+  private sending=Promise.resolve();
+  private timer?:ReturnType<typeof setInterval>;
+  private follows=0;
+  private failed=false;
+  private disposed=false;
+  constructor(private options:Options){
+    this.generation=`native-conversation:${options.cid}`;
+    this.store=new ConversationEventStore(join(options.directory,'.conversation'),{roleId:options.id});
+    for(let after: string|undefined;;){
+      const page=this.store.page({after,limit:1000});
+      for(const event of page.events){if(event.messageId?.startsWith('native:'))this.seen.set(event.messageId,JSON.stringify(event.payload));if(event.kind==='turn.completed'&&event.promptId)this.completed.add(event.promptId);}
+      if(!page.hasMore)break;after=page.nextCursor;
+    }
+    for(const file of readdirSync(options.directory).filter(n=>/^command-[a-f0-9]+\.json$/.test(n))){
+      const row=JSON.parse(readFileSync(join(options.directory,file),'utf8')) as Command;
+      this.commands.set(row.clientId,row);
+    }
+  }
+  private commandPath(id:string){return join(this.options.directory,`command-${createHash('sha256').update(id).digest('hex')}.json`);}
+  private assertConnected(){if(this.disposed||!this.options.connected())throw new FleetError('role_not_found','Native participant is disconnected');}
+  private state():ConversationObservationState{
+    const pending=[...this.commands.values()].filter(c=>!this.completed.has(c.receipt.promptId));
+    const active=pending.filter(c=>this.nativeState.messages.some(m=>m.clientId===c.clientId));
+    return {sessionGeneration:this.generation,stateRevision:this.revision,ledgerBarrier:Number(this.store.lastCursor()??0),
+      alive:!this.disposed&&this.options.connected(),readiness:!this.options.connected()?'offline':this.nativeState.status==='unavailable'?'failed':this.nativeState.status==='waiting'?'awaiting_permission':this.nativeState.status==='busy'?'running':'idle',
+      queueDepth:pending.length-active.length,pendingPermissionIds:[],pendingPermissions:[],commands:[],historyDegraded:this.store.degraded,
+      pendingPrompts:pending.map(c=>({promptId:c.receipt.promptId,source:'owner_admin_console' as const,admittedAt:c.receipt.acceptedAt,bytes:0})),
+      pendingPromptCount:pending.length,activePromptIds:active.map(c=>c.receipt.promptId),...(this.failed?{observationFailure:'capture_failed' as const}:{})};
+  }
+  private changed(){this.revision++;for(const listener of this.listeners)listener(this.state());}
+  async describe(){return {backend:this.options.harness==='codex'?'codex-app-server' as const:'acp' as const,protocolVersion:3,features:['conversation_v3','conversation_live_complete',...(this.options.correspondence?['agent_correspondence']:[])],snapshot:await this.snapshot()};}
+  async snapshot():Promise<SessionSnapshot>{return {backend:this.options.harness==='codex'?'codex-app-server':'acp',alive:this.options.connected(),readiness:!this.options.connected()||this.nativeState.status==='unavailable'?'failed':this.nativeState.status==='idle'?'idle':'running',sessionId:this.generation};}
+  async agentContacts(){this.assertConnected();if(!this.options.correspondence)throw new FleetError('capability_unavailable','Native correspondence unavailable');return this.options.correspondence();}
+  async agentHistory(request:{peer_cid:string;limit?:number;before_seq?:number}){this.assertConnected();if(!/^[a-f0-9]{64}$/i.test(request.peer_cid)||!Number.isInteger(request.limit??100)||(request.limit??100)<1||(request.limit??100)>1000||!Number.isInteger(request.before_seq??0)||(request.before_seq??0)<0)throw new FleetError('invalid_request','Invalid history query');if(!this.options.correspondence)throw new FleetError('capability_unavailable','Native correspondence unavailable');return this.options.correspondence(request);}
+  async recentOutput(){return {events:[],truncated:false};}
+  async sendText(text:string){const receipt=await this.submitPromptV2({commandId:randomUUID(),text,actorBrowserSession:'legacy',source:'owner_admin_console'});return {accepted:true,promptId:receipt.promptId,queuedBehind:0,terminalOutcomeKnown:false,detail:'Native input queued; terminal remains independently controlled'};}
+  async sync(){
+    if(this.syncing)return this.syncing;
+    this.syncing=this.sending.then(async()=>{
+      this.assertConnected();
+      const snapshot=await this.options.native.read();
+      this.assertConnected();this.nativeState=snapshot;
+      for(const message of snapshot.messages){
+        if(message.clientId&&this.commands.has(message.clientId))continue;
+        const messageId=`native:${message.id}`;
+        const payload={role:message.role,content:textBlock(message.text)};
+        const digest=JSON.stringify(payload);if(this.seen.get(messageId)===digest)continue;
+        this.store.append({sessionGeneration:this.generation,kind:'message.replace',messageId,
+          source:message.role==='user'?'local_console':'agent',...(message.at?{at:message.at}:{}),payload});
+        this.seen.set(messageId,digest);
+      }
+      for(const command of this.commands.values()){
+        if(this.completed.has(command.receipt.promptId))continue;
+        // A queue acknowledgement is not a completed native turn. Observing the
+        // correlated native input and an idle runtime proves it left execution.
+        const finished=snapshot.finished?.find(item=>item.clientId===command.clientId);
+        if(command.status==='intent'&&(snapshot.messages.some(m=>m.clientId===command.clientId)||snapshot.queued.includes(command.clientId))){
+          command.status='sent';atomicPrivateWrite(this.commandPath(command.receipt.commandId),command);
+        }
+        if(finished){
+          this.store.append({sessionGeneration:this.generation,kind:'turn.completed',promptId:command.receipt.promptId,payload:{outcome:finished.outcome}});
+          this.completed.add(command.receipt.promptId);
+        }
+      }
+      this.failed=false;this.changed();
+    }).catch(error=>{this.failed=true;this.changed();throw error;}).finally(()=>{this.syncing=undefined;});
+    this.sending=this.syncing.then(()=>{},()=>{});
+    return this.syncing;
+  }
+  async conversationPage(request:{after?:string;limit?:number}={}){await this.sync();return {...this.store.page(request),snapshot:this.state()};}
+  async conversationTail(request:{before?:string;limit?:number;signal?:AbortSignal}={}){await this.sync();return conversationTailPage(this.options.directory,request,this.state(),undefined,request.signal);}
+  async submitPromptV2(request:{commandId:string;text:string;actorBrowserSession:string;source:'owner_admin_console';expectedSessionGeneration?:string;requireIdle?:boolean}):Promise<PromptReceipt>{
+    await this.sync();
+    const run=async()=>{
+      this.assertConnected();
+      if(request.requireIdle)throw new FleetError('capability_unavailable','Atomic idle-only admission is unavailable for native sessions');
+      if(request.expectedSessionGeneration&&request.expectedSessionGeneration!==this.generation)throw new FleetError('stale_state','Participant generation changed');
+      if(!request.commandId||!request.text.trim())throw new FleetError('invalid_request','A command ID and nonempty message are required');
+      const digest=ConversationEventStore.bodyDigest(request.text);
+      const path=this.commandPath(request.commandId);
+      if(existsSync(path)){
+        const previous=JSON.parse(readFileSync(path,'utf8')) as Command;
+        if(previous.digest!==digest)throw new FleetError('idempotency_conflict','Command ID was already used for different text');
+        if(previous.status!=='sent')throw new FleetError('conflict','Native input outcome is unknown. Check the terminal before sending a new command.');
+        return previous.receipt;
+      }
+      if(this.nativeState.status==='unavailable')throw new FleetError('capability_unavailable','History is available; load the Ours native Claude plugin to send input to this session');
+      // Finish any concurrent history capture before admitting a send, so its outgoing row cannot race the receipt.
+
+      const promptId=randomUUID();
+      const event=this.store.append({sessionGeneration:this.generation,kind:'prompt.admitted',promptId,commandId:request.commandId,source:'owner_admin_console',actor:{browserSession:request.actorBrowserSession},payload:{text:textBlock(request.text),queuedBehind:0}});
+      const receipt:PromptReceipt={commandId:request.commandId,promptId,state:'queued',queuedBehind:0,acceptedAt:event.at,eventCursor:String(event.seq),sessionGeneration:this.generation};
+      const clientId=`ours-fleet-human:${this.options.cid}:${request.commandId}`;
+      const command:Command={digest,receipt,status:'intent',clientId};
+      atomicPrivateWrite(path,command);this.commands.set(clientId,command);
+      try{
+        this.assertConnected();await this.options.native.submit(request.text,clientId);
+        command.status='sent';atomicPrivateWrite(path,command);
+        this.changed();return receipt;
+      }catch(error){this.failed=true;this.changed();throw error;}
+
+    };
+    const result=this.sending.then(run);this.sending=result.then(()=>{},()=>{});return result;
+  }
+  observeConversation(listener:(state:ConversationObservationState)=>void){this.listeners.add(listener);return {snapshot:this.state(),unsubscribe:()=>{this.listeners.delete(listener);}};}
+  subscribeConversation(listener:(event:ConversationEventV1)=>void){return this.store.subscribe(listener);}
+  subscribeConversationFailure(listener:(generation:string)=>void){return this.store.subscribeFailure(listener);}
+  replayConversation(request:ConversationReplayRequest){return this.store.replay(request);}
+  async followConversation(request:LegacyConversationFollowRequest|PassiveConversationFollow){
+    await this.sync();
+    this.follows++;
+    if(!this.timer){this.timer=setInterval(()=>{if(!this.options.connected())this.changed();else void this.sending.then(()=>this.sync()).catch(()=>{});},1000);this.timer.unref();}
+    let release:()=>void;
+    if('controller' in request){
+      const follow=startConversationReplay(this,request,{replay:request.onReplay,ready:request.onReady,event:request.onEvent,state:request.onState,close:request.onClose});
+      release=follow.close;
+    }else{
+      request.onPage({...this.store.page({after:request.after}),snapshot:this.state()});
+      release=this.store.subscribe(request.onEvent);
+    }
+    let closed=false;
+    return {close:()=>{if(closed)return;closed=true;release();if(!--this.follows){clearInterval(this.timer);this.timer=undefined;}}};
+  }
+  close(){this.disposed=true;clearInterval(this.timer);this.changed();this.store.close();this.listeners.clear();}
+}
