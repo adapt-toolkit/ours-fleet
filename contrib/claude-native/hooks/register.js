@@ -10,11 +10,38 @@ const finished = [];
 // The Ours plugin's server, or a directly configured "ours" server.
 const OURS_SERVERS = ['plugin:ours.network:ours', 'ours'];
 
+let oursServer = null;
+
+async function oursCall($, tool, args) {
+  let error = 'no connected Ours MCP server in this session';
+  for (const server of oursServer ? [oursServer] : OURS_SERVERS) {
+    try {
+      const result = await $.mcp.call(server, tool, args);
+      oursServer = server;
+      return result;
+    } catch (failure) {
+      error = String(failure?.message ?? failure);
+      if (!/no connected MCP/.test(error)) break;
+    }
+  }
+  return { isError: true, content: [{ type: 'text', text: error }] };
+}
+
+/** One read-only Ours tool the Fleet App asked for, run on this session's own MCP, with current_identity around it. */
+async function answer($, request) {
+  const identity = async () => (await oursCall($, 'current_identity', {}))?.content?.find(item => item.type === 'text')?.text;
+  const before = await identity();
+  const result = await oursCall($, request.tool, request.arguments ?? {});
+  const after = await identity();
+  return { id: request.id, value: { before, result: { isError: !!result?.isError, structuredContent: result?.structuredContent, content: result?.content }, after } };
+}
+
 async function currentIdentity($) {
   let error = 'no connected Ours MCP server in this session';
   for (const server of OURS_SERVERS) {
     try {
       const result = await $.mcp.call(server, 'current_identity', {});
+      oursServer = server;
       const text = result?.content?.find(item => item.type === 'text')?.text;
       return result?.isError ? { error: text ?? 'current_identity failed' } : { text };
     } catch (failure) {
@@ -59,6 +86,12 @@ async function pulse($) {
       // Ours MCP connection with the read-only current_identity tool. Fleet decides once; no retry.
       reply = await bridged($, async () => bridge({ identity: await currentIdentity($) }));
       if (!reply) return;
+    }
+    if (Array.isArray(reply.reads)) {
+      const reads = [];
+      for (const request of reply.reads) if (['list_contacts', 'list_history'].includes(request?.tool)) reads.push(await answer($, request));
+      await bridged($, () => bridge({ reads }));
+      return;
     }
     const command = reply.command;
     if (!command || submitting !== null || active !== null) return;

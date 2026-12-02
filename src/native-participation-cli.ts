@@ -6,7 +6,7 @@ import { homedir } from 'node:os';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { Command, InvalidArgumentError } from 'commander';
 import { inspectCodexThread, listLoadedCodexThreads, readCodexIdentity, validateCodexSocket, verifyCodexBinding, wakeCodexThread } from './native-codex-wake.js';
-import { NativeParticipation, nativeHostProfile, nativeParticipationRoot, parseCurrentIdentity, wakePrompt, type NativeHarness } from './native-participation.js';
+import { NativeParticipation, nativeHostProfile, nativeParticipationRoot, parseCurrentIdentity, wakePrompt, type NativeHarness, type NativeToolRead } from './native-participation.js';
 
 function harness(value: string): NativeHarness {
   if (value === 'claude' || value === 'codex') return value;
@@ -196,7 +196,7 @@ export function registerNativeParticipationCommands(program: Command): void {
   participation.command('claude-bridge',{hidden:true}).argument('<session-id>','native session UUID',nativeId).action(async(session:string)=>{
     let input='';for await(const chunk of process.stdin){input+=chunk;if(input.length>1024*1024)throw Error('Claude bridge payload too large');}
     const registry=await store(),grant=registry.authorization();
-    const state=JSON.parse(input) as ClaudePulse&{identity?:{text?:string;error?:string}};
+    const state=JSON.parse(input) as ClaudePulse&{identity?:{text?:string;error?:string};reads?:Array<{id:string;value:NativeToolRead}>};
     if(grant&&!registry.joined('claude',session)&&!registry.refused('claude',session)){
       // Join with the identity the plugin read through this session's own MCP connection (current_identity).
       if(!state.identity){console.log(JSON.stringify({identity:'required'}));return;}
@@ -205,6 +205,10 @@ export function registerNativeParticipationCommands(program: Command): void {
     }
     const row=registry.list().find(r=>r.harness==='claude'&&registry.participant(r.name)?.nativeId===session);
     if(!row||!grant){console.log('{}');return;}
+    // On-demand App reads (peer contacts/history): answers from the plugin, then any waiting requests.
+    if(Array.isArray(state.reads)){for(const answer of state.reads)registry.answerRead(session,answer.id,answer.value);console.log('{}');return;}
+    const reads=registry.pendingReads(session);
+    if(reads.length){console.log(JSON.stringify({reads}));return;}
     if(typeof state.transcriptPath!=='string'||!['idle','busy','waiting'].includes(state.status)||typeof state.correlations!=='object'||!Array.isArray(state.finished))throw Error('Invalid Claude bridge state');
     const key=`${grant.rootCid}:${row.cid}:${grant.grant}`;
     const guard=()=>{if(registry.authorization()?.grant!==grant.grant||!registry.list().some(r=>r.cid===row.cid))throw Error('Native participation withdrawn');};

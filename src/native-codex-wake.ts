@@ -2,7 +2,7 @@ import { existsSync, lstatSync, mkdirSync, readFileSync, realpathSync } from 'no
 import { createHash } from 'node:crypto';
 import { dirname, isAbsolute, join, normalize } from 'node:path';
 import WebSocket from 'ws';
-import { nativeParticipationRoot, wakePrompt } from './native-participation.js';
+import { nativeParticipationRoot, wakePrompt, type NativeToolRead, type NativeToolResult } from './native-participation.js';
 import { atomicPrivateWrite } from './agent-ours/state.js';
 
 export function validateCodexSocket(path: string): void {
@@ -151,6 +151,20 @@ export async function readCodexIdentity(path: string, threadId: string): Promise
     }) as { isError?: boolean; content?: Array<{ type: string; text?: string }> };
     const text = result.content?.find(item => item.type === 'text')?.text;
     return result.isError ? { error: text ?? 'current_identity failed' } : { text };
+  });
+}
+
+/** One read-only Ours tool call on the thread's own MCP connection, bracketed by current_identity readbacks. */
+export async function readCodexOursTool(path: string, threadId: string, tool: string, args: object): Promise<NativeToolRead> {
+  return withCodex(path, async request => {
+    const call = async (name: string, value: object) => await request('mcpServer/tool/call', {
+      threadId, server: 'ours', tool: name, arguments: value,
+    }) as NativeToolResult;
+    const text = (result: NativeToolResult) => result.content?.find(item => item.type === 'text')?.text;
+    const before = text(await call('current_identity', {}));
+    const result = await call(tool, args);
+    const after = text(await call('current_identity', {}));
+    return { before, result, after };
   });
 }
 

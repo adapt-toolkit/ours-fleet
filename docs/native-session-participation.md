@@ -141,10 +141,13 @@ withdrawal. They need permission to bind localhost and Unix sockets.
 The main chat in the existing App projects the native terminal's user and
 assistant text. Input from the authenticated workspace Human enters that same
 native conversation; it is not sent as Ours peer mail. Peer contacts and peer
-history are session-scoped and stay in the terminal (its `list_contacts` and
-`list_history` tools); the App reports them as unavailable for a native
-participant rather than opening the session's attachment. Tool approvals and
-interruption remain in the native client.
+history are read on demand, when the App asks, through the session's own Ours
+MCP connection (`list_contacts`, `list_history`, with `current_identity` checked
+before and after): Codex through the App Server, Claude through the
+`ours-fleet-native` plugin on its next pulse (15 s limit, never repeated). Fleet
+never opens or rebinds the session's attachment. Only typed results are used; a
+session whose Ours MCP returns text only is reported as unavailable. Tool
+approvals and interruption remain in the native client.
 
 Codex uses its native input queue and reads history with `thread/read`
 including turns. If the running Codex rejects turn listing (for example

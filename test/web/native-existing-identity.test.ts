@@ -16,6 +16,10 @@ const attached=vi.hoisted(()=>({options:[] as unknown[]}));
 vi.mock('@ours.network/sdk/client',async original=>({...await original<object>(),
   attachOursClient:async(options:unknown)=>{attached.options.push(options);return {listIdentities:async()=>[],readNotificationPage:async()=>({cursor:0,events:[]}),close:async()=>{}};}}));
 
+const codexReads=vi.hoisted(()=>({next:undefined as unknown,calls:[] as unknown[][]}));
+vi.mock('../../src/native-codex-wake.js',async original=>({...await original<object>(),
+  readCodexOursTool:async(...args:unknown[])=>{codexReads.calls.push(args);return codexReads.next;}}));
+
 const ROOT='A'.repeat(64),OTHER_ROOT='B'.repeat(64),CID='D'.repeat(64),SESSION='6c28988d-2921-436b-904d-a6213861bae4';
 const profile={endpoint:'ws://127.0.0.1:1',expectedInstanceId:'88888888-8888-4888-8888-888888888888',credentialPath:'/nonexistent'} as any;
 const bound=(name='claude-session-identity',cid=CID,root='human')=>`Bound to "${name}" (${cid}) — role "${name}" under root "${root}".
@@ -124,11 +128,45 @@ it('refuses a session whose identity changed after joining',async()=>{
   expect(lines.at(-1)).toMatch(/now bound to a different Ours identity.*participation leave codex/);
 });
 
-it('does not open the native attachment to read peer correspondence',async()=>{
-  const d=daemon();const store=await registry(d);
+const textOnlyContacts={content:[{type:'text',text:'Contacts (1):\n\u2022 peer \u2014 '+'F'.repeat(64)}]};
+it.each([
+  ['typed contacts',undefined,{structuredContent:{contacts:[{name:'peer',container_id:'F'.repeat(64)}]},content:[]},{contacts:[{name:'peer',container_id:'F'.repeat(64)}]}],
+  ['typed history',{peer_cid:'f'.repeat(64),limit:1},{structuredContent:{count:1,items:[{seq:3}],next_cursor:2}},{items:[{seq:3}],next_cursor:2}],
+])('reads %s on demand through the Codex thread\'s own MCP connection',async(_label,request,result,expected)=>{
+  const store=await registry(daemon());
+  const {parseCurrentIdentity}=await import('../../src/native-participation.js');
+  await store.start('codex',SESSION,parseCurrentIdentity(bound()));
+  codexReads.calls.length=0;codexReads.next={before:bound(),result,after:bound()};
+  expect(await store.correspondence('claude-session-identity',request)).toEqual({identity:{name:'claude-session-identity',cid:CID,generation:expect.any(String)},...expected});
+  expect(codexReads.calls).toEqual([['/nonexistent/app-server-control.sock',SESSION,request?'list_history':'list_contacts',request??{}]]);
+  expect(attachment.calls).toBe(0);
+});
+
+it('does not parse text-only contacts and refuses a read whose identity changed around it',async()=>{
+  const store=await registry(daemon());
+  const {parseCurrentIdentity}=await import('../../src/native-participation.js');
+  await store.start('codex',SESSION,parseCurrentIdentity(bound()));
+  codexReads.next={before:bound(),result:textOnlyContacts,after:bound()};
+  await expect(store.correspondence('claude-session-identity')).rejects.toMatchObject({code:'capability_unavailable',message:expect.stringMatching(/text only.*typed list_contacts/)});
+  codexReads.next={before:bound(),result:{structuredContent:{contacts:[]}},after:'No identity bound to this session. Call choose_identity (or create_identity) first.'};
+  await expect(store.correspondence('claude-session-identity')).rejects.toMatchObject({code:'conflict'});
+  codexReads.next={before:bound(),result:{isError:true,content:[{type:'text',text:'daemon unavailable'}]},after:bound()};
+  await expect(store.correspondence('claude-session-identity',{peer_cid:'f'.repeat(64)})).rejects.toMatchObject({code:'rejected',message:expect.stringMatching(/list_history failed: daemon unavailable/)});
+  expect(attachment.calls).toBe(0);
+});
+
+it('hands a Claude read to the plugin through the bridge mailbox and returns its one answer',async()=>{
+  const store=await registry(daemon());
   const {parseCurrentIdentity}=await import('../../src/native-participation.js');
   await store.start('claude',SESSION,parseCurrentIdentity(bound()));
-  await expect(store.correspondence('claude-session-identity')).rejects.toMatchObject({code:'capability_unavailable'});
+  const pending=store.correspondence('claude-session-identity',{peer_cid:'f'.repeat(64),limit:5});
+  let reads:Array<{id:string;tool:string;arguments:object}>=[];
+  for(let i=0;i<50&&!reads.length;i++){await new Promise(r=>setTimeout(r,20));reads=store.pendingReads(SESSION);}
+  expect(reads).toEqual([{id:expect.any(String),tool:'list_history',arguments:{peer_cid:'f'.repeat(64),limit:5}}]);
+  store.answerRead(SESSION,reads[0].id,{before:bound(),result:{structuredContent:{count:0,items:[],next_cursor:null}},after:bound()});
+  expect(store.pendingReads(SESSION)).toEqual([]);
+  await expect(pending).resolves.toEqual({identity:expect.objectContaining({cid:CID}),items:[],next_cursor:null});
+  expect(store.pendingReads(SESSION)).toEqual([]);
   expect(attachment.calls).toBe(0);
 });
 

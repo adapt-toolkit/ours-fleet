@@ -58,6 +58,11 @@ export function parseCurrentIdentity(text: string | undefined): ObservedIdentity
 }
 
 const sameCid = (a: string, b: string) => a.toLowerCase() === b.toLowerCase();
+const claudeReadTimeoutMs = 15_000;
+
+export type NativeToolResult = { isError?: boolean; structuredContent?: unknown; content?: Array<{ type: string; text?: string }> };
+/** A read-only Ours tool result from the native session, with its current_identity text before and after. */
+export type NativeToolRead = { before?: string; result: NativeToolResult; after?: string };
 
 function key(...parts: string[]): string {
   return createHash('sha256').update(JSON.stringify(parts)).digest('hex');
@@ -152,10 +157,72 @@ export class NativeParticipation {
     return this.sessions().find(row=>row.name===name&&row.grant===grant.grant&&!row.closed);
   }
 
-  async correspondence(name:string,_request?:{peer_cid:string;limit?:number;before_seq?:number}):Promise<unknown>{
-    if(!this.participant(name))throw Error('Native participant is disconnected');
-    // Contacts and peer history are session-scoped: reading them here would open the native attachment.
-    throw new FleetError('capability_unavailable','Peer contacts and history of a native participant are read in its own terminal session (its Ours tools list_contacts and list_history); Fleet does not open the session\'s attachment to read them.');
+  /**
+   * Peer contacts and history are session-scoped, so they are read on demand through the participant's own
+   * live MCP connection (Codex: App Server tool call; Claude: the ours-fleet-native plugin), with
+   * current_identity read before and after. Fleet never opens or rebinds the native attachment.
+   */
+  async correspondence(name:string,request?:{peer_cid:string;limit?:number;before_seq?:number}):Promise<unknown>{
+    const row=this.participant(name),grant=this.authorization();
+    if(!row?.cid||!grant)throw new FleetError('role_not_found','Native participant is disconnected');
+    const tool=request?'list_history':'list_contacts';
+    const args=request?{peer_cid:request.peer_cid,...(request.limit!==undefined?{limit:request.limit}:{}),...(request.before_seq!==undefined?{before_seq:request.before_seq}:{})}:{};
+    let read:NativeToolRead;
+    if(row.harness==='codex'){
+      if(!row.codexSocket)throw new FleetError('role_not_found','Native participant is disconnected');
+      const {readCodexOursTool}=await import('./native-codex-wake.js');
+      read=await readCodexOursTool(row.codexSocket,row.nativeId,tool,args);
+    } else read=await this.claudeRead(row.nativeId,tool,args);
+    const same=(text?:string)=>{const seen=parseCurrentIdentity(text);return !!seen&&sameCid(seen.cid,row.cid!)&&seen.name===row.name;};
+    if(!same(read.before)||!same(read.after)||this.authorization()?.grant!==grant.grant||!this.participant(name))
+      throw new FleetError('conflict','The native session is no longer bound to this participant\'s Ours identity; nothing was read.');
+    const message=read.result.content?.find(item=>item.type==='text')?.text;
+    if(read.result.isError)throw new FleetError('rejected',`The session's Ours ${tool} failed: ${message??'no detail'}`);
+    const data=read.result.structuredContent as {contacts?:unknown;items?:unknown;next_cursor?:unknown}|undefined;
+    const identity={name,cid:row.cid,generation:row.grant};
+    if(!request){
+      if(!Array.isArray(data?.contacts))throw new FleetError('capability_unavailable','This session\'s Ours MCP returns contacts as text only. Peer contacts need the Ours MCP release with typed list_contacts; update the Ours integration, then restart the session.');
+      return {identity,contacts:data.contacts};
+    }
+    if(!Array.isArray(data?.items))throw new FleetError('capability_unavailable','This session\'s Ours MCP did not return typed history items; update the Ours integration, then restart the session.');
+    return {identity,items:data.items,next_cursor:data.next_cursor??null};
+  }
+
+  private readsDirectory(session:string){return `${this.sessionPath('claude',session)}.reads`;}
+
+  /** A bounded on-demand request to the Claude plugin, answered on its next pulse; never repeated. */
+  private async claudeRead(session:string,tool:string,args:object):Promise<NativeToolRead>{
+    const directory=this.readsDirectory(session),id=randomUUID();
+    mkdirSync(directory,{recursive:true,mode:0o700});
+    const request=join(directory,`${id}.request.json`),answer=join(directory,`${id}.result.json`);
+    atomicPrivateWrite(request,{tool,arguments:args});
+    try{
+      for(const deadline=Date.now()+claudeReadTimeoutMs;Date.now()<deadline;){
+        const result=read<NativeToolRead>(answer);
+        if(result)return result;
+        await new Promise(resolve=>setTimeout(resolve,200));
+      }
+      throw new FleetError('timeout',`The Claude session did not answer within ${claudeReadTimeoutMs/1000} s. Its ours-fleet-native plugin may be stopped; check the terminal. Fleet did not retry.`);
+    } finally {
+      rmSync(request,{force:true});rmSync(answer,{force:true});
+    }
+  }
+
+  /** Requests waiting for the Claude plugin (claude-bridge hands them over on a pulse). */
+  pendingReads(session:string):Array<{id:string;tool:string;arguments:object}>{
+    try{
+      return readdirSync(this.readsDirectory(session)).flatMap(file=>{
+        const match=/^([0-9a-f-]{36})[.]request[.]json$/.exec(file);
+        const value=match&&!read(join(this.readsDirectory(session),`${match[1]}.result.json`))?read<{tool:string;arguments:object}>(join(this.readsDirectory(session),file)):undefined;
+        return match&&value&&['list_contacts','list_history'].includes(value.tool)?[{id:match[1],...value}]:[];
+      });
+    }catch(error){if((error as NodeJS.ErrnoException).code==='ENOENT')return [];throw error;}
+  }
+
+  answerRead(session:string,id:string,value:NativeToolRead):void{
+    if(!/^[0-9a-f-]{36}$/.test(id))return;
+    const directory=this.readsDirectory(session);
+    if(read(join(directory,`${id}.request.json`)))atomicPrivateWrite(join(directory,`${id}.result.json`),value);
   }
 
   setMetadata(harness:NativeHarness,session:string,metadata:{title?:string;cwd?:string}):void {
