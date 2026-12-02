@@ -174,14 +174,21 @@ export class NativeParticipation {
     if(row.harness==='codex'){
       if(!row.codexSocket)throw new FleetError('role_not_found','Native participant is disconnected');
       const {readCodexOursTool}=await import('./native-codex-wake.js');
-      read=await readCodexOursTool(row.codexSocket,row.nativeId,tool,args,{name:row.name,cid:row.cid});
+      read=await readCodexOursTool(row.codexSocket,row.nativeId,tool,args,{name:row.name,cid:row.cid},
+        ()=>this.authorization()?.grant===grant.grant&&!!this.participant(name));
     } else read=await this.claudeRead(row.nativeId,tool,args,{name:row.name,cid:row.cid});
     const same=(text?:string)=>{const seen=parseCurrentIdentity(text);return !!seen&&sameCid(seen.cid,row.cid!)&&seen.name===row.name;};
-    if(!same(read.before)||!same(read.after)||this.authorization()?.grant!==grant.grant||!this.participant(name))
-      throw new FleetError('conflict','The native session is no longer bound to this participant\'s Ours identity; nothing was read.');
+    const granted=()=>this.authorization()?.grant===grant.grant&&!!this.participant(name);
+    const changed=()=>new FleetError('conflict','The native session is no longer bound to this participant\'s Ours identity, or its participation was withdrawn; no data was returned.');
     const blocks=read.result.content??[];
     const update='Update the Ours integration in that session to the release whose '+tool+' supports format:"json", then restart or reload the session.';
-    if(read.result.isError)throw new FleetError('rejected',`The session's Ours ${tool} failed: ${blocks.find(item=>item.type==='text')?.text??'no detail'}. ${update}`);
+    if(read.result.isError){
+      const text=blocks.find(item=>item.type==='text')?.text;
+      // An empty refusal is the session-side identity/consent gate declining to run the read.
+      if(text===undefined&&(!same(read.before)||!granted()))throw changed();
+      throw new FleetError('rejected',`The session's Ours ${tool} failed: ${text??'no detail'}`);
+    }
+    if(!same(read.before)||!same(read.after)||!granted())throw changed();
     // Codex passes structuredContent through. Claude's plugin API carries only content, so there the single
     // JSON text block the provider writes in json mode is the result.
     let data:unknown=read.result.structuredContent;

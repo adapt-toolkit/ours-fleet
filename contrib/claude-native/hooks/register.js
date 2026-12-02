@@ -42,15 +42,28 @@ async function answer($, request) {
   return { id: request.id, value: { before, result: { isError: !!result?.isError, content: result?.content }, after } };
 }
 
-// One App read at a time, off the pulse, so normal input and state keep flowing.
+// One App read at a time, off the pulse, so normal input and state keep flowing. A failed read only
+// fails that request (the App reports it); it never stops this session's participation.
+const ANSWER_LIMIT = 900 * 1024; // under the bridge's 1 MiB input cap
 let reading = false;
+function failed(request, before, text) {
+  return { id: request.id, value: { before, result: { isError: true, content: [{ type: 'text', text }] } } };
+}
 function serve($, bridge, request) {
   if (reading || !['list_contacts', 'list_history'].includes(request?.tool)) return;
   reading = true;
-  answer($, request)
-    .then(value => bridged($, () => bridge({ reads: [value] })))
-    .catch(error => stop($, `an App read failed (${error?.message ?? error})`))
-    .finally(() => { reading = false; });
+  (async () => {
+    let reply;
+    try { reply = await answer($, request); }
+    catch (error) { reply = failed(request, undefined, `the read could not run in this session (${error?.message ?? error})`); }
+    if (JSON.stringify(reply).length > ANSWER_LIMIT)
+      reply = failed(request, reply.value.before, 'the result is too large to hand to Fleet; request a smaller history page');
+    try {
+      const response = await bridge({ reads: [reply] });
+      if (response.exitCode !== 0 && reply.value.result.isError !== true)
+        await bridge({ reads: [failed(request, reply.value.before, 'Fleet could not accept the result')] });
+    } catch { /* the App's own deadline reports it */ }
+  })().finally(() => { reading = false; });
 }
 
 async function currentIdentity($) {

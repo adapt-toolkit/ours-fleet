@@ -213,7 +213,9 @@ export function registerNativeParticipationCommands(program: Command): void {
     const bridge=new NativeClaudeConversation(join(nativeParticipationRoot(),'native-conversations',createHash('sha256').update(key).digest('hex'),'bridge'),session,guard);
     const reply=await bridge.pulse(state);
     // The normal pulse runs first; at most one waiting read is claimed (once) and handed over with it.
-    const read=(state as {canRead?:unknown}).canRead===true?registry.claimRead(session):undefined;
+    // The pulse was awaited: re-check consent right at the one-time handoff.
+    let granted=true;try{guard();}catch{granted=false;}
+    const read=granted&&(state as {canRead?:unknown}).canRead===true?registry.claimRead(session):undefined;
     console.log(JSON.stringify(read?{...reply,read}:reply));
   });
   participation.command('serve-codex')

@@ -138,7 +138,11 @@ it.each([
   await store.start('codex',SESSION,parseCurrentIdentity(bound()));
   codexReads.calls.length=0;codexReads.next={before:bound(),result,after:bound()};
   expect(await store.correspondence('claude-session-identity',request)).toEqual({identity:{name:'claude-session-identity',cid:CID,generation:expect.any(String)},...expected});
-  expect(codexReads.calls).toEqual([['/nonexistent/app-server-control.sock',SESSION,request?'list_history':'list_contacts',{...(request??{}),format:'json'},{name:'claude-session-identity',cid:CID}]]);
+  expect(codexReads.calls).toEqual([['/nonexistent/app-server-control.sock',SESSION,request?'list_history':'list_contacts',{...(request??{}),format:'json'},{name:'claude-session-identity',cid:CID},expect.any(Function)]]);
+  // The pre-read consent check the helper runs after its identity readback.
+  expect((codexReads.calls[0][5] as ()=>boolean)()).toBe(true);
+  vi.spyOn(store,'authorization').mockReturnValue(undefined); // the grant was withdrawn meanwhile
+  expect((codexReads.calls[0][5] as ()=>boolean)()).toBe(false);
   expect(attachment.calls).toBe(0);
 });
 
@@ -149,6 +153,9 @@ it('does not parse text-only contacts and refuses a read whose identity changed 
   codexReads.next={before:bound(),result:textOnlyContacts,after:bound()};
   await expect(store.correspondence('claude-session-identity')).rejects.toMatchObject({code:'capability_unavailable',message:expect.stringMatching(/did not return typed contacts.*supports format:"json"/)});
   codexReads.next={before:bound(),result:{structuredContent:{contacts:[]}},after:'No identity bound to this session. Call choose_identity (or create_identity) first.'};
+  await expect(store.correspondence('claude-session-identity')).rejects.toMatchObject({code:'conflict',message:expect.stringMatching(/no data was returned/)});
+  // The helper's gate declined (identity moved before the read): reported as a conflict, nothing read.
+  codexReads.next={before:'No identity bound to this session. Call choose_identity (or create_identity) first.',result:{isError:true,content:[]}};
   await expect(store.correspondence('claude-session-identity')).rejects.toMatchObject({code:'conflict'});
   codexReads.next={before:bound(),result:{isError:true,content:[{type:'text',text:'daemon unavailable'}]},after:bound()};
   await expect(store.correspondence('claude-session-identity',{peer_cid:'f'.repeat(64)})).rejects.toMatchObject({code:'rejected',message:expect.stringMatching(/list_history failed: daemon unavailable/)});

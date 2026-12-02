@@ -66,3 +66,19 @@ it('does not run the read when current_identity no longer shows the participant'
   const answer=p.$.process.run.mock.calls.map((c:any)=>JSON.parse(c[1].stdin)).find((x:any)=>x.reads);
   expect(answer.reads[0].value.result).toEqual({isError:true,content:[]});
 });
+
+it('a failed or oversized App read fails only that request and never stops the session\'s pulse',async()=>{
+  const big='x'.repeat(1024*1024);
+  const replies:any[]=[{read:READ},{},{},{}];const sent:any[]=[];
+  const p=await plugin(async(_argv:string[],{stdin}:{stdin:string})=>{const body=JSON.parse(stdin);sent.push(body);
+      if(body.reads&&stdin.length>1024*1024)return {exitCode:1,stdout:'',stderr:'Claude bridge payload too large'};
+      return {exitCode:0,stdout:JSON.stringify(body.reads?{}:replies.shift()??{})};},
+    async(_server:string,tool:string)=>({content:[{type:'text',text:tool==='current_identity'?BOUND:big}],isError:false}));
+  await p.tick();await new Promise(r=>setTimeout(r,20));
+  const answers=sent.filter(x=>x.reads);
+  expect(answers).toHaveLength(1);
+  expect(answers[0].reads[0].value.result).toEqual({isError:true,content:[{type:'text',text:'the result is too large to hand to Fleet; request a smaller history page'}]});
+  await p.tick();await p.tick();
+  expect(p.logs).toEqual([]);
+  expect(sent.filter(x=>!x.reads).length).toBe(3);
+});
