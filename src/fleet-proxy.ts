@@ -72,7 +72,6 @@ export function inheritCallerSpawnDefaults(
   if (options.approval === undefined)
     take('approval', inheritedPermissionMode(caller));
   take('filesystem', caller.permissions.filesystem);
-  take('unattended', caller.permissions.unattended);
   take('monitorConfig', structuredClone(caller.monitor));
 
   options.configPath = configPath;

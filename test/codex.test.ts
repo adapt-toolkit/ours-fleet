@@ -106,7 +106,7 @@ describe('prepareSession', () => {
     try {
       const r = role({
         session: 'acp',
-        permissions: { approval: 'allow', filesystem: 'workspace', unattended: 'deny' },
+        permissions: { approval: 'allow', filesystem: 'workspace' },
       });
       const prep = await makeCodexAdapter(okExec).prepareSession(r, { stateDir, runCwd: stateDir });
       expect(prep.env).toMatchObject({
@@ -130,7 +130,7 @@ describe('prepareSession', () => {
   it('leaves explicit ACP commands untouched and unclaimed', async () => {
     const r = role({
       session: 'acp', session_options: { acp: { command: ['custom-codex-acp'] } },
-      permissions: { approval: 'allow', filesystem: 'workspace', unattended: 'deny' },
+      permissions: { approval: 'allow', filesystem: 'workspace' },
     });
     const prep = await makeCodexAdapter(okExec).prepareSession(r, { stateDir: '/s', runCwd: '/s' });
     expect(prep.env).toEqual({ OURS_BIND_IDENTITY: 'Alice Dev' });
@@ -298,11 +298,10 @@ describe('Codex neutral permission mapping and the unattended floor', () => {
   const a = makeCodexAdapter(okExec);
   const APPROVALS = ['ask', 'auto', 'allow', 'deny'] as const;
   const FILESYSTEMS = ['read-only', 'workspace', 'unrestricted'] as const;
-  const UNATTENDED = ['deny', 'wait'] as const;
 
   it('reports the capability set its native settings actually grant', () => {
     const t = a.translatePermissions(
-      { approval: 'allow', filesystem: 'workspace', unattended: 'deny' });
+      { approval: 'allow', filesystem: 'workspace' });
     expect(t).toMatchObject({ supported: true, native: { approval: 'never', sandbox: 'workspace-write' } });
     expect(checkUnattendedFloor((t as { capabilities: never }).capabilities).meets).toBe(true);
   });
@@ -310,7 +309,7 @@ describe('Codex neutral permission mapping and the unattended floor', () => {
   it('reports native app-server permissions without ACP mode coupling', () => {
     const native = a.effectivePermissions!(role({
       session: 'codex-app-server',
-      permissions: { approval: 'allow', filesystem: 'workspace', unattended: 'deny' },
+      permissions: { approval: 'allow', filesystem: 'workspace' },
     }));
     expect(native).toMatchObject({
       supported: true, exact: true,
@@ -318,14 +317,14 @@ describe('Codex neutral permission mapping and the unattended floor', () => {
     });
     expect(a.effectivePermissionMode!(role({
       session: 'codex-app-server',
-      permissions: { approval: 'allow', filesystem: 'workspace', unattended: 'deny' },
+      permissions: { approval: 'allow', filesystem: 'workspace' },
     }))).toEqual({ fleetMode: 'allow', nativeMode: 'never' });
   });
 
   it('does not let native harness permission aliases override neutral intent', () => {
     const nativeRole = role({
       session: 'codex-app-server',
-      permissions: { approval: 'ask', filesystem: 'read-only', unattended: 'deny' },
+      permissions: { approval: 'ask', filesystem: 'read-only' },
       permissionsDeclared: true,
       harness_options: { approval: 'never', sandbox: 'danger-full-access' },
     });
@@ -340,7 +339,7 @@ describe('Codex neutral permission mapping and the unattended floor', () => {
   it('reports the owner-defined bundled ACP allow and auto modes', () => {
     const workspace = a.effectivePermissions!(role({
       session: 'acp',
-      permissions: { approval: 'allow', filesystem: 'workspace', unattended: 'deny' },
+      permissions: { approval: 'allow', filesystem: 'workspace' },
     }));
     expect(workspace).toMatchObject({
       supported: true, exact: false,
@@ -355,7 +354,7 @@ describe('Codex neutral permission mapping and the unattended floor', () => {
 
     const full = a.effectivePermissions!(role({
       session: 'acp',
-      permissions: { approval: 'allow', filesystem: 'unrestricted', unattended: 'deny' },
+      permissions: { approval: 'allow', filesystem: 'unrestricted' },
     }));
     expect(full).toMatchObject({
       supported: true, exact: true,
@@ -367,7 +366,7 @@ describe('Codex neutral permission mapping and the unattended floor', () => {
 
     const automatic = a.effectivePermissions!(role({
       session: 'acp',
-      permissions: { approval: 'auto', filesystem: 'unrestricted', unattended: 'deny' },
+      permissions: { approval: 'auto', filesystem: 'unrestricted' },
     }));
     expect(automatic).toMatchObject({
       supported: true, exact: false,
@@ -378,7 +377,7 @@ describe('Codex neutral permission mapping and the unattended floor', () => {
   it('preserves native overrides in ACP launch and effective reporting', () => {
     const r = role({
       session: 'acp',
-      permissions: { approval: 'allow', filesystem: 'workspace', unattended: 'deny' },
+      permissions: { approval: 'allow', filesystem: 'workspace' },
       permissionsDeclared: true,
       harness_options: { approval: 'on-request', sandbox: 'read-only' },
     });
@@ -395,21 +394,21 @@ describe('Codex neutral permission mapping and the unattended floor', () => {
   it('reports the effective policy with the exact live ACP mode id', () => {
     expect(a.effectivePermissionMode!(role({
       session: 'acp',
-      permissions: { approval: 'allow', filesystem: 'workspace', unattended: 'deny' },
+      permissions: { approval: 'allow', filesystem: 'workspace' },
     }))).toEqual({ fleetMode: 'allow', nativeMode: 'agent-full-access' });
     expect(a.effectivePermissionMode!(role({
       session: 'acp',
-      permissions: { approval: 'allow', filesystem: 'unrestricted', unattended: 'deny' },
+      permissions: { approval: 'allow', filesystem: 'unrestricted' },
     }))).toEqual({ fleetMode: 'allow', nativeMode: 'agent-full-access' });
     expect(a.effectivePermissionMode!(role({
       session: 'acp',
-      permissions: { approval: 'auto', filesystem: 'unrestricted', unattended: 'deny' },
+      permissions: { approval: 'auto', filesystem: 'unrestricted' },
     }))).toEqual({ fleetMode: 'auto', nativeMode: 'agent' });
   });
 
   it('maps public modes to Codex approval policies with sandbox kept separate', () => {
     const native = (approval: 'ask' | 'auto' | 'allow') =>
-      (a.translatePermissions({ approval, filesystem: 'read-only', unattended: 'deny' }) as
+      (a.translatePermissions({ approval, filesystem: 'read-only' }) as
         { native: Record<string, unknown> }).native;
     expect(native('ask')).toEqual({ approval: 'untrusted', sandbox: 'read-only' });
     expect(native('auto').approval).toBe('on-request');
@@ -419,9 +418,9 @@ describe('Codex neutral permission mapping and the unattended floor', () => {
   it('every neutral combination resolves, and only allow clears the floor', () => {
     for (const approval of APPROVALS)
       for (const filesystem of FILESYSTEMS)
-        for (const unattended of UNATTENDED) {
-          const label = `${approval}/${filesystem}/${unattended}`;
-          const t = a.translatePermissions({ approval, filesystem, unattended });
+        {
+          const label = `${approval}/${filesystem}`;
+          const t = a.translatePermissions({ approval, filesystem });
           expect(t.supported, label).toBe(true);
           const { capabilities } = t as { capabilities: never };
           expect(checkUnattendedFloor(capabilities).meets, label)
@@ -432,13 +431,13 @@ describe('Codex neutral permission mapping and the unattended floor', () => {
   it('every ACP row reports the selected coupled mode honestly', () => {
     for (const approval of APPROVALS)
       for (const filesystem of FILESYSTEMS)
-        for (const unattended of UNATTENDED) {
-          const label = `${approval}/${filesystem}/${unattended}`;
-          const translated = a.translatePermissions({ approval, filesystem, unattended });
+        {
+          const label = `${approval}/${filesystem}`;
+          const translated = a.translatePermissions({ approval, filesystem });
           expect(translated.supported, label).toBe(true);
           if (!translated.supported) continue;
           const effective = a.effectivePermissions!(role({
-            session: 'acp', permissions: { approval, filesystem, unattended },
+            session: 'acp', permissions: { approval, filesystem },
           }));
           expect(effective.supported, label).toBe(true);
           if (!effective.supported) continue;
@@ -468,18 +467,19 @@ describe('Codex neutral permission mapping and the unattended floor', () => {
   it.each(['acp', 'codex-app-server'] as const)(
     '%s reports startup reads as unproven when approval can block them', session => {
       for (const approval of ['ask', 'auto'] as const) {
-        for (const unattended of ['wait', 'deny'] as const) {
+        {
+          // D6: every shortfall waits for the Owner's answer; nothing is denied silently.
           const analysis = analyzeRolePermissions(role({
             session,
-            permissions: { approval, filesystem: 'workspace', unattended },
+            permissions: { approval, filesystem: 'workspace' },
           }));
           expect(analysis.supported).toBe(true);
           expect(analysis.capabilities).not.toContain('read-state');
           expect(analysis.floor?.missing).toContain('read-state');
-          expect(analysis.floorSeverity).toBe(unattended === 'wait' ? 'warn' : 'fail');
+          expect(analysis.floorSeverity).toBe('warn');
           expect(analysis.floorWarning).toContain('read-state');
-          expect(analysis.floorWarning).toContain(
-            unattended === 'wait' ? 'block the turn' : 'be denied silently');
+          expect(analysis.floorWarning).toContain("wait for the Owner's answer");
+          expect(analysis.floorWarning).not.toContain('denied silently');
         }
       }
     },

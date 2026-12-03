@@ -24,7 +24,7 @@ export function translateHermesPermissions(permissions: CommonPermissions): Perm
     capabilities,
     warnings: [
       'Hermes modes mediate dangerous terminal commands and write_file/patch; browser, memory, skills, delegation and MCP side effects are not universally approval-mediated.',
-      'Unattended wait is bounded by Fleet’s 50-second permission timeout and the tested Hermes native 60-second dangerous-command timeout; protected-action floors remain active.',
+      'Fleet waits for the Owner without a timeout; Hermes’s own native 60-second dangerous-command timeout still ends an unanswered request, which Fleet records as ended when its turn finishes; protected-action floors remain active.',
       ...(permissions.filesystem === 'workspace' ? ['Workspace confinement is an approximation unless enforcing Fleet isolation is verified on this platform.'] : []),
     ],
   };

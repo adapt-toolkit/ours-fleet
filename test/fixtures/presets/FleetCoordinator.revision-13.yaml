@@ -1,0 +1,3 @@
+role: { ref: Coordinator }
+brain: { ref: claude-default }
+permissions: { approval: allow, filesystem: unrestricted, unattended: deny }

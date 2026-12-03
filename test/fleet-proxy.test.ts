@@ -9,7 +9,7 @@ import '../src/harness/claude-code.js';
 const caller = {
   name: 'Coordinator', harness: 'codex', session: 'acp', identity: 'Coordinator',
   cwd: '/work/project', model: 'gpt-test', sourceFile: '/fleet.yaml',
-  permissions: { approval: 'allow', filesystem: 'unrestricted', unattended: 'deny' },
+  permissions: { approval: 'allow', filesystem: 'unrestricted' },
   permissionsDeclared: true,
   agentSelections: { brain: { ref: 'codex' }, role: { ref: 'Coordinator' } },
   monitor: {
@@ -38,13 +38,13 @@ describe('managed fleet spawn defaults', () => {
     expect(result.options).toMatchObject({
       name: 'DeveloperX', brain: { ref: 'codex' }, role: { ref: 'Coordinator' },
       cwd: '/work/project', coordinator: 'Coordinator',
-      approval: 'allow', filesystem: 'unrestricted', unattended: 'deny',
+      approval: 'allow', filesystem: 'unrestricted',
       monitorConfig: { mode: 'fleet', interrupt: true },
       configPath: '/fleet.yaml', surface: 'agent', callerRole: 'Coordinator',
     });
     expect(result.options.inheritedFromCaller).toEqual(result.inherited);
     expect(result.inherited).toEqual([
-      'brain', 'role', 'cwd', 'coordinator', 'approval', 'filesystem', 'unattended',
+      'brain', 'role', 'cwd', 'coordinator', 'approval', 'filesystem',
       'monitorConfig',
     ]);
   });

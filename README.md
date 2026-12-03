@@ -389,7 +389,6 @@ defaults:
   permissions:                         # common intent, translated by each harness/backend
     approval: ask                       # ask | auto | allow (`deny` is a deprecated alias)
     filesystem: workspace               # read-only | workspace | unrestricted
-    unattended: deny                    # deny | wait
   monitor:
     mode: fleet                         # fleet (default) | native
   worklog:                              # built-ins shown; set false to opt out
@@ -403,7 +402,7 @@ Agent Template document (\`~/fleet/agent_templates/Worker.yaml\`) is inert and r
 ```yaml
 role: { ref: developer }
 brain: { ref: claude-default }
-permissions: { approval: ask, filesystem: workspace, unattended: deny }
+permissions: { approval: ask, filesystem: workspace }
 monitor: { mode: fleet, interrupt: after_tool }
 loops:                                   # optional; temporary launches only
   progress:
@@ -826,31 +825,31 @@ owner-channel task route; a no-op Coordinator pass should complete silently.
 
 ### Never-prompt failure
 
-An unattended role has no console, so a permission request has nobody to answer
-it and is refused **inside the harness** — no prompt, no error, no log line. The
-agent does less than its briefing told it to, reports success, and nothing
-distinguishes that from having done the work. It is caused by a permission mode
-that suppresses the prompt without granting the action (Claude `dontAsk`), or by
-`unattended: deny`.
+A permission mode that suppresses the prompt without granting the action
+(Claude `dontAsk`) refuses a request **inside the harness** — no prompt, no
+error, no log line. The agent does less than its briefing told it to, reports
+success, and nothing distinguishes that from having done the work.
 
-Automatic decisions are now recorded rather than invisible. Every permission
-decided without a human is written to
-`~/.ours-fleet/agents/<Name>/.session-events.jsonl` with the decision, whether
-policy or a person made it, which policy produced it, the reason, and the option
-chosen — and `ours-fleet peek`/`attach` render them. Automatic denial always
-asks for a one-shot rejection, never a standing one, so one unattended refusal
-cannot disable a tool for the rest of the session. A role that can auto-deny
-says so once at startup.
+Every request that reaches Fleet waits for the Owner's answer, in the agent's
+session or in the feed, with no timeout and no automatic denial, attached
+console or not. It ends without an answer only when its turn or session really
+ends. The retired `unattended` key is accepted and ignored, with one startup
+warning naming the role. Fleet never decides a raised request itself:
+`approval` only selects the harness's native mode, which decides whether a
+request is raised at all, and the deprecated `deny` alias no longer refuses
+anything. Owner decisions, and requests ended with their turn or session
+(recorded as cancelled), are written to
+`~/.ours-fleet/agents/<Name>/.session-events.jsonl` with the reason, and
+`ours-fleet peek`/`attach` render them.
 
-To catch this **before** a role runs, see the capability floor below —
-`ours-fleet doctor` fails an under-permissioned unattended role rather than
-letting it discover the problem silently.
+To catch an under-permissioned role **before** it runs, see the capability floor
+below — `ours-fleet doctor` warns about it.
 
 ### The unattended capability floor
 
-A fleet role runs with no console attached, so a permission request has nobody
-to answer it and is refused inside the harness — silently. The agent then does
-less than its briefing told it to and reports no error at all.
+A fleet role usually runs with nobody watching. Below the floor, each action of
+its own briefing raises a permission request that waits for the Owner, and the
+agent makes no progress meanwhile.
 
 `ours-fleet config` and `ours-fleet doctor` therefore resolve each role's
 neutral `permissions:` through its harness adapter and check what the resulting
@@ -865,10 +864,8 @@ native settings actually grant, against a fixed floor:
 | `workspace-edit` | edit and test files in its working directory |
 | `status-commands` | run the inspection commands its briefing prescribes |
 
-`doctor` reports this per role as `unattended floor: <Role>`. A role configured
-`unattended: deny` that cannot meet the floor **fails** doctor — it would deny
-those requests with nobody to see it. With `unattended: wait` it **warns**,
-since a human can still attach a console and answer.
+`doctor` reports this per role as `unattended floor: <Role>`. A role that cannot
+meet the floor **warns**: those requests will wait for the Owner's answer.
 
 **Security meaning.** For native Codex, Fleet translates `ask` → `untrusted`,
 `auto` → `on-request`, and `allow` → `never`; users configure only the Fleet
@@ -1396,7 +1393,6 @@ model: gpt-5.4
 permissions:
   approval: auto
   filesystem: read-only
-  unattended: deny
 harness_options:
   launcher: auto
   monitor: true
@@ -1701,9 +1697,10 @@ or a model's claim does not prove that a tool works. Fleet adds no probe prompt.
 
 These modes cover dangerous terminal command prompts and `write_file`/`patch`.
 They do not provide universal approval for browser, memory, skills, delegation
-or MCP side effects. Native protected-action floors remain. Fleet's permission
-wait is 50 seconds, below the tested native dangerous-command timeout of 60
-seconds. Workspace confinement is approximate without verified enforcing Fleet
+or MCP side effects. Native protected-action floors remain. Fleet waits for the
+Owner without a timeout; Hermes's own tested native dangerous-command timeout of
+60 seconds still ends an unanswered request, which Fleet records as ended when
+its turn finishes. Workspace confinement is approximate without verified enforcing Fleet
 isolation; unrestricted filesystem mode is also available. Read-only mode,
 legacy approval `deny`, Fleet provider overrides, effort, model chains, native
 monitoring and `after_tool` are unsupported.

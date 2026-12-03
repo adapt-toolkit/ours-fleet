@@ -72,6 +72,8 @@ export interface RoleSessionControl {
   conversationTail?(request: { before?: string; limit?: number; signal?: AbortSignal }): Promise<ConversationTailPage>;
   submitPromptV2?(request: {
     commandId: string; text: string; actorBrowserSession: string; expectedSessionGeneration?: string; requireIdle?: boolean;
+    /** Admit only into a session bound to this identity; refused by supervisors without `identity_bound_prompts`. */
+    expectedIdentityCid?: string;
     source: 'owner_admin_console';
   }): Promise<PromptReceipt>;
   interruptPromptV2?(request: { commandId: string; expectedSessionGeneration: string; promptId: string }): Promise<InterruptReceipt>;
@@ -203,6 +205,7 @@ export class RoleSessionControlAdapter implements RoleSessionControl {
 
   async submitPromptV2(request: {
     commandId: string; text: string; actorBrowserSession: string; expectedSessionGeneration?: string; requireIdle?: boolean;
+    expectedIdentityCid?: string;
     source: 'owner_admin_console';
   }): Promise<PromptReceipt> {
     if (!request.text.trim()) throw new FleetError('invalid_request', 'text is required');
@@ -214,6 +217,8 @@ export class RoleSessionControlAdapter implements RoleSessionControl {
     const features = request.requireIdle ? (await this.describe()).features : undefined;
     if (request.requireIdle && (!request.expectedSessionGeneration || !features?.includes('idle_bound_prompts')))
       throw new FleetError('capability_unavailable', 'Live voice requires an updated supervisor.');
+    if (request.expectedIdentityCid !== undefined && !(await this.describe()).features.includes('identity_bound_prompts'))
+      throw new FleetError('capability_unavailable', 'This agent\'s supervisor cannot verify its identity at admission; update it.');
     let command: 'submit_voice_prompt' | 'submit_prompt_v2' = 'submit_prompt_v2';
     if (request.expectedSessionGeneration) {
       if ((await this.describe()).features.includes('generation_bound_prompts')) command = 'submit_voice_prompt';
@@ -227,12 +232,14 @@ export class RoleSessionControlAdapter implements RoleSessionControl {
       return await this.call(command, {
         commandId: request.commandId, text: request.text, actor: request.actorBrowserSession,
         source: request.source, expectedSessionGeneration: request.expectedSessionGeneration, requireIdle: request.requireIdle,
+        ...(request.expectedIdentityCid === undefined ? {} : { expectedIdentityCid: request.expectedIdentityCid }),
       }) as PromptReceipt;
     } catch (error) {
       const fleetError = normalizeError(error);
       if (fleetError.message.includes('session_changed:'))
         throw new FleetError('stale_state', 'Agent session changed. Record a new voice message.');
       if (fleetError.message.includes('voice_busy:')) throw new FleetError('conflict', 'Agent is already working. Wait for the current turn.');
+      if (fleetError.message.includes('identity_mismatch:')) throw new FleetError('forbidden', 'identity_mismatch: the agent session is bound to a different identity');
       if (fleetError.message.includes('idempotency_conflict'))
         throw new FleetError('idempotency_conflict',
           'this command id was already used with a different prompt body');

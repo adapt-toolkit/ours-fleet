@@ -474,6 +474,10 @@ createInterface({ input: process.stdin }).on('line', line => {
               ? 'locationless-execute'
               : 'located-edit';
         for (let i = 0; i < times; i++) requestPermission(message.id, location, shape);
+        // "permission abandon" ends the turn itself while the request is still pending, as a harness's own
+        // timeout does: Fleet must settle the orphaned request when the turn ends.
+        if (/\bpermission abandon\b/i.test(text))
+          setTimeout(() => { outstanding.delete(message.id); answerPrompt(message.id, 'end_turn'); }, 150);
       } else {
         answerPrompt(message.id, stopReasonFor(text));
       }

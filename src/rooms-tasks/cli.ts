@@ -15,7 +15,7 @@ import {
 import { parseGroupedMemberArgs, readMembersFile, type MemberOverrides } from './member-overrides.js';
 
 const MEMBER_ARG_FLAGS = new Set([
-  '--member', '--agent-template', '--brain', '--role', '--approval', '--filesystem', '--unattended',
+  '--member', '--agent-template', '--brain', '--role', '--approval', '--filesystem',
   '--cwd', '--model', '--effort', '--loops-file', '--no-loops',
 ]);
 
@@ -423,7 +423,7 @@ function safePermissionsSummary(definition: Record<string, unknown> | undefined)
   const permissions = definition?.permissions;
   if (!permissions || typeof permissions !== 'object' || Array.isArray(permissions)) return undefined;
   const policy = permissions as Record<string, unknown>;
-  const fields = ['approval', 'filesystem', 'unattended'].flatMap(key =>
+  const fields = ['approval', 'filesystem'].flatMap(key =>
     typeof policy[key] === 'string' ? [`${key}=${policy[key]}`] : []);
   return fields.length ? fields.join(',') : undefined;
 }
@@ -770,7 +770,6 @@ export function registerTaskCommands(parent: Command, cOpt: (cmd: Command) => Co
     .option('--role <id>', 'Role preset for the current member block')
     .option('--approval <mode>', 'approval for the current member block')
     .option('--filesystem <mode>', 'filesystem for the current member block')
-    .option('--unattended <mode>', 'unattended policy for the current member block')
     .option('--cwd <path>', 'working directory for the current member block')
     .option('--model <id>', 'model for the current member block')
     .option('--effort <level>', 'reasoning effort for the current member block')
@@ -1010,7 +1009,6 @@ export function registerTaskCommands(parent: Command, cOpt: (cmd: Command) => Co
     .option('--role <id>', 'Role preset for current member')
     .option('--approval <mode>', 'approval for current member')
     .option('--filesystem <mode>', 'filesystem for current member')
-    .option('--unattended <mode>', 'unattended policy for current member')
     .option('--cwd <path>', 'working directory for current member')
     .option('--model <id>', 'model for current member')
     .option('--effort <level>', 'reasoning effort for current member')
@@ -1408,7 +1406,6 @@ export function registerTaskCommands(parent: Command, cOpt: (cmd: Command) => Co
     .option('--role <id>', 'Role preset for current member')
     .option('--approval <mode>', 'approval for current member')
     .option('--filesystem <mode>', 'filesystem for current member')
-    .option('--unattended <mode>', 'unattended policy for current member')
     .option('--cwd <path>', 'working directory for current member')
     .option('--model <id>', 'model for current member')
     .option('--effort <level>', 'reasoning effort for current member')
@@ -1523,7 +1520,6 @@ export function registerRoomCommands(parent: Command, cOpt: (cmd: Command) => Co
     .option('--role <id>', 'Role preset for current member')
     .option('--approval <mode>', 'approval for current member')
     .option('--filesystem <mode>', 'filesystem for current member')
-    .option('--unattended <mode>', 'unattended policy for current member')
     .option('--cwd <path>', 'working directory for current member')
     .option('--model <id>', 'model for current member')
     .option('--effort <level>', 'reasoning effort for current member')

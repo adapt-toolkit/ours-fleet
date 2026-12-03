@@ -1,4 +1,5 @@
 import type {TaskCreatedNotice} from './task-notice.js';
+import type {StatusLedgerNotice} from './status-notice.js';
 import type { PromptOrigin, SessionSnapshot, TurnCancellationSource, TurnOutcome } from './types.js';
 
 /**
@@ -19,6 +20,7 @@ export type ConversationEventKind =
   | 'permission.requested' | 'permission.resolved'
   | 'file.attached'
   | 'fleet.task_created'
+  | 'status.published' | 'status.updated' | 'status.answered' | 'status.closed'
   | 'monitor.delivery'
   | 'usage.updated'
   | 'turn.state' | 'turn.completed'
@@ -279,7 +281,7 @@ export type ConversationPayload =
   | PromptStartedPayload | PromptInterruptRequestedPayload | PermissionRequestedPayload
   | PermissionResolvedPayload | TurnStatePayload | TurnCompletedPayload
   | MonitorDeliveryPayload
-  | SessionLifecyclePayload | ErrorPayload | TaskCreatedNotice;
+  | SessionLifecyclePayload | ErrorPayload | TaskCreatedNotice | StatusLedgerNotice;
 
 // ── The durable event ────────────────────────────────────────────────────────
 

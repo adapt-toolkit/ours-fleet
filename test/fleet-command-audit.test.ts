@@ -753,7 +753,7 @@ describe('human-readable launch configuration', () => {
       brain: { kind: 'inline', fingerprint: 'abcdefabcdef' },
       harness: 'claude-code', session: 'acp', model: 'claude-opus-5', effort: 'high',
       mission: 'Build the feature',
-      approval: 'ask', filesystem: 'workspace', unattended: 'wait',
+      approval: 'ask', filesystem: 'workspace',
       permissionMode: { fleetMode: 'ask', nativeMode: 'default' },
       monitor: { mode: 'fleet', interrupt: 'after_tool' },
       isolation: { requested: 'podman', on_unavailable: 'strict', network: 'deny',

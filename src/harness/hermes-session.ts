@@ -82,7 +82,6 @@ export class HermesAgentSessionAdapter implements AgentSessionAdapter {
       inheritEnvironment: false, stateDir: options.stateDir, mode: 'fresh',
       permissions: options.permissions, modeId, requireMode: true,
       permissionMode: { fleetMode: options.permissionMode.fleetMode, nativeMode: modeId },
-      permissionTimeoutMs: 50_000,
       mcpServers: options.managedOurs ? [...hermesMcpServers(role, env).filter(s => s.name !== 'ours'), options.managedOurs.server] : hermesMcpServers(role, env),
       scrubObsoleteOursAutostart: true,
       validateStartupResponse: async (initialized, created) => {

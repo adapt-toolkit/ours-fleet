@@ -1,11 +1,13 @@
 import { readProvenance } from './creation.js';
+import { sessionIdentityCid, startStatusLedger } from './statuses/status-ledger.js';
 import { firstManagedSessionMayStart, managedRecoveryPath, readManagedRecovery, writeManagedRecovery, type ManagedRecovery } from './managed-recovery.js';
 import { StartupTelemetry } from './startup-telemetry.js';
 import { managedStartupPrompt, managedTaskPrompt, worklogRecordsPriorWork } from './startup-prompt.js';
 import { createLayoutControl } from './rooms-tasks/layout-control.js';
 import { TemporaryChatIdle } from './temp-idle.js';
 import { taskSupervisorMayRun, taskMemberRetirementProof } from './task-supervision.js';
-import { prepareManagedAgent, releaseManagedAgent } from './agent-ours/service.js';
+import { prepareManagedAgent, releaseManagedAgent, taskToolBinding } from './agent-ours/service.js';
+import { startPermissionProjection } from './statuses/permission-projection.js';
 import { prepareManagedHarness } from './agent-ours/harness.js';
 import { prepareManagedCliLaunch } from './managed-cli.js';
 import { existsSync, readFileSync, writeFileSync, rmSync, mkdirSync, realpathSync } from 'node:fs';
@@ -849,12 +851,11 @@ export async function runOnce(
   ]));
   {
     const perms = role.permissions ?? resolvePermissions(undefined, undefined);
-    // Say once, at startup, that this role will decide permission requests by
-    // itself. Without it the only trace of an auto-denied tool call is a turn
-    // that quietly did less than it was asked to.
-    if (perms.unattended === 'deny')
-      deps.log(`[${name}] permission policy: unattended=deny — with no console attached, ` +
-        `permission requests are automatically denied once each (reject_once) and the turn continues`);
+    void perms;
+    // A configuration may still carry the retired `unattended` key: it is ignored, said once at startup.
+    for (const key of role.retiredPermissions ?? [])
+      deps.log(`[${name}] warning: permissions.${key} is retired and ignored — every permission request `
+        + `waits for the Owner's answer in the session or the feed`);
     startupTelemetry.mark('harness_starting');
     agentSession = await managedService.runtime.startHarness(() => deps.startAgentSession(adapter.agentSession, {
       managedOurs: managedHarness.ours,
@@ -907,7 +908,14 @@ export async function runOnce(
         if (event.payload.outcome === 'completed') saveRecovery({ active: activePrompts.size > 0 });
       }
     });
-    unsubscribeRecovery = () => { unsubscribeFailure(); unsubscribeStartup?.(); unsubscribeTelemetry?.(); unsubscribeContinuity?.(); };
+    // Pending harness permission requests appear in the feed and push until the harness resolves them.
+    const permissions = startPermissionProjection(agentSession, { stateDir: dir, binding: () => {
+      const cid = sessionIdentityCid(dir);
+      if (!cid) return undefined;
+      const task = taskToolBinding(role, dir, cid);
+      return { identityCid: cid, role: role.name, ...(role.identity ? { displayName: role.identity } : {}), ...(task ? { taskId: task.taskId } : {}) };
+    } }, line => deps.log(`[${name}] ${line}`));
+    unsubscribeRecovery = () => { unsubscribeFailure(); unsubscribeStartup?.(); unsubscribeTelemetry?.(); unsubscribeContinuity?.(); permissions.stop(); };
     if (role.owner_channel) {
       try {
         ownerBinder = await deps.acquireOwnerBinder(
@@ -955,6 +963,13 @@ export async function runOnce(
         retire: async () => { layoutRetiring = true; await arbiter!.close(); },
       }));
       await control.start();
+      // The conversation follows the statuses this role's identity authored (published, answered, closed...).
+      if (agentSession.recordStatusNotices) {
+        const session = agentSession;
+        const ledger = startStatusLedger(dir, entries => session.recordStatusNotices!(entries), line => deps.log(`[${name}] ${line}`));
+        const previous = unsubscribeRecovery;
+        unsubscribeRecovery = () => { ledger.stop(); previous?.(); };
+      }
     }
     catch (error) {
       await ownerChannel?.close().catch(() => undefined);

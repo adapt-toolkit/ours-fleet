@@ -20,7 +20,7 @@ describe('packaged preset bootstrap', () => {
   it('materializes a complete resolvable standard configuration at an explicit root', () => {
     const configPath = join(root, 'alternate.yaml');
     const seeded = bootstrapPresets(configPath);
-    expect(seeded.revision).toBe(13);
+    expect(seeded.revision).toBe(14);
     expect(seeded.created).toHaveLength(20);
     // The standard experiences are also seeded as editable, web-visible room layouts.
     expect(new RoomLayoutDefinitions(configPath).list().map(entry => [entry.name, 'error' in entry ? entry.error : entry.issues]))
@@ -51,7 +51,7 @@ describe('packaged preset bootstrap', () => {
         expect(definition, `${template.name}:${member.agent_template}`).toBeDefined();
         expect(definition?.role).toEqual({ inline: expect.objectContaining({}) });
         expect(definition?.brain).toEqual({ inline: expect.objectContaining({ harness: 'claude-code' }) });
-        expect(definition?.permissions).toMatchObject({ approval: 'allow', filesystem: 'unrestricted', unattended: 'deny' });
+        expect(definition?.permissions).toEqual({ approval: 'allow', filesystem: 'unrestricted' });   // D6: no unattended
       }
     }
     // No combinatorial model/effort catalog is installed; only the harness-default Brain ships.

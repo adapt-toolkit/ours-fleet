@@ -1,0 +1,127 @@
+import type { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
+import { z } from 'zod';
+
+import { verifiedTaskAuthor, type TaskToolBinding } from '../rooms-tasks/task-tools.js';
+import { TaskReviewError } from '../rooms-tasks/task-review.js';
+import { TaskStateError } from '../rooms-tasks/task-state.js';
+import { PUBLISHABLE_STATUS_KINDS } from './status-kinds.js';
+import {
+  closeStatus, findStatus, publishStatus, StatusError, STATUS_ATTACHMENTS_MAX, STATUS_BODY_MAX_BYTES, STATUS_TITLE_MAX,
+  type StatusAttachment, type StatusAuthorBinding, type StatusRecord,
+} from './status-store.js';
+
+/** The calling agent, from its supervisor and runtime; never from tool arguments. */
+export interface StatusToolBinding {
+  role: string;
+  identityCid?: string;
+  displayName?: string;
+  /** Present only when the supervisor launched this agent for a task. */
+  task?: TaskToolBinding;
+  /** Resolves a file this agent delivered through its conversation-file store. */
+  attachment: (id: string) => Promise<StatusAttachment & { store?: string }>;
+}
+
+export const STATUS_TOOL_NAMES = Object.freeze(['fleet_status_publish', 'fleet_status_close', 'fleet_status_get'] as const);
+
+const result = (value: unknown) => ({
+  content: [{ type: 'text' as const, text: JSON.stringify(value) }], structuredContent: value as Record<string, unknown>, isError: false,
+});
+const failure = (code: string, message: string) => ({ content: [{ type: 'text' as const, text: JSON.stringify({ error: code, message }) }], isError: true });
+
+/** Author from the binding; the mission only from a verified task binding. A refused task binding is an error, never silently dropped. */
+function author(bound: StatusToolBinding): StatusAuthorBinding {
+  if (!bound.identityCid) throw new StatusError('forbidden', 'this agent has no verified identity CID yet; nothing was published');
+  if (bound.task) verifiedTaskAuthor(bound.task);
+  return { identityCid: bound.identityCid, role: bound.role, ...(bound.displayName ? { displayName: bound.displayName } : {}),
+    ...(bound.task ? { taskId: bound.task.taskId } : {}) };
+}
+/** What the agent sees of its status: the stored envelope. */
+const publicStatus = (status: StatusRecord) => {
+  const { version: _version, request_key: _key, seen_revision: _seen, notification_events: _events, ...visible } = status;
+  return visible;
+};
+
+/**
+ * Status tools on the agent's own managed MCP endpoint. Every agent can publish, with or without a mission; the
+ * author is the agent's identity and the mission comes only from its supervisor's task binding.
+ */
+export function registerStatusTools(server: McpServer, binding: () => StatusToolBinding | undefined, admit: () => Promise<() => void>): void {
+  /** `storeFailure` describes what an unexpected store error may have left behind for this operation. */
+  const run = async (operation: (bound: StatusToolBinding) => unknown, storeFailure: string) => {
+    let release: () => void;
+    try { release = await admit(); }
+    catch { return failure('runtime_not_ready', 'the managed runtime is not admitting tool calls right now; nothing was read or changed'); }
+    try {
+      const bound = binding();
+      if (!bound) return failure('status_unavailable', 'statuses are not available to this agent');
+      try { return result(await operation(bound)); }
+      catch (error) {
+        if (error instanceof StatusError) return failure(error.code, error.message);
+        if (error instanceof TaskReviewError) return failure(error.code, error.message);
+        if (error instanceof TaskStateError) return failure('task_unavailable', error.message);
+        return failure('status_store_failed', storeFailure);
+      }
+    } finally { release(); }
+  };
+  const refused = z.unknown().optional().describe('Not accepted: the author and mission come from your launch binding. Setting it fails.');
+
+  server.registerTool('fleet_status_publish', {
+    description: 'Publish ONE self-contained status to the Owner\'s feed and devices: an "update" (progress worth knowing), an "alert" '
+      + '(blocked or failed, needs attention) or a "question" (you need the Owner\'s input). Works with or without a mission. '
+      + 'Every status is pushed to the Owner, so do not post routine chatter. A question waits for the Owner\'s answer, which is '
+      + 'delivered to your session as a message and is readable with fleet_status_get. To replace your own open question, '
+      + 'publish a new question with supersedes. Repeating a call with the same request_key and content returns the original status.',
+    inputSchema: {
+      kind: z.string().describe(`One of ${PUBLISHABLE_STATUS_KINDS.join(', ')}.`),
+      title: z.string().describe(`One line, at most ${STATUS_TITLE_MAX} characters; the card heading and push title.`),
+      body: z.string().describe(`Markdown body, at most ${STATUS_BODY_MAX_BYTES / 1024} KiB. Longer content is refused, not cut.`),
+      attachment_ids: z.array(z.string()).optional().describe(`Up to ${STATUS_ATTACHMENTS_MAX} IDs of files you already sent in this conversation with send_file (send each file first; up to 20 MiB). The Owner sees photos (PNG, JPEG, GIF, WebP) inline, previews Markdown and HTML, and can download any file.`),
+      interaction: z.object({
+        mode: z.enum(['text', 'single', 'multi']),
+        options: z.array(z.object({ id: z.string(), label: z.string(), description: z.string().optional(), recommended: z.boolean().optional() })).optional(),
+        allowOther: z.boolean().optional(),
+        placeholder: z.string().optional(),
+      }).optional().describe('Required for a question: free text, or single/multi choice with 2-12 options with unique ids.'),
+      supersedes: z.string().optional().describe('ID of your own earlier question that this question replaces; it is closed.'),
+      request_key: z.string().optional().describe('Stable key so a retried call cannot publish twice.'),
+      author: refused, task_id: refused, taskId: refused,
+    },
+  }, async args => run(async bound => {
+    const { attachment_ids: ids, ...input } = args as Record<string, unknown> & { attachment_ids?: string[] };
+    for (const key of ['author', 'task_id', 'taskId']) if (input[key] === undefined) delete input[key];
+    if (ids !== undefined && ids.length > STATUS_ATTACHMENTS_MAX)
+      throw new StatusError('limit_exceeded', `a status can have at most ${STATUS_ATTACHMENTS_MAX} attachments`);
+    const who = author(bound);
+    const resolved = ids === undefined ? undefined : await Promise.all(ids.map(async id => {
+      try { return await bound.attachment(id); }
+      catch { throw new StatusError('invalid_request', `attachment ${id} is not a file you sent in this conversation`); }
+    }));
+    const attachments = resolved?.map(({ store: _store, ...attachment }) => attachment);
+    const attachmentStores = Object.fromEntries((resolved ?? []).flatMap(a => a.store ? [[a.id, a.store]] : []));
+    const published = publishStatus({ ...who, ...(Object.keys(attachmentStores).length ? { attachmentStores } : {}) },
+      { ...input, ...(attachments ? { attachments } : {}) });
+    return { status: publicStatus(published.status), replayed: published.replayed,
+      ...(published.superseded ? { superseded: publicStatus(published.superseded) } : {}) };
+  }, 'the status store failed while publishing; the status (and any supersede) may have been stored in part. '
+    + 'Repeat the same call with the same request_key to complete it without a duplicate, or check with fleet_status_get.'));
+
+  server.registerTool('fleet_status_close', {
+    description: 'Close one of your own statuses with a short reason, e.g. a question that is no longer needed. Closing does not notify '
+      + 'the Owner. You cannot close another agent\'s status.',
+    inputSchema: { status_id: z.string(), reason: z.string().describe('Why it is closed, one line.') },
+  }, async args => run(bound => {
+    const closed = closeStatus(author({ ...bound, task: undefined }), args.status_id, args.reason);
+    return { status: publicStatus(closed.status), changed: closed.changed };
+  }, 'the status store failed while closing; the status may or may not be closed. Check with fleet_status_get; closing again is safe.'));
+
+  server.registerTool('fleet_status_get', {
+    description: 'Read one of your own statuses, including a question\'s current state and the Owner\'s answer when there is one.',
+    inputSchema: { status_id: z.string() },
+  }, async args => run(bound => {
+    const who = author({ ...bound, task: undefined });
+    const status = findStatus(args.status_id);
+    if (!status) throw new StatusError('not_found', `status ${args.status_id} not found`);
+    if (status.author.identity_cid !== who.identityCid.toUpperCase()) throw new StatusError('forbidden', 'an agent can read only its own statuses');
+    return { status: publicStatus(status) };
+  }, 'the status store could not be read; nothing was changed.'));
+}

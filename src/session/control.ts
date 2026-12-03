@@ -37,6 +37,8 @@ export interface ControlRequest {
   agentHistory?: AgentHistoryQuery;
   text?: string;
   expectedSessionGeneration?: string;
+  /** Admit only when this supervisor's bound identity CID is this one (`identity_bound_prompts`). */
+  expectedIdentityCid?: string;
   requireIdle?: boolean;
   promptId?: string;
   permissionId?: string;
@@ -252,8 +254,16 @@ export class RoleControlServer {
     present(presentations: FleetAuditPresentation[]): Promise<void>;
   };
 
+  /** The identity CID this supervisor recorded for its managed bridge, upper-case; undefined when not bound. */
+  private boundIdentityCid(): string | undefined {
+    try {
+      const cid = (JSON.parse(readFileSync(join(this.stateDir, '.ours-bridge', 'descriptor.json'), 'utf8')) as { cid?: unknown }).cid;
+      return typeof cid === 'string' && /^[A-Fa-f0-9]{64}$/.test(cid) ? cid.toUpperCase() : undefined;
+    } catch { return undefined; }
+  }
+
   constructor(
-    stateDir: string,
+    private readonly stateDir: string,
     private readonly session: AgentSession,
     private readonly log: (line: string) => void,
   ) {
@@ -376,7 +386,7 @@ export class RoleControlServer {
                 ...(this.correspondence ? ['agent_correspondence'] : []),
                 ...(this.session.conversationPage ? ['conversation_v3'] : []),
                 ...this.observationFeatures(),
-                ...(this.session.submitPromptBrowser ? ['generation_bound_prompts'] : []),
+                ...(this.session.submitPromptBrowser ? ['generation_bound_prompts', 'identity_bound_prompts'] : []),
                 ...(this.session.liveVoiceSupported ? ['idle_bound_prompts', 'targeted_voice_interrupt'] : []),
                 ...(this.session.capabilities?.steering ? ['steering'] : []),
                 ...(this.session.capabilities?.permissions ? ['permissions'] : []),
@@ -624,8 +634,8 @@ export class RoleControlServer {
               after: request.after === undefined ? undefined : String(request.after), limit: request.limit,
             }),
           });
-          // A live conversation view is an attached controller: permission
-          // requests must reach it instead of the unattended policy.
+          // A live conversation view is an attached controller (it can answer
+          // permission requests; requests wait for the Owner either way).
           const controller = request.controller !== false;
           if (controller) this.session.setControllerAttached(true);
           return { controller, stop: this.session.subscribeConversation!(event => {
@@ -644,6 +654,10 @@ export class RoleControlServer {
               'commandId, text, actor and authenticated source are required');
           if (!this.session.submitPromptBrowser)
             throw new SessionControlError('rejected', 'browser prompt admission is unavailable for this role');
+          // Identity fence, checked by the receiving supervisor right before admission: its own bridge descriptor
+          // names the identity this session is bound to now.
+          if (request.expectedIdentityCid !== undefined && this.boundIdentityCid() !== request.expectedIdentityCid.toUpperCase())
+            throw new SessionControlError('rejected', 'identity_mismatch: this session is bound to a different identity');
           try {
             const receipt = await this.session.submitPromptBrowser({
               commandId: request.commandId, text: request.text,

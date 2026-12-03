@@ -16,7 +16,7 @@ import {
   resolvePermissions,
   resolveRoleModel, resolveWorklogPolicy, splitRootFor, validateMonitorConfig,
   type ApprovalMode, type FilesystemMode, type ResolvedRole, type RoleConfig,
-  type CommonPermissions, type MonitorConfig, type SessionBackendId, type UnattendedMode,
+  type CommonPermissions, type MonitorConfig, type SessionBackendId,
   type RoomMemberStartup,
   type AgentDefinition, type AgentSelection, type FleetConfig,
 } from './config.js';
@@ -62,7 +62,6 @@ export interface SpawnOpts {
   coordinator?: string;
   approval?: ApprovalMode;
   filesystem?: FilesystemMode;
-  unattended?: UnattendedMode;
   /** Typed external monitor configuration used by trusted creation surfaces. */
   monitorConfig?: Partial<MonitorConfig>;
   /** Internal, non-sensitive provenance correlation for typed presentation layers. */
@@ -96,7 +95,7 @@ export function agentDefinitionFromSpawn(o: SpawnOpts): AgentDefinition {
   if (o.agentDefinition) {
     if (o.brain !== undefined || o.role !== undefined || o.cwd !== undefined
         || o.coordinator !== undefined || o.approval !== undefined || o.filesystem !== undefined
-        || o.unattended !== undefined || o.isolationFile !== undefined || o.monitorConfig !== undefined
+        || o.isolationFile !== undefined || o.monitorConfig !== undefined
         || o.loopsFile !== undefined)
       throw new Error('canonical agentDefinition conflicts with separate Agent fields');
     const definition = structuredClone(o.agentDefinition);
@@ -107,10 +106,9 @@ export function agentDefinitionFromSpawn(o: SpawnOpts): AgentDefinition {
   }
   if (!o.role) throw new Error('--role is required (declared ID or inline mapping)');
   if (!o.brain) throw new Error('--brain is required (declared ID or inline mapping)');
-  const permissions = o.approval || o.filesystem || o.unattended ? {
+  const permissions = o.approval || o.filesystem ? {
     ...(o.approval ? { approval: o.approval } : {}),
     ...(o.filesystem ? { filesystem: o.filesystem } : {}),
-    ...(o.unattended ? { unattended: o.unattended } : {}),
   } : undefined;
   return {
     role: structuredClone(o.role), brain: structuredClone(o.brain),
@@ -192,8 +190,6 @@ export function validateSpawnOpts(o: SpawnOpts): void {
   if (o.filesystem && !['read-only', 'workspace', 'unrestricted'].includes(o.filesystem))
     throw new Error(
       `invalid --filesystem '${o.filesystem}'; allowed: read-only, workspace, unrestricted`);
-  if (o.unattended && !['deny', 'wait'].includes(o.unattended))
-    throw new Error(`invalid --unattended '${o.unattended}'; allowed: deny, wait`);
   if (!/^[A-Za-z0-9_-]+$/.test(o.name))
     throw new Error(`invalid role name '${o.name}'`);
   if (o.identity && !/^[A-Za-z0-9_-]+$/.test(o.identity))
@@ -286,7 +282,6 @@ function provenanceSettings(
     coordinator: tagged('coordinator', provenanceOf(o.coordinator, undefined, undefined)),
     approval: tagged('approval', provenanceOf(o.approval, perms.approval, 'ask')),
     filesystem: tagged('filesystem', provenanceOf(o.filesystem, perms.filesystem, 'workspace')),
-    unattended: tagged('unattended', provenanceOf(o.unattended, perms.unattended, 'deny')),
     isolation: o.isolationFile
       ? { value: 'declared via --isolation-file', source: 'cli' }
       : { value: defaults.isolation ? 'from fleet defaults' : undefined, source: defaults.isolation ? 'fleet-default' : 'built-in' },

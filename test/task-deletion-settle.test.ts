@@ -10,6 +10,7 @@ import {
 } from '../src/rooms-tasks/task-state.js';
 import { sealLaunchSnapshot } from '../src/rooms-tasks/launch-snapshot.js';
 import { withFileLock } from '../src/atomic-file.js';
+import { findStatus, publishStatus } from '../src/statuses/status-store.js';
 import { taskOperationLockPath } from '../src/rooms-tasks/terminal.js';
 import { stateRoot } from '../src/paths.js';
 import {
@@ -124,6 +125,16 @@ describe('settleTaskDeletion — no-room tasks', () => {
     const result = await settleTaskDeletion({ taskId: t.task_id, cowork: coworkThatMustNotBeReached });
     expect(result).toMatchObject({ task_id: t.task_id, deleted: true, previous_state: 'backlog' });
     expect(existsSync(taskFile(t.task_id))).toBe(false);
+  });
+
+  it('removes only the deleted mission\'s statuses; the same agent\'s other statuses stay', async () => {
+    const t = makeNoRoomTask();
+    const inMission = publishStatus({ identityCid: CID, role: 'dev-1', taskId: t.task_id }, { kind: 'update', title: 'In mission', body: '' }).status;
+    const standalone = publishStatus({ identityCid: CID, role: 'dev-1' }, { kind: 'update', title: 'No mission', body: '' }).status;
+    beginTaskDeletionIntent(t.task_id, CLI_ACTOR);
+    await settleTaskDeletion({ taskId: t.task_id, cowork: coworkThatMustNotBeReached });
+    expect(findStatus(inMission.status_id)).toBeUndefined();
+    expect(findStatus(standalone.status_id)).toEqual(standalone);
   });
 
   it('service settles a no-room task even when configuration loading fails', async () => {

@@ -17,7 +17,8 @@ export interface MemberOverride {
   role?: string;
   approval?: 'ask' | 'auto' | 'allow';
   filesystem?: 'read-only' | 'workspace' | 'unrestricted';
-  unattended?: 'deny' | 'wait';
+  /** Retired (D6): accepted in existing member files and records, and ignored. */
+  unattended?: unknown;
   cwd?: string;
   model?: string;
   effort?: string;
@@ -34,7 +35,7 @@ export function hashMemberOverrides(overrides: MemberOverrides): string {
 const OPTION_FIELDS: Record<string, keyof MemberOverride> = {
   '--agent-template': 'agent_template', '--brain': 'brain', '--role': 'role',
   '--approval': 'approval', '--filesystem': 'filesystem',
-  '--unattended': 'unattended', '--cwd': 'cwd', '--model': 'model', '--effort': 'effort',
+  '--cwd': 'cwd', '--model': 'model', '--effort': 'effort',
 };
 
 /** Parse only the ordered member-option subsequence supplied by the CLI action. */
@@ -92,7 +93,6 @@ function validateMemberOverride(value: unknown, where: string): asserts value is
   if (unknown.length) throw new Error(`${where}: unknown key '${unknown[0]}'`);
   const allowed = {
     approval: ['ask', 'auto', 'allow'], filesystem: ['read-only', 'workspace', 'unrestricted'],
-    unattended: ['deny', 'wait'],
   } as const;
   for (const [key, choices] of Object.entries(allowed)) if (item[key] !== undefined && !choices.includes(item[key] as never))
     throw new Error(`${where}: ${key} must be one of ${choices.join(', ')}`);
@@ -154,7 +154,6 @@ export function prepareExecutionPlan(
     const permissions = { ...(definition.permissions ?? {}) };
     if (input.approval) permissions.approval = input.approval;
     if (input.filesystem) permissions.filesystem = input.filesystem;
-    if (input.unattended) permissions.unattended = input.unattended;
     if (Object.keys(permissions).length) definition.permissions = permissions;
     if (input.cwd) definition.cwd = input.cwd;
     if (input.model || input.effort) {

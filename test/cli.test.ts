@@ -514,8 +514,9 @@ describe('ours-fleet CLI', () => {
     expect(r.code).toBe(0);
     expect(r.stdout).not.toContain('--model');
     expect(r.stdout).not.toContain('--harness');
-    for (const flag of ['--brain', '--role', '--approval', '--filesystem', '--unattended'])
+    for (const flag of ['--brain', '--role', '--approval', '--filesystem'])
       expect(r.stdout).toContain(flag);
+    expect(r.stdout).not.toContain('--unattended');   // retired (D6)
   });
 
   it('spawn help exposes isolation and temporary-loop inputs', async () => {
@@ -722,7 +723,7 @@ describe('ours-fleet CLI', () => {
     expect(doc.stdout).toMatch(/MISS roles\s+unknown/);
   });
 
-  it('peek renders automatic permission decisions on a live ACP role', async () => {
+  it('peek shows a raised request as pending, never as an automatic decision (D6, approval=deny)', async () => {
     const { mkdirSync } = await import('node:fs');
     const { AcpSession } = await import('../src/session/acp.js');
     const { RoleControlServer } = await import('../src/session/control.js');
@@ -733,19 +734,22 @@ describe('ours-fleet CLI', () => {
     const session = await AcpSession.start({
       name: 'Perm', argv: [process.execPath, fixture], cwd: stateDir, env: {},
       stateDir, mode: 'fresh',
-      permissions: { approval: 'ask', filesystem: 'workspace', unattended: 'deny' },
+      // D6: not even the legacy deny alias makes Fleet settle a raised request.
+      permissions: { approval: 'deny', filesystem: 'workspace' },
       log: () => {},
     });
     const control = new RoleControlServer(stateDir, session, () => {});
     await control.start();
     try {
-      await session.submitPrompt('permission twice');       // both auto-denied
+      const queued = await session.queuePrompt('permission');
+      for (let i = 0; i < 200 && !session.snapshot().pendingPermissionId; i++)
+        await new Promise(r => setTimeout(r, 10));
       const r = await run(['peek', 'Perm']);
       expect(r.code).toBe(0);
-      expect(r.stdout).toContain('automatic decision: denied');
-      expect(r.stdout).toContain('via permissions.unattended=deny');
-      expect(r.stdout).toContain('reason: no controller is attached');
-      expect(r.stdout).not.toContain('respond: /permit');   // nothing is pending
+      expect(r.stdout).toContain('respond: /permit');
+      expect(r.stdout).not.toContain('automatic decision');
+      expect(session.respondPermission(session.snapshot().pendingPermissionId!, 'reject')).toBe(true);
+      await queued.completion;
     } finally {
       await control.close();
       await session.close();
@@ -778,9 +782,10 @@ describe('never-prompt failure and the capability floor are documented', () => {
     const r = await run(['docs']);
     expect(r.code).toBe(0);
     expect(r.stdout).toContain('Never-prompt failure');
-    expect(r.stdout).toContain('no error, no log line');   // (the line wraps before this)
+    expect(r.stdout).toMatch(/no error, no log\s+line/);
     expect(r.stdout).toContain('.session-events.jsonl');
-    expect(r.stdout).toContain('one-shot rejection');
+    expect(r.stdout).toContain('Fleet never decides a raised request');
+    expect(r.stdout).not.toContain('decided by policy');
   });
 
   it('docs list EVERY capability the doctor check enforces', async () => {
@@ -801,7 +806,8 @@ describe('never-prompt failure and the capability floor are documented', () => {
 
   it('docs cross-link the floor from the spawn and permissions references', async () => {
     const r = await run(['docs']);
-    expect(r.stdout).toContain('--approval/--filesystem/--unattended');
+    expect(r.stdout).toContain('--approval/--filesystem');
+    expect(r.stdout).not.toContain('--unattended');
     expect(r.stdout).toContain('unattended floor: <Role>');
   });
 });

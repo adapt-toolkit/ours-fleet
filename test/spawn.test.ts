@@ -784,7 +784,7 @@ describe('creation provenance', () => {
 
     expect(s.approval).toEqual({ value: 'allow', source: 'cli' });          // typed by the operator
     expect(s.filesystem).toEqual({ value: 'read-only', source: 'fleet-default' });
-    expect(s.unattended).toEqual({ value: 'deny', source: 'built-in' });    // nobody chose it
+    expect(s.unattended).toBeUndefined();                                     // retired (D6)
     expect(s.identity).toEqual({ value: 'Explicit', source: 'cli' });
     expect(s.brain).toEqual({ value: 'inline', source: 'cli' });
   });
@@ -805,12 +805,12 @@ describe('creation provenance', () => {
   it('persists managed caller inheritance sources while explicit overrides stay explicit', async () => {
     const inherited = [
       'brain', 'cwd', 'coordinator', 'approval', 'filesystem',
-      'unattended', 'monitorConfig',
+      'monitorConfig',
     ];
     await spawnTemp({
       name: 'Inherited', harness: 'codex', session: 'acp', model: 'gpt-test',
       cwd: '/work/project', coordinator: 'Coord', approval: 'allow',
-      filesystem: 'unrestricted', unattended: 'wait',
+      filesystem: 'unrestricted',
       monitorConfig: { mode: 'fleet', interrupt: true },
       surface: 'agent', callerRole: 'Coord', inheritedFromCaller: inherited,
     }, '/b/ours-fleet', () => {});
@@ -818,7 +818,7 @@ describe('creation provenance', () => {
     expect(p.callerRole).toBe('Coord');
     for (const key of [
       'brain', 'cwd', 'coordinator', 'approval', 'filesystem',
-      'unattended', 'monitor',
+      'monitor',
     ]) expect(p.settings[key].source, key).toBe('caller-role');
 
     await spawnTemp({

@@ -39,6 +39,7 @@ import { AcpSession } from '../src/session/acp.js';
 import { ReminderStore } from '../src/reminders/store.js';
 import type { ReminderToolBackend } from '../src/reminders/tools.js';
 import { writeV2Fixture } from './v2-fixture.js';
+import { findStatus, publishStatus } from '../src/statuses/status-store.js';
 
 vi.mock('@ours.network/sdk/client', async importOriginal => {
   const actual = await importOriginal<typeof import('@ours.network/sdk/client')>();
@@ -365,6 +366,56 @@ describe('managed fleet child environment', () => {
     }) });
     expect(order.slice(0, 5)).toEqual(['auditor', 'control-start', 'spawner', 'activate', 'prompt:startup']);
     expect(order.filter(step => step === 'activate')).toHaveLength(1);
+  });
+
+  it('records the statuses its bound identity authored in its own conversation, and only those', async () => {
+    writeCfg({ A: { harness: 'fake', session: 'acp' } });
+    const d = agentDir('A'); mkdirSync(join(d, '.ours-bridge'), { recursive: true });
+    const CID = 'C'.repeat(64);
+    writeFileSync(join(d, '.ours-bridge', 'descriptor.json'), JSON.stringify({ cid: CID }));
+    const own = publishStatus({ identityCid: CID, role: 'A' }, { kind: 'update', title: 'Mine', body: '' }).status;
+    publishStatus({ identityCid: 'E'.repeat(64), role: 'B' }, { kind: 'update', title: 'Not mine', body: '' });
+    const { deps } = fakeWorld({ exitCode: '0', exitFile: join(d, '.exit-status') });
+    const recorded: Array<[string, string]> = [];
+    const startSession = deps.startAgentSession;
+    deps.startAgentSession = async (...args: Parameters<typeof startSession>) => {
+      const session: any = await startSession(...args);
+      session.recordStatusNotices = (entries: Array<{ kind: string; notice: { statusId: string } }>) => {
+        for (const entry of entries) recorded.push([entry.kind, entry.notice.statusId]);
+        return entries.length;
+      };
+      return session;
+    };
+    await runOnce('A', {}, deps);
+    expect(recorded[0]).toEqual(['status.published', own.status_id]);
+    expect(new Set(recorded.map(([, id]) => id))).toEqual(new Set([own.status_id]));
+  });
+
+  it('projects its own harness permission requests, with its task binding, into permission statuses', async () => {
+    writeCfg({ A: { harness: 'fake', session: 'acp' } });
+    const d = agentDir('A'); mkdirSync(join(d, '.ours-bridge'), { recursive: true });
+    const CID = 'C'.repeat(64);
+    writeFileSync(join(d, '.ours-bridge', 'descriptor.json'), JSON.stringify({ cid: CID }));
+    const { deps } = fakeWorld({ exitCode: '0', exitFile: join(d, '.exit-status') });
+    const generation = '2b5f0c7e-1d1a-4e8b-9f3c-6a7d8e9f0a1b', permissionId = '9c1e4f2a-3b5d-4c6e-8f7a-1b2c3d4e5f60';
+    const startSession = deps.startAgentSession;
+    deps.startAgentSession = async (...args: Parameters<typeof startSession>) => {
+      const session: any = await startSession(...args);
+      const listeners = new Set<(event: any) => void>();
+      session.conversationSnapshot = () => ({ sessionGeneration: generation });
+      session.subscribeConversation = (listener: (event: any) => void) => {
+        listeners.add(listener);
+        if (listeners.size === 1) queueMicrotask(() => { for (const fn of listeners) fn({ schemaVersion: 1, roleId: 'A', eventId: 'e1', seq: 1,
+          at: '2026-12-03T10:00:00.000Z', sessionGeneration: generation, kind: 'permission.requested', permissionId,
+          payload: { title: 'Run npm test', options: [{ optionId: 'allow_once', name: 'Allow once', kind: 'allow_once' }] } }); });
+        return () => listeners.delete(listener);
+      };
+      return session;
+    };
+    await runOnce('A', {}, deps);
+    expect(findStatus(`permission:${CID}:${generation}:${permissionId}`)).toMatchObject({
+      kind: 'permission', title: 'Run npm test', author: { identity_cid: CID, role: 'A' }, state: 'active',
+      permission: { options: [{ option_id: 'allow_once', name: 'Allow once' }] } });
   });
 
   it('leaves recovered prompts unstarted when a stop arrives while control is starting', async () => {
@@ -1338,32 +1389,33 @@ describe('runOnce ACP startup outcome', () => {
     expect(events.some(e => e.kind === 'agent_text' && e.text === 'mode:acceptEdits')).toBe(true);
   });
 
-  it('warns once at startup that an unattended role auto-denies', async () => {
+  it.each(['deny', 'wait'])('warns once that the retired unattended=%s key is ignored, and never auto-denies', async legacy => {
     writeCfg({ A: {
       harness: 'fake-acp', session: 'acp',
-      permissions: { approval: 'ask', filesystem: 'workspace', unattended: 'deny' },
+      permissions: { approval: 'ask', filesystem: 'workspace', unattended: legacy },
       env: { ACP_FIXTURE_EXIT_AFTER: '1' },
     } });
     mkdirSync(agentDir('A'), { recursive: true });
     const { deps, logs } = acpDeps();
 
     await runOnce('A', {}, deps);
-    const warnings = logs.filter(l => l.includes('permission policy: unattended=deny'));
+    const warnings = logs.filter(l => l.includes('permissions.unattended is retired and ignored'));
     expect(warnings).toHaveLength(1);
-    expect(warnings[0]).toContain('reject_once');
+    expect(warnings[0]).toContain("waits for the Owner's answer");
+    expect(logs.some(l => l.includes('permission policy: unattended=deny') || l.includes('reject_once'))).toBe(false);
   });
 
-  it('says nothing about auto-denial when the role waits instead', async () => {
+  it('says nothing about a retired key when the role does not set it', async () => {
     writeCfg({ A: {
       harness: 'fake-acp', session: 'acp',
-      permissions: { approval: 'ask', filesystem: 'workspace', unattended: 'wait' },
+      permissions: { approval: 'ask', filesystem: 'workspace' },
       env: { ACP_FIXTURE_EXIT_AFTER: '1' },
     } });
     mkdirSync(agentDir('A'), { recursive: true });
     const { deps, logs } = acpDeps();
 
     await runOnce('A', {}, deps);
-    expect(logs.some(l => l.includes('permission policy'))).toBe(false);
+    expect(logs.some(l => l.includes('is retired and ignored') || l.includes('permission policy'))).toBe(false);
   });
 
   it('records the ACP child\'s real exit, per class', async () => {
@@ -1385,32 +1437,6 @@ describe('runOnce ACP startup outcome', () => {
       // A clean exit rotates under this adapter's policy; a program exit does not.
       expect(readFileSync(join(d, '.session-id'), 'utf8').trim() !== 'OLD').toBe(fresh);
     }
-  }, 20_000);
-
-  it('a floor-compliant role starts with ZERO permission prompts', async () => {
-    // The startup prompt makes the agent request a tool permission. A role whose
-    // resolved permissions clear the floor must have it granted automatically —
-    // nothing pending, nothing denied, and the turn completes.
-    writeCfg({ A: {
-      harness: 'fake-acp', session: 'acp',
-      permissions: { approval: 'allow', filesystem: 'workspace', unattended: 'deny' },
-      env: { ACP_FIXTURE_EXIT_AFTER: '1', ACP_FIXTURE_ALWAYS_PERMISSION: '1' },
-    } });
-    const d = agentDir('A');
-    rmSync(d, { recursive: true, force: true });
-    mkdirSync(d, { recursive: true });
-    const { deps, logs } = acpDeps();
-
-    await runOnce('A', {}, deps);
-
-    const events = readFileSync(join(d, '.session-events.jsonl'), 'utf8')
-      .trim().split('\n').map(l => JSON.parse(l) as { kind: string; status?: string; decision?: string });
-    const permissions = events.filter(e => e.kind === 'permission');
-    expect(permissions.length).toBeGreaterThan(0);                    // one was requested
-    expect(permissions.every(e => e.status === 'completed')).toBe(true);  // none left pending
-    expect(permissions.every(e => e.decision === 'allowed')).toBe(true);  // and none denied
-    expect(logs.some(l => l.includes('[A] up;'))).toBe(true);
-    expect(events.some(e => e.kind === 'turn_stop')).toBe(true);      // the turn finished
   }, 20_000);
 
   it('a completed startup prompt does log the role up', async () => {

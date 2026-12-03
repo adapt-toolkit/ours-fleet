@@ -2,12 +2,11 @@ import { ConversationObservation } from './conversation-observation.js';
 import { recordSessionOwnership } from './session-ownership.js';
 import type { FileDeliveryInput, CopyChatFile, DeliveredFile } from '../file-delivery/types.js';
 import {appendTaskCreated,type TaskNoticeBinding,type TaskCreatedNotice} from './task-notice.js';
+import {appendStatusNotices,type StatusLedgerEntry} from './status-notice.js';
 import { spawn, type ChildProcessWithoutNullStreams } from 'node:child_process';
 import { createHash, randomUUID } from 'node:crypto';
-import {
-  existsSync, lstatSync, readFileSync, readlinkSync, realpathSync, writeFileSync,
-} from 'node:fs';
-import { basename, dirname, isAbsolute, join, relative, resolve } from 'node:path';
+import { existsSync, readFileSync, writeFileSync } from 'node:fs';
+import { join, resolve } from 'node:path';
 import { Readable, Writable } from 'node:stream';
 
 import * as acp from '@agentclientprotocol/sdk';
@@ -50,7 +49,6 @@ interface PendingPermission {
   toolCallId?: string;
   /** Public/ledger ID, redacted for scheduled loops. */
   eventToolCallId?: string;
-  expiry?: ReturnType<typeof setTimeout>;
 }
 
 interface ActiveToolCall {
@@ -66,10 +64,6 @@ interface SteeringResponse {
 
 const CANCEL_SETTLE_GRACE_MS = 15_000;
 const CANCEL_TERMINATE_GRACE_MS = 5_000;
-/** A permission no human answered is eventually a decision nobody made. */
-const PERMISSION_TIMEOUT_MS = 10 * 60_000;
-/** Wait 10–15 seconds before a vanished controller triggers the unattended policy. */
-const CONTROLLER_GRACE_MS = 12_000;
 /** Bound safe-boundary waiting without turning a hung tool into cancellation. */
 export const AFTER_TOOL_BOUNDARY_TIMEOUT_MS = 120_000;
 /**
@@ -93,114 +87,9 @@ const TERMINAL_TOOL_STATUSES = new Set(['completed', 'failed']);
 export const CODEX_DISABLE_INHERITED_MCP_ENV = 'OURS_FLEET_CODEX_DISABLE_INHERITED_MCP';
 
 const SCHEDULED_LOOP_REDACTION = '[scheduled-loop content redacted]';
-const MAX_CANONICAL_SYMLINK_DEPTH = 40;
 
 const scheduledTurn = (turn: { origin?: PromptOrigin } | undefined): boolean =>
   turn?.origin?.kind === 'scheduled-loop';
-
-/**
- * Two matching realpath observations narrow the opportunity for a concurrent
- * retarget, but are only an advisory consistency check: they do not lock the
- * path. A mutation after the completed check remains an unavoidable TOCTOU
- * window until ACP offers handle-based access.
- */
-function stableRealpath(path: string): string | undefined {
-  const first = realpathSync.native(path);
-  const second = realpathSync.native(path);
-  return first === second ? first : undefined;
-}
-
-type MissingPathInspection =
-  | { kind: 'absent' }
-  | { kind: 'symlink'; target: string }
-  | { kind: 'unsafe' };
-
-/** Distinguish an absent component from a dangling symlink at that component. */
-function inspectMissingPath(path: string): MissingPathInspection {
-  try {
-    const stat = lstatSync(path);
-    // realpath said ENOENT but lstat found a non-link: the path changed while
-    // inspected, so there is no coherent canonical answer to trust.
-    if (!stat.isSymbolicLink()) return { kind: 'unsafe' };
-    try {
-      return { kind: 'symlink', target: resolve(dirname(path), readlinkSync(path)) };
-    } catch {
-      return { kind: 'unsafe' };
-    }
-  } catch (error) {
-    return (error as NodeJS.ErrnoException).code === 'ENOENT'
-      ? { kind: 'absent' }
-      : { kind: 'unsafe' };
-  }
-}
-
-/**
- * Canonicalize an existing path, or a not-yet-created target through its
- * nearest existing ancestor. Dangling links are followed explicitly because
- * realpath reports their absent target as ENOENT. Only genuine absence is
- * recoverable; loops, permissions, races, and every other error fail closed.
- */
-function canonicalTarget(path: string, symlinkDepth = 0): string | undefined {
-  let probe = resolve(path);
-  const missing: string[] = [];
-  while (true) {
-    try {
-      let canonical = stableRealpath(probe);
-      if (!canonical) return undefined;
-      // A component may have appeared while the ancestor search was in
-      // progress. Re-walk the suffix so a newly-created symlink is resolved,
-      // not treated as a lexical child of the old ancestor.
-      let logical = probe;
-      for (let i = 0; i < missing.length; i++) {
-        logical = resolve(logical, missing[i]);
-        try {
-          const appeared = stableRealpath(logical);
-          if (!appeared) return undefined;
-          canonical = appeared;
-        } catch (error) {
-          if ((error as NodeJS.ErrnoException).code !== 'ENOENT') return undefined;
-          const inspected = inspectMissingPath(logical);
-          if (inspected.kind === 'unsafe') return undefined;
-          if (inspected.kind === 'symlink') {
-            if (symlinkDepth >= MAX_CANONICAL_SYMLINK_DEPTH) return undefined;
-            return canonicalTarget(
-              resolve(inspected.target, ...missing.slice(i + 1)), symlinkDepth + 1);
-          }
-          return resolve(canonical, ...missing.slice(i));
-        }
-      }
-      return canonical;
-    } catch (error) {
-      if ((error as NodeJS.ErrnoException).code !== 'ENOENT') return undefined;
-      const inspected = inspectMissingPath(probe);
-      if (inspected.kind === 'unsafe') return undefined;
-      if (inspected.kind === 'symlink') {
-        if (symlinkDepth >= MAX_CANONICAL_SYMLINK_DEPTH) return undefined;
-        return canonicalTarget(resolve(inspected.target, ...missing), symlinkDepth + 1);
-      }
-      const parent = dirname(probe);
-      if (parent === probe) return undefined;
-      missing.unshift(basename(probe));
-      probe = parent;
-    }
-  }
-}
-
-function canonicallyWithin(root: string, candidates: string[]): boolean {
-  if (candidates.length === 0) return false;
-  try {
-    const firstRoot = realpathSync.native(root);
-    const paths = candidates.map(canonicalTarget);
-    const secondRoot = realpathSync.native(root);
-    if (firstRoot !== secondRoot || paths.some(path => path === undefined)) return false;
-    return paths.every(candidate => {
-      const rel = relative(firstRoot, candidate!);
-      return rel === '' || (!rel.startsWith('..') && !isAbsolute(rel));
-    });
-  } catch {
-    return false;
-  }
-}
 
 /**
  * Map typed prompt provenance to the conversation ledger's source vocabulary.
@@ -354,10 +243,6 @@ export interface AcpSessionOptions {
   cancelGraceMs?: number;
   /** Test seam for SIGTERM -> SIGKILL escalation after an ignored cancellation. */
   cancelTerminateGraceMs?: number;
-  /** How long a pending permission may wait for a human before it expires. */
-  permissionTimeoutMs?: number;
-  /** Grace after the last controller detaches before the unattended policy applies. */
-  controllerGraceMs?: number;
   /** Test seam; production uses AFTER_TOOL_BOUNDARY_TIMEOUT_MS. */
   afterToolBoundaryTimeoutMs?: number;
   /** Test seam; production uses STEERING_OCCUPANCY_IDLE_MS. */
@@ -423,10 +308,7 @@ export class AcpSession implements AgentSession {
   private agentCapabilities?: acp.AgentCapabilities;
   private runtimeModel?: RuntimeSelectorMetadata;
   private reasoningEffort?: RuntimeSelectorMetadata;
-  private controllerCount = 0;
   private closing = false;
-  /** Armed when the last controller detaches; unattended policy applies on fire. */
-  private controllerGrace?: ReturnType<typeof setTimeout>;
   private cancelEscalation?: ReturnType<typeof setTimeout>;
   private cancelForceKill?: ReturnType<typeof setTimeout>;
   private cancelRecoveryReason?: string;
@@ -1201,7 +1083,7 @@ export class AcpSession implements AgentSession {
       });
     }
     for (const [permissionId, pending] of [...this.pendingPermissions])
-      this.settlePendingAutomatically(permissionId, pending, 'cancelled', undefined,
+      this.settlePendingAutomatically(permissionId, pending,
         'the turn was cancelled while this request was pending');
     if (active && this.activeTurn === active) {
       active.cancellationWait ??= this.awaitCancellationSettlement(active);
@@ -1285,7 +1167,6 @@ export class AcpSession implements AgentSession {
     const chosen = pending?.options.find(option => option.optionId === optionId);
     if (!pending || !chosen) return false;
     this.pendingPermissions.delete(permissionId);
-    if (pending.expiry) clearTimeout(pending.expiry);
     pending.resolve({ outcome: { outcome: 'selected', optionId } });
     const decision = chosen.kind.startsWith('reject') ? 'denied' : 'allowed';
     if (decision === 'allowed') this.allowPermission(pending.toolCallId, permissionId);
@@ -1331,54 +1212,20 @@ export class AcpSession implements AgentSession {
     return this.events.subscribe(listener);
   }
 
-  setControllerAttached(attached: boolean): void {
-    const before = this.controllerCount;
-    this.controllerCount = Math.max(0, this.controllerCount + (attached ? 1 : -1));
-    if (attached) {
-      if (this.controllerGrace) clearTimeout(this.controllerGrace);
-      this.controllerGrace = undefined;
-      return;
-    }
-    // The LAST controller just walked away with permissions possibly pending.
-    // Nothing is decided yet: a reconnect within the grace keeps everything
-    // alive; only its expiry hands the pendings to the unattended policy.
-    if (before > 0 && this.controllerCount === 0 && this.pendingPermissions.size > 0)
-      this.armControllerGrace();
-  }
-
-  private armControllerGrace(): void {
-    if (this.controllerGrace) clearTimeout(this.controllerGrace);
-    this.controllerGrace = setTimeout(() => {
-      this.controllerGrace = undefined;
-      if (this.controllerCount > 0 || this.options.permissions.unattended !== 'deny') return;
-      for (const [permissionId, pending] of [...this.pendingPermissions])
-        this.settlePendingAutomatically(permissionId, pending, 'denied',
-          'permissions.unattended=deny',
-          'the last attached controller disconnected and the grace period expired');
-    }, this.options.controllerGraceMs ?? CONTROLLER_GRACE_MS);
-    this.controllerGrace.unref?.();
-  }
+  /**
+   * Controllers come and go; a pending permission request never depends on one being attached. It waits for the
+   * Owner's answer (session or feed) until the turn or session really ends (D6).
+   */
+  setControllerAttached(_attached: boolean): void {}
 
   /**
-   * Settle one pending request without a human decision — unattended policy,
-   * expiry, or cancellation — and leave the same durable evidence a manual
-   * decision would. A denial selects the agent's own one-shot reject option;
-   * everything else resolves as cancelled toward the agent.
+   * End one pending request because its turn or session really ended (cancel, close, a withdrawn tool call), and
+   * leave the same durable evidence a decision would. It is never a decision: the agent sees it as cancelled.
    */
-  private settlePendingAutomatically(
-    permissionId: string, pending: PendingPermission,
-    decision: 'denied' | 'cancelled' | 'expired', policy: string | undefined, reason: string,
-  ): void {
+  private settlePendingAutomatically(permissionId: string, pending: PendingPermission, reason: string): void {
     if (!this.pendingPermissions.delete(permissionId)) return;
-    if (pending.expiry) clearTimeout(pending.expiry);
-    const rejectOption = decision === 'denied'
-      ? pending.options.find(option => option.kind === 'reject_once')
-        ?? pending.options.find(option => option.kind === 'reject_always')
-      : undefined;
-    pending.resolve(rejectOption
-      ? { outcome: { outcome: 'selected', optionId: rejectOption.optionId } }
-      : { outcome: { outcome: 'cancelled' } });
-    const settled = decision === 'denied' && !rejectOption ? 'cancelled' : decision;
+    pending.resolve({ outcome: { outcome: 'cancelled' } });
+    const settled = 'cancelled' as const;
     this.releasePermission(pending.toolCallId, permissionId);
     if (this.pendingPermissions.size === 0 && this.readiness === 'awaiting_permission')
       this.readiness = 'running';
@@ -1388,11 +1235,9 @@ export class AcpSession implements AgentSession {
       permissionId,
       toolCallId: pending.eventToolCallId,
       status: 'completed',
-      decision: settled === 'expired' ? 'cancelled' : settled,
+      decision: settled,
       decisionSource: 'automatic',
-      policy,
       reason,
-      optionId: rejectOption?.optionId,
     });
     this.conversation.appendSafe({
       kind: 'permission.resolved', sessionGeneration: this.sessionGeneration,
@@ -1400,9 +1245,7 @@ export class AcpSession implements AgentSession {
       promptId: this.activeTurn?.id, turnId: this.activeTurn?.id,
       toolCallId: pending.eventToolCallId,
       payload: {
-        decision: settled, decisionSource: 'automatic',
-        ...(policy ? { policy } : {}), reason,
-        ...(rejectOption ? { optionId: rejectOption.optionId } : {}),
+        decision: settled, decisionSource: 'automatic', reason,
       },
     });
     this.observation.publish();
@@ -1426,14 +1269,14 @@ export class AcpSession implements AgentSession {
     const toolCallId = 'fleet-file-export-' + randomUUID();
     try {
       const onAbort = () => { for (const [id, pending] of this.pendingPermissions) if (pending.toolCallId === toolCallId)
-        this.settlePendingAutomatically(id, pending, 'cancelled', undefined, 'File send cancelled'); };
+        this.settlePendingAutomatically(id, pending, 'File send cancelled'); };
       signal.addEventListener('abort', onAbort, { once: true });
       let answer: acp.RequestPermissionResponse;
       try {
         answer = await this.requestPermission({ sessionId: sessionId!, toolCall: {
           toolCallId, title: 'Send file to this ACP chat: ' + (input.filename ?? input.path), kind: 'read', status: 'pending',
           locations: [{ path: resolve(this.options.cwd, input.path) }],
-        }, options: [ { optionId: 'send', name: 'Send file', kind: 'allow_once' }, { optionId: 'deny', name: 'Do not send', kind: 'reject_once' } ] }, policy);
+        }, options: [ { optionId: 'send', name: 'Send file', kind: 'allow_once' }, { optionId: 'deny', name: 'Do not send', kind: 'reject_once' } ] });
       } finally { signal.removeEventListener('abort', onAbort); }
       check();
       if (answer.outcome.outcome !== 'selected' || answer.outcome.optionId !== 'send') throw Error('FILE_SEND_DENIED');
@@ -1456,11 +1299,9 @@ export class AcpSession implements AgentSession {
     this.cancelEscalation = undefined;
     if (this.cancelForceKill) clearTimeout(this.cancelForceKill);
     this.cancelForceKill = undefined;
-    if (this.controllerGrace) clearTimeout(this.controllerGrace);
-    this.controllerGrace = undefined;
     this.releaseSteeringOccupancy('session closed');
     for (const [permissionId, pending] of [...this.pendingPermissions])
-      this.settlePendingAutomatically(permissionId, pending, 'cancelled', undefined,
+      this.settlePendingAutomatically(permissionId, pending,
         'the session closed while this request was pending');
     this.releaseAllTools();
     if (this.sessionId && this.agentCapabilities?.sessionCapabilities?.close != null) {
@@ -1758,6 +1599,9 @@ export class AcpSession implements AgentSession {
   ): Promise<TurnResult> {
     let completionPayload: TurnCompletedPayload | undefined;
     const closeMembers = (payload: TurnCompletedPayload): void => {
+      // A request still pending when its turn ends (the harness stopped waiting, e.g. its own timeout) ended with it.
+      for (const [permissionId, pending] of [...this.pendingPermissions])
+        this.settlePendingAutomatically(permissionId, pending, 'the turn ended while this request was pending');
       for (const member of members) this.conversation.appendSafe({
         kind: 'turn.completed', sessionGeneration: this.sessionGeneration,
         acpSessionId: this.sessionId, promptId: member.promptId, turnId, payload,
@@ -1875,63 +1719,17 @@ export class AcpSession implements AgentSession {
     } finally { this.steeringRequests--; }
   }
 
-  private requestPermission(params: acp.RequestPermissionRequest, neutralPolicy?: CommonPermissions): Promise<acp.RequestPermissionResponse> {
-    // `kinds` is a PRIORITY order. Scanning the agent's option array instead
-    // (`options.find(o => kinds.includes(o.kind))`) hands the choice to whatever
-    // order the agent happened to list, which is exactly how an automatic denial
-    // could land on `reject_always`.
-    const choose = (kinds: string[]) => {
-      for (const kind of kinds) {
-        const option = params.options.find(o => o.kind === kind);
-        if (option) return option;
-      }
-      return undefined;
-    };
+  private requestPermission(params: acp.RequestPermissionRequest): Promise<acp.RequestPermissionResponse> {
     const toolCallId = params.toolCall.toolCallId;
     const permissionId = randomUUID();
-    // Permission is part of the tool lifecycle. Reserve before any policy or
-    // human decision so a monitor wake cannot slip between request and answer.
+    // Permission is part of the tool lifecycle. Reserve before the Owner's decision so a monitor wake cannot slip
+    // between request and answer.
     this.reservePermission(toolCallId, permissionId);
-    if (!neutralPolicy && this.isEffectiveCodexProtectedMcpApproval(params)) {
-      // Protected MCP approval is already the tool's narrow gate. Never turn
-      // this one decision into an adapter-wide standing grant.
-      const option = choose(['allow_once']);
-      const response = this.settleAutomatically(params, option, 'allowed',
-        'permissionMode.fleetMode=allow',
-        'the trusted Codex adapter authenticated a protected MCP approval request');
-      if (option) this.allowPermission(toolCallId, permissionId);
-      else this.releasePermission(toolCallId, permissionId);
-      return Promise.resolve(response);
-    }
-    if ((neutralPolicy ?? this.options.permissions).approval === 'allow' && this.withinAutomaticBoundary(params, neutralPolicy)) {
-      const option = choose(['allow_always', 'allow_once']);
-      const response = this.settleAutomatically(params, option, 'allowed',
-        'permissions.approval=allow',
-        `the request is inside the ${(neutralPolicy ?? this.options.permissions).filesystem} boundary`);
-      if (option) this.allowPermission(toolCallId, permissionId);
-      else this.releasePermission(toolCallId, permissionId);
-      return Promise.resolve(response);
-    }
-    // A live grace window still counts as attended: the controller may be
-    // mid-reconnect, and denying instantly is exactly what the grace prevents.
-    const unattended = this.controllerCount === 0 && !this.controllerGrace
-      && (neutralPolicy ?? this.options.permissions).unattended === 'deny';
-    if ((neutralPolicy ?? this.options.permissions).approval === 'deny' || unattended) {
-      // reject_once FIRST: `reject_always` teaches the agent a standing rule from
-      // a decision no human made, so one unattended denial would silently disable
-      // the tool for the rest of the session.
-      const option = choose(['reject_once', 'reject_always']);
-      const response = this.settleAutomatically(params, option, 'denied',
-        unattended ? 'permissions.unattended=deny' : 'permissions.approval=deny',
-        unattended
-          ? 'no controller is attached, so the request cannot be shown to anyone'
-          : 'the role denies every permission request by policy');
-      this.releasePermission(toolCallId, permissionId);
-      return Promise.resolve(response);
-    }
-
-    const timeoutMs = this.options.permissionTimeoutMs ?? PERMISSION_TIMEOUT_MS;
-    const expiresAt = new Date(Date.now() + timeoutMs).toISOString();
+    // D6: Fleet never settles a raised request — the harness's own or Fleet's own (send a file to this chat) — not by
+    // `approval` (which only selects the native mode, deciding whether a harness raises a request at all), not by a
+    // protected-MCP rule, not by expiry.
+    // Every raised request waits for the Owner, with or without an attached console, for as long as the turn and
+    // session last (D6): no expiry and no automatic decision.
     const presented: PermissionRequestedPayload = {
       toolCallId: scheduledTurn(this.activeTurn) ? 'scheduled-loop-tool' : toolCallId,
       title: scheduledTurn(this.activeTurn)
@@ -1941,7 +1739,6 @@ export class AcpSession implements AgentSession {
         name: scheduledTurn(this.activeTurn) ? option.kind : option.name,
         kind: option.kind,
       })),
-      expiresAt,
     };
     return new Promise(resolve => {
       const pending: PendingPermission = {
@@ -1949,11 +1746,6 @@ export class AcpSession implements AgentSession {
         toolCallId,
         eventToolCallId: scheduledTurn(this.activeTurn) ? 'scheduled-loop-tool' : toolCallId,
       };
-      pending.expiry = setTimeout(() => {
-        this.settlePendingAutomatically(permissionId, pending, 'expired', undefined,
-          `no decision arrived within ${Math.round(timeoutMs / 1000)}s`);
-      }, timeoutMs);
-      pending.expiry.unref?.();
       this.pendingPermissions.set(permissionId, pending);
       this.readiness = 'awaiting_permission';
       this.events.emit('permission', {
@@ -1968,89 +1760,6 @@ export class AcpSession implements AgentSession {
       });
       this.observation.publish();
     });
-  }
-
-  /**
-   * Resolve a permission request from policy alone and leave a record of it.
-   * Nothing else in the system can observe an automatic decision, so an
-   * unrecorded one is indistinguishable from a request that was never made.
-   */
-  private settleAutomatically(
-    params: acp.RequestPermissionRequest,
-    option: { optionId: string; name: string; kind: string } | undefined,
-    decision: PermissionDecision,
-    policy: string,
-    reason: string,
-  ): acp.RequestPermissionResponse {
-    const settled: PermissionDecision = option ? decision : 'cancelled';
-    this.events.emit('permission', {
-      turnId: this.activeTurn?.id,
-      origin: this.activeTurn?.origin,
-      permissionId: randomUUID(),
-      toolCallId: this.activeTurn?.origin?.kind === 'scheduled-loop'
-        ? 'scheduled-loop-tool' : params.toolCall.toolCallId,
-      status: 'completed',
-      decision: settled,
-      decisionSource: 'automatic',
-      policy,
-      reason: option ? reason : `${reason}, but the agent offered no matching option`,
-      optionId: option?.optionId,
-      title: this.activeTurn?.origin?.kind === 'scheduled-loop'
-        ? 'Scheduled-loop permission requested' : params.toolCall.title ?? 'Permission requested',
-      options: params.options.map(o => ({
-        optionId: o.optionId,
-        name: this.activeTurn?.origin?.kind === 'scheduled-loop' ? o.kind : o.name,
-        kind: o.kind,
-      })),
-    });
-    this.conversation.appendSafe({
-      kind: 'permission.resolved', sessionGeneration: this.sessionGeneration,
-      acpSessionId: this.sessionId, permissionId: randomUUID(),
-      promptId: this.activeTurn?.id, turnId: this.activeTurn?.id,
-      toolCallId: scheduledTurn(this.activeTurn) ? 'scheduled-loop-tool' : params.toolCall.toolCallId,
-      payload: {
-        decision: settled,
-        decisionSource: 'automatic', policy, reason,
-        ...(option ? { optionId: option.optionId } : {}),
-      },
-    });
-    return option
-      ? { outcome: { outcome: 'selected', optionId: option.optionId } }
-      : { outcome: { outcome: 'cancelled' } };
-  }
-
-  private withinAutomaticBoundary(params: acp.RequestPermissionRequest, policy?: CommonPermissions): boolean {
-    const filesystem = (policy ?? this.options.permissions).filesystem;
-    if (filesystem === 'unrestricted') return true;
-    if (filesystem === 'read-only' && params.toolCall.kind !== 'read') return false;
-    const locations = params.toolCall.locations ?? [];
-    if (locations.length === 0) return false;
-    const cwd = resolve(this.options.cwd);
-    return canonicallyWithin(cwd, locations.map(location => resolve(location.path)));
-  }
-
-  /**
-   * Codex ACP 1.1.7 marks its protected MCP elicitation bridge on a locationless
-   * execute request. The marker is meaningful only together with the runner's
-   * independently supplied, adapter-authenticated metadata vocabulary and effective
-   * mode: an arbitrary ACP process cannot gain this path by copying `_meta` alone.
-   * Exact option ids/kinds bind recognition to the protected-MCP shape and keep
-   * malformed requests on the ordinary fail-closed path.
-   */
-  private isEffectiveCodexProtectedMcpApproval(
-    params: acp.RequestPermissionRequest,
-  ): boolean {
-    const locations = params.toolCall.locations ?? [];
-    return this.options.permissionMetadataSource === 'codex-acp'
-      && this.options.permissionMode?.fleetMode === 'allow'
-      && params.toolCall.kind === 'execute'
-      && params.toolCall.status === 'pending'
-      && locations.length === 0
-      && params._meta?.is_mcp_tool_approval === true
-      && params.options.some(option =>
-        option.optionId === 'allow_once' && option.kind === 'allow_once')
-      && params.options.some(option =>
-        option.optionId === 'decline' && option.kind === 'reject_once');
   }
 
   /** Pinned codex-acp 1.1.7 structured metadata, never stderr or assistant text. */
@@ -2254,6 +1963,7 @@ export class AcpSession implements AgentSession {
     return this.activeTurn&&this.sessionId?{sessionGeneration:this.sessionGeneration,acpSessionId:this.sessionId,promptId:this.activeTurn.id}:undefined;
   }
   recordTaskCreated(binding:TaskNoticeBinding,notice:TaskCreatedNotice):void {appendTaskCreated(this.conversation,binding,notice);}
+  recordStatusNotices(entries:StatusLedgerEntry[]):number {return appendStatusNotices(this.conversation,{sessionGeneration:this.sessionGeneration,acpSessionId:this.sessionId},entries);}
 
   conversationPage(request: { after?: string; limit?: number } = {}): ConversationHandlePage {
     const floor = Number(this.conversationStartCursor ?? 0);

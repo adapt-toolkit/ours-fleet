@@ -3,7 +3,7 @@ brain: { ref: claude-default }
 identity: Alice
 coordinator: FleetCoordinator
 cwd: ${work_root}/alice
-permissions: { approval: ask, filesystem: workspace, unattended: deny }
+permissions: { approval: ask, filesystem: workspace }
 env:
   EXAMPLE_FLAG: "1"
 monitor:

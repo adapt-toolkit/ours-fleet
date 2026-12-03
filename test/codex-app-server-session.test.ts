@@ -22,7 +22,7 @@ const start = (
 ) =>
   CodexAppServerSession.start({
     name: 'NativeCodex', argv: ['codex', 'app-server'], cwd: stateDir, env: {}, stateDir, mode,
-    permissions: { approval, filesystem: 'workspace', unattended: 'wait' },
+    permissions: { approval, filesystem: 'workspace' },
     permissionMode: { fleetMode: approval, nativeMode: approval === 'allow' ? 'never' : 'untrusted' },
     model: 'gpt-fixture', effort: 'medium',
     approvalPolicy: approval === 'allow' ? 'never' : 'untrusted', sandbox: 'workspace-write',
@@ -234,6 +234,42 @@ describe('CodexAppServerSession', () => {
       rmSync(dir, { recursive: true, force: true });
     }
   });
+
+  // D6: `approval` only selects Codex's native policy; once Codex raises a request Fleet never accepts or declines it.
+  const RAISED_CODEX: Array<[string, Record<string, unknown>]> = [
+    ['item/commandExecution/requestApproval', { threadId: 'thread-native-1', turnId: null, itemId: 'cmd-1', command: 'echo x', availableDecisions: ['accept', 'decline', 'cancel'] }],
+    ['item/fileChange/requestApproval', { threadId: 'thread-native-1', turnId: null, itemId: 'file-1', reason: 'edit a file' }],
+    ['item/permissions/requestApproval', { threadId: 'thread-native-1', turnId: null, itemId: 'perm-1', reason: 'network access', permissions: { network: { enabled: true }, fileSystem: null } }],
+    ['mcpServer/elicitation/request', { threadId: 'thread-native-1', turnId: null, serverName: 'ours', mode: 'form', _meta: null, message: 'Allow the ours MCP server to run tool "list_identities"?', requestedSchema: { type: 'object', properties: {} } }],
+  ];
+  it.each((['ask', 'auto', 'allow', 'deny'] as const).flatMap(approval => RAISED_CODEX.map(([method, params]) => [approval, method, params] as const)))(
+    'approval=%s: a raised %s waits for the Owner and is never settled by Fleet (D6)', async (approval, method, params) => {
+      const dir = mkdtempSync(join(tmpdir(), 'ours-codex-d6-'));
+      let incoming: CodexAppServerTransportOptions | undefined;
+      const responses: unknown[] = [];
+      const transport: CodexAppServerTransportFactory = async options => {
+        incoming = options;
+        const server = new FakeAppServer(options);
+        server.respond = (_id, result) => { responses.push(result); };
+        return server;
+      };
+      const session = await start(dir, 'fresh', approval as never, transport, {
+        permissions: { approval: approval as never, filesystem: 'workspace' },
+      });
+      try {
+        incoming!.onRequest!(method, 91, params);
+        await new Promise(resolve => setTimeout(resolve, 150));
+        expect(responses).toEqual([]);
+        expect(session.snapshot().readiness).toBe('awaiting_permission');
+        const events = session.conversationPage({ limit: 1000 }).events;
+        expect(events.some(event => event.kind === 'permission.requested')).toBe(true);
+        expect(events.some(event => event.kind === 'permission.resolved')).toBe(false);
+        expect(session.respondPermission(session.snapshot().pendingPermissionId!, 'allow_once')).toBe(true);
+        expect(responses).toHaveLength(1);
+        expect(session.conversationPage({ limit: 1000 }).events.find(event => event.kind === 'permission.resolved')?.payload)
+          .toMatchObject({ decision: 'allowed', decisionSource: 'manual', optionId: 'allow_once' });
+      } finally { await session.close(); rmSync(dir, { recursive: true, force: true }); }
+    });
 
   it('keeps native commentary in the conversation the owner reads and out of the final output', async () => {
     const dir = mkdtempSync(join(tmpdir(), 'ours-codex-native-'));
@@ -675,12 +711,10 @@ describe('native Codex passive observation', () => {
     } finally { await session.close(); rmSync(dir, { recursive: true, force: true }); }
   });
 
-  it('keeps native scheduled permissions unmasked, expires them and observes death passively', async () => {
+  it('keeps native scheduled permissions unmasked, never expires them and observes death passively', async () => {
     const dir = mkdtempSync(join(tmpdir(), 'ours-codex-observe-expiry-'));
     let server: FakeAppServer | undefined;
-    const session = await start(dir, 'fresh', 'ask', async options => (server = new FakeAppServer(options)), {
-      permissionTimeoutMs: 200,
-    });
+    const session = await start(dir, 'fresh', 'ask', async options => (server = new FakeAppServer(options)));
     try {
       const states: import('../src/session/conversation-types.js').ConversationObservationState[] = [];
       const observer = session.observeConversation(state => states.push(state));
@@ -689,11 +723,18 @@ describe('native Codex passive observation', () => {
       });
       await waitFor(() => session.conversationSnapshot().pendingPermissionIds.length > 0);
       expect(states.at(-1)!.pendingPermissions[0]).toMatchObject({
-        title: 'echo approved', toolCallId: 'command-turn-1', expiresAt: expect.any(String),
+        title: 'echo approved', toolCallId: 'command-turn-1',
         options: expect.arrayContaining([expect.objectContaining({ name: 'Allow once' })]),
       });
+      expect(states.at(-1)!.pendingPermissions[0]).not.toHaveProperty('expiresAt');
+      // D6: no timeout ends it; only a real end event (here an interrupt) does.
+      await new Promise(resolve => setTimeout(resolve, 300));
+      expect(states.at(-1)!.pendingPermissions).toHaveLength(1);
+      await session.interrupt();
       await queued.completion;
       expect(states.at(-1)).toMatchObject({ pendingPermissions: [], queueDepth: 0 });
+      expect(session.conversationPage({ limit: 1000 }).events.findLast(event => event.kind === 'permission.resolved')?.payload)
+        .toMatchObject({ decision: 'cancelled', decisionSource: 'automatic', reason: 'the turn ended while this request was pending' });
       server!.child.kill('SIGTERM');
       await Promise.resolve();
       expect(states.at(-1)).toMatchObject({ alive: false, readiness: 'offline' });
@@ -720,13 +761,20 @@ describe('native Codex passive observation', () => {
   it('does not make a native observer an attended controller', async () => {
     const dir = mkdtempSync(join(tmpdir(), 'ours-codex-observe-passive-'));
     const session = await start(dir, 'fresh', 'ask', fakeTransport, {
-      permissions: { approval: 'ask', filesystem: 'workspace', unattended: 'deny' },
+      permissions: { approval: 'ask', filesystem: 'workspace' },
     });
     try {
+      // D6: with only an observer the request is presented and waits; no controller is needed and nothing decides it.
       const observer = session.observeConversation(() => {});
-      await session.submitPrompt('permission');
-      expect(session.conversationPage({ limit: 1000 }).events.some(event => event.kind === 'permission.requested')).toBe(false);
-      expect(session.observeConversation(() => {}).snapshot.pendingPermissions).toEqual([]);
+      const queued = await session.queuePrompt('permission');
+      await waitFor(() => session.conversationSnapshot().pendingPermissionIds.length > 0);
+      await new Promise(resolve => setTimeout(resolve, 200));
+      const events = session.conversationPage({ limit: 1000 }).events;
+      expect(events.some(event => event.kind === 'permission.requested')).toBe(true);
+      expect(events.some(event => event.kind === 'permission.resolved')).toBe(false);
+      expect(session.observeConversation(() => {}).snapshot.pendingPermissions).toHaveLength(1);
+      await session.interrupt();
+      await queued.completion;
       observer.unsubscribe();
     } finally { await session.close(); rmSync(dir, { recursive: true, force: true }); }
   });
@@ -799,10 +847,9 @@ describe('native Codex passive observation', () => {
     } finally { owner.captureObservation = originalCapture; stop(); observer.unsubscribe(); await session.close(); rmSync(dir, { recursive: true, force: true }); }
   });
 
-  it.each(['manual', 'expiry'] as const)('keeps %s permission resolution and terminal membership coherent', async answer => {
+  it.each(['manual', 'interrupt'] as const)('keeps %s permission resolution and terminal membership coherent', async answer => {
     const dir = mkdtempSync(join(tmpdir(), 'ours-codex-observe-boundary-'));
-    const session = await start(dir, 'fresh', 'ask', fakeTransport, { permissionTimeoutMs: 120 });
-    session.setControllerAttached(true);
+    const session = await start(dir, 'fresh', 'ask', fakeTransport);
     type State = import('../src/session/conversation-types.js').ConversationObservationState;
     const states: State[] = [], registrations: Array<{ kind: string; seq: number; promptId?: string; snapshot: State }> = [];
     const follows: Array<ReturnType<typeof session.observeConversation>> = [];
@@ -821,6 +868,7 @@ describe('native Codex passive observation', () => {
       const pending = session.observeConversation(() => {});
       if (answer === 'manual') session.respondPermission(pending.snapshot.pendingPermissions[0]!.permissionId,
         pending.snapshot.pendingPermissions[0]!.options[0]!.optionId);
+      else await session.interrupt();
       pending.unsubscribe();
 
       await queued.completion;

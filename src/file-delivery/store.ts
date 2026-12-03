@@ -1,7 +1,7 @@
 import { createHash, randomUUID } from 'node:crypto';
 import { constants, mkdirSync, readFileSync, readdirSync, lstatSync, openSync, fstatSync, closeSync, renameSync, writeFileSync } from 'node:fs';
 import { open, unlink } from 'node:fs/promises';
-import { join } from 'node:path';
+import { basename, join } from 'node:path';
 import { stateRoot } from '../paths.js';
 import { openDirectory, MAX_FILE_BYTES } from './reader.js';
 import type { DeliveredFile, FileDeliveryBinding } from './types.js';
@@ -66,8 +66,29 @@ export class ArtifactStore {
   }
 }
 export async function readDeliveredFile(stateDir: string, id: string): Promise<{ record: DeliveredFile; bytes: Buffer }> {
+  return readFromDirectory(artifactDirectory(stateDir), id);
+}
+/** The key of the conversation-file store this incarnation writes to (recorded with a status's attachments). */
+export function artifactStoreKey(stateDir: string): string {
+  return basename(artifactDirectory(stateDir));
+}
+/**
+ * A delivered file in the store recorded when its status was published. A status keeps referring to its
+ * files after the agent's session is replaced (`--fresh` changes only the incarnation key; stores are never
+ * deleted). The bytes are verified against their record, and the record must equal the metadata the status
+ * copied from it at publish.
+ */
+export async function findDeliveredFile(store: string, id: string, expected: Pick<DeliveredFile, 'name' | 'mimeType' | 'size' | 'sha256'>): Promise<{ record: DeliveredFile; bytes: Buffer }> {
+  if (!/^[a-f0-9]{64}$/.test(store)) throw Error('ARTIFACT_NOT_FOUND');
+  const found = await readFromDirectory(join(stateRoot(), 'private-file-delivery', store), id);
+  const { record } = found;
+  if (record.name !== expected.name || record.mimeType !== expected.mimeType || record.size !== expected.size || record.sha256 !== expected.sha256)
+    throw Error('ARTIFACT_INTEGRITY_FAILED');
+  return found;
+}
+async function readFromDirectory(directory: string, id: string): Promise<{ record: DeliveredFile; bytes: Buffer }> {
   if (!/^[a-f0-9-]{36}$/.test(id)) throw Error('ARTIFACT_NOT_FOUND');
-  const root = await openDirectory(artifactDirectory(stateDir));
+  const root = await openDirectory(directory);
   const read = (suffix: string, max: number) => {
     const fd = openSync(`/proc/self/fd/${root.fd}/${id}.${suffix}`, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
     try {

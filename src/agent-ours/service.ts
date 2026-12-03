@@ -1,7 +1,8 @@
 import type { AgentSession } from '../session/types.js';
 import type { ReminderToolBackend } from '../reminders/tools.js';
 import { chatFilePath } from '../file-delivery/reader.js';
-import { ArtifactStore } from '../file-delivery/store.js';
+import { ArtifactStore, artifactStoreKey, readDeliveredFile } from '../file-delivery/store.js';
+import { conversationHasAttachment } from '../application/conversation-history.js';
 import { resolve, basename, extname } from 'node:path';
 import { socketPath as privateSocketPath } from '../socket-path.js';
 import { randomBytes, randomUUID } from 'node:crypto';
@@ -20,6 +21,7 @@ import { AgentOursRuntime, type RoomAdmission } from './runtime.js';
 import { startMcpEndpoint } from './mcp-endpoint.js';
 import { readTempSupervisorForScan } from '../temp-lifecycle.js';
 import type { TaskToolBinding } from '../rooms-tasks/task-tools.js';
+import type { StatusToolBinding } from '../statuses/status-tools.js';
 
 export const privateRuntimeRoot = () => join(stateRoot(), 'private-ours');
 export interface ManagedAgentService {
@@ -54,7 +56,7 @@ export function currentChatFileHandler(options: {
     if (isPrivate(chatFilePath(cwd, input.path))) throw Error('PRIVATE_STATE_CANNOT_BE_SENT'); // before approval/read
     const name = input.filename ?? basename(input.path);
     if (!name || Buffer.byteLength(name) > 240 || /[\/\\\x00-\x1f]/.test(name) || name === '.' || name === '..') throw Error('INVALID_FILENAME');
-    const mime = input.mime ?? ({ '.txt': 'text/plain', '.md': 'text/markdown', '.pdf': 'application/pdf', '.json': 'application/json', '.html': 'text/html', '.png': 'image/png' } as Record<string, string>)[extname(name).toLowerCase()] ?? 'application/octet-stream';
+    const mime = input.mime ?? ({ '.txt': 'text/plain', '.md': 'text/markdown', '.pdf': 'application/pdf', '.json': 'application/json', '.html': 'text/html', '.png': 'image/png', '.jpg': 'image/jpeg', '.jpeg': 'image/jpeg', '.gif': 'image/gif', '.webp': 'image/webp' } as Record<string, string>)[extname(name).toLowerCase()] ?? 'application/octet-stream';
     if (mime.length > 200 || !/^[A-Za-z0-9.+-]+\/[A-Za-z0-9.+-]+$/.test(mime)) throw Error('INVALID_MIME');
     return sender(input, extra.signal, async binding => {
       const source = await files.readChatFile(input.path, extra);
@@ -72,6 +74,20 @@ export function taskToolBinding(role: ResolvedRole, stateDir: string, cid: strin
   const taskId = owned ?? role.roomMemberStartup?.task_id;
   if (!taskId) return undefined;
   return { taskId, role: role.name, ...(cid ? { identityCid: cid } : {}), taskOwned: !!owned };
+}
+/** Every agent may publish statuses; the mission binding is added only when the supervisor launched it for a task. */
+export function statusToolBinding(role: ResolvedRole, stateDir: string, cid: string | undefined): StatusToolBinding {
+  const task = taskToolBinding(role, stateDir, cid);
+  return {
+    role: role.name, ...(cid ? { identityCid: cid } : {}), ...(role.identity ? { displayName: role.identity } : {}), ...(task ? { task } : {}),
+    // Only files this agent itself delivered in its current conversation incarnation resolve.
+    attachment: async id => {
+      const { record } = await readDeliveredFile(stateDir, id);
+      // Only a file the Owner actually received in this conversation; an unpublished copy never resolves.
+      if (!await conversationHasAttachment(stateDir, record)) throw Error('ARTIFACT_NOT_PUBLISHED');
+      return { id: record.id, name: record.name, media_type: record.mimeType, size: record.size, sha256: record.sha256, store: artifactStoreKey(stateDir) };
+    },
+  };
 }
 function roomSecretPath(role: ResolvedRole): string {
   const startup = role.roomMemberStartup!;
@@ -309,6 +325,7 @@ export async function prepareManagedAgent(
       remoteDaemonFiles: true,
       reminders: () => reminders,
       task: () => taskToolBinding(role, stateDir, runtime.snapshot.cid),
+      status: () => statusToolBinding(role, stateDir, runtime.snapshot.cid),
       currentChatFile: currentChatFileHandler({
         role, cwd, store: new ArtifactStore(stateDir), sender: () => fileSender,
         privateState: [privateRuntimeRoot(), join(stateRoot(), 'private-file-delivery'), profile.configPath, profile.credentialPath],

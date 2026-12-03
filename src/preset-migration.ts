@@ -126,6 +126,17 @@ const CURRENT_REQUEST_FINGERPRINTS: Readonly<Record<string, readonly string[]>> 
   'roles/Coordinator.yaml': ['c9038f3e33068058884e2ae52f6d569c22c4d56fcdb345e9381866c6de38d9a9'],
 });
 
+// The packaged revision-13 Agent Templates and FleetCoordinator before D6 retired `permissions.unattended`
+// (every permission request now waits for the Owner). Untouched copies adopt the current text; edited ones
+// stay, and their retired key is accepted, ignored and warned about at startup.
+const UNATTENDED_RETIREMENT_FINGERPRINTS: Readonly<Record<string, readonly string[]>> = Object.freeze({
+  'agent_templates/LocalCoordinator.yaml': ['55ec7d79287e191937d08698ee801e147d376b5d46407d49594e25e6f056828c'],
+  'agent_templates/Developer.yaml': ['3c3f80fa5dbeae805f171e2bf22111e632f19906bfe1ae32eb071392fce58a1d'],
+  'agent_templates/Critic.yaml': ['bd8e70decd2c9a389e9c93aa9b61ae1941e23203518a474e30fb2d62014bcae9'],
+  'agent_templates/Engineer.yaml': ['9b784c8be4cc1dec96501351c645124da862ebf603ea251851c23cae1725e463'],
+  'agents/FleetCoordinator.yaml': ['fd72781a253afb356be34a287a09965e1bb6855954fe4d1b398b54269a1d5cd6'],
+});
+
 const CURRENT_ROLE_DEFAULTS = new Set([
   'roles/Coordinator.yaml', 'roles/LocalCoordinator.yaml', 'roles/Developer.yaml', 'roles/Critic.yaml',
   'roles/Engineer.yaml',
@@ -284,6 +295,7 @@ export function migratePackagedRoleDefaults(
       ...Object.keys(PEER_WAIT_REMINDER_FINGERPRINTS),
       ...Object.keys(REVIEW_PACKAGE_FINGERPRINTS),
       ...Object.keys(CURRENT_REQUEST_FINGERPRINTS),
+      ...Object.keys(UNATTENDED_RETIREMENT_FINGERPRINTS),
     ]);
     for (const relative of known) {
       const path = join(root, relative); if (!existsSync(path)) continue;
@@ -300,6 +312,7 @@ export function migratePackagedRoleDefaults(
         ...(PEER_WAIT_REMINDER_FINGERPRINTS[relative] ?? []),
         ...(REVIEW_PACKAGE_FINGERPRINTS[relative] ?? []),
         ...(CURRENT_REQUEST_FINGERPRINTS[relative] ?? []),
+        ...(UNATTENDED_RETIREMENT_FINGERPRINTS[relative] ?? []),
       ].some(expected => expected !== undefined && actual === expected);
       if (recognized)
         (CURRENT_ROLE_DEFAULTS.has(relative) ? replacements : removals).push(path);

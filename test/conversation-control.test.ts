@@ -255,6 +255,29 @@ describe('role-control conversation v3', () => {
     expect(conflict.kind).toBe('rejected');
   });
 
+  it('fences identity-bound admission on the receiving supervisor\'s own bound identity', async () => {
+    const { stateDir, session } = await startServer();
+    const A = 'a'.repeat(64), B = 'B'.repeat(64);
+    const { mkdirSync, writeFileSync } = await import('node:fs');
+    mkdirSync(join(stateDir, '.ours-bridge'), { recursive: true });
+    const bind = (cid: string) => writeFileSync(join(stateDir, '.ours-bridge', 'descriptor.json'), JSON.stringify({ cid }));
+    const describe = await controlRequest(stateDir, { command: 'snapshot' });
+    expect((describe.result as { features: string[] }).features).toContain('identity_bound_prompts');
+    const prompt = (commandId: string, expectedIdentityCid: string) => controlRequest(stateDir, {
+      command: 'submit_prompt_v2', commandId, text: 'Owner answered', actor: 'digest-1', source: 'owner_admin_console', expectedIdentityCid,
+    });
+    const admitted = () => session.conversationPage({ limit: 200 }).events.filter(event => event.kind === 'prompt.admitted').length;
+    const before = admitted();
+    // No bound identity yet: refused, nothing admitted.
+    expect(await prompt('cmd-none', A)).toMatchObject({ ok: false, kind: 'rejected', error: expect.stringMatching(/identity_mismatch/) });
+    bind(A);
+    expect((await prompt('cmd-a', A.toUpperCase())).ok).toBe(true);
+    // The role is rebound to another identity: the same request for the former author is refused and not admitted.
+    bind(B);
+    expect(await prompt('cmd-a2', A)).toMatchObject({ ok: false, error: expect.stringMatching(/identity_mismatch/) });
+    expect(admitted()).toBe(before + 1);
+  });
+
   it('rejects prompt admission without the server-stamped authenticated source', async () => {
     const { stateDir } = await startServer();
     const forged = await controlRequest(stateDir, {

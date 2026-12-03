@@ -61,9 +61,8 @@ export interface RolePermissionAnalysis {
   /** Whether those capabilities clear the unattended floor. */
   floor?: FloorResult;
   /**
-   * How hard a floor shortfall is. A role that auto-denies (`unattended: deny`)
-   * silently does less than asked, so that is a failure; one that waits can at
-   * least be rescued by a human attaching a console, so that is a warning.
+   * How hard a floor shortfall is. Every permission request waits for the
+   * Owner's answer (D6), so a shortfall delays the agent and is a warning.
    */
   floorSeverity?: 'fail' | 'warn';
   /** Native settings that contradict the neutral block; empty when they agree. */
@@ -159,7 +158,8 @@ export function analyzeRolePermissions(role: ResolvedRole): RolePermissionAnalys
         adapter.nativePermissionOverrides(role.harness_options, role))
     : [];
   const floor = checkUnattendedFloor(translation.capabilities, requiredUnattendedFloor(role));
-  const floorSeverity = role.permissions.unattended === 'deny' ? 'fail' as const : 'warn' as const;
+  // Below the floor, requests wait for the Owner (D6): nothing is denied silently, so a shortfall warns.
+  const floorSeverity = 'warn' as const;
   return {
     ...base,
     supported: true,
@@ -172,8 +172,7 @@ export function analyzeRolePermissions(role: ResolvedRole): RolePermissionAnalys
     floorWarning: floor.meets ? undefined : (
       `role '${role.name}': resolved ${role.harness} permissions do not meet the unattended ` +
       `capability floor — missing ${floor.missing.join(', ')} ` +
-      `(${formatNative(translation.native)}; unattended=${role.permissions.unattended} means these ` +
-      `requests will ${role.permissions.unattended === 'deny' ? 'be denied silently' : 'block the turn'})`),
+      `(${formatNative(translation.native)}; these requests will wait for the Owner's answer)`),
     warnings: [
       ...translation.warnings.map(w => `role '${role.name}': ${w}`),
       ...(inspection?.warning ? [`role '${role.name}': ${inspection.warning}`] : []),

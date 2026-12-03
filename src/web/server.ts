@@ -60,6 +60,8 @@ import type { OfferedModels } from '../subscriptions/cli.js';
 import type { SubscriptionService } from '../subscriptions/service.js';
 
 import type { LayoutBindingGrants } from '../rooms-tasks/layout-binding-grants.js';
+import { registerStatusAnswerRoutes, statusFleetError } from '../statuses/status-routes.js';
+import { feedScope, listFeed } from '../statuses/status-feed.js';
 
 const ONBOARDING_WORK = ['coordination', 'development', 'review'] as const;
 
@@ -115,6 +117,10 @@ export async function buildWebServer(
   const app = Fastify({
     trustProxy: false, bodyLimit: 512 * 1024, logger: false,
     requestIdHeader: false, genReqId: () => cryptoRandomId(),
+    // Status IDs are route parameters. A permission status ID (CID, harness generation and permission ID) is
+    // about 150 characters for UUIDs and up to ~400 URL-encoded; the router's default of 100 answers 414.
+    // (routerOptions needs fastify >= 5.5; the top-level option is deprecated.)
+    routerOptions: { maxParamLength: 1024 },
   });
   const auth = options.auth ?? new WebAuth(boundary.origin, boundary.host);
   const audit = services.audit ?? new AuditSink();
@@ -179,6 +185,7 @@ export async function buildWebServer(
   });
 
   registerConversationStream(app, services, auth);
+  registerStatusAnswerRoutes(app, services, auth, digestKey);
 
   app.post('/api/v1/auth/exchange', async (request, reply) => {
     const { session, device } = auth.exchange(request);
@@ -508,6 +515,11 @@ export async function buildWebServer(
       case 'roles': return {roles: await services.query.list(descriptor.includeTemporary ?? false, true)};
       case 'tasks': return projectTasks({state:descriptor.state,list:descriptor.list,groupByList:String(descriptor.groupByList??false),includeDeleting:String(descriptor.includeDeleting??false)});
       case 'task-lists': return {lists:requireTaskRooms().listTaskLists()};
+      // The first feed page of one scope; every committed status, Progress or review change re-projects it.
+      case 'statuses': try {
+        const scope=descriptor.scope??'global';
+        return listFeed(feedScope({scope,...(scope==='agent'?{agent:descriptor.entityId}:scope==='mission'?{task:descriptor.entityId}:{})}));
+      } catch(error){throw statusFleetError(error);}
       case 'configuration':
         if(!services.configuration)throw new FleetError('capability_unavailable','fleet configuration editing is unavailable');
         return {...services.configuration.read(descriptor.includeDefinitions??false), provenance:services.presetProvenance?.read() ?? null};

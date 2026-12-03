@@ -785,16 +785,16 @@ describe('doctor unattended capability floor', () => {
   const floor = (rep: Awaited<ReturnType<typeof doctor>>, role: string) =>
     rep.checks.find(c => c.name === `unattended floor: ${role}`)!;
 
-  it('fails an under-permissioned unattended role before it is ever started', async () => {
+  it('warns (never fails) an under-permissioned role: its requests wait for the Owner (D6)', async () => {
     writeCfg('roles:\n  Worker:\n    harness: claude-code\n'
-      + '    permissions:\n      approval: ask\n      unattended: deny\n');
+      + '    permissions:\n      approval: ask\n');
     const rep = await run();
     const c = floor(rep, 'Worker');
-    expect(c.ok).toBe(false);
+    expect(c.ok).toBe(true);
     expect(c.detail).toContain('MISSING');
     expect(c.detail).toContain('workspace-edit');
-    expect(c.detail).toContain('denied silently');
-    expect(rep.ok).toBe(false);                    // and the command exits non-zero
+    expect(c.detail).toContain("wait for the Owner's answer");
+    expect(c.detail).not.toContain('denied silently');
   });
 
   it('passes a floor-compliant role and lists what it grants', async () => {
@@ -806,30 +806,34 @@ describe('doctor unattended capability floor', () => {
     expect(c.detail).toContain('messaging');
   });
 
-  it('warns rather than fails when the role waits instead of denying', async () => {
-    writeCfg('roles:\n  Worker:\n    harness: claude-code\n'
-      + '    permissions:\n      approval: ask\n      unattended: wait\n');
-    const c = floor(await run(), 'Worker');
-    expect(c.ok).toBe(true);                       // a human can still attach…
-    expect(c.detail).toContain('MISSING');         // …but the shortfall is still stated
-    expect(c.detail).toContain('block the turn');
+  it('accepts and ignores the retired unattended key: deny no longer fails the floor', async () => {
+    for (const legacy of ['deny', 'wait']) {
+      writeCfg('roles:\n  Worker:\n    harness: claude-code\n'
+        + `    permissions:\n      approval: ask\n      unattended: ${legacy}\n`);
+      const c = floor(await run(), 'Worker');
+      expect(c.ok, legacy).toBe(true);
+      expect(c.detail, legacy).toContain('MISSING');
+      expect(c.detail, legacy).toContain("wait for the Owner's answer");
+    }
   });
 
   it('checks Codex roles on the same floor', async () => {
     writeCfg('roles:\n  Under:\n    harness: codex\n'
-      + '    permissions:\n      approval: ask\n      unattended: deny\n'
+      + '    permissions:\n      approval: ask\n'
       + '  Ok:\n    harness: codex\n'
-      + '    permissions:\n      approval: allow\n      filesystem: workspace\n      unattended: deny\n');
+      + '    permissions:\n      approval: allow\n      filesystem: workspace\n');
     const rep = await run();
-    expect(floor(rep, 'Under').ok).toBe(false);
+    expect(floor(rep, 'Under').ok).toBe(true);
+    expect(floor(rep, 'Under').detail).toContain('MISSING');
     expect(floor(rep, 'Ok').ok).toBe(true);
+    expect(floor(rep, 'Ok').detail).not.toContain('MISSING');
   });
 
-  it('a read-only allow role is failed for exactly the write capabilities', async () => {
+  it('a read-only allow role is warned for exactly the write capabilities', async () => {
     writeCfg('roles:\n  Reader:\n    harness: claude-code\n'
-      + '    permissions:\n      approval: allow\n      filesystem: read-only\n      unattended: deny\n');
+      + '    permissions:\n      approval: allow\n      filesystem: read-only\n');
     const c = floor(await run(), 'Reader');
-    expect(c.ok).toBe(false);
+    expect(c.ok).toBe(true);
     const missing = /MISSING ([^—]+)/.exec(c.detail)![1];
     expect(missing).toContain('write-state');
     expect(missing).toContain('workspace-edit');

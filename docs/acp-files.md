@@ -80,13 +80,15 @@ similarly named connectors neither enable nor block delivery.
 
 ## Permissions
 
-Existing native tool approval and the neutral role permission policy both apply
-before bytes are read. With `approval: allow`, a path inside the role's
-`filesystem` boundary is allowed automatically; a path outside it is put to the
-attached controller like any other out-of-boundary request, and is denied when
-nobody is attached and `unattended: deny`. An `ask` decision needs an attached
-controller; `deny` refuses with `CURRENT_CHAT_DELIVERY_UNAVAILABLE`, and a
-declined request returns `FILE_SEND_DENIED`. A native policy that refuses MCP
+Existing native tool approval applies before Fleet receives the call. Fleet then
+asks the Owner before any bytes are read: the "Send file to this ACP chat"
+request is raised like any other permission request and waits for the Owner's
+answer, in the session or the feed, whether or not anyone is attached and
+whatever the role's `approval` (D6: Fleet never approves or denies a raised
+request itself, not even inside the role's `filesystem` boundary). Only the
+deprecated `deny` alias still refuses up front, before any request is raised,
+with `CURRENT_CHAT_DELIVERY_UNAVAILABLE`; a declined request returns
+`FILE_SEND_DENIED`, and a request whose turn ends first is cancelled. A native policy that refuses MCP
 execution (including Codex `never` without a native tool allowance) can still
 refuse before Fleet receives the call.
 
