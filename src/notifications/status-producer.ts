@@ -1,7 +1,7 @@
 import { observeFleetResources } from '../application/resource-observer.js';
 import { statusKind } from '../statuses/status-kinds.js';
 import {
-  acknowledgeStatusNotification, pendingStatusNotifications, statusesDir,
+  acknowledgeStatusNotification, pendingStatusNotifications, resolveSeenNotifications, statusesDir,
   type StatusNotificationEvent, type StatusRecord,
 } from '../statuses/status-store.js';
 import type { ProducerConfig } from './outbox.js';
@@ -55,6 +55,8 @@ export class StatusNotificationProducer {
       if (state.health !== 'healthy') this.warn('Status notification observation unavailable; committed events retained');
       else { this.dirty = true; void this.drain(); }
     }, this.shutdown.signal);
+    // Rows of statuses seen before seeing read their notification: resolved once, by their own event IDs.
+    try { resolveSeenNotifications(); } catch { this.warn('Seen status notifications not linked yet; they are linked at the next start'); }
     void this.drain();
   }
   drain(): Promise<void> {

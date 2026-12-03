@@ -33,9 +33,19 @@ it('a turn that asked the Owner and the delivery of the Owner\'s answer raise no
     during?.();
     return store.append({ kind: 'turn.completed', promptId, sessionGeneration: 'g', payload: { outcome: 'completed' } });
   };
-  turn('asks', undefined, () => publishStatus({ identityCid: CID, role: 'dev' }, { kind: 'question', title: 'Deploy?', body: '', interaction: { mode: 'text' } }));
+  const started = (promptId: string) => store.append({ kind: 'prompt.started', promptId, sessionGeneration: 'g', payload: {} } as any);
+  turn('asks', undefined, () => { started('asks'); publishStatus({ identityCid: CID, role: 'dev' }, { kind: 'question', title: 'Deploy?', body: '', interaction: { mode: 'text' } }); });
   turn('answer', answerCommandId('st_x', 'sub-0001'));
   const plain = turn('plain');
-  producer.poll(); await producer.drain();
-  expect(accepted.map(event => event.eventId)).toEqual([`dev:g:${plain.seq}`]);
+  // Queued behind another turn that asked: the question is not this turn's, which started later.
+  store.append({ kind: 'prompt.admitted', promptId: 'queued', source: 'owner_admin_console', sessionGeneration: 'g', payload: {} } as any);
+  await new Promise(r => setTimeout(r, 5));
+  publishStatus({ identityCid: CID, role: 'dev' }, { kind: 'question', title: 'From a wake turn', body: '', interaction: { mode: 'text' } });
+  await new Promise(r => setTimeout(r, 5));
+  started('queued');
+  const queued = store.append({ kind: 'turn.completed', promptId: 'queued', sessionGeneration: 'g', payload: { outcome: 'completed' } });
+  // The producer reads a bounded batch per tick: let it reach the end of the ledger.
+  for (let tick = 0; tick < 50 && accepted.length < 2; tick++) { producer.poll(); await producer.drain(); await new Promise(r => setTimeout(r, 20)); }
+  await new Promise(r => setTimeout(r, 100)); producer.poll(); await producer.drain();
+  expect(accepted.map(event => event.eventId)).toEqual([`dev:g:${plain.seq}`, `dev:g:${queued.seq}`]);
 });

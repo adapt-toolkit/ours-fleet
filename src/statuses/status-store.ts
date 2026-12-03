@@ -86,6 +86,8 @@ export interface StatusRecord {
   answer?: StatusAnswer;
   /** The last revision the Owner has seen (informational statuses and ended questions only). */
   seen_revision?: number;
+  /** The seen revision whose notification rows were resolved (seen before that link existed: absent). */
+  seen_notified?: number;
   /** A harness permission request, exactly as the harness raised it (kind `permission` only). */
   permission?: PermissionDetails;
   /** Pending push work, committed atomically with the change that caused it and removed once the service accepted it. */
@@ -131,11 +133,14 @@ const sendEvent = (status: Pick<StatusRecord, 'status_id' | 'revision' | 'kind'>
 /** Ending an unanswered open question resolves its pending notification. */
 const resolveEvents = (status: StatusRecord): StatusNotificationEvent[] =>
   status.kind === 'question' && status.state === 'active' && !status.answer ? [{ op: 'resolve', eventId: `status:${status.status_id}:${status.revision}` }] : [];
-/** Every revision up to `revision` may have pushed (one row each); a revision that never did is "event not found". */
+/**
+ * Resolves for the rows of revisions seen since the last link: every revision may have pushed (one row each); a
+ * revision that never did is "event not found". Questions and requests are resolved by their answer or decision.
+ */
 const seenEvents = (status: StatusRecord, revision: number): StatusNotificationEvent[] =>
   status.kind === 'question' || status.kind === 'permission' ? []
-    : Array.from({ length: revision - (status.seen_revision ?? 0) }, (_, index) =>
-      ({ op: 'resolve', eventId: `status:${status.status_id}:${(status.seen_revision ?? 0) + index + 1}` }));
+    : Array.from({ length: Math.max(0, revision - (status.seen_notified ?? 0)) }, (_, index) =>
+      ({ op: 'resolve', eventId: `status:${status.status_id}:${(status.seen_notified ?? 0) + index + 1}` }));
 const withEvents = (status: StatusRecord, events: StatusNotificationEvent[]): StatusRecord =>
   events.length ? { ...status, notification_events: [...(status.notification_events ?? []), ...events] } : status;
 
@@ -496,10 +501,31 @@ export function markStatusSeen(statusId: string, revision: number): { status: St
     // Seeing an update or alert in the feed or its session reads its notification too (the service's own row for
     // this status, by its event ID), so the Notifications screen and unread totals follow. Questions and requests are
     // resolved by their answer or decision instead.
-    const updated: StatusRecord = withEvents({ ...current, seen_revision: revision }, seenEvents(current, revision));
+    const updated: StatusRecord = withEvents({ ...current, seen_revision: revision, seen_notified: revision }, seenEvents(current, revision));
     writeStatus(updated);
     return { status: updated, seen: statusSeen(updated), changed: true };
   });
+}
+
+/**
+ * Statuses seen before seeing read their notification keep an unread row: resolve each one once, by its own event ID
+ * (`status:<id>:<revision>`), never by conversation or time. Idempotent; returns how many statuses it linked.
+ */
+export function resolveSeenNotifications(): number {
+  let linked = 0;
+  for (const cid of authors()) {
+    withSynchronousFileLock(authorLock(cid), () => {
+      for (const path of authorStatusFiles(cid)) {
+        let current: StatusRecord;
+        try { current = readStatus(path); } catch { continue; }
+        const seen = current.seen_revision ?? 0;
+        if (current.kind === 'question' || current.kind === 'permission' || seen <= (current.seen_notified ?? 0)) continue;
+        writeStatus(withEvents({ ...current, seen_notified: seen }, seenEvents(current, seen)));
+        linked++;
+      }
+    });
+  }
+  return linked;
 }
 
 /** Statuses with push work still pending, oldest first. */

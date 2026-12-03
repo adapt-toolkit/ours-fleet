@@ -12,24 +12,25 @@ import { listAuthorStatuses } from '../statuses/status-store.js';
 /** The Owner's answer to a status, delivered as a prompt (`answerCommandId`): the status, not the turn, notifies. */
 const STATUS_ANSWER_COMMAND = /^status-answer-[0-9a-f]{40}$/;
 /**
- * The turn published a question or raised a permission request: that status is the turn's notification (it stays
- * unread until the Owner answers or decides, and is resolved then), so no separate "agent completed" row is created
- * for it that answering could never clear.
+ * The turn published a question: that status is the turn's notification (it stays unread until the Owner answers and
+ * is resolved then), so no separate "agent completed" row is created for it that answering could never clear. (A turn
+ * with a permission request can only complete after the Owner's decision, so its completion is new news and stays.) A
+ * role's session runs one turn at a time and only that session publishes as the role's bound identity, so a question
+ * by that identity created while the turn ran (from its start to its completion) is the turn's own.
  */
-function turnAskedOwner(roleDir: string, from: string | undefined, to: string): boolean {
+function turnAskedQuestion(roleDir: string, from: string | undefined, to: string): boolean {
   if (!from) return false;
   const cid = sessionIdentityCid(roleDir);
   if (!cid) return false;
   try {
-    return listAuthorStatuses(cid).some(status => (status.kind === 'question' || status.kind === 'permission')
-      && status.created_at >= from && status.created_at <= to);
+    return listAuthorStatuses(cid).some(status => status.kind === 'question' && status.created_at >= from && status.created_at <= to);
   } catch { return false; }
 }
 
 /** `bindings`: session generation → its launch's task (null for a non-task role), from `session.ownership`.
  * Saved in the same atomic checkpoint as the offset that passed the binding, so it survives restart and rotation. */
 interface Checkpoint { segment: string; offset: number; prompts: string[]; discarding?: boolean; messages?: Record<string, string>; bindings?: Record<string, string | null>;
-  /** Admission time of each tracked prompt, so its completion can tell which statuses the turn published. */
+  /** When each tracked prompt's turn started running (admission until then), to tell which questions the turn published. */
   admitted?: Record<string, string>; }
 const MAX_BINDINGS = 16;
 const BATCH_BYTES = 256 * 1024;
@@ -190,7 +191,8 @@ export class FleetNotificationProducer {
           } else outbox.saveCheckpoint({segment:segments[0], offset:0, prompts:[]});
         }
         const saved = outbox.checkpoint as Checkpoint;
-        const current = { ...saved, prompts: [...saved.prompts], messages: { ...saved.messages }, bindings: { ...saved.bindings }, admitted: { ...saved.admitted } };
+        const current = { ...saved, prompts: [...saved.prompts], messages: { ...saved.messages }, bindings: { ...saved.bindings },
+          admitted: { ...saved.admitted } };
         let index = segments.indexOf(current.segment);
         if (index < 0) { this.warn('Notification ledger segment unavailable; checkpoint retained'); return; }
         const file = join(dir, current.segment), size = statSync(file).size;
@@ -230,6 +232,7 @@ export class FleetNotificationProducer {
             && !STATUS_ANSWER_COMMAND.test(event.commandId ?? '')) {
             if (!current.prompts.includes(prompt)) { current.prompts.push(prompt); current.admitted[prompt] = event.at; }
           }
+          if (event.kind === 'prompt.started' && current.prompts.includes(prompt)) current.admitted[prompt] = event.at;
           if (['message.chunk', 'message.replace'].includes(event.kind) && event.promptId && event.messageId && current.prompts.includes(prompt)) current.messages[prompt] = event.messageId;
           if (event.kind === 'turn.completed' && event.promptId && current.prompts.includes(prompt)) {
             // Task association only from this generation's own binding: a task, null (non-task role), or unknown (omitted).
@@ -242,7 +245,7 @@ export class FleetNotificationProducer {
               if (Object.hasOwn(sidecar, event.sessionGeneration)) current.bindings[event.sessionGeneration] = sidecar[event.sessionGeneration];
             }
             const binding = Object.hasOwn(current.bindings, event.sessionGeneration) ? { taskId: current.bindings[event.sessionGeneration] } : {};
-            if (!turnAskedOwner(roleDir, current.admitted[prompt], event.at)) {
+            if (!turnAskedQuestion(roleDir, current.admitted[prompt], event.at)) {
               if (!outbox.enqueue(`${roleId}:${event.sessionGeneration}:${event.seq}`, { ...binding, anchor: { kind: 'fleet-message', messageId: current.messages[prompt] ?? event.promptId } })) {blocked=true;break;}
               admitted = true;
             }

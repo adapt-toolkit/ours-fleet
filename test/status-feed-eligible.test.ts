@@ -4,7 +4,8 @@ import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 
 import { listFeed } from '../src/statuses/status-feed.js';
-import { findStatus, markStatusSeen, publishStatus, recordAnswer, recordPermissionRequest, recordPermissionResolution } from '../src/statuses/status-store.js';
+import { findStatus, markStatusSeen, publishStatus, recordAnswer, recordPermissionRequest, recordPermissionResolution, resolveSeenNotifications, statusesDir } from '../src/statuses/status-store.js';
+import { readFileSync, writeFileSync, readdirSync } from 'node:fs';
 import { createTask, updateTaskMembers } from '../src/rooms-tasks/task-state.js';
 
 const AGENT = 'A'.repeat(64), MEMBER = 'B'.repeat(64), OUTSIDER = 'C'.repeat(64);
@@ -93,5 +94,23 @@ describe('seen reads the status notification', () => {
     ]);
     markStatusSeen(question.status_id, 1);
     expect(findStatus(question.status_id)!.notification_events).toEqual([{ op: 'send', eventId: `status:${question.status_id}:1`, delivery: 'until-resolved' }]);
+  });
+});
+
+describe('rows of statuses seen before the link existed', () => {
+  it('are resolved once by their own event IDs; unseen, questions and already linked statuses are untouched', () => {
+    const old = publishStatus({ identityCid: AGENT, role: 'dev' }, { kind: 'alert', title: 'old', body: '' }, at(1)).status;
+    const fresh = publishStatus({ identityCid: AGENT, role: 'dev' }, { kind: 'update', title: 'fresh', body: '' }, at(2)).status;
+    const question = publishStatus({ identityCid: AGENT, role: 'dev' }, { kind: 'question', title: 'q', body: '', interaction: { mode: 'text' } }, at(3)).status;
+    // As a Fleet before this change stored it: seen, its pushed row unread, no link.
+    const dir = join(statusesDir(), AGENT);
+    const file = readdirSync(dir).find(name => name.startsWith(old.status_id))!;
+    const record = JSON.parse(readFileSync(join(dir, file), 'utf8'));
+    writeFileSync(join(dir, file), JSON.stringify({ ...record, seen_revision: 1, notification_events: undefined }));
+    expect(resolveSeenNotifications()).toBe(1);
+    expect(findStatus(old.status_id)!.notification_events).toEqual([{ op: 'resolve', eventId: `status:${old.status_id}:1` }]);
+    expect(findStatus(fresh.status_id)!.notification_events).toHaveLength(1);
+    expect(findStatus(question.status_id)!.notification_events).toHaveLength(1);
+    expect(resolveSeenNotifications()).toBe(0);
   });
 });
