@@ -59,7 +59,6 @@ export type FleetPermissionMode = 'ask' | 'auto' | 'allow';
 /** `deny` is a deprecated, fail-closed compatibility alias retained for old fleet files. */
 export type ApprovalMode = FleetPermissionMode | 'deny';
 export type FilesystemMode = 'read-only' | 'workspace' | 'unrestricted';
-export type UnattendedMode = 'deny' | 'wait';
 /** Monitor wake policy: preserve legacy booleans and add one explicit safe boundary. */
 export type MonitorInterrupt = boolean | 'after_tool';
 
@@ -90,7 +89,18 @@ export function validateFileDelivery(value: unknown): FileDeliveryConfig | undef
 export interface CommonPermissions {
   approval: ApprovalMode;
   filesystem: FilesystemMode;
-  unattended: UnattendedMode;
+}
+
+/**
+ * Permission keys that are retired: still accepted in a configuration and ignored, with a startup warning naming the
+ * role. `unattended` (deny | wait) is gone because every permission request waits for the Owner (D6).
+ */
+export const RETIRED_PERMISSION_KEYS = ['unattended'] as const;
+/** The retired keys present in a role's resolved permission input (role and defaults). */
+export function retiredPermissionKeys(defaults: unknown, role: unknown): string[] {
+  const present = (value: unknown) => isPlainObject(value) ? Object.keys(value) : [];
+  const keys = new Set([...present(defaults), ...present(role)]);
+  return RETIRED_PERMISSION_KEYS.filter(key => keys.has(key));
 }
 
 export interface SessionOptions {
@@ -337,6 +347,8 @@ export interface ResolvedRole extends Omit<RoleConfig, 'model' | 'owner_channel'
    * contradict, and must not be warned at.
    */
   permissionsDeclared: boolean;
+  /** Retired permission keys this role's configuration still contains; ignored, warned about at start. */
+  retiredPermissions?: string[];
   identity: string;
   model?: string;
   sourceFile: string;
@@ -997,6 +1009,7 @@ export function loadConfig(
       const sessionOptions = resolveSessionOptions(
         defaults.session_options, r.session_options, session, file, name);
       const permissions = resolvePermissions(defaults.permissions, r.permissions, file, name);
+      const retiredPermissions = retiredPermissionKeys(defaults.permissions, r.permissions);
       const permissionsDeclared = r.permissions !== undefined || defaults.permissions !== undefined;
       const defaultHarnessOptions = defaults.harness_options;
       if (defaultHarnessOptions !== undefined
@@ -1070,6 +1083,7 @@ export function loadConfig(
         session_options: sessionOptions,
         permissions,
         permissionsDeclared,
+        ...(retiredPermissions.length ? { retiredPermissions } : {}),
         identity: r.identity ?? name,
         model,
         model_chain: modelChain,
@@ -1508,7 +1522,7 @@ export function resolvePermissions(
     ...((defaults ?? {}) as Partial<CommonPermissions>),
     ...(role ?? {}),
   };
-  const allowed = ['approval', 'filesystem', 'unattended'];
+  const allowed = ['approval', 'filesystem', ...RETIRED_PERMISSION_KEYS];
   const bad = Object.keys(merged).filter(k => !allowed.includes(k));
   if (bad.length)
     throw new ConfigError(`${file}: role '${name}' permissions: unknown key(s) ${bad.join(', ')}`);
@@ -1520,12 +1534,10 @@ export function resolvePermissions(
       && !['read-only', 'workspace', 'unrestricted'].includes(merged.filesystem))
     throw new ConfigError(
       `${file}: role '${name}' permissions.filesystem must be one of: read-only, workspace, unrestricted`);
-  if (merged.unattended !== undefined && !['deny', 'wait'].includes(merged.unattended))
-    throw new ConfigError(`${file}: role '${name}' permissions.unattended must be one of: deny, wait`);
+  // A retired key is accepted with any value and ignored (see RETIRED_PERMISSION_KEYS).
   return {
     approval: merged.approval ?? 'ask',
     filesystem: merged.filesystem ?? 'workspace',
-    unattended: merged.unattended ?? 'deny',
   };
 }
 

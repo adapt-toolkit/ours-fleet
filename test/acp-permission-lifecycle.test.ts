@@ -19,8 +19,6 @@ afterEach(async () => {
 });
 
 async function start(extra: {
-  permissionTimeoutMs?: number; controllerGraceMs?: number;
-  unattended?: 'deny' | 'wait';
   approval?: 'ask' | 'auto' | 'allow' | 'deny';
   permissionMode?: { fleetMode: 'ask' | 'auto' | 'allow'; nativeMode: string };
   permissionMetadataSource?: 'codex-acp';
@@ -32,15 +30,10 @@ async function start(extra: {
     stateDir, mode: 'fresh',
     permissions: {
       approval: extra.approval ?? 'ask', filesystem: 'workspace',
-      unattended: extra.unattended ?? 'deny',
     },
     permissionMode: extra.permissionMode,
     permissionMetadataSource: extra.permissionMetadataSource,
     log: () => {},
-    ...(extra.permissionTimeoutMs !== undefined
-      ? { permissionTimeoutMs: extra.permissionTimeoutMs } : {}),
-    ...(extra.controllerGraceMs !== undefined
-      ? { controllerGraceMs: extra.controllerGraceMs } : {}),
   });
   sessions.push(session);
   return session;
@@ -81,7 +74,7 @@ describe('permission lifecycle', () => {
     ['auto', 'auto'],
   ] as const)('keeps protected MCP pending under effective %s', async (approval, fleetMode) => {
     const session = await start({
-      approval, unattended: 'wait', permissionMetadataSource: 'codex-acp',
+      approval, permissionMetadataSource: 'codex-acp',
       permissionMode: { fleetMode, nativeMode: fleetMode === 'ask' ? 'read-only' : 'agent' },
     });
     session.setControllerAttached(true);
@@ -94,7 +87,7 @@ describe('permission lifecycle', () => {
 
   it('denies protected MCP once under deny instead of granting it', async () => {
     const session = await start({
-      approval: 'deny', unattended: 'wait', permissionMetadataSource: 'codex-acp',
+      approval: 'deny', permissionMetadataSource: 'codex-acp',
       permissionMode: { fleetMode: 'auto', nativeMode: 'agent' },
     });
     const result = await session.submitPrompt('permission protected mcp');
@@ -112,7 +105,7 @@ describe('permission lifecycle', () => {
     ['malformed protected marker', 'permission protected mcp malformed'],
   ])('keeps %s fail-closed under Codex allow', async (_label, prompt) => {
     const session = await start({
-      approval: 'allow', unattended: 'wait', permissionMetadataSource: 'codex-acp',
+      approval: 'allow', permissionMetadataSource: 'codex-acp',
       permissionMode: { fleetMode: 'allow', nativeMode: 'agent-full-access' },
     });
     session.setControllerAttached(true);
@@ -138,7 +131,7 @@ describe('permission lifecycle', () => {
 
   it('honors an explicit native allow override over neutral ask', async () => {
     const session = await start({
-      approval: 'ask', unattended: 'wait', permissionMetadataSource: 'codex-acp',
+      approval: 'ask', permissionMetadataSource: 'codex-acp',
       permissionMode: { fleetMode: 'allow', nativeMode: 'agent' },
     });
     const result = await session.submitPrompt('permission protected mcp');
@@ -149,7 +142,7 @@ describe('permission lifecycle', () => {
 
   it('honors an explicit native prompt override over neutral allow', async () => {
     const session = await start({
-      approval: 'allow', unattended: 'wait', permissionMetadataSource: 'codex-acp',
+      approval: 'allow', permissionMetadataSource: 'codex-acp',
       permissionMode: { fleetMode: 'auto', nativeMode: 'agent' },
     });
     session.setControllerAttached(true);
@@ -159,60 +152,34 @@ describe('permission lifecycle', () => {
     await queued.completion;
   });
 
-  it('stamps pending permissions with generation and expiry', async () => {
-    const session = await start({ permissionTimeoutMs: 60_000 });
-    session.setControllerAttached(true);
+  it('stamps pending permissions with their generation and no expiry (D6)', async () => {
+    const session = await start();
     void session.queuePrompt('permission please');
     const requested = await waitForPending(session);
     const payload = requested.payload as PermissionRequestedPayload;
     expect(requested.sessionGeneration).toBe(session.conversationSnapshot().sessionGeneration);
-    expect(Date.parse(payload.expiresAt!)).toBeGreaterThan(Date.now());
+    expect(payload).not.toHaveProperty('expiresAt');
   });
 
-  it('expires an unanswered permission and cancels it toward the agent', async () => {
-    const session = await start({ permissionTimeoutMs: 150 });
-    session.setControllerAttached(true);
+  it('waits for the Owner with no controller attached and no timeout, then takes the answer (D6)', async () => {
+    const session = await start();
     const queued = await session.queuePrompt('permission please');
     const requested = await waitForPending(session);
-    for (let i = 0; i < 200 && !events(session).some(e => e.kind === 'permission.resolved'); i++)
-      await new Promise(resolve => setTimeout(resolve, 10));
-    const resolved = events(session).find(e => e.kind === 'permission.resolved')!;
-    expect(resolved.permissionId).toBe(requested.permissionId);
-    expect(resolved.payload as PermissionResolvedPayload).toMatchObject({
-      decision: 'expired', decisionSource: 'automatic',
-    });
-    // A late answer is stale, not a decision.
-    expect(session.respondPermission(requested.permissionId!, 'allow')).toBe(false);
-    // The fixture holds the prompt open after a cancelled permission; end it.
-    await session.interrupt('owner');
+    await new Promise(resolve => setTimeout(resolve, 400));
+    expect(events(session).some(e => e.kind === 'permission.resolved')).toBe(false);
+    expect(session.respondPermission(requested.permissionId!, 'allow')).toBe(true);
     await queued.completion;
+    expect(events(session).find(e => e.kind === 'permission.resolved')!.payload as PermissionResolvedPayload)
+      .toMatchObject({ decision: 'allowed', decisionSource: 'manual' });
   });
 
-  it('applies the unattended policy after the last controller detaches (grace)', async () => {
-    const session = await start({ controllerGraceMs: 120, unattended: 'deny' });
-    session.setControllerAttached(true);
-    const queued = await session.queuePrompt('permission please');
-    await waitForPending(session);
-    // The only controller walks away mid-permission.
-    session.setControllerAttached(false);
-    await new Promise(resolve => setTimeout(resolve, 300));
-    const resolved = events(session).find(e => e.kind === 'permission.resolved')!;
-    expect(resolved.payload as PermissionResolvedPayload).toMatchObject({
-      decision: 'denied', decisionSource: 'automatic',
-      policy: 'permissions.unattended=deny',
-    });
-    await queued.completion;
-  });
-
-  it('keeps a pending permission when a controller returns within the grace', async () => {
-    const session = await start({ controllerGraceMs: 200, unattended: 'deny' });
+  it('a controller leaving never decides a pending request (D6)', async () => {
+    const session = await start();
     session.setControllerAttached(true);
     const queued = await session.queuePrompt('permission please');
     const requested = await waitForPending(session);
     session.setControllerAttached(false);
-    await new Promise(resolve => setTimeout(resolve, 50));
-    session.setControllerAttached(true);   // tab reconnected in time
-    await new Promise(resolve => setTimeout(resolve, 300));
+    await new Promise(resolve => setTimeout(resolve, 400));
     expect(events(session).some(e => e.kind === 'permission.resolved')).toBe(false);
     expect(session.respondPermission(requested.permissionId!, 'allow')).toBe(true);
     await queued.completion;

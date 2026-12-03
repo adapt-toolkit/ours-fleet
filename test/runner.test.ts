@@ -1389,32 +1389,33 @@ describe('runOnce ACP startup outcome', () => {
     expect(events.some(e => e.kind === 'agent_text' && e.text === 'mode:acceptEdits')).toBe(true);
   });
 
-  it('warns once at startup that an unattended role auto-denies', async () => {
+  it.each(['deny', 'wait'])('warns once that the retired unattended=%s key is ignored, and never auto-denies', async legacy => {
     writeCfg({ A: {
       harness: 'fake-acp', session: 'acp',
-      permissions: { approval: 'ask', filesystem: 'workspace', unattended: 'deny' },
+      permissions: { approval: 'ask', filesystem: 'workspace', unattended: legacy },
       env: { ACP_FIXTURE_EXIT_AFTER: '1' },
     } });
     mkdirSync(agentDir('A'), { recursive: true });
     const { deps, logs } = acpDeps();
 
     await runOnce('A', {}, deps);
-    const warnings = logs.filter(l => l.includes('permission policy: unattended=deny'));
+    const warnings = logs.filter(l => l.includes('permissions.unattended is retired and ignored'));
     expect(warnings).toHaveLength(1);
-    expect(warnings[0]).toContain('reject_once');
+    expect(warnings[0]).toContain("waits for the Owner's answer");
+    expect(logs.some(l => l.includes('permission policy: unattended=deny') || l.includes('reject_once'))).toBe(false);
   });
 
-  it('says nothing about auto-denial when the role waits instead', async () => {
+  it('says nothing about a retired key when the role does not set it', async () => {
     writeCfg({ A: {
       harness: 'fake-acp', session: 'acp',
-      permissions: { approval: 'ask', filesystem: 'workspace', unattended: 'wait' },
+      permissions: { approval: 'ask', filesystem: 'workspace' },
       env: { ACP_FIXTURE_EXIT_AFTER: '1' },
     } });
     mkdirSync(agentDir('A'), { recursive: true });
     const { deps, logs } = acpDeps();
 
     await runOnce('A', {}, deps);
-    expect(logs.some(l => l.includes('permission policy'))).toBe(false);
+    expect(logs.some(l => l.includes('is retired and ignored') || l.includes('permission policy'))).toBe(false);
   });
 
   it('records the ACP child\'s real exit, per class', async () => {

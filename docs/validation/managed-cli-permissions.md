@@ -232,7 +232,7 @@ identify which policy denied access.
 
 ## Background: hand-written native execution rules
 
-Keep the role's `approval: auto`, `filesystem: workspace`, and `unattended: deny`.
+Keep the role's `approval: auto` and `filesystem: workspace` (the former `unattended` key is retired and ignored).
 For an operator authorized to manage rooms, explicitly approve the necessary CLI
 operations using Codex's standard execution rules. A matching operation executes
 outside Codex's command sandbox, retaining the normal CLI, supervisor audit,

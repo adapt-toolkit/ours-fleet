@@ -226,7 +226,7 @@ ours-fleet spawn [--temp] [Name | --name Name] \\
   --cwd /absolute/path --identity Identity --coordinator Coordinator \\
   --approval ask|auto|allow \\
   --filesystem read-only|workspace|unrestricted \\
-  --unattended deny|wait --isolation-file /path/isolation.yaml
+  --isolation-file /path/isolation.yaml
 \`\`\`
 
 Permanent spawn writes \`~/fleet/agents/Name.yaml\` and starts a supervised role.
@@ -281,7 +281,7 @@ role's name or persona and is not inherited by agents it spawns:
 # fleet/agents/FleetCoordinator.yaml
 role: { ref: Coordinator }
 brain: { ref: codex-gpt-5-4-medium }
-permissions: { approval: auto, filesystem: workspace, unattended: deny }
+permissions: { approval: auto, filesystem: workspace }
 managed_cli: [task-workflow]
 \`\`\`
 
@@ -400,7 +400,6 @@ defaults:
   permissions:
     approval: ask
     filesystem: workspace
-    unattended: deny
   monitor:
     mode: fleet                          # fleet (default) | native
 watchdogs:
@@ -921,8 +920,13 @@ Prefer the harness-neutral \`permissions\` block:
 - \`approval: ask|auto|allow\`: portable permission policy. \`deny\` remains a
   deprecated, fail-closed compatibility alias for existing fleet files.
 - \`filesystem: read-only|workspace|unrestricted\`: filesystem intent
-- \`unattended: deny|wait\`: what a managed session does when no console can
-  answer a request
+
+Every permission request a harness raises waits for the Owner's answer, in the
+agent's session or in the feed, with no timeout and no automatic denial, whether
+or not a console is attached. It ends without an answer only when its turn or
+session really ends (cancelled, closed, exited, or withdrawn by the harness). The
+retired \`unattended\` key is still accepted and ignored, with one startup
+warning naming the role.
 
 The backend translates this common intent. Native Codex app-server roles reject
 permission aliases in \`harness_options\`; Codex ACP and Claude retain their
@@ -954,37 +958,30 @@ directory, no identity reservation. Works for both permanent and \`--temp\` role
 
 The failure this section exists to prevent leaves no error message anywhere.
 
-An unattended role has no console. When the harness needs a permission decision
-there is nobody to ask, so the request is refused INSIDE the harness — no
-prompt, no error, no log line. The agent simply does less than its briefing told
-it to, reports success, and nothing distinguishes that from having done the
-work. Two settings produce it:
+A permission mode that suppresses the prompt without granting the action (Claude
+\`dontAsk\`, which is why neutral \`allow\` maps to \`bypassPermissions\`
+instead) refuses the request INSIDE the harness — no prompt, no error, no log
+line. The agent simply does less than its briefing told it to, reports success,
+and nothing distinguishes that from having done the work.
 
-1. a permission mode that suppresses the prompt without granting the action
-   (Claude \`dontAsk\`, which is why neutral \`allow\` maps to
-   \`bypassPermissions\` instead); and
-2. \`unattended: deny\`, which refuses every request that reaches it.
-
-**Automatic decisions are now recorded.** Every permission request decided
-without a human emits a completed event into
+Every other request reaches Fleet and waits for the Owner (session or feed).
+**Automatic decisions are recorded.** A request decided by policy
+(\`permissions.approval=deny\`/\`=allow\`) or ended because its turn or
+session ended emits a completed event into
 \`~/.ours-fleet/agents/<Name>/.session-events.jsonl\` carrying the decision,
-whether policy or a person made it, the policy that produced it
-(\`permissions.unattended=deny\` vs \`permissions.approval=deny\`/\`=allow\`),
-the reason, and the option selected. \`ours-fleet peek\` and \`attach\` render
-them. Automatic denial asks for a one-shot rejection, never a standing one, so a
-single unattended refusal cannot disable a tool for the rest of the session.
-
-A role that can auto-deny logs one line at startup saying so.
+whether policy or a person made it, the policy, the reason, and the option
+selected. \`ours-fleet peek\` and \`attach\` render them. A policy denial asks
+for a one-shot rejection, never a standing one.
 
 To detect an under-permissioned role BEFORE it runs, use the capability floor
-below: \`ours-fleet doctor\` fails such a role rather than letting it discover
-the problem silently at work.
+below: \`ours-fleet doctor\` warns about such a role, whose requests would each
+wait for the Owner.
 
 ### The unattended capability floor
 
-An unattended role has no console, so a permission request cannot be answered —
-it is refused, silently, inside the harness. The agent then does less than it
-was told to and reports no error. To make that visible before launch,
+An agent working alone needs its briefing's own actions to be granted natively;
+otherwise each one raises a permission request that waits for the Owner's
+answer and the agent makes no progress meanwhile. To make that visible before launch,
 \`ours-fleet config\` and \`ours-fleet doctor\` resolve each role's neutral
 permissions through its harness and check the result against a fixed floor:
 
@@ -995,10 +992,8 @@ permissions through its harness and check the result against a fixed floor:
 - \`workspace-edit\` — edit and test files in its working directory
 - \`status-commands\` — run the inspection commands its briefing prescribes
 
-\`doctor\` reports this per role as \`unattended floor: <Role>\`. A role with
-\`unattended: deny\` that cannot meet the floor FAILS doctor, because it will
-deny those requests with nobody to see it; with \`unattended: wait\` it warns,
-because a human can still attach and answer.
+\`doctor\` reports this per role as \`unattended floor: <Role>\`. A role that
+cannot meet the floor warns: those requests will wait for the Owner's answer.
 
 Security meaning: native Codex maps \`ask\` → \`untrusted\`, \`auto\` →
 \`on-request\`, and \`allow\` → \`never\`; its independent filesystem mapping is
@@ -1028,7 +1023,7 @@ still wins, as does an explicit native approval override. \`config\` and
 \`isolation:\` as the outer boundary for an \`allow\` ACP role. The live session
 reports both its effective normalized mode and the exact native mode selected.
 
-See also: \`spawn --approval/--filesystem/--unattended\` set this intent at
+See also: \`spawn --approval/--filesystem\` set this intent at
 creation, and \`ours-fleet config\` prints each role's neutral settings, their
 native translation, and any warning — the same text \`doctor\` reports.
 
@@ -1499,10 +1494,8 @@ reconcile explicitly; no chain preserves detection-only behavior.
  *
  * \`forbidden\` is the more important half. The old skills prescribed
  * \`--approval ask --filesystem workspace --unattended deny\` as a blanket
- * default while also telling the agent to stop at a failed doctor check — and
- * that combination is exactly what \`doctor\` FAILS, because \`ask\` cannot
- * guarantee unattended capabilities and \`deny\` makes the shortfall
- * fatal. Following the skill produced a role the CLI then refused.
+ * default; \`--unattended\` is retired (every permission request waits for the
+ * Owner), so no variant may print it.
  */
 export const SPAWN_SKILL_CONTRACT = {
   /** Substrings every variant must contain (whitespace-normalised). */
@@ -1518,7 +1511,8 @@ export const SPAWN_SKILL_CONTRACT = {
     'unattended floor:',
     // The only intent that clears the floor, and the honest alternative.
     '--approval allow',
-    '--unattended wait',
+    // Every permission request waits for the Owner (D6).
+    'waits for the Owner',
     // Creation-time isolation — the one new operator input this release adds.
     '--isolation-file',
   ],
@@ -1529,11 +1523,8 @@ export const SPAWN_SKILL_CONTRACT = {
    * This list only pins the specific claim that was wrong.
    */
   forbidden: [
-    // The contradictory blanket default both variants used to prescribe.
-    // `ask` cannot guarantee unattended capabilities, and `deny` makes the
-    // shortfall a doctor FAILURE — so the skill told you to build a role the
-    // CLI then refused, in the same breath as telling you to trust doctor.
-    '--approval ask --filesystem workspace --unattended deny',
+    // The retired flag (D6), in any combination.
+    '--unattended',
     '[TODO:',
   ],
 } as const;

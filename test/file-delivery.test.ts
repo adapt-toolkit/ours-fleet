@@ -150,15 +150,22 @@ it('cancel during copy blocks publication, concurrent export fails, and failed c
  await expect(s.sendFileToChat({path:'deliverables/x'},signal(),async()=>{copies++;throw Error('copy failed');},policy)).rejects.toThrow('copy failed');expect(copies).toBe(2);
  await s.interrupt();await next.task;
 });
-it('neutral ask uses a single human decision before copy; manual approval, then unattended denial',async()=>{
+it('neutral ask uses a single human decision before copy; manual approval, then an unattended wait the turn end cancels',async()=>{
  const {s}=await live();const {task}=await running(s);let copies=0;const copy=async(b:any)=>{copies++;return {id:randomUUID(),name:'x',mimeType:'text/plain',size:1,sha256:'x',...b};};
  s.setControllerAttached(true);
  const pending=s.sendFileToChat({path:'deliverables/x'},signal(),copy,{...policy,approval:'ask'});
  for(let i=0;i<100&&!s.conversationPage({}).events.some(e=>e.kind==='permission.requested');i++)await new Promise(r=>setTimeout(r,5));
  const permission=s.conversationPage({}).events.find(e=>e.kind==='permission.requested')!;expect(copies).toBe(0);expect(s.respondPermission(permission.permissionId!, 'send')).toBe(true);await pending;expect(copies).toBe(1);
+ // D6: without a controller the request still waits for the Owner; only a real end event (the turn ending) settles it.
  s.setControllerAttached(false);
- await expect(s.sendFileToChat({path:'deliverables/x'},signal(),copy,{...policy,approval:'ask'})).rejects.toThrow('FILE_SEND_DENIED');expect(copies).toBe(1);
+ const waiting=s.sendFileToChat({path:'deliverables/x'},signal(),copy,{...policy,approval:'ask'});const outcome=waiting.then(()=>'sent',(e:Error)=>e.message);
+ for(let i=0;i<100&&s.conversationPage({}).events.filter(e=>e.kind==='permission.requested').length<2;i++)await new Promise(r=>setTimeout(r,5));
+ await new Promise(r=>setTimeout(r,200));
+ const second=s.conversationPage({}).events.filter(e=>e.kind==='permission.requested')[1]!;expect(second).toBeDefined();
+ expect(s.conversationPage({}).events.some(e=>e.kind==='permission.resolved'&&e.permissionId===second.permissionId)).toBe(false);expect(copies).toBe(1);
  await s.interrupt();await task;
+ expect(await outcome).not.toBe('sent');expect(copies).toBe(1);
+ expect(s.conversationPage({}).events.find(e=>e.kind==='permission.resolved'&&e.permissionId===second.permissionId)?.payload).toMatchObject({decision:'cancelled'});
 });
 
 it('injected steering revokes both later sends and publication of a copy already in progress',async()=>{

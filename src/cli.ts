@@ -335,7 +335,7 @@ cOpt(program.command('config').description('validate + print the merged plan (no
             + `(${r.owner_channel.owners.length} authorized sender(s), `
             + `interrupt=${r.owner_channel.interrupt})`);
         console.log(`    permissions: approval=${r.permissions.approval} `
-          + `filesystem=${r.permissions.filesystem} unattended=${r.permissions.unattended}`);
+          + `filesystem=${r.permissions.filesystem}`);
         if (perms?.supported)
           console.log(`    native:      ${formatNative(perms.native)}`
             + `${perms.exact ? '' : ' (not an exact representation)'}`);
@@ -1122,7 +1122,6 @@ cOpt(program.command('spawn [name]').description('spawn a new agent (permanent b
   .option('--coordinator <name>', 'announce target')
   .option('--approval <mode>', 'fleet permission mode: ask|auto|allow (Codex ACP allow selects agent-full-access; deny is deprecated)')
   .option('--filesystem <mode>', 'common filesystem intent: read-only|workspace|unrestricted')
-  .option('--unattended <mode>', 'permission behavior without a console: deny|wait')
   .option('--isolation-file <path>', 'file holding an isolation: mapping (same schema as fleet.yaml)')
   .option('--loops-file <path>', 'owner-only YAML containing exactly loops: for this temporary agent')
   .option('--no-loops', 'explicitly disable temporary-agent loops')
@@ -1139,7 +1138,7 @@ cOpt(program.command('spawn [name]').description('spawn a new agent (permanent b
         brain: parseAgentSelection(opts.brain, 'brain'), role: parseAgentSelection(opts.role, 'role'),
         identity: opts.identity, cwd: opts.cwd, coordinator: opts.coordinator,
         approval: opts.approval,
-        filesystem: opts.filesystem, unattended: opts.unattended,
+        filesystem: opts.filesystem,
         isolationFile: opts.isolationFile, configPath: opts.configuration,
         loopsFile: opts.loopsFile, noLoops: opts.loops === false,
         loopSource: opts.loopsFile || opts.loops === false ? 'cli' : 'omitted',

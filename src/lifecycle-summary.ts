@@ -2,7 +2,7 @@ import { createHash } from 'node:crypto';
 import { Buffer } from 'node:buffer';
 import type {
   AgentSelection, ApprovalMode, FilesystemMode, FleetPermissionMode, MonitorInterrupt,
-  MonitorMode, ResolvedRole, SessionBackendId, UnattendedMode,
+  MonitorMode, ResolvedRole, SessionBackendId,
 } from './config.js';
 import type { IsolationBackendId, NetworkMode, OnUnavailable } from './isolation/types.js';
 import { canonicalJson } from './canonical-json.js';
@@ -38,7 +38,8 @@ export interface AgentLaunchConfiguration {
   mission?: string;
   approval: ApprovalMode;
   filesystem: FilesystemMode;
-  unattended: UnattendedMode;
+  /** Retired (D6): present only in records written before every permission request waited for the Owner. */
+  unattended?: 'deny' | 'wait';
   /** Portable policy plus the exact native runtime mode after harness_options. */
   permissionMode: { fleetMode: FleetPermissionMode; nativeMode: string };
   monitor: { mode: MonitorMode; interrupt: MonitorInterrupt };
@@ -117,7 +118,6 @@ export function summarizeResolvedLaunch(role: ResolvedRole, origins: {
     ...(mission ? { mission } : {}),
     approval: role.permissions.approval,
     filesystem: role.permissions.filesystem,
-    unattended: role.permissions.unattended,
     permissionMode: origins.permissionMode,
     monitor: { mode: role.monitor.mode, interrupt: role.monitor.interrupt },
     ...(role.isolation?.backend ? { isolation: {
@@ -180,8 +180,8 @@ function mandatoryComponents(configuration: AgentLaunchConfiguration): string[] 
     `harness ${markdownCode(configuration.harness)}`,
     `model ${configuration.model === null ? 'harness-default' : markdownCode(configuration.model)}`,
     configuration.effort ? `effort ${markdownProse(configuration.effort)}` : undefined,
-    `approval=${configuration.approval}, filesystem=${configuration.filesystem}, `
-      + `unattended=${configuration.unattended}`,
+    `approval=${configuration.approval}, filesystem=${configuration.filesystem}`
+      + (configuration.unattended ? `, unattended=${configuration.unattended}` : ''),
     `mode ${configuration.permissionMode.fleetMode}/${markdownProse(configuration.permissionMode.nativeMode)}`,
   ].filter((part): part is string => Boolean(part));
 }

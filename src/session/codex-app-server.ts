@@ -36,8 +36,6 @@ import type {
 type JsonObject = Record<string, unknown>;
 type RequestId = string | number;
 
-const PERMISSION_TIMEOUT_MS = 10 * 60_000;
-const CONTROLLER_GRACE_MS = 12_000;
 const INTERRUPT_SETTLE_MS = 15_000;
 const INTERRUPT_TERMINATE_GRACE_MS = 5_000;
 const TERMINAL_RECONCILE_QUIET_MS = 2_000;
@@ -67,8 +65,6 @@ export interface CodexAppServerSessionOptions {
   config?: Record<string, unknown>;
   addDirs?: string[];
   log(line: string): void;
-  permissionTimeoutMs?: number;
-  controllerGraceMs?: number;
   interruptSettleMs?: number;
   interruptTerminateGraceMs?: number;
   terminalReconcileQuietMs?: number;
@@ -83,7 +79,6 @@ interface PendingPermission {
   toolCallId: string;
   options: Array<{ optionId: string; name: string; kind: string }>;
   requestedPermissions?: JsonObject;
-  expiry?: ReturnType<typeof setTimeout>;
 }
 
 interface ActiveTurn {
@@ -248,8 +243,6 @@ export class CodexAppServerSession implements AgentSession {
   /** Admitted prompt → the turn that carries it, while that turn is open. */
   private readonly sharedTurns = new Map<string, string>();
   private activeTurn?: ActiveTurn;
-  private controllerCount = 0;
-  private controllerGrace?: ReturnType<typeof setTimeout>;
   private interruptForceKill?: ReturnType<typeof setTimeout>;
   private terminalReconcile?: ReturnType<typeof setTimeout>;
   private terminalReconcileInFlight = false;
@@ -495,7 +488,6 @@ export class CodexAppServerSession implements AgentSession {
     const pending = this.pendingPermissions.get(permissionId);
     if (!pending || !pending.options.some(option => option.optionId === optionId)) return false;
     this.pendingPermissions.delete(permissionId);
-    if (pending.expiry) clearTimeout(pending.expiry);
     const decision = optionId === 'allow_once' ? 'accept'
       : optionId === 'allow_session' ? 'acceptForSession'
         : optionId === 'cancel' ? 'cancel' : 'decline';
@@ -515,34 +507,18 @@ export class CodexAppServerSession implements AgentSession {
   eventsSince(seq: number): SessionEvent[] { return this.events.since(seq); }
   subscribe(listener: (event: SessionEvent) => void): () => void { return this.events.subscribe(listener); }
 
-  setControllerAttached(attached: boolean): void {
-    const before = this.controllerCount;
-    this.controllerCount = Math.max(0, this.controllerCount + (attached ? 1 : -1));
-    if (attached) {
-      if (this.controllerGrace) clearTimeout(this.controllerGrace);
-      this.controllerGrace = undefined;
-    } else if (before > 0 && this.controllerCount === 0 && this.pendingPermissions.size) {
-      this.controllerGrace = setTimeout(() => {
-        this.controllerGrace = undefined;
-        if (this.controllerCount || this.options.permissions.unattended !== 'deny') return;
-        for (const [id, pending] of [...this.pendingPermissions])
-          this.autoResolvePermission(id, pending, 'permissions.unattended=deny',
-            'the last attached controller disconnected and the grace period expired');
-      }, this.options.controllerGraceMs ?? CONTROLLER_GRACE_MS);
-      this.controllerGrace.unref?.();
-    }
-  }
+  /** A pending permission request never depends on an attached controller: it waits for the Owner (D6). */
+  setControllerAttached(_attached: boolean): void {}
 
   exitResult(): ExitRecord | null { return this.exit ?? this.transport.exitResult(); }
 
   async close(): Promise<void> {
     if (this.closing) return;
     this.closing = true;
-    if (this.controllerGrace) clearTimeout(this.controllerGrace);
     this.clearInterruptForceKill();
     this.cancelTerminalReconciliation();
     for (const [id, pending] of [...this.pendingPermissions])
-      this.autoResolvePermission(id, pending, undefined, 'the session closed');
+      this.endPermission(id, pending, 'the session closed while this request was pending');
     if (this.activeTurn)
       this.finishTurn('failed', 'Codex app-server session closed');
     this.readiness = 'failed';
@@ -1048,6 +1024,10 @@ export class CodexAppServerSession implements AgentSession {
   private finishTurn(outcome: TurnOutcome, detail?: string, sessionFailed = false): void {
     const active = this.activeTurn;
     if (!active) return;
+    // A request still pending when its turn really ends (completion, interrupt, failure) ends with it: recorded as
+    // cancelled, never as anyone's answer (D6). Settled while the turn is current so the record names it.
+    for (const [id, pending] of [...this.pendingPermissions])
+      this.endPermission(id, pending, 'the turn ended while this request was pending');
     this.cancelTerminalReconciliation();
     this.clearInterruptForceKill();
     this.activeTurn = undefined;
@@ -1228,26 +1208,22 @@ export class CodexAppServerSession implements AgentSession {
         'permissions.approval=allow', 'the native request is inside the configured Codex boundary');
       return;
     }
-    const unattended = this.controllerCount === 0 && !this.controllerGrace
-      && this.options.permissions.unattended === 'deny';
-    if (this.options.permissions.approval === 'deny' || unattended) {
+    if (this.options.permissions.approval === 'deny') {
       this.transport.respond(requestId, this.permissionResponse(pending, 'decline'));
       this.resolvePermission(permissionId, pending, 'denied', 'automatic', 'deny_once',
-        unattended ? 'permissions.unattended=deny' : 'permissions.approval=deny',
-        unattended ? 'no controller is attached' : 'the role denies permission requests');
+        'permissions.approval=deny', 'the role denies permission requests');
       return;
     }
 
+    // Every other request waits for the Owner, attached console or not, until the turn or session really ends (D6).
     this.readiness = 'awaiting_permission';
-    const timeoutMs = this.options.permissionTimeoutMs ?? PERMISSION_TIMEOUT_MS;
-    const expiresAt = new Date(Date.now() + timeoutMs).toISOString();
     const title = (method === 'mcpServer/elicitation/request'
       ? `${string(params.serverName) ?? 'MCP'}: ${string(params.message) ?? 'Confirmation requested'}`
       : undefined) ?? string(params.command) ?? string(params.reason)
       ?? (method === 'item/fileChange/requestApproval' ? 'Apply file changes'
         : method === 'item/permissions/requestApproval' ? 'Grant additional permissions'
           : 'Run command');
-    const presented: PermissionRequestedPayload = { toolCallId, title, options, expiresAt };
+    const presented: PermissionRequestedPayload = { toolCallId, title, options };
     pending.presented = presented;
     this.pendingPermissions.set(permissionId, pending);
     this.events.emit('permission', {
@@ -1259,11 +1235,6 @@ export class CodexAppServerSession implements AgentSession {
       permissionId, promptId: this.activeTurn?.promptId, turnId: this.activeTurn?.promptId,
       toolCallId, payload: presented,
     });
-    pending.expiry = setTimeout(() => {
-      this.autoResolvePermission(permissionId, pending, undefined,
-        `no decision arrived within ${Math.round(timeoutMs / 1000)}s`);
-    }, timeoutMs);
-    pending.expiry.unref?.();
     this.observation.publish();
   }
 
@@ -1276,20 +1247,20 @@ export class CodexAppServerSession implements AgentSession {
     if (!entry) return;
     const [permissionId, pending] = entry;
     this.pendingPermissions.delete(permissionId);
-    if (pending.expiry) clearTimeout(pending.expiry);
     this.resolvePermission(permissionId, pending, 'cancelled', 'automatic', undefined, undefined,
       'Codex resolved the native server request externally');
   }
 
-  private autoResolvePermission(
-    permissionId: string, pending: PendingPermission, policy: string | undefined, reason: string,
-  ): void {
+  /**
+   * The session is ending with this request still pending: Codex gets a decline so its turn can finish, and the
+   * record says the request ended without anyone's answer (cancelled), never that someone denied it.
+   */
+  private endPermission(permissionId: string, pending: PendingPermission, reason: string): void {
     if (this.pendingPermissions.get(permissionId) === pending)
       this.pendingPermissions.delete(permissionId);
-    if (pending.expiry) clearTimeout(pending.expiry);
     if (this.transport.isAlive())
       this.transport.respond(pending.requestId, this.permissionResponse(pending, 'decline'));
-    this.resolvePermission(permissionId, pending, 'denied', 'automatic', 'deny_once', policy, reason);
+    this.resolvePermission(permissionId, pending, 'cancelled', 'automatic', undefined, undefined, reason);
   }
 
   private resolvePermission(

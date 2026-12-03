@@ -32,7 +32,6 @@ defaults:
   permissions:                # common intent translated to each harness/backend
     approval: ask             # ask | allow | deny
     filesystem: workspace     # read-only | workspace | unrestricted
-    unattended: deny          # deny | wait when no ACP console is attached
   monitor:
     mode: fleet               # fleet (default): ours-fleet supervisor; native: harness-owned monitor
     interrupt: false          # false: queue; true: cancel; after_tool: steer at an ACP tool boundary

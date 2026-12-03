@@ -36,6 +36,7 @@ for (const nativeWatch of [false, true]) it(`real default-path observer exposes 
     expect((await repaired.through('ready')).payload).toMatchObject({capability:'complete'});
     expect(repaired.records.find(record => record.type === 'role').payload.health).toBe('healthy');
     repaired.close();
-    expect((stack.session as any).controllerCount).toBe(0);
+    // D6: attached controllers no longer decide anything, so the session keeps no count to leak.
+    expect((stack.session as any).controllerCount).toBeUndefined();
   } finally {abort.abort(); stack.server.app.server.closeAllConnections(); await stack.dispose();}
 }, 35_000);

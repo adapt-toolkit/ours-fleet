@@ -59,7 +59,7 @@ let acceptSpawn: ((opts: Record<string, any>) => void) | undefined;
 const caller = {
   name: 'Coordinator', harness: 'codex', session: 'acp', identity: 'Coordinator',
   cwd: '/work/project', model: 'gpt-test', sourceFile: '/fleet.yaml',
-  permissions: { approval: 'allow', filesystem: 'unrestricted', unattended: 'wait' },
+  permissions: { approval: 'allow', filesystem: 'unrestricted' },
   permissionsDeclared: true,
   agentSelections: { brain: { ref: 'codex' }, role: { ref: 'Coordinator' } },
   monitor: {
@@ -203,7 +203,7 @@ beforeEach(() => {
       ...(definition.brain?.inline?.model !== undefined ? { model: definition.brain.inline.model } : {}),
       ...(definition.brain?.inline?.effort !== undefined ? { effort: definition.brain.inline.effort } : {}),
       ...(definition.role?.inline?.mission !== undefined ? { mission: definition.role.inline.mission } : {}),
-      permissions: { approval: 'ask', filesystem: 'workspace', unattended: 'wait',
+      permissions: { approval: 'ask', filesystem: 'workspace',
         ...(definition.permissions ?? {}) },
       permissionsDeclared: Boolean(definition.permissions),
       monitor: { mode: 'fleet', enabled: true, wake_sources: ['message_received'], batch_ms: 2_000,
@@ -730,7 +730,7 @@ describe('simple Cowork room member startup', () => {
     const redactedDefinition = {
       brain: { inline: { harness: 'codex', harness_options: { endpoint: 'brain-sentinel' } } },
       role: { inline: { persona: 'safe' } }, env: { ENDPOINT: 'env-sentinel' },
-      permissions: { approval: 'ask', filesystem: 'workspace', unattended: 'deny' },
+      permissions: { approval: 'ask', filesystem: 'workspace' },
     };
     const { content_hash: _hash, ...definition } = base;
     const tpl = snapshotTemplate(definition, { Developer: redactedDefinition });
@@ -789,7 +789,7 @@ describe('simple Cowork room member startup', () => {
     const base = {
       brain: { inline: { harness: 'claude-code', effort: 'high' } },
       role: { inline: { persona: 'Developer' } },
-      permissions: { approval: 'ask', filesystem: 'workspace', unattended: 'deny' },
+      permissions: { approval: 'ask', filesystem: 'workspace' },
     } as const;
     const configuration = cfg({
       agentTemplates: { Developer: base },
@@ -802,7 +802,7 @@ describe('simple Cowork room member startup', () => {
     } as Partial<FleetConfig>);
     const prepared = prepareExecutionPlan(definition, configuration, {
       developer: {
-        brain: 'Fast', approval: 'allow', filesystem: 'unrestricted', unattended: 'wait',
+        brain: 'Fast', approval: 'allow', filesystem: 'unrestricted',
       },
     });
     const sealed = sealTemplateSnapshot(
@@ -822,13 +822,13 @@ describe('simple Cowork room member startup', () => {
     expect(mocks.spawnTemp.mock.calls[0][0]).toMatchObject({
       agentDefinition: {
         brain: { inline: { harness: 'codex', model: 'gpt-test', effort: 'medium' } },
-        permissions: { approval: 'allow', filesystem: 'unrestricted', unattended: 'wait' },
+        permissions: { approval: 'allow', filesystem: 'unrestricted' },
       },
     });
     expect(getRoomRecord('room-sealed-override')?.member_seats[0]?.launch?.agent_definition)
       .toMatchObject({
         brain: { inline: { harness: 'codex', model: 'gpt-test', effort: 'medium' } },
-        permissions: { approval: 'allow', filesystem: 'unrestricted', unattended: 'wait' },
+        permissions: { approval: 'allow', filesystem: 'unrestricted' },
       });
 
     // The mixed-override launch presentation reports the exact resolved values
@@ -844,7 +844,7 @@ describe('simple Cowork room member startup', () => {
       brain: { kind: 'inline' },
       harness: 'codex', session: 'acp', model: 'gpt-test', effort: 'medium',
       mission: 'Developer',
-      approval: 'allow', filesystem: 'unrestricted', unattended: 'wait',
+      approval: 'allow', filesystem: 'unrestricted',
       permissionMode: { fleetMode: expect.any(String), nativeMode: expect.any(String) },
       monitor: { mode: 'fleet', interrupt: true },
     });
@@ -974,7 +974,7 @@ describe('simple Cowork room member startup', () => {
     }).resolvedRole;
     expect(fallback).toMatchObject({
       harness: 'codex', session: 'acp',
-      permissions: { approval: 'ask', filesystem: 'workspace', unattended: 'deny' },
+      permissions: { approval: 'ask', filesystem: 'workspace' },
       monitor: { mode: 'fleet' },
     });
   });
@@ -985,7 +985,7 @@ describe('simple Cowork room member startup', () => {
     const tpl = template(1);
     const explicitDefinition = {
       brain: { inline: { harness: 'claude-code' } }, role: { inline: {} }, cwd: '/explicit',
-      permissions: { approval: 'ask', filesystem: 'workspace', unattended: 'deny' },
+      permissions: { approval: 'ask', filesystem: 'workspace' },
     };
     createRoomRecord({
       room_id: 'room-explicit', room_name: 'Room', room_identity_cid: 'room-cid',
@@ -1001,7 +1001,7 @@ describe('simple Cowork room member startup', () => {
     const spawn = mocks.spawnTemp.mock.calls[0][0];
     expect(spawn).toMatchObject({
       agentDefinition: { brain: { inline: { harness: 'claude-code' } }, role: { inline: {} },
-        cwd: getRoomRecord('room-explicit')!.workspace!.path, permissions: { approval: 'ask', filesystem: 'workspace', unattended: 'deny' } },
+        cwd: getRoomRecord('room-explicit')!.workspace!.path, permissions: { approval: 'ask', filesystem: 'workspace' } },
     });
     expect(spawn.inheritedFromCaller).toEqual([]);
   });
@@ -1049,7 +1049,7 @@ describe('simple Cowork room member startup', () => {
     expect(getRoomRecord('room-crash')!.member_seats[0].launch!.presentation).toMatchObject({
       version: 1, role: { kind: 'inline' }, brain: { kind: 'inline' },
       harness: 'codex', session: 'acp', mission: 'Developer',
-      approval: 'ask', filesystem: 'workspace', unattended: 'wait',
+      approval: 'ask', filesystem: 'workspace',
       permissionMode: { fleetMode: expect.any(String), nativeMode: expect.any(String) },
       monitor: { mode: 'fleet', interrupt: true },
     });

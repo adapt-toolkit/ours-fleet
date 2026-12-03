@@ -83,9 +83,8 @@ similarly named connectors neither enable nor block delivery.
 Existing native tool approval and the neutral role permission policy both apply
 before bytes are read. With `approval: allow`, a path inside the role's
 `filesystem` boundary is allowed automatically; a path outside it is put to the
-attached controller like any other out-of-boundary request, and is denied when
-nobody is attached and `unattended: deny`. An `ask` decision needs an attached
-controller; `deny` refuses with `CURRENT_CHAT_DELIVERY_UNAVAILABLE`, and a
+attached controller like any other out-of-boundary request, and waits for the
+Owner's answer whether or not anyone is attached. An `ask` decision waits the same way; `deny` refuses with `CURRENT_CHAT_DELIVERY_UNAVAILABLE`, and a
 declined request returns `FILE_SEND_DENIED`. A native policy that refuses MCP
 execution (including Codex `never` without a native tool allowance) can still
 refuse before Fleet receives the call.

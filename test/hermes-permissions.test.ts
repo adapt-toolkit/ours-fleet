@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { hermesPermissionMode, translateHermesPermissions } from '../src/harness/hermes-permissions.js';
 import type { CommonPermissions } from '../src/config.js';
-const permissions = (approval: CommonPermissions['approval'], filesystem: CommonPermissions['filesystem'] = 'workspace'): CommonPermissions => ({ approval, filesystem, unattended: 'wait' });
+const permissions = (approval: CommonPermissions['approval'], filesystem: CommonPermissions['filesystem'] = 'workspace'): CommonPermissions => ({ approval, filesystem });
 describe('Hermes permissions', () => {
   it.each([['ask', 'default'], ['auto', 'accept_edits'], ['allow', 'dont_ask']] as const)('maps %s to native %s with manual terminal approval', (approval, mode) => {
     expect(hermesPermissionMode(permissions(approval))).toBe(mode);
@@ -17,7 +17,7 @@ describe('Hermes permissions', () => {
     expect(result.supported).toBe(true);
     if (!result.supported) return;
     expect(result.warnings.join(' ')).toMatch(/browser.*memory.*skills.*delegation.*MCP/);
-    expect(result.warnings.join(' ')).toMatch(/50.*60/);
+    expect(result.warnings.join(' ')).toMatch(/waits for the Owner without a timeout.*60-second/);
     expect(result.warnings.join(' ')).toMatch(/isolation/);
     expect(result.capabilities).not.toContain('workspace-edit');
   });

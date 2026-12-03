@@ -97,6 +97,16 @@ describe('typed room member overrides', () => {
     } })).toThrow('overrides.loops is unsupported');
   });
 
+  it('accepts and ignores the retired unattended key in members files; the CLI flag is gone (D6)', () => {
+    const root = mkdtempSync(join(tmpdir(), 'fleet-members-')); roots.push(root);
+    const file = join(root, 'members.yaml');
+    writeFileSync(file, 'members:\n  dev:\n    brain: Fast\n    unattended: deny\n', { mode: 0o600 });
+    const members = readMembersFile(file);
+    const plan = prepareExecutionPlan(template, cfg, members);
+    expect(JSON.stringify(plan.launchDefinitions['dev:Dev'])).not.toContain('unattended');
+    expect(() => parseGroupedMemberArgs(['--member', 'dev', '--unattended', 'deny'])).toThrow("unknown member option '--unattended'");
+  });
+
   it('accepts only bounded trusted members files', () => {
     const root = mkdtempSync(join(tmpdir(), 'fleet-members-')); roots.push(root);
     const file = join(root, 'members.yaml');

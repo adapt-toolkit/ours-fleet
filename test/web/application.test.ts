@@ -227,7 +227,6 @@ roles:
         unverifiedIdentityAcknowledged: flow.check === 'unknown',
         permissions: {
           approval: 'ask' as const, filesystem: 'workspace' as const,
-          unattended: 'deny' as const,
         },
         monitor: flow.lifetime === 'permanent' ? {
           mode: 'fleet' as const, interrupt: true, batch_ms: 750,
@@ -306,7 +305,7 @@ roles:
     const preview = await service.preview(canonicalWeb({
       name: 'HermesPreview', harness: 'hermes', session: 'acp', model: 'fixture-model',
       lifetime: 'temporary', openAfterCreate: true,
-      permissions: { approval: 'ask', filesystem: 'workspace', unattended: 'wait' },
+      permissions: { approval: 'ask', filesystem: 'workspace' },
     }) as any);
     expect(preview.effective.monitor).toMatchObject({ interrupt: false });
   });
@@ -336,7 +335,7 @@ roles:
       name: 'MonitorPreview', harness: 'codex' as const, session: 'acp' as const,
       lifetime: 'permanent' as const, openAfterCreate: true,
       permissions: {
-        approval: 'ask' as const, filesystem: 'workspace' as const, unattended: 'deny' as const,
+        approval: 'ask' as const, filesystem: 'workspace' as const,
       },
     };
     const inherited = await service.preview(canonicalWeb(base) as any);
@@ -395,7 +394,7 @@ roles: {}
       name: 'ClaudeBlank', harness: 'claude-code' as const, model: null,
       session: 'acp' as const, lifetime: 'temporary' as const, openAfterCreate: true,
       permissions: {
-        approval: 'ask' as const, filesystem: 'workspace' as const, unattended: 'deny' as const,
+        approval: 'ask' as const, filesystem: 'workspace' as const,
       },
     };
     const blank = await service.preview(canonicalWeb(base) as any);
@@ -428,7 +427,6 @@ roles: {}
       lifetime: 'permanent' as const, openAfterCreate: true,
       permissions: {
         approval: 'ask' as const, filesystem: 'workspace' as const,
-        unattended: 'deny' as const,
       },
     };
     const canonicalRequest = canonicalWeb(request) as any;
@@ -468,8 +466,7 @@ roles: {}
 
     await expect(service.preview({
       name: 'WebInjected', harness: 'codex', session: 'acp', lifetime: 'temporary',
-      openAfterCreate: true, permissions: { approval: 'ask', filesystem: 'workspace',
-        unattended: 'deny' }, isolationFile,
+      openAfterCreate: true, permissions: { approval: 'ask', filesystem: 'workspace' }, isolationFile,
     } as any)).rejects.toMatchObject({ code: 'invalid_request',
       message: 'unsupported web creation field: harness' });
   });
@@ -485,12 +482,12 @@ roles: {}
     const direct = new RoleCreationService({ ...common, journal: false });
     await direct.createDirect({ name: 'DirectParity', temp: true,
       brain: { inline: { harness: 'codex' } }, role: { inline: {} },
-      approval: 'ask', filesystem: 'workspace', unattended: 'deny',
+      approval: 'ask', filesystem: 'workspace',
       monitorConfig: { mode: 'native' } });
     const caller = {
       name: 'TrustedCaller', harness: 'codex', session: 'acp', identity: 'TrustedCaller',
       agentSelections: { brain: { inline: { harness: 'codex' } }, role: { inline: {} } },
-      permissions: { approval: 'ask', filesystem: 'workspace', unattended: 'deny' },
+      permissions: { approval: 'ask', filesystem: 'workspace' },
       monitor: { mode: 'native', interrupt: 'after_tool' }, sourceFile: configPath,
     } as any;
     const managedPlan = direct.previewSpawn({ origin: 'managed', caller,
@@ -498,20 +495,19 @@ roles: {}
     expect(managedPlan).toMatchObject({ origin: 'managed', caller: 'TrustedCaller',
       options: { configPath, callerRole: 'TrustedCaller', surface: 'agent' } });
     expect(managedPlan.origin === 'managed' && managedPlan.inherited).toEqual(expect.arrayContaining([
-      'brain', 'role', 'coordinator', 'approval', 'filesystem', 'unattended', 'monitorConfig',
+      'brain', 'role', 'coordinator', 'approval', 'filesystem', 'monitorConfig',
     ]));
     const managed = await direct.createManaged(caller, { name: 'ManagedParity', temp: true });
     expect(managed).toMatchObject({ caller: 'TrustedCaller', role: 'ManagedParity',
       lifetime: 'temporary' });
     expect(managed.inherited).toEqual(expect.arrayContaining([
-      'brain', 'role', 'coordinator', 'approval', 'filesystem', 'unattended', 'monitorConfig',
+      'brain', 'role', 'coordinator', 'approval', 'filesystem', 'monitorConfig',
     ]));
     const web = new RoleCreationService({ ...common,
       journalDir: join(root, '.ours-fleet', 'web-actions'), probeReady: async () => 'ready' });
     const request = canonicalWeb({ name: 'WebParity', harness: 'codex' as const, session: 'acp' as const,
       lifetime: 'temporary' as const, openAfterCreate: true,
-      permissions: { approval: 'ask' as const, filesystem: 'workspace' as const,
-        unattended: 'deny' as const }, monitor: { mode: 'native' as const } }) as any;
+      permissions: { approval: 'ask' as const, filesystem: 'workspace' as const }, monitor: { mode: 'native' as const } }) as any;
     const preview = await web.preview(request);
     const action = await web.create(request, preview.previewHash,
       'abcdef0123456789abcdef0123456789', 'browser');

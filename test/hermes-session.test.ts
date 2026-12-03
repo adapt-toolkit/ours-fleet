@@ -21,7 +21,7 @@ const checks: HermesStartupChecks = {
 };
 const role = (extra: Partial<ResolvedRole> = {}): ResolvedRole => ({
   name: 'Worker', identity: 'Worker', harness: 'hermes', session: 'acp', model: 'vendor/model:latest',
-  permissions: { approval: 'ask', filesystem: 'workspace', unattended: 'wait' },
+  permissions: { approval: 'ask', filesystem: 'workspace' },
   permissionsDeclared: true, sourceFile: 'test',
   monitor: { mode: 'fleet', enabled: true, wake_sources: [], batch_ms: 0, inject: 'notification', interrupt: false },
   ...extra,
@@ -119,7 +119,8 @@ describe('Hermes session adapter', () => {
     const opts = await options(adapter, { harness_options: { mcp_servers: { extra: { command: 'extra-mcp', args: [], env: { COLOR: 'blue' } } } } });
     writeFileSync(join(opts.stateDir, '.acp-session-id'), 'stale-id\n');
     const session = await start(adapter, opts);
-    expect(captured).toMatchObject({ mode: 'fresh', inheritEnvironment: false, requireMode: true, modeId: 'default', permissionTimeoutMs: 50_000 });
+    expect(captured).toMatchObject({ mode: 'fresh', inheritEnvironment: false, requireMode: true, modeId: 'default' });
+    expect(captured).not.toHaveProperty('permissionTimeoutMs');
     expect(session.snapshot().sessionId).not.toBe('stale-id');
     expect(session.snapshot().readiness).toBe('idle');
     const created = wire().find(row => row.method === 'session/new')!;

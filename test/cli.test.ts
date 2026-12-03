@@ -514,8 +514,9 @@ describe('ours-fleet CLI', () => {
     expect(r.code).toBe(0);
     expect(r.stdout).not.toContain('--model');
     expect(r.stdout).not.toContain('--harness');
-    for (const flag of ['--brain', '--role', '--approval', '--filesystem', '--unattended'])
+    for (const flag of ['--brain', '--role', '--approval', '--filesystem'])
       expect(r.stdout).toContain(flag);
+    expect(r.stdout).not.toContain('--unattended');   // retired (D6)
   });
 
   it('spawn help exposes isolation and temporary-loop inputs', async () => {
@@ -733,18 +734,20 @@ describe('ours-fleet CLI', () => {
     const session = await AcpSession.start({
       name: 'Perm', argv: [process.execPath, fixture], cwd: stateDir, env: {},
       stateDir, mode: 'fresh',
-      permissions: { approval: 'ask', filesystem: 'workspace', unattended: 'deny' },
+      // D6: the only automatic denial left is the role's own approval=deny policy.
+      permissions: { approval: 'deny', filesystem: 'workspace' },
       log: () => {},
     });
     const control = new RoleControlServer(stateDir, session, () => {});
     await control.start();
     try {
-      await session.submitPrompt('permission twice');       // both auto-denied
+      await session.submitPrompt('permission twice');       // both denied by policy
       const r = await run(['peek', 'Perm']);
       expect(r.code).toBe(0);
       expect(r.stdout).toContain('automatic decision: denied');
-      expect(r.stdout).toContain('via permissions.unattended=deny');
-      expect(r.stdout).toContain('reason: no controller is attached');
+      expect(r.stdout).toContain('via permissions.approval=deny');
+      expect(r.stdout).toContain('reason: the role denies every permission request by policy');
+      expect(r.stdout).not.toContain('unattended');
       expect(r.stdout).not.toContain('respond: /permit');   // nothing is pending
     } finally {
       await control.close();
@@ -778,7 +781,7 @@ describe('never-prompt failure and the capability floor are documented', () => {
     const r = await run(['docs']);
     expect(r.code).toBe(0);
     expect(r.stdout).toContain('Never-prompt failure');
-    expect(r.stdout).toContain('no error, no log line');   // (the line wraps before this)
+    expect(r.stdout).toMatch(/no error, no log\s+line/);
     expect(r.stdout).toContain('.session-events.jsonl');
     expect(r.stdout).toContain('one-shot rejection');
   });
@@ -801,7 +804,8 @@ describe('never-prompt failure and the capability floor are documented', () => {
 
   it('docs cross-link the floor from the spawn and permissions references', async () => {
     const r = await run(['docs']);
-    expect(r.stdout).toContain('--approval/--filesystem/--unattended');
+    expect(r.stdout).toContain('--approval/--filesystem');
+    expect(r.stdout).not.toContain('--unattended');
     expect(r.stdout).toContain('unattended floor: <Role>');
   });
 });

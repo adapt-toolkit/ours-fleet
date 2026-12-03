@@ -34,8 +34,9 @@ the same shape applies to native approval: only `never` reaches the tools
 without a console, and `on-request` becomes a refusal when nobody can answer.
 Judge a native mode by what it grants, not by how permissive its name sounds.
 
-**Trap 2 — the unattended capability floor.** A role with no console cannot
-answer a permission request, so the request is refused. `ours-fleet` checks each
+**Trap 2 — the unattended capability floor.** Every permission request a role
+raises waits for the Owner's answer (in its session or the feed), with no
+timeout, so a role below the floor stops at each one until someone answers. `ours-fleet` checks each
 role's resolved permissions against a fixed floor before launch:
 
 - `read-state` — read its briefing, ROUTINES.md, and WORKLOG.md
@@ -46,9 +47,8 @@ role's resolved permissions against a fixed floor before launch:
 - `status-commands` — run the inspection commands its briefing prescribes
 
 `ours-fleet config` and `ours-fleet doctor` report this per role as
-`unattended floor: <Name>`. Under `--unattended deny` a shortfall FAILS doctor,
-because those requests will be denied silently. Under `--unattended wait` it
-warns, because a human can still attach and answer.
+`unattended floor: <Name>`. A shortfall warns: each of those requests waits for
+the Owner's answer.
 
 What this means in practice, on this harness:
 
@@ -74,12 +74,11 @@ user authorizes it, then pick:
   role): it needs `--approval allow --filesystem workspace`. That is a real
   grant, so get the user's explicit authorization for it, and confine the role
   with `--isolation-file` rather than by withholding permissions it needs.
-  Use `--unattended deny` so the role never blocks on an unanswerable request.
 - **A human will attach and answer prompts**: `--approval ask --filesystem
-  workspace --unattended wait`. Doctor warns that the floor is unmet — that
-  warning is correct and expected; the role will block until someone answers.
+  workspace`. Doctor warns that the floor is unmet — that warning is correct
+  and expected; each request waits for the Owner until someone answers.
 - **The user will not authorize `allow`, and nobody will attend it**: say so
-  plainly. That role cannot do its job, and doctor will fail it. Reduce the job
+  plainly. That role cannot do its job: it waits for the Owner at every step. Reduce the job
   or get the authorization; do not paper over it with a mode that only hides
   the prompt.
 
@@ -142,7 +141,7 @@ Build an argument array from the approved choices. Permanent, unattended:
 ```sh
 ours-fleet spawn Worker --brain CodexWorker --role Worker \
   --cwd /absolute/project \
-  --approval allow --filesystem workspace --unattended deny \
+  --approval allow --filesystem workspace \
   --isolation-file /tmp/worker-isolation.yaml \
   --coordinator Coordinator
 ```
@@ -152,7 +151,7 @@ Permanent, attended — a human will answer its prompts:
 ```sh
 ours-fleet spawn Worker --brain CodexWorker --role Worker \
   --cwd /absolute/project \
-  --approval ask --filesystem workspace --unattended wait
+  --approval ask --filesystem workspace
 ```
 
 Add `--temp` for a temporary role. Pass Brain and Role selections exactly as

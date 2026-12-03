@@ -274,8 +274,6 @@ export class RoleCreationService {
         : 'approval=allow maps to an elevated native permission mode');
     if (request.permissions.filesystem === 'unrestricted')
       warnings.push('filesystem=unrestricted grants access outside the workspace');
-    if (request.permissions.unattended === 'wait')
-      warnings.push('unattended permission requests may hold until a controller attaches');
     if (request.lifetime === 'temporary')
       warnings.push('temporary sessions are gone on exit or reboot');
     const existingIdentity = await this.checkIdentity(request.name);
@@ -481,7 +479,6 @@ export class RoleCreationService {
       identity: request.name, brain: request.brain, role: request.role, cwd: request.cwd,
       coordinator: request.coordinator,
       approval: request.permissions.approval, filesystem: request.permissions.filesystem,
-      unattended: request.permissions.unattended,
       monitorConfig: request.monitor,
       configPath: this.options.configPath,
       surface: creationActionId ? 'web' : undefined, creationActionId,

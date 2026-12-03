@@ -51,7 +51,6 @@ interface PendingPermission {
   toolCallId?: string;
   /** Public/ledger ID, redacted for scheduled loops. */
   eventToolCallId?: string;
-  expiry?: ReturnType<typeof setTimeout>;
 }
 
 interface ActiveToolCall {
@@ -67,10 +66,6 @@ interface SteeringResponse {
 
 const CANCEL_SETTLE_GRACE_MS = 15_000;
 const CANCEL_TERMINATE_GRACE_MS = 5_000;
-/** A permission no human answered is eventually a decision nobody made. */
-const PERMISSION_TIMEOUT_MS = 10 * 60_000;
-/** Wait 10–15 seconds before a vanished controller triggers the unattended policy. */
-const CONTROLLER_GRACE_MS = 12_000;
 /** Bound safe-boundary waiting without turning a hung tool into cancellation. */
 export const AFTER_TOOL_BOUNDARY_TIMEOUT_MS = 120_000;
 /**
@@ -355,10 +350,6 @@ export interface AcpSessionOptions {
   cancelGraceMs?: number;
   /** Test seam for SIGTERM -> SIGKILL escalation after an ignored cancellation. */
   cancelTerminateGraceMs?: number;
-  /** How long a pending permission may wait for a human before it expires. */
-  permissionTimeoutMs?: number;
-  /** Grace after the last controller detaches before the unattended policy applies. */
-  controllerGraceMs?: number;
   /** Test seam; production uses AFTER_TOOL_BOUNDARY_TIMEOUT_MS. */
   afterToolBoundaryTimeoutMs?: number;
   /** Test seam; production uses STEERING_OCCUPANCY_IDLE_MS. */
@@ -424,10 +415,7 @@ export class AcpSession implements AgentSession {
   private agentCapabilities?: acp.AgentCapabilities;
   private runtimeModel?: RuntimeSelectorMetadata;
   private reasoningEffort?: RuntimeSelectorMetadata;
-  private controllerCount = 0;
   private closing = false;
-  /** Armed when the last controller detaches; unattended policy applies on fire. */
-  private controllerGrace?: ReturnType<typeof setTimeout>;
   private cancelEscalation?: ReturnType<typeof setTimeout>;
   private cancelForceKill?: ReturnType<typeof setTimeout>;
   private cancelRecoveryReason?: string;
@@ -1202,7 +1190,7 @@ export class AcpSession implements AgentSession {
       });
     }
     for (const [permissionId, pending] of [...this.pendingPermissions])
-      this.settlePendingAutomatically(permissionId, pending, 'cancelled', undefined,
+      this.settlePendingAutomatically(permissionId, pending,
         'the turn was cancelled while this request was pending');
     if (active && this.activeTurn === active) {
       active.cancellationWait ??= this.awaitCancellationSettlement(active);
@@ -1286,7 +1274,6 @@ export class AcpSession implements AgentSession {
     const chosen = pending?.options.find(option => option.optionId === optionId);
     if (!pending || !chosen) return false;
     this.pendingPermissions.delete(permissionId);
-    if (pending.expiry) clearTimeout(pending.expiry);
     pending.resolve({ outcome: { outcome: 'selected', optionId } });
     const decision = chosen.kind.startsWith('reject') ? 'denied' : 'allowed';
     if (decision === 'allowed') this.allowPermission(pending.toolCallId, permissionId);
@@ -1332,54 +1319,20 @@ export class AcpSession implements AgentSession {
     return this.events.subscribe(listener);
   }
 
-  setControllerAttached(attached: boolean): void {
-    const before = this.controllerCount;
-    this.controllerCount = Math.max(0, this.controllerCount + (attached ? 1 : -1));
-    if (attached) {
-      if (this.controllerGrace) clearTimeout(this.controllerGrace);
-      this.controllerGrace = undefined;
-      return;
-    }
-    // The LAST controller just walked away with permissions possibly pending.
-    // Nothing is decided yet: a reconnect within the grace keeps everything
-    // alive; only its expiry hands the pendings to the unattended policy.
-    if (before > 0 && this.controllerCount === 0 && this.pendingPermissions.size > 0)
-      this.armControllerGrace();
-  }
-
-  private armControllerGrace(): void {
-    if (this.controllerGrace) clearTimeout(this.controllerGrace);
-    this.controllerGrace = setTimeout(() => {
-      this.controllerGrace = undefined;
-      if (this.controllerCount > 0 || this.options.permissions.unattended !== 'deny') return;
-      for (const [permissionId, pending] of [...this.pendingPermissions])
-        this.settlePendingAutomatically(permissionId, pending, 'denied',
-          'permissions.unattended=deny',
-          'the last attached controller disconnected and the grace period expired');
-    }, this.options.controllerGraceMs ?? CONTROLLER_GRACE_MS);
-    this.controllerGrace.unref?.();
-  }
+  /**
+   * Controllers come and go; a pending permission request never depends on one being attached. It waits for the
+   * Owner's answer (session or feed) until the turn or session really ends (D6).
+   */
+  setControllerAttached(_attached: boolean): void {}
 
   /**
-   * Settle one pending request without a human decision — unattended policy,
-   * expiry, or cancellation — and leave the same durable evidence a manual
-   * decision would. A denial selects the agent's own one-shot reject option;
-   * everything else resolves as cancelled toward the agent.
+   * End one pending request because its turn or session really ended (cancel, close, a withdrawn tool call), and
+   * leave the same durable evidence a decision would. It is never a decision: the agent sees it as cancelled.
    */
-  private settlePendingAutomatically(
-    permissionId: string, pending: PendingPermission,
-    decision: 'denied' | 'cancelled' | 'expired', policy: string | undefined, reason: string,
-  ): void {
+  private settlePendingAutomatically(permissionId: string, pending: PendingPermission, reason: string): void {
     if (!this.pendingPermissions.delete(permissionId)) return;
-    if (pending.expiry) clearTimeout(pending.expiry);
-    const rejectOption = decision === 'denied'
-      ? pending.options.find(option => option.kind === 'reject_once')
-        ?? pending.options.find(option => option.kind === 'reject_always')
-      : undefined;
-    pending.resolve(rejectOption
-      ? { outcome: { outcome: 'selected', optionId: rejectOption.optionId } }
-      : { outcome: { outcome: 'cancelled' } });
-    const settled = decision === 'denied' && !rejectOption ? 'cancelled' : decision;
+    pending.resolve({ outcome: { outcome: 'cancelled' } });
+    const settled = 'cancelled' as const;
     this.releasePermission(pending.toolCallId, permissionId);
     if (this.pendingPermissions.size === 0 && this.readiness === 'awaiting_permission')
       this.readiness = 'running';
@@ -1389,11 +1342,9 @@ export class AcpSession implements AgentSession {
       permissionId,
       toolCallId: pending.eventToolCallId,
       status: 'completed',
-      decision: settled === 'expired' ? 'cancelled' : settled,
+      decision: settled,
       decisionSource: 'automatic',
-      policy,
       reason,
-      optionId: rejectOption?.optionId,
     });
     this.conversation.appendSafe({
       kind: 'permission.resolved', sessionGeneration: this.sessionGeneration,
@@ -1401,9 +1352,7 @@ export class AcpSession implements AgentSession {
       promptId: this.activeTurn?.id, turnId: this.activeTurn?.id,
       toolCallId: pending.eventToolCallId,
       payload: {
-        decision: settled, decisionSource: 'automatic',
-        ...(policy ? { policy } : {}), reason,
-        ...(rejectOption ? { optionId: rejectOption.optionId } : {}),
+        decision: settled, decisionSource: 'automatic', reason,
       },
     });
     this.observation.publish();
@@ -1427,7 +1376,7 @@ export class AcpSession implements AgentSession {
     const toolCallId = 'fleet-file-export-' + randomUUID();
     try {
       const onAbort = () => { for (const [id, pending] of this.pendingPermissions) if (pending.toolCallId === toolCallId)
-        this.settlePendingAutomatically(id, pending, 'cancelled', undefined, 'File send cancelled'); };
+        this.settlePendingAutomatically(id, pending, 'File send cancelled'); };
       signal.addEventListener('abort', onAbort, { once: true });
       let answer: acp.RequestPermissionResponse;
       try {
@@ -1457,11 +1406,9 @@ export class AcpSession implements AgentSession {
     this.cancelEscalation = undefined;
     if (this.cancelForceKill) clearTimeout(this.cancelForceKill);
     this.cancelForceKill = undefined;
-    if (this.controllerGrace) clearTimeout(this.controllerGrace);
-    this.controllerGrace = undefined;
     this.releaseSteeringOccupancy('session closed');
     for (const [permissionId, pending] of [...this.pendingPermissions])
-      this.settlePendingAutomatically(permissionId, pending, 'cancelled', undefined,
+      this.settlePendingAutomatically(permissionId, pending,
         'the session closed while this request was pending');
     this.releaseAllTools();
     if (this.sessionId && this.agentCapabilities?.sessionCapabilities?.close != null) {
@@ -1759,6 +1706,9 @@ export class AcpSession implements AgentSession {
   ): Promise<TurnResult> {
     let completionPayload: TurnCompletedPayload | undefined;
     const closeMembers = (payload: TurnCompletedPayload): void => {
+      // A request still pending when its turn ends (the harness stopped waiting, e.g. its own timeout) ended with it.
+      for (const [permissionId, pending] of [...this.pendingPermissions])
+        this.settlePendingAutomatically(permissionId, pending, 'the turn ended while this request was pending');
       for (const member of members) this.conversation.appendSafe({
         kind: 'turn.completed', sessionGeneration: this.sessionGeneration,
         acpSessionId: this.sessionId, promptId: member.promptId, turnId, payload,
@@ -1913,26 +1863,19 @@ export class AcpSession implements AgentSession {
       else this.releasePermission(toolCallId, permissionId);
       return Promise.resolve(response);
     }
-    // A live grace window still counts as attended: the controller may be
-    // mid-reconnect, and denying instantly is exactly what the grace prevents.
-    const unattended = this.controllerCount === 0 && !this.controllerGrace
-      && (neutralPolicy ?? this.options.permissions).unattended === 'deny';
-    if ((neutralPolicy ?? this.options.permissions).approval === 'deny' || unattended) {
+    if ((neutralPolicy ?? this.options.permissions).approval === 'deny') {
       // reject_once FIRST: `reject_always` teaches the agent a standing rule from
-      // a decision no human made, so one unattended denial would silently disable
+      // a decision no human made, so one policy denial would silently disable
       // the tool for the rest of the session.
       const option = choose(['reject_once', 'reject_always']);
       const response = this.settleAutomatically(params, option, 'denied',
-        unattended ? 'permissions.unattended=deny' : 'permissions.approval=deny',
-        unattended
-          ? 'no controller is attached, so the request cannot be shown to anyone'
-          : 'the role denies every permission request by policy');
+        'permissions.approval=deny', 'the role denies every permission request by policy');
       this.releasePermission(toolCallId, permissionId);
       return Promise.resolve(response);
     }
 
-    const timeoutMs = this.options.permissionTimeoutMs ?? PERMISSION_TIMEOUT_MS;
-    const expiresAt = new Date(Date.now() + timeoutMs).toISOString();
+    // Every other request waits for the Owner, with or without an attached console, for as long as the turn and
+    // session last (D6): no expiry and no automatic decision.
     const presented: PermissionRequestedPayload = {
       toolCallId: scheduledTurn(this.activeTurn) ? 'scheduled-loop-tool' : toolCallId,
       title: scheduledTurn(this.activeTurn)
@@ -1942,7 +1885,6 @@ export class AcpSession implements AgentSession {
         name: scheduledTurn(this.activeTurn) ? option.kind : option.name,
         kind: option.kind,
       })),
-      expiresAt,
     };
     return new Promise(resolve => {
       const pending: PendingPermission = {
@@ -1950,11 +1892,6 @@ export class AcpSession implements AgentSession {
         toolCallId,
         eventToolCallId: scheduledTurn(this.activeTurn) ? 'scheduled-loop-tool' : toolCallId,
       };
-      pending.expiry = setTimeout(() => {
-        this.settlePendingAutomatically(permissionId, pending, 'expired', undefined,
-          `no decision arrived within ${Math.round(timeoutMs / 1000)}s`);
-      }, timeoutMs);
-      pending.expiry.unref?.();
       this.pendingPermissions.set(permissionId, pending);
       this.readiness = 'awaiting_permission';
       this.events.emit('permission', {

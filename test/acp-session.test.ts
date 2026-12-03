@@ -271,33 +271,26 @@ describe('AcpSession', () => {
     await session.close();
   });
 
-  it('denies unattended requests once each, never always', async () => {
-    const session = await start('ask');          // unattended: 'deny', no controller
-    const result = await session.submitPrompt('permission twice');
-    expect(result.succeeded).toBe(true);
-
-    // The fixture lists reject_always BEFORE reject_once, so picking by the
-    // agent's ordering would select the standing rule.
-    const selections = session.eventsSince(0)
-      .filter(e => e.kind === 'agent_text' && e.text?.startsWith(':')).map(e => e.text);
-    expect(selections).toEqual([':reject', ':reject']);
-
-    const decisions = session.eventsSince(0)
-      .filter(e => e.kind === 'permission' && e.status === 'completed');
-    expect(decisions).toHaveLength(2);           // two independent decisions
-    for (const d of decisions) {
-      expect(d.decision).toBe('denied');
-      expect(d.decisionSource).toBe('automatic');
-      expect(d.policy).toBe('permissions.unattended=deny');
-      expect(d.reason).toContain('no controller is attached');
-      expect(d.optionId).toBe('reject');
+  it('with no controller attached, an ask request waits for the Owner instead of being denied (D6)', async () => {
+    const session = await start('ask');          // no controller attached
+    const prompt = session.submitPrompt('permission');
+    let permission = session.eventsSince(0).find(event => event.kind === 'permission');
+    for (let i = 0; i < 50 && !permission; i++) {
+      await new Promise(resolve => setTimeout(resolve, 10));
+      permission = session.eventsSince(0).find(event => event.kind === 'permission');
     }
-    expect(new Set(decisions.map(d => d.permissionId)).size).toBe(2);
+    await new Promise(resolve => setTimeout(resolve, 200));
+    expect(session.eventsSince(0).filter(e => e.kind === 'permission' && e.status === 'completed')).toEqual([]);
+    expect(session.snapshot().readiness).toBe('awaiting_permission');
+    expect(session.respondPermission(permission!.permissionId!, 'allow')).toBe(true);
+    expect((await prompt).succeeded).toBe(true);
+    expect(session.eventsSince(0).find(e => e.kind === 'permission' && e.status === 'completed'))
+      .toMatchObject({ decision: 'allowed', decisionSource: 'manual' });
     await session.close();
   });
 
-  it('persists each automatic decision to .session-events.jsonl', async () => {
-    const session = await start('ask');
+  it('persists each policy decision to .session-events.jsonl, one-shot each', async () => {
+    const session = await start('deny');
     await session.submitPrompt('permission twice');
     const stateDir = dirs.at(-1)!;
     const persisted = readFileSync(join(stateDir, '.session-events.jsonl'), 'utf8')
@@ -305,8 +298,8 @@ describe('AcpSession', () => {
       .filter(e => e.kind === 'permission');
     expect(persisted).toHaveLength(2);
     expect(persisted.every(e => e.decisionSource === 'automatic'
-      && e.decision === 'denied'
-      && e.policy === 'permissions.unattended=deny'
+      && e.decision === 'denied' && e.optionId === 'reject'
+      && e.policy === 'permissions.approval=deny'
       && typeof e.reason === 'string' && e.reason.length > 0)).toBe(true);
     await session.close();
   });

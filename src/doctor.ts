@@ -392,7 +392,7 @@ export async function doctor(
       continue;
     }
     const p = analysis.permissions;
-    const summary = `approval=${p.approval} filesystem=${p.filesystem} unattended=${p.unattended}`
+    const summary = `approval=${p.approval} filesystem=${p.filesystem}`
       + ` -> ${formatNative(analysis.native)}`;
     checks.push({
       name: `permissions: ${analysis.role}`, ok: true,
@@ -408,17 +408,15 @@ export async function doctor(
         name: `permission conflict: ${analysis.role}`, ok: true, detail: conflict.warning,
       });
 
-    // The floor is checked BEFORE start: an under-permissioned unattended
-    // role never reports its own failure, because the denial happens inside the
-    // harness with nobody attached to see it.
+    // The floor is checked BEFORE start: below it, the agent's own briefing needs permission requests, and each
+    // waits for the Owner's answer (session or feed) before the turn continues.
     const floor = analysis.floor!;
     checks.push({
       name: `unattended floor: ${analysis.role}`,
       ok: floor.meets || analysis.floorSeverity !== 'fail',
       detail: floor.meets
         ? `grants ${analysis.capabilities!.join(', ')}`
-        : `MISSING ${floor.missing.join(', ')} — with unattended=${p.unattended} these requests will `
-          + `${p.unattended === 'deny' ? 'be denied silently' : 'block the turn'}; `
+        : `MISSING ${floor.missing.join(', ')} — these requests will wait for the Owner's answer; `
           + `grants only ${analysis.capabilities!.join(', ') || '(nothing)'}`,
     });
   }

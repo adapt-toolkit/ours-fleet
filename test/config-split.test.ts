@@ -137,11 +137,14 @@ describe('Agent Role Brain split configuration', () => {
     const cfg = loadConfig();
     expect(cfg.roles.map(role => role.name)).toEqual(['Persistent']);
     expect(findRole(cfg, 'Persistent')).toMatchObject({
-      permissions: { approval: 'allow', filesystem: 'workspace', unattended: 'deny' },
+      permissions: { approval: 'allow', filesystem: 'workspace' },
       env: { A: 'one', B: 'changed', C: 'three' },
       oversee: [{ agent: 'Replacement', interval: '10m' }],
       agentTemplate: { id: 'Worker', contentHash: expect.stringMatching(/^[a-f0-9]{64}$/) },
     });
+    // The retired unattended key in the template is accepted, ignored and reported (D6).
+    expect(findRole(cfg, 'Persistent').permissions).not.toHaveProperty('unattended');
+    expect(findRole(cfg, 'Persistent').retiredPermissions).toEqual(['unattended']);
     expect(() => findRole(cfg, 'Worker')).toThrow(/inert Agent Template.*lifecycle commands/);
     const plan = resolvedPlan(cfg) as any;
     expect(plan.sourceDocuments).toContainEqual(expect.objectContaining({

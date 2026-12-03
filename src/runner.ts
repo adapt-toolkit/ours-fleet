@@ -851,12 +851,11 @@ export async function runOnce(
   ]));
   {
     const perms = role.permissions ?? resolvePermissions(undefined, undefined);
-    // Say once, at startup, that this role will decide permission requests by
-    // itself. Without it the only trace of an auto-denied tool call is a turn
-    // that quietly did less than it was asked to.
-    if (perms.unattended === 'deny')
-      deps.log(`[${name}] permission policy: unattended=deny — with no console attached, ` +
-        `permission requests are automatically denied once each (reject_once) and the turn continues`);
+    void perms;
+    // A configuration may still carry the retired `unattended` key: it is ignored, said once at startup.
+    for (const key of role.retiredPermissions ?? [])
+      deps.log(`[${name}] warning: permissions.${key} is retired and ignored — every permission request `
+        + `waits for the Owner's answer in the session or the feed`);
     startupTelemetry.mark('harness_starting');
     agentSession = await managedService.runtime.startHarness(() => deps.startAgentSession(adapter.agentSession, {
       managedOurs: managedHarness.ours,

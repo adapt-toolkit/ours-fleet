@@ -352,7 +352,7 @@ describe('loadConfig', () => {
     ].join('\n'));
     const role = findRole(loadConfig(), 'A');
     expect(role.permissions).toEqual({
-      approval: 'allow', filesystem: 'read-only', unattended: 'deny',
+      approval: 'allow', filesystem: 'read-only',
     });
     expect(role.session_options?.acp?.command).toEqual(['node', 'agent.mjs']);
   });
@@ -852,4 +852,14 @@ it('file delivery needs no Agent setting; a legacy file_delivery block still loa
  const config=loadConfig();for(const name of ['A','B','C','D'])expect(findRole(config,name).session).toBe('acp');
  for(const value of [undefined,{},{enabled:false},{directory:'../anything/.hidden'},{enabled:true,directory:'deliverables'}])expect(()=>validateFileDelivery(value)).not.toThrow();
  for(const value of [null,[],'on',{enabled:'true'},{directory:1},{enabled:true,directory:'a',retry:true}])expect(()=>validateFileDelivery(value)).toThrow('retired and ignored');
+});
+
+describe('retired permission keys (D6)', () => {
+  it('names unattended wherever it appears, and nothing else', async () => {
+    const { retiredPermissionKeys } = await import('../src/config.js');
+    expect(retiredPermissionKeys({ unattended: 'deny' }, undefined)).toEqual(['unattended']);
+    expect(retiredPermissionKeys(undefined, { approval: 'ask', unattended: 'wait' })).toEqual(['unattended']);
+    expect(retiredPermissionKeys({ approval: 'ask' }, { filesystem: 'workspace' })).toEqual([]);
+    expect(retiredPermissionKeys('x', null)).toEqual([]);
+  });
 });

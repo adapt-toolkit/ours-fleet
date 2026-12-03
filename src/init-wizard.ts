@@ -262,7 +262,7 @@ export function generateSetup(answers: InitAnswers): GeneratedSetup {
     'api_version: ours.network/fleet/v2',
     '',
     'defaults:',
-    '  permissions: { approval: ask, filesystem: workspace, unattended: deny }',
+    '  permissions: { approval: ask, filesystem: workspace }',
     '',
   ].join('\n'));
   for (const work of WORK_KINDS) {
@@ -297,7 +297,7 @@ export function generateSetup(answers: InitAnswers): GeneratedSetup {
       `brain: { ref: ${PURPOSE_BRAINS[ROLE_WORK[role]].id} }`,
       'coordinator: FleetCoordinator',
       // Temporary default while the product is being tested: prepared agents work without asking.
-      'permissions: { approval: allow, filesystem: unrestricted, unattended: deny }',
+      'permissions: { approval: allow, filesystem: unrestricted }',
       'monitor: { mode: fleet, interrupt: after_tool }',
       '',
     ].join('\n'));

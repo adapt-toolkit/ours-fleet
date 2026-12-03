@@ -36,7 +36,7 @@ const FORMS = MANAGED_CLI_WORKFLOWS['task-workflow'].forms;
 const role = (over: Partial<ResolvedRole> = {}): ResolvedRole => ({
   name: 'Coordinator', harness: 'codex', session: 'codex-app-server', identity: 'Coordinator',
   sourceFile: 'x', permissionsDeclared: true,
-  permissions: { approval: 'auto', filesystem: 'workspace', unattended: 'deny' },
+  permissions: { approval: 'auto', filesystem: 'workspace' },
   managed_cli: ['task-workflow'], cwd: workspace, ...over,
 } as ResolvedRole);
 
@@ -282,12 +282,12 @@ describe('which combinations Fleet prepares', () => {
   });
 
   it('generates nothing when Codex has no command sandbox', () => {
-    const result = analyze({ permissions: { approval: 'allow', filesystem: 'unrestricted', unattended: 'deny' } });
+    const result = analyze({ permissions: { approval: 'allow', filesystem: 'unrestricted' } });
     expect(result.state).toBe('not-required');
     expect(result.reasons[0]).toContain('danger-full-access');
     // Restricted filesystem intents all keep a sandbox and are prepared.
     for (const filesystem of ['workspace', 'read-only'] as const)
-      expect(analyze({ permissions: { approval: 'auto', filesystem, unattended: 'deny' } }).state).toBe('supported');
+      expect(analyze({ permissions: { approval: 'auto', filesystem } }).state).toBe('supported');
   });
 });
 
@@ -305,7 +305,7 @@ describe('Codex Brain effort managed CLI regression (#235)', () => {
       const before = readFileSync(file, 'utf8');
       const cfg = loadConfig(config), target = findRole(cfg, name);
       expect(target).toMatchObject({ effort, model: 'gpt-5.6-sol', identity: name,
-        permissions: { approval: 'auto', filesystem: 'workspace', unattended: 'deny' },
+        permissions: { approval: 'auto', filesystem: 'workspace' },
         harness_options: { config: { model_reasoning_effort: effort } } });
       for (const platform of ['linux', 'darwin'] as const)
         expect(analyzeManagedCli(target, config, { ...deps, platform }).state).toBe('supported');
@@ -320,7 +320,7 @@ describe('Codex Brain effort managed CLI regression (#235)', () => {
         prep: adapterPrep, deps, log: () => {} });
       expect(nativeCodexConfig(target)).toEqual({ model_reasoning_effort: effort });
       expect(adapter.agentSession.sessionConfigSelections(target)).toContainEqual({ configId: 'reasoning_effort', value: effort });
-      expect(target.permissions).toEqual({ approval: 'auto', filesystem: 'workspace', unattended: 'deny' });
+      expect(target.permissions).toEqual({ approval: 'auto', filesystem: 'workspace' });
       expect(readFileSync(file, 'utf8')).toBe(before);
       // The model setting cannot turn replaceable pins into safe native policy.
       expect(analyzeManagedCli(target, config, { ...deps, paths: { ...PATHS, cli: join(workspace, 'cli.js') } }).state).toBe('unsupported');
@@ -677,7 +677,7 @@ describe('configuration, setup report and diagnostics', () => {
     expect(readFileSync(join(root, 'fleet', 'agents', 'B.yaml'), 'utf8')).toBe(other);
     const cfg = loadConfig(config);
     expect(cfg.roles.find(item => item.name === 'A')).toMatchObject({ managed_cli: ['task-workflow'],
-      permissions: { approval: 'auto', filesystem: 'workspace', unattended: 'deny' } });
+      permissions: { approval: 'auto', filesystem: 'workspace' } });
     expect(() => enableManagedCli(config, 'Nobody', 'task-workflow')).toThrow(/agent 'Nobody' has no definition file/u);
   });
 
@@ -923,7 +923,7 @@ describe('briefing', () => {
     expect(text).not.toContain('All public CLI surfaces are available');
     expect(text).toContain('a\nharness command sandbox can refuse that connection (`connect EPERM`)');
     expect(text).toContain('No Fleet command is prepared to run outside your sandbox');
-    const unrestricted = role({ session: 'acp', managed_cli: undefined, permissions: { approval: 'allow', filesystem: 'unrestricted', unattended: 'deny' } });
+    const unrestricted = role({ session: 'acp', managed_cli: undefined, permissions: { approval: 'allow', filesystem: 'unrestricted' } });
     expect(brief(unrestricted, [])).not.toContain('connect EPERM');
   });
 

@@ -634,8 +634,8 @@ export class RoleControlServer {
               after: request.after === undefined ? undefined : String(request.after), limit: request.limit,
             }),
           });
-          // A live conversation view is an attached controller: permission
-          // requests must reach it instead of the unattended policy.
+          // A live conversation view is an attached controller (it can answer
+          // permission requests; requests wait for the Owner either way).
           const controller = request.controller !== false;
           if (controller) this.session.setControllerAttached(true);
           return { controller, stop: this.session.subscribeConversation!(event => {

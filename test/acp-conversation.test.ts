@@ -468,10 +468,7 @@ describe('ACP passive observation', () => {
   it('retains the presented permission payload across history reads without attaching a controller', async () => {
     const { session } = await start('ask');
     const observation = session.observeConversation(() => {});
-    // unattended=deny proves an observer does not count as a controller.
-    await session.submitPrompt('permission');
-    expect(events(session).filter(event => event.kind === 'permission.requested')).toHaveLength(0);
-    session.setControllerAttached(true);
+    // D6: with only an observer (no controller) the request is presented and waits; nothing decides it.
     let raced: import('../src/session/conversation-types.js').ConversationObservationState | undefined;
     const stopRace = session.subscribeConversation(event => {
       if (event.kind !== 'permission.requested') return;
@@ -484,6 +481,9 @@ describe('ACP passive observation', () => {
     for (let i = 0; i < 100 && !session.conversationSnapshot().pendingPermissionIds.length; i++)
       await new Promise(resolve => setTimeout(resolve, 10));
     const requested = events(session).findLast(event => event.kind === 'permission.requested')!;
+    await new Promise(resolve => setTimeout(resolve, 100));
+    expect(session.conversationSnapshot().pendingPermissionIds).toEqual([requested.permissionId]);
+    expect(events(session).some(event => event.kind === 'permission.resolved')).toBe(false);
     const reconnect = session.observeConversation(() => {});
     expect(reconnect.snapshot.pendingPermissions).toEqual([{ permissionId: requested.permissionId, ...requested.payload }]);
     expect(raced?.pendingPermissions).toEqual(reconnect.snapshot.pendingPermissions);
@@ -495,8 +495,8 @@ describe('ACP passive observation', () => {
     observation.unsubscribe(); reconnect.unsubscribe();
   });
 
-  it('publishes ACP scheduled masking, exact expiry, runtime/commands and offline state', async () => {
-    const { session } = await start('ask', { permissionTimeoutMs: 200, env: {
+  it('publishes ACP scheduled masking, no expiry, runtime/commands and offline state', async () => {
+    const { session } = await start('ask', { env: {
       ACP_FIXTURE_CONFIG_OPTIONS: JSON.stringify([{
         id: 'model', category: 'model', name: 'Model', type: 'select', currentValue: 'fixture-start', options: [],
       }]),
@@ -515,14 +515,18 @@ describe('ACP passive observation', () => {
     expect(current.pendingPermissions).toEqual([{ permissionId: requested.permissionId, ...requested.payload }]);
     expect(current.pendingPermissions[0]).toMatchObject({
       toolCallId: 'scheduled-loop-tool', title: 'Scheduled-loop permission requested',
-      expiresAt: expect.any(String),
     });
+    expect(current.pendingPermissions[0]).not.toHaveProperty('expiresAt');
     expect(current.pendingPermissions[0]!.options.every(option => option.name === option.kind)).toBe(true);
+    // D6: no timeout ends it; it stays pending until a real end event.
+    await new Promise(resolve => setTimeout(resolve, 300));
+    expect(states.at(-1)!.pendingPermissions).toHaveLength(1);
+    await session.interrupt();
     for (let i = 0; i < 100 && session.conversationSnapshot().pendingPermissionIds.length; i++)
       await new Promise(resolve => setTimeout(resolve, 5));
     expect(states.at(-1)!.pendingPermissions).toEqual([]);
-    // The fixture intentionally leaves a cancelled permission turn open.
-    await session.interrupt();
+    expect(events(session).findLast(event => event.kind === 'permission.resolved')?.payload)
+      .toMatchObject({ decision: 'cancelled' });
     await queued.completion;
     await session.submitPrompt('rich');
     expect(states.at(-1)!.runtimeModel).toBeUndefined();

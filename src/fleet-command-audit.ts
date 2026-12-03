@@ -463,7 +463,8 @@ function validConfiguration(value: unknown): value is AgentLaunchConfiguration {
     && (c.mission === undefined || (text(c.mission) && Array.from(String(c.mission)).length <= 80))
     && APPROVAL_MODES.has(String(c.approval))
     && FILESYSTEM_MODES.has(String(c.filesystem))
-    && UNATTENDED_MODES.has(String(c.unattended))
+    // Retired (D6): accepted only from records written before it was removed.
+    && (c.unattended === undefined || UNATTENDED_MODES.has(String(c.unattended)))
     && record(c.permissionMode)
     && exact(c.permissionMode, ['fleetMode', 'nativeMode'])
     && FLEET_PERMISSION_MODES.has(String(c.permissionMode.fleetMode))
@@ -680,7 +681,7 @@ function agentConfigurationFieldGroups(configuration: AgentLaunchConfiguration):
     ['Effort', configuration.effort ? markdownProse(configuration.effort) : undefined],
     ['Approval', markdownProse(configuration.approval)],
     ['Filesystem', markdownProse(configuration.filesystem)],
-    ['Wait', markdownProse(configuration.unattended)],
+    ['Wait', configuration.unattended ? markdownProse(configuration.unattended) : undefined],
     ['Fleet mode', markdownProse(configuration.permissionMode.fleetMode)],
     ['Native mode', markdownProse(configuration.permissionMode.nativeMode)],
   ], optional, tail: [
