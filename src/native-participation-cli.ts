@@ -122,7 +122,7 @@ async function watch(store: NativeParticipation, host: NativeHarness, session: s
 
 export function registerNativeParticipationCommands(program: Command): void {
   const participation = program.command('participation')
-    .description('Experiment for ordinary terminal sessions that join Fleet voluntarily');
+    .description('Let ordinary Claude Code and Codex terminal sessions join Fleet voluntarily');
   const store = async () => new NativeParticipation(await nativeHostProfile());
   participation.command('enable')
     .description('Authorize automatic registration and peer-triggered wake under one Human')
