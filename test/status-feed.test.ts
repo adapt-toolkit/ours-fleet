@@ -1,10 +1,11 @@
 import { mkdirSync, mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { randomUUID } from 'node:crypto';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 
 import { feedScope, listFeed } from '../src/statuses/status-feed.js';
-import { closeStatus, markStatusSeen, publishStatus, recordAnswer, StatusError } from '../src/statuses/status-store.js';
+import { closeStatus, findStatus, markStatusSeen, publishStatus, recordAnswer, recordPermissionRequest, StatusError } from '../src/statuses/status-store.js';
 import { buildWebServer } from '../src/web/server.js';
 import { WebAuth } from '../src/web/auth.js';
 import { TrustedDeviceStore } from '../src/web/device-store.js';
@@ -118,6 +119,47 @@ describe('HTTP routes', () => {
       expect((await post(`/api/v1/statuses/${s1.status_id}/seen`, { revision: 1 })).json()).toMatchObject({ changed: true, status: { seen: true } });
       expect((await post(`/api/v1/statuses/${m1.status_id}/seen`, { revision: 1 })).json()).toMatchObject({ changed: false, status: { seen: false, awaits_owner: true } });
       expect((await post(`/api/v1/statuses/${s1.status_id}/seen`, { revision: 1, extra: true })).statusCode).toBe(400);
+    } finally { await server.app.close(); }
+  });
+
+  it('routes the longest valid status IDs: real permission IDs exceed the router default of 100 characters', async () => {
+    const boundary = { origin: 'http://127.0.0.1:49274', host: '127.0.0.1:49274' };
+    mkdirSync(join(root, 'auth'), { recursive: true });
+    const auth = new WebAuth(boundary.origin, boundary.host, Date.now, new TrustedDeviceStore(join(root, 'auth')));
+    const server = await buildWebServer({} as any, boundary, { auth });
+    try {
+      const exchange = await server.app.inject({ method: 'POST', url: '/api/v1/auth/exchange', headers: { host: boundary.host, origin: boundary.origin, authorization: `Bootstrap ${server.auth.bootstrapSecret}` } });
+      const cookie = ([] as string[]).concat(exchange.headers['set-cookie'] ?? []).map(v => v.split(';')[0]).join('; ');
+      const headers = { host: boundary.host, origin: boundary.origin, cookie, 'x-csrf-token': exchange.json().csrfToken };
+      const options = [{ optionId: 'allow_once', name: 'Allow once', kind: 'allow_once' }];
+      const author = { identityCid: MISSION, role: 'dev-1', taskId: 'task_T' };
+      // A harness's UUID generation and permission ID (the common case), and the longest IDs the store accepts.
+      const typical = recordPermissionRequest(author, { sessionGeneration: randomUUID(), permissionId: randomUUID(), toolCallId: 't1', title: 'Run tests', options, requestedAt: at(5).toISOString() });
+      const longest = recordPermissionRequest(author, { sessionGeneration: 'g'.repeat(64), permissionId: 'p'.repeat(256), toolCallId: 't2', title: 'Deploy', options, requestedAt: at(6).toISOString() });
+      expect(typical.status_id.length).toBeGreaterThan(100);
+      for (const status of [typical, longest]) {
+        const id = encodeURIComponent(status.status_id);
+        const read = await server.app.inject({ method: 'GET', url: `/api/v1/statuses/${id}`, headers });
+        expect(read.statusCode).toBe(200);
+        expect(read.json().status).toMatchObject({ status_id: status.status_id, kind: 'permission', awaits_owner: true });
+        const seen = await server.app.inject({ method: 'POST', url: `/api/v1/statuses/${id}/seen`, headers: { ...headers, 'content-type': 'application/json' }, payload: JSON.stringify({ revision: 1 }) });
+        expect(seen.statusCode).toBe(200);
+        expect(seen.json()).toMatchObject({ changed: false, status: { awaits_owner: true } });
+        // A permission is decided through the harness's own route, never answered as a question: refused by the
+        // status routes for that reason, not by the router.
+        for (const action of ['answer', 'answer/deliver']) {
+          const refused = await server.app.inject({ method: 'POST', url: `/api/v1/statuses/${id}/${action}`, headers: { ...headers, 'content-type': 'application/json' },
+            payload: JSON.stringify(action === 'answer' ? { expectedRevision: 1, submissionId: 'sub-00000001', text: 'yes' } : {}) });
+          expect(refused.statusCode, action).not.toBe(414);
+          expect([400, 409], action).toContain(refused.statusCode);
+          expect(findStatus(status.status_id)).toMatchObject({ state: 'active' });
+          expect(findStatus(status.status_id)!.answer).toBeUndefined();
+        }
+      }
+      // The harness decision route carries the permission ID itself (up to 256 characters) in its path.
+      const decide = await server.app.inject({ method: 'POST', url: `/api/v1/roles/dev-1/permissions/${'p'.repeat(256)}`,
+        headers: { ...headers, 'content-type': 'application/json' }, payload: JSON.stringify({ commandId: 'c1', sessionGeneration: 'g', optionId: 'allow_once' }) });
+      expect(decide.statusCode).not.toBe(414);
     } finally { await server.app.close(); }
   });
 });
