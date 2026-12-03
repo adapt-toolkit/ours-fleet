@@ -163,10 +163,13 @@ export function listTaskContributions(options: { before?: string; limit?: number
   };
 }
 
-/** Every projected Progress entry and current To review package, oldest first, with canonical read state. */
-export function allTaskContributions(): ContributionItem[] {
-  refresh();
-  return [...index()].reverse().map(({ order: _order, ...item }) => item);
+/**
+ * Every projected Progress entry and current To review package, oldest first, with canonical read state.
+ * `unavailable` counts task records that could not be read: their items are missing from `items`.
+ */
+export function allTaskContributions(): { items: ContributionItem[]; unavailable: number } {
+  const unavailable = refresh();
+  return { items: [...index()].reverse().map(({ order: _order, ...item }) => item), unavailable };
 }
 
 export type ContributionReadResult = { task_id: string } & (

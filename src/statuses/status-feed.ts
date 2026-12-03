@@ -91,7 +91,7 @@ export function markFeedItemSeen(statusId: string, revision: number): { seen: bo
     if (error instanceof TaskStateError) throw new StatusError(/not found/.test(error.message) ? 'not_found' : 'conflict', error.message);
     throw error;
   }
-  const item = allTaskContributions().find(candidate => projectedItem(candidate).status_id === statusId);
+  const item = allTaskContributions().items.find(candidate => projectedItem(candidate).status_id === statusId);
   if (!item) throw new StatusError('not_found', `status ${statusId} not found`);
   return { seen: !item.unread };
 }
@@ -108,11 +108,14 @@ export function feedItem(status: StatusRecord): FeedItem {
 /** One chronological page; `after` continues after a returned status ID. Totals cover the whole scope. */
 export function listFeed(scope: FeedScope, options: { after?: string; limit?: number } = {}): {
   items: FeedItem[]; next_after: string | null; total: number; unseen: number; open_questions: string[]; opens_at: string | null; caught_up: boolean;
+  /** Task records that could not be read: their Progress / To Review items are missing, so the feed is incomplete. */
+  unavailable_tasks: number;
 } {
   const limit = options.limit ?? 100;
   if (!Number.isSafeInteger(limit) || limit < 1 || limit > FEED_PAGE_MAX) throw new StatusError('invalid_request', `limit must be 1-${FEED_PAGE_MAX}`);
   // One chronological sequence of native statuses and projected mission items.
-  const all = [...listAllStatuses().map(feedItem), ...allTaskContributions().map(projectedItem)].filter(inScope(scope))
+  const projected = allTaskContributions();
+  const all = [...listAllStatuses().map(feedItem), ...projected.items.map(projectedItem)].filter(inScope(scope))
     .sort((a, b) => a.created_at.localeCompare(b.created_at) || a.status_id.localeCompare(b.status_id));
   let start = 0;
   if (options.after !== undefined) {
@@ -126,6 +129,8 @@ export function listFeed(scope: FeedScope, options: { after?: string; limit?: nu
     total: all.length, unseen: unseen.length,
     open_questions: all.filter(item => item.awaits_owner).map(item => item.status_id),
     opens_at: unseen[0]?.status_id ?? all.at(-1)?.status_id ?? null,
-    caught_up: unseen.length === 0,
+    // Never "caught up" while mission content could not be loaded.
+    caught_up: unseen.length === 0 && projected.unavailable === 0,
+    unavailable_tasks: projected.unavailable,
   };
 }
