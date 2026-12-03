@@ -1,7 +1,7 @@
-import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { chmodSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { randomUUID } from 'node:crypto';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { basename, join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { statusRequest } from '../src/notifications/status-producer.js';
@@ -221,13 +221,12 @@ describe('permission projection in the runner', () => {
       recordPermissionRequest(author, { sessionGeneration: generation, permissionId, options, requestedAt: '2026-12-03T10:00:00.000Z' });
       const segments = readdirSync(join(r.stateDir, '.conversation')).filter(name => name.endsWith('.jsonl')).sort();
       const resolution = segments.map(name => join(r.stateDir, '.conversation', name)).find(path => readFileSync(path, 'utf8').includes('permission.resolved'))!;
-      const text = readFileSync(resolution, 'utf8');
-      writeFileSync(resolution, '{ torn' + '\n' + text);
+      chmodSync(resolution, 0o000);
       const id = permissionStatusId(CID, generation, permissionId);
       expect(r.start(randomUUID()).reconcile()).toBe(false);
       expect(findStatus(id)).toMatchObject({ state: 'active' });
-      expect(logs.some(line => line.includes('unreadable record'))).toBe(true);
-      writeFileSync(resolution, text);
+      expect(logs.some(line => line.includes('unreadable'))).toBe(true);
+      chmodSync(resolution, 0o600);
       r.start(randomUUID());
       expect(findStatus(id)).toMatchObject({ state: 'closed', permission: { resolution: { decision: 'allowed', decision_source: 'manual', option_id: 'allow_once' } } });
     } finally { r.close(); }
@@ -258,6 +257,63 @@ describe('permission projection in the runner', () => {
       expect(findStatus(id)).toBeUndefined();
       rmSync(blocker);
       await vi.waitFor(() => expect(findStatus(id)).toMatchObject({ state: 'active', task_id: 'task_T' }), { timeout: 8000, interval: 50 });
+    } finally { r.close(); }
+  });
+
+  /** A role whose request was projected and whose manual 'allowed' resolution is the newest ledger record. */
+  function resolvedInNewestSegment() {
+    const r = role({ segmentBytes: 1 }), generation = randomUUID(), permissionId = randomUUID();
+    r.start(generation).stop();
+    r.append(generation, requestedEvent(permissionId));
+    r.append(generation, resolvedEvent(permissionId, { decision: 'allowed', decisionSource: 'manual', optionId: 'allow_once' }));
+    recordPermissionRequest(author, { sessionGeneration: generation, permissionId, options, requestedAt: '2026-12-03T10:00:00.000Z' });
+    const dir = join(r.stateDir, '.conversation');
+    const newest = join(dir, readdirSync(dir).filter(name => name.endsWith('.jsonl')).sort().at(-1)!);
+    expect(readFileSync(newest, 'utf8')).toContain('permission.resolved');
+    return { r, generation, permissionId, newest, id: permissionStatusId(CID, generation, permissionId) };
+  }
+  const allowedManual = { state: 'closed', permission: { resolution: { decision: 'allowed', decision_source: 'manual', option_id: 'allow_once' } } };
+
+  it('a torn final record leaves its generation uncertain: no ending, provenance kept; the restored record applies', () => {
+    const { r, generation, newest, id } = resolvedInNewestSegment();
+    try {
+      const text = readFileSync(newest, 'utf8');
+      writeFileSync(newest, text.slice(0, text.length - 20));
+      expect(r.start(randomUUID()).reconcile()).toBe(false);
+      expect(findStatus(id)).toMatchObject({ state: 'active' });
+      expect(Object.keys(readBindings(r.stateDir))).toContain(generation);
+      expect(logs.some(line => line.includes('torn record'))).toBe(true);
+      writeFileSync(newest, text);
+      expect(r.start(randomUUID()).reconcile()).toBe(true);
+      expect(findStatus(id)).toMatchObject(allowedManual);
+    } finally { r.close(); }
+  });
+
+  it('a segment the manifest declares but which is missing leaves history uncertain; restoring it applies the recorded resolution', () => {
+    const { r, newest, id } = resolvedInNewestSegment();
+    try {
+      renameSync(newest, newest + '.away');
+      expect(JSON.parse(readFileSync(join(r.stateDir, '.conversation', 'manifest.json'), 'utf8')).segments).toContain(basename(newest));
+      expect(r.start(randomUUID(), () => author).reconcile()).toBe(false);
+      expect(findStatus(id)).toMatchObject({ state: 'active' });
+      expect(logs.some(line => line.includes('missing'))).toBe(true);
+      renameSync(newest + '.away', newest);
+      r.start(randomUUID());
+      expect(findStatus(id)).toMatchObject(allowedManual);
+    } finally { r.close(); }
+  });
+
+  it('a native resolution found later replaces an earlier synthetic ending, without another push', () => {
+    const { r, generation, permissionId, id } = resolvedInNewestSegment();
+    try {
+      recordPermissionResolution(CID, { sessionGeneration: generation, permissionId, decision: 'cancelled', decisionSource: 'automatic', reason: SESSION_ENDED_REASON, at: '2026-12-03T10:01:00.000Z' });
+      const events = findStatus(id)!.notification_events;
+      r.start(randomUUID());
+      expect(findStatus(id)).toMatchObject(allowedManual);
+      expect(findStatus(id)!.notification_events).toEqual(events);
+      // A native resolution is never replaced.
+      recordPermissionResolution(CID, { sessionGeneration: generation, permissionId, decision: 'denied', decisionSource: 'manual', at: '2026-12-03T10:02:00.000Z' });
+      expect(findStatus(id)).toMatchObject(allowedManual);
     } finally { r.close(); }
   });
 });

@@ -593,6 +593,15 @@ export function recordPermissionRequest(binding: StatusAuthorBinding, input: Per
 }
 
 /** The harness resolved the request: the status ends with that outcome and its notification is resolved. Idempotent. */
+/** The reason recorded when a request's session generation ended without any native resolution being found. */
+export const SESSION_ENDED_REASON = 'the session ended while this request was pending';
+const syntheticEnding = (status: StatusRecord) => status.permission?.resolution?.decision_source === 'automatic'
+  && status.permission.resolution.reason === SESSION_ENDED_REASON;
+
+/**
+ * Record the request's end. The first native resolution wins; a native resolution found later also replaces a
+ * synthetic "session ended" (the history it came from was incomplete), without another push or resolve.
+ */
 export function recordPermissionResolution(identityCid: string, input: PermissionResolutionInput): StatusRecord | undefined {
   const cid = canonicalCid(identityCid);
   const id = permissionStatusId(cid, input.sessionGeneration, input.permissionId);
@@ -601,9 +610,16 @@ export function recordPermissionResolution(identityCid: string, input: Permissio
     const path = statusPath(cid, id);
     if (!existsSync(path)) return undefined;
     const current = readStatus(path);
-    if (current.state === 'closed') return current;
     const resolution = { decision: input.decision, decision_source: input.decisionSource,
       ...(input.optionId ? { option_id: input.optionId } : {}), ...(input.reason ? { reason: input.reason } : {}), at: input.at };
+    if (current.state === 'closed') {
+      const native = !(input.decisionSource === 'automatic' && input.reason === SESSION_ENDED_REASON);
+      if (!native || !syntheticEnding(current)) return current;
+      const corrected: StatusRecord = { ...current, closed: { reason: input.reason ?? input.decision, at: input.at },
+        updated_at: new Date().toISOString(), permission: { ...current.permission!, resolution } };
+      writeStatus(corrected);
+      return corrected;
+    }
     const closed: StatusRecord = {
       ...current, state: 'closed', closed: { reason: input.reason ?? input.decision, at: input.at }, updated_at: input.at,
       permission: { ...current.permission!, resolution },

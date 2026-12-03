@@ -6,11 +6,11 @@ import { replaceFileAtomically } from '../atomic-file.js';
 import type { ConversationEventV1, PermissionRequestedPayload, PermissionResolvedPayload } from '../session/conversation-types.js';
 import type { AgentSession } from '../session/types.js';
 import {
-  listAllStatuses, recordPermissionRequest, recordPermissionResolution, statusesDir, type StatusAuthorBinding, type StatusRecord,
+  listAllStatuses, recordPermissionRequest, recordPermissionResolution, SESSION_ENDED_REASON, statusesDir,
+  type StatusAuthorBinding, type StatusRecord,
 } from './status-store.js';
 
-/** The reason recorded for a request whose session generation ended without any native resolution. */
-export const SESSION_ENDED_REASON = 'the session ended while this request was pending';
+export { SESSION_ENDED_REASON } from './status-store.js';
 
 type ProjectionSession = Pick<AgentSession, 'conversationSnapshot' | 'subscribeConversation'>;
 type PermissionEvent = ConversationEventV1 & { permissionId: string };
@@ -35,31 +35,64 @@ function writeBindings(stateDir: string, bindings: Bindings): void {
   replaceFileAtomically(join(stateDir, BINDINGS_FILE), JSON.stringify(bindings, null, 2) + '\n', 0o600, {}, { durable: true });
 }
 
+/** What the ledger's permission records cover: complete, or which generations may be missing records. */
+export interface PermissionHistory {
+  events: PermissionEvent[];
+  /** Generations whose records may be incomplete; `all` when the gap cannot be attributed. */
+  uncertain: Set<string> | 'all';
+  /** Why coverage is incomplete, for the log. */
+  gaps: string[];
+}
+
 /**
- * Every permission record in the role's conversation ledger, all generations, in order. Read-only. Throws when the
- * history cannot be read completely (an unreadable segment, or a malformed record other than the final line of the
- * newest segment, which the writer may still be appending): callers must not infer anything from a partial history.
+ * Every permission record in the role's conversation ledger, all generations, in order. Read-only. Coverage follows
+ * the store's own manifest: a declared segment that is missing or unreadable, or a malformed record inside a segment,
+ * leaves every generation uncertain; a torn or malformed final record (a crash mid-append, or an append in progress)
+ * leaves uncertain the generation that wrote the segment's last complete record. Nothing may be inferred from the
+ * absence of a record in an uncertain generation.
  */
-export function permissionHistory(stateDir: string): PermissionEvent[] {
+export function permissionHistory(stateDir: string): PermissionHistory {
   const dir = join(stateDir, '.conversation');
-  if (!existsSync(dir)) return [];
-  const segments = readdirSync(dir).filter(file => /^events-\d{6}\.jsonl$/.test(file)).sort();
-  const events: PermissionEvent[] = [];
-  segments.forEach((name, index) => {
-    const lines = readFileSync(join(dir, name), 'utf8').split('\n');
+  const result: PermissionHistory = { events: [], uncertain: new Set(), gaps: [] };
+  if (!existsSync(dir)) return result;
+  const everything = (gap: string) => { result.uncertain = 'all'; result.gaps.push(gap); };
+  let declared: string[] = [];
+  const manifestPath = join(dir, 'manifest.json');
+  if (existsSync(manifestPath)) {
+    try {
+      const manifest = JSON.parse(readFileSync(manifestPath, 'utf8')) as { schemaVersion?: unknown; segments?: unknown };
+      if (manifest.schemaVersion !== 1 || !Array.isArray(manifest.segments)) everything('the conversation manifest is not readable');
+      else declared = manifest.segments.filter((name): name is string => typeof name === 'string');
+    } catch { everything('the conversation manifest is not readable'); }
+  }
+  const segments = [...new Set([...declared, ...readdirSync(dir).filter(file => /^events-\d{6}\.jsonl$/.test(file))])].sort();
+  for (const name of segments) {
+    let text: string;
+    try { text = readFileSync(join(dir, name), 'utf8'); }
+    catch (error) { everything(`segment ${name} is ${(error as NodeJS.ErrnoException).code === 'ENOENT' ? 'missing' : 'unreadable'}`); continue; }
+    const lines = text.split('\n');
+    // A complete segment ends with a newline, so its last element is empty.
+    const last = lines.length - 1;
+    let lastGeneration: string | undefined;
     lines.forEach((line, at) => {
-      if (!line) return;
-      let event: ConversationEventV1;
-      try { event = JSON.parse(line) as ConversationEventV1; }
-      catch (error) {
-        if (index === segments.length - 1 && at === lines.length - 1) return;
-        throw new Error(`conversation segment ${name} has an unreadable record at line ${at + 1}`);
+      if (!line && at === last) return;
+      let event: ConversationEventV1 | undefined;
+      try { event = JSON.parse(line) as ConversationEventV1; } catch { event = undefined; }
+      const complete = at < last && event && typeof event.sessionGeneration === 'string';
+      if (!complete) {
+        if (at === last || at === last - 1 && !lines[last]) {
+          if (lastGeneration && result.uncertain !== 'all') result.uncertain.add(lastGeneration);
+          else if (!lastGeneration) result.uncertain = 'all';
+          result.gaps.push(`segment ${name} ends in a torn record`);
+        } else everything(`segment ${name} has an unreadable record at line ${at + 1}`);
+        return;
       }
-      if ((event.kind === 'permission.requested' || event.kind === 'permission.resolved') && typeof event.permissionId === 'string'
-        && typeof event.sessionGeneration === 'string') events.push(event as PermissionEvent);
+      lastGeneration = event!.sessionGeneration;
+      if ((event!.kind === 'permission.requested' || event!.kind === 'permission.resolved') && typeof event!.permissionId === 'string')
+        result.events.push(event as PermissionEvent);
     });
-  });
-  return events;
+  }
+  return result;
 }
 
 const keyOf = (generation: string, permissionId: string) => `${generation}\u0000${permissionId}`;
@@ -116,7 +149,7 @@ export function startPermissionProjection(session: ProjectionSession,
 
   /** Reconcile from the ledger; true when everything is consistent. Idempotent; first records win. */
   const reconcile = (): boolean => {
-    let history: PermissionEvent[], bindings: Bindings, known: Map<string, StatusRecord>;
+    let history: PermissionHistory, bindings: Bindings, known: Map<string, StatusRecord>;
     try {
       history = permissionHistory(options.stateDir);
       bindings = readBindings(options.stateDir);
@@ -130,13 +163,16 @@ export function startPermissionProjection(session: ProjectionSession,
         ...(stored.displayName ? { displayName: stored.displayName } : {}), ...(stored.taskId ? { taskId: stored.taskId } : {}) } : undefined;
     };
     const requests = new Map<string, PermissionEvent>(), resolutions = new Map<string, PermissionEvent>();
-    for (const event of history) {
+    const uncertain = (generation: string) => history.uncertain === 'all' || history.uncertain.has(generation);
+    let complete = history.uncertain === 'all' ? false : history.uncertain.size === 0;
+    if (history.gaps.length) failed('history', new Error(`incomplete conversation history: ${history.gaps.join('; ')}`));
+    for (const event of history.events) {
       const key = keyOf(event.sessionGeneration, event.permissionId);
       if (event.kind === 'permission.requested') { if (!requests.has(key)) requests.set(key, event); }
       else if (!resolutions.has(key)) resolutions.set(key, event);
     }
-    let complete = true;
     const needed = new Set<string>([live]);
+    if (history.uncertain !== 'all') for (const generation of history.uncertain) needed.add(generation);
     for (const [key, request] of requests) {
       const generation = request.sessionGeneration;
       try {
@@ -146,16 +182,18 @@ export function startPermissionProjection(session: ProjectionSession,
           if (!author) { complete = false; log(`permission ${request.permissionId}: no recorded author for its session generation; not shown`); continue; }
           status = recordPermissionRequest(author, requestInput(request));
         }
-        if (status.state === 'closed') continue;
         const resolved = resolutions.get(key);
         const cid = status.author.identity_cid;
-        if (resolved) recordPermissionResolution(cid, resolutionInput(resolved));
-        else if (generation !== live) recordPermissionResolution(cid, { sessionGeneration: generation, permissionId: request.permissionId,
+        // A recorded native resolution always applies (it also corrects an earlier synthetic ending).
+        if (resolved) { recordPermissionResolution(cid, resolutionInput(resolved)); continue; }
+        if (status.state === 'closed') continue;
+        // An ending is inferred only from complete history of an earlier generation.
+        if (generation !== live && !uncertain(generation)) recordPermissionResolution(cid, { sessionGeneration: generation, permissionId: request.permissionId,
           decision: 'cancelled', decisionSource: 'automatic', reason: SESSION_ENDED_REASON, at: new Date().toISOString() });
       } catch (error) { complete = false; needed.add(generation); failed('reconcile', error); }
     }
     // Only a complete pass may drop provenance: keep the live generation and any generation with unfinished work.
-    if (complete) {
+    if (complete && history.uncertain !== 'all') {
       const kept = Object.fromEntries(Object.entries(bindings).filter(([generation]) => needed.has(generation)));
       if (Object.keys(kept).length !== Object.keys(bindings).length) {
         try { writeBindings(options.stateDir, kept); } catch (error) { complete = false; failed('bindings', error); }
