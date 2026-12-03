@@ -46,7 +46,8 @@ const publicStatus = (status: StatusRecord) => {
  * author is the agent's identity and the mission comes only from its supervisor's task binding.
  */
 export function registerStatusTools(server: McpServer, binding: () => StatusToolBinding | undefined, admit: () => Promise<() => void>): void {
-  const run = async (operation: (bound: StatusToolBinding) => unknown) => {
+  /** `storeFailure` describes what an unexpected store error may have left behind for this operation. */
+  const run = async (operation: (bound: StatusToolBinding) => unknown, storeFailure: string) => {
     let release: () => void;
     try { release = await admit(); }
     catch { return failure('runtime_not_ready', 'the managed runtime is not admitting tool calls right now; nothing was read or changed'); }
@@ -58,7 +59,7 @@ export function registerStatusTools(server: McpServer, binding: () => StatusTool
         if (error instanceof StatusError) return failure(error.code, error.message);
         if (error instanceof TaskReviewError) return failure(error.code, error.message);
         if (error instanceof TaskStateError) return failure('task_unavailable', error.message);
-        return failure('status_store_failed', 'the status could not be read or stored; nothing was changed');
+        return failure('status_store_failed', storeFailure);
       }
     } finally { release(); }
   };
@@ -98,7 +99,8 @@ export function registerStatusTools(server: McpServer, binding: () => StatusTool
     const published = publishStatus(who, { ...input, ...(attachments ? { attachments } : {}) });
     return { status: publicStatus(published.status), replayed: published.replayed,
       ...(published.superseded ? { superseded: publicStatus(published.superseded) } : {}) };
-  }));
+  }, 'the status store failed while publishing; the status (and any supersede) may have been stored in part. '
+    + 'Repeat the same call with the same request_key to complete it without a duplicate, or check with fleet_status_get.'));
 
   server.registerTool('fleet_status_close', {
     description: 'Close one of your own statuses with a short reason, e.g. a question that is no longer needed. Closing does not notify '
@@ -107,7 +109,7 @@ export function registerStatusTools(server: McpServer, binding: () => StatusTool
   }, async args => run(bound => {
     const closed = closeStatus(author({ ...bound, task: undefined }), args.status_id, args.reason);
     return { status: publicStatus(closed.status), changed: closed.changed };
-  }));
+  }, 'the status store failed while closing; the status may or may not be closed. Check with fleet_status_get; closing again is safe.'));
 
   server.registerTool('fleet_status_get', {
     description: 'Read one of your own statuses, including a question\'s current state and the Owner\'s answer when there is one.',
@@ -118,5 +120,5 @@ export function registerStatusTools(server: McpServer, binding: () => StatusTool
     if (!status) throw new StatusError('not_found', `status ${args.status_id} not found`);
     if (status.author.identity_cid !== who.identityCid.toUpperCase()) throw new StatusError('forbidden', 'an agent can read only its own statuses');
     return { status: publicStatus(status) };
-  }));
+  }, 'the status store could not be read; nothing was changed.'));
 }
