@@ -42,7 +42,7 @@ export function statusFleetError(error: unknown): unknown {
 }
 /** The stored envelope plus the derived Owner state the cards render. */
 export const publicStatus = (status: StatusRecord) => {
-  const { version: _version, request_key: _key, seen_revision: _seen, notification_events: _events, ...visible } = status;
+  const { version: _version, request_key: _key, seen_revision: _seen, notification_events: _events, attachment_stores: _stores, ...visible } = status;
   return { ...visible, seen: statusSeen(status), awaits_owner: statusAwaitsOwner(status) };
 };
 
@@ -91,11 +91,13 @@ export function registerStatusAnswerRoutes(app: FastifyInstance, services: WebSe
    */
   app.get<{ Params: { statusId: string; attachmentId: string } }>('/api/v1/statuses/:statusId/attachments/:attachmentId', async (request, reply) => {
     auth.authenticate(request);
-    const attachment = findStatus(request.params.statusId)?.attachments?.find(a => a.id === request.params.attachmentId);
-    if (!attachment) throw new FleetError('resource_not_found', 'status file not found');
+    const status = findStatus(request.params.statusId);
+    const attachment = status?.attachments?.find(a => a.id === request.params.attachmentId);
+    const store = attachment && status?.attachment_stores?.[attachment.id];
+    if (!attachment || !store) throw new FleetError('resource_not_found', 'status file not found');
     let found: Awaited<ReturnType<typeof findDeliveredFile>>;
     try {
-      found = await findDeliveredFile(attachment.id, { name: attachment.name, mimeType: attachment.media_type, size: attachment.size, sha256: attachment.sha256 });
+      found = await findDeliveredFile(store, attachment.id, { name: attachment.name, mimeType: attachment.media_type, size: attachment.size, sha256: attachment.sha256 });
     } catch { throw new FleetError('resource_not_found', 'status file unavailable'); }
     reply.header('Cache-Control', 'private, no-store');
     reply.header('X-Content-Type-Options', 'nosniff');

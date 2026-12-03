@@ -18,7 +18,7 @@ export interface StatusToolBinding {
   /** Present only when the supervisor launched this agent for a task. */
   task?: TaskToolBinding;
   /** Resolves a file this agent delivered through its conversation-file store. */
-  attachment: (id: string) => Promise<StatusAttachment>;
+  attachment: (id: string) => Promise<StatusAttachment & { store?: string }>;
 }
 
 export const STATUS_TOOL_NAMES = Object.freeze(['fleet_status_publish', 'fleet_status_close', 'fleet_status_get'] as const);
@@ -92,11 +92,14 @@ export function registerStatusTools(server: McpServer, binding: () => StatusTool
     if (ids !== undefined && ids.length > STATUS_ATTACHMENTS_MAX)
       throw new StatusError('limit_exceeded', `a status can have at most ${STATUS_ATTACHMENTS_MAX} attachments`);
     const who = author(bound);
-    const attachments = ids === undefined ? undefined : await Promise.all(ids.map(async id => {
+    const resolved = ids === undefined ? undefined : await Promise.all(ids.map(async id => {
       try { return await bound.attachment(id); }
       catch { throw new StatusError('invalid_request', `attachment ${id} is not a file you sent in this conversation`); }
     }));
-    const published = publishStatus(who, { ...input, ...(attachments ? { attachments } : {}) });
+    const attachments = resolved?.map(({ store: _store, ...attachment }) => attachment);
+    const attachmentStores = Object.fromEntries((resolved ?? []).flatMap(a => a.store ? [[a.id, a.store]] : []));
+    const published = publishStatus({ ...who, ...(Object.keys(attachmentStores).length ? { attachmentStores } : {}) },
+      { ...input, ...(attachments ? { attachments } : {}) });
     return { status: publicStatus(published.status), replayed: published.replayed,
       ...(published.superseded ? { superseded: publicStatus(published.superseded) } : {}) };
   }, 'the status store failed while publishing; the status (and any supersede) may have been stored in part. '

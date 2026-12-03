@@ -4,7 +4,7 @@ import { join } from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 
-import { ArtifactStore, artifactDirectory } from '../src/file-delivery/store.js';
+import { ArtifactStore, artifactDirectory, artifactStoreKey } from '../src/file-delivery/store.js';
 import { ConversationEventStore } from '../src/session/conversation-store.js';
 import { statusToolBinding } from '../src/agent-ours/service.js';
 import { publishStatus } from '../src/statuses/status-store.js';
@@ -43,6 +43,14 @@ async function deliver(name: string, mime: string, bytes: string, published = tr
   return file;
 }
 
+/** What fleet_status_publish does: the resolver's store keys go to the binding, never into the attachments. */
+async function publishWith(who: { identityCid: string; role: string }, input: Record<string, unknown>, ids: string[]) {
+  const resolve = statusToolBinding({ name: 'helper' } as any, stateDir, CID).attachment;
+  const resolved = await Promise.all(ids.map(id => resolve(id)));
+  const attachmentStores = Object.fromEntries(resolved.map(a => [a.id, a.store!]));
+  return publishStatus({ ...who, attachmentStores }, { ...input, attachments: resolved.map(({ store: _s, ...a }) => a) }).status;
+}
+
 async function owner() {
   const boundary = { origin: 'http://127.0.0.1:49274', host: '127.0.0.1:49274' };
   mkdirSync(join(root, 'auth'), { recursive: true });
@@ -62,7 +70,7 @@ describe('status attachments', () => {
     const sent = await deliver('photo.jpg', 'image/jpeg', 'jpeg-bytes');
     const unpublished = await deliver('draft.md', 'text/markdown', '# draft', false);
     const resolve = statusToolBinding({ name: 'helper' } as any, stateDir, CID).attachment;
-    expect(await resolve(sent.id)).toEqual({ id: sent.id, name: 'photo.jpg', media_type: 'image/jpeg', size: 10, sha256: sent.sha256 });
+    expect(await resolve(sent.id)).toEqual({ id: sent.id, name: 'photo.jpg', media_type: 'image/jpeg', size: 10, sha256: sent.sha256, store: artifactStoreKey(stateDir) });
     await expect(resolve(unpublished.id)).rejects.toThrow('ARTIFACT_NOT_PUBLISHED');
     await expect(resolve(randomUUID())).rejects.toThrow();
   });
@@ -70,8 +78,8 @@ describe('status attachments', () => {
   linuxIt('are served while the status lists them, also after the session is replaced, and never otherwise', async () => {
     const photo = await deliver('photo.jpg', 'image/jpeg', 'jpeg-bytes');
     const other = await deliver('other.txt', 'text/plain', 'not attached');
-    const resolve = statusToolBinding({ name: 'helper' } as any, stateDir, CID).attachment;
-    const status = publishStatus({ identityCid: CID, role: 'helper' }, { kind: 'update', title: 'Look', body: '', attachments: [await resolve(photo.id)] }).status;
+    const status = await publishWith({ identityCid: CID, role: 'helper' }, { kind: 'update', title: 'Look', body: '' }, [photo.id]);
+    expect(status.attachment_stores).toEqual({ [photo.id]: artifactStoreKey(stateDir) });
     const web = await owner();
     try {
       const url = `/api/v1/statuses/${status.status_id}/attachments/${photo.id}`;
@@ -83,6 +91,10 @@ describe('status attachments', () => {
       expect(read.headers['x-content-type-options']).toBe('nosniff');
       expect(String(read.headers['content-disposition'])).toContain("filename*=UTF-8''photo.jpg");
       expect((await web.get(url, false)).statusCode).toBe(401);
+      // The store key is server-only.
+      const read2 = await web.get(`/api/v1/statuses/${status.status_id}`);
+      expect(read2.json().status.attachments).toHaveLength(1);
+      expect(read2.body).not.toContain('attachment_stores');
       // A file the status does not list, and an unknown status, are not served through it.
       expect((await web.get(`/api/v1/statuses/${status.status_id}/attachments/${other.id}`)).statusCode).toBe(404);
       expect((await web.get(`/api/v1/statuses/st_missing/attachments/${photo.id}`)).statusCode).toBe(404);
@@ -107,15 +119,17 @@ describe('status attachments', () => {
 
   linuxIt('a superseding question serves its own attachments, and the replaced one keeps its own', async () => {
     const first = await deliver('a.png', 'image/png', 'png-a');
-    const second = await deliver('b.png', 'image/png', 'png-b');
-    const resolve = statusToolBinding({ name: 'helper' } as any, stateDir, CID).attachment;
     const who = { identityCid: CID, role: 'helper' };
     const ask = { kind: 'question', body: '', interaction: { mode: 'text' } };
-    const v1 = publishStatus(who, { ...ask, title: 'Which?', attachments: [await resolve(first.id)] }).status;
-    const v2 = publishStatus(who, { ...ask, title: 'Which one now?', supersedes: v1.status_id, attachments: [await resolve(second.id)] }).status;
+    const v1 = await publishWith(who, { ...ask, title: 'Which?' }, [first.id]);
+    // The superseding question is published from a fresh session: each file is read from its own store.
+    writeFileSync(join(stateDir, '.session-id'), randomUUID());
+    const second2 = await deliver('b.png', 'image/png', 'png-b');
+    const v2 = await publishWith(who, { ...ask, title: 'Which one now?', supersedes: v1.status_id }, [second2.id]);
+    expect(v2.attachment_stores![second2.id]).not.toBe(v1.attachment_stores![first.id]);
     const web = await owner();
     try {
-      expect((await web.get(`/api/v1/statuses/${v2.status_id}/attachments/${second.id}`)).body).toBe('png-b');
+      expect((await web.get(`/api/v1/statuses/${v2.status_id}/attachments/${second2.id}`)).body).toBe('png-b');
       expect((await web.get(`/api/v1/statuses/${v2.status_id}/attachments/${first.id}`)).statusCode).toBe(404);
       expect((await web.get(`/api/v1/statuses/${v1.status_id}/attachments/${first.id}`)).body).toBe('png-a');
     } finally { await web.close(); }

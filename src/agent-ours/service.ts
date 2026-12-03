@@ -1,7 +1,7 @@
 import type { AgentSession } from '../session/types.js';
 import type { ReminderToolBackend } from '../reminders/tools.js';
 import { chatFilePath } from '../file-delivery/reader.js';
-import { ArtifactStore, readDeliveredFile } from '../file-delivery/store.js';
+import { ArtifactStore, artifactStoreKey, readDeliveredFile } from '../file-delivery/store.js';
 import { conversationHasAttachment } from '../application/conversation-history.js';
 import { resolve, basename, extname } from 'node:path';
 import { socketPath as privateSocketPath } from '../socket-path.js';
@@ -85,7 +85,7 @@ export function statusToolBinding(role: ResolvedRole, stateDir: string, cid: str
       const { record } = await readDeliveredFile(stateDir, id);
       // Only a file the Owner actually received in this conversation; an unpublished copy never resolves.
       if (!await conversationHasAttachment(stateDir, record)) throw Error('ARTIFACT_NOT_PUBLISHED');
-      return { id: record.id, name: record.name, media_type: record.mimeType, size: record.size, sha256: record.sha256 };
+      return { id: record.id, name: record.name, media_type: record.mimeType, size: record.size, sha256: record.sha256, store: artifactStoreKey(stateDir) };
     },
   };
 }

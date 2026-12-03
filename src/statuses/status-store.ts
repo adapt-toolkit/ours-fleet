@@ -35,6 +35,8 @@ export interface StatusAuthorBinding {
   displayName?: string;
   /** From the supervisor's task binding only. */
   taskId?: string;
+  /** For each attachment, the conversation-file store that holds it (resolved by Fleet, never by the agent). */
+  attachmentStores?: Record<string, string>;
 }
 /** A file the agent delivered through its conversation-file store, referenced by its artifact ID. */
 export interface StatusAttachment { id: string; name: string; media_type: string; size: number; sha256: string }
@@ -88,6 +90,8 @@ export interface StatusRecord {
   permission?: PermissionDetails;
   /** Pending push work, committed atomically with the change that caused it and removed once the service accepted it. */
   notification_events?: StatusNotificationEvent[];
+  /** Server-only: the conversation-file store holding each attachment, so its file stays readable after a fresh session. */
+  attachment_stores?: Record<string, string>;
   created_at: string;
   updated_at: string;
 }
@@ -307,6 +311,8 @@ export function publishStatus(bindingInput: StatusAuthorBinding, raw: unknown, n
       ...(input.request_key ? { request_key: input.request_key } : {}),
       created_at: at, updated_at: at,
     };
+    const stores = Object.fromEntries(input.attachments.flatMap(a => binding.attachmentStores?.[a.id] ? [[a.id, binding.attachmentStores[a.id]]] : []));
+    if (Object.keys(stores).length) record.attachment_stores = stores;
     record.notification_events = [sendEvent(record)];
     /** The still-open question this publication closes, or none when it was already closed. */
     const supersede = (replacement: string): StatusRecord | undefined => {
