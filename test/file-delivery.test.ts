@@ -20,7 +20,9 @@ afterEach(async()=>{for(const s of sessions.splice(0))await s.close();for(const 
 function temp(){const p=mkdtempSync(join(tmpdir(),'file-delivery-'));dirs.push(p);return p;}
 const signal=()=>new AbortController().signal;
 const binding={sessionGeneration:'g',acpSessionId:'actual',turnId:'t'};
-const policy={approval:'allow',filesystem:'workspace',unattended:'deny'} as const;
+const policy={approval:'allow',filesystem:'workspace'} as const;
+/** D6: Fleet never approves its own file-send request; these tests answer it as the Owner would ("Send file"). */
+function ownerSends(s:AcpSession){return s.subscribe(e=>{if(e.kind==='permission'&&e.status==='pending'&&String(e.toolCallId??'').startsWith('fleet-file-export-'))queueMicrotask(()=>s.respondPermission(e.permissionId!,'send'));});}
 async function live(){const dir=temp(); const s=await AcpSession.start({name:'A',argv:[process.execPath,resolve('test/fixtures/acp-agent.mjs')],cwd:dir,env:{},stateDir:dir,mode:'fresh',permissions:policy,log:()=>{}});sessions.push(s);return {dir,s};}
 async function running(s:AcpSession){const task=s.submitPrompt('block 20000');await new Promise<void>((r,j)=>{const stop=setTimeout(()=>j(Error('no turn')),2000);const check=()=>{if(s.snapshot().readiness==='running'){clearTimeout(stop);r();}else setTimeout(check,5);};check();});return {task};}
 linuxIt('reader accepts the provided path anywhere: relative, parent-relative, absolute, hidden and through a symlinked ancestor',async()=>{
@@ -69,23 +71,24 @@ linuxIt('default handler needs no Agent setting: sends an out-of-tree absolute p
  const files=chatFiles(dir);
  await expect(handler({path:join(outside,'report.pdf')},extra(),files)).rejects.toThrow('CURRENT_CHAT_DELIVERY_UNAVAILABLE'); // idle: no turn to bind
  const {task}=await running(s);
- // Outside the role's `workspace` boundary the neutral policy asks a human instead of auto-allowing; nothing else gates the path.
+ // D6: every send, inside the role's `workspace` boundary or not, is asked; the Owner answers here. Nothing else gates the path.
  s.setControllerAttached(true);let asked=0;const approve=setInterval(()=>{for(const e of s.conversationPage({}).events.filter(e=>e.kind==='permission.requested'))if(s.respondPermission(e.permissionId!,'send'))asked++;},5);
  const sent=await handler({path:join(outside,'report.pdf')},extra(),files);
  expect(sent).toMatchObject({name:'report.pdf',mimeType:'application/pdf',size:bytes.length,acpSessionId:s.snapshot().sessionId});
  expect((await readDeliveredFile(dir,sent.id)).bytes).toEqual(bytes);
  const relative=await handler({path:'../'+base.split('/').at(-1)+'/.elsewhere/report.pdf',filename:'renamed.bin'},extra(),files);expect(relative.name).toBe('renamed.bin');
- clearInterval(approve);expect(asked).toBe(2);
- writeFileSync(join(dir,'inside.txt'),'in');expect((await handler({path:'inside.txt'},extra(),files)).mimeType).toBe('text/plain');expect(asked).toBe(2); // inside: auto-allowed
+ expect(asked).toBe(2);
+ writeFileSync(join(dir,'inside.txt'),'in');expect((await handler({path:'inside.txt'},extra(),files)).mimeType).toBe('text/plain');
+ expect(asked).toBe(3); // inside the boundary too: asked, never auto-allowed
  expect(s.conversationPage({}).events.filter(e=>e.kind==='file.attached')).toHaveLength(3);
  await expect(handler({path:join(dir,'absent.pdf')},extra(),files)).rejects.toThrow('CHAT_FILE_NOT_FOUND');
  await expect(handler({path:'inside.txt',filename:'a/b'},extra(),files)).rejects.toThrow('INVALID_FILENAME');
  await expect(handler({path:'inside.txt',mime:'not a mime'},extra(),files)).rejects.toThrow('INVALID_MIME');
  expect(s.conversationPage({}).events.filter(e=>e.kind==='file.attached')).toHaveLength(3);
- await s.interrupt();await task;
+ clearInterval(approve);await s.interrupt();await task;
 });
 linuxIt('a source changed while it is read is refused and never published',async()=>{
- const base=temp();process.env.OURS_FLEET_HOME=base;mkdirSync(join(base,'.ours-fleet'));const {dir,s}=await live();writeFileSync(join(dir,'.session-id'),randomUUID());
+ const base=temp();process.env.OURS_FLEET_HOME=base;mkdirSync(join(base,'.ours-fleet'));const {dir,s}=await live();ownerSends(s);writeFileSync(join(dir,'.session-id'),randomUUID());
  const path=join(dir,'growing.txt');writeFileSync(path,'abc');const files=chatFiles(dir);
  const store=new ArtifactStore(dir);const copy=store.copy.bind(store);
  const handler=currentChatFileHandler({role:{harness:'codex',session:'acp',permissions:policy},cwd:dir,sender:()=>s.sendFileToChat.bind(s),privateState:[],
@@ -129,7 +132,7 @@ linuxIt('private immutable copy retains original bytes, rejects short/oversized 
  const other=join(dir,'other');mkdirSync(other);writeFileSync(join(other,'.session-id'),randomUUID());await expect(readDeliveredFile(other,a.id)).rejects.toThrow();
 });
 it('live trusted session publication and neutral denial; idle/stale calls cannot read',async()=>{
- const {s}=await live();let copies=0;
+ const {s}=await live();ownerSends(s);let copies=0;
  const copy=async(b:any)=>{copies++;return {id:randomUUID(),name:'x',mimeType:'text/plain',size:1,sha256:'x',...b};};
  await expect(s.sendFileToChat({path:'deliverables/x'},signal(),copy,policy)).rejects.toThrow();expect(copies).toBe(0);
  const {task}=await running(s);
@@ -140,7 +143,7 @@ it('live trusted session publication and neutral denial; idle/stale calls cannot
  await expect(s.sendFileToChat({path:'deliverables/x'},signal(),copy,policy)).rejects.toThrow();expect(copies).toBe(1);
 });
 it('cancel during copy blocks publication, concurrent export fails, and failed copy never retries',async()=>{
- const {s}=await live();const {task}=await running(s);let resolveCopy!:(v:any)=>void,started!:(v:void)=>void;const began=new Promise<void>(r=>started=r);let copies=0;
+ const {s}=await live();ownerSends(s);const {task}=await running(s);let resolveCopy!:(v:any)=>void,started!:(v:void)=>void;const began=new Promise<void>(r=>started=r);let copies=0;
  const pending=s.sendFileToChat({path:'deliverables/x'},signal(),async b=>{copies++;started();return new Promise(r=>{resolveCopy=v=>r({...v,...b});});},policy);
  await began;
  await expect(s.sendFileToChat({path:'deliverables/x'},signal(),async()=>{throw Error('unexpected');},policy)).rejects.toThrow('FILE_DELIVERY_BUSY');
@@ -168,8 +171,21 @@ it('neutral ask uses a single human decision before copy; manual approval, then 
  expect(s.conversationPage({}).events.find(e=>e.kind==='permission.resolved'&&e.permissionId===second.permissionId)?.payload).toMatchObject({decision:'cancelled'});
 });
 
+it('a file send under approval=allow waits for the Owner: Fleet never approves its own request (D6)',async()=>{
+ const {s}=await live();const {task}=await running(s);let copies=0;const copy=async(b:any)=>{copies++;return {id:randomUUID(),name:'x',mimeType:'text/plain',size:1,sha256:'x',...b};};
+ const sending=s.sendFileToChat({path:'deliverables/x'},signal(),copy,policy);
+ for(let i=0;i<100&&!s.conversationPage({}).events.some(e=>e.kind==='permission.requested');i++)await new Promise(r=>setTimeout(r,5));
+ await new Promise(r=>setTimeout(r,200));
+ const requested=s.conversationPage({}).events.find(e=>e.kind==='permission.requested')!;expect(requested).toBeDefined();
+ expect(s.conversationPage({}).events.some(e=>e.kind==='permission.resolved')).toBe(false);expect(copies).toBe(0);
+ expect(s.snapshot().readiness).toBe('awaiting_permission');
+ expect(s.respondPermission(requested.permissionId!,'send')).toBe(true);await sending;expect(copies).toBe(1);
+ expect(s.conversationPage({}).events.find(e=>e.kind==='permission.resolved')?.payload).toMatchObject({decision:'allowed',decisionSource:'manual',optionId:'send'});
+ await s.interrupt();await task;
+});
+
 it('injected steering revokes both later sends and publication of a copy already in progress',async()=>{
- const {s}=await live();const {task}=await running(s);let finish!:(v:any)=>void,started!:()=>void;const began=new Promise<void>(r=>started=r);let copies=0;
+ const {s}=await live();ownerSends(s);const {task}=await running(s);let finish!:(v:any)=>void,started!:()=>void;const began=new Promise<void>(r=>started=r);let copies=0;
  const pending=s.sendFileToChat({path:'deliverables/x'},signal(),async b=>{copies++;started();return new Promise(r=>finish=v=>r({...v,...b}));},policy);
  await began;const steered=await (await s.queuePrompt('steering',{steer:true})).completion;expect(steered.detail).toBe('injected');
  finish({id:randomUUID(),name:'x',mimeType:'text/plain',size:1,sha256:'x'});await expect(pending).rejects.toThrow('CURRENT_CHAT_DELIVERY_UNAVAILABLE');
@@ -179,7 +195,7 @@ it('injected steering revokes both later sends and publication of a copy already
 });
 
 linuxIt('metadata sync failure returns failure without a receipt, publication or automatic second attempt',async()=>{
- const {dir,s}=await live();process.env.OURS_FLEET_HOME=dir;mkdirSync(join(dir,'.ours-fleet'));writeFileSync(join(dir,'.session-id'),randomUUID());
+ const {dir,s}=await live();ownerSends(s);process.env.OURS_FLEET_HOME=dir;mkdirSync(join(dir,'.ours-fleet'));writeFileSync(join(dir,'.session-id'),randomUUID());
  const store=new ArtifactStore(dir);const {task}=await running(s);let attempts=0,metadataSyncs=0;
  const original=fs.fsyncSync;const sync=vi.spyOn(fs,'fsyncSync').mockImplementation(fd=>{
   if(fs.readlinkSync(`/proc/self/fd/${fd}`).endsWith('.json')){metadataSyncs++;throw Error('injected metadata fsync failure');}
@@ -195,7 +211,7 @@ linuxIt('metadata sync failure returns failure without a receipt, publication or
 });
 
 linuxIt.each(['private-file-delivery','state root'])('%s directory sync failure prevents first attachment publication',async level=>{
- const {dir,s}=await live();process.env.OURS_FLEET_HOME=dir;const stateRoot=join(dir,'.ours-fleet');mkdirSync(stateRoot,{mode:0o700});writeFileSync(join(dir,'.session-id'),randomUUID());
+ const {dir,s}=await live();ownerSends(s);process.env.OURS_FLEET_HOME=dir;const stateRoot=join(dir,'.ours-fleet');mkdirSync(stateRoot,{mode:0o700});writeFileSync(join(dir,'.session-id'),randomUUID());
  const store=new ArtifactStore(dir);const {task}=await running(s);let attempts=0,parentSyncs=0;
  const probe=await openDirectory(dir);const prototype=Object.getPrototypeOf(probe);const original=prototype.sync;await probe.close();
  const target=level==='state root'?stateRoot:join(stateRoot,'private-file-delivery');

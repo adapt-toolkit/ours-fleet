@@ -5,10 +5,8 @@ import {appendTaskCreated,type TaskNoticeBinding,type TaskCreatedNotice} from '.
 import {appendStatusNotices,type StatusLedgerEntry} from './status-notice.js';
 import { spawn, type ChildProcessWithoutNullStreams } from 'node:child_process';
 import { createHash, randomUUID } from 'node:crypto';
-import {
-  existsSync, lstatSync, readFileSync, readlinkSync, realpathSync, writeFileSync,
-} from 'node:fs';
-import { basename, dirname, isAbsolute, join, relative, resolve } from 'node:path';
+import { existsSync, readFileSync, writeFileSync } from 'node:fs';
+import { join, resolve } from 'node:path';
 import { Readable, Writable } from 'node:stream';
 
 import * as acp from '@agentclientprotocol/sdk';
@@ -89,114 +87,9 @@ const TERMINAL_TOOL_STATUSES = new Set(['completed', 'failed']);
 export const CODEX_DISABLE_INHERITED_MCP_ENV = 'OURS_FLEET_CODEX_DISABLE_INHERITED_MCP';
 
 const SCHEDULED_LOOP_REDACTION = '[scheduled-loop content redacted]';
-const MAX_CANONICAL_SYMLINK_DEPTH = 40;
 
 const scheduledTurn = (turn: { origin?: PromptOrigin } | undefined): boolean =>
   turn?.origin?.kind === 'scheduled-loop';
-
-/**
- * Two matching realpath observations narrow the opportunity for a concurrent
- * retarget, but are only an advisory consistency check: they do not lock the
- * path. A mutation after the completed check remains an unavoidable TOCTOU
- * window until ACP offers handle-based access.
- */
-function stableRealpath(path: string): string | undefined {
-  const first = realpathSync.native(path);
-  const second = realpathSync.native(path);
-  return first === second ? first : undefined;
-}
-
-type MissingPathInspection =
-  | { kind: 'absent' }
-  | { kind: 'symlink'; target: string }
-  | { kind: 'unsafe' };
-
-/** Distinguish an absent component from a dangling symlink at that component. */
-function inspectMissingPath(path: string): MissingPathInspection {
-  try {
-    const stat = lstatSync(path);
-    // realpath said ENOENT but lstat found a non-link: the path changed while
-    // inspected, so there is no coherent canonical answer to trust.
-    if (!stat.isSymbolicLink()) return { kind: 'unsafe' };
-    try {
-      return { kind: 'symlink', target: resolve(dirname(path), readlinkSync(path)) };
-    } catch {
-      return { kind: 'unsafe' };
-    }
-  } catch (error) {
-    return (error as NodeJS.ErrnoException).code === 'ENOENT'
-      ? { kind: 'absent' }
-      : { kind: 'unsafe' };
-  }
-}
-
-/**
- * Canonicalize an existing path, or a not-yet-created target through its
- * nearest existing ancestor. Dangling links are followed explicitly because
- * realpath reports their absent target as ENOENT. Only genuine absence is
- * recoverable; loops, permissions, races, and every other error fail closed.
- */
-function canonicalTarget(path: string, symlinkDepth = 0): string | undefined {
-  let probe = resolve(path);
-  const missing: string[] = [];
-  while (true) {
-    try {
-      let canonical = stableRealpath(probe);
-      if (!canonical) return undefined;
-      // A component may have appeared while the ancestor search was in
-      // progress. Re-walk the suffix so a newly-created symlink is resolved,
-      // not treated as a lexical child of the old ancestor.
-      let logical = probe;
-      for (let i = 0; i < missing.length; i++) {
-        logical = resolve(logical, missing[i]);
-        try {
-          const appeared = stableRealpath(logical);
-          if (!appeared) return undefined;
-          canonical = appeared;
-        } catch (error) {
-          if ((error as NodeJS.ErrnoException).code !== 'ENOENT') return undefined;
-          const inspected = inspectMissingPath(logical);
-          if (inspected.kind === 'unsafe') return undefined;
-          if (inspected.kind === 'symlink') {
-            if (symlinkDepth >= MAX_CANONICAL_SYMLINK_DEPTH) return undefined;
-            return canonicalTarget(
-              resolve(inspected.target, ...missing.slice(i + 1)), symlinkDepth + 1);
-          }
-          return resolve(canonical, ...missing.slice(i));
-        }
-      }
-      return canonical;
-    } catch (error) {
-      if ((error as NodeJS.ErrnoException).code !== 'ENOENT') return undefined;
-      const inspected = inspectMissingPath(probe);
-      if (inspected.kind === 'unsafe') return undefined;
-      if (inspected.kind === 'symlink') {
-        if (symlinkDepth >= MAX_CANONICAL_SYMLINK_DEPTH) return undefined;
-        return canonicalTarget(resolve(inspected.target, ...missing), symlinkDepth + 1);
-      }
-      const parent = dirname(probe);
-      if (parent === probe) return undefined;
-      missing.unshift(basename(probe));
-      probe = parent;
-    }
-  }
-}
-
-function canonicallyWithin(root: string, candidates: string[]): boolean {
-  if (candidates.length === 0) return false;
-  try {
-    const firstRoot = realpathSync.native(root);
-    const paths = candidates.map(canonicalTarget);
-    const secondRoot = realpathSync.native(root);
-    if (firstRoot !== secondRoot || paths.some(path => path === undefined)) return false;
-    return paths.every(candidate => {
-      const rel = relative(firstRoot, candidate!);
-      return rel === '' || (!rel.startsWith('..') && !isAbsolute(rel));
-    });
-  } catch {
-    return false;
-  }
-}
 
 /**
  * Map typed prompt provenance to the conversation ledger's source vocabulary.
@@ -1383,7 +1276,7 @@ export class AcpSession implements AgentSession {
         answer = await this.requestPermission({ sessionId: sessionId!, toolCall: {
           toolCallId, title: 'Send file to this ACP chat: ' + (input.filename ?? input.path), kind: 'read', status: 'pending',
           locations: [{ path: resolve(this.options.cwd, input.path) }],
-        }, options: [ { optionId: 'send', name: 'Send file', kind: 'allow_once' }, { optionId: 'deny', name: 'Do not send', kind: 'reject_once' } ] }, policy);
+        }, options: [ { optionId: 'send', name: 'Send file', kind: 'allow_once' }, { optionId: 'deny', name: 'Do not send', kind: 'reject_once' } ] });
       } finally { signal.removeEventListener('abort', onAbort); }
       check();
       if (answer.outcome.outcome !== 'selected' || answer.outcome.optionId !== 'send') throw Error('FILE_SEND_DENIED');
@@ -1826,36 +1719,16 @@ export class AcpSession implements AgentSession {
     } finally { this.steeringRequests--; }
   }
 
-  private requestPermission(params: acp.RequestPermissionRequest, neutralPolicy?: CommonPermissions): Promise<acp.RequestPermissionResponse> {
-    // `kinds` is a PRIORITY order. Scanning the agent's option array instead
-    // (`options.find(o => kinds.includes(o.kind))`) hands the choice to whatever
-    // order the agent happened to list, which is exactly how an automatic denial
-    // could land on `reject_always`.
-    const choose = (kinds: string[]) => {
-      for (const kind of kinds) {
-        const option = params.options.find(o => o.kind === kind);
-        if (option) return option;
-      }
-      return undefined;
-    };
+  private requestPermission(params: acp.RequestPermissionRequest): Promise<acp.RequestPermissionResponse> {
     const toolCallId = params.toolCall.toolCallId;
     const permissionId = randomUUID();
-    // Permission is part of the tool lifecycle. Reserve before any policy or
-    // human decision so a monitor wake cannot slip between request and answer.
+    // Permission is part of the tool lifecycle. Reserve before the Owner's decision so a monitor wake cannot slip
+    // between request and answer.
     this.reservePermission(toolCallId, permissionId);
-    // D6: Fleet never settles a request the harness raised — not by `approval` (which only selects the native
-    // mode, deciding whether a request is raised at all), not by a protected-MCP rule, not by expiry. The one
-    // policy kept here is for Fleet's OWN request (send a file to this chat), which carries its policy explicitly.
-    if (neutralPolicy?.approval === 'allow' && this.withinAutomaticBoundary(params, neutralPolicy)) {
-      const option = choose(['allow_always', 'allow_once']);
-      const response = this.settleAutomatically(params, option, 'allowed',
-        'permissions.approval=allow', `the request is inside the ${neutralPolicy.filesystem} boundary`);
-      if (option) this.allowPermission(toolCallId, permissionId);
-      else this.releasePermission(toolCallId, permissionId);
-      return Promise.resolve(response);
-    }
-
-    // Every harness request waits for the Owner, with or without an attached console, for as long as the turn and
+    // D6: Fleet never settles a raised request — the harness's own or Fleet's own (send a file to this chat) — not by
+    // `approval` (which only selects the native mode, deciding whether a harness raises a request at all), not by a
+    // protected-MCP rule, not by expiry.
+    // Every raised request waits for the Owner, with or without an attached console, for as long as the turn and
     // session last (D6): no expiry and no automatic decision.
     const presented: PermissionRequestedPayload = {
       toolCallId: scheduledTurn(this.activeTurn) ? 'scheduled-loop-tool' : toolCallId,
@@ -1887,65 +1760,6 @@ export class AcpSession implements AgentSession {
       });
       this.observation.publish();
     });
-  }
-
-  /**
-   * Resolve a permission request from policy alone and leave a record of it.
-   * Nothing else in the system can observe an automatic decision, so an
-   * unrecorded one is indistinguishable from a request that was never made.
-   */
-  private settleAutomatically(
-    params: acp.RequestPermissionRequest,
-    option: { optionId: string; name: string; kind: string } | undefined,
-    decision: PermissionDecision,
-    policy: string,
-    reason: string,
-  ): acp.RequestPermissionResponse {
-    const settled: PermissionDecision = option ? decision : 'cancelled';
-    this.events.emit('permission', {
-      turnId: this.activeTurn?.id,
-      origin: this.activeTurn?.origin,
-      permissionId: randomUUID(),
-      toolCallId: this.activeTurn?.origin?.kind === 'scheduled-loop'
-        ? 'scheduled-loop-tool' : params.toolCall.toolCallId,
-      status: 'completed',
-      decision: settled,
-      decisionSource: 'automatic',
-      policy,
-      reason: option ? reason : `${reason}, but the agent offered no matching option`,
-      optionId: option?.optionId,
-      title: this.activeTurn?.origin?.kind === 'scheduled-loop'
-        ? 'Scheduled-loop permission requested' : params.toolCall.title ?? 'Permission requested',
-      options: params.options.map(o => ({
-        optionId: o.optionId,
-        name: this.activeTurn?.origin?.kind === 'scheduled-loop' ? o.kind : o.name,
-        kind: o.kind,
-      })),
-    });
-    this.conversation.appendSafe({
-      kind: 'permission.resolved', sessionGeneration: this.sessionGeneration,
-      acpSessionId: this.sessionId, permissionId: randomUUID(),
-      promptId: this.activeTurn?.id, turnId: this.activeTurn?.id,
-      toolCallId: scheduledTurn(this.activeTurn) ? 'scheduled-loop-tool' : params.toolCall.toolCallId,
-      payload: {
-        decision: settled,
-        decisionSource: 'automatic', policy, reason,
-        ...(option ? { optionId: option.optionId } : {}),
-      },
-    });
-    return option
-      ? { outcome: { outcome: 'selected', optionId: option.optionId } }
-      : { outcome: { outcome: 'cancelled' } };
-  }
-
-  private withinAutomaticBoundary(params: acp.RequestPermissionRequest, policy?: CommonPermissions): boolean {
-    const filesystem = (policy ?? this.options.permissions).filesystem;
-    if (filesystem === 'unrestricted') return true;
-    if (filesystem === 'read-only' && params.toolCall.kind !== 'read') return false;
-    const locations = params.toolCall.locations ?? [];
-    if (locations.length === 0) return false;
-    const cwd = resolve(this.options.cwd);
-    return canonicallyWithin(cwd, locations.map(location => resolve(location.path)));
   }
 
   /** Pinned codex-acp 1.1.7 structured metadata, never stderr or assistant text. */
