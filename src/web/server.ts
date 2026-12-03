@@ -60,6 +60,7 @@ import type { OfferedModels } from '../subscriptions/cli.js';
 import type { SubscriptionService } from '../subscriptions/service.js';
 
 import type { LayoutBindingGrants } from '../rooms-tasks/layout-binding-grants.js';
+import { registerStatusAnswerRoutes } from '../statuses/status-routes.js';
 
 const ONBOARDING_WORK = ['coordination', 'development', 'review'] as const;
 
@@ -179,6 +180,7 @@ export async function buildWebServer(
   });
 
   registerConversationStream(app, services, auth);
+  registerStatusAnswerRoutes(app, services, auth, digestKey);
 
   app.post('/api/v1/auth/exchange', async (request, reply) => {
     const { session, device } = auth.exchange(request);

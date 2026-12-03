@@ -61,8 +61,31 @@ export interface StatusRecord {
   closed?: { reason: string; at: string; superseded_by?: string };
   supersedes?: string;
   request_key?: string;
+  /** The Owner's one accepted answer to a question, committed atomically with its delivery state. */
+  answer?: StatusAnswer;
   created_at: string;
   updated_at: string;
+}
+export type AnswerDelivery =
+  | { state: 'pending'; command_id: string; at: string }
+  | { state: 'delivered'; command_id: string; at: string; prompt_id: string }
+  | { state: 'not_delivered'; command_id: string; at: string; reason: string };
+export interface StatusAnswer {
+  submission_id: string;
+  /** Chosen option IDs for single/multi questions. */
+  selection?: string[];
+  /** Free text for a text question, or the "Other…" text of a choice question. */
+  text?: string;
+  answered_at: string;
+  /** Where the Owner answered; informational only. */
+  surface: 'feed' | 'session';
+  delivery: AnswerDelivery;
+}
+export interface AnswerInput { expectedRevision: number; submissionId: string; selection?: string[]; text?: string; surface?: 'feed' | 'session' }
+export const STATUS_ANSWER_TEXT_MAX = 8_000;
+const SUBMISSION_ID = /^[A-Za-z0-9_-]{8,128}$/;
+export class AlreadyAnsweredError extends StatusError {
+  constructor(readonly status: StatusRecord) { super('conflict', 'already_answered: this question already has an accepted answer'); }
 }
 export interface PublishInput {
   kind: string;
@@ -243,7 +266,8 @@ export function publishStatus(bindingInput: StatusAuthorBinding, raw: unknown, n
       }
       const old = readStatus(path);
       if (old.kind !== 'question') throw new StatusError('conflict', 'only a question can be superseded');
-      return old.state === 'active' ? { ...old, state: 'closed', closed: { reason: 'superseded', at, superseded_by: replacement }, updated_at: at } : undefined;
+      // An answered question keeps its answer; only a still-open question is closed by its replacement.
+      return old.state === 'active' && !old.answer ? { ...old, state: 'closed', closed: { reason: 'superseded', at, superseded_by: replacement }, updated_at: at } : undefined;
     };
     if (existsSync(statusPath(cid, id))) {
       const existing = readStatus(statusPath(cid, id));
@@ -277,10 +301,84 @@ export function closeStatus(bindingInput: StatusAuthorBinding, statusId: string,
     }
     const current = readStatus(path);
     if (current.state === 'closed') return { status: current, changed: false };
+    if (current.answer) throw new StatusError('conflict', 'this question was already answered and cannot be closed');
     const at = now.toISOString();
     const closed: StatusRecord = { ...current, state: 'closed', closed: { reason, at }, updated_at: at };
     writeStatus(closed);
     return { status: closed, changed: true };
+  });
+}
+
+/** The command ID that delivers one answer; a repeated delivery is deduplicated by the session's admission receipt. */
+export function answerCommandId(statusId: string, submissionId: string): string {
+  return `status-answer-${createHash('sha256').update(`${statusId}\0${submissionId}`).digest('hex').slice(0, 40)}`;
+}
+
+function validAnswer(status: StatusRecord, input: AnswerInput): Pick<StatusAnswer, 'selection' | 'text'> {
+  const interaction = status.interaction!;
+  const text = input.text === undefined ? undefined : (() => {
+    if (typeof input.text !== 'string' || !input.text.trim()) invalid('answer text must be non-empty');
+    if (codePoints(input.text!) > STATUS_ANSWER_TEXT_MAX) throw new StatusError('limit_exceeded', `answer text exceeds ${STATUS_ANSWER_TEXT_MAX} characters`);
+    return input.text!;
+  })();
+  if (interaction.mode === 'text') {
+    if (input.selection !== undefined) invalid('a text question takes text, not a selection');
+    if (text === undefined) invalid('answer text is required');
+    return { text };
+  }
+  const selection = input.selection ?? [];
+  if (!Array.isArray(selection) || selection.some(id => typeof id !== 'string')) return invalid('selection must be a list of option IDs');
+  const offered = new Set(interaction.options!.map(option => option.id));
+  if (new Set(selection).size !== selection.length || selection.some(id => !offered.has(id))) invalid('selection must name distinct offered options');
+  if (text !== undefined && !interaction.allowOther) invalid('this question does not accept another answer');
+  const chosen = selection.length + (text === undefined ? 0 : 1);
+  if (interaction.mode === 'single' ? chosen !== 1 : chosen < 1) invalid(interaction.mode === 'single' ? 'choose exactly one option' : 'choose at least one option');
+  return { ...(selection.length ? { selection } : {}), ...(text === undefined ? {} : { text }) };
+}
+
+/**
+ * Accept the Owner's answer: the first accepted answer wins. The answer and `delivery=pending` are committed in one
+ * atomic write, so the question is Answered on every surface from then on. The same submission replayed returns the
+ * stored answer; a different answer after acceptance fails with the accepted one.
+ */
+export function recordAnswer(statusId: string, input: AnswerInput, now = new Date()): { status: StatusRecord; replayed: boolean } {
+  if (typeof input?.submissionId !== 'string' || !SUBMISSION_ID.test(input.submissionId)) invalid('submissionId must be 8-128 letters, digits, "_" or "-"');
+  if (!Number.isSafeInteger(input.expectedRevision)) invalid('expectedRevision is required');
+  const found = findStatus(statusId);
+  if (!found) throw new StatusError('not_found', `status ${statusId} not found`);
+  const cid = found.author.identity_cid;
+  return withSynchronousFileLock(authorLock(cid), () => {
+    const path = statusPath(cid, statusId);
+    if (!existsSync(path)) throw new StatusError('not_found', `status ${statusId} not found`);
+    const current = readStatus(path);
+    if (current.kind !== 'question' || !current.interaction) throw new StatusError('invalid_request', 'only a question can be answered');
+    if (current.answer) {
+      if (current.answer.submission_id === input.submissionId) return { status: current, replayed: true };
+      throw new AlreadyAnsweredError(current);
+    }
+    if (current.state === 'closed') throw new StatusError('conflict', `closed: the question was closed (${current.closed?.reason ?? 'no reason'}) and can no longer be answered`);
+    if (current.revision !== input.expectedRevision) throw new StatusError('conflict', 'stale_revision: the question changed; reload it');
+    const at = now.toISOString();
+    const answered: StatusRecord = { ...current, updated_at: at, answer: {
+      submission_id: input.submissionId, ...validAnswer(current, input), answered_at: at, surface: input.surface ?? 'feed',
+      delivery: { state: 'pending', command_id: answerCommandId(statusId, input.submissionId), at },
+    } };
+    writeStatus(answered);
+    return { status: answered, replayed: false };
+  });
+}
+
+/** Record the outcome of one delivery attempt of the accepted answer. */
+export function setAnswerDelivery(statusId: string, submissionId: string, delivery: AnswerDelivery): StatusRecord {
+  const found = findStatus(statusId);
+  if (!found) throw new StatusError('not_found', `status ${statusId} not found`);
+  const cid = found.author.identity_cid;
+  return withSynchronousFileLock(authorLock(cid), () => {
+    const current = readStatus(statusPath(cid, statusId));
+    if (current.answer?.submission_id !== submissionId) throw new StatusError('conflict', 'the answer changed');
+    const updated: StatusRecord = { ...current, answer: { ...current.answer, delivery } };
+    writeStatus(updated);
+    return updated;
   });
 }
 
