@@ -19,8 +19,11 @@ import {
 export interface AnswerDeliveryPort {
   /** The identity CID currently bound to the role's managed session, or undefined when the agent no longer exists. */
   identityCid(role: string): Promise<string | undefined>;
-  /** Admit a prompt with the existing idempotent browser-admission path; returns the admission receipt. */
-  submit(role: string, prompt: { commandId: string; text: string; actor: string }): Promise<{ promptId: string }>;
+  /**
+   * Admit a prompt with the existing idempotent browser-admission path, fenced by the receiving supervisor: it admits
+   * only while its own bound identity is `identityCid`. Returns the admission receipt.
+   */
+  submit(role: string, prompt: { commandId: string; text: string; actor: string; identityCid: string }): Promise<{ promptId: string }>;
 }
 
 /** The fixed prompt the originating agent receives. */
@@ -33,12 +36,15 @@ export function answerPrompt(status: StatusRecord, answer: Pick<StatusAnswer, 's
 function reasonOf(error: unknown): string {
   if (error instanceof FleetError) {
     if (error.code === 'role_not_found') return 'agent removed';
+    if (error.message.includes('identity_mismatch')) return 'agent identity changed';
     return `${error.code}: ${error.message}`.slice(0, 300);
   }
   return error instanceof Error ? error.message.slice(0, 300) : 'delivery failed';
 }
 
 export class StatusAnswerService {
+  /** One delivery attempt per status at a time: a concurrent answer/Try again joins the attempt in flight. */
+  private readonly inFlight = new Map<string, Promise<StatusRecord>>();
   constructor(private readonly port: AnswerDeliveryPort, private readonly now: () => Date = () => new Date()) {}
 
   /** Accept the Owner's answer (first wins), then attempt delivery once. Replaying the same submission delivers nothing new. */
@@ -57,7 +63,15 @@ export class StatusAnswerService {
     return this.deliver(status, actor);
   }
 
-  private async deliver(status: StatusRecord, actor: string): Promise<StatusRecord> {
+  private deliver(status: StatusRecord, actor: string): Promise<StatusRecord> {
+    const running = this.inFlight.get(status.status_id);
+    if (running) return running;
+    const attempt = this.attempt(status, actor).finally(() => this.inFlight.delete(status.status_id));
+    this.inFlight.set(status.status_id, attempt);
+    return attempt;
+  }
+
+  private async attempt(status: StatusRecord, actor: string): Promise<StatusRecord> {
     const answer = status.answer!;
     const commandId = answer.delivery.command_id;
     const at = () => this.now().toISOString();
@@ -69,7 +83,7 @@ export class StatusAnswerService {
     if (cid.toUpperCase() !== status.author.identity_cid)
       return setAnswerDelivery(status.status_id, answer.submission_id, { state: 'not_delivered', command_id: commandId, at: at(), reason: 'agent identity changed' });
     try {
-      const receipt = await this.port.submit(status.author.role, { commandId, text: answerPrompt(status, answer), actor });
+      const receipt = await this.port.submit(status.author.role, { commandId, text: answerPrompt(status, answer), actor, identityCid: status.author.identity_cid });
       return setAnswerDelivery(status.status_id, answer.submission_id, { state: 'delivered', command_id: commandId, at: at(), prompt_id: receipt.promptId });
     } catch (error) {
       return setAnswerDelivery(status.status_id, answer.submission_id, { state: 'not_delivered', command_id: commandId, at: at(), reason: reasonOf(error) });

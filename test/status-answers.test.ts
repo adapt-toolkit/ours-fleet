@@ -6,9 +6,9 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { FleetError } from '../src/application/errors.js';
 import { answerPrompt, StatusAnswerService, type AnswerDeliveryPort } from '../src/statuses/status-answers.js';
 import {
-  AlreadyAnsweredError, answerCommandId, closeStatus, findStatus, publishStatus, recordAnswer, StatusError,
+  AlreadyAnsweredError, answerCommandId, closeStatus, findStatus, publishStatus, recordAnswer, setAnswerDelivery, StatusError,
 } from '../src/statuses/status-store.js';
-import { sessionIdentityCid } from '../src/statuses/status-routes.js';
+import { deliveryPort, sessionIdentityCid } from '../src/statuses/status-routes.js';
 import { buildWebServer } from '../src/web/server.js';
 import { WebAuth } from '../src/web/auth.js';
 import { TrustedDeviceStore } from '../src/web/device-store.js';
@@ -144,6 +144,65 @@ describe('delivery to the originating agent', () => {
   });
 });
 
+describe('races (Critic 2.3 R1/R2)', () => {
+  it('a role rebound to another identity after the CID check never receives the answer: admission is fenced', async () => {
+    const q = choice();
+    const stateDir = join(root, 'agent-rebind');
+    mkdirSync(join(stateDir, '.ours-bridge'), { recursive: true });
+    const bind = (cid: string) => writeFileSync(join(stateDir, '.ours-bridge', 'descriptor.json'), JSON.stringify({ cid }));
+    bind(CID);
+    const admitted: string[] = [];
+    const services = {
+      repository: { get: async () => ({ id: 'dev-1' }), stateDir: () => stateDir },
+      // The session lookup happens after the descriptor check; the role is rebound in that window.
+      session: async () => { bind('F'.repeat(64)); return {
+        describe: async () => ({ features: ['identity_bound_prompts'] }),
+        submitPromptV2: async (prompt: { commandId: string; expectedIdentityCid?: string }) => {
+          // The receiving supervisor's own fence, as RoleControlServer applies it.
+          if (prompt.expectedIdentityCid !== undefined && prompt.expectedIdentityCid !== sessionIdentityCid(stateDir)) throw new FleetError('forbidden', 'identity_mismatch: other identity');
+          admitted.push(prompt.commandId); return { promptId: 'p' };
+        } }; },
+    } as any;
+    const answered = await new StatusAnswerService(deliveryPort(services)).answer(q.status_id, { expectedRevision: 1, submissionId: 'sub-0001', selection: ['yes'] }, 'b');
+    expect(answered.answer!.delivery).toMatchObject({ state: 'not_delivered', reason: 'agent identity changed' });
+    expect(admitted).toEqual([]);
+  });
+
+  it('refuses to deliver through a session that cannot fence identity at admission', async () => {
+    const q = choice();
+    const stateDir = join(root, 'agent-old');
+    mkdirSync(join(stateDir, '.ours-bridge'), { recursive: true });
+    writeFileSync(join(stateDir, '.ours-bridge', 'descriptor.json'), JSON.stringify({ cid: CID }));
+    let submitted = 0;
+    const services = { repository: { get: async () => ({ id: 'dev-1' }), stateDir: () => stateDir },
+      session: async () => ({ describe: async () => ({ features: ['generation_bound_prompts'] }), submitPromptV2: async () => { submitted++; return { promptId: 'p' }; } }) } as any;
+    const answered = await new StatusAnswerService(deliveryPort(services)).answer(q.status_id, { expectedRevision: 1, submissionId: 'sub-0001', selection: ['yes'] }, 'b');
+    expect(answered.answer!.delivery).toMatchObject({ state: 'not_delivered', reason: expect.stringMatching(/cannot verify its identity/) });
+    expect(submitted).toBe(0);
+  });
+
+  it('concurrent answer delivery and Try again from two surfaces admit once; a stale failure never replaces delivered', async () => {
+    const q = choice();
+    // No receipt dedupe in this double: every submit call is a separate admission, so only the service can keep it to one.
+    let release!: () => void;
+    const gate = new Promise<void>(resolve => { release = resolve; });
+    const submits: string[] = [];
+    const port: AnswerDeliveryPort = { identityCid: async () => CID, submit: async (_role, prompt) => { submits.push(prompt.commandId); await gate; return { promptId: `p-${submits.length}` }; } };
+    const service = new StatusAnswerService(port);
+    const answering = service.answer(q.status_id, { expectedRevision: 1, submissionId: 'sub-0001', selection: ['yes'] }, 'feed');
+    await new Promise(resolve => setTimeout(resolve, 20));
+    const retries = [service.retry(q.status_id, 'feed'), service.retry(q.status_id, 'session')];
+    release();
+    const results = await Promise.all([answering, ...retries]);
+    expect(submits).toHaveLength(1);
+    expect(results.map(r => r.answer!.delivery.state)).toEqual(['delivered', 'delivered', 'delivered']);
+    // A late outcome of any earlier attempt cannot downgrade the recorded delivery.
+    const late = setAnswerDelivery(q.status_id, 'sub-0001', { state: 'not_delivered', command_id: results[0].answer!.delivery.command_id, at: new Date().toISOString(), reason: 'late failure' });
+    expect(late.answer!.delivery).toMatchObject({ state: 'delivered', prompt_id: 'p-1' });
+    expect(findStatus(q.status_id)!.answer!.delivery.state).toBe('delivered');
+  });
+});
+
 describe('HTTP routes', () => {
   it('answer and Try again over the real server: authenticated, CSRF-checked, CID-bound delivery, already_answered', async () => {
     const q = choice();
@@ -151,8 +210,10 @@ describe('HTTP routes', () => {
     mkdirSync(join(stateDir, '.ours-bridge'), { recursive: true });
     writeFileSync(join(stateDir, '.ours-bridge', 'descriptor.json'), JSON.stringify({ cid: CID }));
     const admitted: Array<{ commandId: string; text: string }> = [];
-    const control = { offline: true, submitPromptV2: async (prompt: { commandId: string; text: string }) => {
+    const control = { offline: true, describe: async () => ({ features: ['identity_bound_prompts'] }),
+      submitPromptV2: async (prompt: { commandId: string; text: string; expectedIdentityCid?: string }) => {
       if (control.offline) throw new FleetError('offline', 'stopped');
+      if (prompt.expectedIdentityCid !== undefined && prompt.expectedIdentityCid !== sessionIdentityCid(stateDir)) throw new FleetError('forbidden', 'identity_mismatch: other identity');
       if (!admitted.some(p => p.commandId === prompt.commandId)) admitted.push({ commandId: prompt.commandId, text: prompt.text });
       return { promptId: `prompt-${admitted.length}` };
     } };

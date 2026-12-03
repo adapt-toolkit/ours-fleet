@@ -378,6 +378,8 @@ export function setAnswerDelivery(statusId: string, submissionId: string, delive
   return withSynchronousFileLock(authorLock(cid), () => {
     const current = readStatus(statusPath(cid, statusId));
     if (current.answer?.submission_id !== submissionId) throw new StatusError('conflict', 'the answer changed');
+    // Delivered is terminal: a stale outcome of an overlapping attempt never replaces the recorded receipt.
+    if (current.answer.delivery.state === 'delivered') return current;
     const updated: StatusRecord = { ...current, answer: { ...current.answer, delivery } };
     writeStatus(updated);
     return updated;

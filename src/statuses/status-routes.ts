@@ -28,7 +28,11 @@ export function deliveryPort(services: Pick<WebServices, 'repository' | 'session
     async submit(roleId, prompt) {
       const control = await services.session(roleId);
       if (!control.submitPromptV2) throw new FleetError('capability_unavailable', 'this agent session cannot receive answers');
-      return control.submitPromptV2({ commandId: prompt.commandId, text: prompt.text, actorBrowserSession: prompt.actor, source: 'owner_admin_console' });
+      // Never admit without the receiving supervisor's identity fence (managed sessions only).
+      if (!(await control.describe()).features.includes('identity_bound_prompts'))
+        throw new FleetError('capability_unavailable', 'this agent session cannot verify its identity at admission');
+      return control.submitPromptV2({ commandId: prompt.commandId, text: prompt.text, actorBrowserSession: prompt.actor,
+        expectedIdentityCid: prompt.identityCid, source: 'owner_admin_console' });
     },
   };
 }
