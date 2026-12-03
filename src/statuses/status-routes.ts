@@ -70,11 +70,14 @@ export function registerStatusAnswerRoutes(app: FastifyInstance, services: WebSe
 
   app.get<{ Querystring: Record<string, string | undefined> }>('/api/v1/statuses', async request => {
     auth.authenticate(request);
-    const { scope, agent, task, after, limit } = request.query;
-    const extra = Object.keys(request.query).filter(key => !['scope', 'agent', 'task', 'after', 'limit'].includes(key));
+    const { scope, agent, task, after, limit, filter } = request.query;
+    const extra = Object.keys(request.query).filter(key => !['scope', 'agent', 'task', 'after', 'limit', 'filter'].includes(key));
     if (extra.length) throw new FleetError('invalid_request', `unexpected query ${extra[0]}`);
+    // `filter=eligible`: only unseen statuses and open questions or requests, counted and paged as their own set.
+    if (filter !== undefined && filter !== 'eligible') throw new FleetError('invalid_request', 'filter must be eligible');
     try {
-      return listFeed(feedScope({ scope, agent, task }), { ...(after === undefined ? {} : { after }), ...(limit === undefined ? {} : { limit: Number(limit) }) });
+      return listFeed(feedScope({ scope, agent, task }), { ...(after === undefined ? {} : { after }), ...(limit === undefined ? {} : { limit: Number(limit) }),
+        ...(filter === 'eligible' ? { eligible: true } : {}) });
     } catch (error) { throw statusFleetError(error); }
   });
 

@@ -119,8 +119,9 @@ export class AlreadyAnsweredError extends StatusError {
   constructor(readonly status: StatusRecord) { super('conflict', 'already_answered: this question already has an accepted answer'); }
 }
 /**
- * One push event (`send`, one per publication or material revision) or the end of a pending question's notification
- * (`resolve`: answered, closed or superseded). Owner answers, seen changes and closes never push.
+ * One push event (`send`, one per publication or material revision) or the end of a status's notification
+ * (`resolve`: a question answered, closed or superseded; an update or alert seen). Owner answers, seen changes and
+ * closes never push.
  */
 export type StatusNotificationEvent =
   | { op: 'send'; eventId: string; delivery: 'inbox' | 'until-resolved' }
@@ -130,6 +131,11 @@ const sendEvent = (status: Pick<StatusRecord, 'status_id' | 'revision' | 'kind'>
 /** Ending an unanswered open question resolves its pending notification. */
 const resolveEvents = (status: StatusRecord): StatusNotificationEvent[] =>
   status.kind === 'question' && status.state === 'active' && !status.answer ? [{ op: 'resolve', eventId: `status:${status.status_id}:${status.revision}` }] : [];
+/** Every revision up to `revision` may have pushed (one row each); a revision that never did is "event not found". */
+const seenEvents = (status: StatusRecord, revision: number): StatusNotificationEvent[] =>
+  status.kind === 'question' || status.kind === 'permission' ? []
+    : Array.from({ length: revision - (status.seen_revision ?? 0) }, (_, index) =>
+      ({ op: 'resolve', eventId: `status:${status.status_id}:${(status.seen_revision ?? 0) + index + 1}` }));
 const withEvents = (status: StatusRecord, events: StatusNotificationEvent[]): StatusRecord =>
   events.length ? { ...status, notification_events: [...(status.notification_events ?? []), ...events] } : status;
 
@@ -487,7 +493,10 @@ export function markStatusSeen(statusId: string, revision: number): { status: St
     const current = readStatus(statusPath(cid, statusId));
     if (statusAwaitsOwner(current) || revision !== current.revision || (current.seen_revision ?? 0) >= revision)
       return { status: current, seen: statusSeen(current), changed: false };
-    const updated: StatusRecord = { ...current, seen_revision: revision };
+    // Seeing an update or alert in the feed or its session reads its notification too (the service's own row for
+    // this status, by its event ID), so the Notifications screen and unread totals follow. Questions and requests are
+    // resolved by their answer or decision instead.
+    const updated: StatusRecord = withEvents({ ...current, seen_revision: revision }, seenEvents(current, revision));
     writeStatus(updated);
     return { status: updated, seen: statusSeen(updated), changed: true };
   });

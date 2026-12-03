@@ -11,7 +11,7 @@
  */
 import { createHash } from 'node:crypto';
 
-import { acknowledgeTaskProgress, acknowledgeTaskReview, TaskStateError } from '../rooms-tasks/task-state.js';
+import { acknowledgeTaskProgress, acknowledgeTaskReview, getTask, TaskStateError } from '../rooms-tasks/task-state.js';
 import { allTaskContributions, type ContributionItem } from '../rooms-tasks/task-contributions.js';
 import { canonicalCid, listAllStatuses, markStatusSeen, statusAwaitsOwner, statusSeen, StatusError, type StatusRecord } from './status-store.js';
 
@@ -63,8 +63,21 @@ export function feedScope(query: { scope?: unknown; agent?: unknown; task?: unkn
   throw new StatusError('invalid_request', 'scope must be global, agent or mission');
 }
 
-const inScope = (scope: FeedScope) => (item: FeedItem) =>
-  scope.kind === 'global' || (scope.kind === 'agent' ? item.author?.identity_cid === scope.identityCid : item.task_id === scope.taskId);
+/**
+ * Which items a scope holds. A mission holds every status bound to it plus the statuses its current members published
+ * outside any mission (for example a permanent member's permission request), never their other missions' statuses.
+ */
+function inScope(scope: FeedScope): (item: FeedItem) => boolean {
+  if (scope.kind === 'global') return () => true;
+  if (scope.kind === 'agent') return item => item.author?.identity_cid === scope.identityCid;
+  const members = missionMembers(scope.taskId);
+  return item => item.task_id === scope.taskId
+    || (item.task_id === undefined && !item.projected && !!item.author?.identity_cid && members.has(item.author.identity_cid));
+}
+function missionMembers(taskId: string): Set<string> {
+  try { return new Set((getTask(taskId).member_roles ?? []).flatMap(member => member.identity_cid ? [member.identity_cid.toUpperCase()] : [])); }
+  catch { return new Set(); }
+}
 
 /** A mission Progress entry or To Review package as a projected status; its ID and revision follow the task record. */
 export function projectedItem(item: ContributionItem): FeedItem {
@@ -114,8 +127,15 @@ export function feedItem(status: StatusRecord): FeedItem {
   };
 }
 
-/** One chronological page; `after` continues after a returned status ID. Totals cover the whole scope. */
-export function listFeed(scope: FeedScope, options: { after?: string; limit?: number } = {}): {
+/**
+ * One chronological page; `after` continues after a returned status ID. Totals cover the whole scope.
+ *
+ * `eligible` lists only what still needs the Owner: unseen informational statuses and open questions or pending
+ * requests (both stay unseen until resolved). Totals, `opens_at` and pages then cover that set, so a feed opens at its
+ * first item and counts it, never the history already read. `after` stays a position in the whole scope: a status that
+ * became seen (and left the eligible set) still continues the listing after it.
+ */
+export function listFeed(scope: FeedScope, options: { after?: string; limit?: number; eligible?: boolean } = {}): {
   items: FeedItem[]; next_after: string | null; total: number; unseen: number; open_questions: string[]; opens_at: string | null; caught_up: boolean;
   /** Task records that could not be read: their Progress / To Review items are missing, so the feed is incomplete. */
   unavailable_tasks: number;
@@ -124,22 +144,28 @@ export function listFeed(scope: FeedScope, options: { after?: string; limit?: nu
    * signals a change to an item further back (for example its answer delivery), and a client reloads what it shows.
    */
   scope_version: string;
+  /** Present when the listing holds only the eligible set. */
+  eligible?: true;
 } {
   const limit = options.limit ?? 100;
   if (!Number.isSafeInteger(limit) || limit < 1 || limit > FEED_PAGE_MAX) throw new StatusError('invalid_request', `limit must be 1-${FEED_PAGE_MAX}`);
   // One chronological sequence of native statuses and projected mission items.
   const projected = allTaskContributions();
-  const all = [...listAllStatuses().map(feedItem), ...projected.items.map(projectedItem)].filter(inScope(scope))
+  const scoped = [...listAllStatuses().map(feedItem), ...projected.items.map(projectedItem)].filter(inScope(scope))
     .sort((a, b) => a.created_at.localeCompare(b.created_at) || a.status_id.localeCompare(b.status_id));
-  let start = 0;
+  let from = 0;
   if (options.after !== undefined) {
-    start = all.findIndex(item => item.status_id === options.after) + 1;
-    if (!start) throw new StatusError('invalid_request', 'after must be a status ID in this scope');
+    from = scoped.findIndex(item => item.status_id === options.after) + 1;
+    if (!from) throw new StatusError('invalid_request', 'after must be a status ID in this scope');
   }
-  const page = all.slice(start, start + limit);
+  const listed = scoped.map((item, position) => ({ item, position })).filter(({ item }) => !options.eligible || !item.seen);
+  const all = listed.map(({ item }) => item);
+  // The first listed item at or after the position following `after` in the whole scope.
+  const start = listed.findIndex(({ position }) => position >= from);
+  const page = start < 0 ? [] : all.slice(start, start + limit);
   const unseen = all.filter(item => !item.seen);
   return {
-    items: page, next_after: start + page.length < all.length ? page.at(-1)!.status_id : null,
+    items: page, next_after: start >= 0 && start + page.length < all.length ? page.at(-1)!.status_id : null,
     total: all.length, unseen: unseen.length,
     open_questions: all.filter(item => item.awaits_owner).map(item => item.status_id),
     opens_at: unseen[0]?.status_id ?? all.at(-1)?.status_id ?? null,
@@ -147,5 +173,6 @@ export function listFeed(scope: FeedScope, options: { after?: string; limit?: nu
     caught_up: unseen.length === 0 && projected.unavailable === 0,
     unavailable_tasks: projected.unavailable,
     scope_version: createHash('sha256').update(JSON.stringify(all)).digest('hex').slice(0, 32),
+    ...(options.eligible ? { eligible: true as const } : {}),
   };
 }
