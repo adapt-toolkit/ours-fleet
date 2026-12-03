@@ -5,7 +5,7 @@ import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 
 import { statusRequest } from '../src/notifications/status-producer.js';
-import type { ConversationEventV1 } from '../src/session/conversation-types.js';
+import { ConversationEventStore } from '../src/session/conversation-store.js';
 import { listFeed } from '../src/statuses/status-feed.js';
 import { statusLedgerEntries } from '../src/statuses/status-ledger.js';
 import { SESSION_ENDED_REASON, startPermissionProjection } from '../src/statuses/permission-projection.js';
@@ -76,75 +76,120 @@ describe('permission statuses', () => {
   });
 });
 
-/** A session double with the adapters' conversation contract. */
-function session(generation: string, history: ConversationEventV1[] = []) {
-  const listeners = new Set<(event: ConversationEventV1) => void>();
-  let seq = history.length;
+/** A role: its real conversation ledger, and a session double over it for one generation (one runner start). */
+function role() {
+  const stateDir = join(root, 'role');
+  const store = new ConversationEventStore(join(stateDir, '.conversation'), { roleId: 'dev-1' });
+  const runs: Array<{ stop(): void }> = [];
   return {
-    conversationSnapshot: () => ({ sessionGeneration: generation }) as any,
-    conversationPage: () => ({ events: history, hasMore: false, snapshot: {} as any }),
-    subscribeConversation: (listener: (event: ConversationEventV1) => void) => { listeners.add(listener); return () => listeners.delete(listener); },
-    emit(event: Partial<ConversationEventV1>) {
-      const full = { schemaVersion: 1, roleId: 'dev-1', eventId: `e${++seq}`, seq, at: new Date().toISOString(), sessionGeneration: generation, ...event } as ConversationEventV1;
-      for (const listener of listeners) listener(full);
+    stateDir, store,
+    start(generation: string, binding: () => typeof author | undefined = () => author) {
+      const projection = startPermissionProjection({
+        conversationSnapshot: () => ({ sessionGeneration: generation }) as any,
+        subscribeConversation: listener => store.subscribe(listener),
+      }, { stateDir, binding }, line => logs.push(line));
+      runs.push(projection);
+      return projection;
     },
-    listeners,
+    append(generation: string, event: Record<string, unknown>) {
+      return store.append({ sessionGeneration: generation, source: 'agent', ...event } as any);
+    },
+    close() { for (const run of runs) run.stop(); store.close(); },
   };
 }
-const requested = (permissionId: string, generation: string, title = 'Run tests'): Partial<ConversationEventV1> =>
-  ({ kind: 'permission.requested', permissionId, toolCallId: 'tool-1', sessionGeneration: generation, payload: { title, options } as any });
+let logs: string[] = [];
+const requestedEvent = (permissionId: string, title = 'Run tests') =>
+  ({ kind: 'permission.requested', permissionId, toolCallId: 'tool-1', payload: { title, options } });
+const resolvedEvent = (permissionId: string, payload: Record<string, unknown>) => ({ kind: 'permission.resolved', permissionId, payload });
 
 describe('permission projection in the runner', () => {
-  it('records live-generation requests with the mission bound when they arrive, and ends them with the native resolution', () => {
-    const generation = randomUUID(), fake = session(generation);
-    let binding: typeof author = author;
-    const projection = startPermissionProjection(fake, () => binding, () => {});
+  beforeEach(() => { logs = []; });
+
+  it('records live requests with the generation\'s author and mission, keeps the full native title, and ends them with the native resolution', () => {
+    const r = role(), generation = randomUUID();
+    let binding = author;
+    r.start(generation, () => binding);
     try {
-      const first = randomUUID();
-      fake.emit(requested(first, generation));
+      const first = randomUUID(), title = 'npm run build && ' + 'x'.repeat(240);
+      r.append(generation, requestedEvent(first, title));
       binding = { ...author, taskId: 'task_later' };
       const id = permissionStatusId(CID, generation, first);
-      expect(findStatus(id)).toMatchObject({ task_id: 'task_T', state: 'active' });
-      // Another generation's record (replayed history) changes nothing.
-      fake.emit(requested(randomUUID(), randomUUID()));
-      expect(pendingStatusNotifications()).toHaveLength(1);
-      fake.emit({ kind: 'permission.resolved', permissionId: first, payload: { decision: 'denied', decisionSource: 'manual', optionId: 'reject_once' } as any });
-      expect(findStatus(id)).toMatchObject({ state: 'closed', task_id: 'task_T', permission: { resolution: { decision: 'denied', option_id: 'reject_once' } } });
-    } finally { projection.stop(); }
-    expect(fake.listeners.size).toBe(0);
+      expect(findStatus(id)).toMatchObject({ title, task_id: 'task_T', state: 'active' });
+      r.append(generation, resolvedEvent(first, { decision: 'denied', decisionSource: 'manual', optionId: 'reject_once' }));
+      expect(findStatus(id)).toMatchObject({ state: 'closed', task_id: 'task_T', permission: { resolution: { decision: 'denied', decision_source: 'manual', option_id: 'reject_once' } } });
+    } finally { r.close(); }
   });
 
-  it('a watcher restart in the live generation keeps its pending request answerable; a new generation ends the old one', () => {
-    const generation = randomUUID(), pending = randomUUID();
-    const history = [{ schemaVersion: 1, roleId: 'dev-1', eventId: 'e1', seq: 1, at: '2026-12-03T10:00:00.000Z', ...requested(pending, generation) } as ConversationEventV1];
-    // A request written before the projection subscribed is recorded from the conversation.
-    startPermissionProjection(session(generation, history), () => author, () => {}).stop();
-    const id = permissionStatusId(CID, generation, pending);
-    expect(findStatus(id)).toMatchObject({ state: 'active' });
-    // Restarting the projection inside the same generation (reconnect, replay) never ends it.
-    startPermissionProjection(session(generation, history), () => author, () => {}).stop();
-    expect(findStatus(id)).toMatchObject({ state: 'active' });
-    // A runner restart is a new session generation: the old request ended with its process.
-    startPermissionProjection(session(randomUUID()), () => author, () => {}).stop();
-    expect(findStatus(id)).toMatchObject({ state: 'closed', closed: { reason: SESSION_ENDED_REASON },
-      permission: { resolution: { decision: 'cancelled', decision_source: 'automatic' } } });
-    expect(findStatus(id)!.notification_events!.map(event => event.op)).toEqual(['send', 'resolve']);
+  it('a restart inside the live generation keeps a pending request answerable; a new generation ends a request nobody resolved', () => {
+    const r = role(), generation = randomUUID(), pending = randomUUID();
+    try {
+      r.start(generation);
+      r.append(generation, requestedEvent(pending));
+      const id = permissionStatusId(CID, generation, pending);
+      r.start(generation).stop();
+      expect(findStatus(id)).toMatchObject({ state: 'active' });
+      r.start(randomUUID());
+      expect(findStatus(id)).toMatchObject({ state: 'closed', closed: { reason: SESSION_ENDED_REASON },
+        permission: { resolution: { decision: 'cancelled', decision_source: 'automatic' } } });
+      expect(findStatus(id)!.notification_events!.map(event => event.op)).toEqual(['send', 'resolve']);
+    } finally { r.close(); }
   });
 
-  it('a store failure never throws into the session; the change is retried, in order, with the next permission record', () => {
-    const generation = randomUUID(), fake = session(generation), logs: string[] = [];
-    const projection = startPermissionProjection(fake, () => author, line => logs.push(line));
+  it('R2a: a native resolution recorded before the restart is applied as recorded, never replaced by a synthetic ending', () => {
+    const r = role(), generation = randomUUID(), permissionId = randomUUID();
+    try {
+      r.start(generation).stop();
+      r.append(generation, requestedEvent(permissionId));
+      // The projection of the request happened; the resolution was recorded natively but its projection was missed.
+      recordPermissionRequest(author, { sessionGeneration: generation, permissionId, options, requestedAt: '2026-12-03T10:00:00.000Z' });
+      r.append(generation, resolvedEvent(permissionId, { decision: 'allowed', decisionSource: 'manual', optionId: 'allow_once', reason: 'answered in the session' }));
+      r.start(randomUUID());
+      expect(findStatus(permissionStatusId(CID, generation, permissionId))).toMatchObject({ state: 'closed',
+        permission: { resolution: { decision: 'allowed', decision_source: 'manual', option_id: 'allow_once', reason: 'answered in the session' } } });
+    } finally { r.close(); }
+  });
+
+  it('R2b: a pending request recorded under the role\'s earlier identity is ended when the role restarts with a new identity', () => {
+    const r = role(), generation = randomUUID(), permissionId = randomUUID(), NEW = 'B'.repeat(64);
+    try {
+      r.start(generation);
+      r.append(generation, requestedEvent(permissionId));
+      const old = permissionStatusId(CID, generation, permissionId);
+      expect(findStatus(old)).toMatchObject({ state: 'active', author: { identity_cid: CID } });
+      r.start(randomUUID(), () => ({ ...author, identityCid: NEW }));
+      expect(findStatus(old)).toMatchObject({ state: 'closed', author: { identity_cid: CID }, closed: { reason: SESSION_ENDED_REASON } });
+    } finally { r.close(); }
+  });
+
+  it('R3: a request whose projection failed is reconstructed at the next start from the ledger, with its original author and mission', () => {
+    const r = role(), generation = randomUUID(), permissionId = randomUUID();
     const blocker = join(statusesDir(), CID);
     try {
+      r.start(generation);
       mkdirSync(statusesDir(), { recursive: true });
       writeFileSync(blocker, 'not a directory');
-      const first = randomUUID(), id = permissionStatusId(CID, generation, first);
-      expect(() => fake.emit(requested(first, generation))).not.toThrow();
-      expect(logs).toEqual([expect.stringContaining('permission status not recorded yet')]);
+      expect(() => r.append(generation, requestedEvent(permissionId))).not.toThrow();
+      expect(logs.some(line => line.includes('permission status not recorded yet'))).toBe(true);
+      expect(findStatus(permissionStatusId(CID, generation, permissionId))).toBeUndefined();
       rmSync(blocker);
-      fake.emit({ kind: 'permission.resolved', permissionId: first, payload: { decision: 'allowed', decisionSource: 'manual', optionId: 'allow_once' } as any });
-      expect(findStatus(id)).toMatchObject({ state: 'closed', permission: { resolution: { decision: 'allowed' } } });
-      expect(findStatus(id)!.notification_events!.map(event => event.op)).toEqual(['send', 'resolve']);
-    } finally { projection.stop(); }
+      // The runner restarts (new generation, now bound to another mission) before any other record arrives.
+      r.start(randomUUID(), () => ({ ...author, taskId: 'task_next' }));
+      expect(findStatus(permissionStatusId(CID, generation, permissionId))).toMatchObject({
+        task_id: 'task_T', author: { identity_cid: CID }, state: 'closed', closed: { reason: SESSION_ENDED_REASON } });
+    } finally { r.close(); }
+  });
+
+  it('a live store failure is retried with the next conversation record of any kind, in order', () => {
+    const r = role(), generation = randomUUID(), permissionId = randomUUID();
+    const blocker = join(statusesDir(), CID);
+    try {
+      r.start(generation);
+      mkdirSync(statusesDir(), { recursive: true });
+      writeFileSync(blocker, 'not a directory');
+      r.append(generation, requestedEvent(permissionId));
+      rmSync(blocker);
+      r.append(generation, { kind: 'message.chunk', payload: { messageId: 'm1', content: { type: 'text', text: 'working', bytes: 7 } } });
+      expect(findStatus(permissionStatusId(CID, generation, permissionId))).toMatchObject({ state: 'active', task_id: 'task_T' });
+    } finally { r.close(); }
   });
 });

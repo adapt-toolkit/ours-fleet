@@ -571,7 +571,8 @@ export function recordPermissionRequest(binding: StatusAuthorBinding, input: Per
   return withSynchronousFileLock(authorLock(cid), () => {
     const path = statusPath(cid, id);
     if (existsSync(path)) return readStatus(path);
-    const title = [...(input.title?.trim() || 'Permission request')].slice(0, 120).join('');
+    // The harness's own title, exactly as supplied (a Codex title can be the whole command); only push previews clip.
+    const title = input.title?.trim() ? input.title : 'Permission request';
     const record: StatusRecord = {
       version: 1, status_id: id, source: 'fleet', kind: 'permission',
       author: { identity_cid: cid, role: binding.role, ...(binding.displayName ? { display_name: binding.displayName } : {}) },
@@ -613,8 +614,3 @@ export function recordPermissionResolution(identityCid: string, input: Permissio
   });
 }
 
-/** This author's permission requests still pending in a session generation other than `liveGeneration`. */
-export function pendingPermissionsOutside(identityCid: string, liveGeneration: string): StatusRecord[] {
-  return listAuthorStatuses(identityCid).filter(status => status.kind === 'permission' && status.state === 'active'
-    && status.permission?.session_generation !== liveGeneration);
-}

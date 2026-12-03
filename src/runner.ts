@@ -910,12 +910,12 @@ export async function runOnce(
       }
     });
     // Pending harness permission requests appear in the feed and push until the harness resolves them.
-    const permissions = startPermissionProjection(agentSession, () => {
+    const permissions = startPermissionProjection(agentSession, { stateDir: dir, binding: () => {
       const cid = sessionIdentityCid(dir);
       if (!cid) return undefined;
       const task = taskToolBinding(role, dir, cid);
       return { identityCid: cid, role: role.name, ...(role.identity ? { displayName: role.identity } : {}), ...(task ? { taskId: task.taskId } : {}) };
-    }, line => deps.log(`[${name}] ${line}`));
+    } }, line => deps.log(`[${name}] ${line}`));
     unsubscribeRecovery = () => { unsubscribeFailure(); unsubscribeStartup?.(); unsubscribeTelemetry?.(); unsubscribeContinuity?.(); permissions.stop(); };
     if (role.owner_channel) {
       try {
