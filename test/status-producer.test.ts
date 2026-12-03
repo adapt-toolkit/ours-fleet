@@ -18,12 +18,15 @@ beforeEach(() => { previous = process.env.OURS_FLEET_HOME; root = mkdtempSync(jo
 afterEach(() => { if (previous === undefined) delete process.env.OURS_FLEET_HOME; else process.env.OURS_FLEET_HOME = previous; rmSync(root, { recursive: true, force: true }); });
 
 describe('committed status notification events', () => {
-  it('one push per publication; resolve when a question is answered, closed or superseded; nothing for seen or other closes', () => {
+  it('one push per publication; resolve when a question is answered, closed or superseded, or an update is seen; nothing for other closes', () => {
     const update = publishStatus(agent, { kind: 'update', title: 'Build finished', body: '' }).status;
     expect(events(update.status_id)).toEqual([{ op: 'send', eventId: `status:${update.status_id}:1`, delivery: 'inbox' }]);
     markStatusSeen(update.status_id, 1);
+    // Seen in the feed or its session: its notification row is read too (once).
+    markStatusSeen(update.status_id, 1);
     closeStatus(agent, update.status_id, 'done');
-    expect(events(update.status_id)).toHaveLength(1);
+    expect(events(update.status_id)).toEqual([{ op: 'send', eventId: `status:${update.status_id}:1`, delivery: 'inbox' },
+      { op: 'resolve', eventId: `status:${update.status_id}:1` }]);
 
     const answered = publishStatus(agent, question()).status;
     expect(events(answered.status_id)).toEqual([{ op: 'send', eventId: `status:${answered.status_id}:1`, delivery: 'until-resolved' }]);
