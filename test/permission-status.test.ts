@@ -1,14 +1,14 @@
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { randomUUID } from 'node:crypto';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { statusRequest } from '../src/notifications/status-producer.js';
 import { ConversationEventStore } from '../src/session/conversation-store.js';
 import { listFeed } from '../src/statuses/status-feed.js';
 import { statusLedgerEntries } from '../src/statuses/status-ledger.js';
-import { SESSION_ENDED_REASON, startPermissionProjection } from '../src/statuses/permission-projection.js';
+import { readBindings, SESSION_ENDED_REASON, startPermissionProjection } from '../src/statuses/permission-projection.js';
 import {
   closeStatus, deleteTaskStatuses, findStatus, markStatusSeen, pendingStatusNotifications, permissionStatusId, recordAnswer,
   recordPermissionRequest, recordPermissionResolution, statusAwaitsOwner, statusesDir, statusSeen, StatusError,
@@ -77,17 +77,17 @@ describe('permission statuses', () => {
 });
 
 /** A role: its real conversation ledger, and a session double over it for one generation (one runner start). */
-function role() {
+function role(storeOptions: { segmentBytes?: number } = {}) {
   const stateDir = join(root, 'role');
-  const store = new ConversationEventStore(join(stateDir, '.conversation'), { roleId: 'dev-1' });
+  const store = new ConversationEventStore(join(stateDir, '.conversation'), { roleId: 'dev-1', ...storeOptions });
   const runs: Array<{ stop(): void }> = [];
   return {
     stateDir, store,
-    start(generation: string, binding: () => typeof author | undefined = () => author) {
+    start(generation: string, binding: () => typeof author | undefined = () => author, observe = false) {
       const projection = startPermissionProjection({
         conversationSnapshot: () => ({ sessionGeneration: generation }) as any,
         subscribeConversation: listener => store.subscribe(listener),
-      }, { stateDir, binding }, line => logs.push(line));
+      }, { stateDir, binding, observe }, line => logs.push(line));
       runs.push(projection);
       return projection;
     },
@@ -192,4 +192,73 @@ describe('permission projection in the runner', () => {
       expect(findStatus(permissionStatusId(CID, generation, permissionId))).toMatchObject({ state: 'active', task_id: 'task_T' });
     } finally { r.close(); }
   });
+
+  it('provenance is never aged out while a request still needs it: 70 later generations, then storage recovers', () => {
+    const r = role(), generation = randomUUID(), permissionId = randomUUID();
+    const blocker = join(statusesDir(), CID);
+    try {
+      mkdirSync(statusesDir(), { recursive: true });
+      writeFileSync(blocker, 'not a directory');
+      r.start(generation);
+      r.append(generation, requestedEvent(permissionId));
+      for (let i = 0; i < 70; i++) r.start(randomUUID(), () => ({ ...author, taskId: `task_${i}` })).stop();
+      expect(Object.keys(readBindings(r.stateDir))).toContain(generation);
+      rmSync(blocker);
+      r.start(randomUUID(), () => ({ ...author, taskId: 'task_now' }));
+      expect(findStatus(permissionStatusId(CID, generation, permissionId))).toMatchObject({ task_id: 'task_T', state: 'closed', closed: { reason: SESSION_ENDED_REASON } });
+      // Once nothing needs them, earlier generations' bindings are dropped; the live one stays.
+      expect(Object.keys(readBindings(r.stateDir))).toHaveLength(1);
+    } finally { r.close(); }
+  });
+
+  it('an unreadable part of the history never yields a synthetic ending; the recorded resolution wins once readable', () => {
+    const r = role({ segmentBytes: 1 }), generation = randomUUID(), permissionId = randomUUID();
+    try {
+      r.start(generation).stop();
+      r.append(generation, requestedEvent(permissionId));
+      r.append(generation, resolvedEvent(permissionId, { decision: 'allowed', decisionSource: 'manual', optionId: 'allow_once' }));
+      // The request was projected; the resolution's projection was missed, and its segment cannot be read now.
+      recordPermissionRequest(author, { sessionGeneration: generation, permissionId, options, requestedAt: '2026-12-03T10:00:00.000Z' });
+      const segments = readdirSync(join(r.stateDir, '.conversation')).filter(name => name.endsWith('.jsonl')).sort();
+      const resolution = segments.map(name => join(r.stateDir, '.conversation', name)).find(path => readFileSync(path, 'utf8').includes('permission.resolved'))!;
+      const text = readFileSync(resolution, 'utf8');
+      writeFileSync(resolution, '{ torn' + '\n' + text);
+      const id = permissionStatusId(CID, generation, permissionId);
+      expect(r.start(randomUUID()).reconcile()).toBe(false);
+      expect(findStatus(id)).toMatchObject({ state: 'active' });
+      expect(logs.some(line => line.includes('unreadable record'))).toBe(true);
+      writeFileSync(resolution, text);
+      r.start(randomUUID());
+      expect(findStatus(id)).toMatchObject({ state: 'closed', permission: { resolution: { decision: 'allowed', decision_source: 'manual', option_id: 'allow_once' } } });
+    } finally { r.close(); }
+  });
+
+  it('unreadable bindings are reported, never treated as empty or overwritten', () => {
+    const r = role(), generation = randomUUID(), permissionId = randomUUID();
+    try {
+      r.start(generation).stop();
+      r.append(generation, requestedEvent(permissionId));
+      const file = join(r.stateDir, '.permission-bindings.json');
+      writeFileSync(file, '{ corrupt');
+      expect(r.start(randomUUID()).reconcile()).toBe(false);
+      expect(readFileSync(file, 'utf8')).toBe('{ corrupt');
+      expect(findStatus(permissionStatusId(CID, generation, permissionId))).toBeUndefined();
+    } finally { r.close(); }
+  });
+
+  it('a live request whose projection failed reaches the feed when storage is usable again, with no other record or restart', async () => {
+    const r = role(), generation = randomUUID(), permissionId = randomUUID();
+    const blocker = join(statusesDir(), CID);
+    try {
+      mkdirSync(statusesDir(), { recursive: true });
+      writeFileSync(blocker, 'not a directory');
+      r.start(generation, () => author, true);
+      r.append(generation, requestedEvent(permissionId));
+      const id = permissionStatusId(CID, generation, permissionId);
+      expect(findStatus(id)).toBeUndefined();
+      rmSync(blocker);
+      await vi.waitFor(() => expect(findStatus(id)).toMatchObject({ state: 'active', task_id: 'task_T' }), { timeout: 8000, interval: 50 });
+    } finally { r.close(); }
+  });
 });
+
