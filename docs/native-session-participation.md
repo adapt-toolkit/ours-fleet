@@ -144,6 +144,12 @@ Install it once from the local packaged marketplace:
 claude plugin install ours-fleet-native --marketplace /absolute/path/to/fleet/contrib --scope user
 ```
 
+The marketplace is named `ours-fleet`. Claude Code records it by directory, so
+after Fleet moves to a new directory, remove the old registration first with
+`claude plugin marketplace remove ours-fleet`; the Ours installer does this for
+its own install directories. Releases before 2.4.4 named it
+`ours-fleet-experiment`; remove that registration the same way.
+
 Then start ordinary `claude`, without launch flags. Existing Claude sessions
 must reload the plugin or be restarted/resumed; the old mail-wake hook alone
 cannot provide shared Human input. The plugin submits through `prompt.submit`,
