@@ -60,7 +60,8 @@ import type { OfferedModels } from '../subscriptions/cli.js';
 import type { SubscriptionService } from '../subscriptions/service.js';
 
 import type { LayoutBindingGrants } from '../rooms-tasks/layout-binding-grants.js';
-import { registerStatusAnswerRoutes } from '../statuses/status-routes.js';
+import { registerStatusAnswerRoutes, statusFleetError } from '../statuses/status-routes.js';
+import { feedScope, listFeed } from '../statuses/status-feed.js';
 
 const ONBOARDING_WORK = ['coordination', 'development', 'review'] as const;
 
@@ -510,6 +511,11 @@ export async function buildWebServer(
       case 'roles': return {roles: await services.query.list(descriptor.includeTemporary ?? false, true)};
       case 'tasks': return projectTasks({state:descriptor.state,list:descriptor.list,groupByList:String(descriptor.groupByList??false),includeDeleting:String(descriptor.includeDeleting??false)});
       case 'task-lists': return {lists:requireTaskRooms().listTaskLists()};
+      // The first feed page of one scope; every committed status, Progress or review change re-projects it.
+      case 'statuses': try {
+        const scope=descriptor.scope??'global';
+        return listFeed(feedScope({scope,...(scope==='agent'?{agent:descriptor.entityId}:scope==='mission'?{task:descriptor.entityId}:{})}));
+      } catch(error){throw statusFleetError(error);}
       case 'configuration':
         if(!services.configuration)throw new FleetError('capability_unavailable','fleet configuration editing is unavailable');
         return {...services.configuration.read(descriptor.includeDefinitions??false), provenance:services.presetProvenance?.read() ?? null};

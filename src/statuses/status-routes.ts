@@ -1,22 +1,16 @@
 import { createHmac } from 'node:crypto';
-import { readFileSync } from 'node:fs';
-import { join } from 'node:path';
 import type { FastifyInstance } from 'fastify';
 
 import { FleetError } from '../application/errors.js';
 import type { WebAuth } from '../web/auth.js';
 import type { WebServices } from '../web/server.js';
+import { sessionIdentityCid } from './status-ledger.js';
+export { sessionIdentityCid };
 import { StatusAnswerService, type AnswerDeliveryPort } from './status-answers.js';
 import { AlreadyAnsweredError, findStatus, markStatusSeen, statusAwaitsOwner, statusSeen, StatusError, type StatusRecord } from './status-store.js';
 import { feedScope, listFeed, markFeedItemSeen } from './status-feed.js';
 
 /** The managed runtime CID its supervisor recorded for the agent's bridge; undefined when the agent is gone. */
-export function sessionIdentityCid(stateDir: string): string | undefined {
-  try {
-    const cid = (JSON.parse(readFileSync(join(stateDir, '.ours-bridge', 'descriptor.json'), 'utf8')) as { cid?: unknown }).cid;
-    return typeof cid === 'string' && /^[A-Fa-f0-9]{64}$/.test(cid) ? cid.toUpperCase() : undefined;
-  } catch { return undefined; }
-}
 
 export function deliveryPort(services: Pick<WebServices, 'repository' | 'session'>): AnswerDeliveryPort {
   return {

@@ -1,4 +1,5 @@
 import { readProvenance } from './creation.js';
+import { startStatusLedger } from './statuses/status-ledger.js';
 import { firstManagedSessionMayStart, managedRecoveryPath, readManagedRecovery, writeManagedRecovery, type ManagedRecovery } from './managed-recovery.js';
 import { StartupTelemetry } from './startup-telemetry.js';
 import { managedStartupPrompt, managedTaskPrompt, worklogRecordsPriorWork } from './startup-prompt.js';
@@ -955,6 +956,13 @@ export async function runOnce(
         retire: async () => { layoutRetiring = true; await arbiter!.close(); },
       }));
       await control.start();
+      // The conversation follows the statuses this role's identity authored (published, answered, closed...).
+      if (agentSession.recordStatusNotices) {
+        const session = agentSession;
+        const ledger = startStatusLedger(dir, entries => session.recordStatusNotices!(entries), line => deps.log(`[${name}] ${line}`));
+        const previous = unsubscribeRecovery;
+        unsubscribeRecovery = () => { ledger.stop(); previous?.(); };
+      }
     }
     catch (error) {
       await ownerChannel?.close().catch(() => undefined);

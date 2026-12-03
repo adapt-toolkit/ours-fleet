@@ -39,6 +39,7 @@ import { AcpSession } from '../src/session/acp.js';
 import { ReminderStore } from '../src/reminders/store.js';
 import type { ReminderToolBackend } from '../src/reminders/tools.js';
 import { writeV2Fixture } from './v2-fixture.js';
+import { publishStatus } from '../src/statuses/status-store.js';
 
 vi.mock('@ours.network/sdk/client', async importOriginal => {
   const actual = await importOriginal<typeof import('@ours.network/sdk/client')>();
@@ -365,6 +366,29 @@ describe('managed fleet child environment', () => {
     }) });
     expect(order.slice(0, 5)).toEqual(['auditor', 'control-start', 'spawner', 'activate', 'prompt:startup']);
     expect(order.filter(step => step === 'activate')).toHaveLength(1);
+  });
+
+  it('records the statuses its bound identity authored in its own conversation, and only those', async () => {
+    writeCfg({ A: { harness: 'fake', session: 'acp' } });
+    const d = agentDir('A'); mkdirSync(join(d, '.ours-bridge'), { recursive: true });
+    const CID = 'C'.repeat(64);
+    writeFileSync(join(d, '.ours-bridge', 'descriptor.json'), JSON.stringify({ cid: CID }));
+    const own = publishStatus({ identityCid: CID, role: 'A' }, { kind: 'update', title: 'Mine', body: '' }).status;
+    publishStatus({ identityCid: 'E'.repeat(64), role: 'B' }, { kind: 'update', title: 'Not mine', body: '' });
+    const { deps } = fakeWorld({ exitCode: '0', exitFile: join(d, '.exit-status') });
+    const recorded: Array<[string, string]> = [];
+    const startSession = deps.startAgentSession;
+    deps.startAgentSession = async (...args: Parameters<typeof startSession>) => {
+      const session: any = await startSession(...args);
+      session.recordStatusNotices = (entries: Array<{ kind: string; notice: { statusId: string } }>) => {
+        for (const entry of entries) recorded.push([entry.kind, entry.notice.statusId]);
+        return entries.length;
+      };
+      return session;
+    };
+    await runOnce('A', {}, deps);
+    expect(recorded[0]).toEqual(['status.published', own.status_id]);
+    expect(new Set(recorded.map(([, id]) => id))).toEqual(new Set([own.status_id]));
   });
 
   it('leaves recovered prompts unstarted when a stop arrives while control is starting', async () => {

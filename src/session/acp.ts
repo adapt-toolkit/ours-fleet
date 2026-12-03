@@ -2,6 +2,7 @@ import { ConversationObservation } from './conversation-observation.js';
 import { recordSessionOwnership } from './session-ownership.js';
 import type { FileDeliveryInput, CopyChatFile, DeliveredFile } from '../file-delivery/types.js';
 import {appendTaskCreated,type TaskNoticeBinding,type TaskCreatedNotice} from './task-notice.js';
+import {appendStatusNotices,type StatusLedgerEntry} from './status-notice.js';
 import { spawn, type ChildProcessWithoutNullStreams } from 'node:child_process';
 import { createHash, randomUUID } from 'node:crypto';
 import {
@@ -2254,6 +2255,7 @@ export class AcpSession implements AgentSession {
     return this.activeTurn&&this.sessionId?{sessionGeneration:this.sessionGeneration,acpSessionId:this.sessionId,promptId:this.activeTurn.id}:undefined;
   }
   recordTaskCreated(binding:TaskNoticeBinding,notice:TaskCreatedNotice):void {appendTaskCreated(this.conversation,binding,notice);}
+  recordStatusNotices(entries:StatusLedgerEntry[]):number {return appendStatusNotices(this.conversation,{sessionGeneration:this.sessionGeneration,acpSessionId:this.sessionId},entries);}
 
   conversationPage(request: { after?: string; limit?: number } = {}): ConversationHandlePage {
     const floor = Number(this.conversationStartCursor ?? 0);

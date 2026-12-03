@@ -405,6 +405,8 @@ export interface AgentSession {
   snapshot(): SessionSnapshot;
   taskNoticeBinding?():TaskNoticeBinding|undefined;
   recordTaskCreated?(binding:TaskNoticeBinding,notice:TaskCreatedNotice):void;
+  /** Append the status changes this conversation lacks (the runner's status projection only). Returns how many. */
+  recordStatusNotices?(entries:import('./status-notice.js').StatusLedgerEntry[]):number;
   // ── durable conversation ledger ────────────────────────────────────────────
   conversationPage?(request: { after?: string; limit?: number }): ConversationHandlePage;
   conversationSnapshot?(): ConversationSnapshot;

@@ -5,7 +5,7 @@ import {createInterface} from 'node:readline';
 import type {ConversationEventV1,ConversationObservationState} from '../session/conversation-types.js';
 import type {ConversationPageView} from './session-control.js';
 
-const HISTORICAL_KINDS=['file.attached','fleet.task_created','prompt.admitted','message.chunk','message.replace','tool.upsert','tool.content_chunk','turn.completed'];
+const HISTORICAL_KINDS=['file.attached','fleet.task_created','status.published','status.updated','status.answered','status.closed','prompt.admitted','message.chunk','message.replace','tool.upsert','tool.content_chunk','turn.completed'];
 
 /** Whether a ledger event belongs in the conversation: the live generation, or history of the resumed ACP session. */
 export function conversationEventVisible(event:ConversationEventV1,sessionGeneration:string,resumedSessionId?:string):boolean {
@@ -250,7 +250,7 @@ export async function resumedConversationPage(stateDir:string, request:{after?:s
         let event:ConversationEventV1;try{event=JSON.parse(line);}catch{continue;}
         const cursor=Number(event.seq);
         if(!Number.isSafeInteger(cursor)||cursor<=after)continue;
-        const historical=['file.attached','fleet.task_created','prompt.admitted','message.chunk','message.replace','tool.upsert','tool.content_chunk','turn.completed'].includes(event.kind);
+        const historical=['file.attached','fleet.task_created','status.published','status.updated','status.answered','status.closed','prompt.admitted','message.chunk','message.replace','tool.upsert','tool.content_chunk','turn.completed'].includes(event.kind);
         const visible=event.source!=='agent_replay' && (event.sessionGeneration===live.snapshot.sessionGeneration || (historical&&event.acpSessionId===sessionId));
         if(!visible){next=String(cursor);continue;}
         if(events.length===limit){hasMore=true;break scan;}
