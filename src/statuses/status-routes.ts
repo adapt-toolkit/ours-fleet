@@ -98,7 +98,12 @@ export function registerStatusAnswerRoutes(app: FastifyInstance, services: WebSe
     let found: Awaited<ReturnType<typeof findDeliveredFile>>;
     try {
       found = await findDeliveredFile(store, attachment.id, { name: attachment.name, mimeType: attachment.media_type, size: attachment.size, sha256: attachment.sha256 });
-    } catch { throw new FleetError('resource_not_found', 'status file unavailable'); }
+    } catch (error) {
+      // Bytes or record that no longer match what the status recorded are never served, and say so.
+      if ((error as Error)?.message === 'ARTIFACT_INTEGRITY_FAILED')
+        throw new FleetError('conflict', 'status file changed', { details: { reason: 'file_changed' } });
+      throw new FleetError('resource_not_found', 'status file unavailable');
+    }
     reply.header('Cache-Control', 'private, no-store');
     reply.header('X-Content-Type-Options', 'nosniff');
     reply.header('Content-Security-Policy', "default-src 'none'; sandbox");

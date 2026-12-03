@@ -111,7 +111,10 @@ describe('status attachments', () => {
       // Changed or removed bytes are never served.
       chmodSync(join(before, `${photo.id}.data`), 0o600);
       writeFileSync(join(before, `${photo.id}.data`), 'tampered!!');
-      expect((await web.get(url)).statusCode).toBe(404);
+      const changed = await web.get(url);
+      expect(changed.statusCode).toBe(409);
+      expect(changed.body).toContain('file_changed');
+      expect(changed.body).not.toContain('tampered');
       unlinkSync(join(before, `${photo.id}.data`));
       expect((await web.get(url)).statusCode).toBe(404);
     } finally { await web.close(); }
