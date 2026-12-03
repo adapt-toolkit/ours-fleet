@@ -9,6 +9,8 @@
  * Items are summaries; the full status is read by ID. The listing reports where the feed opens: the oldest unseen
  * status, else the newest (caught up).
  */
+import { createHash } from 'node:crypto';
+
 import { acknowledgeTaskProgress, acknowledgeTaskReview, TaskStateError } from '../rooms-tasks/task-state.js';
 import { allTaskContributions, type ContributionItem } from '../rooms-tasks/task-contributions.js';
 import { canonicalCid, listAllStatuses, markStatusSeen, statusAwaitsOwner, statusSeen, StatusError, type StatusRecord } from './status-store.js';
@@ -30,6 +32,8 @@ export interface FeedItem {
    */
   projected?: { task_title: string; mission_key?: string; entry_id?: string };
   answered: boolean;
+  /** Where the accepted answer stands with the agent: every surface shows the same delivery state. */
+  answer_delivery?: { state: 'pending' | 'delivered' | 'not_delivered'; at: string; reason?: string };
   /** An open question the Owner has not answered yet. */
   awaits_owner: boolean;
   seen: boolean;
@@ -100,7 +104,10 @@ export function feedItem(status: StatusRecord): FeedItem {
   return {
     source: 'fleet', status_id: status.status_id, kind: status.kind, title: status.title, author: status.author,
     ...(status.task_id ? { task_id: status.task_id } : {}), revision: status.revision, state: status.state,
-    answered: !!status.answer, awaits_owner: statusAwaitsOwner(status), seen: statusSeen(status),
+    answered: !!status.answer,
+    ...(status.answer ? { answer_delivery: { state: status.answer.delivery.state, at: status.answer.delivery.at,
+      ...(status.answer.delivery.state === 'not_delivered' ? { reason: status.answer.delivery.reason } : {}) } } : {}),
+    awaits_owner: statusAwaitsOwner(status), seen: statusSeen(status),
     created_at: status.created_at, updated_at: status.updated_at,
   };
 }
@@ -110,6 +117,11 @@ export function listFeed(scope: FeedScope, options: { after?: string; limit?: nu
   items: FeedItem[]; next_after: string | null; total: number; unseen: number; open_questions: string[]; opens_at: string | null; caught_up: boolean;
   /** Task records that could not be read: their Progress / To Review items are missing, so the feed is incomplete. */
   unavailable_tasks: number;
+  /**
+   * Changes whenever any item in the scope changes, on this page or not. A live view of the first page therefore still
+   * signals a change to an item further back (for example its answer delivery), and a client reloads what it shows.
+   */
+  scope_version: string;
 } {
   const limit = options.limit ?? 100;
   if (!Number.isSafeInteger(limit) || limit < 1 || limit > FEED_PAGE_MAX) throw new StatusError('invalid_request', `limit must be 1-${FEED_PAGE_MAX}`);
@@ -132,5 +144,6 @@ export function listFeed(scope: FeedScope, options: { after?: string; limit?: nu
     // Never "caught up" while mission content could not be loaded.
     caught_up: unseen.length === 0 && projected.unavailable === 0,
     unavailable_tasks: projected.unavailable,
+    scope_version: createHash('sha256').update(JSON.stringify(all)).digest('hex').slice(0, 32),
   };
 }

@@ -413,7 +413,9 @@ export function setAnswerDelivery(statusId: string, submissionId: string, delive
     if (current.answer?.submission_id !== submissionId) throw new StatusError('conflict', 'the answer changed');
     // Delivered is terminal: a stale outcome of an overlapping attempt never replaces the recorded receipt.
     if (current.answer.delivery.state === 'delivered') return current;
-    const updated: StatusRecord = { ...current, answer: { ...current.answer, delivery } };
+    // A delivery outcome is a visible change on every surface.
+    const updated: StatusRecord = { ...current, answer: { ...current.answer, delivery },
+      updated_at: delivery.at > current.updated_at ? delivery.at : new Date(Math.max(Date.now(), Date.parse(current.updated_at) + 1)).toISOString() };
     writeStatus(updated);
     return updated;
   });
