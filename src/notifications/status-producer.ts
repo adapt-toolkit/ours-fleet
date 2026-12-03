@@ -1,0 +1,106 @@
+import { observeFleetResources } from '../application/resource-observer.js';
+import { statusKind } from '../statuses/status-kinds.js';
+import {
+  acknowledgeStatusNotification, pendingStatusNotifications, statusesDir,
+  type StatusNotificationEvent, type StatusRecord,
+} from '../statuses/status-store.js';
+import type { ProducerConfig } from './outbox.js';
+
+const PUSH_TITLE_MAX = 160, PUSH_BODY_MAX = 200;
+const clip = (text: string, max: number) => { const points = [...text]; return points.length > max ? points.slice(0, max - 1).join('') + '…' : text; };
+
+/** Push text from the kind's template: the agent's name and the status title; the body's first line as a preview. */
+export function statusPush(status: StatusRecord): { title: string; body: string } {
+  const agent = status.author.display_name ?? status.author.role;
+  const template = statusKind(status.kind)?.push ?? '<Agent>: <title>';
+  const title = clip(template.replace('<Agent>', agent).replace('<title>', status.title).replace('<Mission>', status.task_id ?? ''), PUSH_TITLE_MAX);
+  const line = status.body.split('\n').map(text => text.replace(/^\s*(?:#{1,6}\s|>\s?|[-*+]\s|\d+\.\s)*/, '').trim()).find(Boolean);
+  return { title, body: clip(line ?? 'Open the feed', PUSH_BODY_MAX) };
+}
+
+/** The `/api/v1/send` or `/api/v1/resolve` request for one pending event. */
+export function statusRequest(status: StatusRecord, event: StatusNotificationEvent): { path: string; body: Record<string, unknown> } {
+  if (event.op === 'resolve') return { path: '/api/v1/resolve', body: { eventId: event.eventId } };
+  return { path: '/api/v1/send', body: {
+    eventId: event.eventId, ...statusPush(status),
+    target: { kind: 'status', authorCid: status.author.identity_cid, statusId: status.status_id },
+    ...(status.task_id ? { taskId: status.task_id } : {}), delivery: event.delivery,
+  } };
+}
+
+/**
+ * Sends the push and resolve events committed with each status change. Owned by the Fleet manager, so pushes do not
+ * depend on the web console. Events stay durable in their status until the service accepts them; per status they go
+ * strictly in order (a resolve never precedes its send). A rejected event is retained and retried on the recovery
+ * timer only; one status's failure does not block others.
+ */
+export class StatusNotificationProducer {
+  private timer?: ReturnType<typeof setTimeout>;
+  private dirty = false;
+  private running?: Promise<void>;
+  private stopped = false;
+  private readonly shutdown = new AbortController();
+  constructor(private readonly config: ProducerConfig, private readonly warn: (line: string) => void = () => {},
+    private readonly request: typeof fetch = fetch, observe = true) {
+    if (observe) observeFleetResources({ retryWatchFailures: true, paths: [statusesDir()], roots: [] }, state => {
+      if (state.health !== 'healthy') this.warn('Status notification observation unavailable; committed events retained');
+      else { this.dirty = true; void this.drain(); }
+    }, this.shutdown.signal);
+    void this.drain();
+  }
+  drain(): Promise<void> {
+    if (this.stopped) return Promise.resolve();
+    if (this.running) { this.dirty = true; return this.running; }
+    this.dirty = false;
+    clearTimeout(this.timer); this.timer = undefined;
+    this.running = this.drainOnce().catch(() => {
+      this.warn('Status notification snapshot unavailable; committed events retained');
+      this.retry();
+    }).finally(() => {
+      this.running = undefined;
+      if (this.dirty && !this.stopped) { this.dirty = false; void this.drain(); }
+    });
+    return this.running;
+  }
+  private retry(delay = 3000) {
+    if (this.stopped || this.timer) return;
+    this.timer = setTimeout(() => { this.timer = undefined; void this.drain(); }, delay);
+    this.timer.unref();
+  }
+  private async drainOnce(): Promise<void> {
+    const pending = pendingStatusNotifications().slice(0, 64);
+    let retained = false;
+    for (const status of pending) {
+      for (const event of status.notification_events!) {
+        if (this.stopped) return;
+        const { path, body } = statusRequest(status, event);
+        try {
+          const response = await this.request(this.config.origin + path, {
+            method: 'POST', redirect: 'error', signal: AbortSignal.any([this.shutdown.signal, AbortSignal.timeout(10_000)]),
+            headers: { ...(this.config.gatewayCredential
+              ? { 'X-Ours-Api-Token': this.config.gatewayCredential, 'X-Ours-Notifications-Producer': this.config.token }
+              : { Authorization: `Bearer ${this.config.token}` }), 'Content-Type': 'application/json' },
+            body: JSON.stringify(body),
+          });
+          const text = await response.text().catch(() => '');
+          // A resolve for an event the service never admitted (dropped or deleted) has nothing left to end.
+          const nothingToResolve = event.op === 'resolve' && response.status === 404 && /event not found/.test(text);
+          if (!response.ok && !nothingToResolve) {
+            this.warn(response.status === 400 || (response.status === 404 && event.op === 'resolve')
+              ? 'Notification service does not support status events yet; committed status events retained'
+              : `Status notification delivery pending (HTTP ${response.status}); committed event retained`);
+            retained = true; break;
+          }
+          acknowledgeStatusNotification(status.status_id, event.eventId, event.op);
+        } catch {
+          this.warn('Status notification delivery pending; committed event retained');
+          retained = true; break;
+        }
+      }
+    }
+    // Failures wait for the recovery timer; a full batch that went through continues at once.
+    if (retained) this.retry();
+    else if (pending.length === 64 && pendingStatusNotifications().length) this.dirty = true;
+  }
+  async close(): Promise<void> { this.stopped = true; clearTimeout(this.timer); this.shutdown.abort(); await this.running; }
+}

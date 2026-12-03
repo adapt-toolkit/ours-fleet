@@ -65,6 +65,8 @@ export interface StatusRecord {
   answer?: StatusAnswer;
   /** The last revision the Owner has seen (informational statuses and ended questions only). */
   seen_revision?: number;
+  /** Pending push work, committed atomically with the change that caused it and removed once the service accepted it. */
+  notification_events?: StatusNotificationEvent[];
   created_at: string;
   updated_at: string;
 }
@@ -91,6 +93,21 @@ const SUBMISSION_ID = /^[A-Za-z0-9_-]{8,128}$/;
 export class AlreadyAnsweredError extends StatusError {
   constructor(readonly status: StatusRecord) { super('conflict', 'already_answered: this question already has an accepted answer'); }
 }
+/**
+ * One push event (`send`, one per publication or material revision) or the end of a pending question's notification
+ * (`resolve`: answered, closed or superseded). Owner answers, seen changes and closes never push.
+ */
+export type StatusNotificationEvent =
+  | { op: 'send'; eventId: string; delivery: 'inbox' | 'until-resolved' }
+  | { op: 'resolve'; eventId: string };
+const sendEvent = (status: Pick<StatusRecord, 'status_id' | 'revision' | 'kind'>): StatusNotificationEvent =>
+  ({ op: 'send', eventId: `status:${status.status_id}:${status.revision}`, delivery: status.kind === 'question' ? 'until-resolved' : 'inbox' });
+/** Ending an unanswered open question resolves its pending notification. */
+const resolveEvents = (status: StatusRecord): StatusNotificationEvent[] =>
+  status.kind === 'question' && status.state === 'active' && !status.answer ? [{ op: 'resolve', eventId: `status:${status.status_id}:${status.revision}` }] : [];
+const withEvents = (status: StatusRecord, events: StatusNotificationEvent[]): StatusRecord =>
+  events.length ? { ...status, notification_events: [...(status.notification_events ?? []), ...events] } : status;
+
 export interface PublishInput {
   kind: string;
   title: string;
@@ -260,6 +277,7 @@ export function publishStatus(bindingInput: StatusAuthorBinding, raw: unknown, n
       ...(input.request_key ? { request_key: input.request_key } : {}),
       created_at: at, updated_at: at,
     };
+    record.notification_events = [sendEvent(record)];
     /** The still-open question this publication closes, or none when it was already closed. */
     const supersede = (replacement: string): StatusRecord | undefined => {
       if (!input.supersedes) return undefined;
@@ -271,7 +289,8 @@ export function publishStatus(bindingInput: StatusAuthorBinding, raw: unknown, n
       const old = readStatus(path);
       if (old.kind !== 'question') throw new StatusError('conflict', 'only a question can be superseded');
       // An answered question keeps its answer; only a still-open question is closed by its replacement.
-      return old.state === 'active' && !old.answer ? { ...old, state: 'closed', closed: { reason: 'superseded', at, superseded_by: replacement }, updated_at: at } : undefined;
+      return old.state === 'active' && !old.answer
+        ? withEvents({ ...old, state: 'closed', closed: { reason: 'superseded', at, superseded_by: replacement }, updated_at: at }, resolveEvents(old)) : undefined;
     };
     if (existsSync(statusPath(cid, id))) {
       const existing = readStatus(statusPath(cid, id));
@@ -307,7 +326,7 @@ export function closeStatus(bindingInput: StatusAuthorBinding, statusId: string,
     if (current.state === 'closed') return { status: current, changed: false };
     if (current.answer) throw new StatusError('conflict', 'this question was already answered and cannot be closed');
     const at = now.toISOString();
-    const closed: StatusRecord = { ...current, state: 'closed', closed: { reason, at }, updated_at: at };
+    const closed: StatusRecord = withEvents({ ...current, state: 'closed', closed: { reason, at }, updated_at: at }, resolveEvents(current));
     writeStatus(closed);
     return { status: closed, changed: true };
   });
@@ -375,7 +394,7 @@ export function recordAnswer(statusId: string, input: AnswerInput, now = new Dat
     const bytes = Buffer.byteLength(answerPrompt(current, chosen), 'utf8');
     if (bytes > ANSWER_PROMPT_MAX_BYTES)
       throw new StatusError('limit_exceeded', `answer_too_long: this answer is ${bytes} bytes as delivered to the agent; the limit is ${ANSWER_PROMPT_MAX_BYTES}. Shorten the text and send it again.`);
-    const answered: StatusRecord = { ...current, updated_at: at, answer: {
+    const answered: StatusRecord = { ...withEvents(current, resolveEvents(current)), updated_at: at, answer: {
       submission_id: input.submissionId, ...chosen, answered_at: at, surface: input.surface ?? 'feed',
       delivery: { state: 'pending', command_id: answerCommandId(statusId, input.submissionId), at },
     } };
@@ -429,6 +448,29 @@ export function markStatusSeen(statusId: string, revision: number): { status: St
     const updated: StatusRecord = { ...current, seen_revision: revision };
     writeStatus(updated);
     return { status: updated, seen: statusSeen(updated), changed: true };
+  });
+}
+
+/** Statuses with push work still pending, oldest first. */
+export function pendingStatusNotifications(): StatusRecord[] {
+  return listAllStatuses().filter(status => status.notification_events?.length);
+}
+
+/** The service accepted this event: remove it (and only it) from the status. Idempotent. */
+export function acknowledgeStatusNotification(statusId: string, eventId: string, op: StatusNotificationEvent['op']): void {
+  const found = findStatus(statusId);
+  if (!found) return;
+  const cid = found.author.identity_cid;
+  withSynchronousFileLock(authorLock(cid), () => {
+    const path = statusPath(cid, statusId);
+    if (!existsSync(path)) return;
+    const current = readStatus(path);
+    const events = current.notification_events ?? [];
+    const index = events.findIndex(event => event.eventId === eventId && event.op === op);
+    if (index < 0) return;
+    const rest = events.filter((_, i) => i !== index);
+    const { notification_events: _events, ...base } = current;
+    writeStatus(rest.length ? { ...base, notification_events: rest } : base);
   });
 }
 

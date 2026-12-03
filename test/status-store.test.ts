@@ -37,6 +37,8 @@ describe('publish', () => {
       author: { identity_cid: A.toUpperCase(), role: 'helper', display_name: 'Helper' },
       revision: 1, title: 'Build finished', body: 'All **green**.', attachments: [], state: 'active',
       created_at: now.toISOString(), updated_at: now.toISOString(),
+      // The push event is committed with the publication itself.
+      notification_events: [{ op: 'send', eventId: `status:${status.status_id}:1`, delivery: 'inbox' }],
     });
     expect(status.status_id).toMatch(/^st_[a-z0-9]+$/);
     expect(status).not.toHaveProperty('task_id');

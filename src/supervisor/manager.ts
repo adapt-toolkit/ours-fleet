@@ -4,6 +4,7 @@ import { join } from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { producerConfig } from '../notifications/outbox.js';
 import { TaskNotificationProducer } from '../notifications/task-producer.js';
+import { StatusNotificationProducer } from '../notifications/status-producer.js';
 import { acquireOwnerBinderLease } from '../owner-channel/binder.js';
 import { stateRoot } from '../paths.js';
 import { readRestartLedger, writeRestartLedger, backoffFor, RESTART_FAIL_THRESHOLD } from '../runner.js';
@@ -43,6 +44,7 @@ export async function runFleetManager(entrypoint: string, deps: ManagerDeps = {}
     } finally { closeSync(fd); }
   });
   let notifications: TaskNotificationProducer | undefined;
+  let statusNotifications: StatusNotificationProducer | undefined;
   async function reconcile(key: string): Promise<void> {
     await withMemberLock(key, async () => {
       const member = readMember(key);
@@ -146,6 +148,10 @@ export async function runFleetManager(entrypoint: string, deps: ManagerDeps = {}
       }
     } catch { log('[fleet] task notifications unavailable; committed events retained'); }
     try {
+      const config = producerConfig(process.env, undefined, log);
+      if (config) statusNotifications = new StatusNotificationProducer(config, log);
+    } catch { log('[fleet] status notifications unavailable; committed events retained'); }
+    try {
       const { resumeFleetTransfers } = await import('./adoption.js');
       await resumeFleetTransfers(entrypoint, exec);
     } catch (error) {
@@ -163,6 +169,7 @@ export async function runFleetManager(entrypoint: string, deps: ManagerDeps = {}
   } finally {
     stopping = true;
     await notifications?.close();
+    await statusNotifications?.close();
     // Shutdown preserves desired intent; the successor resumes the same catalog.
     const deadline = Date.now() + 17_000;
     while (children.size && Date.now() < deadline) {
