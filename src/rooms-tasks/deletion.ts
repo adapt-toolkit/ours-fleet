@@ -1,3 +1,4 @@
+import { deleteTaskStatuses } from '../statuses/status-store.js';
 import { eraseMemberArtifacts } from './erasure.js';
 import { assertMemberNotPermanent } from './member-ownership.js';
 import { retireTaskMemberService } from './task-service-retirement.js';
@@ -342,6 +343,8 @@ export async function settleTaskDeletion(input: {
       }
       // Retained To review files go with the task; the pending deletion already refuses new attachments.
       deleteTaskReviewStore(taskId);
+      // Statuses associated with the mission go with it; the authors' other statuses stay.
+      deleteTaskStatuses(taskId);
       unlinkDeletedTask(taskId);
     } catch (error) {
       setTaskDeletionError(taskId, errorText(error), recoveryHint);

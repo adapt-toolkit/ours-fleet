@@ -1,0 +1,328 @@
+/**
+ * Canonical store of Fleet agents' native statuses (update, question, alert).
+ *
+ * One file per status under `statuses/<authorCid>/<statusId>.json`, each replaced atomically under the author's
+ * lock, so an author's mutations (including a supersede that closes an older question) are serialized across the
+ * manager and supervisor processes. The author and mission are never taken from the request: callers pass the
+ * authenticated binding. Retention: statuses are kept until the author's data or the mission is deleted; there is
+ * no automatic pruning or expiry.
+ */
+import { createHash, randomBytes } from 'node:crypto';
+import { existsSync, readdirSync, readFileSync, rmSync } from 'node:fs';
+import { join } from 'node:path';
+
+import { replaceFileAtomically, withSynchronousFileLock } from '../atomic-file.js';
+import { canonicalJson } from '../canonical-json.js';
+import { stateRoot } from '../paths.js';
+import { PUBLISHABLE_STATUS_KINDS, statusKind } from './status-kinds.js';
+
+export const STATUS_TITLE_MAX = 120;
+export const STATUS_BODY_MAX_BYTES = 64 * 1024;
+export const STATUS_ATTACHMENTS_MAX = 10;
+export const STATUS_OPTIONS_MIN = 2;
+export const STATUS_OPTIONS_MAX = 12;
+export const STATUS_CLOSE_REASON_MAX = 500;
+/** Explicit per-author capacity: refused rather than silently evicting retained statuses. */
+export const STATUS_AUTHOR_MAX = 10_000;
+
+export type StatusErrorCode = 'invalid_request' | 'limit_exceeded' | 'not_found' | 'forbidden' | 'conflict' | 'idempotency_conflict';
+export class StatusError extends Error {
+  constructor(readonly code: StatusErrorCode, message: string) { super(message); }
+}
+
+export interface StatusAuthorBinding {
+  /** Durable identity CID of the authenticated agent. */
+  identityCid: string;
+  role: string;
+  displayName?: string;
+  /** From the supervisor's task binding only. */
+  taskId?: string;
+}
+export interface StatusAttachment { name: string; media_type: string; size: number; sha256: string }
+export interface StatusOption { id: string; label: string; description?: string; recommended?: boolean }
+export interface StatusInteraction {
+  mode: 'text' | 'single' | 'multi';
+  options?: StatusOption[];
+  allowOther?: boolean;
+  placeholder?: string;
+}
+export interface StatusRecord {
+  version: 1;
+  status_id: string;
+  source: 'fleet';
+  kind: string;
+  author: { identity_cid: string; role: string; display_name?: string };
+  task_id?: string;
+  revision: number;
+  title: string;
+  body: string;
+  attachments: StatusAttachment[];
+  interaction?: StatusInteraction;
+  state: 'active' | 'closed';
+  closed?: { reason: string; at: string; superseded_by?: string };
+  supersedes?: string;
+  request_key?: string;
+  created_at: string;
+  updated_at: string;
+}
+export interface PublishInput {
+  kind: string;
+  title: string;
+  body: string;
+  attachments?: StatusAttachment[];
+  interaction?: StatusInteraction;
+  supersedes?: string;
+  request_key?: string;
+}
+
+const CID = /^[A-F0-9]{64}$/;
+const STATUS_ID = /^st_[a-z0-9]{8,64}$/;
+const REQUEST_KEY = /^[A-Za-z0-9._:-]{1,128}$/;
+const OPTION_ID = /^[A-Za-z0-9_-]{1,64}$/;
+const TASK_ID = /^[A-Za-z0-9_-]{1,120}$/;
+const PUBLISH_FIELDS = ['kind', 'title', 'body', 'attachments', 'interaction', 'supersedes', 'request_key'];
+
+export const statusesDir = () => join(stateRoot(), 'statuses');
+const authorDir = (cid: string) => join(statusesDir(), cid);
+const statusPath = (cid: string, id: string) => join(authorDir(cid), `${id}.json`);
+const authorLock = (cid: string) => join(statusesDir(), '.locks', cid);
+
+const codePoints = (value: string) => [...value].length;
+const invalid = (message: string): never => { throw new StatusError('invalid_request', message); };
+const plain = (value: unknown): value is Record<string, unknown> => !!value && typeof value === 'object' && !Array.isArray(value);
+function closedObject(value: unknown, allowed: readonly string[], what: string): Record<string, unknown> {
+  if (!plain(value)) invalid(`${what} must be an object`);
+  const extra = Object.keys(value as object).filter(key => !allowed.includes(key));
+  if (extra.length) invalid(`${what} has unsupported field ${extra[0]}`);
+  return value as Record<string, unknown>;
+}
+function line(value: unknown, what: string, max: number): string {
+  if (typeof value !== 'string' || !value.trim()) invalid(`${what} must be non-empty text`);
+  const text = value as string;
+  if (/[\x00-\x1f\x7f]/.test(text)) invalid(`${what} must be one line without control characters`);
+  if (codePoints(text) > max) throw new StatusError('limit_exceeded', `${what} exceeds the ${max}-character limit`);
+  return text;
+}
+
+export function canonicalCid(value: string): string {
+  const cid = value.toUpperCase();
+  if (!CID.test(cid)) throw new StatusError('forbidden', 'a status author needs a verified identity CID');
+  return cid;
+}
+
+function validInteraction(value: unknown): StatusInteraction {
+  const item = closedObject(value, ['mode', 'options', 'allowOther', 'placeholder'], 'interaction');
+  if (item.mode !== 'text' && item.mode !== 'single' && item.mode !== 'multi') invalid('interaction.mode must be text, single or multi');
+  const result: StatusInteraction = { mode: item.mode as StatusInteraction['mode'] };
+  if (item.placeholder !== undefined) result.placeholder = line(item.placeholder, 'interaction.placeholder', 200);
+  if (item.mode === 'text') {
+    if (item.options !== undefined || item.allowOther !== undefined) invalid('a text question has no options');
+    return result;
+  }
+  if (!Array.isArray(item.options) || item.options.length < STATUS_OPTIONS_MIN || item.options.length > STATUS_OPTIONS_MAX)
+    invalid(`a choice question needs ${STATUS_OPTIONS_MIN}-${STATUS_OPTIONS_MAX} options`);
+  const ids = new Set<string>();
+  result.options = (item.options as unknown[]).map((raw, index) => {
+    const option = closedObject(raw, ['id', 'label', 'description', 'recommended'], `interaction.options[${index}]`);
+    if (typeof option.id !== 'string' || !OPTION_ID.test(option.id)) invalid('option id must be 1-64 letters, digits, "_" or "-"');
+    if (ids.has(option.id as string)) invalid(`option id ${option.id} is not unique`);
+    ids.add(option.id as string);
+    if (option.recommended !== undefined && typeof option.recommended !== 'boolean') invalid('option recommended must be a boolean');
+    return { id: option.id as string, label: line(option.label, 'option label', 200),
+      ...(option.description === undefined ? {} : { description: line(option.description, 'option description', 500) }),
+      ...(option.recommended === undefined ? {} : { recommended: option.recommended as boolean }) };
+  });
+  if (item.allowOther !== undefined) {
+    if (typeof item.allowOther !== 'boolean') invalid('interaction.allowOther must be a boolean');
+    result.allowOther = item.allowOther as boolean;
+  }
+  return result;
+}
+
+function validAttachments(value: unknown): StatusAttachment[] {
+  if (value === undefined) return [];
+  if (!Array.isArray(value)) return invalid('attachments must be a list');
+  if (value.length > STATUS_ATTACHMENTS_MAX) throw new StatusError('limit_exceeded', `a status can have at most ${STATUS_ATTACHMENTS_MAX} attachments`);
+  return value.map((raw, index) => {
+    const item = closedObject(raw, ['name', 'media_type', 'size', 'sha256'], `attachments[${index}]`);
+    const name = line(item.name, 'attachment name', 240);
+    if (/[\\/]/.test(name) || name === '.' || name === '..') invalid('attachment name must not contain slashes');
+    const mediaType = line(item.media_type, 'attachment media_type', 255);
+    if (!Number.isSafeInteger(item.size) || (item.size as number) < 0) invalid('attachment size must be a non-negative integer');
+    if (typeof item.sha256 !== 'string' || !/^[a-f0-9]{64}$/.test(item.sha256)) invalid('attachment sha256 must be 64 lowercase hex characters');
+    return { name, media_type: mediaType, size: item.size as number, sha256: item.sha256 as string };
+  });
+}
+
+/** Validates a publish request in full before anything is stored. Author and mission are refused as inputs. */
+export function validatePublish(raw: unknown): Required<Pick<PublishInput, 'kind' | 'title' | 'body'>> & PublishInput & { attachments: StatusAttachment[] } {
+  if (!plain(raw)) return invalid('publish input must be an object');
+  for (const key of ['author', 'author_cid', 'authorCid', 'task_id', 'taskId', 'mission', 'source'])
+    if (key in raw) invalid(`${key} cannot be set: the author and mission come from the agent's authenticated binding`);
+  const input = closedObject(raw, PUBLISH_FIELDS, 'publish input');
+  if (typeof input.kind !== 'string' || !statusKind(input.kind) || !statusKind(input.kind)!.publishable)
+    invalid(`kind must be one of ${PUBLISHABLE_STATUS_KINDS.join(', ')}`);
+  const kind = input.kind as string;
+  const title = line(input.title, 'title', STATUS_TITLE_MAX);
+  if (typeof input.body !== 'string') invalid('body must be Markdown text');
+  if (Buffer.byteLength(input.body as string, 'utf8') > STATUS_BODY_MAX_BYTES)
+    throw new StatusError('limit_exceeded', `body exceeds the 64 KiB Markdown limit`);
+  const attachments = validAttachments(input.attachments);
+  const answerable = statusKind(kind)!.answerable;
+  if (answerable && input.interaction === undefined) invalid(`a ${kind} needs an interaction`);
+  if (!answerable && input.interaction !== undefined) invalid(`a ${kind} cannot have an interaction`);
+  if (input.supersedes !== undefined && (kind !== 'question' || typeof input.supersedes !== 'string' || !STATUS_ID.test(input.supersedes)))
+    invalid('only a question can supersede, and supersedes must be a status ID');
+  if (input.request_key !== undefined && (typeof input.request_key !== 'string' || !REQUEST_KEY.test(input.request_key)))
+    invalid('request_key must be 1-128 letters, digits, ".", "_", ":" or "-"');
+  return { kind, title, body: input.body as string, attachments,
+    ...(input.interaction === undefined ? {} : { interaction: validInteraction(input.interaction) }),
+    ...(input.supersedes === undefined ? {} : { supersedes: input.supersedes as string }),
+    ...(input.request_key === undefined ? {} : { request_key: input.request_key as string }) };
+}
+
+function validBinding(binding: StatusAuthorBinding): StatusAuthorBinding & { identityCid: string } {
+  const identityCid = canonicalCid(binding.identityCid ?? '');
+  if (typeof binding.role !== 'string' || !binding.role) throw new StatusError('forbidden', 'a status author needs a role');
+  if (binding.taskId !== undefined && !TASK_ID.test(binding.taskId)) throw new StatusError('invalid_request', 'invalid task binding');
+  return { ...binding, identityCid };
+}
+
+function readStatus(path: string): StatusRecord {
+  const record = JSON.parse(readFileSync(path, 'utf8')) as StatusRecord;
+  if (record?.version !== 1 || typeof record.status_id !== 'string') throw new Error(`unsupported status record ${path}`);
+  return record;
+}
+function writeStatus(record: StatusRecord): void {
+  replaceFileAtomically(statusPath(record.author.identity_cid, record.status_id), JSON.stringify(record, null, 2) + '\n', 0o600, {}, { durable: true });
+}
+function authorStatusIds(cid: string): string[] {
+  try { return readdirSync(authorDir(cid)).filter(name => name.endsWith('.json') && STATUS_ID.test(name.slice(0, -5))).map(name => name.slice(0, -5)); }
+  catch (error) { if ((error as NodeJS.ErrnoException).code === 'ENOENT') return []; throw error; }
+}
+function authors(): string[] {
+  try { return readdirSync(statusesDir()).filter(name => CID.test(name)); }
+  catch (error) { if ((error as NodeJS.ErrnoException).code === 'ENOENT') return []; throw error; }
+}
+function newStatusId(cid: string, requestKey?: string): string {
+  // A request key maps to one ID per author, so a retried publish finds its first result.
+  if (requestKey) return `st_k${createHash('sha256').update(`${cid}\0${requestKey}`).digest('hex').slice(0, 32)}`;
+  return `st_${Date.now().toString(36)}${randomBytes(10).toString('hex')}`;
+}
+const content = (record: Pick<StatusRecord, 'kind' | 'title' | 'body' | 'attachments' | 'interaction' | 'supersedes' | 'task_id'>) =>
+  canonicalJson([record.kind, record.title, record.body, record.attachments, record.interaction ?? null, record.supersedes ?? null, record.task_id ?? null]);
+
+export interface PublishResult { status: StatusRecord; replayed: boolean; superseded?: StatusRecord }
+
+/** Publish a native status for the authenticated author; a question may supersede (close) the author's older question. */
+export function publishStatus(bindingInput: StatusAuthorBinding, raw: unknown, now = new Date()): PublishResult {
+  const input = validatePublish(raw);
+  const binding = validBinding(bindingInput);
+  const cid = binding.identityCid;
+  return withSynchronousFileLock(authorLock(cid), () => {
+    const id = newStatusId(cid, input.request_key);
+    const at = now.toISOString();
+    const record: StatusRecord = {
+      version: 1, status_id: id, source: 'fleet', kind: input.kind,
+      author: { identity_cid: cid, role: binding.role, ...(binding.displayName ? { display_name: binding.displayName } : {}) },
+      ...(binding.taskId ? { task_id: binding.taskId } : {}),
+      revision: 1, title: input.title, body: input.body, attachments: input.attachments,
+      ...(input.interaction ? { interaction: input.interaction } : {}),
+      state: 'active',
+      ...(input.supersedes ? { supersedes: input.supersedes } : {}),
+      ...(input.request_key ? { request_key: input.request_key } : {}),
+      created_at: at, updated_at: at,
+    };
+    if (existsSync(statusPath(cid, id))) {
+      const existing = readStatus(statusPath(cid, id));
+      if (content(existing) !== content(record)) throw new StatusError('idempotency_conflict', 'request_key was already used for a different status');
+      return { status: existing, replayed: true };
+    }
+    if (authorStatusIds(cid).length >= STATUS_AUTHOR_MAX)
+      throw new StatusError('limit_exceeded', `this agent already has ${STATUS_AUTHOR_MAX} retained statuses; nothing was stored`);
+    let superseded: StatusRecord | undefined;
+    if (input.supersedes) {
+      const path = statusPath(cid, input.supersedes);
+      if (!existsSync(path)) {
+        if (findStatus(input.supersedes)) throw new StatusError('forbidden', 'an agent can supersede only its own question');
+        throw new StatusError('not_found', `status ${input.supersedes} not found`);
+      }
+      const old = readStatus(path);
+      if (old.kind !== 'question') throw new StatusError('conflict', 'only a question can be superseded');
+      if (old.state === 'active') superseded = { ...old, state: 'closed', closed: { reason: 'superseded', at, superseded_by: id }, updated_at: at };
+    }
+    // The new question is stored first: a crash between the two writes leaves both open, never a closed question
+    // whose replacement does not exist. A retried publish then completes the supersede.
+    writeStatus(record);
+    if (superseded) writeStatus(superseded);
+    return { status: record, replayed: false, ...(superseded ? { superseded } : {}) };
+  });
+}
+
+/** Close the author's own status with a reason. Closing another agent's status is refused and changes nothing. */
+export function closeStatus(bindingInput: StatusAuthorBinding, statusId: string, reasonInput: unknown, now = new Date()): { status: StatusRecord; changed: boolean } {
+  const binding = validBinding(bindingInput);
+  const reason = line(reasonInput, 'reason', STATUS_CLOSE_REASON_MAX);
+  if (typeof statusId !== 'string' || !STATUS_ID.test(statusId)) invalid('status_id must be a status ID');
+  const cid = binding.identityCid;
+  return withSynchronousFileLock(authorLock(cid), () => {
+    const path = statusPath(cid, statusId);
+    if (!existsSync(path)) {
+      if (findStatus(statusId)) throw new StatusError('forbidden', 'an agent can close only its own status');
+      throw new StatusError('not_found', `status ${statusId} not found`);
+    }
+    const current = readStatus(path);
+    if (current.state === 'closed') return { status: current, changed: false };
+    const at = now.toISOString();
+    const closed: StatusRecord = { ...current, state: 'closed', closed: { reason, at }, updated_at: at };
+    writeStatus(closed);
+    return { status: closed, changed: true };
+  });
+}
+
+/** Any status by ID, from any author; `undefined` when absent. */
+export function findStatus(statusId: string): StatusRecord | undefined {
+  if (typeof statusId !== 'string' || !STATUS_ID.test(statusId)) return undefined;
+  for (const cid of authors()) {
+    const path = statusPath(cid, statusId);
+    if (existsSync(path)) return readStatus(path);
+  }
+  return undefined;
+}
+
+/** Every retained status of one author, oldest first. */
+export function listAuthorStatuses(identityCid: string): StatusRecord[] {
+  const cid = canonicalCid(identityCid);
+  return authorStatusIds(cid).flatMap(id => {
+    try { return [readStatus(statusPath(cid, id))]; }
+    catch (error) { if ((error as NodeJS.ErrnoException).code === 'ENOENT') return []; throw error; }
+  }).sort((a, b) => a.created_at.localeCompare(b.created_at) || a.status_id.localeCompare(b.status_id));
+}
+
+/** Every retained status, oldest first. */
+export function listAllStatuses(): StatusRecord[] {
+  return authors().flatMap(listAuthorStatuses)
+    .sort((a, b) => a.created_at.localeCompare(b.created_at) || a.status_id.localeCompare(b.status_id));
+}
+
+/** Mission deletion removes only the statuses associated with that mission; the authors' other statuses stay. */
+export function deleteTaskStatuses(taskId: string): number {
+  let removed = 0;
+  for (const cid of authors()) {
+    withSynchronousFileLock(authorLock(cid), () => {
+      for (const id of authorStatusIds(cid)) {
+        const path = statusPath(cid, id);
+        let record: StatusRecord;
+        try { record = readStatus(path); } catch (error) { if ((error as NodeJS.ErrnoException).code === 'ENOENT') continue; throw error; }
+        if (record.task_id === taskId) { rmSync(path, { force: true }); removed++; }
+      }
+    });
+  }
+  return removed;
+}
+
+/** The Owner deleting an agent's data removes all of its statuses. */
+export function deleteAuthorStatuses(identityCid: string): void {
+  const cid = canonicalCid(identityCid);
+  withSynchronousFileLock(authorLock(cid), () => rmSync(authorDir(cid), { recursive: true, force: true }));
+}
