@@ -233,13 +233,9 @@ export function publishStatus(bindingInput: StatusAuthorBinding, raw: unknown, n
       ...(input.request_key ? { request_key: input.request_key } : {}),
       created_at: at, updated_at: at,
     };
-    if (existsSync(statusPath(cid, id))) {
-      const existing = readStatus(statusPath(cid, id));
-      if (content(existing) !== content(record)) throw new StatusError('idempotency_conflict', 'request_key was already used for a different status');
-      return { status: existing, replayed: true };
-    }
-    let superseded: StatusRecord | undefined;
-    if (input.supersedes) {
+    /** The still-open question this publication closes, or none when it was already closed. */
+    const supersede = (replacement: string): StatusRecord | undefined => {
+      if (!input.supersedes) return undefined;
       const path = statusPath(cid, input.supersedes);
       if (!existsSync(path)) {
         if (findStatus(input.supersedes)) throw new StatusError('forbidden', 'an agent can supersede only its own question');
@@ -247,10 +243,20 @@ export function publishStatus(bindingInput: StatusAuthorBinding, raw: unknown, n
       }
       const old = readStatus(path);
       if (old.kind !== 'question') throw new StatusError('conflict', 'only a question can be superseded');
-      if (old.state === 'active') superseded = { ...old, state: 'closed', closed: { reason: 'superseded', at, superseded_by: id }, updated_at: at };
+      return old.state === 'active' ? { ...old, state: 'closed', closed: { reason: 'superseded', at, superseded_by: replacement }, updated_at: at } : undefined;
+    };
+    if (existsSync(statusPath(cid, id))) {
+      const existing = readStatus(statusPath(cid, id));
+      if (content(existing) !== content(record)) throw new StatusError('idempotency_conflict', 'request_key was already used for a different status');
+      // A crash between the two writes left the older question open: the retried publish completes the supersede,
+      // once. Later replays find it closed and report no new close.
+      const completed = supersede(existing.status_id);
+      if (completed) writeStatus(completed);
+      return { status: existing, replayed: true, ...(completed ? { superseded: completed } : {}) };
     }
+    const superseded = supersede(id);
     // The new question is stored first: a crash between the two writes leaves both open, never a closed question
-    // whose replacement does not exist. A retried publish then completes the supersede.
+    // whose replacement does not exist. A retried publish (same request_key) then completes the supersede.
     writeStatus(record);
     if (superseded) writeStatus(superseded);
     return { status: record, replayed: false, ...(superseded ? { superseded } : {}) };

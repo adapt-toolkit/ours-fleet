@@ -1,4 +1,4 @@
-import { existsSync, mkdirSync, mkdtempSync, readdirSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 
@@ -101,6 +101,24 @@ describe('publish', () => {
     expect(findStatus(other.status_id)!.state).toBe('active');
     expect(code(() => publishStatus(standalone, update({ supersedes: old.status_id })))[1]).toMatch(/only a question can supersede/);
     expect(code(() => publishStatus(standalone, question({ supersedes: 'st_missing000' })))[0]).toBe('not_found');
+  });
+
+
+  it('a retried publish completes a supersede interrupted between its two writes, exactly once', () => {
+    const old = publishStatus(standalone, question()).status;
+    const next = publishStatus(standalone, question({ title: 'Deploy to prod?', supersedes: old.status_id, request_key: 'replace-1' }));
+    // Simulate a crash after the replacement was stored but before the old question was closed.
+    writeFileSync(join(statusesDir(), A.toUpperCase(), `${old.status_id}.json`), JSON.stringify(old, null, 2) + '\n');
+    expect(findStatus(old.status_id)!.state).toBe('active');
+    const retried = publishStatus(standalone, question({ title: 'Deploy to prod?', supersedes: old.status_id, request_key: 'replace-1' }));
+    expect(retried.replayed).toBe(true);
+    expect(retried.status).toEqual(next.status);
+    expect(retried.superseded).toMatchObject({ status_id: old.status_id, state: 'closed', closed: { reason: 'superseded', superseded_by: next.status.status_id } });
+    expect(findStatus(old.status_id)).toMatchObject({ state: 'closed', closed: { superseded_by: next.status.status_id } });
+    // A later replay changes nothing and reports no second close.
+    const again = publishStatus(standalone, question({ title: 'Deploy to prod?', supersedes: old.status_id, request_key: 'replace-1' }));
+    expect(again).toEqual({ status: next.status, replayed: true });
+    expect(listAuthorStatuses(A)).toHaveLength(2);
   });
 });
 
