@@ -7,7 +7,8 @@ import { FleetError } from '../application/errors.js';
 import type { WebAuth } from '../web/auth.js';
 import type { WebServices } from '../web/server.js';
 import { StatusAnswerService, type AnswerDeliveryPort } from './status-answers.js';
-import { AlreadyAnsweredError, StatusError, type StatusRecord } from './status-store.js';
+import { AlreadyAnsweredError, findStatus, markStatusSeen, statusAwaitsOwner, statusSeen, StatusError, type StatusRecord } from './status-store.js';
+import { feedScope, listFeed } from './status-feed.js';
 
 /** The managed runtime CID its supervisor recorded for the agent's bridge; undefined when the agent is gone. */
 export function sessionIdentityCid(stateDir: string): string | undefined {
@@ -40,9 +41,10 @@ export function statusFleetError(error: unknown): unknown {
   const code = error.code === 'not_found' ? 'resource_not_found' : error.code === 'limit_exceeded' ? 'invalid_request' : error.code;
   return new FleetError(code, error.message);
 }
+/** The stored envelope plus the derived Owner state the cards render. */
 export const publicStatus = (status: StatusRecord) => {
-  const { version: _version, request_key: _key, ...visible } = status;
-  return visible;
+  const { version: _version, request_key: _key, seen_revision: _seen, ...visible } = status;
+  return { ...visible, seen: statusSeen(status), awaits_owner: statusAwaitsOwner(status) };
 };
 
 /** Owner answer and Try again routes for Fleet agents' questions. Both require an authenticated, CSRF-checked browser. */
@@ -64,6 +66,34 @@ export function registerStatusAnswerRoutes(app: FastifyInstance, services: WebSe
         ...(body.surface === undefined ? {} : { surface: body.surface as 'feed' | 'session' }),
       }, actor(session.id));
       return { status: publicStatus(status) };
+    } catch (error) { throw statusFleetError(error); }
+  });
+
+  app.get<{ Querystring: Record<string, string | undefined> }>('/api/v1/statuses', async request => {
+    auth.authenticate(request);
+    const { scope, agent, task, after, limit } = request.query;
+    const extra = Object.keys(request.query).filter(key => !['scope', 'agent', 'task', 'after', 'limit'].includes(key));
+    if (extra.length) throw new FleetError('invalid_request', `unexpected query ${extra[0]}`);
+    try {
+      return listFeed(feedScope({ scope, agent, task }), { ...(after === undefined ? {} : { after }), ...(limit === undefined ? {} : { limit: Number(limit) }) });
+    } catch (error) { throw statusFleetError(error); }
+  });
+
+  app.get<{ Params: { statusId: string } }>('/api/v1/statuses/:statusId', async request => {
+    auth.authenticate(request);
+    const status = findStatus(request.params.statusId);
+    if (!status) throw new FleetError('resource_not_found', 'status not found');
+    return { status: publicStatus(status) };
+  });
+
+  /** The Owner displayed this revision as the current feed card or its session card came on screen. */
+  app.post<{ Params: { statusId: string } }>('/api/v1/statuses/:statusId/seen', async request => {
+    auth.authenticate(request, true);
+    const body = (request.body ?? {}) as Record<string, unknown>;
+    if (typeof body !== 'object' || Object.keys(body).some(key => key !== 'revision')) throw new FleetError('invalid_request', 'expected { revision }');
+    try {
+      const result = markStatusSeen(request.params.statusId, body.revision as number);
+      return { status: publicStatus(result.status), changed: result.changed };
     } catch (error) { throw statusFleetError(error); }
   });
 

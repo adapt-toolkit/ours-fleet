@@ -63,6 +63,8 @@ export interface StatusRecord {
   request_key?: string;
   /** The Owner's one accepted answer to a question, committed atomically with its delivery state. */
   answer?: StatusAnswer;
+  /** The last revision the Owner has seen (informational statuses and ended questions only). */
+  seen_revision?: number;
   created_at: string;
   updated_at: string;
 }
@@ -379,6 +381,38 @@ export function setAnswerDelivery(statusId: string, submissionId: string, delive
     const updated: StatusRecord = { ...current, answer: { ...current.answer, delivery } };
     writeStatus(updated);
     return updated;
+  });
+}
+
+/**
+ * Seen state (Owner requirement 12): an informational status is seen once its current revision was displayed. An
+ * open question is seen only when the Owner has answered it; displaying it never counts. A question that ended
+ * without the Owner's answer (closed or superseded) is informational from then on.
+ */
+export function statusSeen(status: StatusRecord): boolean {
+  if (status.kind === 'question' && status.state === 'active') return !!status.answer;
+  if (status.kind === 'question' && status.answer) return true;
+  return (status.seen_revision ?? 0) >= status.revision;
+}
+/** Waiting for the Owner: an open, unanswered question. */
+export const statusAwaitsOwner = (status: StatusRecord) => status.kind === 'question' && status.state === 'active' && !status.answer;
+
+/**
+ * Record that the Owner displayed `revision` of a status. An open question is not marked (it stays unseen until
+ * answered); a stale or future revision changes nothing. Returns the resulting seen state.
+ */
+export function markStatusSeen(statusId: string, revision: number): { status: StatusRecord; seen: boolean; changed: boolean } {
+  if (!Number.isSafeInteger(revision) || revision < 1) invalid('revision must be a positive integer');
+  const found = findStatus(statusId);
+  if (!found) throw new StatusError('not_found', `status ${statusId} not found`);
+  const cid = found.author.identity_cid;
+  return withSynchronousFileLock(authorLock(cid), () => {
+    const current = readStatus(statusPath(cid, statusId));
+    if (statusAwaitsOwner(current) || revision !== current.revision || (current.seen_revision ?? 0) >= revision)
+      return { status: current, seen: statusSeen(current), changed: false };
+    const updated: StatusRecord = { ...current, seen_revision: revision };
+    writeStatus(updated);
+    return { status: updated, seen: statusSeen(updated), changed: true };
   });
 }
 
