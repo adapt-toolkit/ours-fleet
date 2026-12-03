@@ -185,6 +185,20 @@ describe('permission lifecycle', () => {
     await queued.completion;
   });
 
+  it('a request still pending when the harness ends its turn ends with it, recorded as cancelled (D6)', async () => {
+    const session = await start();
+    const queued = await session.queuePrompt('permission abandon');
+    const requested = await waitForPending(session);
+    await queued.completion;
+    const resolved = events(session).find(e =>
+      e.kind === 'permission.resolved' && e.permissionId === requested.permissionId);
+    expect(resolved?.payload as PermissionResolvedPayload).toMatchObject({
+      decision: 'cancelled', decisionSource: 'automatic', reason: 'the turn ended while this request was pending',
+    });
+    expect(session.conversationSnapshot().pendingPermissionIds).toEqual([]);
+    expect(session.respondPermission(requested.permissionId!, 'allow')).toBe(false);
+  });
+
   it('validates the session generation on v2 responses', async () => {
     const session = await start();
     session.setControllerAttached(true);
