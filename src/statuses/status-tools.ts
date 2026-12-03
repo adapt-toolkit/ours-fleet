@@ -75,7 +75,7 @@ export function registerStatusTools(server: McpServer, binding: () => StatusTool
       kind: z.string().describe(`One of ${PUBLISHABLE_STATUS_KINDS.join(', ')}.`),
       title: z.string().describe(`One line, at most ${STATUS_TITLE_MAX} characters; the card heading and push title.`),
       body: z.string().describe(`Markdown body, at most ${STATUS_BODY_MAX_BYTES / 1024} KiB. Longer content is refused, not cut.`),
-      attachment_ids: z.array(z.string()).optional().describe(`Up to ${STATUS_ATTACHMENTS_MAX} IDs of files you already sent in this conversation.`),
+      attachment_ids: z.array(z.string()).optional().describe(`Up to ${STATUS_ATTACHMENTS_MAX} IDs of files you already sent in this conversation with send_file (send each file first; up to 20 MiB). The Owner sees photos (PNG, JPEG, GIF, WebP) inline, previews Markdown and HTML, and can download any file.`),
       interaction: z.object({
         mode: z.enum(['text', 'single', 'multi']),
         options: z.array(z.object({ id: z.string(), label: z.string(), description: z.string().optional(), recommended: z.boolean().optional() })).optional(),

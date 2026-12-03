@@ -2,6 +2,7 @@ import type { AgentSession } from '../session/types.js';
 import type { ReminderToolBackend } from '../reminders/tools.js';
 import { chatFilePath } from '../file-delivery/reader.js';
 import { ArtifactStore, readDeliveredFile } from '../file-delivery/store.js';
+import { conversationHasAttachment } from '../application/conversation-history.js';
 import { resolve, basename, extname } from 'node:path';
 import { socketPath as privateSocketPath } from '../socket-path.js';
 import { randomBytes, randomUUID } from 'node:crypto';
@@ -55,7 +56,7 @@ export function currentChatFileHandler(options: {
     if (isPrivate(chatFilePath(cwd, input.path))) throw Error('PRIVATE_STATE_CANNOT_BE_SENT'); // before approval/read
     const name = input.filename ?? basename(input.path);
     if (!name || Buffer.byteLength(name) > 240 || /[\/\\\x00-\x1f]/.test(name) || name === '.' || name === '..') throw Error('INVALID_FILENAME');
-    const mime = input.mime ?? ({ '.txt': 'text/plain', '.md': 'text/markdown', '.pdf': 'application/pdf', '.json': 'application/json', '.html': 'text/html', '.png': 'image/png' } as Record<string, string>)[extname(name).toLowerCase()] ?? 'application/octet-stream';
+    const mime = input.mime ?? ({ '.txt': 'text/plain', '.md': 'text/markdown', '.pdf': 'application/pdf', '.json': 'application/json', '.html': 'text/html', '.png': 'image/png', '.jpg': 'image/jpeg', '.jpeg': 'image/jpeg', '.gif': 'image/gif', '.webp': 'image/webp' } as Record<string, string>)[extname(name).toLowerCase()] ?? 'application/octet-stream';
     if (mime.length > 200 || !/^[A-Za-z0-9.+-]+\/[A-Za-z0-9.+-]+$/.test(mime)) throw Error('INVALID_MIME');
     return sender(input, extra.signal, async binding => {
       const source = await files.readChatFile(input.path, extra);
@@ -82,6 +83,8 @@ export function statusToolBinding(role: ResolvedRole, stateDir: string, cid: str
     // Only files this agent itself delivered in its current conversation incarnation resolve.
     attachment: async id => {
       const { record } = await readDeliveredFile(stateDir, id);
+      // Only a file the Owner actually received in this conversation; an unpublished copy never resolves.
+      if (!await conversationHasAttachment(stateDir, record)) throw Error('ARTIFACT_NOT_PUBLISHED');
       return { id: record.id, name: record.name, media_type: record.mimeType, size: record.size, sha256: record.sha256 };
     },
   };

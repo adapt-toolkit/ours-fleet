@@ -9,6 +9,7 @@ export { sessionIdentityCid };
 import { StatusAnswerService, type AnswerDeliveryPort } from './status-answers.js';
 import { AlreadyAnsweredError, findStatus, markStatusSeen, statusAwaitsOwner, statusSeen, StatusError, type StatusRecord } from './status-store.js';
 import { feedScope, listFeed, markFeedItemSeen } from './status-feed.js';
+import { findDeliveredFile } from '../file-delivery/store.js';
 
 /** The managed runtime CID its supervisor recorded for the agent's bridge; undefined when the agent is gone. */
 
@@ -82,6 +83,25 @@ export function registerStatusAnswerRoutes(app: FastifyInstance, services: WebSe
     const status = findStatus(request.params.statusId);
     if (!status) throw new FleetError('resource_not_found', 'status not found');
     return { status: publicStatus(status) };
+  });
+
+  /**
+   * A file attached to a status. It is served for as long as the status lists it, independently of the
+   * author's current session, and only when the stored bytes still match the metadata recorded at publish.
+   */
+  app.get<{ Params: { statusId: string; attachmentId: string } }>('/api/v1/statuses/:statusId/attachments/:attachmentId', async (request, reply) => {
+    auth.authenticate(request);
+    const attachment = findStatus(request.params.statusId)?.attachments?.find(a => a.id === request.params.attachmentId);
+    if (!attachment) throw new FleetError('resource_not_found', 'status file not found');
+    let found: Awaited<ReturnType<typeof findDeliveredFile>>;
+    try {
+      found = await findDeliveredFile(attachment.id, { name: attachment.name, mimeType: attachment.media_type, size: attachment.size, sha256: attachment.sha256 });
+    } catch { throw new FleetError('resource_not_found', 'status file unavailable'); }
+    reply.header('Cache-Control', 'private, no-store');
+    reply.header('X-Content-Type-Options', 'nosniff');
+    reply.header('Content-Security-Policy', "default-src 'none'; sandbox");
+    reply.header('Content-Disposition', `attachment; filename*=UTF-8''${encodeURIComponent(found.record.name).replace(/'/g, '%27')}`);
+    return reply.type('application/octet-stream').send(found.bytes);
   });
 
   /** The Owner displayed this revision as the current feed card or its session card came on screen. */

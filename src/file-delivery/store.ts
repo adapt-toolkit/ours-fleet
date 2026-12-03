@@ -66,8 +66,32 @@ export class ArtifactStore {
   }
 }
 export async function readDeliveredFile(stateDir: string, id: string): Promise<{ record: DeliveredFile; bytes: Buffer }> {
+  return readFromDirectory(artifactDirectory(stateDir), id);
+}
+/**
+ * A delivered file found in any conversation incarnation's store. A status keeps referring to a file
+ * after the agent's session is replaced (`--fresh` changes only the incarnation key; stores are never
+ * deleted), so its reads cannot depend on the current incarnation. The caller's expected metadata,
+ * copied from the authoritative record when the status was published, must match exactly.
+ */
+export async function findDeliveredFile(id: string, expected: Pick<DeliveredFile, 'name' | 'mimeType' | 'size' | 'sha256'>): Promise<{ record: DeliveredFile; bytes: Buffer }> {
   if (!/^[a-f0-9-]{36}$/.test(id)) throw Error('ARTIFACT_NOT_FOUND');
-  const root = await openDirectory(artifactDirectory(stateDir));
+  const base = join(stateRoot(), 'private-file-delivery');
+  let names: string[];
+  try { names = readdirSync(base).filter(name => /^[a-f0-9]{64}$/.test(name)); } catch { throw Error('ARTIFACT_NOT_FOUND'); }
+  for (const name of names) {
+    try { lstatSync(join(base, name, `${id}.json`)); } catch { continue; }
+    const found = await readFromDirectory(join(base, name), id);
+    const { record } = found;
+    if (record.name !== expected.name || record.mimeType !== expected.mimeType || record.size !== expected.size || record.sha256 !== expected.sha256)
+      throw Error('ARTIFACT_INTEGRITY_FAILED');
+    return found;
+  }
+  throw Error('ARTIFACT_NOT_FOUND');
+}
+async function readFromDirectory(directory: string, id: string): Promise<{ record: DeliveredFile; bytes: Buffer }> {
+  if (!/^[a-f0-9-]{36}$/.test(id)) throw Error('ARTIFACT_NOT_FOUND');
+  const root = await openDirectory(directory);
   const read = (suffix: string, max: number) => {
     const fd = openSync(`/proc/self/fd/${root.fd}/${id}.${suffix}`, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
     try {
