@@ -14,6 +14,7 @@ import { Wire } from './wire.js';
 import type { AgentOursRuntime } from './runtime.js';
 import { registerReminderTools, type ReminderToolBackend } from '../reminders/tools.js';
 import { registerTaskTools, type TaskToolBinding } from '../rooms-tasks/task-tools.js';
+import { registerStatusTools, type StatusToolBinding } from '../statuses/status-tools.js';
 
 export interface EndpointOptions {
   socket: string;
@@ -28,6 +29,8 @@ export interface EndpointOptions {
   reminders?: () => ReminderToolBackend | undefined;
   /** Task Progress / To review tools for the task this agent was launched for. */
   task?: () => TaskToolBinding | undefined;
+  /** Status publish/close/get for this agent, with or without a task. */
+  status?: () => StatusToolBinding | undefined;
 }
 const ORPHAN_PROBE_TIMEOUT_MS = 1_000;
 
@@ -152,6 +155,7 @@ export async function startMcpEndpoint(
     });
     if (options.reminders) registerReminderTools(mcp, options.reminders, admit);
     if (options.task) registerTaskTools(mcp, options.task, admit);
+    if (options.status) registerStatusTools(mcp, options.status, admit);
     wire.onClose = () => {
       clearTimeout(deadline);
       sockets.delete(wire);

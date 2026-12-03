@@ -22,8 +22,6 @@ export const STATUS_ATTACHMENTS_MAX = 10;
 export const STATUS_OPTIONS_MIN = 2;
 export const STATUS_OPTIONS_MAX = 12;
 export const STATUS_CLOSE_REASON_MAX = 500;
-/** Explicit per-author capacity: refused rather than silently evicting retained statuses. */
-export const STATUS_AUTHOR_MAX = 10_000;
 
 export type StatusErrorCode = 'invalid_request' | 'limit_exceeded' | 'not_found' | 'forbidden' | 'conflict' | 'idempotency_conflict';
 export class StatusError extends Error {
@@ -38,7 +36,8 @@ export interface StatusAuthorBinding {
   /** From the supervisor's task binding only. */
   taskId?: string;
 }
-export interface StatusAttachment { name: string; media_type: string; size: number; sha256: string }
+/** A file the agent delivered through its conversation-file store, referenced by its artifact ID. */
+export interface StatusAttachment { id: string; name: string; media_type: string; size: number; sha256: string }
 export interface StatusOption { id: string; label: string; description?: string; recommended?: boolean }
 export interface StatusInteraction {
   mode: 'text' | 'single' | 'multi';
@@ -144,13 +143,14 @@ function validAttachments(value: unknown): StatusAttachment[] {
   if (!Array.isArray(value)) return invalid('attachments must be a list');
   if (value.length > STATUS_ATTACHMENTS_MAX) throw new StatusError('limit_exceeded', `a status can have at most ${STATUS_ATTACHMENTS_MAX} attachments`);
   return value.map((raw, index) => {
-    const item = closedObject(raw, ['name', 'media_type', 'size', 'sha256'], `attachments[${index}]`);
+    const item = closedObject(raw, ['id', 'name', 'media_type', 'size', 'sha256'], `attachments[${index}]`);
+    if (typeof item.id !== 'string' || !/^[a-f0-9-]{36}$/.test(item.id)) invalid('attachment id must be a delivered file ID');
     const name = line(item.name, 'attachment name', 240);
     if (/[\\/]/.test(name) || name === '.' || name === '..') invalid('attachment name must not contain slashes');
     const mediaType = line(item.media_type, 'attachment media_type', 255);
     if (!Number.isSafeInteger(item.size) || (item.size as number) < 0) invalid('attachment size must be a non-negative integer');
     if (typeof item.sha256 !== 'string' || !/^[a-f0-9]{64}$/.test(item.sha256)) invalid('attachment sha256 must be 64 lowercase hex characters');
-    return { name, media_type: mediaType, size: item.size as number, sha256: item.sha256 as string };
+    return { id: item.id as string, name, media_type: mediaType, size: item.size as number, sha256: item.sha256 as string };
   });
 }
 
@@ -238,8 +238,6 @@ export function publishStatus(bindingInput: StatusAuthorBinding, raw: unknown, n
       if (content(existing) !== content(record)) throw new StatusError('idempotency_conflict', 'request_key was already used for a different status');
       return { status: existing, replayed: true };
     }
-    if (authorStatusIds(cid).length >= STATUS_AUTHOR_MAX)
-      throw new StatusError('limit_exceeded', `this agent already has ${STATUS_AUTHOR_MAX} retained statuses; nothing was stored`);
     let superseded: StatusRecord | undefined;
     if (input.supersedes) {
       const path = statusPath(cid, input.supersedes);

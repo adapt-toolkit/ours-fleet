@@ -55,7 +55,7 @@ describe('publish', () => {
     const body = 'x'.repeat(70 * 1024);
     expect(code(() => publishStatus(standalone, update({ body })))).toEqual(['limit_exceeded', 'body exceeds the 64 KiB Markdown limit']);
     expect(code(() => publishStatus(standalone, update({ title: 't'.repeat(121) })))).toEqual(['limit_exceeded', 'title exceeds the 120-character limit']);
-    const attachment = { name: 'r.md', media_type: 'text/markdown', size: 3, sha256: 'a'.repeat(64) };
+    const attachment = { id: '00000000-0000-4000-8000-000000000001', name: 'r.md', media_type: 'text/markdown', size: 3, sha256: 'a'.repeat(64) };
     expect(code(() => publishStatus(standalone, update({ attachments: Array(11).fill(attachment) })))[1]).toMatch(/at most 10 attachments/);
     expect(listAuthorStatuses(A)).toEqual([]);
     // Exactly at the limits is accepted: 120 code points (not UTF-16 units), 64 KiB of UTF-8, 10 attachments.
