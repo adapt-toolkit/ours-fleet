@@ -210,6 +210,18 @@ export class NativeParticipation {
     });
   }
 
+  /**
+   * Where a joined Claude session's plugin bridge lives under the current grant. Unlike the directory listing,
+   * it does not depend on the watcher's recent poll, so a long turn does not cut the plugin off.
+   */
+  claudeBridge(session:string):{directory:string;cid:string;grant:string}|undefined{
+    const grant=this.authorization();if(!grant)return undefined;
+    const row=read<Session>(this.sessionPath('claude',session));
+    if(!row?.cid||row.closed||row.grant!==grant.grant)return undefined;
+    return {cid:row.cid,grant:grant.grant,directory:join(this.directory,'native-conversations',
+      createHash('sha256').update(`${grant.rootCid}:${row.cid}:${grant.grant}`).digest('hex'),'bridge')};
+  }
+
   setMetadata(harness:NativeHarness,session:string,metadata:{title?:string;cwd?:string}):void {
     if(!this.authorization())return;
     const path=this.sessionPath(harness,session)+'.metadata';

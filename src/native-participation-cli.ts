@@ -1,12 +1,12 @@
-import {createHash} from 'node:crypto';
 import {NativeClaudeConversation,type ClaudePulse} from './application/native-claude-conversation.js';
-import { realpathSync } from 'node:fs';
+import { mkdirSync, readFileSync, readdirSync, realpathSync, watch as watchDirectory } from 'node:fs';
+import { atomicPrivateWrite } from './agent-ours/state.js';
 import { join, resolve } from 'node:path';
 import { homedir } from 'node:os';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { Command, InvalidArgumentError } from 'commander';
 import { inspectCodexThread, listLoadedCodexThreads, validateCodexSocket, verifyCodexBinding, wakeCodexThread } from './native-codex-wake.js';
-import { NativeParticipation, nativeHostProfile, nativeParticipationRoot, wakePrompt, type NativeHarness } from './native-participation.js';
+import { NativeParticipation, nativeHostProfile, wakePrompt, type NativeHarness } from './native-participation.js';
 
 function harness(value: string): NativeHarness {
   if (value === 'claude' || value === 'codex') return value;
@@ -165,17 +165,41 @@ export function registerNativeParticipationCommands(program: Command): void {
       if (event === 'SessionEnd') await registry.leave('claude', session, false);
       else if (event === 'SessionStart' || event === 'Stop') await watch(registry, 'claude', session);
     });
+  // One-shot state exchange, run by the ours-fleet-native plugin on session events (not on a timer).
   participation.command('claude-bridge',{hidden:true}).argument('<session-id>','native session UUID',nativeId).action(async(session:string)=>{
     let input='';for await(const chunk of process.stdin){input+=chunk;if(input.length>1024*1024)throw Error('Claude bridge payload too large');}
-    const registry=await store(),grant=registry.authorization();
-    const row=registry.list().find(r=>r.harness==='claude'&&registry.participant(r.name)?.nativeId===session);
-    if(!row||!grant){console.log('{}');return;}
+    const registry=await store(),joined=registry.claudeBridge(session);
+    if(!joined){console.log('{}');return;}
     const state=JSON.parse(input) as ClaudePulse;
     if(typeof state.transcriptPath!=='string'||!['idle','busy','waiting'].includes(state.status)||typeof state.correlations!=='object'||!Array.isArray(state.finished))throw Error('Invalid Claude bridge state');
-    const key=`${grant.rootCid}:${row.cid}:${grant.grant}`;
-    const guard=()=>{if(registry.authorization()?.grant!==grant.grant||!registry.list().some(r=>r.cid===row.cid))throw Error('Native participation withdrawn');};
-    const bridge=new NativeClaudeConversation(join(nativeParticipationRoot(),'native-conversations',createHash('sha256').update(key).digest('hex'),'bridge'),session,guard);
+    const guard=()=>{if(registry.claudeBridge(session)?.cid!==joined.cid)throw Error('Native participation withdrawn');};
+    const bridge=new NativeClaudeConversation(joined.directory,session,guard);
     console.log(JSON.stringify(await bridge.pulse(state)));
+  });
+  // The plugin's one long-lived child per Claude session: it says "input" when the App queues a prompt and
+  // keeps a heartbeat, so the plugin runs claude-bridge only when something happened.
+  participation.command('claude-watch',{hidden:true}).argument('<session-id>','native session UUID',nativeId).action(async(session:string)=>{
+    const registry=await store(),parent=process.ppid;
+    const say=(line:string)=>{process.stdout.write(line+'\n');};
+    let joined=registry.claudeBridge(session);
+    // The SessionStart hook creates the session's identity; wait for that join while the grant stands.
+    while(!joined){if(!registry.authorization()||process.ppid!==parent)return;await sleep(2000);joined=registry.claudeBridge(session);}
+    const directory=joined.directory;mkdirSync(directory,{recursive:true,mode:0o700});
+    const unclaimed=()=>readdirSync(directory).filter(name=>/^input-[a-f0-9]+\.json$/.test(name)).some(name=>{
+      try{return !(JSON.parse(readFileSync(join(directory,name),'utf8')) as {claimed?:boolean}).claimed;}catch{return false;}});
+    say('joined');
+    const watcher=watchDirectory(directory,(_event,name)=>{if(name&&/^input-[a-f0-9]+\.json$/.test(String(name))&&unclaimed())say('input');});
+    try{
+      for(let tick=0;;tick++){
+        if(registry.claudeBridge(session)?.cid!==joined.cid){say('left');return;}
+        // Orphaned when Claude exits without unloading the plugin.
+        if(process.ppid!==parent)return;
+        atomicPrivateWrite(join(directory,'alive.json'),{pid:process.pid,at:Date.now()});
+        // A missed change notification is caught by this rescan.
+        if(tick%6===5&&unclaimed())say('input');
+        await sleep(5000);
+      }
+    }finally{watcher.close();}
   });
   participation.command('serve-codex')
     .description('Discover native conversations on the authorized local Codex App Server and wake them on mail')

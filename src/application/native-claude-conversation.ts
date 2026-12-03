@@ -48,7 +48,10 @@ export class NativeClaudeConversation implements NativeConversationTransport{
   return {messages,queued,finished:state.finished,status:bridged?state.status:'unavailable'};
  }
  private commands(){if(!existsSync(this.directory))return [];return readdirSync(this.directory).filter(n=>/^input-[a-f0-9]+\.json$/.test(n)).map(n=>JSON.parse(readFileSync(join(this.directory,n),'utf8')) as Queued).sort((a,b)=>a.sequence-b.sequence);}
- async submit(text:string,clientId:string){const state=this.snapshot();if(Date.now()-state.at>10000)throw new FleetError('capability_unavailable','Native Claude bridge is not responding');this.guard();await withFileLock(join(this.directory,'input.lock'),()=>{this.guard();const sequence=Math.max(0,...this.commands().map(row=>row.sequence))+1;atomicPrivateWrite(join(this.directory,'input-'+createHash('sha256').update(clientId).digest('hex')+'.json'),{text,clientId,sequence});});}
+ async submit(text:string,clientId:string){const state=this.snapshot();
+  // The plugin's long-lived watcher keeps alive.json fresh; state.json changes only on session events.
+  let alive=0;try{alive=Number((JSON.parse(readFileSync(join(this.directory,'alive.json'),'utf8')) as {at?:number}).at)||0;}catch{}
+  if(Date.now()-Math.max(state.at,alive)>15000)throw new FleetError('capability_unavailable','The ours-fleet-native plugin is not running in this Claude session. Restart or resume the session in the terminal to send it input from the App.');this.guard();await withFileLock(join(this.directory,'input.lock'),()=>{this.guard();const sequence=Math.max(0,...this.commands().map(row=>row.sequence))+1;atomicPrivateWrite(join(this.directory,'input-'+createHash('sha256').update(clientId).digest('hex')+'.json'),{text,clientId,sequence});});}
  async pulse(state:ClaudePulse){
   this.guard();mkdirSync(this.directory,{recursive:true,mode:0o700});
   return withFileLock(join(this.directory,'pulse.lock'),()=>{

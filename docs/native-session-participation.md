@@ -144,6 +144,14 @@ Install it once from the local packaged marketplace:
 claude plugin install ours-fleet-native --marketplace /absolute/path/to/fleet/contrib --scope user
 ```
 
+The plugin does not poll. Per session it keeps one long-lived
+`ours-fleet participation claude-watch` child, which reports when the App
+queues input and writes a heartbeat (`alive.json`) every five seconds. It runs
+the one-shot `claude-bridge` state exchange only on session start, turn start
+and end, appended messages and queued input. It starts Fleet with the absolute
+Node and entry from the installed `participation hook` command, not with
+`ours-fleet` from `PATH`, which can resolve a Node release Fleet refuses.
+
 Then start ordinary `claude`, without launch flags. Existing Claude sessions
 must reload the plugin or be restarted/resumed; the old mail-wake hook alone
 cannot provide shared Human input. The plugin submits through `prompt.submit`,

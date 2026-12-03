@@ -1,5 +1,5 @@
 import {expect,it} from 'vitest';
-import {mkdtempSync,writeFileSync,rmSync} from 'node:fs';
+import {mkdtempSync,writeFileSync,rmSync,readFileSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {NativeClaudeConversation} from '../../src/application/native-claude-conversation.js';
@@ -52,5 +52,20 @@ it('reads an existing session without the new plugin, but refuses native input u
  writeFileSync(path,JSON.stringify({sessionId:id,uuid:'u',type:'user',message:{content:'existing conversation'}})+'\n');
  expect((await bridge.read()).messages).toEqual([{id:'u',role:'user',text:'existing conversation'}]);
  await expect(bridge.submit('new input','one')).rejects.toMatchObject({code:'capability_unavailable'});
+ }finally{rmSync(dir,{recursive:true,force:true});}
+});
+
+it('accepts App input while the plugin watcher heartbeat is fresh, without a recent state exchange',async()=>{
+ const dir=mkdtempSync(join(tmpdir(),'claude-alive-')),id='native-session',bridgeDir=join(dir,'bridge');
+ const bridge=new NativeClaudeConversation(bridgeDir,id,()=>{});
+ try{
+  await bridge.pulse({transcriptPath:join(dir,id+'.jsonl'),lastMessageId:null,status:'idle',ready:false,correlations:{},finished:[],at:0});
+  // The event-driven plugin exchanges state only on session events, so state.json can be old while idle.
+  const statePath=join(bridgeDir,'state.json'),state=JSON.parse(readFileSync(statePath,'utf8'));
+  writeFileSync(statePath,JSON.stringify({...state,at:Date.now()-60_000}));
+  await expect(bridge.submit('no plugin','one')).rejects.toMatchObject({code:'capability_unavailable'});
+  writeFileSync(join(bridgeDir,'alive.json'),JSON.stringify({pid:1,at:Date.now()}));
+  await bridge.submit('plugin running','two');
+  expect((await bridge.pulse({transcriptPath:join(dir,id+'.jsonl'),lastMessageId:null,status:'idle',ready:true,correlations:{},finished:[],at:0})).command).toMatchObject({clientId:'two'});
  }finally{rmSync(dir,{recursive:true,force:true});}
 });

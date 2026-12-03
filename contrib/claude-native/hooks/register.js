@@ -1,59 +1,136 @@
+// Event-driven bridge between this Claude session and the local Ours Fleet.
+//
+// Nothing runs on a timer. One long-lived `claude-watch` child per session says "input" when the App queues a
+// prompt (and keeps Fleet's heartbeat); the one-shot `claude-bridge` exchange runs only when something
+// happened: the session started or joined, a turn started or ended, a message was appended, or input arrived.
+
+let launcher = null;
 let polling = false;
+let again = false;
+let turnActive = false;
 let submitting = null;
 let active = null;
 let activeTurn = null;
+let lastFailure = null;
 const correlations = {};
 const finished = [];
 
+// Run Fleet with the absolute Node and entry its participation hook was installed with. The session's PATH may
+// resolve another `node` (an older system one) that Fleet refuses, which made every bridge call exit 1.
+async function fleet($) {
+  if (launcher) return launcher;
+  const hooks = await $.settings.read({ key: 'hooks' }).catch(() => undefined);
+  for (const entries of Object.values(hooks ?? {})) {
+    for (const entry of Array.isArray(entries) ? entries : []) {
+      for (const hook of Array.isArray(entry?.hooks) ? entry.hooks : []) {
+        if (hook?.type === 'command' && typeof hook.command === 'string' && Array.isArray(hook.args)
+          && hook.args.length === 3 && hook.args[1] === 'participation' && hook.args[2] === 'hook') {
+          launcher = [hook.command, hook.args[0]];
+          return launcher;
+        }
+      }
+    }
+  }
+  launcher = ['ours-fleet'];
+  return launcher;
+}
+
+function failed($, text) {
+  const reason = String(text ?? '').trim().split('\n').filter(Boolean).at(-1) || 'no detail';
+  // One visible line per distinct failure; every occurrence goes to the debug log.
+  $.ui.log(`Ours Fleet bridge: ${reason}`, { to: 'debug' });
+  if (reason !== lastFailure) $.ui.log(`Ours Fleet could not exchange state with this session: ${reason}`);
+  lastFailure = reason;
+}
+
 async function pulse($) {
-  if (polling) return;
+  if (polling) { again = true; return; }
   polling = true;
   try {
-    const id = await $.session.id();
-    const info = await $.session.info();
-    const tail = await $.session.messages({ last: 1 });
-    if (!Array.isArray(tail)) return;
-    const response = await $.process.run(['ours-fleet', 'participation', 'claude-bridge', id], {
-      stdin: JSON.stringify({ transcriptPath: info.transcriptPath, lastMessageId: tail.at(-1)?.uuid ?? null, status: info.state?.status ?? 'busy', correlations, finished, ready: info.state?.status === 'idle' && submitting === null && active === null }),
-      timeoutMs: 5000,
-    });
-    if (response.exitCode !== 0) return;
-    const command = JSON.parse(response.stdout).command;
-    if (!command || submitting !== null || active !== null) return;
-    submitting = command.clientId;
-    // Never claim terminal-local consent. The authenticated PWA Human supplies
-    // these words; Claude keeps the plugin origin and its own native controls.
-    $.prompt.submit({ text: command.text, asUser: true }).then(result => {
-      if (result?.drop) finished.push({ clientId: command.clientId, outcome: 'cancelled' });
-      submitting = null;
-    }, () => {
-      finished.push({ clientId: command.clientId, outcome: 'failed' });
-      submitting = null;
-    });
+    do {
+      again = false;
+      const id = await $.session.id();
+      const info = await $.session.info();
+      const tail = await $.session.messages({ last: 1 });
+      if (!Array.isArray(tail)) return;
+      const ready = !turnActive && submitting === null && active === null;
+      const response = await $.process.run([...await fleet($), 'participation', 'claude-bridge', id], {
+        stdin: JSON.stringify({ transcriptPath: info.transcriptPath, lastMessageId: tail.at(-1)?.uuid ?? null,
+          status: turnActive ? 'busy' : 'idle', correlations, finished, ready }),
+        timeoutMs: 10000,
+      });
+      if (response.exitCode !== 0) { failed($, response.stderr || `exit code ${response.exitCode}`); return; }
+      lastFailure = null;
+      const command = JSON.parse(response.stdout).command;
+      if (!command || submitting !== null || active !== null) continue;
+      submitting = command.clientId;
+      // Never claim terminal-local consent. The authenticated App Human supplies
+      // these words; Claude keeps the plugin origin and its own native controls.
+      $.prompt.submit({ text: command.text, asUser: true }).then(result => {
+        if (result?.drop) { finished.push({ clientId: command.clientId, outcome: 'cancelled' }); void pulse($); }
+        submitting = null;
+      }, () => {
+        finished.push({ clientId: command.clientId, outcome: 'failed' });
+        submitting = null;
+        void pulse($);
+      });
+    } while (again);
+  } catch (error) {
+    failed($, error?.message ?? error);
   } finally { polling = false; }
 }
 
+async function watch($) {
+  const id = await $.session.id();
+  const child = $.process.spawn({ argv: [...await fleet($), 'participation', 'claude-watch', id] });
+  let buffer = '';
+  for await (const piece of child) {
+    if (piece.stream === 'stderr') { failed($, piece.text); continue; }
+    if (piece.stream !== 'stdout') continue;
+    buffer += piece.text;
+    for (let end; (end = buffer.indexOf('\n')) >= 0;) {
+      const line = buffer.slice(0, end).trim();
+      buffer = buffer.slice(end + 1);
+      if (line === 'joined' || line === 'input') void pulse($);
+    }
+  }
+}
+
 export function register(on) {
-  on('session.start', ($, e, next) => {
-    if (e.isInteractive) $.clock.every(1000, () => pulse($));
-    return next(e);
+  on('session.start', async ($, e, next) => {
+    const started = await next(e);
+    if (e.isInteractive) {
+      void pulse($);
+      void watch($).catch(error => failed($, `the Fleet watcher stopped (${error?.message ?? error})`));
+    }
+    return started;
   });
   on('session.append', ($, e, next) => {
     if (submitting && e.agentId === undefined && e.message.type === 'user' && e.origin.kind === 'plugin' && e.origin.name === 'ours-fleet-native') {
       correlations[e.uuid] = submitting;
       active = submitting;
     }
-    return next(e);
+    const result = next(e);
+    if (e.agentId === undefined) void pulse($);
+    return result;
   });
   on('turn.start', ($, e, next) => {
-    if (e.agentId === undefined && active && activeTurn === null) activeTurn = e.turnId;
+    if (e.agentId === undefined) {
+      turnActive = true;
+      if (active && activeTurn === null) activeTurn = e.turnId;
+      void pulse($);
+    }
     return next(e);
   });
   on('turn.complete', ($, e, next) => {
-    if (e.agentId === undefined && active && activeTurn === e.turnId) {
-      finished.push({ clientId: active, outcome: e.isAborted ? 'cancelled' : e.reason === 'answer' ? 'completed' : 'failed' });
-      active = null;
-      activeTurn = null;
+    if (e.agentId === undefined) {
+      turnActive = false;
+      if (active && activeTurn === e.turnId) {
+        finished.push({ clientId: active, outcome: e.reason === 'aborted' ? 'cancelled' : e.reason === 'answer' ? 'completed' : 'failed' });
+        active = null;
+        activeTurn = null;
+      }
+      void pulse($);
     }
     return next(e);
   });
