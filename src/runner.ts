@@ -1,12 +1,13 @@
 import { readProvenance } from './creation.js';
-import { startStatusLedger } from './statuses/status-ledger.js';
+import { sessionIdentityCid, startStatusLedger } from './statuses/status-ledger.js';
 import { firstManagedSessionMayStart, managedRecoveryPath, readManagedRecovery, writeManagedRecovery, type ManagedRecovery } from './managed-recovery.js';
 import { StartupTelemetry } from './startup-telemetry.js';
 import { managedStartupPrompt, managedTaskPrompt, worklogRecordsPriorWork } from './startup-prompt.js';
 import { createLayoutControl } from './rooms-tasks/layout-control.js';
 import { TemporaryChatIdle } from './temp-idle.js';
 import { taskSupervisorMayRun, taskMemberRetirementProof } from './task-supervision.js';
-import { prepareManagedAgent, releaseManagedAgent } from './agent-ours/service.js';
+import { prepareManagedAgent, releaseManagedAgent, taskToolBinding } from './agent-ours/service.js';
+import { startPermissionProjection } from './statuses/permission-projection.js';
 import { prepareManagedHarness } from './agent-ours/harness.js';
 import { prepareManagedCliLaunch } from './managed-cli.js';
 import { existsSync, readFileSync, writeFileSync, rmSync, mkdirSync, realpathSync } from 'node:fs';
@@ -908,7 +909,14 @@ export async function runOnce(
         if (event.payload.outcome === 'completed') saveRecovery({ active: activePrompts.size > 0 });
       }
     });
-    unsubscribeRecovery = () => { unsubscribeFailure(); unsubscribeStartup?.(); unsubscribeTelemetry?.(); unsubscribeContinuity?.(); };
+    // Pending harness permission requests appear in the feed and push until the harness resolves them.
+    const permissions = startPermissionProjection(agentSession, () => {
+      const cid = sessionIdentityCid(dir);
+      if (!cid) return undefined;
+      const task = taskToolBinding(role, dir, cid);
+      return { identityCid: cid, role: role.name, ...(role.identity ? { displayName: role.identity } : {}), ...(task ? { taskId: task.taskId } : {}) };
+    }, line => deps.log(`[${name}] ${line}`));
+    unsubscribeRecovery = () => { unsubscribeFailure(); unsubscribeStartup?.(); unsubscribeTelemetry?.(); unsubscribeContinuity?.(); permissions.stop(); };
     if (role.owner_channel) {
       try {
         ownerBinder = await deps.acquireOwnerBinder(

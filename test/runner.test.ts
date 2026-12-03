@@ -39,7 +39,7 @@ import { AcpSession } from '../src/session/acp.js';
 import { ReminderStore } from '../src/reminders/store.js';
 import type { ReminderToolBackend } from '../src/reminders/tools.js';
 import { writeV2Fixture } from './v2-fixture.js';
-import { publishStatus } from '../src/statuses/status-store.js';
+import { findStatus, publishStatus } from '../src/statuses/status-store.js';
 
 vi.mock('@ours.network/sdk/client', async importOriginal => {
   const actual = await importOriginal<typeof import('@ours.network/sdk/client')>();
@@ -389,6 +389,33 @@ describe('managed fleet child environment', () => {
     await runOnce('A', {}, deps);
     expect(recorded[0]).toEqual(['status.published', own.status_id]);
     expect(new Set(recorded.map(([, id]) => id))).toEqual(new Set([own.status_id]));
+  });
+
+  it('projects its own harness permission requests, with its task binding, into permission statuses', async () => {
+    writeCfg({ A: { harness: 'fake', session: 'acp' } });
+    const d = agentDir('A'); mkdirSync(join(d, '.ours-bridge'), { recursive: true });
+    const CID = 'C'.repeat(64);
+    writeFileSync(join(d, '.ours-bridge', 'descriptor.json'), JSON.stringify({ cid: CID }));
+    const { deps } = fakeWorld({ exitCode: '0', exitFile: join(d, '.exit-status') });
+    const generation = '2b5f0c7e-1d1a-4e8b-9f3c-6a7d8e9f0a1b', permissionId = '9c1e4f2a-3b5d-4c6e-8f7a-1b2c3d4e5f60';
+    const startSession = deps.startAgentSession;
+    deps.startAgentSession = async (...args: Parameters<typeof startSession>) => {
+      const session: any = await startSession(...args);
+      const listeners = new Set<(event: any) => void>();
+      session.conversationSnapshot = () => ({ sessionGeneration: generation });
+      session.subscribeConversation = (listener: (event: any) => void) => {
+        listeners.add(listener);
+        if (listeners.size === 1) queueMicrotask(() => { for (const fn of listeners) fn({ schemaVersion: 1, roleId: 'A', eventId: 'e1', seq: 1,
+          at: '2026-12-03T10:00:00.000Z', sessionGeneration: generation, kind: 'permission.requested', permissionId,
+          payload: { title: 'Run npm test', options: [{ optionId: 'allow_once', name: 'Allow once', kind: 'allow_once' }] } }); });
+        return () => listeners.delete(listener);
+      };
+      return session;
+    };
+    await runOnce('A', {}, deps);
+    expect(findStatus(`permission:${CID}:${generation}:${permissionId}`)).toMatchObject({
+      kind: 'permission', title: 'Run npm test', author: { identity_cid: CID, role: 'A' }, state: 'active',
+      permission: { options: [{ option_id: 'allow_once', name: 'Allow once' }] } });
   });
 
   it('leaves recovered prompts unstarted when a stop arrives while control is starting', async () => {

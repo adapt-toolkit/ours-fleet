@@ -25,6 +25,8 @@ export function ledgerStatus(status: StatusRecord): Record<string, unknown> {
  * from the store at any time and append only what its ledger lacks. Each entry carries the status as committed now.
  */
 export function statusLedgerEntries(status: StatusRecord): StatusLedgerEntry[] {
+  // A permission request is already in the conversation as the harness's own permission records.
+  if (status.kind === 'permission') return [];
   const id = status.status_id, snapshot = ledgerStatus(status);
   const entry = (kind: StatusLedgerEntry['kind'], key: string): StatusLedgerEntry =>
     ({ kind, notice: { key: `${id}:${key}`, statusId: id, revision: status.revision, status: snapshot } });

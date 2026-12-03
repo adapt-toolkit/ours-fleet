@@ -45,6 +45,25 @@ export interface StatusInteraction {
   allowOther?: boolean;
   placeholder?: string;
 }
+export interface PermissionDetails {
+  session_generation: string;
+  permission_id: string;
+  tool_call_id?: string;
+  /** The harness's own options, IDs and labels unchanged; answered only through the existing permission route. */
+  options: Array<{ option_id: string; name: string; kind: string }>;
+  requested_at: string;
+  /** From the harness's own resolution record. */
+  resolution?: { decision: 'allowed' | 'denied' | 'cancelled' | 'expired'; decision_source: 'automatic' | 'manual'; option_id?: string; reason?: string; at: string };
+}
+export interface PermissionRequestInput {
+  sessionGeneration: string; permissionId: string; toolCallId?: string; title?: string;
+  options: Array<{ optionId: string; name: string; kind: string }>; requestedAt: string;
+}
+export interface PermissionResolutionInput {
+  sessionGeneration: string; permissionId: string;
+  decision: 'allowed' | 'denied' | 'cancelled' | 'expired'; decisionSource: 'automatic' | 'manual'; optionId?: string; reason?: string; at: string;
+}
+
 export interface StatusRecord {
   version: 1;
   status_id: string;
@@ -65,6 +84,8 @@ export interface StatusRecord {
   answer?: StatusAnswer;
   /** The last revision the Owner has seen (informational statuses and ended questions only). */
   seen_revision?: number;
+  /** A harness permission request, exactly as the harness raised it (kind `permission` only). */
+  permission?: PermissionDetails;
   /** Pending push work, committed atomically with the change that caused it and removed once the service accepted it. */
   notification_events?: StatusNotificationEvent[];
   created_at: string;
@@ -120,6 +141,10 @@ export interface PublishInput {
 
 const CID = /^[A-F0-9]{64}$/;
 const STATUS_ID = /^st_[a-z0-9]{8,64}$/;
+/** A harness permission request: `permission:<authorCid>:<sessionGeneration>:<permissionId>`, the native identity. */
+export const PERMISSION_STATUS_ID = /^permission:([A-F0-9]{64}):([A-Za-z0-9-]{1,64}):([A-Za-z0-9_.-]{1,256})$/;
+const PERMISSION_FILE = /^pm_[a-f0-9]{40}$/;
+const knownStatusId = (id: unknown): id is string => typeof id === 'string' && (STATUS_ID.test(id) || PERMISSION_STATUS_ID.test(id));
 const REQUEST_KEY = /^[A-Za-z0-9._:-]{1,128}$/;
 const OPTION_ID = /^[A-Za-z0-9_-]{1,64}$/;
 const TASK_ID = /^[A-Za-z0-9_-]{1,120}$/;
@@ -127,7 +152,9 @@ const PUBLISH_FIELDS = ['kind', 'title', 'body', 'attachments', 'interaction', '
 
 export const statusesDir = () => join(stateRoot(), 'statuses');
 const authorDir = (cid: string) => join(statusesDir(), cid);
-const statusPath = (cid: string, id: string) => join(authorDir(cid), `${id}.json`);
+/** A permission identity holds ':' and may be long; its file name is a digest of it. */
+const statusFile = (id: string) => PERMISSION_STATUS_ID.test(id) ? `pm_${createHash('sha256').update(id).digest('hex').slice(0, 40)}` : id;
+const statusPath = (cid: string, id: string) => join(authorDir(cid), `${statusFile(id)}.json`);
 const authorLock = (cid: string) => join(statusesDir(), '.locks', cid);
 
 const codePoints = (value: string) => [...value].length;
@@ -240,9 +267,12 @@ function readStatus(path: string): StatusRecord {
 function writeStatus(record: StatusRecord): void {
   replaceFileAtomically(statusPath(record.author.identity_cid, record.status_id), JSON.stringify(record, null, 2) + '\n', 0o600, {}, { durable: true });
 }
-function authorStatusIds(cid: string): string[] {
-  try { return readdirSync(authorDir(cid)).filter(name => name.endsWith('.json') && STATUS_ID.test(name.slice(0, -5))).map(name => name.slice(0, -5)); }
-  catch (error) { if ((error as NodeJS.ErrnoException).code === 'ENOENT') return []; throw error; }
+/** The author's status files: published statuses and permission requests. */
+function authorStatusFiles(cid: string): string[] {
+  try {
+    return readdirSync(authorDir(cid)).filter(name => name.endsWith('.json') && (STATUS_ID.test(name.slice(0, -5)) || PERMISSION_FILE.test(name.slice(0, -5))))
+      .map(name => join(authorDir(cid), name));
+  } catch (error) { if ((error as NodeJS.ErrnoException).code === 'ENOENT') return []; throw error; }
 }
 function authors(): string[] {
   try { return readdirSync(statusesDir()).filter(name => CID.test(name)); }
@@ -428,11 +458,15 @@ export function setAnswerDelivery(statusId: string, submissionId: string, delive
  */
 export function statusSeen(status: StatusRecord): boolean {
   if (status.kind === 'question' && status.state === 'active') return !!status.answer;
+  // A permission is pending until the harness resolves it; the Owner's own decision is seeing it.
+  if (status.kind === 'permission' && status.state === 'active') return false;
+  if (status.kind === 'permission' && status.permission?.resolution?.decision_source === 'manual') return true;
   if (status.kind === 'question' && status.answer) return true;
   return (status.seen_revision ?? 0) >= status.revision;
 }
-/** Waiting for the Owner: an open, unanswered question. */
-export const statusAwaitsOwner = (status: StatusRecord) => status.kind === 'question' && status.state === 'active' && !status.answer;
+/** Waiting for the Owner: an open, unanswered question or a pending permission request. */
+export const statusAwaitsOwner = (status: StatusRecord) =>
+  (status.kind === 'question' && status.state === 'active' && !status.answer) || (status.kind === 'permission' && status.state === 'active');
 
 /**
  * Record that the Owner displayed `revision` of a status. An open question is not marked (it stays unseen until
@@ -478,8 +512,9 @@ export function acknowledgeStatusNotification(statusId: string, eventId: string,
 
 /** Any status by ID, from any author; `undefined` when absent. */
 export function findStatus(statusId: string): StatusRecord | undefined {
-  if (typeof statusId !== 'string' || !STATUS_ID.test(statusId)) return undefined;
-  for (const cid of authors()) {
+  if (!knownStatusId(statusId)) return undefined;
+  const permission = PERMISSION_STATUS_ID.exec(statusId);
+  for (const cid of permission ? [permission[1]!] : authors()) {
     const path = statusPath(cid, statusId);
     if (existsSync(path)) return readStatus(path);
   }
@@ -489,8 +524,8 @@ export function findStatus(statusId: string): StatusRecord | undefined {
 /** Every retained status of one author, oldest first. */
 export function listAuthorStatuses(identityCid: string): StatusRecord[] {
   const cid = canonicalCid(identityCid);
-  return authorStatusIds(cid).flatMap(id => {
-    try { return [readStatus(statusPath(cid, id))]; }
+  return authorStatusFiles(cid).flatMap(path => {
+    try { return [readStatus(path)]; }
     catch (error) { if ((error as NodeJS.ErrnoException).code === 'ENOENT') return []; throw error; }
   }).sort((a, b) => a.created_at.localeCompare(b.created_at) || a.status_id.localeCompare(b.status_id));
 }
@@ -506,8 +541,7 @@ export function deleteTaskStatuses(taskId: string): number {
   let removed = 0;
   for (const cid of authors()) {
     withSynchronousFileLock(authorLock(cid), () => {
-      for (const id of authorStatusIds(cid)) {
-        const path = statusPath(cid, id);
+      for (const path of authorStatusFiles(cid)) {
         let record: StatusRecord;
         try { record = readStatus(path); } catch (error) { if ((error as NodeJS.ErrnoException).code === 'ENOENT') continue; throw error; }
         if (record.task_id === taskId) { rmSync(path, { force: true }); removed++; }
@@ -521,4 +555,66 @@ export function deleteTaskStatuses(taskId: string): number {
 export function deleteAuthorStatuses(identityCid: string): void {
   const cid = canonicalCid(identityCid);
   withSynchronousFileLock(authorLock(cid), () => rmSync(authorDir(cid), { recursive: true, force: true }));
+}
+
+// ── Harness permission requests ─────────────────────────────────────────────
+// Written only by the requesting role's runner, from its own conversation's permission records. The status mirrors the
+// native request (identity, title, options) and its native resolution; it never decides anything itself.
+
+export const permissionStatusId = (cid: string, generation: string, permissionId: string) => `permission:${cid}:${generation}:${permissionId}`;
+
+/** A request became pending: one status and one push (until resolved). Idempotent; the first record wins. */
+export function recordPermissionRequest(binding: StatusAuthorBinding, input: PermissionRequestInput): StatusRecord {
+  const cid = canonicalCid(binding.identityCid);
+  const id = permissionStatusId(cid, input.sessionGeneration, input.permissionId);
+  if (!PERMISSION_STATUS_ID.test(id)) invalid('invalid permission identity');
+  return withSynchronousFileLock(authorLock(cid), () => {
+    const path = statusPath(cid, id);
+    if (existsSync(path)) return readStatus(path);
+    const title = [...(input.title?.trim() || 'Permission request')].slice(0, 120).join('');
+    const record: StatusRecord = {
+      version: 1, status_id: id, source: 'fleet', kind: 'permission',
+      author: { identity_cid: cid, role: binding.role, ...(binding.displayName ? { display_name: binding.displayName } : {}) },
+      ...(binding.taskId ? { task_id: binding.taskId } : {}),
+      revision: 1, title, body: '', attachments: [], state: 'active',
+      permission: {
+        session_generation: input.sessionGeneration, permission_id: input.permissionId,
+        ...(input.toolCallId ? { tool_call_id: input.toolCallId } : {}),
+        options: input.options.map(option => ({ option_id: option.optionId, name: option.name, kind: option.kind })),
+        requested_at: input.requestedAt,
+      },
+      notification_events: [{ op: 'send', eventId: id, delivery: 'until-resolved' }],
+      created_at: input.requestedAt, updated_at: input.requestedAt,
+    };
+    writeStatus(record);
+    return record;
+  });
+}
+
+/** The harness resolved the request: the status ends with that outcome and its notification is resolved. Idempotent. */
+export function recordPermissionResolution(identityCid: string, input: PermissionResolutionInput): StatusRecord | undefined {
+  const cid = canonicalCid(identityCid);
+  const id = permissionStatusId(cid, input.sessionGeneration, input.permissionId);
+  if (!PERMISSION_STATUS_ID.test(id)) return undefined;
+  return withSynchronousFileLock(authorLock(cid), () => {
+    const path = statusPath(cid, id);
+    if (!existsSync(path)) return undefined;
+    const current = readStatus(path);
+    if (current.state === 'closed') return current;
+    const resolution = { decision: input.decision, decision_source: input.decisionSource,
+      ...(input.optionId ? { option_id: input.optionId } : {}), ...(input.reason ? { reason: input.reason } : {}), at: input.at };
+    const closed: StatusRecord = {
+      ...current, state: 'closed', closed: { reason: input.reason ?? input.decision, at: input.at }, updated_at: input.at,
+      permission: { ...current.permission!, resolution },
+      notification_events: [...(current.notification_events ?? []), { op: 'resolve', eventId: id }],
+    };
+    writeStatus(closed);
+    return closed;
+  });
+}
+
+/** This author's permission requests still pending in a session generation other than `liveGeneration`. */
+export function pendingPermissionsOutside(identityCid: string, liveGeneration: string): StatusRecord[] {
+  return listAuthorStatuses(identityCid).filter(status => status.kind === 'permission' && status.state === 'active'
+    && status.permission?.session_generation !== liveGeneration);
 }

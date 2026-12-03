@@ -32,6 +32,8 @@ export interface FeedItem {
    */
   projected?: { task_title: string; mission_key?: string; entry_id?: string };
   answered: boolean;
+  /** A harness permission request: native identity, the harness's options and, once ended, its resolution. */
+  permission?: StatusRecord['permission'];
   /** Where the accepted answer stands with the agent: every surface shows the same delivery state. */
   answer_delivery?: { state: 'pending' | 'delivered' | 'not_delivered'; at: string; reason?: string };
   /** An open question the Owner has not answered yet. */
@@ -104,7 +106,7 @@ export function feedItem(status: StatusRecord): FeedItem {
   return {
     source: 'fleet', status_id: status.status_id, kind: status.kind, title: status.title, author: status.author,
     ...(status.task_id ? { task_id: status.task_id } : {}), revision: status.revision, state: status.state,
-    answered: !!status.answer,
+    answered: !!status.answer, ...(status.permission ? { permission: status.permission } : {}),
     ...(status.answer ? { answer_delivery: { state: status.answer.delivery.state, at: status.answer.delivery.at,
       ...(status.answer.delivery.state === 'not_delivered' ? { reason: status.answer.delivery.reason } : {}) } } : {}),
     awaits_owner: statusAwaitsOwner(status), seen: statusSeen(status),
