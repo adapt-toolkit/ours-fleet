@@ -6,8 +6,15 @@ import {
 } from '../statuses/status-store.js';
 import type { ProducerConfig } from './outbox.js';
 
-const PUSH_TITLE_MAX = 160, PUSH_BODY_MAX = 200;
-const clip = (text: string, max: number) => { const points = [...text]; return points.length > max ? points.slice(0, max - 1).join('') + '…' : text; };
+/** The notification service's own bounds, in UTF-16 code units (it checks `string.length`). Previews only: the card keeps the full text. */
+export const PUSH_TITLE_MAX = 160, PUSH_BODY_MAX = 200;
+/** Clip to `max` UTF-16 units, never splitting a code point; the ellipsis counts toward the limit. */
+const clip = (text: string, max: number) => {
+  if (text.length <= max) return text;
+  let out = '';
+  for (const point of text) { if (out.length + point.length > max - 1) break; out += point; }
+  return out + '…';
+};
 
 /** Push text from the kind's template: the agent's name and the status title; the body's first line as a preview. */
 export function statusPush(status: StatusRecord): { title: string; body: string } {
@@ -39,6 +46,8 @@ export class StatusNotificationProducer {
   private dirty = false;
   private running?: Promise<void>;
   private stopped = false;
+  /** The last status a pass attempted; the next pass starts after it, so rejected events never starve later statuses. */
+  private cursor?: { created_at: string; status_id: string };
   private readonly shutdown = new AbortController();
   constructor(private readonly config: ProducerConfig, private readonly warn: (line: string) => void = () => {},
     private readonly request: typeof fetch = fetch, observe = true) {
@@ -68,9 +77,16 @@ export class StatusNotificationProducer {
     this.timer.unref();
   }
   private async drainOnce(): Promise<void> {
-    const pending = pendingStatusNotifications().slice(0, 64);
+    const all = pendingStatusNotifications();
+    // Pending statuses come oldest first; continue after the last attempted one, wrapping around.
+    const cursor = this.cursor, after = (status: StatusRecord) => !!cursor
+      && (status.created_at.localeCompare(cursor.created_at) || status.status_id.localeCompare(cursor.status_id)) > 0;
+    const start = cursor ? Math.max(0, all.findIndex(after)) : 0;
+    const pending = [...all.slice(start), ...all.slice(0, start)].slice(0, 64);
     let retained = false;
     for (const status of pending) {
+      if (this.stopped) return;
+      this.cursor = { created_at: status.created_at, status_id: status.status_id };
       for (const event of status.notification_events!) {
         if (this.stopped) return;
         const { path, body } = statusRequest(status, event);
@@ -100,7 +116,7 @@ export class StatusNotificationProducer {
     }
     // Failures wait for the recovery timer; a full batch that went through continues at once.
     if (retained) this.retry();
-    else if (pending.length === 64 && pendingStatusNotifications().length) this.dirty = true;
+    else if (all.length > pending.length && pendingStatusNotifications().length) this.dirty = true;
   }
   async close(): Promise<void> { this.stopped = true; clearTimeout(this.timer); this.shutdown.abort(); await this.running; }
 }

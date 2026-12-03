@@ -3,7 +3,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 
-import { StatusNotificationProducer, statusPush, statusRequest } from '../src/notifications/status-producer.js';
+import { PUSH_BODY_MAX, PUSH_TITLE_MAX, StatusNotificationProducer, statusPush, statusRequest } from '../src/notifications/status-producer.js';
 import {
   closeStatus, findStatus, markStatusSeen, pendingStatusNotifications, publishStatus, recordAnswer,
 } from '../src/statuses/status-store.js';
@@ -57,16 +57,31 @@ describe('committed status notification events', () => {
     expect(statusRequest(alert, alert.notification_events![0]!).body).not.toHaveProperty('taskId');
     expect(statusRequest(q, { op: 'resolve', eventId: `status:${q.status_id}:1` })).toEqual({ path: '/api/v1/resolve', body: { eventId: `status:${q.status_id}:1` } });
   });
+
+  it('push previews fit the service\'s UTF-16 limits without splitting a character; the card keeps the full text', () => {
+    const loneSurrogate = /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/;
+    const title = '🚀'.repeat(120), body = '😀'.repeat(5000);
+    const status = publishStatus({ identityCid: CID, role: 'dev-1', displayName: '🤖'.repeat(64) }, { kind: 'question', title, body, interaction: { mode: 'text' } }).status;
+    const push = statusPush(status);
+    expect(push.title.length).toBeLessThanOrEqual(PUSH_TITLE_MAX);
+    expect(push.body.length).toBeLessThanOrEqual(PUSH_BODY_MAX);
+    expect(push.title).not.toMatch(loneSurrogate);
+    expect(push.body).not.toMatch(loneSurrogate);
+    expect(push.title.endsWith('…') && push.body.endsWith('…')).toBe(true);
+    expect(findStatus(status.status_id)).toMatchObject({ title, body });
+    // Text within the limits is unchanged.
+    expect(statusPush(publishStatus(agent, { kind: 'update', title: '🚀 shipped', body: 'ok' }).status)).toEqual({ title: 'Researcher: 🚀 shipped', body: 'ok' });
+  });
 });
 
 /** A notification-service double with the reviewed contract's answers. */
-function service(options: { reject?: number } = {}) {
+function service(options: { reject?: number; rejectEvent?: (eventId: string) => boolean } = {}) {
   const admitted = new Set<string>(), requests: Array<{ path: string; body: any }> = [];
   const state = { reject: options.reject };
   const request = (async (url: string, init: RequestInit) => {
     const path = new URL(url).pathname, body = JSON.parse(String(init.body));
     requests.push({ path, body });
-    if (state.reject) return new Response(JSON.stringify({ error: { message: 'unavailable' } }), { status: state.reject });
+    if (state.reject || options.rejectEvent?.(body.eventId)) return new Response(JSON.stringify({ error: { message: 'unavailable' } }), { status: state.reject ?? 503 });
     if (path === '/api/v1/send') { admitted.add(body.eventId); return new Response('{}', { status: 200 }); }
     if (!admitted.has(body.eventId)) return new Response(JSON.stringify({ error: { message: 'event not found' } }), { status: 404 });
     return new Response(JSON.stringify({ resolved: true }), { status: 200 });
@@ -111,6 +126,24 @@ describe('StatusNotificationProducer', () => {
       await settle(producer);
       expect(fake.requests.filter(r => !fake.state.reject).slice(-2).map(r => r.path)).toEqual(['/api/v1/send', '/api/v1/resolve']);
       expect(pendingStatusNotifications()).toEqual([]);
+    } finally { await producer.close(); }
+  });
+
+  it('events the service keeps rejecting never starve later statuses: each bounded pass continues after the last one', async () => {
+    const rejected = Array.from({ length: 64 }, (_, i) => publishStatus(agent, { kind: 'update', title: `Old ${i}`, body: '' }).status);
+    const healthy = publishStatus(agent, { kind: 'update', title: 'New', body: '' }).status;
+    const blocked = new Set(rejected.map(s => `status:${s.status_id}:1`));
+    const fake = service({ rejectEvent: id => blocked.has(id) });
+    const producer = new StatusNotificationProducer(config, () => {}, fake.request, false);
+    try {
+      await settle(producer);
+      expect(fake.admitted.has(`status:${healthy.status_id}:1`)).toBe(true);
+      expect(events(healthy.status_id)).toEqual([]);
+      // The rejected events stay durable and are attempted again on later passes.
+      expect(pendingStatusNotifications().map(s => s.status_id)).toEqual(rejected.map(s => s.status_id));
+      const attempts = fake.requests.filter(r => r.body.eventId === `status:${rejected[0]!.status_id}:1`).length;
+      await settle(producer);
+      expect(fake.requests.filter(r => r.body.eventId === `status:${rejected[0]!.status_id}:1`).length).toBeGreaterThan(attempts);
     } finally { await producer.close(); }
   });
 
