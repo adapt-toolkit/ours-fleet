@@ -7,6 +7,7 @@ import { SessionControlError, type SessionSnapshot } from '../session/types.js';
 import { readExitRecord, readRestartLedger } from '../runner.js';
 import { readDaemonRecoveryStatus } from '../daemon-recovery.js';
 import { roleCapabilities, type CapabilityContext } from './capabilities.js';
+import { sessionIdentityCid } from '../statuses/status-ledger.js';
 import { FleetError } from './errors.js';
 import { RoleRepository } from './role-repository.js';
 import type { Problem, RoleCapabilities, RoleRecord, RoleStatus } from './types.js';
@@ -175,8 +176,10 @@ export class FleetQueryService {
       backend: this.options.supervisor.id, liveness: live.state,
       nativeState: live.detail.split(/\s/)[0], detail: clean(live.detail),
     };
+    // The agent's own identity: the author of its statuses, independent of any owner channel.
+    const identityCid = dir ? sessionIdentityCid(dir) : undefined;
     return {
-      roleId: role.id, observedAt,
+      roleId: role.id, observedAt, ...(identityCid ? { identityCid } : {}),
       overall: sessionOverall(supervisor, session, restart, monitor, isolation, problems),
       supervisor, session,
       restart: {

@@ -47,6 +47,11 @@ export interface Problem {
 export interface RoleStatus {
   roleId: string;
   observedAt: string;
+  /**
+   * The managed agent's identity CID, from its session bridge descriptor: the author of its
+   * statuses and the address of its feed. Absent until the agent's bridge has bound an identity.
+   */
+  identityCid?: string;
   overall: 'ready' | 'busy' | 'attention' | 'offline' | 'unknown';
   supervisor: {
     backend: 'systemd' | 'launchd' | 'none';
