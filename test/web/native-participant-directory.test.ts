@@ -64,7 +64,7 @@ it('uses native titles and folder fallbacks while keeping stable IDs and disambi
  {harness:'codex' as const,cid:'b'.repeat(64),name:'fleet-codex-bbbbbb',lastSeen:Date.now(),title:'Research',cwd:'/work/ours'},
  {harness:'claude' as const,cid:'c'.repeat(64),name:'fleet-claude-cccccc',lastSeen:Date.now(),title:'',cwd:'/work/ours'}];
  const query=new FleetQueryService({repository:{list:async()=>[],get:async()=>undefined} as any,supervisor:{} as any,nativeParticipants:async()=>participants});
- expect((await query.list(true)).map(r=>r.role.config?.name)).toEqual(['Research · Codex · aaaaaa','Research · Codex · bbbbbb','Claude · ours']);
+ expect((await query.list(true)).map(r=>r.role.config?.name)).toEqual(['Research · aaaaaa','Research · bbbbbb','ours']);
  participants[0].title='Renamed';
- const row=await query.detail('fleet-codex-aaaaaa');expect(row.role.id).toBe('fleet-codex-aaaaaa');expect(row.role.config?.name).toBe('Renamed · Codex');
+ const row=await query.detail('fleet-codex-aaaaaa');expect(row.role.id).toBe('fleet-codex-aaaaaa');expect(row.role.config?.name).toBe('Renamed');expect(row.role.config?.harness).toBe('codex');
 });

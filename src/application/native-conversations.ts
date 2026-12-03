@@ -48,5 +48,7 @@ export class NativeConversations {
     },1000);timer.unref();
     return {snapshot:()=>({...state}),subscribe(fn){listeners.add(fn);return {snapshot:{...state},unsubscribe:()=>{listeners.delete(fn);}};},dispose(){clearInterval(timer);listeners.clear();}};
   }
+  /** The App's agent tools for a native participant, or undefined when the role is not one. */
+  async oursTools(id:string){await this.initialize();return this.list().some(row=>row.name===id)?this.registry:undefined;}
   close(){for(const session of this.sessions.values())session.close();this.sessions.clear();}
 }

@@ -239,9 +239,9 @@ export class FleetQueryService {
 }
 
 
+// The App shows the harness (Claude Code, Codex) from config.harness, so the name carries only the session.
 function nativeParticipantLabel(row:{harness:string;title?:string;cwd?:string}) {
-  const harness=row.harness==='codex'?'Codex':'Claude';
-  return row.title?.trim()?`${clean(row.title,160)} · ${harness}`:`${harness} · ${row.cwd?clean(basename(row.cwd),160):'Session'}`;
+  return row.title?.trim()?clean(row.title,160):row.cwd?clean(basename(row.cwd),160):'Terminal session';
 }
 function nativeParticipantView(row: {harness: 'claude' | 'codex'; cid: string; name: string; lastSeen: number;title?:string;cwd?:string},label:string): {role: RoleRecord; status: RoleStatus; capabilities: RoleCapabilities} {
   return {

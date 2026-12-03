@@ -50,3 +50,22 @@ it('imports earlier terminal text before direct POST and reconciles lost acknowl
   expect(page.events.find(e=>e.kind==='turn.completed')).toMatchObject({promptId:receipt.promptId,payload:{outcome:'cancelled'}});
  }finally{c.close();rmSync(directory,{recursive:true,force:true});}
 });
+
+it('never times a native reply before the App prompt it answers, and keeps a message time when its text changes',async()=>{
+ const directory=mkdtempSync(join(tmpdir(),'native-order-'));
+ // Codex reports a turn's start in whole seconds, which can precede the millisecond admission time.
+ const turnStart=new Date(Math.floor(Date.now()/1000)*1000-1000).toISOString();
+ const snapshot:any={status:'idle',queued:[],messages:[],finished:[]};
+ const c=new NativeConversation({id:'native',cid:'d'.repeat(64),harness:'codex',directory,connected:()=>true,native:{read:async()=>snapshot,submit:async(_text,id)=>{snapshot.queued=[id];}}});
+ try{
+  await c.submitPromptV2({commandId:'one',text:'how are you?',actorBrowserSession:'test',source:'owner_admin_console'});
+  const clientId=snapshot.queued[0];snapshot.queued=[];
+  snapshot.messages=[{id:'u1',role:'user',text:'how are you?',clientId,at:turnStart},{id:'a1',role:'assistant',text:'fine',at:turnStart}];
+  let page=await c.conversationTail({});
+  const admitted=page.events.find(e=>e.kind==='prompt.admitted')!,reply=page.events.find(e=>e.messageId==='native:a1')!;
+  expect(reply.at>admitted.at).toBe(true);
+  const first=reply.at;snapshot.messages[1].text='fine, thanks';page=await c.conversationTail({});
+  expect(page.events.filter(e=>e.messageId==='native:a1').map(e=>e.at)).toEqual([first,first]);
+  const times=page.events.map(e=>e.at);expect([...times].sort()).toEqual(times);
+ }finally{c.close();rmSync(directory,{recursive:true,force:true});}
+});
