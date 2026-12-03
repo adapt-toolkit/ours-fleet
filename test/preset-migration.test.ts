@@ -194,7 +194,10 @@ describe('packaged role-default adoption', () => {
         ? new URL('./fixtures/presets/LocalCoordinator.revision-10.yaml', import.meta.url) : path, 'utf8')
         .replace('monitor: { mode: fleet, interrupt: after_tool }\n', '')
         // Revision 5 asked before acting; the packaged files have since been given the testing default.
+        // (the revision-10 LocalCoordinator fixture still carries the key retired in revision 14; the others do not)
         .replace('permissions: { approval: allow, filesystem: unrestricted, unattended: deny }',
+          'permissions: { approval: ask, filesystem: workspace, unattended: deny }')
+        .replace('permissions: { approval: allow, filesystem: unrestricted }',
           'permissions: { approval: ask, filesystem: workspace, unattended: deny }');
       writeFileSync(path, previous, { mode: 0o600 });
     }
@@ -302,6 +305,39 @@ describe('packaged role-default adoption', () => {
     expect(readFileSync(join(root, 'roles', 'LocalCoordinator.yaml'), 'utf8')).toContain('fleet_task_review_clear');
     expect(readFileSync(join(root, 'roles', 'Critic.yaml'), 'utf8')).toBe(edited);
     expect(migratePackagedRoleDefaults(config, { write: true }, { nonce: 'current-request-12-again' }).replacements).toEqual([]);
+  });
+
+  it('adopts untouched revision-13 Agent Templates and FleetCoordinator, which still carried the retired unattended key (D6)', () => {
+    const config = join(dir, 'unattended-13.yaml');
+    bootstrapPresets(config);
+    const root = splitRootFor(config);
+    const files: Record<string, string> = {
+      'agent_templates/LocalCoordinator.yaml': 'LocalCoordinator-template.revision-13.yaml',
+      'agent_templates/Developer.yaml': 'Developer-template.revision-13.yaml',
+      'agent_templates/Critic.yaml': 'Critic-template.revision-13.yaml',
+      'agent_templates/Engineer.yaml': 'Engineer-template.revision-13.yaml',
+      'agents/FleetCoordinator.yaml': 'FleetCoordinator.revision-13.yaml',
+    };
+    for (const [relative, fixture] of Object.entries(files)) {
+      const previous = readFileSync(new URL(`./fixtures/presets/${fixture}`, import.meta.url), 'utf8');
+      expect(previous).toContain('unattended: deny');
+      writeFileSync(join(root, relative), previous, { mode: 0o600 });
+    }
+    // An edited copy stays byte-for-byte, its retired key accepted and ignored at load.
+    const edited = readFileSync(new URL('./fixtures/presets/Critic-template.revision-13.yaml', import.meta.url), 'utf8')
+      .replace('unattended: deny', 'unattended: wait');
+    expect(edited).not.toBe(readFileSync(new URL('./fixtures/presets/Critic-template.revision-13.yaml', import.meta.url), 'utf8'));
+    writeFileSync(join(root, 'agent_templates/Critic.yaml'), edited, { mode: 0o600 });
+    const adopted = Object.keys(files).filter(relative => relative !== 'agent_templates/Critic.yaml');
+    expect(migratePackagedRoleDefaults(config).replacements).toEqual(adopted.map(relative => join(root, relative)).sort());
+    migratePackagedRoleDefaults(config, { write: true }, { nonce: 'unattended-13' });
+    for (const relative of adopted) {
+      const current = readFileSync(join(root, relative), 'utf8');
+      expect(current).toBe(readFileSync(join(packagedPresetRoot(), 'fleet', relative), 'utf8'));
+      expect(current).not.toContain('unattended');
+    }
+    expect(readFileSync(join(root, 'agent_templates/Critic.yaml'), 'utf8')).toBe(edited);
+    expect(migratePackagedRoleDefaults(config, { write: true }, { nonce: 'unattended-13-again' }).replacements).toEqual([]);
   });
 
   it('preserves an edited revision-11 Developer charter byte-for-byte', () => {
