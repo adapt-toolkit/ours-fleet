@@ -11,7 +11,7 @@ import { readdirSync, statSync } from 'node:fs';
 import { join } from 'node:path';
 import { acknowledgeTaskContributionsThrough, contributionUnread, getTask, reviewRevision, tasksDir, TaskStateError } from './task-state.js';
 import { TaskReviewError } from './task-review.js';
-import type { TaskRecord } from './types.js';
+import type { TaskContributionAuthor, TaskRecord } from './types.js';
 
 const TASK_FILE = /^([0-9a-z]{9}[0-9a-f]{8})\.json$/;
 const EXCERPT_MAX = 200;
@@ -31,6 +31,10 @@ export interface ContributionItem {
   unread: boolean;
   entry_id?: string;
   revision?: number;
+  /** The agent that wrote the entry or last changed the package; absent for the local operator. */
+  author?: { role: string; identity_cid?: string };
+  /** The current review package is empty: the request was cleared. */
+  review_cleared?: boolean;
 }
 /** What one task had when it was listed; the bulk read acknowledges nothing beyond it. */
 export interface ContributionCutoff { task_id: string; progress: number; progress_last: string | null; review: number }
@@ -49,6 +53,8 @@ function reviewExcerpt(task: TaskRecord): string {
   return files ? `${files} attached ${files === 1 ? 'file' : 'files'}` : 'The review request was cleared.';
 }
 const time = (at: string) => { const value = Date.parse(at); return Number.isFinite(value) ? value : 0; };
+const agentAuthor = (author: TaskContributionAuthor) => author.kind === 'agent'
+  ? { author: { role: author.role, ...(author.identity_cid ? { identity_cid: author.identity_cid.toUpperCase() } : {}) } } : {};
 
 function project(task: TaskRecord, stamp: string): Projected {
   const base = {
@@ -57,13 +63,14 @@ function project(task: TaskRecord, stamp: string): Projected {
   const reads = task.contribution_reads, seen = new Set(reads?.progress_read);
   const items: Projected['items'] = (task.progress ?? []).map(entry => ({
     ...base, id: `p:${task.task_id}:${entry.id}`, kind: 'progress', at: entry.at, order: time(entry.at),
-    excerpt: excerpt(entry.text), unread: !!reads && !seen.has(entry.id), entry_id: entry.id,
+    excerpt: excerpt(entry.text), unread: !!reads && !seen.has(entry.id), entry_id: entry.id, ...agentAuthor(entry.author),
   }));
   const unread = contributionUnread(task);
   if (task.review) {
     const revision = reviewRevision(task.review);
     items.push({ ...base, id: `r:${task.task_id}:${revision}`, kind: 'review', at: task.review.updated_at,
-      order: time(task.review.updated_at), excerpt: reviewExcerpt(task), unread: unread.review, revision });
+      order: time(task.review.updated_at), excerpt: reviewExcerpt(task), unread: unread.review, revision, ...agentAuthor(task.review.updated_by),
+      ...(!task.review.markdown.trim() && !task.review.artifacts.length ? { review_cleared: true } : {}) });
   }
   const progress = task.progress ?? [];
   return { stamp, items, unread: unread.progress + (unread.review ? 1 : 0),
@@ -154,6 +161,12 @@ export function listTaskContributions(options: { before?: string; limit?: number
     cutoff: tasks.flatMap(task => task.cutoff ? [task.cutoff] : []),
     unavailable,
   };
+}
+
+/** Every projected Progress entry and current To review package, oldest first, with canonical read state. */
+export function allTaskContributions(): ContributionItem[] {
+  refresh();
+  return [...index()].reverse().map(({ order: _order, ...item }) => item);
 }
 
 export type ContributionReadResult = { task_id: string } & (

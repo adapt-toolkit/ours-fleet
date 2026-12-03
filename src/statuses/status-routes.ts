@@ -8,7 +8,7 @@ import type { WebAuth } from '../web/auth.js';
 import type { WebServices } from '../web/server.js';
 import { StatusAnswerService, type AnswerDeliveryPort } from './status-answers.js';
 import { AlreadyAnsweredError, findStatus, markStatusSeen, statusAwaitsOwner, statusSeen, StatusError, type StatusRecord } from './status-store.js';
-import { feedScope, listFeed } from './status-feed.js';
+import { feedScope, listFeed, markFeedItemSeen } from './status-feed.js';
 
 /** The managed runtime CID its supervisor recorded for the agent's bridge; undefined when the agent is gone. */
 export function sessionIdentityCid(stateDir: string): string | undefined {
@@ -96,6 +96,8 @@ export function registerStatusAnswerRoutes(app: FastifyInstance, services: WebSe
     const body = (request.body ?? {}) as Record<string, unknown>;
     if (typeof body !== 'object' || Object.keys(body).some(key => key !== 'revision')) throw new FleetError('invalid_request', 'expected { revision }');
     try {
+      const projected = /^(progress|review):/.test(request.params.statusId);
+      if (projected) return markFeedItemSeen(request.params.statusId, body.revision as number);
       const result = markStatusSeen(request.params.statusId, body.revision as number);
       return { status: publicStatus(result.status), changed: result.changed };
     } catch (error) { throw statusFleetError(error); }
