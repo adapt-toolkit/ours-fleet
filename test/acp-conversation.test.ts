@@ -217,14 +217,19 @@ describe('AcpSession conversation ledger', () => {
     expect(cancelled.seq).toBeLessThan(completed.seq);
   });
 
-  it('records automatic permission decisions with their policy', async () => {
+  it('records no automatic decision under approval=allow: the request waits for the Owner (D6)', async () => {
     const { session } = await start('allow');
-    await session.submitPrompt('permission please');
-    const resolved = events(session).find(event => event.kind === 'permission.resolved')!;
-    const payload = resolved.payload as PermissionResolvedPayload;
-    expect(payload.decisionSource).toBe('automatic');
-    expect(payload.decision).toBe('allowed');
-    expect(payload.policy).toBe('permissions.approval=allow');
+    const queued = await session.queuePrompt('permission please');
+    for (let i = 0; i < 100 && !events(session).some(e => e.kind === 'permission.requested'); i++)
+      await new Promise(resolve => setTimeout(resolve, 10));
+    await new Promise(resolve => setTimeout(resolve, 150));
+    expect(events(session).some(event => event.kind === 'permission.resolved')).toBe(false);
+    const requested = events(session).find(event => event.kind === 'permission.requested')!;
+    expect(session.respondPermission(requested.permissionId!, 'allow')).toBe(true);
+    await queued.completion;
+    const payload = events(session).find(event => event.kind === 'permission.resolved')!.payload as PermissionResolvedPayload;
+    expect(payload).toMatchObject({ decisionSource: 'manual', decision: 'allowed' });
+    expect(payload.policy).toBeUndefined();
   });
 
   it('records manual permission lifecycle: requested, then resolved', async () => {

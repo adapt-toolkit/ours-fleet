@@ -1843,38 +1843,19 @@ export class AcpSession implements AgentSession {
     // Permission is part of the tool lifecycle. Reserve before any policy or
     // human decision so a monitor wake cannot slip between request and answer.
     this.reservePermission(toolCallId, permissionId);
-    if (!neutralPolicy && this.isEffectiveCodexProtectedMcpApproval(params)) {
-      // Protected MCP approval is already the tool's narrow gate. Never turn
-      // this one decision into an adapter-wide standing grant.
-      const option = choose(['allow_once']);
-      const response = this.settleAutomatically(params, option, 'allowed',
-        'permissionMode.fleetMode=allow',
-        'the trusted Codex adapter authenticated a protected MCP approval request');
-      if (option) this.allowPermission(toolCallId, permissionId);
-      else this.releasePermission(toolCallId, permissionId);
-      return Promise.resolve(response);
-    }
-    if ((neutralPolicy ?? this.options.permissions).approval === 'allow' && this.withinAutomaticBoundary(params, neutralPolicy)) {
+    // D6: Fleet never settles a request the harness raised — not by `approval` (which only selects the native
+    // mode, deciding whether a request is raised at all), not by a protected-MCP rule, not by expiry. The one
+    // policy kept here is for Fleet's OWN request (send a file to this chat), which carries its policy explicitly.
+    if (neutralPolicy?.approval === 'allow' && this.withinAutomaticBoundary(params, neutralPolicy)) {
       const option = choose(['allow_always', 'allow_once']);
       const response = this.settleAutomatically(params, option, 'allowed',
-        'permissions.approval=allow',
-        `the request is inside the ${(neutralPolicy ?? this.options.permissions).filesystem} boundary`);
+        'permissions.approval=allow', `the request is inside the ${neutralPolicy.filesystem} boundary`);
       if (option) this.allowPermission(toolCallId, permissionId);
       else this.releasePermission(toolCallId, permissionId);
-      return Promise.resolve(response);
-    }
-    if ((neutralPolicy ?? this.options.permissions).approval === 'deny') {
-      // reject_once FIRST: `reject_always` teaches the agent a standing rule from
-      // a decision no human made, so one policy denial would silently disable
-      // the tool for the rest of the session.
-      const option = choose(['reject_once', 'reject_always']);
-      const response = this.settleAutomatically(params, option, 'denied',
-        'permissions.approval=deny', 'the role denies every permission request by policy');
-      this.releasePermission(toolCallId, permissionId);
       return Promise.resolve(response);
     }
 
-    // Every other request waits for the Owner, with or without an attached console, for as long as the turn and
+    // Every harness request waits for the Owner, with or without an attached console, for as long as the turn and
     // session last (D6): no expiry and no automatic decision.
     const presented: PermissionRequestedPayload = {
       toolCallId: scheduledTurn(this.activeTurn) ? 'scheduled-loop-tool' : toolCallId,
@@ -1965,30 +1946,6 @@ export class AcpSession implements AgentSession {
     if (locations.length === 0) return false;
     const cwd = resolve(this.options.cwd);
     return canonicallyWithin(cwd, locations.map(location => resolve(location.path)));
-  }
-
-  /**
-   * Codex ACP 1.1.7 marks its protected MCP elicitation bridge on a locationless
-   * execute request. The marker is meaningful only together with the runner's
-   * independently supplied, adapter-authenticated metadata vocabulary and effective
-   * mode: an arbitrary ACP process cannot gain this path by copying `_meta` alone.
-   * Exact option ids/kinds bind recognition to the protected-MCP shape and keep
-   * malformed requests on the ordinary fail-closed path.
-   */
-  private isEffectiveCodexProtectedMcpApproval(
-    params: acp.RequestPermissionRequest,
-  ): boolean {
-    const locations = params.toolCall.locations ?? [];
-    return this.options.permissionMetadataSource === 'codex-acp'
-      && this.options.permissionMode?.fleetMode === 'allow'
-      && params.toolCall.kind === 'execute'
-      && params.toolCall.status === 'pending'
-      && locations.length === 0
-      && params._meta?.is_mcp_tool_approval === true
-      && params.options.some(option =>
-        option.optionId === 'allow_once' && option.kind === 'allow_once')
-      && params.options.some(option =>
-        option.optionId === 'decline' && option.kind === 'reject_once');
   }
 
   /** Pinned codex-acp 1.1.7 structured metadata, never stderr or assistant text. */

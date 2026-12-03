@@ -965,13 +965,14 @@ line. The agent simply does less than its briefing told it to, reports success,
 and nothing distinguishes that from having done the work.
 
 Every other request reaches Fleet and waits for the Owner (session or feed).
-**Automatic decisions are recorded.** A request decided by policy
-(\`permissions.approval=deny\`/\`=allow\`) or ended because its turn or
-session ended emits a completed event into
-\`~/.ours-fleet/agents/<Name>/.session-events.jsonl\` carrying the decision,
-whether policy or a person made it, the policy, the reason, and the option
-selected. \`ours-fleet peek\` and \`attach\` render them. A policy denial asks
-for a one-shot rejection, never a standing one.
+**Fleet never decides a raised request.** \`permissions.approval\` only selects
+the harness's native mode, which decides whether a request is raised at all;
+once raised, it waits — under every \`approval\` value, the deprecated
+\`deny\` alias included. A request ends without the Owner's answer only when
+its turn or session really ends or the harness withdraws it; that ending is
+recorded as cancelled, never as an approval or a denial, in
+\`~/.ours-fleet/agents/<Name>/.session-events.jsonl\` with the reason.
+\`ours-fleet peek\` and \`attach\` render every decision and ending.
 
 To detect an under-permissioned role BEFORE it runs, use the capability floor
 below: \`ours-fleet doctor\` warns about such a role, whose requests would each

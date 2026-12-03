@@ -1197,24 +1197,8 @@ export class CodexAppServerSession implements AgentSession {
         ? { requestedPermissions: params.permissions } : {}),
     };
 
-    // A generic permissions request is an explicit sandbox expansion. Portable
-    // `approval=allow` covers native operations inside the declared boundary;
-    // it must never silently widen filesystem or network authority.
-    if (this.options.permissions.approval === 'allow'
-        && method !== 'item/permissions/requestApproval'
-        && method !== 'mcpServer/elicitation/request') {
-      this.transport.respond(requestId, this.permissionResponse(pending, 'accept'));
-      this.resolvePermission(permissionId, pending, 'allowed', 'automatic', 'allow_once',
-        'permissions.approval=allow', 'the native request is inside the configured Codex boundary');
-      return;
-    }
-    if (this.options.permissions.approval === 'deny') {
-      this.transport.respond(requestId, this.permissionResponse(pending, 'decline'));
-      this.resolvePermission(permissionId, pending, 'denied', 'automatic', 'deny_once',
-        'permissions.approval=deny', 'the role denies permission requests');
-      return;
-    }
-
+    // D6: Fleet never settles a request Codex raised. `approval` only selects Codex's native approval policy and
+    // sandbox, which decide whether a request is raised at all; every raised one waits for the Owner.
     // Every other request waits for the Owner, attached console or not, until the turn or session really ends (D6).
     this.readiness = 'awaiting_permission';
     const title = (method === 'mcpServer/elicitation/request'

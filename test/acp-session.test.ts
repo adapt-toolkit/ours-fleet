@@ -171,23 +171,43 @@ describe('AcpSession', () => {
     expect(result).toMatchObject({ accepted: false, outcome: 'failed', succeeded: false });
   });
 
-  it('applies common automatic approval to ACP permission requests', async () => {
-    const session = await start('allow');
-    const result = await session.submitPrompt('permission');
-    expect(result.accepted).toBe(true);
-    expect(session.eventsSince(0).filter(event => event.kind === 'agent_text').map(event => event.text))
-      .toContain(':allow');
-    await session.close();
-  });
+  /** D6: wait until a raised request is pending, hold it, and prove Fleet did not settle it on its own. */
+  async function pendingUnsettled(session: AcpSession, count = 1): Promise<string[]> {
+    for (let i = 0; i < 100 && session.eventsSince(0).filter(e => e.kind === 'permission' && e.status === 'pending').length < count; i++)
+      await new Promise(resolve => setTimeout(resolve, 10));
+    await new Promise(resolve => setTimeout(resolve, 200));
+    expect(session.eventsSince(0).filter(e => e.kind === 'permission' && e.status === 'completed')).toEqual([]);
+    expect(session.snapshot().readiness).toBe('awaiting_permission');
+    return session.eventsSince(0).filter(e => e.kind === 'permission' && e.status === 'pending').map(e => e.permissionId!);
+  }
 
-  it('auto-allows a nonexistent edit target through its canonical in-workspace ancestor', async () => {
-    const session = await start('allow');
-    await session.submitPrompt('permission location missing');
-    expect(session.eventsSince(0)).toContainEqual(expect.objectContaining({
-      kind: 'permission', status: 'completed', decision: 'allowed',
-    }));
-    await session.close();
-  });
+  it.each(['ask', 'auto', 'allow', 'deny'] as const)(
+    'a raised request under approval=%s waits for the Owner: Fleet never allows or denies it (D6)', async approval => {
+      const session = await start(approval);
+      const queued = await session.queuePrompt('permission');
+      const [id] = await pendingUnsettled(session);
+      expect(session.respondPermission(id!, 'allow')).toBe(true);
+      expect((await queued.completion).accepted).toBe(true);
+      expect(session.eventsSince(0).find(e => e.kind === 'permission' && e.status === 'completed'))
+        .toMatchObject({ decision: 'allowed', decisionSource: 'manual' });
+      expect(session.eventsSince(0).some(e => e.kind === 'permission' && e.decisionSource === 'automatic')).toBe(false);
+      await session.close();
+    });
+
+  it.each(['permission location missing', 'permission location dangling', 'permission location swap'])(
+    'an in-workspace request (%s) under approval=allow still waits for the Owner (D6)', async prompt => {
+      const session = await start('allow');
+      const workspace = dirs.at(-1)!;
+      if (prompt.endsWith('dangling')) symlinkSync(join(workspace, 'not-created-yet.txt'), join(workspace, 'dangling.txt'));
+      if (prompt.endsWith('swap')) { mkdirSync(join(workspace, 'inside')); symlinkSync(join(workspace, 'inside'), join(workspace, 'swap')); }
+      const queued = await session.queuePrompt(prompt);
+      const [id] = await pendingUnsettled(session);
+      expect(session.respondPermission(id!, 'reject')).toBe(true);
+      await queued.completion;
+      expect(session.eventsSince(0).find(e => e.kind === 'permission' && e.status === 'completed'))
+        .toMatchObject({ decision: 'denied', decisionSource: 'manual' });
+      await session.close();
+    });
 
   it('does not auto-allow a nonexistent target through a symlink escaping the workspace', async () => {
     const session = await start('allow', { unattended: 'wait' });
@@ -223,42 +243,6 @@ describe('AcpSession', () => {
     await session.close();
   });
 
-  it('auto-allows a dangling symlink whose absent target remains in the workspace', async () => {
-    const session = await start('allow');
-    const workspace = dirs.at(-1)!;
-    symlinkSync(join(workspace, 'not-created-yet.txt'), join(workspace, 'dangling.txt'));
-
-    await session.submitPrompt('permission location dangling');
-    expect(session.eventsSince(0)).toContainEqual(expect.objectContaining({
-      kind: 'permission', status: 'completed', decision: 'allowed',
-    }));
-    await session.close();
-  });
-
-  it('evaluates each request against the symlink target current for that request', async () => {
-    const session = await start('allow', { unattended: 'wait' });
-    const workspace = dirs.at(-1)!;
-    const inside = join(workspace, 'inside');
-    mkdirSync(inside);
-    symlinkSync(inside, join(workspace, 'swap'));
-    await session.submitPrompt('permission location swap');
-    expect(session.eventsSince(0)).toContainEqual(expect.objectContaining({
-      kind: 'permission', status: 'completed', decision: 'allowed',
-    }));
-
-    rmSync(join(workspace, 'swap'));
-    const outside = mkdtempSync(join(tmpdir(), 'ours-fleet-acp-swap-'));
-    dirs.push(outside);
-    symlinkSync(outside, join(workspace, 'swap'));
-    const queued = await session.queuePrompt('permission location swap');
-    for (let i = 0; i < 50 && !session.snapshot().pendingPermissionId; i++)
-      await new Promise(resolve => setTimeout(resolve, 10));
-    expect(session.snapshot().pendingPermissionId).toBeTruthy();
-    expect(session.respondPermission(session.snapshot().pendingPermissionId!, 'reject')).toBe(true);
-    await queued.completion;
-    await session.close();
-  });
-
   it('fails closed on a symlink loop while canonicalizing a location', async () => {
     const session = await start('allow', { unattended: 'wait' });
     symlinkSync('loop', join(dirs.at(-1)!, 'loop'));
@@ -289,42 +273,19 @@ describe('AcpSession', () => {
     await session.close();
   });
 
-  it('persists each policy decision to .session-events.jsonl, one-shot each', async () => {
+  it('persists each Owner decision to .session-events.jsonl, one per request, with no policy (approval=deny, D6)', async () => {
     const session = await start('deny');
-    await session.submitPrompt('permission twice');
-    const stateDir = dirs.at(-1)!;
-    const persisted = readFileSync(join(stateDir, '.session-events.jsonl'), 'utf8')
+    const queued = await session.queuePrompt('permission twice');
+    const ids = await pendingUnsettled(session, 2);
+    expect(ids).toHaveLength(2);
+    for (const id of ids) expect(session.respondPermission(id, 'reject')).toBe(true);
+    await queued.completion;
+    const persisted = readFileSync(join(dirs.at(-1)!, '.session-events.jsonl'), 'utf8')
       .trim().split('\n').map(l => JSON.parse(l) as SessionEvent)
-      .filter(e => e.kind === 'permission');
+      .filter(e => e.kind === 'permission' && e.status === 'completed');
     expect(persisted).toHaveLength(2);
-    expect(persisted.every(e => e.decisionSource === 'automatic'
-      && e.decision === 'denied' && e.optionId === 'reject'
-      && e.policy === 'permissions.approval=deny'
-      && typeof e.reason === 'string' && e.reason.length > 0)).toBe(true);
-    await session.close();
-  });
-
-  it('records a policy denial as approval=deny, not as an unattended one', async () => {
-    const session = await start('deny');
-    session.setControllerAttached(true);         // attached, and still denied
-    await session.submitPrompt('permission');
-    const decision = session.eventsSince(0).find(e => e.kind === 'permission');
-    expect(decision).toMatchObject({
-      status: 'completed', decision: 'denied', decisionSource: 'automatic',
-      policy: 'permissions.approval=deny', optionId: 'reject',
-    });
-    session.setControllerAttached(false);
-    await session.close();
-  });
-
-  it('records an automatic allow with the policy that permitted it', async () => {
-    const session = await start('allow');
-    await session.submitPrompt('permission');
-    const decision = session.eventsSince(0).find(e => e.kind === 'permission');
-    expect(decision).toMatchObject({
-      status: 'completed', decision: 'allowed', decisionSource: 'automatic',
-      policy: 'permissions.approval=allow', optionId: 'allow',
-    });
+    expect(persisted.every(e => e.decisionSource === 'manual' && e.decision === 'denied'
+      && e.optionId === 'reject' && e.policy === undefined)).toBe(true);
     await session.close();
   });
 

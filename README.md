@@ -834,10 +834,12 @@ Every request that reaches Fleet waits for the Owner's answer, in the agent's
 session or in the feed, with no timeout and no automatic denial, attached
 console or not. It ends without an answer only when its turn or session really
 ends. The retired `unattended` key is accepted and ignored, with one startup
-warning naming the role. Decisions made by policy (`approval: deny`/`allow`)
-and requests ended with their turn or session are written to
-`~/.ours-fleet/agents/<Name>/.session-events.jsonl` with the decision, whether
-policy or a person made it, the policy, the reason, and the option chosen — and
+warning naming the role. Fleet never decides a raised request itself:
+`approval` only selects the harness's native mode, which decides whether a
+request is raised at all, and the deprecated `deny` alias no longer refuses
+anything. Owner decisions, and requests ended with their turn or session
+(recorded as cancelled), are written to
+`~/.ours-fleet/agents/<Name>/.session-events.jsonl` with the reason, and
 `ours-fleet peek`/`attach` render them.
 
 To catch an under-permissioned role **before** it runs, see the capability floor

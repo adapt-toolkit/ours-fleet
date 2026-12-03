@@ -49,25 +49,31 @@ async function waitForPending(session: AcpSession): Promise<ConversationEventV1>
 }
 
 describe('permission lifecycle', () => {
-  it('auto-allows a Codex 1.1.7 protected-MCP request under effective allow', async () => {
-    const session = await start({
-      approval: 'allow', unattended: 'wait',
-      permissionMode: { fleetMode: 'allow', nativeMode: 'agent-full-access' },
-      permissionMetadataSource: 'codex-acp',
+  // D6: whatever the role's approval and the effective native mode, Fleet never settles a request the harness raised —
+  // protected-MCP (authenticated or not), generic locationless execute, malformed marker and ordinary located edit
+  // alike. Each one stays pending until the Owner answers.
+  const RAISED = ['permission protected mcp', 'permission locationless execute', 'permission protected mcp malformed', 'permission please'];
+  const MODES = [
+    ['allow', { fleetMode: 'allow', nativeMode: 'agent-full-access' }],
+    ['ask', { fleetMode: 'allow', nativeMode: 'agent' }],
+    ['deny', { fleetMode: 'auto', nativeMode: 'agent' }],
+    ['auto', { fleetMode: 'auto', nativeMode: 'agent' }],
+  ] as const;
+  it.each(MODES.flatMap(([approval, mode]) => RAISED.map(prompt => [approval, mode.fleetMode, prompt, mode] as const)))(
+    'approval=%s, native %s: "%s" waits for the Owner and is never settled by Fleet (D6)', async (approval, _fleetMode, prompt, mode) => {
+      const session = await start({ approval, permissionMetadataSource: 'codex-acp', permissionMode: { ...mode } });
+      const queued = await session.queuePrompt(prompt);
+      const requested = await waitForPending(session);
+      expect(requested).toBeDefined();
+      await new Promise(resolve => setTimeout(resolve, 150));
+      expect(events(session).some(e => e.kind === 'permission.resolved')).toBe(false);
+      expect(session.snapshot().readiness).toBe('awaiting_permission');
+      const option = (requested.payload as PermissionRequestedPayload).options.find(o => o.kind === 'allow_once')!;
+      expect(session.respondPermission(requested.permissionId!, option.optionId)).toBe(true);
+      await queued.completion;
+      expect(events(session).find(e => e.kind === 'permission.resolved')!.payload as PermissionResolvedPayload)
+        .toMatchObject({ decision: 'allowed', decisionSource: 'manual', optionId: option.optionId });
     });
-    const queued = await session.queuePrompt('permission protected mcp');
-    for (let i = 0; i < 200 && !events(session).some(e =>
-      e.kind === 'permission.resolved'); i++)
-      await new Promise(resolve => setTimeout(resolve, 10));
-    const resolved = events(session).find(e => e.kind === 'permission.resolved');
-    expect(resolved?.payload as PermissionResolvedPayload).toMatchObject({
-      decision: 'allowed', decisionSource: 'automatic', optionId: 'allow_once',
-      policy: 'permissionMode.fleetMode=allow',
-    });
-    expect(session.snapshot().readiness).not.toBe('awaiting_permission');
-    expect(session.snapshot().pendingPermissionId).toBeUndefined();
-    expect((await queued.completion).succeeded).toBe(true);
-  });
 
   it.each([
     ['ask', 'ask'],
@@ -83,21 +89,6 @@ describe('permission lifecycle', () => {
     expect(session.snapshot().readiness).toBe('awaiting_permission');
     expect(session.respondPermission(requested.permissionId!, 'decline')).toBe(true);
     await queued.completion;
-  });
-
-  it('denies protected MCP once under deny instead of granting it', async () => {
-    const session = await start({
-      approval: 'deny', permissionMetadataSource: 'codex-acp',
-      permissionMode: { fleetMode: 'auto', nativeMode: 'agent' },
-    });
-    const result = await session.submitPrompt('permission protected mcp');
-    const resolved = events(session).find(e => e.kind === 'permission.resolved');
-    expect(resolved?.payload as PermissionResolvedPayload).toMatchObject({
-      decision: 'denied', decisionSource: 'automatic',
-      policy: 'permissions.approval=deny', optionId: 'decline',
-    });
-    expect(session.snapshot().pendingPermissionId).toBeUndefined();
-    expect(result.succeeded).toBe(true);
   });
 
   it.each([
@@ -118,7 +109,7 @@ describe('permission lifecycle', () => {
 
   it('does not trust the protected marker without an authenticated Codex source', async () => {
     const session = await start({
-      approval: 'allow', unattended: 'wait',
+      approval: 'allow',
       permissionMode: { fleetMode: 'allow', nativeMode: 'agent-full-access' },
     });
     session.setControllerAttached(true);
@@ -127,17 +118,6 @@ describe('permission lifecycle', () => {
     expect(session.snapshot().readiness).toBe('awaiting_permission');
     expect(session.respondPermission(requested.permissionId!, 'decline')).toBe(true);
     await queued.completion;
-  });
-
-  it('honors an explicit native allow override over neutral ask', async () => {
-    const session = await start({
-      approval: 'ask', permissionMetadataSource: 'codex-acp',
-      permissionMode: { fleetMode: 'allow', nativeMode: 'agent' },
-    });
-    const result = await session.submitPrompt('permission protected mcp');
-    expect(events(session).find(e => e.kind === 'permission.resolved')?.payload)
-      .toMatchObject({ decision: 'allowed', optionId: 'allow_once' });
-    expect(result.succeeded).toBe(true);
   });
 
   it('honors an explicit native prompt override over neutral allow', async () => {

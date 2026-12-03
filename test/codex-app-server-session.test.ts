@@ -22,7 +22,7 @@ const start = (
 ) =>
   CodexAppServerSession.start({
     name: 'NativeCodex', argv: ['codex', 'app-server'], cwd: stateDir, env: {}, stateDir, mode,
-    permissions: { approval, filesystem: 'workspace', unattended: 'wait' },
+    permissions: { approval, filesystem: 'workspace' },
     permissionMode: { fleetMode: approval, nativeMode: approval === 'allow' ? 'never' : 'untrusted' },
     model: 'gpt-fixture', effort: 'medium',
     approvalPolicy: approval === 'allow' ? 'never' : 'untrusted', sandbox: 'workspace-write',
@@ -234,6 +234,42 @@ describe('CodexAppServerSession', () => {
       rmSync(dir, { recursive: true, force: true });
     }
   });
+
+  // D6: `approval` only selects Codex's native policy; once Codex raises a request Fleet never accepts or declines it.
+  const RAISED_CODEX: Array<[string, Record<string, unknown>]> = [
+    ['item/commandExecution/requestApproval', { threadId: 'thread-native-1', turnId: null, itemId: 'cmd-1', command: 'echo x', availableDecisions: ['accept', 'decline', 'cancel'] }],
+    ['item/fileChange/requestApproval', { threadId: 'thread-native-1', turnId: null, itemId: 'file-1', reason: 'edit a file' }],
+    ['item/permissions/requestApproval', { threadId: 'thread-native-1', turnId: null, itemId: 'perm-1', reason: 'network access', permissions: { network: { enabled: true }, fileSystem: null } }],
+    ['mcpServer/elicitation/request', { threadId: 'thread-native-1', turnId: null, serverName: 'ours', mode: 'form', _meta: null, message: 'Allow the ours MCP server to run tool "list_identities"?', requestedSchema: { type: 'object', properties: {} } }],
+  ];
+  it.each((['ask', 'auto', 'allow', 'deny'] as const).flatMap(approval => RAISED_CODEX.map(([method, params]) => [approval, method, params] as const)))(
+    'approval=%s: a raised %s waits for the Owner and is never settled by Fleet (D6)', async (approval, method, params) => {
+      const dir = mkdtempSync(join(tmpdir(), 'ours-codex-d6-'));
+      let incoming: CodexAppServerTransportOptions | undefined;
+      const responses: unknown[] = [];
+      const transport: CodexAppServerTransportFactory = async options => {
+        incoming = options;
+        const server = new FakeAppServer(options);
+        server.respond = (_id, result) => { responses.push(result); };
+        return server;
+      };
+      const session = await start(dir, 'fresh', approval as never, transport, {
+        permissions: { approval: approval as never, filesystem: 'workspace' },
+      });
+      try {
+        incoming!.onRequest!(method, 91, params);
+        await new Promise(resolve => setTimeout(resolve, 150));
+        expect(responses).toEqual([]);
+        expect(session.snapshot().readiness).toBe('awaiting_permission');
+        const events = session.conversationPage({ limit: 1000 }).events;
+        expect(events.some(event => event.kind === 'permission.requested')).toBe(true);
+        expect(events.some(event => event.kind === 'permission.resolved')).toBe(false);
+        expect(session.respondPermission(session.snapshot().pendingPermissionId!, 'allow_once')).toBe(true);
+        expect(responses).toHaveLength(1);
+        expect(session.conversationPage({ limit: 1000 }).events.find(event => event.kind === 'permission.resolved')?.payload)
+          .toMatchObject({ decision: 'allowed', decisionSource: 'manual', optionId: 'allow_once' });
+      } finally { await session.close(); rmSync(dir, { recursive: true, force: true }); }
+    });
 
   it('keeps native commentary in the conversation the owner reads and out of the final output', async () => {
     const dir = mkdtempSync(join(tmpdir(), 'ours-codex-native-'));
