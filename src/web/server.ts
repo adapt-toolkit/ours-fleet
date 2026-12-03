@@ -119,7 +119,8 @@ export async function buildWebServer(
     requestIdHeader: false, genReqId: () => cryptoRandomId(),
     // Status IDs are route parameters. A permission status ID (CID, harness generation and permission ID) is
     // about 150 characters for UUIDs and up to ~400 URL-encoded; the router's default of 100 answers 414.
-    maxParamLength: 1024,
+    // (routerOptions needs fastify >= 5.5; the top-level option is deprecated.)
+    routerOptions: { maxParamLength: 1024 },
   });
   const auth = options.auth ?? new WebAuth(boundary.origin, boundary.host);
   const audit = services.audit ?? new AuditSink();

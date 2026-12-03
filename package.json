@@ -54,7 +54,7 @@
     "@ours.network/mcp": "2.0.6",
     "@ours.network/sdk": "6.1.0",
     "commander": "^12.1.0",
-    "fastify": "^5.4.0",
+    "fastify": "^5.5.0",
     "qrcode": "1.5.4",
     "secure-json-parse": "^4.1.0",
     "ws": "^8.18.3",
