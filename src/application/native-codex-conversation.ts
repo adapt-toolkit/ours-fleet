@@ -1,3 +1,4 @@
+import {readCodexHistory} from '../native-codex-history.js';
 import {withCodex,verifyCodexBinding} from '../native-codex-wake.js';
 import type {NativeConversationTransport,NativeMessage} from './native-conversation.js';
 import {FleetError} from './errors.js';
@@ -10,12 +11,13 @@ export class NativeCodexConversation implements NativeConversationTransport {
   this.guard();
   return withCodex(this.socket,async request=>{
    let loaded:{thread:{status:{type:string};path?:string;turns:Array<{status:string;startedAt?:number;items:Item[]}>}};
+   let fallback:Awaited<ReturnType<typeof readCodexHistory>>|undefined;
    try{loaded=await request('thread/read',{threadId:this.threadId,includeTurns:true}) as typeof loaded;}
    catch(error){
-     // No substitute history source: the native refusal is surfaced as is.
-     if(/list_turns is not supported/.test(String(error)))throw new FleetError('capability_unavailable',
-       `This Codex App Server cannot list the thread's turns (${(error as Error).message}); Fleet does not read history another way. Update Codex to a version whose thread/read supports includeTurns, then reopen the conversation.`);
-     throw error;
+     if(!/list_turns is not supported/.test(String(error)))throw error;
+     loaded=await request('thread/read',{threadId:this.threadId,includeTurns:false}) as typeof loaded;
+     if(!loaded.thread.path)throw new FleetError('capability_unavailable','Native history path is unavailable');
+     fallback=await readCodexHistory(loaded.thread.path,this.threadId);
    }
    const messages:NativeMessage[]=[];let cursor:string|null=null;
    for(const turn of loaded.thread.turns)for(const item of turn.items){
@@ -30,7 +32,7 @@ export class NativeCodexConversation implements NativeConversationTransport {
    const finished=loaded.thread.turns.flatMap(turn=>turn.status==='completed'||turn.status==='failed'||turn.status==='interrupted'?turn.items.filter(item=>item.type==='userMessage'&&item.clientId).map(item=>({clientId:item.clientId!,outcome:turn.status==='completed'?'completed' as const:turn.status==='interrupted'?'cancelled' as const:'failed' as const})):[]);
    this.guard();
    if(loaded.thread.status.type==='notLoaded')throw new FleetError('role_not_found','Native runtime is unloaded');
-   return {messages,queued,finished,status:loaded.thread.status.type==='idle'?'idle' as const:'busy' as const};
+   return {messages:fallback?.messages??messages,queued,finished:fallback?.finished??finished,status:loaded.thread.status.type==='idle'?'idle' as const:'busy' as const};
   });
  }
  async submit(text:string,clientId:string){
