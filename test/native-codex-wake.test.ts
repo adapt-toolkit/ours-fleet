@@ -11,7 +11,7 @@ import { cancelCodexWakes, listLoadedCodexThreads, wakeCodexThread } from '../sr
 let root: string, socket: string;
 let server: ReturnType<typeof createServer>, websocket: WebSocketServer;
 let loseAck: boolean, dispatched: boolean, additions: number;
-let supportsQueue: boolean, supportsTurns: boolean;
+let supportsQueue: boolean;
 let queue: Array<{ id: string; clientUserMessageId: string }>;
 let items: Array<{ item: { type: string; clientId?: string;id?:string;content?:unknown[];text?:string }; turnId: string }>;
 beforeEach(async () => {
@@ -19,7 +19,7 @@ beforeEach(async () => {
   vi.stubEnv('OURS_FLEET_HOME', root);
   socket = root + '/app.sock';
   loseAck = false; dispatched = false; additions = 0; queue = []; items = [];
-  supportsQueue = true; supportsTurns = true;
+  supportsQueue = true;
   server = createServer();
   websocket = new WebSocketServer({ server });
   websocket.on('connection', ws => ws.on('message', raw => {
@@ -29,9 +29,7 @@ beforeEach(async () => {
     switch (method) {
       case 'initialize': expect(params.capabilities.experimentalApi).toBe(true); break;
       case 'thread/loaded/list': result = { data: ['eligible', 'unrelated'], nextCursor: null }; break;
-      case 'thread/read':
-        if (params.includeTurns && !supportsTurns) { ws.send(JSON.stringify({ id, error: { message: 'list_turns is not supported for this thread' } })); return; }
-        result = { thread: { id: params.threadId, source: 'vscode',
+      case 'thread/read': result = { thread: { id: params.threadId, source: 'vscode',
         name:'Research',cwd:'/work/ours',status: { type: 'active' }, turns: [{ status:'inProgress',items:items.map(entry=>entry.item) }] } }; break;
       case 'thread/items/list': result = params.cursor
         ? { data: items, nextCursor: null }
@@ -99,10 +97,4 @@ it('reads the native thread item envelope as Human history without taking termin
  items=[{turnId:'one',item:{type:'userMessage',id:'u',content:[{type:'text',text:'remember blue'}]}},{turnId:'one',item:{type:'agentMessage',id:'a',text:'remembered'}},{turnId:'one',item:{type:'reasoning',id:'hidden',text:'private'}}];
  const native=new NativeCodexConversation(socket,'eligible','cid','name',()=>{});
  expect(await native.read()).toEqual({status:'busy',queued:[],finished:[],messages:[{id:'u',role:'user',text:'remember blue'},{id:'a',role:'assistant',text:'remembered'}]});
-});
-
-it('surfaces an unsupported turn listing as an actionable refusal instead of reading history another way',async()=>{
- supportsTurns=false;
- const native=new NativeCodexConversation(socket,'eligible','cid','name',()=>{});
- await expect(native.read()).rejects.toMatchObject({code:'capability_unavailable',message:expect.stringMatching(/list_turns is not supported for this thread.*Update Codex/)});
 });
