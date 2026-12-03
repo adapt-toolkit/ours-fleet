@@ -85,6 +85,8 @@ export interface StatusAnswer {
 }
 export interface AnswerInput { expectedRevision: number; submissionId: string; selection?: string[]; text?: string; surface?: 'feed' | 'session' }
 export const STATUS_ANSWER_TEXT_MAX = 8_000;
+/** The existing session admission refuses prompts over 32 KiB (RoleSessionControlAdapter.submitPromptV2). */
+export const ANSWER_PROMPT_MAX_BYTES = 32 * 1024;
 const SUBMISSION_ID = /^[A-Za-z0-9_-]{8,128}$/;
 export class AlreadyAnsweredError extends StatusError {
   constructor(readonly status: StatusRecord) { super('conflict', 'already_answered: this question already has an accepted answer'); }
@@ -311,6 +313,13 @@ export function closeStatus(bindingInput: StatusAuthorBinding, statusId: string,
   });
 }
 
+/** The fixed prompt the originating agent receives. */
+export function answerPrompt(status: StatusRecord, answer: Pick<StatusAnswer, 'selection' | 'text'>): string {
+  const labels = (answer.selection ?? []).map(id => status.interaction?.options?.find(option => option.id === id)?.label ?? id);
+  const parts = [...labels, ...(answer.text === undefined ? [] : [labels.length ? `Other: ${answer.text}` : answer.text])];
+  return `Owner answered your question ${status.status_id} "${status.title}": ${parts.join('; ')}`;
+}
+
 /** The command ID that delivers one answer; a repeated delivery is deduplicated by the session's admission receipt. */
 export function answerCommandId(statusId: string, submissionId: string): string {
   return `status-answer-${createHash('sha256').update(`${statusId}\0${submissionId}`).digest('hex').slice(0, 40)}`;
@@ -361,8 +370,13 @@ export function recordAnswer(statusId: string, input: AnswerInput, now = new Dat
     if (current.state === 'closed') throw new StatusError('conflict', `closed: the question was closed (${current.closed?.reason ?? 'no reason'}) and can no longer be answered`);
     if (current.revision !== input.expectedRevision) throw new StatusError('conflict', 'stale_revision: the question changed; reload it');
     const at = now.toISOString();
+    const chosen = validAnswer(current, input);
+    // An answer is accepted only if it can be delivered: refused while the question stays open, never truncated.
+    const bytes = Buffer.byteLength(answerPrompt(current, chosen), 'utf8');
+    if (bytes > ANSWER_PROMPT_MAX_BYTES)
+      throw new StatusError('limit_exceeded', `answer_too_long: this answer is ${bytes} bytes as delivered to the agent; the limit is ${ANSWER_PROMPT_MAX_BYTES}. Shorten the text and send it again.`);
     const answered: StatusRecord = { ...current, updated_at: at, answer: {
-      submission_id: input.submissionId, ...validAnswer(current, input), answered_at: at, surface: input.surface ?? 'feed',
+      submission_id: input.submissionId, ...chosen, answered_at: at, surface: input.surface ?? 'feed',
       delivery: { state: 'pending', command_id: answerCommandId(statusId, input.submissionId), at },
     } };
     writeStatus(answered);

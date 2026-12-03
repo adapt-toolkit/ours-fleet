@@ -12,8 +12,8 @@
  */
 import { FleetError } from '../application/errors.js';
 import {
-  findStatus, recordAnswer, setAnswerDelivery, StatusError,
-  type AnswerInput, type StatusAnswer, type StatusRecord,
+  answerPrompt, findStatus, recordAnswer, setAnswerDelivery, StatusError,
+  type AnswerInput, type StatusRecord,
 } from './status-store.js';
 
 export interface AnswerDeliveryPort {
@@ -26,12 +26,7 @@ export interface AnswerDeliveryPort {
   submit(role: string, prompt: { commandId: string; text: string; actor: string; identityCid: string }): Promise<{ promptId: string }>;
 }
 
-/** The fixed prompt the originating agent receives. */
-export function answerPrompt(status: StatusRecord, answer: Pick<StatusAnswer, 'selection' | 'text'>): string {
-  const labels = (answer.selection ?? []).map(id => status.interaction?.options?.find(option => option.id === id)?.label ?? id);
-  const parts = [...labels, ...(answer.text === undefined ? [] : [labels.length ? `Other: ${answer.text}` : answer.text])];
-  return `Owner answered your question ${status.status_id} "${status.title}": ${parts.join('; ')}`;
-}
+export { answerPrompt } from './status-store.js';
 
 function reasonOf(error: unknown): string {
   if (error instanceof FleetError) {

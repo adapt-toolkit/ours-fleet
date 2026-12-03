@@ -6,7 +6,7 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { FleetError } from '../src/application/errors.js';
 import { answerPrompt, StatusAnswerService, type AnswerDeliveryPort } from '../src/statuses/status-answers.js';
 import {
-  AlreadyAnsweredError, answerCommandId, closeStatus, findStatus, publishStatus, recordAnswer, setAnswerDelivery, StatusError,
+  AlreadyAnsweredError, ANSWER_PROMPT_MAX_BYTES, answerCommandId, closeStatus, findStatus, publishStatus, recordAnswer, setAnswerDelivery, StatusError,
 } from '../src/statuses/status-store.js';
 import { deliveryPort, sessionIdentityCid } from '../src/statuses/status-routes.js';
 import { buildWebServer } from '../src/web/server.js';
@@ -141,6 +141,42 @@ describe('delivery to the originating agent', () => {
     const retried = await new StatusAnswerService(fake.port).retry(q.status_id, 'b');
     expect(retried.answer!.delivery).toMatchObject({ state: 'delivered', prompt_id: 'prompt-1' });
     expect(fake.admitted.size).toBe(1);
+  });
+});
+
+describe('deliverable size (Critic 2.3 R3)', () => {
+  const multi = () => publishStatus(agent, {
+    kind: 'question', title: '😀'.repeat(120), body: '',
+    interaction: { mode: 'multi', allowOther: true, options: Array.from({ length: 12 }, (_, i) => ({ id: `o${i}`, label: '😀'.repeat(200) })) },
+  }).status;
+  const all = Array.from({ length: 12 }, (_, i) => `o${i}`);
+
+  it('refuses an answer whose delivered prompt exceeds the 32 KiB admission budget; the question stays open', async () => {
+    const q = multi();
+    // 12 labels of 200 four-byte code points plus 8000 code points of Other text: valid per field, over budget as delivered.
+    const over = { expectedRevision: 1, submissionId: 'sub-0001', selection: all, text: '😀'.repeat(8000) };
+    expect(Buffer.byteLength(answerPrompt(q, over), 'utf8')).toBeGreaterThan(ANSWER_PROMPT_MAX_BYTES);
+    try { recordAnswer(q.status_id, over); expect.unreachable(); }
+    catch (error) { expect(error).toBeInstanceOf(StatusError); expect((error as StatusError).code).toBe('limit_exceeded'); expect((error as Error).message).toMatch(/answer_too_long: .* bytes .* limit is 32768/); }
+    expect(findStatus(q.status_id)).toMatchObject({ state: 'active' });
+    expect(findStatus(q.status_id)!.answer).toBeUndefined();
+    // A corrected answer just under the budget is accepted and delivered in full.
+    const prefix = Buffer.byteLength(answerPrompt(q, { selection: all, text: '' }), 'utf8');
+    const room = ANSWER_PROMPT_MAX_BYTES - prefix;
+    const text = '😀'.repeat(Math.floor(room / 4)) + 'a'.repeat(room % 4);
+    expect(Buffer.byteLength(answerPrompt(q, { selection: all, text }), 'utf8')).toBe(ANSWER_PROMPT_MAX_BYTES);
+    const fake = session();
+    const answered = await new StatusAnswerService(fake.port).answer(q.status_id, { expectedRevision: 1, submissionId: 'sub-0002', selection: all, text }, 'b');
+    expect(answered.answer!.delivery.state).toBe('delivered');
+    expect([...fake.admitted.values()][0]!.text.endsWith(text)).toBe(true);
+  });
+
+  it('one byte over the budget is refused', () => {
+    const q = multi();
+    const prefix = Buffer.byteLength(answerPrompt(q, { selection: all, text: '' }), 'utf8');
+    const room = ANSWER_PROMPT_MAX_BYTES - prefix + 1;
+    const text = '😀'.repeat(Math.floor(room / 4)) + 'a'.repeat(room % 4);
+    expect(code(() => recordAnswer(q.status_id, { expectedRevision: 1, submissionId: 'sub-0001', selection: all, text }))).toBe('limit_exceeded');
   });
 });
 
