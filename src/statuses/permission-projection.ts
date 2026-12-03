@@ -46,8 +46,8 @@ export interface PermissionHistory {
 
 /**
  * Every permission record in the role's conversation ledger, all generations, in order. Read-only. Coverage follows
- * the store's own manifest: a declared segment that is missing or unreadable, or a malformed record inside a segment,
- * leaves every generation uncertain; a torn or malformed final record (a crash mid-append, or an append in progress)
+ * the store's own manifest: a generation it lists as failed (an append did not complete) is uncertain; a declared
+ * segment that is missing or unreadable, or a malformed record inside a segment, leaves every generation uncertain; a torn or malformed final record (a crash mid-append, or an append in progress)
  * leaves uncertain the generation that wrote the segment's last complete record. Nothing may be inferred from the
  * absence of a record in an uncertain generation.
  */
@@ -60,9 +60,18 @@ export function permissionHistory(stateDir: string): PermissionHistory {
   const manifestPath = join(dir, 'manifest.json');
   if (existsSync(manifestPath)) {
     try {
-      const manifest = JSON.parse(readFileSync(manifestPath, 'utf8')) as { schemaVersion?: unknown; segments?: unknown };
+      const manifest = JSON.parse(readFileSync(manifestPath, 'utf8')) as { schemaVersion?: unknown; segments?: unknown; failedGenerations?: unknown };
       if (manifest.schemaVersion !== 1 || !Array.isArray(manifest.segments)) everything('the conversation manifest is not readable');
-      else declared = manifest.segments.filter((name): name is string => typeof name === 'string');
+      else {
+        declared = manifest.segments.filter((name): name is string => typeof name === 'string');
+        // The store's own record that a generation's ledger coverage is unreliable (an append failed).
+        const failedGenerations = Array.isArray(manifest.failedGenerations) ? manifest.failedGenerations : [];
+        for (const generation of failedGenerations) {
+          if (typeof generation !== 'string') { everything('the conversation manifest lists an unreadable failed generation'); continue; }
+          if (result.uncertain !== 'all') result.uncertain.add(generation);
+          result.gaps.push(`generation ${generation} has failed ledger appends`);
+        }
+      }
     } catch { everything('the conversation manifest is not readable'); }
   }
   const segments = [...new Set([...declared, ...readdirSync(dir).filter(file => /^events-\d{6}\.jsonl$/.test(file))])].sort();
@@ -121,7 +130,8 @@ const resolutionInput = (event: PermissionEvent) => {
  * requests are never ended here.
  *
  * Reconciliation runs at start, and again whenever work is outstanding (a store write failed, or the history or
- * bindings could not be read) and the status store changes — the existing resource observer,
+ * bindings could not be read) and the status store, the conversation ledger or the bindings change — the existing
+ * resource observer,
  * no timer — so a request the harness is blocked on still reaches the feed once storage is usable again.
  */
 export function startPermissionProjection(session: ProjectionSession,
@@ -231,7 +241,7 @@ export function startPermissionProjection(session: ProjectionSession,
     try { handle(event); } catch (error) { failed('live', error); }
   });
   const shutdown = new AbortController();
-  if (options.observe !== false) observeFleetResources({ retryWatchFailures: true, paths: [statusesDir()], roots: [] }, state => {
+  if (options.observe !== false) observeFleetResources({ retryWatchFailures: true, paths: [statusesDir(), options.stateDir], roots: [] }, state => {
     if (state.health === 'healthy') { try { recover(); } catch (error) { failed('recover', error); } }
   }, shutdown.signal);
   if (!current) log('permission statuses unavailable: the session has no bound identity');

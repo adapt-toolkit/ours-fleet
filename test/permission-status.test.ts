@@ -316,5 +316,50 @@ describe('permission projection in the runner', () => {
       expect(findStatus(id)).toMatchObject(allowedManual);
     } finally { r.close(); }
   });
+
+  it('a generation the store records as failed (an append did not complete) is never ended synthetically', () => {
+    const r = role(), generation = randomUUID(), permissionId = randomUUID();
+    try {
+      r.start(generation).stop();
+      r.append(generation, requestedEvent(permissionId));
+      recordPermissionRequest(author, { sessionGeneration: generation, permissionId, options, requestedAt: '2026-12-03T10:00:00.000Z' });
+      // The real store's append failure path: nothing is written, the generation is recorded as failed.
+      expect(() => r.append(generation, resolvedEvent(permissionId, { decision: 'allowed', decisionSource: 'manual', unserializable: 1n }))).toThrow();
+      expect(JSON.parse(readFileSync(join(r.stateDir, '.conversation', 'manifest.json'), 'utf8')).failedGenerations).toEqual([generation]);
+      expect(r.start(randomUUID()).reconcile()).toBe(false);
+      const id = permissionStatusId(CID, generation, permissionId);
+      expect(findStatus(id)).toMatchObject({ state: 'active' });
+      expect(Object.keys(readBindings(r.stateDir))).toContain(generation);
+      expect(logs.some(line => line.includes('failed ledger appends'))).toBe(true);
+    } finally { r.close(); }
+  });
+
+  it('repairing only the conversation history wakes reconciliation: the recorded resolution applies with no other traffic', async () => {
+    const { r, newest, id } = resolvedInNewestSegment();
+    try {
+      const text = readFileSync(newest, 'utf8');
+      writeFileSync(newest, text.slice(0, text.length - 20));
+      expect(r.start(randomUUID(), () => author, true).reconcile()).toBe(false);
+      expect(findStatus(id)).toMatchObject({ state: 'active' });
+      writeFileSync(newest, text);
+      await vi.waitFor(() => expect(findStatus(id)).toMatchObject(allowedManual), { timeout: 8000, interval: 50 });
+    } finally { r.close(); }
+  });
+
+  it('repairing only the bindings file wakes reconciliation: the request is projected with its recorded author', async () => {
+    const r = role(), generation = randomUUID(), permissionId = randomUUID();
+    try {
+      r.start(generation).stop();
+      r.append(generation, requestedEvent(permissionId));
+      const file = join(r.stateDir, '.permission-bindings.json');
+      const good = readFileSync(file, 'utf8');
+      writeFileSync(file, '{ corrupt');
+      expect(r.start(randomUUID(), () => ({ ...author, taskId: 'task_next' }), true).reconcile()).toBe(false);
+      const id = permissionStatusId(CID, generation, permissionId);
+      expect(findStatus(id)).toBeUndefined();
+      writeFileSync(file, good);
+      await vi.waitFor(() => expect(findStatus(id)).toMatchObject({ task_id: 'task_T', state: 'closed', closed: { reason: SESSION_ENDED_REASON } }), { timeout: 8000, interval: 50 });
+    } finally { r.close(); }
+  });
 });
 
