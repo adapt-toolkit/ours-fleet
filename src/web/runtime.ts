@@ -1,4 +1,5 @@
 import { NativeConversations } from '../application/native-conversations.js';
+import { SupervisorOursTools, type SupervisorToolRequest } from '../application/supervisor-ours-tools.js';
 import { NativeParticipation, nativeHostProfile, nativeParticipationRoot } from '../native-participation.js';
 import { ConversationRoleObserver, type ConversationRoleState } from '../application/conversation-role-observer.js';
 import { replaceFileAtomically } from '../atomic-file.js';
@@ -132,6 +133,7 @@ export async function startWebConsole(options: StartWebOptions): Promise<Running
   const roleMutations = new Set<() => void>();
   const signalRoleMutation = () => { for (const listener of roleMutations) listener(); };
   const native = new NativeConversations();
+  const supervisorTools = new SupervisorOursTools();
   try { if (existsSync(nativeParticipationRoot())) await native.initialize(); }
   catch (error) { lock.release(); throw error; }
   const observeRole = (roleId: string, listener: (state: ConversationRoleState) => void) => native.list().some(row => row.name === roleId) ? native.observe(roleId, listener) : new ConversationRoleObserver({
@@ -248,6 +250,17 @@ export async function startWebConsole(options: StartWebOptions): Promise<Running
       })),
       onChange: () => events.publish('subscription.changed', {}),
     }),
+    // Native terminal participants have no supervisor; their tools run over the session's own attachment.
+    oursTools: {
+      async list(roleId: string) {
+        if (!await repository.get(roleId)) { const registry = await native.oursTools(roleId); if (registry) return registry.listOursTools(roleId); }
+        return supervisorTools.list(roleId);
+      },
+      async call(roleId: string, request: SupervisorToolRequest) {
+        if (!await repository.get(roleId)) { const registry = await native.oursTools(roleId); if (registry) return registry.callOursTool(roleId, request); }
+        return supervisorTools.call(roleId, request);
+      },
+    } as Pick<SupervisorOursTools, 'list' | 'call'>,
     async session(roleId) {
       const role = await repository.get(roleId);
       if (!role) { await native.initialize(); const participant = await native.session(roleId); if (participant) return participant; }

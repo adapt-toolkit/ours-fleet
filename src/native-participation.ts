@@ -8,6 +8,7 @@ import { atomicPrivateWrite } from './agent-ours/state.js';
 import { withFileLock } from './atomic-file.js';
 import { incarnationEnded, procIncarnationProbe, processIncarnation, type ProcessIncarnation } from './process-incarnation.js';
 import { stateRoot } from './paths.js';
+import { FleetError } from './application/errors.js';
 
 export type NativeHarness = 'claude' | 'codex';
 export type NativeWake = (wakeId: string) => Promise<boolean>;
@@ -159,6 +160,54 @@ export class NativeParticipation {
     const verify=async()=>{const identity=await client.currentIdentity();if(identity.cid!==row.cid||identity.rootCid!==grant.rootCid||this.authorization()?.grant!==grant.grant||!this.participant(name))throw Error('Native identity changed');};
     try{await verify();const data=request?await client.listHistory(request):await client.listContacts();await verify();return {identity:{name,cid:row.cid,generation:row.grant},...data};}
     finally{await client.close();}
+  }
+
+  /**
+   * The App's agent tools (contacts, invites, messaging) for a native participant: the same fixed-identity
+   * Ours MCP server a managed agent's supervisor serves, run over the session's own bound attachment. The
+   * binding is checked before the server starts and again around every call; file tools are refused because
+   * a terminal session has no sandbox file context to act in.
+   */
+  async withOursTools<T>(name:string,work:(client:import('@modelcontextprotocol/sdk/client/index.js').Client,identity:{name:string;cid:string;generation:string},verify:()=>Promise<void>)=>Promise<T>):Promise<T>{
+    const row=this.participant(name),grant=this.authorization();
+    if(!row?.cid||!grant)throw new FleetError('role_not_found','Native participant is disconnected');
+    const client=await this.connect(this.profile,row.nativeId);
+    const verify=async()=>{
+      const identity=await boundIdentity(client);
+      if(!identity||identity.cid!==row.cid||identity.rootCid!==grant.rootCid||this.authorization()?.grant!==grant.grant||!this.participant(name))
+        throw new FleetError('conflict','The terminal session is no longer bound to this participant\'s Ours identity, or its participation was withdrawn; nothing was run.');
+    };
+    const [{createManagedOursMcpServer},{InMemoryTransport},{Client}]=await Promise.all([
+      import('@ours.network/mcp/server'),import('@modelcontextprotocol/sdk/inMemory.js'),import('@modelcontextprotocol/sdk/client/index.js')]);
+    const refuse=async():Promise<never>=>{throw new Error('Files cannot be sent or saved for a terminal session from the App; use the terminal session itself.');};
+    const server=createManagedOursMcpServer(client as unknown as OursClient,'native-v1',this.visibility,{
+      fileContext:{read:refuse,write:refuse,canRead:async()=>false},admit:async()=>()=>{}});
+    const [serverSide,clientSide]=InMemoryTransport.createLinkedPair();
+    const mcp=new Client({name:'ours-fleet-native-tools',version:'1'});
+    try{
+      await verify();
+      await server.connect(serverSide);await mcp.connect(clientSide);
+      return await work(mcp,{name:row.name,cid:row.cid,generation:row.grant},verify);
+    }finally{
+      await mcp.close().catch(()=>{});await server.close().catch(()=>{});await client.close().catch(()=>{});
+    }
+  }
+
+  listOursTools(name:string){
+    return this.withOursTools(name,async(client,identity)=>({agent:name,identity,...(await client.listTools())}));
+  }
+
+  callOursTool(name:string,request:{tool:string;arguments?:Record<string,unknown>}){
+    if(!request||typeof request.tool!=='string'||(request.arguments!==undefined&&(!request.arguments||typeof request.arguments!=='object'||Array.isArray(request.arguments))))
+      throw new FleetError('invalid_request','tool and object arguments are required');
+    return this.withOursTools(name,async(client,identity,verify)=>{
+      const {tools}=await client.listTools();
+      if(!tools.some(tool=>tool.name===request.tool))throw new FleetError('forbidden','tool is not exposed for this terminal session');
+      await verify();
+      const result=await client.callTool({name:request.tool,arguments:request.arguments??{}});
+      await verify();
+      return {agent:name,identity,result};
+    });
   }
 
   setMetadata(harness:NativeHarness,session:string,metadata:{title?:string;cwd?:string}):void {

@@ -22,6 +22,9 @@ export class NativeConversation implements RoleSessionControl {
   private store:ConversationEventStore;
   private generation:string;
   private seen=new Map<string,string>();
+  /** Ledger time of each native message, and the latest time in the ledger. */
+  private times=new Map<string,string>();
+  private lastAt='';
   private commands=new Map<string,Command>();
   private completed=new Set<string>();
   private nativeState:NativeTranscript={status:'idle',messages:[],queued:[]};
@@ -38,7 +41,7 @@ export class NativeConversation implements RoleSessionControl {
     this.store=new ConversationEventStore(join(options.directory,'.conversation'),{roleId:options.id});
     for(let after: string|undefined;;){
       const page=this.store.page({after,limit:1000});
-      for(const event of page.events){if(event.messageId?.startsWith('native:'))this.seen.set(event.messageId,JSON.stringify(event.payload));if(event.kind==='turn.completed'&&event.promptId)this.completed.add(event.promptId);}
+      for(const event of page.events){if(event.at>this.lastAt)this.lastAt=event.at;if(event.messageId?.startsWith('native:')){this.seen.set(event.messageId,JSON.stringify(event.payload));this.times.set(event.messageId,event.at);}if(event.kind==='turn.completed'&&event.promptId)this.completed.add(event.promptId);}
       if(!page.hasMore)break;after=page.nextCursor;
     }
     for(const file of readdirSync(options.directory).filter(n=>/^command-[a-f0-9]+\.json$/.test(n))){
@@ -56,6 +59,19 @@ export class NativeConversation implements RoleSessionControl {
       queueDepth:pending.length-active.length,pendingPermissionIds:[],pendingPermissions:[],commands:[],historyDegraded:this.store.degraded,
       pendingPrompts:pending.map(c=>({promptId:c.receipt.promptId,source:'owner_admin_console' as const,admittedAt:c.receipt.acceptedAt,bytes:0})),
       pendingPromptCount:pending.length,activePromptIds:active.map(c=>c.receipt.promptId),...(this.failed?{observationFailure:'capture_failed' as const}:{})};
+  }
+  // Apps order the conversation by event time. Native clocks are coarser than the ledger's (Codex reports a
+  // turn's start in whole seconds), so a reply could carry a time before the prompt admitted for it. A native
+  // message keeps the time it was first recorded with, and a new one is never placed before the ledger's end.
+  private nativeAt(messageId:string,at?:string):string{
+    const known=this.times.get(messageId);if(known)return known;
+    const parsed=at&&!Number.isNaN(Date.parse(at))?new Date(at).toISOString():new Date().toISOString();
+    return parsed>this.lastAt?parsed:new Date(Date.parse(this.lastAt)+1).toISOString();
+  }
+  private append(draft:Parameters<ConversationEventStore['append']>[0]){
+    const event=this.store.append(draft);if(event.at>this.lastAt)this.lastAt=event.at;
+    if(event.messageId?.startsWith('native:'))this.times.set(event.messageId,event.at);
+    return event;
   }
   private changed(){this.revision++;for(const listener of this.listeners)listener(this.state());}
   async describe(){return {backend:this.options.harness==='codex'?'codex-app-server' as const:'acp' as const,protocolVersion:3,features:['conversation_v3','conversation_live_complete',...(this.options.correspondence?['agent_correspondence']:[])],snapshot:await this.snapshot()};}
@@ -75,8 +91,8 @@ export class NativeConversation implements RoleSessionControl {
         const messageId=`native:${message.id}`;
         const payload={role:message.role,content:textBlock(message.text)};
         const digest=JSON.stringify(payload);if(this.seen.get(messageId)===digest)continue;
-        this.store.append({sessionGeneration:this.generation,kind:'message.replace',messageId,
-          source:message.role==='user'?'local_console':'agent',...(message.at?{at:message.at}:{}),payload});
+        this.append({sessionGeneration:this.generation,kind:'message.replace',messageId,
+          source:message.role==='user'?'local_console':'agent',...{at:this.nativeAt(messageId,message.at)},payload});
         this.seen.set(messageId,digest);
       }
       for(const command of this.commands.values()){
@@ -88,7 +104,7 @@ export class NativeConversation implements RoleSessionControl {
           command.status='sent';atomicPrivateWrite(this.commandPath(command.receipt.commandId),command);
         }
         if(finished){
-          this.store.append({sessionGeneration:this.generation,kind:'turn.completed',promptId:command.receipt.promptId,payload:{outcome:finished.outcome}});
+          this.append({sessionGeneration:this.generation,kind:'turn.completed',promptId:command.receipt.promptId,payload:{outcome:finished.outcome}});
           this.completed.add(command.receipt.promptId);
         }
       }
@@ -118,7 +134,7 @@ export class NativeConversation implements RoleSessionControl {
       // Finish any concurrent history capture before admitting a send, so its outgoing row cannot race the receipt.
 
       const promptId=randomUUID();
-      const event=this.store.append({sessionGeneration:this.generation,kind:'prompt.admitted',promptId,commandId:request.commandId,source:'owner_admin_console',actor:{browserSession:request.actorBrowserSession},payload:{text:textBlock(request.text),queuedBehind:0}});
+      const event=this.append({sessionGeneration:this.generation,kind:'prompt.admitted',promptId,commandId:request.commandId,source:'owner_admin_console',actor:{browserSession:request.actorBrowserSession},payload:{text:textBlock(request.text),queuedBehind:0}});
       const receipt:PromptReceipt={commandId:request.commandId,promptId,state:'queued',queuedBehind:0,acceptedAt:event.at,eventCursor:String(event.seq),sessionGeneration:this.generation};
       const clientId=`ours-fleet-human:${this.options.cid}:${request.commandId}`;
       const command:Command={digest,receipt,status:'intent',clientId};
