@@ -28,7 +28,7 @@ export interface RoleActivity {
    * starts and finishes between two deliveries still advances this record, so
    * a completed transition is never lost to coalescing.
    */
-  lastTurn?: { turnId?: string; startedAt?: string; endedAt: string; stopReason?: string; cancellationSource?: string; failed?: boolean };
+  lastTurn?: { turnId?: string; startedAt?: string; endedAt: string; stopReason?: string; cancellationSource?: string; failed?: boolean; error?: string };
   /** The endpoint discovery observer failed; an established runtime follow is unaffected. */
   discovery?: 'failed';
   observedAt: string;
@@ -41,6 +41,12 @@ export const TURN_BOUNDARY_UNOBSERVED = 'turn-boundary-unobserved';
 const LIFECYCLE: ReadonlySet<SessionEventKind> = new Set(['state', 'turn_stop', 'permission', 'error']);
 
 export function activityFromSnapshot(snapshot: SessionSnapshot, observedAt = new Date().toISOString()): RoleActivity {
+  const activity = activityState(snapshot, observedAt);
+  // The runtime's own last error stays visible in every state it reports.
+  return snapshot.lastError && !activity.detail ? { ...activity, detail: snapshot.lastError } : activity;
+}
+
+function activityState(snapshot: SessionSnapshot, observedAt: string): RoleActivity {
   if (!snapshot.alive) return { state: 'stopped', ...(snapshot.lastError ? { detail: snapshot.lastError } : {}), observedAt };
   switch (snapshot.readiness) {
     case 'running': return { state: 'busy', observedAt };
@@ -108,7 +114,7 @@ interface Entry {
   /** A replaced discovery observer adopts the established follow instead of reopening it. */
   adopt?: boolean;
   /** The turn observed starting and not yet observed ending. */
-  turn?: { turnId?: string; startedAt: string; stop?: { turnId?: string; stopReason?: string; cancellationSource?: string }; error?: boolean };
+  turn?: { turnId?: string; startedAt: string; stop?: { turnId?: string; stopReason?: string; cancellationSource?: string }; error?: string };
   activity: RoleActivity;
 }
 
@@ -248,7 +254,7 @@ export class RuntimeActivity {
     const current = entry.activity;
     const keep = { ...(current.lastTurn ? { lastTurn: current.lastTurn } : {}), ...(current.discovery ? { discovery: current.discovery } : {}) };
     if (event.kind === 'error') {
-      if (entry.turn) entry.turn.error = true;
+      if (entry.turn && event.text) entry.turn.error = event.text;
       if (event.text) this.#set(id, entry, { ...current, detail: event.text });
       return;
     }
@@ -284,8 +290,9 @@ export class RuntimeActivity {
       endedAt: event.at,
       ...(turn.stop?.stopReason ? { stopReason: turn.stop.stopReason } : {}),
       ...(turn.stop?.cancellationSource ? { cancellationSource: turn.stop.cancellationSource } : {}),
-      // Failed only by the runtime's own account: readiness failed, or an error with no stop reason.
-      ...(event.status === 'failed' || (turn.error && !turn.stop) ? { failed: true } : {}),
+      // Failed only when the runtime reports readiness failed; an observed error is recorded, not judged.
+      ...(event.status === 'failed' ? { failed: true } : {}),
+      ...(turn.error ? { error: turn.error } : {}),
     } : current.lastTurn;
     const base = { ...(lastTurn ? { lastTurn } : {}), ...(current.discovery ? { discovery: current.discovery } : {}) };
     if (event.status === 'failed') this.#set(id, entry, { ...base, state: 'failed', ...(event.text ? { detail: event.text } : {}) });

@@ -145,6 +145,7 @@ function scriptedRuntime() {
   return {
     activity,
     push: (readiness: SessionSnapshot['readiness']) => push!({ backend: 'acp', alive: true, readiness }),
+    snapshot: (fields: Partial<SessionSnapshot>) => push!({ backend: 'acp', alive: true, readiness: 'idle', ...fields }),
     emit: (kind: SessionEvent['kind'], fields: Partial<SessionEvent> = {}) => event!({ version: 1, seq: ++seq, at: new Date().toISOString(), kind, ...fields }),
   };
 }
@@ -301,6 +302,9 @@ it('treats runtime error events as diagnostics, never as a turn end', () => {
   // Codex diagnostic notification while the turn keeps running.
   runtime.emit('error', { text: 'transient upstream error' });
   expect(row()).toMatchObject({ state: 'busy', detail: 'transient upstream error' });
+  // The reconciling snapshot (still running, lastError set) keeps the runtime's error detail.
+  runtime.snapshot({ readiness: 'running', lastError: 'transient upstream error' });
+  expect(row()).toMatchObject({ state: 'busy', detail: 'transient upstream error' });
   expect(row().lastTurn).toBeUndefined();
   runtime.emit('turn_stop', { turnId: 't1', stopReason: 'end_turn' });
   runtime.emit('state', { status: 'idle' });
@@ -310,9 +314,17 @@ it('treats runtime error events as diagnostics, never as a turn end', () => {
   runtime.emit('state', { status: 'running', turnId: 't2' });
   runtime.emit('error', { turnId: 't2', text: 'prompt failed' });
   runtime.emit('state', { status: 'idle' });
-  expect(row().lastTurn).toMatchObject({ turnId: 't2', failed: true });
+  // An error then idle records the observed error; the outcome is not inferred as failed.
+  expect(row().lastTurn).toMatchObject({ turnId: 't2', error: 'prompt failed' });
+  expect(row().lastTurn!.failed).toBeUndefined();
+  runtime.snapshot({ readiness: 'idle', lastError: 'prompt failed' });
+  expect(row()).toMatchObject({ state: 'idle', detail: 'prompt failed', lastTurn: { turnId: 't2' } });
+  // Only the runtime reporting readiness failed marks a turn failed.
+  runtime.emit('state', { status: 'running', turnId: 't3' });
+  runtime.emit('state', { status: 'failed', text: 'adapter exited' });
+  expect(row()).toMatchObject({ state: 'failed', detail: 'adapter exited', lastTurn: { turnId: 't3', failed: true } });
   // A steering lease released by silence is not an observed end.
   runtime.emit('state', { status: 'running' });
   runtime.emit('state', { status: 'idle', reason: 'turn-boundary-unobserved' });
-  expect(row()).toMatchObject({ state: 'unknown', boundary: 'unobserved', lastTurn: { turnId: 't2' } });
+  expect(row()).toMatchObject({ state: 'unknown', boundary: 'unobserved', lastTurn: { turnId: 't3' } });
 });
