@@ -269,6 +269,12 @@ export interface SessionSnapshot {
    * evidence is not evidence of inactivity.
    */
   activity?: SessionActivity;
+  /**
+   * `unobserved`: the last turn ended without a reported boundary (an ACP
+   * steering-started turn released by adapter silence). `readiness: idle` is
+   * then turn admission only; whether the agent is still working is unknown.
+   */
+  turnBoundary?: 'unobserved';
 }
 
 export interface SessionActivity {

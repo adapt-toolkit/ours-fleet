@@ -68,7 +68,13 @@ function lockArtifact(name: string) { return lockName(name) || (lockClaim.test(n
  * still delivered promptly, but discovery runs at most once per window. */
 const DISCOVERY_WINDOW_MS = 100;
 
-/** Native notifications cover supported local mounts. No idle content scan or
+/** Structural observation only. Task, room, role and configuration records are
+ * written by other processes (CLI, MCP, supervisors) that cannot reach an
+ * in-process commit bus, so their committed files are the cross-process signal.
+ * Live agent activity does NOT come from here: it is the runtime `activity`
+ * resource (src/web/runtime-activity.ts), fed by session lifecycle events.
+ *
+ * Native notifications cover supported local mounts. No idle content scan or
  * silent claim of coverage after watch failure. Parents survive atomic rename.
  * Discovery reads directory metadata only, never opens a controller or transcript. */
 export function observeFleetResources(scope: FleetResourceScope, onCommitted: (state: FleetResourceState) => void, signal: AbortSignal) {

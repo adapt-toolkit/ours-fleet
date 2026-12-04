@@ -179,9 +179,17 @@ describe('FLEET-003 scheduled-loop admission after a steered wake', () => {
     }, 200);
     const arbiter = new RoleTurnArbiter(session);
 
+    const lifecycle: Array<{ status?: string; text?: string }> = [];
+    session.subscribe(event => { if (event.kind === 'state') lifecycle.push({ status: event.status, text: event.text }); });
     expect((await orphanSteeredTurn(session)).detail).toBe('startedNewTurn');
+    expect(lifecycle.at(-1)).toMatchObject({ status: 'running', text: 'steering-started turn' });
     expect((await arbiter.tryScheduled('health pass', scheduled('sl_busy'))).state)
       .toBe('skipped_busy');
+    // Silence is not a turn boundary: admission may proceed, but activity is unknown, not idle.
+    for (let i = 0; i < 100 && !lifecycle.some(entry => entry.text?.includes('end unobserved')); i++)
+      await new Promise(resolve => setTimeout(resolve, 10));
+    expect(lifecycle.some(entry => entry.status === 'idle' && entry.text?.includes('end unobserved (adapter silent)'))).toBe(true);
+    expect(session.snapshot()).toMatchObject({ readiness: 'idle', turnBoundary: 'unobserved' });
 
     // The clearing rule. Occupancy is a lease, not a latch: once the steered
     // turn goes quiet for the grace, the loop runs again on the next tick.
@@ -194,6 +202,8 @@ describe('FLEET-003 scheduled-loop admission after a steered wake', () => {
     if (attempt.state === 'started')
       expect((await attempt.queued.completion).outcome).toBe('completed');
     expect(logs.join('\n')).toContain('no longer holds the adapter (adapter silent)');
+    // The completed owned turn is an observed boundary again.
+    expect(session.snapshot().turnBoundary).toBeUndefined();
     expect(session.isAlive()).toBe(true);
 
     await session.close();
@@ -219,6 +229,7 @@ describe('FLEET-003 scheduled-loop admission after a steered wake', () => {
     expect((await session.submitPrompt('owner question')).outcome).toBe('completed');
     expect(logs.join('\n')).toContain('no longer holds the adapter (turn boundary)');
     expect(session.snapshot().readiness).toBe('idle');
+    expect(session.snapshot().turnBoundary).toBeUndefined(); // An observed boundary ends it.
     expect((await arbiter.tryScheduled('health pass', scheduled('sl_after'))).state)
       .toBe('started');
 

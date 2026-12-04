@@ -1,3 +1,4 @@
+import { RuntimeActivity } from './runtime-activity.js';
 import { FleetResourceViews, ResourceBindingError, canonicalResourceDescriptor, type ResourceDescriptor } from './resource-views.js';
 import { publishFleetResourceCommit } from '../application/resource-observer.js';
 import { stateRoot, defaultConfigPath } from '../paths.js';
@@ -487,6 +488,11 @@ export async function buildWebServer(
       ? { groups: api.groupedTasks(filter).map(group => ({ ...group, tasks: group.tasks.map(task => wireTask(api.withLayoutRooms(task))) })), contribution_unread_total: unreadTotal() }
       : { tasks: api.listTasks(filter).map(task => wireTask(api.withLayoutRooms(task))), contribution_unread_total: unreadTotal() });
   };
+  // Live agent activity comes from each managed session runtime, never from file observation.
+  const runtimeActivity = services.observeRole ? new RuntimeActivity({ observeRole: (id, listener) => services.observeRole!(id, listener) }) : undefined;
+  app.addHook('onClose', async () => runtimeActivity?.close());
+  const managedRoleIds = (rows: Array<{ role: { id: string; configured?: boolean; lifetime?: string; nativeParticipation?: unknown } }>) =>
+    rows.filter(row => !row.role.nativeParticipation).map(row => row.role.id);
   const project = async (descriptor: ResourceDescriptor, signal: AbortSignal, owner = ''): Promise<unknown> => {
     signal.throwIfAborted(); services.invalidateResourceCaches?.();
     // Role projections load the configuration: fence this capture on its external inputs too.
@@ -512,7 +518,16 @@ export async function buildWebServer(
         return {...observed?.payload,observationCurrent:!!observed,configured:onboardingConfigured(),providers:services.subscriptions?await services.subscriptions.list(true):[]};
       }
 
-      case 'roles': return {roles: await services.query.list(descriptor.includeTemporary ?? false, true)};
+      case 'activity': {
+        if (!runtimeActivity) throw new FleetError('capability_unavailable', 'runtime activity is unavailable');
+        runtimeActivity.sync(managedRoleIds((await services.repository.list(true)).map(role => ({ role }))));
+        return { roles: runtimeActivity.snapshot() };
+      }
+      case 'roles': {
+        const roles = await services.query.list(descriptor.includeTemporary ?? false, true);
+        if (descriptor.includeTemporary) runtimeActivity?.sync(managedRoleIds(roles));
+        return {roles};
+      }
       case 'tasks': return projectTasks({state:descriptor.state,list:descriptor.list,groupByList:String(descriptor.groupByList??false),includeDeleting:String(descriptor.includeDeleting??false)});
       case 'task-lists': return {lists:requireTaskRooms().listTaskLists()};
       // The first feed page of one scope; every committed status, Progress or review change re-projects it.
@@ -525,6 +540,7 @@ export async function buildWebServer(
         return {...services.configuration.read(descriptor.includeDefinitions??false), provenance:services.presetProvenance?.read() ?? null};
       case 'directory': {
         const [roles,tasks]=await Promise.all([services.query.list(true,true),projectTasks({})]);
+        runtimeActivity?.sync(managedRoleIds(roles));
         const {tasks:rows,contribution_unread_total}=tasks as {tasks:unknown[];contribution_unread_total:number};
         return {roles,tasks:rows,contribution_unread_total,lists:requireTaskRooms().listTaskLists()};
       }
@@ -549,7 +565,7 @@ export async function buildWebServer(
       }
     }
   };
-  const resources=new FleetResourceViews(services.resourceScope??{},project,()=>services.configuration?.resourceValidationInputs?.()??[]);
+  const resources=new FleetResourceViews(services.resourceScope??{},project,()=>services.configuration?.resourceValidationInputs?.()??[],undefined,runtimeActivity);
   app.addHook('preClose',async()=>resources.close());
   app.get('/api/v1/resource-events', async (request,reply)=>{
     const browser=auth.authenticate(request);
@@ -589,6 +605,7 @@ export async function buildWebServer(
     return reply.send(baseline.payload);
   });
   for(const resource of ['task-layout','creation-action','action','member-addition','login','onboarding-health'] as const) app.get('/api/v1/'+resource,async()=>{throw new ResourceBindingError(409,'resource binding required');});
+  app.get('/api/v1/activity',async request=>{auth.authenticate(request);return project({viewId:'read',resource:'activity'},new AbortController().signal);});
   app.get('/api/v1/directory',async request=>{auth.authenticate(request);return project({viewId:'read',resource:'directory'},new AbortController().signal);});
   app.get('/api/v1/previews',async request=>{auth.authenticate(request);const query=request.query as any,ids=String(query.ids??'').split(',').filter(Boolean);return project(canonicalResourceDescriptor({viewId:'read',resource:'previews',ids,...(query.activityOnly==='true'?{activityOnly:true}:{})}),new AbortController().signal);});
   app.get('/api/v1/task-lists', async request => {
