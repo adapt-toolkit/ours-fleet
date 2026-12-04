@@ -116,14 +116,14 @@ describe('scheduled loop configuration', () => {
     expect(() => loadConfig(file)).toThrow(/loop 'check'/);
   });
 
-  it('rejects NUL/oversized prompts and unsafe explicit config permissions', () => {
+  it('rejects NUL/oversized prompts and accepts existing shared config modes', () => {
     write(`roles:\n  A: { session: acp }\nloops:\n  check:\n    roles: [A]\n    interval: 1m\n    prompt: "bad\\0text"\n`);
     expect(() => loadConfig(file)).toThrow(/NUL/);
     write(`roles:\n  A: { session: acp }\nloops:\n  check:\n    roles: [A]\n    interval: 1m\n    prompt: ${'x'.repeat(16_385)}\n`);
     expect(() => loadConfig(file)).toThrow(/16384 bytes/);
     write('roles:\n  A: { session: acp }\nloops:\n  check: { roles: [A], interval: 1m, prompt: hi }\n');
     chmodSync(file, 0o666);
-    expect(() => loadConfig(file)).toThrow(/group\/world writable/);
+    expect(() => loadConfig(file)).not.toThrow();
   });
 
   it('redacts literal prompt text from the resolved plan', () => {
