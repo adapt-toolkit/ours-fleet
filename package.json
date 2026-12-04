@@ -72,5 +72,8 @@
     "@types/ws": "^8.18.1",
     "typescript": "^5.5.0",
     "vitest": "^2.0.0"
+  },
+  "overrides": {
+    "@ours.network/sdk": "$@ours.network/sdk"
   }
 }
