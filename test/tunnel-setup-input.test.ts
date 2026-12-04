@@ -1,5 +1,8 @@
+import { mkdtempSync, writeFileSync, chmodSync, linkSync, rmSync, statSync } from 'node:fs';
+import { join } from 'node:path';
+import { tmpdir } from 'node:os';
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
-import { redeemTunnelSetup, readTunnelSetupStdin, readTunnelSetupArgument, inspectTunnelSetup, verifyTunnelSetupTarget } from '../src/tunnel-setup-input.js';
+import { readTunnelSetupFile, redeemTunnelSetup, readTunnelSetupStdin, readTunnelSetupArgument, inspectTunnelSetup, verifyTunnelSetupTarget } from '../src/tunnel-setup-input.js';
 const encode=(value:unknown)=>Buffer.from(JSON.stringify(value)).toString('base64url');
 const payload={version:1,appOrigin:'https://app.ours.network',hostname:'home.ours-tunnel.com',rootName:'human@home',name:'Name',surname:'Surname',connectorToken:'connector-secret',invitation:'invite-secret',serverCid:'A'.repeat(64),challenge:{nonce:'n'.repeat(43),workspaceId:'w'.repeat(43),accountId:'a'.repeat(43),expiresAt:Date.now()+600000}};
 const grant={version:2,appOrigin:payload.appOrigin,code:'c'.repeat(43),expiresAt:Date.now()+600000};
@@ -42,4 +45,14 @@ describe('tunnel setup input',()=>{
     async function* input(){yield Buffer.from('x'.repeat(32769));}
     await expect(readTunnelSetupStdin(input())).rejects.toThrow(/too large/);
   });
+});
+
+it('reads a hardlinked shared-mode setup file without modifying it', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'fleet-linked-setup-'));
+  try {
+    const path = join(dir, 'payload'), alias = join(dir, 'alias');
+    writeFileSync(path, encode(payload)); chmodSync(path, 0o664); linkSync(path, alias);
+    expect(readTunnelSetupFile(alias)).toBe(encode(payload));
+    expect(statSync(path).mode & 0o777).toBe(0o664);
+  } finally { rmSync(dir, { recursive: true, force: true }); }
 });

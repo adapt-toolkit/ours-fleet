@@ -100,12 +100,11 @@ describe('legacy starter Agent migration', () => {
       .toThrow(/symlink or special file/);
   });
 
-  it('refuses unsafe modes without changing a byte', () => {
+  it('migrates existing shared-mode inputs without a permission gate', () => {
     chmodSync(join(split, 'agents', 'Tester.yaml'), 0o640);
-    const before = snapshot(dir);
-    expect(() => migrateLegacyStarterPresets(configPath, { write: true }, { nonce: 'mode' }))
-      .toThrow(/owner-private/);
-    expect(snapshot(dir)).toEqual(before);
+    chmodSync(configPath, 0o664); chmodSync(split, 0o775);
+    expect(migrateLegacyStarterPresets(configPath, { write: true }, { nonce: 'mode' }).moves).toHaveLength(6);
+    expect(statSync(join(split, 'agent_templates', 'Tester.yaml')).mode & 0o777).toBe(0o640);
   });
 
   it('refuses special files before creating transaction artifacts', () => {

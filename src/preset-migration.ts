@@ -225,15 +225,10 @@ function manifestProof(path: string): string {
 }
 
 function assertPrivateTree(root: string): void {
-  const uid = process.getuid?.();
   const visit = (path: string): void => {
     const stat = lstatSync(path);
     if (stat.isSymbolicLink() || (!stat.isFile() && !stat.isDirectory()))
       throw new Error(`migration refuses symlink or special file: ${path}`);
-    if (uid !== undefined && stat.uid !== uid)
-      throw new Error(`migration refuses path owned by uid ${stat.uid}: ${path}`);
-    if ((stat.mode & 0o077) !== 0 || (stat.mode & 0o022) !== 0)
-      throw new Error(`migration requires owner-private, non-group/world-writable mode: ${path}`);
     if (stat.isDirectory()) for (const entry of readdirSync(path)) visit(join(path, entry));
   };
   visit(root);
@@ -281,15 +276,13 @@ export function migratePackagedRoleDefaults(
   const root = splitRootFor(configPath);
   if (!existsSync(configPath) || !existsSync(root))
     throw new Error('packaged role-default migration requires an existing split configuration');
-  const uid = process.getuid?.(); const configStat = lstatSync(configPath);
-  if (!configStat.isFile() || configStat.isSymbolicLink() || (configStat.mode & 0o077) !== 0
-    || (uid !== undefined && configStat.uid !== uid))
-    throw new Error('packaged role-default migration requires an owner-private regular config');
+  const configStat = lstatSync(configPath);
+  if (!configStat.isFile() || configStat.isSymbolicLink())
+    throw new Error('packaged role-default migration requires a regular config');
   assertPrivateTree(root);
   const parent = dirname(root); const parentStat = lstatSync(parent);
-  if (!parentStat.isDirectory() || parentStat.isSymbolicLink() || (parentStat.mode & 0o022) !== 0
-    || (uid !== undefined && parentStat.uid !== uid) || statSync(root).dev !== parentStat.dev)
-    throw new Error('packaged role-default migration requires an owner-controlled same-filesystem parent');
+  if (!parentStat.isDirectory() || parentStat.isSymbolicLink() || statSync(root).dev !== parentStat.dev)
+    throw new Error('packaged role-default migration requires a same-filesystem parent');
   const classify = () => {
     const removals: string[] = []; const replacements: string[] = []; const preserved: string[] = [];
     const known = new Set([
@@ -436,10 +429,8 @@ export function migrateLegacyStarterPresets(
   const configPath = resolve(configuration);
   const root = splitRootFor(configPath);
   const configStat = lstatSync(configPath);
-  const uid = process.getuid?.();
-  if (!configStat.isFile() || configStat.isSymbolicLink() || (configStat.mode & 0o077) !== 0
-    || (uid !== undefined && configStat.uid !== uid))
-    throw new Error(`migration requires an owner-private regular v2 configuration file: ${configPath}`);
+  if (!configStat.isFile() || configStat.isSymbolicLink())
+    throw new Error(`migration requires a regular v2 configuration file: ${configPath}`);
   const config = parseFleetDocument(configPath, readFileSync(configPath, 'utf8'), 'strict').value;
   if (config.api_version !== 'ours.network/fleet/v2')
     throw new Error(`legacy starter migration requires api_version ours.network/fleet/v2: ${configPath}`);
@@ -448,9 +439,8 @@ export function migrateLegacyStarterPresets(
   const rootStat = statSync(root);
   const parent = dirname(root);
   const parentStat = lstatSync(parent);
-  if (!parentStat.isDirectory() || parentStat.isSymbolicLink() || (parentStat.mode & 0o022) !== 0
-    || (uid !== undefined && parentStat.uid !== uid))
-    throw new Error(`migration requires an owner-controlled, non-group/world-writable parent directory: ${parent}`);
+  if (!parentStat.isDirectory() || parentStat.isSymbolicLink())
+    throw new Error(`migration requires a directory parent: ${parent}`);
   if (rootStat.dev !== statSync(parent).dev)
     throw new Error(`migration requires same-filesystem atomic rename: ${root} and ${parent}`);
   const starters = verifyStarters(root);

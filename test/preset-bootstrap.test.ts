@@ -83,12 +83,12 @@ describe('packaged preset bootstrap', () => {
     expect(() => bootstrapPresets(unsafe)).toThrow(/refuses symlink target/);
   });
 
-  it('refuses an untrusted existing split root', () => {
+  it('accepts a shared-mode existing split root', () => {
     const configPath = join(root, 'unsafe.yaml');
     writeFileSync(configPath, 'user bytes\n', { mode: 0o600 });
     mkdirSync(join(root, 'unsafe'), { mode: 0o777 });
     chmodSync(join(root, 'unsafe'), 0o777);
-    expect(() => bootstrapPresets(configPath)).toThrow(/group\/world-writable target/);
+    expect(() => bootstrapPresets(configPath)).not.toThrow();
     expect(readFileSync(configPath, 'utf8')).toBe('user bytes\n');
   });
 });

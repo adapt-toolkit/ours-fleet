@@ -29,11 +29,6 @@ function assertSafeExisting(path: string, kind: 'file' | 'directory'): void {
   if (stat.isSymbolicLink()) throw new Error(`preset bootstrap refuses symlink target: ${path}`);
   if (kind === 'file' ? !stat.isFile() : !stat.isDirectory())
     throw new Error(`preset bootstrap expected ${kind}: ${path}`);
-  const uid = process.getuid?.();
-  if (uid !== undefined && stat.uid !== uid)
-    throw new Error(`preset bootstrap refuses target owned by uid ${stat.uid}: ${path}`);
-  if ((stat.mode & 0o022) !== 0)
-    throw new Error(`preset bootstrap refuses group/world-writable target: ${path}`);
 }
 
 function ensureDirectory(path: string): void {

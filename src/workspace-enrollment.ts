@@ -14,7 +14,7 @@ import { WorkspaceDeviceStore } from './web/workspace-devices.js';
 export interface WorkspacePayload {version:1;appOrigin:string;hostname:string;rootName:string;fullName?:string|null;name?:string|null;surname?:string|null;connectorToken?:string;invitation:string;serverCid:string;challenge:{nonce:string;workspaceId:string;accountId:string;expiresAt:number}}
 export function readWorkspacePayload(file:string):WorkspacePayload {
   const path=resolve(file),stat=lstatSync(path);
-  if(!stat.isFile() || stat.isSymbolicLink() || stat.nlink!==1 || stat.uid!==process.getuid?.() || (stat.mode&0o077)!==0 || stat.size>32768)throw Error('Setup payload requires an owned private regular file (chmod 600)');
+  if(!stat.isFile() || stat.isSymbolicLink() || stat.size>32768)throw Error('Setup payload requires an regular file');
   return decodeWorkspacePayload(readFileSync(path,'utf8'));
 }
 export function decodeWorkspacePayload(input:string,options:{allowExpired?:boolean}={}):WorkspacePayload {
@@ -35,7 +35,7 @@ export function checkWorkspaceConnector(payload:WorkspacePayload):void {
   if(previous.workspaceId!==payload.challenge.workspaceId || validateAccountOrigin(previous.appOrigin)!==payload.appOrigin || (previous.serverCid && previous.serverCid.toUpperCase()!==payload.serverCid.toUpperCase()))reject();
   try{
     const file=join(dir,'connector'),stat=lstatSync(file);
-    if(!stat.isFile() || stat.isSymbolicLink() || stat.nlink!==1 || stat.uid!==process.getuid?.() || (stat.mode&0o077)!==0 || stat.size>8193 || !readFileSync(file,'utf8').trim())reject();
+    if(!stat.isFile() || stat.isSymbolicLink() || stat.size>8193 || !readFileSync(file,'utf8').trim())reject();
     const tunnel=JSON.parse(readFileSync(join(dir,'tunnel.json'),'utf8'));
     if(tunnel.origin!==`https://${payload.hostname}` || tunnel.tokenFile!==file)reject();
   }catch{reject();}
@@ -164,7 +164,7 @@ export async function checkWorkspaceConfiguration(configuration=defaultConfigPat
   }
   const loaded=loadConfig(paths.configPath,{yamlMode:'strict',deferredOwnerInviteFile:workspaceOwnerInvite()});
   const inviteFile=loaded.rooms?.owner.public_invite_file || workspaceOwnerInvite();
-  if(existsSync(inviteFile)){const stat=lstatSync(inviteFile);if(!stat.isFile() || stat.isSymbolicLink() || stat.uid!==process.getuid?.() || stat.nlink!==1 || (stat.mode&0o077)!==0)throw Error('Retained Owner invitation file must be owned and private');}
+  if(existsSync(inviteFile)){const stat=lstatSync(inviteFile);if(!stat.isFile() || stat.isSymbolicLink())throw Error('Retained Owner invitation must be a regular file');}
   if(!loaded.rooms)return;
   if(loaded.rooms.defaults?.attach_owner===false)throw Error(`${paths.configPath}: rooms.defaults.attach_owner is disabled; enable it before tunnel setup.`);
   if(!loaded.rooms.owner.public_invite_file)throw Error(`${paths.configPath}: rooms.owner must use public_invite_file before tunnel setup.`);
@@ -207,7 +207,7 @@ export async function enrollWorkspace(payload:WorkspacePayload,configuration=def
   if(!options.preserveProfile && (payload.fullName?.trim() || !payload.name?.trim() || !payload.surname?.trim()) && !identity.optionalWorkspaceProfileV1)throw Error('Optional workspace profile requires updated Messenger; update the host Messenger before retrying (the host is not enrolled)');
   if(loaded.rooms && !lost && !moved && loaded.rooms.owner.expected_cid.toLowerCase()!==identity.cid.toLowerCase())throw Error('Retained room owner CID conflicts with the Human root');
   const inviteFile=loaded.rooms?.owner.public_invite_file || join(dir,'owner.invite');
-  if(existsSync(inviteFile)) {const stat=lstatSync(inviteFile);if(!stat.isFile() || stat.isSymbolicLink() || stat.uid!==process.getuid?.() || stat.nlink!==1 || (stat.mode&0o077)!==0)throw Error('Retained Owner invitation file must be owned and private');}
+  if(existsSync(inviteFile)) {const stat=lstatSync(inviteFile);if(!stat.isFile() || stat.isSymbolicLink())throw Error('Retained Owner invitation must be a regular file');}
   const devices=new WorkspaceDeviceStore();const hostWorkspaceId=devices.workspaceId;devices.close();
   const {fullName,name,surname,...proofPayload}=payload;
   let result:{submitted?:boolean;rootCid:string;ownerInvite:string},ownerCid:string;
