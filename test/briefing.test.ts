@@ -33,6 +33,25 @@ describe('generateBriefing', () => {
     expect(generateBriefing(base, vocab, opts)).not.toContain('fleet_reminder_');
   });
 
+  it('makes native statuses the default for Owner attention and decisions in every managed briefing', () => {
+    const managed = generateBriefing({ ...base, session: 'codex-app-server' }, vocab, opts);
+    const room = generateBriefing({
+      ...base, session: 'acp',
+      roomMemberStartup: {
+        room_id: '01ROOM', room_identity_cid: 'A'.repeat(64), identity_name: 'r', invite_id: 'i',
+        invite: 'x', role: 'Developer', task: 'Build.', owner_seat_cid: null, task_id: '0mvggdtxfab05d11b',
+      },
+    } as ResolvedRole, vocab, opts);
+    for (const text of [managed, room]) {
+      expect(text.match(/## Owner attention and decisions: statuses first/g)).toHaveLength(1);
+      expect(text).toContain('`fleet_status_publish`');
+      expect(text).toMatch(/choosing a room template, team,\s+preset or option/);
+      expect(text).toMatch(/keep routine coordination \(room messages, peer DMs and mission records\) internal/);
+    }
+    // An unmanaged session has no status tools, so it is not told to use them.
+    expect(generateBriefing(base, vocab, opts)).not.toContain('fleet_status_publish');
+  });
+
   it('tells task room members where the To review package and Progress log live, without making them Progress writers', () => {
     const startup = {
       room_id: '01ROOM', room_identity_cid: 'A'.repeat(64), identity_name: 'r', invite_id: 'i',
@@ -328,7 +347,8 @@ describe('generateBriefing', () => {
     expect(b).toContain('`ours-fleet://prompt-batch`');
     expect(b).toContain('A provenance block describes only the one text block after it');
     expect(b).toContain('never to the other prompts delivered in the same turn');
-    expect(b).toContain('For any non-final owner message');
+    expect(b).toContain('For any other non-final owner message');
+    expect(b).toContain('A question, decision, blocker or result for the Owner is a status');
     expect(b).toContain('contact **Alice-owner**');
     expect(b).toContain('Do not include a task/request ID');
     expect(b).toContain('deterministically routes that final response');

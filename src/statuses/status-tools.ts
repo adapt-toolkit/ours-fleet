@@ -68,7 +68,8 @@ export function registerStatusTools(server: McpServer, binding: () => StatusTool
   server.registerTool('fleet_status_publish', {
     description: 'Publish ONE self-contained status to the Owner\'s feed and devices: an "update" (progress worth knowing), an "alert" '
       + '(blocked or failed, needs attention) or a "question" (you need the Owner\'s input). Works with or without a mission. '
-      + 'Every status is pushed to the Owner, so do not post routine chatter. A question waits for the Owner\'s answer, which is '
+      + 'Use it by default for anything that needs the Owner\'s attention or decision (including choosing a template, team or '
+      + 'preset), instead of asking in plain text. Every status is pushed to the Owner, so do not post routine chatter. A question waits for the Owner\'s answer, which is '
       + 'delivered to your session as a message and is readable with fleet_status_get. To replace your own open question, '
       + 'publish a new question with supersedes. Repeating a call with the same request_key and content returns the original status.',
     inputSchema: {

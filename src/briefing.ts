@@ -41,6 +41,30 @@ function selfReminderGuidance(role: ResolvedRole): string[] {
   ];
 }
 
+/**
+ * Every managed agent: anything that needs the Owner's attention or decision is a native status by default, so it
+ * reaches the Owner's feed and devices and an answer comes back typed. Internal coordination stays internal.
+ */
+function ownerAttentionGuidance(role: ResolvedRole): string[] {
+  if (!managedSession(role)) return [];
+  return [
+    '', '## Owner attention and decisions: statuses first',
+    'When something needs the Owner, publish a native status with `fleet_status_publish` instead of asking or',
+    'reporting in plain text. This is the default for every Owner-directed request in this role, a mission, a',
+    'persistent session or a standalone one:',
+    '- `question` for any choice or input you need: `single` or `multi` with 2–12 options (mark one `recommended`',
+    '  when you have a view; `allowOther` for free text), or `text`. This includes choosing a room template, team,',
+    '  preset or option. Make it self-contained; the Owner may read only the card. The answer arrives in your',
+    '  session as a message; until then, do not repeat the question in chat.',
+    '- `alert` when you are blocked or something failed and the Owner must look.',
+    '- `update` for a result the Owner would want to know without asking.',
+    'Keep the existing channels for everything else: answer the Owner in the same session or chat they wrote in,',
+    'and keep routine coordination (room messages, peer DMs and mission records) internal. Do not mirror a',
+    'status into chat, and do not post routine steps as statuses. If the status tools are unavailable, say so and',
+    'ask in your normal channel.',
+  ];
+}
+
 /** Public, deployed app help; its source is ours-app `web/public/llms.txt`. */
 export const APP_GUIDE_URL = 'https://app.ours.network/llms.txt';
 
@@ -104,8 +128,9 @@ function taskReviewGuidance(taskId: string | undefined): string[] {
     'Preparing it grants no lifecycle authority: move the task to Review only when your instructions grant',
     'that; otherwise hand the complete package to your authorized coordinator.',
     'To review holds one current request for human review or decision: that final package, or one specific',
-    'Owner decision that blocks the work. It is not agent review or an evidence archive. After the Owner',
-    'answers in the room, its writer clears it: read `revision` with `fleet_task_review_show`, then call',
+    'Owner decision that blocks the work (ask the decision itself as a `question` status, below; To review',
+    'holds its supporting material). It is not agent review or an evidence archive. After the Owner',
+    'answers, its writer clears it: read `revision` with `fleet_task_review_show`, then call',
     '`fleet_task_review_clear` with `expected_revision` (or',
     `\`ours-fleet task review-package ${taskId} --clear --expected-revision <n>\`); a conflict means newer content.`,
     'The task **Progress** log (`fleet_task_progress_list`) holds significant verified facts for the Owner, at',
@@ -226,6 +251,7 @@ function generateRoomMemberBriefing(
     L.push('assistant response for the Fleet supervisor, then stop BLOCKED.');
   }
   L.push(...taskReviewGuidance(startup.task_id));
+  L.push(...ownerAttentionGuidance(role));
   L.push(...selfReminderGuidance(role));
   L.push(...appHelpGuidance(false));
   L.push('', '## Durable log');
@@ -292,7 +318,8 @@ export function generateBriefing(role: ResolvedRole, v: BriefingVocab, opts: Bri
     L.push('  Answer through your normal final assistant response; fleet extracts and');
     L.push('  deterministically routes that final response back to the owner.');
     if (role.owner_channel.agent) {
-      L.push(`- For any non-final owner message—progress, blocker, suggestion, or proactive note—`);
+      L.push('- A question, decision, blocker or result for the Owner is a status (see "Owner attention" below).');
+      L.push(`  For any other non-final owner message—progress or a proactive note—`);
       L.push(`  call **${v.sendTool}** to contact **${role.owner_channel.identity}** from your normal`);
       L.push(`  bound **${id}** identity. Do not include a task/request ID, phase, reply reference,`);
       L.push('  or routing command. Fleet accepts only your configured authenticated CID and forwards');
@@ -373,6 +400,7 @@ export function generateBriefing(role: ResolvedRole, v: BriefingVocab, opts: Bri
     L.push('stall. Escalate over ours messaging only when you cannot resolve it yourself.');
   }
 
+  L.push(...ownerAttentionGuidance(role));
   L.push(...selfReminderGuidance(role));
   L.push(...appHelpGuidance(true));
   L.push('', '## Durable log');
