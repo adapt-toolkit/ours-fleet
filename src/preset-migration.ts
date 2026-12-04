@@ -137,6 +137,12 @@ const UNATTENDED_RETIREMENT_FINGERPRINTS: Readonly<Record<string, readonly strin
   'agents/FleetCoordinator.yaml': ['fd72781a253afb356be34a287a09965e1bb6855954fe4d1b398b54269a1d5cd6'],
 });
 
+// The packaged revision-14 Coordinator before it asked the Owner for the room template as a native
+// question status. Untouched copies adopt the current text; edited ones stay.
+const STATUS_FIRST_FINGERPRINTS: Readonly<Record<string, readonly string[]>> = Object.freeze({
+  'roles/Coordinator.yaml': ['8343197182c7396479f45ed5e0d49bda86c2da4c6959a1d8dc68cf143d0769cf'],
+});
+
 const CURRENT_ROLE_DEFAULTS = new Set([
   'roles/Coordinator.yaml', 'roles/LocalCoordinator.yaml', 'roles/Developer.yaml', 'roles/Critic.yaml',
   'roles/Engineer.yaml',
@@ -296,6 +302,7 @@ export function migratePackagedRoleDefaults(
       ...Object.keys(REVIEW_PACKAGE_FINGERPRINTS),
       ...Object.keys(CURRENT_REQUEST_FINGERPRINTS),
       ...Object.keys(UNATTENDED_RETIREMENT_FINGERPRINTS),
+      ...Object.keys(STATUS_FIRST_FINGERPRINTS),
     ]);
     for (const relative of known) {
       const path = join(root, relative); if (!existsSync(path)) continue;
@@ -313,6 +320,7 @@ export function migratePackagedRoleDefaults(
         ...(REVIEW_PACKAGE_FINGERPRINTS[relative] ?? []),
         ...(CURRENT_REQUEST_FINGERPRINTS[relative] ?? []),
         ...(UNATTENDED_RETIREMENT_FINGERPRINTS[relative] ?? []),
+        ...(STATUS_FIRST_FINGERPRINTS[relative] ?? []),
       ].some(expected => expected !== undefined && actual === expected);
       if (recognized)
         (CURRENT_ROLE_DEFAULTS.has(relative) ? replacements : removals).push(path);

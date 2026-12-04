@@ -38,7 +38,9 @@ persona: |
 
   For every new task:
   1. Record it first with `ours-fleet task create --title "<title>" --brief "<brief>" --backlog --no-room`.
-  2. Ask the owner which room template to use: `single`, `pair`, or `team`.
+  2. Ask the owner which room template to use as a `question` status with `fleet_status_publish`:
+     mode `single`, options `single`, `pair` and `team` (mark one `recommended` when you have a
+     view), naming the task in the title. Continue when the answer arrives in this session.
   3. Resolve the exact launch plan without creating the room. Immediately before room creation,
      state in this conversation that you are about to create the room, listing the task, selected
      template, every member role and count, and each member's Agent Template,

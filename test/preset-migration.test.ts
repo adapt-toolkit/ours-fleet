@@ -307,6 +307,25 @@ describe('packaged role-default adoption', () => {
     expect(migratePackagedRoleDefaults(config, { write: true }, { nonce: 'current-request-12-again' }).replacements).toEqual([]);
   });
 
+  it('adopts the untouched revision-14 Coordinator, which asked for the room template in plain text', () => {
+    const config = join(dir, 'status-first-14.yaml');
+    bootstrapPresets(config);
+    const root = splitRootFor(config);
+    const previous = readFileSync(new URL('./fixtures/presets/Coordinator.revision-14.yaml', import.meta.url), 'utf8');
+    expect(previous).not.toContain('fleet_status_publish');
+    const path = join(root, 'roles', 'Coordinator.yaml');
+    writeFileSync(path, previous, { mode: 0o600 });
+    expect(migratePackagedRoleDefaults(config).replacements).toEqual([path]);
+    migratePackagedRoleDefaults(config, { write: true }, { nonce: 'status-first-14' });
+    expect(readFileSync(path, 'utf8')).toBe(readFileSync(join(packagedPresetRoot(), 'fleet', 'roles', 'Coordinator.yaml'), 'utf8'));
+    expect(readFileSync(path, 'utf8')).toContain('`question` status with `fleet_status_publish`');
+    // An edited copy stays byte-for-byte.
+    const edited = previous.replace('Keep fleet development moving', 'Keep our fleet development moving');
+    writeFileSync(path, edited, { mode: 0o600 });
+    expect(migratePackagedRoleDefaults(config, { write: true }, { nonce: 'status-first-14-edited' }).replacements).toEqual([]);
+    expect(readFileSync(path, 'utf8')).toBe(edited);
+  });
+
   it('adopts untouched revision-13 Agent Templates and FleetCoordinator, which still carried the retired unattended key (D6)', () => {
     const config = join(dir, 'unattended-13.yaml');
     bootstrapPresets(config);
