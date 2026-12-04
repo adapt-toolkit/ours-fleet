@@ -774,19 +774,19 @@ describe('review and preflight safety', () => {
     expect(readFileSync(join(brains, 'development.yaml'), 'utf8')).toBe(purposeBrainYaml('development', matching.models.development));
   });
 
-  it('rejects unsafe mode before host setup begins', async () => {
+  it('accepts shared-mode parents before host setup begins', async () => {
     chmodSync(root, 0o777);
     let hostCalls = 0;
     await expect(executeInitWizard(
       new ScriptedPrompter([true, [0], 0, 0, 1, 1, 1, true]), join(root, 'fleet.yaml'), {
         async hostSetup() { hostCalls++; },
-        async publish() { throw new Error('must not publish'); },
+        async publish() { throw new Error('publication reached'); },
       },
-    )).rejects.toThrow(/owner-controlled/);
-    expect(hostCalls).toBe(0);
+    )).rejects.toThrow(/publication reached/);
+    expect(hostCalls).toBe(1);
   });
 
-  it('fails closed for injected foreign ownership and cross-device targets', () => {
+  it('accepts injected foreign ownership and refuses cross-device targets', () => {
     const config = join(root, 'fleet.yaml');
     writeFileSync(config, 'old\n', { mode: 0o600 });
     expect(() => preflightInitPaths(config, {
@@ -797,7 +797,7 @@ describe('review and preflight safety', () => {
         });
         return actual;
       },
-    })).toThrow(/owned by uid/);
+    })).not.toThrow();
     expect(() => preflightInitPaths(config, {
       stat: path => {
         const actual = lstatSync(path);
@@ -815,7 +815,7 @@ describe('review and preflight safety', () => {
     const linked = join(root, 'linked-parent');
     mkdirSync(real, { mode: 0o700 });
     symlinkSync(real, linked);
-    expect(() => preflightInitPaths(join(linked, 'fleet.yaml'))).toThrow(/owner-controlled/);
+    expect(() => preflightInitPaths(join(linked, 'fleet.yaml'))).toThrow(/directory parent/);
   });
 });
 
@@ -974,7 +974,7 @@ describe('locked replacement transaction', () => {
     expect(readFileSync(join(match![1], 'fleet.yaml'), 'utf8')).toContain('api_version: ours.network/fleet/v2');
   });
 
-  it('refuses symlink and unsafe existing targets before staging', async () => {
+  it('refuses symlinks and validates existing shared-mode content before staging', async () => {
     const real = join(root, 'real.yaml');
     writeFileSync(real, 'old\n', { mode: 0o600 });
     const linked = join(root, 'linked.yaml');
@@ -986,7 +986,7 @@ describe('locked replacement transaction', () => {
     writeFileSync(config, 'old\n', { mode: 0o644 });
     mkdirSync(splitRootFor(config), { mode: 0o700 });
     chmodSync(config, 0o644);
-    await expect(publishSetup(config, generateSetup(answers()))).rejects.toThrow(/owner-private/);
+    await expect(publishSetup(config, generateSetup(answers()))).rejects.toThrow(/top-level YAML document must be a mapping/);
   });
 
   it('refuses a symlink anywhere inside the existing split tree', async () => {

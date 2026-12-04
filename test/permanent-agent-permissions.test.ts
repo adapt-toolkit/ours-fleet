@@ -39,12 +39,11 @@ describe('permanent Agent creation and private update checks', () => {
       assert.equal(migratePackagedRoleDefaults(manifest).write, false);
       assert.equal(readFileSync(file, 'utf8'), contents);
 
-      // Preserve the update guard: readable-by-others files still load, but
-      // private-tree operations must reject them without altering contents.
+      // Existing readable-by-others files remain valid update inputs.
       chmodSync(file, 0o644);
       loadConfig(manifest);
-      assert.throws(() => preflightInitPaths(manifest), /init requires owner-private mode/);
-      assert.throws(() => migratePackagedRoleDefaults(manifest), /migration requires owner-private/);
+      assert.doesNotThrow(() => preflightInitPaths(manifest));
+      assert.doesNotThrow(() => migratePackagedRoleDefaults(manifest));
       assert.equal(readFileSync(file, 'utf8'), contents);
     `], { encoding: 'utf8', timeout: 30_000,
       env: { ...process.env, OURS_FLEET_HOME: root } });

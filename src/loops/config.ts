@@ -189,9 +189,4 @@ function assertSafeLoopConfig(path: string): void {
   catch (error) { throw new ConfigError(`${path}: cannot inspect scheduled-loop config permissions: ${(error as Error).message}`); }
   if (!stat.isFile() || stat.isSymbolicLink())
     throw new ConfigError(`${path}: scheduled-loop config must be a regular non-symlink file`);
-  if ((stat.mode & 0o022) !== 0)
-    throw new ConfigError(`${path}: scheduled-loop config is group/world writable; refusing loop delivery`);
-  const uid = process.getuid?.();
-  if (uid !== undefined && stat.uid !== uid)
-    throw new ConfigError(`${path}: scheduled-loop config is not owned by the current user`);
 }

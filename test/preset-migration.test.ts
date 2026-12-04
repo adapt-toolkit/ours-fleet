@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import {
-  chmodSync, existsSync, lstatSync, mkdtempSync, mkdirSync, readFileSync, readdirSync,
+  chmodSync, existsSync, linkSync, lstatSync, mkdtempSync, mkdirSync, readFileSync, readdirSync,
   renameSync, rmSync, symlinkSync, writeFileSync,
   statSync, utimesSync,
 } from 'node:fs';
@@ -100,12 +100,11 @@ describe('legacy starter Agent migration', () => {
       .toThrow(/symlink or special file/);
   });
 
-  it('refuses unsafe modes without changing a byte', () => {
+  it('migrates existing shared-mode inputs without a permission gate', () => {
     chmodSync(join(split, 'agents', 'Tester.yaml'), 0o640);
-    const before = snapshot(dir);
-    expect(() => migrateLegacyStarterPresets(configPath, { write: true }, { nonce: 'mode' }))
-      .toThrow(/owner-private/);
-    expect(snapshot(dir)).toEqual(before);
+    chmodSync(configPath, 0o664); chmodSync(split, 0o775);
+    expect(migrateLegacyStarterPresets(configPath, { write: true }, { nonce: 'mode' }).moves).toHaveLength(6);
+    expect(statSync(join(split, 'agent_templates', 'Tester.yaml')).mode & 0o777).toBe(0o640);
   });
 
   it('refuses special files before creating transaction artifacts', () => {
@@ -622,4 +621,18 @@ describe('packaged role-default adoption', () => {
     expect(existsSync(join(dir, '.verification-error.role-defaults-stage-role-proof-error'))).toBe(true);
     expect(existsSync(join(dir, '.verification-error.role-defaults-backup-role-proof-error'))).toBe(false);
   });
+});
+
+it('packaged role migration accepts linked shared-mode config and role files', () => {
+  const config = join(dir, 'shared-role-defaults.yaml');
+  bootstrapPresets(config);
+  const root = splitRootFor(config), role = join(root, 'roles', 'Coordinator.yaml');
+  const previous = readFileSync(new URL('./fixtures/presets/Coordinator.revision-9.yaml', import.meta.url), 'utf8');
+  writeFileSync(role, previous); chmodSync(role, 0o664); chmodSync(config, 0o664); chmodSync(root, 0o775);
+  const alias = join(dir, 'role-alias'); linkSync(role, alias); linkSync(config, join(dir, 'config-alias'));
+  expect(migratePackagedRoleDefaults(config).replacements).toContain(role);
+  migratePackagedRoleDefaults(config, { write: true }, { nonce: 'linked-shared-role-defaults' });
+  expect(readFileSync(role, 'utf8')).toBe(readFileSync(join(packagedPresetRoot(), 'fleet/roles/Coordinator.yaml'), 'utf8'));
+  expect(readFileSync(alias, 'utf8')).toBe(previous);
+  expect(statSync(alias).mode & 0o777).toBe(0o664);
 });

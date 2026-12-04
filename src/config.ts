@@ -607,11 +607,6 @@ function assertTrustedPath(path: string, expected: 'file' | 'directory'): void {
   if (st.isSymbolicLink()) throw new ConfigError(`E_SYMLINK: trusted configuration path is a symlink: ${path}`);
   if (expected === 'file' ? !st.isFile() : !st.isDirectory())
     throw new ConfigError(`E_FILE_TRUST: expected ${expected}: ${path}`);
-  const uid = process.getuid?.();
-  if (uid !== undefined && st.uid !== uid)
-    throw new ConfigError(`E_FILE_TRUST: ${path} is owned by uid ${st.uid}; required uid ${uid}`);
-  if ((st.mode & 0o022) !== 0)
-    throw new ConfigError(`E_FILE_TRUST: ${path} is group/world writable (mode ${(st.mode & 0o777).toString(8)})`);
 }
 
 export function assertBareKeys(value: unknown, allowed: string[], label: string): BarePreset {

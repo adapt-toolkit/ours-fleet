@@ -437,11 +437,8 @@ function assertOwnerPrivate(
 ): void {
   const deps = pathDeps(overrides);
   const stat = deps.lstat(path);
-  const uid = deps.uid();
   if (stat.isSymbolicLink() || (kind === 'file' ? !stat.isFile() : !stat.isDirectory()))
     throw new Error(`init refuses non-regular ${kind}: ${path}`);
-  if (uid !== undefined && stat.uid !== uid) throw new Error(`init refuses path owned by uid ${stat.uid}: ${path}`);
-  if ((stat.mode & 0o077) !== 0) throw new Error(`init requires owner-private mode: ${path}`);
 }
 
 function assertPrivateTree(path: string, overrides: InitPathInspectionDeps = {}): void {
@@ -467,10 +464,8 @@ export function preflightInitPaths(
     throw new Error('manifest and configuration directory must share one parent');
   if (!deps.exists(parent)) throw new Error(`configuration parent does not exist: ${parent}`);
   const parentStat = deps.lstat(parent);
-  const uid = deps.uid();
-  if (!parentStat.isDirectory() || parentStat.isSymbolicLink()
-    || (uid !== undefined && parentStat.uid !== uid) || (parentStat.mode & 0o022) !== 0)
-    throw new Error(`init requires an owner-controlled, non-group/world-writable parent: ${parent}`);
+  if (!parentStat.isDirectory() || parentStat.isSymbolicLink())
+    throw new Error(`init requires a directory parent: ${parent}`);
   const manifestExisted = deps.exists(configPath);
   const rootExisted = deps.exists(splitRoot);
   if (manifestExisted) assertOwnerPrivate(configPath, 'file', overrides);
