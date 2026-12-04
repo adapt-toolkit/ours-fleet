@@ -135,12 +135,18 @@ function viewFixture(activity: RuntimeActivity, project: (descriptor: any) => Pr
 
 function scriptedRuntime() {
   let push: ((snapshot: SessionSnapshot) => void) | undefined;
-  const openFollow: OpenActivityFollow = (_dir, handlers) => { push = handlers.snapshot; return { close: () => { push = undefined; } }; };
+  let event: ((event: SessionEvent) => void) | undefined;
+  let seq = 0;
+  const openFollow: OpenActivityFollow = (_dir, handlers) => { push = handlers.snapshot; event = handlers.event; return { close: () => { push = undefined; } }; };
   const endpoint = endpointObserver(roleState('/state/A', 'socket-1'));
   const activity = new RuntimeActivity({ observeRole: endpoint.observeRole, openFollow });
   clean.push(() => activity.close());
   activity.sync(['A']);
-  return { activity, push: (readiness: SessionSnapshot['readiness']) => push!({ backend: 'acp', alive: true, readiness }) };
+  return {
+    activity,
+    push: (readiness: SessionSnapshot['readiness']) => push!({ backend: 'acp', alive: true, readiness }),
+    emit: (kind: SessionEvent['kind'], fields: Partial<SessionEvent> = {}) => event!({ version: 1, seq: ++seq, at: new Date().toISOString(), kind, ...fields }),
+  };
 }
 
 it('delivers activity transitions over the resource stream independently of filesystem observation failure and churn', async () => {
@@ -268,4 +274,45 @@ it('reports a discovery failure without a follow as unknown', () => {
   clean.push(() => activity.close());
   activity.sync(['A']);
   expect(activity.snapshot().A).toMatchObject({ state: 'unknown', discovery: 'failed' });
+});
+
+it('delivers a synchronous start→finish to the activity view payload, not only to owner callbacks', async () => {
+  const runtime = scriptedRuntime();
+  runtime.push('idle');
+  const f = viewFixture(runtime.activity, async () => ({}));
+  const view = f.register('activity', 'activity');
+  await f.bound('activity', view);
+  // The whole turn happens before the view's serialized capture can run.
+  runtime.emit('state', { status: 'running', turnId: 'fast' });
+  runtime.emit('turn_stop', { turnId: 'fast', stopReason: 'end_turn' });
+  runtime.emit('state', { status: 'idle' });
+  runtime.push('idle');
+  const last = () => f.frames().filter((frame: any) => frame.kind === 'snapshot').at(-1)?.payload.roles.A;
+  await expect.poll(() => last()?.lastTurn?.turnId).toBe('fast');
+  expect(last()).toMatchObject({ state: 'idle', lastTurn: { turnId: 'fast', stopReason: 'end_turn' } });
+  expect(last().lastTurn.failed).toBeUndefined();
+});
+
+it('treats runtime error events as diagnostics, never as a turn end', () => {
+  const runtime = scriptedRuntime();
+  runtime.push('idle');
+  const row = () => runtime.activity.snapshot().A;
+  runtime.emit('state', { status: 'running', turnId: 't1' });
+  // Codex diagnostic notification while the turn keeps running.
+  runtime.emit('error', { text: 'transient upstream error' });
+  expect(row()).toMatchObject({ state: 'busy', detail: 'transient upstream error' });
+  expect(row().lastTurn).toBeUndefined();
+  runtime.emit('turn_stop', { turnId: 't1', stopReason: 'end_turn' });
+  runtime.emit('state', { status: 'idle' });
+  expect(row()).toMatchObject({ state: 'idle', lastTurn: { turnId: 't1', stopReason: 'end_turn' } });
+  expect(row().lastTurn!.failed).toBeUndefined();
+  // An ACP prompt that failed: error, then readiness leaves running with no stop reason.
+  runtime.emit('state', { status: 'running', turnId: 't2' });
+  runtime.emit('error', { turnId: 't2', text: 'prompt failed' });
+  runtime.emit('state', { status: 'idle' });
+  expect(row().lastTurn).toMatchObject({ turnId: 't2', failed: true });
+  // A steering lease released by silence is not an observed end.
+  runtime.emit('state', { status: 'running' });
+  runtime.emit('state', { status: 'idle', reason: 'turn-boundary-unobserved' });
+  expect(row()).toMatchObject({ state: 'unknown', boundary: 'unobserved', lastTurn: { turnId: 't2' } });
 });

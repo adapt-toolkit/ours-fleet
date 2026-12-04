@@ -108,7 +108,7 @@ interface Entry {
   /** A replaced discovery observer adopts the established follow instead of reopening it. */
   adopt?: boolean;
   /** The turn observed starting and not yet observed ending. */
-  turn?: { turnId?: string; startedAt: string };
+  turn?: { turnId?: string; startedAt: string; stop?: { turnId?: string; stopReason?: string; cancellationSource?: string }; error?: boolean };
   activity: RoleActivity;
 }
 
@@ -238,36 +238,59 @@ export class RuntimeActivity {
     entry.follow = follow;
   }
 
-  /** Ordered lifecycle evidence; the following snapshot reconciles anything else. */
+  /**
+   * Ordered lifecycle evidence; the following snapshot reconciles anything else.
+   * A turn ends only where the runtime reports readiness leaving `running`
+   * (with turn_stop details when sent). Generic error events are diagnostics:
+   * they never end a turn on their own.
+   */
   #event(id: string, entry: Entry, event: SessionEvent) {
     const current = entry.activity;
     const keep = { ...(current.lastTurn ? { lastTurn: current.lastTurn } : {}), ...(current.discovery ? { discovery: current.discovery } : {}) };
-    if (event.kind === 'state') {
-      if (event.status === 'running') {
-        this.#set(id, entry, { ...keep, state: 'busy' });
-        entry.turn = { ...(event.turnId ? { turnId: event.turnId } : {}), startedAt: event.at };
-      } else if (event.status === 'idle') {
-        this.#set(id, entry, event.reason === TURN_BOUNDARY_UNOBSERVED
-          ? { ...keep, state: 'unknown', boundary: 'unobserved', detail: 'the last turn ended without a reported boundary' }
-          : { ...keep, state: 'idle' });
-      } else if (event.status === 'failed') this.#set(id, entry, { ...keep, state: 'failed', ...(event.text ? { detail: event.text } : {}) });
-      else if (event.status === 'awaiting_permission') this.#set(id, entry, { ...keep, state: 'awaiting_permission' });
+    if (event.kind === 'error') {
+      if (entry.turn) entry.turn.error = true;
+      if (event.text) this.#set(id, entry, { ...current, detail: event.text });
       return;
     }
-    if (event.kind === 'permission' && event.status === 'pending') { this.#set(id, entry, { ...keep, state: 'awaiting_permission' }); return; }
-    if (event.kind === 'turn_stop' || event.kind === 'error') {
-      const started = entry.turn;
-      entry.turn = undefined;
-      const lastTurn: NonNullable<RoleActivity['lastTurn']> = {
-        ...(event.turnId ?? started?.turnId ? { turnId: event.turnId ?? started?.turnId } : {}),
-        ...(started?.startedAt ? { startedAt: started.startedAt } : {}),
-        endedAt: event.at,
+    if (event.kind === 'turn_stop') {
+      if (entry.turn) entry.turn.stop = {
+        ...(event.turnId ? { turnId: event.turnId } : {}),
         ...(event.stopReason ? { stopReason: event.stopReason } : {}),
         ...(event.cancellationSource ? { cancellationSource: event.cancellationSource } : {}),
-        ...(event.kind === 'error' ? { failed: true } : {}),
       };
-      this.#set(id, entry, { ...current, lastTurn, ...(event.kind === 'error' && event.text ? { detail: event.text } : {}) });
+      return;
     }
+    if (event.kind === 'permission') {
+      if (event.status === 'pending') this.#set(id, entry, { ...keep, state: 'awaiting_permission' });
+      return;
+    }
+    if (event.kind !== 'state') return;
+    if (event.status === 'running') {
+      if (!entry.turn) entry.turn = { ...(event.turnId ? { turnId: event.turnId } : {}), startedAt: event.at };
+      this.#set(id, entry, { ...keep, state: 'busy' });
+      return;
+    }
+    if (event.status !== 'idle' && event.status !== 'failed') {
+      if (event.status === 'awaiting_permission') this.#set(id, entry, { ...keep, state: 'awaiting_permission' });
+      return;
+    }
+    const turn = entry.turn;
+    entry.turn = undefined;
+    const unobserved = event.status === 'idle' && event.reason === TURN_BOUNDARY_UNOBSERVED;
+    // The runtime left `running`: that observed transition ends the turn.
+    const lastTurn: RoleActivity['lastTurn'] = turn && !unobserved ? {
+      ...(turn.stop?.turnId ?? turn.turnId ? { turnId: turn.stop?.turnId ?? turn.turnId } : {}),
+      startedAt: turn.startedAt,
+      endedAt: event.at,
+      ...(turn.stop?.stopReason ? { stopReason: turn.stop.stopReason } : {}),
+      ...(turn.stop?.cancellationSource ? { cancellationSource: turn.stop.cancellationSource } : {}),
+      // Failed only by the runtime's own account: readiness failed, or an error with no stop reason.
+      ...(event.status === 'failed' || (turn.error && !turn.stop) ? { failed: true } : {}),
+    } : current.lastTurn;
+    const base = { ...(lastTurn ? { lastTurn } : {}), ...(current.discovery ? { discovery: current.discovery } : {}) };
+    if (event.status === 'failed') this.#set(id, entry, { ...base, state: 'failed', ...(event.text ? { detail: event.text } : {}) });
+    else if (unobserved) this.#set(id, entry, { ...base, state: 'unknown', boundary: 'unobserved', detail: 'the last turn ended without a reported boundary' });
+    else this.#set(id, entry, { ...base, state: 'idle' });
   }
 
   #publish() {
