@@ -6,7 +6,7 @@ import { homedir } from 'node:os';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { Command, InvalidArgumentError } from 'commander';
 import { inspectCodexThread, listLoadedCodexThreads, validateCodexSocket, verifyCodexBinding, wakeCodexThread } from './native-codex-wake.js';
-import { NativeParticipation, nativeHostProfile, wakePrompt, type NativeHarness } from './native-participation.js';
+import { NativeParticipation, launchedByFleet, nativeHostProfile, wakePrompt, type NativeHarness } from './native-participation.js';
 
 function harness(value: string): NativeHarness {
   if (value === 'claude' || value === 'codex') return value;
@@ -30,6 +30,16 @@ async function hookInput(): Promise<{ session: string; event: string;title?:stri
   const value = JSON.parse(input) as { session_id?: unknown; hook_event_name?: unknown;session_title?:unknown;cwd?:unknown };
   if (typeof value.hook_event_name !== 'string') throw new Error('Expected a native hook event.');
   return { session: nativeId(value.session_id), event: value.hook_event_name,...(typeof value.session_title==='string'?{title:value.session_title}:{}),...(typeof value.cwd==='string'?{cwd:value.cwd}:{}) };
+}
+
+/**
+ * User-scope hooks also run inside sessions Fleet launched for managed roles. Those are managed agents, never
+ * terminal sessions: nothing is registered, refreshed or withdrawn for them. The launch marker covers a session
+ * whose id is not recorded yet (SessionStart can precede it); the recorded id covers a lost marker.
+ */
+export function managedHookSession(registry: Pick<NativeParticipation, 'managed'>, session: string,
+  env: NodeJS.ProcessEnv = process.env): boolean {
+  return launchedByFleet(env) || registry.managed(session);
 }
 
 export function claudeNativeHooks(executable: string, entry: string) {
@@ -161,6 +171,7 @@ export function registerNativeParticipationCommands(program: Command): void {
     .action(async () => {
       const { event, session, title, cwd } = await hookInput();
       const registry = await store();
+      if (managedHookSession(registry, session)) return;
       if(event!=='SessionEnd')registry.setMetadata('claude',session,{title,cwd});
       if (event === 'SessionEnd') await registry.leave('claude', session, false);
       else if (event === 'SessionStart' || event === 'Stop') await watch(registry, 'claude', session);
@@ -168,7 +179,9 @@ export function registerNativeParticipationCommands(program: Command): void {
   // One-shot state exchange, run by the ours-fleet-native plugin on session events (not on a timer).
   participation.command('claude-bridge',{hidden:true}).argument('<session-id>','native session UUID',nativeId).action(async(session:string)=>{
     let input='';for await(const chunk of process.stdin){input+=chunk;if(input.length>1024*1024)throw Error('Claude bridge payload too large');}
-    const registry=await store(),joined=registry.claudeBridge(session);
+    const registry=await store();
+    if(managedHookSession(registry,session)){console.log('{}');return;}
+    const joined=registry.claudeBridge(session);
     if(!joined){console.log('{}');return;}
     const state=JSON.parse(input) as ClaudePulse;
     if(typeof state.transcriptPath!=='string'||!['idle','busy','waiting'].includes(state.status)||typeof state.correlations!=='object'||!Array.isArray(state.finished))throw Error('Invalid Claude bridge state');
@@ -180,10 +193,12 @@ export function registerNativeParticipationCommands(program: Command): void {
   // keeps a heartbeat, so the plugin runs claude-bridge only when something happened.
   participation.command('claude-watch',{hidden:true}).argument('<session-id>','native session UUID',nativeId).action(async(session:string)=>{
     const registry=await store(),parent=process.ppid;
+    // A managed agent's session never joins, so there is no registration to wait for.
+    if(managedHookSession(registry,session))return;
     const say=(line:string)=>{process.stdout.write(line+'\n');};
     let joined=registry.claudeBridge(session);
     // The SessionStart hook creates the session's identity; wait for that join while the grant stands.
-    while(!joined){if(!registry.authorization()||process.ppid!==parent)return;await sleep(2000);joined=registry.claudeBridge(session);}
+    while(!joined){if(!registry.authorization()||process.ppid!==parent||registry.managed(session))return;await sleep(2000);joined=registry.claudeBridge(session);}
     const directory=joined.directory;mkdirSync(directory,{recursive:true,mode:0o700});
     const unclaimed=()=>readdirSync(directory).filter(name=>/^input-[a-f0-9]+\.json$/.test(name)).some(name=>{
       try{return !(JSON.parse(readFileSync(join(directory,name),'utf8')) as {claimed?:boolean}).claimed;}catch{return false;}});
