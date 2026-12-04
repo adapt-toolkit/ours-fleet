@@ -401,7 +401,7 @@ export class FleetResourceViews {
     // Ancestors of an input remain wakes: replacing one replaces the input.
     if (descriptor.resource === 'directory' || descriptor.resource === 'roles') {
       const state = stateRoot();
-      const inputs = [...roots, ...['tasks', 'rooms', 'layouts', 'layout-bindings', 'member-additions', 'deletion-receipts', 'task-review-artifacts', 'watchdogs'].map(name => join(state, name)), join(state, 'task-lists.json')];
+      const inputs = [...roots, ...['tasks', 'rooms', 'layouts', 'layout-bindings', 'member-additions', 'deletion-receipts', 'task-review-artifacts', 'watchdogs', 'native-participation'].map(name => join(state, name)), join(state, 'task-lists.json')];
       if (!inputs.some(input => inside(path, input) || inside(input, path)) && !this.configurationDependency(path)) return false;
     }
     if (roleProjection && !inRoleRoot && (

@@ -787,7 +787,8 @@ for (const target of [['workspaces','tasks','0mexampletask0001'],['workspaces'],
     expect(reads).toBe(1);
   });
 }
-for (const target of [['tasks','0mexampletask0001.json'],['tmp','member','role.yaml'],['rooms','room-1.json'],['task-lists.json']]) {
+// Native terminal-session participation is a directory input (join, leave and metadata).
+for (const target of [['tasks','0mexampletask0001.json'],['tmp','member','role.yaml'],['rooms','room-1.json'],['task-lists.json'],['native-participation','cid-1','session-1.json']]) {
   it(`retains directory capture fencing for ${target.join('/')}`, async () => {
     let reads = 0;
     const f = homeFixture(async () => { reads++; publishFleetResourceCommit(join(stateRoot(), ...target)); return {value:'unstable'}; });
