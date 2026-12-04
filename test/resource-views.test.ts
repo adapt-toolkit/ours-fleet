@@ -422,7 +422,7 @@ it('keeps committed previews live through an incomplete append and publishes its
   await expect(conversationPreview(join(f.root, 'selected'), new AbortController().signal)).rejects.toThrow();
 });
 
-// Live activity is the runtime `activity` view. These per-agent writes are not
+// Live activity is the `runtime-activity` view. These per-agent writes are not
 // directory/roles inputs: they neither fence a capture nor wake a re-projection.
 for (const resource of ['directory', 'roles']) it.each(['.conversation/events-000001.jsonl', '.notify-cursor', '.monitor-state.json', '.monitor-status',
   // Supervisor/session status and runner bookkeeping a starting member commits.
@@ -544,7 +544,7 @@ it('neither fences nor re-projects directory on actual conversation, diagnostic 
   expect((initial.payload as any).roles[0].status.session.activity.activeToolCalls).toBe(0);
   expect(initial.source.position).toBe(0);
   for(let i=0;i<10;i++)await new Promise(setImmediate);
-  // Live activity is the runtime `activity` view: these writes are not directory inputs.
+  // Live activity is the `runtime-activity` view: these writes are not directory inputs.
   expect(commits).toBe(1);
   expect(f.frames().some(frame=>frame.kind==='resync')).toBe(false);
 });

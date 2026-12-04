@@ -174,7 +174,7 @@ export class ResourceOutput {
 
 export interface ResourceDescriptor {
   viewId: string;
-  resource: 'activity' | 'directory' | 'roles' | 'tasks' | 'task-lists' | 'configuration' | 'previews' | 'task-layout' | 'creation-action' | 'action' | 'member-addition' | 'login' | 'onboarding-health' | 'subscriptions' | 'statuses';
+  resource: 'runtime-activity' | 'directory' | 'roles' | 'tasks' | 'task-lists' | 'configuration' | 'previews' | 'task-layout' | 'creation-action' | 'action' | 'member-addition' | 'login' | 'onboarding-health' | 'subscriptions' | 'statuses';
   entityId?: string;
   receiptId?: string;
   provider?: 'claude' | 'codex';
@@ -193,7 +193,7 @@ export interface ResourceDescriptor {
 export function canonicalResourceDescriptor(input: unknown): ResourceDescriptor {
   if (!input || typeof input !== 'object' || Array.isArray(input)) throw Error('invalid resource descriptor');
   const value = input as ResourceDescriptor;
-  if (!/^[A-Za-z0-9_-]{1,128}$/.test(value.viewId) || !['activity','directory','roles','tasks','task-lists','configuration','previews','task-layout','creation-action','action','member-addition','login','onboarding-health','subscriptions','statuses'].includes(value.resource)
+  if (!/^[A-Za-z0-9_-]{1,128}$/.test(value.viewId) || !['runtime-activity','directory','roles','tasks','task-lists','configuration','previews','task-layout','creation-action','action','member-addition','login','onboarding-health','subscriptions','statuses'].includes(value.resource)
     || Object.keys(value).some(key => !['viewId','resource','includeTemporary','includeDefinitions','ids','state','list','groupByList','includeDeleting','entityId','receiptId','provider','activityOnly','scope'].includes(key))) throw Error('invalid resource descriptor');
   if (value.scope !== undefined && value.resource !== 'statuses') throw Error('invalid resource descriptor');
   if (value.resource === 'statuses' && ((value.scope ?? 'global') === 'global' ? value.entityId !== undefined : !['agent','mission'].includes(value.scope!) || !value.entityId)) throw Error('invalid statuses scope');
@@ -304,7 +304,7 @@ export class FleetResourceViews {
     try { descriptor = canonicalResourceDescriptor(input); } catch { throw new ResourceBindingError(400, 'invalid resource descriptor'); }
     if (descriptor.viewId !== viewId || !Number.isSafeInteger(epoch) || epoch < 1) throw new ResourceBindingError(400, 'invalid resource epoch');
     if ((connection.epochs.get(viewId) ?? 0) >= epoch) throw new ResourceBindingError(409, 'obsolete resource epoch');
-    const runtime = descriptor.resource === 'activity';
+    const runtime = descriptor.resource === 'runtime-activity';
     if (runtime && !this.activity) throw new ResourceBindingError(503, 'runtime activity unavailable');
     if (!runtime && connection.observer.snapshot().health !== 'healthy') throw new ResourceBindingError(503, 'resource observation unavailable');
     if(!connection.epochs.has(viewId) && connection.epochs.size>=256)throw new ResourceBindingError(503,'resource epoch capacity exceeded');
@@ -315,7 +315,7 @@ export class FleetResourceViews {
     const controller = new AbortController();
     let created: View | undefined;
     const source = runtime ? this.runtimeSource(connection, () => created, controller.signal)
-      // Directory and roles carry structure; their live activity is the runtime `activity` view.
+      // Directory and roles carry structure; their live activity is the `runtime-activity` view.
       : connection.observer.cursor(path => this.affects(descriptor, path, descriptor.resource === 'directory' || descriptor.resource === 'roles'), controller.signal);
     // Independent agents contribute ordered, last-observed statuses and completed
     // preview records. Activity wakes follow-up reads without revoking structural

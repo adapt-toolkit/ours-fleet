@@ -125,7 +125,7 @@ function viewFixture(activity: RuntimeActivity, project: (descriptor: any) => Pr
   const response = new EventEmitter() as any; response.write = vi.fn(() => true); response.end = vi.fn();
   const handles: any[] = [];
   const resources = new FleetResourceViews({ paths: [root], roots: [join(root, 'agents')], watch: () => { const h = new EventEmitter() as any; h.close = vi.fn(); handles.push(h); return h; } },
-    async descriptor => descriptor.resource === 'activity' ? { roles: activity.snapshot() } : project(descriptor), () => [], 20, activity);
+    async descriptor => descriptor.resource === 'runtime-activity' ? { roles: activity.snapshot() } : project(descriptor), () => [], 20, activity);
   const connection = resources.open(response, 'owner', () => true); clean.push(() => resources.close());
   const frames = () => response.write.mock.calls.map(([s]: [string]) => String(s)).filter((s: string) => s.startsWith('event: resource\n')).map((s: string) => JSON.parse(s.split('data: ')[1]));
   const register = (viewId: string, resource: string) => resources.register('owner', connection.connectionId, viewId, 1, { viewId, resource });
@@ -155,7 +155,7 @@ it('delivers activity transitions over the resource stream independently of file
   runtime.push('idle');
   const project = vi.fn(async () => ({ roles: [], tasks: [], lists: [] }));
   const f = viewFixture(runtime.activity, project);
-  const activityView = f.register('activity', 'activity');
+  const activityView = f.register('activity', 'runtime-activity');
   const directoryView = f.register('directory', 'directory');
   expect((await f.bound('activity', activityView)).payload).toMatchObject({ roles: { A: { state: 'idle' } } });
   await f.bound('directory', directoryView);
@@ -182,7 +182,7 @@ it('delivers activity transitions over the resource stream independently of file
   await expect.poll(latest).toBe('idle');
   // A new structural registration is refused while observation is down; activity is still admitted.
   expect(() => f.register('directory2', 'directory')).toThrow('resource observation unavailable');
-  const again = f.register('activity2', 'activity');
+  const again = f.register('activity2', 'runtime-activity');
   expect((await f.bound('activity2', again)).payload).toMatchObject({ roles: { A: { state: 'idle' } } });
 });
 
@@ -191,7 +191,7 @@ it('keeps a quiet idle activity view qualified without file writes or re-project
   const runtime = scriptedRuntime();
   runtime.push('idle');
   const f = viewFixture(runtime.activity, async () => ({}));
-  const view = f.register('activity', 'activity');
+  const view = f.register('activity', 'runtime-activity');
   await f.bound('activity', view);
   f.response.write.mockClear();
   await vi.advanceTimersByTimeAsync(60_000);
@@ -281,7 +281,7 @@ it('delivers a synchronous start→finish to the activity view payload, not only
   const runtime = scriptedRuntime();
   runtime.push('idle');
   const f = viewFixture(runtime.activity, async () => ({}));
-  const view = f.register('activity', 'activity');
+  const view = f.register('activity', 'runtime-activity');
   await f.bound('activity', view);
   // The whole turn happens before the view's serialized capture can run.
   runtime.emit('state', { status: 'running', turnId: 'fast' });

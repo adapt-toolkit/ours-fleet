@@ -71,7 +71,7 @@ const DISCOVERY_WINDOW_MS = 100;
 /** Structural observation only. Task, room, role and configuration records are
  * written by other processes (CLI, MCP, supervisors) that cannot reach an
  * in-process commit bus, so their committed files are the cross-process signal.
- * Live agent activity does NOT come from here: it is the runtime `activity`
+ * Live agent activity does NOT come from here: it is the `runtime-activity`
  * resource (src/web/runtime-activity.ts), fed by session lifecycle events.
  *
  * Native notifications cover supported local mounts. No idle content scan or

@@ -519,7 +519,7 @@ export async function buildWebServer(
         return {...observed?.payload,observationCurrent:!!observed,configured:onboardingConfigured(),providers:services.subscriptions?await services.subscriptions.list(true):[]};
       }
 
-      case 'activity': {
+      case 'runtime-activity': {
         if (!runtimeActivity) throw new FleetError('capability_unavailable', 'runtime activity is unavailable');
         // Pure runtime state. The role set is aligned once at bootstrap and then by
         // structural directory/roles projections, never on an activity publication.
@@ -608,7 +608,7 @@ export async function buildWebServer(
     return reply.send(baseline.payload);
   });
   for(const resource of ['task-layout','creation-action','action','member-addition','login','onboarding-health'] as const) app.get('/api/v1/'+resource,async()=>{throw new ResourceBindingError(409,'resource binding required');});
-  app.get('/api/v1/activity',async request=>{auth.authenticate(request);return project({viewId:'read',resource:'activity'},new AbortController().signal);});
+  app.get('/api/v1/runtime-activity',async request=>{auth.authenticate(request);return project({viewId:'read',resource:'runtime-activity'},new AbortController().signal);});
   app.get('/api/v1/directory',async request=>{auth.authenticate(request);return project({viewId:'read',resource:'directory'},new AbortController().signal);});
   app.get('/api/v1/previews',async request=>{auth.authenticate(request);const query=request.query as any,ids=String(query.ids??'').split(',').filter(Boolean);return project(canonicalResourceDescriptor({viewId:'read',resource:'previews',ids,...(query.activityOnly==='true'?{activityOnly:true}:{})}),new AbortController().signal);});
   app.get('/api/v1/task-lists', async request => {
