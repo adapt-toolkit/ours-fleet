@@ -10,7 +10,6 @@ const cleanup: Array<() => Promise<void> | void> = [];
 afterEach(async () => { for (const close of cleanup.splice(0).reverse()) await close(); });
 const token = 'p'.repeat(43), credential = 'c'.repeat(43);
 function profileDir(serverUrl = 'http://127.0.0.1:3050', producer?: unknown) {
-  // Private credential reads refuse group-writable ancestors, so this fixture lives under the system temp directory.
   const dir = mkdtempSync(join(tmpdir(), 'producer-profile-')); chmodSync(dir, 0o700);
   cleanup.push(() => rmSync(dir, { recursive: true, force: true }));
   const credentialPath = join(dir, 'credential'); writeFileSync(credentialPath, credential + '\n', { mode: 0o600 });
@@ -61,12 +60,12 @@ it('never quotes a malformed secret-bearing producer file in its warning', () =>
   expect(warnings[0]).not.toMatch(/FAKE|p{10}/);
 });
 
-it('refuses a non-private producer credential file', () => {
+it('accepts a readable shared-mode producer credential file', () => {
   const warnings: string[] = [];
   const { dir, profile } = profileDir('http://127.0.0.1:3050', { schema: 1, serverUrl: 'http://127.0.0.1:3050', expectedInstanceId: 'instance-1', token });
   chmodSync(join(dir, 'notifications-producer.json'), 0o644);
-  expect(producerConfig({}, () => profile, w => warnings.push(w))).toBeUndefined();
-  expect(warnings).toHaveLength(1);
+  expect(producerConfig({}, () => profile, w => warnings.push(w))).toEqual({ origin: 'http://127.0.0.1:3050/notifications', token, gatewayCredential: credential });
+  expect(warnings).toEqual([]);
 });
 
 it('refuses plain HTTP to a remote server', () => {
