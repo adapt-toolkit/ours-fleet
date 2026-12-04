@@ -102,6 +102,15 @@ Withdraw one connected session by running
 registered identities. The terminal can keep running after either command.
 Claude's `SessionEnd` and Codex thread unload trigger teardown for a conversation.
 
+Only independently launched conversations participate. The user-scope hooks
+and plugin also run inside sessions Fleet launches for its managed agents; those
+are recognized by Fleet's launch marker (`FLEET_OURS_MANAGED=1`) or by the
+session id the managed role records (`.acp-session-id`, or the Codex thread in
+`.session-id`) and are never registered. They appear only as their managed
+agent. A registration made for such a session by an earlier Fleet is no longer
+listed as a terminal session. Its record and temporary identity are left as they
+were, with nothing withdrawn or closed.
+
 The experiment runs entirely in Fleet against the existing Ours APIs. The
 opt-in specifies the Human root and the original terminal retains control. Following a hard process failure, a stale entry
 drops out of the participant list and explicit withdrawal can retry removal of
