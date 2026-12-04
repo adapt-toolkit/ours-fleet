@@ -491,6 +491,7 @@ export async function buildWebServer(
   // Live agent activity comes from each managed session runtime, never from file observation.
   const runtimeActivity = services.observeRole ? new RuntimeActivity({ observeRole: (id, listener) => services.observeRole!(id, listener) }) : undefined;
   app.addHook('onClose', async () => runtimeActivity?.close());
+  let activityAligned = false;
   const managedRoleIds = (rows: Array<{ role: { id: string; configured?: boolean; lifetime?: string; nativeParticipation?: unknown } }>) =>
     rows.filter(row => !row.role.nativeParticipation).map(row => row.role.id);
   const project = async (descriptor: ResourceDescriptor, signal: AbortSignal, owner = ''): Promise<unknown> => {
@@ -520,12 +521,14 @@ export async function buildWebServer(
 
       case 'activity': {
         if (!runtimeActivity) throw new FleetError('capability_unavailable', 'runtime activity is unavailable');
-        runtimeActivity.sync(managedRoleIds((await services.repository.list(true)).map(role => ({ role }))));
+        // Pure runtime state. The role set is aligned once at bootstrap and then by
+        // structural directory/roles projections, never on an activity publication.
+        if (!activityAligned) { runtimeActivity.sync(managedRoleIds((await services.repository.list(true)).map(role => ({ role })))); activityAligned = true; }
         return { roles: runtimeActivity.snapshot() };
       }
       case 'roles': {
         const roles = await services.query.list(descriptor.includeTemporary ?? false, true);
-        if (descriptor.includeTemporary) runtimeActivity?.sync(managedRoleIds(roles));
+        if (descriptor.includeTemporary && runtimeActivity) { runtimeActivity.sync(managedRoleIds(roles)); activityAligned = true; }
         return {roles};
       }
       case 'tasks': return projectTasks({state:descriptor.state,list:descriptor.list,groupByList:String(descriptor.groupByList??false),includeDeleting:String(descriptor.includeDeleting??false)});
@@ -540,7 +543,7 @@ export async function buildWebServer(
         return {...services.configuration.read(descriptor.includeDefinitions??false), provenance:services.presetProvenance?.read() ?? null};
       case 'directory': {
         const [roles,tasks]=await Promise.all([services.query.list(true,true),projectTasks({})]);
-        runtimeActivity?.sync(managedRoleIds(roles));
+        if (runtimeActivity) { runtimeActivity.sync(managedRoleIds(roles)); activityAligned = true; }
         const {tasks:rows,contribution_unread_total}=tasks as {tasks:unknown[];contribution_unread_total:number};
         return {roles,tasks:rows,contribution_unread_total,lists:requireTaskRooms().listTaskLists()};
       }

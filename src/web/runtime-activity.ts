@@ -3,7 +3,7 @@ import { readFileSync } from 'node:fs';
 import { createConnection, type Socket } from 'node:net';
 import type { ConversationRoleObservation, ConversationRoleState } from '../application/conversation-role-observer.js';
 import { controlSocketPath, controlTokenPath } from '../session/control.js';
-import type { SessionEventKind, SessionSnapshot } from '../session/types.js';
+import type { SessionEvent, SessionEventKind, SessionSnapshot } from '../session/types.js';
 
 /**
  * Live agent activity, as reported by each managed session runtime.
@@ -23,8 +23,19 @@ export interface RoleActivity {
   state: RoleActivityState;
   boundary?: 'unobserved';
   detail?: string;
+  /**
+   * The latest turn whose end this runtime reported, in event order. A turn that
+   * starts and finishes between two deliveries still advances this record, so
+   * a completed transition is never lost to coalescing.
+   */
+  lastTurn?: { turnId?: string; startedAt?: string; endedAt: string; stopReason?: string; cancellationSource?: string; failed?: boolean };
+  /** The endpoint discovery observer failed; an established runtime follow is unaffected. */
+  discovery?: 'failed';
   observedAt: string;
 }
+
+/** `state` event reason: a steering-started turn's lease ended by adapter silence. */
+export const TURN_BOUNDARY_UNOBSERVED = 'turn-boundary-unobserved';
 
 /** Session events that change turn or session lifecycle. Output and tool events do not. */
 const LIFECYCLE: ReadonlySet<SessionEventKind> = new Set(['state', 'turn_stop', 'permission', 'error']);
@@ -47,6 +58,8 @@ export function activityFromSnapshot(snapshot: SessionSnapshot, observedAt = new
 export interface ActivityFollow { close(): void }
 export type OpenActivityFollow = (stateDir: string, handlers: {
   snapshot(snapshot: SessionSnapshot): void;
+  /** Live lifecycle events in runtime order (never retained replay). */
+  event(event: SessionEvent): void;
   closed(detail: string): void;
 }) => ActivityFollow;
 
@@ -71,7 +84,9 @@ export const openActivityFollow: OpenActivityFollow = (stateDir, handlers) => {
       let message: any;
       try { message = JSON.parse(line); } catch { close('malformed control message'); return; }
       if (message.event) {
-        if (!message.event.replayed && LIFECYCLE.has(message.event.kind)) request('snapshot');
+        // Apply each lifecycle event in order, then reconcile with the runtime's own
+        // snapshot (answered after every event already written on this socket).
+        if (!message.event.replayed && LIFECYCLE.has(message.event.kind)) { handlers.event(message.event); request('snapshot'); }
         continue;
       }
       if (message.ok !== true) { close(`control request refused: ${String(message.error ?? 'unknown error')}`); return; }
@@ -90,6 +105,10 @@ interface Entry {
   observation: ConversationRoleObservation;
   lifetime?: string;
   follow?: ActivityFollow;
+  /** A replaced discovery observer adopts the established follow instead of reopening it. */
+  adopt?: boolean;
+  /** The turn observed starting and not yet observed ending. */
+  turn?: { turnId?: string; startedAt: string };
   activity: RoleActivity;
 }
 
@@ -118,24 +137,36 @@ export class RuntimeActivity {
     if (this.#closed) return;
     const wanted = new Set(roleIds);
     let changed = false;
-    // A failed endpoint observation is replaced at the next role-set alignment
-    // (a structural projection), never on a timer.
-    for (const [id, entry] of this.#roles) if (!wanted.has(id) || entry.observation.snapshot().health !== 'healthy') {
+    for (const [id, entry] of this.#roles) if (!wanted.has(id)) {
       this.#roles.delete(id); entry.follow?.close(); entry.observation.dispose(); changed = true;
     }
-    for (const id of wanted) if (!this.#roles.has(id)) {
-      const entry: Entry = { activity: { state: 'unknown', detail: 'observation starting', observedAt: this.#now() } } as Entry;
-      this.#roles.set(id, entry);
-      let initial = true, pending: ConversationRoleState | undefined;
-      entry.observation = this.deps.observeRole(id, state => {
-        if (initial) { pending = state; return; }
-        this.#role(id, entry, state);
-      });
-      initial = false;
-      this.#role(id, entry, pending ?? entry.observation.snapshot(), false);
-      changed = true;
+    for (const id of wanted) {
+      const existing = this.#roles.get(id);
+      if (!existing) {
+        const entry = { activity: { state: 'unknown', detail: 'observation starting', observedAt: this.#now() } } as Entry;
+        this.#roles.set(id, entry);
+        this.#observe(id, entry);
+        changed = true;
+      } else if (existing.observation.snapshot().health !== 'healthy') {
+        // A failed discovery observer is replaced at the next role-set alignment
+        // (a structural projection), never on a timer. A live follow is kept.
+        existing.observation.dispose();
+        existing.adopt = existing.follow !== undefined;
+        this.#observe(id, existing);
+        changed = true;
+      }
     }
     if (changed) this.#publish();
+  }
+
+  #observe(id: string, entry: Entry) {
+    let initial = true, pending: ConversationRoleState | undefined;
+    entry.observation = this.deps.observeRole(id, state => {
+      if (initial) { pending = state; return; }
+      this.#role(id, entry, state);
+    });
+    initial = false;
+    this.#role(id, entry, pending ?? entry.observation.snapshot(), false);
   }
 
   snapshot(): Record<string, RoleActivity> {
@@ -165,9 +196,20 @@ export class RuntimeActivity {
   #role(id: string, entry: Entry, state: ConversationRoleState, publish = true) {
     if (this.#closed || this.#roles.get(id) !== entry) return;
     if (state.health !== 'healthy') {
-      entry.follow?.close(); entry.follow = undefined; entry.lifetime = undefined;
-      this.#set(id, entry, { state: 'unknown', detail: `session endpoint observation ${state.failure ?? state.health}` }, publish);
+      // Discovery only attaches follows. An established runtime follow keeps
+      // delivering; without one, the runtime cannot be found: unknown.
+      if (entry.follow) this.#set(id, entry, { ...entry.activity, discovery: 'failed' }, publish);
+      else this.#set(id, entry, { state: 'unknown', discovery: 'failed', detail: `session endpoint discovery ${state.failure ?? state.health}` }, publish);
       return;
+    }
+    if (entry.adopt) {
+      entry.adopt = false;
+      if (entry.follow && state.availability === 'available') {
+        entry.lifetime = state.roleLifetime;
+        const { discovery: _failed, ...rest } = entry.activity;
+        this.#set(id, entry, rest, publish);
+        return;
+      }
     }
     if (state.availability !== 'available' || !state.stateDir) {
       entry.follow?.close(); entry.follow = undefined; entry.lifetime = undefined;
@@ -180,7 +222,12 @@ export class RuntimeActivity {
     entry.lifetime = state.roleLifetime;
     this.#set(id, entry, { state: 'unknown', detail: 'connecting to the session runtime' }, publish);
     const follow = (this.deps.openFollow ?? openActivityFollow)(state.stateDir, {
-      snapshot: snapshot => { if (entry.follow === follow) this.#set(id, entry, activityFromSnapshot(snapshot)); },
+      snapshot: snapshot => {
+        if (entry.follow !== follow) return;
+        const next = activityFromSnapshot(snapshot);
+        this.#set(id, entry, { ...next, ...(entry.activity.lastTurn ? { lastTurn: entry.activity.lastTurn } : {}), ...(entry.activity.discovery ? { discovery: entry.activity.discovery } : {}) });
+      },
+      event: event => { if (entry.follow === follow) this.#event(id, entry, event); },
       closed: detail => {
         if (entry.follow !== follow) return;
         entry.follow = undefined; entry.lifetime = undefined;
@@ -189,6 +236,38 @@ export class RuntimeActivity {
       },
     });
     entry.follow = follow;
+  }
+
+  /** Ordered lifecycle evidence; the following snapshot reconciles anything else. */
+  #event(id: string, entry: Entry, event: SessionEvent) {
+    const current = entry.activity;
+    const keep = { ...(current.lastTurn ? { lastTurn: current.lastTurn } : {}), ...(current.discovery ? { discovery: current.discovery } : {}) };
+    if (event.kind === 'state') {
+      if (event.status === 'running') {
+        this.#set(id, entry, { ...keep, state: 'busy' });
+        entry.turn = { ...(event.turnId ? { turnId: event.turnId } : {}), startedAt: event.at };
+      } else if (event.status === 'idle') {
+        this.#set(id, entry, event.reason === TURN_BOUNDARY_UNOBSERVED
+          ? { ...keep, state: 'unknown', boundary: 'unobserved', detail: 'the last turn ended without a reported boundary' }
+          : { ...keep, state: 'idle' });
+      } else if (event.status === 'failed') this.#set(id, entry, { ...keep, state: 'failed', ...(event.text ? { detail: event.text } : {}) });
+      else if (event.status === 'awaiting_permission') this.#set(id, entry, { ...keep, state: 'awaiting_permission' });
+      return;
+    }
+    if (event.kind === 'permission' && event.status === 'pending') { this.#set(id, entry, { ...keep, state: 'awaiting_permission' }); return; }
+    if (event.kind === 'turn_stop' || event.kind === 'error') {
+      const started = entry.turn;
+      entry.turn = undefined;
+      const lastTurn: NonNullable<RoleActivity['lastTurn']> = {
+        ...(event.turnId ?? started?.turnId ? { turnId: event.turnId ?? started?.turnId } : {}),
+        ...(started?.startedAt ? { startedAt: started.startedAt } : {}),
+        endedAt: event.at,
+        ...(event.stopReason ? { stopReason: event.stopReason } : {}),
+        ...(event.cancellationSource ? { cancellationSource: event.cancellationSource } : {}),
+        ...(event.kind === 'error' ? { failed: true } : {}),
+      };
+      this.#set(id, entry, { ...current, lastTurn, ...(event.kind === 'error' && event.text ? { detail: event.text } : {}) });
+    }
   }
 
   #publish() {

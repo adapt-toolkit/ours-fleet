@@ -599,6 +599,7 @@ export class AcpSession implements AgentSession {
     this.observation.publish();
     if (this.isAlive()) this.events.emit('state', {
       status: this.readiness,
+      ...(this.steeringEndUnobserved ? { reason: 'turn-boundary-unobserved' } : {}),
       text: this.steeringEndUnobserved ? `steering-started turn end unobserved (${reason})` : 'steering-started turn ended at a turn boundary',
     });
     this.options.log(

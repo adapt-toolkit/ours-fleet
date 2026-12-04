@@ -8,7 +8,7 @@ import { publishFleetResourceCommit } from '../../src/application/resource-obser
 import { RoleControlServer } from '../../src/session/control.js';
 import type { SessionEvent, SessionSnapshot } from '../../src/session/types.js';
 import { FleetResourceViews } from '../../src/web/resource-views.js';
-import { activityFromSnapshot, RuntimeActivity, type OpenActivityFollow } from '../../src/web/runtime-activity.js';
+import { activityFromSnapshot, openActivityFollow as openActivityFollowReal, RuntimeActivity, type OpenActivityFollow } from '../../src/web/runtime-activity.js';
 
 const clean: Array<() => unknown> = [];
 afterEach(async () => { for (const fn of clean.splice(0).reverse()) await fn(); });
@@ -44,13 +44,17 @@ function roleState(stateDir: string | undefined, lifetime: string, availability:
 /** The per-role endpoint observer: tests publish endpoint (socket) appearance and loss. */
 function endpointObserver(initial: ConversationRoleState) {
   let current = initial, listener: ((state: ConversationRoleState) => void) | undefined;
+  let active: { state: ConversationRoleState } | undefined;
   const dispose = vi.fn();
   return {
     observeRole: (_id: string, next: (state: ConversationRoleState) => void) => {
       listener = next;
-      return { snapshot: () => current, subscribe: () => ({ snapshot: current, unsubscribe() {} }), dispose };
+      const own = { state: current }; active = own;
+      return { snapshot: () => own.state, subscribe: () => ({ snapshot: own.state, unsubscribe() {} }), dispose };
     },
-    publish(state: ConversationRoleState) { current = state; listener?.(state); },
+    publish(state: ConversationRoleState) { current = state; if (active) active.state = state; listener?.(state); },
+    /** A failed observer is released and silent; the next observer starts from this state. */
+    set(state: ConversationRoleState) { current = state; listener = undefined; active = undefined; },
     dispose,
   };
 }
@@ -201,4 +205,67 @@ it('reports unknown, never idle, before a runtime answers and for unobserved bou
   activity.sync([]);
   expect(activity.snapshot()).toEqual({});
   expect(endpoint.dispose).toHaveBeenCalled();
+});
+
+it('keeps an ordered start→finish observable when the runtime emits it synchronously', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'runtime-activity-batch-')); clean.push(() => rmSync(dir, { recursive: true, force: true }));
+  const runtime = fakeSession();
+  const server = new RoleControlServer(dir, runtime.session as any, () => undefined);
+  await server.start(); clean.push(() => server.close());
+  const endpoint = endpointObserver(roleState(dir, 'socket-1'));
+  const activity = new RuntimeActivity({ observeRole: endpoint.observeRole });
+  clean.push(() => activity.close());
+  const seen: string[] = [];
+  activity.subscribe(() => seen.push(activity.snapshot().A.state));
+  activity.sync(['A']);
+  await expect.poll(() => activity.snapshot().A.state).toBe('idle');
+  // Start and finish in one tick, before any snapshot round trip can answer.
+  runtime.emit('state', { readiness: 'running' }, { status: 'running', turnId: 't9' });
+  runtime.emit('turn_stop', { readiness: 'idle' }, { turnId: 't9', stopReason: 'end_turn' });
+  runtime.emit('state', { readiness: 'idle' }, { status: 'idle' });
+  await expect.poll(() => activity.snapshot().A.lastTurn?.turnId).toBe('t9');
+  const final = activity.snapshot().A;
+  expect(final.state).toBe('idle');
+  expect(final.lastTurn).toMatchObject({ turnId: 't9', stopReason: 'end_turn' });
+  expect(final.lastTurn!.startedAt).toBeDefined();
+  // The busy transition was published in order before idle.
+  const busy = seen.lastIndexOf('busy');
+  expect(busy).toBeGreaterThanOrEqual(0);
+  expect(seen.slice(busy + 1)).toContain('idle');
+});
+
+it('keeps an established runtime follow delivering when endpoint discovery fails, and adopts it after replacement', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'runtime-activity-discovery-')); clean.push(() => rmSync(dir, { recursive: true, force: true }));
+  const runtime = fakeSession();
+  const server = new RoleControlServer(dir, runtime.session as any, () => undefined);
+  await server.start(); clean.push(() => server.close());
+  const endpoint = endpointObserver(roleState(dir, 'socket-1'));
+  const opened = vi.fn();
+  const activity = new RuntimeActivity({ observeRole: endpoint.observeRole, openFollow: (stateDir, handlers) => { opened(); return (openActivityFollowReal)(stateDir, handlers); } });
+  clean.push(() => activity.close());
+  activity.sync(['A']);
+  await expect.poll(() => activity.snapshot().A.state).toBe('idle');
+  runtime.emit('state', { readiness: 'running' }, { status: 'running' });
+  await expect.poll(() => activity.snapshot().A.state).toBe('busy');
+  // Config/endpoint discovery watch fails (e.g. a split-definition directory watch error).
+  endpoint.publish({ ...roleState(dir, 'socket-1'), health: 'failed', failure: 'watch-error' });
+  expect(activity.snapshot().A).toMatchObject({ state: 'busy', discovery: 'failed' });
+  runtime.emit('turn_stop', { readiness: 'idle' }, { stopReason: 'end_turn' });
+  runtime.emit('state', { readiness: 'idle' }, { status: 'idle' });
+  await expect.poll(() => activity.snapshot().A.state).toBe('idle'); // Still delivered by the runtime.
+  // The next structural alignment replaces discovery without reopening the follow.
+  endpoint.set(roleState(dir, 'socket-1b'));
+  activity.sync(['A']);
+  expect(opened).toHaveBeenCalledTimes(1);
+  expect(activity.snapshot().A.discovery).toBeUndefined();
+  runtime.emit('state', { readiness: 'running' }, { status: 'running' });
+  await expect.poll(() => activity.snapshot().A.state).toBe('busy');
+});
+
+it('reports a discovery failure without a follow as unknown', () => {
+  const endpoint = endpointObserver({ ...roleState('/state/A', 'socket-1'), health: 'failed', failure: 'watch-error' });
+  const activity = new RuntimeActivity({ observeRole: endpoint.observeRole, openFollow: () => ({ close() {} }) });
+  clean.push(() => activity.close());
+  activity.sync(['A']);
+  expect(activity.snapshot().A).toMatchObject({ state: 'unknown', discovery: 'failed' });
 });
