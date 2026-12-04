@@ -22,7 +22,7 @@ function fixture(changed:string, resource='previews', explicitConfig=false, role
  const binding=resources.register('owner',connection.connectionId,'view',1,{viewId:'view',resource,...(resource==='previews'?{ids:['selected']}:{})});
  const bound=()=>resources.bound('owner',connection.connectionId,'view',1,binding.baselineId);
  const frames=()=>response.write.mock.calls.map(([s])=>String(s)).filter(s=>s.startsWith('event: resource\n')).map(s=>JSON.parse(s.split('data: ')[1]));
- return {root,adopted,resources,connection,binding,bound,frames,callbacks,reads:()=>reads,update(){value='committed';publishFleetResourceCommit(join(roles,'selected','.conversation','events-000001.jsonl'));}};
+ return {root,adopted,resources,connection,binding,bound,frames,callbacks,reads:()=>reads,update(){value='committed';publishFleetResourceCommit(join(roles,'selected',resource==='previews'?'.conversation/events-000001.jsonl':'role.yaml'));}};
 }
 for(const resource of ['previews','directory','roles'])for(const changed of ['history.jsonl','models_cache.json','state_5.sqlite','logs_2.sqlite-wal','thread_history_1.sqlite-shm','queue_1.sqlite-journal','goals_1.sqlite-wal'])it(`keeps ${resource} ready through adopted Codex activity ${changed}`,async()=>{
  const f=fixture(changed,resource);expect((await f.bound()).payload).toEqual({value:'initial'});expect(f.reads()).toBe(1);
@@ -41,8 +41,9 @@ it('retains capture fencing for an unknown directory-level adopted-home wake',as
  const f=fixture('history.jsonl','previews',false,false,true);await expect(f.bound()).rejects.toThrow('projection unstable');expect(f.reads()).toBe(3);
 });
 
-for(const resource of ['directory','roles'])for(const changed of ['auth.json','config.toml','unknown.sqlite-wal','nested/state_5.sqlite-wal'])it(`retains ${resource} fencing for ${changed}`,async()=>{
- const f=fixture(changed,resource);await expect(f.bound()).rejects.toThrow('projection unstable');expect(f.reads()).toBe(3);
+// Directory and roles read no adopted Codex home file: none fences or wakes them.
+for(const resource of ['directory','roles'])for(const changed of ['auth.json','config.toml','unknown.sqlite-wal','nested/state_5.sqlite-wal'])it(`does not fence ${resource} for adopted ${changed}`,async()=>{
+ const f=fixture(changed,resource);expect((await f.bound()).payload).toEqual({value:'initial'});expect(f.reads()).toBe(1);
 });
 for(const resource of ['directory','roles'])for(const boundary of ['explicit','root','ancestor'])it(`retains ${resource} ${boundary} capture fence`,async()=>{
  const f=fixture('state_5.sqlite-wal',resource,boundary==='explicit',boundary==='root',boundary==='ancestor');await expect(f.bound()).rejects.toThrow('projection unstable');expect(f.reads()).toBe(3);

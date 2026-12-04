@@ -1,4 +1,4 @@
-import { relative, resolve, sep } from 'node:path';
+import { join, relative, resolve, sep } from 'node:path';
 import { agentsRoot, tmpRoot, stateRoot, defaultConfigPath, fleetDDir } from '../paths.js';
 import { splitRootFor } from '../config.js';
 import { setImmediate as yieldToEventLoop } from 'node:timers/promises';
@@ -6,6 +6,7 @@ import { randomUUID } from 'node:crypto';
 import { homedir } from 'node:os';
 import type { ServerResponse } from 'node:http';
 import { observeFleetResources, type FleetResourceScope, type FleetResourceState } from '../application/resource-observer.js';
+import type { RuntimeActivity } from './runtime-activity.js';
 
 export async function abortableProjection<T>(read: Promise<T>, signal: AbortSignal): Promise<T> {
   signal.throwIfAborted();
@@ -173,7 +174,7 @@ export class ResourceOutput {
 
 export interface ResourceDescriptor {
   viewId: string;
-  resource: 'directory' | 'roles' | 'tasks' | 'task-lists' | 'configuration' | 'previews' | 'task-layout' | 'creation-action' | 'action' | 'member-addition' | 'login' | 'onboarding-health' | 'subscriptions' | 'statuses';
+  resource: 'runtime-activity' | 'directory' | 'roles' | 'tasks' | 'task-lists' | 'configuration' | 'previews' | 'task-layout' | 'creation-action' | 'action' | 'member-addition' | 'login' | 'onboarding-health' | 'subscriptions' | 'statuses';
   entityId?: string;
   receiptId?: string;
   provider?: 'claude' | 'codex';
@@ -192,7 +193,7 @@ export interface ResourceDescriptor {
 export function canonicalResourceDescriptor(input: unknown): ResourceDescriptor {
   if (!input || typeof input !== 'object' || Array.isArray(input)) throw Error('invalid resource descriptor');
   const value = input as ResourceDescriptor;
-  if (!/^[A-Za-z0-9_-]{1,128}$/.test(value.viewId) || !['directory','roles','tasks','task-lists','configuration','previews','task-layout','creation-action','action','member-addition','login','onboarding-health','subscriptions','statuses'].includes(value.resource)
+  if (!/^[A-Za-z0-9_-]{1,128}$/.test(value.viewId) || !['runtime-activity','directory','roles','tasks','task-lists','configuration','previews','task-layout','creation-action','action','member-addition','login','onboarding-health','subscriptions','statuses'].includes(value.resource)
     || Object.keys(value).some(key => !['viewId','resource','includeTemporary','includeDefinitions','ids','state','list','groupByList','includeDeleting','entityId','receiptId','provider','activityOnly','scope'].includes(key))) throw Error('invalid resource descriptor');
   if (value.scope !== undefined && value.resource !== 'statuses') throw Error('invalid resource descriptor');
   if (value.resource === 'statuses' && ((value.scope ?? 'global') === 'global' ? value.entityId !== undefined : !['agent','mission'].includes(value.scope!) || !value.entityId)) throw Error('invalid statuses scope');
@@ -212,11 +213,14 @@ interface View {
   revision: number; sequence: number; dirty: boolean; running: boolean; failed: boolean;
   initial: Promise<BoundProjection>; resolveInitial(value: BoundProjection): void; rejectInitial(error: Error): void;
   payload?: unknown; covered?: FleetResourceState; qualifiedAt?: number;
-  source: ReturnType<ReturnType<typeof observeFleetResources>['cursor']>; scheduledPosition: number;
-  captureSource: ReturnType<ReturnType<typeof observeFleetResources>['cursor']>;
+  source: ViewSource; scheduledPosition: number;
+  captureSource: ViewSource;
+  /** Runtime-sourced views (live activity) never depend on filesystem observation. */
+  runtime: boolean;
   /** Start time and structural position of the latest capture; a deferred activity follow-up. */
   capturedAt?: number; capturedStructure?: number; activityTimer?: ReturnType<typeof setTimeout>;
 }
+type ViewSource = ReturnType<ReturnType<typeof observeFleetResources>['cursor']>;
 interface BoundProjection {
   payload: unknown; source: FleetResourceState; producerGeneration: string; revision: number; baselineId: string; descriptor: ResourceDescriptor;
 }
@@ -235,7 +239,21 @@ export class FleetResourceViews {
   private connections = new Map<string, Connection>();
   constructor(private scope: FleetResourceScope, private project: (descriptor: ResourceDescriptor, signal: AbortSignal, owner: string) => Promise<unknown>,
     private configurationInputs: () => readonly string[] = () => [],
-    private activityCaptureIntervalMs = ACTIVITY_CAPTURE_INTERVAL_MS) {}
+    private activityCaptureIntervalMs = ACTIVITY_CAPTURE_INTERVAL_MS,
+    private activity?: RuntimeActivity) {}
+  /** A cursor over runtime lifecycle publications: healthy while the runtime owner is open. */
+  private runtimeSource(connection: Connection, view: () => View | undefined, lifetime: AbortSignal): ViewSource {
+    const activity = this.activity!;
+    const release = activity.subscribe(() => {
+      const current = view();
+      if (current && !lifetime.aborted) this.schedule(connection, current);
+    });
+    lifetime.addEventListener('abort', release, { once: true });
+    return {
+      snapshot: () => ({ protocolVersion: 1, producerGeneration: activity.producerGeneration, position: activity.position, health: 'healthy' }),
+      dispose: release,
+    };
+  }
   open(response: ServerResponse, owner: string, authorized: () => boolean) {
     const id = randomUUID(), controller = new AbortController();
     let connection: Connection | undefined;
@@ -254,21 +272,21 @@ export class FleetResourceViews {
     const observer = observeFleetResources(this.scope, state => {
       if (!connection || controller.signal.aborted) return;
       if (state.health !== 'healthy') {
-        const pending = [...connection.views.values()].map(view => {
+        // Filesystem observation backs structural views only. Each loses its
+        // capture on its own; runtime-sourced activity keeps this connection.
+        for (const view of connection.views.values()) {
+          if (view.runtime || view.failed) continue;
           view.failed = true; view.rejectInitial(Error('resource observation unavailable')); view.controller.abort();
-          return this.emit(connection!, view, 'health', { healthy: false, reason: state.health === 'unsupported' ? 'unsupported' : 'upstream_unavailable' });
-        });
-        if (!pending.length) response.write(`event: resource-service-health\ndata: ${JSON.stringify({protocolVersion:1, healthy:false, reason:state.health === 'unsupported' ? 'unsupported' : 'upstream_unavailable'})}\n\n`);
-        void Promise.allSettled(pending).then(close);
-      } else for (const view of connection.views.values()) if (view.source.snapshot().position !== view.scheduledPosition) this.schedule(connection, view);
+          void this.emit(connection, view, 'resync', { reason: 'projection_unavailable' }).catch(close);
+        }
+      } else for (const view of connection.views.values()) if (!view.runtime && view.source.snapshot().position !== view.scheduledPosition) this.schedule(connection, view);
     }, controller.signal);
     connection = { id, owner, controller, output, views: new Map(), epochs: new Map(), observer, tail: Promise.resolve(), close };
     this.connections.set(id, connection); response.once('close', close);
     response.write(`event: resource-connection\ndata: ${JSON.stringify({ protocolVersion:1, connectionId:id, producerGeneration:this.producerGeneration, continuity:'reset', baselineRequired:true })}\n\n`);
-    if (observer.snapshot().health !== 'healthy') {
-      response.write(`event: resource-service-health\ndata: ${JSON.stringify({protocolVersion:1,healthy:false,reason:observer.snapshot().health === 'unsupported' ? 'unsupported':'upstream_unavailable'})}\n\n`); close();
-    } else {
+    {
       // Preserve credential retirement timing independently of sparse wire health.
+      // An unhealthy filesystem observer refuses structural registrations only.
       timer = setInterval(() => {
         if (!authorized()) { close(); return; }
       }, 2000); timer.unref();
@@ -286,21 +304,27 @@ export class FleetResourceViews {
     try { descriptor = canonicalResourceDescriptor(input); } catch { throw new ResourceBindingError(400, 'invalid resource descriptor'); }
     if (descriptor.viewId !== viewId || !Number.isSafeInteger(epoch) || epoch < 1) throw new ResourceBindingError(400, 'invalid resource epoch');
     if ((connection.epochs.get(viewId) ?? 0) >= epoch) throw new ResourceBindingError(409, 'obsolete resource epoch');
-    if (connection.observer.snapshot().health !== 'healthy') throw new ResourceBindingError(503, 'resource observation unavailable');
+    const runtime = descriptor.resource === 'runtime-activity';
+    if (runtime && !this.activity) throw new ResourceBindingError(503, 'runtime activity unavailable');
+    if (!runtime && connection.observer.snapshot().health !== 'healthy') throw new ResourceBindingError(503, 'resource observation unavailable');
     if(!connection.epochs.has(viewId) && connection.epochs.size>=256)throw new ResourceBindingError(503,'resource epoch capacity exceeded');
     if(!connection.views.has(viewId) && connection.views.size>=64)throw new ResourceBindingError(409,'resource view capacity exceeded');
     const old = connection.views.get(viewId); if (old) this.retire(old);
     let resolveInitial!: View['resolveInitial'], rejectInitial!: View['rejectInitial'];
     const initial = new Promise<BoundProjection>((resolve, reject) => {resolveInitial=resolve;rejectInitial=reject;}); void initial.catch(()=>{});
     const controller = new AbortController();
-    const source = connection.observer.cursor(path => this.affects(descriptor, path), controller.signal);
+    let created: View | undefined;
+    const source = runtime ? this.runtimeSource(connection, () => created, controller.signal)
+      // Directory and roles carry structure; their live activity is the `runtime-activity` view.
+      : connection.observer.cursor(path => this.affects(descriptor, path, descriptor.resource === 'directory' || descriptor.resource === 'roles'), controller.signal);
     // Independent agents contribute ordered, last-observed statuses and completed
     // preview records. Activity wakes follow-up reads without revoking structural
     // capture; the read still certifies only its starting source watermark.
-    const captureSource = descriptor.resource === 'directory' || descriptor.resource === 'roles' || descriptor.resource === 'previews'
+    const captureSource = descriptor.resource === 'previews'
       ? connection.observer.cursor(path => this.affects(descriptor, path, true), controller.signal)
       : source;
-    const view: View = {source,captureSource,scheduledPosition:-1,descriptor,epoch,baselineId:randomUUID(),controller,revision:0,sequence:0,dirty:false,running:false,failed:false,initial,resolveInitial,rejectInitial};
+    const view: View = {runtime,source,captureSource,scheduledPosition:-1,descriptor,epoch,baselineId:randomUUID(),controller,revision:0,sequence:0,dirty:false,running:false,failed:false,initial,resolveInitial,rejectInitial};
+    created = view;
     connection.views.set(viewId, view); connection.epochs.set(viewId, epoch); this.schedule(connection,view);
     return {subscriptionEpoch:epoch,baselineId:view.baselineId};
   }
@@ -369,7 +393,17 @@ export class FleetResourceViews {
     // Keep explicit config, declared role roots and unknown/ancestor wakes fenced.
     const roots = this.scope.roots ?? [agentsRoot(), tmpRoot()];
     const roleProjection = ['directory', 'roles', 'previews'].includes(descriptor.resource);
-    const inRoleRoot = roots.some(root => { const local = relative(resolve(root), path); return local === '' || (local !== '..' && !local.startsWith('..' + sep)); });
+    const inside = (candidate: string, parent: string) => { const local = relative(resolve(parent), resolve(candidate)); return local === '' || (local !== '..' && !local.startsWith('..' + sep)); };
+    const inRoleRoot = roots.some(root => inside(path, root));
+    // Directory and roles read only role roots, configuration and the task/room
+    // records below. Other writes under the observed tree (subscription homes,
+    // telemetry databases, web bookkeeping, workspaces) are not their inputs.
+    // Ancestors of an input remain wakes: replacing one replaces the input.
+    if (descriptor.resource === 'directory' || descriptor.resource === 'roles') {
+      const state = stateRoot();
+      const inputs = [...roots, ...['tasks', 'rooms', 'layouts', 'layout-bindings', 'member-additions', 'deletion-receipts', 'task-review-artifacts', 'watchdogs', 'native-participation'].map(name => join(state, name)), join(state, 'task-lists.json')];
+      if (!inputs.some(input => inside(path, input) || inside(input, path)) && !this.configurationDependency(path)) return false;
+    }
     if (roleProjection && !inRoleRoot && (
       /^(?:history\.jsonl|models_cache\.json|(?:thread_history|state|logs|queue|goals)_\d+\.sqlite(?:-wal|-shm|-journal)?)$/.test(relative(resolve(homedir(), '.codex'), path))
       || /^(?:workspace-devices\.db(?:-wal|-shm|-journal)?|audit[/\\]audit\.jsonl)$/.test(relative(resolve(stateRoot(), 'web'), path))

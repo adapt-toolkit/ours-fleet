@@ -320,6 +320,12 @@ export class AcpSession implements AgentSession {
   private steeringOccupied = false;
   private steeringRelease?: ReturnType<typeof setTimeout>;
   /**
+   * Set when a steering-started turn's lease ended by adapter silence rather
+   * than an observed boundary. That turn's end is unknown, so activity must not
+   * claim idle until a real turn boundary is observed.
+   */
+  private steeringEndUnobserved = false;
+  /**
    * Rejects the moment the adapter process is gone. Every in-flight ACP request
    * races it, so a dead adapter can never leave a turn — and therefore a
    * scheduled run's `activeRunId` or an admission claim — unsettled forever.
@@ -560,9 +566,12 @@ export class AcpSession implements AgentSession {
    */
   private holdSteeringOccupancy(): void {
     if (this.closing || !this.isAlive()) return;
+    const started = !this.steeringOccupied;
     this.steeringOccupied = true;
+    this.steeringEndUnobserved = false;
     this.refreshSteeringOccupancy();
     this.observation.publish();
+    if (started) this.events.emit('state', { status: 'running', text: 'steering-started turn' });
   }
 
   private refreshSteeringOccupancy(): void {
@@ -585,7 +594,14 @@ export class AcpSession implements AgentSession {
     this.steeringRelease = undefined;
     if (!this.steeringOccupied) return;
     this.steeringOccupied = false;
+    // Only a reported turn boundary ends such a turn; silence and process exit do not.
+    this.steeringEndUnobserved = reason !== 'turn boundary';
     this.observation.publish();
+    if (this.isAlive()) this.events.emit('state', {
+      status: this.readiness,
+      ...(this.steeringEndUnobserved ? { reason: 'turn-boundary-unobserved' } : {}),
+      text: this.steeringEndUnobserved ? `steering-started turn end unobserved (${reason})` : 'steering-started turn ended at a turn boundary',
+    });
     this.options.log(
       `[${this.options.name}] steering-started turn no longer holds the adapter (${reason})`);
   }
@@ -600,6 +616,8 @@ export class AcpSession implements AgentSession {
       // a stopReason and ended in a cancellation deadline and a SIGTERM.
       readiness: this.readiness === 'idle' && this.steeringOccupied
         ? 'running' : this.readiness,
+      ...(this.readiness === 'idle' && !this.steeringOccupied && this.steeringEndUnobserved
+        ? { turnBoundary: 'unobserved' as const } : {}),
       sessionId: this.sessionId,
       // A shared turn is a human console turn if any member is: inbox traffic must not cut it short.
       ...(this.activeTurn?.origin ? { activePromptSource: this.activeTurn.console
@@ -1612,6 +1630,7 @@ export class AcpSession implements AgentSession {
     if (!this.sessionId || !this.isAlive())
       return turnResult(false, 'failed', this.lastError ?? 'ACP session is offline');
     this.readiness = 'running';
+    this.steeringEndUnobserved = false;
     this.managedTurnCount++;
     this.retryNativeTurnId = undefined;
     let settle!: () => void;

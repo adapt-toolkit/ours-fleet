@@ -57,7 +57,9 @@ it('fails covered views on watch failure and fences callbacks after disposal',as
   const project=vi.fn(async()=>({rows:[]})),f=fixture(project),binding=f.register();
   await f.resources.bound('owner',f.connection.connectionId,'view',1,binding.baselineId);
   f.handles[0].emit('error',Error('watch failed'));await new Promise(setImmediate);
-  expect(f.frames().at(-1)).toMatchObject({kind:'health',payload:{reason:'upstream_unavailable'}});
+  // Only the filesystem-backed view loses its capture; the connection (and any runtime view) stays.
+  expect(f.frames().at(-1)).toMatchObject({kind:'resync',payload:{reason:'projection_unavailable'}});
+  expect(f.response.end).not.toHaveBeenCalled();
   const calls=project.mock.calls.length;publishFleetResourceCommit(f.root);await new Promise(setImmediate);expect(project).toHaveBeenCalledTimes(calls);
 });
 it('uses bounded wire framing and rejects unsafe descriptors',()=>{
@@ -420,6 +422,8 @@ it('keeps committed previews live through an incomplete append and publishes its
   await expect(conversationPreview(join(f.root, 'selected'), new AbortController().signal)).rejects.toThrow();
 });
 
+// Live activity is the `runtime-activity` view. These per-agent writes are not
+// directory/roles inputs: they neither fence a capture nor wake a re-projection.
 for (const resource of ['directory', 'roles']) it.each(['.conversation/events-000001.jsonl', '.notify-cursor', '.monitor-state.json', '.monitor-status',
   // Supervisor/session status and runner bookkeeping a starting member commits.
   '.restart-ledger.json', '.exit-status', '.daemon-recovery.json', '.control-token', '.control.sock', '.monitor-owner',
@@ -455,32 +459,24 @@ for (const resource of ['directory', 'roles']) it.each(['.conversation/events-00
   expect(initial.source.position).toBe(0); // The commit during this capture is still queued.
   expect((initial.payload as any).roles.map((row:any) => row.status.sequence)).toEqual([0,0]);
   await new Promise(setImmediate);
-  await expect.poll(()=>f.frames().filter(frame => frame.kind === 'snapshot').at(-1)?.payload.roles.map((row:any) => row.status.sequence)).toEqual([4,4]);
-  let accepted = [0,0];
-  for (const frame of f.frames()) {
-    if (frame.kind === 'snapshot') {
-      const next = frame.payload.roles.map((row:any) => row.status.sequence);
-      expect(next[0]).toBeGreaterThanOrEqual(accepted[0]); expect(next[1]).toBeGreaterThanOrEqual(accepted[1]);
-      accepted = next;
-    }
-    if (frame.kind === 'ready' || frame.kind === 'coverage')
-      expect(frame.payload.source.position).toBe(accepted[0] + accepted[1]);
-  }
-  expect(f.frames().some(frame => frame.kind === 'resync' || frame.kind === 'health')).toBe(false);
-  // These commits created new role directories. The observer's deferred discovery
-  // installs their watches and requires one final capture even after [4,4] arrived.
-  const beforeDiscovery = reads;
-  const snapshots = f.frames().filter(frame => frame.kind === 'snapshot').length;
   await vi.advanceTimersByTimeAsync(100);
   await new Promise(setImmediate);
-  expect(reads).toBe(beforeDiscovery + 1);
-  expect(f.frames().filter(frame => frame.kind === 'snapshot')).toHaveLength(snapshots);
+  let accepted = [0,0];
+  for (const frame of f.frames()) if (frame.kind === 'snapshot') {
+    const next = frame.payload.roles.map((row:any) => row.status.sequence);
+    expect(next[0]).toBeGreaterThanOrEqual(accepted[0]); expect(next[1]).toBeGreaterThanOrEqual(accepted[1]);
+    accepted = next;
+  }
+  expect(f.frames().some(frame => frame.kind === 'resync' || frame.kind === 'health')).toBe(false);
+  // Only structural wakes (the role directories these commits created) re-project;
+  // the eight activity commits themselves do not.
+  expect(reads).toBeLessThan(8);
   const settled = reads;
   await vi.advanceTimersByTimeAsync(60_000);
   expect(reads).toBe(settled); // No content work during four settled health periods.
 });
 
-it('fences an in-flight old agent row on structural removal and replacement while retaining status wakes', async () => {
+it('fences an in-flight old agent row on structural removal and replacement', async () => {
   let release!:(value:any)=>void, reads=0;
   let rows = [{role:{id:'A',generation:'old'},status:{sequence:0},capabilities:{}}];
   const f=fixture(async()=>{
@@ -491,7 +487,7 @@ it('fences an in-flight old agent row on structural removal and replacement whil
   });
   const binding=f.register();
   await f.resources.bound('owner',f.connection.connectionId,'view',1,binding.baselineId);
-  publishFleetResourceCommit(join(f.root,'A','.conversation','events-000001.jsonl'));
+  publishFleetResourceCommit(join(f.root,'A','role.yaml'));
   await expect.poll(()=>typeof release).toBe('function');
   rows=[];
   publishFleetResourceCommit(join(f.root,'A')); // Canonical membership removal, not status.
@@ -512,7 +508,7 @@ it.each(['', 'role.yaml', '.temp-supervisor.json', 'creation.json', '.identity',
   expect(f.frames().some(frame=>frame.kind==='snapshot'||frame.kind==='ready')).toBe(false);
 });
 
-it('accepts canonical query activity with actual conversation, diagnostic and usage persistence during capture', async () => {
+it('neither fences nor re-projects directory on actual conversation, diagnostic and usage persistence during capture', async () => {
   const {FleetQueryService}=await import('../src/application/fleet-query-service.js');
   const {ConversationEventStore}=await import('../src/session/conversation-store.js');
   const {SessionEvents}=await import('../src/session/events.js');
@@ -547,7 +543,9 @@ it('accepts canonical query activity with actual conversation, diagnostic and us
   const initial=await f.resources.bound('owner',f.connection.connectionId,'view',1,binding.baselineId);
   expect((initial.payload as any).roles[0].status.session.activity.activeToolCalls).toBe(0);
   expect(initial.source.position).toBe(0);
-  await expect.poll(()=>f.frames().filter(frame=>frame.kind==='snapshot').at(-1)?.payload.roles[0].status.session.activity.activeToolCalls).toBe(5);
+  for(let i=0;i<10;i++)await new Promise(setImmediate);
+  // Live activity is the `runtime-activity` view: these writes are not directory inputs.
+  expect(commits).toBe(1);
   expect(f.frames().some(frame=>frame.kind==='resync')).toBe(false);
 });
 
@@ -628,7 +626,7 @@ describe('activity follow-up coalescing', () => {
     let state = 0;
     const project = vi.fn(async () => ({roles:[{id:'A', state}]}));
     const f = fixture(project, undefined, undefined, 1000);
-    const binding = f.register();
+    const binding = f.register(1, 'previews', {ids:['A']});
     await f.resources.bound('owner', f.connection.connectionId, 'view', 1, binding.baselineId);
     const commit = async (path:string) => {state++;publishFleetResourceCommit(path);for(let i=0;i<5;i++)await new Promise(setImmediate);};
     const latest = () => f.frames().filter(frame => frame.kind === 'snapshot').at(-1)?.payload.roles[0].state;
@@ -717,7 +715,7 @@ it('does not qualify an unchanged capture whose observation failed while it ran'
   release({rows:['same']});await new Promise(setImmediate);await vi.advanceTimersByTimeAsync(30_000);
   const writes=f.response.write.mock.calls.map(([s]:[string])=>s);
   expect(writes.some(s=>s.startsWith('event: resource-coverage\n'))).toBe(false);
-  expect(f.frames().map(f=>f.kind)).toEqual(['health']);
+  expect(f.frames().map(f=>f.kind)).toEqual(['resync']);
 });
 it('keeps a capture qualification behind a backpressured chunked record',async()=>{
   // Only Date is fake: the sparse health timer never fires, so coverage comes from the capture.
@@ -730,7 +728,7 @@ it('keeps a capture qualification behind a backpressured chunked record',async()
   const large=f.resources.register('owner',f.connection.connectionId,'large',1,{viewId:'large',resource:'directory'});
   await expect.poll(()=>f.response.write.mock.calls.length).toBe(1);
   // Wakes both views; the quiet capture is unchanged and due for qualification.
-  publishFleetResourceCommit(join(f.root,'quiet','.session-events.jsonl'));
+  publishFleetResourceCommit(join(f.root,'quiet','role.yaml'));
   for(let i=0;i<5;i++)await new Promise(setImmediate);
   expect(f.response.write.mock.calls).toHaveLength(1);
   f.response.emit('drain');await f.resources.bound('owner',f.connection.connectionId,'large',1,large.baselineId);
@@ -779,7 +777,18 @@ for (const resource of ['directory', 'roles', 'previews']) {
   });
 }
 
-for (const target of [['workspaces','tasks','0mexampletask0001'],['workspaces','tasks'],['workspaces'],['tasks','0mexampletask0001.json'],['tmp','member','role.yaml']]) {
+// Workspaces, subscription homes and telemetry databases are not directory inputs.
+for (const target of [['workspaces','tasks','0mexampletask0001'],['workspaces'],['subscriptions','codex','p-1','state_5.sqlite-wal'],['web','audit','audit.jsonl']]) {
+  it(`does not fence or wake directory for ${target.join('/')}`, async () => {
+    let reads = 0;
+    const f = homeFixture(async () => { reads++; publishFleetResourceCommit(join(stateRoot(), ...target)); return {value:'stable'}; });
+    await expect(f.bound(f.register('directory'))).resolves.toMatchObject({payload:{value:'stable'}});
+    for (let i = 0; i < 5; i++) await new Promise(setImmediate);
+    expect(reads).toBe(1);
+  });
+}
+// Native terminal-session participation is a directory input (join, leave and metadata).
+for (const target of [['tasks','0mexampletask0001.json'],['tmp','member','role.yaml'],['rooms','room-1.json'],['task-lists.json'],['native-participation','cid-1','session-1.json']]) {
   it(`retains directory capture fencing for ${target.join('/')}`, async () => {
     let reads = 0;
     const f = homeFixture(async () => { reads++; publishFleetResourceCommit(join(stateRoot(), ...target)); return {value:'unstable'}; });

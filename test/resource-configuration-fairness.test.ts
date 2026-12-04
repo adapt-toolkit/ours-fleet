@@ -19,7 +19,7 @@ function fixture(project: (descriptor: any) => Promise<unknown>, configPath?: st
     watch:() => Object.assign(new EventEmitter(), {close(){}})}, project, () => [], activityIntervalMs);
   const connection = resources.open(response as any, 'owner', () => true);
   cleanup.push(() => resources.close());
-  const register = (epoch = 1, resource = 'configuration') => resources.register('owner', connection.connectionId, 'view', epoch, {viewId:'view', resource});
+  const register = (epoch = 1, resource = 'configuration', extra = {}) => resources.register('owner', connection.connectionId, 'view', epoch, {viewId:'view', resource, ...extra});
   const bound = (binding: ReturnType<typeof register>, epoch = 1) => resources.bound('owner', connection.connectionId, 'view', epoch, binding.baselineId);
   return {root, resources, connection, response, register, bound};
 }
@@ -68,10 +68,11 @@ it('serves a real HTTP request before a sustained synchronous projection chain c
     });
     const until = performance.now() + 2;
     while (performance.now() < until) { /* bounded synchronous canonical projection work */ }
+    // Conversation ledger appends wake previews follow-ups without fencing the capture.
     if (captures < total) publishFleetResourceCommit(join(f.root, 'Agent', '.conversation', 'events-000001.jsonl'));
     return {captures};
   }, undefined, 0); // Serialization fairness itself, without activity coalescing.
-  await f.bound(f.register(1, 'directory'));
+  await f.bound(f.register(1, 'previews', {ids:['Agent']}));
   await requested;
   await expect.poll(() => captures).toBe(total);
   expect(servedAt).toBeGreaterThan(0);
