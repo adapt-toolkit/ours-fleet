@@ -53,6 +53,13 @@ export function createNativeFleetMcpServer(registry: NativeParticipation, env: N
       // The participant name is unique per session and routes an Owner's answer back to this conversation only.
       role: self.name, identityCid: self.cid, displayName: self.name,
       attachment: async () => { throw new Error('a terminal session has no Fleet file context for attachments'); },
+      // Re-verified and held across the store write: a withdrawal, rebind or revocation that completed meanwhile
+      // refuses the call before anything is written; one that starts meanwhile waits until the write is done.
+      commit: work => registry.withVerifiedSession(self.harness, callingSession(extra, env).session, now => {
+        if (now.cid !== self.cid || now.name !== self.name)
+          throw new StatusError('forbidden', 'this terminal session is no longer bound to its participant identity; nothing was done');
+        return work();
+      }).catch(error => { if (error instanceof StatusError) throw error; return asStatusError(error); }),
     };
   }, async () => () => {});
 

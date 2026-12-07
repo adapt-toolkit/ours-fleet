@@ -155,24 +155,41 @@ export class NativeParticipation {
    * session is still bound to that same temporary identity under the authorized root. Managed sessions never qualify.
    * There is no fallback: any mismatch refuses, so nothing can be attributed to another identity.
    */
-  async verifiedSession(harness: NativeHarness, session: string): Promise<{ harness: NativeHarness; name: string; cid: string }> {
+  verifiedSession(harness: NativeHarness, session: string): Promise<{ harness: NativeHarness; name: string; cid: string }> {
+    return this.withVerifiedSession(harness, session, self => self);
+  }
+
+  /**
+   * Run `commit` as the verified participant while its registration cannot change: the session lock (taken by start,
+   * leave and poll) and then the grant lock (taken by authorize and disable, after the session lock as poll does) are
+   * held across verification and `commit`, so a concurrent withdrawal, rebind or revocation either completes before
+   * (and the call is refused with nothing done) or waits until the commit is finished.
+   */
+  async withVerifiedSession<T>(harness: NativeHarness, session: string,
+    commit: (self: { harness: NativeHarness; name: string; cid: string }) => T | Promise<T>): Promise<T> {
     const refuse = (message: string): never => { throw new FleetError('forbidden', message); };
-    const grant = this.authorization();
-    if (!grant) refuse('native participation is not enabled for this Ours profile');
+    if (!this.authorization()) refuse('native participation is not enabled for this Ours profile');
     if (this.managed(session)) refuse('this is a Fleet-managed agent session; use its own Fleet tools');
-    const row = read<Session>(this.sessionPath(harness, session));
-    if (!row?.cid || row.closed || row.withdrawn || row.grant !== grant!.grant)
-      refuse('this terminal session is not a joined Fleet participant (it has not registered yet, or it left)');
-    const client = await this.connect(this.profile, session);
-    try {
-      const identity = await boundIdentity(client);
-      if (!identity || identity.cid !== row!.cid || !identity.temporary || identity.rootCid !== grant!.rootCid
-          || identity.name !== row!.name || this.authorization()?.grant !== grant!.grant)
-        refuse('this terminal session is no longer bound to its participant identity; nothing was done');
-    } finally {
-      await client.close();
-    }
-    return { harness, name: row!.name, cid: row!.cid!.toUpperCase() };
+    const path = this.sessionPath(harness, session);
+    if (!read<Session>(path)) refuse('this terminal session is not a joined Fleet participant (it has not registered yet, or it left)');
+    return withFileLock(`${path}.lock`, () => withFileLock(this.authorizationLock, async () => {
+      const grant = this.authorization();
+      if (!grant) refuse('native participation is not enabled for this Ours profile');
+      if (this.managed(session)) refuse('this is a Fleet-managed agent session; use its own Fleet tools');
+      const row = read<Session>(path);
+      if (!row?.cid || row.closed || row.withdrawn || row.grant !== grant!.grant)
+        refuse('this terminal session is not a joined Fleet participant (it has not registered yet, or it left)');
+      const client = await this.connect(this.profile, session);
+      try {
+        const identity = await boundIdentity(client);
+        if (!identity || identity.cid !== row!.cid || !identity.temporary || identity.rootCid !== grant!.rootCid
+            || identity.name !== row!.name)
+          refuse('this terminal session is no longer bound to its participant identity; nothing was done');
+      } finally {
+        await client.close();
+      }
+      return commit({ harness, name: row!.name, cid: row!.cid!.toUpperCase() });
+    }));
   }
 
   async authorize(rootCid: string, codexSocket?: string): Promise<void> {

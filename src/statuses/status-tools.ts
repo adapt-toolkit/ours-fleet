@@ -4,6 +4,7 @@ import { z } from 'zod';
 import { verifiedTaskAuthor, type TaskToolBinding } from '../rooms-tasks/task-tools.js';
 import { TaskReviewError } from '../rooms-tasks/task-review.js';
 import { TaskStateError } from '../rooms-tasks/task-state.js';
+import { FleetError } from '../application/errors.js';
 import { PUBLISHABLE_STATUS_KINDS } from './status-kinds.js';
 import {
   closeStatus, findStatus, publishStatus, StatusError, STATUS_ATTACHMENTS_MAX, STATUS_BODY_MAX_BYTES, STATUS_TITLE_MAX,
@@ -19,6 +20,11 @@ export interface StatusToolBinding {
   task?: TaskToolBinding;
   /** Resolves a file this agent delivered through its conversation-file store. */
   attachment: (id: string) => Promise<StatusAttachment & { store?: string }>;
+  /**
+   * Optional commit fence: the operation runs inside it, so an endpoint whose binding can change during a call (a
+   * native terminal session) re-verifies and holds that binding across the store write. Throw to refuse.
+   */
+  commit?: <T>(work: () => Promise<T>) => Promise<T>;
 }
 
 /** The MCP request context a binding may use to identify the calling session (e.g. a native thread ID in `_meta`). */
@@ -67,9 +73,11 @@ export function registerStatusTools(server: McpServer, binding: StatusBindingRes
         return failure('status_unavailable', 'this session\'s identity could not be verified; nothing was read or changed');
       }
       if (!bound) return failure('status_unavailable', 'statuses are not available to this agent');
-      try { return result(await operation(bound)); }
+      const fenced = bound;
+      try { return result(await (fenced.commit ? fenced.commit(async () => operation(fenced)) : operation(fenced))); }
       catch (error) {
         if (error instanceof StatusError) return failure(error.code, error.message);
+        if (error instanceof FleetError && error.code === 'forbidden') return failure('forbidden', error.message);
         if (error instanceof TaskReviewError) return failure(error.code, error.message);
         if (error instanceof TaskStateError) return failure('task_unavailable', error.message);
         return failure('status_store_failed', storeFailure);

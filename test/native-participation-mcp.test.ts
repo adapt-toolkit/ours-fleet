@@ -16,6 +16,7 @@ import { findStatus, listAllStatuses } from '../src/statuses/status-store.js';
 import { StatusAnswerService } from '../src/statuses/status-answers.js';
 import { deliveryPort } from '../src/statuses/status-routes.js';
 import { NativeConversation } from '../src/application/native-conversation.js';
+import { NativeConversations, nativeIdentityFence } from '../src/application/native-conversations.js';
 
 const ROOT = 'A'.repeat(64), COORDINATOR = '8'.repeat(64);
 const CLAUDE_1 = '11111111-1111-4111-8111-111111111111', CLAUDE_2 = '22222222-2222-4222-8222-222222222222';
@@ -38,19 +39,25 @@ afterEach(() => {
 function fixture() {
   const bound = new Map<string, any>();
   const managed = new Set([MANAGED]);
+  /** Set to hold the next identity lookups (the daemon's response) until released. */
+  const hold: { gate?: Promise<void>; entered?: () => void } = {};
+  const events: string[] = [];
   const connect = async (_profile: unknown, session: string) => ({
-    currentIdentity: async () => { const value = bound.get(session); if (!value) throw Object.assign(Error('not bound'), { code: 'NOT_BOUND' }); return value; },
+    currentIdentity: async () => {
+      if (hold.gate) { hold.entered?.(); await hold.gate; }
+      const value = bound.get(session); if (!value) throw Object.assign(Error('not bound'), { code: 'NOT_BOUND' }); return value;
+    },
     listIdentities: async () => [{ kind: 'root', cid: ROOT, name: 'Human' }],
     createTemporaryIdentity: async ({ name }: { name: string }) => {
       const value = { name, cid: cidOf(session), rootCid: ROOT, temporary: true }; bound.set(session, value); return { info: value };
     },
-    closeTemporaryIdentityOp: async () => { bound.delete(session); },
+    closeTemporaryIdentityOp: async () => { events.push(`identity-closed statuses=${listAllStatuses().length}`); bound.delete(session); },
     readNotificationPage: async () => ({ events: [], cursor: 0 }),
     close: async () => {},
   } as any);
   const registry = new NativeParticipation({ expectedInstanceId: '00000000-0000-4000-8000-000000000000' } as any,
     join(home, '.ours-fleet', 'native-participation'), connect, { add: async () => {}, remove: async () => {} } as any, () => managed);
-  return { registry, bound, managed };
+  return { registry, bound, managed, hold, events };
 }
 
 async function connectAs(registry: NativeParticipation, env: NodeJS.ProcessEnv) {
@@ -200,44 +207,115 @@ describe('native participant Fleet MCP', () => {
     expect(registry.coordinator()).toBeUndefined();
   });
 
-  it('delivers an Owner answer only into the native conversation bound to the question\'s author', async () => {
-    const { registry } = fixture();
+  it('never commits a status across a withdrawal or rebind that races the daemon identity check', async () => {
+    const { registry, bound, hold, events } = fixture();
     await registry.authorize(ROOT);
     await registry.start('claude', CLAUDE_1);
     const mcp = await connectAs(registry, { CLAUDE_CODE_SESSION_ID: CLAUDE_1 });
-    const question = { kind: 'question', title: 'Pick', body: 'Which?', interaction: { mode: 'single', options: [{ id: 'a', label: 'A' }, { id: 'b', label: 'B' }] } };
-    const published = (await mcp.call('fleet_status_publish', question)).structuredContent.status;
+    try {
+      // Withdrawal requested while the daemon's identity response is outstanding: it cannot complete underneath the
+      // call. Either the status is committed first and the withdrawal follows, or the call is refused with nothing.
+      let release!: () => void;
+      hold.gate = new Promise(resolve => { release = resolve; });
+      const entered = new Promise<void>(resolve => { hold.entered = resolve; });
+      const publishing = mcp.call('fleet_status_publish', update);
+      await entered;
+      let left = false;
+      const leaving = registry.leave('claude', CLAUDE_1).then(() => { left = true; });
+      await new Promise(resolve => setTimeout(resolve, 300));
+      expect(left).toBe(false);
+      expect(bound.has(CLAUDE_1)).toBe(true);
+      hold.gate = undefined; release();
+      const response = await publishing; await leaving;
+      if (response.isError) {
+        expect(err(response)).toBe('forbidden');
+        expect(listAllStatuses()).toEqual([]);
+      } else {
+        expect(events).toEqual(['identity-closed statuses=1']); // committed while still joined, withdrawn afterwards
+      }
+      // Once withdrawn, nothing more can be committed.
+      expect(err(await mcp.call('fleet_status_publish', { ...update, request_key: 'after' }))).toBe('forbidden');
+      expect(listAllStatuses().filter(status => status.request_key === 'after')).toEqual([]);
+    } finally { await mcp.close(); }
+
+    // A rebind that happens between the binding lookup and the commit is caught at the commit: nothing is written.
+    await registry.start('claude', CLAUDE_2);
+    const two = await connectAs(registry, { CLAUDE_CODE_SESSION_ID: CLAUDE_2 });
+    try {
+      const before = listAllStatuses().length;
+      let lookups = 0;
+      const original = bound.get(CLAUDE_2);
+      hold.entered = () => { if (++lookups === 2) bound.set(CLAUDE_2, { ...original, cid: COORDINATOR }); };
+      hold.gate = Promise.resolve();
+      expect(err(await two.call('fleet_status_publish', { ...update, request_key: 'rebind' }))).toBe('forbidden');
+      expect(lookups).toBe(2);
+      expect(listAllStatuses()).toHaveLength(before);
+    } finally { hold.gate = undefined; hold.entered = undefined; await two.close(); }
+  });
+
+  it('delivers an Owner answer only while the native conversation is live-bound to the question\'s author', async () => {
+    const { registry, bound } = fixture();
+    await registry.authorize(ROOT);
+    await registry.start('claude', CLAUDE_1);
+    const mcp = await connectAs(registry, { CLAUDE_CODE_SESSION_ID: CLAUDE_1 });
+    const question = (key: string) => ({ kind: 'question', title: `Pick ${key}`, body: 'Which?', request_key: key,
+      interaction: { mode: 'single', options: [{ id: 'a', label: 'A' }, { id: 'b', label: 'B' }] } });
+    const first = (await mcp.call('fleet_status_publish', question('one'))).structuredContent.status;
+    const second = (await mcp.call('fleet_status_publish', question('two'))).structuredContent.status;
     await mcp.close();
     const me = registry.list()[0];
+    const locator = registry.participant(me.name)!;
     const directory = mkdtempSync(join(home, 'conv-'));
-    let sent: string[] = [], connected = true, sessionCid = me.cid;
+    const sent: string[] = [];
     const native = { read: async () => ({ status: 'idle' as const, queued: [], messages: [] }), submit: async (text: string) => { sent.push(text); } };
-    const conversation = () => new NativeConversation({ id: me.name, cid: sessionCid, harness: 'claude', directory, connected: () => connected, native });
-    let current = conversation();
+    // One conversation instance for the whole test, with the production fence; its recorded CID never changes.
+    const conversation = new NativeConversation({ id: me.name, cid: me.cid, harness: 'claude', directory, connected: () => true, native,
+      identityFence: nativeIdentityFence(registry, locator.harness, locator.nativeId) });
+    const conversations = new NativeConversations();
+    (conversations as any).registry = registry;
     let managedRole: any;
     const port = deliveryPort({
       repository: { get: async (id: string) => id === managedRole?.id ? managedRole : undefined, stateDir: () => undefined } as any,
-      session: async () => current as any,
-      nativeParticipantCid: async name => registry.list().find(row => row.name === name)?.cid,
+      session: async () => conversation as any,
+      nativeParticipantCid: name => conversations.verifiedCid(name),
     });
     const answers = new StatusAnswerService(port);
     try {
-      const answered = await answers.answer(published.status_id, { expectedRevision: published.revision, submissionId: 'submission-1', selection: ['a'] }, 'browser');
+      expect((await conversation.describe()).features).toContain('identity_bound_prompts');
+      const answered = await answers.answer(first.status_id, { expectedRevision: first.revision, submissionId: 'submission-1', selection: ['a'] }, 'browser');
       expect(answered.answer?.delivery).toMatchObject({ state: 'delivered' });
       expect(sent).toHaveLength(1);
-      expect(sent[0]).toContain('Pick');
-      // Try again after a delivered answer admits nothing new.
-      await answers.retry(published.status_id, 'browser');
+      await answers.retry(first.status_id, 'browser');
       expect(sent).toHaveLength(1);
-      // The conversation now belongs to another identity: the fence refuses admission.
-      sessionCid = COORDINATOR; current.close(); current = conversation();
-      await expect(current.submitPromptV2({ commandId: 'x', text: 't', actorBrowserSession: 'b', source: 'owner_admin_console', expectedIdentityCid: me.cid } as any))
+
+      // The session is rebound to another identity while its registry row and conversation stay as they were.
+      const original = bound.get(CLAUDE_1);
+      bound.set(CLAUDE_1, { ...original, cid: COORDINATOR });
+      expect(registry.list()[0].cid).toBe(me.cid);
+      expect(await conversations.verifiedCid(me.name)).toBeUndefined();
+      const refused = await answers.answer(second.status_id, { expectedRevision: second.revision, submissionId: 'submission-2', selection: ['b'] }, 'browser');
+      expect(refused.answer?.delivery.state).toBe('not_delivered');
+      // Even a caller that skips the CID lookup cannot admit: the conversation's own fence checks the live binding.
+      await expect(conversation.submitPromptV2({ commandId: 'direct-1', text: 't', actorBrowserSession: 'b', source: 'owner_admin_console', expectedIdentityCid: me.cid }))
         .rejects.toThrow(/identity_mismatch/);
       expect(sent).toHaveLength(1);
+
+      // Restored binding: the Owner's Try again delivers once.
+      bound.set(CLAUDE_1, original);
+      expect((await answers.retry(second.status_id, 'browser')).answer?.delivery.state).toBe('delivered');
+      expect(sent).toHaveLength(2);
+
+      // A conversation without a live fence never claims identity-bound admission.
+      const unfenced = new NativeConversation({ id: me.name, cid: me.cid, harness: 'claude', directory: mkdtempSync(join(home, 'conv-')), connected: () => true, native });
+      expect((await unfenced.describe()).features).not.toContain('identity_bound_prompts');
+      await expect(unfenced.submitPromptV2({ commandId: 'x', text: 't', actorBrowserSession: 'b', source: 'owner_admin_console', expectedIdentityCid: me.cid }))
+        .rejects.toMatchObject({ code: 'capability_unavailable' });
+      unfenced.close();
+      expect(sent).toHaveLength(2);
+
       // A managed role reusing the participant's name never receives it.
-      expect(await port.identityCid(me.name)).toBe(me.cid);
       managedRole = { id: me.name };
       expect(await port.identityCid(me.name)).toBeUndefined();
-    } finally { current.close(); }
+    } finally { conversation.close(); }
   });
 });
