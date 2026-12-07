@@ -185,10 +185,11 @@ export class NativeParticipation {
         if (!identity || identity.cid !== row!.cid || !identity.temporary || identity.rootCid !== grant!.rootCid
             || identity.name !== row!.name)
           refuse('this terminal session is no longer bound to its participant identity; nothing was done');
+        // Commit directly after the live check: nothing is awaited in between (cleanup comes after the commit).
+        return await commit({ harness, name: row!.name, cid: row!.cid!.toUpperCase() });
       } finally {
         await client.close();
       }
-      return commit({ harness, name: row!.name, cid: row!.cid!.toUpperCase() });
     }));
   }
 

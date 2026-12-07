@@ -17,6 +17,7 @@ import { StatusAnswerService } from '../src/statuses/status-answers.js';
 import { deliveryPort } from '../src/statuses/status-routes.js';
 import { NativeConversation } from '../src/application/native-conversation.js';
 import { NativeConversations, nativeIdentityFence } from '../src/application/native-conversations.js';
+import { NativeClaudeConversation } from '../src/application/native-claude-conversation.js';
 
 const ROOT = 'A'.repeat(64), COORDINATOR = '8'.repeat(64);
 const CLAUDE_1 = '11111111-1111-4111-8111-111111111111', CLAUDE_2 = '22222222-2222-4222-8222-222222222222';
@@ -40,7 +41,7 @@ function fixture() {
   const bound = new Map<string, any>();
   const managed = new Set([MANAGED]);
   /** Set to hold the next identity lookups (the daemon's response) until released. */
-  const hold: { gate?: Promise<void>; entered?: () => void } = {};
+  const hold: { gate?: Promise<void>; entered?: () => void; closed?: () => void } = {};
   const events: string[] = [];
   const connect = async (_profile: unknown, session: string) => ({
     currentIdentity: async () => {
@@ -53,7 +54,7 @@ function fixture() {
     },
     closeTemporaryIdentityOp: async () => { events.push(`identity-closed statuses=${listAllStatuses().length}`); bound.delete(session); },
     readNotificationPage: async () => ({ events: [], cursor: 0 }),
-    close: async () => {},
+    close: async () => { hold.closed?.(); },
   } as any);
   const registry = new NativeParticipation({ expectedInstanceId: '00000000-0000-4000-8000-000000000000' } as any,
     join(home, '.ours-fleet', 'native-participation'), connect, { add: async () => {}, remove: async () => {} } as any, () => managed);
@@ -251,6 +252,58 @@ describe('native participant Fleet MCP', () => {
       expect(lookups).toBe(2);
       expect(listAllStatuses()).toHaveLength(before);
     } finally { hold.gate = undefined; hold.entered = undefined; await two.close(); }
+  });
+
+  it('commits right after the final live identity check, before any asynchronous cleanup', async () => {
+    const { registry, bound, hold } = fixture();
+    await registry.authorize(ROOT);
+    await registry.start('claude', CLAUDE_1);
+    const original = bound.get(CLAUDE_1);
+    const mcp = await connectAs(registry, { CLAUDE_CODE_SESSION_ID: CLAUDE_1 });
+    try {
+      // The binding changes while the commit-phase connection is being closed: the status was already committed while
+      // the participant's identity was live-bound, so it is correctly attributed.
+      const seen: number[] = [];
+      let closes = 0;
+      hold.closed = () => { seen.push(listAllStatuses().length); if (++closes === 2) bound.set(CLAUDE_1, { ...original, cid: COORDINATOR }); };
+      const response = await mcp.call('fleet_status_publish', { ...update, request_key: 'close-order' });
+      expect(response.isError).toBeFalsy();
+      expect(seen).toEqual([0, 1]); // resolver close, then commit-phase close after the write
+      // A change during the resolver-phase cleanup is seen by the commit's own live check: nothing is written.
+      bound.set(CLAUDE_1, original); closes = 0; seen.length = 0;
+      hold.closed = () => { seen.push(listAllStatuses().length); if (++closes === 1) bound.set(CLAUDE_1, { ...original, cid: COORDINATOR }); };
+      expect(err(await mcp.call('fleet_status_publish', { ...update, request_key: 'close-order-2' }))).toBe('forbidden');
+      expect(listAllStatuses()).toHaveLength(1);
+    } finally { hold.closed = undefined; await mcp.close(); }
+  });
+
+  it('keeps a queued Claude answer unclaimed when the session is rebound before the plugin hand-off', async () => {
+    const { registry, bound } = fixture();
+    await registry.authorize(ROOT);
+    await registry.start('claude', CLAUDE_1);
+    const me = registry.list()[0];
+    const bridgeDir = mkdtempSync(join(home, 'bridge-'));
+    const transcript = join(bridgeDir, `${CLAUDE_1}.jsonl`);
+    writeFileSync(transcript, '');
+    // The production pieces: Claude file bridge with the live hand-off check the bridge command installs.
+    const handoff = async () => (await registry.verifiedSession('claude', CLAUDE_1)).cid === me.cid;
+    const claude = new NativeClaudeConversation(join(bridgeDir, 'bridge'), CLAUDE_1, () => {}, bridgeDir, handoff);
+    const state = { transcriptPath: transcript, lastMessageId: null, status: 'idle' as const, ready: true, correlations: {}, finished: [] } as any;
+    await claude.pulse(state);
+    const locator = registry.participant(me.name)!;
+    const conversation = new NativeConversation({ id: me.name, cid: me.cid, harness: 'claude', directory: mkdtempSync(join(home, 'conv-')),
+      connected: () => true, native: claude, identityFence: nativeIdentityFence(registry, locator.harness, locator.nativeId) });
+    try {
+      await conversation.submitPromptV2({ commandId: 'answer-1', text: 'Owner answer', actorBrowserSession: 'b', source: 'owner_admin_console', expectedIdentityCid: me.cid });
+      // Rebound after queueing, before the plugin picks it up: not handed off, and still pending.
+      const original = bound.get(CLAUDE_1);
+      bound.set(CLAUDE_1, { ...original, cid: COORDINATOR });
+      expect((await claude.pulse(state)).command).toBeUndefined();
+      expect((await claude.pulse(state)).command).toBeUndefined();
+      bound.set(CLAUDE_1, original);
+      expect((await claude.pulse(state)).command).toMatchObject({ text: 'Owner answer' });
+      expect((await claude.pulse(state)).command).toBeUndefined();
+    } finally { conversation.close(); }
   });
 
   it('delivers an Owner answer only while the native conversation is live-bound to the question\'s author', async () => {

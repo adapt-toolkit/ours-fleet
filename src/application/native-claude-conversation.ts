@@ -12,7 +12,11 @@ import {FleetError} from './errors.js';
 export type ClaudePulse={transcriptPath:string;lastMessageId:string|null;status:'idle'|'busy'|'waiting';correlations:Record<string,string>;finished:NonNullable<NativeTranscript['finished']>;ready:boolean;at:number};
 type Queued={text:string;clientId:string;sequence:number;claimed?:boolean};
 export class NativeClaudeConversation implements NativeConversationTransport{
- constructor(private directory:string,private nativeId:string,private guard:()=>void,private projects=join(process.env.CLAUDE_CONFIG_DIR??join(homedir(),'.claude'),'projects')){}
+ /**
+  * handoff: the final admission boundary, checked right before a queued input is claimed for the plugin to submit. The
+  * bridge command passes a check of the session's live Ours binding; false (or an error) leaves the input unclaimed.
+  */
+ constructor(private directory:string,private nativeId:string,private guard:()=>void,private projects=join(process.env.CLAUDE_CONFIG_DIR??join(homedir(),'.claude'),'projects'),private handoff?:()=>Promise<boolean>){}
  private snapshot(){this.guard();const path=join(this.directory,'state.json');if(!existsSync(path))throw new FleetError('capability_unavailable','Enable the Ours native Claude plugin and restart this Claude session');return JSON.parse(readFileSync(path,'utf8')) as ClaudePulse;}
  private existingTranscript():string{
   if(!/^[a-f0-9]{8}(-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i.test(this.nativeId))throw new FleetError('capability_unavailable','Invalid native session identity');
@@ -54,13 +58,15 @@ export class NativeClaudeConversation implements NativeConversationTransport{
   if(Date.now()-Math.max(state.at,alive)>15000)throw new FleetError('capability_unavailable','The ours-fleet-native plugin is not running in this Claude session. Restart or resume the session in the terminal to send it input from the App.');this.guard();await withFileLock(join(this.directory,'input.lock'),()=>{this.guard();const sequence=Math.max(0,...this.commands().map(row=>row.sequence))+1;atomicPrivateWrite(join(this.directory,'input-'+createHash('sha256').update(clientId).digest('hex')+'.json'),{text,clientId,sequence});});}
  async pulse(state:ClaudePulse){
   this.guard();mkdirSync(this.directory,{recursive:true,mode:0o700});
-  return withFileLock(join(this.directory,'pulse.lock'),()=>{
+  return withFileLock(join(this.directory,'pulse.lock'),async()=>{
    this.guard();const path=join(this.directory,'state.json');
    const previous=existsSync(path)?JSON.parse(readFileSync(path,'utf8')) as ClaudePulse:undefined;
    state={...state,correlations:{...previous?.correlations,...state.correlations},finished:[...new Map([...(previous?.finished??[]),...state.finished].map(row=>[row.clientId,row])).values()]};
    atomicPrivateWrite(path,{...state,at:Date.now()});
    if(!state.ready)return {};
    const command=this.commands().find(c=>!c.claimed);if(!command)return {};
+   // Hand off only while the session is still live-bound to this participant; otherwise keep it queued, unclaimed.
+   if(this.handoff){let bound=false;try{bound=await this.handoff();}catch{bound=false;}if(!bound)return {};this.guard();}
    const inputPath=join(this.directory,'input-'+createHash('sha256').update(command.clientId).digest('hex')+'.json');
    // Claim before handing off: a lost local process reply must not duplicate a turn.
    atomicPrivateWrite(inputPath,{...command,claimed:true});return {command};

@@ -100,7 +100,13 @@ A joined terminal session also gets Fleet's own tools from a second MCP server,
   same native conversation through the App's existing Human input path. Admission
   is fenced by the participant's CID, so a different session or a managed agent
   that reuses the name never receives it. The answer is also readable with
-  `fleet_status_get`. Delivery needs the conversation to be connected: Claude
+  `fleet_status_get`. Fleet checks the session's live Ours binding at each
+  admission boundary it controls. It checks while queueing the answer, holding
+  the registration locks. For Claude it checks again when the plugin is handed
+  the queued input, and a rebound session keeps the input unclaimed. For Codex,
+  the App Server runtime's identity is verified right before the native queue
+  accepts it. After hand-off to the native runtime, an identity change made
+  outside Fleet cannot be undone by Fleet. Delivery needs the conversation to be connected: Claude
   through the `ours-fleet-native` plugin, Codex through `serve-codex`. Otherwise
   the card shows "not delivered" and the Owner can retry.
 - `fleet_coordinator`: the managed Fleet agent configured for terminal sessions,
@@ -116,7 +122,8 @@ present. Every call re-checks four things: the session is a joined, open
 registration under the current grant; it is not a Fleet-managed agent session;
 its Ours MCP is still bound to the same temporary identity under the authorized
 root; and the grant has not changed. Any mismatch refuses the call with nothing
-written. There is no fallback to another identity or endpoint. Never publish or
+written. The status is written right after the last check, and a concurrent
+withdrawal or revocation waits for it. There is no fallback to another identity or endpoint. Never publish or
 send through another agent with `ours-fleet ours call <agent>`: that acts as
 that agent.
 

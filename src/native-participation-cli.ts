@@ -189,7 +189,10 @@ export function registerNativeParticipationCommands(program: Command): void {
     const state=JSON.parse(input) as ClaudePulse;
     if(typeof state.transcriptPath!=='string'||!['idle','busy','waiting'].includes(state.status)||typeof state.correlations!=='object'||!Array.isArray(state.finished))throw Error('Invalid Claude bridge state');
     const guard=()=>{if(registry.claudeBridge(session)?.cid!==joined.cid)throw Error('Native participation withdrawn');};
-    const bridge=new NativeClaudeConversation(joined.directory,session,guard);
+    // Final admission boundary for App input (including Owner answers): the session's live Ours binding must still be
+    // this participant when the plugin is handed the command; a rebound session keeps the input queued, unclaimed.
+    const handoff=async()=>(await registry.verifiedSession('claude',session)).cid===joined.cid.toUpperCase();
+    const bridge=new NativeClaudeConversation(joined.directory,session,guard,undefined,handoff);
     console.log(JSON.stringify(await bridge.pulse(state)));
   });
   // The plugin's one long-lived child per Claude session: it says "input" when the App queues a prompt and
