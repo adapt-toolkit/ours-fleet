@@ -80,17 +80,31 @@ similarly named connectors neither enable nor block delivery.
 
 ## Permissions
 
-Existing native tool approval applies before Fleet receives the call. Fleet then
-asks the Owner before any bytes are read: the "Send file to this ACP chat"
-request is raised like any other permission request and waits for the Owner's
-answer, in the session or the feed, whether or not anyone is attached and
-whatever the role's `approval` (D6: Fleet never approves or denies a raised
-request itself, not even inside the role's `filesystem` boundary). Only the
-deprecated `deny` alias still refuses up front, before any request is raised,
-with `CURRENT_CHAT_DELIVERY_UNAVAILABLE`; a declined request returns
-`FILE_SEND_DENIED`, and a request whose turn ends first is cancelled. A native policy that refuses MCP
-execution (including Codex `never` without a native tool allowance) can still
-refuse before Fleet receives the call.
+Existing native tool approval applies before Fleet receives the call. For an
+adapter-resolved `allow` policy (Codex full access or Claude bypass permissions),
+Fleet does not create an additional "Send file to this ACP chat" request before
+ordinary file delivery to that same session. The session runner supplies that
+resolved policy after native overrides; raw configured `approval: allow` alone
+is not proof of effective full access. Missing resolved metadata keeps the
+existing Owner decision.
+
+Restricted `ask` and `auto` sessions still request the Owner's answer before any
+bytes are read. The deprecated `deny` alias refuses up front with
+`CURRENT_CHAT_DELIVERY_UNAVAILABLE`, regardless of resolved metadata. A declined
+request returns `FILE_SEND_DENIED`; a request whose turn ends first is cancelled.
+Once any request is raised, Fleet never approves or denies it itself (D6).
+This correction does not change native harness requests, the MCP tool's
+classification or contact-bearing external delivery. A native policy that
+requires or refuses MCP execution can still do so before Fleet receives the call.
+
+The MCP `send_file` tool has a filesystem effect; its managed registry filters
+allowed effects and admits authenticated runtime calls, without an interactive
+confirmation of its own. The App displays Fleet permission events and posts the
+Owner's response; a browser download is a separate authenticated read of an
+already delivered artifact. The title "Send file to this ACP chat: …" identifies
+Fleet's extra request. Attributing a particular laptop prompt still needs that
+actual title/event, Fleet/MCP/harness versions and effective session mode; source
+behavior alone is not laptop runtime verification.
 
 ## Retired configuration
 
@@ -115,8 +129,9 @@ undo it. Unpublished stored bytes are never replayed or republished. Storage is
 bounded to 100 files and 200 MiB per role incarnation, including incomplete and
 orphaned copies. Exhausted storage fails; no automatic recovery is performed.
 
-The App renders persisted file cards from these typed events. HTML and images
-also download as files. Downloads require authentication, the matching role
+The App renders persisted file cards from these typed events. Compatible App
+versions preview Markdown through the shared safe renderer and still offer the
+original download; other formats retain their existing download behavior. Downloads require authentication, the matching role
 incarnation, a published conversation event and intact bytes. Deleted, missing,
 changed or orphaned artifacts return unavailable. Remote workspaces fetch bytes
 using their existing device credential, limit the read to 20 MiB and prevent
@@ -126,7 +141,7 @@ saving after a workspace change.
 
 This source requires the companion MCP implementation's
 `MANAGED_FILE_DELIVERY_VERSION = 1`. Fleet pins published
-`@ours.network/mcp@1.2.0-nightly.14`, which includes it and already treats the
+`@ours.network/mcp@2.0.9`, which includes it and already treats the
 export-directory hint as optional, so default delivery needs no MCP change. An
 installed MCP package without the capability fails Agent startup with
 `INCOMPATIBLE_MANAGED_FILE_DELIVERY` instead of quietly requiring a contact.

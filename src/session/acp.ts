@@ -1286,18 +1286,24 @@ export class AcpSession implements AgentSession {
     this.fileExportBusy = true;
     const toolCallId = 'fleet-file-export-' + randomUUID();
     try {
-      const onAbort = () => { for (const [id, pending] of this.pendingPermissions) if (pending.toolCallId === toolCallId)
-        this.settlePendingAutomatically(id, pending, 'File send cancelled'); };
-      signal.addEventListener('abort', onAbort, { once: true });
-      let answer: acp.RequestPermissionResponse;
-      try {
-        answer = await this.requestPermission({ sessionId: sessionId!, toolCall: {
-          toolCallId, title: 'Send file to this ACP chat: ' + (input.filename ?? input.path), kind: 'read', status: 'pending',
-          locations: [{ path: resolve(this.options.cwd, input.path) }],
-        }, options: [ { optionId: 'send', name: 'Send file', kind: 'allow_once' }, { optionId: 'deny', name: 'Do not send', kind: 'reject_once' } ] });
-      } finally { signal.removeEventListener('abort', onAbort); }
+      // This is Fleet's own extra request, not one raised by the native harness.
+      // Adapter-resolved allow already authorizes ordinary current-chat delivery;
+      // unknown/restricted modes retain the existing explicit Owner decision.
+      if (this.options.permissionMode?.fleetMode !== 'allow') {
+        const onAbort = () => { for (const [id, pending] of this.pendingPermissions) if (pending.toolCallId === toolCallId)
+          this.settlePendingAutomatically(id, pending, 'File send cancelled'); };
+        signal.addEventListener('abort', onAbort, { once: true });
+        let answer: acp.RequestPermissionResponse;
+        try {
+          answer = await this.requestPermission({ sessionId: sessionId!, toolCall: {
+            toolCallId, title: 'Send file to this ACP chat: ' + (input.filename ?? input.path), kind: 'read', status: 'pending',
+            locations: [{ path: resolve(this.options.cwd, input.path) }],
+          }, options: [ { optionId: 'send', name: 'Send file', kind: 'allow_once' }, { optionId: 'deny', name: 'Do not send', kind: 'reject_once' } ] });
+        } finally { signal.removeEventListener('abort', onAbort); }
+        check();
+        if (answer.outcome.outcome !== 'selected' || answer.outcome.optionId !== 'send') throw Error('FILE_SEND_DENIED');
+      }
       check();
-      if (answer.outcome.outcome !== 'selected' || answer.outcome.optionId !== 'send') throw Error('FILE_SEND_DENIED');
       const attachment = await copy({ sessionGeneration: this.sessionGeneration, acpSessionId: sessionId!, turnId: active!.id });
       // Synchronous check + durable append establishes order with cancellation/stop.
       // No await, pending-send journal, replay or recovery exists after this point.
