@@ -1286,6 +1286,9 @@ export class AcpSession implements AgentSession {
     this.fileExportBusy = true;
     const toolCallId = 'fleet-file-export-' + randomUUID();
     try {
+      // File I/O is still an active tool even when full access needs no decision.
+      this.reserveTool(toolCallId);
+      this.observation.publish();
       // This is Fleet's own extra request, not one raised by the native harness.
       // Adapter-resolved allow already authorizes ordinary current-chat delivery;
       // unknown/restricted modes retain the existing explicit Owner decision.
@@ -1311,7 +1314,7 @@ export class AcpSession implements AgentSession {
       this.conversation.append({ kind: 'file.attached', source: 'agent', sessionGeneration: this.sessionGeneration,
         acpSessionId: sessionId, promptId: active!.id, turnId: active!.id, payload: { attachment } });
       return attachment;
-    } finally { this.releaseTool(toolCallId); this.fileExportBusy = false; }
+    } finally { this.releaseTool(toolCallId); this.fileExportBusy = false; this.observation.publish(); }
   }
 
   async close(): Promise<void> {

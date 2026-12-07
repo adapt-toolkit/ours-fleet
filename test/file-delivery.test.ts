@@ -268,3 +268,17 @@ it('full access still prevents publication after cancellation during copy',async
  expect(s.conversationPage({}).events.some(e=>e.kind==='file.attached'||e.kind==='permission.requested')).toBe(false);
  await task;
 });
+it('full access holds the tool boundary during copy and releases it before monitor steering',async()=>{
+ const {s}=await live({fleetMode:'allow',nativeMode:'agent-full-access'});const {task}=await running(s);
+ let release!:()=>void;let copied!:()=>void;const started=new Promise<void>(r=>copied=r);
+ const sending=s.sendFileToChat({path:'x'},signal(),async b=>{copied();return new Promise(r=>release=()=>r({id:randomUUID(),name:'x',mimeType:'text/plain',size:1,sha256:'x',...b}));},policy);
+ void sending.catch(()=>{});await started;
+ try {
+  expect(s.snapshot().activity?.activeToolCalls).toBe(1);
+  const wake=s.submitPromptAfterTool('mail arrived',{origin:{kind:'fleet-monitor'}});
+  expect(s.conversationPage({}).events.filter(e=>e.kind==='monitor.delivery').at(-1)?.payload).toMatchObject({state:'deferred',activeToolCount:1});
+  release();await sending;
+  expect((await wake).safeBoundary).toMatchObject({state:'after_tool',activeToolCount:0});
+  expect(s.snapshot().activity?.activeToolCalls).toBe(0);
+ } finally {release();await sending.catch(()=>{});await s.interrupt();await task;}
+});
