@@ -45,6 +45,17 @@ export function managedHookSession(registry: Pick<NativeParticipation, 'managed'
   return launchedByFleet(env) || registry.managed(session);
 }
 
+/**
+ * The Claude bridge's final admission boundary: claim a queued input only inside the live verification that this
+ * session is still bound to the joined participant `cid` (directly after the check, before any cleanup).
+ */
+export function claudeHandoff(registry: Pick<NativeParticipation, 'withVerifiedSession'>, session: string, cid: string) {
+  return (claim: () => void) => registry.withVerifiedSession('claude', session, self => {
+    if (self.cid !== cid.toUpperCase()) return false;
+    claim(); return true;
+  });
+}
+
 export function claudeNativeHooks(executable: string, entry: string) {
   function hook(asyncRewake = false) {
     return { type: 'command', command: executable, args: [entry, 'participation', 'hook'],
@@ -191,8 +202,7 @@ export function registerNativeParticipationCommands(program: Command): void {
     const guard=()=>{if(registry.claudeBridge(session)?.cid!==joined.cid)throw Error('Native participation withdrawn');};
     // Final admission boundary for App input (including Owner answers): the session's live Ours binding must still be
     // this participant when the plugin is handed the command; a rebound session keeps the input queued, unclaimed.
-    const handoff=async()=>(await registry.verifiedSession('claude',session)).cid===joined.cid.toUpperCase();
-    const bridge=new NativeClaudeConversation(joined.directory,session,guard,undefined,handoff);
+    const bridge=new NativeClaudeConversation(joined.directory,session,guard,undefined,claudeHandoff(registry,session,joined.cid));
     console.log(JSON.stringify(await bridge.pulse(state)));
   });
   // The plugin's one long-lived child per Claude session: it says "input" when the App queues a prompt and

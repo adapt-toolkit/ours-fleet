@@ -102,10 +102,12 @@ A joined terminal session also gets Fleet's own tools from a second MCP server,
   that reuses the name never receives it. The answer is also readable with
   `fleet_status_get`. Fleet checks the session's live Ours binding at each
   admission boundary it controls. It checks while queueing the answer, holding
-  the registration locks. For Claude it checks again when the plugin is handed
-  the queued input, and a rebound session keeps the input unclaimed. For Codex,
-  the App Server runtime's identity is verified right before the native queue
-  accepts it. After hand-off to the native runtime, an identity change made
+  the registration locks. For Claude, the queued input is claimed for the
+  plugin only inside a fresh live check, directly after it and before any cleanup.
+  A rebound session keeps the input queued and unclaimed. For Codex, the answer
+  is queued inside the live check. The App Server runtime's own identity is
+  verified once more right before `thread/queue/add`; one socket round trip
+  separates that check from the queue call. After hand-off to the native runtime, an identity change made
   outside Fleet cannot be undone by Fleet. Delivery needs the conversation to be connected: Claude
   through the `ours-fleet-native` plugin, Codex through `serve-codex`. Otherwise
   the card shows "not delivered" and the Owner can retry.

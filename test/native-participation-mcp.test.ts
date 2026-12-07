@@ -3,7 +3,7 @@
  * identity, configured coordinator discovery, refusal without side effects, and Owner answer delivery back to the
  * same native conversation. Real MCP server/client over an in-memory transport; the Ours daemon is a fake client.
  */
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
@@ -18,6 +18,7 @@ import { deliveryPort } from '../src/statuses/status-routes.js';
 import { NativeConversation } from '../src/application/native-conversation.js';
 import { NativeConversations, nativeIdentityFence } from '../src/application/native-conversations.js';
 import { NativeClaudeConversation } from '../src/application/native-claude-conversation.js';
+import { claudeHandoff } from '../src/native-participation-cli.js';
 
 const ROOT = 'A'.repeat(64), COORDINATOR = '8'.repeat(64);
 const CLAUDE_1 = '11111111-1111-4111-8111-111111111111', CLAUDE_2 = '22222222-2222-4222-8222-222222222222';
@@ -278,7 +279,7 @@ describe('native participant Fleet MCP', () => {
   });
 
   it('keeps a queued Claude answer unclaimed when the session is rebound before the plugin hand-off', async () => {
-    const { registry, bound } = fixture();
+    const { registry, bound, hold } = fixture();
     await registry.authorize(ROOT);
     await registry.start('claude', CLAUDE_1);
     const me = registry.list()[0];
@@ -286,7 +287,7 @@ describe('native participant Fleet MCP', () => {
     const transcript = join(bridgeDir, `${CLAUDE_1}.jsonl`);
     writeFileSync(transcript, '');
     // The production pieces: Claude file bridge with the live hand-off check the bridge command installs.
-    const handoff = async () => (await registry.verifiedSession('claude', CLAUDE_1)).cid === me.cid;
+    const handoff = claudeHandoff(registry, CLAUDE_1, me.cid);
     const claude = new NativeClaudeConversation(join(bridgeDir, 'bridge'), CLAUDE_1, () => {}, bridgeDir, handoff);
     const state = { transcriptPath: transcript, lastMessageId: null, status: 'idle' as const, ready: true, correlations: {}, finished: [] } as any;
     await claude.pulse(state);
@@ -300,8 +301,25 @@ describe('native participant Fleet MCP', () => {
       bound.set(CLAUDE_1, { ...original, cid: COORDINATOR });
       expect((await claude.pulse(state)).command).toBeUndefined();
       expect((await claude.pulse(state)).command).toBeUndefined();
+      // Rebound while the hand-off verification's connection is being cleaned up: the claim already happened inside the
+      // verified commit (before cleanup), so the hand-off is attributed to the identity that was live when it was claimed.
       bound.set(CLAUDE_1, original);
+      const seen: string[] = [];
+      hold.closed = () => {
+        const queued = readdirSync(join(bridgeDir, 'bridge')).filter(name => name.startsWith('input-'))
+          .map(name => JSON.parse(readFileSync(join(bridgeDir, 'bridge', name), 'utf8')).claimed === true);
+        seen.push(`claimed=${queued.every(Boolean)}`);
+        bound.set(CLAUDE_1, { ...original, cid: COORDINATOR });
+      };
       expect((await claude.pulse(state)).command).toMatchObject({ text: 'Owner answer' });
+      expect(seen).toEqual(['claimed=true']);
+      hold.closed = undefined;
+      // Now rebound: a second queued answer is not handed off.
+      bound.set(CLAUDE_1, { ...original, cid: COORDINATOR });
+      await claude.submit('second answer', 'client-2');
+      expect((await claude.pulse(state)).command).toBeUndefined();
+      bound.set(CLAUDE_1, original);
+      expect((await claude.pulse(state)).command).toMatchObject({ text: 'second answer' });
       expect((await claude.pulse(state)).command).toBeUndefined();
     } finally { conversation.close(); }
   });

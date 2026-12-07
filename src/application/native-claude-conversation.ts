@@ -13,10 +13,11 @@ export type ClaudePulse={transcriptPath:string;lastMessageId:string|null;status:
 type Queued={text:string;clientId:string;sequence:number;claimed?:boolean};
 export class NativeClaudeConversation implements NativeConversationTransport{
  /**
-  * handoff: the final admission boundary, checked right before a queued input is claimed for the plugin to submit. The
-  * bridge command passes a check of the session's live Ours binding; false (or an error) leaves the input unclaimed.
+  * handoff: the final admission boundary. It must run `claim` synchronously as part of its own live verification of the
+  * session's Ours binding (directly after the check, before any cleanup) and resolve true only when it did. Otherwise,
+  * or on an error, the input stays queued and unclaimed and is not returned to the plugin.
   */
- constructor(private directory:string,private nativeId:string,private guard:()=>void,private projects=join(process.env.CLAUDE_CONFIG_DIR??join(homedir(),'.claude'),'projects'),private handoff?:()=>Promise<boolean>){}
+ constructor(private directory:string,private nativeId:string,private guard:()=>void,private projects=join(process.env.CLAUDE_CONFIG_DIR??join(homedir(),'.claude'),'projects'),private handoff?:(claim:()=>void)=>Promise<boolean>){}
  private snapshot(){this.guard();const path=join(this.directory,'state.json');if(!existsSync(path))throw new FleetError('capability_unavailable','Enable the Ours native Claude plugin and restart this Claude session');return JSON.parse(readFileSync(path,'utf8')) as ClaudePulse;}
  private existingTranscript():string{
   if(!/^[a-f0-9]{8}(-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i.test(this.nativeId))throw new FleetError('capability_unavailable','Invalid native session identity');
@@ -65,11 +66,13 @@ export class NativeClaudeConversation implements NativeConversationTransport{
    atomicPrivateWrite(path,{...state,at:Date.now()});
    if(!state.ready)return {};
    const command=this.commands().find(c=>!c.claimed);if(!command)return {};
-   // Hand off only while the session is still live-bound to this participant; otherwise keep it queued, unclaimed.
-   if(this.handoff){let bound=false;try{bound=await this.handoff();}catch{bound=false;}if(!bound)return {};this.guard();}
    const inputPath=join(this.directory,'input-'+createHash('sha256').update(command.clientId).digest('hex')+'.json');
    // Claim before handing off: a lost local process reply must not duplicate a turn.
-   atomicPrivateWrite(inputPath,{...command,claimed:true});return {command};
+   const claim=()=>{this.guard();atomicPrivateWrite(inputPath,{...command,claimed:true});};
+   if(!this.handoff){claim();return {command};}
+   // Claimed only inside the live binding check, so a rebound session keeps the input queued and unclaimed.
+   let claimed=false;try{claimed=await this.handoff(claim);}catch{claimed=false;}
+   return claimed?{command}:{};
   });
  }
 }
