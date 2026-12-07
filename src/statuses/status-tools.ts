@@ -4,7 +4,6 @@ import { z } from 'zod';
 import { verifiedTaskAuthor, type TaskToolBinding } from '../rooms-tasks/task-tools.js';
 import { TaskReviewError } from '../rooms-tasks/task-review.js';
 import { TaskStateError } from '../rooms-tasks/task-state.js';
-import { FleetError } from '../application/errors.js';
 import { PUBLISHABLE_STATUS_KINDS } from './status-kinds.js';
 import {
   closeStatus, findStatus, publishStatus, StatusError, STATUS_ATTACHMENTS_MAX, STATUS_BODY_MAX_BYTES, STATUS_TITLE_MAX,
@@ -22,7 +21,7 @@ export interface StatusToolBinding {
   attachment: (id: string) => Promise<StatusAttachment & { store?: string }>;
   /**
    * Optional commit fence: the operation runs inside it, so an endpoint whose binding can change during a call (a
-   * native terminal session) re-verifies and holds that binding across the store write. Throw to refuse.
+   * native terminal session) re-verifies and holds that binding across the store write. Throw a StatusError to refuse.
    */
   commit?: <T>(work: () => Promise<T>) => Promise<T>;
 }
@@ -77,7 +76,6 @@ export function registerStatusTools(server: McpServer, binding: StatusBindingRes
       try { return result(await (fenced.commit ? fenced.commit(async () => operation(fenced)) : operation(fenced))); }
       catch (error) {
         if (error instanceof StatusError) return failure(error.code, error.message);
-        if (error instanceof FleetError && error.code === 'forbidden') return failure('forbidden', error.message);
         if (error instanceof TaskReviewError) return failure(error.code, error.message);
         if (error instanceof TaskStateError) return failure('task_unavailable', error.message);
         return failure('status_store_failed', storeFailure);
