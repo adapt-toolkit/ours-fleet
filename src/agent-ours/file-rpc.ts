@@ -1,3 +1,4 @@
+import type { AgentFileSource } from '../file-delivery/reference.js';
 import { randomUUID } from 'node:crypto';
 import type { FileExecutionContext } from '@ours.network/mcp/server';
 import type { ToolRequestExtra } from '@ours.network/mcp/dist/types/mcp/tool.js';
@@ -66,7 +67,11 @@ export class FileCallbacks implements FileExecutionContext {
   async readChatFile(path: string, extra: ToolRequestExtra) {
     return this.openRead(path, extra, true) as Promise<Awaited<ReturnType<FileCallbacks['read']>> & { path: string }>;
   }
-  private async openRead(path: string, extra: ToolRequestExtra, chat = false) {
+  /** Owner-initiated read: a distinct call scope, without pretending to execute an MCP tool. */
+  async readReference(path: string, signal: AbortSignal): Promise<AgentFileSource> {
+    return this.openRead(path, {requestId: 'owner-file-' + randomUUID(), signal}, true) as Promise<AgentFileSource>;
+  }
+  private async openRead(path: string, extra: Pick<ToolRequestExtra, 'requestId' | 'signal'>, chat = false) {
     const call = String(extra.requestId),
       handle = randomUUID();
     const meta = await this.rpc(call, chat ? 'export-open' : 'read-open', { path, handle }, extra.signal);

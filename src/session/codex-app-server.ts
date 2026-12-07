@@ -961,6 +961,7 @@ export class CodexAppServerSession implements AgentSession {
     });
     this.conversation.appendSafe({
       kind: 'message.chunk', sessionGeneration: this.sessionGeneration,
+      sourceSessionId: this.threadId,
       promptId: this.activeTurn?.promptId, turnId: this.activeTurn?.promptId,
       messageId: id, source: 'agent',
       payload: {

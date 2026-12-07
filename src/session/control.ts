@@ -1,3 +1,4 @@
+import { MAX_FILE_REFERENCE_RESPONSE_BYTES, type FileReferenceHandler, type FileReferenceRequest } from '../file-delivery/reference.js';
 import type { LayoutControlRequest } from '../rooms-tasks/layout-control.js';
 import type { SupervisorCorrespondence, AgentHistoryQuery } from '../agent-ours/correspondence.js';
 import { socketPath as privateSocketPath } from '../socket-path.js';
@@ -32,7 +33,8 @@ export interface ControlRequest {
   command: 'status' | 'snapshot' | 'submit_prompt' | 'respond_permission' | 'interrupt' | 'follow' | 'events_since' | 'owner_channel_manage'
     | 'loop_status' | 'loop_run_now' | 'loop_disable' | 'loop_enable' | 'reload_config'
     | 'conversation_page' | 'conversation_follow' | 'submit_prompt_v2' | 'submit_voice_prompt' | 'interrupt_v2' | 'interrupt_voice_v2'
-    | 'layout_control' | 'agent_contacts' | 'agent_history' | 'respond_permission_v2' | 'fleet_spawn' | 'fleet_audit_begin' | 'fleet_audit_present' | 'fleet_audit_finish';
+    | 'layout_control' | 'agent_contacts' | 'agent_history' | 'respond_permission_v2' | 'fleet_spawn' | 'fleet_audit_begin' | 'fleet_audit_present' | 'fleet_audit_finish' | 'file_read';
+  fileReference?: FileReferenceRequest;
   layout?: LayoutControlRequest;
   agentHistory?: AgentHistoryQuery;
   text?: string;
@@ -236,6 +238,9 @@ export class RoleControlServer {
   private readonly interruptCommands = new Map<string, unknown>();
   /** A Stop retried while its first attempt is settling joins that attempt instead of cancelling the next turn. */
   private readonly interruptsInFlight = new Map<string, Promise<unknown>>();
+  private fileReferenceReader?: FileReferenceHandler;
+  private fileReadBusy = false;
+  setFileReferenceReader(handler: FileReferenceHandler): void { this.fileReferenceReader = handler; }
   private correspondence?: SupervisorCorrespondence;
   setCorrespondence(value: SupervisorCorrespondence):void { this.correspondence=value; }
   private ownerChannel?: OwnerChannelHandle;
@@ -373,6 +378,34 @@ export class RoleControlServer {
     }
     try {
       switch (request.command) {
+        case 'file_read': {
+          const input = request.fileReference;
+          if (!input || !['acp', 'codex-app-server'].includes(input.sourceBackend) || typeof input.path !== 'string' || typeof input.sourceSessionId !== 'string' || !input.sourceSessionId
+              || typeof input.expectedSessionGeneration !== 'string' || !input.expectedSessionGeneration)
+            throw new SessionControlError('rejected', 'INVALID_FILE_REFERENCE_REQUEST');
+          const checkCurrent = () => {
+            const snapshot = this.session.snapshot();
+            if (!snapshot.alive || ['offline','failed','starting'].includes(snapshot.readiness))
+              throw new SessionControlError('offline', 'FILE_SESSION_UNAVAILABLE');
+            if (snapshot.backend !== input.sourceBackend || snapshot.sessionId !== input.sourceSessionId
+                || this.session.conversationPage?.({limit: 1}).snapshot.sessionGeneration !== input.expectedSessionGeneration)
+              throw new SessionControlError('rejected', 'STALE_FILE_REFERENCE');
+          };
+          checkCurrent();
+          if (!this.fileReferenceReader) throw new SessionControlError('rejected', 'FILE_BRIDGE_UNAVAILABLE');
+          if (this.fileReadBusy) throw new SessionControlError('rejected', 'FILE_READ_BUSY');
+          this.fileReadBusy = true;
+          const owner = new AbortController();
+          const abort = () => owner.abort();
+          socket.once('close', abort);
+          if (socket.destroyed) abort();
+          try {
+            const result = await this.fileReferenceReader(input, owner.signal, checkCurrent);
+            checkCurrent(); owner.signal.throwIfAborted();
+            this.write(socket, {version: 1, id: request.id, ok: true, result});
+          } finally { socket.off('close', abort); this.fileReadBusy = false; }
+          return;
+        }
         case 'status':
         case 'snapshot':
           this.write(socket, {
@@ -383,6 +416,7 @@ export class RoleControlServer {
               protocolVersion: this.session.conversationPage ? 3 : 2,
               features: [
                 'events_since', 'observer_follow', 'retained_range',
+                ...(this.fileReferenceReader ? ['file_references_v1'] : []),
                 ...(this.correspondence ? ['agent_correspondence'] : []),
                 ...(this.session.conversationPage ? ['conversation_v3'] : []),
                 ...this.observationFeatures(),
@@ -786,7 +820,9 @@ export async function controlRequest(
   stateDir: string,
   request: Omit<ControlRequest, 'version' | 'id' | 'token'>,
   timeoutMs = 120_000,
+  signal?: AbortSignal,
 ): Promise<ControlResponse> {
+  signal?.throwIfAborted();
   let token: string;
   try { token = readFileSync(controlTokenPath(stateDir), 'utf8').trim(); }
   catch (error) {
@@ -798,7 +834,8 @@ export async function controlRequest(
   socket.setEncoding('utf8');
   return new Promise<ControlResponse>((resolve, reject) => {
     let settled = false, expiry: ReturnType<typeof setImmediate> | undefined;
-    const settle = () => { settled = true; clearTimeout(timer); if (expiry) clearImmediate(expiry); };
+    const settle = () => { settled = true; clearTimeout(timer); if (expiry) clearImmediate(expiry); signal?.removeEventListener('abort', abort); };
+    const abort = () => { if (!settled) { settle(); socket.destroy(); reject(signal?.reason ?? new Error('File request aborted')); } };
     // Timers run before pending I/O. When this process was busy past the deadline, a reply
     // already waiting on the socket is still unread: give it the next poll phase before
     // declaring the supervisor silent. That is one event-loop turn, not added time; a reply
@@ -811,6 +848,16 @@ export async function controlRequest(
         `the role control plane did not answer '${request.command}' within ${timeoutMs}ms`));
     }); }, timeoutMs);
     let buffer = '';
+    let responseBytes = 0;
+    const requestedLimit = request.fileReference?.maxBytes;
+    const fileResponseLimit = Number.isSafeInteger(requestedLimit) && requestedLimit! > 0
+      ? Math.min(MAX_FILE_REFERENCE_RESPONSE_BYTES, Math.ceil(requestedLimit! / 3) * 4 + 16 * 1024)
+      : MAX_FILE_REFERENCE_RESPONSE_BYTES;
+    signal?.addEventListener('abort', abort, {once: true});
+    if (signal?.aborted) abort();
+    if (request.command === 'file_read') socket.once('close', () => {
+      if (!settled) { settle(); reject(new SessionControlError('control-unavailable', 'File control disconnected')); }
+    });
     socket.once('error', error => {
       if (settled) return;
       settle();
@@ -826,6 +873,11 @@ export async function controlRequest(
         `role control socket: ${error.message}${permissionHint}`));
     });
     socket.on('data', chunk => {
+      responseBytes += Buffer.byteLength(chunk);
+      if (request.command === 'file_read' && responseBytes > fileResponseLimit) {
+        if (!settled) { settle(); socket.destroy(); reject(new SessionControlError('backend', 'File control response exceeds limit')); }
+        return;
+      }
       buffer += chunk;
       const newline = buffer.indexOf('\n');
       if (newline < 0 || settled) return;
