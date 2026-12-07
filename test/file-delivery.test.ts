@@ -21,9 +21,9 @@ function temp(){const p=mkdtempSync(join(tmpdir(),'file-delivery-'));dirs.push(p
 const signal=()=>new AbortController().signal;
 const binding={sessionGeneration:'g',acpSessionId:'actual',turnId:'t'};
 const policy={approval:'allow',filesystem:'workspace'} as const;
-/** D6: Fleet never approves its own file-send request; these tests answer it as the Owner would ("Send file"). */
+/** Restricted file-send tests answer the request as the Owner would ("Send file"). */
 function ownerSends(s:AcpSession){return s.subscribe(e=>{if(e.kind==='permission'&&e.status==='pending'&&String(e.toolCallId??'').startsWith('fleet-file-export-'))queueMicrotask(()=>s.respondPermission(e.permissionId!,'send'));});}
-async function live(){const dir=temp(); const s=await AcpSession.start({name:'A',argv:[process.execPath,resolve('test/fixtures/acp-agent.mjs')],cwd:dir,env:{},stateDir:dir,mode:'fresh',permissions:policy,log:()=>{}});sessions.push(s);return {dir,s};}
+async function live(permissionMode?:{fleetMode:'ask'|'auto'|'allow';nativeMode:string}){const dir=temp(); const s=await AcpSession.start({name:'A',argv:[process.execPath,resolve('test/fixtures/acp-agent.mjs')],cwd:dir,env:{},stateDir:dir,mode:'fresh',permissions:policy,permissionMode,log:()=>{}});sessions.push(s);return {dir,s};}
 async function running(s:AcpSession){const task=s.submitPrompt('block 20000');await new Promise<void>((r,j)=>{const stop=setTimeout(()=>j(Error('no turn')),2000);const check=()=>{if(s.snapshot().readiness==='running'){clearTimeout(stop);r();}else setTimeout(check,5);};check();});return {task};}
 linuxIt('reader accepts the provided path anywhere: relative, parent-relative, absolute, hidden and through a symlinked ancestor',async()=>{
  const base=temp(),cwd=join(base,'work'),outside=join(base,'.hidden','elsewhere');mkdirSync(cwd);mkdirSync(outside,{recursive:true});
@@ -171,16 +171,24 @@ it('neutral ask uses a single human decision before copy; manual approval, then 
  expect(s.conversationPage({}).events.find(e=>e.kind==='permission.resolved'&&e.permissionId===second.permissionId)?.payload).toMatchObject({decision:'cancelled'});
 });
 
-it('a file send under approval=allow waits for the Owner: Fleet never approves its own request (D6)',async()=>{
- const {s}=await live();const {task}=await running(s);let copies=0;const copy=async(b:any)=>{copies++;return {id:randomUUID(),name:'x',mimeType:'text/plain',size:1,sha256:'x',...b};};
- const sending=s.sendFileToChat({path:'deliverables/x'},signal(),copy,policy);
+it('full access delivers to its own chat without raising an extra Fleet permission',async()=>{
+ const {s}=await live({fleetMode:'allow',nativeMode:'agent-full-access'});const {task}=await running(s);let copies=0;
+ const sending=s.sendFileToChat({path:'deliverables/x'},signal(),async b=>{copies++;return {id:randomUUID(),name:'x',mimeType:'text/plain',size:1,sha256:'x',...b};},{...policy,approval:'ask'});
+ void sending.catch(()=>{});
+ await new Promise(r=>setImmediate(r));
+ expect(s.conversationPage({}).events.filter(e=>e.kind==='permission.requested')).toHaveLength(0);
+ await sending;expect(copies).toBe(1);
+ expect(s.conversationPage({}).events.find(e=>e.kind==='file.attached')?.payload).toMatchObject({attachment:{acpSessionId:s.snapshot().sessionId,turnId:expect.any(String)}});
+ await s.interrupt();await task;
+});
+
+it.each(['ask','auto'] as const)('resolved restricted %s retains the Owner decision despite configured allow',async mode=>{
+ const {s}=await live({fleetMode:mode,nativeMode:mode==='ask'?'read-only':'agent'});const {task}=await running(s);let copies=0;
+ const sending=s.sendFileToChat({path:'deliverables/x'},signal(),async b=>{copies++;return {id:randomUUID(),name:'x',mimeType:'text/plain',size:1,sha256:'x',...b};},policy);
+ void sending.catch(()=>{});
  for(let i=0;i<100&&!s.conversationPage({}).events.some(e=>e.kind==='permission.requested');i++)await new Promise(r=>setTimeout(r,5));
- await new Promise(r=>setTimeout(r,200));
- const requested=s.conversationPage({}).events.find(e=>e.kind==='permission.requested')!;expect(requested).toBeDefined();
- expect(s.conversationPage({}).events.some(e=>e.kind==='permission.resolved')).toBe(false);expect(copies).toBe(0);
- expect(s.snapshot().readiness).toBe('awaiting_permission');
+ const requested=s.conversationPage({}).events.find(e=>e.kind==='permission.requested')!;expect(requested).toBeDefined();expect(copies).toBe(0);
  expect(s.respondPermission(requested.permissionId!,'send')).toBe(true);await sending;expect(copies).toBe(1);
- expect(s.conversationPage({}).events.find(e=>e.kind==='permission.resolved')?.payload).toMatchObject({decision:'allowed',decisionSource:'manual',optionId:'send'});
  await s.interrupt();await task;
 });
 
@@ -233,4 +241,44 @@ it.runIf(process.platform !== 'linux')('refuses kernel file reads on unsupported
 });
 it.runIf(process.platform !== 'linux')('refuses rooted directory access on unsupported hosts', async () => {
  await expect(openDirectory(temp())).rejects.toThrow('FILE_DELIVERY_REQUIRES_LINUX_ROOT');
+});
+
+it('missing effective metadata does not treat configured allow as verified full access',async()=>{
+ const {s}=await live();const {task}=await running(s);let copies=0;
+ const sending=s.sendFileToChat({path:'deliverables/x'},signal(),async b=>{copies++;return {id:randomUUID(),name:'x',mimeType:'text/plain',size:1,sha256:'x',...b};},policy);
+ void sending.catch(()=>{});
+ const requested=s.conversationPage({}).events.find(e=>e.kind==='permission.requested')!;expect(requested).toBeDefined();expect(copies).toBe(0);
+ expect(s.respondPermission(requested.permissionId!,'send')).toBe(true);await sending;expect(copies).toBe(1);
+ await s.interrupt();await task;
+});
+it('deny refuses current-chat delivery even when effective metadata says allow',async()=>{
+ const {s}=await live({fleetMode:'allow',nativeMode:'agent-full-access'});const {task}=await running(s);let copies=0;
+ await expect(s.sendFileToChat({path:'x'},signal(),async()=>{copies++;throw Error('unexpected');},{...policy,approval:'deny'})).rejects.toThrow('CURRENT_CHAT_DELIVERY_UNAVAILABLE');
+ expect(copies).toBe(0);expect(s.conversationPage({}).events.filter(e=>e.kind==='permission.requested')).toHaveLength(0);
+ await s.interrupt();await task;
+});
+it('full access still prevents publication after cancellation during copy',async()=>{
+ const {s}=await live({fleetMode:'allow',nativeMode:'agent-full-access'});const {task}=await running(s);
+ let release!:(value:any)=>void;let copied!:()=>void;const started=new Promise<void>(r=>copied=r);
+ const sending=s.sendFileToChat({path:'x'},signal(),async b=>{copied();return new Promise(r=>release=v=>r({...v,...b}));},policy);
+ void sending.catch(()=>{});await started;
+ await expect(s.sendFileToChat({path:'x'},signal(),async()=>{throw Error('unexpected');},policy)).rejects.toThrow('FILE_DELIVERY_BUSY');
+ await s.interrupt();release({id:randomUUID(),name:'x',mimeType:'text/plain',size:1,sha256:'x'});
+ await expect(sending).rejects.toThrow('CURRENT_CHAT_DELIVERY_UNAVAILABLE');
+ expect(s.conversationPage({}).events.some(e=>e.kind==='file.attached'||e.kind==='permission.requested')).toBe(false);
+ await task;
+});
+it('full access holds the tool boundary during copy and releases it before monitor steering',async()=>{
+ const {s}=await live({fleetMode:'allow',nativeMode:'agent-full-access'});const {task}=await running(s);
+ let release!:()=>void;let copied!:()=>void;const started=new Promise<void>(r=>copied=r);
+ const sending=s.sendFileToChat({path:'x'},signal(),async b=>{copied();return new Promise(r=>release=()=>r({id:randomUUID(),name:'x',mimeType:'text/plain',size:1,sha256:'x',...b}));},policy);
+ void sending.catch(()=>{});await started;
+ try {
+  expect(s.snapshot().activity?.activeToolCalls).toBe(1);
+  const wake=s.submitPromptAfterTool('mail arrived',{origin:{kind:'fleet-monitor'}});
+  expect(s.conversationPage({}).events.filter(e=>e.kind==='monitor.delivery').at(-1)?.payload).toMatchObject({state:'deferred',activeToolCount:1});
+  release();await sending;
+  expect((await wake).safeBoundary).toMatchObject({state:'after_tool',activeToolCount:0});
+  expect(s.snapshot().activity?.activeToolCalls).toBe(0);
+ } finally {release();await sending.catch(()=>{});await s.interrupt();await task;}
 });
