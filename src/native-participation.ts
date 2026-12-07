@@ -9,6 +9,7 @@ import { withFileLock } from './atomic-file.js';
 import { incarnationEnded, procIncarnationProbe, processIncarnation, type ProcessIncarnation } from './process-incarnation.js';
 import { agentsRoot, stateRoot, tmpRoot } from './paths.js';
 import { FleetError } from './application/errors.js';
+import { ROLE_NAME_RE } from './config.js';
 
 export type NativeHarness = 'claude' | 'codex';
 export type NativeWake = (wakeId: string) => Promise<boolean>;
@@ -132,6 +133,48 @@ export class NativeParticipation {
     return read<Authorization>(this.authorizationPath);
   }
 
+  private get coordinatorPath(): string {
+    return join(this.profileDirectory, 'coordinator.json');
+  }
+
+  /** The managed Fleet agent that native participants under this profile contact; undefined when none is configured. */
+  coordinator(): string | undefined {
+    const value = read<{ agent?: unknown }>(this.coordinatorPath)?.agent;
+    return typeof value === 'string' && ROLE_NAME_RE.test(value) ? value : undefined;
+  }
+
+  setCoordinator(agent: string | undefined): void {
+    if (agent === undefined) { rmSync(this.coordinatorPath, { force: true }); return; }
+    if (!ROLE_NAME_RE.test(agent)) throw new FleetError('invalid_request', 'invalid agent name');
+    mkdirSync(this.profileDirectory, { recursive: true, mode: 0o700 });
+    atomicPrivateWrite(this.coordinatorPath, { agent });
+  }
+
+  /**
+   * The participant a terminal session is, verified now: a joined, open registration under the current grant whose
+   * session is still bound to that same temporary identity under the authorized root. Managed sessions never qualify.
+   * There is no fallback: any mismatch refuses, so nothing can be attributed to another identity.
+   */
+  async verifiedSession(harness: NativeHarness, session: string): Promise<{ harness: NativeHarness; name: string; cid: string }> {
+    const refuse = (message: string): never => { throw new FleetError('forbidden', message); };
+    const grant = this.authorization();
+    if (!grant) refuse('native participation is not enabled for this Ours profile');
+    if (this.managed(session)) refuse('this is a Fleet-managed agent session; use its own Fleet tools');
+    const row = read<Session>(this.sessionPath(harness, session));
+    if (!row?.cid || row.closed || row.withdrawn || row.grant !== grant!.grant)
+      refuse('this terminal session is not a joined Fleet participant (it has not registered yet, or it left)');
+    const client = await this.connect(this.profile, session);
+    try {
+      const identity = await boundIdentity(client);
+      if (!identity || identity.cid !== row!.cid || !identity.temporary || identity.rootCid !== grant!.rootCid
+          || identity.name !== row!.name || this.authorization()?.grant !== grant!.grant)
+        refuse('this terminal session is no longer bound to its participant identity; nothing was done');
+    } finally {
+      await client.close();
+    }
+    return { harness, name: row!.name, cid: row!.cid!.toUpperCase() };
+  }
+
   async authorize(rootCid: string, codexSocket?: string): Promise<void> {
     mkdirSync(this.profileDirectory, { recursive: true, mode: 0o700 });
     await withFileLock(this.authorizationLock, () => {
@@ -150,6 +193,8 @@ export class NativeParticipation {
     const sessions = await withFileLock(this.authorizationLock, () => {
       const owned = this.sessions().filter(row => !row.withdrawn);
       rmSync(this.authorizationPath, { force: true });
+      // Revocation removes the whole local configuration; a later enable starts without a coordinator.
+      rmSync(this.coordinatorPath, { force: true });
       return owned;
     });
     const results = await Promise.allSettled(sessions

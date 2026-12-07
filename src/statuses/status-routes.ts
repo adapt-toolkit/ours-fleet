@@ -13,17 +13,20 @@ import { findDeliveredFile } from '../file-delivery/store.js';
 
 /** The managed runtime CID its supervisor recorded for the agent's bridge; undefined when the agent is gone. */
 
-export function deliveryPort(services: Pick<WebServices, 'repository' | 'session'>): AnswerDeliveryPort {
+export function deliveryPort(services: Pick<WebServices, 'repository' | 'session' | 'nativeParticipantCid'>): AnswerDeliveryPort {
   return {
     async identityCid(roleId) {
       const role = await services.repository.get(roleId);
-      const stateDir = role && services.repository.stateDir(role);
+      // A native terminal participant's author role is its unique participant name; a managed role always wins, and
+      // its different CID then refuses delivery rather than routing the answer to another identity.
+      if (!role) return services.nativeParticipantCid ? services.nativeParticipantCid(roleId) : undefined;
+      const stateDir = services.repository.stateDir(role);
       return stateDir ? sessionIdentityCid(stateDir) : undefined;
     },
     async submit(roleId, prompt) {
       const control = await services.session(roleId);
       if (!control.submitPromptV2) throw new FleetError('capability_unavailable', 'this agent session cannot receive answers');
-      // Never admit without the receiving supervisor's identity fence (managed sessions only).
+      // Never admit without the receiving session's identity fence (managed supervisors and native participants).
       if (!(await control.describe()).features.includes('identity_bound_prompts'))
         throw new FleetError('capability_unavailable', 'this agent session cannot verify its identity at admission');
       return control.submitPromptV2({ commandId: prompt.commandId, text: prompt.text, actorBrowserSession: prompt.actor,

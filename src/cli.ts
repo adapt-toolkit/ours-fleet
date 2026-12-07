@@ -86,6 +86,7 @@ import './harness/claude-code.js';   // registers the claude-code adapter
 import './harness/codex.js';         // registers the codex adapter
 import './harness/hermes.js';
 import { registerNativeParticipationCommands } from './native-participation-cli.js';
+import { NativeParticipation, nativeHostProfile } from './native-participation.js';
 import { registerLayoutCommands } from './rooms-tasks/layout-cli.js';
 import {
   MANAGED_CONFIGURATION_FLAG, assertPinnedConfiguration, enableManagedCli, managedCliReport,
@@ -513,10 +514,23 @@ program.command('peek <name> [lines]').description('pane snapshot without attach
     catch (e) { die(controlFailure(name, 'peek', e)); }
   });
 
+/**
+ * A managed agent's fixed-identity supervisor tools, or, for a connected native terminal participant with no managed
+ * agent of that name, the same Ours tools over the session's own bound attachment (as the web App does).
+ */
+async function oursToolsFor(agent: string): Promise<{ list(agent: string): Promise<unknown>; call(agent: string, request: { tool: string; arguments?: Record<string, unknown> }): Promise<{ result: unknown }> }> {
+  const managed = [false, true].some(temporary => existsSync(agentDir(agent, temporary)));
+  if (!managed) {
+    const registry = new NativeParticipation(await nativeHostProfile());
+    if (registry.list().some(row => row.name === agent))
+      return { list: name => registry.listOursTools(name), call: (name, request) => registry.callOursTool(name, request) };
+  }
+  return new SupervisorOursTools();
+}
 const oursToolsCommand = program.command('ours').description('invoke tools through a named agent supervisor and its fixed identity');
 oursToolsCommand.command('tools <agent>').description('list the same tools and schemas exposed to the agent MCP')
   .action(async (agent: string) => {
-    try { console.log(JSON.stringify(await new SupervisorOursTools().list(agent), null, 2)); }
+    try { console.log(JSON.stringify(await (await oursToolsFor(agent)).list(agent), null, 2)); }
     catch (error) { die(error); }
   });
 oursToolsCommand.command('call <agent> <tool>').description('call a supervisor MCP tool without prompting the agent')
@@ -528,9 +542,9 @@ oursToolsCommand.command('call <agent> <tool>').description('call a supervisor M
         try { args = JSON.parse(readFileSync(options.argsFile, 'utf8')); }
         catch { throw new Error('cannot read tool arguments: expected a readable JSON object file'); }
       }
-      const response = await new SupervisorOursTools().call(agent, { tool, arguments: args });
+      const response = await (await oursToolsFor(agent)).call(agent, { tool, arguments: args });
       console.log(JSON.stringify(response, null, 2));
-      if ('isError' in response.result && response.result.isError) throw new FleetCliExit(1, 'runtime', 'unknown');
+      if (response.result && typeof response.result === 'object' && 'isError' in response.result && response.result.isError) throw new FleetCliExit(1, 'runtime', 'unknown');
     } catch (error) {
       if (error instanceof FleetCliExit) throw error;
       die(error);

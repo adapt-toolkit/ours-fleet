@@ -14,6 +14,7 @@ import { attachOursClient } from '@ours.network/sdk/client';
 import { nativeClientFor } from '@ours.network/mcp/dist/native-session.js';
 import { NativeParticipation, wakePrompt } from '../dist/native-participation.js';
 import { claudeNativeHooks } from '../dist/native-participation-cli.js';
+import { listAllStatuses } from '../dist/statuses/status-store.js';
 import { listLoadedCodexThreads, inspectCodexThread, wakeCodexThread } from '../dist/native-codex-wake.js';
 import { nativeTerminalModel } from './fixtures/native-terminal-model.mjs';
 
@@ -157,7 +158,16 @@ try {
     await cli('disable');
     const work = join(root, 'work');
     mkdirSync(work, { mode: 0o700 });
-    model = nativeTerminalModel({ replyTo: human.info.cid });
+    // A managed coordinator as Fleet records it (supervisor descriptor + identity). The Human root's own Ours client
+    // stands in for that agent's endpoint so the round trip is observable; only its recorded CID is consulted.
+    const coordinatorDir = join(root, '.ours-fleet', 'agents', 'FleetCoordinator');
+    mkdirSync(join(coordinatorDir, '.ours-bridge'), { recursive: true });
+    writeFileSync(join(coordinatorDir, '.ours-bridge', 'descriptor.json'), JSON.stringify({ socket: '/unused', capability: 'unused',
+      generation: 1, role: 'FleetCoordinator', identity: human.info.name, cid: human.info.cid }));
+    writeFileSync(join(coordinatorDir, '.identity'), human.info.name);
+    const fleet = { trigger: 'fleet tools fixture', title: `Native status fixture ${host}`, coordinatorCid: human.info.cid,
+      message: `hello coordinator from native ${host}` };
+    model = nativeTerminalModel({ replyTo: human.info.cid, fleet });
     const modelUrl = `http://127.0.0.1:${await listen(model.server)}`;
     const socketDir = join(root, 'app-server-control');
     mkdirSync(socketDir, { mode: 0o700 });
@@ -179,10 +189,13 @@ try {
       const mcpConfig = join(root, 'claude-mcp.json');
       writeFileSync(mcpConfig, JSON.stringify({ mcpServers: {
         ours: { command: process.execPath, args: [mcp, 'proxy'] },
+        'ours-fleet': { command: process.execPath, args: [resolve('dist/cli.js'), 'participation', 'mcp'] },
       } }));
       await cli(...enable);
+      await cli('coordinator', 'FleetCoordinator');
       args = ['claude', '--model', 'claude-sonnet-4-6', '--mcp-config', mcpConfig,
-        '--allowedTools', 'mcp__ours__get_messages', 'mcp__ours__send_message'];
+        '--allowedTools', 'mcp__ours__get_messages', 'mcp__ours__send_message',
+        'mcp__ours-fleet__fleet_coordinator', 'mcp__ours-fleet__fleet_status_publish'];
     } else {
       writeFileSync(join(root, 'config.toml'), `model = "gpt-5.4"
 model_provider = "fixture"
@@ -197,12 +210,20 @@ args = [${JSON.stringify(mcp)}, "proxy"]
 [mcp_servers.ours.env]
 OURS_CONFIG = ${JSON.stringify(profileFile)}
 OURS_MCP_CONFIG = ${JSON.stringify(environment.OURS_MCP_CONFIG)}
+[mcp_servers.ours-fleet]
+command = ${JSON.stringify(process.execPath)}
+args = [${JSON.stringify(resolve('dist/cli.js'))}, "participation", "mcp"]
+[mcp_servers.ours-fleet.env]
+OURS_CONFIG = ${JSON.stringify(profileFile)}
+OURS_MCP_CONFIG = ${JSON.stringify(environment.OURS_MCP_CONFIG)}
+OURS_FLEET_HOME = ${JSON.stringify(root)}
 [projects.${JSON.stringify(work)}]
 trust_level = "trusted"
 `);
       server = child('codex', ['app-server', '--listen', 'unix://'], env, work);
       await until(() => existsSync(socket), 'Codex App Server did not expose a socket');
       await cli(...enable, '--codex');
+      await cli('coordinator', 'FleetCoordinator');
       codexDiscovery = child(process.execPath, [resolve('dist/cli.js'), 'participation', 'serve-codex'], env, work);
       args = ['codex'];
     }
@@ -270,6 +291,41 @@ trust_level = "trusted"
     await until(() => model.cancelled.some(raw => raw.includes('operator interrupt fixture')),
       'original terminal did not interrupt the operator turn while registered');
     model.release();
+
+    // Fleet tools from the same native conversation: discover the configured coordinator, publish a status as this
+    // participant, message the coordinator by CID, and consume its reply after the wake.
+    if (originalThread) await until(async () => await inspectCodexThread(socket, originalThread) === 'idle', 'Codex interrupt did not settle');
+    await sleep(1000);
+    const fleetCalls = model.calls.length;
+    terminal.stdin.write(fleet.trigger);
+    await sleep(150);
+    terminal.stdin.write('\r');
+    const approve = async step => {
+      await until(() => model.fleetSteps.length >= step, `${host} did not request Fleet step ${step}`, 30_000);
+      if (host === 'codex') { await sleep(1500); terminal.stdin.write('\r'); }
+    };
+    for (const step of [1, 2, 3]) await approve(step);
+    assert(model.fleetSteps.slice(0, 3).every(step => step.located), `${host} did not expose ${JSON.stringify(model.fleetSteps)}`);
+    const published = await until(() => listAllStatuses().find(status => status.title === fleet.title),
+      `${host} status was not published`, 30_000);
+    assert.equal(published.author.identity_cid, joined.cid.toUpperCase(), 'status must be attributed to the participant itself');
+    assert.equal(published.author.role, joined.name);
+    assert.notEqual(published.author.identity_cid, human.info.cid.toUpperCase(), 'never the coordinator');
+    assert(model.calls.slice(fleetCalls).some(raw => raw.includes(human.info.cid) && raw.includes('FleetCoordinator')),
+      `${host} model did not receive the coordinator from fleet_coordinator`);
+    const received = await until(async () => {
+      const messages = (await peer.getMessages()).messages ?? [];
+      return messages.find(message => String(message.text ?? message.body).includes(fleet.message));
+    }, `${host} message did not reach the coordinator`, 30_000);
+    assert.equal(received.from.id.toUpperCase(), joined.cid.toUpperCase(), 'coordinator must see the participant as sender');
+    if (originalThread) await until(async () => await inspectCodexThread(socket, originalThread) === 'idle', 'Codex Fleet turn did not finish');
+    await sleep(1000);
+    await peer.sendMessage({ contact: joined.cid, text: `coordinator reply fixture ${host}` });
+    await approve(4);
+    await until(() => model.calls.some(raw => raw.includes(`coordinator reply fixture ${host}`)),
+      `${host} did not read the coordinator reply through its own Ours MCP`, 30_000);
+    console.log('PASS', host, 'own-identity status, configured coordinator discovery and authenticated send/reply round trip');
+
     await cli('disable');
     assert.equal(registry.list().length, 0);
     assert.equal(terminal.exitCode, null, 'revoking broke the original terminal');
@@ -293,6 +349,12 @@ trust_level = "trusted"
 
   }
 } catch (error) {
+  if (model?.fleetSteps) console.error('Fleet steps:', JSON.stringify(model.fleetSteps));
+  if (process.env.FLEET_FIXTURE_DUMP && model) writeFileSync(process.env.FLEET_FIXTURE_DUMP, JSON.stringify(model.calls));
+  if (host === 'claude' && model?.calls.at(-1)) {
+    const { tools = [] } = JSON.parse(model.calls.at(-1));
+    console.error('Claude fixture tool names:', tools.map(tool => tool.name).filter(name => /mcp__/.test(name)).join(', '));
+  }
   if (host === 'codex' && model?.calls[0]) {
     const { tools = [] } = JSON.parse(model.calls[0]);
     console.error('Codex fixture tool names:', tools.map(tool => tool.name ?? tool.type).join(', '));

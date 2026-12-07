@@ -6,6 +6,9 @@ import { homedir } from 'node:os';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { Command, InvalidArgumentError } from 'commander';
 import { inspectCodexThread, listLoadedCodexThreads, validateCodexSocket, verifyCodexBinding, wakeCodexThread } from './native-codex-wake.js';
+import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js';
+import { managedAgentContact } from './application/agent-contact.js';
+import { createNativeFleetMcpServer } from './native-participation-mcp.js';
 import { NativeParticipation, launchedByFleet, nativeHostProfile, wakePrompt, type NativeHarness } from './native-participation.js';
 
 function harness(value: string): NativeHarness {
@@ -216,6 +219,39 @@ export function registerNativeParticipationCommands(program: Command): void {
       }
     }finally{watcher.close();}
   });
+  participation.command('coordinator')
+    .description('Show, set or clear the managed Fleet agent that terminal sessions contact')
+    .argument('[agent]', 'managed agent ID, e.g. FleetCoordinator')
+    .option('--clear', 'remove the configured coordinator')
+    .action(async (agent: string | undefined, { clear }: { clear?: boolean }) => {
+      const registry = await store();
+      if (clear && agent) throw new Error('Choose an agent or --clear, not both.');
+      if (clear) { registry.setCoordinator(undefined); return; }
+      if (!agent) {
+        const current = registry.coordinator();
+        if (!current) { console.log('No coordinator is configured for terminal sessions.'); return; }
+        const contact = managedAgentContact(current);
+        console.log(`${contact.agent}\t${contact.name}\t${contact.cid}`);
+        return;
+      }
+      if (!registry.authorization()) throw new Error('Enable participation first.');
+      const contact = managedAgentContact(agent);
+      registry.setCoordinator(agent);
+      console.log(`${contact.agent}\t${contact.name}\t${contact.cid}`);
+    });
+  participation.command('mcp')
+    .description('Serve the Fleet MCP tools for a native terminal session (stdio; started by Claude Code or Codex)')
+    .action(async () => {
+      const server = createNativeFleetMcpServer(await store());
+      await server.connect(new StdioServerTransport());
+    });
+  participation.command('mcp-config').description('Print the MCP server registration for native terminal sessions')
+    .argument('<harness>', 'claude or codex', harness)
+    .action((host: NativeHarness) => {
+      const command = process.execPath, entry = realpathSync(resolve(process.argv[1]));
+      if (host === 'claude') console.log(JSON.stringify({ mcpServers: { 'ours-fleet': { type: 'stdio', command, args: [entry, 'participation', 'mcp'] } } }, null, 2));
+      else console.log(`[mcp_servers.ours-fleet]\ncommand = ${JSON.stringify(command)}\nargs = ${JSON.stringify([entry, 'participation', 'mcp'])}`);
+    });
   participation.command('serve-codex')
     .description('Discover native conversations on the authorized local Codex App Server and wake them on mail')
     .action(async () => serveCodex(await store()));

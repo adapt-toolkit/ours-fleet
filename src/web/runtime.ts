@@ -261,6 +261,10 @@ export async function startWebConsole(options: StartWebOptions): Promise<Running
         return supervisorTools.call(roleId, request);
       },
     } as Pick<SupervisorOursTools, 'list' | 'call'>,
+    async nativeParticipantCid(name: string) {
+      await native.initialize();
+      return native.list().find(row => row.name === name)?.cid;
+    },
     async session(roleId) {
       const role = await repository.get(roleId);
       if (!role) { await native.initialize(); const participant = await native.session(roleId); if (participant) return participant; }
