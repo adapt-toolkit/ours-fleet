@@ -101,7 +101,7 @@ export interface RunnerDeps {
   createControlServer(
     stateDir: string, session: AgentSession, log: (line: string) => void,
   ): Pick<RoleControlServer,
-    'start' | 'close' | 'setFleetSpawner' | 'setFleetAuditor' | 'setOwnerChannel' | 'setConfigReloader' | 'setLoopManager'> & Partial<Pick<RoleControlServer, 'setLayoutControl' | 'setCorrespondence'>>;
+    'start' | 'close' | 'setFleetSpawner' | 'setFleetAuditor' | 'setOwnerChannel' | 'setConfigReloader' | 'setLoopManager'> & Partial<Pick<RoleControlServer, 'setLayoutControl' | 'setCorrespondence' | 'setFileReferenceReader'>>;
   /** Construct scheduled-loop execution (injectable for fail-closed startup tests). */
   createLoopManager(
     ...args: ConstructorParameters<typeof ScheduledLoopManager>
@@ -950,6 +950,7 @@ export async function runOnce(
         ...(configPath ? { configPath } : {}),
       });
       control = deps.createControlServer(dir, arbiter, deps.log);
+      if (managedService.readFileReference) control.setFileReferenceReader?.(managedService.readFileReference);
       control.setCorrespondence?.({contacts:()=>managedService.runtime.readContacts(),history:query=>managedService.runtime.readHistory(query)});
       control.setFleetAuditor(ownerChannel ? {
         begin: (requestId, argv) => ownerChannel!.beginFleetCommandAudit!(requestId, argv),

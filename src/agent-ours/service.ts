@@ -1,3 +1,4 @@
+import type { FileReferenceHandler } from '../file-delivery/reference.js';
 import type { AgentSession } from '../session/types.js';
 import type { ReminderToolBackend } from '../reminders/tools.js';
 import { chatFilePath } from '../file-delivery/reader.js';
@@ -27,6 +28,7 @@ export const privateRuntimeRoot = () => join(stateRoot(), 'private-ours');
 export interface ManagedAgentService {
   runtime: AgentOursRuntime;
   descriptor: string;
+  readFileReference?: FileReferenceHandler;
   privatePaths: string[];
   setFileDelivery?(sender: AgentSession['sendFileToChat']): void;
   /** Bind (or unbind) this agent's self-reminders behind its own MCP tools. */
@@ -323,6 +325,7 @@ export async function prepareManagedAgent(
       client,
       identities,
       remoteDaemonFiles: true,
+      privateState: [privateRuntimeRoot(), join(stateRoot(), 'private-file-delivery'), profile.configPath, profile.credentialPath],
       reminders: () => reminders,
       task: () => taskToolBinding(role, stateDir, runtime.snapshot.cid),
       status: () => statusToolBinding(role, stateDir, runtime.snapshot.cid),
@@ -337,6 +340,7 @@ export async function prepareManagedAgent(
     return {
       runtime,
       descriptor,
+      readFileReference: endpoint.readFileReference,
       privatePaths: [root, profile.configPath, profile.credentialPath, join(stateRoot(), 'private-file-delivery')],
       setFileDelivery: sender => { fileSender = sender; },
       setReminders: backend => { reminders = backend; },

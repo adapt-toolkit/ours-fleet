@@ -1,3 +1,5 @@
+import type { FileReferenceRequest, FileReferenceBytes } from '../file-delivery/reference.js';
+import { MAX_FILE_BYTES } from '../file-delivery/reader.js';
 import type { ConversationRoleObservation, ConversationRoleState, ObserveConversationRole } from './conversation-role-observer.js';
 import {readFile} from 'node:fs/promises';
 import {join} from 'node:path';
@@ -56,6 +58,7 @@ export interface InterruptReceipt {
 }
 
 export interface RoleSessionControl {
+  readFileReference?(request: FileReferenceRequest, signal?: AbortSignal): Promise<FileReferenceBytes>;
   /** Standalone owner for role-only observation; dispose with that connection. */
   observeRole?: ObserveConversationRole;
   agentContacts?():Promise<unknown>;
@@ -99,6 +102,30 @@ export class RoleSessionControlAdapter implements RoleSessionControl {
     private readonly openFollow: typeof followConversation = followConversation,
     readonly observeRole?: ObserveConversationRole,
   ) {}
+
+  async readFileReference(request: FileReferenceRequest, signal?: AbortSignal): Promise<FileReferenceBytes> {
+    signal?.throwIfAborted();
+    if (!(await this.describe()).features.includes('file_references_v1'))
+      throw new FleetError('capability_unavailable', 'File preview is unavailable on this host.');
+    signal?.throwIfAborted();
+    const response = await this.request(this.stateDir, {command: 'file_read', fileReference: request}, 30_000, signal);
+    if (!response.ok) {
+      const message = response.error ?? 'File could not be read.';
+      if (message.includes('STALE_FILE_REFERENCE')) throw new FleetError('stale_state', 'The agent session changed. Open the file from its current conversation.');
+      if (/FILE_BRIDGE_UNAVAILABLE|FILE_SESSION_UNAVAILABLE|CHAT_FILE_REQUIRES_LINUX/.test(message)) throw new FleetError('capability_unavailable', 'File preview is unavailable on this host.');
+      if (/FILE_READ_BUSY/.test(message)) throw new FleetError('conflict', 'Another file is being read. Try again.');
+      if (/CHAT_FILE_NOT_FOUND/.test(message)) throw new FleetError('resource_not_found', 'This file is no longer available.');
+      if (/PRIVATE_STATE_CANNOT_BE_SENT|CHAT_FILE_NOT_READABLE/.test(message)) throw new FleetError('forbidden', 'This file is unavailable.');
+      if (/FILE_EXCEEDS_READ_LIMIT|FILE_EXCEEDS_20_MIB/.test(message)) throw new FleetError('invalid_request', 'This file is too large to preview. Download it instead.');
+      throw new FleetError('backend_failure', 'File could not be read.');
+    }
+    const result = response.result as FileReferenceBytes;
+    if (!result || typeof result.name !== 'string' || typeof result.mime !== 'string'
+        || !Number.isSafeInteger(result.size) || result.size < 0 || result.size > MAX_FILE_BYTES
+        || typeof result.data !== 'string' || result.data.length > Math.ceil(MAX_FILE_BYTES / 3) * 4)
+      throw new FleetError('backend_failure', 'Invalid file response.');
+    return result;
+  }
 
   async agentContacts():Promise<unknown> {await this.requireCorrespondence();return this.call('agent_contacts');}
   async agentHistory(request:AgentHistoryQuery):Promise<unknown> {await this.requireCorrespondence();return this.call('agent_history',{agentHistory:request});}

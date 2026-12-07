@@ -296,6 +296,8 @@ export interface ConversationEventV1 {
   /** Changes on every runner restart; pending IDs from prior generations are stale. */
   sessionGeneration: string;
   acpSessionId?: string;
+  /** Original native thread at emission; never filled from a later current snapshot. */
+  sourceSessionId?: string;
   kind: ConversationEventKind;
   /** Fleet admission ID. */
   promptId?: string;

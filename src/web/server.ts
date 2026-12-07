@@ -1,3 +1,4 @@
+import { registerFileReferenceRoutes } from './file-references.js';
 import { RuntimeActivity } from './runtime-activity.js';
 import { FleetResourceViews, ResourceBindingError, canonicalResourceDescriptor, type ResourceDescriptor } from './resource-views.js';
 import { publishFleetResourceCommit } from '../application/resource-observer.js';
@@ -186,6 +187,7 @@ export async function buildWebServer(
   });
 
   registerConversationStream(app, services, auth);
+  registerFileReferenceRoutes(app, services, auth);
   registerStatusAnswerRoutes(app, services, auth, digestKey);
 
   app.post('/api/v1/auth/exchange', async (request, reply) => {

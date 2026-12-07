@@ -1,3 +1,4 @@
+import { readFileReference, type FileReferenceHandler } from '../file-delivery/reference.js';
 import * as managedMcp from '@ours.network/mcp/server';
 import type { FileDeliveryInput, DeliveredFile } from '../file-delivery/types.js';
 import type { ToolRequestExtra } from '@ours.network/mcp/dist/types/mcp/tool.js';
@@ -24,6 +25,7 @@ export interface EndpointOptions {
   client: OursClient;
   identities: ApplicationIdentityStore;
   remoteDaemonFiles: boolean;
+  privateState?: readonly string[];
   currentChatFile?: (input: FileDeliveryInput, extra: ToolRequestExtra, files: FileCallbacks) => Promise<DeliveredFile>;
   /** Fleet self-reminders, bound later by the runner; tools refuse until then. */
   reminders?: () => ReminderToolBackend | undefined;
@@ -100,11 +102,13 @@ export async function listenOnBridgeSocket(
 
 export async function startMcpEndpoint(
   options: EndpointOptions,
-): Promise<{ close(): Promise<void> }> {
+): Promise<{ close(): Promise<void>; readFileReference: FileReferenceHandler }> {
   // Every managed Agent offers current-chat delivery, so a package without the contract is a broken install, not a quiet downgrade.
   if (options.currentChatFile && (managedMcp as typeof managedMcp & { MANAGED_FILE_DELIVERY_VERSION?: number }).MANAGED_FILE_DELIVERY_VERSION !== 1)
     throw Error('INCOMPATIBLE_MANAGED_FILE_DELIVERY: installed @ours.network/mcp lacks MANAGED_FILE_DELIVERY_VERSION 1; reinstall Fleet with its pinned @ours.network/mcp');
   const sockets = new Set<Wire>();
+  const readers = new Map<Wire, FileCallbacks>();
+  let ownerReadBusy = false;
   const server: Server = createServer((socket) => {
     if (sockets.size >= 4) {
       socket.destroy();
@@ -159,6 +163,7 @@ export async function startMcpEndpoint(
     wire.onClose = () => {
       clearTimeout(deadline);
       sockets.delete(wire);
+      readers.delete(wire);
       files.close();
       transport.onclose?.();
     };
@@ -178,7 +183,7 @@ export async function startMcpEndpoint(
         clearTimeout(deadline);
         void mcp
           .connect(transport)
-          .then(() => wire.send({ kind: 'ready' }))
+          .then(async () => { await wire.send({ kind: 'ready' }); if (!wire.socket.destroyed) readers.set(wire, files); })
           .catch(() => wire.close());
         return;
       }
@@ -198,6 +203,23 @@ export async function startMcpEndpoint(
   await listenOnBridgeSocket(server, options.socket);
   await chmod(options.socket, 0o600);
   return {
+    readFileReference: async (request, signal, checkCurrent) => {
+      signal.throwIfAborted();
+      if (ownerReadBusy) throw Error('FILE_READ_BUSY');
+      // Every entry passed this endpoint's role/runtime capability and generation handshake.
+      // Use the newest live connection once; never retry against another filesystem context.
+      const files = [...readers.values()].at(-1);
+      if (!files) throw Error('FILE_BRIDGE_UNAVAILABLE');
+      ownerReadBusy = true;
+      let release: (() => void) | undefined;
+      try {
+        release = await options.runtime.admit();
+        return await readFileReference(request, {
+          read: (path, ownerSignal) => files.readReference(path, ownerSignal),
+          checkCurrent, privateState: options.privateState ?? [],
+        }, signal);
+      } finally { release?.(); ownerReadBusy = false; }
+    },
     close: async () => {
       for (const socket of sockets) socket.close();
       await new Promise<void>((resolve, reject) =>
