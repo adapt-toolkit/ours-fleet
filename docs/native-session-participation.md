@@ -89,6 +89,8 @@ failure, never a fallback to intercepting terminal input.
 
 ## Fleet tools: statuses and the coordinator
 
+Native sessions publish App/Fleet statuses only when the user asks for them or explicitly requests status updates. Keep ordinary progress, answers and decisions in the native conversation: the user may not watch the App. Confirm a requested publish and its returned status ID in that conversation. Managed Fleet roles retain their configured reporting policy.
+
 A joined terminal session also gets Fleet's own tools from a second MCP server,
 `ours-fleet participation mcp`:
 
