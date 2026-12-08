@@ -96,8 +96,12 @@ async function watch($) {
   }
 }
 
+// A session the Claude desktop app runs. Claude sets CLAUDECODE=1 for the commands it runs, so a one-shot `claude -p`
+// started from inside a desktop session inherits the desktop entrypoint but also CLAUDECODE, and is excluded.
 async function desktop($) {
-  try { return (await $.env.get('CLAUDE_CODE_ENTRYPOINT')) === 'claude-desktop'; } catch { return false; }
+  try {
+    return (await $.env.get('CLAUDE_CODE_ENTRYPOINT')) === 'claude-desktop' && !(await $.env.get('CLAUDECODE'));
+  } catch { return false; }
 }
 
 export function register(on) {

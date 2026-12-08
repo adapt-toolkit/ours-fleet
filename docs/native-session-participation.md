@@ -247,7 +247,8 @@ Node and entry from the installed `participation hook` command, not with
 Then start ordinary `claude`, without launch flags. Claude desktop app sessions also take App input. The plugin
 starts its watcher in the terminal REPL and in sessions whose `CLAUDE_CODE_ENTRYPOINT` is `claude-desktop`. Those
 are long-lived stream-json sessions that report themselves as non-interactive. Other non-interactive runs (`-p`, the
-SDK) get no watcher and refuse App input. Input reaches a desktop session only while the desktop app keeps its
+SDK) get no watcher and refuse App input. That includes a `claude -p` started from a desktop session's own commands:
+it inherits the desktop entrypoint but also `CLAUDECODE=1`. Input reaches a desktop session only while the desktop app keeps its
 Claude process running.
 The App links a participant's statuses, its session badge and Ask agent to the participant by the participant's
 CID, which Fleet reports as the session's `identityCid`. Existing Claude sessions
