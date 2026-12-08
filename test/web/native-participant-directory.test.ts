@@ -13,6 +13,8 @@ it('lists a connected native participant without granting managed session contro
   expect(listed).toHaveLength(1);
   expect(listed[0].role).toMatchObject({ id: 'fleet-codex-test', lifetime: 'temporary', nativeParticipation: { harness: 'codex', cid: 'a'.repeat(64) } });
   expect(listed[0].status.session.activity.state).toBe('unobservable');
+  // The App ties the session badge, its feed and Ask agent to an agent by status.identityCid.
+  expect(listed[0].status.identityCid).toBe('a'.repeat(64));
   expect(listed[0].capabilities.lifecycle).toEqual({start:false,stop:false,restartResume:false,restartFresh:false,remove:false});
   expect(listed[0].capabilities.permissions.respond).toBe(false);
   expect((await query.detail('fleet-codex-test')).role.id).toBe('fleet-codex-test');
@@ -52,6 +54,7 @@ it('publishes native enrollment and retirement through the same REST and live ro
     expect(received).toContain('nativeParticipation');
     const listed = await fetch(address+'/api/v1/roles?includeTemporary=true').then(r=>r.json()) as any;
     expect(listed.roles[0].role.nativeParticipation.cid).toBe('a'.repeat(64));
+    expect(listed.roles[0].status.identityCid).toBe('a'.repeat(64));
     participants = []; received = ''; events.publish('role.changed',{});
     await until('"roles":[]');
     expect(received).toContain('"kind":"snapshot"');

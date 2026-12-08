@@ -96,10 +96,23 @@ async function watch($) {
   }
 }
 
+// A session the Claude desktop app runs. Claude sets CLAUDECODE=1 and CLAUDE_CODE_CHILD_SESSION=1 for the commands it
+// runs, so a one-shot `claude -p` started from inside a desktop session inherits the desktop entrypoint but also these
+// markers, and is excluded.
+async function desktop($) {
+  try {
+    return (await $.env.get('CLAUDE_CODE_ENTRYPOINT')) === 'claude-desktop'
+      && !(await $.env.get('CLAUDECODE')) && !(await $.env.get('CLAUDE_CODE_CHILD_SESSION'));
+  } catch { return false; }
+}
+
 export function register(on) {
   on('session.start', async ($, e, next) => {
     const started = await next(e);
-    if (e.isInteractive) {
+    // The Claude desktop app drives a long-lived stream-json session that reports isInteractive false, yet accepts
+    // queued turns like the terminal REPL. Other non-interactive runs (-p, SDK) get no watcher. The watcher exits
+    // with its Claude process, so the App sees the session as unreachable once the process is gone.
+    if (e.isInteractive || await desktop($)) {
       void pulse($);
       void watch($).catch(error => failed($, `the Fleet watcher stopped (${error?.message ?? error})`));
     }

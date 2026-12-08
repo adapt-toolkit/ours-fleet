@@ -201,12 +201,16 @@ After building, run these against installed native CLIs and Python 3:
 node test/native-participation.integration.mjs
 node test/native-participation.integration.mjs claude
 node test/native-participation.integration.mjs codex
+node test/native-desktop.integration.mjs
 ```
 
 The tests use isolated local credentials, a real Ours daemon, real native
 terminals and a scripted local model. They exercise registration before first
 input, wake in the same conversation, waiting during a human turn and
-withdrawal. They need permission to bind localhost and Unix sockets.
+withdrawal. `native-desktop.integration.mjs` runs `claude` the way the desktop app does (stream-json, entrypoint
+`claude-desktop`) with the bundled plugin. It checks that the watcher starts and that App input through Fleet's
+identity-fenced path runs as a turn in that session after it has been idle. It also checks that runs nested in a
+Claude session get no watcher. They need permission to bind localhost and Unix sockets.
 
 ## Shared Human conversation without a PWA update
 
@@ -244,7 +248,17 @@ and end, appended messages and queued input. It starts Fleet with the absolute
 Node and entry from the installed `participation hook` command, not with
 `ours-fleet` from `PATH`, which can resolve a Node release Fleet refuses.
 
-Then start ordinary `claude`, without launch flags. Existing Claude sessions
+Then start ordinary `claude`, without launch flags. Claude desktop app sessions also take App input. The plugin
+starts its watcher in the terminal REPL, and in sessions whose `CLAUDE_CODE_ENTRYPOINT` is `claude-desktop` that carry
+neither `CLAUDECODE` nor `CLAUDE_CODE_CHILD_SESSION`. Desktop sessions are long-lived stream-json sessions that report
+themselves as non-interactive. Other non-interactive runs (`-p`, the SDK) get no watcher. That includes a `claude -p`
+started from a desktop session's own commands, which inherits the desktop entrypoint but also those two markers.
+Without a watcher, Fleet refuses App input once the session's last state exchange is more than 15 seconds old. Within
+those 15 seconds it can still accept input, which then waits for the session's next turn event to claim it, or
+indefinitely if none comes. Input reaches a desktop session promptly only while the desktop app keeps its Claude
+process running; a resumed process starts a new watcher.
+The App links a participant's statuses, its session badge and Ask agent to the participant by the participant's
+CID, which Fleet reports as the session's `identityCid`. Existing Claude sessions
 must reload the plugin or be restarted/resumed; the old mail-wake hook alone
 cannot provide shared Human input. The plugin submits through `prompt.submit`,
 keeps its native plugin provenance, and preserves Claude's permission and Stop
