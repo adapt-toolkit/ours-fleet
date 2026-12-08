@@ -201,12 +201,16 @@ After building, run these against installed native CLIs and Python 3:
 node test/native-participation.integration.mjs
 node test/native-participation.integration.mjs claude
 node test/native-participation.integration.mjs codex
+node test/native-desktop.integration.mjs
 ```
 
 The tests use isolated local credentials, a real Ours daemon, real native
 terminals and a scripted local model. They exercise registration before first
 input, wake in the same conversation, waiting during a human turn and
-withdrawal. They need permission to bind localhost and Unix sockets.
+withdrawal. `native-desktop.integration.mjs` runs `claude` the way the desktop app does (stream-json, entrypoint
+`claude-desktop`) with the bundled plugin. It checks that the watcher starts and that App input through Fleet's
+identity-fenced path runs as a turn in that session after it has been idle. It also checks that runs nested in a
+Claude session get no watcher. They need permission to bind localhost and Unix sockets.
 
 ## Shared Human conversation without a PWA update
 
