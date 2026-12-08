@@ -11,10 +11,12 @@ const UUID = /^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
 export const NATIVE_FLEET_INSTRUCTIONS = [
   'This terminal session can take part in Ours Fleet as its own temporary Ours identity (a native participant).',
   'Its Fleet tools act only as that identity, resolved from this session by the host; there is no way to act as another agent.',
-  'For anything that needs the Owner\'s attention or decision, publish a status with fleet_status_publish (update, alert or',
-  'question) instead of asking in plain text; an answer to a question arrives in this conversation as a new prompt and is',
-  'also readable with fleet_status_get. To reach the Fleet coordinator, call fleet_coordinator for its CID, then send with',
-  'your existing Ours MCP send_message to that CID; its reply arrives in your Ours inbox and wakes this session. Never use',
+  'Publish a Fleet status only when the user asks for an App/Fleet status or explicitly requests status updates.',
+  'Keep ordinary progress, answers and decisions in this native conversation; do not proactively replace chat with statuses',
+  'or assume the user watches the App. Use fleet_status_publish (update, alert or question) and confirm its returned ID here.',
+  'An answer to a question can arrive in this connected conversation and is readable with fleet_status_get.',
+  'To reach the Fleet coordinator, call fleet_coordinator for its CID, then use your Ours MCP send_message; replies arrive',
+  'in your Ours inbox. Never use',
   'another agent\'s endpoint (for example `ours-fleet ours call <agent>`) to publish or send on your behalf.',
 ].join(' ');
 
@@ -61,7 +63,7 @@ export function createNativeFleetMcpServer(registry: NativeParticipation, env: N
         return work();
       }).catch(error => { if (error instanceof StatusError) throw error; return asStatusError(error); }),
     };
-  }, async () => () => {});
+  }, async () => () => {}, { native: true });
 
   server.registerTool('fleet_coordinator', {
     description: 'Find the Fleet coordinator configured for terminal sessions on this host: its agent name and Ours CID, plus '

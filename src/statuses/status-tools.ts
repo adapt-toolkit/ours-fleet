@@ -58,7 +58,7 @@ const publicStatus = (status: StatusRecord) => {
  * Status tools on the agent's own managed MCP endpoint. Every agent can publish, with or without a mission; the
  * author is the agent's identity and the mission comes only from its supervisor's task binding.
  */
-export function registerStatusTools(server: McpServer, binding: StatusBindingResolver, admit: () => Promise<() => void>): void {
+export function registerStatusTools(server: McpServer, binding: StatusBindingResolver, admit: () => Promise<() => void>, options: { native?: boolean } = {}): void {
   /** `storeFailure` describes what an unexpected store error may have left behind for this operation. */
   const run = async (extra: StatusToolExtra, operation: (bound: StatusToolBinding) => unknown, storeFailure: string) => {
     let release: () => void;
@@ -85,7 +85,12 @@ export function registerStatusTools(server: McpServer, binding: StatusBindingRes
   const refused = z.unknown().optional().describe('Not accepted: the author and mission come from your launch binding. Setting it fails.');
 
   server.registerTool('fleet_status_publish', {
-    description: 'Publish ONE self-contained status to the Owner\'s feed and devices: an "update" (progress worth knowing), an "alert" '
+    description: options.native
+      ? 'Publish an update, alert or question card to the Owner App feed only when the user asks for a Fleet/App status or explicitly requests status updates. '
+        + 'Keep ordinary progress, answers and decisions in this native conversation; do not proactively replace chat with statuses or assume the App is watched. '
+        + 'Uses this session own verified identity; no author/task overrides or attachments. Questions need interaction; read answers with fleet_status_get. '
+        + 'Confirm the returned status ID in conversation. Repeating identical content with the same request_key returns the original card.'
+      : 'Publish ONE self-contained status to the Owner\'s feed and devices: an "update" (progress worth knowing), an "alert" '
       + '(blocked or failed, needs attention) or a "question" (you need the Owner\'s input). Works with or without a mission. '
       + 'Use it by default for anything that needs the Owner\'s attention or decision (including choosing a template, team or '
       + 'preset), instead of asking in plain text. Every status is pushed to the Owner, so do not post routine chatter. A question waits for the Owner\'s answer, which is '

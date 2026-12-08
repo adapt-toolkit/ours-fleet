@@ -87,6 +87,10 @@ describe('native participant Fleet MCP', () => {
     try {
       expect((await mcp.client.listTools()).tools.map(t => t.name).sort()).toEqual([...STATUS_TOOL_NAMES, 'fleet_coordinator'].sort());
       expect(mcp.client.getInstructions()).toBe(NATIVE_FLEET_INSTRUCTIONS);
+      const publish = (await mcp.client.listTools()).tools.find(t => t.name === 'fleet_status_publish')!;
+      expect(publish.description).toContain('only when the user asks');
+      expect(publish.description).not.toContain('Use it by default');
+      expect(NATIVE_FLEET_INSTRUCTIONS).toContain('only when the user asks');
       for (const tool of ['fleet_status_publish', 'fleet_coordinator', 'send_message']) expect(NATIVE_FLEET_INSTRUCTIONS).toContain(tool);
       expect(NATIVE_FLEET_INSTRUCTIONS).toMatch(/Never use\s+another agent's endpoint/);
     } finally { await mcp.close(); }
