@@ -76,9 +76,12 @@ let peer, model;
 const sessions = [];
 let diagnostics = '';
 // One `claude` the way the desktop app runs it: stream-json in and out, kept open between turns.
-function desktopSession(env, cwd) {
-  const proc = spawn('claude', ['-p', '--input-format', 'stream-json', '--output-format', 'stream-json', '--verbose',
-    '--model', 'claude-sonnet-4-6', '--plugin-dir', resolve('contrib/claude-native')], { env, cwd, stdio: ['pipe', 'pipe', 'pipe'] });
+function desktopSession(env, cwd, extra = []) {
+  // CLAUDE_DESKTOP_BIN selects the desktop app's own Claude build; DESKTOP_ARGV=exact drops -p, as the app launches it.
+  const print = process.env.DESKTOP_ARGV === 'exact' ? [] : ['-p'];
+  const proc = spawn(process.env.CLAUDE_DESKTOP_BIN || 'claude', [...print, '--input-format', 'stream-json', '--output-format', 'stream-json',
+    '--replay-user-messages', '--verbose', '--model', 'claude-sonnet-4-6', '--plugin-dir', resolve('contrib/claude-native'), ...extra],
+  { env, cwd, stdio: ['pipe', 'pipe', 'pipe'] });
   for (const stream of [proc.stdout, proc.stderr]) stream.on('data', chunk => { diagnostics = (diagnostics + chunk).slice(-24000); });
   proc.say = text => proc.stdin.write(JSON.stringify({ type: 'user', message: { role: 'user', content: [{ type: 'text', text }] } }) + '\n');
   sessions.push(proc);
@@ -133,20 +136,50 @@ try {
   await until(() => alive(nativeId), 'the plugin started no Fleet watcher in the desktop session (no alive.json)', 30_000);
   console.log('PASS desktop-style session joined and runs the Fleet watcher');
 
-  // 2. App input through Fleet's own conversation path, after the session's state exchange went stale (>15 s): only a
-  //    live watcher keeps it admissible, and it must start a turn in this same conversation.
-  await sleep(17_000);
+  // 2. App input through Fleet's own conversation path while the session's state exchange is stale (>15 s): only the
+  //    live watcher keeps it admissible. It must run as a turn in this same conversation, and Fleet's projection must
+  //    show the correlated user message and the turn's completion.
+  const bridgeFile = (id, name) => JSON.parse(readFileSync(join(registry.claudeBridge(id).directory, name), 'utf8'));
   const conversations = new NativeConversations();
   await conversations.initialize();
-  const conversation = await conversations.session(joined.name);
-  assert(conversation, 'Fleet does not see the desktop participant');
-  await conversation.submitPromptV2({ commandId: randomUUID(), text: 'app input to the desktop session fixture',
-    actorBrowserSession: 'fixture-browser', source: 'owner_admin_console', expectedIdentityCid: joined.cid });
-  await until(() => model.calls.some(raw => raw.includes('app input to the desktop session fixture')),
-    'App input did not reach the desktop session as a turn', 60_000);
-  const transcript = (await conversation.read?.())?.messages ?? [];
-  console.log('PASS App input admitted with the identity fence after 17 s idle and run as a turn in the same desktop session',
-    transcript.length ? `(${transcript.length} projected messages)` : '');
+  async function deliver(id, row, text) {
+    await until(() => { const state = bridgeFile(id, 'state.json');
+      return state.status === 'idle' && Date.now() - state.at > 15_500; }, 'the session did not settle idle with a stale state exchange', 60_000);
+    const heartbeat = bridgeFile(id, 'alive.json');
+    assert(Date.now() - heartbeat.at < 10_000, 'no fresh watcher heartbeat');
+    const state = bridgeFile(id, 'state.json');
+    assert(Date.now() - state.at > 15_000, 'state exchange is not stale at submission');
+    const conversation = await conversations.session(row.name);
+    assert(conversation, 'Fleet does not see the desktop participant');
+    const receipt = await conversation.submitPromptV2({ commandId: randomUUID(), text,
+      actorBrowserSession: 'fixture-browser', source: 'owner_admin_console', expectedIdentityCid: row.cid });
+    await until(() => model.calls.some(raw => raw.includes(text)), `App input "${text}" did not reach the session as a turn`, 60_000);
+    await until(async () => {
+      const events = (await conversation.conversationPage({ limit: 1000 })).events;
+      return events.some(e => e.kind === 'turn.completed' && e.promptId === receipt.promptId)
+        && events.some(e => JSON.stringify(e.payload ?? {}).includes(text));
+    }, `Fleet did not project the user message and completion for "${text}"`, 60_000);
+  }
+  await deliver(nativeId, joined, 'app input to the desktop session fixture');
+  console.log('PASS App input admitted with the identity fence on a stale state exchange (watcher heartbeat only), run as a turn in the same desktop session, projected and completed');
+
+  // 2b. The desktop app replaces the process with `--resume <session>`: the resumed process starts a new watcher and
+  //     App input reaches the same conversation again.
+  const ended = once(desktop, 'exit');
+  desktop.stdin.end();
+  desktop.kill('SIGTERM');
+  await ended;
+  const resumed = desktopSession({ ...base, CLAUDE_CODE_ENTRYPOINT: 'claude-desktop' }, work, ['--resume', nativeId]);
+  resumed.say('resumed turn fixture');
+  await until(() => model.calls.some(raw => raw.includes('resumed turn fixture')), 'the resumed desktop session did not run its turn', 60_000);
+  const rejoined = await until(() => registry.list().find(row => row.harness === 'claude' && registry.participant(row.name)?.nativeId === nativeId),
+    'the resumed desktop session is not a participant', 60_000);
+  known.add(rejoined.name);
+  await until(() => { try { return Date.now() - bridgeFile(nativeId, 'alive.json').at < 10_000; } catch { return false; } },
+    'the resumed desktop process started no Fleet watcher', 30_000);
+  await deliver(nativeId, rejoined, 'app input after desktop resume fixture');
+  console.log('PASS resumed desktop process restarts the watcher and App input reaches the same conversation',
+    rejoined.cid === joined.cid ? '(same CID)' : '(re-registered CID)');
 
   // 3. A one-shot run nested in a Claude session inherits the desktop entrypoint but also Claude's child markers.
   for (const marker of ['CLAUDECODE', 'CLAUDE_CODE_CHILD_SESSION']) {
@@ -160,7 +193,7 @@ try {
     console.log('PASS nested run with', marker, 'gets no Fleet watcher');
   }
   conversations.close();
-  console.log('PASS Claude desktop-style session: watcher, App input delivery, nested-run exclusion');
+  console.log('PASS Claude desktop-style session: watcher, App input delivery, resume, nested-run exclusion');
 } catch (error) {
   console.error(diagnostics.slice(-6000));
   throw error;
