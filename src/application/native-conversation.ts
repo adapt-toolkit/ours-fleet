@@ -13,7 +13,12 @@ import {FleetError} from './errors.js';
 export interface NativeMessage {id:string;role:'user'|'assistant';text:string;clientId?:string;at?:string}
 export interface NativeTranscript {status:'idle'|'busy'|'waiting'|'unavailable';messages:NativeMessage[];queued:string[];finished?:Array<{clientId:string;outcome:'completed'|'cancelled'|'failed'}>}
 export interface NativeConversationTransport {read():Promise<NativeTranscript>;submit(text:string,clientId:string):Promise<void>}
-interface Options {id:string;cid:string;harness:'claude'|'codex';directory:string;connected():boolean;native:NativeConversationTransport;correspondence?:(request?:{peer_cid:string;limit?:number;before_seq?:number})=>Promise<unknown>}
+interface Options {id:string;cid:string;harness:'claude'|'codex';directory:string;connected():boolean;native:NativeConversationTransport;correspondence?:(request?:{peer_cid:string;limit?:number;before_seq?:number})=>Promise<unknown>;
+ /**
+  * Identity-bound admission: verifies the session's live Ours binding is `expectedCid` and holds that binding while
+  * `work` admits the prompt (throws `identity_mismatch` otherwise). Without it the session refuses identity-bound prompts.
+  */
+ identityFence?:<T>(expectedCid:string,work:()=>Promise<T>)=>Promise<T>}
 type Command = {digest:string;receipt:PromptReceipt;status:'intent'|'sent';clientId:string};
 const textBlock = (text:string) => ({type:'text' as const,text,bytes:Buffer.byteLength(text)});
 
@@ -74,7 +79,7 @@ export class NativeConversation implements RoleSessionControl {
     return event;
   }
   private changed(){this.revision++;for(const listener of this.listeners)listener(this.state());}
-  async describe(){return {backend:this.options.harness==='codex'?'codex-app-server' as const:'acp' as const,protocolVersion:3,features:['conversation_v3','conversation_live_complete',...(this.options.correspondence?['agent_correspondence']:[])],snapshot:await this.snapshot()};}
+  async describe(){return {backend:this.options.harness==='codex'?'codex-app-server' as const:'acp' as const,protocolVersion:3,features:['conversation_v3','conversation_live_complete',...(this.options.identityFence?['identity_bound_prompts']:[]),...(this.options.correspondence?['agent_correspondence']:[])],snapshot:await this.snapshot()};}
   async snapshot():Promise<SessionSnapshot>{return {backend:this.options.harness==='codex'?'codex-app-server':'acp',alive:this.options.connected(),readiness:!this.options.connected()||this.nativeState.status==='unavailable'?'failed':this.nativeState.status==='idle'?'idle':'running',sessionId:this.generation};}
   async agentContacts(){this.assertConnected();if(!this.options.correspondence)throw new FleetError('capability_unavailable','Native correspondence unavailable');return this.options.correspondence();}
   async agentHistory(request:{peer_cid:string;limit?:number;before_seq?:number}){this.assertConnected();if(!/^[a-f0-9]{64}$/i.test(request.peer_cid)||!Number.isInteger(request.limit??100)||(request.limit??100)<1||(request.limit??100)>1000||!Number.isInteger(request.before_seq??0)||(request.before_seq??0)<0)throw new FleetError('invalid_request','Invalid history query');if(!this.options.correspondence)throw new FleetError('capability_unavailable','Native correspondence unavailable');return this.options.correspondence(request);}
@@ -115,9 +120,22 @@ export class NativeConversation implements RoleSessionControl {
   }
   async conversationPage(request:{after?:string;limit?:number}={}){await this.sync();return {...this.store.page(request),snapshot:this.state()};}
   async conversationTail(request:{before?:string;limit?:number;signal?:AbortSignal}={}){await this.sync();return conversationTailPage(this.options.directory,request,this.state(),undefined,request.signal);}
-  async submitPromptV2(request:{commandId:string;text:string;actorBrowserSession:string;source:'owner_admin_console';expectedSessionGeneration?:string;requireIdle?:boolean}):Promise<PromptReceipt>{
+  async submitPromptV2(request:{commandId:string;text:string;actorBrowserSession:string;source:'owner_admin_console';expectedSessionGeneration?:string;requireIdle?:boolean;expectedIdentityCid?:string}):Promise<PromptReceipt>{
     await this.sync();
     const run=async()=>{
+      this.assertConnected();
+      // Identity fence: admit only while the session's live Ours binding is the CID the caller expects (e.g. a status
+      // answer). The registry's recorded CID alone is not proof: the fence re-verifies the actual binding and holds it.
+      if(request.expectedIdentityCid!==undefined){
+        const expected=request.expectedIdentityCid.toUpperCase();
+        if(!this.options.identityFence)throw new FleetError('capability_unavailable','this native session cannot verify its identity at admission');
+        if(expected!==this.options.cid.toUpperCase())
+          throw new FleetError('conflict','identity_mismatch: this native session is bound to a different identity; nothing was admitted');
+        return this.options.identityFence(expected,admit);
+      }
+      return admit();
+    };
+    const admit=async():Promise<PromptReceipt>=>{
       this.assertConnected();
       if(request.requireIdle)throw new FleetError('capability_unavailable','Atomic idle-only admission is unavailable for native sessions');
       if(request.expectedSessionGeneration&&request.expectedSessionGeneration!==this.generation)throw new FleetError('stale_state','Participant generation changed');

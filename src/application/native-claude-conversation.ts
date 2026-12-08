@@ -12,7 +12,12 @@ import {FleetError} from './errors.js';
 export type ClaudePulse={transcriptPath:string;lastMessageId:string|null;status:'idle'|'busy'|'waiting';correlations:Record<string,string>;finished:NonNullable<NativeTranscript['finished']>;ready:boolean;at:number};
 type Queued={text:string;clientId:string;sequence:number;claimed?:boolean};
 export class NativeClaudeConversation implements NativeConversationTransport{
- constructor(private directory:string,private nativeId:string,private guard:()=>void,private projects=join(process.env.CLAUDE_CONFIG_DIR??join(homedir(),'.claude'),'projects')){}
+ /**
+  * handoff: the final admission boundary. It must run `claim` synchronously as part of its own live verification of the
+  * session's Ours binding (directly after the check, before any cleanup) and resolve true only when it did. Otherwise,
+  * or on an error, the input stays queued and unclaimed and is not returned to the plugin.
+  */
+ constructor(private directory:string,private nativeId:string,private guard:()=>void,private projects=join(process.env.CLAUDE_CONFIG_DIR??join(homedir(),'.claude'),'projects'),private handoff?:(claim:()=>void)=>Promise<boolean>){}
  private snapshot(){this.guard();const path=join(this.directory,'state.json');if(!existsSync(path))throw new FleetError('capability_unavailable','Enable the Ours native Claude plugin and restart this Claude session');return JSON.parse(readFileSync(path,'utf8')) as ClaudePulse;}
  private existingTranscript():string{
   if(!/^[a-f0-9]{8}(-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i.test(this.nativeId))throw new FleetError('capability_unavailable','Invalid native session identity');
@@ -54,7 +59,7 @@ export class NativeClaudeConversation implements NativeConversationTransport{
   if(Date.now()-Math.max(state.at,alive)>15000)throw new FleetError('capability_unavailable','The ours-fleet-native plugin is not running in this Claude session. Restart or resume the session in the terminal to send it input from the App.');this.guard();await withFileLock(join(this.directory,'input.lock'),()=>{this.guard();const sequence=Math.max(0,...this.commands().map(row=>row.sequence))+1;atomicPrivateWrite(join(this.directory,'input-'+createHash('sha256').update(clientId).digest('hex')+'.json'),{text,clientId,sequence});});}
  async pulse(state:ClaudePulse){
   this.guard();mkdirSync(this.directory,{recursive:true,mode:0o700});
-  return withFileLock(join(this.directory,'pulse.lock'),()=>{
+  return withFileLock(join(this.directory,'pulse.lock'),async()=>{
    this.guard();const path=join(this.directory,'state.json');
    const previous=existsSync(path)?JSON.parse(readFileSync(path,'utf8')) as ClaudePulse:undefined;
    state={...state,correlations:{...previous?.correlations,...state.correlations},finished:[...new Map([...(previous?.finished??[]),...state.finished].map(row=>[row.clientId,row])).values()]};
@@ -63,7 +68,11 @@ export class NativeClaudeConversation implements NativeConversationTransport{
    const command=this.commands().find(c=>!c.claimed);if(!command)return {};
    const inputPath=join(this.directory,'input-'+createHash('sha256').update(command.clientId).digest('hex')+'.json');
    // Claim before handing off: a lost local process reply must not duplicate a turn.
-   atomicPrivateWrite(inputPath,{...command,claimed:true});return {command};
+   const claim=()=>{this.guard();atomicPrivateWrite(inputPath,{...command,claimed:true});};
+   if(!this.handoff){claim();return {command};}
+   // Claimed only inside the live binding check, so a rebound session keeps the input queued and unclaimed.
+   let claimed=false;try{claimed=await this.handoff(claim);}catch{claimed=false;}
+   return claimed?{command}:{};
   });
  }
 }

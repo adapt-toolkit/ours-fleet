@@ -19,7 +19,20 @@ export interface StatusToolBinding {
   task?: TaskToolBinding;
   /** Resolves a file this agent delivered through its conversation-file store. */
   attachment: (id: string) => Promise<StatusAttachment & { store?: string }>;
+  /**
+   * Optional commit fence: the operation runs inside it, so an endpoint whose binding can change during a call (a
+   * native terminal session) re-verifies and holds that binding across the store write. Throw a StatusError to refuse.
+   */
+  commit?: <T>(work: () => Promise<T>) => Promise<T>;
 }
+
+/** The MCP request context a binding may use to identify the calling session (e.g. a native thread ID in `_meta`). */
+export interface StatusToolExtra { _meta?: Record<string, unknown> }
+/**
+ * Resolves the calling agent for one tool call. A managed endpoint returns its fixed supervisor binding; a native
+ * participant endpoint resolves and verifies the calling terminal session. Throw a StatusError to refuse with a reason.
+ */
+export type StatusBindingResolver = (extra: StatusToolExtra) => StatusToolBinding | undefined | Promise<StatusToolBinding | undefined>;
 
 export const STATUS_TOOL_NAMES = Object.freeze(['fleet_status_publish', 'fleet_status_close', 'fleet_status_get'] as const);
 
@@ -45,16 +58,22 @@ const publicStatus = (status: StatusRecord) => {
  * Status tools on the agent's own managed MCP endpoint. Every agent can publish, with or without a mission; the
  * author is the agent's identity and the mission comes only from its supervisor's task binding.
  */
-export function registerStatusTools(server: McpServer, binding: () => StatusToolBinding | undefined, admit: () => Promise<() => void>): void {
+export function registerStatusTools(server: McpServer, binding: StatusBindingResolver, admit: () => Promise<() => void>): void {
   /** `storeFailure` describes what an unexpected store error may have left behind for this operation. */
-  const run = async (operation: (bound: StatusToolBinding) => unknown, storeFailure: string) => {
+  const run = async (extra: StatusToolExtra, operation: (bound: StatusToolBinding) => unknown, storeFailure: string) => {
     let release: () => void;
     try { release = await admit(); }
     catch { return failure('runtime_not_ready', 'the managed runtime is not admitting tool calls right now; nothing was read or changed'); }
     try {
-      const bound = binding();
+      let bound: StatusToolBinding | undefined;
+      try { bound = await binding(extra); }
+      catch (error) {
+        if (error instanceof StatusError) return failure(error.code, error.message);
+        return failure('status_unavailable', 'this session\'s identity could not be verified; nothing was read or changed');
+      }
       if (!bound) return failure('status_unavailable', 'statuses are not available to this agent');
-      try { return result(await operation(bound)); }
+      const fenced = bound;
+      try { return result(await (fenced.commit ? fenced.commit(async () => operation(fenced)) : operation(fenced))); }
       catch (error) {
         if (error instanceof StatusError) return failure(error.code, error.message);
         if (error instanceof TaskReviewError) return failure(error.code, error.message);
@@ -87,7 +106,7 @@ export function registerStatusTools(server: McpServer, binding: () => StatusTool
       request_key: z.string().optional().describe('Stable key so a retried call cannot publish twice.'),
       author: refused, task_id: refused, taskId: refused,
     },
-  }, async args => run(async bound => {
+  }, async (args, extra) => run(extra, async bound => {
     const { attachment_ids: ids, ...input } = args as Record<string, unknown> & { attachment_ids?: string[] };
     for (const key of ['author', 'task_id', 'taskId']) if (input[key] === undefined) delete input[key];
     if (ids !== undefined && ids.length > STATUS_ATTACHMENTS_MAX)
@@ -110,7 +129,7 @@ export function registerStatusTools(server: McpServer, binding: () => StatusTool
     description: 'Close one of your own statuses with a short reason, e.g. a question that is no longer needed. Closing does not notify '
       + 'the Owner. You cannot close another agent\'s status.',
     inputSchema: { status_id: z.string(), reason: z.string().describe('Why it is closed, one line.') },
-  }, async args => run(bound => {
+  }, async (args, extra) => run(extra, bound => {
     const closed = closeStatus(author({ ...bound, task: undefined }), args.status_id, args.reason);
     return { status: publicStatus(closed.status), changed: closed.changed };
   }, 'the status store failed while closing; the status may or may not be closed. Check with fleet_status_get; closing again is safe.'));
@@ -118,7 +137,7 @@ export function registerStatusTools(server: McpServer, binding: () => StatusTool
   server.registerTool('fleet_status_get', {
     description: 'Read one of your own statuses, including a question\'s current state and the Owner\'s answer when there is one.',
     inputSchema: { status_id: z.string() },
-  }, async args => run(bound => {
+  }, async (args, extra) => run(extra, bound => {
     const who = author({ ...bound, task: undefined });
     const status = findStatus(args.status_id);
     if (!status) throw new StatusError('not_found', `status ${args.status_id} not found`);

@@ -87,6 +87,83 @@ profiles can bypass native default discovery. Such sessions are not advertised
 as connected. A missing or incompatible socket/queue capability is a setup
 failure, never a fallback to intercepting terminal input.
 
+## Fleet tools: statuses and the coordinator
+
+A joined terminal session also gets Fleet's own tools from a second MCP server,
+`ours-fleet participation mcp`:
+
+- `fleet_status_publish`, `fleet_status_close`, `fleet_status_get`: statuses in
+  the Owner's feed (update, alert, question). The author is always the session's
+  own participant identity (`fleet-<harness>-<hex>` and its temporary CID). No
+  argument can change it. Attachments are refused because a terminal session has
+  no Fleet file context. The Owner's answer to a question is admitted into the
+  same native conversation through the App's existing Human input path. Admission
+  is fenced by the participant's CID, so a different session or a managed agent
+  that reuses the name never receives it. The answer is also readable with
+  `fleet_status_get`. Fleet checks the session's live Ours binding at each
+  admission boundary it controls. It checks while queueing the answer, holding
+  the registration locks. For Claude, the queued input is claimed for the
+  plugin only inside a fresh live check, directly after it and before any cleanup.
+  A rebound session keeps the input queued and unclaimed. For Codex, the answer
+  is queued inside the live check. The App Server runtime's own identity is
+  verified once more right before `thread/queue/add`; one socket round trip
+  separates that check from the queue call. After hand-off to the native runtime, an identity change made
+  outside Fleet cannot be undone by Fleet. Delivery needs the conversation to be connected: Claude
+  through the `ours-fleet-native` plugin, Codex through `serve-codex`. Otherwise
+  the card shows "not delivered" and the Owner can retry.
+- `fleet_coordinator`: the managed Fleet agent configured for terminal sessions,
+  with its agent ID, Ours identity name and CID, plus your own participant
+  identity. Contact it with your existing Ours MCP `send_message` using that CID.
+  The coordinator's reply arrives in your Ours inbox and wakes the session like
+  any other mail.
+
+The server identifies the calling conversation from the host, never from tool
+arguments. Claude Code provides `CLAUDE_CODE_SESSION_ID` to the server. Codex
+names the calling thread in each request's `_meta.threadId`, and that wins when
+present. Every call re-checks four things: the session is a joined, open
+registration under the current grant; it is not a Fleet-managed agent session;
+its Ours MCP is still bound to the same temporary identity under the authorized
+root; and the grant has not changed. Any mismatch refuses the call with nothing
+written. The status is written right after the last check, and a concurrent
+withdrawal or revocation waits for it. There is no fallback to another identity or endpoint. Never publish or
+send through another agent with `ours-fleet ours call <agent>`: that acts as
+that agent.
+
+Configure the coordinator once (the agent must be a managed agent on this host):
+
+```sh
+ours-fleet participation coordinator FleetCoordinator   # set; prints agent, name, CID
+ours-fleet participation coordinator                    # show
+ours-fleet participation coordinator --clear            # remove
+```
+
+The CID is resolved from the agent's current supervisor record on every call,
+so it is never stale. A missing, unknown or ambiguous coordinator (a permanent
+and a temporary agent with the same ID) returns a clear error. Display names
+are never consulted. `participation disable` also clears the coordinator, so
+re-enabling starts without one.
+
+Register the server once per harness. Print the exact entry (absolute Node and
+entry path) and add it:
+
+```sh
+ours-fleet participation mcp-config claude   # JSON for `claude mcp add-json --scope user ours-fleet '<the ours-fleet entry>'`
+ours-fleet participation mcp-config codex    # TOML block for ~/.codex/config.toml
+```
+
+The server needs the same `OURS_CONFIG` / `OURS_MCP_CONFIG` as the Ours MCP.
+When those are overridden for Codex, repeat them under
+`[mcp_servers.ours-fleet.env]`. MCP servers start with a session, so restart
+or resume an open Claude session, or start a new Codex thread, to get the tools.
+The server's MCP instructions tell the model about these tools and the
+coordinator path. A managed agent keeps its own supervisor tools and never
+uses this server.
+
+`ours-fleet ours tools <participant>` and `ours-fleet ours call <participant>
+<tool>` now also reach a connected native participant's own Ours tools (as the
+App does), instead of failing with "agent supervisor endpoint is missing or
+ambiguous".
+
 ## Use and withdrawal
 
 From another terminal, `ours-fleet participation ls` reports the name,

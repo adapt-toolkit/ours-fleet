@@ -90,6 +90,8 @@ export interface WebServices {
   roomLayouts?: RoomLayoutDefinitions;
   presetProvenance?: PresetProvenance;
   oursTools?: Pick<SupervisorOursTools, 'list' | 'call'>;
+  /** The CID a connected native terminal participant's session is live-bound to now; undefined when none or rebound. */
+  nativeParticipantCid?(name: string): Promise<string | undefined>;
   subscriptions?: SubscriptionService;
   /** First-time setup from the packaged presets; the account App supplies only the model choices. */
   onboardingSetup?(answers: InitAnswers): Promise<void>;
