@@ -96,10 +96,17 @@ async function watch($) {
   }
 }
 
+async function desktop($) {
+  try { return (await $.env.get('CLAUDE_CODE_ENTRYPOINT')) === 'claude-desktop'; } catch { return false; }
+}
+
 export function register(on) {
   on('session.start', async ($, e, next) => {
     const started = await next(e);
-    if (e.isInteractive) {
+    // The Claude desktop app drives a long-lived stream-json session that reports isInteractive false, yet accepts
+    // queued turns like the terminal REPL. Other non-interactive runs (-p, SDK) get no watcher. The watcher exits
+    // with its Claude process, so the App sees the session as unreachable once the process is gone.
+    if (e.isInteractive || await desktop($)) {
       void pulse($);
       void watch($).catch(error => failed($, `the Fleet watcher stopped (${error?.message ?? error})`));
     }

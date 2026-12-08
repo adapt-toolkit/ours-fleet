@@ -244,7 +244,13 @@ and end, appended messages and queued input. It starts Fleet with the absolute
 Node and entry from the installed `participation hook` command, not with
 `ours-fleet` from `PATH`, which can resolve a Node release Fleet refuses.
 
-Then start ordinary `claude`, without launch flags. Existing Claude sessions
+Then start ordinary `claude`, without launch flags. Claude desktop app sessions also take App input. The plugin
+starts its watcher in the terminal REPL and in sessions whose `CLAUDE_CODE_ENTRYPOINT` is `claude-desktop`. Those
+are long-lived stream-json sessions that report themselves as non-interactive. Other non-interactive runs (`-p`, the
+SDK) get no watcher and refuse App input. Input reaches a desktop session only while the desktop app keeps its
+Claude process running.
+The App links a participant's statuses, its session badge and Ask agent to the participant by the participant's
+CID, which Fleet reports as the session's `identityCid`. Existing Claude sessions
 must reload the plugin or be restarted/resumed; the old mail-wake hook alone
 cannot provide shared Human input. The plugin submits through `prompt.submit`,
 keeps its native plugin provenance, and preserves Claude's permission and Stop

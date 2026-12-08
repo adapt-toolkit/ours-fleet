@@ -252,7 +252,8 @@ function nativeParticipantView(row: {harness: 'claude' | 'codex'; cid: string; n
       config:{name:label,harness:row.harness==='codex'?'codex':'claude-code',session:row.harness==='codex'?'codex-app-server':'acp',identity:row.name,cwd:row.cwd,mission:'Independent terminal session; Ours correspondence'},
       detectedBackend: 'none', compatibility: {compatible: true}, problems: [],
       nativeParticipation: {harness: row.harness, cid: row.cid}},
-    status: {roleId: row.name, observedAt: new Date(row.lastSeen).toISOString(), overall: 'unknown',
+    // The App ties feed statuses, session badges and Ask agent to an agent by this CID (the statuses' author CID).
+    status: {roleId: row.name, observedAt: new Date(row.lastSeen).toISOString(), identityCid: row.cid, overall: 'unknown',
       supervisor: {backend: 'none', liveness: 'unknown', detail: 'Independently launched native session'},
       session: {backend: 'unknown', reachability: 'online', readiness: 'unknown', evidence: 'authoritative', activity: {state: 'unobservable'}},
       restart: {circuit: 'closed', consecutiveImmediateFailures: 0, nextDelayMs: 0},
