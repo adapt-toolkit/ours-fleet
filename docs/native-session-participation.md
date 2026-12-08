@@ -245,11 +245,14 @@ Node and entry from the installed `participation hook` command, not with
 `ours-fleet` from `PATH`, which can resolve a Node release Fleet refuses.
 
 Then start ordinary `claude`, without launch flags. Claude desktop app sessions also take App input. The plugin
-starts its watcher in the terminal REPL and in sessions whose `CLAUDE_CODE_ENTRYPOINT` is `claude-desktop`. Those
-are long-lived stream-json sessions that report themselves as non-interactive. Other non-interactive runs (`-p`, the
-SDK) get no watcher and refuse App input. That includes a `claude -p` started from a desktop session's own commands:
-it inherits the desktop entrypoint but also `CLAUDECODE=1`. Input reaches a desktop session only while the desktop app keeps its
-Claude process running.
+starts its watcher in the terminal REPL, and in sessions whose `CLAUDE_CODE_ENTRYPOINT` is `claude-desktop` that carry
+neither `CLAUDECODE` nor `CLAUDE_CODE_CHILD_SESSION`. Desktop sessions are long-lived stream-json sessions that report
+themselves as non-interactive. Other non-interactive runs (`-p`, the SDK) get no watcher. That includes a `claude -p`
+started from a desktop session's own commands, which inherits the desktop entrypoint but also those two markers.
+Without a watcher, Fleet refuses App input once the session's last state exchange is more than 15 seconds old. Within
+those 15 seconds it can still accept input, which then waits for the session's next turn event to claim it, or
+indefinitely if none comes. Input reaches a desktop session promptly only while the desktop app keeps its Claude
+process running; a resumed process starts a new watcher.
 The App links a participant's statuses, its session badge and Ask agent to the participant by the participant's
 CID, which Fleet reports as the session's `identityCid`. Existing Claude sessions
 must reload the plugin or be restarted/resumed; the old mail-wake hook alone
