@@ -3,12 +3,12 @@ import { expect, it } from 'vitest';
 import { register } from '../contrib/claude-native/hooks/register.js';
 
 /** Drives the plugin's session.start handler with a fake plugin context and records whether it starts the watcher. */
-async function sessionStart(event: { isInteractive: boolean; surface?: string | null }, entrypoint?: string, envFails = false, nested = false) {
+async function sessionStart(event: { isInteractive: boolean; surface?: string | null }, entrypoint?: string, envFails = false, nested: string[] = []) {
   const handlers: Record<string, Function> = {};
   register((name: string, handler: Function) => { handlers[name] = handler; });
   const spawned: string[][] = [];
   const $ = {
-    env: { get: async (name: string) => { if (envFails) throw Error('no env api'); return name === 'CLAUDE_CODE_ENTRYPOINT' ? entrypoint : name === 'CLAUDECODE' && nested ? '1' : undefined; } },
+    env: { get: async (name: string) => { if (envFails) throw Error('no env api'); return name === 'CLAUDE_CODE_ENTRYPOINT' ? entrypoint : nested.includes(name) ? '1' : undefined; } },
     settings: { read: async () => ({}) },
     session: { id: async () => 'session-1', info: async () => ({ transcriptPath: '/dev/null' }), messages: async () => [] },
     process: {
@@ -27,8 +27,10 @@ it('starts the Fleet watcher in the terminal REPL and the Claude desktop app, no
   expect(await sessionStart({ isInteractive: true, surface: 'repl' })).toHaveLength(1);
   // Claude desktop: a long-lived stream-json session that reports isInteractive false.
   expect(await sessionStart({ isInteractive: false, surface: null }, 'claude-desktop')).toHaveLength(1);
-  // A one-shot `claude -p` started from a desktop session's commands inherits the entrypoint, but also CLAUDECODE=1.
-  expect(await sessionStart({ isInteractive: false, surface: null }, 'claude-desktop', false, true)).toHaveLength(0);
+  // A one-shot `claude -p` started from a desktop session's commands inherits the entrypoint, but also its markers.
+  expect(await sessionStart({ isInteractive: false, surface: null }, 'claude-desktop', false, ['CLAUDECODE', 'CLAUDE_CODE_CHILD_SESSION'])).toHaveLength(0);
+  expect(await sessionStart({ isInteractive: false, surface: null }, 'claude-desktop', false, ['CLAUDECODE'])).toHaveLength(0);
+  expect(await sessionStart({ isInteractive: false, surface: null }, 'claude-desktop', false, ['CLAUDE_CODE_CHILD_SESSION'])).toHaveLength(0);
   expect(await sessionStart({ isInteractive: false, surface: null }, 'sdk-ts')).toHaveLength(0);
   expect(await sessionStart({ isInteractive: false, surface: null }, 'cli')).toHaveLength(0);
   expect(await sessionStart({ isInteractive: false, surface: null })).toHaveLength(0);
