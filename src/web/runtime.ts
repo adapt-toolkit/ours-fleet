@@ -3,7 +3,7 @@ import { SupervisorOursTools, type SupervisorToolRequest } from '../application/
 import { NativeParticipation, nativeHostProfile, nativeParticipationRoot } from '../native-participation.js';
 import { ConversationRoleObserver, type ConversationRoleState } from '../application/conversation-role-observer.js';
 import { replaceFileAtomically } from '../atomic-file.js';
-import {validateAccountOrigin} from '../account-origin.js';
+import {validateAccountBasePath,validateAccountOrigin} from '../account-origin.js';
 import { startWorkspaceTunnel } from './workspace-tunnel.js';
 import {createPrefixGateway,type ServiceTarget} from './prefix-gateway.js';
 import {readClientProfile} from '../client-profile.js';
@@ -101,13 +101,13 @@ export async function startWebConsole(options: StartWebOptions): Promise<Running
   }
   const access = options.access ?? new WebAccessStore(webDir).read();
   const bindingFile=resolve(stateRoot(),'workspace','binding.json');
-  let appOrigin:string|undefined;
-  try {if(existsSync(bindingFile))appOrigin=validateAccountOrigin(JSON.parse(readFileSync(bindingFile,'utf8')).appOrigin);}catch(error){lock.release();throw error;}
+  let appOrigin:string|undefined,accountBasePath:'/nightly'|undefined;
+  try {if(existsSync(bindingFile)){const binding=JSON.parse(readFileSync(bindingFile,'utf8'));appOrigin=validateAccountOrigin(binding.appOrigin);accountBasePath=validateAccountBasePath(binding.accountBasePath)||undefined;}}catch(error){lock.release();throw error;}
   const auth = new WebAuth(
     publicOrigin?.origin ?? `http://127.0.0.1:${requestedPort}`,
     publicOrigin?.host ?? `127.0.0.1:${requestedPort}`,
     Date.now, new TrustedDeviceStore(webDir),
-    access, new WorkspaceDeviceStore(webDir),appOrigin,
+    access, new WorkspaceDeviceStore(webDir),appOrigin,accountBasePath,
   );
   const backend = pickBackend();
   const repository = new RoleRepository({

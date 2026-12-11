@@ -5,6 +5,7 @@ import { completeTunnelSetup } from './tunnel-setup-completion.js';
 import { readTunnelSetupFile, readTunnelSetupStdin, readTunnelSetupArgument, redeemTunnelSetup, inspectTunnelSetup, verifyTunnelSetupTarget } from './tunnel-setup-input.js';
 import { ensureMinimalSetup } from './minimal-setup.js';
 import { configureWorkspacePort, checkWorkspaceConnector, readWorkspaceBinding } from './workspace-enrollment.js';
+import { sameAccountRealm } from './account-origin.js';
 import { clearPendingTunnelSetup, readPendingTunnelSetup, requiredPortAfterExpiry, savePendingTunnelSetup, setupTunnelPreflight, type PendingTunnelSetup } from './setup-tunnel-preflight.js';
 import { availableWebPort } from './web/available-port.js';
 import QRCode from 'qrcode';
@@ -1528,8 +1529,8 @@ async function workspaceEnrollmentCommand(opts: { file?: string; configuration?:
       // A host moves to another workspace only after that workspace was removed in the App and added
       // again (D-4); the account, not this host, retires the old registration.
       const target=setupTunnel && previous ? await inspectTunnelSetup(input!) : undefined;
-      if(previous && target && target.appOrigin!==previous.appOrigin && !opts.migrateAppOrigin)
-        throw Error('Account origin change requires explicit --migrate-app-origin; existing setup and grant preserved');
+      if(previous && target && !sameAccountRealm(target,previous) && !opts.migrateAppOrigin)
+        throw Error('Account deployment change (origin or account path) requires explicit --migrate-app-origin; existing setup and grant preserved');
       if(previous && target && target.workspaceId!==previous.workspaceId && !opts.replaceRegistration)
         throw Error('This host is bound to another workspace. If that workspace was removed in the App, run setup again with --replace-registration; existing setup and grant preserved');
       if (setupTunnel) { await setupTunnelPreflight(); await checkWorkspaceConfiguration(opts.configuration ?? defaultConfigPath()); }
@@ -1539,7 +1540,7 @@ async function workspaceEnrollmentCommand(opts: { file?: string; configuration?:
       checkWorkspaceConnector(payload);
       if (setupTunnel) await ensureMinimalSetup(opts.configuration ?? defaultConfigPath());
       const result=await enrollWorkspace(payload,opts.configuration,{migrateAppOrigin:opts.migrateAppOrigin,preserveProfile:setupTunnel || opts.preserveProfile,replacingWorkspace});
-      pending={appOrigin:payload.appOrigin,origin:result.origin,hostWorkspaceId:result.hostWorkspaceId,challenge:payload.challenge,configuration:resolvePath(opts.configuration ?? defaultConfigPath())};
+      pending={appOrigin:payload.appOrigin,...(payload.accountBasePath?{accountBasePath:payload.accountBasePath}:{}),origin:result.origin,hostWorkspaceId:result.hostWorkspaceId,challenge:payload.challenge,configuration:resolvePath(opts.configuration ?? defaultConfigPath())};
       if (setupTunnel) savePendingTunnelSetup(pending);
     }
     try {
@@ -1600,7 +1601,7 @@ async function finishWorkspaceService(pending: PendingTunnelSetup, configuration
 cOpt(program.command('workspace-enroll').description('enroll this host using a private account setup file'))
   .requiredOption('--file <path>', 'owned private payload file')
   .option('--preserve-profile', 'retain the existing human profile without creating or rewriting it')
-  .option('--migrate-app-origin', 'explicitly migrate the same workspace to its new account origin')
+  .option('--migrate-app-origin', 'explicitly migrate the same workspace to its new account deployment (origin or account path)')
   .action(async opts => workspaceEnrollmentCommand(opts));
 
 cOpt(program.command('setup-tunnel').argument('[payload]', 'minimal one-use v2 App grant (appears in shell history and process listings)')
@@ -1610,7 +1611,7 @@ cOpt(program.command('setup-tunnel').argument('[payload]', 'minimal one-use v2 A
   .option('--check', 'only verify host prerequisites; changes nothing and needs no payload')
   .option('--resume', 'finish an interrupted setup; needs no new payload')
   .option('--replace-registration', 'bind this host to a new workspace after its previous workspace was removed in the App')
-  .option('--migrate-app-origin', 'explicitly migrate the same workspace to its new account origin')
+  .option('--migrate-app-origin', 'explicitly migrate the same workspace to its new account deployment (origin or account path)')
   .action(async (payload, opts) => workspaceEnrollmentCommand(opts, true, payload));
 
 program.command('link-device').description('create a single-use workspace device connection code (expires in five minutes)')

@@ -1898,8 +1898,20 @@ long-lived scoped credentials, are accepted only through file/stdin, never as
 command arguments. Use only one payload transport.
 
 Fleet inspects the grant before redeeming it on a registered host. An unavailable
-inspection service preserves the grant. For an account-origin change on the same
-workspace, pass `--migrate-app-origin`. To switch workspaces, remove the old
+inspection service preserves the grant. For an account-deployment change on the same
+workspace (another account origin, or another account path on the same origin), pass
+`--migrate-app-origin`.
+
+An isolated nightly account deployment shares the origin `https://app.ours.network` under
+the path `/nightly`. Its setup command sets `OURS_ACCOUNT_BASE_PATH=/nightly` beside
+`OURS_ACCOUNT_ORIGIN` and carries a version 3 grant that names the same path. Fleet refuses
+the grant before any request unless the grant's origin and path both match these settings,
+then sends inspection, redemption and tunnel configuration to
+`https://app.ours.network/nightly/account-api/...`. The `Origin` header remains the origin
+alone. The workspace binding and an unfinished setup record keep the path, so
+`setup-tunnel --resume` and later renewals use the same deployment. The public workspace
+identity names the path only for such a deployment. Fleet builds with this support declare
+the capability `account-base-path-v1`; earlier builds refuse version 3 grants. To switch workspaces, remove the old
 workspace in the App, then run setup for the new workspace with
 `--replace-registration`.
 

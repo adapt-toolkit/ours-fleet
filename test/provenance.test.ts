@@ -208,6 +208,7 @@ describe('buildInfo', () => {
     expect(info.buildId).toMatch(/^[0-9a-f]{12}$/);
     expect(info.capabilities).toContain('monitor.interrupt.after_tool');
     expect(info.capabilities).toContain('principal-identities-v1');
+    expect(info.capabilities).toContain('account-base-path-v1');
   });
 });
 

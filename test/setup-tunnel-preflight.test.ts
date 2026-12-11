@@ -103,6 +103,21 @@ describe('unfinished tunnel setup record', () => {
     clearPendingTunnelSetup();
     expect(() => readPendingTunnelSetup()).toThrow(/No unfinished tunnel setup/);
   });
+  it('keeps the isolated account deployment path for resume and refuses any other path', async () => {
+    const { stateRoot } = await import('../src/paths.js');
+    const { mkdirSync, readFileSync } = await import('node:fs');
+    mkdirSync(join(stateRoot(), 'workspace'), { recursive: true, mode: 0o700 });
+    const nightly: PendingTunnelSetup = { ...pending, accountBasePath: '/nightly' };
+    savePendingTunnelSetup(nightly);
+    const path = join(stateRoot(), 'workspace', 'pending-setup.json');
+    expect(JSON.parse(readFileSync(path, 'utf8')).accountBasePath).toBe('/nightly');
+    expect(readPendingTunnelSetup()).toEqual(nightly);
+    for (const accountBasePath of ['', '/nightly/', '/stable', null, 1]) {
+      writeFileSync(path, JSON.stringify({ ...pending, accountBasePath }) + '\n', { mode: 0o600 });
+      expect(() => readPendingTunnelSetup(), String(accountBasePath)).toThrow(/invalid/);
+    }
+    clearPendingTunnelSetup();
+  });
 });
 
 it('resumes confirmed nondefault target after code issuance failure and expiry',()=>{
