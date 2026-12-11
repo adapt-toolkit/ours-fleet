@@ -1,4 +1,5 @@
 import { registerFileReferenceRoutes } from './file-references.js';
+import { registerNativeClaudeRoutes, type NativeClaudeRoutes } from './native-claude-routes.js';
 import { RuntimeActivity } from './runtime-activity.js';
 import { FleetResourceViews, ResourceBindingError, canonicalResourceDescriptor, type ResourceDescriptor } from './resource-views.js';
 import { publishFleetResourceCommit } from '../application/resource-observer.js';
@@ -92,6 +93,7 @@ export interface WebServices {
   oursTools?: Pick<SupervisorOursTools, 'list' | 'call'>;
   /** The CID a connected native terminal participant's session is live-bound to now; undefined when none or rebound. */
   nativeParticipantCid?(name: string): Promise<string | undefined>;
+  nativeClaude?: NativeClaudeRoutes;
   subscriptions?: SubscriptionService;
   /** First-time setup from the packaged presets; the account App supplies only the model choices. */
   onboardingSetup?(answers: InitAnswers): Promise<void>;
@@ -189,6 +191,7 @@ export async function buildWebServer(
   });
 
   registerConversationStream(app, services, auth);
+  if (services.nativeClaude) registerNativeClaudeRoutes(app, auth, services.nativeClaude);
   registerFileReferenceRoutes(app, services, auth);
   registerStatusAnswerRoutes(app, services, auth, digestKey);
 

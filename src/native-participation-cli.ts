@@ -10,7 +10,7 @@ import { inspectCodexThread, listLoadedCodexThreads, validateCodexSocket, verify
 import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js';
 import { managedAgentContact } from './application/agent-contact.js';
 import { createNativeFleetMcpServer } from './native-participation-mcp.js';
-import { NativeParticipation, launchedByFleet, nativeHostProfile, wakePrompt, type NativeHarness } from './native-participation.js';
+import { NativeParticipation, claudeNativeActivation, launchedByFleet, nativeHostProfile, wakePrompt, type NativeHarness } from './native-participation.js';
 
 function harness(value: string): NativeHarness {
   if (value === 'claude' || value === 'codex') return value;
@@ -51,9 +51,9 @@ export function managedHookSession(registry: Pick<NativeParticipation, 'managed'
  * session is still bound to the joined participant `cid` (directly after the check, before any cleanup).
  */
 export function claudeHandoff(registry: Pick<NativeParticipation, 'withVerifiedSession'>, session: string, cid: string,
-  deadlineAt?: number) {
+  deadlineAt?: number, generation?: string) {
   const handoff = (claim: () => void) => registry.withVerifiedSession('claude', session, self => {
-    if (self.cid !== canonicalAddress(cid)) return false;
+    if (self.cid !== canonicalAddress(cid) || (generation && self.generation !== generation)) return false;
     claim(); return true;
   });
   return deadlineAt === undefined ? handoff : boundedHandoff(handoff, deadlineAt);
@@ -155,6 +155,8 @@ async function serveCodex(store: NativeParticipation): Promise<void> {
 async function watch(store: NativeParticipation, host: NativeHarness, session: string, signal?:AbortSignal): Promise<void> {
   const grant = store.authorization();
   if (!grant) return;
+  const activation = host === 'claude' ? await claudeNativeActivation() : undefined;
+  if (host === 'claude' && !activation) return;
   await store.watch(host, session, async () => {
     const socket = grant.codexSocket;
     if (host === 'codex' && (!socket || await inspectCodexThread(socket, session) === 'absent')) return;
@@ -162,7 +164,8 @@ async function watch(store: NativeParticipation, host: NativeHarness, session: s
     if (!await store.start(host, session, host === 'codex' && socket ? async (cid, name) => {
       binding = { cid, name };
       return verifyCodexBinding(socket, session, cid, name);
-    } : undefined)) return;
+    } : undefined, activation)) return;
+    const generation = store.runtimeGeneration(host, session);
     let unreachable = 0;
     while (!signal?.aborted && store.authorization()?.grant === grant.grant) {
       try {
@@ -176,7 +179,7 @@ async function watch(store: NativeParticipation, host: NativeHarness, session: s
             if (!binding || !await verifyCodexBinding(socket, session, binding.cid, binding.name))
               throw new Error('The target Codex runtime no longer has the authorized Ours identity.');
             return wakeCodexThread(socket, session, wakeId);
-          } : async () => true, signal);
+          } : async () => true, signal, activation, generation);
         unreachable = 0;
         if (result === 'end') return;
         if (result === 'wake' && host === 'claude') {
@@ -193,7 +196,7 @@ async function watch(store: NativeParticipation, host: NativeHarness, session: s
       }
       await sleep(1000);
     }
-    await store.leave(host, session, false);
+    await store.leave(host, session, false, grant.grant, activation, generation);
   });
 }
 
@@ -238,8 +241,9 @@ export function registerNativeParticipationCommands(program: Command): void {
       const { event, session, title, cwd } = await hookInput();
       const registry = await store();
       if (managedHookSession(registry, session)) return;
-      if(event!=='SessionEnd')registry.setMetadata('claude',session,{title,cwd});
-      if (event === 'SessionEnd') await registry.leave('claude', session, false);
+      const activation = await claudeNativeActivation();
+      if(event!=='SessionEnd')registry.setMetadata('claude',session,{title,cwd},activation);
+      if (event === 'SessionEnd') await registry.leave('claude', session, false, undefined, activation);
       else if (event === 'SessionStart' || event === 'Stop') await watch(registry, 'claude', session);
     });
   // One-shot state exchange, run by the ours-fleet-native plugin on session events (not on a timer).
@@ -248,16 +252,16 @@ export function registerNativeParticipationCommands(program: Command): void {
     const registry=await store();
     if(managedHookSession(registry,session)){console.log('{}');return;}
     const joined=registry.claudeBridge(session);
-    if(!joined){console.log('{}');return;}
+    if(!joined || joined.activation !== await claudeNativeActivation()){console.log('{}');return;}
     const state=JSON.parse(input) as ClaudePulse;
     if(typeof state.transcriptPath!=='string'||!['idle','busy','waiting'].includes(state.status)||typeof state.correlations!=='object'||!Array.isArray(state.finished))throw Error('Invalid Claude bridge state');
-    const guard=()=>{if(registry.claudeBridge(session)?.cid!==joined.cid)throw Error('Native participation withdrawn');};
+    const guard=()=>{if(registry.claudeBridge(session)?.directory!==joined.directory)throw Error('Native participation withdrawn');};
     // Final admission boundary for App input (including Owner answers): the session's live Ours binding must still be
     // this participant when the plugin is handed the command; a rebound session keeps the input queued, unclaimed.
     // One budget for the whole exchange, measured from process start: waiting for pulse.lock and the live hand-off
     // verification both end before the plugin's own abort, so this process is never killed holding pulse.lock.
     const deadlineAt=Date.now()+CLAUDE_BRIDGE_BUDGET_MS-process.uptime()*1000;
-    const bridge=new NativeClaudeConversation(joined.directory,session,guard,undefined,claudeHandoff(registry,session,joined.cid,deadlineAt),deadlineAt);
+    const bridge=new NativeClaudeConversation(joined.directory,session,guard,undefined,claudeHandoff(registry,session,joined.cid,deadlineAt,joined.generation),deadlineAt);
     const reply=async(stdout:string,stderr?:string,code=0)=>{
       if(stderr)await new Promise<void>(done=>process.stderr.write(stderr+'\n',()=>done()));
       await new Promise<void>(done=>process.stdout.write(stdout+'\n',()=>done()));
@@ -281,9 +285,12 @@ export function registerNativeParticipationCommands(program: Command): void {
     // A managed agent's session never joins, so there is no registration to wait for.
     if(managedHookSession(registry,session))return;
     const say=(line:string)=>{process.stdout.write(line+'\n');};
+    const activation = await claudeNativeActivation();
+    if (!activation) return;
     let joined=registry.claudeBridge(session);
     // The SessionStart hook creates the session's identity; wait for that join while the grant stands.
     while(!joined){if(!registry.authorization()||process.ppid!==parent||registry.managed(session))return;await sleep(2000);joined=registry.claudeBridge(session);}
+    if (joined.activation !== activation) return;
     const directory=joined.directory;mkdirSync(directory,{recursive:true,mode:0o700});
     const unclaimed=()=>readdirSync(directory).filter(name=>/^input-[a-f0-9]+\.json$/.test(name)).some(name=>{
       try{return !(JSON.parse(readFileSync(join(directory,name),'utf8')) as {claimed?:boolean}).claimed;}catch{return false;}});
@@ -291,7 +298,7 @@ export function registerNativeParticipationCommands(program: Command): void {
     const watcher=watchDirectory(directory,(_event,name)=>{if(name&&/^input-[a-f0-9]+\.json$/.test(String(name))&&unclaimed())say('input');});
     try{
       for(let tick=0;;tick++){
-        if(registry.claudeBridge(session)?.cid!==joined.cid){say('left');return;}
+        if(registry.claudeBridge(session)?.directory!==joined.directory){say('left');return;}
         // Orphaned when Claude exits without unloading the plugin.
         if(process.ppid!==parent)return;
         atomicPrivateWrite(join(directory,'alive.json'),{pid:process.pid,at:Date.now()});

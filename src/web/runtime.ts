@@ -1,6 +1,10 @@
 import { NativeConversations } from '../application/native-conversations.js';
 import { SupervisorOursTools, type SupervisorToolRequest } from '../application/supervisor-ours-tools.js';
-import { NativeParticipation, nativeHostProfile, nativeParticipationRoot } from '../native-participation.js';
+import { NativeParticipation, managedSessionIds, nativeHostProfile, nativeParticipationRoot } from '../native-participation.js';
+import { ClaudeSessionCatalogue } from '../application/claude-session-catalogue.js';
+import { ClaudeSessionResume } from '../application/claude-session-resume.js';
+import { InstalledNativeClaude, nativeClaudeProfileDirectory } from '../harness/native-claude-sdk.js';
+import { createHash } from 'node:crypto';
 import { ConversationRoleObserver, type ConversationRoleState } from '../application/conversation-role-observer.js';
 import { replaceFileAtomically } from '../atomic-file.js';
 import {validateAccountBasePath,validateAccountOrigin} from '../account-origin.js';
@@ -15,7 +19,7 @@ import { producerConfig } from '../notifications/outbox.js';
 import { SubscriptionService } from '../subscriptions/service.js';
 import { createCodexModelDiscovery } from '../application/codex-models.js';
 import { existsSync, mkdirSync, realpathSync,readFileSync } from 'node:fs';
-import { resolve } from 'node:path';
+import { join, resolve } from 'node:path';
 import { loadConfig, type FleetConfig } from '../config.js';
 import { RoleRepository } from '../application/role-repository.js';
 import { FleetQueryService } from '../application/fleet-query-service.js';
@@ -133,6 +137,32 @@ export async function startWebConsole(options: StartWebOptions): Promise<Running
   const roleMutations = new Set<() => void>();
   const signalRoleMutation = () => { for (const listener of roleMutations) listener(); };
   const native = new NativeConversations();
+  const nativeClaudeTransport = new InstalledNativeClaude();
+  const nativeClaudeRoot = join(nativeParticipationRoot(), 'claude-archive',
+    createHash('sha256').update(nativeClaudeProfileDirectory()).digest('hex'));
+  const catalogue: ClaudeSessionCatalogue = new ClaudeSessionCatalogue({
+    transport: nativeClaudeTransport, managed: managedSessionIds, resuming: () => resume.active(),
+    originDirectory: join(nativeClaudeRoot, 'native-origins'),
+    resumeEnabled: async () => {
+      try { return !!(await native.participation()).authorization(); } catch { return false; }
+    },
+    bridged: async () => {
+      if (!existsSync(nativeParticipationRoot())) return [];
+      const participation = await native.participation();
+      const candidates = participation.claudeParticipants().filter(row => participation.claudeInputAvailable(row.nativeId));
+      const verified = await Promise.all(candidates.map(async row => {
+        try {
+          const current = await participation.verifiedSession('claude', row.nativeId);
+          if (current.cid === row.cid && current.name === row.name)
+            return { id: row.nativeId, roleId: row.name, title: row.title, cwd: row.cwd, timestamp: row.lastSeen };
+        } catch { /* No command surface for a stale or rebound participant. */ }
+        return undefined;
+      }));
+      return verified.flatMap(row => row ?? []);
+    },
+  });
+  const resume = new ClaudeSessionResume(join(nativeClaudeRoot, 'resumes'), nativeClaudeTransport,
+    catalogue, () => native.participation());
   const supervisorTools = new SupervisorOursTools();
   try { if (existsSync(nativeParticipationRoot())) await native.initialize(); }
   catch (error) { lock.release(); throw error; }
@@ -263,6 +293,7 @@ export async function startWebConsole(options: StartWebOptions): Promise<Running
     } as Pick<SupervisorOursTools, 'list' | 'call'>,
     // Verified against the session's live Ours binding, not only the registry's recorded CID.
     nativeParticipantCid: (name: string) => native.verifiedCid(name),
+    nativeClaude: { catalogue, resume },
     async session(roleId) {
       const role = await repository.get(roleId);
       if (!role) { await native.initialize(); const participant = await native.session(roleId); if (participant) return participant; }
@@ -344,7 +375,8 @@ export async function startWebConsole(options: StartWebOptions): Promise<Running
     checkingNative = true;
     try {
       const rows = new NativeParticipation(await nativeHostProfile()).list();
-      const membership = JSON.stringify(rows.map(row => [row.name, row.cid]).sort());
+      native.retireDisconnected(new Map(rows.map(row => [row.name, row.generation])));
+      const membership = JSON.stringify(rows.map(row => [row.name, row.cid, row.generation]).sort());
       if (membership !== nativeMembership) { nativeMembership = membership; events.publish('role.changed', {}); }
     } catch { /* Reads report the error; do not turn an unavailable grant into an empty snapshot. */ }
     finally { checkingNative = false; }
@@ -355,7 +387,7 @@ export async function startWebConsole(options: StartWebOptions): Promise<Running
     async close() {
       clearInterval(nativeExpiry);
       native.close();
-      try { await stopTunnel(); await notifications?.close(); await control?.close(); await gateway?.close(); await server.close(); }
+      try { await resume.close(); await stopTunnel(); await notifications?.close(); await control?.close(); await gateway?.close(); await server.close(); }
       finally { lock.release(); }
     },
   };

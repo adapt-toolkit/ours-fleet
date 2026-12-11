@@ -62,10 +62,13 @@ type Session = {
   lastSeen?: number;
   closed?: true;
   withdrawn?: true;
+  activation?: string;
+  generation?: string;
 };
 type Watcher = ProcessIncarnation & { pid: number; token: string };
-type SessionClient = Pick<OursClient, 'listIdentities' | 'currentIdentity' | 'createTemporaryIdentity' |
-  'closeTemporaryIdentityOp' | 'readNotificationPage' | 'close'>;
+type SessionClient = Pick<OursClient, 'listIdentities' | 'currentIdentity' | 'ensureSessionIdentity' |
+  'readNotificationPage' | 'close'>;
+type OwnerSelection = { activation?: string; existing?: boolean };
 
 const nativeModule = '@ours.network/mcp/dist/native-session.js';
 const profileModule = '@ours.network/mcp/dist/host-profile.js';
@@ -76,10 +79,20 @@ export async function nativeHostProfile(): Promise<HostProfile> {
   return hostProfileFromEnv();
 }
 
-async function nativeConnection(profile: HostProfile, session: string): Promise<SessionClient> {
+async function nativeConnection(profile: HostProfile, session: string, selection?: OwnerSelection): Promise<SessionClient> {
   const { nativeClientFor }: typeof import('@ours.network/mcp/dist/types/native-session.d.ts') =
     await import(nativeModule);
-  return nativeClientFor(profile, session);
+  return nativeClientFor(profile, session, process.env, selection);
+}
+
+export async function claudeNativeActivation(env: NodeJS.ProcessEnv = process.env): Promise<string | undefined> {
+  const { nativeSessionActivation }: typeof import('@ours.network/mcp/dist/types/native-session.d.ts') = await import(nativeModule);
+  return nativeSessionActivation(env);
+}
+
+async function nativeEnd(profile: HostProfile, session: string, activation?: string) {
+  const { endNativeSession }: typeof import('@ours.network/mcp/dist/types/native-session.d.ts') = await import(nativeModule);
+  await endNativeSession(profile, session, process.env, activation);
 }
 
 function key(...parts: string[]): string {
@@ -112,6 +125,7 @@ export class NativeParticipation {
     private readonly connect = nativeConnection,
     private readonly visibility = new ApplicationIdentityStore({ instanceId: profile.expectedInstanceId }),
     private readonly managedSessions: () => Set<string> = managedSessionIds,
+    private readonly endOwner = nativeEnd,
   ) {}
 
   /** A managed agent's own session: never a terminal session, whatever was registered earlier. */
@@ -154,11 +168,11 @@ export class NativeParticipation {
 
   /**
    * The participant a terminal session is, verified now: a joined, open registration under the current grant whose
-   * session is still bound to that same temporary identity. Managed sessions never qualify.
+   * session is still bound to that same identity. Managed sessions never qualify.
    * There is no fallback: any mismatch refuses, so nothing can be attributed to another identity.
    */
-  verifiedSession(harness: NativeHarness, session: string): Promise<{ harness: NativeHarness; name: string; cid: string }> {
-    return this.withVerifiedSession(harness, session, self => self);
+  verifiedSession(harness: NativeHarness, session: string, from?: { activation?: string }): Promise<{ harness: NativeHarness; name: string; cid: string; generation?: string }> {
+    return this.withVerifiedSession(harness, session, self => self, from);
   }
 
   /**
@@ -168,7 +182,8 @@ export class NativeParticipation {
    * (and the call is refused with nothing done) or waits until the commit is finished.
    */
   async withVerifiedSession<T>(harness: NativeHarness, session: string,
-    commit: (self: { harness: NativeHarness; name: string; cid: string }) => T | Promise<T>): Promise<T> {
+    commit: (self: { harness: NativeHarness; name: string; cid: string; generation?: string }) => T | Promise<T>,
+    from?: { activation?: string }): Promise<T> {
     const refuse = (message: string): never => { throw new FleetError('forbidden', message); };
     if (!this.authorization()) refuse('native participation is not enabled for this Ours profile');
     if (this.managed(session)) refuse('this is a Fleet-managed agent session; use its own Fleet tools');
@@ -179,15 +194,16 @@ export class NativeParticipation {
       if (!grant) refuse('native participation is not enabled for this Ours profile');
       if (this.managed(session)) refuse('this is a Fleet-managed agent session; use its own Fleet tools');
       const row = read<Session>(path);
-      if (!row?.cid || row.closed || row.withdrawn || row.grant !== grant!.grant)
+      if (!row?.cid || row.closed || row.withdrawn || row.grant !== grant!.grant
+          || (harness === 'claude' && !row.activation) || (from && row.activation !== from.activation))
         refuse('this terminal session is not a joined Fleet participant (it has not registered yet, or it left)');
-      const client = await this.connect(this.profile, session);
+      const client = await this.connect(this.profile, session, { activation: row!.activation, existing: true });
       try {
         const identity = await boundIdentity(client);
-        if (!identity || canonicalAddress(identity.address) !== row!.cid || !identity.temporary || identity.name !== row!.name)
+        if (!identity || canonicalAddress(identity.address) !== row!.cid || identity.name !== row!.name)
           refuse('this terminal session is no longer bound to its participant identity; nothing was done');
         // Commit directly after the live check: nothing is awaited in between (cleanup comes after the commit).
-        return await commit({ harness, name: row!.name, cid: row!.cid! });
+        return await commit({ harness, name: row!.name, cid: row!.cid!, generation: row!.generation });
       } finally {
         await client.close();
       }
@@ -217,7 +233,7 @@ export class NativeParticipation {
       return owned;
     });
     const results = await Promise.allSettled(sessions
-      .map(row => this.leave(row.harness, row.nativeId, false, row.grant)));
+      .map(row => this.leave(row.harness, row.nativeId, false, row.grant, row.activation, row.generation)));
     const rejected = results.find(result => result.status === 'rejected');
     if (rejected) throw rejected.reason;
   }
@@ -237,15 +253,16 @@ export class NativeParticipation {
     }
   }
 
-  list(): Array<{ harness: NativeHarness; cid: string; name: string; lastSeen: number; title?:string; cwd?:string }> {
+  list(): Array<{ harness: NativeHarness; cid: string; name: string; lastSeen: number; generation?: string; title?:string; cwd?:string }> {
     const grant = this.authorization();
     if (!grant) return [];
     const managed = this.managedSessions();
     // Existing registrations of managed sessions stay on disk (identity and history untouched), unlisted.
     return this.sessions()
       .flatMap(row => row?.cid && row.lastSeen && row.grant === grant.grant && !row.closed
+        && (row.harness !== 'claude' || !!row.activation)
         && Date.now() - row.lastSeen < 90_000 && !managed.has(row.nativeId)
-        ? [{ harness: row.harness, cid: row.cid, name: row.name, lastSeen: row.lastSeen, ...read<{title?:string;cwd?:string}>(this.sessionPath(row.harness,row.nativeId)+'.metadata') }] : []);
+        ? [{ harness: row.harness, cid: row.cid, name: row.name, lastSeen: row.lastSeen, generation: row.generation, ...read<{title?:string;cwd?:string}>(this.sessionPath(row.harness,row.nativeId)+'.metadata') }] : []);
   }
 
   /** Internal locator; never part of the public directory response. */
@@ -255,13 +272,26 @@ export class NativeParticipation {
     return this.sessions().find(row=>row.name===name&&row.grant===grant.grant&&!row.closed);
   }
 
+  claudeParticipants() {
+    const active = new Map(this.list().filter(row => row.harness === 'claude').map(row => [row.name, row]));
+    return this.sessions().flatMap(row => {
+      const live = active.get(row.name);
+      return row.harness === 'claude' && live ? [{ ...live, nativeId: row.nativeId }] : [];
+    });
+  }
+
+  runtimeGeneration(harness: NativeHarness, session: string) {
+    const row = read<Session>(this.sessionPath(harness, session));
+    return row && !row.closed && row.grant === this.authorization()?.grant ? row.generation : undefined;
+  }
+
   async correspondence(name:string,request?: AgentHistoryQuery):Promise<unknown>{
     const row=this.participant(name),grant=this.authorization();
     if(!row?.cid||!grant)throw Error('Native participant is disconnected');
     const {nativeClientFor}:typeof import('@ours.network/mcp/dist/types/native-session.d.ts')=await import(nativeModule);
-    const client=await nativeClientFor(this.profile,row.nativeId);
-    const verify=async()=>{const identity=await client.currentIdentity();if(canonicalAddress(identity.address)!==row.cid||identity.name!==row.name||this.authorization()?.grant!==grant.grant||!this.participant(name))throw Error('Native identity changed');};
-    try{await verify();const data=request?await client.listHistory(request):await client.listContacts();await verify();return {identity:{name,address:row.cid,principalCid:principalCidOf(row.cid),generation:row.grant},...data};}
+    const client=await nativeClientFor(this.profile,row.nativeId,process.env,{activation:row.activation,existing:true});
+    const verify=async()=>{const identity=await client.currentIdentity();if(canonicalAddress(identity.address)!==row.cid||identity.name!==row.name||this.authorization()?.grant!==grant.grant||this.participant(name)?.generation!==row.generation||!this.participant(name))throw Error('Native identity changed');};
+    try{await verify();const data=request?await client.listHistory(request):await client.listContacts();await verify();return {identity:{name,address:row.cid,principalCid:principalCidOf(row.cid),generation:row.generation??row.grant},...data};}
     finally{await client.close();}
   }
 
@@ -274,10 +304,11 @@ export class NativeParticipation {
   async withOursTools<T>(name:string,work:(client:import('@modelcontextprotocol/sdk/client/index.js').Client,identity:{name:string;address:string;principalCid:string;generation:string},verify:()=>Promise<void>)=>Promise<T>):Promise<T>{
     const row=this.participant(name),grant=this.authorization();
     if(!row?.cid||!grant)throw new FleetError('role_not_found','Native participant is disconnected');
-    const client=await this.connect(this.profile,row.nativeId);
+    const client=await this.connect(this.profile,row.nativeId,{activation:row.activation,existing:true});
     const verify=async()=>{
       const identity=await boundIdentity(client);
-      if(!identity||canonicalAddress(identity.address)!==row.cid||identity.name!==row.name||this.authorization()?.grant!==grant.grant||!this.participant(name))
+      const current=this.participant(name);
+      if(!identity||canonicalAddress(identity.address)!==row.cid||identity.name!==row.name||this.authorization()?.grant!==grant.grant||!current||current.generation!==row.generation)
         throw new FleetError('conflict','The terminal session is no longer bound to this participant\'s Ours identity, or its participation was withdrawn; nothing was run.');
     };
     const [{createManagedOursMcpServer},{InMemoryTransport},{Client}]=await Promise.all([
@@ -290,7 +321,7 @@ export class NativeParticipation {
     try{
       await verify();
       await server.connect(serverSide);await mcp.connect(clientSide);
-      return await work(mcp,{name:row.name,address:row.cid,principalCid:principalCidOf(row.cid),generation:row.grant},verify);
+      return await work(mcp,{name:row.name,address:row.cid,principalCid:principalCidOf(row.cid),generation:row.generation??row.grant},verify);
     }finally{
       await mcp.close().catch(()=>{});await server.close().catch(()=>{});await client.close().catch(()=>{});
     }
@@ -317,17 +348,31 @@ export class NativeParticipation {
    * Where a joined Claude session's plugin bridge lives under the current grant. Unlike the directory listing,
    * it does not depend on the watcher's recent poll, so a long turn does not cut the plugin off.
    */
-  claudeBridge(session:string):{directory:string;cid:string;grant:string}|undefined{
+  claudeBridge(session:string):{directory:string;cid:string;grant:string;generation?:string;activation?:string}|undefined{
     const grant=this.authorization();if(!grant)return undefined;
     const row=read<Session>(this.sessionPath('claude',session));
-    if(!row?.cid||row.closed||row.grant!==grant.grant||this.managed(session))return undefined;
-    return {cid:row.cid,grant:grant.grant,directory:join(this.directory,'native-conversations',
-      createHash('sha256').update(`${row.cid}:${grant.grant}`).digest('hex'),'bridge')};
+    if(!row?.cid||!row.activation||row.closed||row.grant!==grant.grant||this.managed(session))return undefined;
+    const storageKey = row.generation ? `${row.cid}:${grant.grant}:${row.generation}` : `${row.cid}:${grant.grant}`;
+    return {cid:row.cid,grant:grant.grant,generation:row.generation,activation:row.activation,
+      directory:join(this.directory,'native-conversations',createHash('sha256').update(storageKey).digest('hex'),'bridge')};
   }
 
-  setMetadata(harness:NativeHarness,session:string,metadata:{title?:string;cwd?:string}):void {
-    if(!this.authorization())return;
-    const path=this.sessionPath(harness,session)+'.metadata';
+  claudeInputAvailable(session: string): boolean {
+    const bridge = this.claudeBridge(session);
+    if (!bridge) return false;
+    try {
+      const state = read<{ at: number }>(join(bridge.directory, 'state.json'));
+      const alive = read<{ at: number }>(join(bridge.directory, 'alive.json'));
+      return !!state && Date.now() - Math.max(state.at, alive?.at ?? 0) <= 15_000;
+    } catch { return false; }
+  }
+
+  setMetadata(harness:NativeHarness,session:string,metadata:{title?:string;cwd?:string},activation?:string):void {
+    if(!this.authorization()||(harness==='claude'&&!activation))return;
+    const sessionPath=this.sessionPath(harness,session);
+    const row=read<Session>(sessionPath);
+    if(row?.activation&&row.activation!==activation)return;
+    const path=sessionPath+'.metadata';
     const previous=read<{title?:string;cwd?:string}>(path)??{};
     const clean=(value:string)=>value.replace(/[\x00-\x1f\x7f]/g,'').trim().slice(0,512);
     const next={...previous,...(typeof metadata.title==='string'?{title:clean(metadata.title)}:{}),...(typeof metadata.cwd==='string'?{cwd:clean(metadata.cwd)}:{})};
@@ -362,7 +407,8 @@ export class NativeParticipation {
   }
 
   async start(harness: NativeHarness, session: string,
-    verify?: (cid: string, name: string) => Promise<boolean>): Promise<boolean> {
+    verify?: (cid: string, name: string) => Promise<boolean>, activation?: string): Promise<boolean> {
+    if (harness === 'claude' && !activation) return false;
     const grant = this.authorization();
     if (!grant || (harness === 'codex' && !grant.codexSocket)) return false;
     if (this.managed(session)) return false;
@@ -371,35 +417,39 @@ export class NativeParticipation {
       if (this.authorization()?.grant !== grant.grant) return false;
       const previous = read<Session>(path);
       if (previous?.closed || (previous && previous.grant !== grant.grant)) return false;
-      const client = await this.connect(this.profile, session);
+      if (previous?.activation && previous.activation !== activation) return false;
+      const client = await this.connect(this.profile, session, { activation });
       try {
         const current = await boundIdentity(client);
-        if ((previous?.cid && (!current || canonicalAddress(current.address) !== previous.cid)) || (current && (!previous || !current.temporary
-          || current.name !== previous.name))) return false;
+        if (previous?.cid && (!current || canonicalAddress(current.address) !== previous.cid || current.name !== previous.name))
+          return false;
+        // A pre-upgrade Fleet lease can be promoted only after the exact
+        // existing participant name/address was verified above.
+        if (current?.temporary && !previous?.cid) return false;
         if (this.authorization()?.grant !== grant.grant) return false;
         const pending: Session = previous ?? {
-          harness, nativeId: session, name: `fleet-${harness}-${key(this.profile.expectedInstanceId, session).slice(0, 12)}`,
+          harness, nativeId: session, name: '', generation: randomUUID(),
           grant: grant.grant, cursor: 0, codexSocket: grant.codexSocket,
+          ...(activation ? { activation } : {}),
         };
-        // Persist intent before creating the identity so a retry can recover a committed result.
         if (!previous) atomicPrivateWrite(path, pending);
-        // An agent in the default principal: Fleet never passes `principal`.
-        const identity = current ?? (await client.createTemporaryIdentity({
-          name: pending.name, type: 'agent', bio: `Live Fleet participant in a ${harness} terminal session`,
-        })).info;
+        const { keepNativeSessionIdentity }: typeof import('@ours.network/mcp/dist/types/native-session.d.ts') = await import(nativeModule);
+        const identity = await keepNativeSessionIdentity(client, this.profile, harness === 'claude' ? 'claude-code' : 'codex', session);
+        const joined = { ...pending, name: identity.name, cid: canonicalAddress(identity.address),
+          activation: pending.activation ?? activation, generation: pending.generation ?? randomUUID() };
         let verified = true;
-        try { verified = !verify || await verify(identity.address, pending.name); }
+        try { verified = !verify || await verify(identity.address, identity.name); }
         catch { verified = false; }
         if (this.authorization()?.grant !== grant.grant || !verified) {
-          atomicPrivateWrite(path, { ...pending, cid: canonicalAddress(identity.address), closed: true });
-          await client.closeTemporaryIdentityOp({ name: pending.name });
-          await this.visibility.remove(pending.name);
+          atomicPrivateWrite(path, { ...joined, closed: true });
+          await this.endOwner(this.profile, session, joined.activation);
+          await this.visibility.remove(joined.name);
           rmSync(path, { force: true });
           if (!verified) console.error('Native participation declined: target MCP identity could not be verified.');
           return false;
         }
-        await this.visibility.add(pending.name);
-        atomicPrivateWrite(path, { ...pending, cid: canonicalAddress(identity.address), lastSeen: Date.now() });
+        await this.visibility.add(joined.name);
+        atomicPrivateWrite(path, { ...joined, lastSeen: Date.now() });
         return true;
       } finally {
         await client.close();
@@ -407,12 +457,23 @@ export class NativeParticipation {
     });
   }
 
-  async leave(harness: NativeHarness, session: string, withdraw = true, grant?: string): Promise<void> {
+  async leave(harness: NativeHarness, session: string, withdraw = true, grant?: string,
+    activation?: string, generation?: string): Promise<void> {
     const path = this.sessionPath(harness, session);
     if (!read<Session>(path) && !this.authorization()) return;
     await withFileLock(`${path}.lock`, async () => {
       const row = read<Session>(path);
-      if (!row || row.withdrawn || (grant && row.grant !== grant)) return;
+      if (!row || (grant && row.grant !== grant) || (generation && row.generation !== generation)
+          || (harness === 'claude' && !row.activation)
+          || (!withdraw && row.activation !== activation && (row.generation || row.activation))) return;
+      if (row.withdrawn) {
+        if (!withdraw) {
+          rmSync(path, { force: true });
+          rmSync(path + '.metadata', { force: true });
+        }
+        return;
+      }
+      await this.preserveLegacyParticipant(row);
       atomicPrivateWrite(path, { ...row, closed: true });
       let queueFailure: unknown;
       if (harness === 'codex' && row.codexSocket) {
@@ -421,36 +482,67 @@ export class NativeParticipation {
           await cancelCodexWakes(row.codexSocket, session, row.grant);
         } catch (error) { queueFailure = error; }
       }
-      const client = await this.connect(this.profile, session);
-      try {
-        await client.closeTemporaryIdentityOp({ name: row.name });
-        await this.visibility.remove(row.name);
-        // Keep the closed ownership record for an explicit cleanup retry even
-        // though the CID is already withdrawn and can no longer receive mail.
-        if (queueFailure) throw queueFailure;
-        if (withdraw) atomicPrivateWrite(path, { ...row, closed: true, withdrawn: true });
-        else rmSync(path, { force: true });
-      } finally {
-        await client.close();
+      await this.endOwner(this.profile, session, row.activation);
+      if (row.name) await this.visibility.remove(row.name);
+      if (queueFailure) throw queueFailure;
+      if (withdraw) atomicPrivateWrite(path, { ...row, closed: true, withdrawn: true });
+      else {
+        rmSync(path, { force: true });
+        rmSync(path + '.metadata', { force: true });
       }
+    });
+  }
+
+  private async preserveLegacyParticipant(row: Session) {
+    if (row.generation || !row.cid) return;
+    const client = await this.connect(this.profile, row.nativeId, { activation: row.activation, existing: true })
+      .catch(error => {
+        if (error instanceof Error && error.message === 'Native activation has ended.') return undefined;
+        throw error;
+      });
+    if (!client) return;
+    try {
+      const current = await boundIdentity(client);
+      if (current?.temporary && current.name === row.name && canonicalAddress(current.address) === row.cid) {
+        const { keepNativeSessionIdentity }: typeof import('@ours.network/mcp/dist/types/native-session.d.ts') = await import(nativeModule);
+        await keepNativeSessionIdentity(client, this.profile, row.harness === 'claude' ? 'claude-code' : 'codex', row.nativeId);
+      }
+    } finally { await client.close(); }
+  }
+
+  /** Reconcile a missed end hook while the selected native session is demonstrably inactive. */
+  async prepareClaudeResume(session: string, verifyInactive: () => Promise<boolean>) {
+    const path = this.sessionPath('claude', session);
+    await withFileLock(`${path}.lock`, async () => {
+      if (!this.authorization() || this.managed(session)) throw new FleetError('forbidden', 'Native participation is unavailable');
+      if (!await verifyInactive()) throw new FleetError('conflict', 'This Claude session is already active', { details: { reason: 'active_session' } });
+      const row = read<Session>(path);
+      if (row) await this.preserveLegacyParticipant(row);
+      const { retireInactiveNativeSession }: typeof import('@ours.network/mcp/dist/types/native-session.d.ts') = await import(nativeModule);
+      await retireInactiveNativeSession(this.profile, session, verifyInactive);
+      if (row?.name) await this.visibility.remove(row.name);
+      rmSync(path, { force: true });
+      rmSync(path + '.metadata', { force: true });
     });
   }
 
   // The host adapter owns scheduling. The cursor is only committed once the
   // host accepts a wake, so busy turns and interrupted watchers retain mail.
-  async poll(harness: NativeHarness, session: string, wake: NativeWake, signal?: AbortSignal): Promise<'wake' | 'wait' | 'end'> {
+  async poll(harness: NativeHarness, session: string, wake: NativeWake, signal?: AbortSignal,
+    activation?: string, generation?: string): Promise<'wake' | 'wait' | 'end'> {
     const path = this.sessionPath(harness, session);
     const row = read<Session>(path);
-    if (!row?.cid || row.closed) return 'end';
+    if (!row?.cid || row.closed || (harness === 'claude' && !activation)
+        || row.activation !== activation || (generation && row.generation !== generation)) return 'end';
     if (this.authorization()?.grant !== row.grant) {
-      await this.leave(harness, session, false, row.grant);
+      await this.leave(harness, session, false, row.grant, row.activation, row.generation);
       return 'end';
     }
-    const client = await this.connect(this.profile, session);
+    const client = await this.connect(this.profile, session, { activation: row.activation, existing: true });
     try {
       const identity = await boundIdentity(client);
-      if ((!identity || canonicalAddress(identity.address) !== row.cid) || !identity.temporary || identity.name !== row.name) {
-        await this.leave(harness, session, false, row.grant);
+      if (!identity || canonicalAddress(identity.address) !== row.cid || identity.name !== row.name) {
+        await this.leave(harness, session, false, row.grant, row.activation, row.generation);
         return 'end';
       }
       const page = await client.readNotificationPage(row.name, {
@@ -458,7 +550,7 @@ export class NativeParticipation {
       });
       return withFileLock(`${path}.lock`, async () => {
         const current = read<Session>(path);
-        if (!current || current.closed || current.grant !== row.grant
+        if (!current || current.closed || current.grant !== row.grant || current.generation !== row.generation
           || current.grant !== this.authorization()?.grant) return 'end';
         if (current.cursor !== row.cursor) return 'wait';
         const hasMail = current.pendingCursor !== undefined || page.events.some(event =>
@@ -469,7 +561,7 @@ export class NativeParticipation {
         const accepted = hasMail && await withFileLock(this.authorizationLock, async () => {
           if (current.grant !== this.authorization()?.grant) return false;
           const binding = await boundIdentity(client);
-          return !!binding && canonicalAddress(binding.address) === row.cid && binding.name === row.name && binding.temporary
+          return !!binding && canonicalAddress(binding.address) === row.cid && binding.name === row.name
             && await wake(`ours-fleet:${row.grant}:${session}:${row.cursor}:${pendingCursor}`);
         });
         atomicPrivateWrite(path, {

@@ -37,7 +37,7 @@ afterEach(() => {
   rmSync(home, { recursive: true, force: true });
 });
 
-/** A registry whose fake Ours daemon binds each session to its own temporary identity, like the native MCP does. */
+/** A registry whose fake Ours daemon binds each session to its kept identity. */
 function fixture() {
   const bound = new Map<string, any>();
   const managed = new Set([MANAGED]);
@@ -49,20 +49,23 @@ function fixture() {
       if (hold.gate) { hold.entered?.(); await hold.gate; }
       const value = bound.get(session); if (!value) throw Object.assign(Error('not bound'), { code: 'NOT_BOUND' }); return value;
     },
-    createTemporaryIdentity: async ({ name }: { name: string }) => {
-      const value = { name, type: 'agent', principal: 'default', principalCid, address: `${name}@${principalCid}`, temporary: true }; bound.set(session, value); return { info: value };
+    ensureSessionIdentity: async ({ sessionHandle, persistent }: { sessionHandle: string; persistent: boolean }) => {
+      expect(persistent).toBe(true);
+      const name = 'session-' + sessionHandle.slice(2, 26);
+      const value = { name, type: 'agent', principal: 'default', principalCid, address: `${name}@${principalCid}`, temporary: false };
+      bound.set(session, value); return value;
     },
-    closeTemporaryIdentityOp: async () => { events.push(`identity-closed statuses=${listAllStatuses().length}`); bound.delete(session); },
     readNotificationPage: async () => ({ events: [], cursor: 0 }),
     close: async () => { hold.closed?.(); },
   } as any);
   const registry = new NativeParticipation({ expectedInstanceId: '00000000-0000-4000-8000-000000000000' } as any,
-    join(home, '.ours-fleet', 'native-participation'), connect, { add: async () => {}, remove: async () => {} } as any, () => managed);
+    join(home, '.ours-fleet', 'native-participation'), connect, { add: async () => {}, remove: async () => {} } as any, () => managed,
+    async (_profile, session) => { events.push(`owner-released statuses=${listAllStatuses().length}`); bound.delete(session); });
   return { registry, bound, managed, hold, events };
 }
 
 async function connectAs(registry: NativeParticipation, env: NodeJS.ProcessEnv) {
-  const server = createNativeFleetMcpServer(registry, env);
+  const server = createNativeFleetMcpServer(registry, { OURS_NATIVE_ACTIVATION: env.CLAUDE_CODE_SESSION_ID, ...env });
   const [a, b] = InMemoryTransport.createLinkedPair();
   const client = new Client({ name: 'test', version: '1' });
   await server.connect(a); await client.connect(b);
@@ -99,7 +102,7 @@ describe('native participant Fleet MCP', () => {
     const { registry, bound } = fixture();
     await registry.authorize('/private/codex.sock');
     for (const [harness, id] of [['claude', CLAUDE_1], ['claude', CLAUDE_2], ['codex', CODEX]] as const)
-      expect(await registry.start(harness, id, harness === 'codex' ? async () => true : undefined)).toBe(true);
+      expect(await registry.start(harness, id, harness === 'codex' ? async () => true : undefined, harness === 'claude' ? id : undefined)).toBe(true);
     const one = await connectAs(registry, { CLAUDE_CODE_SESSION_ID: CLAUDE_1 });
     const two = await connectAs(registry, { CLAUDE_CODE_SESSION_ID: CLAUDE_2 });
     // Codex shares one MCP process across threads and names the calling thread in request _meta; it wins over env.
@@ -115,14 +118,14 @@ describe('native participant Fleet MCP', () => {
         expect(author.identity_cid).not.toBe(COORDINATOR);
         expect(findStatus(response.structuredContent.status.status_id)?.author.identity_cid).toBe(address);
       }
-      expect(bound.get(CODEX).name).toMatch(/^fleet-codex-/);
+      expect(bound.get(CODEX).name).toMatch(/^session-/);
     } finally { await one.close(); await two.close(); await codex.close(); }
   });
 
   it('replays a request_key without a duplicate and refuses another session\'s statuses and caller-supplied authors', async () => {
     const { registry } = fixture();
     await registry.authorize();
-    await registry.start('claude', CLAUDE_1); await registry.start('claude', CLAUDE_2);
+    await registry.start('claude', CLAUDE_1, undefined, CLAUDE_1); await registry.start('claude', CLAUDE_2, undefined, CLAUDE_2);
     const one = await connectAs(registry, { CLAUDE_CODE_SESSION_ID: CLAUDE_1 });
     const two = await connectAs(registry, { CLAUDE_CODE_SESSION_ID: CLAUDE_2 });
     try {
@@ -162,18 +165,18 @@ describe('native participant Fleet MCP', () => {
     await expectRefused({ CLAUDE_CODE_SESSION_ID: CLAUDE_1 }, { threadId: 'not-a-thread' }); // malformed host metadata
     // A managed agent's own session never acts as a participant, even with an earlier registration on disk.
     await expectRefused({ CLAUDE_CODE_SESSION_ID: MANAGED });
-    await registry.start('claude', CLAUDE_1);
+    await registry.start('claude', CLAUDE_1, undefined, CLAUDE_1);
     // The session's Ours MCP now reports a different identity: refuse, never fall back.
     const original = bound.get(CLAUDE_1);
     bound.set(CLAUDE_1, { ...original, address: COORDINATOR });
     await expectRefused({ CLAUDE_CODE_SESSION_ID: CLAUDE_1 });
-    bound.set(CLAUDE_1, { ...original, temporary: false });
+    bound.set(CLAUDE_1, { ...original, principal: 'other' });
     await expectRefused({ CLAUDE_CODE_SESSION_ID: CLAUDE_1 });
     bound.set(CLAUDE_1, original);
     await registry.leave('claude', CLAUDE_1);
     await expectRefused({ CLAUDE_CODE_SESSION_ID: CLAUDE_1 }); // withdrawn
     await registry.authorize().catch(() => {});
-    await registry.start('claude', CLAUDE_2);
+    await registry.start('claude', CLAUDE_2, undefined, CLAUDE_2);
     await registry.disable();
     await expectRefused({ CLAUDE_CODE_SESSION_ID: CLAUDE_2 }); // grant revoked
   });
@@ -181,7 +184,7 @@ describe('native participant Fleet MCP', () => {
   it('discovers the configured coordinator on a fresh session and fails clearly when it is missing or ambiguous', async () => {
     const { registry } = fixture();
     await registry.authorize();
-    await registry.start('claude', CLAUDE_1);
+    await registry.start('claude', CLAUDE_1, undefined, CLAUDE_1);
     const mcp = await connectAs(registry, { CLAUDE_CODE_SESSION_ID: CLAUDE_1 });
     try {
       expect(err(await mcp.call('fleet_coordinator'))).toBe('coordinator_not_configured');
@@ -216,7 +219,7 @@ describe('native participant Fleet MCP', () => {
   it('never commits a status across a withdrawal or rebind that races the daemon identity check', async () => {
     const { registry, bound, hold, events } = fixture();
     await registry.authorize();
-    await registry.start('claude', CLAUDE_1);
+    await registry.start('claude', CLAUDE_1, undefined, CLAUDE_1);
     const mcp = await connectAs(registry, { CLAUDE_CODE_SESSION_ID: CLAUDE_1 });
     try {
       // Withdrawal requested while the daemon's identity response is outstanding: it cannot complete underneath the
@@ -237,7 +240,7 @@ describe('native participant Fleet MCP', () => {
         expect(err(response)).toBe('forbidden');
         expect(listAllStatuses()).toEqual([]);
       } else {
-        expect(events).toEqual(['identity-closed statuses=1']); // committed while still joined, withdrawn afterwards
+        expect(events).toEqual(['owner-released statuses=1']); // committed while still joined, withdrawn afterwards
       }
       // Once withdrawn, nothing more can be committed.
       expect(err(await mcp.call('fleet_status_publish', { ...update, request_key: 'after' }))).toBe('forbidden');
@@ -245,7 +248,7 @@ describe('native participant Fleet MCP', () => {
     } finally { await mcp.close(); }
 
     // A rebind that happens between the binding lookup and the commit is caught at the commit: nothing is written.
-    await registry.start('claude', CLAUDE_2);
+    await registry.start('claude', CLAUDE_2, undefined, CLAUDE_2);
     const two = await connectAs(registry, { CLAUDE_CODE_SESSION_ID: CLAUDE_2 });
     try {
       const before = listAllStatuses().length;
@@ -262,7 +265,7 @@ describe('native participant Fleet MCP', () => {
   it('commits right after the final live identity check, before any asynchronous cleanup', async () => {
     const { registry, bound, hold } = fixture();
     await registry.authorize();
-    await registry.start('claude', CLAUDE_1);
+    await registry.start('claude', CLAUDE_1, undefined, CLAUDE_1);
     const original = bound.get(CLAUDE_1);
     const mcp = await connectAs(registry, { CLAUDE_CODE_SESSION_ID: CLAUDE_1 });
     try {
@@ -285,7 +288,7 @@ describe('native participant Fleet MCP', () => {
   it('keeps a queued Claude answer unclaimed when the session is rebound before the plugin hand-off', async () => {
     const { registry, bound, hold } = fixture();
     await registry.authorize();
-    await registry.start('claude', CLAUDE_1);
+    await registry.start('claude', CLAUDE_1, undefined, CLAUDE_1);
     const me = registry.list()[0];
     const bridgeDir = mkdtempSync(join(home, 'bridge-'));
     const transcript = join(bridgeDir, `${CLAUDE_1}.jsonl`);
@@ -331,7 +334,7 @@ describe('native participant Fleet MCP', () => {
   it('delivers an Owner answer only while the native conversation is live-bound to the question\'s author', async () => {
     const { registry, bound } = fixture();
     await registry.authorize();
-    await registry.start('claude', CLAUDE_1);
+    await registry.start('claude', CLAUDE_1, undefined, CLAUDE_1);
     const mcp = await connectAs(registry, { CLAUDE_CODE_SESSION_ID: CLAUDE_1 });
     const question = (key: string) => ({ kind: 'question', title: `Pick ${key}`, body: 'Which?', request_key: key,
       interaction: { mode: 'single', options: [{ id: 'a', label: 'A' }, { id: 'b', label: 'B' }] } });
