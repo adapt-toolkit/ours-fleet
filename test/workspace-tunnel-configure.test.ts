@@ -37,4 +37,37 @@ describe('configureWorkspacePort', () => {
     await expect(configureWorkspacePort(payload, 'h', 1, fake(409, { error: 'workspace_already_bound' }).request)).rejects.toThrow(/workspace_already_bound/);
     await expect(configureWorkspacePort(payload, 'h', 1, fake(503, {}).request)).rejects.toThrow(/HTTP 503/);
   });
+
+  it('reports invalid_enrollment_receipt (401) as an incompatible account App, not an expired code', async () => {
+    const error = await configureWorkspacePort(payload, 'h', 1, fake(401, { error: 'invalid_enrollment_receipt' }).request).catch((e: Error) => e);
+    expect(error).toBeInstanceOf(Error);
+    expect(error.message).toMatch(/invalid_enrollment_receipt/);
+    expect(error.message).toMatch(/account App .*(older|incompatible)/i);
+    expect(error.message).toMatch(/Update and restart the account App backend to a version compatible with this Fleet before retrying setup/);
+    expect(error.message).not.toMatch(/consumed|not used/i);
+    expect(error.message).not.toMatch(/expired|already used|fresh setup command/i);
+  });
+
+  it('keeps the expired-or-used guidance only for invalid_challenge (401)', async () => {
+    await expect(configureWorkspacePort(payload, 'h', 1, fake(401, { error: 'invalid_challenge' }).request)).rejects.toThrow(/expired or was already used/);
+  });
+
+  it('reports any other 401 without asserting expiry and without echoing the response', async () => {
+    const secret = 'tok_SECRET_value_123';
+    const bodies: Array<() => Response> = [
+      () => new Response(JSON.stringify({ error: secret, token: secret }), { status: 401 }),
+      () => new Response(JSON.stringify({ error: { secret } }), { status: 401 }),
+      () => new Response('<html>' + secret + '</html>', { status: 401 }),
+      () => new Response(JSON.stringify({ error: 'invalid_challenge', pad: 'x'.repeat(100_000) }), { status: 401 }),
+      () => new Response(null, { status: 401 }),
+    ];
+    for (const make of bodies) {
+      const request = (async () => make()) as unknown as typeof fetch;
+      const error = await configureWorkspacePort(payload, 'h', 1, request).catch((e: Error) => e);
+      expect(error).toBeInstanceOf(Error);
+      expect(error.message).toMatch(/HTTP 401/);
+      expect(error.message).not.toMatch(/expired|already used|invalid_challenge|invalid_enrollment_receipt/i);
+      expect(error.message).not.toContain(secret);
+    }
+  });
 });

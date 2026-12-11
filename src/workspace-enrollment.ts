@@ -148,6 +148,19 @@ export async function enrollWorkspace(payload:WorkspacePayload,configuration=def
   loadConfig(configuration);return {origin,hostWorkspaceId};
 }
 
+const ACCOUNT_ERROR_CODES=new Set(['invalid_challenge','invalid_enrollment_receipt']);
+/** The account's error code when it is one this host knows; reads at most 4 KiB and never returns other response content. */
+async function accountErrorCode(response:Response):Promise<string|undefined> {
+  const reader=response.body?.getReader();if(!reader)return;
+  const chunks:Uint8Array[]=[];let size=0;
+  try{
+    for(;;){const {done,value}=await reader.read();if(done)break;size+=value.byteLength;if(size>4096)return;chunks.push(value);}
+  }catch{return;}finally{await reader.cancel().catch(()=>{});}
+  let value:unknown;try{value=JSON.parse(new TextDecoder().decode(Buffer.concat(chunks)));}catch{return;}
+  const code=(value as {error?:unknown}|null)?.error;
+  return typeof code==='string' && ACCOUNT_ERROR_CODES.has(code)?code:undefined;
+}
+
 /**
  * Bind the workspace and point its tunnel at this host's port (D-4): the account consumes the
  * single-use challenge only after the tunnel target is configured, so a failure can be retried.
@@ -155,7 +168,12 @@ export async function enrollWorkspace(payload:WorkspacePayload,configuration=def
 export async function configureWorkspacePort(payload:Pick<WorkspacePayload,'appOrigin'|'challenge'>,hostWorkspaceId:string,port:number,request:typeof fetch=fetch):Promise<void> {
   const {workspaceId,accountId,nonce}=payload.challenge;
   const response=await request(payload.appOrigin+'/account-api/workspace-tunnel-configure',{method:'POST',headers:{Origin:payload.appOrigin,'Content-Type':'application/json'},credentials:'omit',redirect:'error',signal:AbortSignal.timeout(15000),body:JSON.stringify({workspaceId,accountId,nonce,hostWorkspaceId,port})});
-  if(response.status===401){await response.body?.cancel();throw Error('The account rejected the setup challenge (invalid_challenge): it expired or was already used. Get a fresh setup command from the App');}
+  if(response.status===401){
+    const code=await accountErrorCode(response);
+    if(code==='invalid_challenge')throw Error('The account rejected the setup challenge (invalid_challenge): it expired or was already used. Get a fresh setup command from the App');
+    if(code==='invalid_enrollment_receipt')throw Error('The account App rejected the workspace binding (invalid_enrollment_receipt): it runs an older, incompatible account App version. Update and restart the account App backend to a version compatible with this Fleet before retrying setup');
+    throw Error('The account rejected the workspace binding (HTTP 401)');
+  }
   if(response.status===409){await response.body?.cancel();throw Error('The workspace is already bound to another host (workspace_already_bound). Remove it in the App and add it again to move it here');}
   if(!response.ok){await response.body?.cancel();throw Error('Workspace tunnel target configuration failed (HTTP '+response.status+')');}
   let receipt:{configured?:boolean;status?:string};try{receipt=await response.json() as typeof receipt;}catch{throw Error('Invalid workspace binding response');}
