@@ -82,11 +82,16 @@ try {
   copyFileSync(join(daemonState, 'daemon-token'), deliveryPath);
   copyFileSync(join(daemonState, 'daemon-token'), credentialPath);
   let dropUpdateResponse = true;
+  let rejectOwnerRelease = false;
   proxy = createHttpServer(async (request, response) => {
     try {
       const prefix = '/base/daemon';
       if (!request.url?.startsWith(prefix + '/')) { response.writeHead(404).end(); return; }
       const upstreamPath = request.url.slice(prefix.length);
+      if (rejectOwnerRelease && upstreamPath === '/api/v1/releaseLease'
+          && request.headers['x-ours-lease-token'] === ids[0]) {
+        response.writeHead(503).end(); return;
+      }
       const chunks = [];
       for await (const chunk of request) chunks.push(chunk);
       const upstream = await fetch(daemonEndpoint + upstreamPath, {
@@ -265,13 +270,13 @@ try {
     assert.equal(JSON.parse(readFileSync(join(fleetState,'.owner-channel-shutdown.json'),'utf8')).state,'closed');
     console.log('PASS immediate terminal close after failed recovery releases exact retained owner without successful rebind');
   } else if (mode === 'terminal-release-failure') {
-    fleetEnv.OURS_API_TOKEN='deliberately-invalid-fixture-token';
+    rejectOwnerRelease = true;
     await channel.close();
     assert.deepEqual(await names(),expectedNames);
     assert.equal(channel.binderReleaseSafe(),false);
     assert.equal(JSON.parse(readFileSync(join(fleetState,'.owner-channel-shutdown.json'),'utf8')).state,'degraded',
       'failed terminal release must not be reported closed');
-    delete fleetEnv.OURS_API_TOKEN;
+    rejectOwnerRelease = false;
     await adapter.close(); // Explicit later cleanup, no automatic retry controller.
     assert.deepEqual(await names(),['RecoveryRoot','SiblingTemp']);
     console.log('PASS rejected terminal release is degraded and preserves ownership; explicit later close releases the same owner');
