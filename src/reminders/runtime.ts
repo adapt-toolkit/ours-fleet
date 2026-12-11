@@ -1,3 +1,4 @@
+import { OURS_ADDRESS } from '../ours-address.js';
 import { ReminderManager, type ReminderAdmitter, type ReminderManagerDeps } from './manager.js';
 import { ReminderStore, type ReminderOwner } from './store.js';
 import type { ReminderToolBackend } from './tools.js';
@@ -23,7 +24,7 @@ export interface RoleReminderBinding {
 export function bindRoleReminders(binding: RoleReminderBinding): ReminderManager | undefined {
   const { role, runtime, deps } = binding;
   if (!binding.promptInput || !binding.service.setReminders) return undefined;
-  if (!runtime.instance || !runtime.action || !/^[A-Fa-f0-9]{64}$/.test(runtime.cid ?? '')
+  if (!runtime.instance || !runtime.action || !OURS_ADDRESS.test(runtime.cid ?? '')
       || (runtime.lifetime !== 'permanent' && runtime.lifetime !== 'temporary')) {
     deps.log(`[${role}] self-reminders unavailable: managed runtime identity is not established`);
     return undefined;

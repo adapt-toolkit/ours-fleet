@@ -213,7 +213,6 @@ function trustedFile(path: string): string {
     throw new FleetError('invalid_request', `${path} must be a regular non-symlink file`);
   if (uid !== undefined && stat.uid !== uid)
     throw new FleetError('forbidden', `${path} is not owned by the current user`);
-  if ((stat.mode & 0o022) !== 0) throw new FleetError('forbidden', `${path} is group/world writable`);
   if (stat.size > MAX_CONFIG_BYTES) throw new FleetError('invalid_request', `${path} exceeds ${MAX_CONFIG_BYTES} bytes`);
   return readFileSync(path, 'utf8');
 }
@@ -223,7 +222,6 @@ function trustedDirectory(path: string): void {
   const uid = process.getuid?.();
   if (!stat.isDirectory() || stat.isSymbolicLink()) throw new FleetError('invalid_request', `${path} must be a non-symlink directory`);
   if (uid !== undefined && stat.uid !== uid) throw new FleetError('forbidden', `${path} is not owned by the current user`);
-  if ((stat.mode & 0o022) !== 0) throw new FleetError('forbidden', `${path} is group/world writable`);
 }
 
 function readSources(manifest: string): SourceSet {

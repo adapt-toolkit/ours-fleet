@@ -399,16 +399,16 @@ describe('spawnTemp', () => {
     await expect(spawnPermanent({ name: 'PermanentLoop', loopsFile: malformed }, d))
       .rejects.toThrow('require --temp');
     expect(existsSync(agentDir('PermanentLoop'))).toBe(false);
-    chmodSync(malformed, 0o400);
-    await expect(spawnTemp({ name: 'PrivateMode', temp: true, loopsFile: malformed }, '/b/ours-fleet', () => {}))
-      .rejects.toThrow('owner-only regular file');
-    chmodSync(malformed, 0o644);
-    await expect(spawnTemp({ name: 'PublicMode', temp: true, loopsFile: malformed }, '/b/ours-fleet', () => {}))
-      .rejects.toThrow('owner-only regular file');
+    // M1: permission bits are not validated; readable 0644/0664 files reach the content check.
+    for (const mode of [0o400, 0o644, 0o664]) {
+      chmodSync(malformed, mode);
+      await expect(spawnTemp({ name: 'ReadableMode', temp: true, loopsFile: malformed }, '/b/ours-fleet', () => {}))
+        .rejects.toThrow('below the minimum');
+    }
     chmodSync(malformed, 0o600);
     const link = join(dir, 'loops-link.yaml'); symlinkSync(malformed, link);
     await expect(spawnTemp({ name: 'LoopLink', temp: true, loopsFile: link }, '/b/ours-fleet', () => {}))
-      .rejects.toThrow('owner-only regular file');
+      .rejects.toThrow('owned regular file');
     const oversized = join(dir, 'oversized-loops.yaml');
     writeFileSync(oversized, `loops:\n  x:\n    interval: 1m\n    prompt: ${'x'.repeat(1024 * 1024)}\n`, { mode: 0o600 });
     await expect(spawnTemp({ name: 'OversizedLoop', temp: true, loopsFile: oversized }, '/b/ours-fleet', () => {}))

@@ -7,6 +7,9 @@ import { RuntimeController } from '../src/agent-ours/controller.js';
 import { RuntimeJournal } from '../src/agent-ours/state.js';
 import type { OursClient } from '@ours.network/sdk/client';
 
+const principalCid = 'a'.repeat(64);
+const address = `Agent@${principalCid}`;
+
 function fixture(options: { temporary?: boolean; releaseFails?: boolean } = {}) {
   const root = mkdtempSync(join(tmpdir(), 'fleet-runtime-test-'));
   const journal = new RuntimeJournal(root);
@@ -26,19 +29,18 @@ function fixture(options: { temporary?: boolean; releaseFails?: boolean } = {}) 
     listIdentities: async () => [],
     createIdentity: async () => {
       events.push('create');
-      cid = 'CID';
-      return { hierarchy: 'role', info: { cid } };
+      cid = address;
+      return { info: { address: cid, name: 'Agent', type: 'agent', principal: 'default', principalCid } };
     },
     createTemporaryIdentity: async () => {
       events.push('create-temp');
-      cid = 'CID';
-      return { hierarchy: 'role', info: { cid } };
+      cid = address;
+      return { info: { address: cid, name: 'Agent', type: 'agent', principal: 'default', principalCid } };
     },
     currentIdentity: async () => ({
       name: 'Agent',
-      cid,
+      address: cid, principal: 'default', principalCid, type: 'agent',
       temporary: !!options.temporary,
-      isRoot: false,
     }),
     releaseLease: async () => {
       events.push('release');
@@ -76,8 +78,8 @@ describe('supervisor identity runtime', () => {
   it('reads correspondence under the owning identity fence without consuming unread',async()=>{
     const f=fixture();let contacts=0,history=0,consume=0;
     Object.assign(f.deps.client,{listContacts:async()=>{contacts++;return {contacts:[{name:'Peer',container_id:'P'}]};},listHistory:async(q:unknown)=>{history++;return {items:[],next_cursor:null,query:q};},getMessages:async()=>{consume++;}});
-    try{await f.runtime.prepare();expect(await f.runtime.readContacts()).toMatchObject({identity:{name:'Agent',cid:'CID'},contacts:[{name:'Peer'}]});expect(await f.runtime.readHistory({peer_cid:'P'})).toMatchObject({items:[],query:{peer_cid:'P'}});expect([contacts,history,consume]).toEqual([1,1,0]);
-    Object.assign(f.deps.client,{currentIdentity:async()=>({name:'Wrong',cid:'WRONG',temporary:false})});
+    try{await f.runtime.prepare();expect(await f.runtime.readContacts()).toMatchObject({identity:{name:'Agent',address},contacts:[{name:'Peer'}]});expect(await f.runtime.readHistory({peer_cid:'P'})).toMatchObject({items:[],query:{peer_cid:'P'}});expect([contacts,history,consume]).toEqual([1,1,0]);
+    Object.assign(f.deps.client,{currentIdentity:async()=>({name:'Wrong',address:'Wrong@' + principalCid,temporary:false})});
     await expect(f.runtime.readContacts()).rejects.toThrow();expect(contacts).toBe(1);
     }finally{f.cleanup();}
   });
@@ -248,7 +250,7 @@ it('malformed release response retains cleanup pending', async () => {
 it('later room admission preserves serving instance and does not rewrite startup room', async () => {
   const f = fixture({ temporary: true });
   try {
-    f.deps.client.addContact = async () => ({ cid: 'ROOM2' }) as any;
+    f.deps.client.addContact = async () => ({ address: 'ROOM2' }) as any;
     await f.runtime.prepare(); await f.runtime.startHarness(async () => {});
     const before = f.runtime.snapshot;
     await f.runtime.joinAdditionalRoom('private-invite', 'ROOM2');
@@ -264,7 +266,7 @@ it('identity mismatch fences profile writes before readiness or harness', async 
   try {
     const runtime = new AgentOursRuntime({ ...f.assignment, persona: 'contract', bio: 'bio' }, f.deps);
     Object.assign(f.deps.client, {
-      currentIdentity: async () => ({ name: 'Wrong', cid: 'OTHER', temporary: false, isRoot: false }),
+      currentIdentity: async () => ({ name: 'Wrong', cid: 'OTHER', temporary: false, type: 'agent' }),
       setBio: async () => { writes++; }, setPersona: async () => { writes++; },
     });
     await expect(runtime.prepare()).rejects.toThrow('IDENTITY_PROOF_MISMATCH');

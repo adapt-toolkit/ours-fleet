@@ -26,7 +26,6 @@ export async function startWebControlServer(options: {
   const now = options.now ?? Date.now;
   const rateLimit = options.rateLimit ?? 10;
   mkdirSync(dir, { recursive: true, mode: 0o700 });
-  chmodSync(dir, 0o700);
   rmSync(path, { force: true });
   let windowStart = now();
   let used = 0;

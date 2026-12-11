@@ -10,7 +10,7 @@ export async function startWorkspaceTunnel(origin:string, exec: Exec = realExec)
   const config=JSON.parse(readFileSync(file,'utf8')) as {origin:string;tokenFile:string};
   if(config.origin!==origin)throw Error('Workspace tunnel requires its configured public origin');
   const tokenFile=join(dir,'connector');if(config.tokenFile!==tokenFile)throw Error('Unexpected connector credential path');
-  const stat=lstatSync(tokenFile);if(!stat.isFile() || stat.isSymbolicLink() || (stat.mode&0o077)!==0 || stat.uid!==process.getuid?.())throw Error('Connector credential must be an owned private file');
+  const stat=lstatSync(tokenFile);if(!stat.isFile() || stat.isSymbolicLink() || stat.uid!==process.getuid?.())throw Error('Connector credential must be an owned regular file');
   // The connector is the executable named cloudflared on this process's PATH, the
   // same lookup spawn uses. Its version is verified before the first start and
   // before every reconnect, so a downgrade is refused and an upgrade is picked up.

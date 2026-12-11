@@ -29,14 +29,14 @@ import {
   type SessionEvent, type SessionHandle, type TurnResult,
 } from '../src/session/types.js';
 import { VERSION } from '../src/version.js';
-import { historyMessage, incomingMessage } from './owner-history-fixtures.js';
+import { fixtureContact, historyMessage, incomingMessage } from './owner-history-fixtures.js';
 import { writeV2Fixture } from './v2-fixture.js';
 
-const OWNER_CID = 'A'.repeat(64);
-const OTHER_OWNER_CID = 'B'.repeat(64);
+const OWNER_CID = 'owner-cid@' + 'A'.repeat(64);
+const OTHER_OWNER_CID = 'other-owner-cid@' + 'B'.repeat(64);
 
 export const EMPTY_CONTACTS: OursContactsView = {
-  contacts: [], pending: [], roots: {}, degraded: [], renames: {},
+  contacts: [], origins: {},
 };
 
 class FakeClient implements OursOps {
@@ -66,7 +66,8 @@ class FakeClient implements OursOps {
   }
   async addContact(a: { invite: string; name?: string }) {
     this.record('addContact', { ...a });
-    return { display: a.name ?? 'Peer', cid: 'F'.repeat(64) };
+    const contact = fixtureContact('peer@' + 'F'.repeat(64), a.name ?? 'Peer');
+    return { ...contact, display: contact.name };
   }
   async listIncomingMessages() {
     this.record('listIncomingMessages');
@@ -91,7 +92,7 @@ class FakeClient implements OursOps {
       if (!command) throw new Error(`missing fake handler: ${payload.command}`);
       try {
         this.typedResults.push(await command.handler(payload.arguments, {
-          sender_cid: message.from.id, sender_name: message.from.name,
+          sender_cid: message.from.id, sender_identity: message.from.identity, sender_name: message.from.name,
           request_wire_id: message.wire_id,
         }));
       } catch {
@@ -1197,7 +1198,7 @@ describe('OwnerChannel deterministic command dispatch', () => {
       const payload = JSON.parse(consumed[0].body) as { command: string; arguments: unknown };
       const command = first.client.commands.find(entry => entry.name === payload.command)!;
       await command.handler(payload.arguments, {
-        sender_cid: consumed[0].from.id, sender_name: consumed[0].from.name,
+        sender_cid: consumed[0].from.id, sender_identity: consumed[0].from.identity, sender_name: consumed[0].from.name,
         request_wire_id: consumed[0].wire_id,
       });
       throw new Error('simulated process termination before the second SDK handler');
@@ -1400,7 +1401,7 @@ describe('OwnerChannel deterministic command dispatch', () => {
     process.env.OURS_FLEET_HOME = fleetHome;
     const roomId = '01hzyk8m0000000000000000aa';
     const configPath = join(fleetHome, 'fleet.yaml');
-    writeV2Fixture(configPath, 'rooms:\n  owner:\n    expected_cid: ' + 'a'.repeat(64)
+    writeV2Fixture(configPath, 'rooms:\n  owner:\n    expected_cid: ' + OWNER_CID
       + '\n  defaults:\n    attach_owner: false\n');
     createRoomRecord({ room_id: roomId, room_name: 'Owner close' });
     activateRoom(roomId);
@@ -1446,7 +1447,7 @@ describe('OwnerChannel deterministic command dispatch', () => {
     process.env.OURS_FLEET_HOME = fleetHome;
     const roomId = '01hzyk8m0000000000000000ab';
     const configPath = join(fleetHome, 'fleet.yaml');
-    writeV2Fixture(configPath, 'rooms:\n  owner:\n    expected_cid: ' + 'a'.repeat(64)
+    writeV2Fixture(configPath, 'rooms:\n  owner:\n    expected_cid: ' + OWNER_CID
       + '\n  defaults:\n    attach_owner: false\n');
     createRoomRecord({ room_id: roomId, room_name: 'Owner recover' });
     activateRoom(roomId);

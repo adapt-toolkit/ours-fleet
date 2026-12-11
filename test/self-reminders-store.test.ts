@@ -91,15 +91,17 @@ describe('ReminderStore', () => {
     expect(harness(h.dir, { ...permanent, instance: 'inst-3', cid: 'B'.repeat(64) }).store.list().reminders).toEqual([]);
   });
 
-  it('sets aside a corrupt or insecure store instead of trusting it', () => {
+  it('sets aside a corrupt store and keeps a readable 0644/0664 store (M1)', () => {
     const dir = scratch();
     writeFileSync(join(dir, SELF_REMINDERS_FILE), '{not json', { mode: 0o600 });
     expect(harness(dir).logs.join()).toMatch(/corrupt; moved aside/);
-    const loose = scratch();
-    create(harness(loose).store);
-    chmodSync(join(loose, SELF_REMINDERS_FILE), 0o644);
-    const reopened = harness(loose);
-    expect(reopened.store.list({ state: 'all' }).reminders).toEqual([]);
+    for (const mode of [0o644, 0o664]) {
+      const readable = scratch();
+      create(harness(readable).store);
+      chmodSync(join(readable, SELF_REMINDERS_FILE), mode);
+      const reopened = harness(readable);
+      expect(reopened.store.list({ state: 'all' }).reminders).toHaveLength(1);
+    }
   });
 
   it('guards update and cancel with the expected revision, and closes for good', () => {

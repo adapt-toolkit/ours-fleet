@@ -5,7 +5,7 @@ import {tmpdir} from 'node:os';
 import {NativeParticipation,launchedByFleet,managedSessionIds} from '../src/native-participation.js';
 import {managedHookSession} from '../src/native-participation-cli.js';
 
-const root='a'.repeat(64),cid='b'.repeat(64);
+const principalCid='a'.repeat(64);
 const terminal='11111111-2222-3333-4444-555555555555',managedId='99999999-8888-7777-6666-555555555555';
 const dirs:string[]=[];
 afterEach(()=>{for(const dir of dirs.splice(0))rmSync(dir,{recursive:true,force:true});});
@@ -18,8 +18,7 @@ function fixture(managed:Set<string>){
  let current='';
  const connect=async(_profile:unknown,session:string)=>{current=session;return {
   currentIdentity:async()=>{const value=bound.get(current);if(!value)throw Object.assign(Error('not bound'),{code:'NOT_BOUND'});return value;},
-  listIdentities:async()=>[{kind:'root',cid:root,name:'Human'}],
-  createTemporaryIdentity:async({name}:{name:string})=>{calls.push('create');const value={name,cid,rootCid:root,temporary:true};bound.set(session,value);return {info:value};},
+  createTemporaryIdentity:async({name}:{name:string})=>{calls.push('create');const value={name,type:'agent',principal:'default',principalCid,address:`${name}@${principalCid}`,temporary:true};bound.set(session,value);return {info:value};},
   closeTemporaryIdentityOp:async()=>{calls.push('close-identity');},
   readNotificationPage:async()=>({items:[],cursor:0}),
   close:async()=>{},
@@ -32,7 +31,7 @@ function fixture(managed:Set<string>){
 
 it('never registers a managed Claude session as a terminal session, and still registers a genuine terminal session',async()=>{
  const {registry,calls,sessionFiles}=fixture(new Set([managedId]));
- await registry.authorize(root);
+ await registry.authorize();
  expect(await registry.start('claude',managedId)).toBe(false);
  expect(sessionFiles()).toEqual([]);
  expect(calls).toEqual([]);
@@ -44,7 +43,7 @@ it('never registers a managed Claude session as a terminal session, and still re
 it('never registers a managed Codex thread under an authorized Codex grant, and still registers a standalone one',async()=>{
  const thread='aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee';
  const {registry,calls,sessionFiles}=fixture(new Set([managedId]));
- await registry.authorize(root,'/private/codex/app-server-control.sock');
+ await registry.authorize('/private/codex/app-server-control.sock');
  let verified=0;
  const verify=async()=>{verified++;return true;};
  expect(await registry.start('codex',managedId,verify)).toBe(false);
@@ -58,7 +57,7 @@ it('never registers a managed Codex thread under an authorized Codex grant, and 
 it('hides an existing registration of a managed session without withdrawing it or touching its identity',async()=>{
  const managed=new Set<string>();
  const {registry,directory,calls,sessionFiles}=fixture(managed);
- await registry.authorize(root);
+ await registry.authorize();
  expect(await registry.start('claude',managedId)).toBe(true);
  expect(await registry.start('claude',terminal)).toBe(true);
  const [first,second]=registry.list().map(row=>row.name);

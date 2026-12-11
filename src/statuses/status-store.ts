@@ -1,3 +1,4 @@
+import { canonicalAddress, OURS_ADDRESS } from '../ours-address.js';
 /**
  * Canonical store of Fleet agents' native statuses (update, question, alert).
  *
@@ -154,10 +155,10 @@ export interface PublishInput {
   request_key?: string;
 }
 
-const CID = /^[A-F0-9]{64}$/;
+const CID = OURS_ADDRESS;
 const STATUS_ID = /^st_[a-z0-9]{8,64}$/;
 /** A harness permission request: `permission:<authorCid>:<sessionGeneration>:<permissionId>`, the native identity. */
-export const PERMISSION_STATUS_ID = /^permission:([A-F0-9]{64}):([A-Za-z0-9-]{1,64}):([A-Za-z0-9_.-]{1,256})$/;
+export const PERMISSION_STATUS_ID = new RegExp(`^permission:(${OURS_ADDRESS.source.slice(1, -1)}):([A-Za-z0-9-]{1,64}):([A-Za-z0-9_.-]{1,256})$`, 'iu');
 const PERMISSION_FILE = /^pm_[a-f0-9]{40}$/;
 const knownStatusId = (id: unknown): id is string => typeof id === 'string' && (STATUS_ID.test(id) || PERMISSION_STATUS_ID.test(id));
 const REQUEST_KEY = /^[A-Za-z0-9._:-]{1,128}$/;
@@ -190,8 +191,8 @@ function line(value: unknown, what: string, max: number): string {
 }
 
 export function canonicalCid(value: string): string {
-  const cid = value.toUpperCase();
-  if (!CID.test(cid)) throw new StatusError('forbidden', 'a status author needs a verified identity CID');
+  const cid = canonicalAddress(value);
+  if (!CID.test(cid)) throw new StatusError('forbidden', 'a status author needs a verified identity address');
   return cid;
 }
 

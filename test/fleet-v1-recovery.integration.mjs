@@ -74,7 +74,7 @@ async function stopDaemon(signal='SIGTERM') {
   await daemonExit; clearTimeout(timer);
 }
 const names = async () => (await control.listIdentities()).map(x=>x.name).sort();
-const identity = name => ({name,bio:'',exposeLocal:false,localAutoAccept:true});
+const identity = name => ({ name, type: 'agent', bio: '' });
 const expectedNames = ['FleetOwnerTempA','FleetOwnerTempB','RecoveryRoot','SiblingTemp'].sort();
 const watchdog=setTimeout(()=>{daemon?.kill('SIGKILL');process.exit(124);},360000);
 try {
@@ -82,11 +82,16 @@ try {
   copyFileSync(join(daemonState, 'daemon-token'), deliveryPath);
   copyFileSync(join(daemonState, 'daemon-token'), credentialPath);
   let dropUpdateResponse = true;
+  let rejectOwnerRelease = false;
   proxy = createHttpServer(async (request, response) => {
     try {
       const prefix = '/base/daemon';
       if (!request.url?.startsWith(prefix + '/')) { response.writeHead(404).end(); return; }
       const upstreamPath = request.url.slice(prefix.length);
+      if (rejectOwnerRelease && upstreamPath === '/api/v1/releaseLease'
+          && request.headers['x-ours-lease-token'] === ids[0]) {
+        response.writeHead(503).end(); return;
+      }
       const chunks = [];
       for await (const chunk of request) chunks.push(chunk);
       const upstream = await fetch(daemonEndpoint + upstreamPath, {
@@ -129,10 +134,10 @@ try {
     return { code, stdout, stderr, json: stdout.trim() ? JSON.parse(stdout) : null };
   };
   control=await attachOursClient({endpoint,expectedInstanceId,credentialPath,requiredCapabilities:['local-pid-v1'],env:{}});
-  const created=await control.createRootIdentity({...identity('RecoveryRoot'),skipIfRootExists:false});
+  const created=await control.createIdentity({ ...identity('RecoveryRoot'), type: 'application' });
   await control.releaseLease();
   sibling=await attachOursClient({endpoint,expectedInstanceId,credentialPath,sessionMode:'external',leaseToken:randomUUID(),env:{}});
-  await sibling.createTemporaryIdentity(identity('SiblingTemp'));
+  const siblingIdentity = await sibling.createTemporaryIdentity(identity('SiblingTemp'));
   adapter=new OursSdkClient(fleetEnv,()=>undefined,{
     attachClient:async options=>{
       ids.push(options.leaseToken);
@@ -143,7 +148,7 @@ try {
   await attached.at(-1).createTemporaryIdentity(identity('FleetOwnerTempA'));
   await attached.at(-1).createTemporaryIdentity(identity('FleetOwnerTempB'));
   await adapter.bindIdentity('RecoveryRoot');
-  const channelConfig={identity:'RecoveryRoot',owners:[created.cid],interrupt:false};
+  const channelConfig={identity:'RecoveryRoot',owners:[siblingIdentity.info.address],interrupt:false};
   channel=new OwnerChannel({
     role:'RecoveryRole',harness:'codex',
     config:channelConfig,
@@ -206,10 +211,8 @@ try {
   assert.equal((lost.stdout+lost.stderr+resumed.stdout+resumed.stderr).includes(originalToken),false);
   assert.equal((lost.stdout+lost.stderr+resumed.stdout+resumed.stderr).includes(rotatedToken),false);
 
-  const invite=await adapter.generateInvite('monitor-refresh');
-  const contact=await sibling.addContact({invite:invite.blob,name:'RecoveryRoot'});
   const notificationText='credential refresh notification';
-  const notification=await sibling.sendMessage({contact:contact.cid,text:notificationText});
+  const notification=await sibling.sendMessage({contact:created.info.address,text:notificationText});
   assert.equal(notification.sent,true,'fixture notification was sent');
   await monitorRun;
   assert.equal(monitorDeliveries.length,1,'built monitor receives a notification after file publication');
@@ -226,7 +229,7 @@ try {
   assert(received,'same client can read the exact received message after credential replacement');
   assert.equal(received.wire_id,notification.wireId);
   assert.equal(received.direction,'in');
-  assert.equal(received.from.id,(await sibling.currentIdentity()).cid);
+  assert.equal(received.from.address,(await sibling.currentIdentity()).address);
   assert.equal(received.text,notificationText);
   assert.equal(received.inbox_state,'read');
   const handled=JSON.parse(readFileSync(join(fleetState,'.owner-channel-state.json'),'utf8')).handled;
@@ -267,13 +270,13 @@ try {
     assert.equal(JSON.parse(readFileSync(join(fleetState,'.owner-channel-shutdown.json'),'utf8')).state,'closed');
     console.log('PASS immediate terminal close after failed recovery releases exact retained owner without successful rebind');
   } else if (mode === 'terminal-release-failure') {
-    fleetEnv.OURS_API_TOKEN='deliberately-invalid-fixture-token';
+    rejectOwnerRelease = true;
     await channel.close();
     assert.deepEqual(await names(),expectedNames);
     assert.equal(channel.binderReleaseSafe(),false);
     assert.equal(JSON.parse(readFileSync(join(fleetState,'.owner-channel-shutdown.json'),'utf8')).state,'degraded',
       'failed terminal release must not be reported closed');
-    delete fleetEnv.OURS_API_TOKEN;
+    rejectOwnerRelease = false;
     await adapter.close(); // Explicit later cleanup, no automatic retry controller.
     assert.deepEqual(await names(),['RecoveryRoot','SiblingTemp']);
     console.log('PASS rejected terminal release is degraded and preserves ownership; explicit later close releases the same owner');

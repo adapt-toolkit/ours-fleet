@@ -8,7 +8,7 @@ import {
   statusesDir, StatusError, STATUS_BODY_MAX_BYTES,
 } from '../src/statuses/status-store.js';
 
-const A = 'a1'.repeat(32), B = 'B2'.repeat(32);
+const A = 'Helper@' + 'a1'.repeat(32), B = 'Dev@' + 'b2'.repeat(32);
 const standalone = { identityCid: A, role: 'helper', displayName: 'Helper' };
 const missionAgent = { identityCid: B, role: 'dev-1', taskId: 'task_T1' };
 const update = (extra: Record<string, unknown> = {}) => ({ kind: 'update', title: 'Build finished', body: 'All **green**.', ...extra });
@@ -34,7 +34,7 @@ describe('publish', () => {
     expect(replayed).toBe(false);
     expect(status).toEqual({
       version: 1, status_id: status.status_id, source: 'fleet', kind: 'update',
-      author: { identity_cid: A.toUpperCase(), role: 'helper', display_name: 'Helper' },
+      author: { identity_cid: A, role: 'helper', display_name: 'Helper' },
       revision: 1, title: 'Build finished', body: 'All **green**.', attachments: [], state: 'active',
       created_at: now.toISOString(), updated_at: now.toISOString(),
       // The push event is committed with the publication itself.
@@ -110,7 +110,7 @@ describe('publish', () => {
     const old = publishStatus(standalone, question()).status;
     const next = publishStatus(standalone, question({ title: 'Deploy to prod?', supersedes: old.status_id, request_key: 'replace-1' }));
     // Simulate a crash after the replacement was stored but before the old question was closed.
-    writeFileSync(join(statusesDir(), A.toUpperCase(), `${old.status_id}.json`), JSON.stringify(old, null, 2) + '\n');
+    writeFileSync(join(statusesDir(), A, `${old.status_id}.json`), JSON.stringify(old, null, 2) + '\n');
     expect(findStatus(old.status_id)!.state).toBe('active');
     const retried = publishStatus(standalone, question({ title: 'Deploy to prod?', supersedes: old.status_id, request_key: 'replace-1' }));
     expect(retried.replayed).toBe(true);
@@ -149,12 +149,12 @@ describe('retention', () => {
     expect(listAllStatuses().map(s => s.status_id).sort()).toEqual([open.status_id, sameAgentOtherwise.status_id].sort());
     deleteAuthorStatuses(A);
     expect(listAllStatuses().map(s => s.status_id)).toEqual([sameAgentOtherwise.status_id]);
-    expect(existsSync(join(statusesDir(), A.toUpperCase()))).toBe(false);
+    expect(existsSync(join(statusesDir(), A))).toBe(false);
   });
 
   it('writes one durable file per status and leaves no temporary files', () => {
     const { status } = publishStatus(standalone, update());
-    expect(readdirSync(join(statusesDir(), A.toUpperCase()))).toEqual([`${status.status_id}.json`]);
+    expect(readdirSync(join(statusesDir(), A))).toEqual([`${status.status_id}.json`]);
   });
 });
 

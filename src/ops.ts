@@ -1,7 +1,7 @@
 import { retireNotificationTarget } from './notifications/target-cleanup.js';
 import { withTaskFolderUseFence } from './rooms-tasks/workspace-removal.js';
 import {
-  chmodSync, existsSync, mkdirSync, readFileSync, writeFileSync, rmSync, unlinkSync,
+  existsSync, mkdirSync, readFileSync, writeFileSync, rmSync, unlinkSync,
 } from 'node:fs';
 import { join } from 'node:path';
 import { randomUUID, createHash } from 'node:crypto';
@@ -186,7 +186,6 @@ function readStoredFingerprint(): string | undefined {
 function writeFingerprint(fingerprint: string): void {
   mkdirSync(watchdogsRoot(), { recursive: true, mode: 0o700 });
   writeFileSync(fingerprintPath(), fingerprint + '\n', { mode: 0o600 });
-  chmodSync(fingerprintPath(), 0o600);   // mkdirSync/writeFileSync's mode is masked by umask; force it
 }
 
 /**

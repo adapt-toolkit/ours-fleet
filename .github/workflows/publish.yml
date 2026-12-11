@@ -166,6 +166,9 @@ jobs:
       - run: npm test
       - name: Compute ephemeral lockstep nightly version
         id: nightly
+        # Breaking line (MSN-45 principal identities, SDK 7): 3.0.0-nightly.N.
+        env:
+          NIGHTLY_BASE_MAJOR: '3'
         run: bash .github/workflows/scripts/set-nightly-versions.sh
       # Rebuild so the shipped artifacts and their build stamp carry the nightly
       # version. Same shape as the stable publish job: gate the source, then

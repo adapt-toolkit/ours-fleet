@@ -1,3 +1,5 @@
+import { canonicalAddress, principalCidOf } from './ours-address.js';
+import type { AgentHistoryQuery } from './agent-ours/correspondence.js';
 import { createHash, randomUUID } from 'node:crypto';
 import { mkdirSync, readFileSync, readdirSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
@@ -47,12 +49,11 @@ export function managedSessionIds(roots: string[] = [agentsRoot(), tmpRoot()]): 
   return ids;
 }
 
-type Authorization = { rootCid: string; codexSocket?: string; grant: string };
+type Authorization = { codexSocket?: string; grant: string };
 type Session = {
   harness: NativeHarness;
   nativeId: string;
   name: string;
-  rootCid: string;
   grant: string;
   codexSocket?: string;
   cid?: string;
@@ -96,7 +97,8 @@ function read<T>(path: string): T | undefined {
 
 async function boundIdentity(client: SessionClient) {
   try {
-    return await client.currentIdentity();
+    const identity = await client.currentIdentity();
+    return identity.principal === 'default' && identity.type === 'agent' ? identity : undefined;
   } catch (error) {
     if ((error as { code?: string }).code === 'NOT_BOUND') return undefined;
     throw error;
@@ -152,7 +154,7 @@ export class NativeParticipation {
 
   /**
    * The participant a terminal session is, verified now: a joined, open registration under the current grant whose
-   * session is still bound to that same temporary identity under the authorized root. Managed sessions never qualify.
+   * session is still bound to that same temporary identity. Managed sessions never qualify.
    * There is no fallback: any mismatch refuses, so nothing can be attributed to another identity.
    */
   verifiedSession(harness: NativeHarness, session: string): Promise<{ harness: NativeHarness; name: string; cid: string }> {
@@ -182,27 +184,26 @@ export class NativeParticipation {
       const client = await this.connect(this.profile, session);
       try {
         const identity = await boundIdentity(client);
-        if (!identity || identity.cid !== row!.cid || !identity.temporary || identity.rootCid !== grant!.rootCid
-            || identity.name !== row!.name)
+        if (!identity || canonicalAddress(identity.address) !== row!.cid || !identity.temporary || identity.name !== row!.name)
           refuse('this terminal session is no longer bound to its participant identity; nothing was done');
         // Commit directly after the live check: nothing is awaited in between (cleanup comes after the commit).
-        return await commit({ harness, name: row!.name, cid: row!.cid!.toUpperCase() });
+        return await commit({ harness, name: row!.name, cid: row!.cid! });
       } finally {
         await client.close();
       }
     }));
   }
 
-  async authorize(rootCid: string, codexSocket?: string): Promise<void> {
+  async authorize(codexSocket?: string): Promise<void> {
     mkdirSync(this.profileDirectory, { recursive: true, mode: 0o700 });
     await withFileLock(this.authorizationLock, () => {
       const current = this.authorization();
-      if (current && (current.rootCid !== rootCid || current.codexSocket !== codexSocket)) {
+      if (current && current.codexSocket !== codexSocket) {
         throw new Error('Disable the current native participation grant before replacing it.');
       }
       if (!current) {
         const grant = randomUUID();
-        atomicPrivateWrite(this.authorizationPath, { rootCid, codexSocket, grant });
+        atomicPrivateWrite(this.authorizationPath, { codexSocket, grant });
       }
     });
   }
@@ -254,13 +255,13 @@ export class NativeParticipation {
     return this.sessions().find(row=>row.name===name&&row.grant===grant.grant&&!row.closed);
   }
 
-  async correspondence(name:string,request?:{peer_cid:string;limit?:number;before_seq?:number}):Promise<unknown>{
+  async correspondence(name:string,request?: AgentHistoryQuery):Promise<unknown>{
     const row=this.participant(name),grant=this.authorization();
     if(!row?.cid||!grant)throw Error('Native participant is disconnected');
     const {nativeClientFor}:typeof import('@ours.network/mcp/dist/types/native-session.d.ts')=await import(nativeModule);
     const client=await nativeClientFor(this.profile,row.nativeId);
-    const verify=async()=>{const identity=await client.currentIdentity();if(identity.cid!==row.cid||identity.rootCid!==grant.rootCid||this.authorization()?.grant!==grant.grant||!this.participant(name))throw Error('Native identity changed');};
-    try{await verify();const data=request?await client.listHistory(request):await client.listContacts();await verify();return {identity:{name,cid:row.cid,generation:row.grant},...data};}
+    const verify=async()=>{const identity=await client.currentIdentity();if(canonicalAddress(identity.address)!==row.cid||identity.name!==row.name||this.authorization()?.grant!==grant.grant||!this.participant(name))throw Error('Native identity changed');};
+    try{await verify();const data=request?await client.listHistory(request):await client.listContacts();await verify();return {identity:{name,address:row.cid,principalCid:principalCidOf(row.cid),generation:row.grant},...data};}
     finally{await client.close();}
   }
 
@@ -270,13 +271,13 @@ export class NativeParticipation {
    * binding is checked before the server starts and again around every call; file tools are refused because
    * a terminal session has no sandbox file context to act in.
    */
-  async withOursTools<T>(name:string,work:(client:import('@modelcontextprotocol/sdk/client/index.js').Client,identity:{name:string;cid:string;generation:string},verify:()=>Promise<void>)=>Promise<T>):Promise<T>{
+  async withOursTools<T>(name:string,work:(client:import('@modelcontextprotocol/sdk/client/index.js').Client,identity:{name:string;address:string;principalCid:string;generation:string},verify:()=>Promise<void>)=>Promise<T>):Promise<T>{
     const row=this.participant(name),grant=this.authorization();
     if(!row?.cid||!grant)throw new FleetError('role_not_found','Native participant is disconnected');
     const client=await this.connect(this.profile,row.nativeId);
     const verify=async()=>{
       const identity=await boundIdentity(client);
-      if(!identity||identity.cid!==row.cid||identity.rootCid!==grant.rootCid||this.authorization()?.grant!==grant.grant||!this.participant(name))
+      if(!identity||canonicalAddress(identity.address)!==row.cid||identity.name!==row.name||this.authorization()?.grant!==grant.grant||!this.participant(name))
         throw new FleetError('conflict','The terminal session is no longer bound to this participant\'s Ours identity, or its participation was withdrawn; nothing was run.');
     };
     const [{createManagedOursMcpServer},{InMemoryTransport},{Client}]=await Promise.all([
@@ -289,7 +290,7 @@ export class NativeParticipation {
     try{
       await verify();
       await server.connect(serverSide);await mcp.connect(clientSide);
-      return await work(mcp,{name:row.name,cid:row.cid,generation:row.grant},verify);
+      return await work(mcp,{name:row.name,address:row.cid,principalCid:principalCidOf(row.cid),generation:row.grant},verify);
     }finally{
       await mcp.close().catch(()=>{});await server.close().catch(()=>{});await client.close().catch(()=>{});
     }
@@ -321,7 +322,7 @@ export class NativeParticipation {
     const row=read<Session>(this.sessionPath('claude',session));
     if(!row?.cid||row.closed||row.grant!==grant.grant||this.managed(session))return undefined;
     return {cid:row.cid,grant:grant.grant,directory:join(this.directory,'native-conversations',
-      createHash('sha256').update(`${grant.rootCid}:${row.cid}:${grant.grant}`).digest('hex'),'bridge')};
+      createHash('sha256').update(`${row.cid}:${grant.grant}`).digest('hex'),'bridge')};
   }
 
   setMetadata(harness:NativeHarness,session:string,metadata:{title?:string;cwd?:string}):void {
@@ -373,25 +374,24 @@ export class NativeParticipation {
       const client = await this.connect(this.profile, session);
       try {
         const current = await boundIdentity(client);
-        if ((previous?.cid && current?.cid !== previous.cid) || (current && (!previous || !current.temporary
-          || current.name !== previous.name || current.rootCid !== grant.rootCid))) return false;
-        const root = (await client.listIdentities()).find(row => 'kind' in row && row.kind === 'root');
-        if (!root || !('cid' in root) || root.cid !== grant.rootCid || this.authorization()?.grant !== grant.grant) return false;
+        if ((previous?.cid && (!current || canonicalAddress(current.address) !== previous.cid)) || (current && (!previous || !current.temporary
+          || current.name !== previous.name))) return false;
+        if (this.authorization()?.grant !== grant.grant) return false;
         const pending: Session = previous ?? {
           harness, nativeId: session, name: `fleet-${harness}-${key(this.profile.expectedInstanceId, session).slice(0, 12)}`,
-          rootCid: grant.rootCid, grant: grant.grant, cursor: 0, codexSocket: grant.codexSocket,
+          grant: grant.grant, cursor: 0, codexSocket: grant.codexSocket,
         };
-        // Persist intent before creating the role so a retry can recover a committed result.
+        // Persist intent before creating the identity so a retry can recover a committed result.
         if (!previous) atomicPrivateWrite(path, pending);
+        // An agent in the default principal: Fleet never passes `principal`.
         const identity = current ?? (await client.createTemporaryIdentity({
-          name: pending.name, bio: `Live Fleet participant in a ${harness} terminal session`,
-          exposeLocal: true, localAutoAccept: false,
+          name: pending.name, type: 'agent', bio: `Live Fleet participant in a ${harness} terminal session`,
         })).info;
         let verified = true;
-        try { verified = !verify || await verify(identity.cid, pending.name); }
+        try { verified = !verify || await verify(identity.address, pending.name); }
         catch { verified = false; }
-        if (identity.rootCid !== grant.rootCid || this.authorization()?.grant !== grant.grant || !verified) {
-          atomicPrivateWrite(path, { ...pending, cid: identity.cid, closed: true });
+        if (this.authorization()?.grant !== grant.grant || !verified) {
+          atomicPrivateWrite(path, { ...pending, cid: canonicalAddress(identity.address), closed: true });
           await client.closeTemporaryIdentityOp({ name: pending.name });
           await this.visibility.remove(pending.name);
           rmSync(path, { force: true });
@@ -399,7 +399,7 @@ export class NativeParticipation {
           return false;
         }
         await this.visibility.add(pending.name);
-        atomicPrivateWrite(path, { ...pending, cid: identity.cid, lastSeen: Date.now() });
+        atomicPrivateWrite(path, { ...pending, cid: canonicalAddress(identity.address), lastSeen: Date.now() });
         return true;
       } finally {
         await client.close();
@@ -418,7 +418,7 @@ export class NativeParticipation {
       if (harness === 'codex' && row.codexSocket) {
         try {
           const { cancelCodexWakes } = await import('./native-codex-wake.js');
-          await cancelCodexWakes(row.codexSocket, session, row.grant, row.cid);
+          await cancelCodexWakes(row.codexSocket, session, row.grant);
         } catch (error) { queueFailure = error; }
       }
       const client = await this.connect(this.profile, session);
@@ -449,7 +449,7 @@ export class NativeParticipation {
     const client = await this.connect(this.profile, session);
     try {
       const identity = await boundIdentity(client);
-      if (identity?.cid !== row.cid || !identity.temporary || identity.rootCid !== row.rootCid) {
+      if ((!identity || canonicalAddress(identity.address) !== row.cid) || !identity.temporary || identity.name !== row.name) {
         await this.leave(harness, session, false, row.grant);
         return 'end';
       }
@@ -469,7 +469,7 @@ export class NativeParticipation {
         const accepted = hasMail && await withFileLock(this.authorizationLock, async () => {
           if (current.grant !== this.authorization()?.grant) return false;
           const binding = await boundIdentity(client);
-          return !!binding && binding.cid === row.cid && binding.temporary
+          return !!binding && canonicalAddress(binding.address) === row.cid && binding.name === row.name && binding.temporary
             && await wake(`ours-fleet:${row.grant}:${session}:${row.cursor}:${pendingCursor}`);
         });
         atomicPrivateWrite(path, {

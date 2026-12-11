@@ -11,14 +11,15 @@ import { startMcpEndpoint } from '../src/agent-ours/mcp-endpoint.js';
 
 const cleanups: (() => Promise<unknown> | void)[] = [];
 afterEach(async () => { for (const cleanup of cleanups.reverse()) await cleanup(); cleanups.length = 0; });
-const cid = 'A'.repeat(64);
+const principalCid = 'a'.repeat(64);
+const cid = `AlphaIdentity@${principalCid}`;
 async function fixture(temporary = false) {
   const root = mkdtempSync(join(tmpdir(), 'fleet-tools-'));
   cleanups.push(() => rmSync(root, { recursive: true, force: true }));
   const dir = join(root, '.ours-fleet', temporary ? 'tmp' : 'agents', 'Alpha');
   mkdirSync(join(dir, '.ours-bridge'), { recursive: true });
   writeFileSync(join(dir, '.identity'), 'AlphaIdentity');
-  const liveIdentity = { name: 'AlphaIdentity', cid, described: true, isRoot: false, roleId: 'agent', rootName: 'Root', temporary };
+  const liveIdentity = { name: 'AlphaIdentity', address: cid, principal: 'default', principalCid, type: 'agent', temporary };
   let discoveryHook = () => {};
   let identityReads = 0;
   const send = Wire.prototype.send;
@@ -35,8 +36,8 @@ async function fixture(temporary = false) {
     runtime: { admit: async () => () => {} } as never,
     client: {
       currentIdentity: async () => { identityReads++; return liveIdentity; },
-      listContacts: async () => { calls++; return { contacts: [], pending: [], roots: {}, degraded: [], renames: {} }; },
-      addContact: async (args: unknown) => { mutations.push(args); return { display: 'Peer', cid: 'B'.repeat(64) }; },
+      listContacts: async () => { calls++; return { contacts: [], origins: {} }; },
+      addContact: async (args: unknown) => { mutations.push(args); return { display: 'Peer', name: 'Peer', remote: 'Peer', type: 'agent', principalCid: 'b'.repeat(64), address: 'Peer@' + 'b'.repeat(64) }; },
       releaseLease: async () => { releases++; },
     } as never,
     identities: { list: async () => ['AlphaIdentity'] } as never,
@@ -61,7 +62,7 @@ it.each([false, true])('CLI uses the fixed identity and managed tool policy (tem
   const discovery = await f.cli('tools', 'Alpha');
   expect(discovery.code, discovery.stderr).toBe(0);
   const listed = JSON.parse(discovery.stdout);
-  expect(listed.identity).toEqual({ name: 'AlphaIdentity', cid, generation: 7 });
+  expect(listed.identity).toEqual({ name: 'AlphaIdentity', address: cid, principalCid, generation: 7 });
   const names = listed.tools.map((t: any) => t.name);
   expect(names).toEqual(expect.arrayContaining(['send_message', 'generate_invite', 'add_contact', 'list_contacts']));
   for (const tool of ['choose_identity', 'create_identity', 'create_temporary_identity', 'remove_identity']) {
@@ -136,7 +137,7 @@ it('REST uses the same real bridge, authenticates reads and requires CSRF for ca
   expect((await server.app.inject({ method: 'GET', url: list, headers: { host: boundary.host } })).statusCode).toBe(401);
   const tools = await server.app.inject({ method: 'GET', url: list, headers });
   expect(tools.statusCode, tools.body).toBe(200);
-  expect(tools.json().identity.cid).toBe(cid);
+  expect(tools.json().identity.address).toBe(cid);
   expect((await server.app.inject({ method: 'POST', url: call, headers, payload: { tool: 'list_contacts' } })).statusCode).toBe(403);
   expect(f.calls()).toBe(0);
   const accepted = await server.app.inject({ method: 'POST', url: call,
@@ -219,12 +220,11 @@ it.each([false, true])('legacy supervisor remains live and its descriptor unchan
   expect(f.releases()).toBe(0);
 }, 20_000);
 
-it.each([false, true])('legacy binding does not depend on identity display or hierarchy (temporary=%s)', async temporary => {
+it.each([false, true])('legacy supervisor binding does not depend on identity profile text (temporary=%s)', async temporary => {
   const f = await fixture(temporary);
   makeLegacy(f, temporary);
-  // Undescribed/root identities produce different human-readable current_identity text.
-  // The supervisor's existing binding remains authoritative in both cases.
-  for (const change of [{ isRoot: true }, { described: false }, { rootName: 'Корень', roleId: 'роль' }]) {
+  // The supervisor's binding stays authoritative as identity profile text changes.
+  for (const change of [{ type: 'application' }, { bio: '' }, { bio: 'Описание', persona: 'роль' }]) {
     Object.assign(f.liveIdentity, change);
     const result = await f.cli('call', 'Alpha', 'list_contacts');
     expect(result.code, result.stderr).toBe(0);

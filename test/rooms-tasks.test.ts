@@ -649,16 +649,16 @@ describe('room-state', () => {
 // ── Config validation ──────────────────────────────────────────────────────
 
 describe('config validation', () => {
-  const CID_64 = 'a'.repeat(64);
+  const OWNER_ADDRESS = 'Owner@' + 'a'.repeat(64);
   const vars: Record<string, string> = {};
 
   describe('validateRoomsConfig', () => {
     it('accepts valid minimal config', () => {
       const cfg = validateRoomsConfig({
-        owner: { expected_cid: CID_64 },
+        owner: { expected_cid: OWNER_ADDRESS },
       }, vars, 'test');
       expect(cfg).not.toHaveProperty('provider');
-      expect(cfg.owner.expected_cid).toBe(CID_64);
+      expect(cfg.owner.expected_cid).toBe(OWNER_ADDRESS);
       expect(cfg.owner.role).toBe('Owner');
     });
 
@@ -675,7 +675,7 @@ describe('config validation', () => {
     it('rejects invalid expected_cid format', () => {
       expect(() => validateRoomsConfig({
         owner: { expected_cid: 'short' },
-      }, vars, 'test')).toThrow(/must be exactly 64 hexadecimal/);
+      }, vars, 'test')).toThrow(/must be an identity address/);
     });
 
     it('rejects missing expected_cid', () => {
@@ -685,16 +685,16 @@ describe('config validation', () => {
     });
 
     it('lowercases CID', () => {
-      const upperCid = 'A'.repeat(64);
+      const upperCid = 'Owner@' + 'A'.repeat(64);
       const cfg = validateRoomsConfig({
         owner: { expected_cid: upperCid },
       }, vars, 'test');
-      expect(cfg.owner.expected_cid).toBe('a'.repeat(64));
+      expect(cfg.owner.expected_cid).toBe(OWNER_ADDRESS);
     });
 
     it('redacts inline invite', () => {
       const cfg = validateRoomsConfig({
-        owner: { expected_cid: CID_64, public_invite: 'secret-invite-material' },
+        owner: { expected_cid: OWNER_ADDRESS, public_invite: 'secret-invite-material' },
       }, vars, 'test');
       expect(cfg.owner.public_invite).toBe('[REDACTED]');
       expect(cfg._invite).toBeDefined();
@@ -705,7 +705,7 @@ describe('config validation', () => {
     it('rejects both inline and file invite', () => {
       expect(() => validateRoomsConfig({
         owner: {
-          expected_cid: CID_64,
+          expected_cid: OWNER_ADDRESS,
           public_invite: 'inline',
           public_invite_file: '/some/file',
         },
@@ -716,20 +716,20 @@ describe('config validation', () => {
       const inviteFile = join(dir, 'invite.txt');
       writeFileSync(inviteFile, 'file-invite-content\n');
       const cfg = validateRoomsConfig({
-        owner: { expected_cid: CID_64, public_invite_file: inviteFile },
+        owner: { expected_cid: OWNER_ADDRESS, public_invite_file: inviteFile },
       }, vars, 'test');
       expect(cfg._invite!.value).toBe('file-invite-content');
     });
 
     it('rejects nonexistent invite file', () => {
       expect(() => validateRoomsConfig({
-        owner: { expected_cid: CID_64, public_invite_file: '/no/such/file' },
+        owner: { expected_cid: OWNER_ADDRESS, public_invite_file: '/no/such/file' },
       }, vars, 'test')).toThrow(/not found/);
     });
 
     it('rejects unknown keys', () => {
       expect(() => validateRoomsConfig({
-        owner: { expected_cid: CID_64 },
+        owner: { expected_cid: OWNER_ADDRESS },
         bogus: true,
       }, vars, 'test')).toThrow(/unknown key.*bogus/);
     });
@@ -737,7 +737,7 @@ describe('config validation', () => {
     it('accepts and drops the exact legacy cowork provider', () => {
       const cfg = validateRoomsConfig({
         provider: 'cowork',
-        owner: { expected_cid: CID_64 },
+        owner: { expected_cid: OWNER_ADDRESS },
       }, vars, 'test');
       expect(cfg).not.toHaveProperty('provider');
     });
@@ -747,21 +747,21 @@ describe('config validation', () => {
       provider => {
         expect(() => validateRoomsConfig({
           provider,
-          owner: { expected_cid: CID_64 },
+          owner: { expected_cid: OWNER_ADDRESS },
         }, vars, 'test')).toThrow(/rooms\.provider:.*remove this field/);
       },
     );
 
     it('preserves the distinct owner provider setting', () => {
       const cfg = validateRoomsConfig({
-        owner: { provider: 'messenger-server', expected_cid: CID_64 },
+        owner: { provider: 'messenger-server', expected_cid: OWNER_ADDRESS },
       }, vars, 'test');
       expect(cfg.owner.provider).toBe('messenger-server');
     });
 
     it('accepts valid defaults section', () => {
       const cfg = validateRoomsConfig({
-        owner: { expected_cid: CID_64 },
+        owner: { expected_cid: OWNER_ADDRESS },
         defaults: { template: 'team', attach_owner: true },
       }, vars, 'test');
       expect(cfg.defaults!.template).toBe('team');
@@ -770,7 +770,7 @@ describe('config validation', () => {
 
     it('rejects unknown defaults keys', () => {
       expect(() => validateRoomsConfig({
-        owner: { expected_cid: CID_64 },
+        owner: { expected_cid: OWNER_ADDRESS },
         defaults: { unknown_option: true },
       }, vars, 'test')).toThrow(/unknown key/);
     });

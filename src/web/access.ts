@@ -1,5 +1,5 @@
 import { randomBytes, scryptSync, timingSafeEqual } from 'node:crypto';
-import { chmodSync, lstatSync, mkdirSync, readFileSync } from 'node:fs';
+import { lstatSync, mkdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { replaceFileAtomically } from '../atomic-file.js';
 import { FleetError } from '../application/errors.js';
@@ -44,7 +44,6 @@ export class WebAccessStore {
       const stat = lstatSync(this.path);
       if (!stat.isFile() || stat.isSymbolicLink() || stat.size > 16 * 1024)
         throw new FleetError('forbidden', 'web access configuration is not a safe regular file');
-      chmodSync(this.path, 0o600);
       const value = JSON.parse(readFileSync(this.path, 'utf8')) as Partial<WebAccessConfig>;
       if (value.version !== 1 || !['pairing', 'password', 'none'].includes(value.mode ?? ''))
         throw new FleetError('forbidden', 'web access configuration is invalid');
@@ -60,9 +59,7 @@ export class WebAccessStore {
 
   write(config: WebAccessConfig): void {
     mkdirSync(this.dir, { recursive: true, mode: 0o700 });
-    chmodSync(this.dir, 0o700);
     replaceFileAtomically(this.path, JSON.stringify(config, null, 2) + '\n', 0o600);
-    chmodSync(this.path, 0o600);
   }
 }
 

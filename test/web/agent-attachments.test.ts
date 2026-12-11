@@ -12,12 +12,11 @@ describe('agent attachment storage',()=>{
   const prompt=attachmentPrompt(dir,'gen1',[a.id],'Read this');const files=JSON.parse(prompt.slice(prompt.indexOf('[\n')));expect(readFileSync(files[0].path).toString()).toBe('exact file bytes');expect(files[0].path.startsWith(join(dir,'web-attachments',a.id)+'/')).toBe(true);expect(attachmentPrompt(dir,'gen1',[a.id],'Read this')).toBe(prompt);
   expect(()=>attachmentPrompt(dir,'gen2',[a.id],'')).toThrow(/different agent session/);expect(()=>attachmentPrompt(temp(),'gen1',[a.id],'')).toThrow();
  });
- it.each([0o755,0o775])('accepts normal runtime parent mode %i but keeps upload storage private',(parentMode)=>{
+ it.each([0o755,0o775])('accepts runtime parent mode %i and readable upload storage (M1)',(parentMode)=>{
   const dir=temp();chmodSync(dir,parentMode);const a=storeAgentAttachment(dir,'gen1',input());
   expect(attachmentPrompt(dir,'gen1',[a.id],'')).toContain('hello.txt');expect(statSync(dir).mode&0o777).toBe(parentMode);
   const root=join(dir,'web-attachments');expect(statSync(root).mode&0o777).toBe(0o700);expect(statSync(join(root,a.id)).mode&0o777).toBe(0o700);
-  chmodSync(root,0o775);expect(()=>attachmentPrompt(dir,'gen1',[a.id],'')).toThrow(/directory/);expect(()=>storeAgentAttachment(dir,'gen1',input())).toThrow(/directory/);
-  chmodSync(root,0o700);chmodSync(dir,0o777);expect(()=>storeAgentAttachment(dir,'gen1',input())).toThrow(/directory/);
+  chmodSync(root,0o775);expect(attachmentPrompt(dir,'gen1',[a.id],'')).toContain('hello.txt');expect(storeAgentAttachment(dir,'gen1',input()).id).toBeTruthy();
  });
  it('rejects malformed/oversize data and invalid IDs without guessing a file',()=>{
   const dir=temp();expect(()=>storeAgentAttachment(dir,'gen1',{...input(),data:'a=='})).toThrow();expect(()=>storeAgentAttachment(dir,'gen1',input('large',Buffer.alloc(MAX_ATTACHMENT_BYTES+1)))).toThrow(/20 MiB/);expect(() => attachmentPrompt(dir, 'gen1', ['../outside'], '')).toThrow();

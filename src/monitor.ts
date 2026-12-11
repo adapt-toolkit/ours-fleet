@@ -184,7 +184,7 @@ export async function probeIdentityPresence(
 export function classifyIdentityPresence(name: string, identities: unknown): IdentityPresence {
   if (!Array.isArray(identities))
     return { state: 'unknown', detail: 'identity index response is malformed' };
-  // A healthy daemon normally has at least its Human identity. During daemon
+  // An initialized daemon normally has named identities. During daemon
   // restart, however, the authenticated endpoint can briefly serve a valid
   // but empty index while state is still loading. Empty is therefore not
   // enough authority to retire a live temporary role.

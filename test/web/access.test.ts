@@ -1,4 +1,4 @@
-import { mkdtempSync, readFileSync, statSync } from 'node:fs';
+import { chmodSync, mkdtempSync, readFileSync, statSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
@@ -16,6 +16,9 @@ describe('web access configuration', () => {
     expect(verifyPassword(store.read(), 'correct horse battery staple')).toBe(true);
     expect(verifyPassword(store.read(), 'incorrect password')).toBe(false);
     expect(statSync(store.path).mode & 0o777).toBe(0o600);
+    chmodSync(store.path, 0o644);
+    expect(verifyPassword(store.read(), 'correct horse battery staple')).toBe(true);
+    expect(statSync(store.path).mode & 0o777).toBe(0o644);
   });
 
   it('defaults safely to pairing and validates an exact proxy origin', () => {

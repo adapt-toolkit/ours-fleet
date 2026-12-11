@@ -1,4 +1,4 @@
-import { chmodSync, readFileSync, writeFileSync } from 'node:fs';
+import { readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { watchdogDir } from './store.js';
 import type { WatchdogReport, WatchdogRoleStatus } from './report.js';
@@ -36,7 +36,6 @@ export function readLedger(name: string): AlertLedger {
 export function writeLedger(name: string, l: AlertLedger): void {
   const path = ledgerPath(name);
   writeFileSync(path, JSON.stringify(l, null, 2) + '\n', { mode: 0o600 });
-  chmodSync(path, 0o600);
 }
 
 /**

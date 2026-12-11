@@ -46,7 +46,6 @@ export function provesGeneratedAgentSource(
   try {
     const stat = lstatSync(path);
     if (!stat.isFile() || stat.isSymbolicLink()) return false;
-    if ((stat.mode & 0o022) !== 0) return false;
     if (typeof process.geteuid === 'function' && stat.uid !== process.geteuid()) return false;
     const marker = JSON.parse(readFileSync(path, 'utf8')) as Partial<GeneratedAgentSourceMarker>;
     return marker.version === 1

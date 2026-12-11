@@ -257,7 +257,7 @@ describe('role-control conversation v3', () => {
 
   it('fences identity-bound admission on the receiving supervisor\'s own bound identity', async () => {
     const { stateDir, session } = await startServer();
-    const A = 'a'.repeat(64), B = 'B'.repeat(64);
+    const A = 'Agent@' + 'a'.repeat(64), B = 'Sibling@' + 'a'.repeat(64);
     const { mkdirSync, writeFileSync } = await import('node:fs');
     mkdirSync(join(stateDir, '.ours-bridge'), { recursive: true });
     const bind = (cid: string) => writeFileSync(join(stateDir, '.ours-bridge', 'descriptor.json'), JSON.stringify({ cid }));
@@ -271,7 +271,7 @@ describe('role-control conversation v3', () => {
     // No bound identity yet: refused, nothing admitted.
     expect(await prompt('cmd-none', A)).toMatchObject({ ok: false, kind: 'rejected', error: expect.stringMatching(/identity_mismatch/) });
     bind(A);
-    expect((await prompt('cmd-a', A.toUpperCase())).ok).toBe(true);
+    expect((await prompt('cmd-a', 'Agent@' + 'A'.repeat(64))).ok).toBe(true);
     // The role is rebound to another identity: the same request for the former author is refused and not admitted.
     bind(B);
     expect(await prompt('cmd-a2', A)).toMatchObject({ ok: false, error: expect.stringMatching(/identity_mismatch/) });

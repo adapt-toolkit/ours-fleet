@@ -12,12 +12,12 @@ import type {
 } from '../src/owner-channel/ours-client.js';
 import { OWNER_TASK_MAX_PER_OWNER, OWNER_TASK_TTL_MS } from '../src/owner-channel/tasks.js';
 import type { SessionHandle } from '../src/session/types.js';
-import { historyMessage, incomingMessage } from './owner-history-fixtures.js';
+import { fixtureContact, historyMessage, incomingMessage } from './owner-history-fixtures.js';
 
-const OWNER = 'A'.repeat(64);
-const CONTACT = 'B'.repeat(64);
-const AGENT = 'D'.repeat(64);
-const INTRUDER = 'E'.repeat(64);
+const OWNER = 'owner@' + 'A'.repeat(64);
+const CONTACT = 'contact@' + 'B'.repeat(64);
+const AGENT = 'agent@' + 'D'.repeat(64);
+const INTRUDER = 'intruder@' + 'E'.repeat(64);
 const dirs: string[] = [];
 
 class ManagementClient implements OursOps {
@@ -25,15 +25,7 @@ class ManagementClient implements OursOps {
   batches: unknown[][] = [];
   history = new Map<string, OursInboundMessage>();
   commands: OursRegisteredCommand[] = [];
-  /**
-   * Established contacts and pending introductions are separate daemon
-   * collections, and neither carries a bio or any other free text.
-   */
-  view: OursContactsView = {
-    contacts: [{ name: 'Phone', container_id: CONTACT }],
-    pending: [{ name: 'Pending', container_id: 'C'.repeat(64), queued: 1 }],
-    roots: {}, degraded: [], renames: {},
-  };
+  view: OursContactsView = { contacts: [fixtureContact(CONTACT, 'Phone')], origins: {} };
   failSendTo = new Set<string>();
   /** Optional deterministic delivery gate for exercising in-flight send ordering. */
   sendGate?: (args: { contact: string; text: string; replyToWireId?: string }) => Promise<void>;
@@ -64,7 +56,8 @@ class ManagementClient implements OursOps {
   }
   async addContact(a: { invite: string; name?: string }) {
     this.calls.push({ name: 'addContact', args: { ...a } });
-    return { display: a.name ?? 'Phone', cid: CONTACT };
+    const contact = fixtureContact(CONTACT, a.name ?? 'Phone');
+    return { ...contact, display: contact.name };
   }
   async listIncomingMessages() {
     this.calls.push({ name: 'listIncomingMessages', args: undefined });
@@ -452,7 +445,7 @@ describe('OwnerChannel live management', () => {
 
   it('routes a sole-owner relay through the daemon-known contact form of a canonical config CID', async () => {
     const { channel, client } = setup({ agent: AGENT, owners: [OWNER.toLowerCase()] });
-    client.view = { ...client.view, contacts: [{ name: 'Phone', container_id: OWNER }], pending: [] };
+    client.view = { ...client.view, contacts: [fixtureContact(OWNER, 'Phone')] };
     await channel.start();
     client.batches.push([{
       msg_id: 71, wire_id: 'agent-sole', from: { id: AGENT }, text: 'Sole owner note.',
@@ -465,7 +458,7 @@ describe('OwnerChannel live management', () => {
   });
 
   it('keeps an unroutable managed-agent message queued, NACKs the agent once, and relays after first owner contact', async () => {
-    const OWNER_TWO = 'F'.repeat(64);
+    const OWNER_TWO = 'owner-two@' + 'F'.repeat(64);
     const { channel, client, queuePrompt, dir } = setup({
       agent: AGENT, owners: [OWNER, OWNER_TWO],
     });
@@ -729,27 +722,16 @@ describe('OwnerChannel live management', () => {
   it('lists and authorizes an established contact from the typed daemon view', async () => {
     const { channel, client } = setup();
     await channel.start();
-    client.view = {
-      contacts: [{ name: 'Phone', container_id: CONTACT }],
-      pending: [{ name: 'Laptop', container_id: 'C'.repeat(64), queued: 2 }],
-      roots: { [CONTACT]: { root_cid: 'D'.repeat(64), root_name: 'Human', role_id: 'r1' } },
-      degraded: [], renames: {},
-    };
+    client.view = { contacts: [fixtureContact(CONTACT, 'Phone')], origins: {} };
     const listed = await channel.manage({ action: 'contact_list' });
     if (listed.action !== 'contact_list') throw new Error('bad test response');
-    expect(listed.contacts).toEqual([
-      {
-        cid: CONTACT, name: 'Phone', status: 'established',
-        human: { cid: 'D'.repeat(64), name: 'Human' },
-      },
-      { cid: 'C'.repeat(64), name: 'Laptop', status: 'pending' },
-    ]);
+    expect(listed.contacts).toEqual([{ cid: CONTACT, name: 'Phone', status: 'established' }]);
 
     const authorized = await channel.manage({ action: 'owner_authorize', cid: CONTACT });
     if (authorized.action !== 'owner_authorize') throw new Error('bad test response');
     expect(authorized.owner.cid).toBe(CONTACT);
-    // A pending introduction is still not an owner.
-    await expect(channel.manage({ action: 'owner_authorize', cid: 'C'.repeat(64) }))
+    // An address absent from the daemon's contact view is ineligible.
+    await expect(channel.manage({ action: 'owner_authorize', cid: 'unknown@' + 'C'.repeat(64) }))
       .rejects.toThrow(/unknown or pending contact/);
     await channel.close();
   });
@@ -778,7 +760,7 @@ describe('OwnerChannel live management', () => {
     if (listed.action !== 'contact_list') throw new Error('bad test response');
     expect(listed.contacts[0]).toMatchObject({ cid: CONTACT, name: 'Phone', status: 'established' });
     expect(listed.contacts[0]).not.toHaveProperty('bio');
-    expect(listed.contacts.map(contact => contact.status)).toEqual(['established', 'pending']);
+    expect(listed.contacts.map(contact => contact.status)).toEqual(['established']);
     const invite = await channel.manage({ action: 'contact_invite', name: 'Mobile' });
     expect(invite).toEqual({ action: 'contact_invite', invite: 'mock-invite-blob' });
     expect(client.calls.filter(call => call.name === 'bindIdentity')).toEqual([
@@ -835,7 +817,7 @@ describe('OwnerChannel live management', () => {
   });
 
   it('keeps startup recovery local when no deterministic owner route exists', async () => {
-    const { channel, client } = setup({ owners: [OWNER, 'F'.repeat(64)] });
+    const { channel, client } = setup({ owners: [OWNER, 'unrouted@' + 'F'.repeat(64)] });
     await channel.start();
     await expect(channel.manage({ action: 'startup_failure' }))
       .rejects.toThrow(/no authenticated owner conversation route/);
@@ -864,7 +846,7 @@ describe('OwnerChannel live management', () => {
     expect(await channel.manage({ action: 'contact_add', invite: 'fixture', name: 'Phone' }))
       .toMatchObject({ action: 'contact_add', status: 'pending' });
     expect((await channel.manage({ action: 'owner_list' })).action).toBe('owner_list');
-    await expect(channel.manage({ action: 'owner_authorize', cid: 'C'.repeat(64) }))
+    await expect(channel.manage({ action: 'owner_authorize', cid: 'unknown@' + 'C'.repeat(64) }))
       .rejects.toThrow(/unknown or pending/);
     // Hex case is not identity: a case variant authorizes the SAME established
     // contact, and a repeat in any casing is the same owner, not a second slot.
@@ -905,7 +887,7 @@ describe('OwnerChannel live management', () => {
     ]);
     const owners = await channel.manage({ action: 'owner_list' });
     expect(owners).toMatchObject({ owners: [
-      { cid: OWNER, effective: false }, { cid: CONTACT, effective: true },
+      { cid: CONTACT, effective: true }, { cid: OWNER, effective: false },
     ] });
     client.batches.push([{
       msg_id: 4, wire_id: 'dynamic-owner-wire', from: { id: CONTACT, name: 'Mobile' }, text: 'go',

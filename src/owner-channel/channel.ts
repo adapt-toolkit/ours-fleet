@@ -3,7 +3,7 @@ import { existsSync, readFileSync } from 'node:fs';
 import { mkdir, readFile, readdir, rm, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 
-import { canonicalCid, type OwnerAttachmentConfig, type OwnerChannelConfig } from '../config.js';
+import { canonicalAddress, OURS_ADDRESS, type OwnerAttachmentConfig, type OwnerChannelConfig } from '../config.js';
 import { DAEMON_RECOVERY_DEADLINE_MS } from '../daemon-recovery.js';
 import { replaceFileAtomically } from '../atomic-file.js';
 import { TaskRoomApplicationService } from '../application/task-room-service.js';
@@ -183,7 +183,6 @@ export interface OwnerContact {
    * from anything a contact controls.
    */
   kind?: string;
-  human?: { cid?: string; name?: string };
 }
 
 interface ActiveOwnerRequest {
@@ -715,7 +714,7 @@ export class OwnerChannel implements OwnerChannelHandle {
         if (Buffer.byteLength(request.invite) > 48 * 1024)
           throw new Error('invite exceeds 49152 bytes');
         this.assertLabel(request.name);
-        let added: { display: string; cid: string };
+        let added: { display: string; address: string };
         try {
           added = await this.client.addContact({
             invite: request.invite, ...(request.name ? { name: request.name } : {}),
@@ -725,7 +724,7 @@ export class OwnerChannel implements OwnerChannelHandle {
           // the control response, CLI stderr, or supervisor logs.
           throw new Error('the ours daemon could not accept the contact invite');
         }
-        const contact = this.contact(added.cid, added.display, 'pending');
+        const contact = this.contact(added.address, added.display, 'pending');
         return { action: request.action, status: 'pending', ...(contact ? { contact } : {}) };
       }
       case 'owner_list':
@@ -744,7 +743,7 @@ export class OwnerChannel implements OwnerChannelHandle {
         if (this.authorizations.effective().has(request.cid))
           throw new Error(`owner '${request.cid}' is already authorized`);
         const contacts = await this.contacts();
-        if (!contacts.some(contact => canonicalCid(contact.cid) === canonicalCid(request.cid)
+        if (!contacts.some(contact => canonicalAddress(contact.cid) === canonicalAddress(request.cid)
           && ['established', 'active', 'connected'].includes(contact.status.toLowerCase())))
           throw new Error(`cannot authorize unknown or pending contact CID '${request.cid}'`);
         return { action: request.action, owner: this.authorizations.authorize(request.cid) };
@@ -800,38 +799,23 @@ export class OwnerChannel implements OwnerChannelHandle {
    */
   private async contacts(): Promise<OwnerContact[]> {
     const view = await this.client.listContacts();
-    const rows = [
-      ...(Array.isArray(view?.contacts) ? view.contacts : [])
-        .map(row => this.contact(row?.container_id, row?.name, 'established', view)),
-      ...(Array.isArray(view?.pending) ? view.pending : [])
-        .map(row => this.contact(row?.container_id, row?.name, 'pending', view)),
-    ];
+    const rows = (Array.isArray(view?.contacts) ? view.contacts : [])
+      .map(row => this.contact(row.address, row?.name, 'established'));
     return rows.filter((row): row is OwnerContact => Boolean(row))
       .sort((a, b) => a.cid.localeCompare(b.cid));
   }
 
   private contact(
-    cidValue: unknown, nameValue: unknown, status: 'established' | 'pending',
-    view?: OursContactsView,
+    addressValue: unknown, nameValue: unknown, status: 'established' | 'pending',
   ): OwnerContact | undefined {
-    const cid = String(cidValue ?? '');
-    if (!/^[A-Fa-f0-9]{64}$/.test(cid)) return undefined;
-    const root = view?.roots?.[cid];
-    const rootCid = String(root?.root_cid ?? '');
-    return {
-      cid,
-      name: this.safeMetadata(nameValue ?? cid),
-      status,
-      ...(root ? { human: {
-        ...(/^[A-Fa-f0-9]{64}$/.test(rootCid) ? { cid: rootCid } : {}),
-        ...(root.root_name ? { name: this.safeMetadata(root.root_name) } : {}),
-      } } : {}),
-    };
+    const cid = String(addressValue ?? '');
+    if (!OURS_ADDRESS.test(cid)) return undefined;
+    return { cid, name: this.safeMetadata(nameValue ?? cid), status };
   }
 
   private assertCid(cid: string): void {
-    if (typeof cid !== 'string' || !/^[A-Fa-f0-9]{64}$/.test(cid))
-      throw new Error('contact CID must be exactly 64 hexadecimal characters');
+    if (typeof cid !== 'string' || !OURS_ADDRESS.test(cid))
+      throw new Error('contact must be an address of the form name@<64-hex principal CID>');
   }
 
   private assertLabel(label: string | undefined): void {
@@ -1660,7 +1644,8 @@ export class OwnerChannel implements OwnerChannelHandle {
     const sender = this.sender(message);
     try {
       await this.handleTypedCommand(payload.command, payload.arguments, {
-        sender_cid: sender.id, sender_name: sender.name, request_wire_id: wireId,
+        sender_cid: message.from.id, sender_identity: message.from.identity,
+        sender_name: sender.name, request_wire_id: wireId,
       });
     } catch (error) {
       // Expected handler failures (unauthorized/invalid typed input) are
@@ -1673,7 +1658,7 @@ export class OwnerChannel implements OwnerChannelHandle {
   private async handleTypedCommand(
     name: string, input: unknown, context: Readonly<OursCommandContext>,
   ): Promise<null> {
-    const sender = { id: context.sender_cid, name: context.sender_name };
+    const sender = { id: context.sender_identity ? `${context.sender_identity}@${context.sender_cid}` : '', name: context.sender_name };
     const wireId = context.request_wire_id;
     if (!this.isEffectiveOwner(sender.id)) {
       this.options.log(
@@ -1865,13 +1850,13 @@ export class OwnerChannel implements OwnerChannelHandle {
 
   private isAgentSender(cid: string): boolean {
     const agent = this.options.config.agent;
-    return agent !== undefined && cid !== '' && canonicalCid(cid) === canonicalCid(agent);
+    return agent !== undefined && cid !== '' && canonicalAddress(cid) === canonicalAddress(agent);
   }
 
   private isEffectiveOwner(cid: string): boolean {
-    const canonical = canonicalCid(cid);
+    const canonical = canonicalAddress(cid);
     for (const owner of this.effectiveOwners())
-      if (canonicalCid(owner) === canonical) return true;
+      if (canonicalAddress(owner) === canonical) return true;
     return false;
   }
 
@@ -2071,8 +2056,8 @@ export class OwnerChannel implements OwnerChannelHandle {
   private async routableContact(route: { contact: string; basis: string }): Promise<string> {
     if (route.basis !== 'sole-owner') return route.contact;
     try {
-      const canonical = canonicalCid(route.contact);
-      const match = (await this.contacts()).find(entry => canonicalCid(entry.cid) === canonical);
+      const canonical = canonicalAddress(route.contact);
+      const match = (await this.contacts()).find(entry => canonicalAddress(entry.cid) === canonical);
       return match?.cid ?? route.contact;
     } catch {
       return route.contact;
@@ -2093,7 +2078,7 @@ export class OwnerChannel implements OwnerChannelHandle {
   }
 
   private async warnOwnerOfUnauthorizedSender(cid: string): Promise<void> {
-    const source = /^[A-Fa-f0-9]{64}$/.test(cid)
+    const source = OURS_ADDRESS.test(cid)
       ? cid
       : `invalid-${createHash('sha256').update(cid).digest('hex').slice(0, 12)}`;
     try {
@@ -2425,11 +2410,10 @@ export class OwnerChannel implements OwnerChannelHandle {
   }
 
   private sender(message: InboundMessage): { id: string; name: string } {
-    // Authenticated routing data, straight from the daemon's typed envelope.
-    // The id still goes through the CID checks in acceptedSender/isEffectiveOwner.
-    const source = message.from as { id?: unknown; name?: unknown } | undefined;
-    const id = String(source?.id ?? '');
-    return { id, name: String(source?.name ?? id) };
+    // Authenticated routing data, straight from the daemon's typed envelope: the
+    // sender's principal CID and identity name form its address, which goes
+    // through the address checks in acceptedSender/isEffectiveOwner.
+    return { id: message.from?.address ?? '', name: message.from?.name ?? '' };
   }
 
   private async watchLoop(generation: number): Promise<void> {

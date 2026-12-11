@@ -1,4 +1,4 @@
-import { accessSync, constants, lstatSync, readFileSync, readdirSync, realpathSync } from 'node:fs';
+import { lstatSync, readFileSync, readdirSync, realpathSync, statSync } from 'node:fs';
 import { basename, delimiter, dirname, isAbsolute, join, resolve } from 'node:path';
 import YAML from 'yaml';
 import { realExec, type Exec } from '../exec.js';
@@ -38,7 +38,7 @@ function launcher(request: HermesCompatibilityRequest): { executable: string; so
   const candidates = isAbsolute(command) ? [command] : command.includes('/') ? [resolve(command)] : (request.env.PATH ?? '').split(delimiter).filter(Boolean).map(path => join(path, command));
   let executable: string | undefined;
   for (const path of candidates) {
-    try { accessSync(path, constants.X_OK); executable = realpathSync(path); break; } catch { /* next PATH entry */ }
+    try { if (statSync(path).isFile()) { executable = realpathSync(path); break; } } catch { /* next PATH entry */ }
   }
   if (!executable) return fail('hermes-acp executable was not found');
   const text = read(executable);

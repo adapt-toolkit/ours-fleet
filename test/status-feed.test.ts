@@ -10,7 +10,7 @@ import { buildWebServer } from '../src/web/server.js';
 import { WebAuth } from '../src/web/auth.js';
 import { TrustedDeviceStore } from '../src/web/device-store.js';
 
-const STANDALONE = 'A'.repeat(64), MISSION = 'B'.repeat(64), OTHER_MISSION = 'C'.repeat(64);
+const STANDALONE = 'standalone@' + 'a'.repeat(64), MISSION = 'mission@' + 'b'.repeat(64), OTHER_MISSION = 'other-mission@' + 'c'.repeat(64);
 const at = (minute: number) => new Date(Date.UTC(2026, 11, 3, 12, minute));
 const update = (title: string) => ({ kind: 'update', title, body: '' });
 const question = (title: string) => ({ kind: 'question', title, body: '', interaction: { mode: 'text' } });
@@ -50,7 +50,7 @@ describe('scopes and order', () => {
 
   it('parses scopes strictly', () => {
     expect(feedScope({})).toEqual({ kind: 'global' });
-    expect(feedScope({ scope: 'agent', agent: 'ab'.repeat(32) })).toEqual({ kind: 'agent', identityCid: 'AB'.repeat(32) });
+    expect(feedScope({ scope: 'agent', agent: 'Helper@' + 'AB'.repeat(32) })).toEqual({ kind: 'agent', identityCid: 'Helper@' + 'ab'.repeat(32) });
     expect(feedScope({ scope: 'mission', task: 'task_T' })).toEqual({ kind: 'mission', taskId: 'task_T' });
     for (const query of [{ scope: 'agent' }, { scope: 'agent', agent: 'dev-1' }, { scope: 'mission' }, { scope: 'mission', task: '../x' },
       { scope: 'global', task: 'task_T' }, { scope: 'everything' }]) expect(() => feedScope(query), JSON.stringify(query)).toThrow(StatusError);

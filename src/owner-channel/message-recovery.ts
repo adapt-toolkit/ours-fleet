@@ -1,4 +1,4 @@
-import { chmodSync, existsSync, readFileSync } from 'node:fs';
+import { existsSync, readFileSync } from 'node:fs';
 
 import { replaceFileAtomically } from '../atomic-file.js';
 
@@ -36,11 +36,9 @@ export class MessageRecoveryState {
           || new Set(raw.pending.map(item => item.wireId)).size !== raw.pending.length)
         throw new Error('invalid message recovery state');
       this.pending = raw.pending.map(item => ({ ...item }));
-      chmodSync(path, 0o600);
     } catch {
       this.corrupt = true;
       this.pending = [];
-      try { chmodSync(path, 0o600); } catch { /* retain the evidence */ }
     }
   }
 
@@ -96,7 +94,6 @@ export class MessageRecoveryState {
     replaceFileAtomically(this.path, JSON.stringify({
       version: 1, pending: this.pending,
     } satisfies MessageRecoveryFile) + '\n', 0o600);
-    chmodSync(this.path, 0o600);
   }
 }
 

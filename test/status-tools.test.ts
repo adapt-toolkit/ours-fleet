@@ -15,7 +15,7 @@ import { STATUS_TOOL_NAMES, type StatusToolBinding } from '../src/statuses/statu
 import { findStatus, listAllStatuses } from '../src/statuses/status-store.js';
 import { writeV2Fixture } from './v2-fixture.js';
 
-const CID = 'D'.repeat(64), OTHER = 'E'.repeat(64);
+const CID = 'cid@' + 'd'.repeat(64), OTHER = 'other@' + 'e'.repeat(64);
 const FILE = { id: '11111111-1111-4111-8111-111111111111', name: 'report.md', media_type: 'text/markdown', size: 12, sha256: 'b'.repeat(64) };
 let root: string, oldHome: string | undefined;
 beforeEach(() => {

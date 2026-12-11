@@ -1,3 +1,4 @@
+import { canonicalAddress, OURS_ADDRESS } from '../ours-address.js';
 import { detachDeletedRoom } from './task-state.js';
 import { binderKey } from '../agent-ours/state.js';
 import { assertMemberNotPermanent } from './member-ownership.js';
@@ -121,15 +122,15 @@ async function withIdentityClient<T>(work: (client: OursClient) => Promise<T>): 
 function listedIdentity(
   rows: Awaited<ReturnType<OursClient['listIdentities']>>, name: string,
 ): { name: string; cid: string } | undefined {
-  return rows.find((row): row is Extract<typeof row, { cid: string }> =>
-    row.name === name && 'cid' in row);
+  const row = rows.find(candidate => candidate.name === name);
+  return row && { name: row.name, cid: canonicalAddress(`${row.name}@${row.principalCid}`) };
 }
 
 /** Report whether any daemon identity — under any name — carries this exact CID. */
 export async function identityCidPresent(cid: string): Promise<boolean> {
   return withIdentityClient(async client => {
     const rows = await client.listIdentities();
-    return rows.some(row => 'cid' in row && row.cid.toLowerCase() === cid.toLowerCase());
+    return rows.some(row => canonicalAddress(`${row.name}@${row.principalCid}`) === canonicalAddress(cid));
   });
 }
 
@@ -174,8 +175,7 @@ export async function removeExactMemberIdentity(seat: RoomMemberSeat): Promise<v
     const rows = await client.listIdentities();
     const before = listedIdentity(rows, seat.role_name);
     if (!before) {
-      if (rows.some(row => row.name === seat.role_name || (seat.identity_cid && 'cid' in row
-          && row.cid.toLowerCase() === seat.identity_cid.toLowerCase())))
+      if (rows.some(row => row.name === seat.role_name || (seat.identity_cid && canonicalAddress(`${row.name}@${row.principalCid}`) === canonicalAddress(seat.identity_cid))))
         throw new Error(`room member '${seat.role_name}' identity absence is not proven`);
       // A terminal release can remove the SDK identity before its response is
       // recorded. Finish the exact retained launch's release journal on retry.
@@ -189,7 +189,7 @@ export async function removeExactMemberIdentity(seat: RoomMemberSeat): Promise<v
         `room member '${seat.role_name}' exists without a recorded authenticated CID; identity absence is not proven; refusing removal`,
       );
     }
-    if (before.cid?.toLowerCase() !== seat.identity_cid.toLowerCase()) {
+    if (canonicalAddress(before.cid) !== canonicalAddress(seat.identity_cid)) {
       throw new Error(
         `room member '${seat.role_name}' identity absence is not proven: CID mismatch: recorded ${seat.identity_cid}, found ${before.cid ?? 'none'}`,
       );
@@ -207,8 +207,7 @@ export async function removeExactMemberIdentity(seat: RoomMemberSeat): Promise<v
       if (after) throw error;
     }
     const after = await client.listIdentities();
-    if (after.some(row => row.name === seat.role_name || (seat.identity_cid && 'cid' in row
-        && row.cid.toLowerCase() === seat.identity_cid.toLowerCase()))) {
+    if (after.some(row => row.name === seat.role_name || (seat.identity_cid && canonicalAddress(`${row.name}@${row.principalCid}`) === canonicalAddress(seat.identity_cid)))) {
       throw new Error(`room member '${seat.role_name}' identity still exists after remove_identity`);
     }
   });
@@ -218,7 +217,7 @@ export async function assertMemberIdentityAbsent(seat: RoomMemberSeat): Promise<
   await withIdentityClient(async client => {
     const rows = await client.listIdentities();
     if (rows.some(row => row.name === seat.role_name ||
-        (seat.identity_cid && 'cid' in row && row.cid.toLowerCase() === seat.identity_cid.toLowerCase()))) {
+        (seat.identity_cid && canonicalAddress(`${row.name}@${row.principalCid}`) === canonicalAddress(seat.identity_cid)))) {
       throw new Error(`room member '${seat.role_name}' identity absence is not proven; refusing retirement`);
     }
   });
@@ -484,7 +483,7 @@ async function recoverMemberCids(
     catch (error) {
       if (!(error instanceof CoworkProtocolError && error.code === 'not_found')) throw error;
     }
-    if (remote && (remote.room_id !== room.room_id || remote.identity_cid.toLowerCase() !== room.room_identity_cid.toLowerCase()))
+    if (remote && (remote.room_id !== room.room_id || canonicalAddress(remote.identity_cid) !== canonicalAddress(room.room_identity_cid!)))
       throw new Error('Room identity mismatch during deletion recovery');
   }
   const seats = room.member_seats.map(seat => {
@@ -500,11 +499,12 @@ async function recoverMemberCids(
           runtimeCid = state.cid;
       } catch (error) { if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error; }
     }
-    const matches = seat.invite_id ? remote?.seats.filter(value => value.invite_id === seat.invite_id && value.role === seat.cowork_role) ?? [] : [];
+    const matches = seat.invite_id ? remote?.seats.filter(value => value.role === seat.cowork_role && (seat.invite_id!.startsWith('local:')
+      ? value.identity_cid === runtimeCid || value.identity_cid === seat.identity_cid : value.invite_id === seat.invite_id)) ?? [] : [];
     if (matches.length > 1) throw new Error('Ambiguous authenticated member identity during deletion recovery');
     const candidates = [seat.identity_cid, runtimeCid, matches[0]?.identity_cid].filter((v): v is string => !!v);
-    if (candidates.some(cid => !/^[a-f0-9]{64}$/i.test(cid))) throw new Error('Invalid authenticated member CID');
-    if (new Set(candidates.map(cid => cid.toLowerCase())).size > 1) throw new Error('Contradictory authenticated member CID evidence');
+    if (candidates.some(cid => !OURS_ADDRESS.test(cid))) throw new Error('Invalid authenticated member CID');
+    if (new Set(candidates.map(canonicalAddress)).size > 1) throw new Error('Contradictory authenticated member CID evidence');
     return candidates.length ? { ...seat, identity_cid: candidates[0] } : seat;
   });
   return recordRetirementMemberCids(room.room_id, seats);

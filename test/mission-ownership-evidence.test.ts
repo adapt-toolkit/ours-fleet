@@ -19,7 +19,7 @@ import {
 
 // Evidence-preservation fixtures: unavailable ownership, bootstrap, association and cleanup evidence is never read as
 // absent, never overwritten, and never completes a barrier. Loopback fakes only; no provider or network.
-const TASK = '0mvrpv4kt1f567911', ROOM = 'a'.repeat(64), OTHER = 'b'.repeat(64);
+const TASK = '0mvrpv4kt1f567911', ROOM = 'cowork:one@' + 'a'.repeat(64), OTHER = 'cowork:two@' + 'a'.repeat(64);
 const config = { origin: 'http://127.0.0.1:1', token: 'x'.repeat(40) };
 let previous: string | undefined;
 const cleanup: Array<() => Promise<void> | void> = [];
@@ -178,16 +178,16 @@ it('bootstrap generation: only a missing file starts at 1; corrupt, invalid or e
 it('a 409 (deleted, stale or conflicting) or an unconfirmed 2xx never proves registration; an explicit newer attempt can confirm it', async () => {
   const task = create();
   for (const reply of [{ status: 409, body: { error: { message: 'conflicting association' } } }, { status: 409, body: { error: { message: 'stale association' } } },
-    { status: 409, body: { error: { message: 'mission deleted' } } }, { status: 200, body: { contactIds: [OTHER.toUpperCase()], revision: 1 } }, { status: 200, body: {} }]) {
+    { status: 409, body: { error: { message: 'mission deleted' } } }, { status: 200, body: { contactIds: [OTHER], revision: 1 } }, { status: 200, body: {} }]) {
     const before = getTask(task.task_id).notification_manifest?.revision ?? 0;
     const fake = service(() => reply);
     await expect(associateRoomNotifications(task.task_id, ROOM, { config, request: fake.request })).rejects.toThrow(/did not register the mission room/);
     // Only a 409 moves the revision past the refused one; the room set never shrinks.
-    expect(getTask(task.task_id).notification_manifest).toEqual({ revision: Math.max(before, 1) + (reply.status === 409 ? 1 : 0), room_cids: [ROOM.toUpperCase()] });
+    expect(getTask(task.task_id).notification_manifest).toEqual({ revision: Math.max(before, 1) + (reply.status === 409 ? 1 : 0), room_cids: [ROOM] });
   }
   const fake = service();
   await associateRoomNotifications(task.task_id, ROOM, { config, request: fake.request });
-  expect(fake.calls.at(-1)?.body).toEqual({ taskId: task.task_id, revision: getTask(task.task_id).notification_manifest!.revision, contactIds: [ROOM.toUpperCase()] });
+  expect(fake.calls.at(-1)?.body).toEqual({ taskId: task.task_id, revision: getTask(task.task_id).notification_manifest!.revision, contactIds: [ROOM] });
 });
 
 it('bootstrap never completes on a refused or unconfirmed registration', async () => {
@@ -206,7 +206,7 @@ it('a service holding another room set at the same or a newer revision converges
   const task = create(); updateTaskRoom(task.task_id, 'room-1', OTHER);           // Fleet: revision 1 {B}
   // Stateful fake following the Notifications Store association rules: older revision → 409 stale; same revision with a
   // different set → 409 conflict; otherwise the union is stored and returned.
-  const stored = { revision: 3, contactIds: [ROOM.toUpperCase()] };               // service: revision 3 {A}
+  const stored = { revision: 3, contactIds: [ROOM] };               // service: revision 3 {A}
   const fake = service((_path, body) => {
     if (body.revision < stored.revision) return { status: 409, body: { error: { message: 'stale association' } } };
     const union = [...new Set([...stored.contactIds, ...body.contactIds])];
@@ -222,7 +222,7 @@ it('a service holding another room set at the same or a newer revision converges
   // rev 1 stale, rev 2 stale, rev 3 conflict, rev 4 accepted with the union.
   expect(attempts).toEqual(['refused', 'refused', 'refused', 'ok']);
   expect(fake.calls.map(call => call.body.revision)).toEqual([1, 2, 3, 4]);
-  expect(stored).toEqual({ revision: 4, contactIds: [ROOM.toUpperCase(), OTHER.toUpperCase()] });
+  expect(stored).toEqual({ revision: 4, contactIds: [ROOM, OTHER] });
 });
 
 // #7 inventory
@@ -237,7 +237,7 @@ it('unavailable task or layout inventory leaves the bootstrap run unstarted; rep
   expect(fake.calls).toEqual([]);
   await bootstrapMissionRooms(config, () => listTasks({ strict: true }), () => [OTHER], fake.request);
   expect(fake.calls.map(call => call.path)).toEqual(['/api/v1/missions/bootstrap', '/api/v1/missions/associate', '/api/v1/missions/bootstrap']);
-  expect(fake.calls[1].body.contactIds).toEqual([ROOM.toUpperCase(), OTHER.toUpperCase()]);
+  expect(fake.calls[1].body.contactIds).toEqual([ROOM, OTHER]);
 });
 
 // #6 legacy queued lifecycle events
@@ -271,7 +271,7 @@ it('an unreadable prior intent refuses a partial merge and keeps its bytes; rest
   expect(() => queueMissionCleanup(task.task_id, [OTHER])).toThrow(/unreadable; file retained/);
   rmSync(path, { recursive: true }); writeFileSync(path, bytes);
   queueMissionCleanup(task.task_id, [OTHER]);
-  expect(pendingMissionCleanups()[0].contactIds).toEqual([ROOM.toUpperCase(), OTHER.toUpperCase()]);
+  expect(pendingMissionCleanups()[0].contactIds).toEqual([ROOM, OTHER]);
 });
 
 it('a malformed intent stays visible as unavailable, is never settled, and does not hide valid work', async () => {
@@ -304,7 +304,7 @@ it('after unlink the durable intent stays authoritative through a read failure a
   expect(readFileSync(path, 'utf8')).toBe(bytes);
   const ok = service(() => ({ status: 200, body: { removed: 1 } }));
   expect(await drainMissionCleanup(config, () => {}, ok.request)).toBe(false);
-  expect(ok.calls[0].body).toEqual({ taskId: task.task_id, contactIds: [ROOM.toUpperCase()] });
+  expect(ok.calls[0].body).toEqual({ taskId: task.task_id, contactIds: [ROOM] });
   expect(existsSync(path)).toBe(false);
 });
 

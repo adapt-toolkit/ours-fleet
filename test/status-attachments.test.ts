@@ -15,7 +15,7 @@ import { TrustedDeviceStore } from '../src/web/device-store.js';
 // A status keeps its files: they come from the agent's own delivered conversation files, and are served
 // for as long as the status lists them, also after the agent's session is replaced.
 const linuxIt = it.skipIf(process.platform !== 'linux');
-const CID = 'A'.repeat(64);
+const CID = 'cid@' + 'a'.repeat(64);
 const binding = { sessionGeneration: 'g', acpSessionId: 'actual', turnId: 't' };
 const signal = () => new AbortController().signal;
 let previous: string | undefined, root: string, stateDir: string;

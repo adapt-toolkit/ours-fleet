@@ -40,16 +40,6 @@ export interface WorkspaceRemovalDeps {
   processesUsing?(path: string, context: ProcessCheckContext): ProcessUse;
 }
 
-/** True when some directory on the way to `path` is ours and closed to group and others. */
-function closedToOtherUsers(path: string): boolean {
-  const uid = process.geteuid?.();
-  for (let dir = resolve(path); ; dir = dirname(dir)) {
-    const stat = lstatSync(dir, { throwIfNoEntry: false });
-    if (stat && stat.uid === uid && (stat.mode & 0o011) === 0) return true;
-    if (dirname(dir) === dir) return false;
-  }
-}
-
 /**
  * Every process whose cwd, root or open file descriptor is inside `path`, or
  * whose use cannot be excluded. Only Linux exposes this without extra tools;
@@ -83,7 +73,6 @@ export function processesUsing(path: string, context: ProcessCheckContext): Proc
   if (process.platform !== 'linux')
     refuse('this platform cannot verify that no process is using the folder');
   const uid = process.geteuid?.();
-  const othersClosed = closedToOtherUsers(path);
   const target = filesystemLocation(path);
   const manager = userManagerPid(uid);
   let managerUse: string | undefined | null = null; // computed once, only when needed
@@ -112,7 +101,6 @@ export function processesUsing(path: string, context: ProcessCheckContext): Proc
     if (!unreadable) continue;
     const owner = lstatSync(`/proc/${pid}`, { throwIfNoEntry: false })?.uid;
     if (owner === undefined) continue; // exited meanwhile
-    if (owner !== uid && othersClosed) continue;
     const status = readProc(`/proc/${pid}/stat`);
     if (status === undefined || /^\d+ \(.*\) [ZX] /s.test(status)) continue; // exited or a zombie: no cwd or files
     // Nothing readable proves this process holds nothing in the folder: a retained cwd or

@@ -11,7 +11,7 @@ import { writeV2Fixture } from '../v2-fixture.js';
 
 const clean: Array<() => void | Promise<void>> = [];
 afterEach(async () => { for (const fn of clean.splice(0).reverse()) await fn(); });
-const DEV = 'D'.repeat(64);
+const DEV = 'dev@' + 'd'.repeat(64);
 
 /** A real web server with one resource-events connection. */
 async function live() {

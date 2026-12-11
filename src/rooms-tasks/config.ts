@@ -1,3 +1,4 @@
+import { canonicalAddress, OURS_ADDRESS } from '../ours-address.js';
 import { normalizeMissionPrefix } from './mission-keys.js';
 import { existsSync, readFileSync } from 'node:fs';
 import { isAbsolute } from 'node:path';
@@ -18,8 +19,6 @@ import {
 
 const isPlainObject = (v: unknown): v is Record<string, unknown> =>
   v !== null && typeof v === 'object' && !Array.isArray(v);
-
-const CID_RE = /^[0-9a-fA-F]{64}$/;
 
 export class RoomsTasksConfigError extends Error {
   constructor(public readonly path: string, message: string) {
@@ -105,14 +104,14 @@ export function validateRoomsConfig(
   const ownerProvider = (raw.owner.provider as string | undefined) ?? 'messenger-server';
   const expectedCid = raw.owner.expected_cid as string | undefined;
   if (!expectedCid) throw new RoomsTasksConfigError(path, 'rooms.owner.expected_cid: required');
-  if (!CID_RE.test(expectedCid))
-    throw new RoomsTasksConfigError(path, 'rooms.owner.expected_cid: must be exactly 64 hexadecimal characters');
+  if (!OURS_ADDRESS.test(expectedCid))
+    throw new RoomsTasksConfigError(path, 'rooms.owner.expected_cid: must be an identity address of the form name@principalCid');
   const ownerRole = (raw.owner.role as string | undefined) ?? 'Owner';
   const invite = resolveInvite(raw.owner, vars, path, deferredInviteFile);
 
   const owner: RoomsOwnerConfig = {
     provider: ownerProvider,
-    expected_cid: expectedCid.toLowerCase(),
+    expected_cid: canonicalAddress(expectedCid),
     role: ownerRole,
     ...(raw.owner.public_invite ? { public_invite: '[REDACTED]' } : {}),
     ...(raw.owner.public_invite_file ? { public_invite_file: raw.owner.public_invite_file as string } : {}),

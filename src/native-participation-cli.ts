@@ -1,3 +1,4 @@
+import { canonicalAddress } from './ours-address.js';
 import {NativeClaudeConversation,type ClaudePulse} from './application/native-claude-conversation.js';
 import { mkdirSync, readFileSync, readdirSync, realpathSync, watch as watchDirectory } from 'node:fs';
 import { atomicPrivateWrite } from './agent-ours/state.js';
@@ -51,7 +52,7 @@ export function managedHookSession(registry: Pick<NativeParticipation, 'managed'
  */
 export function claudeHandoff(registry: Pick<NativeParticipation, 'withVerifiedSession'>, session: string, cid: string) {
   return (claim: () => void) => registry.withVerifiedSession('claude', session, self => {
-    if (self.cid !== cid.toUpperCase()) return false;
+    if (self.cid !== canonicalAddress(cid)) return false;
     claim(); return true;
   });
 }
@@ -149,17 +150,16 @@ export function registerNativeParticipationCommands(program: Command): void {
     .description('Let ordinary Claude Code and Codex terminal sessions join Fleet voluntarily');
   const store = async () => new NativeParticipation(await nativeHostProfile());
   participation.command('enable')
-    .description('Authorize automatic registration and peer-triggered wake under one Human')
-    .requiredOption('--human-cid <cid>', 'Human root CID from this Ours MCP profile')
+    .description('Authorize automatic registration and peer-triggered wake')
     .requiredOption('--authorize-registration-and-wake', 'explicitly grant both capabilities')
     .option('--codex', 'discover sessions on the standard local Codex App Server')
     .option('--codex-socket <absolute-path>', 'private socket of the App Server serving the Codex terminal')
-    .action(async ({ humanCid, codex, codexSocket }: { humanCid: string; codex?: boolean; codexSocket?: string }) => {
+    .action(async ({ codex, codexSocket }: { codex?: boolean; codexSocket?: string }) => {
       if (codex && codexSocket) throw new Error('Choose --codex or --codex-socket, not both.');
       if (codex) codexSocket = join(process.env.CODEX_HOME ?? join(homedir(), '.codex'),
         'app-server-control', 'app-server-control.sock');
       if (codexSocket) validateCodexSocket(codexSocket);
-      await (await store()).authorize(humanCid, codexSocket);
+      await (await store()).authorize(codexSocket);
     });
   participation.command('disable').description('Revoke the local grant and withdraw its sessions')
     .action(async () => (await store()).disable());

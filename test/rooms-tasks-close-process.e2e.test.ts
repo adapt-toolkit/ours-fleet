@@ -222,7 +222,7 @@ describe.skipIf(!enabled)('real process room close', () => {
       'roles: {}',
       'rooms:',
       '  owner:',
-      `    expected_cid: ${'a'.repeat(64)}`,
+      `    expected_cid: owner@${'a'.repeat(64)}`,
       '  defaults:',
       '    attach_owner: false',
       '  cowork:',

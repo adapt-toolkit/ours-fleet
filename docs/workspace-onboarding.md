@@ -5,11 +5,10 @@ packages do not contain these features until released. Full setup and the accoun
 server's source selection are documented in ours-app `server/DEPLOYMENT.md`.
 
 Use `ours-fleet workspace-enroll --file /absolute/private/workspace.payload` with an
-owned 0600 payload and the supported explicit managed gateway client profile.
-The command verifies the Messenger's structural Human root and retained room Owner
-CID before consuming the private enrollment challenge. Disabled automatic Owner
-attachment is refused. Repeats preserve the root, manifest and Owner invitation
-file while submitting a new expiring challenge. Do not replay consumed invitations.
+owned regular file and the supported explicit managed gateway client profile.
+Fleet uses the local Messenger identity address for the generated room Owner.
+The account server binds the workspace through `workspace-tunnel-configure` when
+the host presents the account and workspace challenge, host workspace ID, and port.
 
 Enrollment configures a named tunnel connector and protects the workspace gateway
 at port 49271. `/fleet/api`, `/daemon`, `/cowork` and `/messenger` require per-device
@@ -116,16 +115,15 @@ The wizard reads real harness prerequisites, active subscription-profile health 
 this Fleet artifact's supported model catalogue. It saves configuration using a
 revision guard and starts FleetCoordinator through the ordinary lifecycle. An
 accepted start does not establish provider authentication or actual model access.
-Owner invitations attach the same active native Human seat to new task rooms;
-CID comparisons tolerate hexadecimal casing. Existing room defaults remain intact.
+The local Messenger identity joins new task rooms by its identity address.
+The principal CID is case-insensitive, and the identity name is case-sensitive. Existing room defaults remain intact.
 
 The account launcher supports the exact production origin https://app.ours.network
 and controlled test origin https://app.ours-tunnel.com. Enrollment persists one
 trusted origin; CORS/CSP/bearer checks use it without granting access to the other.
 To switch the same account/workspace after moving the account server, obtain a
 fresh private setup file and run `ours-fleet workspace-enroll --file /private/new.payload
---migrate-app-origin`. The server identity and Human Owner are retained, and local
-trust changes only after the fresh challenge has a confirmed signed root receipt.
+--migrate-app-origin`. Use the fresh setup challenge to confirm the workspace and configure its tunnel target.
 Default enrollment refuses an origin change. The runtime restarts, device records
 remain local, and each browser signs in and links a new device on the new account
 origin. Follow ours-app/server/DEPLOYMENT.md; do not edit private binding files.
@@ -137,7 +135,5 @@ Enrollment stops only its previously recorded managed web service, checks the
 recorded/default loopback port, and selects an OS-assigned free replacement when
 occupied. A one-minute private enrollment marker permits recovery from a bind
 race. The actual bound port is saved in private web metadata and the managed unit;
-normal restarts do not silently relocate a retained tunnel. Cloudflare target
-configuration uses a bounded receipt of the previously SDK-verified signed root
-binding, never a client assertion of root identity. The app must expose the
-matching workspace-tunnel-configure endpoint before this Fleet release is used.
+normal restarts do not silently relocate a retained tunnel. The account server consumes the setup challenge after Cloudflare configures the
+target and the account binding is committed.

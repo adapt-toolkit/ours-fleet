@@ -1,3 +1,4 @@
+import { canonicalAddress, samePrincipal } from '../ours-address.js';
 import { publishFleetResourceCommit } from '../application/resource-observer.js';
 /** Durable local room-layout controller.
  * Uses native Cowork operations and a supervising Fleet's exact-instance port.
@@ -10,8 +11,8 @@ import { replaceFileAtomically, withFileLock } from '../atomic-file.js';
 import type { CoworkAdapter, CoworkRoomCreateResult } from './cowork-adapter.js';
 import { CoworkProtocolError } from './cowork-adapter.js';
 
-export interface LayoutOwner { cid: string; role: string; invite: string }
-const ownerReference = (owner: LayoutOwner) => ({ cid: owner.cid, role: owner.role, fingerprint: createHash('sha256').update(owner.invite).digest('hex') });
+export interface LayoutOwner { cid: string; role: string; invite?: string }
+const ownerReference = (owner: LayoutOwner) => ({ cid: owner.cid, role: owner.role, fingerprint: createHash('sha256').update(owner.invite ?? '').digest('hex') });
 export interface LayoutInstance {
   supervisor: string; launch: string; cid: string; session: string; agent?: string; temporary?: boolean;
   remote?: { url: string; grant_id: string; credential_file: string; daemon_instance_id: string };
@@ -206,7 +207,13 @@ export class RoomLayout {
       catch { console.warn('Mission room notification registration failed; continuing room admission with ordinary notifications'); }
     }
     if (s.owner && !room.owner_ready) await this.mutation(s, `owner:${key}`, async () => {
-      await this.cowork.acceptInvite(room.native!.room_id, this.owner!.invite, { role: s.owner!.role, expected_cid: s.owner!.cid });
+      if (samePrincipal(room.native!.identity_cid, s.owner!.cid)) {
+        await this.cowork.admitLocal(room.native!.room_id, { identity: s.owner!.cid, role: s.owner!.role });
+      } else {
+        const invite = this.owner?.invite;
+        need(invite, 'a cross-Principal Owner requires an invite');
+        await this.cowork.acceptInvite(room.native!.room_id, invite, { role: s.owner!.role, expected_cid: s.owner!.cid });
+      }
       await this.cowork.setRoleCommands(room.native!.room_id, { role: s.owner!.role, commands: ['*'] });
     }, () => { room.owner_ready = true; });
     for (const member of spec.members) {
@@ -216,6 +223,10 @@ export class RoomLayout {
       const seats = await this.cowork.getSeats(room.native!.room_id);
       if (!seats.some(seat => seat.identity_cid === i.cid && seat.role === roleFor(member) && seat.seat_state !== 'removed')) {
         await this.mutation(s, `admit:${key}:${member}`, async () => {
+          if (samePrincipal(i.cid, room.native!.identity_cid)) {
+            await this.cowork.admitLocal(room.native!.room_id, { identity: i.cid, role: roleFor(member) });
+            return;
+          }
           const invite = i.remote ? '' : (await this.cowork.issueInvite(room.native!.room_id, { mode: 'one_time', role: roleFor(member), min_accepts: 1 })).invite;
           await this.supervisor.join(i, invite, room.native!.identity_cid, { roomId: room.native!.room_id, role: roleFor(member) });
         }, () => {});
@@ -265,7 +276,7 @@ export class RoomLayout {
   private async assertRoomActive(s: RoomLayoutState, key: string): Promise<void> {
     const room = s.rooms[key], native = await this.cowork.getRoom(room.native!.room_id);
     need(native?.identity_cid === room.native!.identity_cid && native.state === 'active', 'native room missing, changed or inactive');
-    if (s.owner) need(native.seats.some(seat => seat.identity_cid.toLowerCase() === s.owner!.cid.toLowerCase()
+    if (s.owner) need(native.seats.some(seat => canonicalAddress(seat.identity_cid) === canonicalAddress(s.owner!.cid)
       && seat.role === s.owner!.role && seat.seat_state === 'active'), 'owner membership not active');
     need(room.spec.members.every(member => native.seats.some(seat => seat.identity_cid === s.participants[instanceKey(s.definition, member, key)].instance!.cid
       && seat.role === (room.spec.roles?.[member] ?? member) && seat.seat_state === 'active')), 'membership not active');

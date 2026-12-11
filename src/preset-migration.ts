@@ -196,7 +196,7 @@ function pathProof(path: string): Record<string, string | number> {
   if (stat.isSymbolicLink() || (!stat.isFile() && !stat.isDirectory()))
     throw new Error(`migration proof refuses symlink or special file: ${path}`);
   return {
-    dev: stat.dev, ino: stat.ino, mode: stat.mode, uid: stat.uid, gid: stat.gid,
+    dev: stat.dev, ino: stat.ino, uid: stat.uid, gid: stat.gid,
     size: stat.size,
     ...(stat.isFile() ? {
       sha256: createHash('sha256').update(readFileSync(path)).digest('hex'),

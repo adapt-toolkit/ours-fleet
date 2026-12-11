@@ -141,10 +141,12 @@ it('rejects malformed proof and hides response parse content', async () => {
   await expect(callRemoteLayoutBinding(s.binding, { action: 'verify' }, 'shared-daemon', async () => new Response(JSON.stringify({ instance: { ...s.instance, session: 'other' } })))).rejects.toThrow('proof changed');
   await expect(callRemoteLayoutBinding(s.binding, { action: 'verify' }, 'shared-daemon', async () => new Response(s.token))).rejects.toThrow('invalid cross-Fleet control response');
 });
-it('rejects untrusted credential permissions and symlinks before sending', async () => {
+it('reads 0644 credentials (M1) and rejects symlinks before sending', async () => {
   const f = fixture(), s = await f.share(); const file = s.binding.remote!.credential_file;
   chmodSync(file, 0o644);
-  await expect(callRemoteLayoutBinding(s.binding, { action: 'verify' }, 'shared-daemon', f.transport)).rejects.toThrow('untrusted');
+  await callRemoteLayoutBinding(s.binding, { action: 'verify' }, 'shared-daemon', f.transport).catch(() => {});
+  expect(f.transport).toHaveBeenCalledTimes(1);
+  vi.mocked(f.transport).mockClear();
   chmodSync(file, 0o600); symlinkSync(file, join(root, 'link')); s.binding.remote!.credential_file = join(root, 'link');
   await expect(callRemoteLayoutBinding(s.binding, { action: 'verify' }, 'shared-daemon', f.transport)).rejects.toThrow('untrusted');
   expect(f.transport).not.toHaveBeenCalled();
@@ -193,9 +195,9 @@ it('combines a shared remote doctor with distinct room-scoped local critics and 
     const i = { supervisor: f.borrower.id, agent: key.replace(':', '-'), temporary: true, launch: key, cid: `local-cid-${key}`, session: `local-session-${key}` };
     f.localLive.set(i.launch, i); return i;
   });
-  const ownerCid = 'abcdef01'.repeat(8);
+  const ownerCid = 'Owner@' + 'abcdef01'.repeat(8);
   f.cowork.acceptInvite = vi.fn(async id => {
-    f.rooms.get(id).seats.push({ identity_cid: ownerCid.toUpperCase(), role: 'Owner', seat_state: 'active' });
+    f.rooms.get(id).seats.push({ identity_cid: 'Owner@' + 'ABCDEF01'.repeat(8), role: 'Owner', seat_state: 'active' });
     return {} as any;
   });
   f.cowork.setRoleCommands = vi.fn(async () => {});

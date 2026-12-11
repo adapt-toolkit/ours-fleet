@@ -9,7 +9,7 @@ import { appendStatusNotices } from '../src/session/status-notice.js';
 import { startStatusLedger } from '../src/statuses/status-ledger.js';
 import { closeStatus, publishStatus, recordAnswer, setAnswerDelivery } from '../src/statuses/status-store.js';
 
-const CID = 'A'.repeat(64), OTHER = 'B'.repeat(64);
+const CID = 'cid@' + 'a'.repeat(64), OTHER = 'other@' + 'b'.repeat(64);
 const agent = { identityCid: CID, role: 'dev-1', displayName: 'Researcher' };
 const binding = { sessionGeneration: 'gen-1', acpSessionId: 'acp-1' };
 

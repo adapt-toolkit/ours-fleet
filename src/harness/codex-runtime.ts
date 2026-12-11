@@ -1,6 +1,6 @@
 import { createRequire } from 'node:module';
 import { spawnSync } from 'node:child_process';
-import { accessSync, constants, existsSync, readFileSync, realpathSync } from 'node:fs';
+import { existsSync, readFileSync, realpathSync, statSync } from 'node:fs';
 import { dirname, join, isAbsolute, resolve, delimiter } from 'node:path';
 import { realExec, type Exec } from '../exec.js';
 import type { AcpAgentResolution } from './acp-agent.js';
@@ -19,7 +19,7 @@ export function executableOnPath(command: string, env: NodeJS.ProcessEnv, cwd = 
   for (const dir of (env.PATH ?? '').split(delimiter)) {
     for (const suffix of process.platform === 'win32' ? ['', '.exe', '.cmd'] : ['']) {
       const path = resolve(cwd, dir, command + suffix);
-      try { accessSync(path, constants.X_OK); return path; } catch { /* next PATH entry */ }
+      try { if (statSync(path).isFile()) return path; } catch { /* next PATH entry */ }
     }
   }
   throw new Error(`${command} not found on PATH`);

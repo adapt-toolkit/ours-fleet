@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto';
-import { chmodSync, existsSync, lstatSync, readFileSync, renameSync } from 'node:fs';
+import { existsSync, lstatSync, readFileSync, renameSync } from 'node:fs';
 import { join } from 'node:path';
 
 import { replaceFileAtomically } from '../atomic-file.js';
@@ -144,7 +144,6 @@ export class ScheduledLoopStateStore {
         const parsed = JSON.parse(readFileSync(this.path, 'utf8')) as ScheduledLoopsFile;
         if (!validFile(parsed) || parsed.role !== role) throw new Error('invalid scheduled-loop state');
         restored = parsed;
-        chmodSync(this.path, 0o600);
       } catch {
         corrupt = true;
         try { renameSync(this.path, `${this.path}.corrupt-${now}`); } catch {}
@@ -243,7 +242,6 @@ export class ScheduledLoopStateStore {
     }
     try {
       this.write(this.path, JSON.stringify(this.state, null, 2) + '\n', 0o600);
-      chmodSync(this.path, 0o600);
     } catch (error) {
       const code = (error as NodeJS.ErrnoException)?.code ?? (error as Error)?.name ?? 'Error';
       if (this.state.anomaly !== 'persist_failed')
@@ -289,7 +287,7 @@ function safeStateFile(path: string): boolean {
   try {
     const stat = lstatSync(path);
     const uid = process.getuid?.();
-    return stat.isFile() && !stat.isSymbolicLink() && (stat.mode & 0o777) === 0o600
+    return stat.isFile() && !stat.isSymbolicLink()
       && (uid === undefined || stat.uid === uid);
   } catch { return false; }
 }

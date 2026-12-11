@@ -21,7 +21,8 @@ async function fixture(wrongInstance = false) {
   const root = mkdtempSync(join(tmpdir(), 'fleet-close-profile-'));
   roots.push(root);
   const id = '11111111-2222-3333-4444-555555555555';
-  const cid = 'ab'.repeat(32);
+  const principalCid = 'ab'.repeat(32);
+  const cid = `member@${principalCid}`;
   const requests: { path: string; credential?: string }[] = [];
   const apiHeaders: { mode?: string; lease?: string }[] = [];
   let present = true;
@@ -29,11 +30,11 @@ async function fixture(wrongInstance = false) {
     requests.push({ path: req.url!, credential: req.headers['x-ours-api-token'] as string | undefined });
     res.setHeader('content-type', 'application/json');
     if (req.url === '/base/daemon/selection') {
-      return res.end(JSON.stringify({ schema: 1, instanceId: wrongInstance ? 'aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee' : id, capabilities: ['external-sessions-v1', 'root-first-identities-v1'] }));
+      return res.end(JSON.stringify({ schema: 1, instanceId: wrongInstance ? 'aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee' : id, capabilities: ['external-sessions-v1', 'principal-identities-v1'] }));
     }
     apiHeaders.push({mode:req.headers['x-ours-session-mode'] as string,lease:req.headers['x-ours-lease-token'] as string});
     if (req.headers['x-ours-api-token'] !== 'fixture-issued') { res.statusCode = 401; return res.end('{}'); }
-    if (req.url === '/base/daemon/api/v1/listIdentities') return res.end(JSON.stringify(present ? [{ name: 'member', cid, kind: 'role', temp: null, session: null }] : []));
+    if (req.url === '/base/daemon/api/v1/listIdentities') return res.end(JSON.stringify(present ? [{ name: 'member', principalCid, principal: 'default', type: 'agent', temporary: false, temp: null, session: null }] : []));
     if (req.url === '/base/daemon/api/v1/removeIdentity') { present = false; return res.end(JSON.stringify({})); }
     if (req.url === '/base/daemon/api/v1/releaseLease') return res.end(JSON.stringify([]));
     res.statusCode = 404; res.end('{}');

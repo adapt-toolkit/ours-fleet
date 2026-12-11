@@ -21,7 +21,7 @@ const { startMcpEndpoint } = await import('../src/agent-ours/mcp-endpoint.js');
 const { listAuthorStatuses, statusesDir, findStatus } = await import('../src/statuses/status-store.js');
 import type { AgentOursRuntime } from '../src/agent-ours/runtime.js';
 
-const CID = 'D'.repeat(64);
+const CID = 'cid@' + 'd'.repeat(64);
 let root: string, oldHome: string | undefined;
 beforeEach(() => { root = mkdtempSync(join(tmpdir(), 'status-partial-')); oldHome = process.env.OURS_FLEET_HOME; process.env.OURS_FLEET_HOME = root; });
 afterEach(() => { failing.path = undefined; if (oldHome === undefined) delete process.env.OURS_FLEET_HOME; else process.env.OURS_FLEET_HOME = oldHome; rmSync(root, { recursive: true, force: true }); });

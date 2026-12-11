@@ -1,6 +1,6 @@
 import { redactErasedContent, writePrivacyFilteredLedger } from '../erased-resources.js';
 import { createHash } from 'node:crypto';
-import { chmodSync, existsSync, readFileSync } from 'node:fs';
+import { existsSync, readFileSync } from 'node:fs';
 import { replaceFileAtomically } from '../atomic-file.js';
 import {
   lifecycleEventDigestBasis, validateFleetAuditPresentations,
@@ -38,11 +38,9 @@ export class FleetLifecycleOutbox {
         digests.add(entry.digest);
       }
       this.entries = structuredClone(value.entries);
-      chmodSync(path, 0o600);
     } catch {
       this.corruptReason = 'invalid persisted Fleet lifecycle outbox';
       this.entries = [];
-      try { chmodSync(path, 0o600); } catch { /* remain fail-closed */ }
     }
   }
 

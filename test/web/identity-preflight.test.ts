@@ -24,7 +24,7 @@ describe('current daemon identity preflight', () => {
     const releaseLease = vi.fn(async () => []);
     const attach = vi.fn(async () => ({
       identities: async () => [{name:'Human'}],
-      listIdentities: async () => [{name:'Human', cid:'b'.repeat(64), kind:'root' as const, temp:null, session:null}],
+      listIdentities: async () => [{name:'Human', principalCid:'b'.repeat(64), principal:'default', type:'human', temporary:false, temp:null, session:null}],
       createIdentity: vi.fn(async () => ({info:{cid:'a'.repeat(64)}})),
       releaseLease,
     }));
@@ -62,40 +62,38 @@ describe('current daemon identity preflight', () => {
     } finally { rmSync(legacyFixture, { recursive: true, force: true }); }
   });
 
-  it('creates and releases a permanent identity with the requested local policy', async () => {
+  it('creates and releases an agent in the default Principal with its profile', async () => {
     const createIdentity = vi.fn(async () => ({ info: { cid: 'a'.repeat(64) } }));
     const setPersona = vi.fn(async () => ({}));
     const releaseLease = vi.fn(async () => []);
     const attach = vi.fn(async () => ({
       identities: async () => [],
-      listIdentities: async () => [{
-        name: 'Human', cid: 'b'.repeat(64), kind: 'root' as const, temp: null, session: null,
-      }],
+      listIdentities: async () => [],
       createIdentity, setPersona, releaseLease,
     }));
     const provider = daemonIdentityProvisioner(fixtureEnv, attach);
 
     const result = await ensureIdentity('Coordinator', {
       bio: 'Coordinates the fleet.', persona: 'Coordinate carefully.',
-      exposeLocal: true, localAutoAccept: true,
     }, provider);
 
     expect(result.state).toBe('created');
     expect(createIdentity).toHaveBeenCalledWith({
       name: 'Coordinator', bio: 'Coordinates the fleet.',
-      exposeLocal: true, localAutoAccept: true,
+      type: 'agent',
     });
     expect(setPersona).toHaveBeenCalledWith({ persona: 'Coordinate carefully.' });
     expect(releaseLease).toHaveBeenCalledOnce();
   });
 
-  it('requires a Human identity before creating a permanent role identity', async () => {
+  it('creates the first agent in an empty inventory without bootstrapping another identity', async () => {
     const releaseLease = vi.fn(async () => []);
+    const createIdentity = vi.fn();
     const provider = daemonIdentityProvisioner(fixtureEnv, async () => ({
-      identities: async () => [], listIdentities: async () => [],
-      createIdentity: vi.fn(), releaseLease,
+      identities: async () => [], listIdentities: async () => [], createIdentity, releaseLease,
     }));
-    await expect(provider.create!('Role', {})).rejects.toThrow(/no Human identity/);
+    await expect(provider.create!('Role', {})).resolves.toBeUndefined();
+    expect(createIdentity).toHaveBeenCalledWith({ name: 'Role', type: 'agent', bio: '' });
     expect(releaseLease).toHaveBeenCalledOnce();
   });
 
@@ -116,7 +114,7 @@ describe('current daemon identity preflight', () => {
     const provider = daemonIdentityProvisioner(fixtureEnv, async () => ({
       identities: async () => [{ name: 'Coordinator', temporary: true }],
       listIdentities: async () => [{
-        name: 'Coordinator', cid: 'c'.repeat(64), kind: 'role' as const,
+        name: 'Coordinator', principalCid: 'c'.repeat(64), principal: 'default', type: 'agent', temporary: true,
         temp: { state: 'other-live' as const, ownerPid: 42 }, session: 'other-live' as const,
       }],
       createIdentity: vi.fn(), releaseLease,

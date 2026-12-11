@@ -175,7 +175,7 @@ describe('up / down / restart', () => {
     writeCfg({ A: {
       harness: 'fake', session: 'acp', identity: 'RoleIdentity', bio: 'Role bio',
       persona: 'Role persona',
-      owner_channel: { identity: 'RoleOwner', owners: ['owner-cid'] },
+      owner_channel: { identity: 'RoleOwner', owners: ['owner@aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa'] },
     } });
     const present = new Set<string>();
     const created: Array<{ name: string; profile: Record<string, unknown> }> = [];
@@ -202,7 +202,6 @@ describe('up / down / restart', () => {
     expect(created).toEqual([
       { name: 'RoleOwner', profile: {
         bio: 'Authenticated owner channel for the ours-fleet A role.',
-        exposeLocal: false, localAutoAccept: false,
       } },
     ]);
     const briefing = readFileSync(join(agentDir('A'), 'briefing.md'), 'utf8');

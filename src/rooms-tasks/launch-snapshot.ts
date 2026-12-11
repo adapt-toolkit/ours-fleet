@@ -19,9 +19,9 @@ const launchSnapshotLock = () => join(stateRoot(), '.launch-snapshot.lock');
 function assertPrivateDirectory(path: string): void {
   const stat = lstatSync(path);
   const uid = process.getuid?.();
-  if (!stat.isDirectory() || stat.isSymbolicLink() || (stat.mode & 0o077) !== 0
+  if (!stat.isDirectory() || stat.isSymbolicLink()
       || (uid !== undefined && stat.uid !== uid))
-    throw new Error('launch snapshot directory has unsafe ownership or permissions');
+    throw new Error('launch snapshot directory has unsafe ownership');
 }
 
 /** Cross-process exclusion used from seal through durable Room publication. */
@@ -120,12 +120,12 @@ export function readLaunchSnapshot(hash: string): Record<string, AgentTemplateDe
   const dirStat = lstatSync(dir);
   const fileStat = lstatSync(path);
   const uid = process.getuid?.();
-  if (!dirStat.isDirectory() || dirStat.isSymbolicLink() || (dirStat.mode & 0o077) !== 0
+  if (!dirStat.isDirectory() || dirStat.isSymbolicLink()
       || (uid !== undefined && dirStat.uid !== uid))
-    throw new Error('launch snapshot directory has unsafe ownership or permissions');
-  if (!fileStat.isFile() || fileStat.isSymbolicLink() || (fileStat.mode & 0o077) !== 0
+    throw new Error('launch snapshot directory has unsafe ownership');
+  if (!fileStat.isFile() || fileStat.isSymbolicLink()
       || (uid !== undefined && fileStat.uid !== uid))
-    throw new Error(`launch snapshot ${hash} has unsafe ownership or permissions`);
+    throw new Error(`launch snapshot ${hash} has unsafe ownership`);
   const bytes = readFileSync(path, 'utf8');
   if (createHash('sha256').update(bytes).digest('hex') !== hash)
     throw new Error(`launch snapshot ${hash} failed integrity verification`);

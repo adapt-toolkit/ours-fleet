@@ -14,7 +14,7 @@ import {
   recordPermissionRequest, recordPermissionResolution, statusAwaitsOwner, statusesDir, statusSeen, StatusError,
 } from '../src/statuses/status-store.js';
 
-const CID = 'A'.repeat(64);
+const CID = 'Developer@' + 'a'.repeat(64);
 const author = { identityCid: CID, role: 'dev-1', displayName: 'Researcher', taskId: 'task_T' };
 const options = [{ optionId: 'allow_once', name: 'Allow once', kind: 'allow_once' }, { optionId: 'reject_once', name: 'Deny', kind: 'reject_once' }];
 
@@ -35,7 +35,7 @@ describe('permission statuses', () => {
     // The push names the agent and the harness's title, with the native identity as event and status.
     expect(statusRequest(status, status.notification_events![0]!)).toEqual({ path: '/api/v1/send', body: {
       eventId: id, title: 'Researcher needs permission: Run npm test', body: 'Open the feed',
-      target: { kind: 'status', authorCid: CID, statusId: id }, taskId: 'task_T', delivery: 'until-resolved' } });
+      target: { kind: 'status', author: CID, statusId: id }, taskId: 'task_T', delivery: 'until-resolved' } });
     // The same request again changes nothing, including its mission.
     expect(recordPermissionRequest({ ...author, taskId: 'task_other' }, { ...input, title: 'other' })).toEqual(status);
     expect(findStatus(id)).toEqual(status);
@@ -150,7 +150,7 @@ describe('permission projection in the runner', () => {
   });
 
   it('R2b: a pending request recorded under the role\'s earlier identity is ended when the role restarts with a new identity', () => {
-    const r = role(), generation = randomUUID(), permissionId = randomUUID(), NEW = 'B'.repeat(64);
+    const r = role(), generation = randomUUID(), permissionId = randomUUID(), NEW = 'DeveloperReplacement@' + 'a'.repeat(64);
     try {
       r.start(generation);
       r.append(generation, requestedEvent(permissionId));

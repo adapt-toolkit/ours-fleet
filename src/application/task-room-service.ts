@@ -1,3 +1,4 @@
+import { canonicalAddress, samePrincipal } from '../ours-address.js';
 import type { AddMemberRequest } from '../rooms-tasks/add-member.js';
 import { TaskLayouts, assertLayoutOpenable, writeTaskBrief } from './task-layouts.js';
 import { EMPTY_TASK_LAYOUT } from '../rooms-tasks/empty-layout.js';
@@ -890,6 +891,15 @@ export class TaskRoomApplicationService {
     }
   }
 
+  private admitRoomOwner(cowork: CoworkAdapter, roomAddress: string, roomId: string, cfg: FleetConfig) {
+    const owner = cfg.rooms!.owner;
+    if (samePrincipal(roomAddress, owner.expected_cid))
+      return cowork.admitLocal(roomId, { identity: owner.expected_cid, role: owner.role });
+    if (!cfg.ownerInvite)
+      throw new ConfigError('rooms.owner: a cross-Principal Owner requires public_invite or public_invite_file');
+    return cowork.acceptInvite(roomId, cfg.ownerInvite, { role: owner.role, expected_cid: owner.expected_cid });
+  }
+
   private async reconcileProvisioningOwner(cfg: FleetConfig, roomId: string): Promise<void> {
     if (!cfg.rooms)
       throw new ConfigError('rooms: configuration is required before creating or querying rooms');
@@ -909,25 +919,21 @@ export class TaskRoomApplicationService {
       throw new Error(error);
     }
     if (room.owner_seat_cid) {
-      const ownerCid = room.owner_seat_cid.toLowerCase();
+      const ownerCid = canonicalAddress(room.owner_seat_cid);
       const ownerSeat = remote.seats.find(seat =>
-        seat.identity_cid.toLowerCase() === ownerCid && seat.seat_state !== 'removed');
+        canonicalAddress(seat.identity_cid) === ownerCid && seat.seat_state !== 'removed');
       if (ownerSeat) await this.setOwnerRoomCommands(cowork, roomId, ownerSeat.role);
       if (room.saga.phase === 'attach_owner') advanceSaga(roomId, 'create_members', 3);
       return;
     }
-    const expected = cfg.rooms.owner.expected_cid?.toLowerCase();
+    const expected = cfg.rooms.owner.expected_cid;
     if (!expected)
       throw new ConfigError('rooms.owner.expected_cid is required before continuing Owner-seat provisioning');
     const existing = (await cowork.getSeats(roomId))
-      .find(seat => seat.identity_cid.toLowerCase() === expected && seat.seat_state !== 'removed');
-    if (!existing && !cfg.ownerInvite)
-      throw new ConfigError('rooms.owner: configure public_invite or public_invite_file before continuing task provisioning');
+      .find(seat => canonicalAddress(seat.identity_cid) === expected && seat.seat_state !== 'removed');
     await this.setOwnerRoomCommands(cowork, roomId, existing?.role ?? cfg.rooms.owner.role);
     if (!existing) await this.associateRoomNotifications(room);
-    const acceptedCid = existing?.identity_cid ?? (await cowork.acceptInvite(roomId, cfg.ownerInvite!, {
-      role: cfg.rooms.owner.role, expected_cid: cfg.rooms.owner.expected_cid,
-    })).seat_cid;
+    const acceptedCid = existing?.identity_cid ?? (await this.admitRoomOwner(cowork, remote.identity_cid, roomId, cfg)).seat_cid;
     setOwnerSeat(roomId, acceptedCid, cfg.ownerInviteFingerprint ?? '');
     advanceSaga(roomId, 'create_members', 3);
   }
@@ -1292,8 +1298,6 @@ export class TaskRoomApplicationService {
     const rooms = cfg.rooms;
     if (!rooms) throw new ConfigError('rooms: configuration is required');
     const attachOwner = rooms.defaults?.attach_owner !== false;
-    if (attachOwner && !cfg.ownerInvite)
-      throw new ConfigError('rooms.owner: public_invite or public_invite_file is required when attach_owner is enabled');
     const cowork = this.deps.cowork ? this.deps.cowork(cfg) : (() => {
       if (!cfg.rooms)
         throw new ConfigError('rooms: configuration is required before creating or querying rooms');
@@ -1374,9 +1378,7 @@ export class TaskRoomApplicationService {
       await this.setOwnerRoomCommands(cowork, room.room_id, rooms.owner.role);
       await this.associateRoomNotifications(room);
       try {
-        const accepted = await cowork.acceptInvite(room.room_id, cfg.ownerInvite!, {
-          role: rooms.owner.role, expected_cid: rooms.owner.expected_cid,
-        });
+        const accepted = await this.admitRoomOwner(cowork, room.room_identity_cid!, room.room_id, cfg);
         room = setOwnerSeat(room.room_id, accepted.seat_cid, cfg.ownerInviteFingerprint ?? '');
       } catch (error) {
         const mismatch = error instanceof CoworkProtocolError && /CID|expected/i.test(error.message);
@@ -1410,7 +1412,7 @@ export class TaskRoomApplicationService {
       for (;;) {
         const seats = await cowork.getSeats(room.room_id);
         if (room.owner_seat_cid && seats.some(seat =>
-          seat.identity_cid.toLowerCase() === room.owner_seat_cid!.toLowerCase()
+          canonicalAddress(seat.identity_cid) === canonicalAddress(room.owner_seat_cid!)
             && seat.seat_state === 'active')) {
           room = activateRoom(room.room_id);
           break;

@@ -9,7 +9,7 @@ import { listFeed, markFeedItemSeen } from '../src/statuses/status-feed.js';
 import { publishStatus, recordAnswer, statusesDir, StatusError } from '../src/statuses/status-store.js';
 const recordAnswerFor = (id: string) => recordAnswer(id, { expectedRevision: 1, submissionId: 'sub-0001', text: 'yes' });
 
-const DEV = 'D'.repeat(64), HELPER = 'E'.repeat(64);
+const DEV = 'dev@' + 'd'.repeat(64), HELPER = 'helper@' + 'e'.repeat(64);
 let previous: string | undefined;
 beforeEach(() => {
   previous = process.env.OURS_FLEET_HOME;

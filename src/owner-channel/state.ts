@@ -1,8 +1,8 @@
-import { chmodSync, existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 import { randomBytes } from 'node:crypto';
 import { dirname } from 'node:path';
 import { replaceFileAtomically } from '../atomic-file.js';
-import { canonicalCid } from '../config.js';
+import { canonicalAddress, OURS_ADDRESS } from '../config.js';
 
 /** A send whose (dedupe-scoped) digest was already recorded: it must not repeat. */
 export class DuplicateSendError extends Error {
@@ -74,7 +74,8 @@ const WIRE_ROUTE_LIMIT = 512;
 const PROACTIVE_SEND_LIMIT = 2_048;
 const PROACTIVE_MIN_INTERVAL_MS = 30_000;
 const HEX_64_LOWER = /^[a-f0-9]{64}$/;
-const CID = /^[A-Fa-f0-9]{64}$/;
+/** Authenticated sender/owner key: an Ours address `name@<principal CID>`. */
+const CID = OURS_ADDRESS;
 
 /**
  * Durable destination history for unscoped owner messages. It stores only
@@ -123,14 +124,12 @@ export class OwnerConversationState {
       for (const send of this.sends) {
         if (send.status === 'sending') { send.status = 'uncertain'; recovered = true; }
       }
-      chmodSync(path, 0o600);
       if (recovered) this.persist();
     } catch {
       this.corruptReason = 'invalid persisted owner conversation state';
       this.conversations = [];
       this.routes = [];
       this.sends = [];
-      try { chmodSync(path, 0o600); } catch { /* remain fail-closed */ }
     }
   }
 
@@ -166,12 +165,12 @@ export class OwnerConversationState {
 
   remove(contact: string): void {
     this.assertHealthy();
-    const canonical = canonicalCid(contact);
-    if (!this.conversations.some(record => canonicalCid(record.contact) === canonical)) return;
+    const canonical = canonicalAddress(contact);
+    if (!this.conversations.some(record => canonicalAddress(record.contact) === canonical)) return;
     this.mutate(() => {
       this.conversations = this.conversations.filter(
-        record => canonicalCid(record.contact) !== canonical);
-      this.routes = this.routes.filter(route => canonicalCid(route.contact) !== canonical);
+        record => canonicalAddress(record.contact) !== canonical);
+      this.routes = this.routes.filter(route => canonicalAddress(route.contact) !== canonical);
     });
   }
 
@@ -181,9 +180,9 @@ export class OwnerConversationState {
     this.assertHealthy();
     // Membership is decided canonically (hex case is not identity); the
     // returned contact keeps its stored form, which the daemon can route.
-    const canonical = new Set([...effective].map(canonicalCid));
+    const canonical = new Set([...effective].map(canonicalAddress));
     const candidates = this.conversations
-      .filter(record => canonical.has(canonicalCid(record.contact)))
+      .filter(record => canonical.has(canonicalAddress(record.contact)))
       .sort((a, b) => b.lastInboundAt - a.lastInboundAt);
     if (candidates.length) {
       if (candidates[1]?.lastInboundAt === candidates[0].lastInboundAt)
@@ -203,8 +202,8 @@ export class OwnerConversationState {
   } {
     this.assertHealthy();
     const route = [...this.routes].reverse().find(item => item.wireId === wireId);
-    const allowed = new Set([...effective].map(canonicalCid));
-    if (!route || !allowed.has(canonicalCid(route.contact)))
+    const allowed = new Set([...effective].map(canonicalAddress));
+    if (!route || !allowed.has(canonicalAddress(route.contact)))
       throw new Error('no authenticated owner route matches the source wire');
     return { contact: route.contact, basis: 'source-wire' };
   }
@@ -216,9 +215,9 @@ export class OwnerConversationState {
     this.assertHealthy();
     if (!CID.test(contact) || !HEX_64_LOWER.test(digest))
       throw new Error('proactive owner send metadata is invalid');
-    const canonical = canonicalCid(contact);
+    const canonical = canonicalAddress(contact);
     const recent = this.sends.filter(
-      send => canonicalCid(send.contact) === canonical).slice(-128);
+      send => canonicalAddress(send.contact) === canonical).slice(-128);
     // 'all' scope serves wire-keyed idempotency: a crash replay must not
     // deliver the same wire to a second owner after the route moved.
     const scope = dedupe === 'all' ? this.sends : recent;
@@ -267,7 +266,6 @@ export class OwnerConversationState {
     replaceFileAtomically(this.path, JSON.stringify({
       version: 2, conversations: this.conversations, routes: this.routes, sends: this.sends,
     } satisfies OwnerConversationFile) + '\n', 0o600);
-    chmodSync(this.path, 0o600);
   }
 
   private assertHealthy(): void {
@@ -335,7 +333,7 @@ export class OwnerAuthorizationState {
       if (raw.version !== 1 || !Array.isArray(raw.added) || !Array.isArray(raw.revoked)
           || !Array.isArray(raw.audit)) throw new Error('unsupported or incomplete state');
       const validCid = (cid: unknown): cid is string =>
-        typeof cid === 'string' && /^[A-Fa-f0-9]{64}$/.test(cid);
+        typeof cid === 'string' && OURS_ADDRESS.test(cid);
       if (!raw.added.every(validCid) || !raw.revoked.every(validCid)
           || raw.added.length + raw.revoked.length > MAX_OVERLAY_CIDS
           || raw.audit.length > MAX_AUDIT_ENTRIES
@@ -347,19 +345,17 @@ export class OwnerAuthorizationState {
       this.added = new Set(raw.added);
       this.revoked = new Set(raw.revoked);
       this.audit = raw.audit as OwnerAuditEntry[];
-      if (new Set(raw.added.map(canonicalCid)).size !== raw.added.length
-          || new Set(raw.revoked.map(canonicalCid)).size !== raw.revoked.length)
+      if (new Set(raw.added.map(canonicalAddress)).size !== raw.added.length
+          || new Set(raw.revoked.map(canonicalAddress)).size !== raw.revoked.length)
         throw new Error('duplicate overlay CID');
-      const revokedCanonical = new Set([...this.revoked].map(canonicalCid));
-      if ([...this.added].some(cid => revokedCanonical.has(canonicalCid(cid))))
+      const revokedCanonical = new Set([...this.revoked].map(canonicalAddress));
+      if ([...this.added].some(cid => revokedCanonical.has(canonicalAddress(cid))))
         throw new Error('CID appears in both added and revoked overlays');
-      chmodSync(path, 0o600);
     } catch {
       this.corruptReason = 'invalid persisted authorization overlay';
       this.added.clear();
       this.revoked.clear();
       this.audit = [];
-      try { chmodSync(path, 0o600); } catch { /* still fail closed */ }
     }
   }
 
@@ -372,26 +368,26 @@ export class OwnerAuthorizationState {
     // Stored forms stay verbatim (the daemon routes them case-exactly); the
     // revocation check is canonical so a casing change can never resurrect a
     // revoked owner.
-    const revoked = new Set([...this.revoked].map(canonicalCid));
+    const revoked = new Set([...this.revoked].map(canonicalAddress));
     const effective = new Set([...this.baseline, ...this.added]);
     for (const cid of [...effective])
-      if (revoked.has(canonicalCid(cid))) effective.delete(cid);
+      if (revoked.has(canonicalAddress(cid))) effective.delete(cid);
     return effective;
   }
 
   entries(): OwnerEntry[] {
-    const effective = new Set([...this.effective()].map(canonicalCid));
+    const effective = new Set([...this.effective()].map(canonicalAddress));
     const seen = new Set<string>();
     const all: string[] = [];
     for (const cid of [...this.baseline, ...this.added, ...this.revoked]) {
-      if (seen.has(canonicalCid(cid))) continue;
-      seen.add(canonicalCid(cid));
+      if (seen.has(canonicalAddress(cid))) continue;
+      seen.add(canonicalAddress(cid));
       all.push(cid);
     }
     return all.sort().map(cid => ({
       cid,
       source: this.inBaseline(cid) ? 'baseline' : 'dynamic',
-      effective: effective.has(canonicalCid(cid)),
+      effective: effective.has(canonicalAddress(cid)),
     }));
   }
 
@@ -416,7 +412,7 @@ export class OwnerAuthorizationState {
     this.assertHealthy();
     const effective = this.effective();
     if (!this.hasCanonical(effective, cid)) throw new Error(`owner '${cid}' is not authorized`);
-    if (new Set([...effective].map(canonicalCid)).size === 1)
+    if (new Set([...effective].map(canonicalAddress)).size === 1)
       throw new Error('refusing to revoke the last effective owner');
     const rollback = this.snapshot();
     if (this.inBaseline(cid)) this.revoked.add(cid);
@@ -431,14 +427,14 @@ export class OwnerAuthorizationState {
   }
 
   private hasCanonical(set: Set<string>, cid: string): boolean {
-    const canonical = canonicalCid(cid);
-    for (const member of set) if (canonicalCid(member) === canonical) return true;
+    const canonical = canonicalAddress(cid);
+    for (const member of set) if (canonicalAddress(member) === canonical) return true;
     return false;
   }
 
   private deleteCanonical(set: Set<string>, cid: string): void {
-    const canonical = canonicalCid(cid);
-    for (const member of [...set]) if (canonicalCid(member) === canonical) set.delete(member);
+    const canonical = canonicalAddress(cid);
+    for (const member of [...set]) if (canonicalAddress(member) === canonical) set.delete(member);
   }
 
   private assertHealthy(): void {
@@ -469,6 +465,5 @@ export class OwnerAuthorizationState {
       audit: this.audit,
     };
     replaceFileAtomically(this.path, JSON.stringify(state) + '\n', 0o600);
-    chmodSync(this.path, 0o600);
   }
 }

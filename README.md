@@ -440,7 +440,7 @@ ours-fleet task start TASK --member critic --no-loops
 For room members they override the selected Agent Template as a whole; the
 Agent Template overrides legacy omission. Omission preserves the historical
 no-loop temporary behavior and never inherits manifest `roles: ["*"]` loops.
-The file must be owned by the current user, mode 0600, non-symlink, no larger
+The file must be owned by the current user and a regular file, no larger
 than 1 MB, and contain a non-empty map. Validation completes before identity,
 Cowork, snapshot, or supervisor side effects. Recovery and replacement reuse
 the private sealed normalized definition even if mutable templates later change.
@@ -485,7 +485,7 @@ Additional operational field inventory (schematic, not one YAML document):
     owner_channel:                      # optional trusted owner ingress; requires a managed session
       identity: "Name Owner Channel"     # dedicated identity; fleet creates it with safe local defaults
       owners: [owner-contact-cid]        # authenticated ours contact IDs, never display names
-      agent: managed-agent-cid           # exact role CID allowed to relay messages/files outward
+      agent: agent-name@principal-cid           # exact agent address allowed to relay messages/files outward
       interrupt: false                  # false queues; true cancels current work first
       comments: true                    # relay live "🟡 Live update:" structured commentary (default true);
                                         #   restart baseline for /comments on|off
@@ -705,7 +705,7 @@ originating task. Existing active rooms are not retroactively migrated, and room
 with Owner attachment disabled receive no Owner grant.
 
 Fleet launches each template member with a dedicated one-time Cowork invite.
-The supervisor accepts the startup invite and verifies the provisioned identity CID
+The supervisor admits the named local identity and verifies its address
 in the authenticated room seat before starting the model. The generated briefing
 contains the assigned identity, room, role and task, without invite material.
 A room is ready only after the Cowork room (and its task, when
@@ -1069,7 +1069,7 @@ role's normal identity. Fleet creates that dedicated permanent identity when it
 is missing, with local exposure and local auto-accept disabled, and releases the
 provisioning lease before the supervisor binds it. Connect it to each
 owner/controller identity and the managed role identity, put the owners'
-immutable contact CIDs in `owners`, and put the managed role identity's exact CID
+contact addresses in `owners`, and put the managed role identity's address
 in `agent`. The channel identity must not be any role identity or another role's
 channel identity. Add it to the control plane just like another contact, then
 message it directly.
@@ -1102,8 +1102,8 @@ ours-fleet owner-channel contact add Coordinator --invite-file ./invite.txt --na
 ours-fleet owner-channel contact add Coordinator --invite-stdin
 
 ours-fleet owner-channel owner list Coordinator
-ours-fleet owner-channel owner authorize Coordinator <exact-64-hex-contact-cid>
-ours-fleet owner-channel owner revoke Coordinator <exact-64-hex-contact-cid>
+ours-fleet owner-channel owner authorize Coordinator <name@principalCid>
+ours-fleet owner-channel owner revoke Coordinator <name@principalCid>
 ```
 
 Pairing is deliberately two-step. `contact add` accepts an invite and reports a
@@ -1808,7 +1808,7 @@ ours-fleet ours call Critic1 add_contact --args-file /private/contact.json
 ```
 
 `tools` returns the managed MCP tool names and argument schemas, plus the selected
-agent's identity name, CID, and supervisor generation. `call` returns the same
+agent's identity name, address, Principal CID, and supervisor generation. `call` returns the same
 identity metadata and the MCP result. The private JSON file contains the tool's
 arguments (for example `{"invite":"…"}` for `add_contact`); omitted arguments mean
 `{}`. Protect files containing invites and protect command output containing a
@@ -1888,68 +1888,26 @@ keep the command private and remove it from history after use. Base64 is encodin
 not encryption. The server enforces its short expiry and one-time redemption.
 Fleet never prints the grant; it checks host prerequisites before redeeming it
 over HTTPS POST, with the code in the body rather than a URL. The response supplies
-only the existing scoped connector and signed-root enrollment data; authorization,
-account-origin checks and private connector token-file storage remain enforced.
+a scoped connector credential when needed and an expiring account and workspace challenge.
+Fleet sends that challenge and the host workspace ID and listener port to the account server.
 
 Optional private transports remain available: `setup-tunnel --file /private/grant`
-requires an owned regular file with mode 600; `setup-tunnel --stdin` reads a secure
+requires an owned regular file; `setup-tunnel --stdin` reads a secure
 pipe with a 32KiB limit and refuses a terminal. Legacy v1 payloads, which contain
 long-lived scoped credentials, are accepted only through file/stdin, never as
 command arguments. Use only one payload transport.
 
-When this host already has a registration, Fleet inspects the one-use grant without
-consuming it. The same workspace reruns without a deletion prompt or retirement.
-An account-origin change for that workspace requires `--migrate-app-origin`; a
-changed server identity is refused. An older App without inspection support falls
-back to asking before redemption. An unavailable inspection service preserves the
-grant and setup. Fleet verifies the redeemed destination against the inspection.
+Fleet inspects the grant before redeeming it on a registered host. An unavailable
+inspection service preserves the grant. For an account-origin change on the same
+workspace, pass `--migrate-app-origin`. To switch workspaces, remove the old
+workspace in the App, then run setup for the new workspace with
+`--replace-registration`.
 
-For another workspace, setup describes the existing workspace, tunnel hostname and
-account origin and asks `[y/N]`. No answer or `no` preserves the setup and grant; a
-noninteractive caller must pass `--replace-registration`, otherwise it exits with
-an error. A legacy binding without a server identity must rerun its own workspace
-first. The original Human root signs retirement. Fleet waits for the account's
-durable cleanup receipt before stopping the old service and revoking its linked
-devices. If a migrated database has no old registration, the signed command confirms
-absence; the service has no old provider resources to delete. Installation identities,
-profile, agents, history, stable host ID and local pairing are preserved.
+Renewal commands reuse the local connector credential for the recorded workspace,
+account origin, and tunnel hostname. Restore a missing connector file or remove
+and re-create that workspace in the App before setting it up again.
 
-Replacement recovery is saved in an owned private `workspace/replacement.json`
-after root, host, service and server-contact preconditions pass. The App must
-explicitly support deadline-enforced retirement; an older App without that
-capability preserves the existing setup. `setup-tunnel --resume` retries its nonce
-and saved operation deadline (24 hours less a five-minute clock margin).
-If the enrollment challenge expires, obtain a fresh App command for the same target
-and pass `--replace-registration`; completed retirement is retained. The old server
-identity is pinned: only its own invitation can reconnect it.
-
-`setup-tunnel --abandon-replacement` removes the private recovery payload only when
-a fresh private receipt confirms no deletion and the operation was never dispatched
-or was terminally rejected. A lost transport response remains uncertain. Expired
-operations require a fresh receipt proving the old binding still exists after the
-deadline plus five minutes and an explicit server guarantee that the deadline is enforced;
-older recovery records without that guarantee must be resumed. Abandoning preserves
-the existing binding, connector and installation data. A terminally rejected operation
-requires abandonment and a new App command, rather than reusing its nonce.
-After that deadline, a fresh command for the same target can also resume with a
-new operation nonce after checking the enforced expiry. This confirms signed
-absence if an old successful receipt was lost and later pruned.
-
-If the App accepted the successor proof before Fleet wrote its local binding,
-a fresh command for that target retains the original private connector from the
-recovery record. If that successor cannot be recovered, remove it in the App,
-then use `setup-tunnel --discard-retired-replacement` and a fresh App command.
-Discard is allowed only after retirement and local cleanup, while the old local
-binding remains. It removes only the recovery record. This host has no working
-registration until the new setup completes; the old service was stopped and its
-linked devices revoked.
-
-Renewal commands contain no existing live connector credential. Fleet keeps the
-current private connector byte for byte, and accepts renewal only for its recorded
-workspace, server, origin and tunnel hostname. Restore a missing or unsafe connector,
-or remove and re-create that workspace in the App before setting it up again.
-
-After service and signed tunnel-target confirmation, setup prints both a QR and
+After the service starts and the account confirms the tunnel target, setup prints both a QR and
 ordinary private single-use connection code. The App checks readiness automatically
 and immediately opens the code field. If setup or code output fails after binding,
 fix the reported problem and run `ours-fleet setup-tunnel --resume`; its private

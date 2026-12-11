@@ -50,6 +50,6 @@ describe('MessageRecoveryState', () => {
     expect(() => journal.list()).toThrow(/corrupt/);
     expect(() => journal.claim([{ wireId: 'wire-1', seq: 1, claimedAt: 1 }]))
       .toThrow(/corrupt/);
-    expect(statSync(path).mode & 0o777).toBe(0o600);
+    expect(statSync(path).mode & 0o777).toBe(0o644);
   });
 });

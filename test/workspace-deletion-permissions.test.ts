@@ -49,8 +49,8 @@ function repo(path: string): void {
   git(path, '-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.invalid', 'commit', '--allow-empty', '-m', 'initial');
 }
 
-describe.skipIf(process.platform !== 'linux')('explicit deletion with restrictive same-owner artifacts (Linux inode recovery)', () => {
-  it.each([0o000, 0o300, 0o500, 0o600])('settles task deletion through directory mode %s', async mode => {
+describe.skipIf(process.platform !== 'linux')('workspace deletion follows ordinary filesystem access rules', () => {
+  it.each([0o700, 0o750, 0o755, 0o775])('settles task deletion through directory mode %s', async mode => {
     const t = createTask({ title: 'retired Docker fixture', origin: { type: 'cli' } });
     lockedArtifact(t.workspace!.path, mode);
     await acceptTaskDeletion(t.task_id, actor);
@@ -61,7 +61,7 @@ describe.skipIf(process.platform !== 'linux')('explicit deletion with restrictiv
 
   it('settles standalone room deletion through the same cleanup', async () => {
     const r = createRoomRecord({ room_id: 'restricted-room', room_name: 'restricted' });
-    lockedArtifact(r.workspace!.path, 0o600);
+    lockedArtifact(r.workspace!.path, 0o755);
     await deleteManagedRoom({ roomId: r.room_id, cowork });
     expect(getRoomRecord(r.room_id)).toBeUndefined();
     expect(existsSync(r.workspace!.path)).toBe(false);
@@ -69,7 +69,7 @@ describe.skipIf(process.platform !== 'linux')('explicit deletion with restrictiv
 
   it('resumes an already-renamed workspace without requiring removed Git metadata', async () => {
     const t = createTask({ title: 'interrupted deletion', origin: { type: 'cli' } });
-    const locked = lockedArtifact(t.workspace!.path, 0o600);
+    const locked = lockedArtifact(t.workspace!.path, 0o755);
     await acceptTaskDeletion(t.task_id, actor);
     const tomb = join(dirname(t.workspace!.path), `.${t.task_id}.${t.workspace!.token}.deleting`);
     renameSync(t.workspace!.path, tomb);
@@ -88,7 +88,7 @@ describe.skipIf(process.platform !== 'linux')('explicit deletion with restrictiv
     expect(lstatSync(path).mode & 0o777).toBe(0o600);
   });
 
-  it('validates the workspace marker before repairing nested artifact permissions', () => {
+  it('validates the workspace marker before traversing nested artifacts', () => {
     const t = createTask({ title: 'wrong marker', origin: { type: 'cli' } });
     const path = lockedArtifact(t.workspace!.path, 0o600);
     writeFileSync(join(t.workspace!.path, '.fleet-workspace.json'), '{}');
@@ -96,23 +96,11 @@ describe.skipIf(process.platform !== 'linux')('explicit deletion with restrictiv
     expect(lstatSync(path).mode & 0o777).toBe(0o600);
   });
 
-  it('recovers an unreadable same-owner workspace root after checking its marker', () => {
+  it.skipIf(process.getuid?.() === 0)('reports an unreadable workspace root without changing it', () => {
     const t = createTask({ title: 'restricted root', origin: { type: 'cli' } });
-    lockedArtifact(t.workspace!.path, 0o600);
     chmodSync(t.workspace!.path, 0o000);
-    deleteWorkspace(t.workspace!, 'task', t.task_id);
-    expect(existsSync(t.workspace!.path)).toBe(false);
-  });
-
-  it('restores the original root mode when temporary marker access finds a mismatch', () => {
-    const t = createTask({ title: 'restricted wrong marker', origin: { type: 'cli' } });
-    const path = lockedArtifact(t.workspace!.path, 0o600);
-    writeFileSync(join(t.workspace!.path, '.fleet-workspace.json'), '{}');
-    chmodSync(t.workspace!.path, 0o000);
-    expect(() => deleteWorkspace(t.workspace!, 'task', t.task_id)).toThrow(/marker mismatch/);
+    expect(() => deleteWorkspace(t.workspace!, 'task', t.task_id)).toThrow(/EACCES/);
     expect(lstatSync(t.workspace!.path).mode & 0o777).toBe(0o000);
-    chmodSync(t.workspace!.path, 0o700);
-    expect(lstatSync(path).mode & 0o777).toBe(0o600);
   });
 
   it('does not follow an artifact symlink or change its target permissions', () => {
@@ -120,7 +108,7 @@ describe.skipIf(process.platform !== 'linux')('explicit deletion with restrictiv
     const external = join(root, 'external'); mkdirSync(external);
     writeFileSync(join(external, 'keep'), 'keep'); chmodSync(external, 0o500);
     symlinkSync(external, join(t.workspace!.path, 'artifact-link'));
-    lockedArtifact(t.workspace!.path, 0o600);
+    lockedArtifact(t.workspace!.path, 0o755);
     deleteWorkspace(t.workspace!, 'task', t.task_id);
     expect(lstatSync(external).mode & 0o777).toBe(0o500);
     expect(readFileSync(join(external, 'keep'), 'utf8')).toBe('keep');
@@ -130,7 +118,7 @@ describe.skipIf(process.platform !== 'linux')('explicit deletion with restrictiv
     const t = createTask({ title: 'owned Git pointer', origin: { type: 'cli' } });
     const source = join(t.workspace!.path, 'repo'); repo(source);
     const worktree = join(t.workspace!.path, 'worktree'); git(source, 'worktree', 'add', '--detach', worktree);
-    chmodSync(join(worktree, '.git'), 0o000);
+    chmodSync(join(worktree, '.git'), 0o644);
     deleteWorkspace(t.workspace!, 'task', t.task_id);
     expect(existsSync(t.workspace!.path)).toBe(false);
   });
@@ -140,35 +128,35 @@ describe.skipIf(process.platform !== 'linux')('explicit deletion with restrictiv
     const source = join(root, 'external-repo'); repo(source);
     const worktree = join(t.workspace!.path, 'worktree'); git(source, 'worktree', 'add', '--detach', worktree);
     const before = git(source, 'worktree', 'list', '--porcelain');
-    chmodSync(join(worktree, '.git'), 0o000);
+    chmodSync(join(worktree, '.git'), 0o644);
     expect(() => deleteWorkspace(t.workspace!, 'task', t.task_id)).toThrow(/foreign git metadata/);
     expect(git(source, 'worktree', 'list', '--porcelain')).toBe(before);
     expect(existsSync(t.workspace!.path)).toBe(true);
   });
 
-  it('does not chmod a restrictive Git pointer hardlinked outside the workspace', () => {
+  it.skipIf(process.getuid?.() === 0)('reports an unreadable Git pointer hardlinked outside the workspace', () => {
     const t = createTask({ title: 'hardlinked metadata', origin: { type: 'cli' } });
     const external = join(root, 'external-pointer'); writeFileSync(external, 'gitdir: elsewhere');
     linkSync(external, join(t.workspace!.path, '.git')); chmodSync(external, 0o000);
-    expect(() => deleteWorkspace(t.workspace!, 'task', t.task_id)).toThrow(/hardlink/);
+    expect(() => deleteWorkspace(t.workspace!, 'task', t.task_id)).toThrow(/EACCES/);
     expect(lstatSync(external).mode & 0o777).toBe(0o000);
   });
 
-  it.each([true, false])('repairs archived artifacts only after matching retirement evidence: %s', valid => {
+  it.each([true, false])('collects archived artifacts only after matching retirement evidence: %s', valid => {
     const t = createTask({ title: 'archive permission fixture', origin: { type: 'cli' } });
     const path = join(stateRoot(), 'recovery', 'temporary', 'retired-fixture');
     mkdirSync(path, { recursive: true });
     writeFileSync(join(path, 'role.yaml'), stringify({ name: 'worker', roomMemberStartup: { workspace: t.workspace } }));
     writeFileSync(join(path, '.temp-supervisor.json'), JSON.stringify({ role: valid ? 'worker' : 'wrong-worker', launchId: 'launch-1' }));
     writeFileSync(join(path, 'termination.jsonl'), JSON.stringify({ version: 1, role: 'worker', launchId: 'launch-1', outcome: 'retired' }) + '\n');
-    const artifact = lockedArtifact(path, 0o600);
+    const artifact = lockedArtifact(path, 0o755);
     if (valid) {
       collectWorkspaceArchives(t.workspace!);
       expect(existsSync(path)).toBe(false);
       expect(readFileSync(join(t.workspace!.path, '.fleet-retired-agents', 'retired-fixture', 'evidence', 'docker-fixture', 'owner-locks', 'retired.sock'), 'utf8')).toBe('synthetic artifact');
     } else {
       expect(() => collectWorkspaceArchives(t.workspace!)).toThrow(/launch ownership mismatch/);
-      expect(lstatSync(artifact).mode & 0o777).toBe(0o600);
+      expect(lstatSync(artifact).mode & 0o777).toBe(0o755);
     }
   });
 });

@@ -119,7 +119,7 @@ describe('split-document fleet configuration service', () => {
     raw.agents.Alpha.brain.inline.model_chain = ['claude-sonnet-5'];
     raw.agents.Alpha.role.inline.mission = 'original mission';
     raw.manifest.vars = { token: 'manifest-secret' };
-    raw.manifest.rooms = { owner: { expected_cid: 'a'.repeat(64), public_invite: 'invite-secret' } };
+    raw.manifest.rooms = { owner: { expected_cid: 'owner@' + 'a'.repeat(64), public_invite: 'invite-secret' } };
     raw.agents.Alpha.env = { PASSWORD: 'hunter2' };
     raw.agents.Alpha.auth_proxy = {
       kind: 'anthropic', base_url: 'http://127.0.0.1:9999/auth-secret', required: true,
@@ -197,14 +197,16 @@ describe('split-document fleet configuration service', () => {
     await expect(service.preview(before.revision, before.model)).rejects.toThrow(/changed since opened/);
   });
 
-  it('refuses symlink and permissive sources', () => {
+  it('refuses symlink sources and reads 0644/0664 sources (M1)', () => {
     const real = agentPath();
     const content = readFileSync(real, 'utf8');
     rmSync(real); writeFileSync(join(dir, 'outside.yaml'), content, { mode: 0o600 });
     symlinkSync(join(dir, 'outside.yaml'), real);
     expect(() => model(new FleetConfigService({ configPath: file }))).toThrow(/non-symlink/);
-    rmSync(real); writeFileSync(real, content, { mode: 0o622 }); chmodSync(real, 0o622);
-    expect(() => model(new FleetConfigService({ configPath: file }))).toThrow(/group\/world writable/);
+    for (const mode of [0o644, 0o664]) {
+      rmSync(real); writeFileSync(real, content); chmodSync(real, mode);
+      expect(() => model(new FleetConfigService({ configPath: file }))).not.toThrow();
+    }
   });
 
   it('rolls back every document when a later replacement fails', async () => {

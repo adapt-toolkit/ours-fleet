@@ -1,3 +1,4 @@
+import { canonicalAddress, OURS_ADDRESS } from '../ours-address.js';
 import { existsSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { ROLE_NAME_RE } from '../config.js';
@@ -24,7 +25,7 @@ export function managedAgentContact(agent: string): AgentContact {
     identity = readFileSync(join(dir, '.identity'), 'utf8').trim();
   } catch { throw new FleetError('capability_unavailable', `agent '${agent}' identity metadata cannot be read`); }
   if (!descriptor || descriptor.role !== agent || descriptor.identity !== identity || !identity
-      || typeof descriptor.cid !== 'string' || !/^[A-Fa-f0-9]{64}$/.test(descriptor.cid))
+      || typeof descriptor.cid !== 'string' || !OURS_ADDRESS.test(descriptor.cid) || descriptor.cid.slice(0, descriptor.cid.lastIndexOf('@')) !== identity)
     throw new FleetError('capability_unavailable', `agent '${agent}' identity metadata is unavailable or mismatched`);
-  return { agent, name: identity, cid: descriptor.cid.toUpperCase() };
+  return { agent, name: identity, cid: canonicalAddress(descriptor.cid) };
 }

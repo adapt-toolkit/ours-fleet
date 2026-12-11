@@ -1,3 +1,4 @@
+import { OURS_ADDRESS } from './ours-address.js';
 import { cloudflaredUnavailableError, cloudflaredVersionError, CLOUDFLARED_VERSION_TIMEOUT_MS, isSecureCloudflaredVersion, isSecureNodeVersion, nodeVersionError, parseCloudflaredVersion } from './security-versions.js';
 import { describeRegistration, refreshServiceRegistrations, registrationDrift, type RefreshOptions } from './supervisor/registration-refresh.js';
 import { join } from 'node:path';
@@ -235,11 +236,10 @@ export async function doctor(
       });
     }
 
-    // Owner CID shape
-    const cidOk = /^[0-9a-fA-F]{64}$/.test(rooms.owner.expected_cid);
+    const ownerAddressValid = OURS_ADDRESS.test(rooms.owner.expected_cid);
     checks.push({
-      name: 'rooms: owner CID', ok: cidOk,
-      detail: cidOk ? 'valid 64-hex CID' : `invalid CID shape: ${rooms.owner.expected_cid.slice(0, 16)}...`,
+      name: 'rooms: owner address', ok: ownerAddressValid,
+      detail: ownerAddressValid ? 'valid identity address' : 'expected an identity address of the form name@principalCid',
     });
 
     // Invite presence (never content)

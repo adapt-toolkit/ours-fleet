@@ -15,7 +15,7 @@ async function browserRequest(url:string,options:{method?:string;headers?:Record
 it.each(['https://app.ours.network','https://app.ours-tunnel.com'].flatMap(appOrigin=>[false,true].map(occupied=>({appOrigin,occupied}))))('runs $appOrigin native workspace gateway (occupied preferred port: $occupied)',async({appOrigin,occupied})=>{
  const dir=mkdtempSync(join(tmpdir(),'workspace-runtime-')),previous={...process.env};let running:Awaited<ReturnType<typeof startWebConsole>>|undefined;
  const observed:Array<Record<string,unknown>>=[];
- const provider=createServer((req,res)=>{observed.push({url:req.url,authorization:req.headers.authorization,token:req.headers['x-ours-api-token'],origin:req.headers.origin,csrf:req.headers['x-ours-messenger-csrf']});res.setHeader('Content-Type','application/json');res.end(JSON.stringify(req.url==='/messenger/api/workspace/enrollment-identity'?{cid:'a'.repeat(64),preserveProfile:true}:req.url==='/messenger/api/workspace/enroll'?{submitted:true,rootCid:'a'.repeat(64),ownerInvite:'fixture-public-owner-invite'}:{workspace:'fixture'}));});
+ const provider=createServer((req,res)=>{observed.push({url:req.url,authorization:req.headers.authorization,token:req.headers['x-ours-api-token'],origin:req.headers.origin,csrf:req.headers['x-ours-messenger-csrf']});res.setHeader('Content-Type','application/json');res.end(JSON.stringify(req.url==='/messenger/api/identity'?{address:'messenger@'+'a'.repeat(64),principal:'default'}:{workspace:'fixture'}));});
  provider.listen(0,'127.0.0.1');await once(provider,'listening');const providerOrigin='http://127.0.0.1:'+(provider.address() as {port:number}).port;
  const reservation=createServer();reservation.listen(0,'127.0.0.1');await once(reservation,'listening');const port=(reservation.address() as {port:number}).port;if(!occupied)await new Promise<void>(r=>reservation.close(()=>r()));
  try{
@@ -27,7 +27,7 @@ it.each(['https://app.ours.network','https://app.ours-tunnel.com'].flatMap(appOr
   const access=new WebAccessStore();access.write({version:1,mode:'none'});
   await expect(enrollWorkspace({} as Parameters<typeof enrollWorkspace>[0],config)).rejects.toThrow('requires protected web access');
   expect(observed.length).toBe(0);access.write({version:1,mode:'pairing'});
-  const payload={version:1 as const,appOrigin,hostname:'fixture.ours-tunnel.com',rootName:'different@account',name:'New',surname:'Profile',connectorToken:'fixture-connector',invitation:'fixture-invite',serverCid:'b'.repeat(64),challenge:{nonce:'n'.repeat(43),accountId:'c'.repeat(43),workspaceId:'w'.repeat(43),expiresAt:Date.now()+600000}};
+  const payload={version:1 as const,appOrigin,hostname:'fixture.ours-tunnel.com',name:'New',surname:'Profile',connectorToken:'fixture-connector',challenge:{nonce:'n'.repeat(43),accountId:'c'.repeat(43),workspaceId:'w'.repeat(43),expiresAt:Date.now()+600000}};
   await enrollWorkspace(payload,config,{preserveProfile:true});
   const webDir=join(dir,'.ours-fleet','web'),selection=join(webDir,'port-selection.json');
   if(occupied)writeFileSync(selection,JSON.stringify({expiresAt:Date.now()+60000}),{mode:0o600});
@@ -54,8 +54,8 @@ it.each(['https://app.ours.network','https://app.ours-tunnel.com'].flatMap(appOr
   for(const path of ['/','/fleet','/fleet/chats','/sw.js']){const page=await browserRequest(origin+path,{headers:{Host:host}});expect(page.status,path).toBe(404);expect(page.headers.get('location'),path).toBeNull();expect(page.headers.get('content-type'),path).toContain('application/json');}
   expect((await browserRequest(origin+'/messenger/api/identity',{headers:{Host:host}})).status).toBe(401);
   expect((await browserRequest(origin+'/fleet/api/v1/devices',{headers})).status).toBe(200);
-  const upstream=await browserRequest(origin+'/messenger/api/workspace/enroll',{method:'POST',headers:{...headers,'Content-Type':'application/json'},body:'{}'});expect(upstream.status).toBe(200);
-  expect(observed.at(-1)).toEqual({url:'/messenger/api/workspace/enroll',authorization:undefined,token:'fixture-server-credential-32-characters',origin:providerOrigin,csrf:'1'});
+  const upstream=await browserRequest(origin+'/messenger/api/contacts/add',{method:'POST',headers:{...headers,'Content-Type':'application/json'},body:'{}'});expect(upstream.status).toBe(200);
+  expect(observed.at(-1)).toEqual({url:'/messenger/api/contacts/add',authorization:undefined,token:'fixture-server-credential-32-characters',origin:providerOrigin,csrf:'1'});
   expect((await browserRequest(origin+'/messenger/api/identity',{headers:{...headers,Authorization:'Bearer invalid'}})).status).toBe(401);
   // The account App reads the shared notification inbox through the same authenticated server gateway.
   const summary=await browserRequest(origin+'/notifications/api/v1/summary',{headers:{...headers,Origin:appOrigin,'Sec-Fetch-Site':'cross-site','X-Ours-Notifications-Producer':'p'.repeat(43)}});expect(summary.status).toBe(200);

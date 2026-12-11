@@ -74,7 +74,7 @@ export function parseGroupedMemberArgs(argv: string[]): MemberOverrides {
 export function readMembersFile(path: string): MemberOverrides {
   const stat = lstatSync(path); const uid = process.getuid?.();
   if (!stat.isFile() || stat.isSymbolicLink() || stat.size > 1_000_000
-      || (uid !== undefined && stat.uid !== uid) || (stat.mode & 0o077) !== 0)
+      || (uid !== undefined && stat.uid !== uid))
     throw new Error(`${path}: members file must be a trusted regular file no larger than 1 MB`);
   const raw = parseFleetDocument(path, readFileSync(path, 'utf8'), 'strict').value;
   if (!raw.members || typeof raw.members !== 'object' || Array.isArray(raw.members)

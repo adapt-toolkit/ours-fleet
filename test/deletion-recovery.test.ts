@@ -20,7 +20,8 @@ import * as roomState from '../src/rooms-tasks/room-state.js';
 import * as atomic from '../src/atomic-file.js';
 import type { RoomMemberSeat, MemberRetirementPhase } from '../src/rooms-tasks/types.js';
 let home: string, prior: string | undefined;
-const id = 'room-delete-fixture', cid = 'ab'.repeat(32), roomCid = 'cd'.repeat(32);
+const id = 'room-delete-fixture', principalCid = 'ab'.repeat(32);
+const cid = `member-1@${principalCid}`, roomCid = 'cowork:room-delete-fixture@' + 'cd'.repeat(32);
 const seat = (): RoomMemberSeat => ({ role_name: 'member-1', slot: 'dev', cowork_role: 'Developer', seat_state: 'pending',
   launch: { state: 'failed', attempt: 1, action_id: 'action-1', launch_id: 'launch-1', updated_at: '2026-01-01' } });
 const cowork = () => ({ closeRoom: vi.fn(async () => {}), deleteRoom: vi.fn(async () => {}) });
@@ -57,7 +58,7 @@ it('does not report corrupt local state as already deleted', async () => {
 it.each(['valid', 'wrong-room', 'ambiguous', 'different-invite'] as const)('recovers only pinned authenticated seats: %s', async mode => {
   createRoomRecord({ room_id: id, room_name: 'erase', room_identity_cid: roomCid });
   updateMemberSeats(id, [{ ...seat(), invite_id: 'invite-1' }]);
-  sdk.listIdentities.mockImplementation(async () => sdk.removeIdentity.mock.calls.length ? [] : [{ name: 'member-1', cid }]);
+  sdk.listIdentities.mockImplementation(async () => sdk.removeIdentity.mock.calls.length ? [] : [{ name: 'member-1', principalCid }]);
   const matching = { identity_cid: cid, role: 'Developer', invite_id: mode === 'different-invite' ? 'other' : 'invite-1', display_name: 'untrusted', seat_state: 'active' as const };
   const remote = { ...cowork(), getRoom: vi.fn(async () => ({ room_id: id, identity_cid: mode === 'wrong-room' ? 'ef'.repeat(32) : roomCid, identity_name: 'r', room_name: 'r', state: 'closing' as const, anonymous: false, role_briefings: {}, seats: mode === 'ambiguous' ? [matching, matching] : [matching] })) };
   if (mode === 'valid') { await closeManagedRoom({ roomId: id, cowork: remote }); expect(getRoomRecord(id)?.member_seats[0].identity_cid).toBe(cid); expect(sdk.removeIdentity).toHaveBeenCalledWith({ name: 'member-1' }); }
@@ -65,7 +66,7 @@ it.each(['valid', 'wrong-room', 'ambiguous', 'different-invite'] as const)('reco
 });
 it('preserves a replacement identity when only its name matches', async () => {
   createRoomRecord({ room_id: id, room_name: 'erase' }); updateMemberSeats(id, [{ ...seat(), identity_cid: cid }]);
-  sdk.listIdentities.mockResolvedValue([{ name: 'member-1', cid: 'ef'.repeat(32) }]);
+  sdk.listIdentities.mockResolvedValue([{ name: 'member-1', principalCid: 'ef'.repeat(32) }]);
   await expect(deleteManagedRoom({ roomId: id, cowork: cowork() })).rejects.toThrow(/CID mismatch/);
   expect(sdk.removeIdentity).not.toHaveBeenCalled(); expect(getRoomRecord(id)).toBeDefined();
 });
@@ -133,7 +134,7 @@ it.each(['owned', 'wrong-action', 'wrong-daemon', 'wrong-instance', 'contradicto
   write(join(dir, 'state.json'), { version: 1, phase: 'OWNED', name: 'member-1', cid, lifetime: 'temporary',
     action: mode === 'wrong-action' ? 'other' : 'action-1', daemon: mode === 'wrong-daemon' ? 'other' : daemon, instance: 'instance-1' });
   write(join(dir, 'instance.json'), { role: 'member-1', temporary: true, instance: mode === 'wrong-instance' ? 'other' : 'instance-1' });
-  sdk.listIdentities.mockImplementation(async () => sdk.removeIdentity.mock.calls.length ? [] : [{ name: 'member-1', cid }]);
+  sdk.listIdentities.mockImplementation(async () => sdk.removeIdentity.mock.calls.length ? [] : [{ name: 'member-1', principalCid }]);
   const remote = { ...cowork(), getRoom: vi.fn(async () => mode === 'contradictory' ? { room_id: id, identity_cid: roomCid, identity_name: 'r', room_name: 'r', state: 'closing' as const, anonymous: false, role_briefings: {}, seats: [{ identity_cid: 'ef'.repeat(32), role: 'Developer', invite_id: 'invite-1', display_name: 'r', seat_state: 'active' as const }] } : undefined) };
   if (mode === 'owned') { await closeManagedRoom({ roomId: id, cowork: remote }); expect(getRoomRecord(id)?.member_seats[0].identity_cid).toBe(cid); }
   else { await expect(closeManagedRoom({ roomId: id, cowork: remote })).rejects.toThrow(); expect(sdk.removeIdentity).not.toHaveBeenCalled(); }

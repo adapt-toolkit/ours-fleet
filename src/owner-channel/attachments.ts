@@ -1,16 +1,21 @@
 import { createHash, randomUUID } from 'node:crypto';
 import {
-  chmodSync, constants, existsSync, lstatSync, mkdirSync, readFileSync,
+  constants, existsSync, lstatSync, mkdirSync, readFileSync,
 } from 'node:fs';
 import { chmod, link, lstat, mkdir, open, readdir, rm, type FileHandle } from 'node:fs/promises';
 import { basename, join } from 'node:path';
 
 import { replaceFileAtomically } from '../atomic-file.js';
-import type { OwnerAttachmentConfig } from '../config.js';
+import { OURS_ADDRESS, type OwnerAttachmentConfig } from '../config.js';
 import type { OursIncomingFile, OursRetrievedFiles } from './ours-client.js';
 
 const WIRE = /^[A-Fa-f0-9]{64}$/;
-const CID = /^[A-Fa-f0-9]{64}$/;
+/** Authenticated sender/owner key: an Ours address `name@<principal CID>`. */
+const CID = OURS_ADDRESS;
+/** The authenticated sender of a typed file row: `name@<principal CID>`. */
+function senderAddress(from: Record<string, unknown> | undefined): string {
+  return typeof from?.address === 'string' ? from.address : '';
+}
 const MAX_PENDING_REQUESTS = 32;
 
 export interface AttachmentReplyRef { wire_id: string; sentence?: number }
@@ -74,7 +79,7 @@ export function parseIncomingAttachments(raw: OursIncomingFile[] | undefined): I
     const from = file.from as Record<string, unknown> | undefined;
     const reply = file.reply_to as Record<string, unknown> | null | undefined;
     const wireId = String(file.wire_id ?? '');
-    const senderId = String(from?.id ?? '');
+    const senderId = senderAddress(from);
     const size = Number(file.size);
     const fileId = Number(file.file_id);
     if (!WIRE.test(wireId) || !CID.test(senderId) || !Number.isSafeInteger(size) || size < 0
@@ -111,7 +116,7 @@ export function parseRetrievedAttachments(
     const sha256 = String(file.sha256 ?? '');
     const mime = String(file.mime ?? '').toLowerCase();
     const kind = file.kind === 'voice_message' ? 'voice_message' : 'file';
-    if (!listed || String(from?.id ?? '') !== listed.senderId
+    if (!listed || senderAddress(from) !== listed.senderId
         || !Number.isSafeInteger(size) || size !== listed.size || mime !== listed.mime
         || kind !== listed.kind || !/^[a-f0-9]{64}$/.test(sha256)
         || typeof file.path !== 'string' || !file.path)
@@ -190,7 +195,6 @@ export async function prepareAttachmentDirectory(root: string, requestId: string
   const rootStat = lstatSync(root);
   if (!rootStat.isDirectory() || rootStat.isSymbolicLink())
     throw new Error('attachment root is not a safe directory');
-  chmodSync(root, 0o700);
   const dir = join(root, requestId);
   if (existsSync(dir)) await removeRequestDirectory(dir);
   await mkdir(dir, { mode: 0o700 });
@@ -308,7 +312,6 @@ export async function recoveredAttachment(
   const stat = await lstat(path);
   if (!stat.isFile() || stat.isSymbolicLink() || stat.size !== file.size)
     throw new Error('recovered attachment is not the expected regular file');
-  await chmod(path, 0o600);
   const handle = await open(path, constants.O_RDONLY | constants.O_NOFOLLOW);
   let bytes: Buffer;
   try { bytes = await handle.readFile(); } finally { await handle.close(); }
@@ -370,8 +373,7 @@ export class AttachmentRecoveryState {
       if (raw.version !== 1 || !Array.isArray(raw.pending) || raw.pending.length > MAX_PENDING_REQUESTS
           || !raw.pending.every(item => validPending(item))) throw new Error('invalid recovery state');
       this.pending = raw.pending.map(item => ({ ...item, fileWireIds: [...item.fileWireIds] }));
-      chmodSync(path, 0o600);
-    } catch { this.corrupt = true; this.pending = []; try { chmodSync(path, 0o600); } catch {} }
+    } catch { this.corrupt = true; this.pending = []; }
   }
   integrity(): boolean { return !this.corrupt; }
   list(): PendingAttachmentRequest[] {
@@ -401,7 +403,6 @@ export class AttachmentRecoveryState {
   private assertHealthy(): void { if (this.corrupt) throw new Error('attachment recovery state is corrupt'); }
   private persist(): void {
     replaceFileAtomically(this.path, JSON.stringify({ version: 1, pending: this.pending }) + '\n', 0o600);
-    chmodSync(this.path, 0o600);
   }
 }
 

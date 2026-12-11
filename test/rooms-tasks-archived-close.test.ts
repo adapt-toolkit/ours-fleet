@@ -69,7 +69,7 @@ it.each(['running', 'unknown'])('refuses archived supervisor liveness %s', async
   expect(cowork.closeRoom).not.toHaveBeenCalled();
 });
 it('refuses a surviving identity even without a recorded CID', async () => {
-  mocks.listIdentities.mockResolvedValue([{ name: 'member-1', cid: 'ab'.repeat(32) }]);
+  mocks.listIdentities.mockResolvedValue([{ name: 'member-1', principalCid: 'ab'.repeat(32) }]);
   await expect(closeManagedRoom({ roomId, cowork })).rejects.toThrow(/absence is not proven/);
   expect(mocks.removeIdentity).not.toHaveBeenCalled();
 });
@@ -110,13 +110,13 @@ it('refuses a launch changed during the daemon absence check', async () => {
   await expect(closeManagedRoom({ roomId, cowork })).rejects.toThrow(/changed during archived retirement proof/);
   expect(cowork.closeRoom).not.toHaveBeenCalled();
 });
-it('refuses the recorded CID surviving under another name', async () => {
+it('keeps a different named identity in the same Principal during retirement', async () => {
   const seats = getRoomRecord(roomId)!.member_seats;
-  seats[0].identity_cid = 'ab'.repeat(32);
+  seats[0].identity_cid = 'member-1@' + 'ab'.repeat(32);
   updateMemberSeats(roomId, seats);
-  mocks.listIdentities.mockResolvedValue([{ name: 'other-name', cid: 'ab'.repeat(32) }]);
-  await expect(closeManagedRoom({ roomId, cowork })).rejects.toThrow(/absence is not proven/);
-  expect(cowork.closeRoom).not.toHaveBeenCalled();
+  mocks.listIdentities.mockResolvedValue([{ name: 'other-name', principalCid: 'ab'.repeat(32) }]);
+  await expect(closeManagedRoom({ roomId, cowork })).resolves.toMatchObject({ state: 'closed' });
+  expect(mocks.removeIdentity).not.toHaveBeenCalled();
 });
 
 it.each(['none', 'identity', 'archive', 'replacement', 'unknown'])('resumes deletion after room unlink with fresh proof (%s)', async obstruction => {
@@ -139,7 +139,7 @@ it.each(['none', 'identity', 'archive', 'replacement', 'unknown'])('resumes dele
   ]);
   expect(existsSync(join(tasksDir(), task.task_id + '.json'))).toBe(true);
   mocks.listIdentities.mockResolvedValue([]);
-  if (obstruction === 'identity') mocks.listIdentities.mockResolvedValue([{ name: 'member-1', cid: 'ab'.repeat(32) }]);
+  if (obstruction === 'identity') mocks.listIdentities.mockResolvedValue([{ name: 'member-1', principalCid: 'ab'.repeat(32) }]);
   if (obstruction === 'archive') mkdirSync(archive, { recursive: true });
   if (obstruction === 'archive') writeFileSync(join(archive, '.identity'), 'wrong-owner');
   if (obstruction === 'replacement') mkdirSync(join(stateRoot(), 'tmp', 'member-1'), { recursive: true });
@@ -194,7 +194,7 @@ it.each(['before collection', 'collection', 'workspace deletion'] as const)('res
   mkdirSync(live, { recursive: true });
   await expect(settleTaskDeletion({ taskId: task.task_id, cowork: () => remote })).rejects.toThrow('replacement live state');
   rmSync(live, { recursive: true });
-  mocks.listIdentities.mockResolvedValue([{ name: 'member-1', cid: 'ab'.repeat(32) }]);
+  mocks.listIdentities.mockResolvedValue([{ name: 'member-1', principalCid: 'ab'.repeat(32) }]);
   await expect(settleTaskDeletion({ taskId: task.task_id, cowork: () => remote })).rejects.toThrow('absence is not proven');
   mocks.listIdentities.mockResolvedValue([]);
   await expect(settleTaskDeletion({ taskId: task.task_id, cowork: () => remote })).resolves.toMatchObject({ deleted: true });
