@@ -45,6 +45,8 @@ describe('packed root package', () => {
       });
 
       const fleetRoot = join(consumerDir, 'node_modules', '@ours.network', 'fleet');
+      const buildInfo = JSON.parse(readFileSync(join(fleetRoot, 'dist', 'build-info.json'), 'utf8'));
+      expect(buildInfo.capabilities).toContain('principal-identities-v1');
       expect(existsSync(join(fleetRoot, 'dist', 'supervisor', 'manager.js'))).toBe(true);
       expect(existsSync(join(fleetRoot, 'docs', 'fleet-migration.md'))).toBe(true);
       const webProbe = `
