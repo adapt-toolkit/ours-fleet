@@ -1,3 +1,4 @@
+import { canonicalAddress } from '../ours-address.js';
 import {createHash} from 'node:crypto';
 import {join} from 'node:path';
 import {NativeParticipation,nativeHostProfile,nativeParticipationRoot,type NativeHarness} from '../native-participation.js';
@@ -10,7 +11,7 @@ import type {ConversationRoleObservation,ConversationRoleState} from './conversa
 /** Owner answers are admitted only while the session's live Ours binding is the expected participant CID (held). */
 export function nativeIdentityFence(registry:Pick<NativeParticipation,'withVerifiedSession'>,harness:NativeHarness,nativeId:string){
   return <T>(expected:string,work:()=>Promise<T>)=>registry.withVerifiedSession(harness,nativeId,self=>{
-    if(self.cid!==expected.toUpperCase())throw new FleetError('conflict','identity_mismatch: this native session is bound to a different identity; nothing was admitted');
+    if(self.cid!==canonicalAddress(expected))throw new FleetError('conflict','identity_mismatch: this native session is bound to a different identity; nothing was admitted');
     return work();
   }).catch((error:unknown)=>{if(error instanceof FleetError&&error.code==='forbidden')throw new FleetError('conflict',`identity_mismatch: ${error.message}`);throw error;});
 }
@@ -24,7 +25,7 @@ export class NativeConversations {
   async session(id:string){
     const row=this.list().find(row=>row.name===id),grant=this.registry?.authorization();
     if(!row||!grant)return undefined;
-    const key=`${grant.rootCid}:${row.cid}:${grant.grant}`;
+    const key=`${row.cid}:${grant.grant}`;
     let session=this.sessions.get(key);
     if(!session){
       const guard=()=>{if(!this.list().some(item=>item.name===id&&item.cid===row.cid)||this.registry?.authorization()?.grant!==grant.grant)throw new FleetError('role_not_found','Native participant is disconnected');};

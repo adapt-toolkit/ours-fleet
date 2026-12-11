@@ -1,3 +1,4 @@
+import { canonicalAddress, OURS_ADDRESS } from '../ours-address.js';
 import { existsSync, mkdirSync, readFileSync, readdirSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
 import { replaceFileAtomically } from '../atomic-file.js';
@@ -10,9 +11,8 @@ import { stateRoot } from '../paths.js';
  */
 export interface TaskNotificationManifest { revision: number; room_cids: string[]; }
 
-const CID = /^[A-Za-z0-9_-]{1,512}$/;
-export const canonicalCid = (cid: string) => /^[a-f0-9]{64}$/i.test(cid) ? cid.toUpperCase() : cid;
-export function validRoomCid(cid: unknown): cid is string { return typeof cid === 'string' && CID.test(cid); }
+export const canonicalCid = canonicalAddress;
+export function validRoomCid(cid: unknown): cid is string { return typeof cid === 'string' && OURS_ADDRESS.test(cid); }
 
 /** Union of rooms; the revision advances only when a room is added. */
 export function withManifestRooms(manifest: TaskNotificationManifest | undefined, cids: string[]): TaskNotificationManifest {

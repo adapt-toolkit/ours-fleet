@@ -1,3 +1,5 @@
+import { canonicalAddress, OURS_ADDRESS } from './ours-address.js';
+export { canonicalAddress, OURS_ADDRESS } from './ours-address.js';
 import { existsSync, lstatSync, readFileSync, readdirSync, realpathSync } from 'node:fs';
 import { basename, dirname, extname, join, resolve, sep } from 'node:path';
 import { agentDir, defaultConfigPath, fleetDDir, home } from './paths.js';
@@ -1212,17 +1214,6 @@ export function resolveAgentDefinitionDryRun(
   }), id);
 }
 
-/**
- * Canonical form of a 64-hex container ID for authorization decisions. Hex
- * case is not identity: two casings of one CID are the same peer, so every
- * comparison must use this form. Addressing is the opposite — the daemon's
- * contact resolution is case-exact, so daemon-delivered forms must be sent
- * back verbatim and never rewritten to canonical case.
- */
-export function canonicalCid(value: string): string {
-  return /^[A-Fa-f0-9]{64}$/.test(value) ? value.toLowerCase() : value;
-}
-
 export function resolveOwnerChannelConfig(
   defaults: unknown, role: OwnerChannelConfigInput | undefined,
   session: SessionBackendId, file = 'config', name = 'role',
@@ -1251,21 +1242,20 @@ export function resolveOwnerChannelConfig(
     throw new ConfigError(`${file}: role '${name}' owner_channel.identity must be a non-blank string`);
   if (!Array.isArray(merged.owners) || merged.owners.length === 0
       || merged.owners.some(owner => typeof owner !== 'string' || !owner.trim()))
-    throw new ConfigError(`${file}: role '${name}' owner_channel.owners must be a non-empty list of contact IDs`);
-  const owners = merged.owners.map(owner => canonicalCid(owner.trim()));
+    throw new ConfigError(`${file}: role '${name}' owner_channel.owners must be a non-empty list of contact addresses`);
+  if (merged.owners.some(owner => !OURS_ADDRESS.test(owner.trim())))
+    throw new ConfigError(`${file}: role '${name}' owner_channel.owners must contain addresses of the form name@<64-hex principal CID>`);
+  const owners = merged.owners.map(owner => canonicalAddress(owner.trim()));
   if (new Set(owners).size !== owners.length)
     throw new ConfigError(`${file}: role '${name}' owner_channel.owners must not contain duplicates`);
   if (merged.agent !== undefined
-      && (typeof merged.agent !== 'string' || !/^[A-Fa-f0-9]{64}$/.test(merged.agent)))
+      && (typeof merged.agent !== 'string' || !OURS_ADDRESS.test(merged.agent.trim())))
     throw new ConfigError(
-      `${file}: role '${name}' owner_channel.agent must be exactly 64 hexadecimal characters`);
-  const agent = merged.agent === undefined ? undefined : canonicalCid(merged.agent.trim());
+      `${file}: role '${name}' owner_channel.agent must be an address of the form name@<64-hex principal CID>`);
+  const agent = merged.agent === undefined ? undefined : canonicalAddress(merged.agent.trim());
   if (agent && owners.includes(agent))
     throw new ConfigError(
-      `${file}: role '${name}' owner_channel.agent must not also be an owner CID`);
-  if (agent && owners.some(owner => !/^[A-Fa-f0-9]{64}$/.test(owner)))
-    throw new ConfigError(
-      `${file}: role '${name}' owner_channel.owners must contain exact 64-hex CIDs when agent relay is configured`);
+      `${file}: role '${name}' owner_channel.agent must not also be an owner address`);
   if (merged.interrupt !== undefined && typeof merged.interrupt !== 'boolean')
     throw new ConfigError(`${file}: role '${name}' owner_channel.interrupt must be true or false`);
   if (merged.comments !== undefined && typeof merged.comments !== 'boolean')

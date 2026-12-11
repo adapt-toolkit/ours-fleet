@@ -1,3 +1,4 @@
+import { canonicalAddress } from '../ours-address.js';
 /**
  * Feed queries over Fleet's statuses: one chronological sequence (oldest first, D3) per scope.
  *
@@ -75,7 +76,7 @@ function inScope(scope: FeedScope): (item: FeedItem) => boolean {
     || (item.task_id === undefined && !item.projected && !!item.author?.identity_cid && members.has(item.author.identity_cid));
 }
 function missionMembers(taskId: string): Set<string> {
-  try { return new Set((getTask(taskId).member_roles ?? []).flatMap(member => member.identity_cid ? [member.identity_cid.toUpperCase()] : [])); }
+  try { return new Set((getTask(taskId).member_roles ?? []).flatMap(member => member.identity_cid ? [canonicalAddress(member.identity_cid)] : [])); }
   catch { return new Set(); }
 }
 

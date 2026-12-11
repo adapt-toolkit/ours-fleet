@@ -3,8 +3,8 @@
 This experiment enrolls ordinary interactive Claude Code and Codex
 conversations in Ours. The terminal stays open with its context, input,
 interrupt controls and approval settings. Fleet gives an enrolled conversation
-a temporary CID under the explicitly authorized Human root. Peers use normal
-Ours contacts and message APIs to address that CID.
+a temporary identity with type `agent` in the default Principal. Peers address it
+by `name@principalCid`.
 
 ## One-time setup
 
@@ -16,10 +16,10 @@ gateway profile and application state. They read `OURS_CONFIG` and
 default paths. With a custom Codex MCP profile, pass both overrides in
 `[mcp_servers.ours.env]` as well.
 
-Enable automatic registration and wake under the intended Human root:
+Enable automatic registration and wake for this profile:
 
 ```sh
-ours-fleet participation enable --human-cid "$HUMAN_CID" --authorize-registration-and-wake
+ours-fleet participation enable --authorize-registration-and-wake
 ```
 
 Include the Codex socket described below in this command if using Codex.
@@ -47,7 +47,7 @@ One-time setup (reuse a running compatible daemon):
 codex app-server daemon version
 # Only if no daemon is running:
 codex app-server daemon start
-ours-fleet participation enable --human-cid "$HUMAN_CID" \
+ours-fleet participation enable \
   --authorize-registration-and-wake --codex
 ours-fleet participation serve-codex
 ```
@@ -64,7 +64,7 @@ Fleet watches the standard private socket at
 `$CODEX_HOME/app-server-control/app-server-control.sock` (default home `~/.codex`).
 It checks the actual runtime's connected Ours tools and verifies its current
 identity through the read-only Ours MCP tool before publishing participation.
-An explicit grant authorizes registration and wake under the exact Human root;
+An explicit grant authorizes registration and wake for the configured profile.
 same-user socket access alone is insufficient. A different Ours profile or an
 unrelated runtime must not appear as a registered participant.
 
@@ -191,7 +191,7 @@ listed as a terminal session. Its record and temporary identity are left as they
 were, with nothing withdrawn or closed.
 
 The experiment runs entirely in Fleet against the existing Ours APIs. The
-opt-in specifies the Human root and the original terminal retains control. Following a hard process failure, a stale entry
+opt-in authorizes the profile and the original terminal retains control. Following a hard process failure, a stale entry
 drops out of the participant list and explicit withdrawal can retry removal of
 its temporary identity.
 

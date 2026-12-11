@@ -1,3 +1,4 @@
+import { canonicalAddress, principalCidOf, samePrincipal } from '../ours-address.js';
 import type { FileReferenceHandler } from '../file-delivery/reference.js';
 import type { AgentSession } from '../session/types.js';
 import type { ReminderToolBackend } from '../reminders/tools.js';
@@ -217,7 +218,7 @@ export async function prepareManagedAgent(
       credentialPath: profile.credentialPath,
       sessionMode: 'external',
       leaseToken: token,
-      requiredCapabilities: ['external-sessions-v1', 'root-first-identities-v1'],
+      requiredCapabilities: ['external-sessions-v1'],
     });
     closeClient = () => client.close();
     const pinPath = join(dir, 'identity-pin.json');
@@ -267,26 +268,28 @@ export async function prepareManagedAgent(
         seat: startup.invite_id,
         action: startup.invite_id,
         redeem: async (attached) => {
+          const identity = await attached.currentIdentity();
+          if (samePrincipal(identity.address, startup.room_identity_cid)) {
+            await cowork.admitLocal(startup.room_id, { identity: identity.address, role: startup.role });
+            return { cid: startup.room_identity_cid };
+          }
           const secret = JSON.parse(readFileSync(path, 'utf8'));
-          if (
-            !matchesRoomSecret(secret, role)
-          )
-            throw Error('ROOM_SECRET_MISMATCH');
-          return attached.addContact({ invite: secret.invite });
+          if (!matchesRoomSecret(secret, role)) throw Error('ROOM_SECRET_MISMATCH');
+          const contact = await attached.addContact({ invite: secret.invite });
+          return { cid: canonicalAddress(contact.address) };
         },
         observe: async (agentCid) => {
-          const [contacts, observed] = await Promise.all([
-            client.listContacts(),
-            cowork.getRoom(startup.room_id),
-          ]);
+          const observed = await cowork.getRoom(startup.room_id);
           if (!observed || observed.identity_cid !== startup.room_identity_cid) return 'mismatch';
-          const seat = observed.seats.find((s) => s.invite_id === startup.invite_id);
-          if (seat && (seat.identity_cid !== agentCid || seat.role !== startup.role))
-            return 'mismatch';
-          return seat?.seat_state === 'active' &&
-            contacts.contacts.some((c) => c.container_id === startup.room_identity_cid)
-            ? 'established'
-            : 'pending';
+          const local = samePrincipal(agentCid, startup.room_identity_cid);
+          const seat = observed.seats.find(s => s.seat_state !== 'removed' &&
+            (local ? s.identity_cid === agentCid : s.invite_id === startup.invite_id));
+          if (!seat || seat.seat_state !== 'active') return 'pending';
+          if (seat.identity_cid !== agentCid || seat.role !== startup.role) return 'mismatch';
+          if (local) return 'established';
+          const contacts = await client.listContacts();
+          return contacts.contacts.some(c => canonicalAddress(c.address) === startup.room_identity_cid)
+            ? 'established' : 'pending';
         },
         discardSecret: async () => {
           if (existsSync(path)) unlinkSync(path);
@@ -336,7 +339,8 @@ export async function prepareManagedAgent(
     });
     partialEndpoint = endpoint;
     const descriptor = join(bridgeDir, 'descriptor.json');
-    atomicPrivateWrite(descriptor, { socket, capability, generation, role: role.name, identity: role.identity, cid: runtime.snapshot.cid });
+    atomicPrivateWrite(descriptor, { socket, capability, generation, role: role.name, identity: role.identity, cid: runtime.snapshot.cid,
+      address: runtime.snapshot.cid, principalCid: principalCidOf(runtime.snapshot.cid!) });
     return {
       runtime,
       descriptor,
@@ -386,22 +390,22 @@ export async function preparePermanentAssignment(
     credentialPath: profile.credentialPath,
     sessionMode: 'external',
     leaseToken: randomUUID(),
-    requiredCapabilities: ['external-sessions-v1', 'root-first-identities-v1'],
+    requiredCapabilities: ['external-sessions-v1'],
     env: {},
   });
   try {
     const rows = await client.listIdentities(),
       row = rows.find((r) => r.name === role.identity);
     if (!row) return 'unverified';
-    if (!('cid' in row) || row.kind !== 'role' || row.temp)
-      throw Error('PERMANENT_ASSIGNMENT_NOT_A_ROLE');
+    if (row.type !== 'agent' || row.principal !== 'default' || row.temporary)
+      throw Error('PERMANENT_ASSIGNMENT_NOT_AN_AGENT');
     const dir = join(privateRuntimeRoot(), binderKey(profile.expectedInstanceId, role.identity));
     mkdirSync(dir, { recursive: true, mode: 0o700 });
     const path = join(dir, 'identity-pin.json');
     if (existsSync(path)) {
       const old = JSON.parse(readFileSync(path, 'utf8'));
       if (
-        old.cid !== row.cid ||
+        old.cid !== `${row.name}@${row.principalCid}` ||
         old.daemon !== profile.expectedInstanceId ||
         old.name !== role.identity
       )
@@ -410,7 +414,7 @@ export async function preparePermanentAssignment(
       atomicPrivateWrite(path, {
         daemon: profile.expectedInstanceId,
         name: role.identity,
-        cid: row.cid,
+        cid: `${row.name}@${row.principalCid}`,
       });
     return 'verified';
   } finally {
@@ -478,7 +482,7 @@ export async function releaseManagedAgent(role: ResolvedRole, expected?: { cid: 
       credentialPath: profile.credentialPath,
       sessionMode: 'external',
       leaseToken: owner.token,
-      requiredCapabilities: ['external-sessions-v1', 'root-first-identities-v1'],
+      requiredCapabilities: ['external-sessions-v1'],
     });
     try {
       const runtime = new AgentOursRuntime(

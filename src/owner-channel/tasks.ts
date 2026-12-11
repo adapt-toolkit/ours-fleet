@@ -2,7 +2,7 @@ import { createHash, randomBytes } from 'node:crypto';
 import { chmodSync, existsSync, readFileSync } from 'node:fs';
 
 import { replaceFileAtomically } from '../atomic-file.js';
-import { canonicalCid } from '../config.js';
+import { canonicalAddress, OURS_ADDRESS } from '../config.js';
 
 export type OwnerTaskPhase = 'progress' | 'done' | 'blocked';
 export type OwnerTaskTerminalState = 'closed' | 'expired' | 'revoked';
@@ -52,7 +52,8 @@ export const OWNER_TASK_REPORT_MIN_INTERVAL_MS = 5_000;
 const MAX_TOMBSTONES = 256;
 const TOMBSTONE_TTL_MS = 30 * 24 * 60 * 60 * 1_000;
 const HEX_64 = /^[a-f0-9]{64}$/;
-const CID = /^[A-Fa-f0-9]{64}$/;
+/** Authenticated sender/owner key: an Ours address `name@<principal CID>`. */
+const CID = OURS_ADDRESS;
 
 /**
  * Durable proactive-task routing. It deliberately stores no report body: only
@@ -104,7 +105,7 @@ export class OwnerTaskState {
     this.cleanup(now);
     if (this.tasks.length >= OWNER_TASK_MAX_OPEN)
       throw new Error(`owner channel is limited to ${OWNER_TASK_MAX_OPEN} open tasks`);
-    if (this.tasks.filter(task => canonicalCid(task.contact) === canonicalCid(route.contact))
+    if (this.tasks.filter(task => canonicalAddress(task.contact) === canonicalAddress(route.contact))
       .length >= OWNER_TASK_MAX_PER_OWNER)
       throw new Error(`an owner is limited to ${OWNER_TASK_MAX_PER_OWNER} open tasks per role`);
     let id: string;
@@ -178,7 +179,7 @@ export class OwnerTaskState {
   revoke(contact: string, now = Date.now()): number {
     this.assertHealthy();
     const revoked = this.tasks.filter(
-      task => canonicalCid(task.contact) === canonicalCid(contact));
+      task => canonicalAddress(task.contact) === canonicalAddress(contact));
     if (!revoked.length) return 0;
     this.mutate(() => { for (const task of revoked) this.remove(task, 'revoked', now); });
     return revoked.length;
@@ -187,10 +188,10 @@ export class OwnerTaskState {
   cleanup(now = Date.now(), effectiveOwners?: Set<string>): number {
     this.assertHealthy();
     const expired = this.tasks.filter(task => task.expiresAt <= now);
-    const canonicalOwners = effectiveOwners && new Set([...effectiveOwners].map(canonicalCid));
+    const canonicalOwners = effectiveOwners && new Set([...effectiveOwners].map(canonicalAddress));
     const revoked = canonicalOwners
       ? this.tasks.filter(task =>
-        !canonicalOwners.has(canonicalCid(task.contact)) && !expired.includes(task)) : [];
+        !canonicalOwners.has(canonicalAddress(task.contact)) && !expired.includes(task)) : [];
     const oldTombstones = this.tombstones.filter(item => now - item.at > TOMBSTONE_TTL_MS);
     if (!expired.length && !revoked.length && !oldTombstones.length) return 0;
     this.mutate(() => {

@@ -1,3 +1,4 @@
+import { canonicalAddress } from '../ours-address.js';
 import { realExec } from '../exec.js';
 import { agentDir } from '../paths.js';
 import { readRoomReadiness } from '../agent-ours/service.js';
@@ -41,16 +42,16 @@ export async function taskLiveReadiness(
   if (!remote || remote.room_id !== room.room_id || remote.identity_cid !== room.room_identity_cid
       || remote.state !== 'active') return degraded('room_identity_or_state_mismatch');
   if (room.owner_seat_cid && remote.seats.filter(seat =>
-    seat.identity_cid.toLowerCase() === room.owner_seat_cid!.toLowerCase() && seat.seat_state === 'active').length !== 1)
+    canonicalAddress(seat.identity_cid) === canonicalAddress(room.owner_seat_cid!) && seat.seat_state === 'active').length !== 1)
     return degraded('owner_seat_missing');
   for (const seat of room.member_seats) {
     const member = seat.role_name;
     if (!/^[A-Za-z0-9_-]+$/.test(member) || seat.seat_state !== 'active' || !seat.identity_cid || !seat.invite_id
         || seat.launch?.state !== 'launched' || !seat.launch.launch_id || seat.retirement)
       return degraded('member_record_incomplete', member);
-    const matches = remote.seats.filter(item => item.display_name === member && item.seat_state !== 'removed');
+    const matches = remote.seats.filter(item => item.identity_cid === seat.identity_cid && item.seat_state !== 'removed');
     if (matches.length !== 1 || matches[0].identity_cid !== seat.identity_cid
-        || matches[0].invite_id !== seat.invite_id || matches[0].role !== seat.cowork_role
+        || (!seat.invite_id.startsWith('local:') && matches[0].invite_id !== seat.invite_id) || matches[0].role !== seat.cowork_role
         || matches[0].seat_state !== 'active') return degraded('member_seat_mismatch', member);
     const dir = agentDir(member, true);
     try {
@@ -82,6 +83,6 @@ export async function taskLiveReadiness(
   const memberCids = new Set(room.member_seats.map(seat => seat.identity_cid));
   const memberRoles = new Set(room.member_seats.map(seat => seat.cowork_role));
   if (remote.seats.some(seat => seat.seat_state === 'active' && memberRoles.has(seat.role)
-      && !memberCids.has(seat.identity_cid) && seat.identity_cid.toLowerCase() !== room.owner_seat_cid?.toLowerCase()))
+      && !memberCids.has(seat.identity_cid) && canonicalAddress(seat.identity_cid) !== (room.owner_seat_cid && canonicalAddress(room.owner_seat_cid))))
     return degraded('untracked_member_seats');
 }

@@ -68,10 +68,10 @@ health consolidation does not alter supervisor policy.
 ## Migration and installation
 
 Use an explicit daemon client profile with endpoint, expected instance UUID and a
-credential-file path. The daemon must advertise `external-sessions-v1` and
-`root-first-identities-v1`. Initialize the Human/root explicitly through the existing operator workflow. Permanent and temporary role creation always require that root; an uninitialized daemon returns `NO_ROOT` before creating any identity. No per-call opt-in flag exists.
-Missing capabilities, absent root, CID collisions and failed room admission stop
-startup before the model runs. They do not fall back to a direct connector.
+credential-file path. The daemon must support `external-sessions-v1` and named
+identities. Fleet creates permanent and temporary identities with type `agent`
+in the default Principal. Identity collisions or failed room admission stop
+startup before the model runs.
 
 SDK and MCP dependencies are pinned to published registry versions in the manifest
 and lockfile. `npm ci` and CI install them directly; no sibling repositories, local
@@ -88,7 +88,7 @@ before migrating their roles. Do not force-transfer a live identity. Preserve
 that state and reconcile through the operator workflow rather than deleting it or
 reusing an invite. Updating existing briefings is part of the normal Fleet apply/up
 flow. Manual and interactive ours-mcp sessions retain the direct connector workflow;
-creating agent identities still requires an initialized Human/root identity.
+both workflows use the named identity model.
 
 ## Verification
 

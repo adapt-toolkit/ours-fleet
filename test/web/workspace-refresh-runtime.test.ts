@@ -20,7 +20,7 @@ async function call(url:string,options:{method?:string;headers?:Record<string,st
 const page=(token:string)=>({Origin:appOrigin,'Sec-Fetch-Site':'cross-site','Sec-Fetch-Mode':'cors',Authorization:'Bearer '+token});
 it('serves rotating workspace credentials to the account server only, through the real gateway',async()=>{
  const dir=mkdtempSync(join(tmpdir(),'workspace-refresh-runtime-')),previous={...process.env};let running:Awaited<ReturnType<typeof startWebConsole>>|undefined;
- const provider=createServer((req,res)=>{res.setHeader('Content-Type','application/json');res.end(JSON.stringify(req.url==='/messenger/api/workspace/enrollment-identity'?{cid:'a'.repeat(64),preserveProfile:true}:req.url==='/messenger/api/workspace/enroll'?{submitted:true,rootCid:'a'.repeat(64),ownerInvite:'fixture-public-owner-invite'}:{workspace:'fixture'}));});
+ const provider=createServer((req,res)=>{res.setHeader('Content-Type','application/json');res.end(JSON.stringify(req.url==='/messenger/api/identity'?{address:'messenger@'+'a'.repeat(64),principal:'default'}:{workspace:'fixture'}));});
  provider.listen(0,'127.0.0.1');await once(provider,'listening');const providerOrigin='http://127.0.0.1:'+(provider.address() as {port:number}).port;
  try{
   for(const key of ['OURS_PORT','OURS_STATE_DIR','OURS_API_TOKEN','OURS_DAEMON_ID','OURS_DAEMON_URL','OURS_DAEMON_CREDENTIAL_PATH'])delete process.env[key];
@@ -29,7 +29,7 @@ it('serves rotating workspace credentials to the account server only, through th
   process.env.OURS_FLEET_HOME=dir;const profile=join(dir,'profile.json'),credential=join(dir,'server-credential');writeFileSync(credential,'fixture-server-credential-32-characters\n',{mode:0o600});writeFileSync(profile,JSON.stringify({serverUrl:providerOrigin,endpoint:providerOrigin+'/daemon',expectedInstanceId:'12345678-1234-1234-1234-123456789abc',credentialPath:credential}),{mode:0o600});process.env.OURS_CONFIG=profile;
   const config=join(dir,'fleet.yaml');await ensureMinimalSetup(config);
   new WebAccessStore().write({version:1,mode:'pairing'});
-  await enrollWorkspace({version:1 as const,appOrigin,hostname:host,rootName:'different@account',name:'New',surname:'Profile',connectorToken:'fixture-connector',invitation:'fixture-invite',serverCid:'b'.repeat(64),challenge:{nonce:'n'.repeat(43),accountId:'c'.repeat(43),workspaceId:'w'.repeat(43),expiresAt:Date.now()+600000}},config,{preserveProfile:true});
+  await enrollWorkspace({version:1 as const,appOrigin,hostname:host,name:'New',surname:'Profile',connectorToken:'fixture-connector',challenge:{nonce:'n'.repeat(43),accountId:'c'.repeat(43),workspaceId:'w'.repeat(43),expiresAt:Date.now()+600000}},config,{preserveProfile:true});
   running=await startWebConsole({configPath:config,binPath:process.execPath,port:0,publicOrigin:'https://'+host,control:true});
   const bound=JSON.parse(readFileSync(join(dir,'.ours-fleet','web','workspace-port.json'),'utf8')) as {port:number};
   const origin='http://127.0.0.1:'+bound.port,api=origin+'/fleet/api/v1';

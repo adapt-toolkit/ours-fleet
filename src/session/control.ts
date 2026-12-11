@@ -1,3 +1,4 @@
+import { canonicalAddress, OURS_ADDRESS } from '../ours-address.js';
 import { MAX_FILE_REFERENCE_RESPONSE_BYTES, type FileReferenceHandler, type FileReferenceRequest } from '../file-delivery/reference.js';
 import type { LayoutControlRequest } from '../rooms-tasks/layout-control.js';
 import type { SupervisorCorrespondence, AgentHistoryQuery } from '../agent-ours/correspondence.js';
@@ -263,7 +264,7 @@ export class RoleControlServer {
   private boundIdentityCid(): string | undefined {
     try {
       const cid = (JSON.parse(readFileSync(join(this.stateDir, '.ours-bridge', 'descriptor.json'), 'utf8')) as { cid?: unknown }).cid;
-      return typeof cid === 'string' && /^[A-Fa-f0-9]{64}$/.test(cid) ? cid.toUpperCase() : undefined;
+      return typeof cid === 'string' && OURS_ADDRESS.test(cid) ? canonicalAddress(cid) : undefined;
     } catch { return undefined; }
   }
 
@@ -690,7 +691,7 @@ export class RoleControlServer {
             throw new SessionControlError('rejected', 'browser prompt admission is unavailable for this role');
           // Identity fence, checked by the receiving supervisor right before admission: its own bridge descriptor
           // names the identity this session is bound to now.
-          if (request.expectedIdentityCid !== undefined && this.boundIdentityCid() !== request.expectedIdentityCid.toUpperCase())
+          if (request.expectedIdentityCid !== undefined && this.boundIdentityCid() !== canonicalAddress(request.expectedIdentityCid))
             throw new SessionControlError('rejected', 'identity_mismatch: this session is bound to a different identity');
           try {
             const receipt = await this.session.submitPromptBrowser({

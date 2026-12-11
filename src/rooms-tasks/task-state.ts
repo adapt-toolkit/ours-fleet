@@ -1,3 +1,4 @@
+import { canonicalAddress } from '../ours-address.js';
 import { publishFleetResourceCommit } from '../application/resource-observer.js';
 import type { ArchivedMemberAbsence } from './types.js';
 import { existsSync, linkSync, lstatSync, mkdirSync, readdirSync, readFileSync, unlinkSync, writeFileSync, rmSync, renameSync } from 'node:fs';
@@ -1319,7 +1320,7 @@ function findCursorForSeat(
 ): import('./types.js').TaskDeletionMemberCursor | undefined {
   const cursor = stored.deletion!.members.find(member => member.name === seat.role_name);
   if (cursor && seat.identity_cid
-    && cursor.identity_cid.toLowerCase() !== seat.identity_cid.toLowerCase())
+    && canonicalAddress(cursor.identity_cid ?? '') !== canonicalAddress(seat.identity_cid ?? ''))
     throw new TaskStateError(
       `task ${id} deletion member '${seat.role_name}' identity CID mismatch between cursor and room seat`,
     );

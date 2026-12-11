@@ -1,3 +1,4 @@
+import { canonicalAddress } from '../ours-address.js';
 import { createHash, randomUUID } from 'node:crypto';
 import { chmodSync, existsSync, lstatSync, readFileSync, readdirSync, renameSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
@@ -832,7 +833,7 @@ export class ReminderStore {
 }
 
 function sameOwner(a: ReminderOwner, b: ReminderOwner): boolean {
-  if (a.role !== b.role || a.lifetime !== b.lifetime || a.cid.toUpperCase() !== b.cid.toUpperCase()) return false;
+  if (a.role !== b.role || a.lifetime !== b.lifetime || canonicalAddress(a.cid) !== canonicalAddress(b.cid)) return false;
   return a.lifetime === 'permanent' || (a.instance === b.instance && a.action === b.action);
 }
 

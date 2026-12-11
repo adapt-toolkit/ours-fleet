@@ -232,10 +232,6 @@ export interface IdentityProvisioner {
 export interface IdentityProvisionProfile {
   bio?: string;
   persona?: string;
-  /** Permanent role identities are locally discoverable; control identities opt out. */
-  exposeLocal?: boolean;
-  /** Permanent role identities accept sibling introductions; control identities opt out. */
-  localAutoAccept?: boolean;
 }
 
 export type IdentityGuarantee =
@@ -263,8 +259,6 @@ export async function reconcilePermanentRoleIdentities(
     const channelIdentity = role.owner_channel.identity;
     const channel = await ensureIdentity(channelIdentity, {
       bio: `Authenticated owner channel for the ours-fleet ${role.name} role.`,
-      exposeLocal: false,
-      localAutoAccept: false,
     }, provisioner, log);
     requireGuaranteedIdentity(role, channelIdentity, channel);
   }
@@ -391,31 +385,22 @@ export function daemonIdentityProvisioner(
       const before = await client.listIdentities();
       const existing = before.find(identity => identity.name === name);
       if (existing) {
-        if (!('kind' in existing))
-          throw new Error(`identity '${name}' is quarantined; refusing to replace it`);
-        if (existing.temp)
+        if (existing.temporary)
           throw new Error(`identity '${name}' exists but is temporary; refusing to convert or adopt it`);
         return; // another reconciler won the create race
       }
-      if (!before.some(identity => 'kind' in identity && identity.kind === 'root'))
-        throw new Error(
-          `cannot create role identity '${name}': this host has no Human identity; run ours onboarding first`);
 
       let createdHere = false;
       try {
-        await client.createIdentity({
-          name,
-          bio: profile.bio ?? '',
-          exposeLocal: profile.exposeLocal ?? true,
-          localAutoAccept: profile.localAutoAccept ?? true,
-        });
+        // Fleet identities are agents in the default principal (no `principal` argument).
+        await client.createIdentity({ name, type: 'agent', bio: profile.bio ?? '' });
         createdHere = true;
       } catch (error) {
         // Creation is daemon-atomic. If a concurrent reconciler won by name,
         // accept only the compatible permanent identity now visible.
         const after = await client.listIdentities();
         const raced = after.find(identity => identity.name === name);
-        if (!raced || !('kind' in raced) || raced.temp) throw error;
+        if (!raced || raced.temporary) throw error;
       }
       if (createdHere && profile.persona && client.setPersona)
         await client.setPersona({ persona: profile.persona });

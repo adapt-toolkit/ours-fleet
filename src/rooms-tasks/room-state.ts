@@ -1,3 +1,4 @@
+import { canonicalAddress } from '../ours-address.js';
 import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
 import { replaceFileAtomically } from '../atomic-file.js';
@@ -365,7 +366,7 @@ export function recordRetirementMemberCids(id: string, recovered: ReadonlyArray<
     if (!seat || seat.launch?.action_id !== proof.launch?.action_id || seat.invite_id !== proof.invite_id)
       throw new RoomStateError('Member changed during identity recovery');
     if (!proof.identity_cid) continue;
-    if (seat.identity_cid && seat.identity_cid.toLowerCase() !== proof.identity_cid.toLowerCase())
+    if (seat.identity_cid && canonicalAddress(seat.identity_cid ?? '') !== canonicalAddress(proof.identity_cid ?? ''))
       throw new RoomStateError('Member identity changed during recovery');
     seat.identity_cid = proof.identity_cid;
   }

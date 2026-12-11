@@ -1,3 +1,4 @@
+import { canonicalAddress } from '../ours-address.js';
 /**
  * Progress entries and To review revisions of every task as one newest-first notification list,
  * with the canonical read state of each task record. Nothing is copied: the task records stay the
@@ -54,7 +55,7 @@ function reviewExcerpt(task: TaskRecord): string {
 }
 const time = (at: string) => { const value = Date.parse(at); return Number.isFinite(value) ? value : 0; };
 const agentAuthor = (author: TaskContributionAuthor) => author.kind === 'agent'
-  ? { author: { role: author.role, ...(author.identity_cid ? { identity_cid: author.identity_cid.toUpperCase() } : {}) } } : {};
+  ? { author: { role: author.role, ...(author.identity_cid ? { identity_cid: canonicalAddress(author.identity_cid) } : {}) } } : {};
 
 function project(task: TaskRecord, stamp: string): Projected {
   const base = {

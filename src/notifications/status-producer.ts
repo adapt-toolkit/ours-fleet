@@ -30,7 +30,7 @@ export function statusRequest(status: StatusRecord, event: StatusNotificationEve
   if (event.op === 'resolve') return { path: '/api/v1/resolve', body: { eventId: event.eventId } };
   return { path: '/api/v1/send', body: {
     eventId: event.eventId, ...statusPush(status),
-    target: { kind: 'status', authorCid: status.author.identity_cid, statusId: status.status_id },
+    target: { kind: 'status', author: status.author.identity_cid, statusId: status.status_id },
     ...(status.task_id ? { taskId: status.task_id } : {}), delivery: event.delivery,
   } };
 }

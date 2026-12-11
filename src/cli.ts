@@ -1,10 +1,10 @@
 #!/usr/bin/env node
+import { OURS_ADDRESS } from './ours-address.js';
 import './runtime-security.js';
-import { beginWorkspaceReplacement, abandonWorkspaceReplacement, discardRetiredWorkspaceReplacement, clearWorkspaceReplacement, confirmWorkspaceReplacement, finishWorkspaceReplacement, readWorkspaceBinding, readWorkspaceReplacement, requiresWorkspaceReplacement, refreshWorkspaceReplacement } from './workspace-replacement.js';
 import { completeTunnelSetup } from './tunnel-setup-completion.js';
 import { readTunnelSetupFile, readTunnelSetupStdin, readTunnelSetupArgument, redeemTunnelSetup, inspectTunnelSetup, verifyTunnelSetupTarget } from './tunnel-setup-input.js';
 import { ensureMinimalSetup } from './minimal-setup.js';
-import { confirmWorkspaceTarget, checkWorkspaceConnector } from './workspace-enrollment.js';
+import { configureWorkspacePort, checkWorkspaceConnector, readWorkspaceBinding } from './workspace-enrollment.js';
 import { clearPendingTunnelSetup, readPendingTunnelSetup, requiredPortAfterExpiry, savePendingTunnelSetup, setupTunnelPreflight, type PendingTunnelSetup } from './setup-tunnel-preflight.js';
 import { availableWebPort } from './web/available-port.js';
 import QRCode from 'qrcode';
@@ -214,7 +214,6 @@ function acpStateDir(name: string): string | undefined {
   return undefined;
 }
 
-const CONTACT_CID_RE = /^[A-Fa-f0-9]{64}$/;
 const OWNER_REQUEST_ID_RE = /^[a-f0-9]{64}$/;
 const MAX_INVITE_BYTES = 48 * 1024;
 const MAX_OWNER_UPDATE_BYTES = 1_024;
@@ -243,7 +242,7 @@ async function manageOwnerChannel(
 }
 
 function assertContactCid(cid: string): void {
-  if (!CONTACT_CID_RE.test(cid)) throw new Error('contact CID must be exactly 64 hexadecimal characters');
+  if (!OURS_ADDRESS.test(cid)) throw new Error('contact must be an identity address of the form name@principalCid');
 }
 
 function renderSessionEvent(event: SessionEvent): void {
@@ -903,9 +902,9 @@ cOpt(ownerContactCommand.command('list <Role>')
       const result = await manageOwnerChannel(role, opts.configuration, { action: 'contact_list' });
       if (result.action !== 'contact_list') throw new Error('unexpected owner-channel response');
       if (!result.contacts.length) { console.log('(no contacts)'); return; }
-      console.log('CID\tNAME\tSTATUS\tKIND\tHUMAN');
+      console.log('ADDRESS\tNAME\tSTATUS\tKIND');
       for (const contact of result.contacts) console.log([
-        contact.cid, contact.name, contact.status, contact.kind ?? '', contact.human?.name ?? '',
+        contact.cid, contact.name, contact.status, contact.kind ?? '',
       ].join('\t'));
     } catch (e) { die(e); }
   });
@@ -1510,68 +1509,42 @@ webCommand.command('uninstall').description('stop and uninstall the owner web se
     catch (e) { die(e); }
   });
 
-async function workspaceEnrollmentCommand(opts: { file?: string; configuration?: string; preserveProfile?: boolean; migrateAppOrigin?: boolean; check?: boolean; resume?: boolean; stdin?: boolean; replaceRegistration?: boolean; abandonReplacement?:boolean;discardRetiredReplacement?:boolean }, setupTunnel = false, argument?: string): Promise<void> { try {
-    if(opts.discardRetiredReplacement){
-      if(!setupTunnel || argument!==undefined || opts.file || opts.stdin || opts.check || opts.resume || opts.migrateAppOrigin || opts.replaceRegistration || opts.configuration || opts.abandonReplacement)throw Error('--discard-retired-replacement takes no payload or other setup options');
-      discardRetiredWorkspaceReplacement();process.stdout.write('Retired replacement recovery discarded. This host has no working registration: the old service was stopped and linked devices revoked. After removing the failed successor in the App, use a fresh command to complete a new registration. Installation data and the old local binding are preserved.\n');return;
-    }
-    if(opts.abandonReplacement){
-      if(!setupTunnel || argument!==undefined || opts.file || opts.stdin || opts.check || opts.resume || opts.migrateAppOrigin || opts.replaceRegistration || opts.configuration)throw Error('--abandon-replacement takes no payload or other setup options');
-      await abandonWorkspaceReplacement();process.stdout.write('Unsent or rejected replacement abandoned; existing local setup preserved. Obtain a fresh App command for another setup.\n');return;
-    }
+async function workspaceEnrollmentCommand(opts: { file?: string; configuration?: string; preserveProfile?: boolean; migrateAppOrigin?: boolean; check?: boolean; resume?: boolean; stdin?: boolean; replaceRegistration?: boolean }, setupTunnel = false, argument?: string): Promise<void> { try {
     if (setupTunnel && opts.check && opts.resume) throw Error('Use either --check or --resume');
     if (setupTunnel && (opts.check || opts.resume) && (argument !== undefined || opts.file || opts.stdin || opts.migrateAppOrigin || opts.replaceRegistration)) throw Error('--check and --resume take no payload or migration flag');
     if (setupTunnel && opts.check) { await setupTunnelPreflight(); await checkWorkspaceConfiguration(opts.configuration ?? defaultConfigPath()); process.stdout.write('Tunnel setup prerequisites are available.\n'); return; }
     let pending: PendingTunnelSetup;
     if (setupTunnel && opts.resume) {
-      const replacement=readWorkspaceReplacement();
-      if(replacement){
-        if(opts.configuration && resolvePath(opts.configuration)!==replacement.configuration)throw Error('Resume replacement with its original configuration');
-        await setupTunnelPreflight();
-        const result=await finishWorkspaceReplacement(replacement);
-        pending={appOrigin:replacement.payload.appOrigin,origin:result.origin,hostWorkspaceId:result.hostWorkspaceId,rootCid:result.rootCid,challenge:replacement.payload.challenge,configuration:replacement.configuration};
-        savePendingTunnelSetup(pending);clearWorkspaceReplacement();
-      }else{
-        pending=readPendingTunnelSetup();
-        if (opts.configuration && resolvePath(opts.configuration)!==pending.configuration) throw Error(`This setup started with configuration ${pending.configuration}; resume it without --configuration`);
-        await setupTunnelPreflight();
-      }
+      pending=readPendingTunnelSetup();
+      if (opts.configuration && resolvePath(opts.configuration)!==pending.configuration) throw Error(`This setup started with configuration ${pending.configuration}; resume it without --configuration`);
+      await setupTunnelPreflight();
     }
     else {
       if (argument === undefined && !opts.file && !opts.stdin) throw Error('setup-tunnel requires an App grant argument, --file <path>, or --stdin (or --resume to finish an interrupted setup)');
       if (Number(argument !== undefined) + Number(!!opts.file) + Number(!!opts.stdin) > 1) throw Error('Use one payload argument, --file, or --stdin');
       if (opts.stdin && process.stdin.isTTY) throw Error('--stdin requires a pipe; use an owned private --file instead');
       const input=setupTunnel ? (argument !== undefined ? readTunnelSetupArgument(argument) : opts.stdin ? await readTunnelSetupStdin() : readTunnelSetupFile(opts.file!)) : undefined;
-      const previous=setupTunnel ? readWorkspaceBinding() : undefined;
-      const replacement=setupTunnel ? readWorkspaceReplacement() : undefined;
-      if(replacement && !opts.replaceRegistration)throw Error('An unfinished replacement exists. Run setup-tunnel --resume, use a fresh command for the same target with --replace-registration, or --abandon-replacement when retirement was never sent or definitively rejected. If retirement and cleanup completed but the successor cannot be recovered, remove the successor in the App and use --discard-retired-replacement');
-      if(replacement && resolvePath(opts.configuration ?? defaultConfigPath())!==replacement.configuration)throw Error('Replacement requires its original configuration');
-      const target=previous && !replacement ? await inspectTunnelSetup(input!) : undefined;
-      const different=previous && !replacement && (!target || requiresWorkspaceReplacement(previous,target,opts.migrateAppOrigin));
-      if(different && !(await confirmWorkspaceReplacement(previous!,opts.replaceRegistration))){if(!process.stdin.isTTY)throw Error('Replacement confirmation required; existing setup and grant preserved');return;}
+      const previous=readWorkspaceBinding();
+      // A host moves to another workspace only after that workspace was removed in the App and added
+      // again (D-4); the account, not this host, retires the old registration.
+      const target=setupTunnel && previous ? await inspectTunnelSetup(input!) : undefined;
+      if(previous && target && target.workspaceId!==previous.workspaceId && !opts.replaceRegistration)
+        throw Error('This host is bound to another workspace. If that workspace was removed in the App, run setup again with --replace-registration; existing setup and grant preserved');
       if (setupTunnel) { await setupTunnelPreflight(); await checkWorkspaceConfiguration(opts.configuration ?? defaultConfigPath()); }
-      let payload=setupTunnel ? await redeemTunnelSetup(input!) : readWorkspacePayload(opts.file!);
+      const payload=setupTunnel ? await redeemTunnelSetup(input!) : readWorkspacePayload(opts.file!);
       verifyTunnelSetupTarget(target,payload);
-      const replace=previous && !replacement && requiresWorkspaceReplacement(previous,{workspaceId:payload.challenge.workspaceId,serverCid:payload.serverCid,appOrigin:payload.appOrigin},opts.migrateAppOrigin);
-      if(replacement){refreshWorkspaceReplacement(replacement,payload,opts.configuration ?? defaultConfigPath());payload=replacement.payload;}
+      const replacingWorkspace=previous && opts.replaceRegistration && previous.workspaceId!==payload.challenge.workspaceId ? previous.workspaceId : undefined;
       checkWorkspaceConnector(payload);
       if (setupTunnel) await ensureMinimalSetup(opts.configuration ?? defaultConfigPath());
-      let result: {origin:string;hostWorkspaceId:string;rootCid:string};
-      if(replacement){
-        result=await finishWorkspaceReplacement(replacement);
-      }else if(replace){
-        const record=await beginWorkspaceReplacement(previous!,payload,opts.configuration ?? defaultConfigPath());
-        result=await finishWorkspaceReplacement(record);
-      }else result=await enrollWorkspace(payload,opts.configuration,{migrateAppOrigin:opts.migrateAppOrigin,preserveProfile:setupTunnel || opts.preserveProfile});
-      pending={appOrigin:payload.appOrigin,origin:result.origin,hostWorkspaceId:result.hostWorkspaceId,rootCid:result.rootCid,challenge:payload.challenge,configuration:resolvePath(opts.configuration ?? defaultConfigPath())};
-      // Keep both the replacement capability and the proof until the next recovery record is durable.
-      if (setupTunnel) { savePendingTunnelSetup(pending);clearWorkspaceReplacement(); }
+      const result=await enrollWorkspace(payload,opts.configuration,{migrateAppOrigin:opts.migrateAppOrigin,preserveProfile:setupTunnel || opts.preserveProfile,replacingWorkspace});
+      pending={appOrigin:payload.appOrigin,origin:result.origin,hostWorkspaceId:result.hostWorkspaceId,challenge:payload.challenge,configuration:resolvePath(opts.configuration ?? defaultConfigPath())};
+      if (setupTunnel) savePendingTunnelSetup(pending);
     }
     try {
       await finishWorkspaceService(pending,opts.resume ? pending.configuration : opts.configuration,setupTunnel);
     } catch (error) {
       if (!setupTunnel) throw error;
-      throw Error(`${error instanceof Error ? error.message : String(error)}\nThis host is already bound to the workspace; do not request a new command. Fix the problem above, then run: ours-fleet setup-tunnel --resume`);
+      throw Error(`${error instanceof Error ? error.message : String(error)}\nFix the problem above, then run ours-fleet setup-tunnel --resume while the setup challenge is valid.`);
     }
     if (setupTunnel) {
       await completeTunnelSetup({link:()=>requestWebControl('link-device'),qr:code=>QRCode.toString(code,{type:'terminal',small:true}),write:text=>new Promise<void>((resolve,reject)=>{
@@ -1580,14 +1553,14 @@ async function workspaceEnrollmentCommand(opts: { file?: string; configuration?:
       }),clear:clearPendingTunnelSetup});
     } else {
       const link=await requestWebControl('link-device');const code=Buffer.from(JSON.stringify(link)).toString('base64url');
-      process.stdout.write('Root proof submitted; account setup is ready only after tunnel health and binding verification.\nPrivate single-use device code:\n');
+      process.stdout.write('Workspace bound; account setup is ready only after tunnel health verification.\nPrivate single-use device code:\n');
       process.stdout.write(await QRCode.toString(code,{type:'terminal',small:true}));process.stdout.write('\n'+code+'\n');
       clearPendingTunnelSetup();
     }
 
   }catch(error){die(error);} }
 
-/** Everything after the root proof: supervised web service, its bound port, and the tunnel target. Safe to repeat. */
+/** Everything after enrollment: supervised web service, its bound port, and the tunnel target that binds the workspace. Safe to repeat. */
 async function finishWorkspaceService(pending: PendingTunnelSetup, configuration: string | undefined, record: boolean): Promise<void> {
     if(!existsSync(new WebAccessStore().path))configureWebAccess({pairing:true});
     // Once the challenge has expired the account can no longer retarget the tunnel. Decide before touching a running service.
@@ -1612,31 +1585,30 @@ async function finishWorkspaceService(pending: PendingTunnelSetup, configuration
       await manager.retainBoundPort(binPath,bound.port,configuration,{bind:'127.0.0.1',publicOrigin:pending.origin});
       await waitForControl();
     }
-    if(requiredPort===undefined){
+    if(requiredPort===undefined && pending.confirmedPort!==bound.port){
       // Record the request first: if its answer is lost, a later resume must not assume the default target.
       if(record){pending={...pending,confirmedPort:undefined,requestedPorts:[...(pending.requestedPorts ?? []),bound.port]};savePendingTunnelSetup(pending);}
-      await confirmWorkspaceTarget(pending,pending.hostWorkspaceId,pending.rootCid,bound.port,error=>{process.stderr.write(`The enrollment contact could not be removed from Messenger (${error instanceof Error ? error.message : String(error)}); it can be removed there by hand.\n`);});
+      // The single-use challenge binds the workspace here; it is consumed only once the target is configured.
+      await configureWorkspacePort(pending,pending.hostWorkspaceId,bound.port);
       if(record) savePendingTunnelSetup({...pending,confirmedPort:bound.port});
-    } else if(bound.port!==requiredPort)throw Error(`The setup window has expired and the tunnel points at port ${requiredPort}, but this host could only bind port ${bound.port}. Free port ${requiredPort} on this host`);
+    } else if(requiredPort!==undefined && bound.port!==requiredPort)throw Error(`The setup window has expired and the tunnel points at port ${requiredPort}, but this host could only bind port ${bound.port}. Free port ${requiredPort} on this host`);
     rmSync(joinPath(stateRoot(),'web','port-selection.json'),{force:true});
 }
 
 cOpt(program.command('workspace-enroll').description('enroll this host using a private account setup file'))
   .requiredOption('--file <path>', 'owned private payload file')
   .option('--preserve-profile', 'retain the existing human profile without creating or rewriting it')
-  .option('--migrate-app-origin', 'explicitly migrate the same workspace to its new account origin after verified signed proof')
+  .option('--migrate-app-origin', 'explicitly migrate the same workspace to its new account origin')
   .action(async opts => workspaceEnrollmentCommand(opts));
 
 cOpt(program.command('setup-tunnel').argument('[payload]', 'minimal one-use v2 App grant (appears in shell history and process listings)')
   .configureOutput({outputError: (_message, write) => write('Invalid setup-tunnel command; run ours-fleet setup-tunnel --help.\n')}).description('connect an installed host using scoped expiring App credentials; preserves identities and agent configuration'))
-  .option('--file <path>', 'owned private App grant or legacy payload file (chmod 600)')
+  .option('--file <path>', 'owned regular App grant or setup payload file')
   .option('--stdin', 'read the private App grant or legacy payload from a pipe')
   .option('--check', 'only verify host prerequisites; changes nothing and needs no payload')
-  .option('--resume', 'finish an interrupted replacement or setup; needs no new payload')
-  .option('--discard-retired-replacement', 'forget a failed successor after retirement and local cleanup; remove it in the App first')
-  .option('--abandon-replacement', 'discard an unsent or definitively rejected replacement after checking its private receipt')
-  .option('--replace-registration', 'confirm retirement of the existing account registration when the new one differs')
-  .option('--migrate-app-origin', 'explicitly migrate the same workspace to its new account origin after verified signed proof')
+  .option('--resume', 'finish an interrupted setup; needs no new payload')
+  .option('--replace-registration', 'bind this host to a new workspace after its previous workspace was removed in the App')
+  .option('--migrate-app-origin', 'explicitly migrate the same workspace to its new account origin')
   .action(async (payload, opts) => workspaceEnrollmentCommand(opts, true, payload));
 
 program.command('link-device').description('create a single-use workspace device connection code (expires in five minutes)')

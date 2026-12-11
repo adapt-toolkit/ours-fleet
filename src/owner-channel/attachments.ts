@@ -6,11 +6,16 @@ import { chmod, link, lstat, mkdir, open, readdir, rm, type FileHandle } from 'n
 import { basename, join } from 'node:path';
 
 import { replaceFileAtomically } from '../atomic-file.js';
-import type { OwnerAttachmentConfig } from '../config.js';
+import { OURS_ADDRESS, type OwnerAttachmentConfig } from '../config.js';
 import type { OursIncomingFile, OursRetrievedFiles } from './ours-client.js';
 
 const WIRE = /^[A-Fa-f0-9]{64}$/;
-const CID = /^[A-Fa-f0-9]{64}$/;
+/** Authenticated sender/owner key: an Ours address `name@<principal CID>`. */
+const CID = OURS_ADDRESS;
+/** The authenticated sender of a typed file row: `name@<principal CID>`. */
+function senderAddress(from: Record<string, unknown> | undefined): string {
+  return typeof from?.address === 'string' ? from.address : '';
+}
 const MAX_PENDING_REQUESTS = 32;
 
 export interface AttachmentReplyRef { wire_id: string; sentence?: number }
@@ -74,7 +79,7 @@ export function parseIncomingAttachments(raw: OursIncomingFile[] | undefined): I
     const from = file.from as Record<string, unknown> | undefined;
     const reply = file.reply_to as Record<string, unknown> | null | undefined;
     const wireId = String(file.wire_id ?? '');
-    const senderId = String(from?.id ?? '');
+    const senderId = senderAddress(from);
     const size = Number(file.size);
     const fileId = Number(file.file_id);
     if (!WIRE.test(wireId) || !CID.test(senderId) || !Number.isSafeInteger(size) || size < 0
@@ -111,7 +116,7 @@ export function parseRetrievedAttachments(
     const sha256 = String(file.sha256 ?? '');
     const mime = String(file.mime ?? '').toLowerCase();
     const kind = file.kind === 'voice_message' ? 'voice_message' : 'file';
-    if (!listed || String(from?.id ?? '') !== listed.senderId
+    if (!listed || senderAddress(from) !== listed.senderId
         || !Number.isSafeInteger(size) || size !== listed.size || mime !== listed.mime
         || kind !== listed.kind || !/^[a-f0-9]{64}$/.test(sha256)
         || typeof file.path !== 'string' || !file.path)

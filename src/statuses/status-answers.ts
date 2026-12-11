@@ -1,3 +1,4 @@
+import { canonicalAddress } from '../ours-address.js';
 /**
  * Answering a Fleet agent's question and delivering the answer to that agent.
  *
@@ -75,7 +76,7 @@ export class StatusAnswerService {
     catch (error) { return setAnswerDelivery(status.status_id, answer.submission_id, { state: 'not_delivered', command_id: commandId, at: at(), reason: reasonOf(error) }); }
     // Routing uses the durable identity: a role ID reused by a different identity never receives the answer.
     if (!cid) return setAnswerDelivery(status.status_id, answer.submission_id, { state: 'not_delivered', command_id: commandId, at: at(), reason: 'agent removed' });
-    if (cid.toUpperCase() !== status.author.identity_cid)
+    if (canonicalAddress(cid) !== status.author.identity_cid)
       return setAnswerDelivery(status.status_id, answer.submission_id, { state: 'not_delivered', command_id: commandId, at: at(), reason: 'agent identity changed' });
     try {
       const receipt = await this.port.submit(status.author.role, { commandId, text: answerPrompt(status, answer), actor, identityCid: status.author.identity_cid });

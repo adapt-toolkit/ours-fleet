@@ -1,3 +1,4 @@
+import { canonicalAddress, OURS_ADDRESS, principalCidOf } from '../ours-address.js';
 import { socketPath } from '../socket-path.js';
 import { createHash } from 'node:crypto';
 import { existsSync, readFileSync } from 'node:fs';
@@ -18,7 +19,7 @@ export interface SupervisorToolRequest {
 /** CLI and REST use the same fixed-identity MCP server as the agent harness. */
 export class SupervisorOursTools {
   private async withClient<T>(role: string, work: (client: Client, identity: {
-    name: string; cid: string; generation: number;
+    name: string; address: string; principalCid: string; generation: number;
   }, verify: () => Promise<void>) => Promise<T>): Promise<T> {
     if (!ROLE_NAME_RE.test(role)) throw new FleetError('invalid_request', 'invalid agent name');
     const findCandidates = () => [false, true].map(temporary => ({ temporary, dir: agentDir(role, temporary) }))
@@ -45,7 +46,7 @@ export class SupervisorOursTools {
     if (legacy && descriptor.socket !== legacySocket && descriptor.socket !== socketPath(legacySocket))
       throw new FleetError('capability_unavailable', 'legacy supervisor socket does not match the selected agent');
     if ((!legacy && (descriptor.role !== role || descriptor.identity !== identityName))
-        || !/^[a-f0-9]{64}$/i.test(identity.cid ?? '') || !Number.isSafeInteger(descriptor.generation) || descriptor.generation < 1)
+        || !OURS_ADDRESS.test(identity.cid ?? '') || !Number.isSafeInteger(descriptor.generation) || descriptor.generation < 1)
       throw new FleetError('capability_unavailable', 'supervisor identity metadata is unavailable or mismatched');
     const verifySelection = () => {
       try {
@@ -80,7 +81,7 @@ export class SupervisorOursTools {
         verifySelection();
       };
       await verify();
-      return await work(client, { name: identity.name, cid: identity.cid, generation: identity.generation }, verify);
+      return await work(client, { name: identity.name, address: canonicalAddress(identity.cid), principalCid: principalCidOf(identity.cid), generation: identity.generation }, verify);
     } catch (error) {
       if (error instanceof FleetError) throw error;
       // Do not leak arguments, invites, capabilities, or raw transport errors.

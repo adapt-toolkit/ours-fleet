@@ -1,3 +1,4 @@
+import { canonicalAddress } from '../ours-address.js';
 import { randomUUID } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
 import { extname, join } from 'node:path';
@@ -39,6 +40,7 @@ export type OursJsonValue = null | boolean | number | string | OursJsonValue[]
   | { [key: string]: OursJsonValue };
 export interface OursCommandContext {
   readonly sender_cid: string;
+  readonly sender_identity: string;
   readonly sender_name: string;
   readonly request_wire_id: string;
 }
@@ -239,8 +241,7 @@ export class OursSdkClient implements OursOps {
     // from an identity, it waits for the bounded handoff window and then fails.
     this.boundCid = undefined;
     const result = await this.ops().chooseIdentity({ name, force: false });
-    if (typeof result.cid === 'string' && /^[a-f0-9]{64}$/i.test(result.cid))
-      this.boundCid = result.cid.toLowerCase();
+    this.boundCid = canonicalAddress(`${result.name}@${result.principalCid}`);
   }
 
   boundIdentityCid(): string | undefined { return this.boundCid; }
@@ -308,13 +309,8 @@ export class OursSdkClient implements OursOps {
       contact: a.contact, text: a.text,
       ...(a.replyToWireId ? { reply_to_wire_id: a.replyToWireId } : {}),
     });
-    // Legacy parity: only `refused` was a tool error. `migrating`,
-    // `deferred` and `e2e` are accepted-and-queued outcomes that it reported as
-    // success, so they must not become failures here.
     if (verdict.kind === 'refused')
-      throw new OursSendRefusedError(
-        'the daemon refused the message: the contact\'s end-to-end session must be '
-        + 're-established after an upgrade; it was not sent and not downgraded');
+      throw new OursSendRefusedError('the daemon refused the message because the peer encryption bundle is unavailable');
   }
 
   async sendFile(
@@ -331,13 +327,8 @@ export class OursSdkClient implements OursOps {
       contact: a.contact, upload_id: staged.upload_id, filename: a.filename,
       ...(a.replyToWireId ? { reply_to_wire_id: a.replyToWireId } : {}),
     });
-    // Legacy parity treated `migrating` as an error for
-    // files and as success for messages: files are not auto-queued behind a
-    // migration, so "queued" would be a false delivery claim.
-    if (verdict.kind === 'refused' || verdict.kind === 'migrating')
-      throw new OursSendRefusedError(
-        `the daemon did not send the file (${verdict.kind}): the contact's end-to-end `
-        + 'session must be re-established after an upgrade; files are not queued');
+    if (verdict.kind === 'refused')
+      throw new OursSendRefusedError('the daemon refused the file because the peer encryption bundle is unavailable');
   }
 
   async close(options: { releaseLease?: boolean } = {}): Promise<void> {

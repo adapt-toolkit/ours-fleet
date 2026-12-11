@@ -136,8 +136,7 @@ export class RoomLayoutService {
   private owner(): import('./layout.js').LayoutOwner | undefined {
     const rooms = loadRoomsConfig(this.configPath);
     if (rooms.defaults?.attach_owner === false) return undefined;
-    if (!rooms._invite) throw Error('room owner invite required; configure rooms.owner or explicitly set rooms.defaults.attach_owner: false');
-    return { cid: rooms.owner.expected_cid, role: rooms.owner.role ?? 'Owner', invite: rooms._invite.value };
+    return { cid: rooms.owner.expected_cid, role: rooms.owner.role ?? 'Owner', invite: rooms._invite?.value };
   }
   private engine(id: string, cleanup = false): RoomLayout {
     const path = layoutRunPath(id); if (existsSync(path)) assertLayoutFile(path);

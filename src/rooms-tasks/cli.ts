@@ -1,3 +1,4 @@
+import { canonicalAddress, OURS_ADDRESS } from '../ours-address.js';
 import type { Command } from 'commander';
 import { readFileSync } from 'node:fs';
 import { createHash } from 'node:crypto';
@@ -187,7 +188,7 @@ function cliContributionAuthor(taskId: string): TaskContributionAuthor {
 function bridgeIdentityCid(stateDir: string): string | undefined {
   try {
     const cid = (JSON.parse(readFileSync(join(stateDir, '.ours-bridge', 'descriptor.json'), 'utf8')) as { cid?: unknown }).cid;
-    return typeof cid === 'string' && /^[A-Fa-f0-9]{64}$/.test(cid) ? cid : undefined;
+    return typeof cid === 'string' && OURS_ADDRESS.test(cid) ? cid : undefined;
   } catch { return undefined; }
 }
 

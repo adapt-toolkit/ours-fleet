@@ -70,7 +70,7 @@ describe('tunnel setup preflight', () => {
 
 describe('unfinished tunnel setup record', () => {
   const pending: PendingTunnelSetup = {
-    appOrigin: 'https://app.ours-tunnel.com', origin: 'https://alex-home.ours-tunnel.com', hostWorkspaceId: 'h'.repeat(43), rootCid: 'A'.repeat(64),
+    appOrigin: 'https://app.ours-tunnel.com', origin: 'https://alex-home.ours-tunnel.com', hostWorkspaceId: 'h'.repeat(43),
     challenge: { nonce: 'n'.repeat(43), workspaceId: 'w'.repeat(43), accountId: 'a'.repeat(43), expiresAt: 1_800_000_000_000 },
     configuration: '/home/alex/fleet.yaml',
   };
@@ -95,7 +95,7 @@ describe('unfinished tunnel setup record', () => {
     savePendingTunnelSetup(pending);
     const path = join(stateRoot(), 'workspace', 'pending-setup.json');
     expect(statSync(path).mode & 0o777).toBe(0o600);
-    expect(Object.keys(JSON.parse(readFileSync(path, 'utf8'))).sort()).toEqual(['appOrigin', 'challenge', 'configuration', 'hostWorkspaceId', 'origin', 'rootCid']);
+    expect(Object.keys(JSON.parse(readFileSync(path, 'utf8'))).sort()).toEqual(['appOrigin', 'challenge', 'configuration', 'hostWorkspaceId', 'origin']);
     expect(readPendingTunnelSetup()).toEqual(pending);
     for (const mode of [0o644, 0o664]) { chmodSync(path, mode); expect(readPendingTunnelSetup()).toEqual(pending); } // M1
     writeFileSync(path, '{}\n', { mode: 0o600 }); chmodSync(path, 0o600);
@@ -106,5 +106,5 @@ describe('unfinished tunnel setup record', () => {
 });
 
 it('resumes confirmed nondefault target after code issuance failure and expiry',()=>{
-  expect(requiredPortAfterExpiry({appOrigin:'https://app.ours.network',origin:'https://host.ours-tunnel.com',hostWorkspaceId:'host',rootCid:'A'.repeat(64),configuration:'/private/fleet.yaml',challenge:{nonce:'n'.repeat(43),workspaceId:'w'.repeat(43),accountId:'a'.repeat(43),expiresAt:0},requestedPorts:[49272],confirmedPort:49272})).toBe(49272);
+  expect(requiredPortAfterExpiry({appOrigin:'https://app.ours.network',origin:'https://host.ours-tunnel.com',hostWorkspaceId:'host',configuration:'/private/fleet.yaml',challenge:{nonce:'n'.repeat(43),workspaceId:'w'.repeat(43),accountId:'a'.repeat(43),expiresAt:0},requestedPorts:[49272],confirmedPort:49272})).toBe(49272);
 });

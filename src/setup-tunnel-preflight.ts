@@ -10,8 +10,8 @@ import type { WorkspacePayload } from './workspace-enrollment.js';
 const UNCHANGED = 'Nothing was changed and this host was not bound.';
 
 /**
- * Check what the steps after the one-time root proof depend on, before that
- * proof is sent: a failure afterwards cannot be retried with a fresh command.
+ * Check what the steps after the one-time setup grant depend on, before it is
+ * redeemed: a failure afterwards cannot be retried with a fresh command.
  */
 export async function setupTunnelPreflight(
   { exec = realExec, platform = process.platform, node = process.versions.node }: { exec?: Exec; platform?: NodeJS.Platform; node?: string } = {},
@@ -35,9 +35,9 @@ export async function setupTunnelPreflight(
     throw Error(`This cloudflared is too old for tunnel setup (no --token-file support). Update cloudflared, then run a fresh tunnel setup command. ${UNCHANGED}`);
 }
 
-/** What the steps after the proof need, kept so they can be finished without a new command. */
+/** What the steps after enrollment need, kept so they can be finished without a new command. */
 export interface PendingTunnelSetup {
-  appOrigin: string; origin: string; hostWorkspaceId: string; rootCid: string;
+  appOrigin: string; origin: string; hostWorkspaceId: string;
   challenge: WorkspacePayload['challenge'];
   /** Fleet configuration the setup started with; a resume must use the same one. */
   configuration: string;
@@ -59,7 +59,7 @@ export function readPendingTunnelSetup(): PendingTunnelSetup {
   if (!stat.isFile() || stat.isSymbolicLink() || stat.uid !== process.getuid?.()) throw Error('Unfinished tunnel setup record must be an owned regular file');
   const pending = JSON.parse(readFileSync(path, 'utf8')) as PendingTunnelSetup;
   if (typeof pending?.appOrigin !== 'string' || typeof pending.origin !== 'string' || typeof pending.hostWorkspaceId !== 'string'
-    || typeof pending.rootCid !== 'string' || !pending.challenge || !Number.isSafeInteger(pending.challenge.expiresAt) || typeof pending.configuration !== 'string'
+    || !pending.challenge || !Number.isSafeInteger(pending.challenge.expiresAt) || typeof pending.configuration !== 'string'
     || (pending.requestedPorts !== undefined && (!Array.isArray(pending.requestedPorts) || !pending.requestedPorts.every(Number.isInteger)))) throw Error('Unfinished tunnel setup record is invalid');
   if (pending.confirmedPort !== undefined && (!Number.isInteger(pending.confirmedPort) || pending.confirmedPort < 1024 || pending.confirmedPort > 65535)) throw Error('Unfinished tunnel setup record is invalid');
   return pending;

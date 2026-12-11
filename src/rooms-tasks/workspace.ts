@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import { chmodSync, closeSync, constants, fchmodSync, fstatSync, lstatSync, mkdirSync, openSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync, type Stats } from 'node:fs';
+import { closeSync, constants, fstatSync, lstatSync, mkdirSync, openSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync, type Stats } from 'node:fs';
 import { dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { stateRoot } from '../paths.js';
 
@@ -61,50 +61,30 @@ function staging(w: OwnedWorkspace, phase: string): string {
   return join(dirname(w.path), `.${w.id}.${w.token}.${phase}`);
 }
 
-/** Recover only owner access on a pinned, real entry. Never chmod a symlink
- * target or a hardlinked file through an alias outside the deletion tree.
- * Linux O_PATH can pin an entry even when a same-owner fixture removed every
- * permission; /proc/self/fd then addresses that inode rather than its old name.
- */
-function withOwnerPermissions<T>(path: string, before: Stats, bits: number, work: (accessPath: string) => T, rollback = false): T {
-  if (before.isSymbolicLink() || (!before.isDirectory() && !before.isFile())) fail(`unsafe permission repair ${path}`);
-  const changed = (before.mode & bits) !== bits;
-  if (changed && before.isFile() && before.nlink !== 1) fail(`cannot restore owner access to hardlinked Git metadata ${path}`);
-  let descriptor: number, pathDescriptor = false;
-  try { descriptor = openSync(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK); }
-  catch (error) {
-    if (process.platform !== 'linux' || (error as NodeJS.ErrnoException).code !== 'EACCES') throw error;
-    // O_PATH is Linux-specific and is not exposed in Node's fs.constants.
-    descriptor = openSync(path, 0x200000 | constants.O_NOFOLLOW);
-    pathDescriptor = true;
-  }
-  const setMode = (mode: number) => pathDescriptor
-    ? chmodSync(`/proc/self/fd/${descriptor}`, mode)
-    : fchmodSync(descriptor, mode);
+/** Keep a real entry pinned while reading its marker or traversing its tree. */
+function withPinnedEntry<T>(path: string, before: Stats, work: (accessPath: string) => T): T {
+  if (!before.isDirectory() && !before.isFile()) fail(`unsafe workspace entry ${path}`);
+  const descriptor = openSync(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
   try {
     const pinned = fstatSync(descriptor);
     if (pinned.dev !== before.dev || pinned.ino !== before.ino || pinned.uid !== before.uid
         || pinned.nlink !== before.nlink)
-      fail(`entry changed before permission repair ${path}`);
-    if (changed) setMode((before.mode & 0o7777) | bits);
-    try {
-      const assertNamedEntry = () => {
-        const named = lstatSync(path);
-        if (named.dev !== before.dev || named.ino !== before.ino || named.uid !== before.uid
-            || named.isSymbolicLink() || named.isDirectory() !== before.isDirectory())
-          fail(`entry changed during permission repair ${path}`);
-      };
-      assertNamedEntry();
-      const result = work(process.platform === 'linux' ? `/proc/self/fd/${descriptor}` : path);
-      assertNamedEntry();
-      return result;
-    } catch (error) { if (rollback && changed) setMode(before.mode & 0o7777); throw error; }
+      fail(`workspace entry changed before access ${path}`);
+    const assertNamedEntry = () => {
+      const named = lstatSync(path);
+      if (named.dev !== before.dev || named.ino !== before.ino || named.uid !== before.uid
+          || named.isSymbolicLink() || named.isDirectory() !== before.isDirectory())
+        fail(`workspace entry changed during access ${path}`);
+    };
+    assertNamedEntry();
+    const result = work(process.platform === 'linux' ? `/proc/self/fd/${descriptor}` : path);
+    assertNamedEntry();
+    return result;
   } finally { closeSync(descriptor); }
 }
 
 /** Caller must first prove the exact workspace marker or retired archive
  * provenance, and hold its lifecycle lock with all managed writers retired.
- * Directories need owner rwx for recursive removal; ordinary files do not.
  */
 export function prepareOwnedDeletionTree(path: string): void {
   assertSafeAncestors(path);
@@ -115,7 +95,7 @@ export function prepareOwnedDeletionTree(path: string): void {
     const entry = lstatSync(dir);
     if (!entry.isDirectory() || entry.isSymbolicLink()) fail(`unsafe deletion directory ${dir}`);
     if (entry.dev !== device) fail(`foreign mounted directory ${dir}`);
-    withOwnerPermissions(dir, entry, 0o700, accessDir => {
+    withPinnedEntry(dir, entry, accessDir => {
       for (const child of readdirSync(accessDir, { withFileTypes: true })) {
         if (process.platform !== 'linux') {
           const named = lstatSync(dir);
@@ -134,9 +114,7 @@ function markedForDeletion(w: OwnedWorkspace): void {
   const before = lstatSync(w.path);
   if (process.geteuid?.() !== before.uid) fail(`workspace root is not owned by the current uid: ${w.path}`);
   if (before.dev !== lstatSync(dirname(w.path)).dev) fail(`foreign mounted directory ${w.path}`);
-  // The durable exact path plus current-UID real root permit temporary owner
-  // access to read the marker, but never substitute for the marker itself.
-  withOwnerPermissions(w.path, before, 0o700, () => marked(w.path, w), true);
+  withPinnedEntry(w.path, before, () => marked(w.path, w));
 }
 /** Atomic directory publication; retry uses the durable token, never adopts another folder. */
 export function ensureWorkspace(w: OwnedWorkspace): string {
@@ -184,7 +162,7 @@ export function auditWorkspaceGit(path: string, options: { forDeletion?: boolean
     if (!options.forDeletion) return readFileSync(file, 'utf8');
     const before = lstatSync(file);
     if (before.dev !== device) fail(`foreign mounted Git metadata ${file}`);
-    return withOwnerPermissions(file, before, 0o400, accessFile => readFileSync(accessFile, 'utf8'));
+    return withPinnedEntry(file, before, accessFile => readFileSync(accessFile, 'utf8'));
   };
   const visit = (dir: string, accessDir = dir, admin = false): void => {
     const before = lstatSync(accessDir);
@@ -224,7 +202,7 @@ export function auditWorkspaceGit(path: string, options: { forDeletion?: boolean
         }
       }
     };
-    if (options.forDeletion) withOwnerPermissions(accessDir, before, 0o700, inspect);
+    if (options.forDeletion) withPinnedEntry(accessDir, before, inspect);
     else inspect(accessDir);
   };
   visit(path);

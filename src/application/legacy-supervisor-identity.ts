@@ -1,3 +1,4 @@
+import { canonicalAddress, OURS_ADDRESS } from '../ours-address.js';
 import { createHash } from 'node:crypto';
 import { readFileSync, readdirSync } from 'node:fs';
 import { join } from 'node:path';
@@ -26,7 +27,7 @@ export function legacySupervisorIdentity(role: string, name: string, temporary: 
           || state.name !== name || state.lifetime !== (temporary ? 'temporary' : 'permanent')
           || state.generation !== generation || !['READY', 'SERVING'].includes(state.phase)
           || typeof state.daemon !== 'string' || !state.daemon || binderKey(state.daemon, name) !== entry.name
-          || !/^[a-f0-9]{64}$/i.test(state.cid ?? '')
+          || !OURS_ADDRESS.test(state.cid ?? '')
           || pin.daemon !== state.daemon || pin.name !== name || pin.cid !== state.cid)
         throw new Error('mismatched legacy ownership proof');
       matches.push({ name, cid: state.cid, generation, proof: createHash('sha256').update(JSON.stringify([

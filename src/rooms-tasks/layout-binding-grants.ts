@@ -1,3 +1,4 @@
+import { samePrincipal } from '../ours-address.js';
 import { randomBytes, randomUUID, createHash, timingSafeEqual } from 'node:crypto';
 import { existsSync, lstatSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { dirname, basename, join } from 'node:path';
@@ -89,9 +90,12 @@ export class LayoutBindingGrants {
           const room = await cowork.getRoom(request.roomId);
           if (!room || !['provisioning', 'active'].includes(room.state) || room.identity_cid !== request.roomCid)
             throw Error('known mutable Cowork room required');
-          // Never redeem a caller-supplied contact invitation. Cowork owns this receipt.
-          const invitation = await cowork.issueInvite(request.roomId, { mode: 'one_time', role: request.roomRole, min_accepts: 1 });
-          await this.supervisor.join(grant.instance, invitation.invite, request.roomCid);
+          if (samePrincipal(room.identity_cid, grant.instance.cid)) {
+            await cowork.admitLocal(request.roomId, { identity: grant.instance.cid, role: request.roomRole });
+          } else {
+            const invitation = await cowork.issueInvite(request.roomId, { mode: 'one_time', role: request.roomRole, min_accepts: 1 });
+            await this.supervisor.join(grant.instance, invitation.invite, request.roomCid);
+          }
         } else if (request.action === 'assign') {
           const a = request.assignment;
           if (!a?.room_id || !a.room_cid || !a.room_role) throw Error('assignment required');

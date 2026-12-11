@@ -147,7 +147,7 @@ export async function verifyCodexBinding(path: string, threadId: string, cid: st
       threadId, server: 'ours', tool: 'current_identity', arguments: {},
     }) as { isError?: boolean; content?: Array<{ type: string; text?: string }> };
     return !result.isError && !!result.content?.some(item => item.type === 'text'
-      && item.text?.startsWith(`Bound to "${name}" (${cid})`));
+      && item.text?.startsWith(`Bound to "${name}" (${cid}, type `));
   });
 }
 
@@ -175,10 +175,10 @@ async function queued(request: Request, threadId: string): Promise<Queued[]> {
   return result;
 }
 
-export async function cancelCodexWakes(path: string, threadId: string, grant: string, cid?:string): Promise<void> {
+export async function cancelCodexWakes(path: string, threadId: string, grant: string): Promise<void> {
   await withCodex(path, async request => {
     for (const item of await queued(request, threadId)) {
-      if (item.clientUserMessageId?.startsWith(`ours-fleet:${grant}:${threadId}:`) || (cid&&item.clientUserMessageId?.startsWith(`ours-fleet-human:${cid}:`)))
+      if (item.clientUserMessageId?.startsWith(`ours-fleet:${grant}:${threadId}:`))
         await request('thread/queue/delete', { threadId, queuedSubmissionId: item.id });
     }
   });

@@ -1127,10 +1127,10 @@ export async function buildWebServer(
     if(!control.agentContacts)throw new FleetError('capability_unavailable','Supervisor contacts API is unavailable');
     return control.agentContacts();
   });
-  app.get<{Params:{id:string};Querystring:{peer_cid:string;limit?:string;before_seq?:string}}>('/api/v1/roles/:id/messages',async request=>{
+  app.get<{Params:{id:string};Querystring:{peer_cid:string;peer_identity?:string;limit?:string;before_seq?:string}}>('/api/v1/roles/:id/messages',async request=>{
     auth.authenticate(request);const control=await services.session(request.params.id);
     if(!control.agentHistory)throw new FleetError('capability_unavailable','Supervisor history API is unavailable');
-    return control.agentHistory({peer_cid:request.query.peer_cid,...(request.query.limit!==undefined?{limit:Number(request.query.limit)}:{}),...(request.query.before_seq!==undefined?{before_seq:Number(request.query.before_seq)}:{})});
+    return control.agentHistory({peer_cid:request.query.peer_cid,...(request.query.peer_identity!==undefined?{peer_identity:request.query.peer_identity}:{}),...(request.query.limit!==undefined?{limit:Number(request.query.limit)}:{}),...(request.query.before_seq!==undefined?{before_seq:Number(request.query.before_seq)}:{})});
   });
 
   app.get<{ Params: { id: string } }>('/api/v1/roles/:id/ours/tools', async request => {

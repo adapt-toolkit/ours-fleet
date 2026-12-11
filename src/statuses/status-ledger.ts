@@ -1,3 +1,4 @@
+import { canonicalAddress, OURS_ADDRESS } from '../ours-address.js';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 
@@ -9,7 +10,7 @@ import { listAuthorStatuses, statusesDir, type StatusRecord } from './status-sto
 export function sessionIdentityCid(stateDir: string): string | undefined {
   try {
     const cid = (JSON.parse(readFileSync(join(stateDir, '.ours-bridge', 'descriptor.json'), 'utf8')) as { cid?: unknown }).cid;
-    return typeof cid === 'string' && /^[A-Fa-f0-9]{64}$/.test(cid) ? cid.toUpperCase() : undefined;
+    return typeof cid === 'string' && OURS_ADDRESS.test(cid) ? canonicalAddress(cid) : undefined;
   } catch { return undefined; }
 }
 

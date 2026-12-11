@@ -1,3 +1,4 @@
+import { canonicalAddress } from '../ours-address.js';
 import { readRoomReadiness } from '../agent-ours/service.js';
 import { ensureWorkspace, validateWorkspace } from './workspace.js';
 import { createHash, randomUUID } from 'node:crypto';
@@ -521,17 +522,17 @@ async function launchMember(input: {
 }
 
 function exactCoworkSeat(
-  observed: CoworkSeatInfo[], member: ExpandedMember, expectedInviteId?: string,
+  observed: CoworkSeatInfo[], member: ExpandedMember, address: string, expectedInviteId?: string,
 ): CoworkSeatInfo | undefined {
   const named = observed.filter(seat =>
-    seat.display_name === member.name && seat.seat_state !== 'removed');
+    seat.identity_cid === address && seat.seat_state !== 'removed');
   if (named.length > 1)
     throw new Error(`Cowork has multiple live seats named ${member.name}`);
   const seat = named[0];
   if (!seat) return undefined;
   if (seat.role !== member.coworkRole)
     throw new Error(`Cowork seat ${member.name} has role ${seat.role}; expected ${member.coworkRole}`);
-  if (expectedInviteId && seat.invite_id !== expectedInviteId) {
+  if (expectedInviteId && !expectedInviteId.startsWith('local:') && seat.invite_id !== expectedInviteId) {
     throw new Error(
       `Cowork seat ${member.name} used invite ${seat.invite_id}; expected ${expectedInviteId}`,
     );
@@ -544,14 +545,14 @@ function reconcileMemberSeats(
 ): { complete: boolean; seats: RoomMemberSeat[] } {
   const current = getRoomRecord(roomId)!;
   let complete = !ownerSeatCid || observed.some(seat =>
-    seat.identity_cid.toLowerCase() === ownerSeatCid.toLowerCase()
+    canonicalAddress(seat.identity_cid) === canonicalAddress(ownerSeatCid)
       && seat.seat_state === 'active');
   const seats = current.member_seats.map(seat => {
     const member = members.find(candidate => candidate.name === seat.role_name)!;
     if (!member) return seat;
     const readiness = readRoomReadiness(current.room_identity_cid!, member.name);
     if (!readiness || readiness.room !== roomId || readiness.invite !== seat.invite_id) { complete = false; return seat; }
-    const found = exactCoworkSeat(observed, member, seat.invite_id);
+    const found = exactCoworkSeat(observed, member, readiness.cid, seat.invite_id);
     if (found && found.identity_cid !== readiness.cid) throw new Error('Cowork seat CID does not match supervisor provisioned identity');
     if (!found || found.seat_state !== 'active') {
       complete = false;
@@ -560,7 +561,6 @@ function reconcileMemberSeats(
     return {
       ...seat,
       identity_cid: found.identity_cid,
-      invite_id: found.invite_id,
       seat_state: 'active' as const,
     };
   });
@@ -694,59 +694,36 @@ async function provisionMembersUnlocked(input: ProvisionMembersInput): Promise<R
         provision: input, member, settings: settings.get(member.name)!, task, roomIdentityCid,
       })) continue;
 
-      // A previous failed launch keeps its invite pointer durably. Never
-      // overwrite that requirement until the supported revoke has succeeded;
-      // a transport failure must fence subsequent invite issuance too.
-      if (currentSeat.invite_id) {
-        const observed = await cowork.getRoom(roomId);
-        if (!observed || observed.identity_cid !== roomIdentityCid)
-          throw new Error('cannot verify room before failed-attempt invite cleanup');
-        if (observed.seats.some(seat => seat.invite_id === currentSeat.invite_id
-          && seat.seat_state !== 'removed'))
-          throw new Error('failed-attempt invite has an admitted seat; reconcile before replacing the member');
-        await cowork.revokeInvite(roomId, currentSeat.invite_id);
-      }
-
-      const issued = await cowork.issueInvite(roomId, {
-        mode: 'one_time', role: member.coworkRole, min_accepts: 1,
-      });
-      try {
-        assertProvisioningOpen(input);
+      const admissionId = currentSeat.invite_id ?? `local:${randomUUID()}`;
+      assertProvisioningOpen(input);
+      if (!currentSeat.invite_id) {
         const seats = getRoomRecord(roomId)!.member_seats.map(seat =>
-          seat.role_name === member.name ? { ...seat, invite_id: issued.invite_id } : seat);
+          seat.role_name === member.name ? { ...seat, invite_id: admissionId } : seat);
         updateMemberSeats(roomId, seats);
-        await launchMember({
-          provision: input,
-          member,
-          settings: settings.get(member.name)!,
-          startup: {
-            ...(taskId ? { task_id: taskId } : {}),
-            workspace: existing.workspace,
-            room_id: roomId,
-            room_identity_cid: roomIdentityCid,
-            identity_name: member.name,
-            invite_id: issued.invite_id,
-            invite: issued.invite,
-            role: member.coworkRole,
-            task,
-            owner_seat_cid: ownerSeatCid,
-            anonymous: roomPolicy.anonymous,
-          },
-        });
-      } catch (error) {
-        try {
-          await cowork.revokeInvite(roomId, issued.invite_id);
-        } catch (cleanupError) {
-          throw new AggregateError([error, cleanupError],
-            'member launch failed and invite cleanup is unresolved; retry must revoke the retained requirement first');
-        }
-        throw error;
       }
+      await launchMember({
+        provision: input,
+        member,
+        settings: settings.get(member.name)!,
+        startup: {
+          ...(taskId ? { task_id: taskId } : {}),
+          workspace: existing.workspace,
+          room_id: roomId,
+          room_identity_cid: roomIdentityCid,
+          identity_name: member.name,
+          invite_id: admissionId,
+          invite: '',
+          role: member.coworkRole,
+          task,
+          owner_seat_cid: ownerSeatCid,
+          anonymous: roomPolicy.anonymous,
+        },
+      });
     }
   } catch (error) {
     const reason = error instanceof Error ? error.message : String(error);
     setSagaError(roomId, reason,
-      'Member invite or launch failed. Inspect role logs, then retry with `task start`.', 'member_failed');
+      'Member admission or launch failed. Inspect role logs, then retry with `task start`.', 'member_failed');
     if (taskId) {
       // A deletion-pending (or already-terminal) task rejects the block
       // overlay; the original launch failure must still propagate.
@@ -833,7 +810,7 @@ export async function reconcileExistingTaskMembers(input: {
         || remote.state !== 'active') throw new Error('Cowork room is not the exact active room');
       assertCoworkRoomPolicy(remote, storedRoomLaunchPolicy(current.room_policy).anonymous);
       if (current.owner_seat_cid && !remote.seats.some(seat =>
-        seat.identity_cid.toLowerCase() === current.owner_seat_cid!.toLowerCase() && seat.seat_state === 'active'))
+        canonicalAddress(seat.identity_cid) === canonicalAddress(current.owner_seat_cid!) && seat.seat_state === 'active'))
         throw new Error('expected Owner seat is not active');
       const seats: RoomMemberSeat[] = [];
       for (const seat of current.member_seats) {
@@ -853,13 +830,13 @@ export async function reconcileExistingTaskMembers(input: {
           || await tempSupervisorLiveness(dir) !== 'running')
           throw new Error('expected member supervisor is not running');
         const ready = readRoomReadiness(current.room_identity_cid, seat.role_name);
-        const matches = remote.seats.filter(item => item.display_name === seat.role_name
+        const matches = remote.seats.filter(item => item.identity_cid === expected.identity_cid
           && item.seat_state !== 'removed');
         const found = matches[0];
         if (!ready || ready.room !== roomId || ready.invite !== seat.invite_id
           || ready.cid !== expected.identity_cid || matches.length !== 1 || !found
           || found.identity_cid !== expected.identity_cid || found.role !== seat.cowork_role
-          || found.seat_state !== 'active' || found.invite_id !== seat.invite_id)
+          || found.seat_state !== 'active' || (!seat.invite_id.startsWith('local:') && found.invite_id !== seat.invite_id))
           throw new Error('member readiness or authenticated Cowork seat mismatch');
         seats.push({ ...seat, identity_cid: expected.identity_cid, seat_state: 'active' });
       }

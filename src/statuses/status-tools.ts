@@ -1,3 +1,4 @@
+import { canonicalAddress } from '../ours-address.js';
 import type { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { z } from 'zod';
 
@@ -146,7 +147,7 @@ export function registerStatusTools(server: McpServer, binding: StatusBindingRes
     const who = author({ ...bound, task: undefined });
     const status = findStatus(args.status_id);
     if (!status) throw new StatusError('not_found', `status ${args.status_id} not found`);
-    if (status.author.identity_cid !== who.identityCid.toUpperCase()) throw new StatusError('forbidden', 'an agent can read only its own statuses');
+    if (status.author.identity_cid !== canonicalAddress(who.identityCid)) throw new StatusError('forbidden', 'an agent can read only its own statuses');
     return { status: publicStatus(status) };
   }, 'the status store could not be read; nothing was changed.'));
 }
