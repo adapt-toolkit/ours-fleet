@@ -289,7 +289,7 @@ function safeStateFile(path: string): boolean {
   try {
     const stat = lstatSync(path);
     const uid = process.getuid?.();
-    return stat.isFile() && !stat.isSymbolicLink() && (stat.mode & 0o777) === 0o600
+    return stat.isFile() && !stat.isSymbolicLink()
       && (uid === undefined || stat.uid === uid);
   } catch { return false; }
 }

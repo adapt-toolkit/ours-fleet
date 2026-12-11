@@ -1,5 +1,5 @@
 import {
-  accessSync, closeSync, constants, existsSync, openSync, readFileSync, readSync, realpathSync,
+  closeSync, existsSync, openSync, readFileSync, readSync, realpathSync, statSync,
 } from 'node:fs';
 import { createRequire } from 'node:module';
 import { delimiter, dirname, isAbsolute, join, resolve, sep } from 'node:path';
@@ -31,8 +31,7 @@ function commandPath(command: string, pathValue: string): string | undefined {
     : pathValue.split(delimiter).filter(Boolean).map(dir => resolve(dir, command));
   for (const candidate of candidates) {
     try {
-      accessSync(candidate, constants.X_OK);
-      return canonical(candidate);
+      if (statSync(candidate).isFile()) return canonical(candidate);
     } catch { /* keep searching PATH */ }
   }
   return undefined;

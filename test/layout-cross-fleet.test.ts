@@ -141,10 +141,12 @@ it('rejects malformed proof and hides response parse content', async () => {
   await expect(callRemoteLayoutBinding(s.binding, { action: 'verify' }, 'shared-daemon', async () => new Response(JSON.stringify({ instance: { ...s.instance, session: 'other' } })))).rejects.toThrow('proof changed');
   await expect(callRemoteLayoutBinding(s.binding, { action: 'verify' }, 'shared-daemon', async () => new Response(s.token))).rejects.toThrow('invalid cross-Fleet control response');
 });
-it('rejects untrusted credential permissions and symlinks before sending', async () => {
+it('reads 0644 credentials (M1) and rejects symlinks before sending', async () => {
   const f = fixture(), s = await f.share(); const file = s.binding.remote!.credential_file;
   chmodSync(file, 0o644);
-  await expect(callRemoteLayoutBinding(s.binding, { action: 'verify' }, 'shared-daemon', f.transport)).rejects.toThrow('untrusted');
+  await callRemoteLayoutBinding(s.binding, { action: 'verify' }, 'shared-daemon', f.transport).catch(() => {});
+  expect(f.transport).toHaveBeenCalledTimes(1);
+  vi.mocked(f.transport).mockClear();
   chmodSync(file, 0o600); symlinkSync(file, join(root, 'link')); s.binding.remote!.credential_file = join(root, 'link');
   await expect(callRemoteLayoutBinding(s.binding, { action: 'verify' }, 'shared-daemon', f.transport)).rejects.toThrow('untrusted');
   expect(f.transport).not.toHaveBeenCalled();

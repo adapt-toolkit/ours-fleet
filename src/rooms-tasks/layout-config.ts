@@ -52,7 +52,7 @@ export function validateRoomLayout(raw: unknown, label = 'room layout'): RoomLay
 export function assertLayoutFile(path: string, directory = false): void {
   const stat = lstatSync(path);
   if (stat.isSymbolicLink() || (directory ? !stat.isDirectory() : !stat.isFile())
-      || (process.getuid && stat.uid !== process.getuid()) || (stat.mode & 0o022)
+      || (process.getuid && stat.uid !== process.getuid())
       || (!directory && stat.size > 1_000_000)) throw Error(`${path}: untrusted layout path`);
 }
 export function readRoomLayout(path: string): RoomLayoutDefinition {

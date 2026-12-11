@@ -73,18 +73,15 @@ describe('discoverInstalls', () => {
     expect(running?.pathIndex).toBeUndefined();
   });
 
-  it('ignores a PATH entry that the shell itself would not execute', () => {
-    // A partially-installed prefix whose command lost its mode bits: the shell
-    // skips it and runs the next one. Counting it would let a broken install
-    // shadow the real one in every provenance verdict.
-    const broken = installPrefix(join(root, 'broken'), 'current');
-    chmodSync(cliPath(broken), 0o644);
+  it('lists a PATH command regardless of its permission bits (M1)', () => {
+    const readable = installPrefix(join(root, 'readable'), 'current');
+    chmodSync(cliPath(readable), 0o644);
 
     const found = discoverInstalls({
-      path: [join(broken, 'bin'), join(current, 'bin')].join(delimiter),
+      path: [join(readable, 'bin'), join(current, 'bin')].join(delimiter),
       argv1: undefined,
     });
-    expect(found.map(i => i.bin)).toEqual([binPath(current)]);
+    expect(found.map(i => i.bin)).toEqual([binPath(readable), binPath(current)]);
   });
 
   it('ignores a PATH entry that resolves to a directory', () => {

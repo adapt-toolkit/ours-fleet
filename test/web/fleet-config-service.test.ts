@@ -197,14 +197,16 @@ describe('split-document fleet configuration service', () => {
     await expect(service.preview(before.revision, before.model)).rejects.toThrow(/changed since opened/);
   });
 
-  it('refuses symlink and permissive sources', () => {
+  it('refuses symlink sources and reads 0644/0664 sources (M1)', () => {
     const real = agentPath();
     const content = readFileSync(real, 'utf8');
     rmSync(real); writeFileSync(join(dir, 'outside.yaml'), content, { mode: 0o600 });
     symlinkSync(join(dir, 'outside.yaml'), real);
     expect(() => model(new FleetConfigService({ configPath: file }))).toThrow(/non-symlink/);
-    rmSync(real); writeFileSync(real, content, { mode: 0o622 }); chmodSync(real, 0o622);
-    expect(() => model(new FleetConfigService({ configPath: file }))).toThrow(/group\/world writable/);
+    for (const mode of [0o644, 0o664]) {
+      rmSync(real); writeFileSync(real, content); chmodSync(real, mode);
+      expect(() => model(new FleetConfigService({ configPath: file }))).not.toThrow();
+    }
   });
 
   it('rolls back every document when a later replacement fails', async () => {

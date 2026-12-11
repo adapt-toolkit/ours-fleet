@@ -28,7 +28,7 @@ export async function callRemoteLayoutBinding(
   const origin = layoutBindingOrigin(remote.url);
   if (!/^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/.test(remote.grant_id) || !isAbsolute(remote.credential_file)) throw Error('invalid cross-Fleet binding');
   const stat = lstatSync(remote.credential_file);
-  if (!stat.isFile() || stat.isSymbolicLink() || (stat.mode & 0o077)
+  if (!stat.isFile() || stat.isSymbolicLink()
       || (process.getuid && stat.uid !== process.getuid()) || stat.size > 256)
     throw Error('untrusted cross-Fleet credential file');
   const token = readFileSync(remote.credential_file, 'utf8').trim();

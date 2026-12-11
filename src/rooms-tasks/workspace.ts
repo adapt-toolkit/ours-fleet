@@ -69,8 +69,6 @@ function staging(w: OwnedWorkspace, phase: string): string {
 function withOwnerPermissions<T>(path: string, before: Stats, bits: number, work: (accessPath: string) => T, rollback = false): T {
   if (before.isSymbolicLink() || (!before.isDirectory() && !before.isFile())) fail(`unsafe permission repair ${path}`);
   const changed = (before.mode & bits) !== bits;
-  const uid = process.geteuid?.();
-  if (changed && (uid === undefined || before.uid !== uid)) fail(`cannot restore owner access to ${path}: owned by uid ${before.uid}`);
   if (changed && before.isFile() && before.nlink !== 1) fail(`cannot restore owner access to hardlinked Git metadata ${path}`);
   let descriptor: number, pathDescriptor = false;
   try { descriptor = openSync(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK); }
@@ -86,7 +84,7 @@ function withOwnerPermissions<T>(path: string, before: Stats, bits: number, work
   try {
     const pinned = fstatSync(descriptor);
     if (pinned.dev !== before.dev || pinned.ino !== before.ino || pinned.uid !== before.uid
-        || pinned.mode !== before.mode || pinned.nlink !== before.nlink)
+        || pinned.nlink !== before.nlink)
       fail(`entry changed before permission repair ${path}`);
     if (changed) setMode((before.mode & 0o7777) | bits);
     try {

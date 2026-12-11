@@ -162,8 +162,8 @@ export function readLoopsFile(path: string): AgentLoopsConfig {
   const stat = lstatSync(path);
   const uid = process.getuid?.();
   if (!stat.isFile() || stat.isSymbolicLink() || stat.size > 1_000_000
-      || (uid !== undefined && stat.uid !== uid) || (stat.mode & 0o777) !== 0o600)
-    throw new Error(`${path}: loops file must be an owner-only regular file no larger than 1 MB`);
+      || (uid !== undefined && stat.uid !== uid))
+    throw new Error(`${path}: loops file must be an owned regular file no larger than 1 MB`);
   let raw: unknown;
   try { raw = parse(readFileSync(path, 'utf8')); }
   catch (error) { throw new Error(`--loops-file ${path}: ${(error as Error).message}`); }

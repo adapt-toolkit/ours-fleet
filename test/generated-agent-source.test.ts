@@ -31,12 +31,14 @@ describe('generated Agent source deletion authority', () => {
     expect(provesGeneratedAgentSource(dir, config, '/tmp/fleet/agents/B.yaml')).toBe(false);
   });
 
-  it('fails closed for malformed and permissive markers', () => {
+  it('fails closed for malformed markers and accepts 0644/0664 markers (M1)', () => {
     writeFileSync(marker, '{broken', { mode: 0o600 });
     expect(provesGeneratedAgentSource(dir, config, agent)).toBe(false);
     recordGeneratedAgentSource(dir, config, agent);
-    chmodSync(marker, 0o622);
-    expect(provesGeneratedAgentSource(dir, config, agent)).toBe(false);
+    for (const mode of [0o644, 0o664]) {
+      chmodSync(marker, mode);
+      expect(provesGeneratedAgentSource(dir, config, agent)).toBe(true);
+    }
   });
 
   it('never follows a marker symlink when proving or recording authority', () => {

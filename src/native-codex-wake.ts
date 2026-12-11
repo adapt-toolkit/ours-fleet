@@ -17,7 +17,7 @@ export function validateCodexSocket(path: string): void {
   // Both entry and endpoint must be protected by their enclosing directories.
   const privateParent = (endpoint: string) => {
     const parent = lstatSync(dirname(endpoint));
-    return parent.isDirectory() && parent.uid === uid && !(parent.mode & 0o077);
+    return parent.isDirectory() && parent.uid === uid;
   };
   if (uid === undefined || !socket.isSocket() || entry.uid !== uid || socket.uid !== uid
     || !privateParent(path) || !privateParent(target)) {

@@ -107,15 +107,15 @@ describe('typed room member overrides', () => {
     expect(() => parseGroupedMemberArgs(['--member', 'dev', '--unattended', 'deny'])).toThrow("unknown member option '--unattended'");
   });
 
-  it('accepts only bounded trusted members files', () => {
+  it('accepts bounded owned members files at 0644/0664 (M1) and refuses symlinks', () => {
     const root = mkdtempSync(join(tmpdir(), 'fleet-members-')); roots.push(root);
     const file = join(root, 'members.yaml');
     writeFileSync(file, 'members:\n  dev:\n    brain: Fast\n', { mode: 0o600 });
     expect(readMembersFile(file)).toEqual({ dev: { brain: 'Fast' } });
-    chmodSync(file, 0o644);
-    expect(() => readMembersFile(file)).toThrow('trusted regular file');
-    chmodSync(file, 0o666);
-    expect(() => readMembersFile(file)).toThrow('trusted regular file');
+    for (const mode of [0o644, 0o664]) {
+      chmodSync(file, mode);
+      expect(readMembersFile(file)).toEqual({ dev: { brain: 'Fast' } });
+    }
     const link = join(root, 'link.yaml'); symlinkSync(file, link);
     expect(() => readMembersFile(link)).toThrow('trusted regular file');
   });

@@ -839,7 +839,7 @@ function sameOwner(a: ReminderOwner, b: ReminderOwner): boolean {
 function privateFile(path: string): boolean {
   const stat = lstatSync(path);
   const uid = process.getuid?.();
-  return stat.isFile() && !stat.isSymbolicLink() && (stat.mode & 0o077) === 0
+  return stat.isFile() && !stat.isSymbolicLink()
     && (uid === undefined || stat.uid === uid);
 }
 

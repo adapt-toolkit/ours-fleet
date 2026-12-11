@@ -16,7 +16,6 @@ type Grant = { version: 1; digest: string; instance: LayoutInstance; daemonInsta
 const digest = (token: string) => createHash('sha256').update(token).digest('hex');
 function privatePath(path: string, directory = false): void {
   assertLayoutFile(path, directory);
-  if (lstatSync(path).mode & 0o077) throw new FleetError('forbidden', 'layout grants require owner-only permissions');
 }
 const allowedId = (id: string) => /^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/.test(id);
 

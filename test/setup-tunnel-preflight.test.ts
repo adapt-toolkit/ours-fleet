@@ -97,8 +97,7 @@ describe('unfinished tunnel setup record', () => {
     expect(statSync(path).mode & 0o777).toBe(0o600);
     expect(Object.keys(JSON.parse(readFileSync(path, 'utf8'))).sort()).toEqual(['appOrigin', 'challenge', 'configuration', 'hostWorkspaceId', 'origin', 'rootCid']);
     expect(readPendingTunnelSetup()).toEqual(pending);
-    chmodSync(path, 0o644);
-    expect(() => readPendingTunnelSetup()).toThrow(/owned private file/);
+    for (const mode of [0o644, 0o664]) { chmodSync(path, mode); expect(readPendingTunnelSetup()).toEqual(pending); } // M1
     writeFileSync(path, '{}\n', { mode: 0o600 }); chmodSync(path, 0o600);
     expect(() => readPendingTunnelSetup()).toThrow(/invalid/);
     clearPendingTunnelSetup();

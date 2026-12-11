@@ -56,7 +56,7 @@ export function readPendingTunnelSetup(): PendingTunnelSetup {
   const path = pendingPath();
   if (!existsSync(path)) throw Error('No unfinished tunnel setup on this host. Run the tunnel setup command from the App.');
   const stat = lstatSync(path);
-  if (!stat.isFile() || stat.isSymbolicLink() || stat.uid !== process.getuid?.() || (stat.mode & 0o077) !== 0) throw Error('Unfinished tunnel setup record must be an owned private file');
+  if (!stat.isFile() || stat.isSymbolicLink() || stat.uid !== process.getuid?.()) throw Error('Unfinished tunnel setup record must be an owned regular file');
   const pending = JSON.parse(readFileSync(path, 'utf8')) as PendingTunnelSetup;
   if (typeof pending?.appOrigin !== 'string' || typeof pending.origin !== 'string' || typeof pending.hostWorkspaceId !== 'string'
     || typeof pending.rootCid !== 'string' || !pending.challenge || !Number.isSafeInteger(pending.challenge.expiresAt) || typeof pending.configuration !== 'string'
