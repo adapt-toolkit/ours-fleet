@@ -3,7 +3,7 @@
 This experiment enrolls ordinary interactive Claude Code and Codex
 conversations in Ours. The terminal stays open with its context, input,
 interrupt controls and approval settings. Fleet gives an enrolled conversation
-a temporary identity with type `agent` in the default Principal. Peers address it
+a kept identity with type `agent` in the default Principal. Peers address it
 by `name@principalCid`.
 
 ## One-time setup
@@ -34,6 +34,19 @@ The `SessionStart` hook enrolls the conversation before its first prompt. An
 `asyncRewake` hook asks Claude to read its own Ours inbox when mail arrives.
 `Stop` rearms the watcher after a wake. The experiment gives each watch a
 24-hour hook timeout.
+
+The App's terminal list shows active sessions from the installed Claude Code
+profile. This includes sessions started before Fleet was installed. A live
+session needs a verified Fleet bridge before the App can send to it. When the
+installed CLI cannot provide an active roster, Fleet reports partial discovery.
+
+**Show inactive sessions** pages saved Claude session metadata. Selecting an
+entry opens its transcript. Sending to a saved session resumes its exact UUID
+in the original working directory and Claude profile. Each App request has one
+initiating message, and a request that loses its acknowledgment can be checked
+without sending again. Permission requests that require a human are refused
+from the archive view and reported on the request receipt. Managed Fleet agents
+remain in their normal views.
 
 ### Codex
 
@@ -96,11 +109,11 @@ A joined terminal session also gets Fleet's own tools from a second MCP server,
 
 - `fleet_status_publish`, `fleet_status_close`, `fleet_status_get`: statuses in
   the Owner's feed (update, alert, question). The author is always the session's
-  own participant identity (`fleet-<harness>-<hex>` and its temporary CID). No
+  own kept participant identity. No
   argument can change it. Attachments are refused because a terminal session has
   no Fleet file context. The Owner's answer to a question is admitted into the
   same native conversation through the App's existing Human input path. Admission
-  is fenced by the participant's CID, so a different session or a managed agent
+  is fenced by the participant's CID and activation, so a different session or a managed agent
   that reuses the name never receives it. The answer is also readable with
   `fleet_status_get`. Fleet checks the session's live Ours binding at each
   admission boundary it controls. It checks while queueing the answer, holding
@@ -124,8 +137,8 @@ arguments. Claude Code provides `CLAUDE_CODE_SESSION_ID` to the server. Codex
 names the calling thread in each request's `_meta.threadId`, and that wins when
 present. Every call re-checks four things: the session is a joined, open
 registration under the current grant; it is not a Fleet-managed agent session;
-its Ours MCP is still bound to the same temporary identity under the authorized
-root; and the grant has not changed. Any mismatch refuses the call with nothing
+its Ours MCP is still bound to the same participant identity under the default
+Principal; and the grant has not changed. Any mismatch refuses the call with nothing
 written. The status is written right after the last check, and a concurrent
 withdrawal or revocation waits for it. There is no fallback to another identity or endpoint. Never publish or
 send through another agent with `ours-fleet ours call <agent>`: that acts as
@@ -169,7 +182,7 @@ ambiguous".
 ## Use and withdrawal
 
 From another terminal, `ours-fleet participation ls` reports the name,
-harness and temporary CID of each native participant. Peers use that CID
+harness and address of each native participant. Peers use that address
 through their usual Ours integration. Wake submits a fixed notice in the
 original conversation. The native Ours MCP reads the message using the same
 session owner and the harness's normal permission policy.
@@ -177,9 +190,10 @@ session owner and the harness's normal permission policy.
 Withdraw one connected session by running
 `ours-fleet participation leave claude <session-uuid>` or
 `ours-fleet participation leave codex <thread-uuid>`. Alternatively,
-`ours-fleet participation disable` revokes the grant and closes the experiment's
-registered identities. The terminal can keep running after either command.
-Claude's `SessionEnd` and Codex thread unload trigger teardown for a conversation.
+`ours-fleet participation disable` revokes the grant and releases its runtime
+owners. The terminal can keep running after either command. Claude's
+`SessionEnd` and Codex thread unload release the activation. Kept identities,
+contacts and Ours correspondence persist for later rebinds.
 
 Only independently launched conversations participate. The user-scope hooks
 and plugin also run inside sessions Fleet launches for its managed agents; those
@@ -187,13 +201,13 @@ are recognized by Fleet's launch marker (`FLEET_OURS_MANAGED=1`) or by the
 session id the managed role records (`.acp-session-id`, or the Codex thread in
 `.session-id`) and are never registered. They appear only as their managed
 agent. A registration made for such a session by an earlier Fleet is no longer
-listed as a terminal session. Its record and temporary identity are left as they
+listed as a terminal session. Its record and identity are left as they
 were, with nothing withdrawn or closed.
 
 The experiment runs entirely in Fleet against the existing Ours APIs. The
 opt-in authorizes the profile and the original terminal retains control. Following a hard process failure, a stale entry
-drops out of the participant list and explicit withdrawal can retry removal of
-its temporary identity.
+drops out of the participant list. A verified inactive resume can release the
+old activation before attaching a new one.
 
 ## Local verification
 

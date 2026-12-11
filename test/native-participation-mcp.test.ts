@@ -37,7 +37,7 @@ afterEach(() => {
   rmSync(home, { recursive: true, force: true });
 });
 
-/** A registry whose fake Ours daemon binds each session to its own temporary identity, like the native MCP does. */
+/** A registry whose fake Ours daemon binds each session to its kept identity. */
 function fixture() {
   const bound = new Map<string, any>();
   const managed = new Set([MANAGED]);
@@ -49,15 +49,18 @@ function fixture() {
       if (hold.gate) { hold.entered?.(); await hold.gate; }
       const value = bound.get(session); if (!value) throw Object.assign(Error('not bound'), { code: 'NOT_BOUND' }); return value;
     },
-    createTemporaryIdentity: async ({ name }: { name: string }) => {
-      const value = { name, type: 'agent', principal: 'default', principalCid, address: `${name}@${principalCid}`, temporary: true }; bound.set(session, value); return { info: value };
+    ensureSessionIdentity: async ({ sessionHandle, persistent }: { sessionHandle: string; persistent: boolean }) => {
+      expect(persistent).toBe(true);
+      const name = 'session-' + sessionHandle.slice(2, 26);
+      const value = { name, type: 'agent', principal: 'default', principalCid, address: `${name}@${principalCid}`, temporary: false };
+      bound.set(session, value); return value;
     },
-    closeTemporaryIdentityOp: async () => { events.push(`identity-closed statuses=${listAllStatuses().length}`); bound.delete(session); },
     readNotificationPage: async () => ({ events: [], cursor: 0 }),
     close: async () => { hold.closed?.(); },
   } as any);
   const registry = new NativeParticipation({ expectedInstanceId: '00000000-0000-4000-8000-000000000000' } as any,
-    join(home, '.ours-fleet', 'native-participation'), connect, { add: async () => {}, remove: async () => {} } as any, () => managed);
+    join(home, '.ours-fleet', 'native-participation'), connect, { add: async () => {}, remove: async () => {} } as any, () => managed,
+    async (_profile, session) => { events.push(`owner-released statuses=${listAllStatuses().length}`); bound.delete(session); });
   return { registry, bound, managed, hold, events };
 }
 
@@ -115,7 +118,7 @@ describe('native participant Fleet MCP', () => {
         expect(author.identity_cid).not.toBe(COORDINATOR);
         expect(findStatus(response.structuredContent.status.status_id)?.author.identity_cid).toBe(address);
       }
-      expect(bound.get(CODEX).name).toMatch(/^fleet-codex-/);
+      expect(bound.get(CODEX).name).toMatch(/^session-/);
     } finally { await one.close(); await two.close(); await codex.close(); }
   });
 
@@ -167,7 +170,7 @@ describe('native participant Fleet MCP', () => {
     const original = bound.get(CLAUDE_1);
     bound.set(CLAUDE_1, { ...original, address: COORDINATOR });
     await expectRefused({ CLAUDE_CODE_SESSION_ID: CLAUDE_1 });
-    bound.set(CLAUDE_1, { ...original, temporary: false });
+    bound.set(CLAUDE_1, { ...original, principal: 'other' });
     await expectRefused({ CLAUDE_CODE_SESSION_ID: CLAUDE_1 });
     bound.set(CLAUDE_1, original);
     await registry.leave('claude', CLAUDE_1);
@@ -237,7 +240,7 @@ describe('native participant Fleet MCP', () => {
         expect(err(response)).toBe('forbidden');
         expect(listAllStatuses()).toEqual([]);
       } else {
-        expect(events).toEqual(['identity-closed statuses=1']); // committed while still joined, withdrawn afterwards
+        expect(events).toEqual(['owner-released statuses=1']); // committed while still joined, withdrawn afterwards
       }
       // Once withdrawn, nothing more can be committed.
       expect(err(await mcp.call('fleet_status_publish', { ...update, request_key: 'after' }))).toBe('forbidden');

@@ -10,7 +10,7 @@ it('serves the App agent tools for a native participant over its own bound ident
  let bound:any; let closes=0;
  const client:any={
   currentIdentity:async()=>{if(!bound)throw Object.assign(Error('not bound'),{code:'NOT_BOUND'});return bound;},
-  createTemporaryIdentity:async({name}:{name:string})=>{bound={name,type:'agent',principal:'default',principalCid,address:`${name}@${principalCid}`,temporary:true};return {info:bound};},
+  ensureSessionIdentity:async({sessionHandle,persistent}:{sessionHandle:string;persistent:boolean})=>{expect(persistent).toBe(true);const name='session-'+sessionHandle.slice(2,26);bound={name,type:'agent',principal:'default',principalCid,address:`${name}@${principalCid}`,temporary:false};return bound;},
   close:async()=>{closes++;},
  };
  const visibility:any={add:async()=>{},remove:async()=>{}};

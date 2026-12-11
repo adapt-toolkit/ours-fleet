@@ -15,7 +15,7 @@ import {FleetError} from './errors.js';
 export interface NativeMessage {id:string;role:'user'|'assistant';text:string;clientId?:string;at?:string}
 export interface NativeTranscript {status:'idle'|'busy'|'waiting'|'unavailable';messages:NativeMessage[];queued:string[];finished?:Array<{clientId:string;outcome:'completed'|'cancelled'|'failed'}>}
 export interface NativeConversationTransport {read():Promise<NativeTranscript>;submit(text:string,clientId:string):Promise<void>}
-interface Options {id:string;cid:string;harness:'claude'|'codex';directory:string;connected():boolean;native:NativeConversationTransport;correspondence?:(request?:AgentHistoryQuery)=>Promise<unknown>;
+interface Options {id:string;cid:string;harness:'claude'|'codex';directory:string;activationGeneration?:string;connected():boolean;native:NativeConversationTransport;correspondence?:(request?:AgentHistoryQuery)=>Promise<unknown>;
  /**
   * Identity-bound admission: verifies the session's live Ours binding is `expectedCid` and holds that binding while
   * `work` admits the prompt (throws `identity_mismatch` otherwise). Without it the session refuses identity-bound prompts.
@@ -44,7 +44,7 @@ export class NativeConversation implements RoleSessionControl {
   private failed=false;
   private disposed=false;
   constructor(private options:Options){
-    this.generation=`native-conversation:${options.cid}`;
+    this.generation=`native-conversation:${options.cid}${options.activationGeneration ? ':' + options.activationGeneration : ''}`;
     this.store=new ConversationEventStore(join(options.directory,'.conversation'),{roleId:options.id});
     for(let after: string|undefined;;){
       const page=this.store.page({after,limit:1000});

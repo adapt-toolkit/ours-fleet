@@ -1,0 +1,170 @@
+import { existsSync, mkdirSync, readdirSync } from 'node:fs';
+import { basename, isAbsolute, join } from 'node:path';
+import { atomicPrivateWrite } from '../agent-ours/state.js';
+import { FleetError, safeLine } from './errors.js';
+import { NATIVE_CLAUDE_UUID, type ClaudeArchiveSession, type ClaudeLiveSession, type NativeClaudeTransport } from '../harness/native-claude-sdk.js';
+
+export type ClaudeCatalogueRow = {
+  id: string;
+  title: string;
+  cwd?: string;
+  updatedAt: string;
+  state: 'active' | 'inactive';
+  input: 'bridge' | 'resume' | 'unavailable';
+  roleId?: string;
+};
+type Bridged = ClaudeLiveSession & { roleId: string };
+type CatalogueOptions = {
+  transport: NativeClaudeTransport;
+  managed: () => Set<string>;
+  bridged: () => Promise<Bridged[]>;
+  resuming: () => ClaudeLiveSession[];
+  resumeEnabled: () => Promise<boolean>;
+  originDirectory?: string;
+};
+
+const rowView = (row: ClaudeArchiveSession, state: ClaudeCatalogueRow['state'],
+  input: ClaudeCatalogueRow['input'], roleId?: string): ClaudeCatalogueRow => ({
+  id: row.id,
+  title: safeLine(row.title ?? '', 160) || (row.cwd ? safeLine(basename(row.cwd), 160) : '') || 'Claude Code session',
+  ...(row.cwd ? { cwd: row.cwd } : {}),
+  updatedAt: new Date(Number.isFinite(row.timestamp) && Math.abs(row.timestamp) <= 8.64e15 ? row.timestamp : 0).toISOString(),
+  state, input, ...(roleId ? { roleId } : {}),
+});
+
+export function exactClaudeId(id: string) {
+  if (!NATIVE_CLAUDE_UUID.test(id)) throw new FleetError('invalid_request', 'Expected a Claude session UUID');
+  return id;
+}
+
+type Cursor = { source: 'origins' | 'archive'; offset: number };
+function decodeCursor(cursor: string | undefined): Cursor {
+  if (cursor === undefined) return { source: 'origins', offset: 0 };
+  if (!/^[a-z0-9_-]{1,24}$/i.test(cursor)) throw new FleetError('invalid_request', 'Invalid Claude catalogue cursor');
+  const decoded = Buffer.from(cursor, 'base64url').toString('utf8');
+  const parsed = /^2:(origins|archive):(0|[1-9]\d{0,6})$/.exec(decoded);
+  if (!parsed) throw new FleetError('invalid_request', 'Invalid Claude catalogue cursor');
+  return { source: parsed[1] === 'origins' ? 'origins' : 'archive', offset: Number(parsed[2]) };
+}
+
+export class ClaudeSessionCatalogue {
+  private readonly nativeSelections = new Set<string>();
+  constructor(private readonly options: CatalogueOptions) {}
+
+  private nativeOrigins(): string[] {
+    const directory = this.options.originDirectory;
+    if (!directory) return [];
+    try {
+      return readdirSync(directory, { withFileTypes: true })
+        .flatMap(file => file.isFile() && file.name.endsWith('.json') && NATIVE_CLAUDE_UUID.test(file.name.slice(0, -5))
+          ? [file.name.slice(0, -5)] : []).sort();
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === 'ENOENT') return [];
+      throw error;
+    }
+  }
+
+  /** Preserve native provenance before a verified native archive is reopened by the Agent SDK. */
+  async rememberNativeOrigin(id: string) {
+    exactClaudeId(id);
+    if (this.options.managed().has(id)) throw new FleetError('resource_not_found', 'No such native Claude session');
+    const directory = this.options.originDirectory;
+    if (!directory) return;
+    const path = join(directory, id + '.json');
+    if (existsSync(path)) return;
+    if (!this.nativeSelections.has(id)) {
+      // The exact-session metadata API accepts programmatic sessions too.
+      // Prove provenance with the SDK's native-only catalogue on a cold lookup.
+      const batch = 1000;
+      for (let offset = 0;; offset += batch) {
+        const rows = await this.options.transport.archive(offset, batch);
+        if (rows.some(row => row.id === id)) break;
+        if (rows.length < batch) throw new FleetError('resource_not_found', 'No such native Claude session');
+      }
+    }
+    mkdirSync(directory, { recursive: true, mode: 0o700 });
+    atomicPrivateWrite(path, { id });
+  }
+
+  private rememberSelection(id: string) {
+    if (this.nativeSelections.size >= 2048) this.nativeSelections.delete(this.nativeSelections.values().next().value!);
+    this.nativeSelections.add(id);
+  }
+
+  async active() {
+    const managed = this.options.managed();
+    const [roster, bridged] = await Promise.all([
+      this.options.transport.live().catch(() => undefined),
+      this.options.bridged(),
+    ]);
+    const live = new Map<string, ClaudeCatalogueRow>();
+    for (const row of [...(roster ?? []), ...this.options.resuming()]) {
+      if (!managed.has(row.id)) live.set(row.id, rowView(row, 'active', 'unavailable'));
+    }
+    for (const row of bridged) {
+      if (!managed.has(row.id)) live.set(row.id, rowView(row, 'active', 'bridge', row.roleId));
+    }
+    return {
+      sessions: [...live.values()].sort((a, b) => b.updatedAt.localeCompare(a.updatedAt) || a.id.localeCompare(b.id)),
+      ...(roster === undefined ? { partial: true } : {}),
+    };
+  }
+
+  async inactive(limit: number, cursor: string | undefined) {
+    const position = decodeCursor(cursor);
+    const [active, enabled] = await Promise.all([this.active(), this.options.resumeEnabled()]);
+    const hidden = new Set(this.options.managed());
+    for (const row of active.sessions) hidden.add(row.id);
+    const sessions: ClaudeCatalogueRow[] = [];
+    const append = (row: ClaudeArchiveSession) => {
+      if (hidden.has(row.id)) return;
+      hidden.add(row.id);
+      sessions.push(rowView(row, 'inactive',
+        enabled && !active.partial && row.cwd && isAbsolute(row.cwd) ? 'resume' : 'unavailable'));
+    };
+    const origins = this.nativeOrigins();
+    if (position.source === 'origins') {
+      for (let scanned = 0; scanned < 100 && position.offset < origins.length && sessions.length < limit; scanned++) {
+        const id = origins[position.offset++];
+        if (hidden.has(id)) continue;
+        const row = await this.options.transport.session(id);
+        if (row?.id === id) append(row);
+      }
+      if (position.offset >= origins.length) {
+        position.source = 'archive';
+        position.offset = 0;
+      }
+    }
+    if (position.source === 'archive') for (const id of origins) hidden.add(id);
+    // SDK offsets advance by metadata examined, including filtered live and
+    // managed rows. A cursor can continue after a page of filtered entries.
+    let more = true;
+    for (let scanned = 0; position.source === 'archive' && scanned < 5 && sessions.length < limit && more; scanned++) {
+      const requested = limit - sessions.length + 1;
+      const rows = await this.options.transport.archive(position.offset, requested);
+      more = rows.length >= requested;
+      for (const row of rows) {
+        if (sessions.length === limit) { more = true; break; }
+        position.offset++;
+        if (!hidden.has(row.id)) this.rememberSelection(row.id);
+        append(row);
+      }
+    }
+    return { sessions, ...(more ? { nextCursor: Buffer.from(`2:${position.source}:${position.offset}`).toString('base64url') } : {}) };
+  }
+
+  async archived(id: string) {
+    exactClaudeId(id);
+    if (this.options.managed().has(id)) throw new FleetError('resource_not_found', 'No such native Claude session');
+    return this.options.transport.session(id);
+  }
+
+  async transcript(id: string, limit: number) {
+    const row = await this.archived(id);
+    if (!row) {
+      if ((await this.active()).sessions.some(session => session.id === id)) return { messages: [] };
+      throw new FleetError('resource_not_found', 'No such saved Claude session');
+    }
+    return { messages: await this.options.transport.transcript(id, row.cwd, limit) };
+  }
+}

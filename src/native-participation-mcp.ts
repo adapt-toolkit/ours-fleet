@@ -1,7 +1,7 @@
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { managedAgentContact } from './application/agent-contact.js';
 import { FleetError } from './application/errors.js';
-import type { NativeHarness, NativeParticipation } from './native-participation.js';
+import { claudeNativeActivation, type NativeHarness, type NativeParticipation } from './native-participation.js';
 import { StatusError } from './statuses/status-store.js';
 import { registerStatusTools, type StatusToolExtra } from './statuses/status-tools.js';
 import { VERSION } from './version.js';
@@ -9,7 +9,7 @@ import { VERSION } from './version.js';
 const UUID = /^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
 
 export const NATIVE_FLEET_INSTRUCTIONS = [
-  'This terminal session can take part in Ours Fleet as its own temporary Ours identity (a native participant).',
+  'This terminal session can take part in Ours Fleet as its own Ours identity (a native participant).',
   'Its Fleet tools act only as that identity, resolved from this session by the host; there is no way to act as another agent.',
   'Publish a Fleet status only when the user asks for an App/Fleet status or explicitly requests status updates.',
   'Keep ordinary progress, answers and decisions in this native conversation; do not proactively replace chat with statuses',
@@ -47,7 +47,8 @@ export function createNativeFleetMcpServer(registry: NativeParticipation, env: N
   const server = new McpServer({ name: 'ours-fleet', version: VERSION }, { instructions: NATIVE_FLEET_INSTRUCTIONS });
   const participant = async (extra: StatusToolExtra) => {
     const { harness, session } = callingSession(extra, env);
-    return registry.verifiedSession(harness, session).catch(asStatusError);
+    const from = harness === 'claude' ? { activation: await claudeNativeActivation() } : undefined;
+    return registry.verifiedSession(harness, session, from).catch(asStatusError);
   };
   registerStatusTools(server, async extra => {
     const self = await participant(extra);
@@ -58,7 +59,7 @@ export function createNativeFleetMcpServer(registry: NativeParticipation, env: N
       // Re-verified and held across the store write: a withdrawal, rebind or revocation that completed meanwhile
       // refuses the call before anything is written; one that starts meanwhile waits until the write is done.
       commit: work => registry.withVerifiedSession(self.harness, callingSession(extra, env).session, now => {
-        if (now.cid !== self.cid || now.name !== self.name)
+        if (now.cid !== self.cid || now.name !== self.name || now.generation !== self.generation)
           throw new StatusError('forbidden', 'this terminal session is no longer bound to its participant identity; nothing was done');
         return work();
       }).catch(error => { if (error instanceof StatusError) throw error; return asStatusError(error); }),

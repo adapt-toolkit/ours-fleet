@@ -3,6 +3,7 @@ import {mkdtempSync,writeFileSync,rmSync,readFileSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {NativeClaudeConversation} from '../../src/application/native-claude-conversation.js';
+import {NativeConversation} from '../../src/application/native-conversation.js';
 import {readCodexHistory} from '../../src/native-codex-history.js';
 it('reads only visible native Claude text, claims input once, and rejects withdrawn grants',async()=>{
  const dir=mkdtempSync(join(tmpdir(),'claude-bridge-')),id='native-session',path=join(dir,id+'.jsonl');let connected=true;
@@ -68,4 +69,25 @@ it('accepts App input while the plugin watcher heartbeat is fresh, without a rec
   await bridge.submit('plugin running','two');
   expect((await bridge.pulse({transcriptPath:join(dir,id+'.jsonl'),lastMessageId:null,status:'idle',ready:true,correlations:{},finished:[],at:0})).command).toMatchObject({clientId:'two'});
  }finally{rmSync(dir,{recursive:true,force:true});}
+});
+
+it('refuses a stale App generation after the same persistent identity resumes', async () => {
+ const root = mkdtempSync(join(tmpdir(), 'claude-activation-'));
+ const cid = 'kept@' + 'a'.repeat(64);
+ const make = (generation: string) => new NativeConversation({
+  id: 'kept', cid, harness: 'claude', activationGeneration: generation, directory: join(root, generation),
+  connected: () => true, native: {
+   read: async () => ({ status: 'idle', messages: [], queued: [] }),
+   submit: async () => { throw Error('A stale request reached the native bridge'); },
+  },
+ });
+ const original = make('first'), resumed = make('second');
+ try {
+  const expectedSessionGeneration = (await original.snapshot()).sessionId!;
+  expect((await resumed.snapshot()).sessionId).not.toBe(expectedSessionGeneration);
+  await expect(resumed.submitPromptV2({
+   commandId: 'stale-command', text: 'Do not deliver', actorBrowserSession: 'app',
+   source: 'owner_admin_console', expectedSessionGeneration,
+  })).rejects.toMatchObject({ code: 'stale_state' });
+ } finally { original.close(); resumed.close(); rmSync(root, { recursive: true, force: true }); }
 });
