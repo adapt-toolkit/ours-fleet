@@ -175,7 +175,7 @@ function writeCustomTemplate(include = true, anonymous = false): void {
   writeV2Fixture(cfgPath,
     'roles: {}\n'
     + 'rooms:\n'
-    + '  owner:\n    expected_cid: ' + 'a'.repeat(64) + '\n'
+    + '  owner:\n    expected_cid: owner@' + 'a'.repeat(64) + '\n'
     + '  defaults:\n    attach_owner: false\n'
     + (include ? [
       'room_templates:',
@@ -201,7 +201,7 @@ beforeEach(() => {
   writeV2Fixture(cfgPath,
     'roles: {}\n'
     + 'rooms:\n'
-    + '  owner:\n    expected_cid: ' + 'a'.repeat(64) + '\n'
+    + '  owner:\n    expected_cid: owner@' + 'a'.repeat(64) + '\n'
     + '  defaults:\n    attach_owner: false\n'
     + STANDARD_TEMPLATES_YAML);
   out = [];
@@ -661,7 +661,7 @@ describe('task provisioning command outcomes', () => {
     writeV2Fixture(cfgPath,
       'roles: {}\n'
       + 'rooms:\n'
-      + '  owner:\n    expected_cid: ' + 'a'.repeat(64) + '\n'
+      + '  owner:\n    expected_cid: owner@' + 'a'.repeat(64) + '\n'
       + '    public_invite: repaired-invite\n'
       + '  defaults:\n    attach_owner: true\n'
       + [

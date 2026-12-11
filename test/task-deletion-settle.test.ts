@@ -40,7 +40,7 @@ afterEach(() => {
 });
 
 const CLI_ACTOR: TaskDeletionActor = { kind: 'local_control', surface: 'cli' };
-const CID = 'd'.repeat(64);
+const CID = 'dev-1@' + 'd'.repeat(64);
 
 function taskFile(id: string): string { return join(tasksDir(), `${id}.json`); }
 
@@ -383,7 +383,7 @@ describe('deletion vs provisioning linearization', () => {
     let created = 0;
     const app = new TaskRoomApplicationService(undefined, {
       loadConfiguration: () => ({
-        rooms: { owner: { provider: 'p', expected_cid: 'c'.repeat(64), role: 'Owner' }, defaults: { attach_owner: false } },
+        rooms: { owner: { provider: 'p', expected_cid: 'owner@' + 'c'.repeat(64), role: 'Owner' }, defaults: { attach_owner: false } },
         roomTemplates: { solo: { name: 'solo', version: 1, description: 'solo', members: [] } },
       }) as never,
       cowork: () => ({
@@ -404,7 +404,7 @@ describe('deletion vs provisioning linearization', () => {
     let acceptance: Promise<unknown> | undefined;
     const app = new TaskRoomApplicationService(undefined, {
       loadConfiguration: () => ({
-        rooms: { owner: { provider: 'p', expected_cid: 'c'.repeat(64), role: 'Owner' }, defaults: { attach_owner: false } },
+        rooms: { owner: { provider: 'p', expected_cid: 'owner@' + 'c'.repeat(64), role: 'Owner' }, defaults: { attach_owner: false } },
         roomTemplates: { solo: { name: 'solo', version: 1, description: 'solo', members: [] } },
       }) as never,
       cowork: () => ({

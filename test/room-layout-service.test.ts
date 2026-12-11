@@ -51,7 +51,7 @@ it('gives scoped keys safe distinct native agent names across rooms and runs', a
 });
 it('keeps retained snapshots and cleanup independent of source layout/template edits', async () => {
   const config = join(root, 'fleet.yaml');
-  writeV2Fixture(config, { roles: {}, rooms: { owner: { expected_cid: '0'.repeat(64) }, defaults: { attach_owner: false } } });
+  writeV2Fixture(config, { roles: {}, rooms: { owner: { expected_cid: 'owner@' + '0'.repeat(64) }, defaults: { attach_owner: false } } });
   const layouts = join(root, 'fleet', 'room_layouts'); mkdirSync(layouts, { mode: 0o700 });
   const source = join(layouts, 'work.yaml');
   writeFileSync(source, stringify({ version: 1, participants: { worker: { agent_template: 'Agent' } },
@@ -117,7 +117,7 @@ it('routes a borrowed instance through the owner HTTP port without opening forei
 });
 it('seals template Role labels at run creation; a later first launch ignores edited or removed config', async () => {
   const config = join(root, 'fleet.yaml');
-  writeV2Fixture(config, { roles: {}, rooms: { owner: { expected_cid: '0'.repeat(64) }, defaults: { attach_owner: false } } });
+  writeV2Fixture(config, { roles: {}, rooms: { owner: { expected_cid: 'owner@' + '0'.repeat(64) }, defaults: { attach_owner: false } } });
   const fleetDir = join(root, 'fleet');
   mkdirSync(join(fleetDir, 'roles'), { mode: 0o700 });
   writeFileSync(join(fleetDir, 'roles', 'Architect.yaml'), 'mission: Shape the design\n', { mode: 0o600 });

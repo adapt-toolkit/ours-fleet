@@ -40,7 +40,7 @@ for (const kind of ['invite', 'prompt']) it(`invalidates a currently observed ex
   const file = join(home, 'custom.yaml'), input = join(home, 'runtime', `${kind}.txt`);
   mkdirSync(join(home, 'runtime')); writeFileSync(input, 'synthetic fixture input');
   writeV2Fixture(file, {roles:{Alpha:{harness:'codex', session:'acp'}}, vars:{INPUT:input},
-    ...(kind === 'invite' ? {rooms:{owner:{expected_cid:'a'.repeat(64), public_invite_file:'${INPUT}'}}}
+    ...(kind === 'invite' ? {rooms:{owner:{expected_cid:'owner@' + 'a'.repeat(64), public_invite_file:'${INPUT}'}}}
       : {watchdogs:{check:{coordinator:'Alpha', prompt_file:'${INPUT}'}}})});
   const service = new FleetConfigService({configPath:file});
   const read = vi.spyOn(service, 'read');

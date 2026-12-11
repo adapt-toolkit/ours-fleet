@@ -119,7 +119,7 @@ describe('split-document fleet configuration service', () => {
     raw.agents.Alpha.brain.inline.model_chain = ['claude-sonnet-5'];
     raw.agents.Alpha.role.inline.mission = 'original mission';
     raw.manifest.vars = { token: 'manifest-secret' };
-    raw.manifest.rooms = { owner: { expected_cid: 'a'.repeat(64), public_invite: 'invite-secret' } };
+    raw.manifest.rooms = { owner: { expected_cid: 'owner@' + 'a'.repeat(64), public_invite: 'invite-secret' } };
     raw.agents.Alpha.env = { PASSWORD: 'hunter2' };
     raw.agents.Alpha.auth_proxy = {
       kind: 'anthropic', base_url: 'http://127.0.0.1:9999/auth-secret', required: true,

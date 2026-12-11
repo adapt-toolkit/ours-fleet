@@ -21,11 +21,11 @@ import type {
 } from '../src/owner-channel/ours-client.js';
 import { OwnerConversationState } from '../src/owner-channel/state.js';
 import type { QueuedPrompt, SessionHandle, TurnResult } from '../src/session/types.js';
-import { historyFile, historyMessage, incomingMessage } from './owner-history-fixtures.js';
+import { fixtureContact, fixturePeer, historyFile, historyMessage, incomingMessage } from './owner-history-fixtures.js';
 
-const OWNER = 'A'.repeat(64);
-const OTHER = 'B'.repeat(64);
-const AGENT = 'C'.repeat(64);
+const OWNER = 'owner@' + 'A'.repeat(64);
+const OTHER = 'other@' + 'B'.repeat(64);
+const AGENT = 'agent@' + 'C'.repeat(64);
 const FILE_WIRE = '1'.repeat(64);
 const CAPTION_WIRE = '2'.repeat(64);
 const dirs: string[] = [];
@@ -35,7 +35,7 @@ const attachmentConfig: OwnerAttachmentConfig = {
 };
 
 const EMPTY_CONTACTS: OursContactsView = {
-  contacts: [], pending: [], roots: {}, degraded: [], renames: {},
+  contacts: [], origins: {},
 };
 
 class AttachmentClient implements OursOps {
@@ -58,7 +58,8 @@ class AttachmentClient implements OursOps {
   }
   async addContact(a: { invite: string; name?: string }) {
     this.record('addContact', { ...a });
-    return { display: a.name ?? 'Peer', cid: OTHER };
+    const contact = fixtureContact(OTHER, a.name ?? 'Peer');
+    return { ...contact, display: contact.name };
   }
   async listIncomingMessages() {
     this.record('listIncomingMessages');
@@ -128,7 +129,7 @@ class AttachmentClient implements OursOps {
 
 function listed(overrides: Record<string, unknown> = {}) {
   return {
-    file_id: 7, wire_id: FILE_WIRE, from: { id: OWNER, name: 'Phone' },
+    file_id: 7, wire_id: FILE_WIRE, from: fixturePeer(OWNER, 'Phone'),
     filename: 'notes.txt', mime: 'text/plain', size: 5, status: 'unread',
     date: '2026-08-03T12:00:00Z', sha256: null, reply_to: null, kind: 'file',
     ...overrides,
@@ -197,10 +198,10 @@ describe('owner-channel attachment ingress', () => {
   ])('rejects fetched %s bytes with a %s mismatch before prompting or forwarding', async (sender, mismatch) => {
     const status = await setup([OWNER], false, attachmentConfig, AGENT);
     status.client.batches.push([{
-      msg_id: 90, wire_id: '9'.repeat(64), from: { id: OWNER, name: 'Owner' }, text: '/status',
+      msg_id: 90, wire_id: '9'.repeat(64), from: fixturePeer(OWNER, 'Owner'), text: '/status',
     }], []);
     await status.channel.drain();
-    const from = { id: sender === 'owner' ? OWNER : AGENT, name: sender };
+    const from = fixturePeer(sender === 'owner' ? OWNER : AGENT, sender);
     const declared = Buffer.from('hello');
     status.client.files = [listed({ from })];
     status.client.retrieved.set(FILE_WIRE, retrieved('/daemon-only/blobs/report', declared, { from }));
@@ -260,7 +261,7 @@ describe('owner-channel attachment ingress', () => {
     const source = join(status.dir, 'voice.ogg');
     writeFileSync(source, bytes);
     status.client.batches.push([{
-      msg_id: 8, wire_id: CAPTION_WIRE, from: { id: OWNER, name: 'Phone' }, text: 'Please summarize',
+      msg_id: 8, wire_id: CAPTION_WIRE, from: fixturePeer(OWNER, 'Phone'), text: 'Please summarize',
     }], []);
     status.client.files = [listed({
       filename: 'voice.ogg', mime: 'audio/ogg', size: bytes.length, kind: 'voice_message',
@@ -286,7 +287,7 @@ describe('owner-channel attachment ingress', () => {
 
   it('rejects unauthorized and oversized metadata before retrieving bytes', async () => {
     const unauthorized = await setup();
-    unauthorized.client.files = [listed({ from: { id: OTHER, name: 'Impostor' } })];
+    unauthorized.client.files = [listed({ from: fixturePeer(OTHER, 'Impostor') })];
     await unauthorized.channel.drain();
     expect(unauthorized.client.calls.some(call => ['getFiles', 'fetchFile'].includes(call.name))).toBe(false);
     expect(unauthorized.client.calls.some(call => call.name === 'sendMessage')).toBe(false);
@@ -302,7 +303,7 @@ describe('owner-channel attachment ingress', () => {
 
     const overCount = await setup();
     overCount.client.batches.push([{
-      msg_id: 9, wire_id: CAPTION_WIRE, from: { id: OWNER }, text: 'Five files',
+      msg_id: 9, wire_id: CAPTION_WIRE, from: fixturePeer(OWNER), text: 'Five files',
     }], []);
     overCount.client.files = Array.from({ length: 5 }, (_, index) => listed({
       file_id: index + 1, wire_id: String(index + 4).repeat(64),
@@ -316,14 +317,13 @@ describe('owner-channel attachment ingress', () => {
   });
 
   it('uses one source-wire owner route for a managed-agent caption and its file', async () => {
-    const AGENT = 'C'.repeat(64);
     const status = await setup([OWNER, OTHER], false, attachmentConfig, AGENT);
     const ownerWire = '9'.repeat(64);
     const laterWire = '8'.repeat(64);
     status.client.batches.push([{
-      msg_id: 12, wire_id: ownerWire, from: { id: OWNER, name: 'Phone' }, text: '/status',
+      msg_id: 12, wire_id: ownerWire, from: fixturePeer(OWNER, 'Phone'), text: '/status',
     }], [{
-      msg_id: 13, wire_id: laterWire, from: { id: OTHER, name: 'Laptop' }, text: '/status',
+      msg_id: 13, wire_id: laterWire, from: fixturePeer(OTHER, 'Laptop'), text: '/status',
     }], []);
     await status.channel.drain();
 
@@ -331,16 +331,16 @@ describe('owner-channel attachment ingress', () => {
     const source = join(status.dir, 'agent-report');
     writeFileSync(source, bytes);
     const caption = {
-      msg_id: 14, wire_id: CAPTION_WIRE, from: { id: AGENT, name: 'Role' },
+      msg_id: 14, wire_id: CAPTION_WIRE, from: fixturePeer(AGENT, 'Role'),
       text: 'Attached report.', reply_to: { wire_id: ownerWire },
     };
     status.client.batches.push([caption], []);
     status.client.files = [listed({
-      from: { id: AGENT, name: 'Role' }, filename: 'report.txt', size: bytes.length,
+      from: fixturePeer(AGENT, 'Role'), filename: 'report.txt', size: bytes.length,
       reply_to: { wire_id: CAPTION_WIRE },
     })];
     status.client.retrieved.set(FILE_WIRE, retrieved(source, bytes, {
-      from: { id: AGENT, name: 'Role' }, filename: 'report.txt',
+      from: fixturePeer(AGENT, 'Role'), filename: 'report.txt',
       reply_to: { wire_id: CAPTION_WIRE },
     }));
 
@@ -361,7 +361,6 @@ describe('owner-channel attachment ingress', () => {
   });
 
   it('records an owner attachment wire as the route for a later managed-agent file reply', async () => {
-    const AGENT = 'C'.repeat(64);
     const status = await setup([OWNER, OTHER], false, attachmentConfig, AGENT);
     const ownerBytes = Buffer.from('owner request');
     const ownerSource = join(status.dir, 'owner-request');
@@ -377,7 +376,7 @@ describe('owner-channel attachment ingress', () => {
 
     status.client.files = [];
     status.client.batches.push([{
-      msg_id: 21, wire_id: '8'.repeat(64), from: { id: OTHER, name: 'Laptop' }, text: '/status',
+      msg_id: 21, wire_id: '8'.repeat(64), from: fixturePeer(OTHER, 'Laptop'), text: '/status',
     }], []);
     await status.channel.drain();
 
@@ -386,11 +385,11 @@ describe('owner-channel attachment ingress', () => {
     const agentSource = join(status.dir, 'agent-response');
     writeFileSync(agentSource, agentBytes);
     status.client.files = [listed({
-      file_id: 9, wire_id: agentWire, from: { id: AGENT, name: 'Role' },
+      file_id: 9, wire_id: agentWire, from: fixturePeer(AGENT, 'Role'),
       size: agentBytes.length, filename: 'response.txt', reply_to: { wire_id: FILE_WIRE },
     })];
     status.client.retrieved.set(agentWire, retrieved(agentSource, agentBytes, {
-      file_id: 9, wire_id: agentWire, from: { id: AGENT, name: 'Role' },
+      file_id: 9, wire_id: agentWire, from: fixturePeer(AGENT, 'Role'),
       filename: 'response.txt', reply_to: { wire_id: FILE_WIRE },
     }));
 
@@ -403,20 +402,19 @@ describe('owner-channel attachment ingress', () => {
   });
 
   it('routes an uncorrelated managed-agent file to the latest authenticated owner', async () => {
-    const AGENT = 'C'.repeat(64);
     const status = await setup([OWNER, OTHER], false, attachmentConfig, AGENT);
     status.client.batches.push([{
-      msg_id: 18, wire_id: '9'.repeat(64), from: { id: OTHER, name: 'Laptop' }, text: '/status',
+      msg_id: 18, wire_id: '9'.repeat(64), from: fixturePeer(OTHER, 'Laptop'), text: '/status',
     }], []);
     await status.channel.drain();
     const bytes = Buffer.from('proactive report');
     const source = join(status.dir, 'proactive-report');
     writeFileSync(source, bytes);
     status.client.files = [listed({
-      from: { id: AGENT, name: 'Role' }, size: bytes.length, filename: 'idea.txt',
+      from: fixturePeer(AGENT, 'Role'), size: bytes.length, filename: 'idea.txt',
     })];
     status.client.retrieved.set(FILE_WIRE, retrieved(source, bytes, {
-      from: { id: AGENT, name: 'Role' }, filename: 'idea.txt',
+      from: fixturePeer(AGENT, 'Role'), filename: 'idea.txt',
     }));
 
     await status.channel.drain();
@@ -430,11 +428,10 @@ describe('owner-channel attachment ingress', () => {
   });
 
   it('keeps an unknown correlated agent file queued and emits only one correlated NACK', async () => {
-    const AGENT = 'C'.repeat(64);
     const status = await setup([OWNER, OTHER], false, attachmentConfig, AGENT);
     const unknownWire = '7'.repeat(64);
     status.client.files = [listed({
-      from: { id: AGENT, name: 'Role' }, reply_to: { wire_id: unknownWire },
+      from: fixturePeer(AGENT, 'Role'), reply_to: { wire_id: unknownWire },
     })];
 
     await status.channel.drain();
@@ -452,11 +449,10 @@ describe('owner-channel attachment ingress', () => {
   });
 
   it('admits a managed-agent file before emitting its caption and NACKs the whole rejection', async () => {
-    const AGENT = 'C'.repeat(64);
     const status = await setup([OWNER], false, attachmentConfig, AGENT);
     const ownerWire = '9'.repeat(64);
     status.client.batches.push([{
-      msg_id: 15, wire_id: ownerWire, from: { id: OWNER, name: 'Phone' }, text: '/status',
+      msg_id: 15, wire_id: ownerWire, from: fixturePeer(OWNER, 'Phone'), text: '/status',
     }], []);
     await status.channel.drain();
 
@@ -464,17 +460,17 @@ describe('owner-channel attachment ingress', () => {
     const source = join(status.dir, 'agent-bad-report');
     writeFileSync(source, bytes);
     const caption = {
-      msg_id: 16, wire_id: CAPTION_WIRE, from: { id: AGENT, name: 'Role' },
+      msg_id: 16, wire_id: CAPTION_WIRE, from: fixturePeer(AGENT, 'Role'),
       text: 'Do not emit me alone.', reply_to: { wire_id: ownerWire },
     };
     status.client.batches.push([caption], []);
     status.client.files = [listed({
-      from: { id: AGENT, name: 'Role' }, filename: 'report.txt', size: bytes.length,
+      from: fixturePeer(AGENT, 'Role'), filename: 'report.txt', size: bytes.length,
       reply_to: { wire_id: CAPTION_WIRE },
     })];
     status.client.retrieved.set(FILE_WIRE, {
       ...retrieved(source, bytes, {
-        from: { id: AGENT, name: 'Role' }, filename: 'report.txt',
+        from: fixturePeer(AGENT, 'Role'), filename: 'report.txt',
         reply_to: { wire_id: CAPTION_WIRE },
       }),
       sha256: '0'.repeat(64),
@@ -497,7 +493,6 @@ describe('owner-channel attachment ingress', () => {
   });
 
   it('recovers a claimed caption with a journaled read managed-agent file after restart', async () => {
-    const AGENT = 'C'.repeat(64);
     const ownerWire = '9'.repeat(64);
     const dir = mkdtempSync(join(tmpdir(), 'ours-owner-agent-recovery-'));
     dirs.push(dir);
@@ -513,24 +508,24 @@ describe('owner-channel attachment ingress', () => {
 
     const status = await setup([OWNER], false, attachmentConfig, AGENT, dir, client => {
       client.files = [listed({
-        from: { id: AGENT, name: 'Role' }, filename: 'recovered.txt', size: bytes.length,
+        from: fixturePeer(AGENT, 'Role'), filename: 'recovered.txt', size: bytes.length,
         status: 'read', reply_to: { wire_id: CAPTION_WIRE },
       })];
       client.retrieved.set(FILE_WIRE, retrieved(source, bytes, {
-        from: { id: AGENT, name: 'Role' }, filename: 'recovered.txt',
+        from: fixturePeer(AGENT, 'Role'), filename: 'recovered.txt',
         status: 'read', reply_to: { wire_id: CAPTION_WIRE },
       }));
     });
     status.client.batches.push([{
-      msg_id: 17, wire_id: CAPTION_WIRE, from: { id: AGENT, name: 'Role' },
+      msg_id: 17, wire_id: CAPTION_WIRE, from: fixturePeer(AGENT, 'Role'),
       text: 'Recovered caption.', reply_to: { wire_id: ownerWire },
     }], []);
     status.client.files = [listed({
-      from: { id: AGENT, name: 'Role' }, filename: 'recovered.txt', size: bytes.length,
+      from: fixturePeer(AGENT, 'Role'), filename: 'recovered.txt', size: bytes.length,
       status: 'read', reply_to: { wire_id: CAPTION_WIRE },
     })];
     status.client.retrieved.set(FILE_WIRE, retrieved(source, bytes, {
-      from: { id: AGENT, name: 'Role' }, filename: 'recovered.txt',
+      from: fixturePeer(AGENT, 'Role'), filename: 'recovered.txt',
       status: 'read', reply_to: { wire_id: CAPTION_WIRE },
     }));
 
@@ -550,27 +545,26 @@ describe('owner-channel attachment ingress', () => {
   });
 
   it('makes a partially emitted caption/file transaction terminal and suppresses replay', async () => {
-    const AGENT = 'C'.repeat(64);
     const status = await setup([OWNER], false, attachmentConfig, AGENT);
     const ownerWire = '9'.repeat(64);
     status.client.batches.push([{
-      msg_id: 19, wire_id: ownerWire, from: { id: OWNER, name: 'Phone' }, text: '/status',
+      msg_id: 19, wire_id: ownerWire, from: fixturePeer(OWNER, 'Phone'), text: '/status',
     }], []);
     await status.channel.drain();
     const bytes = Buffer.from('uncertain report');
     const source = join(status.dir, 'uncertain-report');
     writeFileSync(source, bytes);
     const caption = {
-      msg_id: 20, wire_id: CAPTION_WIRE, from: { id: AGENT, name: 'Role' },
+      msg_id: 20, wire_id: CAPTION_WIRE, from: fixturePeer(AGENT, 'Role'),
       text: 'May have been delivered.', reply_to: { wire_id: ownerWire },
     };
     status.client.batches.push([caption], []);
     status.client.files = [listed({
-      from: { id: AGENT, name: 'Role' }, filename: 'uncertain.txt', size: bytes.length,
+      from: fixturePeer(AGENT, 'Role'), filename: 'uncertain.txt', size: bytes.length,
       reply_to: { wire_id: CAPTION_WIRE },
     })];
     status.client.retrieved.set(FILE_WIRE, retrieved(source, bytes, {
-      from: { id: AGENT, name: 'Role' }, filename: 'uncertain.txt',
+      from: fixturePeer(AGENT, 'Role'), filename: 'uncertain.txt',
       reply_to: { wire_id: CAPTION_WIRE },
     }));
     status.client.failFile = true;
@@ -603,12 +597,12 @@ describe('owner-channel attachment ingress', () => {
     writeFileSync(imageSource, png);
     const otherWire = '3'.repeat(64);
     status.client.files = [listed(), listed({
-      file_id: 8, wire_id: otherWire, from: { id: OTHER, name: 'Other' }, filename: 'other.png',
+      file_id: 8, wire_id: otherWire, from: fixturePeer(OTHER, 'Other'), filename: 'other.png',
       mime: 'image/png', size: png.length,
     })];
     status.client.retrieved.set(FILE_WIRE, retrieved(source, bytes));
     status.client.retrieved.set(otherWire, retrieved(imageSource, png, {
-      file_id: 8, wire_id: otherWire, from: { id: OTHER, name: 'Other' }, filename: 'other.png',
+      file_id: 8, wire_id: otherWire, from: fixturePeer(OTHER, 'Other'), filename: 'other.png',
       mime: 'image/png',
     }));
     await status.channel.drain();
@@ -680,7 +674,7 @@ describe('owner-channel attachment ingress', () => {
 describe('managed-agent attachment egress', () => {
   async function establishRoute(status: Awaited<ReturnType<typeof setup>>, wire = '9'.repeat(64)) {
     status.client.batches.push([{
-      msg_id: 90, wire_id: wire, from: { id: OWNER, name: 'Owner' }, text: '/status',
+      msg_id: 90, wire_id: wire, from: fixturePeer(OWNER, 'Owner'), text: '/status',
     }], []);
     await status.channel.drain();
     return wire;
@@ -692,7 +686,7 @@ describe('managed-agent attachment egress', () => {
     await establishRoute(status, '8'.repeat(64)); // newer mail must not steal an explicit source wire
     const captionWire = '7'.repeat(64);
     status.client.batches.push([{
-      msg_id: 91, wire_id: captionWire, from: { id: AGENT, name: 'Role' },
+      msg_id: 91, wire_id: captionWire, from: fixturePeer(AGENT, 'Role'),
       text: 'Requested artifacts', reply_to: { wire_id: ownerWire },
     }], []);
     const cases = [
@@ -701,7 +695,7 @@ describe('managed-agent attachment egress', () => {
       { wire: '5'.repeat(64), filename: '', mime: 'application/octet-stream', bytes: Buffer.from([0, 1, 2, 3]) },
     ];
     status.client.files = cases.map((item, index) => listed({
-      file_id: 20 + index, wire_id: item.wire, from: { id: AGENT, name: 'Role' },
+      file_id: 20 + index, wire_id: item.wire, from: fixturePeer(AGENT, 'Role'),
       filename: item.filename, mime: item.mime, size: item.bytes.length,
       reply_to: { wire_id: captionWire },
     }));
@@ -709,7 +703,7 @@ describe('managed-agent attachment egress', () => {
       const source = join(status.dir, `agent-${index}`);
       writeFileSync(source, item.bytes);
       status.client.retrieved.set(item.wire, retrieved(`/daemon-only/blobs/${index}`, item.bytes, {
-        file_id: 20 + index, wire_id: item.wire, from: { id: AGENT, name: 'Role' },
+        file_id: 20 + index, wire_id: item.wire, from: fixturePeer(AGENT, 'Role'),
         filename: item.filename, mime: item.mime, reply_to: { wire_id: captionWire },
       }));
     }
@@ -750,8 +744,8 @@ describe('managed-agent attachment egress', () => {
 
   it('rejects unauthorized and oversized file senders before retrieving bytes', async () => {
     for (const overrides of [
-      { from: { id: OTHER, name: 'Impostor' } },
-      { from: { id: AGENT, name: 'Role' }, size: 2_000 },
+      { from: fixturePeer(OTHER, 'Impostor') },
+      { from: fixturePeer(AGENT, 'Role'), size: 2_000 },
     ]) {
       const status = await setup([OWNER], false, attachmentConfig, AGENT);
       await establishRoute(status);
@@ -770,11 +764,11 @@ describe('managed-agent attachment egress', () => {
     const source = join(status.dir, 'artifact');
     writeFileSync(source, bytes);
     status.client.files = [listed({
-      from: { id: AGENT, name: 'Role' }, size: bytes.length,
+      from: fixturePeer(AGENT, 'Role'), size: bytes.length,
       mime: 'application/octet-stream', filename: 'artifact.bin',
     })];
     status.client.retrieved.set(FILE_WIRE, retrieved(source, bytes, {
-      from: { id: AGENT, name: 'Role' }, mime: 'application/octet-stream', filename: 'artifact.bin',
+      from: fixturePeer(AGENT, 'Role'), mime: 'application/octet-stream', filename: 'artifact.bin',
     }));
     status.client.failTools.add('sendFile');
     await status.channel.drain();
@@ -785,7 +779,7 @@ describe('managed-agent attachment egress', () => {
     await status.channel.close();
     status.client.failTools.delete('sendFile');
     status.client.files = [listed({
-      from: { id: AGENT, name: 'Role' }, size: bytes.length, status: 'read',
+      from: fixturePeer(AGENT, 'Role'), size: bytes.length, status: 'read',
       mime: 'application/octet-stream', filename: 'artifact.bin',
     })];
     const restarted = new OwnerChannel({

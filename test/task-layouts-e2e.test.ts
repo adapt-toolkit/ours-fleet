@@ -58,7 +58,7 @@ function fakes() {
 
 it('authors a layout and preserves manual room recovery for a retained pre-autostart task, including cleanup', async () => {
   const config = join(root, 'fleet.yaml');
-  writeV2Fixture(config, { roles: {}, rooms: { owner: { expected_cid: '0'.repeat(64) }, defaults: { attach_owner: false } } });
+  writeV2Fixture(config, { roles: {}, rooms: { owner: { expected_cid: 'owner@' + '0'.repeat(64) }, defaults: { attach_owner: false } } });
   mkdirSync(join(root, 'fleet', 'room_layouts'), { mode: 0o700 });
   const f = fakes();
   // The real #199 service, with the engine bound to the in-memory Cowork and supervisor.

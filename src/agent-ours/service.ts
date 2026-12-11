@@ -132,6 +132,16 @@ export function storeTemporaryLaunch(role: ResolvedRole, action: string): void {
     action,
   });
 }
+/** Read the Principal that an Agent created under this daemon profile will use. */
+export async function readDefaultPrincipalCid(env: NodeJS.ProcessEnv): Promise<string> {
+  const client = await attachOursClient({ env, requiredCapabilities: ['principal-identities-v1'] });
+  try {
+    const principal = (await client.listPrincipals()).find(row => row.default && row.name === 'default');
+    if (!principal || !/^[a-f0-9]{64}$/i.test(principal.cid)) throw Error('DEFAULT_PRINCIPAL_UNAVAILABLE');
+    return principal.cid.toLowerCase();
+  } finally { await client.close(); }
+}
+
 export async function prepareManagedAgent(
   role: ResolvedRole,
   stateDir: string,

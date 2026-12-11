@@ -680,7 +680,7 @@ describe('task create/start surface parity', () => {
     ['waiting_owner_invite', true],
     ['owner_cid_mismatch', false],
   ] as const)('keeps detached provisioning for %s through the internal Owner-seat path', async (detail, existing) => {
-    const expected = 'A'.repeat(64);
+    const expected = 'owner@' + 'a'.repeat(64);
     const cfg = { ...config(), ownerInvite: 'repaired-invite', ownerInviteFingerprint: 'fingerprint',
       rooms: { owner: { role: 'Owner', expected_cid: expected }, defaults: { attach_owner: false } } } as FleetConfig;
     const template = snapshotTemplate(definition, cfg.agentTemplates);
@@ -723,7 +723,7 @@ describe('task create/start surface parity', () => {
     ['an explicit authorization blocker', true],
     ['a phase-only attach_owner crash', false],
   ] as const)('uses public task start to resume %s', async (_case, withDetail) => {
-    const expected = 'E'.repeat(64);
+    const expected = 'owner@' + 'e'.repeat(64);
     const cfg = { ...config(), ownerInvite: 'repaired-invite', ownerInviteFingerprint: 'fingerprint',
       rooms: { owner: { role: 'Owner', expected_cid: expected }, defaults: { attach_owner: true } } } as FleetConfig;
     const template = snapshotTemplate(definition, cfg.agentTemplates);
@@ -764,7 +764,7 @@ describe('task create/start surface parity', () => {
   });
 
   it('persists Owner role commands before accepting the Owner invite', async () => {
-    const expected = 'B'.repeat(64);
+    const expected = 'owner@' + 'b'.repeat(64);
     const events: string[] = [];
     const h = cowork();
     h.adapter.setRoleCommands = vi.fn(async () => { events.push('policy'); });
@@ -791,7 +791,7 @@ describe('task create/start surface parity', () => {
 
   it.each(['pending', 'active'] as const)(
     'replays wildcard policy for a durable %s Owner without changing other grants', async (seatState) => {
-      const expected = 'D'.repeat(64);
+      const expected = 'owner@' + 'd'.repeat(64);
       const cfg = { ...config(), rooms: { owner: { role: 'ChangedConfig', expected_cid: expected },
         defaults: { attach_owner: false } } } as FleetConfig;
       const template = snapshotTemplate(definition, cfg.agentTemplates);
@@ -852,7 +852,7 @@ describe('task create/start surface parity', () => {
   });
 
   it('fails before Owner invite acceptance when role-command policy persistence fails', async () => {
-    const expected = 'C'.repeat(64);
+    const expected = 'owner@' + 'c'.repeat(64);
     const h = cowork();
     h.adapter.setRoleCommands = vi.fn(async () => { throw new Error('policy disk unavailable'); });
     const cfg = { ...config(), ownerInvite: 'invite',
@@ -871,7 +871,7 @@ describe('task create/start surface parity', () => {
   });
 
   it('keeps unsupported wildcard authorization resumable with upgrade guidance', async () => {
-    const expected = 'C'.repeat(64);
+    const expected = 'owner@' + 'c'.repeat(64);
     const h = cowork();
     h.adapter.setRoleCommands = vi.fn(async () => {
       throw new CoworkProtocolError('room.command.role.set', 'Invalid command selector', 'invalid_request');
@@ -898,7 +898,7 @@ describe('task create/start surface parity', () => {
   });
 
   it.each([false, true])('retains upgrade guidance on recovery and resumes after repair (pinned=%s)', async pinned => {
-    const expected = 'F'.repeat(64);
+    const expected = 'owner@' + 'f'.repeat(64);
     const cfg = { ...config(), ownerInvite: 'invite', rooms: {
       owner: { role: 'Owner', expected_cid: expected }, defaults: { attach_owner: true },
     } } as FleetConfig;
@@ -1177,11 +1177,13 @@ it('task health rejects persisted records changed while probing and sanitizes un
 });
 
 it.each([403, 503, 'unreachable'] as const)('continues Owner admission and provisioning after notification registration %s; success still precedes the invite', async status => {
-  const cfg = { ...config(), ownerInvite: 'OWNER-INVITE', rooms: { owner: { role: 'Owner' }, defaults: { attach_owner: true } } } as FleetConfig;
+  const ownerAddress = 'owner@' + 'b'.repeat(64);
+  const cfg = { ...config(), ownerInvite: 'OWNER-INVITE', rooms: { owner: { role: 'Owner', expected_cid: ownerAddress }, defaults: { attach_owner: true } } } as FleetConfig;
   const h = cowork();
-  const roomCid = 'a'.repeat(64);
+  const roomCid = 'cowork:room@' + 'a'.repeat(64);
+  const admittedRoomAddress = 'cowork:admitted@' + 'a'.repeat(64);
   h.createRoom.mockResolvedValue({ room_id: 'room-shared', identity_name: 'Room', identity_cid: roomCid });
-  vi.mocked(h.adapter.acceptInvite).mockResolvedValue({ seat_cid: 'owner-cid', seat_state: 'active' });
+  vi.mocked(h.adapter.acceptInvite).mockResolvedValue({ seat_cid: ownerAddress, seat_state: 'active' });
   const request = vi.fn(async () => { if (status === 'unreachable') throw Error('unreachable'); return new Response('{}', { status }); });
   const refused = vi.fn((taskId: string, cid: string) => associateRoomNotifications(taskId, cid, {
     config: { origin: 'http://127.0.0.1:1', token: 'x'.repeat(40) }, request: request as typeof fetch,
@@ -1195,22 +1197,22 @@ it.each([403, 503, 'unreachable'] as const)('continues Owner admission and provi
   expect(refused).toHaveBeenCalledOnce();
   expect(refused).toHaveBeenCalledWith(continued.task_id, roomCid);
   expect(request).toHaveBeenCalledOnce();
-  expect(getTask(continued.task_id).notification_manifest?.room_cids).toEqual([roomCid.toUpperCase()]);
+  expect(getTask(continued.task_id).notification_manifest?.room_cids).toEqual([roomCid]);
   const room = getRoomRecord(continued.room_id!)!;
   expect(room.saga.error).toBeUndefined();
   expect(room.provisioning_detail).not.toBe('waiting_cowork');
-  expect(room.owner_seat_cid).toBe('owner-cid');
+  expect(room.owner_seat_cid).toBe(ownerAddress);
   expect(refusedProvision).toHaveBeenCalledOnce();
   expect(h.adapter.acceptInvite).toHaveBeenCalledOnce();
   // A separate admitted task must receive a different room identity from the fake.
-  h.createRoom.mockResolvedValue({ room_id: 'room-admitted', identity_name: 'Room', identity_cid: 'admitted-room-cid' });
+  h.createRoom.mockResolvedValue({ room_id: 'room-admitted', identity_name: 'Room', identity_cid: admittedRoomAddress });
   const accepted = vi.fn(async () => {});
   const admitting = new TaskRoomApplicationService(undefined, { loadConfiguration: () => cfg, cowork: () => h.adapter, binPath: () => '/fleet',
     provisionMembers: vi.fn(async ({ roomId }) => getRoomRecord(roomId)!), associateRoomNotifications: accepted });
   const admitted = await admitting.createTask({ actor: { kind: 'local_control', surface: 'cli' }, title: 'Admitted',
     template: 'empty-team', origin: { type: 'cli' } });
-  expect(accepted).toHaveBeenCalledWith(admitted.task_id, 'admitted-room-cid');
+  expect(accepted).toHaveBeenCalledWith(admitted.task_id, admittedRoomAddress);
   expect(h.adapter.acceptInvite).toHaveBeenCalledTimes(2);
-  expect(getRoomRecord(admitted.room_id!)?.owner_seat_cid).toBe('owner-cid');
+  expect(getRoomRecord(admitted.room_id!)?.owner_seat_cid).toBe(ownerAddress);
   expect(accepted.mock.invocationCallOrder[0]).toBeLessThan(vi.mocked(h.adapter.acceptInvite).mock.invocationCallOrder[1]);
 });

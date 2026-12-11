@@ -13,7 +13,7 @@ import { buildWebServer } from '../src/web/server.js';
 import { WebAuth } from '../src/web/auth.js';
 import { TrustedDeviceStore } from '../src/web/device-store.js';
 
-const CID = 'C'.repeat(64);
+const CID = 'cid@' + 'c'.repeat(64);
 const agent = { identityCid: CID, role: 'dev-1' };
 const choice = () => publishStatus(agent, {
   kind: 'question', title: 'Deploy now?', body: '',

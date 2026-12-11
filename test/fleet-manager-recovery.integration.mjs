@@ -10,6 +10,7 @@ import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { stringify } from 'yaml';
 import { attachOursClient } from '@ours.network/sdk/client';
+import { canonicalAddress } from '../dist/ours-address.js';
 import { prepareManagedAgent, storeRoomSecret, storeTemporaryLaunch } from '../dist/agent-ours/service.js';
 import { binderKey } from '../dist/agent-ours/state.js';
 import { runFleetManager } from '../dist/supervisor/manager.js';
@@ -176,13 +177,12 @@ if (process.argv[2] === 'parent') {
     } catch { return false; } }, 'isolated daemon selection', 180000);
     copyFileSync(join(daemonState, 'daemon-token'), credential); chmodSync(credential, 0o600);
     control = await attachOursClient({ ...options, leaseToken: randomUUID() });
-    const identity = await control.createRootIdentity({ name: 'IsolatedRoom', bio: '', exposeLocal: false, localAutoAccept: true, skipIfRootExists: false });
-    const roomCid = identity.info.cid;
+    const identity = await control.createIdentity({ name: 'IsolatedRoom', type: 'application' });
+    const roomCid = canonicalAddress(identity.info.address);
     cowork = createServer(async (req, res) => {
       try {
         if (req.url?.startsWith('/daemon/')) {
           if (/\/create(?:Temporary)?Identity$/.test(req.url)) identityCreates++;
-          if (req.url.endsWith('/addContact')) admissionCalls++;
           if (req.url.endsWith('/listIdentities') && scanFault) {
             scanFault = false; scanFaultHits++; req.resume(); res.writeHead(503); res.end('fixture lost CID verification'); return;
           }
@@ -213,11 +213,22 @@ if (process.argv[2] === 'parent') {
           if (rpc.method === 'room.delete') rooms.delete(rpc.params.room_id);
           res.setHeader('content-type', 'application/json'); res.end(JSON.stringify({ version: 1, id: rpc.id, result: {} })); return;
         }
-        assert.equal(rpc.method, 'room.show'); assert(room);
-        const cid = (await control.listIdentities()).find(row => row.name === room.member)?.cid;
+        assert(room);
+        const member = (await control.listIdentities()).find(row => row.name === room.member);
+        const address = member ? canonicalAddress(`${member.name}@${member.principalCid}`) : undefined;
+        if (rpc.method === 'room.admit-local') {
+          assert.equal(canonicalAddress(rpc.params.identity), address);
+          assert.equal(rpc.params.role, 'Developer');
+          room.admitted = address; admissionCalls++;
+          res.setHeader('content-type', 'application/json'); res.end(JSON.stringify({ version: 1, id: rpc.id, result: {
+            room_id: rpc.params.room_id, identity: address, role: 'Developer', state: 'active',
+          } })); return;
+        }
+        assert.equal(rpc.method, 'room.show');
+        const cid = address === room.admitted ? address : undefined;
         res.setHeader('content-type', 'application/json'); res.end(JSON.stringify({ version: 1, id: rpc.id, result: {
-          room_id: rpc.params.room_id, identity_name: 'IsolatedRoom', identity_cid: roomCid, room_name: 'Fixture', state: room.closed ? 'closed' : 'active',
-          seats: cid ? [{ identity: cid, display_name: room.member, invite_id: 'original-seat', role: 'Developer', state: 'active' }] : [],
+          room_id: rpc.params.room_id, identity_name: 'IsolatedRoom', identity: roomCid, room_name: 'Fixture', state: room.closed ? 'closed' : 'active',
+          seats: cid ? [{ identity: cid, display_name: room.member, invite_id: 'local:original-seat', role: 'Developer', state: 'active' }] : [],
           role_briefings: {}, anonymous: false,
         } }));
       } catch { res.statusCode = 500; res.end('{}'); }
@@ -247,9 +258,8 @@ if (process.argv[2] === 'parent') {
       const kind = variant === 'finite' ? 'temporary' : 'task';
       const metadata = prepareTempSupervisor(dir, name, variant === 'finite' ? undefined : owner);
       await updateTempSupervisor(dir, { kind: 'fleet-managed', target: memberKey(name, kind), binPath: cli, phase: 'active' });
-      const invite = await control.generateInvite({ mode: 'one_time' });
       const role = { ...rawRole(name, task.workspace.path), roomMemberStartup: { workspace: task.workspace, task_id: task.task_id, room_id: roomId,
-        room_identity_cid: roomCid, identity_name: name, invite_id: 'original-seat', role: 'Developer', task: 'Fixture brief', invite: invite.blob } };
+        room_identity_cid: roomCid, identity_name: name, invite_id: 'local:original-seat', role: 'Developer', task: 'Fixture brief', invite: '' } };
       if (variant === 'interrupted') role.env.ACP_FIXTURE_PROMPT_HOLD_FILE = join(root, name + '.hold');
       if (variant === 'finite') delete role.roomMemberStartup.task_id;
       const f = { runId, layoutKey, firstFresh: variant === 'fresh', name, key: memberKey(name, kind), dir, taskId: task.task_id, roomId, action, launchId: metadata.launchId,
@@ -267,7 +277,7 @@ if (process.argv[2] === 'parent') {
         rmSync(join(dir, '.acp-session-id')); f.session = 'fixture-session';
       }
       save(join(dir, '.managed-recovery.json'), cursor);
-      updateMemberSeats(roomId, [{ role_name: name, identity_cid: variant === 'failed' ? undefined : runtime(name).cid, slot: 'developer', cowork_role: 'Developer', seat_state: 'active', invite_id: 'original-seat',
+      updateMemberSeats(roomId, [{ role_name: name, identity_cid: variant === 'failed' ? undefined : runtime(name).cid, slot: 'developer', cowork_role: 'Developer', seat_state: 'active', invite_id: 'local:original-seat',
         launch: { state: variant === 'failed' ? 'failed' : 'launched', action_id: action, launch_id: metadata.launchId, task_supervised: variant !== 'finite', attempt: 1, updated_at: '' } }]);
       if (variant === 'failed') {
         f.archive = archiveTempState(name, 'startup-failure', 'failed', 'fixture launch failed after runtime admission before CID publication');

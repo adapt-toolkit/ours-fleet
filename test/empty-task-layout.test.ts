@@ -19,7 +19,7 @@ import { stateRoot } from '../src/paths.js';
 import { layoutOwnedMemberName } from '../src/rooms-tasks/layout-member-retirement.js';
 
 const boundary = { origin: 'http://127.0.0.1:49271', host: '127.0.0.1:49271' };
-const owner = { cid: 'a'.repeat(64), role: 'Owner', invite: 'fixture-owner-invite' };
+const owner = { cid: 'owner@' + 'a'.repeat(64), role: 'Owner', invite: 'fixture-owner-invite' };
 let root: string, previous: string | undefined;
 beforeEach(() => { previous = process.env.OURS_FLEET_HOME; root = mkdtempSync(join(tmpdir(), 'empty-layout-')); process.env.OURS_FLEET_HOME = root; });
 afterEach(() => { if (previous === undefined) delete process.env.OURS_FLEET_HOME; else process.env.OURS_FLEET_HOME = previous; rmSync(root, { recursive: true, force: true }); });

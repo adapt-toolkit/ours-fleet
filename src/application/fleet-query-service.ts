@@ -1,3 +1,4 @@
+import { canonicalAddress, OURS_ADDRESS } from '../ours-address.js';
 import { lstatSync, readFileSync } from 'node:fs';
 import { basename, join } from 'node:path';
 import type { SupervisorBackend } from '../supervisor/types.js';
@@ -211,8 +212,8 @@ export class FleetQueryService {
         return {
           backend: intended, reachability: snapshot.alive ? 'online' : 'offline',
           readiness: snapshot.readiness, evidence: 'authoritative',
-          ...(typeof snapshot.ownerChannelCid === 'string' && /^[a-f0-9]{64}$/i.test(snapshot.ownerChannelCid)
-            ? { ownerChannelCid: snapshot.ownerChannelCid.toLowerCase() } : {}),
+          ...(typeof snapshot.ownerChannelCid === 'string' && OURS_ADDRESS.test(snapshot.ownerChannelCid)
+            ? { ownerChannelCid: canonicalAddress(snapshot.ownerChannelCid) } : {}),
           sessionId: snapshot.sessionId, lastError: snapshot.lastError,
           pendingPermissionId: snapshot.pendingPermissionId,
           protocolVersion: snapshot.protocolVersion, features: snapshot.features,

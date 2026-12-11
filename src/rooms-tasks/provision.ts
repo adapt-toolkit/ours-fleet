@@ -1,5 +1,5 @@
-import { canonicalAddress } from '../ours-address.js';
-import { readRoomReadiness } from '../agent-ours/service.js';
+import { canonicalAddress, principalCidOf } from '../ours-address.js';
+import { readDefaultPrincipalCid, readRoomReadiness } from '../agent-ours/service.js';
 import { ensureWorkspace, validateWorkspace } from './workspace.js';
 import { createHash, randomUUID } from 'node:crypto';
 import { existsSync, readFileSync, realpathSync } from 'node:fs';
@@ -694,31 +694,59 @@ async function provisionMembersUnlocked(input: ProvisionMembersInput): Promise<R
         provision: input, member, settings: settings.get(member.name)!, task, roomIdentityCid,
       })) continue;
 
-      const admissionId = currentSeat.invite_id ?? `local:${randomUUID()}`;
+      const setting = settings.get(member.name)!;
+      const env = { ...process.env, ...(cfg.defaults.env as Record<string, string> | undefined), ...setting.definition.env };
+      const local = await readDefaultPrincipalCid(env) === principalCidOf(roomIdentityCid);
       assertProvisioningOpen(input);
-      if (!currentSeat.invite_id) {
-        const seats = getRoomRecord(roomId)!.member_seats.map(seat =>
-          seat.role_name === member.name ? { ...seat, invite_id: admissionId } : seat);
-        updateMemberSeats(roomId, seats);
+
+      const previousInviteId = currentSeat.invite_id;
+      if (previousInviteId && !previousInviteId.startsWith('local:')) {
+        const observed = await cowork.getRoom(roomId);
+        if (!observed || observed.identity_cid !== roomIdentityCid)
+          throw new Error('cannot verify room before failed-attempt invite cleanup');
+        if (observed.seats.some(seat => seat.invite_id === previousInviteId && seat.seat_state !== 'removed'))
+          throw new Error('failed-attempt invite has an admitted seat; reconcile before replacing the member');
+        await cowork.revokeInvite(roomId, previousInviteId);
       }
-      await launchMember({
-        provision: input,
-        member,
-        settings: settings.get(member.name)!,
-        startup: {
-          ...(taskId ? { task_id: taskId } : {}),
-          workspace: existing.workspace,
-          room_id: roomId,
-          room_identity_cid: roomIdentityCid,
-          identity_name: member.name,
-          invite_id: admissionId,
-          invite: '',
-          role: member.coworkRole,
-          task,
-          owner_seat_cid: ownerSeatCid,
-          anonymous: roomPolicy.anonymous,
-        },
+
+      const issued = local ? undefined : await cowork.issueInvite(roomId, {
+        mode: 'one_time', role: member.coworkRole, min_accepts: 1,
       });
+      const admissionId = issued?.invite_id ?? (previousInviteId?.startsWith('local:') ? previousInviteId : `local:${randomUUID()}`);
+      try {
+        assertProvisioningOpen(input);
+        if (admissionId !== previousInviteId) {
+          const seats = getRoomRecord(roomId)!.member_seats.map(seat =>
+            seat.role_name === member.name ? { ...seat, invite_id: admissionId } : seat);
+          updateMemberSeats(roomId, seats);
+        }
+        await launchMember({
+          provision: input,
+          member,
+          settings: setting,
+          startup: {
+            ...(taskId ? { task_id: taskId } : {}),
+            workspace: existing.workspace,
+            room_id: roomId,
+            room_identity_cid: roomIdentityCid,
+            identity_name: member.name,
+            invite_id: admissionId,
+            invite: issued?.invite ?? '',
+            role: member.coworkRole,
+            task,
+            owner_seat_cid: ownerSeatCid,
+            anonymous: roomPolicy.anonymous,
+          },
+        });
+      } catch (error) {
+        if (issued) try {
+          await cowork.revokeInvite(roomId, issued.invite_id);
+        } catch (cleanupError) {
+          throw new AggregateError([error, cleanupError],
+            'member launch failed and invite cleanup is unresolved; retry must revoke the retained requirement first');
+        }
+        throw error;
+      }
     }
   } catch (error) {
     const reason = error instanceof Error ? error.message : String(error);

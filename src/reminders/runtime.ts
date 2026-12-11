@@ -1,4 +1,4 @@
-import { canonicalAddress, OURS_ADDRESS } from '../ours-address.js';
+import { OURS_ADDRESS } from '../ours-address.js';
 import { ReminderManager, type ReminderAdmitter, type ReminderManagerDeps } from './manager.js';
 import { ReminderStore, type ReminderOwner } from './store.js';
 import type { ReminderToolBackend } from './tools.js';

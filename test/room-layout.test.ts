@@ -305,8 +305,9 @@ it('pins room owner attachment and preserves the invite only in memory', async (
   expect(f.cowork.createRoom).toHaveBeenCalledTimes(1);
 });
 
-describe('Owner hexadecimal CID equality', () => {
-  const cid = 'abcdef01'.repeat(8);
+describe('Owner address equality', () => {
+  const cid = 'Owner@' + 'abcdef01'.repeat(8);
+  const upperCid = 'Owner@' + 'ABCDEF01'.repeat(8);
   function ownerFixture(configured: string, native: string, role = 'Owner', seatState = 'active') {
     const f = fixture();
     f.cowork.acceptInvite = vi.fn(async (id) => {
@@ -318,7 +319,7 @@ describe('Owner hexadecimal CID equality', () => {
     const engine = () => new RoomLayout(f.file, f.cowork, f.supervisor, owner);
     return { ...f, engine };
   }
-  it.each([[cid, cid.toUpperCase()], [cid.toUpperCase(), cid], [cid, 'AbCdEf01'.repeat(8)]])
+  it.each([[cid, upperCid], [upperCid, cid], [cid, 'Owner@' + 'AbCdEf01'.repeat(8)]])
     ('admits equivalent CID casing and reopens without admission or assignment replay', async (configured, native) => {
       const f = ownerFixture(configured, native);
       await f.engine().create(scopedDefinition(), 'operator');
@@ -329,9 +330,9 @@ describe('Owner hexadecimal CID equality', () => {
       expect(f.supervisor.assign).toHaveBeenCalledTimes(2);
     });
   it.each([
-    ['different identity', '12345678'.repeat(8), 'Owner', 'active'],
-    ['different role', cid.toUpperCase(), 'owner', 'active'],
-    ['removed seat', cid.toUpperCase(), 'Owner', 'removed'],
+    ['different identity', 'owner@' + 'abcdef01'.repeat(8), 'Owner', 'active'],
+    ['different role', upperCid, 'owner', 'active'],
+    ['removed seat', upperCid, 'Owner', 'removed'],
   ])('rejects %s before assignment', async (_label, native, role, state) => {
     const f = ownerFixture(cid, native, role, state);
     await f.engine().create(scopedDefinition(), 'operator');

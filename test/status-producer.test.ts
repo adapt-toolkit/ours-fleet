@@ -8,7 +8,7 @@ import {
   closeStatus, findStatus, markStatusSeen, pendingStatusNotifications, publishStatus, recordAnswer,
 } from '../src/statuses/status-store.js';
 
-const CID = 'A'.repeat(64);
+const CID = 'cid@' + 'a'.repeat(64);
 const agent = { identityCid: CID, role: 'dev-1', displayName: 'Researcher', taskId: 'task_T' };
 const question = (title = 'Deploy now?') => ({ kind: 'question', title, body: '## Context\n\nStaging is green.', interaction: { mode: 'text' } });
 const events = (id: string) => findStatus(id)!.notification_events ?? [];

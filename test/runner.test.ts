@@ -57,6 +57,8 @@ vi.mock('../src/agent-ours/service.js', async importOriginal => ({
   preparePermanentAssignment: async () => 'verified',
 }));
 
+const ownerAddress = `owner@${'a'.repeat(64)}`;
+
 let dir: string;
 let savedProfile: string | undefined;
 beforeEach(() => {
@@ -371,10 +373,10 @@ describe('managed fleet child environment', () => {
   it('records the statuses its bound identity authored in its own conversation, and only those', async () => {
     writeCfg({ A: { harness: 'fake', session: 'acp' } });
     const d = agentDir('A'); mkdirSync(join(d, '.ours-bridge'), { recursive: true });
-    const CID = 'C'.repeat(64);
+    const CID = `A@${'c'.repeat(64)}`;
     writeFileSync(join(d, '.ours-bridge', 'descriptor.json'), JSON.stringify({ cid: CID }));
     const own = publishStatus({ identityCid: CID, role: 'A' }, { kind: 'update', title: 'Mine', body: '' }).status;
-    publishStatus({ identityCid: 'E'.repeat(64), role: 'B' }, { kind: 'update', title: 'Not mine', body: '' });
+    publishStatus({ identityCid: `B@${'e'.repeat(64)}`, role: 'B' }, { kind: 'update', title: 'Not mine', body: '' });
     const { deps } = fakeWorld({ exitCode: '0', exitFile: join(d, '.exit-status') });
     const recorded: Array<[string, string]> = [];
     const startSession = deps.startAgentSession;
@@ -394,7 +396,7 @@ describe('managed fleet child environment', () => {
   it('projects its own harness permission requests, with its task binding, into permission statuses', async () => {
     writeCfg({ A: { harness: 'fake', session: 'acp' } });
     const d = agentDir('A'); mkdirSync(join(d, '.ours-bridge'), { recursive: true });
-    const CID = 'C'.repeat(64);
+    const CID = `A@${'c'.repeat(64)}`;
     writeFileSync(join(d, '.ours-bridge', 'descriptor.json'), JSON.stringify({ cid: CID }));
     const { deps } = fakeWorld({ exitCode: '0', exitFile: join(d, '.exit-status') });
     const generation = '2b5f0c7e-1d1a-4e8b-9f3c-6a7d8e9f0a1b', permissionId = '9c1e4f2a-3b5d-4c6e-8f7a-1b2c3d4e5f60';
@@ -463,7 +465,7 @@ describe('managed fleet child environment', () => {
 
   it('installs the owner-backed auditor before control startup and never swaps it', async () => {
     writeCfg({ A: { harness: 'fake', session: 'acp',
-      owner_channel: { identity: 'A-owner', owners: ['owner-cid'] } } });
+      owner_channel: { identity: 'A-owner', owners: [ownerAddress] } } });
     const d = agentDir('A'); mkdirSync(d, { recursive: true });
     const { deps } = fakeWorld({ exitCode: '0', exitFile: join(d, '.exit-status') });
     let ownerStarted = false;
@@ -526,7 +528,7 @@ describe('runOnce isolation', () => {
 
   it('stops a permanent session and closes its owner channel when shutdown is requested', async () => {
     writeCfg({ A: { harness: 'fake', session: 'acp',
-      owner_channel: { identity: 'A-owner', owners: ['owner-cid'] } } });
+      owner_channel: { identity: 'A-owner', owners: [ownerAddress] } } });
     const d = agentDir('A'); mkdirSync(d, { recursive: true });
     const { deps } = fakeWorld({ lifeChecks: 10 });
     let closedAt: number | undefined;
@@ -1215,7 +1217,7 @@ describe('runOnce ACP startup outcome', () => {
   it('closes the already-started owner channel when the first prompt is refused', async () => {
     writeCfg({ A: {
       harness: 'fake-acp', session: 'acp',
-      owner_channel: { identity: 'A-owner', owners: ['owner-cid'] },
+      owner_channel: { identity: 'A-owner', owners: [ownerAddress] },
       env: { ACP_FIXTURE_STOP_REASON: 'refusal' },
     } });
     mkdirSync(agentDir('A'), { recursive: true });
@@ -1454,7 +1456,7 @@ describe('runOnce ACP startup outcome', () => {
   it('starts and stops the owner channel with the live ACP session', async () => {
     writeCfg({ A: {
       harness: 'fake-acp', session: 'acp',
-      owner_channel: { identity: 'A-owner', owners: ['owner-cid'] },
+      owner_channel: { identity: 'A-owner', owners: [ownerAddress] },
       env: { ACP_FIXTURE_EXIT_AFTER: '1', ACP_FIXTURE_PROMPT_DELAY_MS: '100' },
     } });
     mkdirSync(agentDir('A'), { recursive: true });
@@ -1488,7 +1490,7 @@ describe('runOnce ACP startup outcome', () => {
   it('asks only an owned predecessor control route to report a bounded handoff timeout', async () => {
     writeCfg({ A: {
       harness: 'fake-acp', session: 'acp',
-      owner_channel: { identity: 'A-owner', owners: ['owner-cid'] },
+      owner_channel: { identity: 'A-owner', owners: [ownerAddress] },
       env: { ACP_FIXTURE_EXIT_AFTER: '1' },
     } });
     mkdirSync(agentDir('A'), { recursive: true });
@@ -1512,7 +1514,7 @@ describe('runOnce ACP startup outcome', () => {
   it('does not guess a recovery route for a foreign owner-channel bind failure', async () => {
     writeCfg({ A: {
       harness: 'fake-acp', session: 'acp',
-      owner_channel: { identity: 'A-owner', owners: ['owner-cid'] },
+      owner_channel: { identity: 'A-owner', owners: [ownerAddress] },
       env: { ACP_FIXTURE_EXIT_AFTER: '1' },
     } });
     mkdirSync(agentDir('A'), { recursive: true });
@@ -2526,7 +2528,7 @@ describe('restart-loop containment', () => {
 });
 
 describe('built-in self-reminders in the runner', () => {
-  const runtime = { lifetime: 'temporary' as const, instance: 'reminder-instance', cid: 'D'.repeat(64), action: 'reminder-action' };
+  const runtime = { lifetime: 'temporary' as const, instance: 'reminder-instance', cid: `Reminder@${'d'.repeat(64)}`, action: 'reminder-action' };
 
   /** A temp role with one reminder already due when the runner starts. */
   function reminderWorld(name: string, opts: { startup?: TurnResult; permanent?: { instance: string; seed: boolean } } = {}) {

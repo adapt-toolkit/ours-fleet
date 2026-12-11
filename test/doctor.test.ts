@@ -987,23 +987,23 @@ describe('doctor rooms-tasks checks', () => {
     'ours daemon': { stdout: JSON.stringify({ state: 'running' }), stderr: '', code: 0 },
     'loginctl show-user': { stdout: 'Linger=yes', stderr: '', code: 0 },
   };
-  const CID_64 = 'a'.repeat(64);
+  const OWNER_ADDRESS = 'Owner@' + 'a'.repeat(64);
   const run = (opts: Parameters<typeof doctor>[0] = {}) =>
     doctor(opts, execWith(HEALTHY_HOST), 'linux', stubFetch());
   const writeCfg = (yaml: string) => writeV2Fixture(join(dir, 'fleet.yaml'), yaml);
 
-  const ROOMS_YAML = (cid = CID_64, extra = '') =>
+  const ROOMS_YAML = (cid = OWNER_ADDRESS, extra = '') =>
     `roles:\n  Developer:\n    harness: fake\n` +
     `rooms:\n  owner:\n    expected_cid: ${cid}\n${extra}`;
 
-  it('runs owner CID shape check on valid config', async () => {
+  it('runs owner address shape check on valid config', async () => {
     registerAdapter(fakeAdapter);
     writeCfg(ROOMS_YAML());
     const rep = await run();
-    const cid = rep.checks.find(c => c.name === 'rooms: owner CID')!;
+    const cid = rep.checks.find(c => c.name === 'rooms: owner address')!;
     expect(cid).toBeTruthy();
     expect(cid.ok).toBe(true);
-    expect(cid.detail).toContain('valid 64-hex CID');
+    expect(cid.detail).toContain('valid identity address');
   });
 
   it('checks invite presence (not configured)', async () => {
@@ -1019,7 +1019,7 @@ describe('doctor rooms-tasks checks', () => {
 
   it('checks invite presence when configured (shows fingerprint only)', async () => {
     registerAdapter(fakeAdapter);
-    writeCfg(ROOMS_YAML(CID_64, '    public_invite: "ours://secret-invite-value"\n'));
+    writeCfg(ROOMS_YAML(OWNER_ADDRESS, '    public_invite: "ours://secret-invite-value"\n'));
     const rep = await run();
     const inv = rep.checks.find(c => c.name === 'rooms: owner invite')!;
     expect(inv.ok).toBe(true);
@@ -1048,7 +1048,7 @@ describe('doctor rooms-tasks checks', () => {
 
   it('validates default template when configured', async () => {
     registerAdapter(fakeAdapter);
-    writeCfg(ROOMS_YAML(CID_64, '  defaults:\n    template: nonexistent-template\n'));
+    writeCfg(ROOMS_YAML(OWNER_ADDRESS, '  defaults:\n    template: nonexistent-template\n'));
     const rep = await run();
     const dt = rep.checks.find(c => c.name === 'rooms: default template')!;
     expect(dt).toBeTruthy();
@@ -1058,7 +1058,7 @@ describe('doctor rooms-tasks checks', () => {
 
   it('passes default template when it resolves to configured YAML', async () => {
     registerAdapter(fakeAdapter);
-    writeCfg(ROOMS_YAML(CID_64, '  defaults:\n    template: team\n')
+    writeCfg(ROOMS_YAML(OWNER_ADDRESS, '  defaults:\n    template: team\n')
       + 'room_templates:\n  team:\n    version: 1\n    description: configured team\n'
       + '    members:\n      - slot: dev\n        role: Dev\n        count: 1\n'
       + '        agent_template: Developer\n');
@@ -1087,7 +1087,7 @@ describe('doctor rooms-tasks checks', () => {
 
   it('warns when cowork config path does not exist', async () => {
     registerAdapter(fakeAdapter);
-    writeCfg(ROOMS_YAML(CID_64, '  cowork:\n    config: /nonexistent/cowork-config.json\n'));
+    writeCfg(ROOMS_YAML(OWNER_ADDRESS, '  cowork:\n    config: /nonexistent/cowork-config.json\n'));
     const rep = await run();
     const cfg = rep.checks.find(c => !c.ok && c.detail.includes('rooms.cowork.config'))!;
     expect(cfg).toBeTruthy();
@@ -1109,7 +1109,7 @@ describe('doctor rooms-tasks checks', () => {
     writeCfg('roles:\n  A:\n    harness: fake\n');
     registerAdapter(fakeAdapter);
     const rep = await run();
-    expect(rep.checks.find(c => c.name === 'rooms: owner CID')).toBeUndefined();
+    expect(rep.checks.find(c => c.name === 'rooms: owner address')).toBeUndefined();
     expect(rep.checks.find(c => c.name === 'cowork')).toBeUndefined();
   });
 });
