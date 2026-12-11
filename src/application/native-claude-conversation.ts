@@ -19,7 +19,7 @@ export class NativeClaudeConversation implements NativeConversationTransport{
   * session's Ours binding (directly after the check, before any cleanup) and resolve true only when it did. Otherwise,
   * or on an error, the input stays queued and unclaimed and is not returned to the plugin.
   *
-  * lockDeadline: absolute time (ms) after which pulse stops waiting for pulse.lock and rejects with
+  * lockDeadline: absolute time (ms) after which pulse neither waits for nor enters pulse.lock; it rejects with
   * ClaudeBridgeDeadlineError, holding nothing and changing nothing (a holder killed mid-pulse leaves the lock for
   * up to the lock's stale age).
   */
@@ -70,6 +70,9 @@ export class NativeClaudeConversation implements NativeConversationTransport{
    ?Promise.reject(new ClaudeBridgeDeadlineError('The Claude bridge state lock stayed busy (another or an interrupted exchange holds pulse.lock); nothing was exchanged, retried on the next session event'))
    :new Promise<void>(done=>{setTimeout(done,ms);})};
   return withFileLock(join(this.directory,'pulse.lock'),async()=>{
+   // Admission by the clock, not only while sleeping for the lock: a free lock or an overslept poll past the deadline
+   // must not change anything.
+   if(deadline!==undefined&&Date.now()>=deadline)throw new ClaudeBridgeDeadlineError('The Claude bridge ran out of time before exchanging state; nothing was exchanged, retried on the next session event');
    this.guard();const path=join(this.directory,'state.json');
    const previous=existsSync(path)?JSON.parse(readFileSync(path,'utf8')) as ClaudePulse:undefined;
    state={...state,correlations:{...previous?.correlations,...state.correlations},finished:[...new Map([...(previous?.finished??[]),...state.finished].map(row=>[row.clientId,row])).values()]};

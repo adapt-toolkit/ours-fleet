@@ -86,13 +86,22 @@ export function boundedHandoff(handoff: (claim: () => void) => Promise<boolean>,
       if (!claimed) missedHandoffs++;
       finish(claimed);
     }, Math.max(0, deadlineAt - Date.now()));
+    let late = false;
     handoff(() => {
-      if (!open) throw new ClaudeBridgeDeadlineError('The Claude bridge hand-off deadline passed; the input stays queued');
+      // Checked against the clock at the claim itself: a verification that completes in microtasks after the
+      // deadline, or before a delayed timer runs, must not claim either.
+      if (!open || Date.now() >= deadlineAt) {
+        late = true;
+        throw new ClaudeBridgeDeadlineError('The Claude bridge hand-off deadline passed; the input stays queued');
+      }
       claim(); claimed = true;
     }).then(ok => { if (done) abandonedHandoffs--; finish(ok && claimed); },
       (error: unknown) => {
         if (done) { abandonedHandoffs--; return; }
-        if (!claimed) handoffFailure = String((error as Error)?.message ?? error).split('\n')[0]!.slice(0, 300);
+        if (!claimed) {
+          if (late) missedHandoffs++;
+          else handoffFailure = String((error as Error)?.message ?? error).split('\n')[0]!.slice(0, 300);
+        }
         finish(claimed);
       });
   });
