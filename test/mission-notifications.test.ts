@@ -9,7 +9,7 @@ import {
 import { appendTaskProgress, setTaskReviewMarkdown, taskContributionSummary } from '../src/rooms-tasks/task-review.js';
 import { missionCleanupDir, pendingMissionCleanups } from '../src/rooms-tasks/notification-manifest.js';
 
-const ROOM = 'a'.repeat(64), LAYOUT = 'b'.repeat(64);
+const ROOM = 'cowork:one@' + 'a'.repeat(64), LAYOUT = 'cowork:two@' + 'a'.repeat(64);
 const author = { kind: 'agent', role: 'dev-1', surface: 'mcp' } as const;
 let previous: string | undefined;
 beforeEach(() => {
@@ -39,8 +39,8 @@ it('deletion acceptance drops queued transitions, produces no deleting/deleted e
   expect(events(task.task_id).length).toBeGreaterThan(0);
   beginTaskDeletionIntent(task.task_id, { kind: 'local_control', surface: 'cli' });
   expect(events(task.task_id)).toEqual([]);
-  expect(getTask(task.task_id).notification_manifest?.room_cids).toEqual([ROOM.toUpperCase()]);
-  expect(pendingMissionCleanups()).toEqual([{ schema: 1, taskId: task.task_id, contactIds: [ROOM.toUpperCase()] }]);
+  expect(getTask(task.task_id).notification_manifest?.room_cids).toEqual([ROOM]);
+  expect(pendingMissionCleanups()).toEqual([{ schema: 1, taskId: task.task_id, contactIds: [ROOM] }]);
   // A retried acceptance heals a missing intent; unlink merges and emits nothing.
   const cleanupFile = join(missionCleanupDir(), `${task.task_id}.json`);
   expect(existsSync(cleanupFile)).toBe(true);
@@ -52,7 +52,7 @@ it('deletion acceptance drops queued transitions, produces no deleting/deleted e
   expect(unlinkDeletedTask(task.task_id)).toBe(true);
   expect(events(task.task_id)).toEqual([]);
   expect(existsSync(join(tasksDir(), '.notification-retired', `${task.task_id}.json`))).toBe(false);
-  expect(pendingMissionCleanups()[0].contactIds).toEqual([ROOM.toUpperCase()]);
+  expect(pendingMissionCleanups()[0].contactIds).toEqual([ROOM]);
 });
 
 it('a legacy retired-event file becomes a cleanup intent and is never delivered', () => {
@@ -71,7 +71,7 @@ it('the manifest keeps every room it ever recorded', () => {
   const task = create();
   updateTaskRoom(task.task_id, 'room-1', ROOM);
   updateTaskRoom(task.task_id, 'room-2', LAYOUT);
-  expect(getTask(task.task_id).notification_manifest).toEqual({ revision: 2, room_cids: [ROOM.toUpperCase(), LAYOUT.toUpperCase()] });
+  expect(getTask(task.task_id).notification_manifest).toEqual({ revision: 2, room_cids: [ROOM, LAYOUT] });
 });
 
 it('pre-upgrade contributions stay read; the first later change snapshots them read and only new items are unread', () => {

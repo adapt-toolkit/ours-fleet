@@ -309,8 +309,10 @@ export async function prepareManagedAgent(
     await runtime.prepare(room);
     if (role.roomMemberStartup) {
       const startup = role.roomMemberStartup;
+      const roomInputs = join(root, 'room-inputs');
+      mkdirSync(roomInputs, { recursive: true, mode: 0o700 });
       atomicPrivateWrite(
-        join(root, 'room-inputs', binderKey(startup.room_identity_cid, role.name) + '.ready.json'),
+        join(roomInputs, binderKey(startup.room_identity_cid, role.name) + '.ready.json'),
         { room: startup.room_id, invite: startup.invite_id, cid: runtime.snapshot.cid, generation },
       );
     }

@@ -195,9 +195,9 @@ it('combines a shared remote doctor with distinct room-scoped local critics and 
     const i = { supervisor: f.borrower.id, agent: key.replace(':', '-'), temporary: true, launch: key, cid: `local-cid-${key}`, session: `local-session-${key}` };
     f.localLive.set(i.launch, i); return i;
   });
-  const ownerCid = 'abcdef01'.repeat(8);
+  const ownerCid = 'Owner@' + 'abcdef01'.repeat(8);
   f.cowork.acceptInvite = vi.fn(async id => {
-    f.rooms.get(id).seats.push({ identity_cid: ownerCid.toUpperCase(), role: 'Owner', seat_state: 'active' });
+    f.rooms.get(id).seats.push({ identity_cid: 'Owner@' + 'ABCDEF01'.repeat(8), role: 'Owner', seat_state: 'active' });
     return {} as any;
   });
   f.cowork.setRoleCommands = vi.fn(async () => {});

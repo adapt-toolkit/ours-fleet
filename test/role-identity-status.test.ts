@@ -46,13 +46,13 @@ function query(descriptor?: unknown, online = false) {
 
 describe('role status identity', () => {
   it('reports the bound agent identity without an owner channel, even while offline', async () => {
-    const status = await query({ cid: 'ab'.repeat(32) }).status(role);
-    expect(status.identityCid).toBe('AB'.repeat(32));
+    const status = await query({ cid: 'Agent@' + 'AB'.repeat(32) }).status(role);
+    expect(status.identityCid).toBe('Agent@' + 'ab'.repeat(32));
     expect(status.session.ownerChannelCid).toBeUndefined();
     expect(status.session.reachability).toBe('offline');
   });
   it('is the same identity while the session is online', async () => {
-    expect((await query({ cid: 'cd'.repeat(32) }, true).status(role)).identityCid).toBe('CD'.repeat(32));
+    expect((await query({ cid: 'Agent@' + 'CD'.repeat(32) }, true).status(role)).identityCid).toBe('Agent@' + 'cd'.repeat(32));
   });
   it('is absent until a bridge has bound an identity, or when the descriptor is malformed', async () => {
     expect((await query().status(role)).identityCid).toBeUndefined();

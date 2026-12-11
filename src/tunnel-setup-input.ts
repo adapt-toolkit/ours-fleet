@@ -67,13 +67,12 @@ export async function redeemTunnelSetup(input: string, request: typeof fetch = f
 }
 
 /** Inspect only public destination metadata; this never consumes a one-use grant. */
-export async function inspectTunnelSetup(input:string,request:typeof fetch=fetch):Promise<{workspaceId:string;appOrigin:string}|undefined> {
+export async function inspectTunnelSetup(input:string,request:typeof fetch=fetch):Promise<{workspaceId:string;appOrigin:string}> {
   let version:unknown;try{version=JSON.parse(Buffer.from(input.trim(),'base64url').toString()).version;}catch{}
   if(version===1){const p=decodeWorkspacePayload(input);return {workspaceId:p.challenge.workspaceId,appOrigin:p.appOrigin};}
   const grant=decodeTunnelSetupGrant(input);
   let response:Response;try{response=await request(grant.appOrigin+'/account-api/workspace-install-inspect',{method:'POST',redirect:'error',credentials:'omit',signal:AbortSignal.timeout(15000),headers:{Origin:grant.appOrigin,'Content-Type':'application/json'},body:JSON.stringify({code:grant.code})});}
   catch{throw Error('Could not inspect the account setup command; existing setup and grant preserved');}
-  if(response.status===404 || response.status===405){await response.body?.cancel();return;}
   if(!response.ok){await response.body?.cancel();throw Error('Setup command inspection failed; existing setup and grant preserved');}
   let target:any;try{target=await response.json();}catch{throw Error('Invalid setup command inspection response');}
   if(!target || Object.keys(target).join(',')!=='workspaceId' || typeof target.workspaceId!=='string' || !/^[A-Za-z0-9_-]{43}$/.test(target.workspaceId))throw Error('Invalid setup command inspection response');

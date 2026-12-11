@@ -54,7 +54,7 @@ describe('committed status notification events', () => {
     expect(statusPush(q)).toEqual({ title: 'Researcher asks: Deploy now?', body: 'Context' });
     expect(statusRequest(q, q.notification_events![0]!)).toEqual({ path: '/api/v1/send', body: {
       eventId: `status:${q.status_id}:1`, title: 'Researcher asks: Deploy now?', body: 'Context',
-      target: { kind: 'status', authorCid: CID, statusId: q.status_id }, taskId: 'task_T', delivery: 'until-resolved' } });
+      target: { kind: 'status', author: CID, statusId: q.status_id }, taskId: 'task_T', delivery: 'until-resolved' } });
     const alert = publishStatus({ identityCid: CID, role: 'helper' }, { kind: 'alert', title: 'Blocked', body: '' }).status;
     expect(statusPush(alert)).toEqual({ title: 'helper needs attention: Blocked', body: 'Open the feed' });
     expect(statusRequest(alert, alert.notification_events![0]!).body).not.toHaveProperty('taskId');

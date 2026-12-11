@@ -31,7 +31,7 @@ afterEach(() => { vi.unstubAllEnvs(); rmSync(root, { recursive: true, force: tru
 
 function fixture() {
   const task = createTask({ title: 'Lost member state', origin: { type: 'cli' }, start: false });
-  const name = 'OwnedWorker', action = 'owned-action', launch = 'owned-launch', cid = 'ab'.repeat(32);
+  const name = 'OwnedWorker', action = 'owned-action', launch = 'owned-launch', principalCid = 'ab'.repeat(32), cid = `${name}@${principalCid}`;
   const room = createRoomRecord({ room_id: 'owned-room', room_name: 'Owned',
     task_id: task.task_id, room_identity_cid: 'cd'.repeat(32) });
   updateTaskRoom(task.task_id, room.room_id, room.room_identity_cid!);
@@ -43,7 +43,7 @@ function fixture() {
   const permanent = agentDir('PersonalAssistant'); mkdirSync(permanent, { recursive: true });
   writeFileSync(join(permanent, '.identity'), 'PersonalAssistant');
   writeFileSync(join(permanent, '.session-id'), 'retained-permanent-conversation');
-  let identities = [{ name, cid }, { name: 'PersonalAssistant', cid: 'ef'.repeat(32) }];
+  let identities = [{ name, principalCid }, { name: 'PersonalAssistant', principalCid }];
   const events: string[] = [];
   daemon.list.mockImplementation(async () => identities);
   daemon.remove.mockImplementation(async ({ name: removing }) => {

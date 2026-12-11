@@ -11,6 +11,7 @@ import {
   storeTemporaryLaunch,
   storeRoomSecret,
   privateRuntimeRoot,
+  readRoomReadiness,
 } from '../src/agent-ours/service.js';
 const principalCid = 'a'.repeat(64);
 const roomAddress = 'cowork:room@' + 'b'.repeat(64);
@@ -25,6 +26,8 @@ const daemon = vi.hoisted(() => ({
   redeems: 0,
   invites: [] as string[],
   member: false,
+  roomAddress: '',
+  localAdmissions: 0,
   profileWrites: [] as string[],
   failPersona: false,
 }));
@@ -91,8 +94,9 @@ vi.mock('@ours.network/sdk/client', async (importOriginal) => ({
 }));
 vi.mock('../src/rooms-tasks/cowork-adapter.js', () => ({
   createCoworkAdapter: () => ({
+    admitLocal: async () => { daemon.localAdmissions++; daemon.member = true; },
     getRoom: async () => ({
-      identity_cid: roomAddress,
+      identity_cid: daemon.roomAddress,
       seats: daemon.member
         ? [
             {
@@ -133,6 +137,8 @@ beforeEach(() => {
   daemon.owners.clear();
   daemon.created = daemon.releases = daemon.closed = daemon.redeems = 0;
   daemon.invites = [];
+  daemon.roomAddress = roomAddress;
+  daemon.localAdmissions = 0;
   daemon.profileWrites = [];
   daemon.failPersona = false;
   daemon.failCreate = daemon.failRelease = daemon.member = false;
@@ -190,6 +196,26 @@ it('permanent room member clean stop/start preserves CID and established seat wi
   expect(daemon.created).toBe(1);
   await second.close(true);
 });
+it('publishes readiness for a local room admission without writing an invite secret', async () => {
+  const localRoom = `cowork:local@${principalCid}`;
+  daemon.roomAddress = localRoom;
+  role.roomMemberStartup = {
+    room_id: 'local-room', room_identity_cid: localRoom, identity_name: 'Agent',
+    invite_id: 'local:seat', invite: '', role: 'Developer', task: 'test',
+  };
+  storeTemporaryLaunch(role, 'local-launch');
+  const managed = await prepareManagedAgent(role, stateDir, true);
+  expect(daemon.localAdmissions).toBe(1);
+  expect(daemon.redeems).toBe(0);
+  expect(readRoomReadiness(localRoom, role.name)).toMatchObject({
+    room: 'local-room', invite: 'local:seat', cid: `Agent@${principalCid}`,
+  });
+  expect(readdirSync(join(privateRuntimeRoot(), 'room-inputs'))).toEqual([
+    `${binderKey(localRoom, role.name)}.ready.json`,
+  ]);
+  await managed.close(true);
+});
+
 it('verifies a permanent assignment when the daemon emits uppercase Principal CIDs', async () => {
   const first = await prepareManagedAgent(role, stateDir, false);
   const address = first.runtime.snapshot.cid;

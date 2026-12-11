@@ -1102,8 +1102,8 @@ ours-fleet owner-channel contact add Coordinator --invite-file ./invite.txt --na
 ours-fleet owner-channel contact add Coordinator --invite-stdin
 
 ours-fleet owner-channel owner list Coordinator
-ours-fleet owner-channel owner authorize Coordinator <exact-64-hex-contact-cid>
-ours-fleet owner-channel owner revoke Coordinator <exact-64-hex-contact-cid>
+ours-fleet owner-channel owner authorize Coordinator <name@principalCid>
+ours-fleet owner-channel owner revoke Coordinator <name@principalCid>
 ```
 
 Pairing is deliberately two-step. `contact add` accepts an invite and reports a

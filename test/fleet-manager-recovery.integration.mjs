@@ -227,7 +227,7 @@ if (process.argv[2] === 'parent') {
         assert.equal(rpc.method, 'room.show');
         const cid = address === room.admitted ? address : undefined;
         res.setHeader('content-type', 'application/json'); res.end(JSON.stringify({ version: 1, id: rpc.id, result: {
-          room_id: rpc.params.room_id, identity_name: 'IsolatedRoom', identity: roomCid, room_name: 'Fixture', state: room.closed ? 'closed' : 'active',
+          room_id: rpc.params.room_id, identity_name: 'IsolatedRoom', identity_cid: identity.info.principalCid, room_name: 'Fixture', state: room.closed ? 'closed' : 'active',
           seats: cid ? [{ identity: cid, display_name: room.member, invite_id: 'local:original-seat', role: 'Developer', state: 'active' }] : [],
           role_briefings: {}, anonymous: false,
         } }));

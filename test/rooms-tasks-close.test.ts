@@ -23,7 +23,8 @@ import {
 } from '../src/rooms-tasks/room-state.js';
 
 const ROOM_ID = '01hzyk8m0000000000000000aa';
-const CID = 'ab'.repeat(32);
+const principalCid = 'ab'.repeat(32);
+const CID = `member-1@${principalCid}`;
 
 let root: string;
 let previousHome: string | undefined;
@@ -77,7 +78,7 @@ describe('deterministic managed room close', () => {
     mkdirSync(permanent, { recursive: true });
     writeFileSync(join(permanent, '.identity'), 'member-1\n');
     writeFileSync(join(permanent, '.session-id'), 'permanent-conversation\n');
-    sdk.listIdentities.mockResolvedValue([{ name: 'member-1', cid: CID }]);
+    sdk.listIdentities.mockResolvedValue([{ name: 'member-1', principalCid }]);
     const cowork = { closeRoom: vi.fn(async () => undefined) };
     await expect(closeManagedRoom({ roomId: ROOM_ID, cowork })).rejects.toThrow(/permanent agent/);
     expect(sdk.removeIdentity).not.toHaveBeenCalled();
@@ -124,11 +125,11 @@ describe('deterministic managed room close', () => {
     expect(sdk.removeIdentity).not.toHaveBeenCalled();
   });
 
-  it.each(['same-name', 'renamed-cid', 'unavailable'])('refuses failed-before-state retirement when absence is not proven: %s', async mode => {
+  it.each(['same-name', 'unavailable'])('refuses failed-before-state retirement when absence is not proven: %s', async mode => {
     updateMemberSeats(ROOM_ID, [{ role_name: 'member-1', identity_cid: CID, slot: 'dev', cowork_role: 'Developer', seat_state: 'pending',
       launch: { state: 'failed', attempt: 1, action_id: 'failed-action', updated_at: '2026-08-24T00:00:00.000Z' } }]);
     if (mode === 'unavailable') sdk.listIdentities.mockRejectedValue(new Error('daemon unavailable'));
-    else sdk.listIdentities.mockResolvedValue([{ name: mode === 'same-name' ? 'member-1' : 'renamed', cid: mode === 'same-name' ? 'cd'.repeat(32) : CID }]);
+    else sdk.listIdentities.mockResolvedValue([{ name: 'member-1', principalCid: 'cd'.repeat(32) }]);
     const cowork = { closeRoom: vi.fn(async () => undefined) };
     await expect(closeManagedRoom({ roomId: ROOM_ID, cowork })).rejects.toThrow(/absence|unavailable/);
     expect(cowork.closeRoom).not.toHaveBeenCalled();
@@ -161,7 +162,7 @@ describe('deterministic managed room close', () => {
       launch: { state: 'pending', attempt: 0, updated_at: '2026-08-24T00:00:00.000Z' },
     }]);
     sdk.listIdentities.mockResolvedValueOnce([{
-      name: 'member-1', cid: CID, kind: 'role', temp: null, session: null,
+      name: 'member-1', principalCid, type: 'agent', temporary: true, temp: null, session: null,
     }]).mockResolvedValue([]);
     const cowork = { closeRoom: vi.fn(async () => undefined) };
 
@@ -196,7 +197,7 @@ describe('deterministic managed room close', () => {
       launch: { state: 'pending', attempt: 0, updated_at: '2026-08-24T00:00:00.000Z' },
     }]);
     sdk.listIdentities.mockResolvedValue([{
-      name: 'member-1', cid: 'cd'.repeat(32), kind: 'role', temp: null, session: null,
+      name: 'member-1', principalCid: 'cd'.repeat(32), type: 'agent', temporary: true, temp: null, session: null,
     }]);
     const cowork = { closeRoom: vi.fn(async () => undefined) };
 
@@ -308,7 +309,7 @@ describe('deterministic managed room close', () => {
     const f = fixture();
     delete f.deps.removeIdentity;
     sdk.listIdentities.mockResolvedValue([{
-      name: 'member-1', cid: 'cd'.repeat(32), kind: 'role', temp: null, session: null,
+      name: 'member-1', principalCid: 'cd'.repeat(32), type: 'agent', temporary: true, temp: null, session: null,
     }]);
     await expect(closeManagedRoom({ roomId: ROOM_ID, cowork: f.cowork, deps: f.deps }))
       .rejects.toThrow(/CID mismatch/);
@@ -321,9 +322,9 @@ describe('deterministic managed room close', () => {
     delete f.deps.removeIdentity;
     sdk.listIdentities
       .mockResolvedValueOnce([{
-        name: 'member-1', cid: CID, kind: 'role', temp: null, session: null,
+        name: 'member-1', principalCid, type: 'agent', temporary: true, temp: null, session: null,
       }])
-      .mockResolvedValue([]);
+      .mockResolvedValue([{ name: 'member-2', principalCid, type: 'agent', temporary: true }]);
     sdk.removeIdentity.mockRejectedValue(
       Object.assign(new Error('gone concurrently'), { name: 'OursError', code: 'NO_SUCH_IDENTITY' }),
     );

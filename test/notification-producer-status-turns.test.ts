@@ -7,7 +7,7 @@ import { ConversationEventStore } from '../src/session/conversation-store.js';
 import { FleetNotificationProducer } from '../src/notifications/fleet-producer.js';
 import { answerCommandId, publishStatus } from '../src/statuses/status-store.js';
 
-const CID = 'D'.repeat(64);
+const CID = 'Dev@' + 'd'.repeat(64);
 const cleanup: Array<() => Promise<void>> = [];
 let previous: string | undefined;
 afterEach(async () => {

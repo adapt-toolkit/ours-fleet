@@ -1528,6 +1528,8 @@ async function workspaceEnrollmentCommand(opts: { file?: string; configuration?:
       // A host moves to another workspace only after that workspace was removed in the App and added
       // again (D-4); the account, not this host, retires the old registration.
       const target=setupTunnel && previous ? await inspectTunnelSetup(input!) : undefined;
+      if(previous && target && target.appOrigin!==previous.appOrigin && !opts.migrateAppOrigin)
+        throw Error('Account origin change requires explicit --migrate-app-origin; existing setup and grant preserved');
       if(previous && target && target.workspaceId!==previous.workspaceId && !opts.replaceRegistration)
         throw Error('This host is bound to another workspace. If that workspace was removed in the App, run setup again with --replace-registration; existing setup and grant preserved');
       if (setupTunnel) { await setupTunnelPreflight(); await checkWorkspaceConfiguration(opts.configuration ?? defaultConfigPath()); }

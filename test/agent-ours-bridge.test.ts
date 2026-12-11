@@ -55,7 +55,7 @@ it('real stdio bridge preserves MCP discovery and streams files in bridge cwd; E
   const client = new Client({ name: 'test', version: '1' });
   try {
     await client.connect(transport);
-    expect((await client.listTools()).tools).toHaveLength(27);
+    expect((await client.listTools()).tools).toHaveLength(23);
     const sent = await client.callTool({
       name: 'send_file',
       arguments: { contact: 'Peer', path: 'input.bin' },
@@ -131,14 +131,14 @@ it('serves self-reminder tools on the fixed-identity bridge, scoped to the bound
       env: { FLEET_OURS_BRIDGE_DESCRIPTOR: descriptor }, stderr: 'pipe',
     }));
     const tools = (await client.listTools()).tools;
-    expect(tools).toHaveLength(27 + 6);
+    expect(tools).toHaveLength(23 + 6);
     const create = { request_key: 'k', title: 'T', local_time: '2099-01-20T16:00', time_zone: 'UTC' };
     const unbound = await client.callTool({ name: 'fleet_reminder_create', arguments: create }) as any;
     expect(unbound.isError).toBe(true);
     expect(JSON.parse(unbound.content[0].text).error).toBe('reminders_unavailable');
     let changed = 0;
     backend = {
-      store: new ReminderStore(root, { role: 'Agent', lifetime: 'temporary', instance: 'i', cid: 'E'.repeat(64), action: 'a' }, () => Date.parse('2027-01-01T00:00:00Z')),
+      store: new ReminderStore(root, { role: 'Agent', lifetime: 'temporary', instance: 'i', cid: 'Agent@' + 'e'.repeat(64), action: 'a' }, () => Date.parse('2027-01-01T00:00:00Z')),
       changed: () => { changed++; },
     };
     const created = await client.callTool({ name: 'fleet_reminder_create', arguments: { ...create, local_time: '2027-01-20T16:00' } }) as any;

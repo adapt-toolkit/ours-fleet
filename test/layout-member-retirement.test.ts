@@ -29,7 +29,7 @@ let root: string;
 beforeEach(() => { root = mkdtempSync(join(tmpdir(), 'task-layout-retire-')); vi.stubEnv('OURS_FLEET_HOME', root); vi.clearAllMocks(); });
 afterEach(() => { vi.unstubAllEnvs(); rmSync(root, { recursive: true, force: true }); });
 async function fixture() {
-  const runId = 'task-owned', key = 'worker', name = layoutOwnedMemberName(runId, key), cid = 'ab'.repeat(32), action = `${runId}:${key}`;
+  const runId = 'task-owned', key = 'worker', name = layoutOwnedMemberName(runId, key), principalCid = 'ab'.repeat(32), cid = `${name}@${principalCid}`, action = `${runId}:${key}`;
   const dir = agentDir(name, true); mkdirSync(dir, { recursive: true });
   writeFileSync(join(dir, 'role.yaml'), JSON.stringify({ name, identity: name }));
   writeFileSync(join(dir, '.identity'), name); writeFileSync(join(dir, 'creation.json'), JSON.stringify({ role: name, creationActionId: action }));
@@ -41,7 +41,7 @@ async function fixture() {
   writeFileSync(join(privateDir, 'instance.json'), JSON.stringify({ instance: runtime.instance, role: name, temporary: true }));
   const permanent = agentDir('PersonalAssistant'); mkdirSync(permanent, { recursive: true }); writeFileSync(join(permanent, '.identity'), 'PersonalAssistant');
   writeFileSync(join(permanent, '.session-id'), 'permanent-conversation');
-  let rows = [{ name, cid }]; sdk.listIdentities.mockImplementation(async () => rows);
+  let rows = [{ name, principalCid }]; sdk.listIdentities.mockImplementation(async () => rows);
   sdk.removeIdentity.mockImplementation(async ({ name: removing }) => { rows = rows.filter(row => row.name !== removing); });
   const exec = vi.fn(async (cmd: string, args: string[]) => ({ code: 0, stdout: args.includes('LoadState') ? 'not-found\n' : args.includes('show') ? 'inactive\n' : '', stderr: '' }));
   const instance = { supervisor: stateRoot(), agent: name, temporary: true, launch: runtime.instance, cid, session: 'original-conversation' };
