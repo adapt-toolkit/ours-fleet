@@ -59,11 +59,15 @@ for entry in "${packages[@]}"; do
   ' "$dir" "$version"
 done
 node -e '
-  const fs=require("fs"), file="integrations/codex/ours-fleet/.codex-plugin/plugin.json";
-  const manifest=JSON.parse(fs.readFileSync(file, "utf8"));
-  manifest.version=process.argv[1];
-  fs.writeFileSync(file, JSON.stringify(manifest, null, 2) + "\n");
-' "$version"
+  const fs=require("fs");
+  const [version, ...files]=process.argv.slice(1);
+  for (const file of files) {
+    const manifest=JSON.parse(fs.readFileSync(file, "utf8"));
+    manifest.version=version;
+    fs.writeFileSync(file, JSON.stringify(manifest, null, 2) + "\n");
+  }
+' "$version" integrations/claude-code/.claude-plugin/plugin.json \
+  integrations/codex/ours-fleet/.codex-plugin/plugin.json
 
 if [[ -n "${GITHUB_OUTPUT:-}" ]]; then
   {
