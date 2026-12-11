@@ -248,7 +248,7 @@ export async function prepareManagedAgent(
         name: role.identity,
         lifetime: temporary ? 'temporary' : 'permanent',
         action: launch?.action ?? prior?.action ?? randomUUID(),
-        expectedCid: pin?.cid,
+        expectedCid: pin && canonicalAddress(pin.cid),
         allowCreate: true,
         bio: role.bio,
         persona: role.persona,
@@ -409,13 +409,14 @@ export async function preparePermanentAssignment(
     if (!row) return 'unverified';
     if (row.type !== 'agent' || row.principal !== 'default' || row.temporary)
       throw Error('PERMANENT_ASSIGNMENT_NOT_AN_AGENT');
+    const address = canonicalAddress(`${row.name}@${row.principalCid}`);
     const dir = join(privateRuntimeRoot(), binderKey(profile.expectedInstanceId, role.identity));
     mkdirSync(dir, { recursive: true, mode: 0o700 });
     const path = join(dir, 'identity-pin.json');
     if (existsSync(path)) {
       const old = JSON.parse(readFileSync(path, 'utf8'));
       if (
-        old.cid !== `${row.name}@${row.principalCid}` ||
+        typeof old.cid !== 'string' || canonicalAddress(old.cid) !== address ||
         old.daemon !== profile.expectedInstanceId ||
         old.name !== role.identity
       )
@@ -424,7 +425,7 @@ export async function preparePermanentAssignment(
       atomicPrivateWrite(path, {
         daemon: profile.expectedInstanceId,
         name: role.identity,
-        cid: `${row.name}@${row.principalCid}`,
+        cid: address,
       });
     return 'verified';
   } finally {

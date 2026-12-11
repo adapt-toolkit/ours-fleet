@@ -6,6 +6,7 @@ import type { ResolvedRole } from '../src/config.js';
 import { binderKey } from '../src/agent-ours/state.js';
 import {
   prepareManagedAgent,
+  preparePermanentAssignment,
   releaseManagedAgent,
   storeTemporaryLaunch,
   storeRoomSecret,
@@ -34,7 +35,7 @@ vi.mock('@ours.network/sdk/client', async (importOriginal) => ({
     const current = () => daemon.rows.get(daemon.owners.get(opts.leaseToken) ?? local);
     return {
       listIdentities: async () =>
-        [...daemon.rows.values()],
+        [...daemon.rows.values()].map(row => ({ ...row, principalCid: row.principalCid.toUpperCase() })),
       createIdentity: async (args: any) => create(args, false),
       createTemporaryIdentity: async (args: any) => create(args, true),
       chooseIdentity: async ({ name }: any) => {
@@ -189,6 +190,16 @@ it('permanent room member clean stop/start preserves CID and established seat wi
   expect(daemon.created).toBe(1);
   await second.close(true);
 });
+it('verifies a permanent assignment when the daemon emits uppercase Principal CIDs', async () => {
+  const first = await prepareManagedAgent(role, stateDir, false);
+  const address = first.runtime.snapshot.cid;
+  await first.close(true);
+  expect(await preparePermanentAssignment(role)).toBe('verified');
+  const restarted = await prepareManagedAgent(role, stateDir, false);
+  expect(restarted.runtime.snapshot.cid).toBe(address);
+  await restarted.close(true);
+});
+
 it('uncertain provisioning releases the local connection and binder without repeating creation', async () => {
   daemon.failCreate = true;
   await expect(prepareManagedAgent(role, stateDir, false)).rejects.toThrow('create response lost');
