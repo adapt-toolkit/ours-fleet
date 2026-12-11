@@ -1,5 +1,5 @@
 import { canonicalAddress } from './ours-address.js';
-import {NativeClaudeConversation,type ClaudePulse} from './application/native-claude-conversation.js';
+import {ClaudeBridgeDeadlineError,NativeClaudeConversation,type ClaudePulse} from './application/native-claude-conversation.js';
 import { mkdirSync, readFileSync, readdirSync, realpathSync, watch as watchDirectory } from 'node:fs';
 import { atomicPrivateWrite } from './agent-ours/state.js';
 import { join, resolve } from 'node:path';
@@ -50,12 +50,55 @@ export function managedHookSession(registry: Pick<NativeParticipation, 'managed'
  * The Claude bridge's final admission boundary: claim a queued input only inside the live verification that this
  * session is still bound to the joined participant `cid` (directly after the check, before any cleanup).
  */
-export function claudeHandoff(registry: Pick<NativeParticipation, 'withVerifiedSession'>, session: string, cid: string) {
-  return (claim: () => void) => registry.withVerifiedSession('claude', session, self => {
+export function claudeHandoff(registry: Pick<NativeParticipation, 'withVerifiedSession'>, session: string, cid: string,
+  deadlineAt?: number) {
+  const handoff = (claim: () => void) => registry.withVerifiedSession('claude', session, self => {
     if (self.cid !== canonicalAddress(cid)) return false;
     claim(); return true;
   });
+  return deadlineAt === undefined ? handoff : boundedHandoff(handoff, deadlineAt);
 }
+
+/** Verifications a bounded hand-off gave up on that are still running (they can no longer claim anything). */
+let abandonedHandoffs = 0;
+/** Bounded hand-offs that reached their deadline without a claim (the input stayed queued). */
+let missedHandoffs = 0;
+export const pendingAbandonedHandoffs = () => abandonedHandoffs;
+export const missedHandoffDeadlines = () => missedHandoffs;
+/** Why the last bounded hand-off ended without a claim, when it failed rather than timed out. */
+let handoffFailure: string | undefined;
+export const lastHandoffFailure = () => handoffFailure;
+
+/**
+ * The plugin aborts claude-bridge after a fixed budget, and a bridge killed inside pulse() leaves pulse.lock behind for
+ * the next one. The live verification waits on the session lock, the daemon attach (serialized per session) and the
+ * daemon, so it gets an absolute deadline: once it passes, the claim is refused synchronously and the result is
+ * whether it was already made. A claim made inside the verification is always reported, even while its cleanup still
+ * runs; an input that was not claimed stays queued for the next pulse.
+ */
+export function boundedHandoff(handoff: (claim: () => void) => Promise<boolean>, deadlineAt: number) {
+  return (claim: () => void) => new Promise<boolean>(settle => {
+    let open = true, claimed = false, done = false;
+    const finish = (value: boolean) => { if (!done) { done = true; open = false; clearTimeout(timer); settle(value); } };
+    const timer = setTimeout(() => {
+      if (done) return;
+      abandonedHandoffs++;
+      if (!claimed) missedHandoffs++;
+      finish(claimed);
+    }, Math.max(0, deadlineAt - Date.now()));
+    handoff(() => {
+      if (!open) throw new ClaudeBridgeDeadlineError('The Claude bridge hand-off deadline passed; the input stays queued');
+      claim(); claimed = true;
+    }).then(ok => { if (done) abandonedHandoffs--; finish(ok && claimed); },
+      (error: unknown) => {
+        if (done) { abandonedHandoffs--; return; }
+        if (!claimed) handoffFailure = String((error as Error)?.message ?? error).split('\n')[0]!.slice(0, 300);
+        finish(claimed);
+      });
+  });
+}
+
+export const CLAUDE_BRIDGE_BUDGET_MS = 7_000;
 
 export function claudeNativeHooks(executable: string, entry: string) {
   function hook(asyncRewake = false) {
@@ -202,8 +245,25 @@ export function registerNativeParticipationCommands(program: Command): void {
     const guard=()=>{if(registry.claudeBridge(session)?.cid!==joined.cid)throw Error('Native participation withdrawn');};
     // Final admission boundary for App input (including Owner answers): the session's live Ours binding must still be
     // this participant when the plugin is handed the command; a rebound session keeps the input queued, unclaimed.
-    const bridge=new NativeClaudeConversation(joined.directory,session,guard,undefined,claudeHandoff(registry,session,joined.cid));
-    console.log(JSON.stringify(await bridge.pulse(state)));
+    // One budget for the whole exchange, measured from process start: waiting for pulse.lock and the live hand-off
+    // verification both end before the plugin's own abort, so this process is never killed holding pulse.lock.
+    const deadlineAt=Date.now()+CLAUDE_BRIDGE_BUDGET_MS-process.uptime()*1000;
+    const bridge=new NativeClaudeConversation(joined.directory,session,guard,undefined,claudeHandoff(registry,session,joined.cid,deadlineAt),deadlineAt);
+    const reply=async(stdout:string,stderr?:string,code=0)=>{
+      if(stderr)await new Promise<void>(done=>process.stderr.write(stderr+'\n',()=>done()));
+      await new Promise<void>(done=>process.stdout.write(stdout+'\n',()=>done()));
+      // An abandoned verification may still wait on a lock or the daemon; it can no longer claim, so it must not keep
+      // this process (and the plugin's call) running past the answer.
+      if(code!==0||pendingAbandonedHandoffs()>0)process.exit(code);
+    };
+    let answer;
+    try{answer=await bridge.pulse(state);}
+    catch(error){if(error instanceof ClaudeBridgeDeadlineError){await reply('{}',error.message,75);return;}throw error;}
+    // Not silent: an input that could not be verified in time stays queued, and the plugin shows why.
+    if(!answer.command&&missedHandoffDeadlines()>0){await reply('{}','App input is waiting: verifying this session\'s Ours identity did not finish in time (session lock, daemon attach or daemon busy); the input stays queued and is retried on the next session event',75);return;}
+    const failure=lastHandoffFailure();
+    if(!answer.command&&failure){await reply('{}',`App input is waiting: verifying this session's Ours identity failed (${failure}); the input stays queued and is retried on the next session event`,75);return;}
+    await reply(JSON.stringify(answer));
   });
   // The plugin's one long-lived child per Claude session: it says "input" when the App queues a prompt and
   // keeps a heartbeat, so the plugin runs claude-bridge only when something happened.
