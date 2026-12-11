@@ -20,6 +20,9 @@ export const CAP_HTTP_COWORK = 'cowork.http-management-v1';
 /** Named identities under a Principal and account-bound workspace setup. */
 export const CAP_PRINCIPAL_IDENTITIES = 'principal-identities-v1';
 
+/** Setup grants v3 and workspace bindings name an account deployment by origin and base path ('/nightly'). */
+export const CAP_ACCOUNT_BASE_PATH = 'account-base-path-v1';
+
 export const CAP_WORKSPACE_OPTIONAL_PROFILE = 'workspace.enroll.optional-profile-v1';
 
 export const CAP_WORKSPACE_PRESERVE_PROFILE = 'workspace.enroll.preserve-profile-v1';
@@ -34,6 +37,7 @@ export const CAP_MANAGED_CLI_CODEX_EFFORT = 'managed-cli.codex-reasoning-effort-
 export const CAP_SERVICE_REFRESH = 'service.refresh-v1';
 
 export const CAPABILITIES = [
+  CAP_ACCOUNT_BASE_PATH,
   CAP_PRINCIPAL_IDENTITIES,
   CAP_SERVICE_REFRESH,
   CAP_MANAGED_CLI_CODEX_EFFORT,

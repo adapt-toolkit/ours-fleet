@@ -6,6 +6,7 @@ import { replaceFileAtomically } from './atomic-file.js';
 import { realExec, type Exec } from './exec.js';
 import { stateRoot } from './paths.js';
 import type { WorkspacePayload } from './workspace-enrollment.js';
+import { validateAccountBasePath } from './account-origin.js';
 
 const UNCHANGED = 'Nothing was changed and this host was not bound.';
 
@@ -38,6 +39,8 @@ export async function setupTunnelPreflight(
 /** What the steps after enrollment need, kept so they can be finished without a new command. */
 export interface PendingTunnelSetup {
   appOrigin: string; origin: string; hostWorkspaceId: string;
+  /** The isolated account deployment's path on appOrigin; absent for the root deployment. */
+  accountBasePath?: '/nightly';
   challenge: WorkspacePayload['challenge'];
   /** Fleet configuration the setup started with; a resume must use the same one. */
   configuration: string;
@@ -61,6 +64,8 @@ export function readPendingTunnelSetup(): PendingTunnelSetup {
   if (typeof pending?.appOrigin !== 'string' || typeof pending.origin !== 'string' || typeof pending.hostWorkspaceId !== 'string'
     || !pending.challenge || !Number.isSafeInteger(pending.challenge.expiresAt) || typeof pending.configuration !== 'string'
     || (pending.requestedPorts !== undefined && (!Array.isArray(pending.requestedPorts) || !pending.requestedPorts.every(Number.isInteger)))) throw Error('Unfinished tunnel setup record is invalid');
+  if ('accountBasePath' in pending && pending.accountBasePath !== '/nightly') throw Error('Unfinished tunnel setup record is invalid');
+  validateAccountBasePath(pending.accountBasePath);
   if (pending.confirmedPort !== undefined && (!Number.isInteger(pending.confirmedPort) || pending.confirmedPort < 1024 || pending.confirmedPort > 65535)) throw Error('Unfinished tunnel setup record is invalid');
   return pending;
 }

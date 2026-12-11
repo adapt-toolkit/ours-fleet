@@ -58,6 +58,8 @@ export class WebAuth {
     private readonly access: WebAccessConfig = { version: 1, mode: 'pairing' },
     private readonly workspaceDevices?: WorkspaceDeviceStore,
     readonly appOrigin?: string,
+    /** The bound account deployment's path on appOrigin; absent for the root deployment. */
+    readonly accountBasePath?: '/nightly',
   ) {}
   get bootstrapSecret(): string { return this._bootstrapSecret; }
   get origin(): string { return this._origin; }
@@ -278,7 +280,8 @@ export class WebAuth {
     return count;
   }
 
-  workspaceIdentity() { return {workspaceId:this.requireWorkspaceDevices().workspaceId}; }
+  /** Public readiness identity; accountBasePath tells deployments sharing appOrigin apart and is omitted for the root one. */
+  workspaceIdentity() { return {workspaceId:this.requireWorkspaceDevices().workspaceId,...(this.accountBasePath?{accountBasePath:this.accountBasePath}:{})}; }
   workspaceEnrollment(issuer: string | null = null) { return this.requireWorkspaceDevices().mint(issuer?.startsWith('workspace:') ? issuer.slice(10) : null); }
   enrollWorkspace(request: FastifyRequest, input: { enrollment: string; workspaceId: string; label: string; credential?: unknown }) {
     if (input.credential === 2) {

@@ -1,5 +1,5 @@
 import { canonicalAddress, OURS_ADDRESS } from './ours-address.js';
-import {validateAccountOrigin,validateConfiguredAccountOrigin,validateConfiguredWorkspaceHost} from './account-origin.js';
+import {accountApiUrl,accountBasePathField,sameAccountRealm,validateAccountBasePath,validateAccountOrigin,validateConfiguredAccountRealm,validateConfiguredWorkspaceHost} from './account-origin.js';
 import { lstatSync, readFileSync, readdirSync, mkdirSync, existsSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { readClientProfile } from './client-profile.js';
@@ -11,7 +11,8 @@ import { preflightInitPaths } from './init-wizard.js';
 import { WebAccessStore } from './web/access.js';
 import { WorkspaceDeviceStore } from './web/workspace-devices.js';
 /** The App's provision payload (D-4): no invitation, server identity or root name; the challenge nonce is the single-use binding capability. */
-export interface WorkspacePayload {version:1;appOrigin:string;hostname:string;fullName?:string|null;name?:string|null;surname?:string|null;connectorToken?:string;renewal?:true;challenge:{nonce:string;workspaceId:string;accountId:string;expiresAt:number}}
+/** accountBasePath is present only for the isolated account deployment ('/nightly') sharing appOrigin with the root one. */
+export interface WorkspacePayload {version:1;appOrigin:string;accountBasePath?:'/nightly';hostname:string;fullName?:string|null;name?:string|null;surname?:string|null;connectorToken?:string;renewal?:true;challenge:{nonce:string;workspaceId:string;accountId:string;expiresAt:number}}
 export function readWorkspacePayload(file:string):WorkspacePayload {
   const path=resolve(file),stat=lstatSync(path);
   if(!stat.isFile() || stat.isSymbolicLink() || stat.size>32768)throw Error('Setup payload requires a regular file');
@@ -19,7 +20,7 @@ export function readWorkspacePayload(file:string):WorkspacePayload {
 }
 export function decodeWorkspacePayload(input:string,options:{allowExpired?:boolean}={}):WorkspacePayload {
   let p:WorkspacePayload;try{p=JSON.parse(Buffer.from(input.trim(),'base64url').toString());}catch{throw Error('Invalid workspace payload');}
-  try { validateConfiguredAccountOrigin(p?.appOrigin); } catch { throw Error('Workspace payload is invalid or expired'); }
+  try { if(!p || typeof p!=='object' || ('accountBasePath' in p && p.accountBasePath!=='/nightly'))throw Error(); validateConfiguredAccountRealm(p.appOrigin,p.accountBasePath); } catch { throw Error('Workspace payload is invalid or expired'); }
   if(!p || typeof p!=='object' || Array.isArray(p) || p.version!==1 || !validateConfiguredWorkspaceHost(p.hostname) || (p.renewal!==undefined && p.renewal!==true) || !p.challenge || !['nonce','accountId','workspaceId'].every(k=>/^[\w-]{43}$/.test(String(p.challenge[k as keyof typeof p.challenge]))) || (!options.allowExpired && p.challenge.expiresAt<=Date.now()) || !Number.isSafeInteger(p.challenge.expiresAt) || p.challenge.expiresAt>Date.now()+16*60000)throw Error('Workspace payload is invalid or expired');
   if(p.connectorToken!==undefined && (typeof p.connectorToken!=='string' || !p.connectorToken || p.connectorToken.length>8192 || /[\x00-\x1f\x7f]/.test(p.connectorToken)))throw Error('Invalid workspace payload');
   for(const k of ['fullName','name','surname'] as const){const value=p[k];if(value==null || value===''){p[k]=null;continue;}if(typeof value!=='string' || value.length>8192 || /[\x00-\x1f\x7f]/.test(value))throw Error('Invalid workspace profile');p[k]=value.trim()||null;}
@@ -32,7 +33,7 @@ export function checkWorkspaceConnector(payload:WorkspacePayload):void {
 
   const dir=join(stateRoot(),'workspace');let previous:any;
   try{previous=JSON.parse(readFileSync(join(dir,'binding.json'),'utf8'));}catch{reject();}
-  if(previous.workspaceId!==payload.challenge.workspaceId || validateAccountOrigin(previous.appOrigin)!==payload.appOrigin)reject();
+  try{if(previous.workspaceId!==payload.challenge.workspaceId || !sameAccountRealm({appOrigin:validateAccountOrigin(previous.appOrigin),accountBasePath:previous.accountBasePath},payload))reject();}catch{reject();}
   try{
     const file=join(dir,'connector'),stat=lstatSync(file);
     if(!stat.isFile() || stat.isSymbolicLink() || stat.size>8193 || !readFileSync(file,'utf8').trim())reject();
@@ -119,8 +120,8 @@ export async function enrollWorkspace(payload:WorkspacePayload,configuration=def
   if(priorBinding!==null){
     const previous=JSON.parse(priorBinding);
     if(previous.workspaceId!==payload.challenge.workspaceId && options.replacingWorkspace!==previous.workspaceId)throw Error('This host is already associated with another workspace. If that workspace was removed in the App, run setup again with --replace-registration');
-    const migrating=validateAccountOrigin(previous.appOrigin)!==appOrigin && options.replacingWorkspace!==previous.workspaceId;
-    if(migrating && !options.migrateAppOrigin)throw Error('Account origin change requires explicit --migrate-app-origin and a fresh setup payload');
+    const migrating=!sameAccountRealm({appOrigin:validateAccountOrigin(previous.appOrigin),accountBasePath:previous.accountBasePath},payload) && options.replacingWorkspace!==previous.workspaceId;
+    if(migrating && !options.migrateAppOrigin)throw Error('Account deployment change (origin or account path) requires explicit --migrate-app-origin and a fresh setup payload');
   }
   const loaded=loadConfig(configuration);
   const lost=Boolean(loaded.rooms) && recordsLostEnrollment(resolve(configuration));
@@ -143,19 +144,37 @@ export async function enrollWorkspace(payload:WorkspacePayload,configuration=def
   else if(lost && loaded.rooms.owner.expected_cid!==ownerAddress)replaceFileAtomically(configuration,`api_version: ${GENERATED_VERSION}\n\n`+stringify(generatedRooms(ownerAddress)),0o600);
   if(payload.connectorToken!==undefined)replaceFileAtomically(join(dir,'connector'),payload.connectorToken+'\n',0o600);
   replaceFileAtomically(join(dir,'tunnel.json'),JSON.stringify({origin,tokenFile:join(dir,'connector')})+'\n',0o600);
-  replaceFileAtomically(previousFile,JSON.stringify({workspaceId:payload.challenge.workspaceId,hostWorkspaceId,appOrigin})+'\n',0o600);
+  replaceFileAtomically(previousFile,JSON.stringify({workspaceId:payload.challenge.workspaceId,hostWorkspaceId,appOrigin,...accountBasePathField(validateAccountBasePath(payload.accountBasePath))})+'\n',0o600);
   });
   loadConfig(configuration);return {origin,hostWorkspaceId};
+}
+
+const ACCOUNT_ERROR_CODES=new Set(['invalid_challenge','invalid_enrollment_receipt']);
+/** The account's error code when it is one this host knows; reads at most 4 KiB and never returns other response content. */
+async function accountErrorCode(response:Response):Promise<string|undefined> {
+  const reader=response.body?.getReader();if(!reader)return;
+  const chunks:Uint8Array[]=[];let size=0;
+  try{
+    for(;;){const {done,value}=await reader.read();if(done)break;size+=value.byteLength;if(size>4096)return;chunks.push(value);}
+  }catch{return;}finally{await reader.cancel().catch(()=>{});}
+  let value:unknown;try{value=JSON.parse(new TextDecoder().decode(Buffer.concat(chunks)));}catch{return;}
+  const code=(value as {error?:unknown}|null)?.error;
+  return typeof code==='string' && ACCOUNT_ERROR_CODES.has(code)?code:undefined;
 }
 
 /**
  * Bind the workspace and point its tunnel at this host's port (D-4): the account consumes the
  * single-use challenge only after the tunnel target is configured, so a failure can be retried.
  */
-export async function configureWorkspacePort(payload:Pick<WorkspacePayload,'appOrigin'|'challenge'>,hostWorkspaceId:string,port:number,request:typeof fetch=fetch):Promise<void> {
+export async function configureWorkspacePort(payload:Pick<WorkspacePayload,'appOrigin'|'accountBasePath'|'challenge'>,hostWorkspaceId:string,port:number,request:typeof fetch=fetch):Promise<void> {
   const {workspaceId,accountId,nonce}=payload.challenge;
-  const response=await request(payload.appOrigin+'/account-api/workspace-tunnel-configure',{method:'POST',headers:{Origin:payload.appOrigin,'Content-Type':'application/json'},credentials:'omit',redirect:'error',signal:AbortSignal.timeout(15000),body:JSON.stringify({workspaceId,accountId,nonce,hostWorkspaceId,port})});
-  if(response.status===401){await response.body?.cancel();throw Error('The account rejected the setup challenge (invalid_challenge): it expired or was already used. Get a fresh setup command from the App');}
+  const response=await request(accountApiUrl(payload,'workspace-tunnel-configure'),{method:'POST',headers:{Origin:payload.appOrigin,'Content-Type':'application/json'},credentials:'omit',redirect:'error',signal:AbortSignal.timeout(15000),body:JSON.stringify({workspaceId,accountId,nonce,hostWorkspaceId,port})});
+  if(response.status===401){
+    const code=await accountErrorCode(response);
+    if(code==='invalid_challenge')throw Error('The account rejected the setup challenge (invalid_challenge): it expired or was already used. Get a fresh setup command from the App');
+    if(code==='invalid_enrollment_receipt')throw Error('The account App rejected the workspace binding (invalid_enrollment_receipt): it runs an older, incompatible account App version. Update and restart the account App backend to a version compatible with this Fleet before retrying setup');
+    throw Error('The account rejected the workspace binding (HTTP 401)');
+  }
   if(response.status===409){await response.body?.cancel();throw Error('The workspace is already bound to another host (workspace_already_bound). Remove it in the App and add it again to move it here');}
   if(!response.ok){await response.body?.cancel();throw Error('Workspace tunnel target configuration failed (HTTP '+response.status+')');}
   let receipt:{configured?:boolean;status?:string};try{receipt=await response.json() as typeof receipt;}catch{throw Error('Invalid workspace binding response');}
@@ -163,9 +182,10 @@ export async function configureWorkspacePort(payload:Pick<WorkspacePayload,'appO
 }
 
 /** This host's recorded workspace binding, if any. */
-export function readWorkspaceBinding():{workspaceId:string;hostWorkspaceId:string;appOrigin:string}|undefined {
+export function readWorkspaceBinding():{workspaceId:string;hostWorkspaceId:string;appOrigin:string;accountBasePath?:'/nightly'}|undefined {
   const file=join(stateRoot(),'workspace','binding.json');if(!existsSync(file))return;
   let value:any;try{value=JSON.parse(readFileSync(file,'utf8'));}catch{throw Error('Workspace binding record is invalid');}
   if(typeof value?.workspaceId!=='string' || typeof value.hostWorkspaceId!=='string')throw Error('Workspace binding record is invalid');
-  return {workspaceId:value.workspaceId,hostWorkspaceId:value.hostWorkspaceId,appOrigin:validateAccountOrigin(value.appOrigin)};
+  let accountBasePath;try{accountBasePath=validateAccountBasePath(value.accountBasePath);}catch{throw Error('Workspace binding record is invalid');}
+  return {workspaceId:value.workspaceId,hostWorkspaceId:value.hostWorkspaceId,appOrigin:validateAccountOrigin(value.appOrigin),...accountBasePathField(accountBasePath)};
 }

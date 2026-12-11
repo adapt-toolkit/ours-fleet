@@ -88,4 +88,31 @@ describe('setup-tunnel positional grant CLI', () => {
       result=run(binding.appOrigin,[],{REDEEM_PAYLOAD:encode(payload)});expect(result.calls).toHaveLength(2);expect(result.output).toMatch(/destination|target|inspection/i);
     }finally{rmSync(root,{recursive:true,force:true});}
   },20000);
+  it('sends a v3 grant to the /nightly account deployment and treats a root binding on the same origin as another deployment',()=>{
+    const root=mkdtempSync(join(tmpdir(),'tunnel-nightly-')),workspace=join(root,'state','.ours-fleet','workspace'),bin=join(root,'bin');mkdirSync(workspace,{recursive:true});mkdirSync(bin);
+    const appOrigin='https://app.ours.network',binding={workspaceId:'w'.repeat(43),hostWorkspaceId:'h'.repeat(43),appOrigin};
+    const before=JSON.stringify(binding);writeFileSync(join(workspace,'binding.json'),before,{mode:0o600});writeFileSync(join(workspace,'connector'),'fixture-retained',{mode:0o600});
+    writeFileSync(join(bin,'systemctl'),'#!/bin/sh\nexit 0\n',{mode:0o700});writeFileSync(join(bin,'cloudflared'),'#!/bin/sh\n[ "$1" = --version ] && { echo "cloudflared version 2026.10.2 (built fixture)"; exit 0; }\necho --token-file\n',{mode:0o700});
+    const capture=join(root,'requests.json'),preload=join(root,'fetch.mjs');
+    writeFileSync(preload,`import {writeFileSync} from 'node:fs';const calls=[];globalThis.fetch=async(url,init)=>{calls.push({url:String(url),origin:init.headers.Origin});writeFileSync(process.env.FETCH_CAPTURE,JSON.stringify(calls));if(String(url).endsWith('workspace-install-inspect'))return Response.json({workspaceId:'${binding.workspaceId}'});return new Response(null,{status:410});};`);
+    const v3=encode({version:3,appOrigin,accountBasePath:'/nightly',code:'g'.repeat(43),expiresAt:Date.now()+600000});
+    const run=(extra:string[],env:Record<string,string>)=>{
+      rmSync(capture,{force:true});
+      const result=spawnSync(process.execPath,['--import',preload,resolve('dist/cli.js'),'setup-tunnel',v3,'--configuration',join(root,'fleet.yaml'),...extra],{env:{...process.env,OURS_ACCOUNT_ORIGIN:appOrigin,OURS_WORKSPACE_DOMAIN:'ours-tunnel.com',PATH:bin,OURS_FLEET_HOME:join(root,'state'),FETCH_CAPTURE:capture,...env},encoding:'utf8',timeout:10000,input:''});
+      expect(result.error).toBeUndefined();expect(result.status).toBe(1);expect(result.stderr).not.toContain(v3);expect(result.stderr).not.toContain('g'.repeat(43));
+      expect(readFileSync(join(workspace,'binding.json'),'utf8')).toBe(before);expect(existsSync(join(root,'fleet.yaml'))).toBe(false);expect(existsSync(join(workspace,'pending-setup.json'))).toBe(false);
+      return {output:result.stderr,calls:existsSync(capture)?JSON.parse(readFileSync(capture,'utf8')) as Array<{url:string;origin:string}>:[]};
+    };
+    try{
+      // Without the trusted /nightly selection the v3 grant is refused before any request.
+      let result=run([],{});expect(result.calls).toEqual([]);expect(result.output).toMatch(/different account deployment/);
+      // Same origin, different path: an explicit deployment migration, refused before redeeming.
+      result=run([],{OURS_ACCOUNT_BASE_PATH:'/nightly'});
+      expect(result.calls).toEqual([{url:appOrigin+'/nightly/account-api/workspace-install-inspect',origin:appOrigin}]);
+      expect(result.output).toMatch(/Account deployment change \(origin or account path\) requires explicit --migrate-app-origin; existing setup and grant preserved/);
+      result=run(['--migrate-app-origin'],{OURS_ACCOUNT_BASE_PATH:'/nightly'});
+      expect(result.calls).toEqual([{url:appOrigin+'/nightly/account-api/workspace-install-inspect',origin:appOrigin},{url:appOrigin+'/nightly/account-api/workspace-install-redeem',origin:appOrigin}]);
+      expect(result.output).toContain('already used');
+    }finally{rmSync(root,{recursive:true,force:true});}
+  },20000);
 });
