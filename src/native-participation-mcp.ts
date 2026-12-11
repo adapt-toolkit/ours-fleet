@@ -47,7 +47,7 @@ export function createNativeFleetMcpServer(registry: NativeParticipation, env: N
   const server = new McpServer({ name: 'ours-fleet', version: VERSION }, { instructions: NATIVE_FLEET_INSTRUCTIONS });
   const participant = async (extra: StatusToolExtra) => {
     const { harness, session } = callingSession(extra, env);
-    const from = harness === 'claude' ? { activation: await claudeNativeActivation() } : undefined;
+    const from = harness === 'claude' ? { activation: await claudeNativeActivation(env) } : undefined;
     return registry.verifiedSession(harness, session, from).catch(asStatusError);
   };
   registerStatusTools(server, async extra => {

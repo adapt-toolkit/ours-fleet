@@ -23,18 +23,37 @@ function fixture(managed:Set<string>){
   close:async()=>{},
  } as any;};
  const visibility:any={add:async()=>{},remove:async()=>{}};
- const registry=new NativeParticipation({expectedInstanceId:'00000000-0000-4000-8000-000000000000'} as any,directory,connect,visibility,()=>managed);
+ const registry=new NativeParticipation({expectedInstanceId:'00000000-0000-4000-8000-000000000000'} as any,directory,connect,visibility,()=>managed,
+  async()=>{calls.push('end-owner');});
  const sessionFiles=()=>readdirSync(directory,{recursive:true}).map(String).filter(name=>/session-[a-f0-9]+[.]json$/.test(name));
  return {registry,directory,calls,sessionFiles};
 }
 
+it('cannot attach or end a Claude activation without proof, including a legacy row', async()=>{
+ const {registry,directory,calls,sessionFiles}=fixture(new Set());
+ await registry.authorize();
+ expect(await registry.start('claude',terminal)).toBe(false);
+ expect(calls).toEqual([]);
+ const activation='f54f9dfa-ed41-4fdb-a257-35556a994f14';
+ expect(await registry.start('claude',terminal,undefined,activation)).toBe(true);
+ const path=join(directory,sessionFiles()[0]);
+ const row=JSON.parse(readFileSync(path,'utf8'));
+ delete row.activation;delete row.generation;
+ writeFileSync(path,JSON.stringify(row));
+ await registry.leave('claude',terminal,false);
+ expect(calls).not.toContain('end-owner');
+ expect(readFileSync(path,'utf8')).toBe(JSON.stringify(row));
+ expect(registry.claudeBridge(terminal)).toBeUndefined();
+ await expect(registry.verifiedSession('claude',terminal,{activation:undefined})).rejects.toMatchObject({code:'forbidden'});
+});
+
 it('never registers a managed Claude session as a terminal session, and still registers a genuine terminal session',async()=>{
  const {registry,calls,sessionFiles}=fixture(new Set([managedId]));
  await registry.authorize();
- expect(await registry.start('claude',managedId)).toBe(false);
+ expect(await registry.start('claude',managedId,undefined,managedId)).toBe(false);
  expect(sessionFiles()).toEqual([]);
  expect(calls).toEqual([]);
- expect(await registry.start('claude',terminal)).toBe(true);
+ expect(await registry.start('claude',terminal,undefined,terminal)).toBe(true);
  expect(registry.list()).toEqual([expect.objectContaining({harness:'claude'})]);
  expect(registry.claudeBridge(terminal)).toBeDefined();
 });
@@ -57,8 +76,8 @@ it('hides an existing registration of a managed session without withdrawing it o
  const managed=new Set<string>();
  const {registry,directory,calls,sessionFiles}=fixture(managed);
  await registry.authorize();
- expect(await registry.start('claude',managedId)).toBe(true);
- expect(await registry.start('claude',terminal)).toBe(true);
+ expect(await registry.start('claude',managedId,undefined,managedId)).toBe(true);
+ expect(await registry.start('claude',terminal,undefined,terminal)).toBe(true);
  const [first,second]=registry.list().map(row=>row.name);
  expect(registry.list()).toHaveLength(2);
  const files=sessionFiles();
@@ -77,7 +96,7 @@ it('hides an existing registration of a managed session without withdrawing it o
  expect(files.map(file=>readFileSync(join(directory,file),'utf8'))).toEqual(before);
  expect(calls.filter(call=>call==='close-identity')).toEqual([]);
  // A further start or refresh of the managed session is refused too.
- expect(await registry.start('claude',managedId)).toBe(false);
+ expect(await registry.start('claude',managedId,undefined,managedId)).toBe(false);
 });
 
 it('reads managed session ownership from each role\'s recorded ACP session and Codex thread',()=>{

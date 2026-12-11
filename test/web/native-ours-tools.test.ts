@@ -17,7 +17,7 @@ it('serves the App agent tools for a native participant over its own bound ident
  const registry=new NativeParticipation({expectedInstanceId:'00000000-0000-4000-8000-000000000000'} as any,directory,async()=>client,visibility);
  try{
   await registry.authorize();
-  expect(await registry.start('claude',session)).toBe(true);
+  expect(await registry.start('claude',session,undefined,session)).toBe(true);
   const name=registry.list()[0].name;
   const tools=await registry.listOursTools(name);
   expect(tools.identity).toMatchObject({name,principalCid,address:bound.address});

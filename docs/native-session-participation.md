@@ -39,6 +39,9 @@ The App's terminal list shows active sessions from the installed Claude Code
 profile. This includes sessions started before Fleet was installed. A live
 session needs a verified Fleet bridge before the App can send to it. When the
 installed CLI cannot provide an active roster, Fleet reports partial discovery.
+An ordinary Claude session also needs a verifiable Linux Claude process
+incarnation before Fleet can enroll it or act on its terminal hooks. Fleet
+supplies an explicit activation ID for an App-initiated archive resume.
 
 **Show inactive sessions** pages saved Claude session metadata. Selecting an
 entry opens its transcript. Sending to a saved session resumes its exact UUID

@@ -156,6 +156,7 @@ async function watch(store: NativeParticipation, host: NativeHarness, session: s
   const grant = store.authorization();
   if (!grant) return;
   const activation = host === 'claude' ? await claudeNativeActivation() : undefined;
+  if (host === 'claude' && !activation) return;
   await store.watch(host, session, async () => {
     const socket = grant.codexSocket;
     if (host === 'codex' && (!socket || await inspectCodexThread(socket, session) === 'absent')) return;
@@ -285,6 +286,7 @@ export function registerNativeParticipationCommands(program: Command): void {
     if(managedHookSession(registry,session))return;
     const say=(line:string)=>{process.stdout.write(line+'\n');};
     const activation = await claudeNativeActivation();
+    if (!activation) return;
     let joined=registry.claudeBridge(session);
     // The SessionStart hook creates the session's identity; wait for that join while the grant stands.
     while(!joined){if(!registry.authorization()||process.ppid!==parent||registry.managed(session))return;await sleep(2000);joined=registry.claudeBridge(session);}

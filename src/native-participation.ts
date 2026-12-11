@@ -85,9 +85,9 @@ async function nativeConnection(profile: HostProfile, session: string, selection
   return nativeClientFor(profile, session, process.env, selection);
 }
 
-export async function claudeNativeActivation(): Promise<string | undefined> {
+export async function claudeNativeActivation(env: NodeJS.ProcessEnv = process.env): Promise<string | undefined> {
   const { nativeSessionActivation }: typeof import('@ours.network/mcp/dist/types/native-session.d.ts') = await import(nativeModule);
-  return nativeSessionActivation();
+  return nativeSessionActivation(env);
 }
 
 async function nativeEnd(profile: HostProfile, session: string, activation?: string) {
@@ -194,7 +194,8 @@ export class NativeParticipation {
       if (!grant) refuse('native participation is not enabled for this Ours profile');
       if (this.managed(session)) refuse('this is a Fleet-managed agent session; use its own Fleet tools');
       const row = read<Session>(path);
-      if (!row?.cid || row.closed || row.withdrawn || row.grant !== grant!.grant || (from && row.activation !== from.activation))
+      if (!row?.cid || row.closed || row.withdrawn || row.grant !== grant!.grant
+          || (harness === 'claude' && !row.activation) || (from && row.activation !== from.activation))
         refuse('this terminal session is not a joined Fleet participant (it has not registered yet, or it left)');
       const client = await this.connect(this.profile, session, { activation: row!.activation, existing: true });
       try {
@@ -259,6 +260,7 @@ export class NativeParticipation {
     // Existing registrations of managed sessions stay on disk (identity and history untouched), unlisted.
     return this.sessions()
       .flatMap(row => row?.cid && row.lastSeen && row.grant === grant.grant && !row.closed
+        && (row.harness !== 'claude' || !!row.activation)
         && Date.now() - row.lastSeen < 90_000 && !managed.has(row.nativeId)
         ? [{ harness: row.harness, cid: row.cid, name: row.name, lastSeen: row.lastSeen, generation: row.generation, ...read<{title?:string;cwd?:string}>(this.sessionPath(row.harness,row.nativeId)+'.metadata') }] : []);
   }
@@ -349,7 +351,7 @@ export class NativeParticipation {
   claudeBridge(session:string):{directory:string;cid:string;grant:string;generation?:string;activation?:string}|undefined{
     const grant=this.authorization();if(!grant)return undefined;
     const row=read<Session>(this.sessionPath('claude',session));
-    if(!row?.cid||row.closed||row.grant!==grant.grant||this.managed(session))return undefined;
+    if(!row?.cid||!row.activation||row.closed||row.grant!==grant.grant||this.managed(session))return undefined;
     const storageKey = row.generation ? `${row.cid}:${grant.grant}:${row.generation}` : `${row.cid}:${grant.grant}`;
     return {cid:row.cid,grant:grant.grant,generation:row.generation,activation:row.activation,
       directory:join(this.directory,'native-conversations',createHash('sha256').update(storageKey).digest('hex'),'bridge')};
@@ -366,7 +368,7 @@ export class NativeParticipation {
   }
 
   setMetadata(harness:NativeHarness,session:string,metadata:{title?:string;cwd?:string},activation?:string):void {
-    if(!this.authorization())return;
+    if(!this.authorization()||(harness==='claude'&&!activation))return;
     const sessionPath=this.sessionPath(harness,session);
     const row=read<Session>(sessionPath);
     if(row?.activation&&row.activation!==activation)return;
@@ -406,6 +408,7 @@ export class NativeParticipation {
 
   async start(harness: NativeHarness, session: string,
     verify?: (cid: string, name: string) => Promise<boolean>, activation?: string): Promise<boolean> {
+    if (harness === 'claude' && !activation) return false;
     const grant = this.authorization();
     if (!grant || (harness === 'codex' && !grant.codexSocket)) return false;
     if (this.managed(session)) return false;
@@ -461,6 +464,7 @@ export class NativeParticipation {
     await withFileLock(`${path}.lock`, async () => {
       const row = read<Session>(path);
       if (!row || (grant && row.grant !== grant) || (generation && row.generation !== generation)
+          || (harness === 'claude' && !row.activation)
           || (!withdraw && row.activation !== activation && (row.generation || row.activation))) return;
       if (row.withdrawn) {
         if (!withdraw) {
@@ -528,7 +532,8 @@ export class NativeParticipation {
     activation?: string, generation?: string): Promise<'wake' | 'wait' | 'end'> {
     const path = this.sessionPath(harness, session);
     const row = read<Session>(path);
-    if (!row?.cid || row.closed || row.activation !== activation || (generation && row.generation !== generation)) return 'end';
+    if (!row?.cid || row.closed || (harness === 'claude' && !activation)
+        || row.activation !== activation || (generation && row.generation !== generation)) return 'end';
     if (this.authorization()?.grant !== row.grant) {
       await this.leave(harness, session, false, row.grant, row.activation, row.generation);
       return 'end';
