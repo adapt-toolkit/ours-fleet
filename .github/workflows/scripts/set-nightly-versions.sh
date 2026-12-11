@@ -10,6 +10,13 @@ packages=(
 )
 
 # Nightlies target the next minor after the highest stable @latest in the suite.
+# NIGHTLY_BASE_MAJOR=<M> starts a breaking version line instead: the nightly base
+# becomes max(next minor, <M>.0.0), e.g. latest 2.6.4 + M=3 -> 3.0.0-nightly.N.
+base_major="${NIGHTLY_BASE_MAJOR:-}"
+if [[ -n "$base_major" && ! "$base_major" =~ ^[1-9][0-9]*$ ]]; then
+  echo "NIGHTLY_BASE_MAJOR must be a positive integer, got '$base_major'" >&2
+  exit 1
+fi
 base="0.0.0"
 for entry in "${packages[@]}"; do
   dir="${entry%%:*}"; name="${entry#*:}"
@@ -19,6 +26,9 @@ for entry in "${packages[@]}"; do
 done
 IFS=. read -r major minor _patch <<<"$base"
 minor_base="${major}.$((minor + 1)).0"
+if [[ -n "$base_major" ]]; then
+  minor_base="$(printf '%s\n%s\n' "$minor_base" "${base_major}.0.0" | sort -V | tail -1)"
+fi
 
 # Choose one collision-free nightly index across all three package histories.
 max_index=0
