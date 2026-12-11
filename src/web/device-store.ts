@@ -1,6 +1,6 @@
 import { createHash, randomBytes, timingSafeEqual } from 'node:crypto';
 import {
-  chmodSync, lstatSync, mkdirSync, readFileSync,
+  lstatSync, mkdirSync, readFileSync,
 } from 'node:fs';
 import { join } from 'node:path';
 import { replaceFileAtomically } from '../atomic-file.js';
@@ -62,7 +62,6 @@ export class TrustedDeviceStore {
     this.dir = dir;
     this.path = join(dir, 'trusted-devices.json');
     mkdirSync(dir, { recursive: true, mode: 0o700 });
-    chmodSync(dir, 0o700);
     this.devices = this.read();
     this.prune(true);
   }
@@ -143,7 +142,6 @@ export class TrustedDeviceStore {
         throw new FleetError('forbidden', 'trusted-device store is not a regular private file');
       if (stat.size > MAX_STORE_BYTES)
         throw new FleetError('forbidden', 'trusted-device store is oversized');
-      chmodSync(this.path, 0o600);
       const parsed = JSON.parse(readFileSync(this.path, 'utf8')) as Partial<DeviceFile>;
       if (parsed.version !== VERSION || !Array.isArray(parsed.devices)) return [];
       return parsed.devices.slice(0, 128).filter((device): device is StoredDevice => Boolean(
@@ -176,7 +174,6 @@ export class TrustedDeviceStore {
       JSON.stringify({ version: VERSION, devices: this.devices } satisfies DeviceFile, null, 2) + '\n',
       0o600,
     );
-    chmodSync(this.path, 0o600);
   }
 }
 

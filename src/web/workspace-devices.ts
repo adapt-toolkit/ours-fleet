@@ -1,7 +1,7 @@
 import { createRequire } from 'node:module';
 import type { DatabaseSync as SQLiteDatabase } from 'node:sqlite';
 import { createHash, createHmac, randomBytes, timingSafeEqual } from 'node:crypto';
-import { mkdirSync, chmodSync } from 'node:fs';
+import { mkdirSync } from 'node:fs';
 import { join } from 'node:path';
 import { stateRoot } from '../paths.js';
 import { FleetError } from '../application/errors.js';
@@ -44,8 +44,8 @@ export class WorkspaceDeviceStore {
   private readonly rotationKey: Buffer;
   constructor(dir = join(stateRoot(), 'web'), private readonly now: () => number = Date.now) {
     const { DatabaseSync } = createRequire(import.meta.url)('node:sqlite') as typeof import('node:sqlite');
-    mkdirSync(dir,{recursive:true,mode:0o700}); chmodSync(dir,0o700);
-    const path=join(dir,'workspace-devices.db'); this.db=new DatabaseSync(path); chmodSync(path,0o600);
+    mkdirSync(dir,{recursive:true,mode:0o700});
+    const path=join(dir,'workspace-devices.db'); this.db=new DatabaseSync(path);
     this.db.exec(`PRAGMA journal_mode=WAL; PRAGMA busy_timeout=5000;
       CREATE TABLE IF NOT EXISTS metadata(key TEXT PRIMARY KEY,value TEXT NOT NULL);
       CREATE TABLE IF NOT EXISTS devices(id TEXT PRIMARY KEY,hash TEXT NOT NULL,label TEXT NOT NULL,createdAt INTEGER NOT NULL,lastUsedAt INTEGER NOT NULL,expiresAt INTEGER NOT NULL,revokedAt INTEGER);

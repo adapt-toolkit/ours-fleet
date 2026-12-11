@@ -1,6 +1,6 @@
 import { canonicalAddress } from '../ours-address.js';
 import { createHash, randomUUID } from 'node:crypto';
-import { chmodSync, existsSync, lstatSync, readFileSync, readdirSync, renameSync, rmSync } from 'node:fs';
+import { existsSync, lstatSync, readFileSync, readdirSync, renameSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
 
 import { replaceFileAtomically } from '../atomic-file.js';
@@ -285,7 +285,6 @@ export class ReminderStore {
       if (!restored) {
         const aside = `${this.path}.${reason}-${now()}`;
         renameSync(this.path, aside);
-        chmodSync(aside, 0o600);
         this.log(`[${owner.role}] self-reminder store ${reason}; moved aside, nothing in it will be delivered`);
       }
     }
@@ -317,7 +316,6 @@ export class ReminderStore {
 
   private persist(): void {
     this.write(this.path, JSON.stringify(this.state, null, 2) + '\n');
-    chmodSync(this.path, 0o600);
   }
 
   /**

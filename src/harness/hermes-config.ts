@@ -1,4 +1,4 @@
-import { chmodSync, lstatSync, mkdirSync, readFileSync, readdirSync } from 'node:fs';
+import { lstatSync, mkdirSync, readFileSync, readdirSync } from 'node:fs';
 import { join, parse, resolve } from 'node:path';
 import YAML from 'yaml';
 import type { ResolvedRole } from '../config.js';
@@ -184,7 +184,6 @@ function privateDirectory(path: string): void {
     if (info?.isSymbolicLink() || (info && !info.isDirectory())) throw new Error(`Hermes home path must contain directories without symlinks: ${current}`);
     if (!info) mkdirSync(current, { mode: 0o700 });
   }
-  chmodSync(absolute, 0o700);
 }
 function parseNativeFile(path: string): unknown {
   try { return path.endsWith('.json') ? JSON.parse(readFileSync(path, 'utf8')) : YAML.parse(readFileSync(path, 'utf8')); }

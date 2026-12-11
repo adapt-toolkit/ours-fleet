@@ -8,7 +8,7 @@ import {
   OwnerTaskState, ownerTaskDigest,
 } from '../src/owner-channel/tasks.js';
 
-const OWNER = 'A'.repeat(64);
+const OWNER = 'owner@' + 'a'.repeat(64);
 const REQUEST = 'b'.repeat(64);
 const dirs: string[] = [];
 
@@ -68,9 +68,10 @@ describe('OwnerTaskState', () => {
   it('fails closed on corrupt state instead of recovering routes', () => {
     const { path } = make();
     writeFileSync(path, '{"version":1,"tasks":[{"contact":"attacker"}]}', { mode: 0o666 });
+    const mode = statSync(path).mode & 0o777;
     const state = new OwnerTaskState(path);
     expect(state.integrity()).toMatchObject({ ok: false });
-    expect(statSync(path).mode & 0o777).toBe(0o600);
+    expect(statSync(path).mode & 0o777).toBe(mode);
     expect(() => state.open({ requestId: REQUEST, contact: OWNER, wireId: 'wire' }))
       .toThrow(/corrupt/);
   });
@@ -100,11 +101,11 @@ describe('OwnerTaskState', () => {
   it('caps total open routes independently of the per-owner cap', () => {
     const { state } = make();
     for (let i = 0; i < OWNER_TASK_MAX_OPEN; i++) {
-      const contact = i.toString(16).padStart(64, '0');
+      const contact = `owner-${i}@${'a'.repeat(64)}`;
       state.open({ requestId: REQUEST, contact, wireId: `wire-${i}` }, 1_000);
     }
     expect(() => state.open({
-      requestId: REQUEST, contact: 'f'.repeat(64), wireId: 'over-cap',
+      requestId: REQUEST, contact: `owner-over-cap@${'a'.repeat(64)}`, wireId: 'over-cap',
     }, 1_000)).toThrow(/32 open tasks/);
   });
 });

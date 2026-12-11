@@ -1,5 +1,5 @@
 import { mkdirSync, statSync } from 'node:fs';
-import { appendFile, chmod, readdir, rename, unlink } from 'node:fs/promises';
+import { appendFile, readdir, rename, unlink } from 'node:fs/promises';
 import { join } from 'node:path';
 import { stateRoot } from '../paths.js';
 import { safeLine } from '../application/errors.js';
@@ -45,7 +45,6 @@ export class AuditSink {
           await rename(this.file, join(this.dir, `audit-${Date.now()}.jsonl`));
       } catch { /* first write */ }
       await appendFile(this.file, JSON.stringify(safe) + '\n', { mode: 0o600 });
-      await chmod(this.file, 0o600);
       await this.prune();
     } catch (error) { this.degraded = (error as Error).message; }
   }

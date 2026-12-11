@@ -279,7 +279,6 @@ export class RoleControlServer {
       ? readFileSync(tokenPath, 'utf8').trim()
       : randomBytes(32).toString('hex');
     writeFileSync(tokenPath, this.token + '\n', { mode: 0o600 });
-    chmodSync(tokenPath, 0o600);
     rmSync(this.socketPath, { force: true });
     this.server = createServer(socket => this.accept(socket));
   }

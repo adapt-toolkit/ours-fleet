@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto';
-import { chmodSync, existsSync, lstatSync, mkdirSync, readFileSync } from 'node:fs';
+import { existsSync, lstatSync, mkdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 
 import { replaceFileAtomically, withFileLock } from '../atomic-file.js';
@@ -157,7 +157,6 @@ export class TopologyDraftStore {
       if (!baseRevision || baseRevision !== current.revision)
         throw new FleetError('stale_state', 'topology drafts changed since they were opened; reload before saving');
       mkdirSync(this.dir, { recursive: true, mode: 0o700 });
-      chmodSync(this.dir, 0o700);
       replaceFileAtomically(this.path, text, 0o600);
       return { draft, revision: digest(text) };
     });

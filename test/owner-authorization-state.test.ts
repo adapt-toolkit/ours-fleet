@@ -36,14 +36,15 @@ describe('OwnerAuthorizationState', () => {
     expect(() => state.revoke(A)).toThrow(/not authorized/);
   });
 
-  it('persists atomically with mode 0600 and reloads the overlay across restart', () => {
+  it('persists atomically and reloads the overlay across restart without changing its mode', () => {
     const { path, state } = setup();
     state.authorize(C);
     state.revoke(A);
+    expect(statSync(path).mode & 0o777).toBe(0o600);
     chmodSync(path, 0o644);
     const restarted = new OwnerAuthorizationState(path, [A, B]);
     expect([...restarted.effective()].sort()).toEqual([B, C]);
-    expect(statSync(path).mode & 0o777).toBe(0o600);
+    expect(statSync(path).mode & 0o777).toBe(0o644);
     const persisted = JSON.parse(readFileSync(path, 'utf8'));
     expect(persisted).toMatchObject({ version: 1, added: [C], revoked: [A] });
     expect(persisted.audit).toHaveLength(2);

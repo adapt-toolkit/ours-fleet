@@ -1,4 +1,4 @@
-import { chmodSync, mkdirSync, lstatSync, readFileSync, readdirSync, rmSync } from 'node:fs';
+import { mkdirSync, lstatSync, readFileSync, readdirSync, rmSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { replaceFileAtomically, withFileLock } from '../atomic-file.js';
@@ -86,7 +86,6 @@ export function writeMember(record: FleetMember): void {
   validateMember(record, record.key);
   assertSafeAncestors(catalogRoot());
   mkdirSync(catalogRoot(), { recursive: true, mode: 0o700 });
-  chmodSync(catalogRoot(), 0o700);
   replaceFileAtomically(memberPath(record.key), JSON.stringify(record) + '\n');
 }
 export function listMemberKeys(): string[] {

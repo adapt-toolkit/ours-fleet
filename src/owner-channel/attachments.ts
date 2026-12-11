@@ -1,6 +1,6 @@
 import { createHash, randomUUID } from 'node:crypto';
 import {
-  chmodSync, constants, existsSync, lstatSync, mkdirSync, readFileSync,
+  constants, existsSync, lstatSync, mkdirSync, readFileSync,
 } from 'node:fs';
 import { chmod, link, lstat, mkdir, open, readdir, rm, type FileHandle } from 'node:fs/promises';
 import { basename, join } from 'node:path';
@@ -195,7 +195,6 @@ export async function prepareAttachmentDirectory(root: string, requestId: string
   const rootStat = lstatSync(root);
   if (!rootStat.isDirectory() || rootStat.isSymbolicLink())
     throw new Error('attachment root is not a safe directory');
-  chmodSync(root, 0o700);
   const dir = join(root, requestId);
   if (existsSync(dir)) await removeRequestDirectory(dir);
   await mkdir(dir, { mode: 0o700 });
@@ -313,7 +312,6 @@ export async function recoveredAttachment(
   const stat = await lstat(path);
   if (!stat.isFile() || stat.isSymbolicLink() || stat.size !== file.size)
     throw new Error('recovered attachment is not the expected regular file');
-  await chmod(path, 0o600);
   const handle = await open(path, constants.O_RDONLY | constants.O_NOFOLLOW);
   let bytes: Buffer;
   try { bytes = await handle.readFile(); } finally { await handle.close(); }
@@ -375,8 +373,7 @@ export class AttachmentRecoveryState {
       if (raw.version !== 1 || !Array.isArray(raw.pending) || raw.pending.length > MAX_PENDING_REQUESTS
           || !raw.pending.every(item => validPending(item))) throw new Error('invalid recovery state');
       this.pending = raw.pending.map(item => ({ ...item, fileWireIds: [...item.fileWireIds] }));
-      chmodSync(path, 0o600);
-    } catch { this.corrupt = true; this.pending = []; try { chmodSync(path, 0o600); } catch {} }
+    } catch { this.corrupt = true; this.pending = []; }
   }
   integrity(): boolean { return !this.corrupt; }
   list(): PendingAttachmentRequest[] {
@@ -406,7 +403,6 @@ export class AttachmentRecoveryState {
   private assertHealthy(): void { if (this.corrupt) throw new Error('attachment recovery state is corrupt'); }
   private persist(): void {
     replaceFileAtomically(this.path, JSON.stringify({ version: 1, pending: this.pending }) + '\n', 0o600);
-    chmodSync(this.path, 0o600);
   }
 }
 

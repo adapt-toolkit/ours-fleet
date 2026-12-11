@@ -1,4 +1,4 @@
-import { chmodSync, existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 import { randomBytes } from 'node:crypto';
 import { dirname } from 'node:path';
 import { replaceFileAtomically } from '../atomic-file.js';
@@ -124,14 +124,12 @@ export class OwnerConversationState {
       for (const send of this.sends) {
         if (send.status === 'sending') { send.status = 'uncertain'; recovered = true; }
       }
-      chmodSync(path, 0o600);
       if (recovered) this.persist();
     } catch {
       this.corruptReason = 'invalid persisted owner conversation state';
       this.conversations = [];
       this.routes = [];
       this.sends = [];
-      try { chmodSync(path, 0o600); } catch { /* remain fail-closed */ }
     }
   }
 
@@ -268,7 +266,6 @@ export class OwnerConversationState {
     replaceFileAtomically(this.path, JSON.stringify({
       version: 2, conversations: this.conversations, routes: this.routes, sends: this.sends,
     } satisfies OwnerConversationFile) + '\n', 0o600);
-    chmodSync(this.path, 0o600);
   }
 
   private assertHealthy(): void {
@@ -354,13 +351,11 @@ export class OwnerAuthorizationState {
       const revokedCanonical = new Set([...this.revoked].map(canonicalAddress));
       if ([...this.added].some(cid => revokedCanonical.has(canonicalAddress(cid))))
         throw new Error('CID appears in both added and revoked overlays');
-      chmodSync(path, 0o600);
     } catch {
       this.corruptReason = 'invalid persisted authorization overlay';
       this.added.clear();
       this.revoked.clear();
       this.audit = [];
-      try { chmodSync(path, 0o600); } catch { /* still fail closed */ }
     }
   }
 
@@ -470,6 +465,5 @@ export class OwnerAuthorizationState {
       audit: this.audit,
     };
     replaceFileAtomically(this.path, JSON.stringify(state) + '\n', 0o600);
-    chmodSync(this.path, 0o600);
   }
 }

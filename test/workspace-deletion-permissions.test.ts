@@ -49,7 +49,7 @@ function repo(path: string): void {
   git(path, '-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.invalid', 'commit', '--allow-empty', '-m', 'initial');
 }
 
-describe.skipIf(process.platform !== 'linux')('workspace deletion uses the filesystem's ordinary access rules', () => {
+describe.skipIf(process.platform !== 'linux')('workspace deletion follows ordinary filesystem access rules', () => {
   it.each([0o700, 0o750, 0o755, 0o775])('settles task deletion through directory mode %s', async mode => {
     const t = createTask({ title: 'retired Docker fixture', origin: { type: 'cli' } });
     lockedArtifact(t.workspace!.path, mode);

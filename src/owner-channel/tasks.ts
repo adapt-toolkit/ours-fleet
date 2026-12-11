@@ -1,5 +1,5 @@
 import { createHash, randomBytes } from 'node:crypto';
-import { chmodSync, existsSync, readFileSync } from 'node:fs';
+import { existsSync, readFileSync } from 'node:fs';
 
 import { replaceFileAtomically } from '../atomic-file.js';
 import { canonicalAddress, OURS_ADDRESS } from '../config.js';
@@ -83,13 +83,11 @@ export class OwnerTaskState {
       for (const task of this.tasks) {
         if (task.status === 'sending') { task.status = 'uncertain'; recovered = true; }
       }
-      chmodSync(path, 0o600);
       if (recovered) this.persist();
     } catch {
       this.tasks = [];
       this.tombstones = [];
       this.corruptReason = 'invalid persisted owner task state';
-      try { chmodSync(path, 0o600); } catch { /* remain fail-closed */ }
     }
   }
 
@@ -234,7 +232,6 @@ export class OwnerTaskState {
     replaceFileAtomically(this.path, JSON.stringify({
       version: 1, tasks: this.tasks, tombstones: this.tombstones,
     } satisfies OwnerTaskFile) + '\n', 0o600);
-    chmodSync(this.path, 0o600);
   }
 
   private assertHealthy(): void {
