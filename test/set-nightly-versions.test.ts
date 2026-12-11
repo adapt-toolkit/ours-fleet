@@ -8,6 +8,7 @@ const script = resolve('.github/workflows/scripts/set-nightly-versions.sh');
 const manifests = [
   'package.json',
   'integrations/claude-code/package.json',
+  'integrations/claude-code/.claude-plugin/plugin.json',
   'integrations/codex/ours-fleet/package.json',
   'integrations/codex/ours-fleet/.codex-plugin/plugin.json',
 ];

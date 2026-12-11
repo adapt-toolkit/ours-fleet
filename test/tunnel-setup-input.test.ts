@@ -40,7 +40,10 @@ describe('tunnel setup input',()=>{
     // D-4: the App's inspect projection no longer carries a server or root identity.
     await expect(inspectTunnelSetup(encode(grant),(async()=>new Response(JSON.stringify({workspaceId:payload.challenge.workspaceId,serverCid:'A'.repeat(64)}))) as typeof fetch)).rejects.toThrow('Invalid');
     expect(()=>verifyTunnelSetupTarget(target,{...payload,challenge:{...payload.challenge,workspaceId:'z'.repeat(43)}})).toThrow('differs');
-    for(const status of [404,405])expect(await inspectTunnelSetup(encode(grant),(async()=>new Response(null,{status})) as typeof fetch)).toBeUndefined();
+    for (const status of [404, 405]) {
+      await expect(inspectTunnelSetup(encode(grant), async () => new Response(null, { status })))
+        .rejects.toThrow('Setup command inspection failed; existing setup and grant preserved');
+    }
     await expect(inspectTunnelSetup(encode(grant),(async()=>{throw Error(grant.code);}) as typeof fetch)).rejects.toThrow('preserved');
     await expect(inspectTunnelSetup(encode(grant),(async()=>new Response(JSON.stringify({workspaceId:payload.challenge.workspaceId,connectorToken:'secret'}))) as typeof fetch)).rejects.toThrow('Invalid');
   });
