@@ -7,6 +7,7 @@ import { ClaudeBridgeDeadlineError, NativeClaudeConversation } from '../src/appl
 import { claudeHandoff, lastHandoffFailure, missedHandoffDeadlines, pendingAbandonedHandoffs } from '../src/native-participation-cli.js';
 
 const SESSION = '11111111-1111-4111-8111-111111111111';
+const ACTIVATION = '22222222-2222-4222-8222-222222222222';
 const principalCid = 'a'.repeat(64);
 let home: string, oldHome: string | undefined;
 beforeEach(() => { home = mkdtempSync(join(tmpdir(), 'bridge-deadline-')); oldHome = process.env.OURS_FLEET_HOME; process.env.OURS_FLEET_HOME = home; });
@@ -21,9 +22,11 @@ function fixture() {
       if (stall.gate) await stall.gate;
       const value = bound.get(session); if (!value) throw Object.assign(Error('not bound'), { code: 'NOT_BOUND' }); return value;
     },
-    createTemporaryIdentity: async ({ name }: { name: string }) => {
-      const value = { name, type: 'agent', principal: 'default', principalCid, address: `${name}@${principalCid}`, temporary: true };
-      bound.set(session, value); return { info: value };
+    ensureSessionIdentity: async ({ sessionHandle, persistent }: { sessionHandle: string; persistent: boolean }) => {
+      expect(persistent).toBe(true);
+      const name = 'session-' + sessionHandle.slice(2, 26);
+      const value = { name, type: 'agent', principal: 'default', principalCid, address: `${name}@${principalCid}`, temporary: false };
+      bound.set(session, value); return value;
     },
     close: async () => { if (stall.closeGate) await stall.closeGate; },
   } as any);
@@ -35,7 +38,7 @@ function fixture() {
 async function joined() {
   const f = fixture();
   await f.registry.authorize();
-  await f.registry.start('claude', SESSION);
+  expect(await f.registry.start('claude', SESSION, undefined, ACTIVATION)).toBe(true);
   const me = f.registry.list()[0]!;
   const dir = mkdtempSync(join(home, 'conv-'));
   const transcript = join(dir, `${SESSION}.jsonl`); writeFileSync(transcript, '');
