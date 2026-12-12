@@ -507,7 +507,10 @@ export class NativeParticipation {
         const { keepNativeSessionIdentity }: typeof import('@ours.network/mcp/dist/types/native-session.d.ts') = await import(nativeModule);
         const identity = await keepNativeSessionIdentity(client, this.profile, harness === 'claude' ? 'claude-code' : 'codex', session);
         const joined = { ...pending, name: identity.name, cid: canonicalAddress(identity.address),
-          activation: pending.activation ?? activation, generation: pending.generation ?? randomUUID() };
+          activation: pending.activation ?? activation,
+          // An existing registration keeps its generation, including none: a session joined before generations keeps
+          // its plugin bridge where its running watcher writes. Only a new registration gets a fresh one.
+          ...(previous ? (previous.generation ? { generation: previous.generation } : {}) : { generation: pending.generation ?? randomUUID() }) };
         let verified = true;
         try { verified = !verify || await verify(identity.address, identity.name); }
         catch { verified = false; }

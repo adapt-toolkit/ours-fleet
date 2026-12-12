@@ -169,3 +169,32 @@ it('lists the exact native session id, counts the plugin heartbeat as liveness a
  writeFileSync(join(bridge.directory,'alive.json'),JSON.stringify({at:Date.now()-60_000}));
  expect(registry.claudeActivity(terminal)).toBe('unknown');
 });
+
+it('adopting a registration written before generations keeps its live bridge, so App input stays available', async()=>{
+ const {registry,directory,sessionFiles}=fixture(new Set());
+ await registry.authorize();
+ expect(await registry.start('claude',terminal,undefined,'f54f9dfa-ed41-4fdb-a257-35556a994f14')).toBe(true);
+ const path=join(directory,sessionFiles()[0]);
+ const joined=JSON.parse(readFileSync(path,'utf8'));
+ // The exact shape an earlier Fleet stored for a still-open session: no activation and no generation.
+ const legacy={...joined};delete legacy.activation;delete legacy.generation;
+ writeFileSync(path,JSON.stringify(legacy));
+ const {createHash}=await import('node:crypto');
+ const grant=JSON.parse(readFileSync(join(directory,readdirSync(directory)[0],'authorization.json'),'utf8')).grant;
+ const oldBridge=join(directory,'native-conversations',createHash('sha256').update(`${legacy.cid}:${grant}`).digest('hex'),'bridge');
+ mkdirSync(oldBridge,{recursive:true});
+ // The session's running plugin keeps its state and heartbeat at the location it was given.
+ writeFileSync(join(oldBridge,'state.json'),JSON.stringify({status:'idle',at:Date.now(),correlations:{},finished:[]}));
+ writeFileSync(join(oldBridge,'alive.json'),JSON.stringify({at:Date.now()}));
+ const proof='p-'+'c'.repeat(64);
+ expect(await registry.adoptLegacyClaude(terminal,4242,async()=>proof)).toBe(true);
+ const adopted=JSON.parse(readFileSync(path,'utf8'));
+ expect(adopted.activation).toBe(proof);
+ expect(adopted).not.toHaveProperty('generation');
+ expect(registry.claudeBridge(terminal)?.directory).toBe(oldBridge);
+ expect(registry.claudeInputAvailable(terminal)).toBe(true);
+ expect(registry.claudeActivity(terminal)).toBe('idle');
+ expect(registry.list()).toEqual([expect.objectContaining({nativeId:terminal,name:joined.name})]);
+ // Fencing is unchanged: another proof cannot take the adopted registration.
+ expect(await registry.start('claude',terminal,undefined,'p-'+'d'.repeat(64))).toBe(false);
+});
