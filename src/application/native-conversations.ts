@@ -69,8 +69,11 @@ export class NativeConversations implements NativeHostedPermissions {
   async refreshPermissions(){
     await this.initialize();
     for(const row of this.list()){
-      if(row.harness!=='claude'||!row.permissionsObserved||this.hostedRoles.has(row.name))continue;
-      if(row.activity!=='waiting'&&!this.sessions.get(row.name)?.session.hasObservedAsks())continue;
+      if(row.harness!=='claude'||this.hostedRoles.has(row.name))continue;
+      // A session still showing terminal asks is synchronized even after its plugin stopped reporting (its Claude
+      // exited or was killed): the stale report names no live ask, so its cards end. A new ask needs a live report.
+      const showing=!!this.sessions.get(row.name)?.session.hasObservedAsks();
+      if(!showing&&!(row.permissionsObserved&&row.activity==='waiting'))continue;
       try{await (await this.session(row.name))?.sync();}catch{/* the next pass retries; reads report the error */}
     }
   }

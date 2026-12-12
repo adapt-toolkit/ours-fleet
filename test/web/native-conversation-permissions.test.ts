@@ -204,3 +204,23 @@ it('a closed terminal-only card leaves the eligible feed and stays in the audit 
  expect(ids(false)).toEqual(expect.arrayContaining([terminalRefused,terminalApproved,hostedEnded,managedEnded,managedEmpty]));
  expect(findStatus(terminalRefused)).toMatchObject({state:'closed',permission:{options:[],resolution:{decision:'cancelled',decision_source:'automatic'}}});
 });
+
+it('the production refresh still ends terminal cards after the Claude process is gone (stale report, row still listed)',async()=>{
+ const {NativeConversations}=await import('../../src/application/native-conversations.js');
+ const native=new NativeConversations() as any;
+ let observing=true,activity='waiting';
+ native.registry={list:()=>[{harness:'claude',name:'session-abc',cid,generation:'g',nativeId:'n',lastSeen:Date.now()}],
+  participant:()=>({nativeId:'n',harness:'claude',cid,generation:'g'}),claudeInputAvailable:()=>observing,
+  claudeActivity:()=>activity,claudePermissionsObserved:()=>observing};
+ const synced:string[]=[];let showing=false;
+ const session={hasObservedAsks:()=>showing,sync:async()=>{synced.push('sync');showing=false;},close(){}};
+ native.sessions.set('session-abc',{key:'k',session});
+ native.session=async()=>session;
+ // A live report with a waiting ask is synchronized.
+ await native.refreshPermissions();expect(synced).toEqual(['sync']);
+ // The Claude process was killed with its card shown: the report is stale, nothing is waiting any more.
+ showing=true;observing=false;activity='unknown';
+ await native.refreshPermissions();expect(synced).toEqual(['sync','sync']);
+ // Nothing shown and nothing reported: no work.
+ await native.refreshPermissions();expect(synced).toEqual(['sync','sync']);
+});
