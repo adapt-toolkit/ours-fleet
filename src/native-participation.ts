@@ -455,6 +455,14 @@ export class NativeParticipation {
     } catch { return 'unknown'; }
   }
 
+  /** The session's live plugin reports the tool approvals Claude asks in its terminal (read-only in the App). */
+  claudePermissionsObserved(session: string): boolean {
+    if (!this.claudeInputAvailable(session)) return false;
+    const bridge = this.claudeBridge(session);
+    try { return !!bridge && read<{ observesPermissions?: unknown }>(join(bridge.directory, 'state.json'))?.observesPermissions === true; }
+    catch { return false; }
+  }
+
   claudeInputAvailable(session: string): boolean {
     const bridge = this.claudeBridge(session);
     if (!bridge) return false;

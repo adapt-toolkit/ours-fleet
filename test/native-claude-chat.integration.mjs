@@ -75,7 +75,9 @@ const modelServer = createServer(async (req, res) => {
   const messages = body.messages ?? [];
   const asked = messages.findLastIndex(m => m.role === 'user' && !(Array.isArray(m.content) && m.content.every(b => b.type === 'tool_result')));
   const prompt = JSON.stringify(messages[asked] ?? '');
-  const script = conversational ? Object.entries(scripts).find(([key]) => prompt.includes(key)) : undefined;
+  // The script named last: Claude can carry an interrupted turn's text into the next prompt's user message.
+  const script = conversational ? Object.entries(scripts).filter(([key]) => prompt.includes(key))
+    .sort((a, b) => prompt.lastIndexOf(b[0]) - prompt.lastIndexOf(a[0]))[0] : undefined;
   const done = messages.slice(asked + 1).filter(m => m.role === 'assistant').length;
   if (script && done === 0) scriptRun++;
   const step = script?.[1][done];

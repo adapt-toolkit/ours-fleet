@@ -50,3 +50,43 @@ it('admits only the exact runtime Fleet hosts for an App resume, never other SDK
   // No env API: unchanged interactive-only behaviour.
   expect(await sessionStart({ isInteractive: false, surface: null }, 'sdk-ts', true, [], hosted)).toHaveLength(0);
 });
+
+it('reports the exact tool approvals Claude asks the person, without changing them, and how each ask left', async () => {
+  const handlers: Record<string, Function> = {};
+  register((name: string, handler: Function) => { handlers[name] = handler; });
+  const sent: any[] = [];
+  const $ = {
+    settings: { read: async () => ({}) },
+    session: { id: async () => 'session-1', info: async () => ({ transcriptPath: '/dev/null' }), messages: async () => [{ uuid: 'm' }] },
+    process: { run: async (_argv: string[], { stdin }: { stdin: string }) => { sent.push(JSON.parse(stdin)); return { exitCode: 0, stdout: '{}', stderr: '' }; } },
+    ui: { log: () => {} },
+  };
+  const settle = () => new Promise(resolve => setTimeout(resolve, 20));
+  const last = () => sent.at(-1);
+  const check = async (e: any, decision: string) => handlers['tool.check']($, e, async () => ({ decision, reason: 'r' }));
+  // Verdicts pass through unchanged; only an ask put to the person, with an exact id, is reported.
+  expect(await check({ tool: 'Write', input: { file_path: '/w/a', content: 'secret' }, tool_use_id: 'toolu_W', approver: 'person' }, 'ask')).toEqual({ decision: 'ask', reason: 'r' });
+  expect(await check({ tool: 'Read', input: { file_path: '/w/b' }, tool_use_id: 'toolu_H', approver: 'host' }, 'ask')).toEqual({ decision: 'ask', reason: 'r' });
+  expect(await check({ tool: 'Read', input: { file_path: '/w/c' }, tool_use_id: 'toolu_A', approver: 'person' }, 'allow')).toEqual({ decision: 'allow', reason: 'r' });
+  expect(await check({ tool: 'Read', input: { file_path: '/w/d' }, approver: 'person' }, 'ask')).toEqual({ decision: 'ask', reason: 'r' });
+  await check({ tool: 'Read', input: { file_path: '/w/e' }, tool_use_id: 'toolu_R', approver: 'person' }, 'ask');
+  await settle();
+  expect(last()).toMatchObject({ status: 'waiting', observesPermissions: true,
+    permissions: [{ toolUseId: 'toolu_W', tool: 'Write', title: 'Claude wants to use Write: /w/a' }, { toolUseId: 'toolu_R', tool: 'Read', title: 'Claude wants to use Read: /w/e' }] });
+  expect(JSON.stringify(sent)).not.toContain('secret');
+  // Approved in the terminal: Claude runs the exact call.
+  expect(await handlers['tool.run']($, { tool: 'Write', tool_use_id: 'toolu_W' }, async () => 'ran')).toBe('ran');
+  // Refused in the terminal: the call is aborted and never settles.
+  const aborted = new AbortController();
+  const next = Object.assign(() => new Promise(() => {}), { signal: aborted.signal });
+  void handlers['tool.call']($, { tool: 'Read', tool_use_id: 'toolu_R' }, next);
+  aborted.abort();
+  await settle();
+  expect(last().permissions).toEqual([]);
+  expect(last().status).not.toBe('waiting');
+  expect(last().permissionOutcomes).toEqual(expect.arrayContaining([{ toolUseId: 'toolu_W', outcome: 'approved' }, { toolUseId: 'toolu_R', outcome: 'ended' }]));
+  // A call that settles normally after its run keeps the approved outcome (reported once).
+  const done = Object.assign(async () => ({ result: 'ok' }), { signal: new AbortController().signal });
+  expect(await handlers['tool.call']($, { tool: 'Write', tool_use_id: 'toolu_W' }, done)).toEqual({ result: 'ok' });
+  expect(last().permissionOutcomes.filter((o: any) => o.toolUseId === 'toolu_W')).toEqual([{ toolUseId: 'toolu_W', outcome: 'approved' }]);
+});

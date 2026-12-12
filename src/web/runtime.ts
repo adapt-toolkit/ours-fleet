@@ -365,6 +365,7 @@ export async function startWebConsole(options: StartWebOptions): Promise<Running
     [agentsRoot(), tmpRoot()], resolve(webDir, 'notification-outboxes'), notificationConfig, options.log) : undefined;
   // Lease expiry is a state change even when a crashed discovery process writes no file.
   let nativeMembership = '';
+  let nativeGenerations = '';
   let checkingNative = false;
   let nextLegacyAdoption = 0;
   const nativeExpiry = setInterval(async () => {
@@ -384,12 +385,20 @@ export async function startWebConsole(options: StartWebOptions): Promise<Running
       }
       const rows = registry.list();
       native.retireDisconnected(new Map(rows.map(row => [row.name, row.generation])));
+      await native.refreshPermissions();
       // Activity is part of the signature, so a native turn starting or finishing reaches live role views.
       const membership = JSON.stringify(rows.map(row => [row.name, row.cid, row.generation,
         row.harness === 'claude' ? registry.claudeActivity(row.nativeId) : 'unknown',
         // Whether App approvals are available (a Fleet-hosted runtime) is a role capability too.
-        native.list().find(view => view.name === row.name)?.permissions ?? false]).sort());
+        native.list().find(view => view.name === row.name)?.permissions ?? false,
+        native.list().find(view => view.name === row.name)?.permissionsObserved ?? false]).sort());
       if (membership !== nativeMembership) { nativeMembership = membership; events.publish('role.changed', {}); }
+      // Cards of ended generations: checked at startup and whenever a participant or its generation changes.
+      const generations = JSON.stringify(rows.map(row => [row.name, row.cid, row.generation]).sort());
+      if (generations !== nativeGenerations) {
+        await native.initialize();
+        try { native.retireEndedPermissions(); nativeGenerations = generations; } catch { /* retried on the next pass */ }
+      }
     } catch { /* Reads report the error; do not turn an unavailable grant into an empty snapshot. */ }
     finally { checkingNative = false; }
   }, 5_000);

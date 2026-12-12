@@ -84,3 +84,97 @@ it('titles an ask by the tool and its target when Claude sends no prompt sentenc
  expect(permissionTitle('mcp__ours__send_message',{contact:'x',text:'hello'})).toBe('Claude wants to use mcp__ours__send_message');
  expect(permissionTitle('Bash',{command:'x'.repeat(500)})).toHaveLength(300);
 });
+
+it('shows a terminal ask read-only by its exact tool id and retires it when Claude runs or drops the call',async()=>{
+ hosted=false;
+ const snapshot:any={status:'waiting',messages:[],queued:[],finished:[],permissions:{asks:[],outcomes:[]}};
+ const make=()=>new NativeConversation({id:'session-abc',cid,harness:'claude',activationGeneration:'0b6f6a0e-5f5e-4a57-9d3b-2c1f7e9c1a11',directory,
+  connected:()=>true,permissionStatuses:true,permissionsHosted:()=>false,native:{read:async()=>snapshot,submit:async()=>{}}});
+ let c=make();
+ try{
+  expect((await c.describe()).features).not.toContain('permissions');
+  snapshot.permissions.asks=[{toolUseId:'toolu_R1',tool:'Read',title:'Claude wants to use Read: /w/a',at:1},{toolUseId:'toolu_R2',tool:'Read',title:'Claude wants to use Read: /w/a',at:2}];
+  let page=await c.conversationPage({limit:1000});
+  const generation=page.snapshot.sessionGeneration;
+  expect(page.snapshot).toMatchObject({readiness:'awaiting_permission',pendingPermissionIds:['claude-toolu_R1','claude-toolu_R2']});
+  expect(page.snapshot.pendingPermissions[0]).toEqual({permissionId:'claude-toolu_R1',toolCallId:'toolu_R1',options:[],
+   title:'Claude wants to use Read: /w/a (approve or deny it in the Claude terminal; the App cannot answer it)'});
+  const card=(id:string)=>findStatus(permissionStatusId(cid,generation,`claude-${id}`));
+  expect(card('toolu_R1')).toMatchObject({state:'active',permission:{session_generation:generation,permission_id:'claude-toolu_R1',tool_call_id:'toolu_R1',options:[]}});
+  // The App cannot answer a terminal ask, with any option.
+  for(const optionId of ['allow_once','reject_once'])
+   await expect(c.respondPermissionV2({commandId:'x',permissionId:'claude-toolu_R1',optionId,sessionGeneration:generation})).rejects.toMatchObject({code:'capability_unavailable'});
+  // Journaled once, however often it is reported.
+  await c.conversationPage({limit:1000});
+  // R1 ran (approved in the terminal); R2 left without running: no verdict is claimed for it.
+  snapshot.permissions={asks:[],outcomes:[{toolUseId:'toolu_R1',outcome:'approved'},{toolUseId:'toolu_R2',outcome:'ended'}]};
+  page=await c.conversationPage({limit:1000});
+  expect(page.snapshot.pendingPermissionIds).toEqual([]);
+  expect(page.events.filter(e=>e.kind.startsWith('permission.')).map(e=>[e.kind,e.permissionId,(e.payload as any).decision])).toEqual([
+   ['permission.requested','claude-toolu_R1',undefined],['permission.requested','claude-toolu_R2',undefined],
+   ['permission.resolved','claude-toolu_R1','allowed'],['permission.resolved','claude-toolu_R2','cancelled']]);
+  expect(card('toolu_R1')).toMatchObject({state:'closed',permission:{resolution:{decision:'allowed',decision_source:'manual',reason:'approved in the Claude terminal'}}});
+  expect(card('toolu_R2')).toMatchObject({state:'closed',permission:{resolution:{decision:'cancelled',decision_source:'automatic'}}});
+  // A pending terminal ask survives a Fleet restart (the live report decides), and the participant leaving retires it.
+  snapshot.permissions={asks:[{toolUseId:'toolu_W',tool:'Write',title:'Claude wants to use Write: /w/b',at:3}],outcomes:snapshot.permissions.outcomes};
+  await c.conversationPage({limit:1000});
+  c.close();c=make();
+  expect(c.hasObservedAsks()).toBe(true);
+  expect(card('toolu_W')).toMatchObject({state:'active'});
+  c.close(true);
+  expect(card('toolu_W')).toMatchObject({state:'closed',permission:{resolution:{decision:'cancelled',decision_source:'automatic'}}});
+  c=make();
+  expect(c.hasObservedAsks()).toBe(false);
+ }finally{c.close();hosted=true;}
+});
+
+it('ends a card left open by an abruptly ended Fleet once the same identity opens a new generation, without a verdict',async()=>{
+ const {endEarlierNativePermissions}=await import('../../src/application/native-conversation.js');
+ // The first runtime's conversation is abandoned mid-ask, as when Fleet is killed: nothing cancels or closes it.
+ const crashed=new NativeConversation({id:'session-abc',cid,harness:'claude',activationGeneration:'gen-one',directory:join(root,'gen-one'),
+  connected:()=>true,permissionStatuses:true,permissionsHosted:()=>true,native:{read:async()=>({status:'idle',messages:[],queued:[],finished:[]}),submit:async()=>{}}});
+ void crashed.requestPermission({toolUseID:'toolu_before_crash',toolName:'Write',signal:new AbortController().signal});
+ const old=permissionStatusId(cid,`native-conversation:${cid}:gen-one`,'claude-toolu_before_crash');
+ expect(findStatus(old)).toMatchObject({state:'active'});
+ // Another identity's open card is untouched by this identity's new generation.
+ const otherCid='session-xyz@'+'e'.repeat(64);
+ const {recordPermissionRequest}=await import('../../src/statuses/status-store.js');
+ recordPermissionRequest({identityCid:otherCid,role:'session-xyz'},{sessionGeneration:`native-conversation:${otherCid}:gen-x`,permissionId:'claude-toolu_other',options:[{optionId:'allow_once',name:'Allow',kind:'allow_once'}],requestedAt:new Date().toISOString()});
+ const c=new NativeConversation({id:'session-abc',cid,harness:'claude',activationGeneration:'gen-two',directory:join(root,'gen-two'),
+  connected:()=>true,permissionStatuses:true,permissionsHosted:()=>true,native:{read:async()=>({status:'idle',messages:[],queued:[],finished:[]}),submit:async()=>{}}});
+ try{
+  expect(findStatus(old)).toMatchObject({state:'closed',permission:{resolution:{decision:'cancelled',decision_source:'automatic'}}});
+  expect(findStatus(permissionStatusId(otherCid,`native-conversation:${otherCid}:gen-x`,'claude-toolu_other'))).toMatchObject({state:'active'});
+  // The live generation's own open cards are kept.
+  const live=c.requestPermission({toolUseID:'toolu_live',toolName:'Read',signal:new AbortController().signal});
+  const liveId=permissionStatusId(cid,`native-conversation:${cid}:gen-two`,'claude-toolu_live');
+  await c.conversationPage({limit:1});
+  endEarlierNativePermissions(cid,`native-conversation:${cid}:gen-two`);
+  expect(findStatus(liveId)).toMatchObject({state:'active'});
+  c.close();await live;
+ }finally{c.close();}
+});
+
+it('the runtime sweep ends only cards nothing can answer or observe any more',async()=>{
+ const {NativeConversations}=await import('../../src/application/native-conversations.js');
+ const {recordPermissionRequest}=await import('../../src/statuses/status-store.js');
+ const allow=[{optionId:'allow_once',name:'Allow',kind:'allow_once'}];
+ const live=`native-conversation:${cid}:gen-live`,ended=`native-conversation:${cid}:gen-old`;
+ const at=new Date().toISOString();
+ const ask=(generation:string,permissionId:string,options:any[])=>{recordPermissionRequest({identityCid:cid,role:'session-abc'},{sessionGeneration:generation,permissionId,options,requestedAt:at});return permissionStatusId(cid,generation,permissionId);};
+ const endedGen=ask(ended,'claude-toolu_old',allow);
+ const orphanHosted=ask(live,'claude-toolu_orphan',allow);
+ const waitingHosted=ask(live,'claude-toolu_waiting',allow);
+ const observed=ask(live,'claude-toolu_terminal',[]);
+ const managed=permissionStatusId(cid,'managed-generation','perm-1');
+ recordPermissionRequest({identityCid:cid,role:'dev-1'},{sessionGeneration:'managed-generation',permissionId:'perm-1',options:allow,requestedAt:at});
+ const native=new NativeConversations() as any;
+ native.registry={list:()=>[{harness:'claude',name:'session-abc',cid,generation:'gen-live',nativeId:'n',lastSeen:0}]};
+ native.sessions.set('session-abc',{key:'k',session:{hasPendingAsk:(id:string)=>id==='claude-toolu_waiting',close(){}}});
+ native.retireEndedPermissions();
+ expect(findStatus(endedGen)).toMatchObject({state:'closed',permission:{resolution:{decision:'cancelled',decision_source:'automatic'}}});
+ expect(findStatus(orphanHosted)).toMatchObject({state:'closed',permission:{resolution:{decision:'cancelled'}}});
+ expect(findStatus(waitingHosted)).toMatchObject({state:'active'});
+ expect(findStatus(observed)).toMatchObject({state:'active'});
+ expect(findStatus(managed)).toMatchObject({state:'active'});
+});

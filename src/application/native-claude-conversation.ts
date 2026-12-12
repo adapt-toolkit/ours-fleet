@@ -9,7 +9,19 @@ import {withFileLock} from '../atomic-file.js';
 import type {NativeConversationTransport,NativeTranscript,NativeMessage} from './native-conversation.js';
 import {FleetError} from './errors.js';
 
-export type ClaudePulse={transcriptPath:string;lastMessageId:string|null;status:'idle'|'busy'|'waiting';correlations:Record<string,string>;finished:NonNullable<NativeTranscript['finished']>;ready:boolean;at:number};
+export type NativePermissionAskView={toolUseId:string;tool:string;title:string;at:number};
+export type NativePermissionOutcome={toolUseId:string;outcome:'approved'|'ended'};
+export type ClaudePulse={transcriptPath:string;lastMessageId:string|null;status:'idle'|'busy'|'waiting';correlations:Record<string,string>;finished:NonNullable<NativeTranscript['finished']>;ready:boolean;at:number;
+ /** The plugin reports the tool approvals Claude puts to the person (exact tool_use_id), read-only for the App. */
+ observesPermissions?:boolean;permissions?:NativePermissionAskView[];permissionOutcomes?:NativePermissionOutcome[]};
+const TOOL_USE_ID=/^[A-Za-z0-9_.-]{1,200}$/;
+/** The plugin's permission report, or nothing when it is malformed (a bridge state is never trusted blindly). */
+export function validPermissionReport(state:Pick<ClaudePulse,'observesPermissions'|'permissions'|'permissionOutcomes'>):boolean{
+ if(state.observesPermissions===undefined&&state.permissions===undefined&&state.permissionOutcomes===undefined)return true;
+ return state.observesPermissions===true&&Array.isArray(state.permissions)&&state.permissions.length<=100&&Array.isArray(state.permissionOutcomes)&&state.permissionOutcomes.length<=500
+  &&state.permissions.every(a=>a&&TOOL_USE_ID.test(a.toolUseId)&&typeof a.tool==='string'&&a.tool.length<=200&&typeof a.title==='string'&&a.title.length<=300&&Number.isFinite(a.at))
+  &&state.permissionOutcomes.every(o=>o&&TOOL_USE_ID.test(o.toolUseId)&&(o.outcome==='approved'||o.outcome==='ended'));
+}
 /** The Claude bridge ran out of its time budget; nothing was claimed. */
 export class ClaudeBridgeDeadlineError extends Error{}
 type Queued={text:string;clientId:string;sequence:number;claimed?:boolean};
@@ -24,6 +36,10 @@ export class NativeClaudeConversation implements NativeConversationTransport{
   * up to the lock's stale age).
   */
  constructor(private directory:string,private nativeId:string,private guard:()=>void,private projects=join(process.env.CLAUDE_CONFIG_DIR??join(homedir(),'.claude'),'projects'),private handoff?:(claim:()=>void)=>Promise<boolean>,private lockDeadline?:number){}
+ private fresh(state:ClaudePulse){
+  let alive=0;try{alive=Number((JSON.parse(readFileSync(join(this.directory,'alive.json'),'utf8')) as {at?:number}).at)||0;}catch{}
+  return Date.now()-Math.max(state.at,alive)<=15000;
+ }
  private snapshot(){this.guard();const path=join(this.directory,'state.json');if(!existsSync(path))throw new FleetError('capability_unavailable','Enable the Ours native Claude plugin and restart this Claude session');return JSON.parse(readFileSync(path,'utf8')) as ClaudePulse;}
  private existingTranscript():string{
   if(!/^[a-f0-9]{8}(-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i.test(this.nativeId))throw new FleetError('capability_unavailable','Invalid native session identity');
@@ -56,7 +72,9 @@ export class NativeClaudeConversation implements NativeConversationTransport{
   // publishing anything that could be a newly accepted PWA input echo.
   if(!bridged&&existsSync(join(this.directory,'state.json')))return this.read();
   const queued=this.commands().filter(c=>!state.finished.some(f=>f.clientId===c.clientId)&&!Object.values(state.correlations).includes(c.clientId)).map(c=>c.clientId);
-  return {messages,queued,finished:state.finished,status:bridged?state.status:'unavailable'};
+  return {messages,queued,finished:state.finished,status:bridged?state.status:'unavailable',
+   // A report from a plugin that stopped refreshing names no live ask: they all leave, without a verdict.
+   ...(bridged&&state.observesPermissions&&validPermissionReport(state)?{permissions:{asks:this.fresh(state)?state.permissions??[]:[],outcomes:state.permissionOutcomes??[]}}:{})};
  }
  private commands(){if(!existsSync(this.directory))return [];return readdirSync(this.directory).filter(n=>/^input-[a-f0-9]+\.json$/.test(n)).map(n=>JSON.parse(readFileSync(join(this.directory,n),'utf8')) as Queued).sort((a,b)=>a.sequence-b.sequence);}
  async submit(text:string,clientId:string){const state=this.snapshot();
@@ -75,7 +93,8 @@ export class NativeClaudeConversation implements NativeConversationTransport{
    if(deadline!==undefined&&Date.now()>=deadline)throw new ClaudeBridgeDeadlineError('The Claude bridge ran out of time before exchanging state; nothing was exchanged, retried on the next session event');
    this.guard();const path=join(this.directory,'state.json');
    const previous=existsSync(path)?JSON.parse(readFileSync(path,'utf8')) as ClaudePulse:undefined;
-   state={...state,correlations:{...previous?.correlations,...state.correlations},finished:[...new Map([...(previous?.finished??[]),...state.finished].map(row=>[row.clientId,row])).values()]};
+   state={...state,correlations:{...previous?.correlations,...state.correlations},finished:[...new Map([...(previous?.finished??[]),...state.finished].map(row=>[row.clientId,row])).values()],
+    ...(state.observesPermissions?{permissionOutcomes:[...new Map([...(previous?.permissionOutcomes??[]),...(state.permissionOutcomes??[])].map(row=>[row.toolUseId,row])).values()].slice(-500)}:{})};
    atomicPrivateWrite(path,{...state,at:Date.now()});
    if(!state.ready)return {};
    const command=this.commands().find(c=>!c.claimed);if(!command)return {};

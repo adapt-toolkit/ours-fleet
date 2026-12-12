@@ -56,8 +56,12 @@ anything to the model. Fleet hosts that Claude process with the
 receipt becomes `ready` with the participant's `roleId`, and the App then uses
 the normal role conversation for every message. The session stays chat-ready
 until Fleet stops, its Claude process exits, or participation is disabled; a
-later resume reuses the same persistent identity. Approval requests that need a
-human are refused in that session and appear in its conversation. A request
+later resume reuses the same persistent identity. A tool approval that the
+session's own permission settings leave open becomes a permission card for that
+exact tool call (`claude-<tool_use_id>`), answered once in the App (`allow_once`
+or `reject_once`); if the runtime stops first, the card ends as cancelled without
+claiming an outcome. The model is told its own verified Ours identity (and the
+coordinator) as context, so it needs no tool call or approval to know who it is. A request
 that still carries `text` (earlier App versions) activates the same way and
 queues that message once through the plugin bridge.
 
@@ -253,7 +257,13 @@ The main chat in the existing App projects the native terminal's user and
 assistant text. Input from the authenticated workspace Human enters that same
 native conversation; it is not sent as Ours peer mail. Peer correspondence stays
 in the existing contacts/history views, read under the participant's own verified
-CID. Tool approvals and interruption remain in the native client.
+CID. Tool approvals and interruption remain in the native client. With the
+`ours-fleet-native` plugin 0.3.0 or later, each approval Claude asks the person
+in the terminal is shown in the App read-only, by its exact tool call: the role
+advertises permissions observe but not respond, the card has no options and says
+to answer in the Claude terminal, and it ends when Claude runs the call
+(approved there) or the call ends without running (refused, interrupted or the
+session closed; no verdict is claimed).
 
 Codex uses its native input queue. Some default-daemon builds advertise history
 methods in their generated schema but reject them at runtime. Fleet then reads
