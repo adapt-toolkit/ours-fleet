@@ -178,3 +178,29 @@ it('the runtime sweep ends only cards nothing can answer or observe any more',as
  expect(findStatus(observed)).toMatchObject({state:'active'});
  expect(findStatus(managed)).toMatchObject({state:'active'});
 });
+
+it('a closed terminal-only card leaves the eligible feed and stays in the audit feed; other automatic endings keep their semantics',async()=>{
+ const {listFeed}=await import('../../src/statuses/status-feed.js');
+ const {recordPermissionRequest,recordPermissionResolution}=await import('../../src/statuses/status-store.js');
+ const allow=[{optionId:'allow_once',name:'Allow',kind:'allow_once'}],at=new Date().toISOString();
+ const native=`native-conversation:${cid}:gen-live`;
+ const card=(generation:string,permissionId:string,options:any[],decision:'cancelled'|'allowed',source:'automatic'|'manual')=>{
+  recordPermissionRequest({identityCid:cid,role:'session-abc'},{sessionGeneration:generation,permissionId,options,requestedAt:at});
+  recordPermissionResolution(cid,{sessionGeneration:generation,permissionId,decision,decisionSource:source,reason:'r',at});
+  return permissionStatusId(cid,generation,permissionId);
+ };
+ const terminalRefused=card(native,'claude-toolu_esc',[],'cancelled','automatic');
+ const terminalApproved=card(native,'claude-toolu_yes',[],'allowed','manual');
+ const hostedEnded=card(native,'claude-toolu_hosted',allow,'cancelled','automatic');
+ const managedEnded=card('managed-generation','perm-1',allow,'cancelled','automatic');
+ const managedEmpty=card('managed-generation','perm-2',[],'cancelled','automatic');
+ const ids=(eligible:boolean)=>listFeed({kind:'agent',identityCid:cid},{eligible,limit:100}).items.map(i=>i.status_id);
+ // Nothing to do for the Owner: the terminal already decided it (or it ended there).
+ expect(ids(true)).not.toContain(terminalRefused);
+ expect(ids(true)).not.toContain(terminalApproved);
+ // Unchanged: other automatic endings still surface until the Owner sees them.
+ expect(ids(true)).toEqual(expect.arrayContaining([hostedEnded,managedEnded,managedEmpty]));
+ // The audit record is retained.
+ expect(ids(false)).toEqual(expect.arrayContaining([terminalRefused,terminalApproved,hostedEnded,managedEnded,managedEmpty]));
+ expect(findStatus(terminalRefused)).toMatchObject({state:'closed',permission:{options:[],resolution:{decision:'cancelled',decision_source:'automatic'}}});
+});

@@ -479,6 +479,10 @@ export function statusSeen(status: StatusRecord): boolean {
   // A permission is pending until the harness resolves it; the Owner's own decision is seeing it.
   if (status.kind === 'permission' && status.state === 'active') return false;
   if (status.kind === 'permission' && status.permission?.resolution?.decision_source === 'manual') return true;
+  // A native terminal ask shown read-only (no App options): its terminal answered or ended it; nothing is left for the
+  // Owner here, and the closed card stays in the audit feed.
+  if (status.kind === 'permission' && status.state === 'closed' && status.permission?.options.length === 0
+    && status.permission.session_generation.startsWith('native-conversation:')) return true;
   if (status.kind === 'question' && status.answer) return true;
   return (status.seen_revision ?? 0) >= status.revision;
 }
