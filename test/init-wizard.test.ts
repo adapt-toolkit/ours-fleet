@@ -54,7 +54,7 @@ function model(harness: PurposeChoice['harness'], name: string, effort: string |
 
 /** The Brain a prepared agent of each kind of work references, and that Brain's file. */
 const BRAIN_HOLDER: Record<WorkKind, string> = {
-  development: 'agent_templates/Developer.yaml', review: 'agent_templates/Critic.yaml', coordination: 'agents/FleetCoordinator.yaml',
+  development: 'agent_templates/Developer.yaml', review: 'agent_templates/Critic.yaml', coordination: 'agents/Assistant.yaml',
 };
 const brainRef = (generated: ReturnType<typeof generateSetup>, work: WorkKind): string =>
   generated.files.get(BRAIN_HOLDER[work])!.match(/^brain: \{ ref: (\S+) \}$/m)![1];
@@ -626,8 +626,8 @@ describe('deterministic default mapping', () => {
     for (const role of ['LocalCoordinator', 'Developer', 'Critic'])
       expect(generated.files.get(`agent_templates/${role}.yaml`))
         .toContain('monitor: { mode: fleet, interrupt: after_tool }');
-    expect(generated.files.get('agents/FleetCoordinator.yaml')).toContain('brain: { ref: coordination }');
-    expect(generated.files.get('agents/FleetCoordinator.yaml')).not.toContain('claude-default');
+    expect(generated.files.get('agents/Assistant.yaml')).toContain('brain: { ref: coordination }');
+    expect(generated.files.get('agents/Assistant.yaml')).not.toContain('claude-default');
     expect(brainOf(generated, 'review')).toContain('harness: claude-code\nsession: acp\nmodel: claude-opus-5\n');
     expect(brainOf(generated, 'coordination')).toContain('model: gpt-5.6-terra\n');
     expect(generated.files.get('room_templates/single.yaml')).toContain('agent_template: Developer');
@@ -721,7 +721,7 @@ describe('review and preflight safety', () => {
     expect(summary).toContain('Development Brain (development): GPT-5.6 Sol (Codex, gpt-5.6-sol), effort medium');
     expect(summary).toContain('Critic Brain (critic): GPT-5.6 Sol (Codex, gpt-5.6-sol), effort medium');
     expect(summary).toContain('Coordination Brain (coordination): GPT-5.6 Sol (Codex, gpt-5.6-sol), effort medium');
-    expect(summary).toContain('FleetCoordinator: Coordination Brain');
+    expect(summary).toContain('Assistant: Coordination Brain');
     expect(summary).toContain('three editable purpose Brains (development, critic, coordination)');
     expect(summary).toContain('catalog support is not a recommendation or entitlement claim');
     expect(summary).toContain('no model_chain is generated');
@@ -879,7 +879,7 @@ describe('locked replacement transaction', () => {
   it('publishes a complete valid private setup and retains absent markers', async () => {
     const config = join(root, 'fleet.yaml');
     const result = await publishSetup(config, generateSetup(answers()));
-    expect(loadConfig(config, { yamlMode: 'strict' }).roles.map(role => role.name)).toEqual(['FleetCoordinator']);
+    expect(loadConfig(config, { yamlMode: 'strict' }).roles.map(role => role.name)).toEqual(['Assistant']);
     expect(lstatSync(config).mode & 0o777).toBe(0o600);
     expect(lstatSync(splitRootFor(config)).mode & 0o777).toBe(0o700);
     expect(JSON.parse(readFileSync(join(result.recoveryPath, 'state.json'), 'utf8')))

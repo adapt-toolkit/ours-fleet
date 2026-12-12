@@ -184,7 +184,7 @@ function ownerTaskFailure(error: unknown): {
 } {
   if (error instanceof TaskRoomApplicationError && error.code === 'task_not_ready') return {
     kind: 'state', detail: error.message,
-    action: 'Ask Fleet Coordinator to inspect room and member status and choose supported recovery.',
+    action: 'Ask the Assistant to inspect room and member status and choose supported recovery.',
   };
   if (error instanceof TaskListError) return {
     kind: error.code === 'list_not_found' ? 'not_found'

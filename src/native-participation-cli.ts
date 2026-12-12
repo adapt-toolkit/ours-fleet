@@ -314,7 +314,7 @@ export function registerNativeParticipationCommands(program: Command): void {
   });
   participation.command('coordinator')
     .description('Show, set or clear the managed Fleet agent that terminal sessions contact')
-    .argument('[agent]', 'managed agent ID, e.g. FleetCoordinator')
+    .argument('[agent]', 'managed agent ID, e.g. Assistant')
     .option('--clear', 'remove the configured coordinator')
     .action(async (agent: string | undefined, { clear }: { clear?: boolean }) => {
       const registry = await store();

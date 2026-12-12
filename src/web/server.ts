@@ -308,7 +308,7 @@ export async function buildWebServer(
     const codex=capabilities.harnesses.find(item=>item.harness==='codex');
     const catalog=capabilities.harnesses.flatMap(item=>item.models.filter(model=>model.available && model.efforts!==null)
       .map(model=>({harness:item.harness,session:'acp',model:model.id,label:model.label,efforts:model.efforts})));
-    const payload = {harnesses,catalog,...(codex?.discovery?{codexModels:codex.discovery}:{}),providers:services.subscriptions ? await services.subscriptions.list() : [],coordinator:'FleetCoordinator',configured:onboardingConfigured()};
+    const payload = {harnesses,catalog,...(codex?.discovery?{codexModels:codex.discovery}:{}),providers:services.subscriptions ? await services.subscriptions.list() : [],coordinator:'Assistant',configured:onboardingConfigured()};
     if(revision===services.configuration?.read().revision) { onboardingObserved={owner:browser.id,revision,payload}; events.publish('onboarding.changed',{}); }
     return payload;
   });
@@ -317,7 +317,7 @@ export async function buildWebServer(
   // has it is set up, whatever its brains are called; its models are then changed by editing it.
   const onboardingConfigured=():boolean=>{
     if(!services.configuration)return false;
-    try{return Boolean(services.configuration.read(false).model.agents.FleetCoordinator);}catch{return false;}
+    try{return Boolean(services.configuration.read(false).model.agents.Assistant);}catch{return false;}
   };
   let onboardingSetupQueue:Promise<unknown>=Promise.resolve();
 
@@ -358,7 +358,7 @@ export async function buildWebServer(
       // Setup preserves files it finds, so confirm each prepared agent now resolves to exactly the chosen triple.
       const published=configuration.read(true).model,brains=published.brains ?? {};
       const brainOf=(holder:Record<string,unknown>|undefined)=>brains[String((holder?.brain as {ref?:unknown}|undefined)?.ref ?? '')];
-      const assigned:Record<WorkKind,Record<string,unknown>|undefined>={coordination:brainOf(published.agents.FleetCoordinator),development:brainOf(published.agent_templates?.Developer),review:brainOf(published.agent_templates?.Critic)};
+      const assigned:Record<WorkKind,Record<string,unknown>|undefined>={coordination:brainOf(published.agents.Assistant),development:brainOf(published.agent_templates?.Developer),review:brainOf(published.agent_templates?.Critic)};
       for(const work of ONBOARDING_WORK)if(assigned[work]?.harness!==models[work].harness || assigned[work]?.model!==models[work].model || assigned[work]?.session!==models[work].session || (assigned[work]?.effort ?? null)!==models[work].effort)
         throw new FleetError('conflict','Fleet was set up with different models; review its configuration');
       return {configured:true};

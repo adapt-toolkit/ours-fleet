@@ -1,6 +1,6 @@
 role: { ref: coordinator }
 brain: { ref: claude-default }
-identity: FleetCoordinator
+identity: Assistant
 cwd: ${work_root}
 permissions: { approval: ask, filesystem: workspace }
 oversee:

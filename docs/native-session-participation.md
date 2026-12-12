@@ -170,7 +170,7 @@ that agent.
 Configure the coordinator once (the agent must be a managed agent on this host):
 
 ```sh
-ours-fleet participation coordinator FleetCoordinator   # set; prints agent, name, CID
+ours-fleet participation coordinator Assistant   # set; prints agent, name, CID
 ours-fleet participation coordinator                    # show
 ours-fleet participation coordinator --clear            # remove
 ```

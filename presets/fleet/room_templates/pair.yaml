@@ -5,7 +5,7 @@ contract: |
   Developer owns implementation and verification evidence.
   Critic independently challenges assumptions and withholds sign-off on material failures.
   Both keep routine state, findings, verdicts, completion, handoffs, and ordinary errors in this room.
-  Direct Fleet Coordinator contact is reserved for a confirmed blocker or infrastructure or orchestration
+  Direct Assistant contact is reserved for a confirmed blocker or infrastructure or orchestration
   problem that prevents safe progress or room communication and requires Fleet-level action.
   Completion requires Developer evidence and Critic sign-off.
 members:

@@ -15,7 +15,7 @@ export const NATIVE_FLEET_INSTRUCTIONS = [
   'Keep ordinary progress, answers and decisions in this native conversation; do not proactively replace chat with statuses',
   'or assume the user watches the App. Use fleet_status_publish (update, alert or question) and confirm its returned ID here.',
   'An answer to a question can arrive in this connected conversation and is readable with fleet_status_get.',
-  'To reach the Fleet coordinator, call fleet_coordinator for its CID, then use your Ours MCP send_message; replies arrive',
+  'To reach the Fleet Assistant, call fleet_coordinator for its CID, then use your Ours MCP send_message; replies arrive',
   'in your Ours inbox. Never use',
   'another agent\'s endpoint (for example `ours-fleet ours call <agent>`) to publish or send on your behalf.',
 ].join(' ');
@@ -71,7 +71,7 @@ export function createNativeFleetMcpServer(registry: NativeParticipation, env: N
   }, async () => () => {}, { native: true });
 
   server.registerTool('fleet_coordinator', {
-    description: 'Find the Fleet coordinator configured for terminal sessions on this host: its agent name and Ours CID, plus '
+    description: 'Find the Fleet Assistant configured for terminal sessions on this host: its agent name and Ours CID, plus '
       + 'your own participant identity. Contact it with your Ours MCP send_message using the returned CID; its reply arrives '
       + 'in your Ours inbox and wakes this session.',
     inputSchema: {},
@@ -82,7 +82,7 @@ export function createNativeFleetMcpServer(registry: NativeParticipation, env: N
     catch (error) { return error instanceof StatusError ? fail(error.code, error.message) : fail('status_unavailable', 'this session\'s identity could not be verified'); }
     const agent = registry.coordinator();
     if (!agent) return fail('coordinator_not_configured',
-      'No Fleet coordinator is configured for terminal sessions. The user can set one with `ours-fleet participation coordinator <agent>`.');
+      'No Fleet Assistant is configured for terminal sessions. The user can set one with `ours-fleet participation coordinator <agent>`.');
     let contact;
     try { contact = managedAgentContact(agent); }
     catch (error) { return fail('coordinator_unavailable', `The configured coordinator cannot be resolved: ${error instanceof Error ? error.message : 'unknown error'}`); }

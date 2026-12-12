@@ -741,7 +741,7 @@ it('Owner task show awaits health without changing the active lifecycle', async 
     await dispatchOwnerCommand(`/task start ${task.task_id}`, ctx);
     expect(ctx.replies).toHaveLength(1);
     expect(ctx.replies[0]).toContain('supervisor\\_stopped');
-    expect(ctx.replies[0]).toContain('Fleet Coordinator');
+    expect(ctx.replies[0]).toContain('Assistant');
     expect(ctx.replies[0]).not.toContain('Room provisioning complete');
     expect(ctx.replies[0]).not.toContain('Retry once');
   });

@@ -1,7 +1,7 @@
 role: { ref: developer }
 brain: { ref: claude-default }
 identity: Alice
-coordinator: FleetCoordinator
+coordinator: Assistant
 cwd: ${work_root}/alice
 permissions: { approval: ask, filesystem: workspace }
 env:

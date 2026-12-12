@@ -283,13 +283,13 @@ describe('up / down / restart', () => {
     expect(calls).toContainEqual(['restart', 'A']);
   });
 
-  it('fresh defaults force-restart only FleetCoordinator and keep templates inert', async () => {
+  it('fresh defaults force-restart only Assistant and keep templates inert', async () => {
     const configPath = join(dir, 'fleet.yaml'); bootstrapPresets(configPath);
     const config = loadConfig(configPath);
-    expect(config.roles.map(role => role.name)).toEqual(['FleetCoordinator']);
+    expect(config.roles.map(role => role.name)).toEqual(['Assistant']);
     const { calls, backend } = fakeBackend(); const { d } = deps(backend);
     await restartRoles(config, [], d, 'fresh', configPath);
-    expect(calls.filter(call => call[0] === 'restart')).toEqual([['restart', 'FleetCoordinator']]);
+    expect(calls.filter(call => call[0] === 'restart')).toEqual([['restart', 'Assistant']]);
     const before = [...calls];
     await expect(up(config, ['Developer'], d, configPath)).rejects.toThrow(/inert Agent Template/);
     await expect(down(config, ['Developer'], d)).rejects.toThrow(/inert Agent Template/);

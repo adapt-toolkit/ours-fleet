@@ -278,14 +278,14 @@ Opt an Agent (or Agent Template) in explicitly. It is never inferred from a
 role's name or persona and is not inherited by agents it spawns:
 
 \`\`\`yaml
-# fleet/agents/FleetCoordinator.yaml
+# fleet/agents/Assistant.yaml
 role: { ref: Coordinator }
 brain: { ref: codex-gpt-5-4-medium }
 permissions: { approval: auto, filesystem: workspace }
 managed_cli: [task-workflow]
 \`\`\`
 
-\`ours-fleet managed-cli setup --enable FleetCoordinator\` adds that one key to
+\`ours-fleet managed-cli setup --enable Assistant\` adds that one key to
 an existing Agent file and changes nothing else, permissions included.
 \`ours-fleet managed-cli setup\` generates the policy for every declaring agent
 and \`ours-fleet managed-cli status\` compares without writing. Neither starts a
@@ -404,7 +404,7 @@ defaults:
     mode: fleet                          # fleet (default) | native
 watchdogs:
   nightwatch:                       # [A-Za-z0-9_-], must not collide with a role name
-    coordinator: FleetCoordinator   # required — where alerts go
+    coordinator: Assistant   # required — where alerts go
     # everything below is optional
     enabled: true                   # default true; false = configured but never scheduled
     interval: 10m                   # default 10m; 30s | 10m | 2h, minimum 1m
@@ -571,7 +571,7 @@ and retains the versioned machine schema and serialization order.
 Active task \`show\` reports current readiness separately from lifecycle, also in
 Owner commands. Start/work preserve the fail-closed \`task_not_ready\` behavior.
 Unknown control health does not prove a dead agent or authorize replacement.
-Before deliberate recovery, Fleet Coordinator inspects current seats and exact
+Before deliberate recovery, the Assistant inspects current seats and exact
 old-launch worklogs/termination evidence in \`recovery/temporary\`, preserves
 original records, and privately records verified old/new launch provenance.
 A new inbox is not complete history: page scoped history to the end, authenticate
@@ -737,7 +737,7 @@ context, so tell an existing agent once to reread the changed section (or choose
 
 ### Guided demo task
 
-A Fleet Coordinator procedure that shows a user how a team task works while
+An Assistant procedure that shows a user how a team task works while
 producing something useful: a personalized getting-started guide and a one-page
 quick reference built from the public user guide. It needs no external accounts
 and changes nothing outside the task.
@@ -896,7 +896,7 @@ S5 Ready: the developer attaches getting-started.md, quick-reference.md,
    artifact IDs from \`ours-fleet task review-package <task-id> --json\`, and checks
    that the package lists all four files. Progress: "S5: ready for review, 4 files in
    To review". Post "READY FOR REVIEW" in the room and tell the user: go back to your
-   Fleet Coordinator chat and say "check the demo". Then stop.
+   Assistant chat and say "check the demo". Then stop.
 If the user declines S2 or S3, pause: the local_coordinator says the demo is
 incomplete without that step and asks whether to resume it now or stop the demo.
 Nobody substitutes for the helper or the newcomer. To resume, continue from that
@@ -905,8 +905,8 @@ and later not exercised" in Progress; the developer writes tour-evidence.md sayi
 the same and attaches only the files that really exist, together with
 original-description.md; the local_coordinator writes To review Markdown headed
 "Incomplete demo", posts "DEMO STOPPED (INCOMPLETE)" and tells the user to tell their
-Fleet Coordinator. Never present work as done by a participant who did not do it. Never run task review, finish, cancel or delete: the
-Fleet Coordinator moves the task to Review and the user finishes it.
+Assistant. Never present work as done by a participant who did not do it. Never run task review, finish, cancel or delete: the
+The Assistant moves the task to Review and the user finishes it.
 Done when getting-started.md, quick-reference.md, tour-evidence.md and
 original-description.md exist in the workspace and are attached to To review, every
 Progress entry matches a real artifact or user action, and no invitation code or

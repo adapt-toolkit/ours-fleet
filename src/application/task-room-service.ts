@@ -1075,7 +1075,7 @@ export class TaskRoomApplicationService {
   ): Promise<void> {
     const issue = await this.observeLiveReadiness(task, room, cfg);
     if (issue) throw new TaskRoomApplicationError('task_not_ready',
-      `Task readiness is ${issue.state}: ${issue.reason}. Ask Fleet Coordinator to inspect the room and member status and choose supported recovery; do not blindly relaunch or reuse invites.`,
+      `Task readiness is ${issue.state}: ${issue.reason}. Ask the Assistant to inspect the room and member status and choose supported recovery; do not blindly relaunch or reuse invites.`,
       { task: task.task_id, room: task.room_id ?? 'missing', readiness: issue.state,
         reason: issue.reason, ...(issue.member ? { member: issue.member } : {}) });
   }

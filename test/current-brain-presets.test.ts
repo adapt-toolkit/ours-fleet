@@ -49,7 +49,7 @@ describe('current Brain presets', () => {
       expect(parse(setup.files.get(`brains/${id}.yaml`)!)).toEqual({ harness: 'codex', session: 'acp', model: 'gpt-6.1-sol', effort });
     expect(setup.files.get('agent_templates/Developer.yaml')).toContain('brain: { ref: development }');
     expect(setup.files.get('agent_templates/Critic.yaml')).toContain('brain: { ref: critic }');
-    expect(setup.files.get('agents/FleetCoordinator.yaml')).toContain('brain: { ref: coordination }');
+    expect(setup.files.get('agents/Assistant.yaml')).toContain('brain: { ref: coordination }');
   });
 
   it('keeps Haiku effort-free and rejects assigning an effort to it', () => {

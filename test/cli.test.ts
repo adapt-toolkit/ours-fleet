@@ -219,7 +219,7 @@ describe('ours-fleet CLI', () => {
     chmodSync(join(example, 'fleet'), 0o700);
     const r = await run(['config', '-c', join(example, 'fleet.yaml')]);
     expect(r.code).toBe(0);
-    expect(r.stdout).toContain('● FleetCoordinator');
+    expect(r.stdout).toContain('● Assistant');
     expect(r.stdout).toContain('● Alice');
     expect(r.stdout).toContain('harness:     claude-code');
     expect(r.stdout).toContain('monitor:     fleet (interrupt=false)');
@@ -349,11 +349,11 @@ describe('ours-fleet CLI', () => {
     writeV2Fixture(join(dir, 'fleet.yaml'),
       'roles:\n  Alice: {}\n  Docs: {}\n'
       + 'watchdogs:\n'
-      + '  nightwatch: { coordinator: FleetCoordinator, isolation: { network: deny } }\n'
+      + '  nightwatch: { coordinator: Assistant, isolation: { network: deny } }\n'
       + '  slowlane: { coordinator: Owner, interval: 2h, watch: [Docs], enabled: false }\n');
     const human = await run(['config']);
     expect(human.stdout).toContain('watchdogs:');
-    expect(human.stdout).toMatch(/nightwatch.*every 10m.*-> FleetCoordinator/s);
+    expect(human.stdout).toMatch(/nightwatch.*every 10m.*-> Assistant/s);
     expect(human.stdout).toContain('isolation: {"network":"deny"}');
     expect(human.stdout).toMatch(/slowlane.*disabled/s);
     const json = await run(['config', '--json']);
@@ -361,7 +361,7 @@ describe('ours-fleet CLI', () => {
     expect(plan.watchdogs).toHaveLength(2);
     expect(plan.watchdogs[0]).toMatchObject({
       name: 'nightwatch', enabled: true, intervalMs: 600000,
-      coordinator: 'FleetCoordinator', watch: ['Alice', 'Docs'],
+      coordinator: 'Assistant', watch: ['Alice', 'Docs'],
       identity: 'Watchdog-nightwatch', model: null, promptFile: null,
       isolation: { network: 'deny' },
     });

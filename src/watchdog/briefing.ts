@@ -181,7 +181,7 @@ export function generateWatchdogBriefing(opts: WatchdogBriefingOpts): string {
   L.push('    }');
   L.push('  ],');
   L.push('  "alerts": [');
-  L.push('    { "role": "Alice", "code": "blocked", "coordinator": "FleetCoordinator",');
+  L.push('    { "role": "Alice", "code": "blocked", "coordinator": "Assistant",');
   L.push('      "sent_at": "2026-07-31T11:51:10Z" }');
   L.push('  ],');
   L.push('  "error": null');
