@@ -10,7 +10,7 @@
 Declare the workflow on the Agent, or let Fleet add the one key for you:
 
 ```sh
-ours-fleet managed-cli setup --enable FleetCoordinator   # adds managed_cli: [task-workflow]
+ours-fleet managed-cli setup --enable Assistant   # adds managed_cli: [task-workflow]
 ours-fleet managed-cli setup                             # generate / reconcile, starts nothing
 ours-fleet managed-cli status                            # compare only, exit 1 when not current
 ```

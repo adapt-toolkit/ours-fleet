@@ -111,3 +111,91 @@ it('carries a valid plugin permission report, keeps outcomes, and names no live 
   expect((await bridge.read()).permissions?.asks).toEqual([]);
  }finally{rmSync(dir,{recursive:true,force:true});}
 });
+
+it('binds native Feed output to a claimed command and retains quiet recency across activation', async () => {
+ const dir=mkdtempSync(join(tmpdir(),'claude-feed-reply-'));
+ const id='6c28988d-2921-436b-904d-a6213861bae4';
+ const user='25a27121-4f4d-45d7-b185-27851ea2b252',answer='92e4cc28-e8df-44b3-bfeb-472cc4ade1de';
+ const other='9d38db13-236c-4822-a9ef-2a80ef077008';
+ const normalUser='96a58c64-680c-4cc2-8cd2-83d0b914628b';
+ const path=join(dir,id+'.jsonl'),projection=join(dir,'projections',id+'.json');
+ const bridge=(generation:string)=>new NativeClaudeConversation(join(dir,generation),id,()=>{},dir,undefined,undefined,projection);
+ const first=bridge('first');
+ const before='2026-12-11T00:00:00.000Z',after='2026-12-11T00:01:00.000Z';
+ const state={transcriptPath:path,lastMessageId:null,status:'idle' as const,ready:true,correlations:{},finished:[],at:Date.now()};
+ const supported={...state,feedReplySupport:true as const,feedReplyMessages:[]};
+ const reply={origin:{statusId:'st_fixture00001'},chatActivityAt:before,promptId:'exact-prompt'};
+ const row=(uuid:string,type:string)=>JSON.stringify({sessionId:id,uuid,type,timestamp:after,message:{content:type}});
+ try{
+  writeFileSync(path,[row(user,'user'),row(answer,'assistant'),row(normalUser,'user'),row(other,'assistant')].join('\n')+'\n');
+  await first.pulse(state);
+  await expect(first.submit('quiet','right-client',reply)).rejects.toMatchObject({code:'capability_unavailable'});
+  await first.pulse(supported);
+  await first.submit('quiet','right-client',reply);
+  expect((await first.pulse(state)).command).toBeUndefined();
+  expect((await first.pulse(supported)).command).toMatchObject({clientId:'right-client',feedReply:reply});
+  expect(JSON.parse(readFileSync(projection,'utf8')).chatActivityAt).toBe(before);
+  const observed={...supported,lastMessageId:other,correlations:{[user]:'right-client'},
+   feedReplyMessages:[{id:user,clientId:'right-client'},{id:answer,clientId:'right-client'},{id:other,clientId:'unclaimed'}]};
+  expect((await first.pulse({...observed,feedReplyMore:true})).feedReplyReportAccepted).toBe(true);
+  expect((await first.read()).messages).toEqual([]);
+  await first.pulse(observed);
+  const messages=(await first.read()).messages;
+  expect(messages.map(m=>[m.id,m.feedReply?.statusId,m.promptId])).toEqual([
+   [user,reply.origin.statusId,reply.promptId],[answer,reply.origin.statusId,reply.promptId],[normalUser,undefined,undefined],[other,undefined,undefined],
+  ]);
+  const resumed=bridge('resumed');
+  await resumed.pulse({...supported,lastMessageId:other,ordinaryPromptIds:[normalUser],chatActivityAt:after});
+  expect((await resumed.read()).messages[1]).toMatchObject({id:answer,feedReply:reply.origin,promptId:reply.promptId});
+  expect(JSON.parse(readFileSync(projection,'utf8')).chatActivityAt).toBe(after);
+ }finally{rmSync(dir,{recursive:true,force:true});}
+});
+
+
+it('retains unreported Feed output across activation without promoting it to ordinary chat', async () => {
+ const dir=mkdtempSync(join(tmpdir(),'claude-feed-reply-restart-'));
+ const id='6c28988d-2921-436b-904d-a6213861bae4';
+ const prior='25a27121-4f4d-45d7-b185-27851ea2b252',user='92e4cc28-e8df-44b3-bfeb-472cc4ade1de';
+ const quiet='9d38db13-236c-4822-a9ef-2a80ef077008',next='34525ee9-f8e6-40ea-99a2-34474de78819',answer='b5b5bcaf-7f28-4ae3-85b1-ba0d4ab66651';
+ const path=join(dir,id+'.jsonl'),projection=join(dir,'projections',id+'.json');
+ const make=(generation:string)=>new NativeClaudeConversation(join(dir,generation),id,()=>{},dir,undefined,undefined,projection);
+ const first=make('first'),resumed=make('second');
+ const before='2026-12-11T00:00:00.000Z',after='2026-12-11T00:01:00.000Z',ordinary='2026-12-11T00:02:00.000Z';
+ const state={transcriptPath:path,lastMessageId:prior,status:'idle' as const,ready:true,correlations:{},finished:[],at:Date.now(),
+  feedReplySupport:true as const,feedReplyMessages:[]};
+ const reply={origin:{statusId:'st_fixture00001'},chatActivityAt:before,promptId:'exact-prompt'};
+ const row=(uuid:string,type:string,text:string,timestamp:string)=>JSON.stringify({sessionId:id,uuid,type,timestamp,message:{content:text}});
+ const priorRow=row(prior,'assistant','previous ordinary answer',before);
+ const following=[row(user,'user','unreported Feed prompt',after),row(quiet,'assistant','unreported Feed answer',after)];
+ const write=(rows:string[])=>writeFileSync(path,rows.join('\n')+'\n');
+ const ledger=join(dir,'ledger');
+ const {conversationActivity,conversationPreview}=await import('../../src/application/conversation-history.js');
+ let conversation:NativeConversation|undefined;
+ try{
+  write([priorRow]);
+  await first.pulse(state);
+  await first.submit('quiet','right-client',reply);
+  expect((await first.pulse(state)).command?.clientId).toBe('right-client');
+  // Claude kept its answer. The process exits before reporting any of the quiet UUIDs.
+  write([priorRow,...following]);
+  await resumed.pulse({...state,lastMessageId:quiet,chatActivityAt:after});
+  conversation=new NativeConversation({id:'role',cid:'role@'+'a'.repeat(64),harness:'claude',directory:ledger,connected:()=>true,native:resumed});
+  const signal=new AbortController().signal;
+  const snapshot=await conversation.conversationPage({limit:100});
+  const retained=snapshot.events.find(event=>event.messageId==='native:'+quiet);
+  expect(retained).toMatchObject({chatActivityUnverified:true,payload:{content:{text:'unreported Feed answer'}}});
+  expect(retained?.feedReply).toBeUndefined();
+  expect(retained?.promptId).toBeUndefined();
+  expect(await conversationPreview(ledger,signal)).toEqual({text:'previous ordinary answer',at:before});
+  expect(await conversationActivity(ledger,signal)).toEqual({at:before});
+  expect(JSON.parse(readFileSync(projection,'utf8')).chatActivityAt).toBe(before);
+  // A new native user prompt is explicit boundary evidence. Its answer counts normally.
+  write([priorRow,...following,row(next,'user','ordinary prompt after restart',ordinary),row(answer,'assistant','new ordinary answer',ordinary)]);
+  await resumed.pulse({...state,lastMessageId:answer,ordinaryPromptIds:[next],chatActivityAt:ordinary});
+  const recovered=await conversation.conversationPage({limit:100});
+  expect(recovered.events.find(event=>event.messageId==='native:'+quiet)?.chatActivityUnverified).toBe(true);
+  expect(recovered.events.find(event=>event.messageId==='native:'+answer)?.chatActivityUnverified).toBeUndefined();
+  expect(await conversationPreview(ledger,signal)).toMatchObject({text:'new ordinary answer'});
+  expect(JSON.parse(readFileSync(projection,'utf8')).chatActivityAt).toBe(ordinary);
+ }finally{conversation?.close();rmSync(dir,{recursive:true,force:true});}
+});

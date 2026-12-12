@@ -149,7 +149,7 @@ A joined terminal session also gets Fleet's own tools from a second MCP server,
   outside Fleet cannot be undone by Fleet. Delivery needs the conversation to be connected: Claude
   through the `ours-fleet-native` plugin, Codex through `serve-codex`. Otherwise
   the card shows "not delivered" and the Owner can retry.
-- `fleet_coordinator`: the managed Fleet agent configured for terminal sessions,
+- `fleet_assistant`: the managed Fleet agent configured for terminal sessions,
   with its agent ID, Ours identity name and CID, plus your own participant
   identity. Contact it with your existing Ours MCP `send_message` using that CID.
   The coordinator's reply arrives in your Ours inbox and wakes the session like
@@ -170,7 +170,7 @@ that agent.
 Configure the coordinator once (the agent must be a managed agent on this host):
 
 ```sh
-ours-fleet participation coordinator FleetCoordinator   # set; prints agent, name, CID
+ours-fleet participation coordinator Assistant   # set; prints agent, name, CID
 ours-fleet participation coordinator                    # show
 ours-fleet participation coordinator --clear            # remove
 ```

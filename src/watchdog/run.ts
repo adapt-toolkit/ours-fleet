@@ -24,6 +24,7 @@ import {
 import { getAdapter } from '../harness/registry.js';
 import { redactLogLine } from '../application/log-service.js';
 import { controlRequest, controlSocketPath } from '../session/control.js';
+import { assertFleetAdmission } from '../external-worker-fence.js';
 
 
 /** How often the deadline loop polls for a completed report or a dead child. */
@@ -365,6 +366,7 @@ export async function executeNotifierRun(
 
 /** What `_run-watchdog` calls: one supervised session, no cleanup — the parent harvests. */
 export async function runWatchdogAgent(name: string): Promise<void> {
+  assertFleetAdmission(`watchdog Agent ${name}`);
   const role=loadTempRole(name);
   await preparePermanentAssignment(role);
   let stopping=false;const stop=()=>{stopping=true;};

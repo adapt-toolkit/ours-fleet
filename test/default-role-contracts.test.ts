@@ -36,7 +36,7 @@ describe('packaged default role contract', () => {
         pair: ['Developer', 'Critic'], single: ['Developer'],
         team: ['LocalCoordinator', 'Developer', 'Critic'],
       });
-      const coordinator = cfg.roles.find(role => role.name === 'FleetCoordinator')!;
+      const coordinator = cfg.roles.find(role => role.name === 'Assistant')!;
       expect(coordinator.agentSelections?.role).toEqual({ ref: 'Coordinator' });
       expect(coordinator.bio).toMatch(/Fleet workflow coordinator/);
       expect(coordinator.persona).toMatch(/Own progress and workflow, not execution quality/);
@@ -59,7 +59,7 @@ describe('packaged default role contract', () => {
       'agent_templates/Critic.yaml', 'agent_templates/Developer.yaml',
       'agent_templates/Engineer.yaml', 'agent_templates/LocalCoordinator.yaml',
     ]);
-    expect(files.get('agents/FleetCoordinator.yaml')).toContain('role: { ref: Coordinator }');
+    expect(files.get('agents/Assistant.yaml')).toContain('role: { ref: Coordinator }');
   });
 
   it('ships a vendor-neutral gate-pipeline Engineer as the gated engineering experience', () => {
@@ -99,7 +99,7 @@ describe('packaged default role contract', () => {
         expect(persona, name).toMatch(/test failures\s+under active diagnosis/i);
         expect(persona, name).toMatch(/incomplete work/i);
         expect(persona, name).toMatch(/not.*routine.*communication.*sink/i);
-        expect(persona, name).toMatch(/configured Fleet Coordinator/);
+        expect(persona, name).toMatch(/configured Assistant/);
         expect(persona, name).toMatch(/authenticated sender/);
         expect(persona, name).toMatch(/task\/room context/);
         expect(persona, name).toMatch(/bounded safe attempts/);
@@ -108,7 +108,7 @@ describe('packaged default role contract', () => {
         expect(persona, name).toMatch(/transient blocker-report transport.*at most once after backoff/s);
         expect(persona, name).toMatch(/10 minutes\s+after a direct room attempt/);
         expect(persona, name).toMatch(/BLOCKED|resting/);
-        expect(persona, name).toMatch(/(?:Leave recover,\s+block\/unblock, review\/finish, deletion, replacement, and respawn decisions to Fleet Coordinator|Only the configured Fleet Coordinator may recover, block, unblock, review, finish, delete, replace,\s+or respawn Fleet resources)/);
+        expect(persona, name).toMatch(/(?:Leave recover,\s+block\/unblock, review\/finish, deletion, replacement, and respawn decisions to the Assistant|Only the configured Assistant may recover, block, unblock, review, finish, delete, replace,\s+or respawn Fleet resources)/);
       }
       for (const name of ['Developer', 'Engineer', 'Critic']) {
         const persona = String(presets[name].persona);
@@ -123,7 +123,7 @@ describe('packaged default role contract', () => {
       expect(local).toMatch(/Do not implement task work/);
       expect(local).toMatch(/spawn, provision, replace, or manage agents/);
       expect(local).toMatch(/create tasks or rooms/);
-      expect(local).toMatch(/Never claim Owner or Fleet Coordinator authority/);
+      expect(local).toMatch(/Never claim Owner or Assistant authority/);
       expect(local).toMatch(/continued nonresponse\s+then confirms an orchestration blocker/);
       expect(local).toMatch(/other confirmed infrastructure or orchestration\s+blocker.*without waiting for the peer window/s);
       expect(local).toMatch(/your own work state BLOCKED or resting/);

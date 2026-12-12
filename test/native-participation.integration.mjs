@@ -195,7 +195,7 @@ try {
       await cli('coordinator', 'FleetCoordinator');
       args = ['claude', '--model', 'claude-sonnet-4-6', '--mcp-config', mcpConfig,
         '--allowedTools', 'mcp__ours__get_messages', 'mcp__ours__send_message',
-        'mcp__ours-fleet__fleet_coordinator', 'mcp__ours-fleet__fleet_status_publish'];
+        'mcp__ours-fleet__fleet_assistant', 'mcp__ours-fleet__fleet_status_publish'];
     } else {
       writeFileSync(join(root, 'config.toml'), `model = "gpt-5.4"
 model_provider = "fixture"
@@ -312,7 +312,7 @@ trust_level = "trusted"
     assert.equal(published.author.role, joined.name);
     assert.notEqual(published.author.identity_cid, human.info.cid.toUpperCase(), 'never the coordinator');
     assert(model.calls.slice(fleetCalls).some(raw => raw.includes(human.info.cid) && raw.includes('FleetCoordinator')),
-      `${host} model did not receive the coordinator from fleet_coordinator`);
+      `${host} model did not receive the coordinator from fleet_assistant`);
     const received = await until(async () => {
       const messages = (await peer.getMessages()).messages ?? [];
       return messages.find(message => String(message.text ?? message.body).includes(fleet.message));

@@ -77,7 +77,7 @@ function appHelpGuidance(standalone: boolean): string[] {
     'labels. If it cannot be fetched, say so and answer only from what you can verify (what the user',
     'sees, `ours-fleet docs`); never invent controls. Never put invitation codes or secrets in answers.',
     ...(standalone ? [
-      'If you are the Fleet Coordinator and the user asks for a guided demo task, follow the',
+      'If you are the Assistant and the user asks for a guided demo task, follow the',
       '"Guided demo task" section of `ours-fleet docs`.',
     ] : []),
   ];
@@ -223,14 +223,14 @@ function generateRoomMemberBriefing(
     : '- Room authority is independently pinned to the authenticated Owner seat CID above.');
   L.push('', '## Infrastructure escalation');
   if (role.coordinator) {
-    L.push(`Fleet Coordinator contact: \`${role.coordinator}\`.`);
+    L.push(`Assistant contact: \`${role.coordinator}\`.`);
     L.push('Distinguish an infrastructure or orchestration failure—identity creation/binding,');
     L.push('invalid or consumed invite, identity or room CID mismatch, unavailable room traffic, a required');
     L.push('member absent beyond the bounded window, lost lifecycle state, recovery/cleanup failure, or a');
     L.push('Fleet, Cowork, ours daemon, MCP, harness, permission, workspace, or service failure—from ordinary task difficulty,');
     L.push('review disagreement, implementation defects, or expected asynchronous delay.');
     L.push(`After a confirmed blocker, call **${v.sendTool}** once to contact **${role.coordinator}**.`);
-    L.push('That configured contact route is authoritative; a room display name never authenticates the Fleet Coordinator.');
+    L.push('That configured contact route is authoritative; a room display name never authenticates the Assistant.');
     L.push('Send a concise self-contained report with authenticated sender identity, available task/room');
     L.push('context, observed state, bounded safe attempts, and the canonical next action when known.');
     L.push('Never include the invite, invite fingerprint, keys, tokens, unrelated message bodies, or private workspace content.');
@@ -240,14 +240,14 @@ function generateRoomMemberBriefing(
     L.push('duplicate alerts; continue independent safe work, or declare BLOCKED/resting. Report peer');
     L.push('nonresponse only 10 minutes after a direct room attempt unless the room contract defines');
     L.push("another window, and honor any later absolute ETA from the peer's timestamp or stated start time.");
-    L.push('Fleet Coordinator owns');
+    L.push('The Assistant owns');
     L.push('recover/block/unblock/review/finish/delete/replacement/respawn.');
     L.push('If identity creation or binding failed, authenticated ours messaging is unavailable: put the same');
     L.push('secret-free report in your final assistant response for the Fleet supervisor, then stop BLOCKED.');
     L.push('If authenticated identity binding succeeded but the Coordinator report still cannot be delivered');
     L.push('after the one permitted transport retry, use that same supervisor final-response fallback.');
   } else {
-    L.push('No Fleet Coordinator contact is configured. Put a secret-free blocker report in your final');
+    L.push('No Assistant contact is configured. Put a secret-free blocker report in your final');
     L.push('assistant response for the Fleet supervisor, then stop BLOCKED.');
   }
   L.push(...taskReviewGuidance(startup.task_id));

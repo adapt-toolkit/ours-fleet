@@ -288,7 +288,7 @@ export async function conversationHasAttachment(stateDir: string, attachment: im
  * ledger writer/recovery path or acquires a session/controller. An incomplete
  * newest append is not committed yet; completed malformed records still fail. */
 /** The assistant message events a preview is made of. */
-const previewAssistant=(event:ConversationEventV1)=>['message.chunk','message.replace'].includes(event.kind) && (event.payload as any)?.role==='assistant' && typeof (event.payload as any)?.content?.type==='string';
+const previewAssistant=(event:ConversationEventV1)=>!event.feedReply && !event.chatActivityUnverified && event.source!=='agent_replay' && ['message.chunk','message.replace'].includes(event.kind) && (event.payload as any)?.role==='assistant' && typeof (event.payload as any)?.content?.type==='string';
 /** Bytes of a segment's tail a preview may consider, and the newest events it reads. */
 const PREVIEW_WINDOW_BYTES = 2 * 1024 * 1024;
 const PREVIEW_EVENTS = 200;

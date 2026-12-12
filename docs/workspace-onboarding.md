@@ -113,7 +113,7 @@ while the current App needs a host with these routes.
 
 The wizard reads real harness prerequisites, active subscription-profile health and
 this Fleet artifact's supported model catalogue. It saves configuration using a
-revision guard and starts FleetCoordinator through the ordinary lifecycle. An
+revision guard and starts the Assistant through the ordinary lifecycle. An
 accepted start does not establish provider authentication or actual model access.
 The local Messenger identity joins new task rooms by its identity address.
 The principal CID is case-insensitive, and the identity name is case-sensitive. Existing room defaults remain intact.

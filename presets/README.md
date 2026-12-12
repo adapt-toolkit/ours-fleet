@@ -16,7 +16,7 @@ editable purpose Brains from the choices made during setup:
 | --- | --- |
 | `development` | Developer, Engineer |
 | `critic` | Critic |
-| `coordination` | LocalCoordinator, FleetCoordinator |
+| `coordination` | LocalCoordinator, Assistant |
 
 Users change these or add more in Settings > Brains. An agent can also be
 launched with a one-off harness, model and effort; that choice is kept with the

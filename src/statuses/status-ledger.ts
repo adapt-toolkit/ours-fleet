@@ -17,7 +17,9 @@ export function sessionIdentityCid(stateDir: string): string | undefined {
 /** The status as an agent's conversation shows it: what any surface shows, without Owner-private or internal fields. */
 export function ledgerStatus(status: StatusRecord): Record<string, unknown> {
   const { version: _version, request_key: _key, seen_revision: _seen, seen_notified: _notified, notification_events: _events, ...visible } = status;
-  return visible;
+  if (!visible.answer) return visible;
+  const { feed_reply: _feedReply, ...answer } = visible.answer;
+  return { ...visible, answer };
 }
 
 /**

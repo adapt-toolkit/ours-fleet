@@ -67,7 +67,7 @@ describe('first-time setup through the API', () => {
       expect((await setup({ coordination: sol, development: sol, review: { harness: 'claude-code', model: 'claude-haiku-4-5-20251001', effort: 'low' } })).json().error.message)
         .toMatch(/has no effort setting/);
       expect(hostSetups).toBe(0);
-      expect(configuration.read(false).model.agents.FleetCoordinator).toBeUndefined();
+      expect(configuration.read(false).model.agents.Assistant).toBeUndefined();
 
       const done = await setup({ coordination: { ...sol, effort: 'low' }, development: { ...sol, effort: 'ultra' }, review: { harness: 'codex', model: 'gpt-6-astra', effort: 'xhigh' } });
       expect(done.json()).toEqual({ configured: true });
@@ -75,7 +75,7 @@ describe('first-time setup through the API', () => {
       expect(hostSetups).toBe(1);
       const model = configuration.read(true).model;
       // Exactly three editable purpose Brains hold the chosen triples; no model/effort combination catalog is installed.
-      expect(model.agents.FleetCoordinator.brain).toEqual({ ref: 'coordination' });
+      expect(model.agents.Assistant.brain).toEqual({ ref: 'coordination' });
       expect(model.agent_templates.Developer.brain).toEqual({ ref: 'development' });
       expect(model.agent_templates.Engineer.brain).toEqual({ ref: 'development' });
       expect(model.agent_templates.Critic.brain).toEqual({ ref: 'critic' });
@@ -146,7 +146,7 @@ describe('first-time setup through the API', () => {
       expect([first.statusCode, second.statusCode].sort()).toEqual([200, 409]);
       const winner = first.statusCode === 200 ? 'gpt-6.1-sol' : 'gpt-6-astra';
       const published = configuration.read(true).model;
-      for (const holder of [published.agents.FleetCoordinator, published.agent_templates.Developer, published.agent_templates.Critic])
+      for (const holder of [published.agents.Assistant, published.agent_templates.Developer, published.agent_templates.Critic])
         expect(published.brains![(holder.brain as { ref: string }).ref].model).toBe(winner);
     } finally { await server.close(); }
   });
@@ -179,12 +179,12 @@ describe('first-time setup through the API', () => {
       expect((await setup({ origin: appOrigin, authorization: `Bearer ${revoked.token}` })).statusCode).toBe(401);
       expect((await setup({ origin: 'https://attacker.invalid', authorization: `Bearer ${device.token}` })).statusCode).toBe(403);
       expect(hostSetups).toBe(0);
-      expect(configuration.read(false).model.agents.FleetCoordinator).toBeUndefined();
+      expect(configuration.read(false).model.agents.Assistant).toBeUndefined();
       const done = await setup({ origin: appOrigin, authorization: `Bearer ${device.token}` });
       expect(done.statusCode).toBe(200);
       expect(done.headers['access-control-allow-origin']).toBe(appOrigin);
       expect(hostSetups).toBe(1);
-      expect(configuration.read(false).model.agents.FleetCoordinator).toBeDefined();
+      expect(configuration.read(false).model.agents.Assistant).toBeDefined();
     } finally { await server.close(); }
   });
 });

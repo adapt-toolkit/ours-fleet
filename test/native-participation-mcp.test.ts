@@ -87,13 +87,13 @@ describe('native participant Fleet MCP', () => {
     const { registry } = fixture();
     const mcp = await connectAs(registry, { CLAUDE_CODE_SESSION_ID: CLAUDE_1 });
     try {
-      expect((await mcp.client.listTools()).tools.map(t => t.name).sort()).toEqual([...STATUS_TOOL_NAMES, 'fleet_coordinator'].sort());
+      expect((await mcp.client.listTools()).tools.map(t => t.name).sort()).toEqual([...STATUS_TOOL_NAMES, 'fleet_assistant'].sort());
       expect(mcp.client.getInstructions()).toBe(NATIVE_FLEET_INSTRUCTIONS);
       const publish = (await mcp.client.listTools()).tools.find(t => t.name === 'fleet_status_publish')!;
       expect(publish.description).toContain('only when the user asks');
       expect(publish.description).not.toContain('Use it by default');
       expect(NATIVE_FLEET_INSTRUCTIONS).toContain('only when the user asks');
-      for (const tool of ['fleet_status_publish', 'fleet_coordinator', 'send_message']) expect(NATIVE_FLEET_INSTRUCTIONS).toContain(tool);
+      for (const tool of ['fleet_status_publish', 'fleet_assistant', 'send_message']) expect(NATIVE_FLEET_INSTRUCTIONS).toContain(tool);
       expect(NATIVE_FLEET_INSTRUCTIONS).toMatch(/Never use\s+another agent's endpoint/);
     } finally { await mcp.close(); }
   });
@@ -152,7 +152,7 @@ describe('native participant Fleet MCP', () => {
       const mcp = await connectAs(registry, env);
       try {
         expect(err(await mcp.call('fleet_status_publish', update, meta))).toBe('forbidden');
-        expect(err(await mcp.call('fleet_coordinator', {}, meta))).toBe('forbidden');
+        expect(err(await mcp.call('fleet_assistant', {}, meta))).toBe('forbidden');
       } finally { await mcp.close(); }
       expect(listAllStatuses()).toEqual([]);
     };
@@ -187,25 +187,25 @@ describe('native participant Fleet MCP', () => {
     await registry.start('claude', CLAUDE_1, undefined, CLAUDE_1);
     const mcp = await connectAs(registry, { CLAUDE_CODE_SESSION_ID: CLAUDE_1 });
     try {
-      expect(err(await mcp.call('fleet_coordinator'))).toBe('coordinator_not_configured');
+      expect(err(await mcp.call('fleet_assistant'))).toBe('assistant_not_configured');
       registry.setCoordinator('FleetCoordinator');
-      expect(err(await mcp.call('fleet_coordinator'))).toBe('coordinator_unavailable'); // configured agent does not exist
+      expect(err(await mcp.call('fleet_assistant'))).toBe('assistant_unavailable'); // configured agent does not exist
       managedAgent('FleetCoordinator', COORDINATOR);
       managedAgent('Imposter', 'Imposter@' + 'c'.repeat(64)); // display-name lookalikes are never consulted
-      const found = (await mcp.call('fleet_coordinator')).structuredContent;
+      const found = (await mcp.call('fleet_assistant')).structuredContent;
       const me = registry.list()[0];
-      expect(found).toMatchObject({ coordinator: { agent: 'FleetCoordinator', name: 'FleetCoordinator', cid: COORDINATOR }, you: { name: me.name, cid: me.cid, harness: 'claude' } });
+      expect(found).toMatchObject({ assistant: { agent: 'FleetCoordinator', name: 'FleetCoordinator', cid: COORDINATOR }, you: { name: me.name, cid: me.cid, harness: 'claude' } });
       expect(JSON.stringify(found)).not.toContain('secret');
       expect(found.contact).toContain(COORDINATOR);
       managedAgent('FleetCoordinator', COORDINATOR, true);
-      expect(err(await mcp.call('fleet_coordinator'))).toBe('coordinator_unavailable'); // permanent and temporary: ambiguous
+      expect(err(await mcp.call('fleet_assistant'))).toBe('assistant_unavailable'); // permanent and temporary: ambiguous
       rmSync(join(home, '.ours-fleet', 'tmp', 'FleetCoordinator'), { recursive: true });
       // The CID is resolved at each call from the agent's current record, never cached.
       const updatedAddress = 'FleetCoordinator@' + '7'.repeat(64);
       managedAgent('FleetCoordinator', updatedAddress);
-      expect((await mcp.call('fleet_coordinator')).structuredContent.coordinator.cid).toBe(updatedAddress);
+      expect((await mcp.call('fleet_assistant')).structuredContent.assistant.cid).toBe(updatedAddress);
       registry.setCoordinator(undefined);
-      expect(err(await mcp.call('fleet_coordinator'))).toBe('coordinator_not_configured');
+      expect(err(await mcp.call('fleet_assistant'))).toBe('assistant_not_configured');
       registry.setCoordinator('FleetCoordinator');
       expect(registry.coordinator()).toBe('FleetCoordinator');
     } finally { await mcp.close(); }
@@ -344,8 +344,12 @@ describe('native participant Fleet MCP', () => {
     const me = registry.list()[0];
     const locator = registry.participant(me.name)!;
     const directory = mkdtempSync(join(home, 'conv-'));
-    const sent: string[] = [];
-    const native = { read: async () => ({ status: 'idle' as const, queued: [], messages: [] }), submit: async (text: string) => { sent.push(text); } };
+    const sent: Array<{ text: string; statusId?: string }> = [];
+    const native = {
+      read: async () => ({ status: 'idle' as const, queued: [], messages: [], feedReplies: true }),
+      submit: async (text: string, _clientId: string, feedReply?: { origin: { statusId: string } }) =>
+        { sent.push({ text, statusId: feedReply?.origin.statusId }); },
+    };
     // One conversation instance for the whole test, with the production fence; its recorded CID never changes.
     const conversation = new NativeConversation({ id: me.name, cid: me.cid, harness: 'claude', directory, connected: () => true, native,
       identityFence: nativeIdentityFence(registry, locator.harness, locator.nativeId) });
@@ -362,7 +366,7 @@ describe('native participant Fleet MCP', () => {
       expect((await conversation.describe()).features).toContain('identity_bound_prompts');
       const answered = await answers.answer(first.status_id, { expectedRevision: first.revision, submissionId: 'submission-1', selection: ['a'] }, 'browser');
       expect(answered.answer?.delivery).toMatchObject({ state: 'delivered' });
-      expect(sent).toHaveLength(1);
+      expect(sent).toEqual([{ text: expect.stringContaining(first.status_id), statusId: first.status_id }]);
       await answers.retry(first.status_id, 'browser');
       expect(sent).toHaveLength(1);
 
@@ -381,7 +385,7 @@ describe('native participant Fleet MCP', () => {
       // Restored binding: the Owner's Try again delivers once.
       bound.set(CLAUDE_1, original);
       expect((await answers.retry(second.status_id, 'browser')).answer?.delivery.state).toBe('delivered');
-      expect(sent).toHaveLength(2);
+      expect(sent.map(prompt => prompt.statusId)).toEqual([first.status_id, second.status_id]);
 
       // A conversation without a live fence never claims identity-bound admission.
       const unfenced = new NativeConversation({ id: me.name, cid: me.cid, harness: 'claude', directory: mkdtempSync(join(home, 'conv-')), connected: () => true, native });

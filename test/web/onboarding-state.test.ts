@@ -23,7 +23,7 @@ it('answers authenticated setup state without tool/model/provider discovery; kee
   const tools = ['codex', 'claude-code'].map(harness => vi.spyOn(getAdapter(harness), 'checkPrereqs').mockResolvedValue({ ok: true, checks: [] }));
   const models = vi.fn(async () => { await new Promise(resolve => setTimeout(resolve, 300)); return { state: 'known', models: [] }; });
   const providers = vi.fn(async () => []);
-  const server = await buildWebServer({ audit: new AuditSink(join(dir, 'audit')), configuration: { read: () => ({ model: { agents: configured ? { FleetCoordinator: {} } : {} } }) }, codexModels: models, subscriptions: { list: providers } } as any, boundary, { auth });
+  const server = await buildWebServer({ audit: new AuditSink(join(dir, 'audit')), configuration: { read: () => ({ model: { agents: configured ? { Assistant: {} } : {} } }) }, codexModels: models, subscriptions: { list: providers } } as any, boundary, { auth });
   const state = (extra = {}) => server.app.inject({ url: '/api/v1/onboarding?view=state', headers: { ...headers, ...extra } });
   try {
     const start = performance.now();

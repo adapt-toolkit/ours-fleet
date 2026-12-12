@@ -58,7 +58,7 @@ describe('legacy starter Agent migration', () => {
     expect(readFileSync(custom, 'utf8')).toBe('role: { inline: { bio: custom } }\n');
     expect(statSync(custom).mode & 0o777).toBe(0o600);
     expect(statSync(custom).mtime.toISOString()).toBe(timestamp.toISOString());
-    expect(existsSync(join(split, 'agents', 'FleetCoordinator.yaml'))).toBe(true);
+    expect(existsSync(join(split, 'agents', 'Assistant.yaml'))).toBe(true);
     for (const name of names) {
       expect(existsSync(join(split, 'agents', `${name}.yaml`))).toBe(false);
       expect(existsSync(join(split, 'agent_templates', `${name}.yaml`))).toBe(true);
@@ -185,7 +185,7 @@ describe('packaged role-default adoption', () => {
       const previous = _form === 'generated' ? [
         `role: { ref: ${role} }`,
         `brain: { ref: ${brain} }`,
-        'coordinator: FleetCoordinator',
+        'coordinator: Assistant',
         'permissions: { approval: ask, filesystem: workspace, unattended: deny }',
         '',
       // The revision-5 continuity loop is the one revision 10 still shipped.
@@ -325,7 +325,7 @@ describe('packaged role-default adoption', () => {
     expect(readFileSync(path, 'utf8')).toBe(edited);
   });
 
-  it('adopts untouched revision-13 Agent Templates and FleetCoordinator, which still carried the retired unattended key (D6)', () => {
+  it('adopts untouched revision-13 Agent Templates and Assistant, which still carried the retired unattended key (D6)', () => {
     const config = join(dir, 'unattended-13.yaml');
     bootstrapPresets(config);
     const root = splitRootFor(config);
@@ -334,7 +334,7 @@ describe('packaged role-default adoption', () => {
       'agent_templates/Developer.yaml': 'Developer-template.revision-13.yaml',
       'agent_templates/Critic.yaml': 'Critic-template.revision-13.yaml',
       'agent_templates/Engineer.yaml': 'Engineer-template.revision-13.yaml',
-      'agents/FleetCoordinator.yaml': 'FleetCoordinator.revision-13.yaml',
+      'agents/Assistant.yaml': 'FleetCoordinator.revision-13.yaml',
     };
     for (const [relative, fixture] of Object.entries(files)) {
       const previous = readFileSync(new URL(`./fixtures/presets/${fixture}`, import.meta.url), 'utf8');
@@ -388,7 +388,7 @@ describe('packaged role-default adoption', () => {
     const root = splitRootFor(config);
     const path = join(root, 'agent_templates', 'Developer.yaml');
     const custom = readFileSync(path, 'utf8')
-      .replace('coordinator: FleetCoordinator', 'coordinator: MyCoordinator')
+      .replace('coordinator: Assistant', 'coordinator: MyCoordinator')
       .replace('monitor: { mode: fleet, interrupt: after_tool }\n', '');
     writeFileSync(path, custom, { mode: 0o600 });
     const result = migratePackagedRoleDefaults(config);
@@ -407,7 +407,7 @@ describe('packaged role-default adoption', () => {
     writeFileSync(join(root, 'agent_templates', 'LocalCoordinator.yaml'), [
       'role: { ref: LocalCoordinator }',
       `brain: { ref: ${brain} }`,
-      'coordinator: FleetCoordinator',
+      'coordinator: Assistant',
       'permissions: { approval: ask, filesystem: workspace, unattended: deny }',
       '',
     ].join('\n'), { mode: 0o600 });
@@ -475,8 +475,8 @@ describe('packaged role-default adoption', () => {
       `role: { ref: ${role} }\nbrain: { ref: ${brain} }\npermissions: { approval: ask, filesystem: workspace, unattended: deny }\n`,
       { mode: 0o600 },
     );
-    writeFileSync(join(root, 'agents', 'FleetCoordinator.yaml'),
-      'template: Agent\noverrides: { role: Agent, brain: coordination, coordinator: FleetCoordinator }\n',
+    writeFileSync(join(root, 'agents', 'Assistant.yaml'),
+      'template: Agent\noverrides: { role: Agent, brain: coordination, coordinator: Assistant }\n',
       { mode: 0o600 });
 
     let result = migratePackagedRoleDefaults(config);
@@ -484,7 +484,7 @@ describe('packaged role-default adoption', () => {
       expect(result.removals).toContain(join(root, 'agent_templates', `${role}.yaml`));
     for (const role of ['Critic', 'Developer'])
       expect(result.replacements).toContain(join(root, 'agent_templates', `${role}.yaml`));
-    expect(result.replacements).toContain(join(root, 'agents', 'FleetCoordinator.yaml'));
+    expect(result.replacements).toContain(join(root, 'agents', 'Assistant.yaml'));
 
     writeFileSync(join(root, 'agent_templates', 'Critic.yaml'),
       'role: { ref: Critic }\nbrain: { ref: review }\ncoordinator: MyCoordinator\npermissions: { approval: ask, filesystem: workspace, unattended: deny }\n',

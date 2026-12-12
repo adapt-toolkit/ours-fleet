@@ -71,10 +71,10 @@ The packaged default roles divide the work so milestones are not duplicated:
 
 | Role | Progress | To review |
 | --- | --- | --- |
-| LocalCoordinator | The only writer when present: extracts Owner-relevant facts from room discussion during turns it already takes. Its 15-minute continuity pass never writes Progress. | Makes sure members prepare the package before a Review handoff; hands it to the Fleet Coordinator. Directs the Owner to an interim decision request and clears it after the answer. |
+| LocalCoordinator | The only writer when present: extracts Owner-relevant facts from room discussion during turns it already takes. Its 15-minute continuity pass never writes Progress. | Makes sure members prepare the package before a Review handoff; hands it to the Assistant. Directs the Owner to an interim decision request and clears it after the answer. |
 | Developer, Engineer | Writer only in a room without a LocalCoordinator; otherwise posts such facts in the room. | Prepare and keep the package current before reporting completion or asking for Review; clear a request they wrote once the Owner answered. |
 | Critic | Never; posts findings in the room. | Check that the package matches what was verified; withhold sign-off while it is missing, stale or misleading. Review rounds stay in the room. |
-| Coordinator (Fleet Coordinator) | Not by default. | Before `task review`, check that the package is one current acceptance request and attaches the original description; if not, ask the room to complete it instead of writing it. Then replace the description with only the PR links (or deliverable links when there are no PRs). Finish only when the Owner accepts or asks. |
+| Coordinator (Assistant) | Not by default. | Before `task review`, check that the package is one current acceptance request and attaches the original description; if not, ask the room to complete it instead of writing it. Then replace the description with only the PR links (or deliverable links when there are no PRs). Finish only when the Owner accepts or asks. |
 
 This is default instruction policy, not an access rule: any agent bound to the
 task, and the local operator, can use the surfaces below. Preparing a package

@@ -26,6 +26,8 @@ import { Command } from 'commander';
 import { VERSION } from './version.js';
 import { INIT_COMPLETION_GUIDANCE } from './init-guidance.js';
 import { migrateLegacyStarterPresets, migratePackagedRoleDefaults } from './preset-migration.js';
+import { ASSISTANT_AGENT, AssistantMigrationError, PREVIOUS_AGENT, migrateToAssistant } from './assistant-migration.js';
+import { enterExternalWorker, ExternalWorkerFencedError, FLEET_EXTERNAL_WORKER_ENV, fleetAdmissionFence } from './external-worker-fence.js';
 import {
   executeInitAnswers, executeInitWizard, isInteractiveTerminal, publishSetup, readInitSettings,
   TerminalPrompter,
@@ -1406,6 +1408,29 @@ cOpt(program.command('migrate-role-defaults')
     } catch (error) { die(error); }
   });
 
+cOpt(program.command('migrate-assistant')
+  .description(`dry-run renaming the default coordinator Agent ${PREVIOUS_AGENT} to ${ASSISTANT_AGENT}, keeping its identity's keys, history and data; add --write (with Fleet stopped) to apply`)
+  .option('--write', 'apply it; refuses while the supervisor, web, watchdogs or the Agent run')
+  .option('--json', 'print one JSON report'))
+  .action(async (opts: { configuration?: string; write?: boolean; json?: boolean }) => {
+    try {
+      const result = await migrateToAssistant(opts.configuration ?? defaultConfigPath(), { write: opts.write });
+      if (opts.json) { console.log(JSON.stringify({ version: 1, ...result })); return; }
+      if (result.state === 'current') { console.log(`Already migrated: the coordinator Agent is ${ASSISTANT_AGENT}.`); return; }
+      if (result.state === 'absent') { console.log(`No ${PREVIOUS_AGENT} Agent; nothing to migrate.`); return; }
+      console.log(result.write ? `Migrated ${PREVIOUS_AGENT} to ${ASSISTANT_AGENT} (${result.address}).` : 'Dry run only; no files were changed.');
+      for (const action of result.actions) console.log(action);
+      for (const note of result.notes ?? []) console.log(`Note: ${note}`);
+      if (result.backupPath) console.log(`Recovery backup: ${result.backupPath}`);
+      if (!result.write) console.log('Stop Fleet, then re-run with --write to apply.');
+    } catch (error) {
+      if (!opts.json) die(error);
+      const code = error instanceof AssistantMigrationError ? error.code : 'ASSISTANT_MIGRATION_FAILED';
+      console.log(JSON.stringify({ version: 1, state: 'refused', error: { code, message: error instanceof Error ? error.message : String(error) } }));
+      process.exit(1);
+    }
+  });
+
 const webCommand = cOpt(program.command('web').description('start the Fleet HTTP service used by the App'))
   .enablePositionalOptions()
   .option('--port <port>', 'loopback service port (default: 49271)', value => {
@@ -1728,6 +1753,30 @@ cOpt(program.command('_run-watchdogs', { hidden: true }))
   });
 
 async function parseFleetCli(): Promise<void> {
+  const workerOperation = process.env[FLEET_EXTERNAL_WORKER_ENV];
+  if (workerOperation) {
+    // Only this process: a worker's own nested workers register themselves.
+    delete process.env[FLEET_EXTERNAL_WORKER_ENV];
+    try { enterExternalWorker(workerOperation); }
+    catch (error) {
+      if (!(error instanceof ExternalWorkerFencedError)) throw error;
+      console.error(`error: ${error.message}`);
+      throw new FleetCliExit(1, 'runtime', 'not_started');
+    }
+  }
+  // Maintenance fence: while migrate-assistant holds it, or its journal records an
+  // unfinished migration, this release admits only the migration itself and
+  // commands that read nothing from Fleet state.
+  const fenced = fleetAdmissionFence();
+  if (fenced) {
+    const args = process.argv.slice(2);
+    const command = args.find(arg => !arg.startsWith('-'));
+    const admitted = command === undefined || ['docs', 'man', 'help', 'version', 'migrate-assistant'].includes(command);
+    if (!admitted) {
+      console.error(`error: FLEET_MAINTENANCE_FENCED: ours-fleet ${command} did not start: Fleet is fenced for ${fenced}`);
+      throw new FleetCliExit(1, 'runtime', 'not_started');
+    }
+  }
   const spawnIndex = process.argv.indexOf('spawn');
   if (spawnIndex >= 0 && process.argv.slice(spawnIndex + 1).some(arg =>
     arg === '--harness' || arg.startsWith('--harness=') || arg === '--model' || arg.startsWith('--model='))) {

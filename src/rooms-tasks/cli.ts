@@ -117,7 +117,7 @@ function taskRoomPublicFailure(error: TaskRoomPublicError): {
     case 'task_not_ready': return {
       legacy: `task readiness ${f.readiness}: ${f.reason}`, kind: 'state',
       detail: `Task ${f.task} readiness is ${f.readiness}: ${f.reason}${f.member ? ` (${f.member})` : ''}.`,
-      action: 'Ask Fleet Coordinator to inspect room and member status and choose supported recovery. Do not blindly relaunch agents or reuse invites.',
+      action: 'Ask the Assistant to inspect room and member status and choose supported recovery. Do not blindly relaunch agents or reuse invites.',
     };
     case 'task_confirmation_mismatch': return {
       legacy: 'confirmation ID must match task ID', kind: 'usage',

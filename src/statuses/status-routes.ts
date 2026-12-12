@@ -1,19 +1,21 @@
 import { createHmac } from 'node:crypto';
 import type { FastifyInstance } from 'fastify';
 
+import { canonicalAddress, OURS_ADDRESS } from '../ours-address.js';
 import { FleetError } from '../application/errors.js';
+import type { AuditSink } from '../web/audit.js';
 import type { WebAuth } from '../web/auth.js';
 import type { WebServices } from '../web/server.js';
 import { sessionIdentityCid } from './status-ledger.js';
 export { sessionIdentityCid };
 import { StatusAnswerService, type AnswerDeliveryPort } from './status-answers.js';
-import { AlreadyAnsweredError, findStatus, markStatusSeen, statusAwaitsOwner, statusSeen, StatusError, type StatusRecord } from './status-store.js';
-import { feedScope, listFeed, markFeedItemSeen } from './status-feed.js';
+import { AlreadyAnsweredError, ANSWER_PROMPT_MAX_BYTES, findStatus, markStatusSeen, statusAwaitsOwner, statusSeen, StatusError, type StatusRecord } from './status-store.js';
+import { exactProjectedItem, feedScope, listFeed, markFeedItemSeen } from './status-feed.js';
 import { findDeliveredFile } from '../file-delivery/store.js';
 
 /** The managed runtime CID its supervisor recorded for the agent's bridge; undefined when the agent is gone. */
 
-export function deliveryPort(services: Pick<WebServices, 'repository' | 'session' | 'nativeParticipantCid'>): AnswerDeliveryPort {
+export function deliveryPort(services: Pick<WebServices, 'repository' | 'session' | 'nativeParticipantCid'>) {
   return {
     async identityCid(roleId) {
       const role = await services.repository.get(roleId);
@@ -30,9 +32,9 @@ export function deliveryPort(services: Pick<WebServices, 'repository' | 'session
       if (!(await control.describe()).features.includes('identity_bound_prompts'))
         throw new FleetError('capability_unavailable', 'this agent session cannot verify its identity at admission');
       return control.submitPromptV2({ commandId: prompt.commandId, text: prompt.text, actorBrowserSession: prompt.actor,
-        expectedIdentityCid: prompt.identityCid, source: 'owner_admin_console' });
+        expectedIdentityCid: prompt.identityCid, source: 'owner_admin_console', ...(prompt.feedReply ? { feedReply: prompt.feedReply } : {}) });
     },
-  };
+  } satisfies AnswerDeliveryPort;
 }
 
 /** Status errors in the web error vocabulary; an already-answered question carries the accepted answer. */
@@ -46,13 +48,46 @@ export function statusFleetError(error: unknown): unknown {
 /** The stored envelope plus the derived Owner state the cards render. */
 export const publicStatus = (status: StatusRecord) => {
   const { version: _version, request_key: _key, seen_revision: _seen, seen_notified: _notified, notification_events: _events, attachment_stores: _stores, ...visible } = status;
+  const answer = visible.answer;
+  if (answer) {
+    const { feed_reply: _feedReply, ...publicAnswer } = answer;
+    return { ...visible, answer: publicAnswer, seen: statusSeen(status), awaits_owner: statusAwaitsOwner(status) };
+  }
   return { ...visible, seen: statusSeen(status), awaits_owner: statusAwaitsOwner(status) };
 };
 
 /** Owner answer and Try again routes for Fleet agents' questions. Both require an authenticated, CSRF-checked browser. */
-export function registerStatusAnswerRoutes(app: FastifyInstance, services: WebServices, auth: WebAuth, digestKey: Buffer,
+export function registerStatusAnswerRoutes(app: FastifyInstance, services: WebServices, auth: WebAuth, digestKey: Buffer, audit: Pick<AuditSink, 'record'>,
   answers = new StatusAnswerService(deliveryPort(services))): void {
-  const actor = (sessionId: string) => createHmac('sha256', digestKey).update(sessionId).digest('hex').slice(0, 24);
+  const digest = (value: string) => createHmac('sha256', digestKey).update(value).digest('hex').slice(0, 24);
+
+  app.post<{ Params: { statusId: string } }>('/api/v1/statuses/:statusId/comment', async (request, reply) => {
+    const session = auth.authenticate(request, true);
+    const body = request.body as Record<string, unknown> | undefined;
+    if (!body || typeof body !== 'object' || Array.isArray(body)
+        || Object.keys(body).some(key => key !== 'commandId' && key !== 'text' && key !== 'authorIdentityCid')
+        || typeof body.commandId !== 'string' || !/^[A-Za-z0-9_-]{8,128}$/.test(body.commandId)
+        || typeof body.authorIdentityCid !== 'string' || !OURS_ADDRESS.test(body.authorIdentityCid)
+        || typeof body.text !== 'string' || !body.text.trim() || Buffer.byteLength(body.text) > ANSWER_PROMPT_MAX_BYTES)
+      throw new FleetError('invalid_request', 'A command ID, status author identity and comment text of up to 32 KiB are required.');
+    const { statusId } = request.params;
+    const status = findStatus(statusId) ?? exactProjectedItem(statusId);
+    if (!status) throw new FleetError('resource_not_found', 'status not found');
+    const author = status.author;
+    if (!author?.role || !author.identity_cid)
+      throw new FleetError('capability_unavailable', 'This status has no verifiable author session.');
+    if (canonicalAddress(body.authorIdentityCid) !== canonicalAddress(author.identity_cid))
+      throw new FleetError('conflict', 'This status has a different author. Reload the Feed card.');
+    const port = deliveryPort(services);
+    const bound = await port.identityCid(author.role);
+    if (!bound || canonicalAddress(bound) !== canonicalAddress(author.identity_cid))
+      throw new FleetError('conflict', 'This status author no longer has the same agent session.');
+    const receipt = await port.submit(author.role, { commandId: body.commandId, text: body.text, actor: digest(session.id),
+      identityCid: canonicalAddress(author.identity_cid), feedReply: { statusId } });
+    await audit.record({ requestId: request.id, browser: session.id, roleId: author.role,
+      action: 'session.submit_prompt', result: receipt.state, bytes: Buffer.byteLength(body.text), digest: digest(body.text) });
+    return reply.code(202).send(receipt);
+  });
 
   app.post<{ Params: { statusId: string } }>('/api/v1/statuses/:statusId/answer', async request => {
     const session = auth.authenticate(request, true);
@@ -66,7 +101,7 @@ export function registerStatusAnswerRoutes(app: FastifyInstance, services: WebSe
         ...(body.selection === undefined ? {} : { selection: body.selection as string[] }),
         ...(body.text === undefined ? {} : { text: body.text as string }),
         ...(body.surface === undefined ? {} : { surface: body.surface as 'feed' | 'session' }),
-      }, actor(session.id));
+      }, digest(session.id));
       return { status: publicStatus(status) };
     } catch (error) { throw statusFleetError(error); }
   });
@@ -132,7 +167,7 @@ export function registerStatusAnswerRoutes(app: FastifyInstance, services: WebSe
 
   app.post<{ Params: { statusId: string } }>('/api/v1/statuses/:statusId/answer/deliver', async request => {
     const session = auth.authenticate(request, true);
-    try { return { status: publicStatus(await answers.retry(request.params.statusId, actor(session.id))) }; }
+    try { return { status: publicStatus(await answers.retry(request.params.statusId, digest(session.id))) }; }
     catch (error) { throw statusFleetError(error); }
   });
 }

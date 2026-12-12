@@ -1347,7 +1347,7 @@ describe('live task readiness CLI failures', () => {
     await expect(run(command, task.task_id)).rejects.toBeInstanceOf(ExitError);
     expect(out.join('\n')).toContain('unknown');
     expect(out.join('\n')).toContain('control\\_unavailable');
-    expect(out.join('\n')).toContain('Fleet Coordinator');
+    expect(out.join('\n')).toContain('Assistant');
     expect(out.join('\n')).not.toContain('already active');
     expect(out.join('\n')).not.toContain('provisioning complete');
     expect(mocks.provisionMembers).not.toHaveBeenCalled();

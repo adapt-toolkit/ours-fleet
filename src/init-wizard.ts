@@ -61,7 +61,7 @@ export interface InitExecutionDeps {
 const WORK_KINDS: WorkKind[] = ['development', 'review', 'coordination'];
 const ROLE_WORK: Record<string, WorkKind> = {
   Developer: 'development', Engineer: 'development', Critic: 'review',
-  LocalCoordinator: 'coordination', Coordinator: 'coordination', FleetCoordinator: 'coordination',
+  LocalCoordinator: 'coordination', Coordinator: 'coordination', Assistant: 'coordination',
 };
 /** The three editable purpose Brains setup creates, by kind of work. */
 export const PURPOSE_BRAINS: Record<WorkKind, { id: string; label: string }> = {
@@ -224,7 +224,7 @@ export function formatSetupSummary(answers: InitAnswers, configuration: string):
     '  Reviewed pair: Developer + independent Critic',
     '  Team: LocalCoordinator + Developer + Critic',
     '  Gated engineering: Engineer (gate pipeline) + independent Critic',
-    '  FleetCoordinator: Coordination Brain',
+    '  Assistant: Coordination Brain',
     '  Brains: three editable purpose Brains (development, critic, coordination); change them or add more in Settings > Brains',
     '',
     'After the final Yes, Fleet performs host service setup before publishing the complete configuration.',
@@ -295,14 +295,14 @@ export function generateSetup(answers: InitAnswers): GeneratedSetup {
     files.set(`agent_templates/${role}.yaml`, [
       `role: { ref: ${role} }`,
       `brain: { ref: ${PURPOSE_BRAINS[ROLE_WORK[role]].id} }`,
-      'coordinator: FleetCoordinator',
+      'coordinator: Assistant',
       // Temporary default while the product is being tested: prepared agents work without asking.
       'permissions: { approval: allow, filesystem: unrestricted }',
       'monitor: { mode: fleet, interrupt: after_tool }',
       '',
     ].join('\n'));
   }
-  files.set('agents/FleetCoordinator.yaml', preset('agents/FleetCoordinator.yaml')
+  files.set('agents/Assistant.yaml', preset('agents/Assistant.yaml')
     .replace('brain: { ref: claude-default }', `brain: { ref: ${PURPOSE_BRAINS.coordination.id} }`));
   for (const name of ['single', 'pair', 'team', 'engineering']) {
     files.set(`room_templates/${name}.yaml`, preset(`room_templates/${name}.yaml`));
@@ -506,7 +506,7 @@ function validateStaged(stageManifest: string): void {
   for (const template of templates) for (const member of template.members)
     if (!config.agentTemplates?.[member.agent_template])
       throw new Error(`generated setup cannot resolve ${template.name} member ${member.agent_template}`);
-  if (!config.roles.some(role => role.name === 'FleetCoordinator'))
+  if (!config.roles.some(role => role.name === 'Assistant'))
     throw new Error('generated setup cannot resolve the default coordinator');
 }
 

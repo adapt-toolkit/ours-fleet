@@ -62,18 +62,22 @@ export function commandName(text: string): string | undefined {
   return /^\/([a-z][a-z0-9_-]*)(?:\s|$)/i.exec(text.trim())?.[1];
 }
 
+export function feedReplyFields(origin?: PromptOrigin) {
+  return origin?.kind === 'owner-admin-console' && origin.feedReply ? { feedReply: origin.feedReply } : {};
+}
+
 /**
- * Detach, in admission order, every pending prompt that is delivered with
- * `head`. Synchronous on purpose: this is the snapshot boundary, and a prompt
- * admitted after it returns belongs to the next release.
+ * Detach the turn's messages in admission order. A Feed reply owns its
+ * turn so its outputs cannot overlap with a direct chat admission.
+ * A prompt admitted after this synchronous release belongs to the next turn.
  */
 export function takeBatch(pending: PendingPrompt[], head: PendingPrompt): PendingPrompt[] {
   const members: PendingPrompt[] = [];
-  if (promptClass(head) !== 'message') members.push(head);
+  if (promptClass(head) !== 'message' || feedReplyFields(head.origin).feedReply) members.push(head);
   else {
     for (const prompt of pending) {
       const kind = promptClass(prompt);
-      if (kind === 'command') break;
+      if (kind === 'command' || feedReplyFields(prompt.origin).feedReply) break;
       if (kind === 'message') members.push(prompt);
     }
     if (!members.includes(head)) members.unshift(head);

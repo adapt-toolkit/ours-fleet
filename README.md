@@ -132,12 +132,12 @@ From the shell:
 
 ```sh
 ours-fleet spawn Worker --mission "own the worker repo" \
-  --bio-file bio.md --persona-file persona.md --coordinator FleetCoordinator
+  --bio-file bio.md --persona-file persona.md --coordinator Assistant
 ours-fleet spawn --temp Scout --mission "one-off research"   # gone on exit/reboot
 
 # Codex role: ours-codex is preferred automatically; plain codex is the fallback
 ours-fleet spawn Coder --brain codex-fleet --role developer \
-  --approval ask --filesystem workspace --coordinator FleetCoordinator
+  --approval ask --filesystem workspace --coordinator Assistant
 ```
 
 Inside a managed role, `ours-fleet spawn` is transparently routed through
@@ -316,7 +316,7 @@ prepares the native harness policy for the packaged Coordinator task workflow;
 you do not write Codex rules or Claude sandbox settings by hand:
 
 ```sh
-ours-fleet managed-cli setup --enable FleetCoordinator   # adds managed_cli: [task-workflow] to that Agent
+ours-fleet managed-cli setup --enable Assistant   # adds managed_cli: [task-workflow] to that Agent
 ours-fleet managed-cli status                            # static setup, session policy, observed commands
 ```
 
@@ -465,7 +465,7 @@ role: { ref: RoleID }
 brain: { ref: BrainID }                  # Brain owns harness/model/session/reasoning
 identity: "Display Name"                # ours identity to bind (default: Name)
 cwd: ${work_root}/repo                   # where the harness process runs
-coordinator: FleetCoordinator            # announce target on boot
+coordinator: Assistant            # announce target on boot
 ```
 
 Additional operational field inventory (schematic, not one YAML document):
@@ -473,7 +473,7 @@ Additional operational field inventory (schematic, not one YAML document):
 ```text
     identity: "Display Name"            # ours identity to bind (default: Name)
     cwd: ${work_root}/repo              # where the harness process runs
-    coordinator: FleetCoordinator       # announce target on boot
+    coordinator: Assistant       # announce target on boot
     monitor:
       mode: fleet                       # fleet = ours-fleet supervisor; native = harness monitor
       interrupt: false                  # false queues; true cancels; after_tool steers at an ACP tool boundary
@@ -526,7 +526,7 @@ Additional operational field inventory (schematic, not one YAML document):
 
 loops:                                    # trusted local scheduled ACP turns
   coordinator_pass:
-    roles: [FleetCoordinator]             # or ["*"] for permanent roles only
+    roles: [Assistant]             # or ["*"] for permanent roles only
     interval: 10m                         # 1m..30d
     initial_delay: 10m                    # default: one full interval; explicit 0s is immediate
     jitter: 30s                           # default 0; less than interval and at most 1h
@@ -651,7 +651,7 @@ The generated task experiences are fixed consequences, not extra questions: `sin
 uses `Developer`; `pair` uses `Developer` with an independent `Critic`; `team` uses
 task-local `LocalCoordinator`, `Developer`, and `Critic`; and `engineering` uses the
 gate-pipeline `Engineer` with an independent `Critic`. The persistent
-`FleetCoordinator` uses the separate packaged `Coordinator` contract and coordination
+`Assistant` uses the separate packaged `Coordinator` contract and coordination
 model.
 
 Exact known revision-3 through revision-5 role and Agent Template defaults have an
@@ -661,6 +661,61 @@ replacement, addition, preserved custom file, staging path, and recovery path, t
 with `--write`. Only exact semantic matches for packaged-bootstrap and generated
 revision-3/4/5 forms are changed; same-named customized files remain byte-identical, and a
 dangling custom reference refuses publication. Rerunning the migration is a no-op.
+
+Earlier releases named the persistent coordinator Agent `FleetCoordinator`. The release
+that names it `Assistant` moves an existing one, with its data, through
+`ours-fleet migrate-assistant -c FILE`:
+
+- Run it first without `--write`. That is a zero-write plan: it takes no lock and writes nothing.
+- With `--json` it prints one `{"version":1,"state":…}` line. The state is `absent` (no
+  `FleetCoordinator`), `current` (already migrated), `planned` (preview) or `migrated`. A
+  refusal prints `"state":"refused"` with `error.code` and exits 1. An installer can screen
+  out a no-op before stopping services, then preview again once they are stopped. The
+  capability is `assistant-migration-v1`.
+- Stop Fleet, then rerun it with `--write`. Before writing anything, it takes the lease of
+  the supervisor, of every supervised member (permanent, task, temporary and watchdogs) and of
+  each member's Ours runtime, plus the web service lock. It refuses with
+  `ASSISTANT_MIGRATION_SERVICES_RUNNING` and nothing changed while any of them, a watchdog run
+  or the Agent is running.
+- Detached room workers (provision, settle, delete and close, started under `systemd-run`,
+  `launchctl` or a detached process) register under `supervisor/external-workers/` for their
+  whole run. The migration first fences new workers out with
+  `supervisor/external-workers.fence`, which they refuse to start under. It then refuses while
+  a registered worker is still alive. The fence is removed when the migration ends. A fence
+  left by a crashed migration is stale and replaced. Nothing is killed.
+- New Fleet work is not admitted while the fence is held or the migration journal
+  (`assistant-migration.json`) records an unfinished migration. That covers a member
+  registration, an Agent run, the watchdog scheduler or a watchdog Agent, and a detached worker.
+  They refuse with `FLEET_MAINTENANCE_FENCED`. The `ours-fleet` CLI admits only
+  `migrate-assistant`, `version`, `docs` and help. After a crash, admission stays closed until
+  `migrate-assistant --write` finishes.
+- **Maintenance requirement:** before the update, finish or close any standalone Fleet
+  administration or lifecycle command started from the older release. That includes a manual
+  `ours-fleet` command or a room/task worker it launched. Do not start one from the older
+  release during the migration; that is unsupported. Older releases do not know the fence,
+  and the migration cannot see their processes. The nightly updater checks Fleet's own
+  service units and workers before it migrates. Unrelated native Claude sessions need no
+  action.
+
+The migration does this:
+
+- **Identity:** the Ours identity keeps its principal key, CID, history and files, and its
+  address becomes `Assistant@<same CID>`. The old address is retired: it stays reserved and
+  never routes again, and peers are not told. Contacts made under it no longer reach it.
+  New contacts use the new address.
+- **Fleet state:** runtime state, the App chat ledger, reminders, Owner feed statuses, the
+  supervisor member, the terminal-session coordinator and managed-CLI holders all move to
+  `Assistant`.
+- **Configuration:** `agents/FleetCoordinator.yaml` becomes `agents/Assistant.yaml`, and
+  every `coordinator`, `watch`, `oversee`, watchdog Agent ref and loop reference is
+  renamed, keeping comments.
+- **Recovery:** every rewritten file is first copied into the reported recovery backup.
+  Collisions and a custom `identity:` refuse with nothing changed. Rerunning after an
+  interruption finishes the job.
+
+Historical records keep the old name: task Progress and Review authors, audit logs and
+sealed launch snapshots. Until it runs, `migrate-role-defaults` refuses with
+`ASSISTANT_MIGRATION_PENDING` rather than adding an empty second coordinator.
 
 For manual adoption of a single newer packaged file, copy the reported source beside the
 target as `.new-default`, inspect `diff -u TARGET TARGET.new-default`, then replace the
@@ -736,7 +791,7 @@ liveness, and production Cowork probe is bounded; members are checked sequential
 so total latency grows with room size. These are point-in-time observations, not
 proof that a timed-out session is dead or permission to respawn it.
 
-Before deliberate recovery, Fleet Coordinator must inspect existing room seats and
+Before deliberate recovery, the Assistant must inspect existing room seats and
 the exact old launch's termination record and worklog under `recovery/temporary`.
 Keep original slot records and archives intact; record verified old/new identity
 and launch provenance privately. Never restore archived identity state or reuse
@@ -1847,7 +1902,7 @@ before reporting success. Waiting for provisioning completion also checks live
 readiness. This is a point-in-time observation, not proof of an agent-authored reply.
 
 A `task_not_ready` result distinguishes confirmed degradation from unknown health
-(for example, an unavailable control socket). Ask Fleet Coordinator to inspect room
+(for example, an unavailable control socket). Ask the Assistant to inspect room
 and member status and choose supported recovery. These checks do not restart agents,
 recreate identities, redeem invites, or rewrite lifecycle state. Temporary room agents
 remain transient across host reboot; retained launch records do not restore them.

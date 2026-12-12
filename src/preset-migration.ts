@@ -11,6 +11,9 @@ import { packagedPresetRoot } from './preset-bootstrap.js';
 import { loadConfig, splitRootFor } from './config.js';
 import { listTemplates } from './rooms-tasks/templates.js';
 
+/** Error code when the previous default coordinator Agent still needs migrate-assistant. */
+export const ASSISTANT_MIGRATION_PENDING = 'ASSISTANT_MIGRATION_PENDING';
+
 const STARTER_FINGERPRINTS: Readonly<Record<string, string>> = Object.freeze({
   Agent: '0673294fd59f62dd37468d8249231f1730261c9f8a92a60ef10d848115952c26',
   Architect: '08f658d44dda571847e164b3fae59118f5b142cafdb2443372b5c99a29d80bf0',
@@ -36,7 +39,7 @@ const V3_ROLE_DEFAULT_FINGERPRINTS: Readonly<Record<string, string>> = Object.fr
   'room_templates/single.yaml': 'f039eee04ff387642d172e972536e16311601d051691ed9faa091b614e82afbb',
   'room_templates/pair.yaml': '4bd145f5aba0edcec99e24c48792de5276d08eee0cd55f100f724aaa44cdaafb',
   'room_templates/team.yaml': '866202599f84b591336000b7b4278bc85754a82b7016cd2c82751af3b6e25116',
-  'agents/FleetCoordinator.yaml': '35eb8c055c32262240c216bf57c6f85f8ac6c6ef5d3338587ea4ccf1f591c516',
+  'agents/Assistant.yaml': '35eb8c055c32262240c216bf57c6f85f8ac6c6ef5d3338587ea4ccf1f591c516',
 });
 
 // The revision-3 interactive generator selected purpose-specific Brains while
@@ -49,7 +52,7 @@ const V3_GENERATED_ROLE_DEFAULT_FINGERPRINTS: Readonly<Record<string, string>> =
   'agent_templates/Developer.yaml': 'ad5c56d92607867954649d342c71d68830c461772255229af9c53204fa2d2f3a',
   'agent_templates/Secretary.yaml': 'bfc229e01c42c9288cef7fb3706091ce5c369e77a797c7b14c6d76e930537c01',
   'agent_templates/Tester.yaml': '3733db187951353f855dc998f1dd1f66d883eb556a3e6431a7abf4e267f63071',
-  'agents/FleetCoordinator.yaml': '70f90797899828c3669c3914e8f873314e48cb9502aff187d2f1fbc9177f6df9',
+  'agents/Assistant.yaml': '70f90797899828c3669c3914e8f873314e48cb9502aff187d2f1fbc9177f6df9',
 });
 
 const V4_ROLE_DEFAULT_FINGERPRINTS: Readonly<Record<string, string>> = Object.freeze({
@@ -126,7 +129,7 @@ const CURRENT_REQUEST_FINGERPRINTS: Readonly<Record<string, readonly string[]>> 
   'roles/Coordinator.yaml': ['c9038f3e33068058884e2ae52f6d569c22c4d56fcdb345e9381866c6de38d9a9'],
 });
 
-// The packaged revision-13 Agent Templates and FleetCoordinator before D6 retired `permissions.unattended`
+// The packaged revision-13 Agent Templates and the coordinator Agent (then FleetCoordinator) before D6 retired `permissions.unattended`
 // (every permission request now waits for the Owner). Untouched copies adopt the current text; edited ones
 // stay, and their retired key is accepted, ignored and warned about at startup.
 const UNATTENDED_RETIREMENT_FINGERPRINTS: Readonly<Record<string, readonly string[]>> = Object.freeze({
@@ -134,7 +137,7 @@ const UNATTENDED_RETIREMENT_FINGERPRINTS: Readonly<Record<string, readonly strin
   'agent_templates/Developer.yaml': ['3c3f80fa5dbeae805f171e2bf22111e632f19906bfe1ae32eb071392fce58a1d'],
   'agent_templates/Critic.yaml': ['bd8e70decd2c9a389e9c93aa9b61ae1941e23203518a474e30fb2d62014bcae9'],
   'agent_templates/Engineer.yaml': ['9b784c8be4cc1dec96501351c645124da862ebf603ea251851c23cae1725e463'],
-  'agents/FleetCoordinator.yaml': ['fd72781a253afb356be34a287a09965e1bb6855954fe4d1b398b54269a1d5cd6'],
+  'agents/Assistant.yaml': ['fd72781a253afb356be34a287a09965e1bb6855954fe4d1b398b54269a1d5cd6'],
 });
 
 // The packaged revision-14 Coordinator before it asked the Owner for the room template as a native
@@ -143,6 +146,33 @@ const STATUS_FIRST_FINGERPRINTS: Readonly<Record<string, readonly string[]>> = O
   'roles/Coordinator.yaml': ['8343197182c7396479f45ed5e0d49bda86c2da4c6959a1d8dc68cf143d0769cf'],
 });
 
+// The packaged charters, Agent Templates and Room Templates before the default coordinator Agent
+// became `Assistant` (they named "Fleet Coordinator" and `coordinator: FleetCoordinator`). Untouched
+// copies adopt the current text; edited ones stay. The Agent itself (agents/FleetCoordinator.yaml,
+// its identity and runtime state) moves only through `ours-fleet migrate-assistant`.
+// Exported: migrate-assistant applies the same exact-match rule to Room Layouts.
+export const ASSISTANT_NAMING_FINGERPRINTS: Readonly<Record<string, readonly string[]>> = Object.freeze({
+  'roles/Coordinator.yaml': ['0ae5b919e5b45284359c32988364e1747c27d15cbcb36b441352c63daecc429b'],
+  'roles/Critic.yaml': ['0381490f002c24490f103bb3c8028124264b377f196be3e50c49502fddab61e5'],
+  'roles/Developer.yaml': ['02e6cc06625898a378e553061524994dd429f7c0731e45c8ed8685f0727ca563'],
+  'roles/Engineer.yaml': ['398b0d3e27e6442daff239465edf1f8c232d8bd70fa1b619f9c15b6da2004d55'],
+  'roles/LocalCoordinator.yaml': ['10a0dc72a32e26993bc51ba072b4e0989ba672ce0c4311bc95f057df90f7cc03'],
+  'agent_templates/Critic.yaml': ['bffdc38f081c9ff45d3f79c59dd92619b917e5bb5bc347d34779cc60550da582'],
+  'agent_templates/Developer.yaml': ['d005b84efe5db44c7f548e4bc936f940f7d7bb76dc23b2f46a0436c4cd0fed59'],
+  'agent_templates/Engineer.yaml': ['747ace5b173afbfbc109337f575224861e34faaf2e6ac0ee156d31d44869fa48'],
+  'agent_templates/LocalCoordinator.yaml': ['9c49f9bea5de89a88c4236ccb637929c94bc6bba9c838eb5abc2a3b4023985e8'],
+  'room_templates/engineering.yaml': ['f2d33a3d2d2d0069f4e577b1078bf712df45b00c1ab3ce21beb728d2f000ec65'],
+  'room_templates/pair.yaml': ['f4c918a8ac66a5d9c4aa6da851a0da4b8d1166c0c7f9c75b2d74f3c8159fa2ea'],
+  'room_templates/single.yaml': ['ab0159597231f08221a021d43810e02f7d82137392548a38e79402f7750e4f49'],
+  'room_templates/team.yaml': ['b7c7fb202416b6d2800415b2cac6619957682c0c7e5a9e524d6e47ed0932b5d9'],
+  'room_layouts/engineering.yaml': ['de53492b59fd6e4bcc06fbed07641841afd2c736b78d160e0a083757d594aff9'],
+  'room_layouts/pair.yaml': ['4570e3805cbbccbde82689d5e1a22065902cd2cb6b72fe93f954ae3da569a679'],
+  'room_layouts/single.yaml': ['6e5f846659551e226e6038b4c3873c0e88b212a2705fb95b0775526a158ac7e3'],
+  'room_layouts/team.yaml': ['38ab7be7ca03187fdde2105bff0bb821cf81f00bb5113999a6737e5471fce6c3'],
+});
+const ASSISTANT_NAMING_ROLE_DEFAULTS: Readonly<Record<string, readonly string[]>> = Object.freeze(
+  Object.fromEntries(Object.entries(ASSISTANT_NAMING_FINGERPRINTS).filter(([path]) => !path.startsWith('room_layouts/'))));
+
 const CURRENT_ROLE_DEFAULTS = new Set([
   'roles/Coordinator.yaml', 'roles/LocalCoordinator.yaml', 'roles/Developer.yaml', 'roles/Critic.yaml',
   'roles/Engineer.yaml',
@@ -150,7 +180,7 @@ const CURRENT_ROLE_DEFAULTS = new Set([
   'agent_templates/Engineer.yaml',
   'room_templates/single.yaml', 'room_templates/pair.yaml', 'room_templates/team.yaml',
   'room_templates/engineering.yaml',
-  'agents/FleetCoordinator.yaml',
+  'agents/Assistant.yaml',
 ]);
 
 export const legacyStarterMigrationManifest = Object.freeze({
@@ -187,8 +217,26 @@ interface MigrationHooks {
 }
 
 function fingerprint(path: string): string {
+  return fingerprints(path)[0];
+}
+
+/**
+ * The file's fingerprint, then (for an Agent or Agent Template whose `coordinator`, or
+ * `overrides.coordinator`, is `Assistant`) the fingerprint of the same file as packaged
+ * before the rename, with `FleetCoordinator` there. migrate-assistant rewrites only that value, so an
+ * otherwise untouched packaged copy is still recognised as untouched afterwards.
+ */
+function fingerprints(path: string): string[] {
   const value = parseFleetDocument(path, readFileSync(path, 'utf8'), 'strict').value;
-  return createHash('sha256').update(canonicalJson(value)).digest('hex');
+  const hash = (v: unknown) => createHash('sha256').update(canonicalJson(v)).digest('hex');
+  const out = [hash(value)];
+  const isMap = (v: unknown): v is Record<string, unknown> => !!v && typeof v === 'object' && !Array.isArray(v);
+  if (!isMap(value)) return out;
+  const overrides = isMap(value.overrides) && value.overrides.coordinator === 'Assistant'
+    ? { overrides: { ...value.overrides, coordinator: 'FleetCoordinator' } } : {};
+  const top = value.coordinator === 'Assistant' ? { coordinator: 'FleetCoordinator' } : {};
+  if (Object.keys(overrides).length || Object.keys(top).length) out.push(hash({ ...value, ...top, ...overrides }));
+  return out;
 }
 
 function pathProof(path: string): Record<string, string | number> {
@@ -283,6 +331,10 @@ export function migratePackagedRoleDefaults(
   const parent = dirname(root); const parentStat = lstatSync(parent);
   if (!parentStat.isDirectory() || parentStat.isSymbolicLink() || statSync(root).dev !== parentStat.dev)
     throw new Error('packaged role-default migration requires a same-filesystem parent');
+  // Adding agents/Assistant.yaml beside the previous coordinator would create a second,
+  // empty coordinator. The previous one keeps its identity and data only through migrate-assistant.
+  if (existsSync(join(root, 'agents', 'FleetCoordinator.yaml')))
+    throw new Error(`${ASSISTANT_MIGRATION_PENDING}: run 'ours-fleet migrate-assistant' first; role defaults were not changed`);
   const classify = () => {
     const removals: string[] = []; const replacements: string[] = []; const preserved: string[] = [];
     const known = new Set([
@@ -296,10 +348,14 @@ export function migratePackagedRoleDefaults(
       ...Object.keys(CURRENT_REQUEST_FINGERPRINTS),
       ...Object.keys(UNATTENDED_RETIREMENT_FINGERPRINTS),
       ...Object.keys(STATUS_FIRST_FINGERPRINTS),
+      ...Object.keys(ASSISTANT_NAMING_ROLE_DEFAULTS),
     ]);
     for (const relative of known) {
       const path = join(root, relative); if (!existsSync(path)) continue;
-      const actual = fingerprint(path);
+      const actual = fingerprints(path);
+      // Already the current packaged text: nothing to adopt.
+      const packaged = join(packagedPresetRoot(), 'fleet', relative);
+      if (existsSync(packaged) && fingerprint(packaged) === actual[0]) { preserved.push(path); continue; }
       const recognized = [
         V3_ROLE_DEFAULT_FINGERPRINTS[relative],
         V3_GENERATED_ROLE_DEFAULT_FINGERPRINTS[relative],
@@ -314,7 +370,8 @@ export function migratePackagedRoleDefaults(
         ...(CURRENT_REQUEST_FINGERPRINTS[relative] ?? []),
         ...(UNATTENDED_RETIREMENT_FINGERPRINTS[relative] ?? []),
         ...(STATUS_FIRST_FINGERPRINTS[relative] ?? []),
-      ].some(expected => expected !== undefined && actual === expected);
+        ...(ASSISTANT_NAMING_ROLE_DEFAULTS[relative] ?? []),
+      ].some(expected => expected !== undefined && actual.includes(expected));
       if (recognized)
         (CURRENT_ROLE_DEFAULTS.has(relative) ? replacements : removals).push(path);
       else preserved.push(path);
@@ -445,7 +502,7 @@ export function migrateLegacyStarterPresets(
     throw new Error(`migration requires same-filesystem atomic rename: ${root} and ${parent}`);
   const starters = verifyStarters(root);
   const templateDir = join(root, 'agent_templates');
-  const coordinator = join(root, 'agents', 'FleetCoordinator.yaml');
+  const coordinator = join(root, 'agents', 'Assistant.yaml');
   for (const { name } of starters) {
     const target = join(templateDir, `${name}.yaml`);
     if (existsSync(target)) throw new Error(`legacy starter migration destination collides: ${target}`);
@@ -480,10 +537,10 @@ export function migrateLegacyStarterPresets(
     if (!existsSync(stagedTemplates)) mkdirSync(stagedTemplates, { mode: 0o700 });
     for (const { name } of starters)
       renameSync(join(stagingPath, 'agents', `${name}.yaml`), join(stagedTemplates, `${name}.yaml`));
-    copyFileSync(join(packagedPresetRoot(), 'fleet', 'agents', 'FleetCoordinator.yaml'),
-      join(stagingPath, 'agents', 'FleetCoordinator.yaml'), constants.COPYFILE_EXCL);
-    chmodSync(join(stagingPath, 'agents', 'FleetCoordinator.yaml'), 0o600);
-    fsyncPath(join(stagingPath, 'agents', 'FleetCoordinator.yaml'));
+    copyFileSync(join(packagedPresetRoot(), 'fleet', 'agents', 'Assistant.yaml'),
+      join(stagingPath, 'agents', 'Assistant.yaml'), constants.COPYFILE_EXCL);
+    chmodSync(join(stagingPath, 'agents', 'Assistant.yaml'), 0o600);
+    fsyncPath(join(stagingPath, 'agents', 'Assistant.yaml'));
     for (const path of [stagedTemplates, join(stagingPath, 'agents'), stagingPath]) fsyncPath(path);
     assertPrivateTree(stagingPath);
     verifyStarters(root); // immediate fingerprint revalidation before publication

@@ -11,6 +11,10 @@ let turnActive = false;
 let submitting = null;
 let active = null;
 let activeTurn = null;
+let quietTurn = false;
+let chatActivityAt;
+const quietMessages = new Map();
+const ordinaryPrompts = new Set();
 let lastFailure = null;
 const correlations = {};
 const finished = [];
@@ -59,17 +63,27 @@ async function pulse($) {
       const tail = await $.session.messages({ last: 1 });
       if (!Array.isArray(tail)) return;
       const ready = !turnActive && submitting === null && active === null;
+      const feedReplyMessages = [...quietMessages].slice(0, 100).map(([id, clientId]) => ({ id, clientId }));
+      const ordinaryPromptIds = [...ordinaryPrompts].slice(0, 100);
       const response = await $.process.run([...await fleet($), 'participation', 'claude-bridge', id], {
         stdin: JSON.stringify({ transcriptPath: info.transcriptPath, lastMessageId: tail.at(-1)?.uuid ?? null,
           status: Object.keys(asks).length ? 'waiting' : turnActive ? 'busy' : 'idle', correlations, finished, ready,
-          observesPermissions: true, permissions: Object.values(asks), permissionOutcomes }),
+          observesPermissions: true, permissions: Object.values(asks), permissionOutcomes,
+          feedReplySupport: true, feedReplyMessages, ordinaryPromptIds,
+          ...(quietMessages.size > feedReplyMessages.length || ordinaryPrompts.size > ordinaryPromptIds.length
+            ? { feedReplyMore: true } : {}), chatActivityAt }),
         timeoutMs: 10000,
       });
       if (response.exitCode !== 0) { failed($, response.stderr || `exit code ${response.exitCode}`); return; }
       lastFailure = null;
-      const command = JSON.parse(response.stdout).command;
+      const { command, feedReplyReportAccepted } = JSON.parse(response.stdout);
+      if (feedReplyReportAccepted) {
+        for (const { id } of feedReplyMessages) quietMessages.delete(id);
+        for (const id of ordinaryPromptIds) ordinaryPrompts.delete(id);
+        if (quietMessages.size || ordinaryPrompts.size) again = true;
+      }
       if (!command || submitting !== null || active !== null) continue;
-      submitting = command.clientId;
+      submitting = command;
       // Never claim terminal-local consent. The authenticated App Human supplies
       // these words; Claude keeps the plugin origin and its own native controls.
       $.prompt.submit({ text: command.text, asUser: true }).then(result => {
@@ -173,9 +187,25 @@ export function register(on) {
     return started;
   });
   on('session.append', ($, e, next) => {
-    if (submitting && e.agentId === undefined && e.message.type === 'user' && e.origin.kind === 'plugin' && e.origin.name === 'ours-fleet-native') {
-      correlations[e.uuid] = submitting;
-      active = submitting;
+    if (e.agentId === undefined) {
+      const current = e.message.type === 'user' && e.origin.kind === 'plugin'
+        && e.origin.name === 'ours-fleet-native' ? submitting : null;
+      if (current) {
+        correlations[e.uuid] = current.clientId;
+        active = current.clientId;
+        quietTurn = !!current.feedReply;
+        if (quietTurn) quietMessages.set(e.uuid, active);
+      }
+      if (!current?.feedReply && e.door === 'prompt' && e.message.type === 'user' && !e.message.isMeta) {
+        // Only an explicitly observed new ordinary prompt closes a Feed attribution fence.
+        ordinaryPrompts.add(e.uuid);
+        quietTurn = false;
+      }
+      const quietResponse = e.message.type === 'assistant' && e.origin.kind === 'model'
+        && active && activeTurn !== null && quietTurn;
+      if (quietResponse) quietMessages.set(e.uuid, active);
+      else if (!current?.feedReply && !e.message.isMeta && (e.door === 'prompt' || e.door === 'response')
+          && e.message.content.some(block => block.type === 'text' && block.text)) chatActivityAt = new Date().toISOString();
     }
     const result = next(e);
     if (e.agentId === undefined) void pulse($);
@@ -196,6 +226,7 @@ export function register(on) {
         finished.push({ clientId: active, outcome: e.reason === 'aborted' ? 'cancelled' : e.reason === 'answer' ? 'completed' : 'failed' });
         active = null;
         activeTurn = null;
+        quietTurn = false;
       }
       void pulse($);
     }

@@ -6,9 +6,10 @@
 //  A. App resume of an inactive session: message-free activation -> ready with the verified roleId, no model request;
 //     two consecutive App messages through the normal role conversation; busy -> idle activity; an approval the App
 //     cannot answer is denied; the session stays chat-ready after each answer; process exit returns it to inactive;
-//     a new activation reuses the same persistent role.
+//     a new activation reuses the same persistent role. A Feed turn keeps its actual answer without a chat recency bump.
 //  B. An ordinary (non-Fleet) desktop-style session: native-side input and two App messages in the same conversation.
 //  C. A registration written before activation proofs is adopted with its running process's proof.
+// CLAUDE_FEED_CRASH_ONLY=1 takes the focused restart path after the first ordinary turn.
 // Nothing outside its temporary directory is touched. CLAUDE_BIN selects the Claude binary (default: `claude` on PATH).
 import assert from 'node:assert/strict';
 import { execFile, execFileSync, spawn } from 'node:child_process';
@@ -23,6 +24,8 @@ import { setTimeout as sleep } from 'node:timers/promises';
 import { promisify } from 'node:util';
 
 const run = promisify(execFile);
+const crashFeed = process.env.CLAUDE_FEED_CRASH_ONLY === '1';
+const keepFixture = process.env.KEEP_FIXTURE === '1';
 const log = (step, data = {}) => console.log(JSON.stringify({ at: new Date().toISOString(), step, ...data }));
 const listen = async server => { server.listen(0, '127.0.0.1'); await once(server, 'listening'); return server.address().port; };
 async function until(condition, message, timeout = 60_000) {
@@ -48,13 +51,13 @@ if (layout === 'native') {
 
 // Loopback model: replies with a marker per request. A prompt naming a script runs its tool calls in order, one per
 // request, each with an exact id, then answers with text: APP_WRITE_ALLOW / APP_WRITE_DENY ask for a Write of their own
-// file; IDENTITY_PROBE calls the Ours MCP current_identity and the Fleet MCP fleet_coordinator.
+// file; IDENTITY_PROBE calls the Ours MCP current_identity and the Fleet MCP fleet_assistant.
 const model = { calls: [], hold: 0 };
 const deniedPath = join(work, 'must-not-be-written.txt'), allowedPath = join(work, 'approved-in-the-app.txt');
 const scripts = {
   APP_WRITE_ALLOW: [{ name: 'Write', input: { file_path: allowedPath, content: 'approved' } }],
   APP_WRITE_DENY: [{ name: 'Write', input: { file_path: deniedPath, content: 'no' } }],
-  IDENTITY_PROBE: [{ name: 'mcp__ours__current_identity', input: {} }, { name: 'mcp__ours-fleet__fleet_coordinator', input: {} }],
+  IDENTITY_PROBE: [{ name: 'mcp__ours__current_identity', input: {} }, { name: 'mcp__ours-fleet__fleet_assistant', input: {} }],
 };
 let scriptRun = 0;
 const modelServer = createServer(async (req, res) => {
@@ -128,6 +131,7 @@ const fleetCli = (...args) => run(process.execPath, [resolve('dist/cli.js'), ...
 
 const { NativeParticipation, nativeHostProfile } = await import('../dist/native-participation.js');
 const { NativeConversations } = await import('../dist/application/native-conversations.js');
+const { claudeChatActivityAt, claudeFeedReplyPath } = await import('../dist/application/native-claude-conversation.js');
 const { ClaudeSessionCatalogue } = await import('../dist/application/claude-session-catalogue.js');
 const { ClaudeSessionResume } = await import('../dist/application/claude-session-resume.js');
 const { InstalledNativeClaude } = await import('../dist/harness/native-claude-sdk.js');
@@ -185,21 +189,27 @@ try {
   await conversations.initialize();
   const registry = await conversations.participation();
   const transport = new InstalledNativeClaude();
+  let hosted;
+  if (crashFeed) {
+    const host = transport.host.bind(transport);
+    transport.host = async request => { hosted = await host(request); return hosted; };
+  }
   const catalogue = new ClaudeSessionCatalogue({ transport, managed: () => new Set(), resuming: () => resume.active(),
     resumeEnabled: async () => !!registry.authorization(), originDirectory: join(root, 'origins'),
+    chatActivityAt: claudeChatActivityAt,
     bridged: async () => (await Promise.all(registry.list().filter(row => row.harness === 'claude').map(async row => {
       const roleId = await registry.chatReadyClaudeRole(row.nativeId);
       return roleId === row.name ? { id: row.nativeId, roleId, title: row.title, cwd: row.cwd, timestamp: row.lastSeen, activity: registry.claudeActivity(row.nativeId) } : undefined;
     }))).flatMap(row => row ?? []) });
   resume = new ClaudeSessionResume(join(root, 'resumes'), transport, catalogue, async () => registry, {}, conversations);
 
-  async function appTurn(roleId, text, expectBusy = true) {
+  async function appTurn(roleId, text, expectBusy = true, feedReply) {
     const conversation = await conversations.session(roleId);
     assert(conversation, `Fleet has no conversation for role ${roleId}`);
     const cid = (await registry.verifiedSession('claude', registry.participant(roleId).nativeId)).cid;
     const before = model.calls.length;
     model.hold = expectBusy ? 2500 : 0;
-    const receipt = await conversation.submitPromptV2({ commandId: randomUUID(), text, actorBrowserSession: 'fixture-browser', source: 'owner_admin_console', expectedIdentityCid: cid });
+    const receipt = await conversation.submitPromptV2({ commandId: randomUUID(), text, actorBrowserSession: 'fixture-browser', source: 'owner_admin_console', expectedIdentityCid: cid, feedReply });
     const nativeId = registry.participant(roleId).nativeId;
     if (expectBusy) await until(() => registry.claudeActivity(nativeId) === 'running', `activity did not become running for "${text}"`, 30_000);
     await until(() => model.calls.slice(before).some(raw => raw.includes(text)), `App input "${text}" did not reach the model`);
@@ -234,7 +244,82 @@ try {
   assert.ok(model.calls.at(-1).includes('ORIGINAL_CONTEXT_' + archivedId), 'resumed turn carries the original context');
   assert.equal((await catalogue.session(archivedId)).session.input, 'bridge', 'still chat-ready after the first answer');
   log('A.first-turn', { activity: registry.claudeActivity(archivedId) });
+  if (crashFeed) {
+    const { withFileLock } = await import('../dist/atomic-file.js');
+    const { conversationActivity, conversationPreview } = await import('../dist/application/conversation-history.js');
+    const { dirname } = await import('node:path');
+    const savedTranscript = join(project, archivedId + '.jsonl');
+    const before = model.calls.length;
+    const originalRole = await conversations.session(roleId);
+    const bridge = registry.claudeBridge(archivedId);
+    const prior = await conversationPreview(dirname(bridge.directory), new AbortController().signal);
+    assert.ok(prior.text.startsWith('FIXTURE_REPLY_'), 'previous ordinary answer has a preview');
+    const childPid = await until(() => hosted?.pid, 'No fixture Claude child PID');
+    const answerText = 'FIXTURE_REPLY_' + (before + 1);
+    model.hold = 2500;
+    await originalRole.submitPromptV2({ commandId: randomUUID(), text: 'CRASH_FEED_REPLY', actorBrowserSession: 'fixture-browser',
+      source: 'owner_admin_console', expectedIdentityCid: bridge.cid, feedReply: { statusId: 'st_crash_fixture' } });
+    await until(() => model.calls.slice(before).some(raw => raw.includes('CRASH_FEED_REPLY')), 'Feed prompt never reached the loopback model');
+    const quietRow = await withFileLock(join(bridge.directory, 'pulse.lock'), async () => {
+      // The exact fixture Claude can append the local answer, but Fleet cannot accept the plugin's attribution pulse.
+      const saved = await until(() => readFileSync(savedTranscript, 'utf8').trim().split('\n')
+        .flatMap(line => { try { return [JSON.parse(line)]; } catch { return []; } })
+        .find(row => row.type === 'assistant' && row.message?.content?.some(block => block.text === answerText)),
+        'Claude did not persist the fixture answer while bridge exchange was blocked', 8000);
+      assert.equal(saved.sessionId, archivedId);
+      const attributionFile = claudeFeedReplyPath(archivedId) + '.messages';
+      const attribution = existsSync(attributionFile) ? JSON.parse(readFileSync(attributionFile, 'utf8')) : {};
+      assert.ok(!attribution[saved.uuid], 'the exact assistant row was unreported when Claude exited');
+      process.kill(childPid, 'SIGKILL');
+      return saved;
+    });
+    model.hold = 0;
+    await resume.close();
+    await until(async () => (await catalogue.session(archivedId)).session.state === 'inactive', 'crashed native session did not become inactive');
+    resume = new ClaudeSessionResume(join(root, 'resumes'), transport, catalogue, async () => registry, {}, conversations);
+    await resume.start(archivedId, 'after-crash');
+    const recovered = await until(() => {
+      const row = resume.receipt(archivedId, 'after-crash');
+      assert.notEqual(row.state, 'failed', JSON.stringify(row));
+      return row.state === 'ready' && row;
+    }, 'same native session did not reopen', 90000);
+    assert.equal(recovered.roleId, roleId, 'same native and Ours session identity after crash');
+    const exact = await conversations.session(roleId);
+    const directory = dirname(registry.claudeBridge(archivedId).directory);
+    const signal = new AbortController().signal;
+    const ledger = await exact.conversationPage({ limit: 1000 });
+    const retained = ledger.events.find(event => event.messageId === 'native:' + quietRow.uuid);
+    assert.equal(retained?.payload.content.text, answerText);
+    assert.equal(retained.chatActivityUnverified, true);
+    assert.equal(retained.feedReply, undefined, 'an unavailable exact UUID report is not synthesized');
+    assert.equal(retained.promptId, undefined);
+    assert.deepEqual(await conversationPreview(directory, signal), prior);
+    assert.equal((await conversationActivity(directory, signal)).at, prior.at);
+    const quietRecency = (await catalogue.session(archivedId)).session.chatActivityAt;
+    await appTurn(roleId, 'ORDINARY_AFTER_CRASH', false);
+    const ordinary = await conversationPreview(directory, signal);
+    const ordinaryRecency = (await catalogue.session(archivedId)).session.chatActivityAt;
+    assert.ok(ordinary.text.startsWith('FIXTURE_REPLY_') && ordinary.text !== answerText && ordinary.text !== prior.text);
+    assert.ok(ordinaryRecency > quietRecency, 'new ordinary input restores native chat recency');
+    assert.equal((await exact.conversationPage({ limit: 1000 })).events.find(event => event.messageId === retained.messageId)?.chatActivityUnverified, true);
+    log('Feed.crash-recovery', { nativeId: archivedId, savedAnswerUuid: quietRow.uuid, quietRecency, ordinaryRecency, priorPreview: prior.text, ordinaryPreview: ordinary.text });
+    console.log('native Claude Feed crash recovery (' + layout + ' layout, Claude ' + version + '): PASS');
+  } else {
+  const previousRecency = (await catalogue.session(archivedId)).session.updatedAt;
+  const quietOrigin = { statusId: 'st_fixture_feed' };
+  const quiet = await appTurn(roleId, 'EXACT_FEED_REPLY', true, quietOrigin);
+  const quietRow = (await catalogue.session(archivedId)).session;
+  assert.ok(quietRow.chatActivityAt && quietRow.chatActivityAt <= previousRecency, 'Feed reply does not advance chat recency');
+  const afterQuiet = (await (await conversations.session(roleId)).conversationPage({ limit: 1000 })).events;
+  const quietEvents = afterQuiet.filter(event => event.promptId === quiet.promptId);
+  assert.ok(quietEvents.some(event => event.kind === 'message.replace'
+    && event.payload.role === 'assistant' && event.payload.content.text.startsWith('FIXTURE_REPLY_')),
+    'the assistant answer remains in history under the exact Feed prompt');
+  assert.ok(quietEvents.every(event => event.feedReply?.statusId === quietOrigin.statusId), 'Feed origin survives the bridge');
   await appTurn(roleId, 'APP_SECOND_MESSAGE');
+  const ordinaryRecency = (await catalogue.session(archivedId)).session.chatActivityAt;
+  assert.ok(ordinaryRecency > quietRow.chatActivityAt, 'ordinary chat still advances recency');
+  log('A.feed-reply', { promptId: quiet.promptId, quietRecency: quietRow.chatActivityAt, ordinaryRecency });
   assert.equal((await catalogue.session(archivedId)).session.roleId, roleId, 'same role after the second answer');
   // Tool approvals of the hosted runtime are answered in the App: one exact card per tool call, applied once.
   const approvals = [];
@@ -281,7 +366,7 @@ try {
   log('A.identity-probe', { identity, coordinator });
   assert.equal(identity?.error, false, 'MCP current_identity succeeded in the resumed session');
   assert.ok(identity.text.includes(`Bound to \\"${roleId}\\"`) && identity.text.includes('type agent') && identity.text.includes('principal \\"default\\"'), identity.text);
-  assert.equal(coordinator?.error, false, 'MCP fleet_coordinator succeeded in the resumed session');
+  assert.equal(coordinator?.error, false, 'MCP fleet_assistant succeeded in the resumed session');
   assert.ok(coordinator.text.includes(coordinatorName) && coordinator.text.includes(roleId), coordinator.text);
   const transcript = readFileSync(join(project, archivedId + '.jsonl'), 'utf8');
   for (const text of ['APP_FIRST_MESSAGE', 'APP_SECOND_MESSAGE']) assert.equal(transcript.split(text).length - 1 >= 1, true, `${text} in the exact session transcript`);
@@ -348,6 +433,7 @@ try {
   await until(async () => !registry.list().some(r => r.nativeId === joined.nativeId) || registry.claudeActivity(joined.nativeId) === 'unknown', 'ended session still reports activity', 120_000);
   log('B.exit', { activity: registry.claudeActivity(joined.nativeId) });
   console.log(`native Claude chat integration (${layout} layout, Claude ${version}): PASS`);
+  }
 } catch (error) {
   console.error(diagnostics.slice(-6000));
   console.error(daemonLog.slice(-2000));
@@ -357,5 +443,5 @@ try {
   await resume?.close().catch(() => {});
   for (const proc of [...sessions, daemon]) if (proc.exitCode === null && proc.signalCode === null) proc.kill('SIGKILL');
   gateway.closeAllConnections(); gateway.close(); modelServer.closeAllConnections(); modelServer.close();
-  if (!process.env.KEEP_FIXTURE) rmSync(root, { recursive: true, force: true, maxRetries: 3 });
+  if (!keepFixture) rmSync(root, { recursive: true, force: true, maxRetries: 3 });
 }

@@ -36,8 +36,16 @@ export const CAP_MANAGED_CLI_CODEX_EFFORT = 'managed-cli.codex-reasoning-effort-
 /** `ours-fleet service check|refresh`: re-point service definitions after an update. */
 export const CAP_SERVICE_REFRESH = 'service.refresh-v1';
 
+/**
+ * `ours-fleet migrate-assistant -c FILE [--write] --json`: report `{version: 1, state}` with state
+ * absent|current|planned|migrated. Without --write it takes no lock and writes nothing; --write holds
+ * the supervisor, web, member and Agent runtime locks for its whole run and refuses while any is held.
+ */
+export const CAP_ASSISTANT_MIGRATION = 'assistant-migration-v1';
+
 export const CAPABILITIES = [
   CAP_ACCOUNT_BASE_PATH,
+  CAP_ASSISTANT_MIGRATION,
   CAP_PRINCIPAL_IDENTITIES,
   CAP_SERVICE_REFRESH,
   CAP_MANAGED_CLI_CODEX_EFFORT,

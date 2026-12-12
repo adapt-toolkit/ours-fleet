@@ -198,18 +198,18 @@ describe('generateBriefing', () => {
   });
 
   it.each(['LocalCoordinator', 'Developer', 'Critic'])(
-    'routes %s pre-room infrastructure blockers to the configured Fleet Coordinator without room transport',
+    'routes %s pre-room infrastructure blockers to the configured Assistant without room transport',
     roleName => {
     const b = generateBriefing({
-      ...base, coordinator: 'FleetCoordinator',
+      ...base, coordinator: 'Assistant',
       roomMemberStartup: {
         room_id: '01ROOM', room_identity_cid: 'A'.repeat(64),
         identity_name: 'developer-1', invite_id: 'invite-1', invite: 'secret-invite',
         role: roleName, task: 'Implement.', owner_seat_cid: null,
       },
     } as ResolvedRole, vocab, opts);
-    expect(b).toContain('Fleet Coordinator contact: `FleetCoordinator`');
-    expect(b).toContain('room display name never authenticates the Fleet Coordinator');
+    expect(b).toContain('Assistant contact: `Assistant`');
+    expect(b).toContain('room display name never authenticates the Assistant');
     expect(b).toContain('identity or room CID mismatch');
     expect(b).toContain('ordinary task difficulty');
     expect(b).toContain('ours daemon, MCP, harness, permission, workspace');

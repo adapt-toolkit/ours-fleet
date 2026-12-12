@@ -285,6 +285,9 @@ export type ConversationPayload =
 
 // ── The durable event ────────────────────────────────────────────────────────
 
+/** Server-proven admission from a specific Feed status in this workspace. */
+export interface FeedReplyOrigin { statusId: string }
+
 export interface ConversationEventV1 {
   schemaVersion: 1;
   roleId: string;
@@ -313,6 +316,9 @@ export interface ConversationEventV1 {
    */
   commandId?: string;
   source?: ConversationSource;
+  feedReply?: FeedReplyOrigin;
+  /** A native row retained in history without proof that it is ordinary chat activity. */
+  chatActivityUnverified?: true;
   actor?: { browserSession?: string; externalSenderDigest?: string };
   payload: ConversationPayload;
   adapterMeta?: AdapterMeta[];
@@ -328,6 +334,7 @@ export interface SubmitPromptCommand {
   commandId: string;
   text: string;
   source: 'owner_admin_console';
+  feedReply?: FeedReplyOrigin;
   actorBrowserSession: string;
 }
 

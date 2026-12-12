@@ -74,6 +74,7 @@ import {
   type TempTerminationReason,
 } from './temp-lifecycle.js';
 import { FleetCommandAuditStore } from './fleet-command-audit.js';
+import { assertFleetAdmission } from './external-worker-fence.js';
 
 export interface RunnerDeps {
   prepareAgentOurs: typeof prepareManagedAgent;
@@ -1409,6 +1410,7 @@ export async function runSupervised(
     d: Partial<RunnerDeps>,
   ) => Promise<AttemptResult> = runOnce,
 ): Promise<RestartLedger> {
+  assertFleetAdmission(`Agent ${name}`);
   const deps = { ...defaultDeps(), ...partialDeps };
   const taskMember = opts.temp === true;
   const dir = agentDir(name, taskMember);
