@@ -6,7 +6,7 @@ import { atomicPrivateWrite } from '../agent-ours/state.js';
 import { withFileLock } from '../atomic-file.js';
 import { incarnationEnded, processIncarnation, type ProcessIncarnation } from '../process-incarnation.js';
 import type { NativeParticipation } from '../native-participation.js';
-import type { ClaudeLiveSession, NativeClaudeTransport } from '../harness/native-claude-sdk.js';
+import type { ClaudeHostedRuntime, ClaudeLiveSession, NativeClaudeTransport } from '../harness/native-claude-sdk.js';
 import { exactClaudeId, type ClaudeSessionCatalogue } from './claude-session-catalogue.js';
 import { NativeClaudeConversation } from './native-claude-conversation.js';
 import { FleetError } from './errors.js';
@@ -20,7 +20,13 @@ type Mode = 'activate' | 'send';
 type ResumeState = 'starting' | 'ready' | 'submitted' | 'failed' | 'delivery_unknown';
 type ProcessMarker = ProcessIncarnation & { pid: number };
 type Receipt = { id: string; requestId: string; state: ResumeState; settled: boolean; roleId?: string; error?: string };
-type StoredReceipt = Receipt & { mode: Mode; inputHash: string; activation: string; phase: 'preparing' | 'ready' | 'dispatching' };
+/**
+ * owner: 'runtime' receipts start (or start and then use) a Fleet-hosted runtime and are live with its Active record;
+ * 'delivery' receipts only queue a compatibility message to an already chat-ready session and are live while the
+ * Fleet process that holds that delivery job runs.
+ */
+type StoredReceipt = Receipt & { mode: Mode; inputHash: string; activation: string; phase: 'preparing' | 'ready' | 'dispatching';
+  owner?: 'runtime' | 'delivery'; fleet?: ProcessMarker };
 type Active = ClaudeLiveSession & { activation: string; requestId: string; fleet: ProcessMarker; child?: ProcessMarker };
 type Limits = { startupMs: number; readyMs: number; claimMs: number };
 
@@ -99,7 +105,9 @@ export class ClaudeSessionResume {
     const result = read<StoredReceipt>(this.receiptPath(id, requestId));
     if (!result) throw new FleetError('resource_not_found', 'No such Claude resume request');
     const active = read<Active>(this.activePath(id));
-    if (!result.settled && (!active || active.activation !== result.activation || !this.live(active))) {
+    const working = result.owner === 'delivery' ? processAlive(result.fleet)
+      : !!active && active.activation === result.activation && this.live(active);
+    if (!result.settled && !working) {
       const state = result.state === 'submitted' ? 'submitted' : result.phase === 'dispatching' ? 'delivery_unknown' : 'failed';
       return this.view({ ...result, state, settled: true,
         error: 'Fleet stopped while this resume was in progress. This request will not be sent again.' });
@@ -141,9 +149,11 @@ export class ClaudeSessionResume {
       if (ready) {
         const bridge = registry.claudeBridge(id)!;
         const receipt: StoredReceipt = { id, requestId, mode, inputHash, activation: bridge.activation!, roleId: ready,
-          state: mode === 'activate' ? 'ready' : 'starting', phase: 'ready', settled: mode === 'activate' };
+          state: mode === 'activate' ? 'ready' : 'starting', phase: 'ready', settled: mode === 'activate',
+          owner: 'delivery', fleet: { pid: process.pid, ...processIncarnation(process.pid) } };
         atomicPrivateWrite(receiptPath, receipt);
-        if (mode === 'send') this.track(bridge.activation!, this.deliverOnly(id, requestId, text!, registry, grant.grant).catch(() => {}));
+        // Delivery is tracked per request; the runtime's own entry (keyed by its activation) is never replaced.
+        if (mode === 'send') this.track(`delivery:${id}:${requestId}`, this.deliverOnly(id, requestId, text!, registry, grant.grant).catch(() => {}));
         return this.view(receipt);
       }
       const active = read<Active>(activePath);
@@ -157,11 +167,11 @@ export class ClaudeSessionResume {
       const activation = randomUUID();
       const owner: Active = { id, title: saved.title, cwd: saved.cwd, timestamp: Date.now(),
         activation, requestId, fleet: { pid: process.pid, ...processIncarnation(process.pid) } };
-      const receipt: StoredReceipt = { id, requestId, mode, activation, inputHash, state: 'starting', phase: 'preparing', settled: false };
+      const receipt: StoredReceipt = { id, requestId, mode, activation, inputHash, state: 'starting', phase: 'preparing', settled: false, owner: 'runtime' };
       atomicPrivateWrite(activePath, owner);
       atomicPrivateWrite(receiptPath, receipt);
       // Only this elected worker holds the text; a replay can only observe the stored receipt.
-      this.track(activation, (abort) => this.run(owner, receipt, saved.cwd!, text, registry, grant.grant, abort));
+      this.track(`runtime:${activation}`, (abort) => this.run(owner, receipt, saved.cwd!, text, registry, grant.grant, abort));
       return this.view(receipt);
     });
   }
@@ -229,6 +239,7 @@ export class ClaudeSessionResume {
         throw new FleetError('conflict', 'Claude resume authorization or activation changed');
     };
     let failure: string | undefined;
+    let runtime: ClaudeHostedRuntime | undefined;
     try {
       guard();
       await registry.prepareClaudeResume(id, () => { guard(); return this.inactive(id); });
@@ -236,7 +247,7 @@ export class ClaudeSessionResume {
         throw new FleetError('conflict', 'Claude native participation could not start');
       registry.setMetadata('claude', id, { cwd, title: owner.title }, activation);
       generation = registry.runtimeGeneration('claude', id);
-      const runtime = await this.transport.host({
+      runtime = await this.transport.host({
         id, cwd, activation, signal, startupMs: this.limits.startupMs,
         started: async pid => {
           guard();
@@ -255,20 +266,27 @@ export class ClaudeSessionResume {
         if (!roleId) await Promise.race([sleep(250), runtime.ended]);
         if (!roleId && !processAlive(owner.child) && owner.child) break;
       }
-      if (!roleId) {
-        runtime.stop();
-        await runtime.ended;
+      if (!roleId)
         throw new FleetError('capability_unavailable', 'The ours-fleet-native plugin did not start in the resumed Claude session. Update Ours and try again.');
-      }
       if (text === undefined) update({ state: 'ready', phase: 'ready', roleId, settled: true });
       else {
         update({ phase: 'ready', roleId });
         await this.deliver(id, text, owner.requestId, registry, grant, update);
       }
-      failure = (await runtime.ended).failed;
+      // The runtime is Fleet's only while this exact registration stands under this grant: participation disable,
+      // withdrawal or a replaced activation stops it, as do Fleet shutdown and the Claude process exiting.
+      const owned = () => registry.authorization()?.grant === grant && registry.runtimeGeneration('claude', id) === generation
+        && read<Active>(activePath)?.activation === activation;
+      let outcome: { failed?: string } | undefined;
+      while (!(outcome = await Promise.race([runtime.ended, sleep(1000).then(() => undefined)]))) {
+        if (!owned()) runtime.stop();
+      }
+      failure = outcome.failed;
     } catch (error) {
       failure = error instanceof FleetError ? error.message : 'Claude could not open this session. Open Claude Code for details.';
     } finally {
+      // Whatever ended this activation, its hosted Claude process never outlives it.
+      if (runtime) { runtime.stop(); await runtime.ended.catch(() => ({})); }
       if (!current.settled) {
         const state = current.state === 'submitted' ? 'submitted' : current.phase === 'dispatching' ? 'delivery_unknown' : 'failed';
         update({ state, settled: true, error: failure ?? (state === 'delivery_unknown'

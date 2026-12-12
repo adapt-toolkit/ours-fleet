@@ -98,17 +98,19 @@ it('returns the exact current row of one session, active first, never guessing a
 function hostedFixture(root: string, options: { pluginStarts?: boolean } = {}) {
   const bridge = join(root, 'bridge');
   mkdirSync(bridge, { recursive: true });
-  let live = false;
+  let live = false, activation = '';
   const calls = { leave: 0, start: 0, prepared: 0, hosted: 0, stopped: 0 };
   let end!: (value: { failed?: string }) => void;
   const ended = new Promise<{ failed?: string }>(resolve => { end = resolve; });
+  const control = { grant: 'test-grant' as string | undefined, generation: 'activation-generation' as string | undefined };
   const registry = {
-    authorization: () => ({ grant: 'test-grant' }),
+    authorization: () => control.grant ? { grant: control.grant } : undefined,
     prepareClaudeResume: async (_id: string, inactive: () => Promise<boolean>) => { expect(await inactive()).toBe(true); calls.prepared++; },
-    start: async (_harness: string, _id: string, _verify: unknown, activation: string) => { expect(activation).toMatch(/^[0-9a-f-]{36}$/); calls.start++; return true; },
-    setMetadata: () => {}, runtimeGeneration: () => 'activation-generation',
+    start: async (_harness: string, _id: string, _verify: unknown, issued: string) => { expect(issued).toMatch(/^[0-9a-f-]{36}$/); activation = issued; calls.start++; return true; },
+    setMetadata: () => {}, runtimeGeneration: () => control.generation,
     chatReadyClaudeRole: async () => live ? 'NativeRole' : undefined,
-    claudeBridge: () => live ? { directory: bridge, cid: 'cid', grant: 'test-grant', activation: 'a' } : undefined,
+    // The live bridge reports the activation the registry admitted, as the real registry does.
+    claudeBridge: () => live ? { directory: bridge, cid: 'cid', grant: 'test-grant', activation } : undefined,
     leave: async () => { calls.leave++; live = false; },
   } as unknown as NativeParticipation;
   const sdk = transport({
@@ -128,7 +130,7 @@ function hostedFixture(root: string, options: { pluginStarts?: boolean } = {}) {
     },
   });
   const catalogue = { archived: async () => row(archivedId, root), rememberNativeOrigin: async () => {} };
-  return { registry, sdk, catalogue, calls, end, bridge };
+  return { registry, sdk, catalogue, calls, end, bridge, control };
 }
 
 it('activates an inactive session without any message and keeps it chat-ready across turns', async () => {
@@ -201,4 +203,85 @@ it('fails and releases the activation when the plugin never becomes chat-ready; 
     expect(running.calls.leave).toBe(1);
     await expect(hosted.start(archivedId, 'request-z')).rejects.toMatchObject({ code: 'capability_unavailable' });
   } finally { rmSync(second, { force: true, recursive: true }); }
+});
+
+it('a compatibility send to a ready hosted session never detaches the runtime from Fleet shutdown', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'fleet-claude-host-r1-'));
+  const fixture = hostedFixture(root);
+  const controller = new ClaudeSessionResume(join(root, 'state'), fixture.sdk, fixture.catalogue, async () => fixture.registry, { claimMs: 300 });
+  try {
+    await controller.start(archivedId, 'activate-r1');
+    await vi.waitFor(() => expect(controller.receipt(archivedId, 'activate-r1')).toMatchObject({ state: 'ready', roleId: 'NativeRole' }));
+    // An earlier App version sends text to the now-ready session; nothing claims it, so it settles on its own.
+    await controller.start(archivedId, 'legacy-r1', 'Compatibility message');
+    await vi.waitFor(() => expect(controller.receipt(archivedId, 'legacy-r1')).toMatchObject({ settled: true, roleId: 'NativeRole' }), { timeout: 5000 });
+    expect(fixture.calls).toMatchObject({ hosted: 1, stopped: 0, leave: 0 });
+    // Fleet shutdown still owns, stops and waits for the hosted runtime.
+    await controller.close();
+    expect(fixture.calls.leave).toBe(1);
+  } finally { await controller.close(); rmSync(root, { force: true, recursive: true }); }
+});
+
+it('disabling participation or withdrawing the registration stops a ready hosted runtime and releases it', async () => {
+  for (const change of ['revoke', 'withdraw'] as const) {
+    const root = mkdtempSync(join(tmpdir(), `fleet-claude-host-r2-${change}-`));
+    const fixture = hostedFixture(root);
+    const controller = new ClaudeSessionResume(join(root, 'state'), fixture.sdk, fixture.catalogue, async () => fixture.registry);
+    try {
+      await controller.start(archivedId, `activate-${change}`);
+      await vi.waitFor(() => expect(controller.receipt(archivedId, `activate-${change}`)).toMatchObject({ state: 'ready' }));
+      expect(fixture.calls.stopped).toBe(0);
+      if (change === 'revoke') fixture.control.grant = undefined; else fixture.control.generation = undefined;
+      // stop() is an idempotent abort; the ownership check and the final cleanup may both call it.
+      await vi.waitFor(() => expect(fixture.calls.stopped).toBeGreaterThanOrEqual(1), { timeout: 5000 });
+      await vi.waitFor(() => expect(controller.active()).toEqual([]), { timeout: 5000 });
+      expect(controller.receipt(archivedId, `activate-${change}`)).toMatchObject({ state: 'ready', settled: true });
+    } finally { await controller.close(); rmSync(root, { force: true, recursive: true }); }
+  }
+}, 30_000);
+
+it('a failure after the runtime was created stops it before reporting failed', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'fleet-claude-host-r2-guard-'));
+  const fixture = hostedFixture(root, { pluginStarts: false });
+  const controller = new ClaudeSessionResume(join(root, 'state'), fixture.sdk, fixture.catalogue, async () => fixture.registry, { readyMs: 5000 });
+  try {
+    await controller.start(archivedId, 'activate-guard');
+    await vi.waitFor(() => expect(fixture.calls.hosted).toBe(1));
+    fixture.control.grant = 'another-grant'; // authorization changed while waiting for readiness
+    await vi.waitFor(() => expect(controller.receipt(archivedId, 'activate-guard')).toMatchObject({ state: 'failed', settled: true }), { timeout: 5000 });
+    expect(fixture.calls.stopped).toBe(1);
+  } finally { await controller.close(); rmSync(root, { force: true, recursive: true }); }
+});
+
+it('a compatibility send to an already-ready ordinary session reports progress, not failure, until its claim', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'fleet-claude-ordinary-r3-'));
+  const bridge = join(root, 'bridge');
+  mkdirSync(bridge, { recursive: true });
+  writeFileSync(join(bridge, 'state.json'), JSON.stringify({ status: 'idle', at: Date.now(), correlations: {}, finished: [] }));
+  writeFileSync(join(bridge, 'alive.json'), JSON.stringify({ at: Date.now() }));
+  const host = vi.fn();
+  // An ordinary terminal session whose own plugin bridge is live: nothing is hosted by Fleet.
+  const registry = {
+    authorization: () => ({ grant: 'test-grant' }),
+    chatReadyClaudeRole: async () => 'TerminalRole',
+    claudeBridge: () => ({ directory: bridge, cid: 'cid', grant: 'test-grant', activation: 'p-' + 'e'.repeat(64) }),
+  } as unknown as NativeParticipation;
+  const controller = new ClaudeSessionResume(join(root, 'state'), transport({ host }),
+    { archived: async () => row(archivedId, root), rememberNativeOrigin: async () => {} }, async () => registry, { claimMs: 5000 });
+  const inputs = () => readdirSync(bridge).filter(file => file.startsWith('input-'));
+  try {
+    expect(await controller.start(archivedId, 'legacy-r3', 'Text for a terminal session')).toMatchObject({ state: 'starting', settled: false, roleId: 'TerminalRole' });
+    await vi.waitFor(() => expect(inputs()).toHaveLength(1));
+    // Queued, not yet claimed by the plugin: a status poll must not report a definite failure.
+    await new Promise(resolve => setTimeout(resolve, 300));
+    expect(controller.receipt(archivedId, 'legacy-r3')).toMatchObject({ state: 'starting', settled: false });
+    const path = join(bridge, inputs()[0]);
+    writeFileSync(path, JSON.stringify({ ...JSON.parse(readFileSync(path, 'utf8')), claimed: true }));
+    await vi.waitFor(() => expect(controller.receipt(archivedId, 'legacy-r3')).toEqual({
+      id: archivedId, requestId: 'legacy-r3', state: 'submitted', settled: true, roleId: 'TerminalRole' }));
+    // A replay reads the receipt and never queues the text again.
+    expect(await controller.start(archivedId, 'legacy-r3', 'Text for a terminal session')).toMatchObject({ state: 'submitted' });
+    expect(inputs()).toHaveLength(1);
+    expect(host).not.toHaveBeenCalled();
+  } finally { await controller.close(); rmSync(root, { force: true, recursive: true }); }
 });
