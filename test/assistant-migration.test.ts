@@ -207,6 +207,23 @@ describe('migrate-assistant', () => {
       expectMigrated(fleet, split);
     });
 
+  it('keeps the stored form of each address, changing only the name', async () => {
+    const { fleet, runtime, agent } = previousHost();
+    const { hooks } = daemon();
+    const U = P.toUpperCase(), OLD_U = `FleetCoordinator@${U}`;
+    writeJson(join(runtime, 'identity-pin.json'), { daemon: DAEMON, name: 'FleetCoordinator', cid: OLD_U });
+    writeJson(join(agent, '.ours-bridge', 'descriptor.json'), { role: 'FleetCoordinator', identity: 'FleetCoordinator', cid: OLD_U, address: OLD, principalCid: U });
+    renameSync(join(fleet, 'statuses', OLD), join(fleet, 'statuses', OLD_U));
+    writeJson(join(fleet, 'statuses', OLD_U, 'st_1.json'), { status_id: 'st_1', author: { identity_cid: OLD_U, role: 'FleetCoordinator' }, body: 'kept' });
+    writeJson(join(fleet, 'layout-bindings', 'b1.json'), { version: 1, digest: 'd', instance: { supervisor: 'sv', launch: 'l1', cid: OLD_U, session: 's', agent: 'FleetCoordinator' }, daemonInstanceId: DAEMON });
+    await migrateToAssistant(config, { write: true }, hooks);
+    expect(json(join(fleet, 'private-ours', binderKey(DAEMON, 'Assistant'), 'identity-pin.json')).cid).toBe(`Assistant@${U}`);
+    expect(json(join(fleet, 'agents', 'Assistant', '.ours-bridge', 'descriptor.json'))).toMatchObject({ cid: `Assistant@${U}`, address: NEW });
+    expect(readdirSync(join(fleet, 'statuses'))).toEqual([`Assistant@${U}`]);
+    expect(json(join(fleet, 'statuses', `Assistant@${U}`, 'st_1.json')).author).toEqual({ identity_cid: `Assistant@${U}`, role: 'Assistant' });
+    expect(json(join(fleet, 'layout-bindings', 'b1.json')).instance.cid).toBe(`Assistant@${U}`);
+  });
+
   it('finishes when the daemon renamed the identity but the journal did not record it', async () => {
     const { fleet, split } = previousHost();
     const { state, hooks } = daemon(['Assistant', 'Worker']); // the rename committed, then Fleet crashed

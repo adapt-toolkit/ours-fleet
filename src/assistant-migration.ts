@@ -47,6 +47,12 @@ type Step = typeof STEPS[number];
 export class AssistantMigrationError extends Error {
   constructor(readonly code: string, message: string) { super(`${code}: ${message}`); }
 }
+/**
+ * The Assistant address for a stored previous-coordinator address: only the name changes,
+ * so the principal CID keeps the exact form (case) the store held and strict comparisons
+ * elsewhere still match.
+ */
+const renamedAddress = (address: string): string => `${ASSISTANT_AGENT}${address.slice(address.lastIndexOf('@'))}`;
 const refuse = (code: string, message: string): never => { throw new AssistantMigrationError(code, message); };
 
 interface Journal {
@@ -264,17 +270,16 @@ function moveRuntime(journal: Journal): void {
   try { if (readJson<{ pid?: number }>(join(movedLock, 'owner.json')).pid === process.pid) rmSync(movedLock, { recursive: true, force: true }); }
   catch { /* no lease moved */ }
   const oldAddress = (cid: unknown) => typeof cid === 'string' && cid.toLowerCase() === `${PREVIOUS_AGENT}@${P}`.toLowerCase();
-  const newAddress = `${ASSISTANT_AGENT}@${P}`;
   rewriteJson(journal, join(to, 'instance.json'), v => v.role === PREVIOUS_AGENT ? (v.role = ASSISTANT_AGENT, true) : false);
   rewriteJson(journal, join(to, 'identity-pin.json'), v => {
     if (v.name !== PREVIOUS_AGENT) return false;
-    v.name = ASSISTANT_AGENT; if (oldAddress(v.cid)) v.cid = newAddress; return true;
+    v.name = ASSISTANT_AGENT; if (oldAddress(v.cid)) v.cid = renamedAddress(v.cid as string); return true;
   });
   rewriteJson(journal, join(to, 'state.json'), v => {
     if (v.name !== PREVIOUS_AGENT) return false;
-    v.name = ASSISTANT_AGENT; if (oldAddress(v.cid)) v.cid = newAddress;
+    v.name = ASSISTANT_AGENT; if (oldAddress(v.cid)) v.cid = renamedAddress(v.cid as string);
     for (const key of ['room', 'admissionIntent']) if (isMap(v[key]) && oldAddress((v[key] as Record<string, unknown>).agentCid))
-      (v[key] as Record<string, unknown>).agentCid = newAddress;
+      (v[key] as Record<string, unknown>).agentCid = renamedAddress((v[key] as Record<string, unknown>).agentCid as string);
     return true;
   });
 }
@@ -284,7 +289,7 @@ function moveAgentState(journal: Journal): void {
   const from = agentDir(PREVIOUS_AGENT), to = agentDir(ASSISTANT_AGENT);
   move(from, to);
   if (!existsSync(to)) return;
-  const oldAddress = `${PREVIOUS_AGENT}@${P}`.toLowerCase(), newAddress = `${ASSISTANT_AGENT}@${P}`;
+  const oldAddress = `${PREVIOUS_AGENT}@${P}`.toLowerCase();
   const isOld = (cid: unknown) => typeof cid === 'string' && cid.toLowerCase() === oldAddress;
   const identity = join(to, '.identity');
   const identityText = existsSync(identity) ? readFileSync(identity, 'utf8') : '';
@@ -295,18 +300,18 @@ function moveAgentState(journal: Journal): void {
   rewriteJson(journal, join(to, '.ours-bridge', 'descriptor.json'), v => {
     let changed = false;
     for (const key of ['role', 'identity']) if (v[key] === PREVIOUS_AGENT) { v[key] = ASSISTANT_AGENT; changed = true; }
-    for (const key of ['cid', 'address']) if (isOld(v[key])) { v[key] = newAddress; changed = true; }
+    for (const key of ['cid', 'address']) if (isOld(v[key])) { v[key] = renamedAddress(v[key] as string); changed = true; }
     return changed;
   });
   rewriteJson(journal, join(to, '.self-reminders.json'), v => {
     if (!isMap(v.owner) || v.owner.role !== PREVIOUS_AGENT) return false;
-    v.owner.role = ASSISTANT_AGENT; if (isOld(v.owner.cid)) v.owner.cid = newAddress; return true;
+    v.owner.role = ASSISTANT_AGENT; if (isOld(v.owner.cid)) v.owner.cid = renamedAddress(v.owner.cid as string); return true;
   });
   rewriteJson(journal, join(to, '.permission-bindings.json'), v => {
     let changed = false;
     for (const binding of Object.values(v)) if (isMap(binding)) {
       if (binding.role === PREVIOUS_AGENT) { binding.role = ASSISTANT_AGENT; changed = true; }
-      if (isOld(binding.identityCid)) { binding.identityCid = newAddress; changed = true; }
+      if (isOld(binding.identityCid)) { binding.identityCid = renamedAddress(binding.identityCid as string); changed = true; }
     }
     return changed;
   });
@@ -379,20 +384,19 @@ function claudeProjectRoots(): string[] {
 function moveFleetState(journal: Journal): void {
   const P = journal.principalCid!;
   const oldAddress = `${PREVIOUS_AGENT}@${P}`, newAddress = `${ASSISTANT_AGENT}@${P}`;
-  // Owner feed statuses: the directory is the author's address.
+  // Owner feed statuses: the directory is the author's address (its stored form is kept).
   const statuses = statusesDir();
-  const fromStatuses = existsSync(statuses) ? readdirSync(statuses).find(n => n.toLowerCase() === oldAddress.toLowerCase()) : undefined;
-  if (fromStatuses) {
-    const to = join(statuses, newAddress);
-    move(join(statuses, fromStatuses), to);
-  }
-  const toStatuses = join(statuses, newAddress);
-  if (existsSync(toStatuses)) for (const name of readdirSync(toStatuses).filter(n => n.endsWith('.json'))) {
+  const named = (address: string) => existsSync(statuses) ? readdirSync(statuses).find(n => n.toLowerCase() === address.toLowerCase()) : undefined;
+  const fromStatuses = named(oldAddress);
+  if (fromStatuses) move(join(statuses, fromStatuses), join(statuses, renamedAddress(fromStatuses)));
+  const movedStatuses = named(newAddress);
+  const toStatuses = join(statuses, movedStatuses ?? newAddress);
+  if (movedStatuses) for (const name of readdirSync(toStatuses).filter(n => n.endsWith('.json'))) {
     rewriteJson(journal, join(toStatuses, name), v => {
       if (!isMap(v.author)) return false;
       let changed = false;
       if (v.author.role === PREVIOUS_AGENT) { v.author.role = ASSISTANT_AGENT; changed = true; }
-      if (typeof v.author.identity_cid === 'string' && v.author.identity_cid.toLowerCase() === oldAddress.toLowerCase()) { v.author.identity_cid = newAddress; changed = true; }
+      if (typeof v.author.identity_cid === 'string' && v.author.identity_cid.toLowerCase() === oldAddress.toLowerCase()) { v.author.identity_cid = renamedAddress(v.author.identity_cid); changed = true; }
       if (v.author.display_name === PREVIOUS_AGENT) { v.author.display_name = ASSISTANT_AGENT; changed = true; }
       return changed;
     });
@@ -438,7 +442,7 @@ function moveFleetState(journal: Journal): void {
       if (!isMap(node)) return;
       if (typeof node.supervisor === 'string' && typeof node.launch === 'string' && node.agent === PREVIOUS_AGENT) {
         node.agent = ASSISTANT_AGENT; changed = true;
-        if (typeof node.cid === 'string' && node.cid.toLowerCase() === oldAddress.toLowerCase()) node.cid = newAddress;
+        if (typeof node.cid === 'string' && node.cid.toLowerCase() === oldAddress.toLowerCase()) node.cid = renamedAddress(node.cid);
       }
       for (const [key, child] of Object.entries(node)) if (key !== 'agent_templates' && key !== 'definitions') walk(child);
     };
