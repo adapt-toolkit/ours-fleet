@@ -285,3 +285,27 @@ it('a compatibility send to an already-ready ordinary session reports progress, 
     expect(host).not.toHaveBeenCalled();
   } finally { await controller.close(); rmSync(root, { force: true, recursive: true }); }
 });
+
+it('an unclaimed compatibility message does not hold a revoked or shut-down runtime until the claim timeout', async () => {
+  for (const change of ['revoke', 'shutdown'] as const) {
+    const root = mkdtempSync(join(tmpdir(), `fleet-claude-host-r2b-${change}-`));
+    const fixture = hostedFixture(root);
+    // The plugin never claims: without prompt cancellation this would wait the full 60 s claim window.
+    const controller = new ClaudeSessionResume(join(root, 'state'), fixture.sdk, fixture.catalogue, async () => fixture.registry, { claimMs: 60_000 });
+    try {
+      await controller.start(archivedId, `legacy-${change}`, 'Queued and never claimed');
+      await vi.waitFor(() => expect(readdirSync(fixture.bridge).filter(file => file.startsWith('input-'))).toHaveLength(1));
+      const started = Date.now();
+      if (change === 'revoke') {
+        fixture.control.grant = undefined;
+        await vi.waitFor(() => expect(fixture.calls.stopped).toBeGreaterThanOrEqual(1), { timeout: 5000 });
+        await vi.waitFor(() => expect(controller.active()).toEqual([]), { timeout: 5000 });
+      } else await controller.close();
+      expect(Date.now() - started).toBeLessThan(5000);
+      expect(fixture.calls.leave).toBe(1);
+      // Already queued, so the outcome is unknown; the request is never replayed.
+      expect(controller.receipt(archivedId, `legacy-${change}`)).toMatchObject({ state: 'delivery_unknown', settled: true });
+      expect(readdirSync(fixture.bridge).filter(file => file.startsWith('input-'))).toHaveLength(1);
+    } finally { await controller.close(); rmSync(root, { force: true, recursive: true }); }
+  }
+}, 30_000);

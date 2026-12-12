@@ -153,7 +153,7 @@ export class ClaudeSessionResume {
           owner: 'delivery', fleet: { pid: process.pid, ...processIncarnation(process.pid) } };
         atomicPrivateWrite(receiptPath, receipt);
         // Delivery is tracked per request; the runtime's own entry (keyed by its activation) is never replaced.
-        if (mode === 'send') this.track(`delivery:${id}:${requestId}`, this.deliverOnly(id, requestId, text!, registry, grant.grant).catch(() => {}));
+        if (mode === 'send') this.track(`delivery:${id}:${requestId}`, signal => this.deliverOnly(id, requestId, text!, registry, grant.grant, signal));
         return this.view(receipt);
       }
       const active = read<Active>(activePath);
@@ -192,8 +192,12 @@ export class ClaudeSessionResume {
   }
 
   /** Queue one compatibility message through the live bridge and settle on the plugin's claim. */
+  /**
+   * `live` is checked throughout the claim wait: a revoked grant, a withdrawn or replaced registration, or Fleet
+   * shutdown ends the wait at once. A message already queued then settles delivery_unknown and is never re-sent.
+   */
   private async deliver(id: string, text: string, requestId: string, registry: NativeParticipation, grant: string,
-    update: (patch: Partial<StoredReceipt>) => void) {
+    update: (patch: Partial<StoredReceipt>) => void, live: () => boolean) {
     const bridge = registry.claudeBridge(id);
     if (!bridge || bridge.grant !== grant) throw new FleetError('conflict', 'Claude participation changed before delivery');
     const guard = () => {
@@ -204,19 +208,22 @@ export class ClaudeSessionResume {
     await new NativeClaudeConversation(bridge.directory, id, guard).submit(text, clientId);
     const input = join(bridge.directory, 'input-' + hash(clientId) + '.json');
     const until = Date.now() + this.limits.claimMs;
-    while (Date.now() < until) {
+    while (Date.now() < until && live()) {
       if (read<{ claimed?: boolean }>(input)?.claimed) { update({ state: 'submitted', settled: true }); return; }
       await sleep(250);
     }
+    if (read<{ claimed?: boolean }>(input)?.claimed) { update({ state: 'submitted', settled: true }); return; }
     update({ state: 'delivery_unknown', settled: true,
       error: 'Claude did not confirm the message in time. It stays queued for this session and will not be sent twice.' });
   }
 
-  private async deliverOnly(id: string, requestId: string, text: string, registry: NativeParticipation, grant: string) {
+  private async deliverOnly(id: string, requestId: string, text: string, registry: NativeParticipation, grant: string, signal: AbortSignal) {
     const path = this.receiptPath(id, requestId);
     let current = read<StoredReceipt>(path)!;
     const update = (patch: Partial<StoredReceipt>) => { current = { ...current, ...patch }; atomicPrivateWrite(path, current); };
-    try { await this.deliver(id, text, requestId, registry, grant, update); }
+    const directory = registry.claudeBridge(id)?.directory;
+    const live = () => !signal.aborted && registry.authorization()?.grant === grant && registry.claudeBridge(id)?.directory === directory;
+    try { await this.deliver(id, text, requestId, registry, grant, update, live); }
     catch (error) {
       update({ state: current.phase === 'dispatching' ? 'delivery_unknown' : 'failed', settled: true,
         error: error instanceof FleetError ? error.message : 'Claude could not accept the message.' });
@@ -268,15 +275,15 @@ export class ClaudeSessionResume {
       }
       if (!roleId)
         throw new FleetError('capability_unavailable', 'The ours-fleet-native plugin did not start in the resumed Claude session. Update Ours and try again.');
-      if (text === undefined) update({ state: 'ready', phase: 'ready', roleId, settled: true });
-      else {
-        update({ phase: 'ready', roleId });
-        await this.deliver(id, text, owner.requestId, registry, grant, update);
-      }
       // The runtime is Fleet's only while this exact registration stands under this grant: participation disable,
       // withdrawal or a replaced activation stops it, as do Fleet shutdown and the Claude process exiting.
       const owned = () => registry.authorization()?.grant === grant && registry.runtimeGeneration('claude', id) === generation
         && read<Active>(activePath)?.activation === activation;
+      if (text === undefined) update({ state: 'ready', phase: 'ready', roleId, settled: true });
+      else {
+        update({ phase: 'ready', roleId });
+        await this.deliver(id, text, owner.requestId, registry, grant, update, () => !signal.aborted && owned());
+      }
       let outcome: { failed?: string } | undefined;
       while (!(outcome = await Promise.race([runtime.ended, sleep(1000).then(() => undefined)]))) {
         if (!owned()) runtime.stop();
