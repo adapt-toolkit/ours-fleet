@@ -1,4 +1,4 @@
-import { mkdtempSync, rmSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, expect, it, vi } from 'vitest';
@@ -20,7 +20,7 @@ function transport(overrides: Partial<NativeClaudeTransport> = {}): NativeClaude
     archive: async (offset, limit) => [row(activeId), row(archivedId), row(managedId), row(otherId)].slice(offset, offset + limit),
     session: async id => row(id),
     transcript: async () => [{ id: 'real-native-message', role: 'user', text: 'Previous transcript' }],
-    resume: async () => ({}), ...overrides,
+    host: async () => ({ ended: new Promise(() => {}), stop: () => {} }), ...overrides,
   };
 }
 
@@ -36,6 +36,8 @@ describe('Claude terminal catalogue', () => {
       expect.objectContaining({ id: bridgedId, input: 'bridge', roleId: 'native-role' }),
     ]);
     expect(result.sessions[0]).not.toHaveProperty('roleId');
+    // Activity comes only from a bridged session's own plugin report; an unhooked live process is unknown.
+    expect(result.sessions.map(session => session.activity)).toEqual(['unknown', 'unknown']);
     expect(archived).not.toHaveBeenCalled();
     expect(transcript).not.toHaveBeenCalled();
   });
@@ -78,47 +80,125 @@ describe('Claude terminal catalogue', () => {
   });
 });
 
-it('serializes archive resumes, fences the handoff, and replays the receipt without sending twice', async () => {
-  const root = mkdtempSync(join(tmpdir(), 'fleet-claude-resume-'));
-  let release!: () => void;
-  const gate = new Promise<void>(resolve => { release = resolve; });
-  let prepared = 0;
-  const original = vi.fn(async () => row(archivedId, root));
-  const leave = vi.fn(async () => {});
+it('returns the exact current row of one session, active first, never guessing another', async () => {
+  const catalogue = new ClaudeSessionCatalogue({ transport: transport(), managed: () => new Set([managedId]),
+    bridged: async () => [{ ...row(bridgedId), roleId: 'native-role', activity: 'running' }],
+    resumeEnabled: async () => true, resuming: () => [] });
+  await expect(catalogue.session(bridgedId)).resolves.toEqual({ session: expect.objectContaining({
+    id: bridgedId, state: 'active', input: 'bridge', roleId: 'native-role', activity: 'running' }) });
+  await expect(catalogue.session(activeId)).resolves.toEqual({ session: expect.objectContaining({ id: activeId, state: 'active', input: 'unavailable', activity: 'unknown' }) });
+  const inactive = await catalogue.session(archivedId);
+  expect(inactive.session).toMatchObject({ id: archivedId, state: 'inactive', input: 'resume' });
+  expect(inactive.session).not.toHaveProperty('activity');
+  await expect(catalogue.session(managedId)).rejects.toMatchObject({ code: 'resource_not_found' });
+  await expect(catalogue.session('not-a-uuid')).rejects.toMatchObject({ code: 'invalid_request' });
+});
+
+/** A registry double whose plugin bridge becomes live once the hosted runtime has started. */
+function hostedFixture(root: string, options: { pluginStarts?: boolean } = {}) {
+  const bridge = join(root, 'bridge');
+  mkdirSync(bridge, { recursive: true });
+  let live = false;
+  const calls = { leave: 0, start: 0, prepared: 0, hosted: 0, stopped: 0 };
+  let end!: (value: { failed?: string }) => void;
+  const ended = new Promise<{ failed?: string }>(resolve => { end = resolve; });
   const registry = {
     authorization: () => ({ grant: 'test-grant' }),
-    prepareClaudeResume: async (_id: string, inactive: () => Promise<boolean>) => { expect(await inactive()).toBe(true); prepared++; },
-    start: async () => true, setMetadata: () => {}, runtimeGeneration: () => 'activation-generation',
-    withVerifiedSession: async (_harness: string, _id: string, commit: (self: { generation: string }) => void) => commit({ generation: 'activation-generation' }),
-    leave,
+    prepareClaudeResume: async (_id: string, inactive: () => Promise<boolean>) => { expect(await inactive()).toBe(true); calls.prepared++; },
+    start: async (_harness: string, _id: string, _verify: unknown, activation: string) => { expect(activation).toMatch(/^[0-9a-f-]{36}$/); calls.start++; return true; },
+    setMetadata: () => {}, runtimeGeneration: () => 'activation-generation',
+    chatReadyClaudeRole: async () => live ? 'NativeRole' : undefined,
+    claudeBridge: () => live ? { directory: bridge, cid: 'cid', grant: 'test-grant', activation: 'a' } : undefined,
+    leave: async () => { calls.leave++; live = false; },
   } as unknown as NativeParticipation;
-  const sdk = transport();
-  const submit = vi.spyOn(sdk, 'resume').mockImplementation(async turn => {
-    expect(turn.id).toBe(archivedId);
-    expect(turn.cwd).toBe(root);
-    expect(turn.text).toBe('Exact initiating message');
-    await turn.beforeDispatch();
-    turn.submitted();
-    await gate;
-    return { blocked: 'Approval required in Claude Code' };
+  const sdk = transport({
+    live: async () => [],
+    host: async request => {
+      calls.hosted++;
+      expect(request.id).toBe(archivedId);
+      expect(request.cwd).toBe(root);
+      await request.started();
+      if (options.pluginStarts !== false) {
+        writeFileSync(join(bridge, 'state.json'), JSON.stringify({ status: 'idle', at: Date.now(), correlations: {}, finished: [] }));
+        writeFileSync(join(bridge, 'alive.json'), JSON.stringify({ at: Date.now() }));
+        live = true;
+      }
+      request.signal.addEventListener('abort', () => end({}));
+      return { ended, stop: () => { calls.stopped++; end({}); } };
+    },
   });
-  const controller = new ClaudeSessionResume(root, sdk, { archived: original, rememberNativeOrigin: async () => {} }, async () => registry);
+  const catalogue = { archived: async () => row(archivedId, root), rememberNativeOrigin: async () => {} };
+  return { registry, sdk, catalogue, calls, end, bridge };
+}
+
+it('activates an inactive session without any message and keeps it chat-ready across turns', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'fleet-claude-host-'));
+  const fixture = hostedFixture(root);
+  const controller = new ClaudeSessionResume(join(root, 'state'), fixture.sdk, fixture.catalogue, async () => fixture.registry);
   try {
-    const receipt = await controller.start(archivedId, 'request-a', 'Exact initiating message');
-    expect(receipt).toMatchObject({ state: 'starting', settled: false });
-    await expect(controller.start(archivedId, 'request-b', 'Do not send')).rejects.toMatchObject({
-      code: 'conflict', details: { reason: 'resume_in_progress' },
-    });
-    await expect(controller.start(archivedId, 'request-a', 'Changed text')).rejects.toMatchObject({ code: 'idempotency_conflict' });
-    await vi.waitFor(() => expect(controller.receipt(archivedId, 'request-a')).toMatchObject({ state: 'submitted', settled: false }));
-    release();
-    await vi.waitFor(() => expect(controller.receipt(archivedId, 'request-a')).toMatchObject({
-      state: 'submitted', settled: true, error: 'Approval required in Claude Code',
-    }));
-    await expect(controller.start(archivedId, 'request-a', 'Exact initiating message')).resolves.toMatchObject({ state: 'submitted', settled: true });
-    expect(submit).toHaveBeenCalledTimes(1);
-    expect(prepared).toBe(1);
-    expect(leave).toHaveBeenCalledTimes(1);
-    expect(controller.active()).toEqual([]);
-  } finally { release(); await controller.close(); rmSync(root, { force: true, recursive: true }); }
+    expect(await controller.start(archivedId, 'request-a')).toMatchObject({ state: 'starting', settled: false });
+    await vi.waitFor(() => expect(controller.receipt(archivedId, 'request-a')).toEqual({
+      id: archivedId, requestId: 'request-a', state: 'ready', settled: true, roleId: 'NativeRole' }));
+    // Ready is not the end of the runtime: nothing left, nothing stopped, the activation stays.
+    await new Promise(resolve => setTimeout(resolve, 300));
+    expect(fixture.calls).toMatchObject({ hosted: 1, leave: 0, stopped: 0, start: 1, prepared: 1 });
+    // A second activation (reload, another tab) reuses the live runtime and its exact role.
+    expect(await controller.start(archivedId, 'request-b')).toEqual({ id: archivedId, requestId: 'request-b', state: 'ready', settled: true, roleId: 'NativeRole' });
+    expect(fixture.calls.hosted).toBe(1);
+    // Replays read the stored receipt; a different request under the same id is refused.
+    expect(await controller.start(archivedId, 'request-a')).toMatchObject({ state: 'ready', roleId: 'NativeRole' });
+    await expect(controller.start(archivedId, 'request-a', 'now with text')).rejects.toMatchObject({ code: 'idempotency_conflict' });
+    // The Claude process exits: participation is released exactly once and the session is inactive again.
+    fixture.end({});
+    await vi.waitFor(() => expect(fixture.calls.leave).toBe(1));
+    await vi.waitFor(() => expect(controller.active()).toEqual([]));
+    expect(controller.receipt(archivedId, 'request-a')).toMatchObject({ state: 'ready', settled: true });
+  } finally { await controller.close(); rmSync(root, { force: true, recursive: true }); }
+});
+
+it('a compatibility send activates and queues one message through the plugin bridge without ending the runtime', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'fleet-claude-host-send-'));
+  const fixture = hostedFixture(root);
+  const controller = new ClaudeSessionResume(join(root, 'state'), fixture.sdk, fixture.catalogue, async () => fixture.registry);
+  // The plugin's bridge claims each queued input.
+  const claimer = setInterval(() => {
+    try {
+      for (const name of readdirSync(fixture.bridge).filter(file => file.startsWith('input-'))) {
+        const path = join(fixture.bridge, name), value = JSON.parse(readFileSync(path, 'utf8'));
+        if (!value.claimed) writeFileSync(path, JSON.stringify({ ...value, claimed: true }));
+      }
+    } catch { /* not yet */ }
+  }, 50);
+  try {
+    await controller.start(archivedId, 'legacy-1', 'Exact initiating message');
+    await vi.waitFor(() => expect(controller.receipt(archivedId, 'legacy-1')).toEqual({
+      id: archivedId, requestId: 'legacy-1', state: 'submitted', settled: true, roleId: 'NativeRole' }), { timeout: 5000 });
+    const queued = readdirSync(fixture.bridge).filter(file => file.startsWith('input-')).map(file => JSON.parse(readFileSync(join(fixture.bridge, file), 'utf8')));
+    expect(queued).toEqual([expect.objectContaining({ text: 'Exact initiating message', claimed: true, sequence: 1 })]);
+    expect(fixture.calls).toMatchObject({ leave: 0, stopped: 0 });
+  } finally { clearInterval(claimer); await controller.close(); rmSync(root, { force: true, recursive: true }); }
+});
+
+it('fails and releases the activation when the plugin never becomes chat-ready; close stops hosted runtimes', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'fleet-claude-host-noplugin-'));
+  const fixture = hostedFixture(root, { pluginStarts: false });
+  const controller = new ClaudeSessionResume(join(root, 'state'), fixture.sdk, fixture.catalogue, async () => fixture.registry, { readyMs: 400 });
+  try {
+    await controller.start(archivedId, 'request-x');
+    await vi.waitFor(() => expect(controller.receipt(archivedId, 'request-x')).toMatchObject({
+      state: 'failed', settled: true, error: expect.stringMatching(/plugin did not start/) }), { timeout: 5000 });
+    expect(controller.receipt(archivedId, 'request-x')).not.toHaveProperty('roleId');
+    expect(fixture.calls).toMatchObject({ stopped: 1, leave: 1 });
+  } finally { await controller.close(); rmSync(root, { force: true, recursive: true }); }
+
+  const second = mkdtempSync(join(tmpdir(), 'fleet-claude-host-close-'));
+  const running = hostedFixture(second);
+  const hosted = new ClaudeSessionResume(join(second, 'state'), running.sdk, running.catalogue, async () => running.registry);
+  try {
+    await hosted.start(archivedId, 'request-y');
+    await vi.waitFor(() => expect(hosted.receipt(archivedId, 'request-y')).toMatchObject({ state: 'ready' }));
+    await hosted.close();
+    expect(running.calls.leave).toBe(1);
+    await expect(hosted.start(archivedId, 'request-z')).rejects.toMatchObject({ code: 'capability_unavailable' });
+  } finally { rmSync(second, { force: true, recursive: true }); }
 });

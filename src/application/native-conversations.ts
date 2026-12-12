@@ -24,7 +24,8 @@ export class NativeConversations {
   async participation(){await this.initialize();return this.registry!;}
   list(){return (this.registry?.list()??[]).map(row=>{
     const locator=this.registry?.participant(row.name);
-    return {...row,inputAvailable:row.harness==='codex'||!!(locator&&this.registry?.claudeInputAvailable(locator.nativeId))};
+    return {...row,inputAvailable:row.harness==='codex'||!!(locator&&this.registry?.claudeInputAvailable(locator.nativeId)),
+      activity:row.harness==='claude'&&locator?this.registry!.claudeActivity(locator.nativeId):'unknown' as const};
   });}
   async session(id:string){
     const row=this.list().find(row=>row.name===id),grant=this.registry?.authorization();

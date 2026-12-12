@@ -106,13 +106,25 @@ async function desktop($) {
   } catch { return false; }
 }
 
+// The one headless runtime Fleet itself opened for this exact session from the App (an Agent SDK stream that stays
+// open between turns). Fleet marks it with the session's own UUID and a Fleet-issued activation; any other SDK, -p or
+// nested run, including one started from inside this session, is not admitted.
+async function fleetHosted($) {
+  try {
+    const marked = await $.env.get('OURS_FLEET_HOSTED_SESSION');
+    return !!marked && marked === await $.session.id() && !!(await $.env.get('OURS_NATIVE_ACTIVATION'))
+      && !(await $.env.get('CLAUDECODE')) && !(await $.env.get('CLAUDE_CODE_CHILD_SESSION'));
+  } catch { return false; }
+}
+
 export function register(on) {
   on('session.start', async ($, e, next) => {
     const started = await next(e);
     // The Claude desktop app drives a long-lived stream-json session that reports isInteractive false, yet accepts
-    // queued turns like the terminal REPL. Other non-interactive runs (-p, SDK) get no watcher. The watcher exits
+    // queued turns like the terminal REPL, and so does the runtime Fleet hosts for an App resume. Other
+    // non-interactive runs (-p, SDK) get no watcher. The watcher exits
     // with its Claude process, so the App sees the session as unreachable once the process is gone.
-    if (e.isInteractive || await desktop($)) {
+    if (e.isInteractive || await desktop($) || await fleetHosted($)) {
       void pulse($);
       void watch($).catch(error => failed($, `the Fleet watcher stopped (${error?.message ?? error})`));
     }

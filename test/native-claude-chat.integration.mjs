@@ -1,0 +1,289 @@
+// Run after npm run build. Real Claude Code CLI + the bundled Agent SDK + a fresh real Ours daemon + the
+// ours-fleet-native plugin installed at user scope the way the installer does it, with a loopback model.
+// The CLI runs from a native-installer layout (…/claude/versions/<version>, started as `claude`) or, with
+// CLAUDE_LAYOUT=npm, from the npm launcher (…/@anthropic-ai/claude-code/bin/claude.exe).
+//
+//  A. App resume of an inactive session: message-free activation -> ready with the verified roleId, no model request;
+//     two consecutive App messages through the normal role conversation; busy -> idle activity; an approval the App
+//     cannot answer is denied; the session stays chat-ready after each answer; process exit returns it to inactive;
+//     a new activation reuses the same persistent role.
+//  B. An ordinary (non-Fleet) desktop-style session: native-side input and two App messages in the same conversation.
+//  C. A registration written before activation proofs is adopted with its running process's proof.
+// Nothing outside its temporary directory is touched. CLAUDE_BIN selects the Claude binary (default: `claude` on PATH).
+import assert from 'node:assert/strict';
+import { execFile, execFileSync, spawn } from 'node:child_process';
+import { randomUUID } from 'node:crypto';
+import { once } from 'node:events';
+import { copyFileSync, existsSync, linkSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { createServer } from 'node:http';
+import { createServer as tcpServer } from 'node:net';
+import { tmpdir } from 'node:os';
+import { join, resolve } from 'node:path';
+import { setTimeout as sleep } from 'node:timers/promises';
+import { promisify } from 'node:util';
+
+const run = promisify(execFile);
+const log = (step, data = {}) => console.log(JSON.stringify({ at: new Date().toISOString(), step, ...data }));
+const listen = async server => { server.listen(0, '127.0.0.1'); await once(server, 'listening'); return server.address().port; };
+async function until(condition, message, timeout = 60_000) {
+  const end = Date.now() + timeout;
+  do { const value = await condition(); if (value) return value; await sleep(100); } while (Date.now() < end);
+  throw new Error(message);
+}
+
+const root = realpathSync(mkdtempSync(join(tmpdir(), 'ours-native-chat-')));
+const state = join(root, 'state'), daemonConfig = join(root, 'daemon.json'), profileFile = join(root, 'profile.json'), credentialPath = join(root, 'token');
+const claudeDir = join(root, '.claude'), work = join(root, 'work'), bin = join(root, 'bin');
+for (const dir of [claudeDir, work, bin, join(root, 'share', 'claude', 'versions')]) mkdirSync(dir, { recursive: true, mode: 0o700 });
+// Native installer layout: a versioned binary reached through a `claude` link on PATH.
+const realClaude = realpathSync(process.env.CLAUDE_BIN || execFileSync('sh', ['-c', 'command -v claude'], { encoding: 'utf8' }).trim());
+const version = execFileSync(realClaude, ['--version'], { encoding: 'utf8' }).trim().split(/\s+/)[0];
+const versioned = join(root, 'share', 'claude', 'versions', version);
+// CLAUDE_LAYOUT=npm runs the npm launcher (claude.exe reached through a `claude` link) instead.
+const layout = process.env.CLAUDE_LAYOUT === 'npm' ? 'npm' : 'native';
+if (layout === 'native') {
+  try { linkSync(realClaude, versioned); } catch { copyFileSync(realClaude, versioned); }
+  symlinkSync(versioned, join(bin, 'claude'));
+} else symlinkSync(realClaude, join(bin, 'claude'));
+
+// Loopback model: replies with a marker per request; a prompt containing WRITE_FIXTURE asks for a Write once.
+const model = { calls: [], hold: 0 };
+const deniedPath = join(work, 'must-not-be-written.txt');
+let writeIssued = false;
+const modelServer = createServer(async (req, res) => {
+  const chunks = []; for await (const chunk of req) chunks.push(chunk);
+  const raw = Buffer.concat(chunks).toString('utf8');
+  if (!req.url.split('?')[0].endsWith('/messages')) { res.writeHead(404).end(); return; }
+  const body = JSON.parse(raw);
+  if (!body.stream) {
+    res.writeHead(200, { 'content-type': 'application/json' });
+    res.end(JSON.stringify({ type: 'message', id: 'msg_aux', model: body.model, role: 'assistant', content: [{ type: 'text', text: 'ok' }],
+      stop_reason: 'end_turn', usage: { input_tokens: 1, output_tokens: 1 } }));
+    return;
+  }
+  const conversational = Array.isArray(body.tools) && body.tools.length > 0;
+  if (conversational) model.calls.push(raw);
+  if (conversational && model.hold) await sleep(model.hold);
+  const last = JSON.stringify(body.messages?.at(-1) ?? '');
+  const tool = conversational && last.includes('WRITE_FIXTURE') && !writeIssued && !last.includes('tool_result');
+  if (tool) writeIssued = true;
+  const block = tool ? { type: 'tool_use', id: 'toolu_fixture', name: 'Write', input: { file_path: deniedPath, content: 'no' } }
+    : { type: 'text', text: `FIXTURE_REPLY_${model.calls.length}` };
+  res.writeHead(200, { 'content-type': 'text/event-stream' });
+  const event = (name, data) => res.write(`event: ${name}\ndata: ${JSON.stringify(data)}\n\n`);
+  const message = { id: `msg_${model.calls.length}`, type: 'message', role: 'assistant', model: body.model, content: [], stop_reason: null, usage: { input_tokens: 10, output_tokens: 1 } };
+  event('message_start', { type: 'message_start', message });
+  event('content_block_start', { type: 'content_block_start', index: 0, content_block: tool ? { ...block, input: {} } : { type: 'text', text: '' } });
+  event('content_block_delta', { type: 'content_block_delta', index: 0, delta: tool ? { type: 'input_json_delta', partial_json: JSON.stringify(block.input) } : { type: 'text_delta', text: block.text } });
+  event('content_block_stop', { type: 'content_block_stop', index: 0 });
+  event('message_delta', { type: 'message_delta', delta: { stop_reason: tool ? 'tool_use' : 'end_turn', stop_sequence: null }, usage: { output_tokens: 1 } });
+  event('message_stop', { type: 'message_stop' });
+  res.end();
+});
+const modelUrl = `http://127.0.0.1:${await listen(modelServer)}`;
+
+// Real daemon behind a /daemon gateway, as the host profile expects.
+const portProbe = tcpServer(); const port = await listen(portProbe); portProbe.close();
+const endpoint = `http://127.0.0.1:${port}`, expectedInstanceId = randomUUID();
+mkdirSync(state, { mode: 0o700 });
+writeFileSync(daemonConfig, JSON.stringify({ stateDir: state, port, apiVisibility: 'owner' }), { mode: 0o600 });
+const daemon = spawn(process.execPath, [resolve('node_modules/@ours.network/daemon/dist/cli.js'), 'daemon', 'serve', '--managed'], {
+  env: { PATH: process.env.PATH, HOME: root, OURS_STATE_DIR: state, OURS_PORT: String(port), OURS_DAEMON_ID: expectedInstanceId,
+    OURS_API_VISIBILITY: 'owner', OURS_CONFIG: daemonConfig, OURS_BROKER_URL: 'ws://127.0.0.1:1' }, stdio: ['ignore', 'pipe', 'pipe'] });
+let daemonLog = '';
+for (const stream of [daemon.stdout, daemon.stderr]) stream.on('data', chunk => { daemonLog = (daemonLog + chunk).slice(-4000); });
+const gateway = createServer(async (req, res) => {
+  try {
+    const chunks = []; for await (const chunk of req) chunks.push(chunk);
+    const upstream = await fetch(endpoint + req.url.slice('/daemon'.length), { method: req.method, headers: req.headers, body: chunks.length ? Buffer.concat(chunks) : undefined });
+    res.writeHead(upstream.status, Object.fromEntries(upstream.headers)); res.end(Buffer.from(await upstream.arrayBuffer()));
+  } catch { res.writeHead(502).end(); }
+});
+const serverUrl = `http://127.0.0.1:${await listen(gateway)}`;
+
+// This process is Fleet's web runtime: same environment the service gives Fleet and its Claude children.
+const fleetEnv = { PATH: `${bin}:${process.env.PATH}`, HOME: root, OURS_FLEET_HOME: root, CLAUDE_CONFIG_DIR: claudeDir,
+  OURS_MCP_CONFIG: join(root, 'mcp', 'config.json'), OURS_CONFIG: profileFile, TMPDIR: root,
+  ANTHROPIC_API_KEY: 'fixture-unused', ANTHROPIC_BASE_URL: modelUrl, CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: '1',
+  DISABLE_AUTOUPDATER: '1', HTTP_PROXY: 'http://127.0.0.1:1', HTTPS_PROXY: 'http://127.0.0.1:1', NO_PROXY: 'localhost,127.0.0.1', LANG: 'C.UTF-8' };
+for (const key of Object.keys(process.env)) if (!['NODE_OPTIONS'].includes(key)) delete process.env[key];
+Object.assign(process.env, fleetEnv);
+const fleetCli = (...args) => run(process.execPath, [resolve('dist/cli.js'), ...args], { env: fleetEnv });
+
+const { NativeParticipation, nativeHostProfile } = await import('../dist/native-participation.js');
+const { NativeConversations } = await import('../dist/application/native-conversations.js');
+const { ClaudeSessionCatalogue } = await import('../dist/application/claude-session-catalogue.js');
+const { ClaudeSessionResume } = await import('../dist/application/claude-session-resume.js');
+const { InstalledNativeClaude } = await import('../dist/harness/native-claude-sdk.js');
+const { claudeNativeHooks } = await import('../dist/native-participation-cli.js');
+
+const sessions = [];
+let diagnostics = '';
+let resume;
+const conversations = new NativeConversations();
+try {
+  await until(async () => {
+    assert.equal(daemon.exitCode, null, daemonLog);
+    try { return (await fetch(endpoint + '/selection', { signal: AbortSignal.timeout(200) })).ok; } catch { return false; }
+  }, 'Ours daemon did not start', 20_000);
+  copyFileSync(join(state, 'daemon-token'), credentialPath);
+  writeFileSync(profileFile, JSON.stringify({ serverUrl, endpoint: serverUrl + '/daemon', expectedInstanceId, credentialPath }), { mode: 0o600 });
+  await fleetCli('participation', 'enable', '--authorize-registration-and-wake');
+
+  // Claude profile as the installer leaves it: participation hooks plus the user-scope ours-fleet-native plugin.
+  writeFileSync(join(root, '.claude.json'), JSON.stringify({ hasCompletedOnboarding: true, customApiKeyResponses: { approved: ['fixture-unused'] },
+    projects: { [work]: { hasTrustDialogAccepted: true, hasCompletedProjectOnboarding: true } } }));
+  const hooks = claudeNativeHooks(process.execPath, resolve('dist/cli.js'));
+  writeFileSync(join(claudeDir, 'settings.json'), JSON.stringify({ ...hooks, permissions: { defaultMode: 'default' } }));
+  const installed = await run(join(bin, 'claude'), ['plugin', 'install', 'ours-fleet-native', '--marketplace', resolve('contrib'), '--scope', 'user', '--json'],
+    { env: fleetEnv, cwd: root }).catch(error => error);
+  log('plugin-install', { code: installed.code ?? 0, stdout: String(installed.stdout ?? '').slice(0, 400), stderr: String(installed.stderr ?? '').slice(0, 400) });
+  const settings = JSON.parse(readFileSync(join(claudeDir, 'settings.json'), 'utf8'));
+  writeFileSync(join(claudeDir, 'settings.json'), JSON.stringify({ ...settings, hooks: hooks.hooks, permissions: { defaultMode: 'default' } }));
+  assert.ok(Object.keys(settings.enabledPlugins ?? {}).some(name => name.startsWith('ours-fleet-native@')), 'plugin enabled at user scope');
+
+  // A saved native session with its original context.
+  const archivedId = randomUUID(), firstUser = randomUUID();
+  const project = join(claudeDir, 'projects', work.replace(/[^\w-]/g, '-'));
+  mkdirSync(project, { recursive: true });
+  writeFileSync(join(project, archivedId + '.jsonl'), [
+    { type: 'user', uuid: firstUser, sessionId: archivedId, cwd: work, parentUuid: null, isSidechain: false, userType: 'external',
+      timestamp: '2026-12-11T00:00:00Z', message: { role: 'user', content: 'ORIGINAL_CONTEXT_' + archivedId } },
+    { type: 'assistant', uuid: randomUUID(), sessionId: archivedId, cwd: work, parentUuid: firstUser, isSidechain: false, userType: 'external',
+      timestamp: '2026-12-11T00:00:01Z', message: { id: 'msg_original', type: 'message', role: 'assistant', model: 'claude-sonnet-4-6',
+        content: [{ type: 'text', text: 'ORIGINAL_REPLY' }], stop_reason: 'end_turn', stop_sequence: null, usage: { input_tokens: 1, output_tokens: 1 } } },
+  ].map(row => JSON.stringify(row)).join('\n') + '\n');
+
+  // Fleet's catalogue/resume wiring, as in the web runtime.
+  await conversations.initialize();
+  const registry = await conversations.participation();
+  const transport = new InstalledNativeClaude();
+  const catalogue = new ClaudeSessionCatalogue({ transport, managed: () => new Set(), resuming: () => resume.active(),
+    resumeEnabled: async () => !!registry.authorization(), originDirectory: join(root, 'origins'),
+    bridged: async () => (await Promise.all(registry.list().filter(row => row.harness === 'claude').map(async row => {
+      const roleId = await registry.chatReadyClaudeRole(row.nativeId);
+      return roleId === row.name ? { id: row.nativeId, roleId, title: row.title, cwd: row.cwd, timestamp: row.lastSeen, activity: registry.claudeActivity(row.nativeId) } : undefined;
+    }))).flatMap(row => row ?? []) });
+  resume = new ClaudeSessionResume(join(root, 'resumes'), transport, catalogue, async () => registry);
+
+  async function appTurn(roleId, text, expectBusy = true) {
+    const conversation = await conversations.session(roleId);
+    assert(conversation, `Fleet has no conversation for role ${roleId}`);
+    const cid = (await registry.verifiedSession('claude', registry.participant(roleId).nativeId)).cid;
+    const before = model.calls.length;
+    model.hold = expectBusy ? 2500 : 0;
+    const receipt = await conversation.submitPromptV2({ commandId: randomUUID(), text, actorBrowserSession: 'fixture-browser', source: 'owner_admin_console', expectedIdentityCid: cid });
+    const nativeId = registry.participant(roleId).nativeId;
+    if (expectBusy) await until(() => registry.claudeActivity(nativeId) === 'running', `activity did not become running for "${text}"`, 30_000);
+    await until(() => model.calls.slice(before).some(raw => raw.includes(text)), `App input "${text}" did not reach the model`);
+    await until(async () => {
+      const events = (await conversation.conversationPage({ limit: 1000 })).events;
+      return events.some(e => e.kind === 'turn.completed' && e.promptId === receipt.promptId);
+    }, `Fleet did not project completion of "${text}"`);
+    await until(() => registry.claudeActivity(nativeId) === 'idle', `activity did not return to idle after "${text}"`, 30_000);
+    model.hold = 0;
+    return receipt;
+  }
+
+  // ---- A. Message-free activation of the inactive session.
+  const inactiveRow = (await catalogue.session(archivedId)).session;
+  assert.equal(inactiveRow.state, 'inactive'); assert.equal(inactiveRow.input, 'resume'); assert.equal(inactiveRow.activity, undefined);
+  const callsBefore = model.calls.length;
+  const started = await resume.start(archivedId, 'activate-1');
+  assert.deepEqual(started, { id: archivedId, requestId: 'activate-1', state: 'starting', settled: false });
+  const ready = await until(() => { const r = resume.receipt(archivedId, 'activate-1'); assert.notEqual(r.state, 'failed', JSON.stringify(r)); return r.state === 'ready' && r; },
+    'message-free activation did not become ready', 90_000);
+  const roleId = ready.roleId;
+  assert.ok(roleId, 'ready carries the verified roleId');
+  assert.equal(model.calls.length, callsBefore, 'activation sent no model turn');
+  const activeRow = (await catalogue.session(archivedId)).session;
+  assert.deepEqual({ state: activeRow.state, input: activeRow.input, roleId: activeRow.roleId, activity: activeRow.activity },
+    { state: 'active', input: 'bridge', roleId, activity: 'idle' });
+  const roleRow = registry.list().find(row => row.name === roleId);
+  assert.equal(roleRow.nativeId, archivedId, 'role row carries the exact native session id');
+  log('A.ready', { roleId, row: activeRow });
+
+  await appTurn(roleId, 'APP_FIRST_MESSAGE');
+  assert.ok(model.calls.at(-1).includes('ORIGINAL_CONTEXT_' + archivedId), 'resumed turn carries the original context');
+  assert.equal((await catalogue.session(archivedId)).session.input, 'bridge', 'still chat-ready after the first answer');
+  log('A.first-turn', { activity: registry.claudeActivity(archivedId) });
+  await appTurn(roleId, 'APP_SECOND_MESSAGE');
+  assert.equal((await catalogue.session(archivedId)).session.roleId, roleId, 'same role after the second answer');
+  await appTurn(roleId, 'APP_WRITE_FIXTURE please', false);
+  assert.equal(existsSync(deniedPath), false, 'an approval the App cannot answer was denied');
+  const transcript = readFileSync(join(project, archivedId + '.jsonl'), 'utf8');
+  for (const text of ['APP_FIRST_MESSAGE', 'APP_SECOND_MESSAGE']) assert.equal(transcript.split(text).length - 1 >= 1, true, `${text} in the exact session transcript`);
+  assert.equal(execFileSync('sh', ['-c', `ls ${JSON.stringify(project)} | wc -l`], { encoding: 'utf8' }).trim(), '1', 'no forked session file');
+  log('A.two-turns', { calls: model.calls.length, transcriptLines: transcript.trim().split('\n').length });
+
+  // Exit: stopping Fleet's runtime returns the exact session to inactive/resume.
+  await resume.close();
+  await until(async () => (await catalogue.session(archivedId)).session.state === 'inactive', 'session did not return to inactive after exit', 30_000);
+  assert.equal(registry.claudeActivity(archivedId), 'unknown');
+  assert.equal((await catalogue.session(archivedId)).session.input, 'resume');
+  log('A.exit', { row: (await catalogue.session(archivedId)).session });
+  resume = new ClaudeSessionResume(join(root, 'resumes'), transport, catalogue, async () => registry);
+  await resume.start(archivedId, 'activate-2');
+  const again = await until(() => { const r = resume.receipt(archivedId, 'activate-2'); assert.notEqual(r.state, 'failed', JSON.stringify(r)); return r.state === 'ready' && r; }, 'reactivation not ready', 90_000);
+  assert.equal(again.roleId, roleId, 'the persistent identity and role survive a later activation');
+  await appTurn(roleId, 'APP_AFTER_REACTIVATION');
+  log('A.reactivated', { roleId });
+  await resume.close();
+
+  // ---- B. An ordinary desktop-style session (not Fleet-hosted) from the same native-installer layout.
+  function desktopSession(extra = []) {
+    const proc = spawn(join(bin, 'claude'), ['-p', '--input-format', 'stream-json', '--output-format', 'stream-json', '--replay-user-messages', '--verbose',
+      '--model', 'claude-sonnet-4-6', ...extra], { env: { ...fleetEnv, CLAUDE_CODE_ENTRYPOINT: 'claude-desktop' }, cwd: work, stdio: ['pipe', 'pipe', 'pipe'] });
+    for (const stream of [proc.stdout, proc.stderr]) stream.on('data', chunk => { diagnostics = (diagnostics + chunk).slice(-24000); });
+    proc.say = text => proc.stdin.write(JSON.stringify({ type: 'user', message: { role: 'user', content: [{ type: 'text', text }] } }) + '\n');
+    sessions.push(proc);
+    return proc;
+  }
+  const known = new Set(registry.list().map(row => row.name));
+  const desktop = desktopSession();
+  desktop.say('NATIVE_SIDE_FIRST');
+  const joined = await until(() => registry.list().find(row => row.harness === 'claude' && !known.has(row.name)), 'the ordinary session did not join', 90_000);
+  await until(() => registry.claudeInputAvailable(joined.nativeId), 'the ordinary session plugin bridge is not live', 60_000);
+  await until(() => registry.claudeActivity(joined.nativeId) === 'idle', 'ordinary session did not settle idle', 60_000);
+  assert.ok(registry.claudeBridge(joined.nativeId).activation.startsWith('p-'), 'ordinary session admitted with its process proof');
+  log('B.joined', { nativeId: joined.nativeId, activation: 'p-…' });
+  await appTurn(joined.name, 'APP_TO_ORDINARY_ONE');
+  await appTurn(joined.name, 'APP_TO_ORDINARY_TWO');
+  desktop.say('NATIVE_SIDE_SECOND');
+  await until(() => model.calls.some(raw => raw.includes('NATIVE_SIDE_SECOND')), 'native-side input after App turns did not run');
+  const row = (await catalogue.session(joined.nativeId)).session;
+  assert.deepEqual({ state: row.state, input: row.input, roleId: row.roleId }, { state: 'active', input: 'bridge', roleId: joined.name });
+  log('B.two-app-turns-and-native', { row });
+
+  // ---- C. The same open session as an earlier Fleet registered it (no activation), adopted with its process proof.
+  const before = registry.claudeBridge(joined.nativeId);
+  const sessionFile = execFileSync('grep', ['-rl', '--include=session-*.json', `"nativeId":"${joined.nativeId}"`, join(root, '.ours-fleet', 'native-participation')], { encoding: 'utf8' }).trim();
+  const legacy = JSON.parse(readFileSync(sessionFile, 'utf8')); delete legacy.activation;
+  writeFileSync(sessionFile, JSON.stringify(legacy));
+  assert.equal(registry.list().some(r => r.nativeId === joined.nativeId), false, 'a legacy registration is outside live participation');
+  assert.deepEqual(registry.legacyClaudeSessions(), [joined.nativeId]);
+  let roster = [];
+  try { roster = await transport.live(); } catch (error) { log('C.roster-unavailable', { error: error.message }); }
+  const rosterPid = roster.find(r => r.id === joined.nativeId)?.pid;
+  log('C.roster', { listed: roster.map(r => ({ id: r.id === joined.nativeId ? 'this-session' : 'other', pid: !!r.pid })) });
+  const pid = rosterPid ?? desktop.pid;
+  assert.equal(await registry.adoptLegacyClaude(joined.nativeId, pid), true, 'adopted with the running process proof');
+  assert.equal(registry.claudeBridge(joined.nativeId).activation, before.activation, 'the adopted proof equals the one its own hooks derive');
+  await appTurn(joined.name, 'APP_AFTER_ADOPTION');
+  log('C.adopted', { pidSource: rosterPid ? 'claude agents --json' : 'spawned process (not listed by this CLI roster)' });
+
+  desktop.stdin.end(); desktop.kill('SIGTERM'); await once(desktop, 'exit');
+  await until(async () => !registry.list().some(r => r.nativeId === joined.nativeId) || registry.claudeActivity(joined.nativeId) === 'unknown', 'ended session still reports activity', 120_000);
+  log('B.exit', { activity: registry.claudeActivity(joined.nativeId) });
+  console.log(`native Claude chat integration (${layout} layout, Claude ${version}): PASS`);
+} catch (error) {
+  console.error(diagnostics.slice(-6000));
+  console.error(daemonLog.slice(-2000));
+  throw error;
+} finally {
+  conversations.close();
+  await resume?.close().catch(() => {});
+  for (const proc of [...sessions, daemon]) if (proc.exitCode === null && proc.signalCode === null) proc.kill('SIGKILL');
+  gateway.closeAllConnections(); gateway.close(); modelServer.closeAllConnections(); modelServer.close();
+  if (!process.env.KEEP_FIXTURE) rmSync(root, { recursive: true, force: true, maxRetries: 3 });
+}

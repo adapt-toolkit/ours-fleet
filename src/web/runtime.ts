@@ -149,14 +149,10 @@ export async function startWebConsole(options: StartWebOptions): Promise<Running
     bridged: async () => {
       if (!existsSync(nativeParticipationRoot())) return [];
       const participation = await native.participation();
-      const candidates = participation.claudeParticipants().filter(row => participation.claudeInputAvailable(row.nativeId));
-      const verified = await Promise.all(candidates.map(async row => {
-        try {
-          const current = await participation.verifiedSession('claude', row.nativeId);
-          if (current.cid === row.cid && current.name === row.name)
-            return { id: row.nativeId, roleId: row.name, title: row.title, cwd: row.cwd, timestamp: row.lastSeen };
-        } catch { /* No command surface for a stale or rebound participant. */ }
-        return undefined;
+      const verified = await Promise.all(participation.list().filter(row => row.harness === 'claude').map(async row => {
+        const roleId = await participation.chatReadyClaudeRole(row.nativeId);
+        return roleId === row.name ? { id: row.nativeId, roleId, title: row.title, cwd: row.cwd, timestamp: row.lastSeen,
+          activity: participation.claudeActivity(row.nativeId) } : undefined;
       }));
       return verified.flatMap(row => row ?? []);
     },
@@ -370,13 +366,27 @@ export async function startWebConsole(options: StartWebOptions): Promise<Running
   // Lease expiry is a state change even when a crashed discovery process writes no file.
   let nativeMembership = '';
   let checkingNative = false;
+  let nextLegacyAdoption = 0;
   const nativeExpiry = setInterval(async () => {
     if (checkingNative || !existsSync(nativeParticipationRoot())) return;
     checkingNative = true;
     try {
-      const rows = new NativeParticipation(await nativeHostProfile()).list();
+      const registry = new NativeParticipation(await nativeHostProfile());
+      // Sessions that joined before activation proofs: adopt each with the process Claude's own roster names for it.
+      const legacy = registry.legacyClaudeSessions();
+      if (legacy.length > 0 && Date.now() >= nextLegacyAdoption) {
+        nextLegacyAdoption = Date.now() + 30_000;
+        const roster = await nativeClaudeTransport.live().catch(() => []);
+        for (const id of legacy) {
+          const pid = roster.find(row => row.id === id)?.pid;
+          if (pid) await registry.adoptLegacyClaude(id, pid).catch(() => false);
+        }
+      }
+      const rows = registry.list();
       native.retireDisconnected(new Map(rows.map(row => [row.name, row.generation])));
-      const membership = JSON.stringify(rows.map(row => [row.name, row.cid, row.generation]).sort());
+      // Activity is part of the signature, so a native turn starting or finishing reaches live role views.
+      const membership = JSON.stringify(rows.map(row => [row.name, row.cid, row.generation,
+        row.harness === 'claude' ? registry.claudeActivity(row.nativeId) : 'unknown']).sort());
       if (membership !== nativeMembership) { nativeMembership = membership; events.publish('role.changed', {}); }
     } catch { /* Reads report the error; do not turn an unavailable grant into an empty snapshot. */ }
     finally { checkingNative = false; }
