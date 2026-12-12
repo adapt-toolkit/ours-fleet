@@ -224,6 +224,42 @@ describe('migrate-assistant', () => {
     expect(json(join(fleet, 'layout-bindings', 'b1.json')).instance.cid).toBe(`Assistant@${U}`);
   });
 
+  it('an interruption after publishing the Assistant member record, before retiring the old one, is finished by running it again', async () => {
+    const { fleet, split, agent } = previousHost();
+    const { state, hooks } = daemon();
+    const members = join(fleet, 'supervisor', 'members');
+    await expect(migrateToAssistant(config, { write: true }, {
+      ...hooks, midStep: point => { if (point === 'member-published') throw new Error('crash'); },
+    })).rejects.toThrow('crash');
+    // The exact window: both records exist, the journal is unfinished, admission is closed.
+    expect(readdirSync(members).sort()).toEqual(['permanent-Assistant.json', 'permanent-FleetCoordinator.json']);
+    expect(existsSync(join(fleet, 'assistant-migration.json'))).toBe(true);
+    expect(() => assertFleetAdmission('test')).toThrow(/FLEET_MAINTENANCE_FENCED/);
+    const done = await migrateToAssistant(config, { write: true }, hooks);
+    expect(done.state).toBe('migrated');
+    expect(state.renames).toBe(1);
+    expect(readdirSync(members)).toEqual(['permanent-Assistant.json']);
+    expect(json(join(members, 'permanent-Assistant.json'))).toEqual({ version: 1, key: 'permanent-Assistant', name: 'Assistant', kind: 'permanent', dir: join(fleet, 'agents', 'Assistant'), desired: 'running', incarnation: '0123456789abcdef0123456789abcdef0123' });
+    expectMigrated(fleet, split);
+    expect(agent).toBe(join(fleet, 'agents', 'FleetCoordinator'));
+    expect(() => assertFleetAdmission('test')).not.toThrow();
+  });
+
+  it('a resumed run still refuses an Assistant member record that is not its own', async () => {
+    const { fleet } = previousHost();
+    const { hooks } = daemon();
+    const members = join(fleet, 'supervisor', 'members');
+    await expect(migrateToAssistant(config, { write: true }, {
+      ...hooks, midStep: point => { if (point === 'member-published') throw new Error('crash'); },
+    })).rejects.toThrow('crash');
+    const other = { ...json(join(members, 'permanent-Assistant.json')), incarnation: 'ffffffffffffffffffffffffffffffffffff', desired: 'stopped' };
+    writeJson(join(members, 'permanent-Assistant.json'), other);
+    await expect(migrateToAssistant(config, { write: true }, hooks)).rejects.toThrow(/ASSISTANT_COLLISION: .*permanent-Assistant\.json already exists and is not this migration's record/);
+    expect(json(join(members, 'permanent-Assistant.json'))).toEqual(other);
+    expect(existsSync(join(members, 'permanent-FleetCoordinator.json'))).toBe(true);
+    expect(existsSync(join(fleet, 'assistant-migration.json'))).toBe(true);
+  });
+
   it('finishes when the daemon renamed the identity but the journal did not record it', async () => {
     const { fleet, split } = previousHost();
     const { state, hooks } = daemon(['Assistant', 'Worker']); // the rename committed, then Fleet crashed

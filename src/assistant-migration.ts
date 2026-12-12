@@ -83,6 +83,8 @@ export interface AssistantMigrationHooks {
   client?: () => Promise<StableRenameClient>;
   /** Test seam: called after each committed step (crash injection). */
   afterStep?: (step: Step) => void;
+  /** Test seam: called inside a step between two of its writes (crash injection). */
+  midStep?: (point: 'member-published') => void;
   lockTimeoutMs?: number;
 }
 
@@ -381,7 +383,7 @@ function claudeProjectRoots(): string[] {
   return [...roots].filter(root => existsSync(root));
 }
 
-function moveFleetState(journal: Journal): void {
+function moveFleetState(journal: Journal, hooks: AssistantMigrationHooks): void {
   const P = journal.principalCid!;
   const oldAddress = `${PREVIOUS_AGENT}@${P}`, newAddress = `${ASSISTANT_AGENT}@${P}`;
   // Owner feed statuses: the directory is the author's address (its stored form is kept).
@@ -408,8 +410,17 @@ function moveFleetState(journal: Journal): void {
   if (existsSync(fromMember)) {
     backup(journal, fromMember, stateRoot());
     const member = readJson<Record<string, unknown>>(fromMember);
-    if (existsSync(toMember)) refuse('ASSISTANT_COLLISION', `${toMember} already exists`);
-    atomicPrivateWrite(toMember, { ...member, key: memberKey(ASSISTANT_AGENT, 'permanent'), name: ASSISTANT_AGENT, dir: agentDir(ASSISTANT_AGENT), pid: undefined });
+    // The record exactly as it is written (JSON drops the undefined pid).
+    const expected = JSON.parse(JSON.stringify({ ...member, key: memberKey(ASSISTANT_AGENT, 'permanent'), name: ASSISTANT_AGENT, dir: agentDir(ASSISTANT_AGENT), pid: undefined })) as Record<string, unknown>;
+    if (existsSync(toMember)) {
+      // A run interrupted after publishing the new record and before removing the old one left
+      // exactly this record: finish by retiring the old one. Anything else is a real collision.
+      const existing = (() => { try { return canonicalJson(readJson<unknown>(toMember)); } catch { return undefined; } })();
+      if (existing !== canonicalJson(expected)) refuse('ASSISTANT_COLLISION', `${toMember} already exists and is not this migration's record; nothing there was changed`);
+    } else {
+      atomicPrivateWrite(toMember, expected);
+      hooks.midStep?.('member-published');
+    }
     rmSync(fromMember);
   }
   // Terminal-session coordinator, per daemon profile.
@@ -549,7 +560,7 @@ export async function migrateToAssistant(configuration: string, options: { write
       identity: () => renameIdentity(active, hooks, root),
       runtime: () => moveRuntime(active),
       'agent-state': () => moveAgentState(active),
-      'fleet-state': () => moveFleetState(active),
+      'fleet-state': () => moveFleetState(active, hooks),
       configuration: () => migrateConfiguration(active, configPath, root),
     };
     for (const step of STEPS) {
