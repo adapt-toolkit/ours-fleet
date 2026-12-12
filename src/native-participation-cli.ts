@@ -243,6 +243,10 @@ export function registerNativeParticipationCommands(program: Command): void {
       if (managedHookSession(registry, session)) return;
       const activation = await claudeNativeActivation();
       if(event!=='SessionEnd')registry.setMetadata('claude',session,{title,cwd},activation);
+      if (event === 'UserPromptSubmit') {
+        const notice = await registry.identityNotice(session, activation).catch(() => undefined);
+        if (notice) console.log(JSON.stringify({ hookSpecificOutput: { hookEventName: 'UserPromptSubmit', additionalContext: notice } }));
+      }
       if (event === 'SessionEnd') await registry.leave('claude', session, false, undefined, activation);
       else if (event === 'SessionStart' || event === 'Stop') await watch(registry, 'claude', session);
     });
