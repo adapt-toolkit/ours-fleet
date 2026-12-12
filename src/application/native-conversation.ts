@@ -34,6 +34,8 @@ export class NativeConversation implements RoleSessionControl {
   private lastAt='';
   private commands=new Map<string,Command>();
   private completed=new Set<string>();
+  /** Prompts whose exact native input was observed (journaled once as prompt.started, replayed from the ledger). */
+  private started=new Set<string>();
   private nativeState:NativeTranscript={status:'idle',messages:[],queued:[]};
   private listeners=new Set<(state:ConversationObservationState)=>void>();
   private revision=0;
@@ -48,7 +50,7 @@ export class NativeConversation implements RoleSessionControl {
     this.store=new ConversationEventStore(join(options.directory,'.conversation'),{roleId:options.id});
     for(let after: string|undefined;;){
       const page=this.store.page({after,limit:1000});
-      for(const event of page.events){if(event.at>this.lastAt)this.lastAt=event.at;if(event.messageId?.startsWith('native:')){this.seen.set(event.messageId,JSON.stringify(event.payload));this.times.set(event.messageId,event.at);}if(event.kind==='turn.completed'&&event.promptId)this.completed.add(event.promptId);}
+      for(const event of page.events){if(event.at>this.lastAt)this.lastAt=event.at;if(event.messageId?.startsWith('native:')){this.seen.set(event.messageId,JSON.stringify(event.payload));this.times.set(event.messageId,event.at);}if(event.kind==='prompt.started'&&event.promptId)this.started.add(event.promptId);if(event.kind==='turn.completed'&&event.promptId)this.completed.add(event.promptId);}
       if(!page.hasMore)break;after=page.nextCursor;
     }
     for(const file of readdirSync(options.directory).filter(n=>/^command-[a-f0-9]+\.json$/.test(n))){
@@ -59,11 +61,13 @@ export class NativeConversation implements RoleSessionControl {
   private commandPath(id:string){return join(this.options.directory,`command-${createHash('sha256').update(id).digest('hex')}.json`);}
   private assertConnected(){if(this.disposed||!this.options.connected())throw new FleetError('role_not_found','Native participant is disconnected');}
   private state():ConversationObservationState{
-    const pending=[...this.commands.values()].filter(c=>!this.completed.has(c.receipt.promptId));
-    const active=pending.filter(c=>this.nativeState.messages.some(m=>m.clientId===c.clientId));
+    // Waiting: admitted but its native input not seen yet. Active: the native session accepted it and is answering.
+    const open=[...this.commands.values()].filter(c=>!this.completed.has(c.receipt.promptId));
+    const active=open.filter(c=>this.started.has(c.receipt.promptId));
+    const pending=open.filter(c=>!this.started.has(c.receipt.promptId)).sort((a,b)=>a.receipt.acceptedAt.localeCompare(b.receipt.acceptedAt));
     return {sessionGeneration:this.generation,stateRevision:this.revision,ledgerBarrier:Number(this.store.lastCursor()??0),
       alive:!this.disposed&&this.options.connected(),readiness:!this.options.connected()?'offline':this.nativeState.status==='unavailable'?'failed':this.nativeState.status==='waiting'?'awaiting_permission':this.nativeState.status==='busy'?'running':'idle',
-      queueDepth:pending.length-active.length,pendingPermissionIds:[],pendingPermissions:[],commands:[],historyDegraded:this.store.degraded,
+      queueDepth:pending.length,pendingPermissionIds:[],pendingPermissions:[],commands:[],historyDegraded:this.store.degraded,
       pendingPrompts:pending.map(c=>({promptId:c.receipt.promptId,source:'owner_admin_console' as const,admittedAt:c.receipt.acceptedAt,bytes:0})),
       pendingPromptCount:pending.length,activePromptIds:active.map(c=>c.receipt.promptId),...(this.failed?{observationFailure:'capture_failed' as const}:{})};
   }
@@ -93,6 +97,22 @@ export class NativeConversation implements RoleSessionControl {
       this.assertConnected();
       const snapshot=await this.options.native.read();
       this.assertConnected();this.nativeState=snapshot;
+      const open=[...this.commands.values()].filter(c=>!this.completed.has(c.receipt.promptId))
+        .sort((a,b)=>a.receipt.acceptedAt.localeCompare(b.receipt.acceptedAt));
+      const start=(command:Command)=>{
+        if(this.started.has(command.receipt.promptId))return;
+        this.append({sessionGeneration:this.generation,kind:'prompt.started',promptId:command.receipt.promptId,source:'owner_admin_console',payload:{}});
+        this.started.add(command.receipt.promptId);
+      };
+      for(const command of open){
+        const observed=snapshot.messages.some(m=>m.clientId===command.clientId);
+        if(command.status==='intent'&&(observed||snapshot.queued.includes(command.clientId))){
+          command.status='sent';atomicPrivateWrite(this.commandPath(command.receipt.commandId),command);
+        }
+        // The native session accepted this exact input (its correlated user message): started, once. Journaled before
+        // the reply it causes, so the reply's ledger time follows it.
+        if(observed)start(command);
+      }
       for(const message of snapshot.messages){
         if(message.clientId&&this.commands.has(message.clientId))continue;
         const messageId=`native:${message.id}`;
@@ -102,18 +122,14 @@ export class NativeConversation implements RoleSessionControl {
           source:message.role==='user'?'local_console':'agent',...{at:this.nativeAt(messageId,message.at)},payload});
         this.seen.set(messageId,digest);
       }
-      for(const command of this.commands.values()){
-        if(this.completed.has(command.receipt.promptId))continue;
-        // A queue acknowledgement is not a completed native turn. Observing the
-        // correlated native input and an idle runtime proves it left execution.
+      for(const command of open){
+        // A queue acknowledgement is not a completed native turn; only the native outcome for this exact input is.
         const finished=snapshot.finished?.find(item=>item.clientId===command.clientId);
-        if(command.status==='intent'&&(snapshot.messages.some(m=>m.clientId===command.clientId)||snapshot.queued.includes(command.clientId))){
-          command.status='sent';atomicPrivateWrite(this.commandPath(command.receipt.commandId),command);
-        }
-        if(finished){
-          this.append({sessionGeneration:this.generation,kind:'turn.completed',promptId:command.receipt.promptId,payload:{outcome:finished.outcome}});
-          this.completed.add(command.receipt.promptId);
-        }
+        if(!finished)continue;
+        // A turn that ended before its input was observed still starts before it completes.
+        start(command);
+        this.append({sessionGeneration:this.generation,kind:'turn.completed',promptId:command.receipt.promptId,payload:{outcome:finished.outcome}});
+        this.completed.add(command.receipt.promptId);
       }
       this.failed=false;this.changed();
     }).catch(error=>{this.failed=true;this.changed();throw error;}).finally(()=>{this.syncing=undefined;});
