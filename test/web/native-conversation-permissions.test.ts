@@ -224,3 +224,56 @@ it('the production refresh still ends terminal cards after the Claude process is
  // Nothing shown and nothing reported: no work.
  await native.refreshPermissions();expect(synced).toEqual(['sync','sync']);
 });
+
+it('an ordinary terminal ask the plugin holds is answerable once from the App, delivered to that exact request',async()=>{
+ const snapshot:any={status:'waiting',messages:[],queued:[],finished:[],permissions:{asks:[],outcomes:[],answers:true}};
+ const decided:Array<[string,string]>=[];
+ let refuse=false;
+ const c=new NativeConversation({id:'session-abc',cid,harness:'claude',activationGeneration:'0b6f6a0e-5f5e-4a57-9d3b-2c1f7e9c1a11',directory,
+  connected:()=>true,permissionStatuses:true,permissionsHosted:()=>false,
+  native:{read:async()=>snapshot,submit:async()=>{},decide:async(id,decision)=>{
+   if(refuse)throw Object.assign(new Error('This request was already answered.'),{code:'stale_state'});decided.push([id,decision]);}}});
+ try{
+  snapshot.permissions.asks=[{toolUseId:'toolu_H1',tool:'Write',title:'Claude wants to use Write: /w/a',at:1,answerable:true},
+   {toolUseId:'toolu_T1',tool:'Bash',title:'Claude wants to use Bash: ls',at:2}];
+  let page=await c.conversationPage({limit:1000});
+  const generation=page.snapshot.sessionGeneration;
+  // The session's plugin answers asks, so the conversation offers App permissions.
+  expect((await c.describe()).features).toContain('permissions');
+  expect(page.snapshot.pendingPermissions).toEqual([
+   {permissionId:'claude-toolu_H1',toolCallId:'toolu_H1',title:'Claude wants to use Write: /w/a',
+    options:[{optionId:'allow_once',name:'Allow',kind:'allow_once'},{optionId:'reject_once',name:'Deny',kind:'reject_once'}]},
+   {permissionId:'claude-toolu_T1',toolCallId:'toolu_T1',options:[],
+    title:'Claude wants to use Bash: ls (approve or deny it in the Claude terminal; the App cannot answer it)'}]);
+  // A non-held ask, another generation or an unknown option is refused and nothing is delivered.
+  await expect(c.respondPermissionV2({commandId:'x',permissionId:'claude-toolu_T1',optionId:'allow_once',sessionGeneration:generation})).rejects.toMatchObject({code:'capability_unavailable'});
+  await expect(c.respondPermissionV2({commandId:'x',permissionId:'claude-toolu_H1',optionId:'allow_once',sessionGeneration:'native-conversation:other'})).rejects.toMatchObject({code:'stale_state'});
+  await expect(c.respondPermissionV2({commandId:'x',permissionId:'claude-toolu_H1',optionId:'allow_always',sessionGeneration:generation})).rejects.toMatchObject({code:'stale_state'});
+  expect(decided).toEqual([]);
+  // One App answer is delivered for that exact request; a second is refused.
+  expect(await c.respondPermissionV2({commandId:'cmd-1',permissionId:'claude-toolu_H1',optionId:'allow_once',sessionGeneration:generation})).toEqual({accepted:true,commandId:'cmd-1'});
+  expect(decided).toEqual([['toolu_H1','allow']]);
+  await expect(c.respondPermissionV2({commandId:'cmd-2',permissionId:'claude-toolu_H1',optionId:'reject_once',sessionGeneration:generation})).rejects.toMatchObject({code:'stale_state'});
+  // Claude ran it: the outcome names the App.
+  snapshot.permissions={asks:[snapshot.permissions.asks[1]],outcomes:[{toolUseId:'toolu_H1',outcome:'approved',decidedBy:'app'}],answers:true};
+  page=await c.conversationPage({limit:1000});
+  const card=(id:string)=>findStatus(permissionStatusId(cid,generation,`claude-${id}`));
+  expect(card('toolu_H1')).toMatchObject({state:'closed',permission:{resolution:{decision:'allowed',decision_source:'manual',option_id:'allow_once',reason:'allowed once in Ours App'}}});
+  // A held ask handed back to Claude's own prompt loses its App options; a decision the plugin refuses is not claimed.
+  snapshot.permissions.asks=[{toolUseId:'toolu_H2',tool:'Write',title:'Claude wants to use Write: /w/b',at:3,answerable:true}];
+  await c.conversationPage({limit:1000});
+  snapshot.permissions.asks=[{toolUseId:'toolu_H2',tool:'Write',title:'Claude wants to use Write: /w/b',at:3}];
+  page=await c.conversationPage({limit:1000});
+  expect(page.snapshot.pendingPermissions[0]).toMatchObject({permissionId:'claude-toolu_H2',options:[]});
+  await expect(c.respondPermissionV2({commandId:'x',permissionId:'claude-toolu_H2',optionId:'allow_once',sessionGeneration:generation})).rejects.toMatchObject({code:'capability_unavailable'});
+  snapshot.permissions.asks=[{toolUseId:'toolu_H3',tool:'Write',title:'Claude wants to use Write: /w/c',at:4,answerable:true}];
+  await c.conversationPage({limit:1000});
+  refuse=true;
+  await expect(c.respondPermissionV2({commandId:'x',permissionId:'claude-toolu_H3',optionId:'reject_once',sessionGeneration:generation})).rejects.toMatchObject({code:'stale_state'});
+  // Denied in the terminal pane, and a request that ended without a decision.
+  snapshot.permissions={asks:[],outcomes:[{toolUseId:'toolu_H3',outcome:'denied',decidedBy:'terminal'},{toolUseId:'toolu_H2',outcome:'ended'},{toolUseId:'toolu_T1',outcome:'ended'}],answers:true};
+  await c.conversationPage({limit:1000});
+  expect(card('toolu_H3')).toMatchObject({state:'closed',permission:{resolution:{decision:'denied',decision_source:'manual',reason:'denied in the Claude terminal'}}});
+  expect(card('toolu_H2')).toMatchObject({state:'closed',permission:{resolution:{decision:'cancelled',decision_source:'automatic'}}});
+ }finally{c.close();}
+});

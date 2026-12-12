@@ -1,5 +1,5 @@
-import {createHash} from 'node:crypto';
-import {existsSync,readFileSync,readdirSync,mkdirSync,constants} from 'node:fs';
+import {createHash,randomUUID} from 'node:crypto';
+import {existsSync,readFileSync,readdirSync,mkdirSync,rmSync,writeFileSync,linkSync,constants} from 'node:fs';
 import {open} from 'node:fs/promises';
 import {join,basename,dirname} from 'node:path';
 import {homedir} from 'node:os';
@@ -12,20 +12,48 @@ import {nativeClaudeProfileDirectory, NATIVE_CLAUDE_UUID} from '../harness/nativ
 import type {FeedReplyOrigin} from '../session/conversation-types.js';
 import {FleetError} from './errors.js';
 
-export type NativePermissionAskView={toolUseId:string;tool:string;title:string;at:number};
-export type NativePermissionOutcome={toolUseId:string;outcome:'approved'|'ended'};
+/** answerable: the plugin is holding this exact request open for one App decision (an ordinary ask to the person). */
+export type NativePermissionAskView={toolUseId:string;tool:string;title:string;at:number;answerable?:true};
+/** How a request left: run (approved), refused by an explicit decision (denied), or ended without one; decidedBy names who decided. */
+export type NativePermissionOutcome={toolUseId:string;outcome:'approved'|'denied'|'ended';decidedBy?:'app'|'terminal'};
+/** One decision for one held request: allow or deny, or `native` (hand it back to Claude's own prompt). */
+export type NativePermissionDecision={toolUseId:string;decision:'allow'|'deny'|'native';by:'app'|'terminal'|'timeout'|'ended';at:number};
+export function claudeDecisionPath(directory:string,toolUseId:string){return join(directory,'decision-'+createHash('sha256').update(toolUseId).digest('hex')+'.json');}
+/**
+ * Create the one decision file for an exact request; false when a decision already exists (the first one stands).
+ * Linked into place from a private temporary file, so it is never seen half-written and never replaced.
+ */
+export function claimClaudeDecision(directory:string,row:Omit<NativePermissionDecision,'at'>):boolean{
+ if(!TOOL_USE_ID.test(row.toolUseId))throw new FleetError('invalid_request','Invalid permission request id');
+ const path=claudeDecisionPath(directory,row.toolUseId),temporary=`${path}.${process.pid}.${randomUUID()}.tmp`;
+ writeFileSync(temporary,JSON.stringify({...row,at:Date.now()}),{mode:0o600,flag:'wx'});
+ try{linkSync(temporary,path);return true;}
+ catch(error){if((error as NodeJS.ErrnoException).code==='EEXIST')return false;throw error;}
+ finally{rmSync(temporary,{force:true});}
+}
+export function readClaudeDecision(directory:string,toolUseId:string):NativePermissionDecision|undefined{
+ try{
+  const row=JSON.parse(readFileSync(claudeDecisionPath(directory,toolUseId),'utf8')) as NativePermissionDecision;
+  return row.toolUseId===toolUseId&&['allow','deny','native'].includes(row.decision)?row:undefined;
+ }catch{return undefined;}
+}
 export type ClaudePulse={transcriptPath:string;lastMessageId:string|null;status:'idle'|'busy'|'waiting';correlations:Record<string,string>;finished:NonNullable<NativeTranscript['finished']>;ready:boolean;at:number;
  /** The plugin reports the tool approvals Claude puts to the person (exact tool_use_id), read-only for the App. */
  feedReplySupport?:true;feedReplyMessages?:Array<{id:string;clientId:string}>;
  ordinaryPromptIds?:string[];feedReplyMore?:true;chatActivityAt?:string;
- observesPermissions?:boolean;permissions?:NativePermissionAskView[];permissionOutcomes?:NativePermissionOutcome[]};
+ observesPermissions?:boolean;permissions?:NativePermissionAskView[];permissionOutcomes?:NativePermissionOutcome[];
+ /** The plugin can hold an ordinary ask open for one App decision (asks marked answerable). */
+ answersPermissions?:true};
 const TOOL_USE_ID=/^[A-Za-z0-9_.-]{1,200}$/;
 /** The plugin's permission report, or nothing when it is malformed (a bridge state is never trusted blindly). */
-export function validPermissionReport(state:Pick<ClaudePulse,'observesPermissions'|'permissions'|'permissionOutcomes'>):boolean{
- if(state.observesPermissions===undefined&&state.permissions===undefined&&state.permissionOutcomes===undefined)return true;
+export function validPermissionReport(state:Pick<ClaudePulse,'observesPermissions'|'permissions'|'permissionOutcomes'|'answersPermissions'>):boolean{
+ if(state.observesPermissions===undefined&&state.permissions===undefined&&state.permissionOutcomes===undefined&&state.answersPermissions===undefined)return true;
+ if(state.answersPermissions!==undefined&&state.answersPermissions!==true)return false;
  return state.observesPermissions===true&&Array.isArray(state.permissions)&&state.permissions.length<=100&&Array.isArray(state.permissionOutcomes)&&state.permissionOutcomes.length<=500
-  &&state.permissions.every(a=>a&&TOOL_USE_ID.test(a.toolUseId)&&typeof a.tool==='string'&&a.tool.length<=200&&typeof a.title==='string'&&a.title.length<=300&&Number.isFinite(a.at))
-  &&state.permissionOutcomes.every(o=>o&&TOOL_USE_ID.test(o.toolUseId)&&(o.outcome==='approved'||o.outcome==='ended'));
+  &&state.permissions.every(a=>a&&TOOL_USE_ID.test(a.toolUseId)&&typeof a.tool==='string'&&a.tool.length<=200&&typeof a.title==='string'&&a.title.length<=300&&Number.isFinite(a.at)
+   &&(a.answerable===undefined||(a.answerable===true&&state.answersPermissions===true)))
+  &&state.permissionOutcomes.every(o=>o&&TOOL_USE_ID.test(o.toolUseId)&&(o.outcome==='approved'||o.outcome==='denied'||o.outcome==='ended')
+   &&(o.decidedBy===undefined||o.decidedBy==='app'||o.decidedBy==='terminal'));
 }
 const MAX_FEED_REPLY_REPORT=100;
 const activityTime=(value:unknown):value is string=>typeof value==='string'&&value.length===24
@@ -140,7 +168,8 @@ export class NativeClaudeConversation implements NativeConversationTransport{
   return {messages,queued,finished:state.finished,status:bridged?state.status:'unavailable',
    feedReplies:!!this.feedReplyPath&&bridged&&this.fresh(state)&&state.feedReplySupport===true&&validFeedReplyReport(state),
    // A report from a plugin that stopped refreshing names no live ask: they all leave, without a verdict.
-   ...(bridged&&state.observesPermissions&&validPermissionReport(state)?{permissions:{asks:this.fresh(state)?state.permissions??[]:[],outcomes:state.permissionOutcomes??[]}}:{})};
+   ...(bridged&&state.observesPermissions&&validPermissionReport(state)?{permissions:{asks:this.fresh(state)?state.permissions??[]:[],outcomes:state.permissionOutcomes??[],
+    ...(this.fresh(state)&&state.answersPermissions?{answers:true as const}:{})}}:{})};
  }
  private commands(){if(!existsSync(this.directory))return [];return readdirSync(this.directory).filter(n=>/^input-[a-f0-9]+\.json$/.test(n)).map(n=>JSON.parse(readFileSync(join(this.directory,n),'utf8')) as Queued).sort((a,b)=>a.sequence-b.sequence);}
  async submit(text:string,clientId:string,feedReply?:FeedReplyInput){const state=this.snapshot();
@@ -149,6 +178,20 @@ export class NativeClaudeConversation implements NativeConversationTransport{
   // The plugin's long-lived watcher keeps alive.json fresh; state.json changes only on session events.
   let alive=0;try{alive=Number((JSON.parse(readFileSync(join(this.directory,'alive.json'),'utf8')) as {at?:number}).at)||0;}catch{}
   if(Date.now()-Math.max(state.at,alive)>15000)throw new FleetError('capability_unavailable','The ours-fleet-native plugin is not running in this Claude session. Restart or resume the session in the terminal to send it input from the App.');this.guard();await withFileLock(join(this.directory,'input.lock'),()=>{this.guard();const sequence=Math.max(0,...this.commands().map(row=>row.sequence))+1;atomicPrivateWrite(join(this.directory,'input-'+createHash('sha256').update(clientId).digest('hex')+'.json'),{text,clientId,sequence,...(feedReply?{feedReply}:{})});});}
+ /**
+  * Record the App's one decision for an exact request the plugin is holding open. The first decision is the only one
+  * (the person may have answered in the terminal's Ours pane already): a second, a request no longer held for the App,
+  * or a plugin that stopped refreshing is refused with nothing written. The plugin's waiter applies it.
+  */
+ async decide(toolUseId:string,decision:'allow'|'deny'){
+  if(!TOOL_USE_ID.test(toolUseId)||(decision!=='allow'&&decision!=='deny'))throw new FleetError('invalid_request','Invalid permission decision');
+  const state=this.snapshot();
+  if(!this.fresh(state)||state.answersPermissions!==true||!validPermissionReport(state)
+    ||!state.permissions?.some(a=>a.toolUseId===toolUseId&&a.answerable))
+   throw new FleetError('stale_state','This request is no longer waiting for an App decision; answer it in the Claude terminal if it is still open there.');
+  if(!claimClaudeDecision(this.directory,{toolUseId,decision,by:'app'}))
+   throw new FleetError('stale_state','This request was already answered.');
+ }
  async pulse(state:ClaudePulse):Promise<{command?:Queued;feedReplyReportAccepted?:true}>{
   this.guard();mkdirSync(this.directory,{recursive:true,mode:0o700});
   const deadline=this.lockDeadline;
@@ -182,6 +225,20 @@ export class NativeClaudeConversation implements NativeConversationTransport{
  }
 
  private async exchange(state:ClaudePulse,commands:Queued[],report:boolean,stable:boolean){
+  const reply=await this.exchangeState(state,commands,report,stable);
+  this.dropSettledDecisions(state);
+  return reply;
+ }
+
+ /** A decision file outlives its request only until the plugin's report no longer names that request. */
+ private dropSettledDecisions(state:ClaudePulse){
+  if(!state.observesPermissions||!validPermissionReport(state)||!existsSync(this.directory))return;
+  const live=new Set((state.permissions??[]).map(a=>claudeDecisionPath(this.directory,a.toolUseId)));
+  for(const name of readdirSync(this.directory))
+   if(/^decision-[a-f0-9]+\.json$/.test(name)&&!live.has(join(this.directory,name)))rmSync(join(this.directory,name),{force:true});
+ }
+
+ private async exchangeState(state:ClaudePulse,commands:Queued[],report:boolean,stable:boolean){
   const path=join(this.directory,'state.json');
   const previous=existsSync(path)?JSON.parse(readFileSync(path,'utf8')) as ClaudePulse:undefined;
   state={...state,correlations:{...previous?.correlations,...state.correlations},finished:[...new Map([...(previous?.finished??[]),...state.finished].map(row=>[row.clientId,row])).values()],

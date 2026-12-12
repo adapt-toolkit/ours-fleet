@@ -257,13 +257,44 @@ The main chat in the existing App projects the native terminal's user and
 assistant text. Input from the authenticated workspace Human enters that same
 native conversation; it is not sent as Ours peer mail. Peer correspondence stays
 in the existing contacts/history views, read under the participant's own verified
-CID. Tool approvals and interruption remain in the native client. With the
-`ours-fleet-native` plugin 0.3.0 or later, each approval Claude asks the person
-in the terminal is shown in the App read-only, by its exact tool call: the role
-advertises permissions observe but not respond, the card has no options and says
-to answer in the Claude terminal, and it ends when Claude runs the call
-(approved there) or the call ends without running (refused, interrupted or the
-session closed; no verdict is claimed).
+CID. Interruption remains in the native client.
+
+Tool approvals can be answered from the App. When Claude asks the person to
+approve a tool call in the ordinary way, the `ours-fleet-native` plugin holds
+that exact call (its `tool_use_id`) open for one decision. While it waits:
+
+- The App shows a permission card with **Allow** (once) and **Deny**.
+- The terminal shows an **Ours approval** pane with **Allow once**, **Deny**
+  and **Use Claude's prompt**.
+
+The first answer from either place is the only one. Fleet writes it as a single
+decision file that cannot be replaced, and a second answer is refused. **Allow**
+and **Deny** go back to Claude as that decision. The card closes with who
+decided: allowed or denied in Ours App, or in the terminal.
+
+The request goes back to Claude's own prompt, unchanged, when any of these
+happens:
+
+- the person chooses **Use Claude's prompt** or closes the pane;
+- nobody answers within nine minutes (one minute when no terminal pane could be
+  shown, such as in the desktop app);
+- the call is interrupted.
+
+After that the card has no options and says to answer in the terminal. Nothing
+is ever allowed without an explicit decision. Fleet never sends keystrokes or
+edits Claude settings.
+
+Some asks always stay read-only in the App and are answered in Claude's own
+prompt:
+
+- asks raised by a permission rule, a hook, a setting or another plugin;
+- asks from subagents;
+- asks under an approval ceiling;
+- asks a host answers.
+
+A read-only card ends when Claude runs the call (approved there) or the call
+ends without running (refused, interrupted or the session closed; no verdict is
+claimed).
 
 Codex uses its native input queue. Some default-daemon builds advertise history
 methods in their generated schema but reject them at runtime. Fleet then reads

@@ -1,5 +1,5 @@
 import { canonicalAddress } from './ours-address.js';
-import {ClaudeBridgeDeadlineError,NativeClaudeConversation,claudeFeedReplyPath,validFeedReplyReport,validPermissionReport,type ClaudePulse} from './application/native-claude-conversation.js';
+import {ClaudeBridgeDeadlineError,NativeClaudeConversation,claimClaudeDecision,claudeFeedReplyPath,readClaudeDecision,validFeedReplyReport,validPermissionReport,type ClaudePulse} from './application/native-claude-conversation.js';
 import { mkdirSync, readFileSync, readdirSync, realpathSync, watch as watchDirectory } from 'node:fs';
 import { atomicPrivateWrite } from './agent-ours/state.js';
 import { join, resolve } from 'node:path';
@@ -282,6 +282,47 @@ export function registerNativeParticipationCommands(program: Command): void {
     if(!answer.command&&failure){await reply('{}',`App input is waiting: verifying this session's Ours identity failed (${failure}); the input stays queued and is retried on the next session event`,75);return;}
     await reply(JSON.stringify(answer));
   });
+  // The plugin waits for one decision on an exact held request here, so Claude's hook budget stands still meanwhile:
+  // the App's or the terminal pane's decision (the first one written), else `native` when the wait ends, the Claude
+  // process exits or participation is withdrawn. Prints the decision as JSON; never decides anything itself.
+  const TOOL_USE_ID=/^[A-Za-z0-9_.-]{1,200}$/;
+  const toolUseId=(value:string)=>{if(!TOOL_USE_ID.test(value))throw new InvalidArgumentError('invalid tool_use_id');return value;};
+  const heldBridge=async(session:string)=>{
+    const registry=await store();
+    if(managedHookSession(registry,session))return undefined;
+    const joined=registry.claudeBridge(session);
+    return joined&&joined.activation===await claudeNativeActivation()?{registry,joined}:undefined;
+  };
+  participation.command('claude-permission-wait',{hidden:true}).argument('<session-id>','native session UUID',nativeId)
+    .argument('<tool-use-id>','the held request',toolUseId).requiredOption('--timeout-ms <ms>','longest wait',value=>Number(value))
+    .action(async(session:string,id:string,{timeoutMs}:{timeoutMs:number})=>{
+      const parent=process.ppid,end=Date.now()+Math.min(Math.max(0,timeoutMs||0),9*60_000);
+      const say=(row:object)=>new Promise<void>(done=>process.stdout.write(JSON.stringify(row)+'\n',()=>done()));
+      const bridge=await heldBridge(session);
+      if(!bridge){await say({toolUseId:id,decision:'native',by:'ended'});return;}
+      for(;;){
+        const decided=readClaudeDecision(bridge.joined.directory,id);
+        if(decided){await say(decided);return;}
+        if(process.ppid!==parent||bridge.registry.claudeBridge(session)?.directory!==bridge.joined.directory){await say({toolUseId:id,decision:'native',by:'ended'});return;}
+        if(Date.now()>=end){
+          // A decision written at the deadline still wins over the timeout.
+          const claimed=claimClaudeDecision(bridge.joined.directory,{toolUseId:id,decision:'native',by:'timeout'});
+          await say(claimed?{toolUseId:id,decision:'native',by:'timeout'}:readClaudeDecision(bridge.joined.directory,id)??{toolUseId:id,decision:'native',by:'timeout'});
+          return;
+        }
+        await sleep(200);
+      }
+    });
+  // The terminal pane's choice (or the plugin handing a request back on interruption): written only if no decision exists.
+  participation.command('claude-permission-decide',{hidden:true}).argument('<session-id>','native session UUID',nativeId)
+    .argument('<tool-use-id>','the held request',toolUseId)
+    .argument('<decision>','allow, deny or native',value=>{if(!['allow','deny','native'].includes(value))throw new InvalidArgumentError('allow, deny or native');return value as 'allow'|'deny'|'native';})
+    .option('--ended','the request was interrupted, not decided')
+    .action(async(session:string,id:string,decision:'allow'|'deny'|'native',{ended}:{ended?:boolean})=>{
+      const bridge=await heldBridge(session);
+      if(!bridge){process.exitCode=3;return;}
+      if(!claimClaudeDecision(bridge.joined.directory,{toolUseId:id,decision,by:ended?'ended':'terminal'}))process.exitCode=3;
+    });
   // The plugin's one long-lived child per Claude session: it says "input" when the App queues a prompt and
   // keeps a heartbeat, so the plugin runs claude-bridge only when something happened.
   participation.command('claude-watch',{hidden:true}).argument('<session-id>','native session UUID',nativeId).action(async(session:string)=>{

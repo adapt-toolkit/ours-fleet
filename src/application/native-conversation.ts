@@ -19,8 +19,13 @@ export interface NativeTranscript {status:'idle'|'busy'|'waiting'|'unavailable';
  /** This activation's bridge can report exact Feed-reply output attribution. */
  feedReplies?:boolean;
  /** Asks Claude puts to the person in its own terminal (exact tool_use_id), and how earlier ones left; read-only. */
- permissions?:{asks:Array<{toolUseId:string;tool:string;title:string;at:number}>;outcomes:Array<{toolUseId:string;outcome:'approved'|'ended'}>}}
-export interface NativeConversationTransport {read():Promise<NativeTranscript>;submit(text:string,clientId:string,feedReply?:{origin:FeedReplyOrigin;chatActivityAt:string;promptId:string}):Promise<void>}
+ permissions?:{asks:Array<{toolUseId:string;tool:string;title:string;at:number;answerable?:true}>;
+  outcomes:Array<{toolUseId:string;outcome:'approved'|'denied'|'ended';decidedBy?:'app'|'terminal'}>;
+  /** The session's plugin holds ordinary asks open for one App decision (those marked answerable). */
+  answers?:true}}
+export interface NativeConversationTransport {read():Promise<NativeTranscript>;submit(text:string,clientId:string,feedReply?:{origin:FeedReplyOrigin;chatActivityAt:string;promptId:string}):Promise<void>;
+ /** Deliver the App's one decision for an answerable ask; refuses (stale_state) once it is no longer held for the App. */
+ decide?(toolUseId:string,decision:'allow'|'deny'):Promise<void>}
 interface Options {id:string;cid:string;harness:'claude'|'codex';directory:string;activationGeneration?:string;connected():boolean;native:NativeConversationTransport;correspondence?:(request?:AgentHistoryQuery)=>Promise<unknown>;
  /**
   * Identity-bound admission: verifies the session's live Ours binding is `expectedCid` and holds that binding while
@@ -38,6 +43,9 @@ const PERMISSION_OPTIONS=[{optionId:'allow_once',name:'Allow',kind:'allow_once'}
 const RUNTIME_ENDED='the Claude runtime ended this request before it was answered';
 const TERMINAL_ONLY=' (approve or deny it in the Claude terminal; the App cannot answer it)';
 const TERMINAL_APPROVED='approved in the Claude terminal';
+const APP_APPROVED='allowed once in Ours App';
+const APP_DENIED='denied in Ours App';
+const TERMINAL_DENIED='denied in the Claude terminal';
 const TERMINAL_ENDED='the request ended in the Claude terminal without running (refused there, interrupted, or the session closed)';
 type Command = {digest:string;receipt:PromptReceipt;status:'intent'|'sent';clientId:string;feedReply?:FeedReplyOrigin};
 const textBlock = (text:string) => ({type:'text' as const,text,bytes:Buffer.byteLength(text)});
@@ -132,25 +140,45 @@ export class NativeConversation implements RoleSessionControl {
     const report=snapshot.permissions;
     if(!report)return;
     const live=new Set(report.asks.map(ask=>`claude-${ask.toolUseId}`));
+    const answerable=(ask:{answerable?:true})=>!!ask.answerable&&!!report.answers&&!!this.options.native.decide;
+    // The App can answer an ask only while the plugin holds it open for one decision; otherwise it is shown read-only.
+    const present=(ask:{toolUseId:string;title:string;answerable?:true}):PermissionRequestedPayload=>answerable(ask)
+      ?{toolCallId:ask.toolUseId,title:ask.title.slice(0,2000),options:PERMISSION_OPTIONS}
+      :{toolCallId:ask.toolUseId,title:(ask.title+TERMINAL_ONLY).slice(0,2000),options:[]};
+    let changed=false;
     for(const ask of report.asks){
       const permissionId=`claude-${ask.toolUseId}`;
-      if(this.observed.has(permissionId)||this.permissions.has(permissionId)||this.retired.has(permissionId))continue;
-      const presented:PermissionRequestedPayload={toolCallId:ask.toolUseId,title:(ask.title+TERMINAL_ONLY).slice(0,2000),options:[]};
+      if(this.permissions.has(permissionId)||this.retired.has(permissionId))continue;
+      const shown=this.observed.get(permissionId);
+      if(shown){
+        // Handed back to Claude's own prompt (timed out, or the person chose the terminal): App options leave.
+        if(shown.options.length&&!answerable(ask)){this.observed.set(permissionId,present(ask));changed=true;}
+        continue;
+      }
+      const presented=present(ask);
       this.project();
       this.append({sessionGeneration:this.generation,kind:'permission.requested',permissionId,toolCallId:ask.toolUseId,payload:presented});
       this.observed.set(permissionId,presented);
     }
     for(const [permissionId,presented] of [...this.observed]){
       if(live.has(permissionId))continue;
-      const approved=report.outcomes.some(o=>`claude-${o.toolUseId}`===permissionId&&o.outcome==='approved');
-      this.retireObserved(permissionId,presented,approved);
+      const outcome=report.outcomes.find(o=>`claude-${o.toolUseId}`===permissionId);
+      this.retireObserved(permissionId,presented,outcome);
     }
+    if(changed)this.changed();
   }
   private retired=new Set<string>();
-  private retireObserved(permissionId:string,presented:PermissionRequestedPayload,approved:boolean){
-    this.observed.delete(permissionId);this.retired.add(permissionId);
-    this.append({sessionGeneration:this.generation,kind:'permission.resolved',permissionId,toolCallId:presented.toolCallId,
-      payload:approved?{decision:'allowed',decisionSource:'manual',reason:TERMINAL_APPROVED}:{decision:'cancelled',decisionSource:'automatic',reason:TERMINAL_ENDED}});
+  /** The App's decision already handed to the plugin, so a second answer is refused. */
+  private answered=new Set<string>();
+  private retireObserved(permissionId:string,presented:PermissionRequestedPayload,outcome?:{outcome:'approved'|'denied'|'ended';decidedBy?:'app'|'terminal'}){
+    this.observed.delete(permissionId);this.retired.add(permissionId);this.answered.delete(permissionId);
+    const app=outcome?.decidedBy==='app';
+    const payload=outcome?.outcome==='approved'
+      ?{decision:'allowed' as const,decisionSource:'manual' as const,...(app?{optionId:'allow_once'}:{}),reason:app?APP_APPROVED:TERMINAL_APPROVED}
+      :outcome?.outcome==='denied'
+        ?{decision:'denied' as const,decisionSource:'manual' as const,...(app?{optionId:'reject_once'}:{}),reason:app?APP_DENIED:TERMINAL_DENIED}
+        :{decision:'cancelled' as const,decisionSource:'automatic' as const,reason:TERMINAL_ENDED};
+    this.append({sessionGeneration:this.generation,kind:'permission.resolved',permissionId,toolCallId:presented.toolCallId,payload});
   }
   private commandPath(id:string){return join(this.options.directory,`command-${createHash('sha256').update(id).digest('hex')}.json`);}
   private assertConnected(){if(this.disposed||!this.options.connected())throw new FleetError('role_not_found','Native participant is disconnected');}
@@ -181,7 +209,7 @@ export class NativeConversation implements RoleSessionControl {
     return event;
   }
   private changed(){this.revision++;for(const listener of this.listeners)listener(this.state());}
-  async describe(){return {backend:this.options.harness==='codex'?'codex-app-server' as const:'acp' as const,protocolVersion:3,features:['conversation_v3','conversation_live_complete',...(this.options.identityFence?['identity_bound_prompts']:[]),...(this.options.correspondence?['agent_correspondence']:[]),...(this.options.permissionsHosted?.()?['permissions']:[])],snapshot:await this.snapshot()};}
+  async describe(){return {backend:this.options.harness==='codex'?'codex-app-server' as const:'acp' as const,protocolVersion:3,features:['conversation_v3','conversation_live_complete',...(this.options.identityFence?['identity_bound_prompts']:[]),...(this.options.correspondence?['agent_correspondence']:[]),...(this.options.permissionsHosted?.()||this.nativeState.permissions?.answers?['permissions']:[])],snapshot:await this.snapshot()};}
   /**
    * Put one tool approval of the Fleet-hosted runtime to the App: journaled (a feed card), answered once by the App, or
    * ended when the runtime aborts it or this conversation closes. Nothing else answers it, and it never outlives them.
@@ -211,8 +239,17 @@ export class NativeConversation implements RoleSessionControl {
   }
   async respondPermissionV2(request:{commandId:string;permissionId:string;optionId:string;sessionGeneration:string}){
     this.assertConnected();
-    if(this.observed.has(request.permissionId))
-      throw new FleetError('capability_unavailable','Approve or deny this in the Claude terminal; the App cannot answer it.');
+    const observed=this.observed.get(request.permissionId);
+    if(observed){
+      if(!observed.options.length||!this.options.native.decide)
+        throw new FleetError('capability_unavailable','Approve or deny this in the Claude terminal; the App cannot answer it.');
+      if(request.sessionGeneration!==this.generation||this.answered.has(request.permissionId)||!PERMISSION_OPTIONS.some(o=>o.optionId===request.optionId))
+        throw new FleetError('stale_state','permission is settled, expired, invalid, or belongs to another session generation');
+      // One decision, delivered to the plugin holding this exact request; its outcome is journaled when the ask leaves.
+      await this.options.native.decide(request.permissionId.slice("claude-".length),request.optionId==='allow_once'?'allow':'deny');
+      this.answered.add(request.permissionId);
+      return {accepted:true as const,commandId:request.commandId};
+    }
     const pending=this.permissions.get(request.permissionId);
     if(request.sessionGeneration!==this.generation||!pending||!PERMISSION_OPTIONS.some(o=>o.optionId===request.optionId))
       throw new FleetError('stale_state','permission is settled, expired, invalid, or belongs to another session generation');
@@ -352,6 +389,6 @@ export class NativeConversation implements RoleSessionControl {
   /** `ended`: the participant left (exit, withdrawal, revocation); its terminal asks are retired without a verdict. */
   close(ended=false){this.disposed=true;clearInterval(this.timer);
     for(const pending of [...this.permissions.values()])pending.cancel();
-    if(ended)for(const [permissionId,presented] of [...this.observed])this.retireObserved(permissionId,presented,false);
+    if(ended)for(const [permissionId,presented] of [...this.observed])this.retireObserved(permissionId,presented);
     this.projection?.stop();this.changed();this.store.close();this.listeners.clear();}
 }

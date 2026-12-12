@@ -18,11 +18,18 @@ const ordinaryPrompts = new Set();
 let lastFailure = null;
 const correlations = {};
 const finished = [];
-// Tool approvals Claude puts to the person in this session, by exact tool_use_id, shown read-only in the App. The App
-// never answers them: the native prompt stays the only approver. An ask leaves when Claude runs the tool (approved) or
-// the call ends without running (denied, interrupted or closed: no verdict is claimed for those).
+// Tool approvals Claude puts to the person in this session, by exact tool_use_id. An ordinary ask is held open for one
+// decision: from the App (delivered by Fleet for this exact id) or from the person in this terminal's Ours pane, whichever
+// comes first. Choosing Claude's own prompt, a timeout or an interruption hands it back to Claude unchanged; nothing is
+// ever allowed without a decision. Other asks (rules, hooks, subagents) stay read-only in the App.
 const asks = {};
 const permissionOutcomes = [];
+// Held asks: tool_use_id -> { pane, title, decide(choice) }.
+const held = new Map();
+// Without a terminal pane, the App alone can answer; Claude's own prompt returns after this long.
+const APP_ONLY_WAIT_MS = 60_000;
+// With the pane, the person can answer here or in the App; Fleet's waiter caps any wait at nine minutes.
+const HELD_WAIT_MS = 9 * 60_000;
 
 // Run Fleet with the absolute Node and entry its participation hook was installed with. The session's PATH may
 // resolve another `node` (an older system one) that Fleet refuses, which made every bridge call exit 1.
@@ -68,7 +75,7 @@ async function pulse($) {
       const response = await $.process.run([...await fleet($), 'participation', 'claude-bridge', id], {
         stdin: JSON.stringify({ transcriptPath: info.transcriptPath, lastMessageId: tail.at(-1)?.uuid ?? null,
           status: Object.keys(asks).length ? 'waiting' : turnActive ? 'busy' : 'idle', correlations, finished, ready,
-          observesPermissions: true, permissions: Object.values(asks), permissionOutcomes,
+          observesPermissions: true, answersPermissions: true, permissions: Object.values(asks), permissionOutcomes,
           feedReplySupport: true, feedReplyMessages, ordinaryPromptIds,
           ...(quietMessages.size > feedReplyMessages.length || ordinaryPrompts.size > ordinaryPromptIds.length
             ? { feedReplyMore: true } : {}), chatActivityAt }),
@@ -146,33 +153,121 @@ function askTitle(tool, input) {
   return title.length > 300 ? title.slice(0, 299) + '…' : title;
 }
 
-function settleAsk($, id, outcome) {
+function settleAsk($, id, outcome, decidedBy) {
   if (typeof id !== 'string' || !asks[id]) return;
   delete asks[id];
-  permissionOutcomes.push({ toolUseId: id, outcome });
+  permissionOutcomes.push({ toolUseId: id, outcome, ...(decidedBy ? { decidedBy } : {}) });
   if (permissionOutcomes.length > 200) permissionOutcomes.splice(0, permissionOutcomes.length - 200);
   void pulse($);
 }
 
+// Who decided a request this session answered, until the call settles: 'app' or 'terminal'.
+const decidedBy = new Map();
+
+// Hold one exact request open until the first decision. Fleet's waiter returns the decision written first: the App's,
+// or the person's in this terminal's Ours pane. Allow and deny are returned to Claude as that decision; `native`
+// (the person chose Claude's prompt, closed the pane, the wait ended, or the call was interrupted) returns Claude's own
+// verdict unchanged, so Claude asks in its own prompt. The wait runs inside $.process.run, so the hook's budget stands
+// still meanwhile. The pane and the App presentation are both retired before returning.
+async function hold($, e, id, verdict, next) {
+  const session = await $.session.id();
+  const launch = await fleet($);
+  const pane = 'ours-approval-' + createHashlessId(id);
+  const decide = choice => $.process.run([...launch, 'participation', 'claude-permission-decide', session, id, choice], { timeoutMs: 10_000 })
+    .catch(() => undefined);
+  held.set(id, { pane, title: asks[id]?.title ?? `Claude wants to use ${e.tool}`, decide });
+  const aborted = () => {
+    void $.process.run([...launch, 'participation', 'claude-permission-decide', session, id, 'native', '--ended'], { timeoutMs: 4_000 }).catch(() => undefined);
+  };
+  next.signal?.addEventListener?.('abort', aborted, { once: true });
+  let placed = false;
+  try { placed = !!(await $.ui.open({ id: pane, title: 'Ours approval', focus: true, closeOnEscape: true }))?.isPlaced; }
+  catch { placed = false; }
+  void pulse($);
+  let outcome = { decision: 'native', by: 'ended' };
+  try {
+    const wait = placed ? HELD_WAIT_MS : APP_ONLY_WAIT_MS;
+    const result = await $.process.run([...launch, 'participation', 'claude-permission-wait', session, id, '--timeout-ms', String(wait)],
+      { timeoutMs: wait + 15_000 });
+    if (result.exitCode === 0) {
+      const row = JSON.parse(result.stdout.trim().split('\n').at(-1) || '{}');
+      if (row.toolUseId === id && ['allow', 'deny', 'native'].includes(row.decision)) outcome = row;
+    }
+  } catch { /* no decision: Claude's own prompt */ } finally {
+    next.signal?.removeEventListener?.('abort', aborted);
+    held.delete(id);
+    try { await $.ui.close({ id: pane }); } catch { /* already closed or no surface */ }
+  }
+  if (asks[id]) delete asks[id].answerable;
+  void pulse($);
+  if (next.signal?.aborted) return verdict;
+  if (outcome.decision === 'allow' || outcome.decision === 'deny') {
+    const by = outcome.by === 'app' ? 'app' : 'terminal';
+    decidedBy.set(id, by);
+    const where = by === 'app' ? 'in Ours App' : 'in the Ours approval pane';
+    return outcome.decision === 'allow'
+      ? { decision: 'allow', reason: `Allowed once ${where}` }
+      : { decision: 'deny', reason: `Denied ${where}` };
+  }
+  return verdict;
+}
+
+// Pane ids allow 1-64 letters, digits, `_` and `-`; a tool_use_id may hold dots or exceed that.
+function createHashlessId(id) {
+  const safe = id.replace(/[^A-Za-z0-9_-]/g, '_');
+  return safe.length <= 50 ? safe : safe.slice(0, 25) + safe.slice(-25);
+}
+
 export function register(on) {
-  // Observe only: the verdict below is returned unchanged, so Claude's own prompt asks exactly as it would anyway.
+  // Closing a held request's pane (its close mark or Escape) is choosing Claude's own prompt, never a verdict.
+  on('ui.close', async ($, e, next) => {
+    const item = [...held.values()].find(row => row.pane === e.id);
+    if (item && e.origin?.kind === 'person') await item.decide('native');
+    return next(e);
+  });
+  // The terminal's Ours pane for a held request: one explicit choice, or Claude's own prompt.
+  on('ui.render', { component: 'Pane' }, ($, e, next) => {
+    const ask = [...held.entries()].find(([, item]) => item.pane === e.requestId);
+    if (!ask) return next(e);
+    const [, item] = ask;
+    const { Box, Text, Button } = $.ui.resolve(e);
+    return Box({ flexDirection: 'column', children: [
+      Text({ children: [item.title] }),
+      Text({ children: ['You can also answer this in Ours App. The first answer counts.'] }),
+      Button({ key: 'allow', label: 'Allow once', hotkey: 'a', onPress: () => item.decide('allow') }),
+      Button({ key: 'deny', label: 'Deny', hotkey: 'd', onPress: () => item.decide('deny') }),
+      Button({ key: 'native', label: "Use Claude's prompt", hotkey: 'c', onPress: () => item.decide('native') }),
+    ] });
+  });
+  // An ordinary ask to the person is held for one decision (App or this terminal's Ours pane). Every other verdict,
+  // and every ask that is not ordinary, is returned unchanged.
   on('tool.check', async ($, e, next) => {
     const verdict = await next(e);
+    const id = e.tool_use_id;
+    let ordinary = false;
     try {
-      if (verdict?.decision === 'ask' && e.approver === 'person' && typeof e.tool_use_id === 'string' && !asks[e.tool_use_id]) {
-        asks[e.tool_use_id] = { toolUseId: e.tool_use_id, tool: String(e.tool), title: askTitle(e.tool, e.input), at: Date.now() };
+      if (verdict?.decision === 'ask' && e.approver === 'person' && typeof id === 'string' && !asks[id]) {
+        // Asks from a rule, hook, setting or plugin, from a subagent, or with an approval ceiling keep Claude's own prompt.
+        ordinary = !e.agentId && !e.op && !e.ceiling && !e.isCeilingUnread
+          && !verdict.rule && !verdict.hook && !verdict.setting && !verdict.plugin;
+        asks[id] = { toolUseId: id, tool: String(e.tool), title: askTitle(e.tool, e.input), at: Date.now(), ...(ordinary ? { answerable: true } : {}) };
         void pulse($);
       }
-    } catch { /* observing never changes the decision */ }
-    return verdict;
+    } catch { ordinary = false; }
+    if (!ordinary) return verdict;
+    return hold($, e, id, verdict, next);
   });
   // Claude runs the exact call only after the person approved it.
-  on('tool.run', ($, e, next) => { settleAsk($, e.tool_use_id, 'approved'); return next(e); });
+  on('tool.run', ($, e, next) => { settleAsk($, e.tool_use_id, 'approved', decidedBy.get(e.tool_use_id)); return next(e); });
   // A call that ends without running (refused in the terminal, interrupted, the session closing) retires its ask.
   on('tool.call', async ($, e, next) => {
     const id = e.tool_use_id;
     next.signal?.addEventListener?.('abort', () => settleAsk($, id, 'ended'), { once: true });
-    try { return await next(e); } finally { settleAsk($, id, 'ended'); }
+    try {
+      const result = await next(e);
+      if (result?.deny && decidedBy.has(id)) settleAsk($, id, 'denied', decidedBy.get(id));
+      return result;
+    } finally { settleAsk($, id, 'ended'); decidedBy.delete(id); }
   });
   on('session.start', async ($, e, next) => {
     const started = await next(e);

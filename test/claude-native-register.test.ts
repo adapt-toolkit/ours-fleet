@@ -90,3 +90,103 @@ it('reports the exact tool approvals Claude asks the person, without changing th
   expect(await handlers['tool.call']($, { tool: 'Write', tool_use_id: 'toolu_W' }, done)).toEqual({ result: 'ok' });
   expect(last().permissionOutcomes.filter((o: any) => o.toolUseId === 'toolu_W')).toEqual([{ toolUseId: 'toolu_W', outcome: 'approved' }]);
 });
+
+/** A plugin context whose Fleet waiter answers `wait` with the given decision row; records every Fleet call. */
+function holding(decision: (argv: string[]) => object | undefined, placed = true) {
+  const handlers: Record<string, Function> = {};
+  register((name: string, handler: Function) => { handlers[name] = handler; });
+  const calls: string[][] = [], reports: any[] = [], panes: string[] = [], closed: string[] = [];
+  const $ = {
+    settings: { read: async () => ({}) },
+    session: { id: async () => 'session-1', info: async () => ({ transcriptPath: '/dev/null' }), messages: async () => [{ uuid: 'm' }] },
+    process: { run: async (argv: string[], init: { stdin?: string } = {}) => {
+      calls.push(argv);
+      if (argv.includes('claude-bridge')) { reports.push(JSON.parse(init.stdin!)); return { exitCode: 0, stdout: '{}', stderr: '' }; }
+      if (argv.includes('claude-permission-wait')) return { exitCode: 0, stdout: JSON.stringify(decision(argv) ?? {}) + '\n', stderr: '' };
+      return { exitCode: 0, stdout: '', stderr: '' };
+    } },
+    ui: { log: () => {}, open: async ({ id }: { id: string }) => { panes.push(id); return { isPlaced: placed }; }, close: async ({ id }: { id: string }) => { closed.push(id); } },
+  };
+  const next = (decision: string, extra: Record<string, unknown> = {}, signal = new AbortController().signal) =>
+    Object.assign(async () => ({ decision, reason: 'core', ...extra }), { signal, budget: { remainingMs: 10_000 } });
+  return { handlers, $, calls, reports, panes, closed, next };
+}
+const ask = (id: string, extra: Record<string, unknown> = {}) => ({ tool: 'Write', input: { file_path: '/w/' + id }, tool_use_id: id, approver: 'person', ...extra });
+const tick = () => new Promise(resolve => setTimeout(resolve, 20));
+
+it('holds an ordinary ask for one decision: the App allows it once, and the outcome names the App', async () => {
+  const h = holding(() => ({ toolUseId: 'toolu_1', decision: 'allow', by: 'app' }));
+  const verdict = await h.handlers['tool.check'](h.$, ask('toolu_1'), h.next('ask'));
+  expect(verdict).toEqual({ decision: 'allow', reason: 'Allowed once in Ours App' });
+  // While held it was reported answerable; the pane opened and was closed again.
+  expect(h.reports.some(r => r.answersPermissions === true && r.permissions.some((p: any) => p.toolUseId === 'toolu_1' && p.answerable === true))).toBe(true);
+  expect(h.panes).toEqual(['ours-approval-toolu_1']);
+  expect(h.closed).toEqual(['ours-approval-toolu_1']);
+  const wait = h.calls.find(argv => argv.includes('claude-permission-wait'))!;
+  expect(wait.slice(-3)).toEqual(['toolu_1', '--timeout-ms', String(9 * 60_000)]);
+  expect(wait).toContain('session-1');
+  await h.handlers['tool.run'](h.$, { tool: 'Write', tool_use_id: 'toolu_1' }, async () => 'ran');
+  await tick();
+  expect(h.reports.at(-1).permissionOutcomes).toContainEqual({ toolUseId: 'toolu_1', outcome: 'approved', decidedBy: 'app' });
+});
+
+it('a deny from the terminal pane refuses the call and is reported as denied by the terminal', async () => {
+  const h = holding(() => ({ toolUseId: 'toolu_2', decision: 'deny', by: 'terminal' }));
+  expect(await h.handlers['tool.check'](h.$, ask('toolu_2'), h.next('ask'))).toEqual({ decision: 'deny', reason: 'Denied in the Ours approval pane' });
+  await h.handlers['tool.call'](h.$, { tool: 'Write', tool_use_id: 'toolu_2' }, Object.assign(async () => ({ deny: 'Denied in the Ours approval pane' }), { signal: new AbortController().signal }));
+  await tick();
+  expect(h.reports.at(-1).permissionOutcomes).toContainEqual({ toolUseId: 'toolu_2', outcome: 'denied', decidedBy: 'terminal' });
+});
+
+it('a timeout, an interruption or choosing Claude\'s prompt returns Claude\'s own verdict unchanged, never an allow', async () => {
+  const timeout = holding(() => ({ toolUseId: 'toolu_3', decision: 'native', by: 'timeout' }), false);
+  expect(await timeout.handlers['tool.check'](timeout.$, ask('toolu_3'), timeout.next('ask'))).toEqual({ decision: 'ask', reason: 'core' });
+  // Without a placed pane the App alone can answer, for a short wait.
+  expect(timeout.calls.find(argv => argv.includes('claude-permission-wait'))).toContain('60000');
+  // The ask stays shown, read-only, until Claude's own prompt settles it.
+  await tick();
+  expect(timeout.reports.at(-1).permissions).toEqual([expect.objectContaining({ toolUseId: 'toolu_3' })]);
+  expect(timeout.reports.at(-1).permissions[0].answerable).toBeUndefined();
+  // A waiter that fails or prints nothing usable is no decision.
+  const broken = holding(() => ({ toolUseId: 'other', decision: 'allow', by: 'app' }));
+  expect(await broken.handlers['tool.check'](broken.$, ask('toolu_4'), broken.next('ask'))).toEqual({ decision: 'ask', reason: 'core' });
+  // Interrupted: the plugin hands the request back (written as ended), and returns Claude's verdict.
+  const controller = new AbortController();
+  const interrupted = holding(() => { controller.abort(); return { toolUseId: 'toolu_5', decision: 'allow', by: 'app' }; });
+  expect(await interrupted.handlers['tool.check'](interrupted.$, ask('toolu_5'), interrupted.next('ask', {}, controller.signal))).toEqual({ decision: 'ask', reason: 'core' });
+  expect(interrupted.calls.some(argv => argv.includes('claude-permission-decide') && argv.includes('native') && argv.includes('--ended'))).toBe(true);
+});
+
+it('holds only ordinary asks to the person; rule, hook, setting, subagent and host asks keep Claude\'s own prompt', async () => {
+  const h = holding(() => ({ toolUseId: 'x', decision: 'allow', by: 'app' }));
+  for (const [e, verdict] of [
+    [ask('toolu_r'), { rule: 'Write(/w/*)' }], [ask('toolu_h'), { hook: 'PreToolUse' }], [ask('toolu_s'), { setting: 'permissions.x' }],
+    [ask('toolu_p'), { plugin: 'other' }], [ask('toolu_a', { agentId: 'sub' }), {}], [ask('toolu_o', { approver: 'host' }), {}],
+  ] as const) expect(await h.handlers['tool.check'](h.$, e, h.next('ask', verdict))).toEqual({ decision: 'ask', reason: 'core', ...verdict });
+  expect(h.calls.some(argv => argv.includes('claude-permission-wait'))).toBe(false);
+  expect(h.panes).toEqual([]);
+});
+
+it('the pane\'s buttons write the person\'s choice through Fleet, and closing the pane chooses Claude\'s prompt', async () => {
+  let release!: (row: object) => void;
+  const pending = new Promise<object>(resolve => { release = resolve; });
+  const h = holding(() => undefined);
+  h.$.process.run = (async (argv: string[], init: { stdin?: string } = {}) => {
+    h.calls.push(argv);
+    if (argv.includes('claude-bridge')) { h.reports.push(JSON.parse(init.stdin!)); return { exitCode: 0, stdout: '{}', stderr: '' }; }
+    if (argv.includes('claude-permission-wait')) return { exitCode: 0, stdout: JSON.stringify(await pending) + '\n', stderr: '' };
+    return { exitCode: 0, stdout: '', stderr: '' };
+  }) as any;
+  const result = h.handlers['tool.check'](h.$, ask('toolu_6'), h.next('ask'));
+  await tick();
+  const elements = { Box: (p: any) => p, Text: (p: any) => p, Button: (p: any) => p };
+  const tree = h.handlers['ui.render']({ ...h.$, ui: { ...h.$.ui, resolve: () => elements } }, { component: 'Pane', requestId: 'ours-approval-toolu_6' }, () => 'other');
+  const buttons = tree.children.filter((c: any) => c.key);
+  expect(buttons.map((b: any) => b.label)).toEqual(['Allow once', 'Deny', "Use Claude's prompt"]);
+  await buttons[1].onPress();
+  expect(h.calls.at(-1)).toEqual(expect.arrayContaining(['claude-permission-decide', 'session-1', 'toolu_6', 'deny']));
+  await h.handlers['ui.close'](h.$, { id: 'ours-approval-toolu_6', origin: { kind: 'person' } }, async () => undefined);
+  expect(h.calls.at(-1)).toEqual(expect.arrayContaining(['claude-permission-decide', 'toolu_6', 'native']));
+  release({ toolUseId: 'toolu_6', decision: 'deny', by: 'terminal' });
+  expect(await result).toEqual({ decision: 'deny', reason: 'Denied in the Ours approval pane' });
+});
