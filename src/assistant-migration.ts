@@ -30,7 +30,7 @@ import { privateRuntimeRoot } from './agent-ours/service.js';
 import { acquireOwnerBinderLease, type OwnerBinderLease } from './owner-channel/binder.js';
 import { acquireWebServerLock, type WebServerLock } from './web/lock.js';
 import { catalogRoot, listMemberKeys, memberKey, memberPath, readMember } from './supervisor/catalog.js';
-import { fenceExternalWorkers } from './external-worker-fence.js';
+import { assistantMigrationJournalPath, fenceExternalWorkers } from './external-worker-fence.js';
 import { statusesDir } from './statuses/status-store.js';
 import { nativeParticipationRoot } from './native-participation.js';
 import { readClientProfile } from './client-profile.js';
@@ -80,7 +80,7 @@ export interface AssistantMigrationHooks {
   lockTimeoutMs?: number;
 }
 
-const journalPath = () => join(stateRoot(), 'assistant-migration.json');
+const journalPath = assistantMigrationJournalPath;
 const sha = (value: string) => createHash('sha256').update(value).digest('hex');
 const readJson = <T>(path: string): T => JSON.parse(readFileSync(path, 'utf8')) as T;
 const isMap = (v: unknown): v is Record<string, unknown> => !!v && typeof v === 'object' && !Array.isArray(v);

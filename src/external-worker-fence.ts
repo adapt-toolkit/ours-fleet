@@ -15,6 +15,9 @@ export const FLEET_EXTERNAL_WORKER_ENV = 'OURS_FLEET_EXTERNAL_WORKER';
 const registry = () => join(stateRoot(), 'supervisor', 'external-workers');
 const fencePath = () => join(stateRoot(), 'supervisor', 'external-workers.fence');
 
+/** Present from the first write of migrate-assistant until it completes, including across a crash. */
+export const assistantMigrationJournalPath = () => join(stateRoot(), 'assistant-migration.json');
+
 type Registration = { pid: number; operation: string; startedAt: number };
 type Fence = { pid: number; reason: string; since: number };
 
@@ -36,14 +39,40 @@ export class ExternalWorkerFencedError extends Error {
   constructor(readonly reason: string) { super(`Fleet is fenced for ${reason}; this worker did not start, run it again afterwards`); }
 }
 
+/** Why new Fleet work may not start now, if it may not: a live fence, or an unfinished migration. */
+export function fleetAdmissionFence(): string | undefined {
+  if (existsSync(fencePath())) {
+    const fence = readJson<Fence>(fencePath());
+    if (!fence || alive(fence.pid)) return fence?.reason ?? 'a migration';
+  }
+  if (existsSync(assistantMigrationJournalPath()))
+    return 'an unfinished Assistant migration (run ours-fleet migrate-assistant --write to finish it)';
+  return undefined;
+}
+
+export class FleetAdmissionFencedError extends Error {
+  readonly code = 'FLEET_MAINTENANCE_FENCED';
+  constructor(readonly reason: string, what: string) { super(`FLEET_MAINTENANCE_FENCED: ${what} did not start: Fleet is fenced for ${reason}`); }
+}
+/**
+ * Admission check for every new Fleet runtime or worker: a member registration, an
+ * Agent run, a watchdog scheduler, a detached worker. Refuses while a migration
+ * holds the fence or its journal records an unfinished migration (a crash leaves
+ * the journal, so admission stays closed until the migration is finished).
+ */
+export function assertFleetAdmission(what: string): void {
+  const reason = fleetAdmissionFence();
+  if (reason) throw new FleetAdmissionFencedError(reason, what);
+}
+
 /** Register this process as a running detached worker. Throws (unregistered) while a migration holds the fence. */
 export function enterExternalWorker(operation: string): () => void {
   mkdirSync(registry(), { recursive: true, mode: 0o700 });
   const path = join(registry(), `${process.pid}-${randomUUID()}.json`);
   createExclusive(path, { pid: process.pid, operation, startedAt: Date.now() } satisfies Registration);
   const leave = () => { rmSync(path, { force: true }); };
-  const fence = readJson<Fence>(fencePath());
-  if (existsSync(fencePath()) && (!fence || alive(fence.pid))) { leave(); throw new ExternalWorkerFencedError(fence?.reason ?? 'a migration'); }
+  const reason = fleetAdmissionFence();
+  if (reason) { leave(); throw new ExternalWorkerFencedError(reason); }
   process.once('exit', leave);
   return leave;
 }

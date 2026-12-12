@@ -11,8 +11,11 @@ import { migrateToAssistant, type AssistantMigrationHooks } from '../src/assista
 import { migratePackagedRoleDefaults } from '../src/preset-migration.js';
 import { acquireWebServerLock } from '../src/web/lock.js';
 import { acquireOwnerBinderLease } from '../src/owner-channel/binder.js';
-import { enterExternalWorker, ExternalWorkerFencedError, fenceExternalWorkers } from '../src/external-worker-fence.js';
-import { spawn } from 'node:child_process';
+import { assertFleetAdmission, enterExternalWorker, ExternalWorkerFencedError, fenceExternalWorkers } from '../src/external-worker-fence.js';
+import { registerMember } from '../src/supervisor/catalog.js';
+import { runSupervised } from '../src/runner.js';
+import { spawn, spawnSync } from 'node:child_process';
+import { resolve as resolvePath } from 'node:path';
 import '../src/harness/claude-code.js';
 
 const DAEMON = '11111111-1111-1111-1111-111111111111';
@@ -190,7 +193,15 @@ describe('migrate-assistant', () => {
         ...hooks, afterStep: s => { if (s === step) throw new Error('crash'); },
       })).rejects.toThrow('crash');
       expect(existsSync(join(fleet, 'assistant-migration.json'))).toBe(true);
+      // The crash released the fence, but admission stays closed until the migration finishes.
+      expect(existsSync(join(fleet, 'supervisor', 'external-workers.fence'))).toBe(false);
+      expect(() => assertFleetAdmission('test')).toThrow(/FLEET_MAINTENANCE_FENCED: test did not start: .*unfinished Assistant migration/);
+      await expect(registerMember({ name: 'Late', kind: 'temporary', dir: join(fleet, 'tmp', 'Late') })).rejects.toThrow(/FLEET_MAINTENANCE_FENCED/);
+      expect(existsSync(join(fleet, 'supervisor', 'members', 'temporary-Late.json'))).toBe(false);
+      await expect(runSupervised('Late', { temp: true })).rejects.toThrow(/FLEET_MAINTENANCE_FENCED/);
+      expect(() => enterExternalWorker('room-settle')).toThrow(ExternalWorkerFencedError);
       const done = await migrateToAssistant(config, { write: true }, hooks);
+      expect(() => assertFleetAdmission('test')).not.toThrow();
       expect(done.state).toBe('migrated');
       expect(state.renames).toBe(1);
       expectMigrated(fleet, split);
@@ -258,6 +269,7 @@ describe('migrate-assistant', () => {
       // A live fence holder (a migration in another process) keeps new workers out.
       writeFileSync(join(fleet, 'supervisor', 'external-workers.fence'), JSON.stringify({ pid: worker.pid, reason: 'the Assistant migration', since: 1 }));
       expect(() => enterExternalWorker('room-delete')).toThrow(ExternalWorkerFencedError);
+      expect(() => assertFleetAdmission('Agent Docs')).toThrow(/FLEET_MAINTENANCE_FENCED: Agent Docs did not start: Fleet is fenced for the Assistant migration/);
       expect(readdirSync(join(fleet, 'supervisor', 'external-workers')).filter(n => !n.startsWith(`${worker.pid}-`))).toEqual([]);
       expect(fenceExternalWorkers('second')).toMatchObject({ running: [{ pid: worker.pid }] });
     } finally { worker.kill('SIGKILL'); }
@@ -270,6 +282,22 @@ describe('migrate-assistant', () => {
     expect(state.renames).toBe(1);
     expect(existsSync(join(fleet, 'supervisor', 'external-workers.fence'))).toBe(false);
     expect(readdirSync(join(fleet, 'supervisor', 'external-workers'))).toEqual([]);
+  });
+
+  it('the CLI admits only the migration and read-only help while a migration is unfinished', () => {
+    const fleet = join(home, '.ours-fleet');
+    writeJson(join(fleet, 'assistant-migration.json'), { version: 1, configPath: config, daemon: DAEMON, done: [], backup: join(fleet, 'b'), notes: [] });
+    const cli = (...args: string[]) => spawnSync(process.execPath, [resolvePath('dist/cli.js'), ...args], { env: { ...process.env, OURS_FLEET_HOME: home }, encoding: 'utf8' });
+    for (const args of [['ls'], ['spawn', 'Docs'], ['task', 'list'], ['service', 'check'], ['-c', config, 'up']]) {
+      const result = cli(...args);
+      expect(result.status, args.join(' ')).toBe(1);
+      expect(result.stderr).toMatch(/FLEET_MAINTENANCE_FENCED: ours-fleet \S+ did not start: Fleet is fenced for an unfinished Assistant migration/);
+    }
+    expect(cli('version').status).toBe(0);
+    expect(cli('docs').status).toBe(0);
+    expect(cli('migrate-assistant', '--help').stdout).toMatch(/migrate-assistant/);
+    rmSync(join(fleet, 'assistant-migration.json'));
+    expect(cli('ls').stderr).not.toMatch(/FLEET_MAINTENANCE_FENCED/);
   });
 
   it('reports a configuration without the previous coordinator as current or absent', async () => {

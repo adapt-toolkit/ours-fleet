@@ -27,7 +27,7 @@ import { VERSION } from './version.js';
 import { INIT_COMPLETION_GUIDANCE } from './init-guidance.js';
 import { migrateLegacyStarterPresets, migratePackagedRoleDefaults } from './preset-migration.js';
 import { ASSISTANT_AGENT, AssistantMigrationError, PREVIOUS_AGENT, migrateToAssistant } from './assistant-migration.js';
-import { enterExternalWorker, ExternalWorkerFencedError, FLEET_EXTERNAL_WORKER_ENV } from './external-worker-fence.js';
+import { enterExternalWorker, ExternalWorkerFencedError, FLEET_EXTERNAL_WORKER_ENV, fleetAdmissionFence } from './external-worker-fence.js';
 import {
   executeInitAnswers, executeInitWizard, isInteractiveTerminal, publishSetup, readInitSettings,
   TerminalPrompter,
@@ -1761,6 +1761,19 @@ async function parseFleetCli(): Promise<void> {
     catch (error) {
       if (!(error instanceof ExternalWorkerFencedError)) throw error;
       console.error(`error: ${error.message}`);
+      throw new FleetCliExit(1, 'runtime', 'not_started');
+    }
+  }
+  // Maintenance fence: while migrate-assistant holds it, or its journal records an
+  // unfinished migration, this release admits only the migration itself and
+  // commands that read nothing from Fleet state.
+  const fenced = fleetAdmissionFence();
+  if (fenced) {
+    const args = process.argv.slice(2);
+    const command = args.find(arg => !arg.startsWith('-'));
+    const admitted = command === undefined || ['docs', 'man', 'help', 'version', 'migrate-assistant'].includes(command);
+    if (!admitted) {
+      console.error(`error: FLEET_MAINTENANCE_FENCED: ours-fleet ${command} did not start: Fleet is fenced for ${fenced}`);
       throw new FleetCliExit(1, 'runtime', 'not_started');
     }
   }

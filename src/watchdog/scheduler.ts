@@ -9,6 +9,7 @@ import {
   acquireRunLock, formatRunId, readRunLockOwner, reclaimStaleRunLock, releaseRunLock, watchdogDir, writeReport,
 } from './store.js';
 import { readLedger, writeLedger } from './alerts.js';
+import { assertFleetAdmission } from '../external-worker-fence.js';
 
 const STATE_FILE = 'state.json';
 
@@ -277,6 +278,7 @@ export async function runWatchdogLoop(wd: ResolvedWatchdog, deps: SchedulerDeps)
  * function's.
  */
 export async function runScheduler(configPath: string | undefined, deps: SchedulerDeps): Promise<void> {
+  assertFleetAdmission('the watchdog scheduler');
   const cfg = loadConfig(configPath);
   const watchdogs = cfg.watchdogs.filter(w => w.enabled);
   // Recover from a SIGKILLed prior run: a scheduler restart is EVIDENCE,

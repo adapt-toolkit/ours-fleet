@@ -683,6 +683,19 @@ that names it `Assistant` moves an existing one, with its data, through
   `supervisor/external-workers.fence`, which they refuse to start under. It then refuses while
   a registered worker is still alive. The fence is removed when the migration ends. A fence
   left by a crashed migration is stale and replaced. Nothing is killed.
+- New Fleet work is not admitted while the fence is held or the migration journal
+  (`assistant-migration.json`) records an unfinished migration. That covers a member
+  registration, an Agent run, the watchdog scheduler or a watchdog Agent, and a detached worker.
+  They refuse with `FLEET_MAINTENANCE_FENCED`. The `ours-fleet` CLI admits only
+  `migrate-assistant`, `version`, `docs` and help. After a crash, admission stays closed until
+  `migrate-assistant --write` finishes.
+- **Maintenance requirement:** before the update, finish or close any standalone Fleet
+  administration or lifecycle command started from the older release. That includes a manual
+  `ours-fleet` command or a room/task worker it launched. Do not start one from the older
+  release during the migration; that is unsupported. Older releases do not know the fence,
+  and the migration cannot see their processes. The nightly updater checks Fleet's own
+  service units and workers before it migrates. Unrelated native Claude sessions need no
+  action.
 
 The migration does this:
 

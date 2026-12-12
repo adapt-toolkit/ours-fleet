@@ -7,6 +7,7 @@ import { realExec, type Exec } from '../exec.js';
 import type { TaskSupervisorOwner } from '../temp-lifecycle.js';
 import { assertSafeAncestors } from '../rooms-tasks/workspace.js';
 import type { Liveness } from './types.js';
+import { assertFleetAdmission } from '../external-worker-fence.js';
 
 export interface FleetMember {
   version: 1;
@@ -108,6 +109,7 @@ export type MemberRegistration = Pick<FleetMember, 'name' | 'kind' | 'dir' | 'ta
 export async function registerMember(input: MemberRegistration, options: { initialDesired?: FleetMember['desired']; preserveExisting?: boolean } = {}): Promise<{ created: boolean; member: FleetMember }> {
   const key = memberKey(input.name, input.kind);
   return withMemberLock(key, () => {
+    assertFleetAdmission(`Fleet member ${key}`);
     const previous = readMember(key);
     if (previous && (previous.dir !== input.dir || previous.launchId !== input.launchId
         || JSON.stringify(previous.taskOwner) !== JSON.stringify(input.taskOwner)))
