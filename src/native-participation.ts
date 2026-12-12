@@ -262,8 +262,8 @@ export class NativeParticipation {
     let coordinator = '';
     const agent = this.coordinator();
     if (agent) {
-      try { const contact = managedAgentContact(agent); coordinator = ` The Fleet coordinator for terminal sessions is "${contact.agent}" (${contact.cid}); reach it with your Ours MCP send_message.`; }
-      catch { /* no resolvable coordinator; fleet_coordinator reports why */ }
+      try { const contact = managedAgentContact(agent); coordinator = ` The Fleet Assistant for terminal sessions is "${contact.agent}" (${contact.cid}); reach it with your Ours MCP send_message.`; }
+      catch { /* no resolvable Fleet Assistant; fleet_assistant reports why */ }
     }
     return `Ours: this Claude session is already bound to its own persistent Ours identity "${self.name}" (${self.cid}, `
       + 'principal default, type agent), assigned by Ours Fleet for this exact session. Use it as it is: do not create, '

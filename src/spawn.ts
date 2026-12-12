@@ -1,4 +1,5 @@
 import { taskSupervisorMayRun } from './task-supervision.js';
+import { currentAgentId } from './agent-renames.js';
 import { randomUUID } from 'node:crypto';
 import { storeRoomSecret, storeTemporaryLaunch, preparePermanentAssignment } from './agent-ours/service.js';
 import { ensureWorkspace } from './rooms-tasks/workspace.js';
@@ -448,6 +449,8 @@ async function spawnTempInner(
     temporaryLoopSource: o.loopSource ?? (temporaryLoops?.length ? 'agent-template' : 'omitted'),
     roomMemberStartup: o.roomMemberStartup,
   };
+  // A sealed definition may name a coordinator Agent that a migration has since renamed.
+  if (role.coordinator) role.coordinator = currentAgentId(role.coordinator);
   storeTemporaryLaunch(role, o.creationActionId ?? randomUUID());
   storeRoomSecret(role);
   if (role.roomMemberStartup) role.roomMemberStartup = { ...role.roomMemberStartup, invite: '' };

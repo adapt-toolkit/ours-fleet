@@ -87,13 +87,13 @@ describe('native participant Fleet MCP', () => {
     const { registry } = fixture();
     const mcp = await connectAs(registry, { CLAUDE_CODE_SESSION_ID: CLAUDE_1 });
     try {
-      expect((await mcp.client.listTools()).tools.map(t => t.name).sort()).toEqual([...STATUS_TOOL_NAMES, 'fleet_coordinator'].sort());
+      expect((await mcp.client.listTools()).tools.map(t => t.name).sort()).toEqual([...STATUS_TOOL_NAMES, 'fleet_assistant'].sort());
       expect(mcp.client.getInstructions()).toBe(NATIVE_FLEET_INSTRUCTIONS);
       const publish = (await mcp.client.listTools()).tools.find(t => t.name === 'fleet_status_publish')!;
       expect(publish.description).toContain('only when the user asks');
       expect(publish.description).not.toContain('Use it by default');
       expect(NATIVE_FLEET_INSTRUCTIONS).toContain('only when the user asks');
-      for (const tool of ['fleet_status_publish', 'fleet_coordinator', 'send_message']) expect(NATIVE_FLEET_INSTRUCTIONS).toContain(tool);
+      for (const tool of ['fleet_status_publish', 'fleet_assistant', 'send_message']) expect(NATIVE_FLEET_INSTRUCTIONS).toContain(tool);
       expect(NATIVE_FLEET_INSTRUCTIONS).toMatch(/Never use\s+another agent's endpoint/);
     } finally { await mcp.close(); }
   });
@@ -152,7 +152,7 @@ describe('native participant Fleet MCP', () => {
       const mcp = await connectAs(registry, env);
       try {
         expect(err(await mcp.call('fleet_status_publish', update, meta))).toBe('forbidden');
-        expect(err(await mcp.call('fleet_coordinator', {}, meta))).toBe('forbidden');
+        expect(err(await mcp.call('fleet_assistant', {}, meta))).toBe('forbidden');
       } finally { await mcp.close(); }
       expect(listAllStatuses()).toEqual([]);
     };
@@ -187,25 +187,25 @@ describe('native participant Fleet MCP', () => {
     await registry.start('claude', CLAUDE_1, undefined, CLAUDE_1);
     const mcp = await connectAs(registry, { CLAUDE_CODE_SESSION_ID: CLAUDE_1 });
     try {
-      expect(err(await mcp.call('fleet_coordinator'))).toBe('coordinator_not_configured');
+      expect(err(await mcp.call('fleet_assistant'))).toBe('assistant_not_configured');
       registry.setCoordinator('FleetCoordinator');
-      expect(err(await mcp.call('fleet_coordinator'))).toBe('coordinator_unavailable'); // configured agent does not exist
+      expect(err(await mcp.call('fleet_assistant'))).toBe('assistant_unavailable'); // configured agent does not exist
       managedAgent('FleetCoordinator', COORDINATOR);
       managedAgent('Imposter', 'Imposter@' + 'c'.repeat(64)); // display-name lookalikes are never consulted
-      const found = (await mcp.call('fleet_coordinator')).structuredContent;
+      const found = (await mcp.call('fleet_assistant')).structuredContent;
       const me = registry.list()[0];
-      expect(found).toMatchObject({ coordinator: { agent: 'FleetCoordinator', name: 'FleetCoordinator', cid: COORDINATOR }, you: { name: me.name, cid: me.cid, harness: 'claude' } });
+      expect(found).toMatchObject({ assistant: { agent: 'FleetCoordinator', name: 'FleetCoordinator', cid: COORDINATOR }, you: { name: me.name, cid: me.cid, harness: 'claude' } });
       expect(JSON.stringify(found)).not.toContain('secret');
       expect(found.contact).toContain(COORDINATOR);
       managedAgent('FleetCoordinator', COORDINATOR, true);
-      expect(err(await mcp.call('fleet_coordinator'))).toBe('coordinator_unavailable'); // permanent and temporary: ambiguous
+      expect(err(await mcp.call('fleet_assistant'))).toBe('assistant_unavailable'); // permanent and temporary: ambiguous
       rmSync(join(home, '.ours-fleet', 'tmp', 'FleetCoordinator'), { recursive: true });
       // The CID is resolved at each call from the agent's current record, never cached.
       const updatedAddress = 'FleetCoordinator@' + '7'.repeat(64);
       managedAgent('FleetCoordinator', updatedAddress);
-      expect((await mcp.call('fleet_coordinator')).structuredContent.coordinator.cid).toBe(updatedAddress);
+      expect((await mcp.call('fleet_assistant')).structuredContent.assistant.cid).toBe(updatedAddress);
       registry.setCoordinator(undefined);
-      expect(err(await mcp.call('fleet_coordinator'))).toBe('coordinator_not_configured');
+      expect(err(await mcp.call('fleet_assistant'))).toBe('assistant_not_configured');
       registry.setCoordinator('FleetCoordinator');
       expect(registry.coordinator()).toBe('FleetCoordinator');
     } finally { await mcp.close(); }

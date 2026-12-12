@@ -15,13 +15,13 @@
  * audit logs, watchdog reports, sealed launch snapshots, deletion receipts) are left as they were.
  */
 import {
-  closeSync, cpSync, existsSync, fsyncSync, lstatSync, mkdirSync, openSync, readFileSync, readdirSync, renameSync, rmSync,
+  closeSync, constants, cpSync, existsSync, fsyncSync, lstatSync, mkdirSync, openSync, readFileSync, readdirSync, renameSync, rmSync,
   statSync, writeFileSync,
 } from 'node:fs';
 import { createHash, randomUUID } from 'node:crypto';
 import { dirname, join, relative } from 'node:path';
 import { attachOursClient } from '@ours.network/sdk/client';
-import { agentDir, logsRoot, stateRoot, tmpRoot, watchdogsRoot } from './paths.js';
+import { agentDir, home, logsRoot, stateRoot, tmpRoot, watchdogsRoot } from './paths.js';
 import { splitRootFor } from './config.js';
 import { parseFleetDocument } from './config-yaml.js';
 import { renderModelOntoSource } from './web/yaml-document-edit.js';
@@ -29,13 +29,15 @@ import { binderKey, atomicPrivateWrite } from './agent-ours/state.js';
 import { privateRuntimeRoot } from './agent-ours/service.js';
 import { acquireOwnerBinderLease, type OwnerBinderLease } from './owner-channel/binder.js';
 import { acquireWebServerLock, type WebServerLock } from './web/lock.js';
-import { catalogRoot, memberKey } from './supervisor/catalog.js';
+import { catalogRoot, listMemberKeys, memberKey, memberPath, readMember } from './supervisor/catalog.js';
+import { fenceExternalWorkers } from './external-worker-fence.js';
 import { statusesDir } from './statuses/status-store.js';
 import { nativeParticipationRoot } from './native-participation.js';
 import { readClientProfile } from './client-profile.js';
 import { packagedPresetRoot } from './preset-bootstrap.js';
 import { canonicalJson } from './canonical-json.js';
 import { ASSISTANT_NAMING_FINGERPRINTS } from './preset-migration.js';
+import { recordAgentRename } from './agent-renames.js';
 
 export const PREVIOUS_AGENT = 'FleetCoordinator';
 export const ASSISTANT_AGENT = 'Assistant';
@@ -54,6 +56,8 @@ interface Journal {
   principalCid?: string;
   done: Step[];
   backup: string;
+  /** What the migration kept, copied or retired, for the report. */
+  notes: string[];
 }
 export interface AssistantMigrationResult {
   state: 'current' | 'absent' | 'planned' | 'migrated';
@@ -61,6 +65,7 @@ export interface AssistantMigrationResult {
   actions: string[];
   backupPath?: string;
   address?: string;
+  notes?: string[];
 }
 interface StableRenameClient {
   renameStableIdentity(args: { name?: string; newName: string }): Promise<{ name: string; principalCid: string; address: string; renamed: boolean }>;
@@ -84,7 +89,7 @@ function readJournal(): Journal | undefined {
   if (!existsSync(journalPath())) return undefined;
   const j = readJson<Journal>(journalPath());
   if (j.version !== 1 || typeof j.configPath !== 'string' || typeof j.daemon !== 'string' || !Array.isArray(j.done)
-      || typeof j.backup !== 'string') refuse('ASSISTANT_MIGRATION_JOURNAL_DAMAGED', `${journalPath()} is damaged; nothing was changed`);
+      || typeof j.backup !== 'string' || !Array.isArray(j.notes)) refuse('ASSISTANT_MIGRATION_JOURNAL_DAMAGED', `${journalPath()} is damaged; nothing was changed`);
   return j;
 }
 
@@ -137,9 +142,23 @@ async function quiesce(daemon: string, timeoutMs: number): Promise<() => void> {
     catch { releaseAll(); refuse('ASSISTANT_MIGRATION_SERVICES_RUNNING', `${what} is running; stop Fleet (ours-fleet down, and the web and watchdog services) and run this again`); }
   };
   await take(join(stateRoot(), 'supervisor'), 'fleet-manager', 'fleet-manager', 'the Fleet supervisor');
-  await take(join(stateRoot(), 'supervisor', 'workers', memberKey(PREVIOUS_AGENT, 'permanent')), 'fleet-member', memberKey(PREVIOUS_AGENT, 'permanent'), `the ${PREVIOUS_AGENT} member`);
-  const runtime = join(privateRuntimeRoot(), binderKey(daemon, PREVIOUS_AGENT));
-  if (existsSync(runtime)) await take(runtime, 'agent-ours', PREVIOUS_AGENT, `the ${PREVIOUS_AGENT} runtime`);
+  // Every supervised member (permanent, task, temporary, watchdogs) holds its own
+  // worker lease; the migration rewrites temporary members' roles and the shared
+  // stores they write, so it takes all of them, plus any leftover worker lease.
+  const workers = join(stateRoot(), 'supervisor', 'workers');
+  const keys = new Set([memberKey(PREVIOUS_AGENT, 'permanent'), ...listMemberKeys(), ...(existsSync(workers) ? readdirSync(workers) : [])]);
+  const names = new Set([PREVIOUS_AGENT]);
+  for (const key of [...keys].sort()) {
+    try { memberPath(key); } catch { releaseAll(); refuse('ASSISTANT_MIGRATION_SERVICES_RUNNING', `unrecognized Fleet member lease ${join(workers, key)}; nothing was changed`); }
+    await take(join(workers, key), 'fleet-member', key, `Fleet member ${key}`);
+    try { const member = readMember(key); if (member) names.add(member.name); } catch { /* the lease is what fences it */ }
+  }
+  if (existsSync(tmpRoot())) for (const name of readdirSync(tmpRoot())) names.add(name);
+  // Each member's Ours runtime (identity pin, owner binder) for this daemon.
+  for (const name of [...names].sort()) {
+    const runtime = join(privateRuntimeRoot(), binderKey(daemon, name));
+    if (existsSync(runtime)) await take(runtime, 'agent-ours', name, `the ${name} runtime`);
+  }
   try { held.push(acquireWebServerLock()); }
   catch { releaseAll(); refuse('ASSISTANT_MIGRATION_SERVICES_RUNNING', 'the Fleet web service is running; stop it and run this again'); }
   for (const watchdog of existsSync(watchdogsRoot()) ? readdirSync(watchdogsRoot()) : []) {
@@ -150,6 +169,14 @@ async function quiesce(daemon: string, timeoutMs: number): Promise<() => void> {
       releaseAll(); refuse('ASSISTANT_MIGRATION_SERVICES_RUNNING', `watchdog '${watchdog}' is running; stop the watchdog service and run this again`);
     }
   }
+  // Detached room provision/settle/delete/close workers run outside the members'
+  // leases: fence new ones out and refuse while one is still running.
+  const fenced = fenceExternalWorkers('the Assistant migration');
+  if ('running' in fenced) {
+    releaseAll();
+    refuse('ASSISTANT_MIGRATION_SERVICES_RUNNING', `detached Fleet worker${fenced.running.length > 1 ? 's' : ''} ${fenced.running.map(w => `${w.operation} (pid ${w.pid})`).join(', ')} still running; wait for ${fenced.running.length > 1 ? 'them' : 'it'} to finish and run this again`);
+  }
+  held.push({ release: (fenced as { release: () => void }).release } as WebServerLock);
   const pidFile = join(agentDir(PREVIOUS_AGENT), '.supervisor-run.json');
   if (existsSync(pidFile)) {
     const pid = (() => { try { return readJson<{ pid?: number }>(pidFile).pid; } catch { return undefined; } })();
@@ -230,6 +257,12 @@ function moveRuntime(journal: Journal): void {
   if (existsSync(from)) backup(journal, from, stateRoot());
   move(from, to);
   if (!existsSync(to)) return;
+  // The runtime lease this migration holds moved with the directory, where its
+  // release cannot find it: drop it here (the supervisor and member leases still
+  // fence every writer), so it never looks like a live Assistant runtime.
+  const movedLock = join(to, '.owner-channel-binder.lock');
+  try { if (readJson<{ pid?: number }>(join(movedLock, 'owner.json')).pid === process.pid) rmSync(movedLock, { recursive: true, force: true }); }
+  catch { /* no lease moved */ }
   const oldAddress = (cid: unknown) => typeof cid === 'string' && cid.toLowerCase() === `${PREVIOUS_AGENT}@${P}`.toLowerCase();
   const newAddress = `${ASSISTANT_AGENT}@${P}`;
   rewriteJson(journal, join(to, 'instance.json'), v => v.role === PREVIOUS_AGENT ? (v.role = ASSISTANT_AGENT, true) : false);
@@ -282,15 +315,9 @@ function moveAgentState(journal: Journal): void {
     if (typeof v.agentPath !== 'string' || !v.agentPath.endsWith(`/agents/${PREVIOUS_AGENT}.yaml`)) return false;
     v.agentPath = v.agentPath.slice(0, -`${PREVIOUS_AGENT}.yaml`.length) + `${ASSISTANT_AGENT}.yaml`; return true;
   });
-  // The App chat ledger: same events, labelled with the new Agent ID.
-  const ledger = join(to, '.conversation');
-  if (existsSync(ledger)) for (const name of readdirSync(ledger).filter(n => n.endsWith('.jsonl'))) {
-    const file = join(ledger, name), text = readFileSync(file, 'utf8');
-    const token = `"roleId":${JSON.stringify(PREVIOUS_AGENT)}`;
-    if (!text.includes(token)) continue;
-    backup(journal, file, stateRoot());
-    atomicText(file, text.split(token).join(`"roleId":${JSON.stringify(ASSISTANT_AGENT)}`));
-  }
+  // The App chat ledger stays byte-identical (historical roleId; readers do not require it, and the
+  // notification checkpoint holds byte offsets into it).
+  copyContinuityState(journal, from, to);
 }
 
 /** Durable same-mode replacement of a text file. */
@@ -301,6 +328,52 @@ function atomicText(path: string, text: string): void {
   renameSync(tmp, path);
   const parent = openSync(dirname(path), 'r');
   try { fsyncSync(parent); } finally { closeSync(parent); }
+}
+
+/** Claude Code's per-project transcript directory name for a working directory. */
+export function claudeProjectName(cwd: string): string { return cwd.replace(/[^a-zA-Z0-9]/g, '-'); }
+
+/**
+ * Everything keyed by the Agent's directory PATH: the current incarnation's delivered-file store
+ * (sha256([agentDir, sessionId])) and Claude's transcripts for its default cwd. Both are COPIED to the new key, so
+ * the resumed chat finds its files and session while every link recorded under the old key keeps working.
+ */
+function copyContinuityState(journal: Journal, from: string, to: string): void {
+  const sessionFile = join(to, '.session-id');
+  const session = existsSync(sessionFile) ? readFileSync(sessionFile, 'utf8').trim() : '';
+  if (/^[a-f0-9-]{36}$/.test(session)) {
+    const key = (dir: string) => sha(JSON.stringify([dir, session]));
+    const store = (dir: string) => join(stateRoot(), 'private-file-delivery', key(dir));
+    if (existsSync(store(from)) && !existsSync(store(to))) {
+      const staging = `${store(to)}.migrating-${randomUUID()}`;
+      cpSync(store(from), staging, { recursive: true, preserveTimestamps: true, errorOnExist: true, mode: constants.COPYFILE_EXCL });
+      renameSync(staging, store(to));
+      journal.notes.push(`Copied the delivered-file store ${key(from)} -> ${key(to)} (the original stays for existing links)`);
+    }
+  }
+  for (const projects of claudeProjectRoots()) {
+    const source = join(projects, claudeProjectName(from)), target = join(projects, claudeProjectName(to));
+    if (!existsSync(source)) continue;
+    if (claudeProjectName(to).length > 200) { journal.notes.push(`Claude transcripts under ${source} were not copied: the new path is too long to name exactly`); continue; }
+    if (existsSync(target)) { journal.notes.push(`Claude transcripts already exist at ${target}; left unchanged`); continue; }
+    const staging = `${target}.migrating-${randomUUID()}`;
+    cpSync(source, staging, { recursive: true, preserveTimestamps: true, errorOnExist: true });
+    renameSync(staging, target);
+    journal.notes.push(`Copied Claude transcripts ${source} -> ${target} (the session resumes; the original stays)`);
+  }
+}
+
+/** Claude configuration directories this host's Agents may use: the default, an explicit one, and subscription profiles. */
+function claudeProjectRoots(): string[] {
+  const roots = new Set<string>([join(home(), '.claude', 'projects')]);
+  if (process.env.CLAUDE_CONFIG_DIR) roots.add(join(process.env.CLAUDE_CONFIG_DIR, 'projects'));
+  const subscriptions = join(stateRoot(), 'subscriptions');
+  if (existsSync(subscriptions)) for (const provider of readdirSync(subscriptions)) {
+    const dir = join(subscriptions, provider);
+    if (!statSync(dir).isDirectory()) continue;
+    for (const profile of readdirSync(dir)) roots.add(join(dir, profile, 'projects'));
+  }
+  return [...roots].filter(root => existsSync(root));
 }
 
 function moveFleetState(journal: Journal): void {
@@ -357,6 +430,30 @@ function moveFleetState(journal: Journal): void {
     backup(journal, file, stateRoot());
     atomicText(file, renderModelOntoSource(text, { ...value, coordinator: ASSISTANT_AGENT } as never));
   }
+  // Live layout participants and exported layout binding grants name the exact instance.
+  const instance = (v: unknown): boolean => {
+    let changed = false;
+    const walk = (node: unknown) => {
+      if (Array.isArray(node)) { node.forEach(walk); return; }
+      if (!isMap(node)) return;
+      if (typeof node.supervisor === 'string' && typeof node.launch === 'string' && node.agent === PREVIOUS_AGENT) {
+        node.agent = ASSISTANT_AGENT; changed = true;
+        if (typeof node.cid === 'string' && node.cid.toLowerCase() === oldAddress.toLowerCase()) node.cid = newAddress;
+      }
+      for (const [key, child] of Object.entries(node)) if (key !== 'agent_templates' && key !== 'definitions') walk(child);
+    };
+    walk(v);
+    return changed;
+  };
+  for (const kind of ['layouts', 'layout-bindings']) {
+    const dir = join(stateRoot(), kind);
+    if (existsSync(dir)) for (const name of readdirSync(dir).filter(n => n.endsWith('.json')))
+      rewriteJson(journal, join(dir, name), instance);
+  }
+  // Sealed launch definitions keep naming the old ID; new members resolve it through this record.
+  recordAgentRename(PREVIOUS_AGENT, ASSISTANT_AGENT);
+  const outbox = join(stateRoot(), 'web', 'notification-outboxes', `${sha(agentDir(PREVIOUS_AGENT))}.json`);
+  if (existsSync(outbox)) journal.notes.push(`Retired the notification outbox ${outbox}: kept on disk, no longer read; the new Agent's outbox starts at the current end of its chat ledger, so notifications still queued in it are not delivered`);
   const fromLog = join(logsRoot(), `${PREVIOUS_AGENT}.log`), toLog = join(logsRoot(), `${ASSISTANT_AGENT}.log`);
   if (existsSync(fromLog) && !existsSync(toLog)) renameSync(fromLog, toLog);
 }
@@ -440,7 +537,7 @@ export async function migrateToAssistant(configuration: string, options: { write
   const release = await quiesce(daemon, hooks.lockTimeoutMs ?? 1_000);
   try {
     const active: Journal = journal ?? {
-      version: 1, configPath, daemon, done: [],
+      version: 1, configPath, daemon, done: [], notes: [],
       backup: join(stateRoot(), `assistant-migration-backup-${new Date().toISOString().replace(/[^0-9]/g, '')}-${process.pid}`),
     };
     if (!journal) { mkdirSync(active.backup, { recursive: true, mode: 0o700 }); atomicPrivateWrite(journalPath(), active); }
@@ -459,6 +556,6 @@ export async function migrateToAssistant(configuration: string, options: { write
       hooks.afterStep?.(step);
     }
     rmSync(journalPath());
-    return { state: 'migrated', write: true, actions, backupPath: active.backup, address: `${ASSISTANT_AGENT}@${active.principalCid}` };
+    return { state: 'migrated', write: true, actions, backupPath: active.backup, address: `${ASSISTANT_AGENT}@${active.principalCid}`, notes: active.notes };
   } finally { release(); }
 }

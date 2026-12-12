@@ -666,9 +666,23 @@ Earlier releases named the persistent coordinator Agent `FleetCoordinator`. The 
 that names it `Assistant` moves an existing one, with its data, through
 `ours-fleet migrate-assistant -c FILE`:
 
-- Run it first without `--write`. That is a zero-write plan.
-- Stop Fleet, then rerun it with `--write`. It refuses while the supervisor, the web service,
-  a watchdog or the Agent runs.
+- Run it first without `--write`. That is a zero-write plan: it takes no lock and writes nothing.
+- With `--json` it prints one `{"version":1,"state":…}` line. The state is `absent` (no
+  `FleetCoordinator`), `current` (already migrated), `planned` (preview) or `migrated`. A
+  refusal prints `"state":"refused"` with `error.code` and exits 1. An installer can screen
+  out a no-op before stopping services, then preview again once they are stopped. The
+  capability is `assistant-migration-v1`.
+- Stop Fleet, then rerun it with `--write`. Before writing anything, it takes the lease of
+  the supervisor, of every supervised member (permanent, task, temporary and watchdogs) and of
+  each member's Ours runtime, plus the web service lock. It refuses with
+  `ASSISTANT_MIGRATION_SERVICES_RUNNING` and nothing changed while any of them, a watchdog run
+  or the Agent is running.
+- Detached room workers (provision, settle, delete and close, started under `systemd-run`,
+  `launchctl` or a detached process) register under `supervisor/external-workers/` for their
+  whole run. The migration first fences new workers out with
+  `supervisor/external-workers.fence`, which they refuse to start under. It then refuses while
+  a registered worker is still alive. The fence is removed when the migration ends. A fence
+  left by a crashed migration is stale and replaced. Nothing is killed.
 
 The migration does this:
 

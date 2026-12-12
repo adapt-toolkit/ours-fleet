@@ -1,6 +1,8 @@
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
+import { createHash } from 'node:crypto';
+import { currentAgentId } from '../src/agent-renames.js';
 import { join } from 'node:path';
 import { bootstrapPresets } from '../src/preset-bootstrap.js';
 import { findRole, loadConfig, splitRootFor } from '../src/config.js';
@@ -8,6 +10,9 @@ import { binderKey } from '../src/agent-ours/state.js';
 import { migrateToAssistant, type AssistantMigrationHooks } from '../src/assistant-migration.js';
 import { migratePackagedRoleDefaults } from '../src/preset-migration.js';
 import { acquireWebServerLock } from '../src/web/lock.js';
+import { acquireOwnerBinderLease } from '../src/owner-channel/binder.js';
+import { enterExternalWorker, ExternalWorkerFencedError, fenceExternalWorkers } from '../src/external-worker-fence.js';
+import { spawn } from 'node:child_process';
 import '../src/harness/claude-code.js';
 
 const DAEMON = '11111111-1111-1111-1111-111111111111';
@@ -31,6 +36,7 @@ function daemon(names = ['FleetCoordinator', 'Worker']) {
   return { state, hooks: { client, lockTimeoutMs: 50 } satisfies AssistantMigrationHooks };
 }
 
+const sha = (v: string) => createHash('sha256').update(v).digest('hex');
 const json = (path: string) => JSON.parse(readFileSync(path, 'utf8'));
 function writeJson(path: string, value: unknown) {
   mkdirSync(join(path, '..'), { recursive: true, mode: 0o700 });
@@ -69,6 +75,17 @@ function previousHost() {
   writeJson(join(agent, '.permission-bindings.json'), { g1: { identityCid: OLD, role: 'FleetCoordinator', displayName: 'FleetCoordinator', at: 'x' } });
   writeJson(join(agent, '.scheduled-loops.json'), { role: 'FleetCoordinator', loops: {} });
   mkdirSync(join(agent, '.conversation'));
+  const session = '0f0f0f0f-1111-2222-3333-444444444444';
+  writeFileSync(join(agent, '.session-id'), session + '\n', { mode: 0o600 });
+  const store = join(fleet, 'private-file-delivery', sha(JSON.stringify([agent, session])));
+  mkdirSync(store, { recursive: true, mode: 0o700 });
+  writeFileSync(join(store, 'f1.data'), 'delivered bytes', { mode: 0o400 });
+  const claude = join(fleet, 'subscriptions', 'claude', 'p-1', 'projects', agent.replace(/[^a-zA-Z0-9]/g, '-'));
+  mkdirSync(claude, { recursive: true });
+  writeFileSync(join(claude, `${session}.jsonl`), '{"type":"user"}\n');
+  writeJson(join(fleet, 'layouts', 'run-1.json'), { participants: { coordinator: { owned: false, instance: { supervisor: 'sv', launch: 'l1', cid: OLD, session: 's', agent: 'FleetCoordinator' } } }, agent_templates: { x: { coordinator: 'FleetCoordinator' } } });
+  writeJson(join(fleet, 'layout-bindings', 'b1.json'), { version: 1, digest: 'd', instance: { supervisor: 'sv', launch: 'l1', cid: OLD, session: 's', agent: 'FleetCoordinator' }, daemonInstanceId: DAEMON });
+  writeJson(join(fleet, 'web', 'notification-outboxes', `${sha(agent)}.json`), { queue: [] });
   writeFileSync(join(agent, '.conversation', 'events-000001.jsonl'),
     '{"schemaVersion":1,"roleId":"FleetCoordinator","eventId":"e1","seq":1,"kind":"prompt.admitted","text":"hello"}\n', { mode: 0o600 });
   writeJson(join(fleet, 'statuses', OLD, 'st_1.json'), { status_id: 'st_1', author: { identity_cid: OLD, role: 'FleetCoordinator', display_name: 'FleetCoordinator' }, body: 'kept' });
@@ -94,7 +111,22 @@ function expectMigrated(fleet: string, split: string) {
   expect(json(join(agent, '.self-reminders.json'))).toMatchObject({ owner: { role: 'Assistant', cid: NEW }, reminders: { r1: { due: 1 } } });
   expect(json(join(agent, '.permission-bindings.json')).g1).toMatchObject({ identityCid: NEW, role: 'Assistant' });
   expect(json(join(agent, '.scheduled-loops.json')).role).toBe('Assistant');
-  expect(readFileSync(join(agent, '.conversation', 'events-000001.jsonl'), 'utf8')).toContain('"roleId":"Assistant","eventId":"e1"');
+  // The chat ledger is historical and byte-identical.
+  expect(readFileSync(join(agent, '.conversation', 'events-000001.jsonl'), 'utf8')).toContain('"roleId":"FleetCoordinator","eventId":"e1"');
+  // Path-keyed continuity: the current delivered-file store and Claude transcripts exist under both keys.
+  const session = readFileSync(join(agent, '.session-id'), 'utf8').trim();
+  const oldAgent = join(fleet, 'agents', 'FleetCoordinator');
+  for (const dir of [oldAgent, agent])
+    expect(readFileSync(join(fleet, 'private-file-delivery', sha(JSON.stringify([dir, session])), 'f1.data'), 'utf8')).toBe('delivered bytes');
+  const projects = join(fleet, 'subscriptions', 'claude', 'p-1', 'projects');
+  for (const dir of [oldAgent, agent])
+    expect(readFileSync(join(projects, dir.replace(/[^a-zA-Z0-9]/g, '-'), `${session}.jsonl`), 'utf8')).toBe('{"type":"user"}\n');
+  expect(json(join(fleet, 'layouts', 'run-1.json'))).toEqual({ participants: { coordinator: { owned: false, instance: { supervisor: 'sv', launch: 'l1', cid: NEW, session: 's', agent: 'Assistant' } } }, agent_templates: { x: { coordinator: 'FleetCoordinator' } } });
+  expect(json(join(fleet, 'layout-bindings', 'b1.json')).instance).toMatchObject({ cid: NEW, agent: 'Assistant' });
+  expect(json(join(fleet, 'agent-renames.json'))).toEqual({ version: 1, renames: { FleetCoordinator: 'Assistant' } });
+  expect(currentAgentId('FleetCoordinator')).toBe('Assistant');
+  expect(currentAgentId('Docs')).toBe('Docs');
+  expect(existsSync(join(fleet, 'web', 'notification-outboxes', `${sha(oldAgent)}.json`))).toBe(true); // retired, kept
   expect(json(join(fleet, 'statuses', NEW, 'st_1.json'))).toMatchObject({ author: { identity_cid: NEW, role: 'Assistant' }, body: 'kept' });
   expect(existsSync(join(fleet, 'statuses', OLD))).toBe(false);
   expect(json(join(fleet, 'supervisor', 'members', 'permanent-Assistant.json'))).toMatchObject({ key: 'permanent-Assistant', name: 'Assistant', dir: agent, desired: 'running' });
@@ -137,6 +169,7 @@ describe('migrate-assistant', () => {
 
     const done = await migrateToAssistant(config, { write: true }, hooks);
     expect(done).toMatchObject({ state: 'migrated', address: NEW });
+    expect(done.notes!.join('\n')).toMatch(/Copied the delivered-file store[\s\S]*Copied Claude transcripts[\s\S]*Retired the notification outbox/);
     expect(state.names).toEqual(new Set(['Assistant', 'Worker']));
     expectMigrated(fleet, split);
     // The recovery backup holds the pre-migration copies.
@@ -166,7 +199,7 @@ describe('migrate-assistant', () => {
   it('finishes when the daemon renamed the identity but the journal did not record it', async () => {
     const { fleet, split } = previousHost();
     const { state, hooks } = daemon(['Assistant', 'Worker']); // the rename committed, then Fleet crashed
-    writeJson(join(fleet, 'assistant-migration.json'), { version: 1, configPath: config, daemon: DAEMON, done: [], backup: join(fleet, 'b') });
+    writeJson(join(fleet, 'assistant-migration.json'), { version: 1, configPath: config, daemon: DAEMON, done: [], backup: join(fleet, 'b'), notes: [] });
     expect((await migrateToAssistant(config, { write: true }, hooks)).state).toBe('migrated');
     expect(state.renames).toBe(0);
     expectMigrated(fleet, split);
@@ -199,6 +232,44 @@ describe('migrate-assistant', () => {
     await expect(migrateToAssistant(config, {}, hooks)).rejects.toThrow(/ASSISTANT_CUSTOM_IDENTITY/);
     expect(state.renames).toBe(0);
     expect(existsSync(join(fleet, 'agents', 'FleetCoordinator'))).toBe(true);
+  });
+
+  it('refuses while a temporary member or a detached worker runs, and fences new workers out while it writes', async () => {
+    const { fleet } = previousHost();
+    const { state, hooks } = daemon();
+    const unchanged = () => {
+      expect(state.renames).toBe(0);
+      expect(existsSync(join(fleet, 'assistant-migration.json'))).toBe(false);
+      expect(existsSync(join(fleet, 'agents', 'FleetCoordinator'))).toBe(true);
+      expect(existsSync(join(fleet, 'supervisor', 'external-workers.fence'))).toBe(false);
+    };
+    // A temporary member's own worker lease (separate from the permanent member's).
+    const member = await acquireOwnerBinderLease(join(fleet, 'supervisor', 'workers', 'temporary-Scratch'), 'fleet-member', 'temporary-Scratch');
+    await expect(migrateToAssistant(config, { write: true }, hooks)).rejects.toThrow(/ASSISTANT_MIGRATION_SERVICES_RUNNING: Fleet member temporary-Scratch is running/);
+    member.release();
+    unchanged();
+    // A detached room worker (another live process) registered for its run.
+    const worker = spawn(process.execPath, ['-e', 'setTimeout(() => {}, 60_000)'], { stdio: 'ignore' });
+    try {
+      mkdirSync(join(fleet, 'supervisor', 'external-workers'), { recursive: true });
+      writeFileSync(join(fleet, 'supervisor', 'external-workers', `${worker.pid}-x.json`), JSON.stringify({ pid: worker.pid, operation: 'room-settle', startedAt: 1 }));
+      await expect(migrateToAssistant(config, { write: true }, hooks)).rejects.toThrow(new RegExp(`detached Fleet worker room-settle \\(pid ${worker.pid}\\) still running`));
+      unchanged();
+      // A live fence holder (a migration in another process) keeps new workers out.
+      writeFileSync(join(fleet, 'supervisor', 'external-workers.fence'), JSON.stringify({ pid: worker.pid, reason: 'the Assistant migration', since: 1 }));
+      expect(() => enterExternalWorker('room-delete')).toThrow(ExternalWorkerFencedError);
+      expect(readdirSync(join(fleet, 'supervisor', 'external-workers')).filter(n => !n.startsWith(`${worker.pid}-`))).toEqual([]);
+      expect(fenceExternalWorkers('second')).toMatchObject({ running: [{ pid: worker.pid }] });
+    } finally { worker.kill('SIGKILL'); }
+    await new Promise(resolve => worker.once('exit', resolve));
+    // Once the worker and the fence holder are gone, both are stale.
+    const leave = enterExternalWorker('room-provision');
+    leave();
+    rmSync(join(fleet, 'supervisor', 'external-workers.fence'));
+    await migrateToAssistant(config, { write: true }, hooks);
+    expect(state.renames).toBe(1);
+    expect(existsSync(join(fleet, 'supervisor', 'external-workers.fence'))).toBe(false);
+    expect(readdirSync(join(fleet, 'supervisor', 'external-workers'))).toEqual([]);
   });
 
   it('reports a configuration without the previous coordinator as current or absent', async () => {

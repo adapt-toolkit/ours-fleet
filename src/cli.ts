@@ -26,7 +26,8 @@ import { Command } from 'commander';
 import { VERSION } from './version.js';
 import { INIT_COMPLETION_GUIDANCE } from './init-guidance.js';
 import { migrateLegacyStarterPresets, migratePackagedRoleDefaults } from './preset-migration.js';
-import { ASSISTANT_AGENT, PREVIOUS_AGENT, migrateToAssistant } from './assistant-migration.js';
+import { ASSISTANT_AGENT, AssistantMigrationError, PREVIOUS_AGENT, migrateToAssistant } from './assistant-migration.js';
+import { enterExternalWorker, ExternalWorkerFencedError, FLEET_EXTERNAL_WORKER_ENV } from './external-worker-fence.js';
 import {
   executeInitAnswers, executeInitWizard, isInteractiveTerminal, publishSetup, readInitSettings,
   TerminalPrompter,
@@ -1419,9 +1420,15 @@ cOpt(program.command('migrate-assistant')
       if (result.state === 'absent') { console.log(`No ${PREVIOUS_AGENT} Agent; nothing to migrate.`); return; }
       console.log(result.write ? `Migrated ${PREVIOUS_AGENT} to ${ASSISTANT_AGENT} (${result.address}).` : 'Dry run only; no files were changed.');
       for (const action of result.actions) console.log(action);
+      for (const note of result.notes ?? []) console.log(`Note: ${note}`);
       if (result.backupPath) console.log(`Recovery backup: ${result.backupPath}`);
       if (!result.write) console.log('Stop Fleet, then re-run with --write to apply.');
-    } catch (error) { die(error); }
+    } catch (error) {
+      if (!opts.json) die(error);
+      const code = error instanceof AssistantMigrationError ? error.code : 'ASSISTANT_MIGRATION_FAILED';
+      console.log(JSON.stringify({ version: 1, state: 'refused', error: { code, message: error instanceof Error ? error.message : String(error) } }));
+      process.exit(1);
+    }
   });
 
 const webCommand = cOpt(program.command('web').description('start the Fleet HTTP service used by the App'))
@@ -1746,6 +1753,17 @@ cOpt(program.command('_run-watchdogs', { hidden: true }))
   });
 
 async function parseFleetCli(): Promise<void> {
+  const workerOperation = process.env[FLEET_EXTERNAL_WORKER_ENV];
+  if (workerOperation) {
+    // Only this process: a worker's own nested workers register themselves.
+    delete process.env[FLEET_EXTERNAL_WORKER_ENV];
+    try { enterExternalWorker(workerOperation); }
+    catch (error) {
+      if (!(error instanceof ExternalWorkerFencedError)) throw error;
+      console.error(`error: ${error.message}`);
+      throw new FleetCliExit(1, 'runtime', 'not_started');
+    }
+  }
   const spawnIndex = process.argv.indexOf('spawn');
   if (spawnIndex >= 0 && process.argv.slice(spawnIndex + 1).some(arg =>
     arg === '--harness' || arg.startsWith('--harness=') || arg === '--model' || arg.startsWith('--model='))) {

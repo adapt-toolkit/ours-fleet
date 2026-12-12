@@ -1,4 +1,5 @@
 import { preparePermanentAssignment } from '../src/agent-ours/service.js';
+import { recordAgentRename } from '../src/agent-renames.js';
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import { chmodSync, mkdirSync, mkdtempSync, writeFileSync, readFileSync, readdirSync, existsSync, rmSync, statSync, symlinkSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -205,6 +206,14 @@ describe('spawn --model', () => {
     );
     const snap = parse(readFileSync(join(dir, 'role.yaml'), 'utf8'));
     expect(snap.model).toBe('claude-fable-5');
+  });
+
+  it('briefs a member launched from a sealed definition with the renamed coordinator Agent', async () => {
+    recordAgentRename('FleetCoordinator', 'Assistant');
+    const sealed = await spawnTemp({ name: 'Member', coordinator: 'FleetCoordinator' }, '/b/ours-fleet', () => {});
+    expect(parse(readFileSync(join(sealed, 'role.yaml'), 'utf8')).coordinator).toBe('Assistant');
+    const other = await spawnTemp({ name: 'Member2', coordinator: 'Coord' }, '/b/ours-fleet', () => {});
+    expect(parse(readFileSync(join(other, 'role.yaml'), 'utf8')).coordinator).toBe('Coord');
   });
 
   it('drops an empty/whitespace model', async () => {

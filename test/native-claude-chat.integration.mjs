@@ -48,13 +48,13 @@ if (layout === 'native') {
 
 // Loopback model: replies with a marker per request. A prompt naming a script runs its tool calls in order, one per
 // request, each with an exact id, then answers with text: APP_WRITE_ALLOW / APP_WRITE_DENY ask for a Write of their own
-// file; IDENTITY_PROBE calls the Ours MCP current_identity and the Fleet MCP fleet_coordinator.
+// file; IDENTITY_PROBE calls the Ours MCP current_identity and the Fleet MCP fleet_assistant.
 const model = { calls: [], hold: 0 };
 const deniedPath = join(work, 'must-not-be-written.txt'), allowedPath = join(work, 'approved-in-the-app.txt');
 const scripts = {
   APP_WRITE_ALLOW: [{ name: 'Write', input: { file_path: allowedPath, content: 'approved' } }],
   APP_WRITE_DENY: [{ name: 'Write', input: { file_path: deniedPath, content: 'no' } }],
-  IDENTITY_PROBE: [{ name: 'mcp__ours__current_identity', input: {} }, { name: 'mcp__ours-fleet__fleet_coordinator', input: {} }],
+  IDENTITY_PROBE: [{ name: 'mcp__ours__current_identity', input: {} }, { name: 'mcp__ours-fleet__fleet_assistant', input: {} }],
 };
 let scriptRun = 0;
 const modelServer = createServer(async (req, res) => {
@@ -281,7 +281,7 @@ try {
   log('A.identity-probe', { identity, coordinator });
   assert.equal(identity?.error, false, 'MCP current_identity succeeded in the resumed session');
   assert.ok(identity.text.includes(`Bound to \\"${roleId}\\"`) && identity.text.includes('type agent') && identity.text.includes('principal \\"default\\"'), identity.text);
-  assert.equal(coordinator?.error, false, 'MCP fleet_coordinator succeeded in the resumed session');
+  assert.equal(coordinator?.error, false, 'MCP fleet_assistant succeeded in the resumed session');
   assert.ok(coordinator.text.includes(coordinatorName) && coordinator.text.includes(roleId), coordinator.text);
   const transcript = readFileSync(join(project, archivedId + '.jsonl'), 'utf8');
   for (const text of ['APP_FIRST_MESSAGE', 'APP_SECOND_MESSAGE']) assert.equal(transcript.split(text).length - 1 >= 1, true, `${text} in the exact session transcript`);
