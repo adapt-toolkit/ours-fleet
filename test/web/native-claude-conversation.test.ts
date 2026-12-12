@@ -111,3 +111,41 @@ it('carries a valid plugin permission report, keeps outcomes, and names no live 
   expect((await bridge.read()).permissions?.asks).toEqual([]);
  }finally{rmSync(dir,{recursive:true,force:true});}
 });
+
+it('binds native Feed output to a claimed command and retains quiet recency across activation', async () => {
+ const dir=mkdtempSync(join(tmpdir(),'claude-feed-reply-'));
+ const id='6c28988d-2921-436b-904d-a6213861bae4';
+ const user='25a27121-4f4d-45d7-b185-27851ea2b252',answer='92e4cc28-e8df-44b3-bfeb-472cc4ade1de';
+ const other='9d38db13-236c-4822-a9ef-2a80ef077008';
+ const path=join(dir,id+'.jsonl'),projection=join(dir,'projections',id+'.json');
+ const bridge=(generation:string)=>new NativeClaudeConversation(join(dir,generation),id,()=>{},dir,undefined,undefined,projection);
+ const first=bridge('first');
+ const before='2026-12-11T00:00:00.000Z',after='2026-12-11T00:01:00.000Z';
+ const state={transcriptPath:path,lastMessageId:null,status:'idle' as const,ready:true,correlations:{},finished:[],at:Date.now()};
+ const supported={...state,feedReplySupport:true as const,feedReplyMessages:[]};
+ const reply={origin:{statusId:'st_fixture00001'},chatActivityAt:before,promptId:'exact-prompt'};
+ const row=(uuid:string,type:string)=>JSON.stringify({sessionId:id,uuid,type,timestamp:after,message:{content:type}});
+ try{
+  writeFileSync(path,[row(user,'user'),row(answer,'assistant'),row(other,'assistant')].join('\n')+'\n');
+  await first.pulse(state);
+  await expect(first.submit('quiet','right-client',reply)).rejects.toMatchObject({code:'capability_unavailable'});
+  await first.pulse(supported);
+  await first.submit('quiet','right-client',reply);
+  expect((await first.pulse(state)).command).toBeUndefined();
+  expect((await first.pulse(supported)).command).toMatchObject({clientId:'right-client',feedReply:reply});
+  expect(JSON.parse(readFileSync(projection,'utf8')).chatActivityAt).toBe(before);
+  const observed={...supported,lastMessageId:other,correlations:{[user]:'right-client'},
+   feedReplyMessages:[{id:user,clientId:'right-client'},{id:answer,clientId:'right-client'},{id:other,clientId:'unclaimed'}]};
+  expect((await first.pulse({...observed,feedReplyMore:true})).feedReplyReportAccepted).toBe(true);
+  expect((await first.read()).messages).toEqual([]);
+  await first.pulse(observed);
+  const messages=(await first.read()).messages;
+  expect(messages.map(m=>[m.id,m.feedReply?.statusId,m.promptId])).toEqual([
+   [user,reply.origin.statusId,reply.promptId],[answer,reply.origin.statusId,reply.promptId],[other,undefined,undefined],
+  ]);
+  const resumed=bridge('resumed');
+  await resumed.pulse({...supported,lastMessageId:other,chatActivityAt:after});
+  expect((await resumed.read()).messages[1]).toMatchObject({id:answer,feedReply:reply.origin,promptId:reply.promptId});
+  expect(JSON.parse(readFileSync(projection,'utf8')).chatActivityAt).toBe(after);
+ }finally{rmSync(dir,{recursive:true,force:true});}
+});

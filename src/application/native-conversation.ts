@@ -6,7 +6,7 @@ import {join} from 'node:path';
 import {atomicPrivateWrite} from '../agent-ours/state.js';
 import {ConversationEventStore} from '../session/conversation-store.js';
 import {startConversationReplay, type ConversationReplayRequest} from '../session/conversation-replay.js';
-import type {ConversationEventV1,ConversationObservationState,PermissionRequestedPayload,PromptReceipt} from '../session/conversation-types.js';
+import type {ConversationEventV1,ConversationObservationState,FeedReplyOrigin,PermissionRequestedPayload,PromptReceipt} from '../session/conversation-types.js';
 import {startPermissionProjection} from '../statuses/permission-projection.js';
 import {listAuthorStatuses,recordPermissionResolution,SESSION_ENDED_REASON} from '../statuses/status-store.js';
 import type {SessionSnapshot} from '../session/types.js';
@@ -14,11 +14,13 @@ import type {RoleSessionControl,LegacyConversationFollowRequest,PassiveConversat
 import {conversationTailPage} from './conversation-history.js';
 import {FleetError} from './errors.js';
 
-export interface NativeMessage {id:string;role:'user'|'assistant';text:string;clientId?:string;at?:string}
+export interface NativeMessage {id:string;role:'user'|'assistant';text:string;clientId?:string;at?:string;feedReply?:FeedReplyOrigin;promptId?:string}
 export interface NativeTranscript {status:'idle'|'busy'|'waiting'|'unavailable';messages:NativeMessage[];queued:string[];finished?:Array<{clientId:string;outcome:'completed'|'cancelled'|'failed'}>;
+ /** This activation's bridge can report exact Feed-reply output attribution. */
+ feedReplies?:boolean;
  /** Asks Claude puts to the person in its own terminal (exact tool_use_id), and how earlier ones left; read-only. */
  permissions?:{asks:Array<{toolUseId:string;tool:string;title:string;at:number}>;outcomes:Array<{toolUseId:string;outcome:'approved'|'ended'}>}}
-export interface NativeConversationTransport {read():Promise<NativeTranscript>;submit(text:string,clientId:string):Promise<void>}
+export interface NativeConversationTransport {read():Promise<NativeTranscript>;submit(text:string,clientId:string,feedReply?:{origin:FeedReplyOrigin;chatActivityAt:string;promptId:string}):Promise<void>}
 interface Options {id:string;cid:string;harness:'claude'|'codex';directory:string;activationGeneration?:string;connected():boolean;native:NativeConversationTransport;correspondence?:(request?:AgentHistoryQuery)=>Promise<unknown>;
  /**
   * Identity-bound admission: verifies the session's live Ours binding is `expectedCid` and holds that binding while
@@ -37,7 +39,7 @@ const RUNTIME_ENDED='the Claude runtime ended this request before it was answere
 const TERMINAL_ONLY=' (approve or deny it in the Claude terminal; the App cannot answer it)';
 const TERMINAL_APPROVED='approved in the Claude terminal';
 const TERMINAL_ENDED='the request ended in the Claude terminal without running (refused there, interrupted, or the session closed)';
-type Command = {digest:string;receipt:PromptReceipt;status:'intent'|'sent';clientId:string};
+type Command = {digest:string;receipt:PromptReceipt;status:'intent'|'sent';clientId:string;feedReply?:FeedReplyOrigin};
 const textBlock = (text:string) => ({type:'text' as const,text,bytes:Buffer.byteLength(text)});
 
 /**
@@ -232,7 +234,7 @@ export class NativeConversation implements RoleSessionControl {
         .sort((a,b)=>a.receipt.acceptedAt.localeCompare(b.receipt.acceptedAt));
       const start=(command:Command)=>{
         if(this.started.has(command.receipt.promptId))return;
-        this.append({sessionGeneration:this.generation,kind:'prompt.started',promptId:command.receipt.promptId,source:'owner_admin_console',payload:{}});
+        this.append({sessionGeneration:this.generation,kind:'prompt.started',promptId:command.receipt.promptId,source:'owner_admin_console',feedReply:command.feedReply,payload:{}});
         this.started.add(command.receipt.promptId);
       };
       for(const command of open){
@@ -250,7 +252,7 @@ export class NativeConversation implements RoleSessionControl {
         const payload={role:message.role,content:textBlock(message.text)};
         const digest=JSON.stringify(payload);if(this.seen.get(messageId)===digest)continue;
         this.append({sessionGeneration:this.generation,kind:'message.replace',messageId,
-          source:message.role==='user'?'local_console':'agent',...{at:this.nativeAt(messageId,message.at)},payload});
+          source:message.role==='user'?'local_console':'agent',feedReply:message.feedReply,promptId:message.promptId,...{at:this.nativeAt(messageId,message.at)},payload});
         this.seen.set(messageId,digest);
       }
       this.observe(snapshot);
@@ -260,7 +262,7 @@ export class NativeConversation implements RoleSessionControl {
         if(!finished)continue;
         // A turn that ended before its input was observed still starts before it completes.
         start(command);
-        this.append({sessionGeneration:this.generation,kind:'turn.completed',promptId:command.receipt.promptId,payload:{outcome:finished.outcome}});
+        this.append({sessionGeneration:this.generation,kind:'turn.completed',promptId:command.receipt.promptId,feedReply:command.feedReply,payload:{outcome:finished.outcome}});
         this.completed.add(command.receipt.promptId);
       }
       this.failed=false;this.changed();
@@ -270,7 +272,7 @@ export class NativeConversation implements RoleSessionControl {
   }
   async conversationPage(request:{after?:string;limit?:number}={}){await this.sync();return {...this.store.page(request),snapshot:this.state()};}
   async conversationTail(request:{before?:string;limit?:number;signal?:AbortSignal}={}){await this.sync();return conversationTailPage(this.options.directory,request,this.state(),undefined,request.signal);}
-  async submitPromptV2(request:{commandId:string;text:string;actorBrowserSession:string;source:'owner_admin_console';expectedSessionGeneration?:string;requireIdle?:boolean;expectedIdentityCid?:string}):Promise<PromptReceipt>{
+  async submitPromptV2(request:{commandId:string;text:string;actorBrowserSession:string;source:'owner_admin_console';expectedSessionGeneration?:string;requireIdle?:boolean;expectedIdentityCid?:string;feedReply?:FeedReplyOrigin}):Promise<PromptReceipt>{
     await this.sync();
     const run=async()=>{
       this.assertConnected();
@@ -294,21 +296,32 @@ export class NativeConversation implements RoleSessionControl {
       const path=this.commandPath(request.commandId);
       if(existsSync(path)){
         const previous=JSON.parse(readFileSync(path,'utf8')) as Command;
-        if(previous.digest!==digest)throw new FleetError('idempotency_conflict','Command ID was already used for different text');
+        if(previous.digest!==digest||previous.feedReply?.statusId!==request.feedReply?.statusId)throw new FleetError('idempotency_conflict','Command ID was already used for a different prompt');
         if(previous.status!=='sent')throw new FleetError('conflict','Native input outcome is unknown. Check the terminal before sending a new command.');
         return previous.receipt;
       }
       if(this.nativeState.status==='unavailable')throw new FleetError('capability_unavailable','History is available; load the Ours native Claude plugin to send input to this session');
+      if(request.feedReply&&(!request.expectedIdentityCid||!this.nativeState.feedReplies))
+        throw new FleetError('capability_unavailable','Feed replies require the updated native Claude bridge.');
+      let chatActivityAt='';
+      if(request.feedReply)for(const message of this.nativeState.messages){
+        const at=message.at&&Date.parse(message.at);
+        if(!message.feedReply&&at&&Number.isFinite(at)){
+          const date=new Date(at).toISOString();
+          if(date>chatActivityAt)chatActivityAt=date;
+        }
+      }
       // Finish any concurrent history capture before admitting a send, so its outgoing row cannot race the receipt.
 
       const promptId=randomUUID();
-      const event=this.append({sessionGeneration:this.generation,kind:'prompt.admitted',promptId,commandId:request.commandId,source:'owner_admin_console',actor:{browserSession:request.actorBrowserSession},payload:{text:textBlock(request.text),queuedBehind:0}});
+      const event=this.append({sessionGeneration:this.generation,kind:'prompt.admitted',promptId,commandId:request.commandId,source:'owner_admin_console',feedReply:request.feedReply,actor:{browserSession:request.actorBrowserSession},payload:{text:textBlock(request.text),queuedBehind:0}});
       const receipt:PromptReceipt={commandId:request.commandId,promptId,state:'queued',queuedBehind:0,acceptedAt:event.at,eventCursor:String(event.seq),sessionGeneration:this.generation};
       const clientId=`ours-fleet-human:${this.options.cid}:${request.commandId}`;
-      const command:Command={digest,receipt,status:'intent',clientId};
+      const command:Command={digest,receipt,status:'intent',clientId,feedReply:request.feedReply};
       atomicPrivateWrite(path,command);this.commands.set(clientId,command);
       try{
-        this.assertConnected();await this.options.native.submit(request.text,clientId);
+        this.assertConnected();await this.options.native.submit(request.text,clientId,
+          request.feedReply?{origin:request.feedReply,chatActivityAt,promptId}:undefined);
         command.status='sent';atomicPrivateWrite(path,command);
         this.changed();return receipt;
       }catch(error){this.failed=true;this.changed();throw error;}

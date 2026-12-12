@@ -7,7 +7,7 @@ import {conversationTailPage,resumedConversationPage,type ConversationTailPage} 
 import type { AgentHistoryQuery } from '../agent-ours/correspondence.js';
 import { controlRequest, followConversation } from '../session/control.js';
 import type {
-  ConversationEventV1, ConversationSnapshot, ConversationObservationState, PromptReceipt,
+  ConversationEventV1, ConversationSnapshot, ConversationObservationState, FeedReplyOrigin, PromptReceipt,
 } from '../session/conversation-types.js';
 import type { SessionEvent, SessionSnapshot } from '../session/types.js';
 import type { PassiveConversationFollowRequest, ConversationReplayPage, ConversationReplayReady } from '../session/conversation-replay.js';
@@ -77,6 +77,7 @@ export interface RoleSessionControl {
     commandId: string; text: string; actorBrowserSession: string; expectedSessionGeneration?: string; requireIdle?: boolean;
     /** Admit only into a session bound to this identity; refused by supervisors without `identity_bound_prompts`. */
     expectedIdentityCid?: string;
+    feedReply?: FeedReplyOrigin;
     source: 'owner_admin_console';
   }): Promise<PromptReceipt>;
   interruptPromptV2?(request: { commandId: string; expectedSessionGeneration: string; promptId: string }): Promise<InterruptReceipt>;
@@ -233,6 +234,7 @@ export class RoleSessionControlAdapter implements RoleSessionControl {
   async submitPromptV2(request: {
     commandId: string; text: string; actorBrowserSession: string; expectedSessionGeneration?: string; requireIdle?: boolean;
     expectedIdentityCid?: string;
+    feedReply?: FeedReplyOrigin;
     source: 'owner_admin_console';
   }): Promise<PromptReceipt> {
     if (!request.text.trim()) throw new FleetError('invalid_request', 'text is required');
@@ -246,6 +248,8 @@ export class RoleSessionControlAdapter implements RoleSessionControl {
       throw new FleetError('capability_unavailable', 'Live voice requires an updated supervisor.');
     if (request.expectedIdentityCid !== undefined && !(await this.describe()).features.includes('identity_bound_prompts'))
       throw new FleetError('capability_unavailable', 'This agent\'s supervisor cannot verify its identity at admission; update it.');
+    if (request.feedReply && !(await this.describe()).features.includes('feed_reply_origin_v1'))
+      throw new FleetError('capability_unavailable', 'Feed replies require an updated supervisor.');
     let command: 'submit_voice_prompt' | 'submit_prompt_v2' = 'submit_prompt_v2';
     if (request.expectedSessionGeneration) {
       if ((await this.describe()).features.includes('generation_bound_prompts')) command = 'submit_voice_prompt';
@@ -260,6 +264,7 @@ export class RoleSessionControlAdapter implements RoleSessionControl {
         commandId: request.commandId, text: request.text, actor: request.actorBrowserSession,
         source: request.source, expectedSessionGeneration: request.expectedSessionGeneration, requireIdle: request.requireIdle,
         ...(request.expectedIdentityCid === undefined ? {} : { expectedIdentityCid: request.expectedIdentityCid }),
+        ...(request.feedReply ? { feedReply: request.feedReply } : {}),
       }) as PromptReceipt;
     } catch (error) {
       const fleetError = normalizeError(error);
@@ -269,7 +274,7 @@ export class RoleSessionControlAdapter implements RoleSessionControl {
       if (fleetError.message.includes('identity_mismatch:')) throw new FleetError('forbidden', 'identity_mismatch: the agent session is bound to a different identity');
       if (fleetError.message.includes('idempotency_conflict'))
         throw new FleetError('idempotency_conflict',
-          'this command id was already used with a different prompt body');
+          'this command id was already used for a different prompt');
       throw fleetError;
     }
   }

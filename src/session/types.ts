@@ -1,7 +1,7 @@
 import type {TaskCreatedNotice,TaskNoticeBinding} from './task-notice.js';
 import type { SessionBackendId } from '../config.js';
 import type {
-  ConversationEventV1, ConversationSnapshot, PromptReceipt, SubmitPromptCommand,
+  ConversationEventV1, ConversationSnapshot, FeedReplyOrigin, PromptReceipt, SubmitPromptCommand,
 } from './conversation-types.js';
 
 /**
@@ -36,7 +36,7 @@ export type PromptOrigin =
   | { kind: 'scheduled-loop'; loop: string; runId: string }
   /** A due self-reminder wake; the agent's own stored reminder, never owner input. */
   | { kind: 'self-reminder'; eventId: string; reminderId: string; revision: number }
-  | { kind: 'owner-admin-console'; commandId: string };
+  | { kind: 'owner-admin-console'; commandId: string; feedReply?: FeedReplyOrigin };
 
 export interface RuntimeSelectorMetadata {
   /** Exact provider/model identifier reported by the live managed session. */

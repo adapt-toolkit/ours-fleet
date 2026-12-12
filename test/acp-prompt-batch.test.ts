@@ -130,6 +130,32 @@ describe('AcpSession releases every waiting message at one turn boundary', () =>
     expect(session.sharedTurnId(fourth.promptId)).toBeUndefined();
   });
 
+  it('runs exact Feed and direct admissions in separate FIFO turns and tags only Feed output', async () => {
+    const { session, prompts, holdTurns, releaseTurns } = await start();
+    holdTurns();
+    await session.queuePrompt('hold');
+    await until(() => prompts().length === 1);
+    const send = (commandId: string, text: string, feedReply?: { statusId: string }) =>
+      session.submitPromptBrowser({ commandId, text, actorBrowserSession: 'b', source: 'owner_admin_console', feedReply });
+    const direct = await send('direct-before', 'same prompt text');
+    const origin = { statusId: 'st_fixture00001' };
+    const quiet = await send('quiet', 'same prompt text', origin);
+    expect(await send('quiet', 'same prompt text', origin)).toEqual(quiet);
+    await expect(send('quiet', 'same prompt text')).rejects.toThrow(/idempotency/i);
+    await expect(send('quiet', 'same prompt text', { statusId: 'st_other00001' })).rejects.toThrow(/idempotency/i);
+    const later = await send('direct-after', 'same prompt text');
+    releaseTurns();
+    await until(() => of(session, 'turn.completed', later.promptId).length === 1);
+    expect(prompts().map(bodies)).toEqual([['hold'], ['same prompt text'], ['same prompt text'], ['same prompt text']]);
+    for (const kind of ['prompt.admitted', 'message.chunk', 'turn.completed']) {
+      const feed = of(session, kind, quiet.promptId);
+      expect(feed.length).toBeGreaterThan(0);
+      expect(feed.every(event => event.feedReply?.statusId === origin.statusId)).toBe(true);
+      for (const receipt of [direct, later])
+        expect(of(session, kind, receipt.promptId).every(event => !event.feedReply)).toBe(true);
+    }
+  });
+
   it('releases the snapshot on interrupt, and a later arrival waits for the next boundary', async () => {
     const { session, prompts } = await start();
     // "late" stays running until it is cancelled.
@@ -254,17 +280,26 @@ describe('AcpSession releases every waiting message at one turn boundary', () =>
     });
     admitted('waiting-1', 'never started one', 2);
     admitted('waiting-2', 'never started two', 3);
+    const origin = { statusId: 'st_recovered01' };
+    store.append({ kind: 'prompt.admitted', sessionGeneration: 'gen-old',
+      promptId: 'waiting-quiet', turnId: 'waiting-quiet', commandId: 'recover-quiet', feedReply: origin,
+      source: 'owner_admin_console', payload: { text: { type: 'text', text: 'quiet after restart', bytes: 19 }, queuedBehind: 4 } });
+
     store.close();
 
     const { session, prompts } = await start(stateDir);
-    await until(() => of(session, 'turn.completed', 'waiting-2').length === 1);
+    await until(() => of(session, 'turn.completed', 'waiting-quiet').length === 1);
+    const replay = await session.submitPromptBrowser({ commandId: 'recover-quiet', text: 'quiet after restart',
+      source: 'owner_admin_console', actorBrowserSession: 'b', feedReply: origin });
+    expect(replay.promptId).toBe('waiting-quiet');
+    expect(of(session, 'turn.completed', 'waiting-quiet')[0]?.feedReply).toEqual(origin);
     // Delivery of the started members is unknown, so it is neither claimed nor repeated.
     for (const promptId of ['lead', 'member']) {
       const closed = of(session, 'turn.completed', promptId);
       expect(closed).toHaveLength(1);
       expect((closed[0]!.payload as TurnCompletedPayload).outcome).toBe('unknown_after_restart');
     }
-    expect(prompts().map(bodies)).toEqual([['never started one', 'never started two']]);
+    expect(prompts().map(bodies)).toEqual([['never started one', 'never started two'], ['quiet after restart']]);
     for (const promptId of ['waiting-1', 'waiting-2']) {
       expect(of(session, 'prompt.started', promptId)).toHaveLength(1);
       expect((of(session, 'turn.completed', promptId)[0]!.payload as TurnCompletedPayload).outcome)

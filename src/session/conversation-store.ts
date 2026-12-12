@@ -8,7 +8,7 @@ import { setImmediate as yieldTurn } from 'node:timers/promises';
 import { replayLines, ReplayCoverageError, type ConversationReplayRequest, type ConversationReplayPage } from './conversation-replay.js';
 
 import type {
-  ConversationEventV1, PromptReceipt,
+  ConversationEventV1, FeedReplyOrigin, PromptReceipt,
 } from './conversation-types.js';
 
 /**
@@ -37,6 +37,7 @@ interface Manifest {
 interface CommandRecord {
   receipt: PromptReceipt;
   bodyDigest: string;
+  feedReply?: FeedReplyOrigin;
 }
 
 export interface ConversationStoreOptions {
@@ -51,6 +52,7 @@ export interface OpenPrompt {
   /** The prompt body, when it was persisted (browser/local sources). */
   text?: string;
   commandId?: string;
+  feedReply?: FeedReplyOrigin;
   sessionGeneration: string;
 }
 
@@ -68,7 +70,7 @@ export interface ConversationStorePage {
 
 export class IdempotencyConflictError extends Error {
   constructor() {
-    super('idempotency key reused with a different body');
+    super('idempotency key reused with different text or Feed origin');
     this.name = 'IdempotencyConflictError';
   }
 }
@@ -221,18 +223,18 @@ export class ConversationEventStore {
   }
 
   /** Store the receipt a repeated command must get back. */
-  recordReceipt(commandId: string, receipt: PromptReceipt, bodyDigest: string): void {
-    this.commands.set(commandId, { receipt, bodyDigest });
+  recordReceipt(commandId: string, receipt: PromptReceipt, bodyDigest: string, feedReply?: FeedReplyOrigin): void {
+    this.commands.set(commandId, { receipt, bodyDigest, feedReply });
   }
 
   /**
    * The receipt for a previously accepted command, or undefined for a new one.
-   * A reused ID with a different body digest is a conflict, never a replay.
+   * A reused ID with a different body or Feed origin is a conflict.
    */
-  receiptFor(commandId: string, bodyDigest: string): PromptReceipt | undefined {
+  receiptFor(commandId: string, bodyDigest: string, feedReply?: FeedReplyOrigin): PromptReceipt | undefined {
     const record = this.commands.get(commandId);
     if (!record) return undefined;
-    if (record.bodyDigest !== bodyDigest) throw new IdempotencyConflictError();
+    if (record.bodyDigest !== bodyDigest || record.feedReply?.statusId !== feedReply?.statusId) throw new IdempotencyConflictError();
     return record.receipt;
   }
 
@@ -347,7 +349,7 @@ export class ConversationEventStore {
       ? ConversationEventStore.bodyDigest(payload.text.text)
       : payload.external?.digest ?? '';
     this.commands.set(event.commandId, {
-      bodyDigest,
+      bodyDigest, feedReply: event.feedReply,
       receipt: {
         commandId: event.commandId,
         ...(typeof event.sessionGeneration === 'string' && event.sessionGeneration
@@ -372,6 +374,7 @@ export class ConversationEventStore {
           sessionGeneration: event.sessionGeneration,
           ...(payload.text?.text !== undefined ? { text: payload.text.text } : {}),
           ...(event.commandId ? { commandId: event.commandId } : {}),
+          ...(event.feedReply ? { feedReply: event.feedReply } : {}),
         });
         return;
       }

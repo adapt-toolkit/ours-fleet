@@ -164,6 +164,21 @@ export function listTaskContributions(options: { before?: string; limit?: number
   };
 }
 
+/** Resolve one exact projected row directly from its mission. */
+export function taskContribution(taskId: string, kind: ContributionItem['kind'], entryId?: string): ContributionItem | undefined {
+  let task: TaskRecord;
+  try { task = getTask(taskId); }
+  catch (error) {
+    if (error instanceof TaskStateError && /not found/.test(error.message)) return undefined;
+    throw error;
+  }
+  if (task.deletion?.status === 'pending') return undefined;
+  const item = project(task, '').items.find(row => row.kind === kind && (kind === 'review' || row.entry_id === entryId));
+  if (!item) return undefined;
+  const { order: _order, ...view } = item;
+  return view;
+}
+
 /**
  * Every projected Progress entry and current To review package, oldest first, with canonical read state.
  * `unavailable` counts task records that could not be read: their items are missing from `items`.

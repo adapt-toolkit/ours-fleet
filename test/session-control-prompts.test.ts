@@ -53,3 +53,19 @@ describe('generation-bound prompts', () => {
     expect(commands.map(c => c.command)).toEqual(['submit_prompt_v2']);
   });
 });
+
+describe('Feed-reply admission', () => {
+  const request = { ...prompt(), expectedIdentityCid: 'dev@' + 'a'.repeat(64), feedReply: { statusId: 'st_feed00001' } };
+  it('refuses an older supervisor instead of making an ordinary prompt', async () => {
+    const { adapter, commands } = supervisor(['identity_bound_prompts']);
+    await expect(adapter.submitPromptV2(request)).rejects.toMatchObject({ code: 'capability_unavailable' });
+    expect(commands.every(command => command.command === 'snapshot')).toBe(true);
+  });
+  it('passes exact origin and author fence to the receiving supervisor', async () => {
+    const { adapter, commands } = supervisor(['identity_bound_prompts', 'feed_reply_origin_v1']);
+    await adapter.submitPromptV2(request);
+    expect(commands.at(-1)).toMatchObject({
+      command: 'submit_prompt_v2', feedReply: request.feedReply, expectedIdentityCid: request.expectedIdentityCid,
+    });
+  });
+});

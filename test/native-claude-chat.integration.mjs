@@ -6,7 +6,7 @@
 //  A. App resume of an inactive session: message-free activation -> ready with the verified roleId, no model request;
 //     two consecutive App messages through the normal role conversation; busy -> idle activity; an approval the App
 //     cannot answer is denied; the session stays chat-ready after each answer; process exit returns it to inactive;
-//     a new activation reuses the same persistent role.
+//     a new activation reuses the same persistent role. A Feed turn keeps its actual answer without a chat recency bump.
 //  B. An ordinary (non-Fleet) desktop-style session: native-side input and two App messages in the same conversation.
 //  C. A registration written before activation proofs is adopted with its running process's proof.
 // Nothing outside its temporary directory is touched. CLAUDE_BIN selects the Claude binary (default: `claude` on PATH).
@@ -128,6 +128,7 @@ const fleetCli = (...args) => run(process.execPath, [resolve('dist/cli.js'), ...
 
 const { NativeParticipation, nativeHostProfile } = await import('../dist/native-participation.js');
 const { NativeConversations } = await import('../dist/application/native-conversations.js');
+const { claudeChatActivityAt } = await import('../dist/application/native-claude-conversation.js');
 const { ClaudeSessionCatalogue } = await import('../dist/application/claude-session-catalogue.js');
 const { ClaudeSessionResume } = await import('../dist/application/claude-session-resume.js');
 const { InstalledNativeClaude } = await import('../dist/harness/native-claude-sdk.js');
@@ -187,19 +188,20 @@ try {
   const transport = new InstalledNativeClaude();
   const catalogue = new ClaudeSessionCatalogue({ transport, managed: () => new Set(), resuming: () => resume.active(),
     resumeEnabled: async () => !!registry.authorization(), originDirectory: join(root, 'origins'),
+    chatActivityAt: claudeChatActivityAt,
     bridged: async () => (await Promise.all(registry.list().filter(row => row.harness === 'claude').map(async row => {
       const roleId = await registry.chatReadyClaudeRole(row.nativeId);
       return roleId === row.name ? { id: row.nativeId, roleId, title: row.title, cwd: row.cwd, timestamp: row.lastSeen, activity: registry.claudeActivity(row.nativeId) } : undefined;
     }))).flatMap(row => row ?? []) });
   resume = new ClaudeSessionResume(join(root, 'resumes'), transport, catalogue, async () => registry, {}, conversations);
 
-  async function appTurn(roleId, text, expectBusy = true) {
+  async function appTurn(roleId, text, expectBusy = true, feedReply) {
     const conversation = await conversations.session(roleId);
     assert(conversation, `Fleet has no conversation for role ${roleId}`);
     const cid = (await registry.verifiedSession('claude', registry.participant(roleId).nativeId)).cid;
     const before = model.calls.length;
     model.hold = expectBusy ? 2500 : 0;
-    const receipt = await conversation.submitPromptV2({ commandId: randomUUID(), text, actorBrowserSession: 'fixture-browser', source: 'owner_admin_console', expectedIdentityCid: cid });
+    const receipt = await conversation.submitPromptV2({ commandId: randomUUID(), text, actorBrowserSession: 'fixture-browser', source: 'owner_admin_console', expectedIdentityCid: cid, feedReply });
     const nativeId = registry.participant(roleId).nativeId;
     if (expectBusy) await until(() => registry.claudeActivity(nativeId) === 'running', `activity did not become running for "${text}"`, 30_000);
     await until(() => model.calls.slice(before).some(raw => raw.includes(text)), `App input "${text}" did not reach the model`);
@@ -234,7 +236,21 @@ try {
   assert.ok(model.calls.at(-1).includes('ORIGINAL_CONTEXT_' + archivedId), 'resumed turn carries the original context');
   assert.equal((await catalogue.session(archivedId)).session.input, 'bridge', 'still chat-ready after the first answer');
   log('A.first-turn', { activity: registry.claudeActivity(archivedId) });
+  const previousRecency = (await catalogue.session(archivedId)).session.updatedAt;
+  const quietOrigin = { statusId: 'st_fixture_feed' };
+  const quiet = await appTurn(roleId, 'EXACT_FEED_REPLY', true, quietOrigin);
+  const quietRow = (await catalogue.session(archivedId)).session;
+  assert.ok(quietRow.chatActivityAt && quietRow.chatActivityAt <= previousRecency, 'Feed reply does not advance chat recency');
+  const afterQuiet = (await (await conversations.session(roleId)).conversationPage({ limit: 1000 })).events;
+  const quietEvents = afterQuiet.filter(event => event.promptId === quiet.promptId);
+  assert.ok(quietEvents.some(event => event.kind === 'message.replace'
+    && event.payload.role === 'assistant' && event.payload.content.text.startsWith('FIXTURE_REPLY_')),
+    'the assistant answer remains in history under the exact Feed prompt');
+  assert.ok(quietEvents.every(event => event.feedReply?.statusId === quietOrigin.statusId), 'Feed origin survives the bridge');
   await appTurn(roleId, 'APP_SECOND_MESSAGE');
+  const ordinaryRecency = (await catalogue.session(archivedId)).session.chatActivityAt;
+  assert.ok(ordinaryRecency > quietRow.chatActivityAt, 'ordinary chat still advances recency');
+  log('A.feed-reply', { promptId: quiet.promptId, quietRecency: quietRow.chatActivityAt, ordinaryRecency });
   assert.equal((await catalogue.session(archivedId)).session.roleId, roleId, 'same role after the second answer');
   // Tool approvals of the hosted runtime are answered in the App: one exact card per tool call, applied once.
   const approvals = [];

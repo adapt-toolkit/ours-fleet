@@ -51,6 +51,14 @@ describe('prompt snapshot release', () => {
     expect(texts(takeBatch(pending, pending[0]!))).toEqual(['boot']);
   });
 
+  it('keeps each Feed reply in FIFO order apart from ordinary chat turns', () => {
+    const feed = { ...consoleOrigin, feedReply: { statusId: 'st_test' } } as PromptOrigin;
+    const pending = [prompt('direct first', consoleOrigin), prompt('feed reply', feed), prompt('direct second', consoleOrigin)];
+    expect(texts(takeBatch(pending, pending[0]!))).toEqual(['direct first']);
+    expect(texts(takeBatch(pending, pending[0]!))).toEqual(['feed reply']);
+    expect(texts(takeBatch(pending, pending[0]!))).toEqual(['direct second']);
+  });
+
   it('keeps a supported session command as its own turn and as a boundary in order', () => {
     const pending = [
       prompt('before', consoleOrigin), prompt('  /compact now', consoleOrigin, true),

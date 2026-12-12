@@ -1,5 +1,5 @@
 import { canonicalAddress } from './ours-address.js';
-import {ClaudeBridgeDeadlineError,NativeClaudeConversation,validPermissionReport,type ClaudePulse} from './application/native-claude-conversation.js';
+import {ClaudeBridgeDeadlineError,NativeClaudeConversation,claudeFeedReplyPath,validFeedReplyReport,validPermissionReport,type ClaudePulse} from './application/native-claude-conversation.js';
 import { mkdirSync, readFileSync, readdirSync, realpathSync, watch as watchDirectory } from 'node:fs';
 import { atomicPrivateWrite } from './agent-ours/state.js';
 import { join, resolve } from 'node:path';
@@ -258,14 +258,14 @@ export function registerNativeParticipationCommands(program: Command): void {
     const joined=registry.claudeBridge(session);
     if(!joined || joined.activation !== await claudeNativeActivation()){console.log('{}');return;}
     const state=JSON.parse(input) as ClaudePulse;
-    if(typeof state.transcriptPath!=='string'||!['idle','busy','waiting'].includes(state.status)||typeof state.correlations!=='object'||!Array.isArray(state.finished)||!validPermissionReport(state))throw Error('Invalid Claude bridge state');
+    if(typeof state.transcriptPath!=='string'||!['idle','busy','waiting'].includes(state.status)||typeof state.correlations!=='object'||!Array.isArray(state.finished)||!validPermissionReport(state)||!validFeedReplyReport(state))throw Error('Invalid Claude bridge state');
     const guard=()=>{if(registry.claudeBridge(session)?.directory!==joined.directory)throw Error('Native participation withdrawn');};
     // Final admission boundary for App input (including Owner answers): the session's live Ours binding must still be
     // this participant when the plugin is handed the command; a rebound session keeps the input queued, unclaimed.
     // One budget for the whole exchange, measured from process start: waiting for pulse.lock and the live hand-off
     // verification both end before the plugin's own abort, so this process is never killed holding pulse.lock.
     const deadlineAt=Date.now()+CLAUDE_BRIDGE_BUDGET_MS-process.uptime()*1000;
-    const bridge=new NativeClaudeConversation(joined.directory,session,guard,undefined,claudeHandoff(registry,session,joined.cid,deadlineAt,joined.generation),deadlineAt);
+    const bridge=new NativeClaudeConversation(joined.directory,session,guard,undefined,claudeHandoff(registry,session,joined.cid,deadlineAt,joined.generation),deadlineAt,claudeFeedReplyPath(session));
     const reply=async(stdout:string,stderr?:string,code=0)=>{
       if(stderr)await new Promise<void>(done=>process.stderr.write(stderr+'\n',()=>done()));
       await new Promise<void>(done=>process.stdout.write(stdout+'\n',()=>done()));
