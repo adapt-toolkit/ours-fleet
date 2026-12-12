@@ -14,6 +14,7 @@ let activeTurn = null;
 let quietTurn = false;
 let chatActivityAt;
 const quietMessages = new Map();
+const ordinaryPrompts = new Set();
 let lastFailure = null;
 const correlations = {};
 const finished = [];
@@ -63,12 +64,14 @@ async function pulse($) {
       if (!Array.isArray(tail)) return;
       const ready = !turnActive && submitting === null && active === null;
       const feedReplyMessages = [...quietMessages].slice(0, 100).map(([id, clientId]) => ({ id, clientId }));
+      const ordinaryPromptIds = [...ordinaryPrompts].slice(0, 100);
       const response = await $.process.run([...await fleet($), 'participation', 'claude-bridge', id], {
         stdin: JSON.stringify({ transcriptPath: info.transcriptPath, lastMessageId: tail.at(-1)?.uuid ?? null,
           status: Object.keys(asks).length ? 'waiting' : turnActive ? 'busy' : 'idle', correlations, finished, ready,
           observesPermissions: true, permissions: Object.values(asks), permissionOutcomes,
-          feedReplySupport: true, feedReplyMessages,
-          ...(quietMessages.size > feedReplyMessages.length ? { feedReplyMore: true } : {}), chatActivityAt }),
+          feedReplySupport: true, feedReplyMessages, ordinaryPromptIds,
+          ...(quietMessages.size > feedReplyMessages.length || ordinaryPrompts.size > ordinaryPromptIds.length
+            ? { feedReplyMore: true } : {}), chatActivityAt }),
         timeoutMs: 10000,
       });
       if (response.exitCode !== 0) { failed($, response.stderr || `exit code ${response.exitCode}`); return; }
@@ -76,7 +79,8 @@ async function pulse($) {
       const { command, feedReplyReportAccepted } = JSON.parse(response.stdout);
       if (feedReplyReportAccepted) {
         for (const { id } of feedReplyMessages) quietMessages.delete(id);
-        if (quietMessages.size) again = true;
+        for (const id of ordinaryPromptIds) ordinaryPrompts.delete(id);
+        if (quietMessages.size || ordinaryPrompts.size) again = true;
       }
       if (!command || submitting !== null || active !== null) continue;
       submitting = command;
@@ -191,8 +195,10 @@ export function register(on) {
         active = current.clientId;
         quietTurn = !!current.feedReply;
         if (quietTurn) quietMessages.set(e.uuid, active);
-      } else if (e.door === 'prompt' && e.message.type === 'user' && !e.message.isMeta) {
-        // A terminal prompt can steer a running turn. Its own input and any following output participate in chat.
+      }
+      if (!current?.feedReply && e.door === 'prompt' && e.message.type === 'user' && !e.message.isMeta) {
+        // Only an explicitly observed new ordinary prompt closes a Feed attribution fence.
+        ordinaryPrompts.add(e.uuid);
         quietTurn = false;
       }
       const quietResponse = e.message.type === 'assistant' && e.origin.kind === 'model'

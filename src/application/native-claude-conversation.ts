@@ -5,7 +5,7 @@ import {join,basename,dirname} from 'node:path';
 import {homedir} from 'node:os';
 import {createInterface} from 'node:readline';
 import {atomicPrivateWrite} from '../agent-ours/state.js';
-import {withFileLock} from '../atomic-file.js';
+import {fsyncDirectory,withFileLock} from '../atomic-file.js';
 import type {NativeConversationTransport,NativeTranscript,NativeMessage} from './native-conversation.js';
 import {nativeParticipationRoot} from '../native-participation.js';
 import {nativeClaudeProfileDirectory, NATIVE_CLAUDE_UUID} from '../harness/native-claude-sdk.js';
@@ -16,7 +16,8 @@ export type NativePermissionAskView={toolUseId:string;tool:string;title:string;a
 export type NativePermissionOutcome={toolUseId:string;outcome:'approved'|'ended'};
 export type ClaudePulse={transcriptPath:string;lastMessageId:string|null;status:'idle'|'busy'|'waiting';correlations:Record<string,string>;finished:NonNullable<NativeTranscript['finished']>;ready:boolean;at:number;
  /** The plugin reports the tool approvals Claude puts to the person (exact tool_use_id), read-only for the App. */
- feedReplySupport?:true;feedReplyMessages?:Array<{id:string;clientId:string}>;feedReplyMore?:true;chatActivityAt?:string;
+ feedReplySupport?:true;feedReplyMessages?:Array<{id:string;clientId:string}>;
+ ordinaryPromptIds?:string[];feedReplyMore?:true;chatActivityAt?:string;
  observesPermissions?:boolean;permissions?:NativePermissionAskView[];permissionOutcomes?:NativePermissionOutcome[]};
 const TOOL_USE_ID=/^[A-Za-z0-9_.-]{1,200}$/;
 /** The plugin's permission report, or nothing when it is malformed (a bridge state is never trusted blindly). */
@@ -29,15 +30,19 @@ export function validPermissionReport(state:Pick<ClaudePulse,'observesPermission
 const MAX_FEED_REPLY_REPORT=100;
 const activityTime=(value:unknown):value is string=>typeof value==='string'&&value.length===24
  && Number.isFinite(Date.parse(value))&&new Date(value).toISOString()===value;
-export function validFeedReplyReport(state:Pick<ClaudePulse,'feedReplySupport'|'feedReplyMessages'|'feedReplyMore'|'chatActivityAt'>):boolean{
- if(state.feedReplySupport===undefined&&state.feedReplyMessages===undefined&&state.feedReplyMore===undefined&&state.chatActivityAt===undefined)return true;
+export function validFeedReplyReport(state:Pick<ClaudePulse,'feedReplySupport'|'feedReplyMessages'|'ordinaryPromptIds'|'feedReplyMore'|'chatActivityAt'>):boolean{
+ if(state.feedReplySupport===undefined&&state.feedReplyMessages===undefined&&state.ordinaryPromptIds===undefined&&state.feedReplyMore===undefined&&state.chatActivityAt===undefined)return true;
  return state.feedReplySupport===true&&Array.isArray(state.feedReplyMessages)&&state.feedReplyMessages.length<=MAX_FEED_REPLY_REPORT
   &&state.feedReplyMessages.every(row=>row&&typeof row.id==='string'&&NATIVE_CLAUDE_UUID.test(row.id)&&typeof row.clientId==='string'&&row.clientId.length<=512)
+  &&(state.ordinaryPromptIds===undefined||(Array.isArray(state.ordinaryPromptIds)&&state.ordinaryPromptIds.length<=MAX_FEED_REPLY_REPORT
+      &&state.ordinaryPromptIds.every(id=>typeof id==='string'&&NATIVE_CLAUDE_UUID.test(id))))
   &&(state.feedReplyMore===undefined||state.feedReplyMore===true)
   &&(state.chatActivityAt===undefined||activityTime(state.chatActivityAt));
 }
 type FeedReplyInput={origin:FeedReplyOrigin;chatActivityAt:string;promptId:string};
 type QuietOutput={origin:FeedReplyOrigin;promptId:string};
+/** Existing transcript watermark and the next proven independent prompt, neither included. */
+type AttributionFence={after:string|null;before?:string;previousOrdinaryPromptIds?:string[]};
 /** Exact native UUID and profile; the projection survives a process or participation generation. */
 export function claudeFeedReplyPath(nativeId:string,profile=nativeClaudeProfileDirectory()):string{
  if(!NATIVE_CLAUDE_UUID.test(nativeId))throw new Error('Invalid Claude session identity');
@@ -85,6 +90,9 @@ export class NativeClaudeConversation implements NativeConversationTransport{
   const bridged=existsSync(join(this.directory,'state.json'));
   const state:ClaudePulse=bridged?this.snapshot():{transcriptPath:this.existingTranscript(),lastMessageId:null,status:'idle',correlations:{},finished:[],ready:false,at:0};const messages:NativeMessage[]=[];
   const quietMessages=this.feedReplyPath?readProjection<Record<string,QuietOutput>>(this.feedReplyPath+'.messages'):undefined;
+  const fences=this.feedReplyPath?readProjection<AttributionFence[]>(this.feedReplyPath+'.fences')??[]:[];
+  const anchors=new Set(fences.flatMap(fence=>[fence.after,fence.before].filter((id):id is string=>!!id)));
+  const positions=new Map<string,{before:number;after:number}>();
   if(basename(state.transcriptPath)!==this.nativeId+'.jsonl')throw Error('Claude transcript identity mismatch');
   if((!bridged||state.lastMessageId)&&existsSync(state.transcriptPath)){
    const file=await open(state.transcriptPath,constants.O_RDONLY|constants.O_NOFOLLOW);
@@ -93,6 +101,9 @@ export class NativeClaudeConversation implements NativeConversationTransport{
     const lines=createInterface({input:file.createReadStream(),crlfDelay:Infinity});
     for await(const line of lines){let row:any;try{row=JSON.parse(line);}catch{continue;}
      const boundary=row.uuid===state.lastMessageId;
+     const anchor=row.sessionId===this.nativeId&&!row.isSidechain&&anchors.has(row.uuid)
+      ? {before:messages.length,after:messages.length}:undefined;
+     if(anchor)positions.set(row.uuid,anchor);
      if(boundary&&!(row.sessionId===this.nativeId&&!row.isSidechain&&!row.isMeta&&['user','assistant'].includes(row.type)))break;
      if(row.sessionId!==this.nativeId||row.isSidechain||row.isMeta||!row.uuid||!['user','assistant'].includes(row.type))continue;
      const content=row.message?.content;const text=typeof content==='string'?content:Array.isArray(content)?content.filter((b:any)=>b.type==='text').map((b:any)=>b.text).join('\n'):'';
@@ -101,9 +112,25 @@ export class NativeClaudeConversation implements NativeConversationTransport{
       messages.push({id:row.uuid,role:row.type,text,clientId:state.correlations[row.uuid],at:row.timestamp,
        ...(quiet?{feedReply:quiet.origin,promptId:quiet.promptId}:{})});
      }
+     if(anchor)anchor.after=messages.length;
      if(boundary)break;
     }
    }finally{await file.close().catch(()=>{});}
+  }
+  // A handoff is durable before Claude sees it. A crash can keep a transcript row without
+  // its asynchronous UUID report; preserve it in history without treating it as chat activity.
+  if(fences.length){
+   const transitions=new Int32Array(messages.length+1);
+   for(const fence of fences){
+    const start=fence.after?positions.get(fence.after)?.after??0:0;
+    const end=fence.before?positions.get(fence.before)?.before??messages.length:messages.length;
+    if(start<end){transitions[start]++;transitions[end]--;}
+   }
+   let unverified=0;
+   for(const [index,message] of messages.entries()){
+    unverified+=transitions[index]!;
+    if(unverified&&message.role==='assistant'&&!message.feedReply)message.chatActivityUnverified=true;
+   }
   }
   this.guard();
   // If the plugin appeared while reading, use its correlation watermark before
@@ -129,43 +156,83 @@ export class NativeClaudeConversation implements NativeConversationTransport{
    ?Promise.reject(new ClaudeBridgeDeadlineError('The Claude bridge state lock stayed busy (another or an interrupted exchange holds pulse.lock); nothing was exchanged, retried on the next session event'))
    :new Promise<void>(done=>{setTimeout(done,ms);})};
   return withFileLock(join(this.directory,'pulse.lock'),async()=>{
-   // Admission by the clock, not only while sleeping for the lock: a free lock or an overslept poll past the deadline
-   // must not change anything.
-   if(deadline!==undefined&&Date.now()>=deadline)throw new ClaudeBridgeDeadlineError('The Claude bridge ran out of time before exchanging state; nothing was exchanged, retried on the next session event');
-   this.guard();const path=join(this.directory,'state.json');
-   const previous=existsSync(path)?JSON.parse(readFileSync(path,'utf8')) as ClaudePulse:undefined;
-   state={...state,correlations:{...previous?.correlations,...state.correlations},finished:[...new Map([...(previous?.finished??[]),...state.finished].map(row=>[row.clientId,row])).values()],
-    ...(state.observesPermissions?{permissionOutcomes:[...new Map([...(previous?.permissionOutcomes??[]),...(state.permissionOutcomes??[])].map(row=>[row.toolUseId,row])).values()].slice(-500)}:{})};
-   const commands=this.commands();
-   const report=this.feedReplyPath&&state.feedReplySupport===true&&validFeedReplyReport(state);
-   if(report)this.updateFeedReplyProjection(state,commands);
-   // Publish the transcript watermark only after publishing attribution for its rows.
-   atomicPrivateWrite(path,{...state,...(state.feedReplyMore?{lastMessageId:previous?.lastMessageId??null}:{}),at:Date.now()});
-   const acknowledged=report?{feedReplyReportAccepted:true as const}:{};
-   if(!state.ready||state.feedReplyMore)return acknowledged;
-   const command=commands.find(c=>!c.claimed);
-   if(!command||(command.feedReply&&!report))return acknowledged;
-   const inputPath=join(this.directory,'input-'+createHash('sha256').update(command.clientId).digest('hex')+'.json');
-   // Claim before handing off: a lost local process reply must not duplicate a turn.
-   const claim=()=>{
+   this.checkDeadline(deadline);
+   this.guard();
+   const commands=state.ready||state.feedReplyMessages?.length?this.commands():[];
+   const report=!!this.feedReplyPath&&state.feedReplySupport===true&&validFeedReplyReport(state);
+   if(!report)return this.exchange(state,commands,false,false);
+   const projection=this.feedReplyPath!;
+   const stable=existsSync(projection)||existsSync(projection+'.fences')
+    ||commands.some(command=>!command.claimed&&!!command.feedReply);
+   if(!stable)return this.exchange(state,commands,true,false);
+   // A previous activation's last report and the next activation's report can overlap.
+   // Serialize the shared journal across both, then recheck the live activation inside it.
+   mkdirSync(dirname(projection),{recursive:true,mode:0o700});
+   return withFileLock(projection+'.lock',()=>{
+    this.checkDeadline(deadline);
     this.guard();
-    if(command.feedReply)this.updateFeedReplyProjection(state,commands,command.feedReply.chatActivityAt);
-    atomicPrivateWrite(inputPath,{...command,claimed:true});
-   };
-   const reply={...acknowledged,command};
-   if(!this.handoff){claim();return reply;}
-   // Claimed only inside the live binding check, so a rebound session keeps the input queued and unclaimed.
-   let claimed=false;try{claimed=await this.handoff(claim);}catch{claimed=false;}
-   return claimed?reply:acknowledged;
+    return this.exchange(state,commands,true,true);
+   },bounded);
   },bounded);
  }
 
- private updateFeedReplyProjection(state:ClaudePulse,commands:Queued[],baseline?:string){
+ private checkDeadline(deadline:number|undefined){
+  if(deadline!==undefined&&Date.now()>=deadline)
+   throw new ClaudeBridgeDeadlineError('The Claude bridge ran out of time before exchanging state; nothing was exchanged, retried on the next session event');
+ }
+
+ private async exchange(state:ClaudePulse,commands:Queued[],report:boolean,stable:boolean){
+  const path=join(this.directory,'state.json');
+  const previous=existsSync(path)?JSON.parse(readFileSync(path,'utf8')) as ClaudePulse:undefined;
+  state={...state,correlations:{...previous?.correlations,...state.correlations},finished:[...new Map([...(previous?.finished??[]),...state.finished].map(row=>[row.clientId,row])).values()],
+   ...(state.observesPermissions?{permissionOutcomes:[...new Map([...(previous?.permissionOutcomes??[]),...(state.permissionOutcomes??[])].map(row=>[row.toolUseId,row])).values()].slice(-500)}:{})};
+  const activityVerified=stable&&!this.writeAttributionFence(state);
+  if(stable)this.updateFeedReplyProjection(state,commands,activityVerified);
+  // Publish the transcript watermark only after publishing attribution for its rows.
+  atomicPrivateWrite(path,{...state,...(state.feedReplyMore?{lastMessageId:previous?.lastMessageId??null}:{}),at:Date.now()});
+  const acknowledged=report?{feedReplyReportAccepted:true as const}:{};
+  if(!state.ready||state.feedReplyMore)return acknowledged;
+  const command=commands.find(c=>!c.claimed);
+  if(!command||(command.feedReply&&!stable))return acknowledged;
+  const inputPath=join(this.directory,'input-'+createHash('sha256').update(command.clientId).digest('hex')+'.json');
+  // Claim before handing off: a lost local process reply must not duplicate a turn.
+  const claim=()=>{
+   this.guard();
+   if(command.feedReply){
+    this.updateFeedReplyProjection(state,commands,activityVerified,command.feedReply.chatActivityAt);
+    this.writeAttributionFence(state,true);
+   }
+   atomicPrivateWrite(inputPath,{...command,claimed:true});
+  };
+  const reply={...acknowledged,command};
+  if(!this.handoff){claim();return reply;}
+  // Claimed only inside the live binding check, so a rebound session keeps the input queued and unclaimed.
+  let claimed=false;try{claimed=await this.handoff(claim);}catch{claimed=false;}
+  return claimed?reply:acknowledged;
+ }
+
+ private writeAttributionFence(state:ClaudePulse,claim=false){
+  const file=this.feedReplyPath!+'.fences';
+  const fences=readProjection<AttributionFence[]>(file)??[];
+  const pending=fences.at(-1);
+  if(!claim&&(!pending||pending.before))return false;
+  if(pending&&!pending.before){
+   const next=state.ordinaryPromptIds?.find(id=>!pending.previousOrdinaryPromptIds?.includes(id));
+   if(!next)return true;
+   fences[fences.length-1]={after:pending.after,before:next};
+  }
+  if(claim)fences.push({after:state.lastMessageId,previousOrdinaryPromptIds:state.ordinaryPromptIds});
+  atomicPrivateWrite(file,fences);
+  if(claim)fsyncDirectory(dirname(file));
+  return claim;
+ }
+
+ private updateFeedReplyProjection(state:ClaudePulse,commands:Queued[],activityVerified:boolean,baseline?:string){
   const file=this.feedReplyPath!;
   const previous=readProjection<{chatActivityAt:string}>(file);
   if(!previous&&baseline===undefined)return;
   const before=previous?.chatActivityAt??baseline??'';
-  const chatActivityAt=state.chatActivityAt&&state.chatActivityAt>before?state.chatActivityAt:before;
+  const chatActivityAt=activityVerified&&state.chatActivityAt&&state.chatActivityAt>before?state.chatActivityAt:before;
   if(state.feedReplyMessages?.length){
    const messagesFile=file+'.messages';
    const messages=readProjection<Record<string,QuietOutput>>(messagesFile)??{};

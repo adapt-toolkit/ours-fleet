@@ -317,6 +317,8 @@ export interface ConversationEventV1 {
   commandId?: string;
   source?: ConversationSource;
   feedReply?: FeedReplyOrigin;
+  /** A native row retained in history without proof that it is ordinary chat activity. */
+  chatActivityUnverified?: true;
   actor?: { browserSession?: string; externalSenderDigest?: string };
   payload: ConversationPayload;
   adapterMeta?: AdapterMeta[];
