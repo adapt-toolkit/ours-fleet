@@ -26,6 +26,7 @@ import { Command } from 'commander';
 import { VERSION } from './version.js';
 import { INIT_COMPLETION_GUIDANCE } from './init-guidance.js';
 import { migrateLegacyStarterPresets, migratePackagedRoleDefaults } from './preset-migration.js';
+import { ASSISTANT_AGENT, PREVIOUS_AGENT, migrateToAssistant } from './assistant-migration.js';
 import {
   executeInitAnswers, executeInitWizard, isInteractiveTerminal, publishSetup, readInitSettings,
   TerminalPrompter,
@@ -1403,6 +1404,23 @@ cOpt(program.command('migrate-role-defaults')
       console.log(`Staging path: ${result.stagingPath}`);
       console.log(`Recovery backup: ${result.backupPath}`);
       if (!result.write) console.log('Re-run with --write to adopt only these exact recognized defaults.');
+    } catch (error) { die(error); }
+  });
+
+cOpt(program.command('migrate-assistant')
+  .description(`dry-run renaming the default coordinator Agent ${PREVIOUS_AGENT} to ${ASSISTANT_AGENT}, keeping its identity's keys, history and data; add --write (with Fleet stopped) to apply`)
+  .option('--write', 'apply it; refuses while the supervisor, web, watchdogs or the Agent run')
+  .option('--json', 'print one JSON report'))
+  .action(async (opts: { configuration?: string; write?: boolean; json?: boolean }) => {
+    try {
+      const result = await migrateToAssistant(opts.configuration ?? defaultConfigPath(), { write: opts.write });
+      if (opts.json) { console.log(JSON.stringify({ version: 1, ...result })); return; }
+      if (result.state === 'current') { console.log(`Already migrated: the coordinator Agent is ${ASSISTANT_AGENT}.`); return; }
+      if (result.state === 'absent') { console.log(`No ${PREVIOUS_AGENT} Agent; nothing to migrate.`); return; }
+      console.log(result.write ? `Migrated ${PREVIOUS_AGENT} to ${ASSISTANT_AGENT} (${result.address}).` : 'Dry run only; no files were changed.');
+      for (const action of result.actions) console.log(action);
+      if (result.backupPath) console.log(`Recovery backup: ${result.backupPath}`);
+      if (!result.write) console.log('Stop Fleet, then re-run with --write to apply.');
     } catch (error) { die(error); }
   });
 
