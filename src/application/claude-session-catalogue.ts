@@ -12,8 +12,10 @@ export type ClaudeCatalogueRow = {
   state: 'active' | 'inactive';
   input: 'bridge' | 'resume' | 'unavailable';
   roleId?: string;
+  /** Active rows only: the session plugin's own live turn report; 'unknown' without one. */
+  activity?: 'running' | 'idle' | 'waiting' | 'unknown';
 };
-type Bridged = ClaudeLiveSession & { roleId: string };
+type Bridged = ClaudeLiveSession & { roleId: string; activity?: ClaudeCatalogueRow['activity'] };
 type CatalogueOptions = {
   transport: NativeClaudeTransport;
   managed: () => Set<string>;
@@ -99,10 +101,10 @@ export class ClaudeSessionCatalogue {
     ]);
     const live = new Map<string, ClaudeCatalogueRow>();
     for (const row of [...(roster ?? []), ...this.options.resuming()]) {
-      if (!managed.has(row.id)) live.set(row.id, rowView(row, 'active', 'unavailable'));
+      if (!managed.has(row.id)) live.set(row.id, { ...rowView(row, 'active', 'unavailable'), activity: 'unknown' });
     }
     for (const row of bridged) {
-      if (!managed.has(row.id)) live.set(row.id, rowView(row, 'active', 'bridge', row.roleId));
+      if (!managed.has(row.id)) live.set(row.id, { ...rowView(row, 'active', 'bridge', row.roleId), activity: row.activity ?? 'unknown' });
     }
     return {
       sessions: [...live.values()].sort((a, b) => b.updatedAt.localeCompare(a.updatedAt) || a.id.localeCompare(b.id)),
@@ -151,6 +153,20 @@ export class ClaudeSessionCatalogue {
       }
     }
     return { sessions, ...(more ? { nextCursor: Buffer.from(`2:${position.source}:${position.offset}`).toString('base64url') } : {}) };
+  }
+
+  /** The current catalogue row of one exact session, active first; never another session's row. */
+  async session(id: string): Promise<{ session: ClaudeCatalogueRow }> {
+    exactClaudeId(id);
+    if (this.options.managed().has(id)) throw new FleetError('resource_not_found', 'No such native Claude session');
+    const active = await this.active();
+    const live = active.sessions.find(row => row.id === id);
+    if (live) return { session: live };
+    const saved = await this.options.transport.session(id);
+    if (!saved || saved.id !== id) throw new FleetError('resource_not_found', 'No such native Claude session');
+    const enabled = await this.options.resumeEnabled();
+    return { session: rowView(saved, 'inactive',
+      enabled && !active.partial && saved.cwd && isAbsolute(saved.cwd) ? 'resume' : 'unavailable') };
   }
 
   async archived(id: string) {

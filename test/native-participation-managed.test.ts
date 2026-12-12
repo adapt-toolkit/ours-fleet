@@ -116,3 +116,85 @@ it('skips the native hook for a Fleet-launched session even before its id is rec
  expect(managedHookSession(registry,managedId,{})).toBe(true);
  expect(managedHookSession(registry,terminal,{})).toBe(false);
 });
+
+it('adopts a still-open Claude session that joined before activation proofs, only with its roster process proof', async()=>{
+ const {registry,directory,sessionFiles}=fixture(new Set());
+ await registry.authorize();
+ const first='f54f9dfa-ed41-4fdb-a257-35556a994f14';
+ expect(await registry.start('claude',terminal,undefined,first)).toBe(true);
+ const path=join(directory,sessionFiles()[0]);
+ const joined=JSON.parse(readFileSync(path,'utf8'));
+ // The registration an earlier Fleet wrote for this open session: same participant, no activation.
+ const legacy={...joined};delete legacy.activation;
+ writeFileSync(path,JSON.stringify(legacy));
+ expect(registry.list()).toEqual([]);
+ expect(registry.claudeBridge(terminal)).toBeUndefined();
+ expect(registry.legacyClaudeSessions()).toEqual([terminal]);
+ // No proof for the roster pid (not a Claude process now): untouched.
+ expect(await registry.adoptLegacyClaude(terminal,4242,async()=>undefined)).toBe(false);
+ expect(JSON.parse(readFileSync(path,'utf8'))).toEqual(legacy);
+ const proof='p-'+'c'.repeat(64);
+ expect(await registry.adoptLegacyClaude(terminal,4242,async pid=>{expect(pid).toBe(4242);return proof;})).toBe(true);
+ const adopted=JSON.parse(readFileSync(path,'utf8'));
+ expect(adopted).toMatchObject({activation:proof,name:joined.name,cid:joined.cid,generation:joined.generation});
+ expect(registry.legacyClaudeSessions()).toEqual([]);
+ expect(registry.list()).toEqual([expect.objectContaining({name:joined.name,nativeId:terminal})]);
+ expect(registry.claudeBridge(terminal)?.activation).toBe(proof);
+ // A row that already carries an activation is never re-adopted with another proof.
+ expect(await registry.adoptLegacyClaude(terminal,4243,async()=>'p-'+'d'.repeat(64))).toBe(false);
+ expect(JSON.parse(readFileSync(path,'utf8')).activation).toBe(proof);
+});
+
+it('lists the exact native session id, counts the plugin heartbeat as liveness and reports only the plugin turn state', async()=>{
+ const {registry,directory,sessionFiles}=fixture(new Set());
+ await registry.authorize();
+ const activation='f54f9dfa-ed41-4fdb-a257-35556a994f14';
+ expect(await registry.start('claude',terminal,undefined,activation)).toBe(true);
+ const path=join(directory,sessionFiles()[0]);
+ const bridge=registry.claudeBridge(terminal)!;
+ expect(registry.claudeActivity(terminal)).toBe('unknown');
+ // A stale poll and no plugin heartbeat: not live.
+ writeFileSync(path,JSON.stringify({...JSON.parse(readFileSync(path,'utf8')),lastSeen:Date.now()-120_000}));
+ expect(registry.list()).toEqual([]);
+ mkdirSync(bridge.directory,{recursive:true});
+ writeFileSync(join(bridge.directory,'alive.json'),JSON.stringify({at:Date.now()}));
+ expect(registry.list()).toEqual([expect.objectContaining({nativeId:terminal,harness:'claude'})]);
+ expect(registry.claudeActivity(terminal)).toBe('unknown');
+ for(const [status,activity] of [['busy','running'],['idle','idle'],['waiting','waiting']] as const){
+  writeFileSync(join(bridge.directory,'state.json'),JSON.stringify({status,at:Date.now(),correlations:{},finished:[]}));
+  expect(registry.claudeActivity(terminal)).toBe(activity);
+ }
+ // The plugin stopped reporting: its last "busy" is no longer evidence.
+ writeFileSync(join(bridge.directory,'state.json'),JSON.stringify({status:'busy',at:Date.now()-60_000,correlations:{},finished:[]}));
+ writeFileSync(join(bridge.directory,'alive.json'),JSON.stringify({at:Date.now()-60_000}));
+ expect(registry.claudeActivity(terminal)).toBe('unknown');
+});
+
+it('adopting a registration written before generations keeps its live bridge, so App input stays available', async()=>{
+ const {registry,directory,sessionFiles}=fixture(new Set());
+ await registry.authorize();
+ expect(await registry.start('claude',terminal,undefined,'f54f9dfa-ed41-4fdb-a257-35556a994f14')).toBe(true);
+ const path=join(directory,sessionFiles()[0]);
+ const joined=JSON.parse(readFileSync(path,'utf8'));
+ // The exact shape an earlier Fleet stored for a still-open session: no activation and no generation.
+ const legacy={...joined};delete legacy.activation;delete legacy.generation;
+ writeFileSync(path,JSON.stringify(legacy));
+ const {createHash}=await import('node:crypto');
+ const grant=JSON.parse(readFileSync(join(directory,readdirSync(directory)[0],'authorization.json'),'utf8')).grant;
+ const oldBridge=join(directory,'native-conversations',createHash('sha256').update(`${legacy.cid}:${grant}`).digest('hex'),'bridge');
+ mkdirSync(oldBridge,{recursive:true});
+ // The session's running plugin keeps its state and heartbeat at the location it was given.
+ writeFileSync(join(oldBridge,'state.json'),JSON.stringify({status:'idle',at:Date.now(),correlations:{},finished:[]}));
+ writeFileSync(join(oldBridge,'alive.json'),JSON.stringify({at:Date.now()}));
+ const proof='p-'+'c'.repeat(64);
+ expect(await registry.adoptLegacyClaude(terminal,4242,async()=>proof)).toBe(true);
+ const adopted=JSON.parse(readFileSync(path,'utf8'));
+ expect(adopted.activation).toBe(proof);
+ expect(adopted).not.toHaveProperty('generation');
+ expect(registry.claudeBridge(terminal)?.directory).toBe(oldBridge);
+ expect(registry.claudeInputAvailable(terminal)).toBe(true);
+ expect(registry.claudeActivity(terminal)).toBe('idle');
+ expect(registry.list()).toEqual([expect.objectContaining({nativeId:terminal,name:joined.name})]);
+ // Fencing is unchanged: another proof cannot take the adopted registration.
+ expect(await registry.start('claude',terminal,undefined,'p-'+'d'.repeat(64))).toBe(false);
+});

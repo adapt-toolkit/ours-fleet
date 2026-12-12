@@ -21,7 +21,8 @@ export interface ResolvedRoleView {
 
 export interface RoleRecord {
   /** Independent native runtime; mail is addressed by CID, never a managed supervisor. */
-  nativeParticipation?: { harness: 'claude' | 'codex'; cid: string };
+  /** nativeId: the exact native session (Claude session UUID, Codex thread id) this participant is. */
+  nativeParticipation?: { harness: 'claude' | 'codex'; cid: string; nativeId?: string };
   id: string;
   lifetime: RoleLifetime;
   configured: boolean;

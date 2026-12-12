@@ -81,7 +81,7 @@ function sessionOverall(
 }
 
 export interface FleetQueryOptions {
-  nativeParticipants?: () => Promise<Array<{harness: 'claude' | 'codex'; cid: string; name: string; lastSeen: number;title?:string;cwd?:string;inputAvailable?:boolean}>>;
+  nativeParticipants?: () => Promise<Array<{harness: 'claude' | 'codex'; cid: string; name: string; nativeId?: string; lastSeen: number;title?:string;cwd?:string;inputAvailable?:boolean;activity?:'running'|'idle'|'waiting'|'unknown'}>>;
   repository: RoleRepository;
   supervisor: SupervisorBackend;
   control?: typeof controlRequest;
@@ -247,16 +247,20 @@ export class FleetQueryService {
 function nativeParticipantLabel(row:{harness:string;title?:string;cwd?:string}) {
   return row.title?.trim()?clean(row.title,160):row.cwd?clean(basename(row.cwd),160):'Terminal session';
 }
-function nativeParticipantView(row: {harness: 'claude' | 'codex'; cid: string; name: string; lastSeen: number;title?:string;cwd?:string;inputAvailable?:boolean},label:string): {role: RoleRecord; status: RoleStatus; capabilities: RoleCapabilities} {
+function nativeParticipantView(row: {harness: 'claude' | 'codex'; cid: string; name: string; nativeId?: string; lastSeen: number;title?:string;cwd?:string;inputAvailable?:boolean;activity?:'running'|'idle'|'waiting'|'unknown'},label:string): {role: RoleRecord; status: RoleStatus; capabilities: RoleCapabilities} {
   return {
     role: {id: row.name, lifetime: 'temporary', configured: false, stateHealth: 'present',
       config:{name:label,harness:row.harness==='codex'?'codex':'claude-code',session:row.harness==='codex'?'codex-app-server':'acp',identity:row.name,cwd:row.cwd,mission:'Independent terminal session; Ours correspondence'},
       detectedBackend: 'none', compatibility: {compatible: true}, problems: [],
-      nativeParticipation: {harness: row.harness, cid: row.cid}},
+      nativeParticipation: {harness: row.harness, cid: row.cid, ...(row.nativeId ? {nativeId: row.nativeId} : {})}},
     // The App ties feed statuses, session badges and Ask agent to an agent by this CID (the statuses' author CID).
-    status: {roleId: row.name, observedAt: new Date(row.lastSeen).toISOString(), identityCid: row.cid, overall: 'unknown',
+    status: {roleId: row.name, observedAt: new Date(row.lastSeen).toISOString(), identityCid: row.cid,
+      overall: row.activity === 'running' ? 'busy' : row.activity === 'waiting' ? 'attention' : row.activity === 'idle' ? 'ready' : 'unknown',
       supervisor: {backend: 'none', liveness: 'unknown', detail: 'Independently launched native session'},
-      session: {backend: 'unknown', reachability: 'online', readiness: 'unknown', evidence: 'authoritative', activity: {state: 'unobservable'}},
+      // Only the session plugin's own turn reports set readiness and activity; anything else stays unknown.
+      session: {backend: 'unknown', reachability: 'online',
+        readiness: row.activity === 'running' ? 'running' : row.activity === 'waiting' ? 'awaiting_permission' : row.activity === 'idle' ? 'idle' : 'unknown',
+        evidence: 'authoritative', activity: {state: row.activity === 'running' || row.activity === 'waiting' ? 'active' : row.activity === 'idle' ? 'quiet' : 'unobservable'}},
       restart: {circuit: 'closed', consecutiveImmediateFailures: 0, nextDelayMs: 0},
       monitor: {mode: 'native', health: 'armed', stale: false}, isolation: {degraded: false}, problems: []},
     capabilities: {protocolVersion: 1, inventory: true, status: true,

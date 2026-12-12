@@ -39,17 +39,33 @@ The App's terminal list shows active sessions from the installed Claude Code
 profile. This includes sessions started before Fleet was installed. A live
 session needs a verified Fleet bridge before the App can send to it. When the
 installed CLI cannot provide an active roster, Fleet reports partial discovery.
-An ordinary Claude session also needs a verifiable Linux Claude process
-incarnation before Fleet can enroll it or act on its terminal hooks. Fleet
-supplies an explicit activation ID for an App-initiated archive resume.
+An ordinary Claude session is enrolled with the incarnation of its own Claude
+process: the nearest Claude Code ancestor of its hooks, plugin bridge and MCP
+server, whether Claude was installed with npm (`claude.exe`) or the native
+installer (`~/.local/share/claude/versions/<version>`). Linux reads `/proc`;
+macOS reads `ps` and the boot time. A session that joined under an earlier Fleet
+without such a proof is adopted with the process that Claude's own
+`claude agents --json` roster reports for it, keeping its participant identity.
 
 **Show inactive sessions** pages saved Claude session metadata. Selecting an
-entry opens its transcript. Sending to a saved session resumes its exact UUID
-in the original working directory and Claude profile. Each App request has one
-initiating message, and a request that loses its acknowledgment can be checked
-without sending again. Permission requests that require a human are refused
-from the archive view and reported on the request receipt. Managed Fleet agents
-remain in their normal views.
+entry opens its transcript. **Resume this session** (`POST
+/api/v1/native/claude/sessions/:id/resume` with only a `requestId`) reopens the
+exact UUID in its original working directory and Claude profile without sending
+anything to the model. Fleet hosts that Claude process with the
+`ours-fleet-native` plugin admitted through a Fleet-issued activation; the
+receipt becomes `ready` with the participant's `roleId`, and the App then uses
+the normal role conversation for every message. The session stays chat-ready
+until Fleet stops, its Claude process exits, or participation is disabled; a
+later resume reuses the same persistent identity. Approval requests that need a
+human are refused in that session and appear in its conversation. A request
+that still carries `text` (earlier App versions) activates the same way and
+queues that message once through the plugin bridge.
+
+`GET /api/v1/native/claude/sessions/:id` returns the current catalogue row of
+one session. Active rows carry `activity` (`running`, `idle`, `waiting` or
+`unknown`) from the session plugin's own turn reports while its heartbeat is
+live; native role rows carry `nativeParticipation.nativeId` and the same
+activity in their status. Managed Fleet agents remain in their normal views.
 
 ### Codex
 

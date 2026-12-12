@@ -14,23 +14,32 @@ type ClaudeSdk = typeof import('@anthropic-ai/claude-agent-sdk');
 const execute = promisify(execFile);
 export const NATIVE_CLAUDE_UUID = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i;
 export const nativeClaudeProfileDirectory = () => resolve(process.env.CLAUDE_CONFIG_DIR || join(homedir(), '.claude'));
-const claudeEnvironment = () => ({ ...process.env, CLAUDE_CONFIG_DIR: nativeClaudeProfileDirectory() });
+const claudeEnvironment = () => {
+  // A Fleet started from inside a Claude session must not mark its hosted runtimes as nested Claude children.
+  const { CLAUDECODE: _nested, CLAUDE_CODE_CHILD_SESSION: _child, CLAUDE_CODE_ENTRYPOINT: _entry, ...env } = process.env;
+  return { ...env, CLAUDE_CONFIG_DIR: nativeClaudeProfileDirectory() };
+};
 
 export type ClaudeLiveSession = { id: string; cwd?: string; title?: string; timestamp: number; pid?: number };
 export type ClaudeArchiveSession = { id: string; cwd?: string; title?: string; timestamp: number };
 export type ClaudeTextMessage = { id: string; role: 'user' | 'assistant'; text: string; at?: string };
-export type ClaudeResumeTurn = {
-  id: string; cwd: string; activation: NonNullable<SDKUserMessage['uuid']>; text: string;
-  signal: AbortSignal;
-  beforeDispatch: (pid?: number) => Promise<void>;
-  submitted: () => void;
+/** A Fleet-held native runtime: the exact session, reopened without any model turn, accepting input via its plugin. */
+export type ClaudeHostRequest = {
+  id: string; cwd: string; activation: string; signal: AbortSignal;
+  /** Bounds only the startup (process, initialization and the session's own start hook), never the idle lifetime. */
+  startupMs?: number;
+  /** Called once the runtime is initialized with verified permissions, before Fleet reports it ready. */
+  started: (pid?: number) => Promise<void>;
 };
+export type ClaudeHostedRuntime = { pid?: number; ended: Promise<{ failed?: string }>; stop: () => void };
+/** Marks the one Claude process Fleet hosts for a session; the ours-fleet-native plugin admits only that process. */
+export const FLEET_HOSTED_SESSION_ENV = 'OURS_FLEET_HOSTED_SESSION';
 export interface NativeClaudeTransport {
   live(): Promise<ClaudeLiveSession[]>;
   archive(offset: number, limit: number, includeProgrammatic?: boolean): Promise<ClaudeArchiveSession[]>;
   session(id: string): Promise<ClaudeArchiveSession | undefined>;
   transcript(id: string, cwd: string | undefined, limit: number): Promise<ClaudeTextMessage[]>;
-  resume(turn: ClaudeResumeTurn): Promise<{ blocked?: string; failed?: string }>;
+  host(request: ClaudeHostRequest): Promise<ClaudeHostedRuntime>;
 }
 
 function sessionMetadata(row: SDKSessionInfo): ClaudeArchiveSession {
@@ -108,81 +117,80 @@ export class InstalledNativeClaude implements NativeClaudeTransport {
     return messages.reverse();
   }
 
-  async resume(turn: ClaudeResumeTurn): Promise<{ blocked?: string; failed?: string }> {
+  async host(request: ClaudeHostRequest): Promise<ClaudeHostedRuntime> {
     const sdk = await this.sdk();
     const executable = this.executable();
-    const cwd = realpathSync(turn.cwd);
+    const cwd = realpathSync(request.cwd);
     const abortController = new AbortController();
-    const abort = () => abortController.abort();
-    turn.signal.throwIfAborted();
-    turn.signal.addEventListener('abort', abort, { once: true });
-    let openInput!: (send: boolean) => void;
-    const inputReady = new Promise<boolean>(resolve => { openInput = resolve; });
-    const input = async function* (): AsyncGenerator<SDKUserMessage> {
-      if (await inputReady) yield { type: 'user', uuid: turn.activation, session_id: turn.id,
-        message: { role: 'user', content: turn.text }, parent_tool_use_id: null };
-    };
-    let blocked: string | undefined;
-    let exact = false;
-    let replayed = false;
-    let acknowledged = false;
-    let failed: string | undefined;
-    const acknowledge = () => {
-      if (exact && replayed && !acknowledged) {
-        acknowledged = true;
-        turn.submitted();
-      }
-    };
+    const stop = () => abortController.abort();
+    request.signal.throwIfAborted();
+    request.signal.addEventListener('abort', stop, { once: true });
+    // No message is ever yielded here: App input reaches the session only through its plugin bridge, as for any
+    // joined session. The stream stays open until Fleet stops the runtime, so the process stays chat-ready.
+    const closed = new Promise<void>(resolve => abortController.signal.addEventListener('abort', () => resolve(), { once: true }));
+    const input = async function* (): AsyncGenerator<SDKUserMessage> { await closed; };
+    let startedHook!: () => void, wrongSession!: (reason: string) => void;
+    const sessionStarted = new Promise<void>((resolve, reject) => { startedHook = resolve; wrongSession = reject; });
+    sessionStarted.catch(() => {});
     const query = sdk.query({
       prompt: input(),
       options: {
-        cwd, resume: turn.id, forkSession: false, abortController, pathToClaudeCodeExecutable: executable,
+        cwd, resume: request.id, forkSession: false, abortController, pathToClaudeCodeExecutable: executable,
         settingSources: ['user', 'project', 'local'],
-        env: { ...claudeEnvironment(), OURS_NATIVE_ACTIVATION: turn.activation },
+        env: { ...claudeEnvironment(), OURS_NATIVE_ACTIVATION: request.activation, [FLEET_HOSTED_SESSION_ENV]: request.id },
         allowDangerouslySkipPermissions: false,
-        extraArgs: { 'replay-user-messages': null },
-        canUseTool: async () => {
-          blocked = 'Claude required approval that cannot be granted from this view. Open the session in Claude Code to continue.';
-          return { behavior: 'deny', message: blocked };
+        canUseTool: async () => ({ behavior: 'deny',
+          message: 'Claude required approval that cannot be granted from the Ours App. Open the session in Claude Code to continue.' }),
+        hooks: {
+          SessionStart: [{ hooks: [async event => {
+            if (event.session_id !== request.id) wrongSession('Claude opened a different session than the one selected');
+            else startedHook();
+            return {};
+          }] }],
+          // Every turn, whatever submitted it, must belong to the exact session and directory.
+          UserPromptSubmit: [{ onFailure: 'block', hooks: [async event => {
+            if (event.hook_event_name !== 'UserPromptSubmit' || event.session_id !== request.id || realpathSync(event.cwd) !== cwd)
+              return { decision: 'block', reason: 'The exact Claude session could not be verified' };
+            return {};
+          }] }],
         },
-        // The Agent SDK may skip SessionStart when reopening an existing
-        // transcript. UserPromptSubmit gates the actual turn before the model.
-        hooks: { UserPromptSubmit: [{ onFailure: 'block', hooks: [async event => {
-          if (event.hook_event_name !== 'UserPromptSubmit' || event.session_id !== turn.id || realpathSync(event.cwd) !== cwd)
-            return { decision: 'block', reason: 'The exact Claude session could not be verified' };
-          exact = true;
-          acknowledge();
-          return {};
-        }] }] },
       },
     });
-    const timeout = setTimeout(() => abortController.abort(), 5 * 60_000);
-    timeout.unref();
+    const startup = setTimeout(stop, request.startupMs ?? 60_000);
+    startup.unref();
+    // Drain from the start: the session's own start events (and its start hook) prove which session Claude opened.
+    const ended = (async () => {
+      let failed: string | undefined;
+      try {
+        for await (const event of query) {
+          const session = (event as { session_id?: unknown }).session_id;
+          if (typeof session !== 'string') continue;
+          if (session === request.id) startedHook();
+          else { wrongSession('Claude opened a different session than the one selected'); failed = 'Claude opened a different session than the one selected'; break; }
+        }
+      } catch { if (!abortController.signal.aborted) failed = 'The Claude session stopped unexpectedly.'; }
+      finally {
+        request.signal.removeEventListener('abort', stop);
+        stop();
+        query.close();
+      }
+      return failed ? { failed } : {};
+    })();
+    let pid: number | undefined;
     try {
       const initialized = await query.initializationResult() as { pid?: number; current_permission_mode?: string; hooks_applied?: boolean };
       if (initialized.current_permission_mode === 'bypassPermissions' || initialized.hooks_applied !== true)
         throw new FleetError('capability_unavailable', 'Claude cannot resume this session with verified permissions');
-      await turn.beforeDispatch(initialized.pid);
-      turn.signal.throwIfAborted();
-      openInput(true);
-      for await (const event of query) {
-        if (event.type === 'user' && event.uuid === turn.activation && event.session_id === turn.id) {
-          replayed = true;
-          acknowledge();
-        }
-        if (event.type !== 'result') continue;
-        if ('permission_denials' in event && event.permission_denials.length > 0)
-          blocked ??= 'Claude declined one or more operations under its permission rules. Open the session in Claude Code to continue.';
-        if (event.is_error) failed = 'Claude did not finish this turn. Open the session in Claude Code for details.';
-        break;
-      }
-      if (!acknowledged) failed ??= 'Claude did not verify and acknowledge the initiating message.';
-      return { ...(blocked ? { blocked } : {}), ...(failed ? { failed } : {}) };
-    } finally {
-      clearTimeout(timeout);
-      turn.signal.removeEventListener('abort', abort);
-      openInput(false);
-      query.close();
-    }
+      pid = initialized.pid;
+      await Promise.race([sessionStarted, closed.then(() => { throw new FleetError('capability_unavailable', 'Claude did not start the selected session in time'); })]);
+      await request.started(pid);
+      request.signal.throwIfAborted();
+    } catch (error) {
+      clearTimeout(startup);
+      stop();
+      await ended;
+      throw error;
+    } finally { clearTimeout(startup); }
+    return { pid, ended, stop };
   }
 }

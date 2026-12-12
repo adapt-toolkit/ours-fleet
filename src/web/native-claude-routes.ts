@@ -33,6 +33,10 @@ export function registerNativeClaudeRoutes(app: FastifyInstance, auth: WebAuth, 
       return service.catalogue.active();
     });
   });
+  app.get<{ Params: { id: string } }>(`${prefix}/:id`, (request, reply) => {
+    auth.authenticate(request);
+    return supported(reply, () => service.catalogue.session(request.params.id));
+  });
   app.get<{ Params: { id: string }; Querystring: { limit?: string } }>(`${prefix}/:id/transcript`, (request, reply) => {
     auth.authenticate(request);
     return supported(reply, () => service.catalogue.transcript(request.params.id, limitOf(request.query.limit, 200, 200)));
