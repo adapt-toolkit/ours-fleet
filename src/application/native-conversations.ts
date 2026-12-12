@@ -6,6 +6,9 @@ import {FleetError} from './errors.js';
 import {NativeConversation} from './native-conversation.js';
 import {NativeClaudeConversation} from './native-claude-conversation.js';
 import {NativeCodexConversation} from './native-codex-conversation.js';
+import type {NativeHostedPermissions} from './claude-session-resume.js';
+import type {NativePermissionAsk} from './native-conversation.js';
+import {listAllStatuses,recordPermissionResolution,SESSION_ENDED_REASON} from '../statuses/status-store.js';
 import type {ConversationRoleObservation,ConversationRoleState} from './conversation-role-observer.js';
 
 /** Owner answers are admitted only while the session's live Ours binding is the expected participant CID (held). */
@@ -17,7 +20,8 @@ export function nativeIdentityFence(registry:Pick<NativeParticipation,'withVerif
 }
 
 /** The web process owns projections, while native participation remains the authority for membership. */
-export class NativeConversations {
+export class NativeConversations implements NativeHostedPermissions {
+  private hostedRoles=new Set<string>();
   private sessions=new Map<string,{key:string;generation?:string;session:NativeConversation}>();
   private registry?:NativeParticipation;
   async initialize(){if(!this.registry)this.registry=new NativeParticipation(await nativeHostProfile());}
@@ -25,7 +29,10 @@ export class NativeConversations {
   list(){return (this.registry?.list()??[]).map(row=>{
     const locator=this.registry?.participant(row.name);
     return {...row,inputAvailable:row.harness==='codex'||!!(locator&&this.registry?.claudeInputAvailable(locator.nativeId)),
-      activity:row.harness==='claude'&&locator?this.registry!.claudeActivity(locator.nativeId):'unknown' as const};
+      activity:row.harness==='claude'&&locator?this.registry!.claudeActivity(locator.nativeId):'unknown' as const,
+      // A hosted runtime's asks are answered in the App; an ordinary session's are shown, answered only in its terminal.
+      permissions:row.harness==='claude'&&this.hostedRoles.has(row.name),
+      permissionsObserved:row.harness==='claude'&&(this.hostedRoles.has(row.name)||!!(locator&&this.registry?.claudePermissionsObserved(locator.nativeId)))};
   });}
   async session(id:string){
     const row=this.list().find(row=>row.name===id),grant=this.registry?.authorization();
@@ -48,11 +55,51 @@ export class NativeConversations {
         session=new NativeConversation({id,cid:row.cid,harness:row.harness,activationGeneration:locator.generation,correspondence:(request)=>this.registry!.correspondence(id,request),
           directory:join(nativeParticipationRoot(),'native-conversations',createHash('sha256').update(key).digest('hex')),
           connected:()=>{try{guard();return true;}catch{return false;}},identityFence,
+          permissionStatuses:true,permissionsHosted:()=>this.hostedRoles.has(id),
           native:new NativeClaudeConversation(join(nativeParticipationRoot(),'native-conversations',createHash('sha256').update(key).digest('hex'),'bridge'),locator.nativeId,guard)});
       }else return undefined;
       this.sessions.set(id,{key,generation:locator.generation,session});
     }
     return session;
+  }
+  /**
+   * Terminal asks reach the feed without an open App view: a session whose plugin reports a waiting ask, or that still
+   * shows one, is synchronized (which journals new asks and retires those that left).
+   */
+  async refreshPermissions(){
+    await this.initialize();
+    for(const row of this.list()){
+      if(row.harness!=='claude'||this.hostedRoles.has(row.name))continue;
+      // A session still showing terminal asks is synchronized even after its plugin stopped reporting (its Claude
+      // exited or was killed): the stale report names no live ask, so its cards end. A new ask needs a live report.
+      const showing=!!this.sessions.get(row.name)?.session.hasObservedAsks();
+      if(!showing&&!(row.permissionsObserved&&row.activity==='waiting'))continue;
+      try{await (await this.session(row.name))?.sync();}catch{/* the next pass retries; reads report the error */}
+    }
+  }
+  /**
+   * Native permission cards that can no longer be answered or observed end as the session having ended (no verdict):
+   * those of a generation that is no longer live, and hosted asks no runtime in this process is waiting on. Run when
+   * native membership changes (and at startup), reading the status store only.
+   */
+  retireEndedPermissions(){
+    const live=new Set((this.registry?.list()??[]).map(row=>`native-conversation:${row.cid}${row.generation?':'+row.generation:''}`));
+    for(const status of listAllStatuses()){
+      const generation=status.permission?.session_generation;
+      if(status.kind!=='permission'||status.state==='closed'||!generation?.startsWith('native-conversation:'))continue;
+      const hostedAsk=(status.permission!.options?.length??0)>0;
+      const waiting=this.sessions.get(status.author.role)?.session.hasPendingAsk(status.permission!.permission_id);
+      if(live.has(generation)&&(!hostedAsk||waiting))continue;
+      recordPermissionResolution(status.author.identity_cid,{sessionGeneration:generation,permissionId:status.permission!.permission_id,
+        decision:'cancelled',decisionSource:'automatic',reason:SESSION_ENDED_REASON,at:new Date().toISOString()});
+    }
+  }
+  hosted(roleId:string,on:boolean){if(on)this.hostedRoles.add(roleId);else this.hostedRoles.delete(roleId);}
+  /** A hosted runtime's tool approval, put to the App through the role's own conversation; denied when there is none. */
+  async ask(roleId:string,ask:NativePermissionAsk):Promise<'allow'|'deny'>{
+    if(!this.hostedRoles.has(roleId))return 'deny';
+    const conversation=await this.session(roleId);
+    return conversation?conversation.requestPermission(ask):'deny';
   }
   observe(id:string,listener:(state:ConversationRoleState)=>void):ConversationRoleObservation{
     const initial=this.list().find(row=>row.name===id);
@@ -77,7 +124,7 @@ export class NativeConversations {
   retireDisconnected(active: ReadonlyMap<string,string|undefined>) {
     for (const [id, {session,generation}] of this.sessions) {
       if (active.has(id) && active.get(id) === generation) continue;
-      session.close();
+      session.close(true);
       this.sessions.delete(id);
     }
   }

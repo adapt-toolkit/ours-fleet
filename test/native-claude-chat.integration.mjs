@@ -46,10 +46,17 @@ if (layout === 'native') {
   symlinkSync(versioned, join(bin, 'claude'));
 } else symlinkSync(realClaude, join(bin, 'claude'));
 
-// Loopback model: replies with a marker per request; a prompt containing WRITE_FIXTURE asks for a Write once.
+// Loopback model: replies with a marker per request. A prompt naming a script runs its tool calls in order, one per
+// request, each with an exact id, then answers with text: APP_WRITE_ALLOW / APP_WRITE_DENY ask for a Write of their own
+// file; IDENTITY_PROBE calls the Ours MCP current_identity and the Fleet MCP fleet_coordinator.
 const model = { calls: [], hold: 0 };
-const deniedPath = join(work, 'must-not-be-written.txt');
-let writeIssued = false;
+const deniedPath = join(work, 'must-not-be-written.txt'), allowedPath = join(work, 'approved-in-the-app.txt');
+const scripts = {
+  APP_WRITE_ALLOW: [{ name: 'Write', input: { file_path: allowedPath, content: 'approved' } }],
+  APP_WRITE_DENY: [{ name: 'Write', input: { file_path: deniedPath, content: 'no' } }],
+  IDENTITY_PROBE: [{ name: 'mcp__ours__current_identity', input: {} }, { name: 'mcp__ours-fleet__fleet_coordinator', input: {} }],
+};
+let scriptRun = 0;
 const modelServer = createServer(async (req, res) => {
   const chunks = []; for await (const chunk of req) chunks.push(chunk);
   const raw = Buffer.concat(chunks).toString('utf8');
@@ -64,10 +71,18 @@ const modelServer = createServer(async (req, res) => {
   const conversational = Array.isArray(body.tools) && body.tools.length > 0;
   if (conversational) model.calls.push(raw);
   if (conversational && model.hold) await sleep(model.hold);
-  const last = JSON.stringify(body.messages?.at(-1) ?? '');
-  const tool = conversational && last.includes('WRITE_FIXTURE') && !writeIssued && !last.includes('tool_result');
-  if (tool) writeIssued = true;
-  const block = tool ? { type: 'tool_use', id: 'toolu_fixture', name: 'Write', input: { file_path: deniedPath, content: 'no' } }
+  // The prompt this request answers: the last user message that is not only tool results.
+  const messages = body.messages ?? [];
+  const asked = messages.findLastIndex(m => m.role === 'user' && !(Array.isArray(m.content) && m.content.every(b => b.type === 'tool_result')));
+  const prompt = JSON.stringify(messages[asked] ?? '');
+  // The script named last: Claude can carry an interrupted turn's text into the next prompt's user message.
+  const script = conversational ? Object.entries(scripts).filter(([key]) => prompt.includes(key))
+    .sort((a, b) => prompt.lastIndexOf(b[0]) - prompt.lastIndexOf(a[0]))[0] : undefined;
+  const done = messages.slice(asked + 1).filter(m => m.role === 'assistant').length;
+  if (script && done === 0) scriptRun++;
+  const step = script?.[1][done];
+  const tool = !!step;
+  const block = tool ? { type: 'tool_use', id: `toolu_${script[0]}_${scriptRun}_${done}`, name: step.name, input: step.input }
     : { type: 'text', text: `FIXTURE_REPLY_${model.calls.length}` };
   res.writeHead(200, { 'content-type': 'text/event-stream' });
   const event = (name, data) => res.write(`event: ${name}\ndata: ${JSON.stringify(data)}\n\n`);
@@ -106,6 +121,7 @@ const fleetEnv = { PATH: `${bin}:${process.env.PATH}`, HOME: root, OURS_FLEET_HO
   OURS_MCP_CONFIG: join(root, 'mcp', 'config.json'), OURS_CONFIG: profileFile, TMPDIR: root,
   ANTHROPIC_API_KEY: 'fixture-unused', ANTHROPIC_BASE_URL: modelUrl, CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: '1',
   DISABLE_AUTOUPDATER: '1', HTTP_PROXY: 'http://127.0.0.1:1', HTTPS_PROXY: 'http://127.0.0.1:1', NO_PROXY: 'localhost,127.0.0.1', LANG: 'C.UTF-8' };
+const mcpCli = process.env.OURS_MCP_CLI ? resolve(process.env.OURS_MCP_CLI) : resolve('node_modules/@ours.network/mcp/dist/cli.js');
 for (const key of Object.keys(process.env)) if (!['NODE_OPTIONS'].includes(key)) delete process.env[key];
 Object.assign(process.env, fleetEnv);
 const fleetCli = (...args) => run(process.execPath, [resolve('dist/cli.js'), ...args], { env: fleetEnv });
@@ -128,11 +144,22 @@ try {
   }, 'Ours daemon did not start', 20_000);
   copyFileSync(join(state, 'daemon-token'), credentialPath);
   writeFileSync(profileFile, JSON.stringify({ serverUrl, endpoint: serverUrl + '/daemon', expectedInstanceId, credentialPath }), { mode: 0o600 });
+  // A managed coordinator for terminal sessions, as Fleet records one.
+  const coordinatorName = 'coordinator-' + randomUUID().slice(0, 8), coordinatorDir = join(root, '.ours-fleet', 'agents', 'coord');
+  mkdirSync(join(coordinatorDir, '.ours-bridge'), { recursive: true });
+  writeFileSync(join(coordinatorDir, '.identity'), coordinatorName);
+  writeFileSync(join(coordinatorDir, '.ours-bridge', 'descriptor.json'), JSON.stringify({ role: 'coord', identity: coordinatorName, cid: `${coordinatorName}@${'c'.repeat(64)}` }));
   await fleetCli('participation', 'enable', '--authorize-registration-and-wake');
+  await fleetCli('participation', 'coordinator', 'coord');
 
   // Claude profile as the installer leaves it: participation hooks plus the user-scope ours-fleet-native plugin.
   writeFileSync(join(root, '.claude.json'), JSON.stringify({ hasCompletedOnboarding: true, customApiKeyResponses: { approved: ['fixture-unused'] },
-    projects: { [work]: { hasTrustDialogAccepted: true, hasCompletedProjectOnboarding: true } } }));
+    projects: { [work]: { hasTrustDialogAccepted: true, hasCompletedProjectOnboarding: true } },
+    // As the installer registers them: Fleet's native MCP and the Ours MCP (OURS_MCP_CLI selects a local MCP build).
+    mcpServers: {
+      'ours-fleet': { type: 'stdio', command: process.execPath, args: [resolve('dist/cli.js'), 'participation', 'mcp'], env: { OURS_CONFIG: profileFile, OURS_MCP_CONFIG: fleetEnv.OURS_MCP_CONFIG } },
+      ours: { type: 'stdio', command: process.execPath, args: [mcpCli, 'proxy'], env: { OURS_CONFIG: profileFile, OURS_MCP_CONFIG: fleetEnv.OURS_MCP_CONFIG } } } }));
+  copyFileSync(join(root, '.claude.json'), join(claudeDir, '.claude.json'));
   const hooks = claudeNativeHooks(process.execPath, resolve('dist/cli.js'));
   writeFileSync(join(claudeDir, 'settings.json'), JSON.stringify({ ...hooks, permissions: { defaultMode: 'default' } }));
   const installed = await run(join(bin, 'claude'), ['plugin', 'install', 'ours-fleet-native', '--marketplace', resolve('contrib'), '--scope', 'user', '--json'],
@@ -164,7 +191,7 @@ try {
       const roleId = await registry.chatReadyClaudeRole(row.nativeId);
       return roleId === row.name ? { id: row.nativeId, roleId, title: row.title, cwd: row.cwd, timestamp: row.lastSeen, activity: registry.claudeActivity(row.nativeId) } : undefined;
     }))).flatMap(row => row ?? []) });
-  resume = new ClaudeSessionResume(join(root, 'resumes'), transport, catalogue, async () => registry);
+  resume = new ClaudeSessionResume(join(root, 'resumes'), transport, catalogue, async () => registry, {}, conversations);
 
   async function appTurn(roleId, text, expectBusy = true) {
     const conversation = await conversations.session(roleId);
@@ -209,8 +236,53 @@ try {
   log('A.first-turn', { activity: registry.claudeActivity(archivedId) });
   await appTurn(roleId, 'APP_SECOND_MESSAGE');
   assert.equal((await catalogue.session(archivedId)).session.roleId, roleId, 'same role after the second answer');
-  await appTurn(roleId, 'APP_WRITE_FIXTURE please', false);
-  assert.equal(existsSync(deniedPath), false, 'an approval the App cannot answer was denied');
+  // Tool approvals of the hosted runtime are answered in the App: one exact card per tool call, applied once.
+  const approvals = [];
+  async function answering(roleId, decide, work) {
+    const conversation = await conversations.session(roleId);
+    let stop = false;
+    const loop = (async () => {
+      while (!stop) {
+        const { snapshot } = await conversation.conversationPage({ limit: 1 });
+        for (const ask of snapshot.pendingPermissions) {
+          const optionId = decide(ask);
+          approvals.push({ toolCallId: ask.toolCallId, title: ask.title, optionId });
+          await conversation.respondPermissionV2({ commandId: randomUUID(), permissionId: ask.permissionId, optionId, sessionGeneration: snapshot.sessionGeneration });
+        }
+        await sleep(100);
+      }
+    })();
+    try { return await work(); } finally { stop = true; await loop; }
+  }
+  assert.ok(conversations.list().find(row => row.name === roleId).permissions, 'the hosted role advertises App approvals');
+  assert.ok((await (await conversations.session(roleId)).describe()).features.includes('permissions'));
+  await answering(roleId, () => 'allow_once', () => appTurn(roleId, 'APP_WRITE_ALLOW please', false));
+  assert.equal(readFileSync(allowedPath, 'utf8'), 'approved', 'the App-approved Write ran once');
+  await answering(roleId, () => 'reject_once', () => appTurn(roleId, 'APP_WRITE_DENY please', false));
+  assert.equal(existsSync(deniedPath), false, 'the App-denied Write did not run');
+  assert.deepEqual(approvals.map(a => [a.toolCallId, a.optionId]), [['toolu_APP_WRITE_ALLOW_1_0', 'allow_once'], ['toolu_APP_WRITE_DENY_2_0', 'reject_once']]);
+  const ledger = (await (await conversations.session(roleId)).conversationPage({ limit: 1000 })).events;
+  assert.deepEqual(ledger.filter(e => e.kind === 'permission.resolved').map(e => [e.permissionId, e.payload.decision]),
+    [['claude-toolu_APP_WRITE_ALLOW_1_0', 'allowed'], ['claude-toolu_APP_WRITE_DENY_2_0', 'denied']]);
+  assert.deepEqual(approvals.map(a => a.title), [`Claude wants to use Write: ${allowedPath}`, `Claude wants to use Write: ${deniedPath}`]);
+  log('A.app-approvals', { approvals });
+  // The model knows its own identity without any tool call, and the session's MCP servers act as it.
+  const told = model.calls.find(raw => raw.includes('APP_FIRST_MESSAGE'));
+  assert.ok(told.includes(`already bound to its own persistent Ours identity \\"${roleId}\\"`) || told.includes(`already bound to its own persistent Ours identity \"${roleId}\"`),
+    'the first App turn carries the verified identity context');
+  assert.ok(told.includes(coordinatorName), 'and the coordinator');
+  const probeFrom = model.calls.length;
+  await answering(roleId, () => 'allow_once', () => appTurn(roleId, 'IDENTITY_PROBE', false));
+  const results = new Map();
+  for (const raw of model.calls.slice(probeFrom)) for (const m of JSON.parse(raw).messages ?? [])
+    for (const b of Array.isArray(m.content) ? m.content : []) if (b.type === 'tool_result') results.set(b.tool_use_id, { error: !!b.is_error, text: JSON.stringify(b.content) });
+  const identity = [...results].find(([id]) => id.startsWith('toolu_IDENTITY_PROBE') && id.endsWith('_0'))?.[1];
+  const coordinator = [...results].find(([id]) => id.startsWith('toolu_IDENTITY_PROBE') && id.endsWith('_1'))?.[1];
+  log('A.identity-probe', { identity, coordinator });
+  assert.equal(identity?.error, false, 'MCP current_identity succeeded in the resumed session');
+  assert.ok(identity.text.includes(`Bound to \\"${roleId}\\"`) && identity.text.includes('type agent') && identity.text.includes('principal \\"default\\"'), identity.text);
+  assert.equal(coordinator?.error, false, 'MCP fleet_coordinator succeeded in the resumed session');
+  assert.ok(coordinator.text.includes(coordinatorName) && coordinator.text.includes(roleId), coordinator.text);
   const transcript = readFileSync(join(project, archivedId + '.jsonl'), 'utf8');
   for (const text of ['APP_FIRST_MESSAGE', 'APP_SECOND_MESSAGE']) assert.equal(transcript.split(text).length - 1 >= 1, true, `${text} in the exact session transcript`);
   assert.equal(execFileSync('sh', ['-c', `ls ${JSON.stringify(project)} | wc -l`], { encoding: 'utf8' }).trim(), '1', 'no forked session file');
@@ -222,7 +294,7 @@ try {
   assert.equal(registry.claudeActivity(archivedId), 'unknown');
   assert.equal((await catalogue.session(archivedId)).session.input, 'resume');
   log('A.exit', { row: (await catalogue.session(archivedId)).session });
-  resume = new ClaudeSessionResume(join(root, 'resumes'), transport, catalogue, async () => registry);
+  resume = new ClaudeSessionResume(join(root, 'resumes'), transport, catalogue, async () => registry, {}, conversations);
   await resume.start(archivedId, 'activate-2');
   const again = await until(() => { const r = resume.receipt(archivedId, 'activate-2'); assert.notEqual(r.state, 'failed', JSON.stringify(r)); return r.state === 'ready' && r; }, 'reactivation not ready', 90_000);
   assert.equal(again.roleId, roleId, 'the persistent identity and role survive a later activation');

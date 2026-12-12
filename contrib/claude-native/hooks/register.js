@@ -14,6 +14,11 @@ let activeTurn = null;
 let lastFailure = null;
 const correlations = {};
 const finished = [];
+// Tool approvals Claude puts to the person in this session, by exact tool_use_id, shown read-only in the App. The App
+// never answers them: the native prompt stays the only approver. An ask leaves when Claude runs the tool (approved) or
+// the call ends without running (denied, interrupted or closed: no verdict is claimed for those).
+const asks = {};
+const permissionOutcomes = [];
 
 // Run Fleet with the absolute Node and entry its participation hook was installed with. The session's PATH may
 // resolve another `node` (an older system one) that Fleet refuses, which made every bridge call exit 1.
@@ -56,7 +61,8 @@ async function pulse($) {
       const ready = !turnActive && submitting === null && active === null;
       const response = await $.process.run([...await fleet($), 'participation', 'claude-bridge', id], {
         stdin: JSON.stringify({ transcriptPath: info.transcriptPath, lastMessageId: tail.at(-1)?.uuid ?? null,
-          status: turnActive ? 'busy' : 'idle', correlations, finished, ready }),
+          status: Object.keys(asks).length ? 'waiting' : turnActive ? 'busy' : 'idle', correlations, finished, ready,
+          observesPermissions: true, permissions: Object.values(asks), permissionOutcomes }),
         timeoutMs: 10000,
       });
       if (response.exitCode !== 0) { failed($, response.stderr || `exit code ${response.exitCode}`); return; }
@@ -117,7 +123,43 @@ async function fleetHosted($) {
   } catch { return false; }
 }
 
+// The tool and its target, never the full content (what the person is approving in the terminal).
+function askTitle(tool, input) {
+  const text = value => typeof value === 'string' ? value.replace(/\s+/g, ' ').trim() : '';
+  const target = input && typeof input === 'object'
+    ? text(input.command) || text(input.file_path) || text(input.notebook_path) || text(input.path) || text(input.url) || text(input.pattern) : '';
+  const title = target ? `Claude wants to use ${tool}: ${target}` : `Claude wants to use ${tool}`;
+  return title.length > 300 ? title.slice(0, 299) + '…' : title;
+}
+
+function settleAsk($, id, outcome) {
+  if (typeof id !== 'string' || !asks[id]) return;
+  delete asks[id];
+  permissionOutcomes.push({ toolUseId: id, outcome });
+  if (permissionOutcomes.length > 200) permissionOutcomes.splice(0, permissionOutcomes.length - 200);
+  void pulse($);
+}
+
 export function register(on) {
+  // Observe only: the verdict below is returned unchanged, so Claude's own prompt asks exactly as it would anyway.
+  on('tool.check', async ($, e, next) => {
+    const verdict = await next(e);
+    try {
+      if (verdict?.decision === 'ask' && e.approver === 'person' && typeof e.tool_use_id === 'string' && !asks[e.tool_use_id]) {
+        asks[e.tool_use_id] = { toolUseId: e.tool_use_id, tool: String(e.tool), title: askTitle(e.tool, e.input), at: Date.now() };
+        void pulse($);
+      }
+    } catch { /* observing never changes the decision */ }
+    return verdict;
+  });
+  // Claude runs the exact call only after the person approved it.
+  on('tool.run', ($, e, next) => { settleAsk($, e.tool_use_id, 'approved'); return next(e); });
+  // A call that ends without running (refused in the terminal, interrupted, the session closing) retires its ask.
+  on('tool.call', async ($, e, next) => {
+    const id = e.tool_use_id;
+    next.signal?.addEventListener?.('abort', () => settleAsk($, id, 'ended'), { once: true });
+    try { return await next(e); } finally { settleAsk($, id, 'ended'); }
+  });
   on('session.start', async ($, e, next) => {
     const started = await next(e);
     // The Claude desktop app drives a long-lived stream-json session that reports isInteractive false, yet accepts

@@ -12,6 +12,7 @@ import { incarnationEnded, procIncarnationProbe, processIncarnation, type Proces
 import { agentsRoot, stateRoot, tmpRoot } from './paths.js';
 import { FleetError } from './application/errors.js';
 import { ROLE_NAME_RE } from './config.js';
+import { managedAgentContact } from './application/agent-contact.js';
 
 export type NativeHarness = 'claude' | 'codex';
 export type NativeActivity = 'running' | 'idle' | 'waiting' | 'unknown';
@@ -244,6 +245,32 @@ export class NativeParticipation {
     if (rejected) throw rejected.reason;
   }
 
+  /**
+   * What the model of a joined Claude session is told about its own Ours identity, once per activation and generation:
+   * the persistent per-session identity Fleet bound before the session was usable, verified live now. The model needs
+   * no tool call, approval or identity bootstrap to know who it is. Undefined when there is nothing (new) to tell, or
+   * the session is not this verified participant now.
+   */
+  async identityNotice(session: string, activation: string | undefined): Promise<string | undefined> {
+    if (!activation) return undefined;
+    let self;
+    try { self = await this.verifiedSession('claude', session, { activation }); } catch { return undefined; }
+    const marker = join(this.profileDirectory, `identity-notice-${key('claude', session)}.json`);
+    const told = read<{ activation?: string; generation?: string; cid?: string }>(marker);
+    if (told?.activation === activation && told.generation === self.generation && told.cid === self.cid) return undefined;
+    atomicPrivateWrite(marker, { activation, generation: self.generation, cid: self.cid });
+    let coordinator = '';
+    const agent = this.coordinator();
+    if (agent) {
+      try { const contact = managedAgentContact(agent); coordinator = ` The Fleet coordinator for terminal sessions is "${contact.agent}" (${contact.cid}); reach it with your Ours MCP send_message.`; }
+      catch { /* no resolvable coordinator; fleet_coordinator reports why */ }
+    }
+    return `Ours: this Claude session is already bound to its own persistent Ours identity "${self.name}" (${self.cid}, `
+      + 'principal default, type agent), assigned by Ours Fleet for this exact session. Use it as it is: do not create, '
+      + 'choose or bind another identity (temporary or not) to act for this session. Your Ours MCP tools act as this '
+      + `identity.${coordinator}`;
+  }
+
   private sessionPath(harness: NativeHarness, session: string): string {
     return join(this.profileDirectory, `session-${key(harness, session)}.json`);
   }
@@ -426,6 +453,14 @@ export class NativeParticipation {
       const status = bridge && read<{ status?: unknown }>(join(bridge.directory, 'state.json'))?.status;
       return status === 'busy' ? 'running' : status === 'idle' ? 'idle' : status === 'waiting' ? 'waiting' : 'unknown';
     } catch { return 'unknown'; }
+  }
+
+  /** The session's live plugin reports the tool approvals Claude asks in its terminal (read-only in the App). */
+  claudePermissionsObserved(session: string): boolean {
+    if (!this.claudeInputAvailable(session)) return false;
+    const bridge = this.claudeBridge(session);
+    try { return !!bridge && read<{ observesPermissions?: unknown }>(join(bridge.directory, 'state.json'))?.observesPermissions === true; }
+    catch { return false; }
   }
 
   claudeInputAvailable(session: string): boolean {

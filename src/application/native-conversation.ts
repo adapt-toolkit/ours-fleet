@@ -6,23 +6,56 @@ import {join} from 'node:path';
 import {atomicPrivateWrite} from '../agent-ours/state.js';
 import {ConversationEventStore} from '../session/conversation-store.js';
 import {startConversationReplay, type ConversationReplayRequest} from '../session/conversation-replay.js';
-import type {ConversationEventV1,ConversationObservationState,PromptReceipt} from '../session/conversation-types.js';
+import type {ConversationEventV1,ConversationObservationState,PermissionRequestedPayload,PromptReceipt} from '../session/conversation-types.js';
+import {startPermissionProjection} from '../statuses/permission-projection.js';
+import {listAuthorStatuses,recordPermissionResolution,SESSION_ENDED_REASON} from '../statuses/status-store.js';
 import type {SessionSnapshot} from '../session/types.js';
 import type {RoleSessionControl,LegacyConversationFollowRequest,PassiveConversationFollow} from './session-control.js';
 import {conversationTailPage} from './conversation-history.js';
 import {FleetError} from './errors.js';
 
 export interface NativeMessage {id:string;role:'user'|'assistant';text:string;clientId?:string;at?:string}
-export interface NativeTranscript {status:'idle'|'busy'|'waiting'|'unavailable';messages:NativeMessage[];queued:string[];finished?:Array<{clientId:string;outcome:'completed'|'cancelled'|'failed'}>}
+export interface NativeTranscript {status:'idle'|'busy'|'waiting'|'unavailable';messages:NativeMessage[];queued:string[];finished?:Array<{clientId:string;outcome:'completed'|'cancelled'|'failed'}>;
+ /** Asks Claude puts to the person in its own terminal (exact tool_use_id), and how earlier ones left; read-only. */
+ permissions?:{asks:Array<{toolUseId:string;tool:string;title:string;at:number}>;outcomes:Array<{toolUseId:string;outcome:'approved'|'ended'}>}}
 export interface NativeConversationTransport {read():Promise<NativeTranscript>;submit(text:string,clientId:string):Promise<void>}
 interface Options {id:string;cid:string;harness:'claude'|'codex';directory:string;activationGeneration?:string;connected():boolean;native:NativeConversationTransport;correspondence?:(request?:AgentHistoryQuery)=>Promise<unknown>;
  /**
   * Identity-bound admission: verifies the session's live Ours binding is `expectedCid` and holds that binding while
   * `work` admits the prompt (throws `identity_mismatch` otherwise). Without it the session refuses identity-bound prompts.
   */
- identityFence?:<T>(expectedCid:string,work:()=>Promise<T>)=>Promise<T>}
+ identityFence?:<T>(expectedCid:string,work:()=>Promise<T>)=>Promise<T>;
+ /** Whether a runtime Fleet hosts for this session can put its permission asks to the App now. */
+ permissionsHosted?:()=>boolean;
+ /** Feed cards for permission asks; omitted in tests that need no status store. */
+ permissionStatuses?:boolean}
+/** A tool approval the hosted native runtime is waiting for, answered once from the App or ended by the runtime. */
+export interface NativePermissionAsk {toolUseID:string;toolName:string;title?:string;signal:AbortSignal}
+type PendingPermission = {permissionId:string;presented:PermissionRequestedPayload;settle:(decision:'allow'|'deny')=>void;cancel:()=>void};
+const PERMISSION_OPTIONS=[{optionId:'allow_once',name:'Allow',kind:'allow_once'},{optionId:'reject_once',name:'Deny',kind:'reject_once'}];
+const RUNTIME_ENDED='the Claude runtime ended this request before it was answered';
+const TERMINAL_ONLY=' (approve or deny it in the Claude terminal; the App cannot answer it)';
+const TERMINAL_APPROVED='approved in the Claude terminal';
+const TERMINAL_ENDED='the request ended in the Claude terminal without running (refused there, interrupted, or the session closed)';
 type Command = {digest:string;receipt:PromptReceipt;status:'intent'|'sent';clientId:string};
 const textBlock = (text:string) => ({type:'text' as const,text,bytes:Buffer.byteLength(text)});
+
+/**
+ * A native participant has one live conversation generation at a time: once a new one opens (a new activation after a
+ * Fleet crash, exit or resume), every card still open from an earlier generation of the same identity is over. It is
+ * ended as the session having ended, never as allowed or denied. Reads only this author's own statuses.
+ */
+export function endEarlierNativePermissions(cid:string,liveGeneration:string,live:(generation:string)=>boolean=generation=>generation===liveGeneration){
+  const prefix=`native-conversation:${cid}`;
+  for(const status of listAuthorStatuses(cid)){
+    const generation=status.permission?.session_generation;
+    if(status.kind!=='permission'||status.state==='closed'||!generation)continue;
+    if(generation!==prefix&&!generation.startsWith(prefix+':'))continue;
+    if(live(generation))continue;
+    recordPermissionResolution(cid,{sessionGeneration:generation,permissionId:status.permission!.permission_id,
+      decision:'cancelled',decisionSource:'automatic',reason:SESSION_ENDED_REASON,at:new Date().toISOString()});
+  }
+}
 
 /** Native Human conversation implementation of Fleet's existing conversation contract. It never controls the native terminal. */
 export class NativeConversation implements RoleSessionControl {
@@ -34,6 +67,8 @@ export class NativeConversation implements RoleSessionControl {
   private lastAt='';
   private commands=new Map<string,Command>();
   private completed=new Set<string>();
+  /** Prompts whose exact native input was observed (journaled once as prompt.started, replayed from the ledger). */
+  private started=new Set<string>();
   private nativeState:NativeTranscript={status:'idle',messages:[],queued:[]};
   private listeners=new Set<(state:ConversationObservationState)=>void>();
   private revision=0;
@@ -43,27 +78,90 @@ export class NativeConversation implements RoleSessionControl {
   private follows=0;
   private failed=false;
   private disposed=false;
+  private permissions=new Map<string,PendingPermission>();
+  private projection?:{stop():void};
+  /** Asks Claude put to the person in its terminal, shown read-only until Claude runs the call or it ends. */
+  private observed=new Map<string,PermissionRequestedPayload>();
   constructor(private options:Options){
     this.generation=`native-conversation:${options.cid}${options.activationGeneration ? ':' + options.activationGeneration : ''}`;
     this.store=new ConversationEventStore(join(options.directory,'.conversation'),{roleId:options.id});
     for(let after: string|undefined;;){
       const page=this.store.page({after,limit:1000});
-      for(const event of page.events){if(event.at>this.lastAt)this.lastAt=event.at;if(event.messageId?.startsWith('native:')){this.seen.set(event.messageId,JSON.stringify(event.payload));this.times.set(event.messageId,event.at);}if(event.kind==='turn.completed'&&event.promptId)this.completed.add(event.promptId);}
+      for(const event of page.events){if(event.at>this.lastAt)this.lastAt=event.at;if(event.messageId?.startsWith('native:')){this.seen.set(event.messageId,JSON.stringify(event.payload));this.times.set(event.messageId,event.at);}if(event.kind==='prompt.started'&&event.promptId)this.started.add(event.promptId);if(event.kind==='turn.completed'&&event.promptId)this.completed.add(event.promptId);}
       if(!page.hasMore)break;after=page.nextCursor;
     }
     for(const file of readdirSync(options.directory).filter(n=>/^command-[a-f0-9]+\.json$/.test(n))){
       const row=JSON.parse(readFileSync(join(options.directory,file),'utf8')) as Command;
       this.commands.set(row.clientId,row);
     }
+    // Asks live only in the process that hosts the runtime; one recorded without an answer belongs to a runtime that is
+    // gone, so it is ended (without claiming whether the tool ran or was refused).
+    const asked=new Map<string,ConversationEventV1>(),answered=new Set<string>();
+    for(let after: string|undefined;;){
+      const page=this.store.page({after,limit:1000});
+      for(const event of page.events){if(event.sessionGeneration!==this.generation||!event.permissionId)continue;
+        if(event.kind==='permission.requested')asked.set(event.permissionId,event);else if(event.kind==='permission.resolved')answered.add(event.permissionId);}
+      if(!page.hasMore)break;after=page.nextCursor;
+    }
+    // A terminal ask (no App options) stays shown: the live plugin report decides when it leaves.
+    for(const [id,event] of asked)if(!answered.has(id)&&!(event.payload as PermissionRequestedPayload).options?.length)this.observed.set(id,event.payload as PermissionRequestedPayload);
+    const orphaned=[...asked.keys()].filter(id=>!answered.has(id)&&!this.observed.has(id));
+    for(const permissionId of orphaned)this.append({sessionGeneration:this.generation,kind:'permission.resolved',permissionId,
+      payload:{decision:'cancelled',decisionSource:'automatic',reason:RUNTIME_ENDED}});
+    if(asked.size)this.project();
+    if(options.permissionStatuses)endEarlierNativePermissions(options.cid,this.generation);
+  }
+  /** Feed cards for this conversation's permission asks (the same projection managed roles use). */
+  private project(){
+    if(this.projection||!this.options.permissionStatuses)return;
+    this.projection=startPermissionProjection(this,{stateDir:this.options.directory,
+      binding:()=>({identityCid:this.options.cid,role:this.options.id,displayName:this.options.id})},()=>{});
+  }
+  conversationSnapshot(){return this.state();}
+  /** Terminal asks are shown now (a sync retires them once they leave). */
+  hasObservedAsks(){return this.observed.size>0;}
+  /** The App can still answer this hosted ask: it is pending in this process. */
+  hasPendingAsk(permissionId:string){return this.permissions.has(permissionId);}
+  /**
+   * Mirror the terminal asks the plugin reports: each exact tool_use_id is journaled once as a request with no App
+   * options, and retired when it leaves the report: approved when Claude ran the call, otherwise ended without a verdict.
+   */
+  private observe(snapshot:NativeTranscript){
+    const report=snapshot.permissions;
+    if(!report)return;
+    const live=new Set(report.asks.map(ask=>`claude-${ask.toolUseId}`));
+    for(const ask of report.asks){
+      const permissionId=`claude-${ask.toolUseId}`;
+      if(this.observed.has(permissionId)||this.permissions.has(permissionId)||this.retired.has(permissionId))continue;
+      const presented:PermissionRequestedPayload={toolCallId:ask.toolUseId,title:(ask.title+TERMINAL_ONLY).slice(0,2000),options:[]};
+      this.project();
+      this.append({sessionGeneration:this.generation,kind:'permission.requested',permissionId,toolCallId:ask.toolUseId,payload:presented});
+      this.observed.set(permissionId,presented);
+    }
+    for(const [permissionId,presented] of [...this.observed]){
+      if(live.has(permissionId))continue;
+      const approved=report.outcomes.some(o=>`claude-${o.toolUseId}`===permissionId&&o.outcome==='approved');
+      this.retireObserved(permissionId,presented,approved);
+    }
+  }
+  private retired=new Set<string>();
+  private retireObserved(permissionId:string,presented:PermissionRequestedPayload,approved:boolean){
+    this.observed.delete(permissionId);this.retired.add(permissionId);
+    this.append({sessionGeneration:this.generation,kind:'permission.resolved',permissionId,toolCallId:presented.toolCallId,
+      payload:approved?{decision:'allowed',decisionSource:'manual',reason:TERMINAL_APPROVED}:{decision:'cancelled',decisionSource:'automatic',reason:TERMINAL_ENDED}});
   }
   private commandPath(id:string){return join(this.options.directory,`command-${createHash('sha256').update(id).digest('hex')}.json`);}
   private assertConnected(){if(this.disposed||!this.options.connected())throw new FleetError('role_not_found','Native participant is disconnected');}
   private state():ConversationObservationState{
-    const pending=[...this.commands.values()].filter(c=>!this.completed.has(c.receipt.promptId));
-    const active=pending.filter(c=>this.nativeState.messages.some(m=>m.clientId===c.clientId));
+    // Waiting: admitted but its native input not seen yet. Active: the native session accepted it and is answering.
+    const open=[...this.commands.values()].filter(c=>!this.completed.has(c.receipt.promptId));
+    const active=open.filter(c=>this.started.has(c.receipt.promptId));
+    const pending=open.filter(c=>!this.started.has(c.receipt.promptId)).sort((a,b)=>a.receipt.acceptedAt.localeCompare(b.receipt.acceptedAt));
     return {sessionGeneration:this.generation,stateRevision:this.revision,ledgerBarrier:Number(this.store.lastCursor()??0),
-      alive:!this.disposed&&this.options.connected(),readiness:!this.options.connected()?'offline':this.nativeState.status==='unavailable'?'failed':this.nativeState.status==='waiting'?'awaiting_permission':this.nativeState.status==='busy'?'running':'idle',
-      queueDepth:pending.length-active.length,pendingPermissionIds:[],pendingPermissions:[],commands:[],historyDegraded:this.store.degraded,
+      alive:!this.disposed&&this.options.connected(),readiness:!this.options.connected()?'offline':this.nativeState.status==='unavailable'?'failed':this.nativeState.status==='waiting'||this.permissions.size||this.observed.size?'awaiting_permission':this.nativeState.status==='busy'?'running':'idle',
+      queueDepth:pending.length,pendingPermissionIds:[...this.permissions.keys(),...this.observed.keys()],
+      pendingPermissions:[...[...this.permissions.values()].map(p=>({permissionId:p.permissionId,...p.presented})),
+        ...[...this.observed].map(([permissionId,presented])=>({permissionId,...presented}))],commands:[],historyDegraded:this.store.degraded,
       pendingPrompts:pending.map(c=>({promptId:c.receipt.promptId,source:'owner_admin_console' as const,admittedAt:c.receipt.acceptedAt,bytes:0})),
       pendingPromptCount:pending.length,activePromptIds:active.map(c=>c.receipt.promptId),...(this.failed?{observationFailure:'capture_failed' as const}:{})};
   }
@@ -81,7 +179,44 @@ export class NativeConversation implements RoleSessionControl {
     return event;
   }
   private changed(){this.revision++;for(const listener of this.listeners)listener(this.state());}
-  async describe(){return {backend:this.options.harness==='codex'?'codex-app-server' as const:'acp' as const,protocolVersion:3,features:['conversation_v3','conversation_live_complete',...(this.options.identityFence?['identity_bound_prompts']:[]),...(this.options.correspondence?['agent_correspondence']:[])],snapshot:await this.snapshot()};}
+  async describe(){return {backend:this.options.harness==='codex'?'codex-app-server' as const:'acp' as const,protocolVersion:3,features:['conversation_v3','conversation_live_complete',...(this.options.identityFence?['identity_bound_prompts']:[]),...(this.options.correspondence?['agent_correspondence']:[]),...(this.options.permissionsHosted?.()?['permissions']:[])],snapshot:await this.snapshot()};}
+  /**
+   * Put one tool approval of the Fleet-hosted runtime to the App: journaled (a feed card), answered once by the App, or
+   * ended when the runtime aborts it or this conversation closes. Nothing else answers it, and it never outlives them.
+   */
+  requestPermission(ask:NativePermissionAsk):Promise<'allow'|'deny'>{
+    if(this.disposed||!this.options.connected()||ask.signal.aborted)return Promise.resolve('deny');
+    if(!/^[A-Za-z0-9_.-]{1,200}$/.test(ask.toolUseID))return Promise.resolve('deny');
+    const permissionId=`claude-${ask.toolUseID}`;
+    if(this.permissions.has(permissionId))return Promise.resolve('deny');
+    const title=(ask.title?.trim()||`Claude wants to use ${ask.toolName}`).slice(0,2000);
+    const presented:PermissionRequestedPayload={toolCallId:ask.toolUseID,title,options:PERMISSION_OPTIONS};
+    this.project();
+    return new Promise(resolve=>{
+      let done=false;
+      const end=(decision:'allow'|'deny',resolution?:{decision:'allowed'|'denied'|'cancelled';decisionSource:'automatic'|'manual';optionId?:string;reason?:string})=>{
+        if(done)return;done=true;ask.signal.removeEventListener('abort',aborted);this.permissions.delete(permissionId);
+        if(resolution)this.append({sessionGeneration:this.generation,kind:'permission.resolved',permissionId,toolCallId:ask.toolUseID,payload:resolution});
+        this.changed();resolve(decision);
+      };
+      const aborted=()=>end('deny',{decision:'cancelled',decisionSource:'automatic',reason:RUNTIME_ENDED});
+      this.permissions.set(permissionId,{permissionId,presented,settle:decision=>end(decision,decision==='allow'
+        ?{decision:'allowed',decisionSource:'manual',optionId:'allow_once'}:{decision:'denied',decisionSource:'manual',optionId:'reject_once'}),cancel:aborted});
+      ask.signal.addEventListener('abort',aborted,{once:true});
+      this.append({sessionGeneration:this.generation,kind:'permission.requested',permissionId,toolCallId:ask.toolUseID,payload:presented});
+      this.changed();
+    });
+  }
+  async respondPermissionV2(request:{commandId:string;permissionId:string;optionId:string;sessionGeneration:string}){
+    this.assertConnected();
+    if(this.observed.has(request.permissionId))
+      throw new FleetError('capability_unavailable','Approve or deny this in the Claude terminal; the App cannot answer it.');
+    const pending=this.permissions.get(request.permissionId);
+    if(request.sessionGeneration!==this.generation||!pending||!PERMISSION_OPTIONS.some(o=>o.optionId===request.optionId))
+      throw new FleetError('stale_state','permission is settled, expired, invalid, or belongs to another session generation');
+    pending.settle(request.optionId==='allow_once'?'allow':'deny');
+    return {accepted:true as const,commandId:request.commandId};
+  }
   async snapshot():Promise<SessionSnapshot>{return {backend:this.options.harness==='codex'?'codex-app-server':'acp',alive:this.options.connected(),readiness:!this.options.connected()||this.nativeState.status==='unavailable'?'failed':this.nativeState.status==='idle'?'idle':'running',sessionId:this.generation};}
   async agentContacts(){this.assertConnected();if(!this.options.correspondence)throw new FleetError('capability_unavailable','Native correspondence unavailable');return this.options.correspondence();}
   async agentHistory(request:AgentHistoryQuery){this.assertConnected();if(!/^[a-f0-9]{64}$/i.test(request.peer_cid)||!Number.isInteger(request.limit??100)||(request.limit??100)<1||(request.limit??100)>1000||!Number.isInteger(request.before_seq??0)||(request.before_seq??0)<0)throw new FleetError('invalid_request','Invalid history query');if(!this.options.correspondence)throw new FleetError('capability_unavailable','Native correspondence unavailable');return this.options.correspondence(request);}
@@ -93,6 +228,22 @@ export class NativeConversation implements RoleSessionControl {
       this.assertConnected();
       const snapshot=await this.options.native.read();
       this.assertConnected();this.nativeState=snapshot;
+      const open=[...this.commands.values()].filter(c=>!this.completed.has(c.receipt.promptId))
+        .sort((a,b)=>a.receipt.acceptedAt.localeCompare(b.receipt.acceptedAt));
+      const start=(command:Command)=>{
+        if(this.started.has(command.receipt.promptId))return;
+        this.append({sessionGeneration:this.generation,kind:'prompt.started',promptId:command.receipt.promptId,source:'owner_admin_console',payload:{}});
+        this.started.add(command.receipt.promptId);
+      };
+      for(const command of open){
+        const observed=snapshot.messages.some(m=>m.clientId===command.clientId);
+        if(command.status==='intent'&&(observed||snapshot.queued.includes(command.clientId))){
+          command.status='sent';atomicPrivateWrite(this.commandPath(command.receipt.commandId),command);
+        }
+        // The native session accepted this exact input (its correlated user message): started, once. Journaled before
+        // the reply it causes, so the reply's ledger time follows it.
+        if(observed)start(command);
+      }
       for(const message of snapshot.messages){
         if(message.clientId&&this.commands.has(message.clientId))continue;
         const messageId=`native:${message.id}`;
@@ -102,18 +253,15 @@ export class NativeConversation implements RoleSessionControl {
           source:message.role==='user'?'local_console':'agent',...{at:this.nativeAt(messageId,message.at)},payload});
         this.seen.set(messageId,digest);
       }
-      for(const command of this.commands.values()){
-        if(this.completed.has(command.receipt.promptId))continue;
-        // A queue acknowledgement is not a completed native turn. Observing the
-        // correlated native input and an idle runtime proves it left execution.
+      this.observe(snapshot);
+      for(const command of open){
+        // A queue acknowledgement is not a completed native turn; only the native outcome for this exact input is.
         const finished=snapshot.finished?.find(item=>item.clientId===command.clientId);
-        if(command.status==='intent'&&(snapshot.messages.some(m=>m.clientId===command.clientId)||snapshot.queued.includes(command.clientId))){
-          command.status='sent';atomicPrivateWrite(this.commandPath(command.receipt.commandId),command);
-        }
-        if(finished){
-          this.append({sessionGeneration:this.generation,kind:'turn.completed',promptId:command.receipt.promptId,payload:{outcome:finished.outcome}});
-          this.completed.add(command.receipt.promptId);
-        }
+        if(!finished)continue;
+        // A turn that ended before its input was observed still starts before it completes.
+        start(command);
+        this.append({sessionGeneration:this.generation,kind:'turn.completed',promptId:command.receipt.promptId,payload:{outcome:finished.outcome}});
+        this.completed.add(command.receipt.promptId);
       }
       this.failed=false;this.changed();
     }).catch(error=>{this.failed=true;this.changed();throw error;}).finally(()=>{this.syncing=undefined;});
@@ -187,5 +335,9 @@ export class NativeConversation implements RoleSessionControl {
     let closed=false;
     return {close:()=>{if(closed)return;closed=true;release();if(!--this.follows){clearInterval(this.timer);this.timer=undefined;}}};
   }
-  close(){this.disposed=true;clearInterval(this.timer);this.changed();this.store.close();this.listeners.clear();}
+  /** `ended`: the participant left (exit, withdrawal, revocation); its terminal asks are retired without a verdict. */
+  close(ended=false){this.disposed=true;clearInterval(this.timer);
+    for(const pending of [...this.permissions.values()])pending.cancel();
+    if(ended)for(const [permissionId,presented] of [...this.observed])this.retireObserved(permissionId,presented,false);
+    this.projection?.stop();this.changed();this.store.close();this.listeners.clear();}
 }

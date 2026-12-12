@@ -91,3 +91,23 @@ it('refuses a stale App generation after the same persistent identity resumes', 
   })).rejects.toMatchObject({ code: 'stale_state' });
  } finally { original.close(); resumed.close(); rmSync(root, { recursive: true, force: true }); }
 });
+it('carries a valid plugin permission report, keeps outcomes, and names no live ask once the plugin stops refreshing',async()=>{
+ const {validPermissionReport}=await import('../../src/application/native-claude-conversation.js');
+ const dir=mkdtempSync(join(tmpdir(),'claude-perm-')),id='native-session',path=join(dir,id+'.jsonl');
+ const bridge=new NativeClaudeConversation(join(dir,'bridge'),id,()=>{});
+ const ask={toolUseId:'toolu_1',tool:'Write',title:'Claude wants to use Write: /w/a',at:1};
+ const base={transcriptPath:path,lastMessageId:null,status:'waiting' as const,ready:false,correlations:{},finished:[],at:Date.now()};
+ try{
+  writeFileSync(path,'');
+  expect(validPermissionReport({})).toBe(true);
+  expect(validPermissionReport({observesPermissions:true,permissions:[ask],permissionOutcomes:[]})).toBe(true);
+  for(const bad of [{observesPermissions:true,permissions:[{...ask,toolUseId:'../x'}],permissionOutcomes:[]},{observesPermissions:true,permissions:[ask],permissionOutcomes:[{toolUseId:'toolu_1',outcome:'allowed'}]},
+   {observesPermissions:true,permissions:[{...ask,title:'x'.repeat(301)}],permissionOutcomes:[]},{permissions:[ask]}] as any[])expect(validPermissionReport(bad)).toBe(false);
+  await bridge.pulse({...base,observesPermissions:true,permissions:[ask],permissionOutcomes:[{toolUseId:'toolu_0',outcome:'approved'}]});
+  await bridge.pulse({...base,observesPermissions:true,permissions:[ask],permissionOutcomes:[]});
+  expect((await bridge.read()).permissions).toEqual({asks:[ask],outcomes:[{toolUseId:'toolu_0',outcome:'approved'}]});
+  // The plugin stopped refreshing (its session is gone): no ask is live any more.
+  const state=JSON.parse(readFileSync(join(dir,'bridge','state.json'),'utf8'));state.at=Date.now()-60_000;writeFileSync(join(dir,'bridge','state.json'),JSON.stringify(state));
+  expect((await bridge.read()).permissions?.asks).toEqual([]);
+ }finally{rmSync(dir,{recursive:true,force:true});}
+});

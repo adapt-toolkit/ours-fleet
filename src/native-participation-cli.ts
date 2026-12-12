@@ -1,5 +1,5 @@
 import { canonicalAddress } from './ours-address.js';
-import {ClaudeBridgeDeadlineError,NativeClaudeConversation,type ClaudePulse} from './application/native-claude-conversation.js';
+import {ClaudeBridgeDeadlineError,NativeClaudeConversation,validPermissionReport,type ClaudePulse} from './application/native-claude-conversation.js';
 import { mkdirSync, readFileSync, readdirSync, realpathSync, watch as watchDirectory } from 'node:fs';
 import { atomicPrivateWrite } from './agent-ours/state.js';
 import { join, resolve } from 'node:path';
@@ -243,6 +243,10 @@ export function registerNativeParticipationCommands(program: Command): void {
       if (managedHookSession(registry, session)) return;
       const activation = await claudeNativeActivation();
       if(event!=='SessionEnd')registry.setMetadata('claude',session,{title,cwd},activation);
+      if (event === 'UserPromptSubmit') {
+        const notice = await registry.identityNotice(session, activation).catch(() => undefined);
+        if (notice) console.log(JSON.stringify({ hookSpecificOutput: { hookEventName: 'UserPromptSubmit', additionalContext: notice } }));
+      }
       if (event === 'SessionEnd') await registry.leave('claude', session, false, undefined, activation);
       else if (event === 'SessionStart' || event === 'Stop') await watch(registry, 'claude', session);
     });
@@ -254,7 +258,7 @@ export function registerNativeParticipationCommands(program: Command): void {
     const joined=registry.claudeBridge(session);
     if(!joined || joined.activation !== await claudeNativeActivation()){console.log('{}');return;}
     const state=JSON.parse(input) as ClaudePulse;
-    if(typeof state.transcriptPath!=='string'||!['idle','busy','waiting'].includes(state.status)||typeof state.correlations!=='object'||!Array.isArray(state.finished))throw Error('Invalid Claude bridge state');
+    if(typeof state.transcriptPath!=='string'||!['idle','busy','waiting'].includes(state.status)||typeof state.correlations!=='object'||!Array.isArray(state.finished)||!validPermissionReport(state))throw Error('Invalid Claude bridge state');
     const guard=()=>{if(registry.claudeBridge(session)?.directory!==joined.directory)throw Error('Native participation withdrawn');};
     // Final admission boundary for App input (including Owner answers): the session's live Ours binding must still be
     // this participant when the plugin is handed the command; a rebound session keeps the input queued, unclaimed.

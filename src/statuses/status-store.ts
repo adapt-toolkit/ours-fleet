@@ -479,6 +479,10 @@ export function statusSeen(status: StatusRecord): boolean {
   // A permission is pending until the harness resolves it; the Owner's own decision is seeing it.
   if (status.kind === 'permission' && status.state === 'active') return false;
   if (status.kind === 'permission' && status.permission?.resolution?.decision_source === 'manual') return true;
+  // A native terminal ask shown read-only (no App options): its terminal answered or ended it; nothing is left for the
+  // Owner here, and the closed card stays in the audit feed.
+  if (status.kind === 'permission' && status.state === 'closed' && status.permission?.options.length === 0
+    && status.permission.session_generation.startsWith('native-conversation:')) return true;
   if (status.kind === 'question' && status.answer) return true;
   return (status.seen_revision ?? 0) >= status.revision;
 }
@@ -603,7 +607,14 @@ export function deleteAuthorStatuses(identityCid: string): void {
 // Written only by the requesting role's runner, from its own conversation's permission records. The status mirrors the
 // native request (identity, title, options) and its native resolution; it never decides anything itself.
 
-export const permissionStatusId = (cid: string, generation: string, permissionId: string) => `permission:${cid}:${generation}:${permissionId}`;
+/**
+ * The status ID's generation part. A managed runner's generation is used as it is (its IDs are unchanged); a longer one
+ * (a native conversation's `native-conversation:<cid>[:<generation>]`) is represented by a compact digest. The ID is
+ * opaque: the status keeps the full generation in `permission.session_generation`, which answers are checked against.
+ */
+const generationToken = (generation: string) => /^[A-Za-z0-9-]{1,64}$/.test(generation) ? generation
+  : 'g-' + createHash('sha256').update(generation).digest('hex').slice(0, 40);
+export const permissionStatusId = (cid: string, generation: string, permissionId: string) => `permission:${cid}:${generationToken(generation)}:${permissionId}`;
 
 /** A request became pending: one status and one push (until resolved). Idempotent; the first record wins. */
 export function recordPermissionRequest(binding: StatusAuthorBinding, input: PermissionRequestInput): StatusRecord {

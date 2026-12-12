@@ -30,6 +30,10 @@ export function callingSession(extra: StatusToolExtra, env: NodeJS.ProcessEnv): 
   }
   const claude = (env.CLAUDE_CODE_SESSION_ID ?? '').trim();
   if (!UUID.test(claude)) throw new StatusError('forbidden', 'this MCP server is not running inside a native Claude Code or Codex session; nothing was done');
+  // A runtime Fleet hosts for one exact session is marked with that session's UUID; its tools never act for another.
+  const hosted = env.OURS_FLEET_HOSTED_SESSION;
+  if (hosted !== undefined && hosted !== claude)
+    throw new StatusError('forbidden', 'this Fleet-hosted runtime belongs to another Claude session; nothing was done');
   return { harness: 'claude', session: claude };
 }
 

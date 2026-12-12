@@ -69,3 +69,40 @@ it('never times a native reply before the App prompt it answers, and keeps a mes
   const times=page.events.map(e=>e.at);expect([...times].sort()).toEqual(times);
  }finally{c.close();rmSync(directory,{recursive:true,force:true});}
 });
+
+it('moves an App prompt from waiting to started on its exact native input, once and across restarts',async()=>{
+ const directory=mkdtempSync(join(tmpdir(),'native-started-'));
+ const snapshot:any={status:'idle',queued:[],messages:[],finished:[]};
+ const options={id:'native',cid:'e'.repeat(64),harness:'claude' as const,directory,connected:()=>true,native:{read:async()=>snapshot,submit:async(_text:string,id:string)=>{snapshot.queued.push(id);}}};
+ let c=new NativeConversation(options);
+ const started=(events:any[])=>events.filter(e=>e.kind==='prompt.started');
+ try{
+  const first=await c.submitPromptV2({commandId:'one',text:'first',actorBrowserSession:'test',source:'owner_admin_console'});
+  const second=await c.submitPromptV2({commandId:'two',text:'second',actorBrowserSession:'test',source:'owner_admin_console'});
+  const [one,two]=snapshot.queued;
+  let page=await c.conversationPage({limit:1000});
+  expect(page.snapshot).toMatchObject({activePromptIds:[],pendingPromptCount:2,queueDepth:2});
+  expect(started(page.events)).toEqual([]);
+  // Another native message (not this prompt) never starts it.
+  snapshot.messages=[{id:'n0',role:'user',text:'typed in the terminal'}];snapshot.status='busy';
+  page=await c.conversationPage({limit:1000});expect(started(page.events)).toEqual([]);
+  // The exact correlated native input: started, no longer waiting, while the answer is still running.
+  snapshot.queued=[two];snapshot.messages.push({id:'u1',role:'user',text:'first',clientId:one});
+  page=await c.conversationPage({limit:1000});
+  expect(page.snapshot).toMatchObject({activePromptIds:[first.promptId],pendingPromptCount:1,queueDepth:1,readiness:'running'});
+  expect(page.snapshot.pendingPrompts.map((p:any)=>p.promptId)).toEqual([second.promptId]);
+  expect(started(page.events).map(e=>e.promptId)).toEqual([first.promptId]);
+  await c.conversationPage({limit:1000});
+  // Restart: the started fact is replayed from the ledger, never journaled twice.
+  c.close();c=new NativeConversation(options);
+  page=await c.conversationPage({limit:1000});
+  expect(started(page.events).map(e=>e.promptId)).toEqual([first.promptId]);
+  expect(page.snapshot).toMatchObject({activePromptIds:[first.promptId],pendingPromptCount:1});
+  // A turn that finished before its input was ever observed is started before it completes.
+  snapshot.finished=[{clientId:one,outcome:'completed'},{clientId:two,outcome:'completed'}];snapshot.queued=[];snapshot.status='idle';
+  page=await c.conversationPage({limit:1000});
+  expect(page.events.filter(e=>e.promptId).map(e=>`${e.kind}:${e.promptId===first.promptId?1:2}`)).toEqual(
+   ['prompt.admitted:1','prompt.admitted:2','prompt.started:1','turn.completed:1','prompt.started:2','turn.completed:2']);
+  expect(page.snapshot).toMatchObject({activePromptIds:[],pendingPromptCount:0,queueDepth:0});
+ }finally{c.close();rmSync(directory,{recursive:true,force:true});}
+});
