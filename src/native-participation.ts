@@ -11,8 +11,6 @@ import { withFileLock } from './atomic-file.js';
 import { incarnationEnded, procIncarnationProbe, processIncarnation, type ProcessIncarnation } from './process-incarnation.js';
 import { agentsRoot, stateRoot, tmpRoot } from './paths.js';
 import { FleetError } from './application/errors.js';
-import { ROLE_NAME_RE } from './config.js';
-import { managedAgentContact } from './application/agent-contact.js';
 
 export type NativeHarness = 'claude' | 'codex';
 export type NativeActivity = 'running' | 'idle' | 'waiting' | 'unknown';
@@ -71,6 +69,30 @@ type Watcher = ProcessIncarnation & { pid: number; token: string };
 type SessionClient = Pick<OursClient, 'listIdentities' | 'currentIdentity' | 'ensureSessionIdentity' |
   'readNotificationPage' | 'close'>;
 type OwnerSelection = { activation?: string; existing?: boolean };
+type Participant = { harness: NativeHarness; name: string; cid: string; generation?: string };
+type BoundIdentity = NonNullable<Awaited<ReturnType<typeof boundIdentity>>>;
+
+/** The one host identity terminal sessions report to. */
+export const ASSISTANT_IDENTITY = 'Assistant';
+export interface AssistantContact { name: string; cid: string }
+export class AssistantLookupError extends Error {
+  constructor(readonly code: 'assistant_absent' | 'assistant_ambiguous', message: string) { super(message); }
+}
+
+/**
+ * The Assistant in the selected daemon's own identity inventory: the single permanent agent identity named
+ * `Assistant` in the calling session's principal. Nothing is configured, cached or derived from Fleet's files; an
+ * absent or ambiguous Assistant is reported, never invented.
+ */
+export async function hostAssistant(client: Pick<OursClient, 'listIdentities'>, self: BoundIdentity): Promise<AssistantContact> {
+  const rows = (await client.listIdentities()).filter(row => row.name === ASSISTANT_IDENTITY && row.type === 'agent'
+    && !row.temporary && row.principal === self.principal && row.principalCid.toLowerCase() === self.principalCid.toLowerCase());
+  if (rows.length === 0) throw new AssistantLookupError('assistant_absent',
+    `No identity named ${ASSISTANT_IDENTITY} exists in this session's principal on the selected Ours daemon; nothing was sent.`);
+  if (rows.length > 1) throw new AssistantLookupError('assistant_ambiguous', `More than one identity named ${ASSISTANT_IDENTITY} is in this session's principal; nothing was sent.`);
+  // The address exactly as the daemon reports it (its principal CID case kept), ready for send_message.
+  return { name: rows[0].name, cid: `${rows[0].name}@${rows[0].principalCid}` };
+}
 
 const nativeModule = '@ours.network/mcp/dist/native-session.js';
 const profileModule = '@ours.network/mcp/dist/host-profile.js';
@@ -156,30 +178,22 @@ export class NativeParticipation {
     return read<Authorization>(this.authorizationPath);
   }
 
-  private get coordinatorPath(): string {
-    return join(this.profileDirectory, 'coordinator.json');
-  }
-
-  /** The managed Fleet agent that native participants under this profile contact; undefined when none is configured. */
-  coordinator(): string | undefined {
-    const value = read<{ agent?: unknown }>(this.coordinatorPath)?.agent;
-    return typeof value === 'string' && ROLE_NAME_RE.test(value) ? value : undefined;
-  }
-
-  setCoordinator(agent: string | undefined): void {
-    if (agent === undefined) { rmSync(this.coordinatorPath, { force: true }); return; }
-    if (!ROLE_NAME_RE.test(agent)) throw new FleetError('invalid_request', 'invalid agent name');
-    mkdirSync(this.profileDirectory, { recursive: true, mode: 0o700 });
-    atomicPrivateWrite(this.coordinatorPath, { agent });
-  }
-
   /**
    * The participant a terminal session is, verified now: a joined, open registration under the current grant whose
    * session is still bound to that same identity. Managed sessions never qualify.
    * There is no fallback: any mismatch refuses, so nothing can be attributed to another identity.
    */
-  verifiedSession(harness: NativeHarness, session: string, from?: { activation?: string }): Promise<{ harness: NativeHarness; name: string; cid: string; generation?: string }> {
+  verifiedSession(harness: NativeHarness, session: string, from?: { activation?: string }): Promise<Participant> {
     return this.withVerifiedSession(harness, session, self => self, from);
+  }
+
+  /**
+   * The verified participant and the host Assistant, both read live through the session's own attachment to the
+   * selected daemon: no per-session or per-profile setup is consulted.
+   */
+  assistant(harness: NativeHarness, session: string, from?: { activation?: string }): Promise<{ self: Participant; assistant: AssistantContact }> {
+    return this.withVerifiedSession(harness, session, async (self, client, identity) =>
+      ({ self, assistant: await hostAssistant(client, identity) }), from);
   }
 
   /**
@@ -189,7 +203,7 @@ export class NativeParticipation {
    * (and the call is refused with nothing done) or waits until the commit is finished.
    */
   async withVerifiedSession<T>(harness: NativeHarness, session: string,
-    commit: (self: { harness: NativeHarness; name: string; cid: string; generation?: string }) => T | Promise<T>,
+    commit: (self: Participant, client: SessionClient, identity: BoundIdentity) => T | Promise<T>,
     from?: { activation?: string }): Promise<T> {
     const refuse = (message: string): never => { throw new FleetError('forbidden', message); };
     if (!this.authorization()) refuse('native participation is not enabled for this Ours profile');
@@ -210,7 +224,7 @@ export class NativeParticipation {
         if (!identity || canonicalAddress(identity.address) !== row!.cid || identity.name !== row!.name)
           refuse('this terminal session is no longer bound to its participant identity; nothing was done');
         // Commit directly after the live check: nothing is awaited in between (cleanup comes after the commit).
-        return await commit({ harness, name: row!.name, cid: row!.cid!, generation: row!.generation });
+        return await commit({ harness, name: row!.name, cid: row!.cid!, generation: row!.generation }, client, identity!);
       } finally {
         await client.close();
       }
@@ -235,8 +249,6 @@ export class NativeParticipation {
     const sessions = await withFileLock(this.authorizationLock, () => {
       const owned = this.sessions().filter(row => !row.withdrawn);
       rmSync(this.authorizationPath, { force: true });
-      // Revocation removes the whole local configuration; a later enable starts without a coordinator.
-      rmSync(this.coordinatorPath, { force: true });
       return owned;
     });
     const results = await Promise.allSettled(sessions
@@ -253,22 +265,22 @@ export class NativeParticipation {
    */
   async identityNotice(session: string, activation: string | undefined): Promise<string | undefined> {
     if (!activation) return undefined;
-    let self;
-    try { self = await this.verifiedSession('claude', session, { activation }); } catch { return undefined; }
+    let found;
+    try { found = await this.withVerifiedSession('claude', session, async (self, client, identity) =>
+      ({ self, assistant: await hostAssistant(client, identity).catch(() => undefined) }), { activation }); }
+    catch { return undefined; }
+    const { self, assistant } = found;
     const marker = join(this.profileDirectory, `identity-notice-${key('claude', session)}.json`);
     const told = read<{ activation?: string; generation?: string; cid?: string }>(marker);
     if (told?.activation === activation && told.generation === self.generation && told.cid === self.cid) return undefined;
     atomicPrivateWrite(marker, { activation, generation: self.generation, cid: self.cid });
-    let coordinator = '';
-    const agent = this.coordinator();
-    if (agent) {
-      try { const contact = managedAgentContact(agent); coordinator = ` The Fleet Assistant for terminal sessions is "${contact.agent}" (${contact.cid}); reach it with your Ours MCP send_message.`; }
-      catch { /* no resolvable Fleet Assistant; fleet_assistant reports why */ }
-    }
+    const contact = assistant
+      ? ` The host Assistant is "${assistant.name}" (${assistant.cid}); reach it with your Ours MCP send_message.`
+      : '';
     return `Ours: this Claude session is already bound to its own persistent Ours identity "${self.name}" (${self.cid}, `
       + 'principal default, type agent), assigned by Ours Fleet for this exact session. Use it as it is: do not create, '
       + 'choose or bind another identity (temporary or not) to act for this session. Your Ours MCP tools act as this '
-      + `identity.${coordinator}`;
+      + `identity.${contact}`;
   }
 
   private sessionPath(harness: NativeHarness, session: string): string {

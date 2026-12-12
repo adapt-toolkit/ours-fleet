@@ -1,7 +1,6 @@
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
-import { managedAgentContact } from './application/agent-contact.js';
 import { FleetError } from './application/errors.js';
-import { claudeNativeActivation, type NativeHarness, type NativeParticipation } from './native-participation.js';
+import { AssistantLookupError, claudeNativeActivation, type NativeHarness, type NativeParticipation } from './native-participation.js';
 import { StatusError } from './statuses/status-store.js';
 import { registerStatusTools, type StatusToolExtra } from './statuses/status-tools.js';
 import { VERSION } from './version.js';
@@ -15,7 +14,7 @@ export const NATIVE_FLEET_INSTRUCTIONS = [
   'Keep ordinary progress, answers and decisions in this native conversation; do not proactively replace chat with statuses',
   'or assume the user watches the App. Use fleet_status_publish (update, alert or question) and confirm its returned ID here.',
   'An answer to a question can arrive in this connected conversation and is readable with fleet_status_get.',
-  'To reach the Fleet Assistant, call fleet_assistant for its CID, then use your Ours MCP send_message; replies arrive',
+  'To reach the host Assistant, call fleet_assistant for its CID, then use your Ours MCP send_message; replies arrive',
   'in your Ours inbox. Never use',
   'another agent\'s endpoint (for example `ours-fleet ours call <agent>`) to publish or send on your behalf.',
 ].join(' ');
@@ -44,7 +43,7 @@ const asStatusError = (error: unknown): never => {
 
 /**
  * Fleet tools for an ordinary Claude Code or Codex terminal session that joined native participation: statuses
- * attributed to the session's own participant identity and discovery of the configured coordinator. Every call
+ * attributed to the session's own participant identity and discovery of the host Assistant. Every call
  * re-verifies the calling session against the participation registry and its bound Ours identity.
  */
 export function createNativeFleetMcpServer(registry: NativeParticipation, env: NodeJS.ProcessEnv = process.env): McpServer {
@@ -71,25 +70,28 @@ export function createNativeFleetMcpServer(registry: NativeParticipation, env: N
   }, async () => () => {}, { native: true });
 
   server.registerTool('fleet_assistant', {
-    description: 'Find the Fleet Assistant configured for terminal sessions on this host: its agent name and Ours CID, plus '
-      + 'your own participant identity. Contact it with your Ours MCP send_message using the returned CID; its reply arrives '
-      + 'in your Ours inbox and wakes this session.',
+    description: 'Find the host Assistant: the identity named Assistant in your own principal on this host\'s Ours daemon, '
+      + 'plus your own participant identity. Contact it with your Ours MCP send_message using the returned CID; its reply '
+      + 'arrives in your Ours inbox and wakes this session.',
     inputSchema: {},
   }, async (_args, extra) => {
     const fail = (code: string, message: string) => ({ content: [{ type: 'text' as const, text: JSON.stringify({ error: code, message }) }], isError: true });
-    let self;
-    try { self = await participant(extra); }
-    catch (error) { return error instanceof StatusError ? fail(error.code, error.message) : fail('status_unavailable', 'this session\'s identity could not be verified'); }
-    const agent = registry.coordinator();
-    if (!agent) return fail('assistant_not_configured',
-      'No Fleet Assistant is configured for terminal sessions. The user can set one with `ours-fleet participation coordinator <agent>`.');
-    let contact;
-    try { contact = managedAgentContact(agent); }
-    catch (error) { return fail('assistant_unavailable', `The configured Fleet Assistant cannot be resolved: ${error instanceof Error ? error.message : 'unknown error'}`); }
+    let found;
+    try {
+      const { harness, session } = callingSession(extra, env);
+      const from = harness === 'claude' ? { activation: await claudeNativeActivation(env) } : undefined;
+      found = await registry.assistant(harness, session, from);
+    } catch (error) {
+      if (error instanceof StatusError) return fail(error.code, error.message);
+      if (error instanceof AssistantLookupError) return fail(error.code, error.message);
+      if (error instanceof FleetError) return fail('forbidden', error.message);
+      return fail('assistant_unavailable', 'the host Assistant could not be looked up on the Ours daemon; nothing was sent');
+    }
+    const { self, assistant } = found;
     const value = {
-      assistant: contact,
+      assistant,
       you: { name: self.name, cid: self.cid, harness: self.harness },
-      contact: `Use your Ours MCP send_message with contact "${contact.cid}". Replies arrive in your Ours inbox (get_messages) and wake this session.`,
+      contact: `Use your Ours MCP send_message with contact "${assistant.cid}". Replies arrive in your Ours inbox (get_messages) and wake this session.`,
     };
     return { content: [{ type: 'text' as const, text: JSON.stringify(value) }], structuredContent: value };
   });

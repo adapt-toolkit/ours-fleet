@@ -51,13 +51,15 @@ if (layout === 'native') {
 
 // Loopback model: replies with a marker per request. A prompt naming a script runs its tool calls in order, one per
 // request, each with an exact id, then answers with text: APP_WRITE_ALLOW / APP_WRITE_DENY ask for a Write of their own
-// file; IDENTITY_PROBE calls the Ours MCP current_identity and the Fleet MCP fleet_assistant.
+// file; IDENTITY_PROBE calls the Ours MCP current_identity and the Fleet MCP fleet_assistant, then sends the host
+// Assistant a message with the Ours MCP send_message.
 const model = { calls: [], hold: 0 };
 const deniedPath = join(work, 'must-not-be-written.txt'), allowedPath = join(work, 'approved-in-the-app.txt');
 const scripts = {
   APP_WRITE_ALLOW: [{ name: 'Write', input: { file_path: allowedPath, content: 'approved' } }],
   APP_WRITE_DENY: [{ name: 'Write', input: { file_path: deniedPath, content: 'no' } }],
-  IDENTITY_PROBE: [{ name: 'mcp__ours__current_identity', input: {} }, { name: 'mcp__ours-fleet__fleet_assistant', input: {} }],
+  IDENTITY_PROBE: [{ name: 'mcp__ours__current_identity', input: {} }, { name: 'mcp__ours-fleet__fleet_assistant', input: {} },
+    { name: 'mcp__ours__send_message', input: {} }], // contact set once the host Assistant exists
 };
 let scriptRun = 0;
 const modelServer = createServer(async (req, res) => {
@@ -139,7 +141,7 @@ const { claudeNativeHooks } = await import('../dist/native-participation-cli.js'
 
 const sessions = [];
 let diagnostics = '';
-let resume;
+let resume, assistantClient;
 const conversations = new NativeConversations();
 try {
   await until(async () => {
@@ -148,13 +150,19 @@ try {
   }, 'Ours daemon did not start', 20_000);
   copyFileSync(join(state, 'daemon-token'), credentialPath);
   writeFileSync(profileFile, JSON.stringify({ serverUrl, endpoint: serverUrl + '/daemon', expectedInstanceId, credentialPath }), { mode: 0o600 });
-  // A managed coordinator for terminal sessions, as Fleet records one.
-  const coordinatorName = 'coordinator-' + randomUUID().slice(0, 8), coordinatorDir = join(root, '.ours-fleet', 'agents', 'coord');
-  mkdirSync(join(coordinatorDir, '.ours-bridge'), { recursive: true });
-  writeFileSync(join(coordinatorDir, '.identity'), coordinatorName);
-  writeFileSync(join(coordinatorDir, '.ours-bridge', 'descriptor.json'), JSON.stringify({ role: 'coord', identity: coordinatorName, cid: `${coordinatorName}@${'c'.repeat(64)}` }));
+  // The host's one Assistant: an ordinary identity in the default Principal of this daemon. Nothing about it is
+  // configured for terminal sessions; they find it in the daemon's inventory.
+  const { attachOursClient } = await import('@ours.network/sdk');
+  assistantClient = await attachOursClient({ endpoint: serverUrl + '/daemon', expectedInstanceId, credentialPath, sessionMode: 'external', leaseToken: randomUUID() });
+  const { info: assistantInfo } = await assistantClient.createIdentity({ name: 'Assistant', type: 'agent' });
+  const assistantCid = assistantInfo.address;
+  assert.equal(assistantInfo.principal, 'default');
+  const probeText = 'NATIVE_TO_ASSISTANT_' + randomUUID();
+  scripts.IDENTITY_PROBE[2].input = { contact: assistantCid, text: probeText };
   await fleetCli('participation', 'enable', '--authorize-registration-and-wake');
-  await fleetCli('participation', 'coordinator', 'coord');
+  assert.equal(existsSync(join(root, '.ours-fleet', 'native-participation')) && execFileSync('sh', ['-c',
+    `find ${JSON.stringify(join(root, '.ours-fleet', 'native-participation'))} -name coordinator.json | wc -l`], { encoding: 'utf8' }).trim(), '0',
+    'no terminal-session coordinator is configured');
 
   // Claude profile as the installer leaves it: participation hooks plus the user-scope ours-fleet-native plugin.
   writeFileSync(join(root, '.claude.json'), JSON.stringify({ hasCompletedOnboarding: true, customApiKeyResponses: { approved: ['fixture-unused'] },
@@ -355,7 +363,8 @@ try {
   const told = model.calls.find(raw => raw.includes('APP_FIRST_MESSAGE'));
   assert.ok(told.includes(`already bound to its own persistent Ours identity \\"${roleId}\\"`) || told.includes(`already bound to its own persistent Ours identity \"${roleId}\"`),
     'the first App turn carries the verified identity context');
-  assert.ok(told.includes(coordinatorName), 'and the coordinator');
+  assert.ok(told.includes(assistantCid),
+    `and the host Assistant found in the daemon inventory: ${told.slice(told.indexOf('already bound'), told.indexOf('already bound') + 600)}`);
   const probeFrom = model.calls.length;
   await answering(roleId, () => 'allow_once', () => appTurn(roleId, 'IDENTITY_PROBE', false));
   const results = new Map();
@@ -363,11 +372,18 @@ try {
     for (const b of Array.isArray(m.content) ? m.content : []) if (b.type === 'tool_result') results.set(b.tool_use_id, { error: !!b.is_error, text: JSON.stringify(b.content) });
   const identity = [...results].find(([id]) => id.startsWith('toolu_IDENTITY_PROBE') && id.endsWith('_0'))?.[1];
   const coordinator = [...results].find(([id]) => id.startsWith('toolu_IDENTITY_PROBE') && id.endsWith('_1'))?.[1];
-  log('A.identity-probe', { identity, coordinator });
+  const sent = [...results].find(([id]) => id.startsWith('toolu_IDENTITY_PROBE') && id.endsWith('_2'))?.[1];
+  log('A.identity-probe', { identity, coordinator, sent });
   assert.equal(identity?.error, false, 'MCP current_identity succeeded in the resumed session');
   assert.ok(identity.text.includes(`Bound to \\"${roleId}\\"`) && identity.text.includes('type agent') && identity.text.includes('principal \\"default\\"'), identity.text);
   assert.equal(coordinator?.error, false, 'MCP fleet_assistant succeeded in the resumed session');
-  assert.ok(coordinator.text.includes(coordinatorName) && coordinator.text.includes(roleId), coordinator.text);
+  assert.ok(coordinator.text.includes(assistantCid) && coordinator.text.includes(roleId), coordinator.text);
+  // Direct same-Principal delivery over the session's own identity: the Assistant has it, from this participant.
+  assert.equal(sent?.error, false, `MCP send_message to the Assistant succeeded: ${sent?.text}`);
+  const delivered = await until(async () => (await assistantClient.listHistory()).items
+    .find(item => item.direction === 'in' && JSON.stringify(item).includes(probeText)), 'the Assistant did not receive the native message', 30_000);
+  assert.ok(JSON.stringify(delivered).includes(roleId), 'delivered from the native participant identity');
+  log('A.assistant-delivery', { from: delivered.from ?? delivered.peer, transport: delivered.transport });
   const transcript = readFileSync(join(project, archivedId + '.jsonl'), 'utf8');
   for (const text of ['APP_FIRST_MESSAGE', 'APP_SECOND_MESSAGE']) assert.equal(transcript.split(text).length - 1 >= 1, true, `${text} in the exact session transcript`);
   assert.equal(execFileSync('sh', ['-c', `ls ${JSON.stringify(project)} | wc -l`], { encoding: 'utf8' }).trim(), '1', 'no forked session file');
@@ -441,6 +457,7 @@ try {
 } finally {
   conversations.close();
   await resume?.close().catch(() => {});
+  await assistantClient?.close().catch(() => {});
   for (const proc of [...sessions, daemon]) if (proc.exitCode === null && proc.signalCode === null) proc.kill('SIGKILL');
   gateway.closeAllConnections(); gateway.close(); modelServer.closeAllConnections(); modelServer.close();
   if (!keepFixture) rmSync(root, { recursive: true, force: true, maxRetries: 3 });

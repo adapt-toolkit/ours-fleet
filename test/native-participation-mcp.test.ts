@@ -1,6 +1,6 @@
 /**
  * Fleet MCP tools for native terminal participants: statuses attributed to the calling session's own participant
- * identity, configured coordinator discovery, refusal without side effects, and Owner answer delivery back to the
+ * identity, host Assistant discovery from the daemon inventory, refusal without side effects, and Owner answer delivery back to the
  * same native conversation. Real MCP server/client over an in-memory transport; the Ours daemon is a fake client.
  */
 import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
@@ -21,7 +21,11 @@ import { NativeClaudeConversation } from '../src/application/native-claude-conve
 import { claudeHandoff } from '../src/native-participation-cli.js';
 
 const principalCid = 'a'.repeat(64);
-const COORDINATOR = 'FleetCoordinator@' + '8'.repeat(64);
+const OTHER_AGENT = 'OtherAgent@' + '8'.repeat(64);
+const PROFILE = { expectedInstanceId: '00000000-0000-4000-8000-000000000000' };
+const ASSISTANT = `Assistant@${principalCid}`;
+const row = (name: string, extra: Record<string, unknown> = {}) =>
+  ({ name, type: 'agent', principal: 'default', principalCid, exposed: true, temporary: false, temp: null, session: null, ...extra });
 const CLAUDE_1 = '11111111-1111-4111-8111-111111111111', CLAUDE_2 = '22222222-2222-4222-8222-222222222222';
 const CODEX = '33333333-3333-4333-8333-333333333333', MANAGED = '99999999-9999-4999-8999-999999999999';
 const update = { kind: 'update', title: 'Build finished', body: 'All green.' };
@@ -44,7 +48,10 @@ function fixture() {
   /** Set to hold the next identity lookups (the daemon's response) until released. */
   const hold: { gate?: Promise<void>; entered?: () => void; closed?: () => void } = {};
   const events: string[] = [];
-  const connect = async (_profile: unknown, session: string) => ({
+  /** The selected daemon's identity inventory, and the profiles each connection was opened with. */
+  const inventory: any[] = [], profiles: unknown[] = [];
+  const connect = async (profile: unknown, session: string) => (profiles.push(profile), {
+    listIdentities: async () => [...[...bound.values()].map(value => row(value.name)), ...inventory],
     currentIdentity: async () => {
       if (hold.gate) { hold.entered?.(); await hold.gate; }
       const value = bound.get(session); if (!value) throw Object.assign(Error('not bound'), { code: 'NOT_BOUND' }); return value;
@@ -58,10 +65,10 @@ function fixture() {
     readNotificationPage: async () => ({ events: [], cursor: 0 }),
     close: async () => { hold.closed?.(); },
   } as any);
-  const registry = new NativeParticipation({ expectedInstanceId: '00000000-0000-4000-8000-000000000000' } as any,
+  const registry = new NativeParticipation(PROFILE as any,
     join(home, '.ours-fleet', 'native-participation'), connect, { add: async () => {}, remove: async () => {} } as any, () => managed,
     async (_profile, session) => { events.push(`owner-released statuses=${listAllStatuses().length}`); bound.delete(session); });
-  return { registry, bound, managed, hold, events };
+  return { registry, bound, managed, hold, events, inventory, profiles };
 }
 
 async function connectAs(registry: NativeParticipation, env: NodeJS.ProcessEnv) {
@@ -74,13 +81,6 @@ async function connectAs(registry: NativeParticipation, env: NodeJS.ProcessEnv) 
   return { client, call, close: async () => { await client.close(); await server.close(); } };
 }
 const err = (response: any) => { expect(response.isError).toBe(true); return JSON.parse(response.content[0].text).error; };
-
-function managedAgent(name: string, cid: string, temporary = false) {
-  const dir = join(home, '.ours-fleet', temporary ? 'tmp' : 'agents', name);
-  mkdirSync(join(dir, '.ours-bridge'), { recursive: true });
-  writeFileSync(join(dir, '.ours-bridge', 'descriptor.json'), JSON.stringify({ socket: '/x', capability: 'secret', generation: 1, role: name, identity: name, cid }));
-  writeFileSync(join(dir, '.identity'), name);
-}
 
 describe('native participant Fleet MCP', () => {
   it('exposes status and coordinator tools with default instructions matching them', async () => {
@@ -115,7 +115,7 @@ describe('native participant Fleet MCP', () => {
         const { address, name } = bound.get(session);
         const author = response.structuredContent.status.author;
         expect(author).toEqual({ identity_cid: address, role: name, display_name: name });
-        expect(author.identity_cid).not.toBe(COORDINATOR);
+        expect(author.identity_cid).not.toBe(OTHER_AGENT);
         expect(findStatus(response.structuredContent.status.status_id)?.author.identity_cid).toBe(address);
       }
       expect(bound.get(CODEX).name).toMatch(/^session-/);
@@ -138,7 +138,7 @@ describe('native participant Fleet MCP', () => {
       expect(err(await two.call('fleet_status_get', { status_id: id }))).toBe('forbidden');
       expect(err(await two.call('fleet_status_close', { status_id: id, reason: 'mine now' }))).toBe('forbidden');
       expect(err(await two.call('fleet_status_publish', { ...question, request_key: 'q2', supersedes: id }))).toBe('forbidden');
-      expect(err(await one.call('fleet_status_publish', { ...update, author: COORDINATOR }))).toBe('invalid_request');
+      expect(err(await one.call('fleet_status_publish', { ...update, author: OTHER_AGENT }))).toBe('invalid_request');
       expect(err(await one.call('fleet_status_publish', { ...update, attachment_ids: ['11111111-1111-4111-8111-111111111111'] }))).toBe('invalid_request');
       expect(findStatus(id)?.state).toBe('active');
       expect(listAllStatuses()).toHaveLength(1);
@@ -147,7 +147,8 @@ describe('native participant Fleet MCP', () => {
   });
 
   it('refuses without any side effect for unjoined, managed, rebound, revoked and unidentifiable sessions', async () => {
-    const { registry, bound } = fixture();
+    const { registry, bound, inventory } = fixture();
+    inventory.push(row('Assistant')); // present, so every refusal below is about the caller
     const expectRefused = async (env: NodeJS.ProcessEnv, meta?: Record<string, unknown>) => {
       const mcp = await connectAs(registry, env);
       try {
@@ -156,10 +157,8 @@ describe('native participant Fleet MCP', () => {
       } finally { await mcp.close(); }
       expect(listAllStatuses()).toEqual([]);
     };
-    managedAgent('FleetCoordinator', COORDINATOR);
     await expectRefused({ CLAUDE_CODE_SESSION_ID: CLAUDE_1 }); // not enabled
     await registry.authorize();
-    registry.setCoordinator('FleetCoordinator');
     await expectRefused({ CLAUDE_CODE_SESSION_ID: CLAUDE_1 }); // enabled but not joined
     await expectRefused({}); // not in a native session at all
     await expectRefused({ CLAUDE_CODE_SESSION_ID: CLAUDE_1 }, { threadId: 'not-a-thread' }); // malformed host metadata
@@ -168,7 +167,7 @@ describe('native participant Fleet MCP', () => {
     await registry.start('claude', CLAUDE_1, undefined, CLAUDE_1);
     // The session's Ours MCP now reports a different identity: refuse, never fall back.
     const original = bound.get(CLAUDE_1);
-    bound.set(CLAUDE_1, { ...original, address: COORDINATOR });
+    bound.set(CLAUDE_1, { ...original, address: OTHER_AGENT });
     await expectRefused({ CLAUDE_CODE_SESSION_ID: CLAUDE_1 });
     bound.set(CLAUDE_1, { ...original, principal: 'other' });
     await expectRefused({ CLAUDE_CODE_SESSION_ID: CLAUDE_1 });
@@ -181,39 +180,49 @@ describe('native participant Fleet MCP', () => {
     await expectRefused({ CLAUDE_CODE_SESSION_ID: CLAUDE_2 }); // grant revoked
   });
 
-  it('discovers the configured coordinator on a fresh session and fails clearly when it is missing or ambiguous', async () => {
-    const { registry } = fixture();
+  it('finds the host Assistant in the selected daemon inventory with no coordinator configuration', async () => {
+    const { registry, inventory, profiles } = fixture();
     await registry.authorize();
     await registry.start('claude', CLAUDE_1, undefined, CLAUDE_1);
+    expect(readdirSync(join(home, '.ours-fleet', 'native-participation'), { recursive: true }).map(String)
+      .some(file => file.endsWith('coordinator.json'))).toBe(false);
     const mcp = await connectAs(registry, { CLAUDE_CODE_SESSION_ID: CLAUDE_1 });
     try {
-      expect(err(await mcp.call('fleet_assistant'))).toBe('assistant_not_configured');
-      registry.setCoordinator('FleetCoordinator');
-      expect(err(await mcp.call('fleet_assistant'))).toBe('assistant_unavailable'); // configured agent does not exist
-      managedAgent('FleetCoordinator', COORDINATOR);
-      managedAgent('Imposter', 'Imposter@' + 'c'.repeat(64)); // display-name lookalikes are never consulted
+      // Absent: a clear error, nothing invented, and no setup advice.
+      const absent = await mcp.call('fleet_assistant');
+      expect(err(absent)).toBe('assistant_absent');
+      expect(absent.content[0].text).not.toMatch(/participation coordinator|configure/i);
+      // Lookalikes never qualify: another principal, a temporary identity, a non-agent, a different name.
+      inventory.push(row('Assistant', { principal: 'work', principalCid: 'b'.repeat(64) }), row('Assistant', { temporary: true }),
+        row('Assistant', { type: 'human' }), row('assistant'), row('FleetCoordinator'));
+      expect(err(await mcp.call('fleet_assistant'))).toBe('assistant_absent');
+      // Exactly one Assistant in the session's own principal: found, same principal as the caller.
+      inventory.push(row('Assistant'));
       const found = (await mcp.call('fleet_assistant')).structuredContent;
       const me = registry.list()[0];
-      expect(found).toMatchObject({ assistant: { agent: 'FleetCoordinator', name: 'FleetCoordinator', cid: COORDINATOR }, you: { name: me.name, cid: me.cid, harness: 'claude' } });
-      expect(JSON.stringify(found)).not.toContain('secret');
-      expect(found.contact).toContain(COORDINATOR);
-      managedAgent('FleetCoordinator', COORDINATOR, true);
-      expect(err(await mcp.call('fleet_assistant'))).toBe('assistant_unavailable'); // permanent and temporary: ambiguous
-      rmSync(join(home, '.ours-fleet', 'tmp', 'FleetCoordinator'), { recursive: true });
-      // The CID is resolved at each call from the agent's current record, never cached.
-      const updatedAddress = 'FleetCoordinator@' + '7'.repeat(64);
-      managedAgent('FleetCoordinator', updatedAddress);
-      expect((await mcp.call('fleet_assistant')).structuredContent.assistant.cid).toBe(updatedAddress);
-      registry.setCoordinator(undefined);
-      expect(err(await mcp.call('fleet_assistant'))).toBe('assistant_not_configured');
-      registry.setCoordinator('FleetCoordinator');
-      expect(registry.coordinator()).toBe('FleetCoordinator');
+      expect(found).toMatchObject({ assistant: { name: 'Assistant', cid: ASSISTANT }, you: { name: me.name, cid: me.cid, harness: 'claude' } });
+      expect(found.assistant.cid.split('@')[1]).toBe(me.cid.split('@')[1]);
+      expect(found.contact).toContain(ASSISTANT);
+      // Every lookup went to the registry's selected host profile.
+      expect(profiles.length).toBeGreaterThan(0);
+      for (const profile of profiles) expect(profile).toBe(registry['profile']);
+      // Two in the same principal is ambiguous; nothing is picked.
+      inventory.push(row('Assistant'));
+      expect(err(await mcp.call('fleet_assistant'))).toBe('assistant_ambiguous');
     } finally { await mcp.close(); }
-    // Revoking participation removes the coordinator too: a re-enabled grant never inherits a stale contact.
-    await registry.disable();
-    expect(registry.coordinator()).toBeUndefined();
+    // A session that is not a verified participant learns nothing.
+    const other = await connectAs(registry, { CLAUDE_CODE_SESSION_ID: CLAUDE_2 });
+    try { expect(err(await other.call('fleet_assistant'))).toBe('forbidden'); } finally { await other.close(); }
+  });
+
+  it('tells a joined Claude session about the host Assistant with its identity', async () => {
+    const { registry, inventory } = fixture();
     await registry.authorize();
-    expect(registry.coordinator()).toBeUndefined();
+    await registry.start('claude', CLAUDE_1, undefined, CLAUDE_1);
+    inventory.push(row('Assistant'));
+    const notice = await registry.identityNotice(CLAUDE_1, CLAUDE_1);
+    expect(notice).toContain(`The host Assistant is "Assistant" (${ASSISTANT})`);
+    expect(notice).not.toMatch(/coordinator/i);
   });
 
   it('never commits a status across a withdrawal or rebind that races the daemon identity check', async () => {
@@ -254,7 +263,7 @@ describe('native participant Fleet MCP', () => {
       const before = listAllStatuses().length;
       let lookups = 0;
       const original = bound.get(CLAUDE_2);
-      hold.entered = () => { if (++lookups === 2) bound.set(CLAUDE_2, { ...original, address: COORDINATOR }); };
+      hold.entered = () => { if (++lookups === 2) bound.set(CLAUDE_2, { ...original, address: OTHER_AGENT }); };
       hold.gate = Promise.resolve();
       expect(err(await two.call('fleet_status_publish', { ...update, request_key: 'rebind' }))).toBe('forbidden');
       expect(lookups).toBe(2);
@@ -273,13 +282,13 @@ describe('native participant Fleet MCP', () => {
       // the participant's identity was live-bound, so it is correctly attributed.
       const seen: number[] = [];
       let closes = 0;
-      hold.closed = () => { seen.push(listAllStatuses().length); if (++closes === 2) bound.set(CLAUDE_1, { ...original, address: COORDINATOR }); };
+      hold.closed = () => { seen.push(listAllStatuses().length); if (++closes === 2) bound.set(CLAUDE_1, { ...original, address: OTHER_AGENT }); };
       const response = await mcp.call('fleet_status_publish', { ...update, request_key: 'close-order' });
       expect(response.isError).toBeFalsy();
       expect(seen).toEqual([0, 1]); // resolver close, then commit-phase close after the write
       // A change during the resolver-phase cleanup is seen by the commit's own live check: nothing is written.
       bound.set(CLAUDE_1, original); closes = 0; seen.length = 0;
-      hold.closed = () => { seen.push(listAllStatuses().length); if (++closes === 1) bound.set(CLAUDE_1, { ...original, address: COORDINATOR }); };
+      hold.closed = () => { seen.push(listAllStatuses().length); if (++closes === 1) bound.set(CLAUDE_1, { ...original, address: OTHER_AGENT }); };
       expect(err(await mcp.call('fleet_status_publish', { ...update, request_key: 'close-order-2' }))).toBe('forbidden');
       expect(listAllStatuses()).toHaveLength(1);
     } finally { hold.closed = undefined; await mcp.close(); }
@@ -305,7 +314,7 @@ describe('native participant Fleet MCP', () => {
       await conversation.submitPromptV2({ commandId: 'answer-1', text: 'Owner answer', actorBrowserSession: 'b', source: 'owner_admin_console', expectedIdentityCid: me.cid });
       // Rebound after queueing, before the plugin picks it up: not handed off, and still pending.
       const original = bound.get(CLAUDE_1);
-      bound.set(CLAUDE_1, { ...original, address: COORDINATOR });
+      bound.set(CLAUDE_1, { ...original, address: OTHER_AGENT });
       expect((await claude.pulse(state)).command).toBeUndefined();
       expect((await claude.pulse(state)).command).toBeUndefined();
       // Rebound while the hand-off verification's connection is being cleaned up: the claim already happened inside the
@@ -316,13 +325,13 @@ describe('native participant Fleet MCP', () => {
         const queued = readdirSync(join(bridgeDir, 'bridge')).filter(name => name.startsWith('input-'))
           .map(name => JSON.parse(readFileSync(join(bridgeDir, 'bridge', name), 'utf8')).claimed === true);
         seen.push(`claimed=${queued.every(Boolean)}`);
-        bound.set(CLAUDE_1, { ...original, address: COORDINATOR });
+        bound.set(CLAUDE_1, { ...original, address: OTHER_AGENT });
       };
       expect((await claude.pulse(state)).command).toMatchObject({ text: 'Owner answer' });
       expect(seen).toEqual(['claimed=true']);
       hold.closed = undefined;
       // Now rebound: a second queued answer is not handed off.
-      bound.set(CLAUDE_1, { ...original, address: COORDINATOR });
+      bound.set(CLAUDE_1, { ...original, address: OTHER_AGENT });
       await claude.submit('second answer', 'client-2');
       expect((await claude.pulse(state)).command).toBeUndefined();
       bound.set(CLAUDE_1, original);
@@ -372,7 +381,7 @@ describe('native participant Fleet MCP', () => {
 
       // The session is rebound to another identity while its registry row and conversation stay as they were.
       const original = bound.get(CLAUDE_1);
-      bound.set(CLAUDE_1, { ...original, address: COORDINATOR });
+      bound.set(CLAUDE_1, { ...original, address: OTHER_AGENT });
       expect(registry.list()[0].cid).toBe(me.cid);
       expect(await conversations.verifiedCid(me.name)).toBeUndefined();
       const refused = await answers.answer(second.status_id, { expectedRevision: second.revision, submissionId: 'submission-2', selection: ['b'] }, 'browser');

@@ -8,7 +8,6 @@ import { setTimeout as sleep } from 'node:timers/promises';
 import { Command, InvalidArgumentError } from 'commander';
 import { inspectCodexThread, listLoadedCodexThreads, validateCodexSocket, verifyCodexBinding, wakeCodexThread } from './native-codex-wake.js';
 import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js';
-import { managedAgentContact } from './application/agent-contact.js';
 import { createNativeFleetMcpServer } from './native-participation-mcp.js';
 import { NativeParticipation, claudeNativeActivation, launchedByFleet, nativeHostProfile, wakePrompt, type NativeHarness } from './native-participation.js';
 
@@ -312,26 +311,6 @@ export function registerNativeParticipationCommands(program: Command): void {
       }
     }finally{watcher.close();}
   });
-  participation.command('coordinator')
-    .description('Show, set or clear the managed Fleet agent that terminal sessions contact')
-    .argument('[agent]', 'managed agent ID, e.g. Assistant')
-    .option('--clear', 'remove the configured coordinator')
-    .action(async (agent: string | undefined, { clear }: { clear?: boolean }) => {
-      const registry = await store();
-      if (clear && agent) throw new Error('Choose an agent or --clear, not both.');
-      if (clear) { registry.setCoordinator(undefined); return; }
-      if (!agent) {
-        const current = registry.coordinator();
-        if (!current) { console.log('No coordinator is configured for terminal sessions.'); return; }
-        const contact = managedAgentContact(current);
-        console.log(`${contact.agent}\t${contact.name}\t${contact.cid}`);
-        return;
-      }
-      if (!registry.authorization()) throw new Error('Enable participation first.');
-      const contact = managedAgentContact(agent);
-      registry.setCoordinator(agent);
-      console.log(`${contact.agent}\t${contact.name}\t${contact.cid}`);
-    });
   participation.command('mcp')
     .description('Serve the Fleet MCP tools for a native terminal session (stdio; started by Claude Code or Codex)')
     .action(async () => {
