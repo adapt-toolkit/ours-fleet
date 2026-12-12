@@ -109,8 +109,10 @@ export interface StatusAnswer {
   /** Free text for a text question, or the "Other…" text of a choice question. */
   text?: string;
   answered_at: string;
-  /** Where the Owner answered; informational only. */
+  /** Where the Owner answered. */
   surface: 'feed' | 'session';
+  /** New Feed answers use typed provenance; old delivery attempts retain their original admission. */
+  feed_reply?: true;
   delivery: AnswerDelivery;
 }
 export interface AnswerInput { expectedRevision: number; submissionId: string; selection?: string[]; text?: string; surface?: 'feed' | 'session' }
@@ -444,6 +446,7 @@ export function recordAnswer(statusId: string, input: AnswerInput, now = new Dat
       throw new StatusError('limit_exceeded', `answer_too_long: this answer is ${bytes} bytes as delivered to the agent; the limit is ${ANSWER_PROMPT_MAX_BYTES}. Shorten the text and send it again.`);
     const answered: StatusRecord = { ...withEvents(current, resolveEvents(current)), updated_at: at, answer: {
       submission_id: input.submissionId, ...chosen, answered_at: at, surface: input.surface ?? 'feed',
+      ...(input.surface === 'session' ? {} : { feed_reply: true }),
       delivery: { state: 'pending', command_id: answerCommandId(statusId, input.submissionId), at },
     } };
     writeStatus(answered);

@@ -4,6 +4,7 @@ import { join } from 'node:path';
 import { mkdirSync, mkdtempSync, writeFileSync } from 'node:fs';
 import { afterEach, expect, it } from 'vitest';
 import { ConversationEventStore } from '../src/session/conversation-store.js';
+import { StatusNotificationProducer } from '../src/notifications/status-producer.js';
 import { FleetNotificationProducer } from '../src/notifications/fleet-producer.js';
 import { answerCommandId, publishStatus } from '../src/statuses/status-store.js';
 
@@ -25,7 +26,8 @@ it('a turn that asked the Owner and the delivery of the Owner\'s answer raise no
   cleanup.push(async () => { server.closeAllConnections(); await new Promise<void>(r => server.close(() => r())); });
   const root = join(dir, 'agents'); mkdirSync(join(root, 'dev', '.ours-bridge'), { recursive: true });
   writeFileSync(join(root, 'dev', '.ours-bridge', 'descriptor.json'), JSON.stringify({ cid: CID }));
-  const producer = new FleetNotificationProducer([root], join(dir, 'outboxes'), { origin: `http://127.0.0.1:${(server.address() as any).port}`, token: 't'.repeat(40) });
+  const config = { origin: `http://127.0.0.1:${(server.address() as any).port}`, token: 't'.repeat(40) };
+  const producer = new FleetNotificationProducer([root], join(dir, 'outboxes'), config);
   cleanup.push(() => producer.close());
   const store = new ConversationEventStore(join(root, 'dev', '.conversation'), { roleId: 'dev' }); cleanup.push(async () => store.close());
   const turn = (promptId: string, commandId?: string, during?: () => void) => {
@@ -36,6 +38,10 @@ it('a turn that asked the Owner and the delivery of the Owner\'s answer raise no
   const started = (promptId: string) => store.append({ kind: 'prompt.started', promptId, sessionGeneration: 'g', payload: {} } as any);
   turn('asks', undefined, () => { started('asks'); publishStatus({ identityCid: CID, role: 'dev' }, { kind: 'question', title: 'Deploy?', body: '', interaction: { mode: 'text' } }); });
   turn('answer', answerCommandId('st_x', 'sub-0001'));
+  store.append({ kind: 'prompt.admitted', promptId: 'feed-only', feedReply: { statusId: 'st_x' },
+    commandId: 'opaque-feed-command', source: 'owner_admin_console', sessionGeneration: 'g', payload: {} } as any);
+  const followup = publishStatus({ identityCid: CID, role: 'dev' }, { kind: 'alert', title: 'Independent follow-up', body: 'Owner attention' }).status;
+  store.append({ kind: 'turn.completed', promptId: 'feed-only', sessionGeneration: 'g', payload: { outcome: 'completed' } });
   const plain = turn('plain');
   // Queued behind another turn that asked: the question is not this turn's, which started later.
   store.append({ kind: 'prompt.admitted', promptId: 'queued', source: 'owner_admin_console', sessionGeneration: 'g', payload: {} } as any);
@@ -48,4 +54,10 @@ it('a turn that asked the Owner and the delivery of the Owner\'s answer raise no
   for (let tick = 0; tick < 50 && accepted.length < 2; tick++) { producer.poll(); await producer.drain(); await new Promise(r => setTimeout(r, 20)); }
   await new Promise(r => setTimeout(r, 100)); producer.poll(); await producer.drain();
   expect(accepted.map(event => event.eventId)).toEqual([`dev:g:${plain.seq}`, `dev:g:${queued.seq}`]);
+  const statusNotifications = new StatusNotificationProducer(config, () => {}, fetch, false);
+  cleanup.push(() => statusNotifications.close());
+  await statusNotifications.drain();
+  expect(accepted).toContainEqual(expect.objectContaining({
+    body: 'Owner attention', target: expect.objectContaining({ kind: 'status', statusId: followup.status_id }),
+  }));
 });

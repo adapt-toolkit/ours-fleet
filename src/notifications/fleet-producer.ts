@@ -229,7 +229,7 @@ export class FleetNotificationProducer {
           const prompt = `${event.sessionGeneration}:${event.promptId}`;
           if (event.kind === 'session.ownership') bind(current.bindings, event);
           if (event.kind === 'prompt.admitted' && event.promptId && ['browser', 'owner_admin_console', 'owner_channel'].includes(event.source ?? '')
-            && !STATUS_ANSWER_COMMAND.test(event.commandId ?? '')) {
+            && !event.feedReply && !STATUS_ANSWER_COMMAND.test(event.commandId ?? '')) {
             if (!current.prompts.includes(prompt)) { current.prompts.push(prompt); current.admitted[prompt] = event.at; }
           }
           if (event.kind === 'prompt.started' && current.prompts.includes(prompt)) current.admitted[prompt] = event.at;
@@ -245,7 +245,7 @@ export class FleetNotificationProducer {
               if (Object.hasOwn(sidecar, event.sessionGeneration)) current.bindings[event.sessionGeneration] = sidecar[event.sessionGeneration];
             }
             const binding = Object.hasOwn(current.bindings, event.sessionGeneration) ? { taskId: current.bindings[event.sessionGeneration] } : {};
-            if (!turnAskedQuestion(roleDir, current.admitted[prompt], event.at)) {
+            if (!event.feedReply && !turnAskedQuestion(roleDir, current.admitted[prompt], event.at)) {
               if (!outbox.enqueue(`${roleId}:${event.sessionGeneration}:${event.seq}`, { ...binding, anchor: { kind: 'fleet-message', messageId: current.messages[prompt] ?? event.promptId } })) {blocked=true;break;}
               admitted = true;
             }

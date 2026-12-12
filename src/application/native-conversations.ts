@@ -4,7 +4,7 @@ import {join} from 'node:path';
 import {NativeParticipation,nativeHostProfile,nativeParticipationRoot,type NativeHarness} from '../native-participation.js';
 import {FleetError} from './errors.js';
 import {NativeConversation} from './native-conversation.js';
-import {NativeClaudeConversation} from './native-claude-conversation.js';
+import {NativeClaudeConversation,claudeFeedReplyPath} from './native-claude-conversation.js';
 import {NativeCodexConversation} from './native-codex-conversation.js';
 import type {NativeHostedPermissions} from './claude-session-resume.js';
 import type {NativePermissionAsk} from './native-conversation.js';
@@ -56,7 +56,7 @@ export class NativeConversations implements NativeHostedPermissions {
           directory:join(nativeParticipationRoot(),'native-conversations',createHash('sha256').update(key).digest('hex')),
           connected:()=>{try{guard();return true;}catch{return false;}},identityFence,
           permissionStatuses:true,permissionsHosted:()=>this.hostedRoles.has(id),
-          native:new NativeClaudeConversation(join(nativeParticipationRoot(),'native-conversations',createHash('sha256').update(key).digest('hex'),'bridge'),locator.nativeId,guard)});
+          native:new NativeClaudeConversation(join(nativeParticipationRoot(),'native-conversations',createHash('sha256').update(key).digest('hex'),'bridge'),locator.nativeId,guard,undefined,undefined,undefined,claudeFeedReplyPath(locator.nativeId))});
       }else return undefined;
       this.sessions.set(id,{key,generation:locator.generation,session});
     }

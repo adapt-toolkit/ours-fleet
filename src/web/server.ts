@@ -193,7 +193,7 @@ export async function buildWebServer(
   registerConversationStream(app, services, auth);
   if (services.nativeClaude) registerNativeClaudeRoutes(app, auth, services.nativeClaude);
   registerFileReferenceRoutes(app, services, auth);
-  registerStatusAnswerRoutes(app, services, auth, digestKey);
+  registerStatusAnswerRoutes(app, services, auth, digestKey, audit);
 
   app.post('/api/v1/auth/exchange', async (request, reply) => {
     const { session, device } = auth.exchange(request);

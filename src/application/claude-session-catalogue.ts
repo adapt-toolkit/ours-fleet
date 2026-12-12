@@ -9,6 +9,7 @@ export type ClaudeCatalogueRow = {
   title: string;
   cwd?: string;
   updatedAt: string;
+  chatActivityAt?: string;
   state: 'active' | 'inactive';
   input: 'bridge' | 'resume' | 'unavailable';
   roleId?: string;
@@ -23,15 +24,17 @@ type CatalogueOptions = {
   resuming: () => ClaudeLiveSession[];
   resumeEnabled: () => Promise<boolean>;
   originDirectory?: string;
+  chatActivityAt?: (id: string) => string | undefined;
 };
 
 const rowView = (row: ClaudeArchiveSession, state: ClaudeCatalogueRow['state'],
-  input: ClaudeCatalogueRow['input'], roleId?: string): ClaudeCatalogueRow => ({
+  input: ClaudeCatalogueRow['input'], roleId?: string, chatActivityAt?: string): ClaudeCatalogueRow => ({
   id: row.id,
   title: safeLine(row.title ?? '', 160) || (row.cwd ? safeLine(basename(row.cwd), 160) : '') || 'Claude Code session',
   ...(row.cwd ? { cwd: row.cwd } : {}),
   updatedAt: new Date(Number.isFinite(row.timestamp) && Math.abs(row.timestamp) <= 8.64e15 ? row.timestamp : 0).toISOString(),
   state, input, ...(roleId ? { roleId } : {}),
+  ...(chatActivityAt === undefined ? {} : { chatActivityAt }),
 });
 
 export function exactClaudeId(id: string) {
@@ -101,13 +104,13 @@ export class ClaudeSessionCatalogue {
     ]);
     const live = new Map<string, ClaudeCatalogueRow>();
     for (const row of [...(roster ?? []), ...this.options.resuming()]) {
-      if (!managed.has(row.id)) live.set(row.id, { ...rowView(row, 'active', 'unavailable'), activity: 'unknown' });
+      if (!managed.has(row.id)) live.set(row.id, { ...rowView(row, 'active', 'unavailable', undefined, this.options.chatActivityAt?.(row.id)), activity: 'unknown' });
     }
     for (const row of bridged) {
-      if (!managed.has(row.id)) live.set(row.id, { ...rowView(row, 'active', 'bridge', row.roleId), activity: row.activity ?? 'unknown' });
+      if (!managed.has(row.id)) live.set(row.id, { ...rowView(row, 'active', 'bridge', row.roleId, this.options.chatActivityAt?.(row.id)), activity: row.activity ?? 'unknown' });
     }
     return {
-      sessions: [...live.values()].sort((a, b) => b.updatedAt.localeCompare(a.updatedAt) || a.id.localeCompare(b.id)),
+      sessions: [...live.values()].sort((a, b) => (b.chatActivityAt ?? b.updatedAt).localeCompare(a.chatActivityAt ?? a.updatedAt) || a.id.localeCompare(b.id)),
       ...(roster === undefined ? { partial: true } : {}),
     };
   }
@@ -122,7 +125,7 @@ export class ClaudeSessionCatalogue {
       if (hidden.has(row.id)) return;
       hidden.add(row.id);
       sessions.push(rowView(row, 'inactive',
-        enabled && !active.partial && row.cwd && isAbsolute(row.cwd) ? 'resume' : 'unavailable'));
+        enabled && !active.partial && row.cwd && isAbsolute(row.cwd) ? 'resume' : 'unavailable', undefined, this.options.chatActivityAt?.(row.id)));
     };
     const origins = this.nativeOrigins();
     if (position.source === 'origins') {
@@ -166,7 +169,7 @@ export class ClaudeSessionCatalogue {
     if (!saved || saved.id !== id) throw new FleetError('resource_not_found', 'No such native Claude session');
     const enabled = await this.options.resumeEnabled();
     return { session: rowView(saved, 'inactive',
-      enabled && !active.partial && saved.cwd && isAbsolute(saved.cwd) ? 'resume' : 'unavailable') };
+      enabled && !active.partial && saved.cwd && isAbsolute(saved.cwd) ? 'resume' : 'unavailable', undefined, this.options.chatActivityAt?.(saved.id)) };
   }
 
   async archived(id: string) {

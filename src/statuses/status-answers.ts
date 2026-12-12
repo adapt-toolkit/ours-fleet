@@ -11,6 +11,7 @@ import { canonicalAddress } from '../ours-address.js';
  *    retry or delivery at session start: only the Owner's explicit Try again repeats the delivery step, and that
  *    repeat first hits the existing receipt, so an already admitted answer is never admitted twice.
  */
+import type { FeedReplyOrigin } from '../session/conversation-types.js';
 import { FleetError } from '../application/errors.js';
 import {
   answerPrompt, findStatus, recordAnswer, setAnswerDelivery, StatusError,
@@ -24,7 +25,7 @@ export interface AnswerDeliveryPort {
    * Admit a prompt with the existing idempotent browser-admission path, fenced by the receiving supervisor: it admits
    * only while its own bound identity is `identityCid`. Returns the admission receipt.
    */
-  submit(role: string, prompt: { commandId: string; text: string; actor: string; identityCid: string }): Promise<{ promptId: string }>;
+  submit(role: string, prompt: { commandId: string; text: string; actor: string; identityCid: string; feedReply?: FeedReplyOrigin }): Promise<{ promptId: string }>;
 }
 
 export { answerPrompt } from './status-store.js';
@@ -79,7 +80,8 @@ export class StatusAnswerService {
     if (canonicalAddress(cid) !== status.author.identity_cid)
       return setAnswerDelivery(status.status_id, answer.submission_id, { state: 'not_delivered', command_id: commandId, at: at(), reason: 'agent identity changed' });
     try {
-      const receipt = await this.port.submit(status.author.role, { commandId, text: answerPrompt(status, answer), actor, identityCid: status.author.identity_cid });
+      const receipt = await this.port.submit(status.author.role, { commandId, text: answerPrompt(status, answer), actor, identityCid: status.author.identity_cid,
+        ...(answer.feed_reply ? { feedReply: { statusId: status.status_id } } : {}) });
       return setAnswerDelivery(status.status_id, answer.submission_id, { state: 'delivered', command_id: commandId, at: at(), prompt_id: receipt.promptId });
     } catch (error) {
       return setAnswerDelivery(status.status_id, answer.submission_id, { state: 'not_delivered', command_id: commandId, at: at(), reason: reasonOf(error) });

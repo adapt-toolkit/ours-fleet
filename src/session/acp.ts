@@ -22,7 +22,7 @@ import type {
 } from './conversation-types.js';
 import { SessionEvents } from './events.js';
 import {
-  commandName, memberAuthority, memberBindings, pendingInventory, takeBatch, type PendingPrompt,
+  commandName, feedReplyFields, memberAuthority, memberBindings, pendingInventory, takeBatch, type PendingPrompt,
   refuseAtRelease, RELEASE_GUARD_REFUSED,
 } from './prompt-batch.js';
 import { recordClaudeRateLimit } from '../subscriptions/observed.js';
@@ -301,7 +301,7 @@ export class AcpSession implements AgentSession {
   private advertisedCommands = new Set<string>();
   private presentedCommands: ConversationObservationState['commands'] = [];
   private queueDepth = 0;
-  private readonly deferredRecovered: Array<{ promptId: string; text: string }> = [];
+  private readonly deferredRecovered: Array<{ promptId: string; text: string; origin?: PromptOrigin }> = [];
   private readonly observation = new ConversationObservation(() => this.captureObservation());
   private exit: ExitRecord | null = null;
   private steeringSupported = false;
@@ -514,7 +514,7 @@ export class AcpSession implements AgentSession {
       if (open.state === 'started') {
         this.conversation.appendSafe({
           kind: 'turn.completed', sessionGeneration: this.sessionGeneration,
-          promptId: open.promptId, turnId: open.promptId,
+          promptId: open.promptId, turnId: open.promptId, feedReply: open.feedReply,
           payload: { outcome: 'unknown_after_restart' },
         });
         continue;
@@ -524,12 +524,15 @@ export class AcpSession implements AgentSession {
         // (external E2E source): there is nothing faithful left to dispatch.
         this.conversation.appendSafe({
           kind: 'turn.completed', sessionGeneration: this.sessionGeneration,
-          promptId: open.promptId, turnId: open.promptId,
+          promptId: open.promptId, turnId: open.promptId, feedReply: open.feedReply,
           payload: { outcome: 'failed', stopReason: 'prompt-body-not-retained' },
         });
         continue;
       }
-      const recovered = { promptId: open.promptId, text: open.text };
+      const origin: PromptOrigin | undefined = open.feedReply && open.commandId
+        ? { kind: 'owner-admin-console', commandId: open.commandId, feedReply: open.feedReply }
+        : undefined;
+      const recovered = { promptId: open.promptId, text: open.text, origin };
       if (this.options.deferRecoveredPrompts) this.deferredRecovered.push(recovered);
       else this.dispatchRecovered(recovered);
     }
@@ -545,9 +548,9 @@ export class AcpSession implements AgentSession {
     for (const recovered of this.deferredRecovered.splice(0)) this.dispatchRecovered(recovered);
   }
 
-  private dispatchRecovered({ promptId, text }: { promptId: string; text: string }): void {
+  private dispatchRecovered({ promptId, text, origin }: { promptId: string; text: string; origin?: PromptOrigin }): void {
     this.queueDepth++;
-    const run = this.enqueue(promptId, text, undefined);
+    const run = this.enqueue(promptId, text, origin);
     this.observation.publish();
     void run.finally(() => { this.queueDepth = Math.max(0, this.queueDepth - 1); this.observation.publish(); });
   }
@@ -990,6 +993,7 @@ export class AcpSession implements AgentSession {
       sessionGeneration: this.sessionGeneration,
       acpSessionId: this.sessionId,
       promptId, turnId: promptId, source,
+      ...feedReplyFields(options.origin),
       ...(options.origin?.kind === 'owner-admin-console' ? { commandId: options.origin.commandId } : {}),
       ...(options.actor ? { actor: options.actor } : {}),
       payload: {
@@ -1017,14 +1021,14 @@ export class AcpSession implements AgentSession {
   /** Idempotent browser prompt admission (control v3 `submit_prompt_v2`). */
   async submitPromptBrowser(command: SubmitPromptCommand): Promise<PromptReceipt> {
     const bodyDigest = ConversationEventStore.bodyDigest(command.text);
-    const existing = this.conversation.receiptFor(command.commandId, bodyDigest);
+    const existing = this.conversation.receiptFor(command.commandId, bodyDigest, command.feedReply);
     if (existing) return existing;
     if (command.expectedSessionGeneration !== undefined && command.expectedSessionGeneration !== this.conversationSnapshot().sessionGeneration)
       throw new Error('session_changed: Agent session changed. Record a new voice message.');
     if (command.requireIdle && (this.queueDepth > 0 || this.conversationSnapshot().readiness !== 'idle'))
       throw new Error('voice_busy: Agent is already working. Wait for the current turn.');
     const queued = await this.queuePrompt(command.text, {
-      origin: { kind: 'owner-admin-console', commandId: command.commandId },
+      origin: { kind: 'owner-admin-console', commandId: command.commandId, ...(command.feedReply ? { feedReply: command.feedReply } : {}) },
       actor: { browserSession: command.actorBrowserSession },
     });
     const receipt: PromptReceipt = {
@@ -1036,7 +1040,7 @@ export class AcpSession implements AgentSession {
       acceptedAt: new Date().toISOString(),
       eventCursor: this.conversation.lastCursor() ?? '0',
     };
-    this.conversation.recordReceipt(command.commandId, receipt, bodyDigest);
+    this.conversation.recordReceipt(command.commandId, receipt, bodyDigest, command.feedReply);
     return receipt;
   }
 
@@ -1632,6 +1636,7 @@ export class AcpSession implements AgentSession {
       for (const member of members) this.conversation.appendSafe({
         kind: 'turn.completed', sessionGeneration: this.sessionGeneration,
         acpSessionId: this.sessionId, promptId: member.promptId, turnId, payload,
+        ...feedReplyFields(member.origin),
       });
     };
     // Not handed to the adapter and not closed: the members stay admitted, and
@@ -1980,6 +1985,7 @@ export class AcpSession implements AgentSession {
       ...(normalized.messageId ? { messageId: normalized.messageId } : {}),
       ...(normalized.toolCallId ? { toolCallId: normalized.toolCallId } : {}),
       source: this.replaying ? 'agent_replay' : 'agent',
+      ...feedReplyFields(this.replaying ? undefined : this.activeTurn?.origin),
       payload: normalized.payload,
       ...(normalized.adapterMeta ? { adapterMeta: normalized.adapterMeta } : {}),
     });

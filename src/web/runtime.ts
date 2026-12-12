@@ -1,6 +1,7 @@
 import { NativeConversations } from '../application/native-conversations.js';
 import { SupervisorOursTools, type SupervisorToolRequest } from '../application/supervisor-ours-tools.js';
 import { NativeParticipation, managedSessionIds, nativeHostProfile, nativeParticipationRoot } from '../native-participation.js';
+import { claudeChatActivityAt } from '../application/native-claude-conversation.js';
 import { ClaudeSessionCatalogue } from '../application/claude-session-catalogue.js';
 import { ClaudeSessionResume } from '../application/claude-session-resume.js';
 import { InstalledNativeClaude, nativeClaudeProfileDirectory } from '../harness/native-claude-sdk.js';
@@ -143,6 +144,7 @@ export async function startWebConsole(options: StartWebOptions): Promise<Running
   const catalogue: ClaudeSessionCatalogue = new ClaudeSessionCatalogue({
     transport: nativeClaudeTransport, managed: managedSessionIds, resuming: () => resume.active(),
     originDirectory: join(nativeClaudeRoot, 'native-origins'),
+    chatActivityAt: claudeChatActivityAt,
     resumeEnabled: async () => {
       try { return !!(await native.participation()).authorization(); } catch { return false; }
     },

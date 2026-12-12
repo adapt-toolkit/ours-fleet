@@ -13,7 +13,7 @@ import { canonicalAddress } from '../ours-address.js';
 import { createHash } from 'node:crypto';
 
 import { acknowledgeTaskProgress, acknowledgeTaskReview, getTask, TaskStateError } from '../rooms-tasks/task-state.js';
-import { allTaskContributions, type ContributionItem } from '../rooms-tasks/task-contributions.js';
+import { allTaskContributions, taskContribution, type ContributionItem } from '../rooms-tasks/task-contributions.js';
 import { canonicalCid, listAllStatuses, markStatusSeen, statusAwaitsOwner, statusSeen, StatusError, type StatusRecord } from './status-store.js';
 
 export type FeedScope = { kind: 'global' } | { kind: 'agent'; identityCid: string } | { kind: 'mission'; taskId: string };
@@ -97,6 +97,14 @@ const PROJECTED = /^(progress|review):([0-9a-z]{9}[0-9a-f]{8})(?::(.+))?$/;
  * Mark a feed item seen at `revision`. Native statuses keep their own seen revision; Progress and To Review use the
  * existing task read markers, so the task page and the Notifications screen see the same state.
  */
+export function exactProjectedItem(statusId: string): ContributionItem | undefined {
+  const match = PROJECTED.exec(statusId);
+  if (!match) return undefined;
+  const [, kind, taskId, entryId] = match;
+  if ((kind === 'progress') !== (entryId !== undefined)) return undefined;
+  return taskContribution(taskId!, kind as ContributionItem['kind'], entryId);
+}
+
 export function markFeedItemSeen(statusId: string, revision: number): { seen: boolean } {
   const projected = PROJECTED.exec(statusId);
   if (!projected) return { seen: markStatusSeen(statusId, revision).seen };
@@ -111,7 +119,7 @@ export function markFeedItemSeen(statusId: string, revision: number): { seen: bo
     if (error instanceof TaskStateError) throw new StatusError(/not found/.test(error.message) ? 'not_found' : 'conflict', error.message);
     throw error;
   }
-  const item = allTaskContributions().items.find(candidate => projectedItem(candidate).status_id === statusId);
+  const item = exactProjectedItem(statusId);
   if (!item) throw new StatusError('not_found', `status ${statusId} not found`);
   return { seen: !item.unread };
 }

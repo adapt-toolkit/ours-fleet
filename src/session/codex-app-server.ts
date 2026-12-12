@@ -16,7 +16,7 @@ import type {
 } from './conversation-types.js';
 import { SessionEvents } from './events.js';
 import {
-  memberAuthority, memberBindings, pendingInventory, takeBatch, type PendingPrompt,
+  feedReplyFields, memberAuthority, memberBindings, pendingInventory, takeBatch, type PendingPrompt,
   refuseAtRelease, RELEASE_GUARD_REFUSED,
 } from './prompt-batch.js';
 import { CodexAppServerTransport } from './codex-app-server-transport.js';
@@ -605,14 +605,14 @@ export class CodexAppServerSession implements AgentSession {
 
   async submitPromptBrowser(command: SubmitPromptCommand): Promise<PromptReceipt> {
     const bodyDigest = ConversationEventStore.bodyDigest(command.text);
-    const existing = this.conversation.receiptFor(command.commandId, bodyDigest);
+    const existing = this.conversation.receiptFor(command.commandId, bodyDigest, command.feedReply);
     if (existing) return existing;
     if (command.expectedSessionGeneration !== undefined && command.expectedSessionGeneration !== this.conversationSnapshot().sessionGeneration)
       throw new Error('session_changed: Agent session changed. Record a new voice message.');
     if (command.requireIdle && (this.queueDepth > 0 || this.conversationSnapshot().readiness !== 'idle'))
       throw new Error('voice_busy: Agent is already working. Wait for the current turn.');
     const queued = await this.queuePrompt(command.text, {
-      origin: { kind: 'owner-admin-console', commandId: command.commandId },
+      origin: { kind: 'owner-admin-console', commandId: command.commandId, ...(command.feedReply ? { feedReply: command.feedReply } : {}) },
       actor: { browserSession: command.actorBrowserSession },
     });
     const receipt: PromptReceipt = {
@@ -621,7 +621,7 @@ export class CodexAppServerSession implements AgentSession {
       state: queued.queuedBehind ? 'queued' : 'starting', queuedBehind: queued.queuedBehind,
       acceptedAt: new Date().toISOString(), eventCursor: this.conversation.lastCursor() ?? '0',
     };
-    this.conversation.recordReceipt(command.commandId, receipt, bodyDigest);
+    this.conversation.recordReceipt(command.commandId, receipt, bodyDigest, command.feedReply);
     return receipt;
   }
 
@@ -678,14 +678,14 @@ export class CodexAppServerSession implements AgentSession {
       if (open.state === 'started' || open.text === undefined) {
         this.conversation.appendSafe({
           kind: 'turn.completed', sessionGeneration: this.sessionGeneration,
-          promptId: open.promptId, turnId: open.promptId,
+          promptId: open.promptId, turnId: open.promptId, feedReply: open.feedReply,
           payload: { outcome: open.state === 'started' ? 'unknown_after_restart' : 'failed',
             ...(open.text === undefined ? { stopReason: 'prompt-body-not-retained' } : {}) },
         });
         continue;
       }
       const origin: PromptOrigin | undefined = open.commandId
-        ? { kind: 'owner-admin-console', commandId: open.commandId }
+        ? { kind: 'owner-admin-console', commandId: open.commandId, feedReply: open.feedReply }
         : undefined;
       const recovered = { promptId: open.promptId, text: open.text!, ...(origin ? { origin } : {}) };
       if (this.options.deferRecoveredPrompts) this.deferredRecovered.push(recovered);
@@ -713,6 +713,7 @@ export class CodexAppServerSession implements AgentSession {
     const draft = {
       kind: 'prompt.admitted' as const, sessionGeneration: this.sessionGeneration,
       promptId, turnId: promptId, source,
+      ...feedReplyFields(options.origin),
       ...(options.origin?.kind === 'owner-admin-console'
         ? { commandId: options.origin.commandId } : {}),
       ...(options.actor ? { actor: options.actor } : {}),
@@ -964,6 +965,7 @@ export class CodexAppServerSession implements AgentSession {
       sourceSessionId: this.threadId,
       promptId: this.activeTurn?.promptId, turnId: this.activeTurn?.promptId,
       messageId: id, source: 'agent',
+      ...feedReplyFields(this.activeTurn?.origin),
       payload: {
         role: 'assistant', content: textBlock(delta,
           scheduled ? SCHEDULED_REDACTION : undefined),
@@ -1048,6 +1050,7 @@ export class CodexAppServerSession implements AgentSession {
     for (const member of active.promptIds) this.conversation.appendSafe({
       kind: 'turn.completed', sessionGeneration: this.sessionGeneration,
       promptId: member, turnId: active.promptId,
+      ...feedReplyFields(active.origin),
       payload: {
         outcome, ...(detail ? { stopReason: detail } : {}),
         ...(active.cancellationSource ? { cancellationSource: active.cancellationSource } : {}),

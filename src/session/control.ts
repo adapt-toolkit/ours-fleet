@@ -8,6 +8,7 @@ import { chmodSync, existsSync, readFileSync, rmSync, writeFileSync } from 'node
 import { createConnection, createServer, type Server, type Socket } from 'node:net';
 import { join } from 'node:path';
 
+import type { FeedReplyOrigin } from './conversation-types.js';
 import { SessionControlError } from './types.js';
 import { MAX_CONVERSATION_RECORD_BYTES, startConversationReplay, type PassiveConversationFollowRequest } from './conversation-replay.js';
 import type { AgentSession, ControlFailureKind, SessionEvent, SessionSnapshot } from './types.js';
@@ -42,6 +43,7 @@ export interface ControlRequest {
   expectedSessionGeneration?: string;
   /** Admit only when this supervisor's bound identity CID is this one (`identity_bound_prompts`). */
   expectedIdentityCid?: string;
+  feedReply?: FeedReplyOrigin;
   requireIdle?: boolean;
   promptId?: string;
   permissionId?: string;
@@ -420,7 +422,7 @@ export class RoleControlServer {
                 ...(this.correspondence ? ['agent_correspondence'] : []),
                 ...(this.session.conversationPage ? ['conversation_v3'] : []),
                 ...this.observationFeatures(),
-                ...(this.session.submitPromptBrowser ? ['generation_bound_prompts', 'identity_bound_prompts'] : []),
+                ...(this.session.submitPromptBrowser ? ['generation_bound_prompts', 'identity_bound_prompts', 'feed_reply_origin_v1'] : []),
                 ...(this.session.liveVoiceSupported ? ['idle_bound_prompts', 'targeted_voice_interrupt'] : []),
                 ...(this.session.capabilities?.steering ? ['steering'] : []),
                 ...(this.session.capabilities?.permissions ? ['permissions'] : []),
@@ -686,6 +688,10 @@ export class RoleControlServer {
               || request.source !== 'owner_admin_console')
             throw new SessionControlError('rejected',
               'commandId, text, actor and authenticated source are required');
+          if (request.feedReply !== undefined && (!request.feedReply
+              || typeof request.feedReply.statusId !== 'string' || !request.feedReply.statusId
+              || request.feedReply.statusId.length > 512 || !request.expectedIdentityCid))
+            throw new SessionControlError('rejected', 'Feed reply origin and identity are required');
           if (!this.session.submitPromptBrowser)
             throw new SessionControlError('rejected', 'browser prompt admission is unavailable for this role');
           // Identity fence, checked by the receiving supervisor right before admission: its own bridge descriptor
@@ -695,14 +701,14 @@ export class RoleControlServer {
           try {
             const receipt = await this.session.submitPromptBrowser({
               commandId: request.commandId, text: request.text,
-              source: 'owner_admin_console', actorBrowserSession: request.actor,
+              source: 'owner_admin_console', actorBrowserSession: request.actor, feedReply: request.feedReply,
               expectedSessionGeneration: request.expectedSessionGeneration, requireIdle: request.requireIdle === true,
             });
             this.write(socket, { version: 1, id: request.id, ok: true, result: receipt });
           } catch (error) {
             if ((error as Error).name === 'IdempotencyConflictError')
               throw new SessionControlError('rejected',
-                'idempotency_conflict: this command id was used with a different prompt body');
+                'idempotency_conflict: this command id was used for a different prompt');
             throw error;
           }
           return;
