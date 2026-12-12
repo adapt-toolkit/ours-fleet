@@ -6,7 +6,7 @@ import { atomicPrivateWrite } from '../agent-ours/state.js';
 import { withFileLock } from '../atomic-file.js';
 import { incarnationEnded, processIncarnation, type ProcessIncarnation } from '../process-incarnation.js';
 import type { NativeParticipation } from '../native-participation.js';
-import type { ClaudeHostedRuntime, ClaudeLiveSession, NativeClaudeTransport } from '../harness/native-claude-sdk.js';
+import type { ClaudeHostRequest, ClaudeHostedRuntime, ClaudeLiveSession, NativeClaudeTransport } from '../harness/native-claude-sdk.js';
 import { exactClaudeId, type ClaudeSessionCatalogue } from './claude-session-catalogue.js';
 import { NativeClaudeConversation } from './native-claude-conversation.js';
 import { FleetError } from './errors.js';
@@ -29,6 +29,12 @@ type StoredReceipt = Receipt & { mode: Mode; inputHash: string; activation: stri
   owner?: 'runtime' | 'delivery'; fleet?: ProcessMarker };
 type Active = ClaudeLiveSession & { activation: string; requestId: string; fleet: ProcessMarker; child?: ProcessMarker };
 type Limits = { startupMs: number; readyMs: number; claimMs: number };
+/** Where a hosted runtime's tool approvals go: the role's conversation, which puts them to the App. */
+export interface NativeHostedPermissions {
+  ask(roleId: string, ask: Parameters<NonNullable<ClaudeHostRequest['permission']>>[0]): Promise<'allow' | 'deny'>;
+  /** The role's runtime is hosted (App approvals available) or no longer is. */
+  hosted(roleId: string, on: boolean): void;
+}
 
 const hash = (value: string) => createHash('sha256').update(value).digest('hex');
 function requestIdentifier(value: unknown): string {
@@ -66,7 +72,8 @@ export class ClaudeSessionResume {
   private readonly limits: Limits;
   constructor(private readonly directory: string, private readonly transport: NativeClaudeTransport,
     private readonly catalogue: Pick<ClaudeSessionCatalogue, 'archived' | 'rememberNativeOrigin'>,
-    private readonly participation: () => Promise<NativeParticipation>, limits: Partial<Limits> = {}) {
+    private readonly participation: () => Promise<NativeParticipation>, limits: Partial<Limits> = {},
+    private readonly permissions?: NativeHostedPermissions) {
     this.limits = { startupMs: 60_000, readyMs: 60_000, claimMs: 60_000, ...limits };
   }
 
@@ -254,8 +261,12 @@ export class ClaudeSessionResume {
         throw new FleetError('conflict', 'Claude native participation could not start');
       registry.setMetadata('claude', id, { cwd, title: owner.title }, activation);
       generation = registry.runtimeGeneration('claude', id);
+      // The verified role, once ready; asks before it (none are expected) and after ownership is lost are denied.
+      let askRole: string | undefined;
       runtime = await this.transport.host({
         id, cwd, activation, signal, startupMs: this.limits.startupMs,
+        ...(this.permissions ? { permission: async (ask: Parameters<NonNullable<ClaudeHostRequest['permission']>>[0]) =>
+          askRole && !signal.aborted && registry.runtimeGeneration('claude', id) === generation ? this.permissions!.ask(askRole, ask) : 'deny' } : {}),
         started: async pid => {
           guard();
           if (pid) {
@@ -279,6 +290,8 @@ export class ClaudeSessionResume {
       // withdrawal or a replaced activation stops it, as do Fleet shutdown and the Claude process exiting.
       const owned = () => registry.authorization()?.grant === grant && registry.runtimeGeneration('claude', id) === generation
         && read<Active>(activePath)?.activation === activation;
+      askRole = roleId;
+      this.permissions?.hosted(roleId, true);
       if (text === undefined) update({ state: 'ready', phase: 'ready', roleId, settled: true });
       else {
         update({ phase: 'ready', roleId });
@@ -294,6 +307,7 @@ export class ClaudeSessionResume {
     } finally {
       // Whatever ended this activation, its hosted Claude process never outlives it.
       if (runtime) { runtime.stop(); await runtime.ended.catch(() => ({})); }
+      if (current.roleId) this.permissions?.hosted(current.roleId, false);
       if (!current.settled) {
         const state = current.state === 'submitted' ? 'submitted' : current.phase === 'dispatching' ? 'delivery_unknown' : 'failed';
         update({ state, settled: true, error: failure ?? (state === 'delivery_unknown'

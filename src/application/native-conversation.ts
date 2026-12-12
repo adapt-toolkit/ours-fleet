@@ -6,7 +6,8 @@ import {join} from 'node:path';
 import {atomicPrivateWrite} from '../agent-ours/state.js';
 import {ConversationEventStore} from '../session/conversation-store.js';
 import {startConversationReplay, type ConversationReplayRequest} from '../session/conversation-replay.js';
-import type {ConversationEventV1,ConversationObservationState,PromptReceipt} from '../session/conversation-types.js';
+import type {ConversationEventV1,ConversationObservationState,PermissionRequestedPayload,PromptReceipt} from '../session/conversation-types.js';
+import {startPermissionProjection} from '../statuses/permission-projection.js';
 import type {SessionSnapshot} from '../session/types.js';
 import type {RoleSessionControl,LegacyConversationFollowRequest,PassiveConversationFollow} from './session-control.js';
 import {conversationTailPage} from './conversation-history.js';
@@ -20,7 +21,16 @@ interface Options {id:string;cid:string;harness:'claude'|'codex';directory:strin
   * Identity-bound admission: verifies the session's live Ours binding is `expectedCid` and holds that binding while
   * `work` admits the prompt (throws `identity_mismatch` otherwise). Without it the session refuses identity-bound prompts.
   */
- identityFence?:<T>(expectedCid:string,work:()=>Promise<T>)=>Promise<T>}
+ identityFence?:<T>(expectedCid:string,work:()=>Promise<T>)=>Promise<T>;
+ /** Whether a runtime Fleet hosts for this session can put its permission asks to the App now. */
+ permissionsHosted?:()=>boolean;
+ /** Feed cards for permission asks; omitted in tests that need no status store. */
+ permissionStatuses?:boolean}
+/** A tool approval the hosted native runtime is waiting for, answered once from the App or ended by the runtime. */
+export interface NativePermissionAsk {toolUseID:string;toolName:string;title?:string;signal:AbortSignal}
+type PendingPermission = {permissionId:string;presented:PermissionRequestedPayload;settle:(decision:'allow'|'deny')=>void;cancel:()=>void};
+const PERMISSION_OPTIONS=[{optionId:'allow_once',name:'Allow',kind:'allow_once'},{optionId:'reject_once',name:'Deny',kind:'reject_once'}];
+const RUNTIME_ENDED='the Claude runtime ended this request before it was answered';
 type Command = {digest:string;receipt:PromptReceipt;status:'intent'|'sent';clientId:string};
 const textBlock = (text:string) => ({type:'text' as const,text,bytes:Buffer.byteLength(text)});
 
@@ -45,6 +55,8 @@ export class NativeConversation implements RoleSessionControl {
   private follows=0;
   private failed=false;
   private disposed=false;
+  private permissions=new Map<string,PendingPermission>();
+  private projection?:{stop():void};
   constructor(private options:Options){
     this.generation=`native-conversation:${options.cid}${options.activationGeneration ? ':' + options.activationGeneration : ''}`;
     this.store=new ConversationEventStore(join(options.directory,'.conversation'),{roleId:options.id});
@@ -57,7 +69,27 @@ export class NativeConversation implements RoleSessionControl {
       const row=JSON.parse(readFileSync(join(options.directory,file),'utf8')) as Command;
       this.commands.set(row.clientId,row);
     }
+    // Asks live only in the process that hosts the runtime; one recorded without an answer belongs to a runtime that is
+    // gone, so it is ended (without claiming whether the tool ran or was refused).
+    const asked=new Map<string,ConversationEventV1>(),answered=new Set<string>();
+    for(let after: string|undefined;;){
+      const page=this.store.page({after,limit:1000});
+      for(const event of page.events){if(event.sessionGeneration!==this.generation||!event.permissionId)continue;
+        if(event.kind==='permission.requested')asked.set(event.permissionId,event);else if(event.kind==='permission.resolved')answered.add(event.permissionId);}
+      if(!page.hasMore)break;after=page.nextCursor;
+    }
+    const orphaned=[...asked.keys()].filter(id=>!answered.has(id));
+    for(const permissionId of orphaned)this.append({sessionGeneration:this.generation,kind:'permission.resolved',permissionId,
+      payload:{decision:'cancelled',decisionSource:'automatic',reason:RUNTIME_ENDED}});
+    if(asked.size)this.project();
   }
+  /** Feed cards for this conversation's permission asks (the same projection managed roles use). */
+  private project(){
+    if(this.projection||!this.options.permissionStatuses)return;
+    this.projection=startPermissionProjection(this,{stateDir:this.options.directory,
+      binding:()=>({identityCid:this.options.cid,role:this.options.id,displayName:this.options.id})},()=>{});
+  }
+  conversationSnapshot(){return this.state();}
   private commandPath(id:string){return join(this.options.directory,`command-${createHash('sha256').update(id).digest('hex')}.json`);}
   private assertConnected(){if(this.disposed||!this.options.connected())throw new FleetError('role_not_found','Native participant is disconnected');}
   private state():ConversationObservationState{
@@ -66,8 +98,9 @@ export class NativeConversation implements RoleSessionControl {
     const active=open.filter(c=>this.started.has(c.receipt.promptId));
     const pending=open.filter(c=>!this.started.has(c.receipt.promptId)).sort((a,b)=>a.receipt.acceptedAt.localeCompare(b.receipt.acceptedAt));
     return {sessionGeneration:this.generation,stateRevision:this.revision,ledgerBarrier:Number(this.store.lastCursor()??0),
-      alive:!this.disposed&&this.options.connected(),readiness:!this.options.connected()?'offline':this.nativeState.status==='unavailable'?'failed':this.nativeState.status==='waiting'?'awaiting_permission':this.nativeState.status==='busy'?'running':'idle',
-      queueDepth:pending.length,pendingPermissionIds:[],pendingPermissions:[],commands:[],historyDegraded:this.store.degraded,
+      alive:!this.disposed&&this.options.connected(),readiness:!this.options.connected()?'offline':this.nativeState.status==='unavailable'?'failed':this.nativeState.status==='waiting'||this.permissions.size?'awaiting_permission':this.nativeState.status==='busy'?'running':'idle',
+      queueDepth:pending.length,pendingPermissionIds:[...this.permissions.keys()],
+      pendingPermissions:[...this.permissions.values()].map(p=>({permissionId:p.permissionId,...p.presented})),commands:[],historyDegraded:this.store.degraded,
       pendingPrompts:pending.map(c=>({promptId:c.receipt.promptId,source:'owner_admin_console' as const,admittedAt:c.receipt.acceptedAt,bytes:0})),
       pendingPromptCount:pending.length,activePromptIds:active.map(c=>c.receipt.promptId),...(this.failed?{observationFailure:'capture_failed' as const}:{})};
   }
@@ -85,7 +118,42 @@ export class NativeConversation implements RoleSessionControl {
     return event;
   }
   private changed(){this.revision++;for(const listener of this.listeners)listener(this.state());}
-  async describe(){return {backend:this.options.harness==='codex'?'codex-app-server' as const:'acp' as const,protocolVersion:3,features:['conversation_v3','conversation_live_complete',...(this.options.identityFence?['identity_bound_prompts']:[]),...(this.options.correspondence?['agent_correspondence']:[])],snapshot:await this.snapshot()};}
+  async describe(){return {backend:this.options.harness==='codex'?'codex-app-server' as const:'acp' as const,protocolVersion:3,features:['conversation_v3','conversation_live_complete',...(this.options.identityFence?['identity_bound_prompts']:[]),...(this.options.correspondence?['agent_correspondence']:[]),...(this.options.permissionsHosted?.()?['permissions']:[])],snapshot:await this.snapshot()};}
+  /**
+   * Put one tool approval of the Fleet-hosted runtime to the App: journaled (a feed card), answered once by the App, or
+   * ended when the runtime aborts it or this conversation closes. Nothing else answers it, and it never outlives them.
+   */
+  requestPermission(ask:NativePermissionAsk):Promise<'allow'|'deny'>{
+    if(this.disposed||!this.options.connected()||ask.signal.aborted)return Promise.resolve('deny');
+    if(!/^[A-Za-z0-9_.-]{1,200}$/.test(ask.toolUseID))return Promise.resolve('deny');
+    const permissionId=`claude-${ask.toolUseID}`;
+    if(this.permissions.has(permissionId))return Promise.resolve('deny');
+    const title=(ask.title?.trim()||`Claude wants to use ${ask.toolName}`).slice(0,2000);
+    const presented:PermissionRequestedPayload={toolCallId:ask.toolUseID,title,options:PERMISSION_OPTIONS};
+    this.project();
+    return new Promise(resolve=>{
+      let done=false;
+      const end=(decision:'allow'|'deny',resolution?:{decision:'allowed'|'denied'|'cancelled';decisionSource:'automatic'|'manual';optionId?:string;reason?:string})=>{
+        if(done)return;done=true;ask.signal.removeEventListener('abort',aborted);this.permissions.delete(permissionId);
+        if(resolution)this.append({sessionGeneration:this.generation,kind:'permission.resolved',permissionId,toolCallId:ask.toolUseID,payload:resolution});
+        this.changed();resolve(decision);
+      };
+      const aborted=()=>end('deny',{decision:'cancelled',decisionSource:'automatic',reason:RUNTIME_ENDED});
+      this.permissions.set(permissionId,{permissionId,presented,settle:decision=>end(decision,decision==='allow'
+        ?{decision:'allowed',decisionSource:'manual',optionId:'allow_once'}:{decision:'denied',decisionSource:'manual',optionId:'reject_once'}),cancel:aborted});
+      ask.signal.addEventListener('abort',aborted,{once:true});
+      this.append({sessionGeneration:this.generation,kind:'permission.requested',permissionId,toolCallId:ask.toolUseID,payload:presented});
+      this.changed();
+    });
+  }
+  async respondPermissionV2(request:{commandId:string;permissionId:string;optionId:string;sessionGeneration:string}){
+    this.assertConnected();
+    const pending=this.permissions.get(request.permissionId);
+    if(request.sessionGeneration!==this.generation||!pending||!PERMISSION_OPTIONS.some(o=>o.optionId===request.optionId))
+      throw new FleetError('stale_state','permission is settled, expired, invalid, or belongs to another session generation');
+    pending.settle(request.optionId==='allow_once'?'allow':'deny');
+    return {accepted:true as const,commandId:request.commandId};
+  }
   async snapshot():Promise<SessionSnapshot>{return {backend:this.options.harness==='codex'?'codex-app-server':'acp',alive:this.options.connected(),readiness:!this.options.connected()||this.nativeState.status==='unavailable'?'failed':this.nativeState.status==='idle'?'idle':'running',sessionId:this.generation};}
   async agentContacts(){this.assertConnected();if(!this.options.correspondence)throw new FleetError('capability_unavailable','Native correspondence unavailable');return this.options.correspondence();}
   async agentHistory(request:AgentHistoryQuery){this.assertConnected();if(!/^[a-f0-9]{64}$/i.test(request.peer_cid)||!Number.isInteger(request.limit??100)||(request.limit??100)<1||(request.limit??100)>1000||!Number.isInteger(request.before_seq??0)||(request.before_seq??0)<0)throw new FleetError('invalid_request','Invalid history query');if(!this.options.correspondence)throw new FleetError('capability_unavailable','Native correspondence unavailable');return this.options.correspondence(request);}
@@ -203,5 +271,7 @@ export class NativeConversation implements RoleSessionControl {
     let closed=false;
     return {close:()=>{if(closed)return;closed=true;release();if(!--this.follows){clearInterval(this.timer);this.timer=undefined;}}};
   }
-  close(){this.disposed=true;clearInterval(this.timer);this.changed();this.store.close();this.listeners.clear();}
+  close(){this.disposed=true;clearInterval(this.timer);
+    for(const pending of [...this.permissions.values()])pending.cancel();
+    this.projection?.stop();this.changed();this.store.close();this.listeners.clear();}
 }

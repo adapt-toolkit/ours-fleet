@@ -30,6 +30,11 @@ export type ClaudeHostRequest = {
   startupMs?: number;
   /** Called once the runtime is initialized with verified permissions, before Fleet reports it ready. */
   started: (pid?: number) => Promise<void>;
+  /**
+   * Who answers the runtime's tool approvals (asks its permission settings did not settle): the App, through Fleet.
+   * Without it, or when it fails, every ask is denied.
+   */
+  permission?: (ask: { toolUseID: string; toolName: string; title?: string; signal: AbortSignal }) => Promise<'allow' | 'deny'>;
 };
 export type ClaudeHostedRuntime = { pid?: number; ended: Promise<{ failed?: string }>; stop: () => void };
 /** Marks the one Claude process Fleet hosts for a session; the ours-fleet-native plugin admits only that process. */
@@ -40,6 +45,14 @@ export interface NativeClaudeTransport {
   session(id: string): Promise<ClaudeArchiveSession | undefined>;
   transcript(id: string, cwd: string | undefined, limit: number): Promise<ClaudeTextMessage[]>;
   host(request: ClaudeHostRequest): Promise<ClaudeHostedRuntime>;
+}
+
+/** What the Owner approves, when Claude sends no prompt sentence: the tool and its target, never the full content. */
+export function permissionTitle(toolName: string, input: Record<string, unknown>): string {
+  const text = (value: unknown) => typeof value === 'string' ? value.replace(/\s+/g, ' ').trim() : '';
+  const clip = (value: string, max = 300) => value.length > max ? value.slice(0, max - 1) + '…' : value;
+  const target = text(input.command) || text(input.file_path) || text(input.notebook_path) || text(input.path) || text(input.url) || text(input.pattern);
+  return clip(target ? `Claude wants to use ${toolName}: ${target}` : `Claude wants to use ${toolName}`);
 }
 
 function sessionMetadata(row: SDKSessionInfo): ClaudeArchiveSession {
@@ -139,8 +152,19 @@ export class InstalledNativeClaude implements NativeClaudeTransport {
         settingSources: ['user', 'project', 'local'],
         env: { ...claudeEnvironment(), OURS_NATIVE_ACTIVATION: request.activation, [FLEET_HOSTED_SESSION_ENV]: request.id },
         allowDangerouslySkipPermissions: false,
-        canUseTool: async () => ({ behavior: 'deny',
-          message: 'Claude required approval that cannot be granted from the Ours App. Open the session in Claude Code to continue.' }),
+        // Only asks the session's own permission settings left open reach here; the App answers each exact tool call once.
+        canUseTool: async (toolName, input, options) => {
+          const refused = { behavior: 'deny' as const, toolUseID: options.toolUseID,
+            message: 'Claude required approval that cannot be granted from the Ours App. Open the session in Claude Code to continue.' };
+          if (!request.permission) return refused;
+          let decision: 'allow' | 'deny';
+          try {
+            decision = await request.permission({ toolUseID: options.toolUseID, toolName,
+              title: options.title?.trim() || permissionTitle(toolName, input), signal: options.signal });
+          } catch { return refused; }
+          return decision === 'allow' ? { behavior: 'allow' as const, updatedInput: input, toolUseID: options.toolUseID }
+            : { behavior: 'deny' as const, toolUseID: options.toolUseID, message: 'The Owner denied this in the Ours App.' };
+        },
         hooks: {
           SessionStart: [{ hooks: [async event => {
             if (event.session_id !== request.id) wrongSession('Claude opened a different session than the one selected');

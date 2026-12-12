@@ -603,7 +603,14 @@ export function deleteAuthorStatuses(identityCid: string): void {
 // Written only by the requesting role's runner, from its own conversation's permission records. The status mirrors the
 // native request (identity, title, options) and its native resolution; it never decides anything itself.
 
-export const permissionStatusId = (cid: string, generation: string, permissionId: string) => `permission:${cid}:${generation}:${permissionId}`;
+/**
+ * The status ID's generation part. A managed runner's generation is used as it is (its IDs are unchanged); a longer one
+ * (a native conversation's `native-conversation:<cid>[:<generation>]`) is represented by a compact digest. The ID is
+ * opaque: the status keeps the full generation in `permission.session_generation`, which answers are checked against.
+ */
+const generationToken = (generation: string) => /^[A-Za-z0-9-]{1,64}$/.test(generation) ? generation
+  : 'g-' + createHash('sha256').update(generation).digest('hex').slice(0, 40);
+export const permissionStatusId = (cid: string, generation: string, permissionId: string) => `permission:${cid}:${generationToken(generation)}:${permissionId}`;
 
 /** A request became pending: one status and one push (until resolved). Idempotent; the first record wins. */
 export function recordPermissionRequest(binding: StatusAuthorBinding, input: PermissionRequestInput): StatusRecord {

@@ -6,6 +6,8 @@ import {FleetError} from './errors.js';
 import {NativeConversation} from './native-conversation.js';
 import {NativeClaudeConversation} from './native-claude-conversation.js';
 import {NativeCodexConversation} from './native-codex-conversation.js';
+import type {NativeHostedPermissions} from './claude-session-resume.js';
+import type {NativePermissionAsk} from './native-conversation.js';
 import type {ConversationRoleObservation,ConversationRoleState} from './conversation-role-observer.js';
 
 /** Owner answers are admitted only while the session's live Ours binding is the expected participant CID (held). */
@@ -17,7 +19,8 @@ export function nativeIdentityFence(registry:Pick<NativeParticipation,'withVerif
 }
 
 /** The web process owns projections, while native participation remains the authority for membership. */
-export class NativeConversations {
+export class NativeConversations implements NativeHostedPermissions {
+  private hostedRoles=new Set<string>();
   private sessions=new Map<string,{key:string;generation?:string;session:NativeConversation}>();
   private registry?:NativeParticipation;
   async initialize(){if(!this.registry)this.registry=new NativeParticipation(await nativeHostProfile());}
@@ -25,7 +28,8 @@ export class NativeConversations {
   list(){return (this.registry?.list()??[]).map(row=>{
     const locator=this.registry?.participant(row.name);
     return {...row,inputAvailable:row.harness==='codex'||!!(locator&&this.registry?.claudeInputAvailable(locator.nativeId)),
-      activity:row.harness==='claude'&&locator?this.registry!.claudeActivity(locator.nativeId):'unknown' as const};
+      activity:row.harness==='claude'&&locator?this.registry!.claudeActivity(locator.nativeId):'unknown' as const,
+      permissions:row.harness==='claude'&&this.hostedRoles.has(row.name)};
   });}
   async session(id:string){
     const row=this.list().find(row=>row.name===id),grant=this.registry?.authorization();
@@ -48,11 +52,19 @@ export class NativeConversations {
         session=new NativeConversation({id,cid:row.cid,harness:row.harness,activationGeneration:locator.generation,correspondence:(request)=>this.registry!.correspondence(id,request),
           directory:join(nativeParticipationRoot(),'native-conversations',createHash('sha256').update(key).digest('hex')),
           connected:()=>{try{guard();return true;}catch{return false;}},identityFence,
+          permissionStatuses:true,permissionsHosted:()=>this.hostedRoles.has(id),
           native:new NativeClaudeConversation(join(nativeParticipationRoot(),'native-conversations',createHash('sha256').update(key).digest('hex'),'bridge'),locator.nativeId,guard)});
       }else return undefined;
       this.sessions.set(id,{key,generation:locator.generation,session});
     }
     return session;
+  }
+  hosted(roleId:string,on:boolean){if(on)this.hostedRoles.add(roleId);else this.hostedRoles.delete(roleId);}
+  /** A hosted runtime's tool approval, put to the App through the role's own conversation; denied when there is none. */
+  async ask(roleId:string,ask:NativePermissionAsk):Promise<'allow'|'deny'>{
+    if(!this.hostedRoles.has(roleId))return 'deny';
+    const conversation=await this.session(roleId);
+    return conversation?conversation.requestPermission(ask):'deny';
   }
   observe(id:string,listener:(state:ConversationRoleState)=>void):ConversationRoleObservation{
     const initial=this.list().find(row=>row.name===id);

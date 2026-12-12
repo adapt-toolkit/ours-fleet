@@ -158,7 +158,7 @@ export async function startWebConsole(options: StartWebOptions): Promise<Running
     },
   });
   const resume = new ClaudeSessionResume(join(nativeClaudeRoot, 'resumes'), nativeClaudeTransport,
-    catalogue, () => native.participation());
+    catalogue, () => native.participation(), {}, native);
   const supervisorTools = new SupervisorOursTools();
   try { if (existsSync(nativeParticipationRoot())) await native.initialize(); }
   catch (error) { lock.release(); throw error; }
@@ -386,7 +386,9 @@ export async function startWebConsole(options: StartWebOptions): Promise<Running
       native.retireDisconnected(new Map(rows.map(row => [row.name, row.generation])));
       // Activity is part of the signature, so a native turn starting or finishing reaches live role views.
       const membership = JSON.stringify(rows.map(row => [row.name, row.cid, row.generation,
-        row.harness === 'claude' ? registry.claudeActivity(row.nativeId) : 'unknown']).sort());
+        row.harness === 'claude' ? registry.claudeActivity(row.nativeId) : 'unknown',
+        // Whether App approvals are available (a Fleet-hosted runtime) is a role capability too.
+        native.list().find(view => view.name === row.name)?.permissions ?? false]).sort());
       if (membership !== nativeMembership) { nativeMembership = membership; events.publish('role.changed', {}); }
     } catch { /* Reads report the error; do not turn an unavailable grant into an empty snapshot. */ }
     finally { checkingNative = false; }
