@@ -373,9 +373,12 @@ export function register(on) {
     return Box({ flexDirection: 'column', children: [
       Text({ children: [item.title] }),
       Text({ children: ['You can also answer this in Ours App. The first answer counts.'] }),
+      // The hand-back returns Claude's own verdict, so what follows is this session's permission mode: a prompt in
+      // manual mode, the mode's own decision in auto mode (N8b). The label says that, not "prompt".
+      Text({ children: ["Let Claude decide uses this session's permission settings."] }),
       Button({ key: 'allow', label: 'Allow once', hotkey: 'a', onPress: () => item.decide('allow') }),
       Button({ key: 'deny', label: 'Deny', hotkey: 'd', onPress: () => item.decide('deny') }),
-      Button({ key: 'native', label: "Use Claude's prompt", hotkey: 'c', onPress: () => item.decide('native') }),
+      Button({ key: 'native', label: 'Let Claude decide', hotkey: 'c', onPress: () => item.decide('native') }),
     ] });
   });
   // An ordinary ask to the person is held for one decision (App or this terminal's Ours pane). Every other verdict,

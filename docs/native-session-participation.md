@@ -291,7 +291,8 @@ that exact call (its `tool_use_id`) open for one decision. While it waits:
 
 - The App shows a permission card with **Allow** (once) and **Deny**.
 - The terminal shows an **Ours approval** pane with **Allow once**, **Deny**
-  and **Use Claude's prompt**.
+  and **Let Claude decide**, which uses this session's permission settings:
+  Claude's own prompt in manual mode, or the mode's own decision in auto mode.
 
 The first answer from either place is the only one. Fleet writes it as a single
 decision file that cannot be replaced, and a second answer is refused. **Allow**
@@ -318,7 +319,7 @@ another decision was recorded first, such as an App deny, that one stands.
 
 The request goes back to Claude's own prompt, unchanged, only in these cases:
 
-- the person chooses **Use Claude's prompt** or closes the pane;
+- the person chooses **Let Claude decide** or closes the pane;
 - the call is interrupted;
 - Fleet reports that the session no longer takes part in Ours (withdrawn, or
   Claude exiting).
