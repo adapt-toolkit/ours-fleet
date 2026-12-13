@@ -16,13 +16,14 @@ import { CodexApprovalHolder, codexApprovalResponse, decideCodexApproval, observ
 let root: string, socket: string, directory: string;
 let server: ReturnType<typeof createServer>, websocket: WebSocketServer;
 let client: WebSocket | undefined;
+let resumeStatus: object | undefined;
 const calls: Array<{ method: string; params: any }> = [];
 const responses: Array<{ id: unknown; result: any }> = [];
 beforeEach(async () => {
   root = mkdtempSync(join(process.platform === 'darwin' ? '/private/tmp' : tmpdir(), 'ours-codex-approvals-'));
   socket = root + '/app.sock';
   directory = join(root, 'conversation', 'codex-approvals');
-  calls.length = 0; responses.length = 0; client = undefined;
+  calls.length = 0; responses.length = 0; client = undefined; resumeStatus = undefined;
   server = createServer();
   websocket = new WebSocketServer({ server });
   websocket.on('connection', ws => {
@@ -31,7 +32,8 @@ beforeEach(async () => {
       const message = JSON.parse(String(raw));
       if (message.method) {
         calls.push({ method: message.method, params: message.params });
-        if (message.id !== undefined) ws.send(JSON.stringify({ id: message.id, result: message.method === 'thread/resume' ? { thread: { id: message.params.threadId } } : {} }));
+        if (message.id !== undefined) ws.send(JSON.stringify({ id: message.id, result: message.method === 'thread/resume'
+          ? { thread: { id: message.params.threadId, ...(resumeStatus ? { status: resumeStatus } : {}) } } : {} }));
       } else responses.push({ id: message.id, result: message.result });
     });
   });
@@ -144,24 +146,48 @@ it('a lost connection keeps requests held for the App; one Codex delivers again 
   expect(decideCodexApproval(directory, a.toolUseId, 'allow')).toBe('decided');
   await until(() => responses.length === 1);
   expect(responses).toEqual([{ id: 41, result: { decision: 'accept' } }]);
-  // call_b was not delivered again: after the redelivery window it leaves without a verdict.
-  await until(() => !readCodexApprovals(directory).asks.some(row => row.toolUseId === b.toolUseId), 15_000);
+  // call_b was not delivered again: it stays held (no timer ends it) until Codex shows it ended: its item completed.
+  await new Promise(resolve => setTimeout(resolve, 300));
+  expect(readCodexApprovals(directory).asks.find(row => row.toolUseId === b.toolUseId)).toMatchObject({ reconnecting: true, answerable: true });
+  client!.send(JSON.stringify({ method: 'item/completed', params: { threadId: 'thread-1', turnId: 't', item: { id: 'call_b' }, completedAtMs: 1 } }));
+  await until(() => !readCodexApprovals(directory).asks.some(row => row.toolUseId === b.toolUseId));
   expect(readCodexApprovals(directory).outcomes).toEqual([{ toolUseId: b.toolUseId, outcome: 'ended' }]);
   controller.abort();
   await running;
   holder.end();
   expect(readCodexApprovals(directory).outcomes.at(-1)).toEqual({ toolUseId: a.toolUseId, outcome: 'ended', unconfirmed: true });
-}, 20_000);
+});
+
+it('a rejoined thread that waits on no approval ends the held requests of a lost connection', async () => {
+  const controller = new AbortController();
+  const holder = new CodexApprovalHolder(directory);
+  let running = observeCodexApprovals(socket, 'thread-1', holder, controller.signal);
+  await until(() => readCodexApprovals(directory).answers && !!client);
+  raise(51, 'item/fileChange/requestApproval', { threadId: 'thread-1', turnId: 't2', itemId: 'patch_x' });
+  await until(() => readCodexApprovals(directory).asks.length === 1);
+  const first = client!;
+  first.terminate();
+  await running;
+  expect(readCodexApprovals(directory).asks[0]).toMatchObject({ reconnecting: true });
+  // The thread is idle when rejoined: no approval is pending, so the held request ended meanwhile.
+  resumeStatus = { type: 'idle' };
+  running = observeCodexApprovals(socket, 'thread-1', holder, controller.signal);
+  await until(() => readCodexApprovals(directory).asks.length === 0);
+  expect(readCodexApprovals(directory).outcomes.at(-1)).toMatchObject({ outcome: 'ended' });
+  controller.abort();
+  await running;
+  holder.end();
+});
 
 it('a worker that stops beating is stale: its requests are unknown, not gone, and the App is told to retry', () => {
   const holder = new CodexApprovalHolder(directory);
   holder.put({ toolUseId: 'cx' + 'a'.repeat(32), tool: 'Shell', title: 'Codex wants to run: ls', at: 1, answerable: true, requestId: 1,
-    method: 'item/commandExecution/requestApproval', native: '[]' });
+    method: 'item/commandExecution/requestApproval', native: '[]', turnId: null, itemId: null });
   holder.end();
   // A clean end removes everything; simulate a hung worker instead: an old heartbeat with the ask still on disk.
   const hung = new CodexApprovalHolder(join(root, 'hung'));
   hung.put({ toolUseId: 'cx' + 'b'.repeat(32), tool: 'Shell', title: 'Codex wants to run: ls', at: 1, answerable: true, requestId: 1,
-    method: 'item/commandExecution/requestApproval', native: '[]' });
+    method: 'item/commandExecution/requestApproval', native: '[]', turnId: null, itemId: null });
   (hung as any).beat && clearInterval((hung as any).beat);
   // This test's own process stands in for a worker that still runs but stopped beating.
   writeFileSync(join(root, 'hung', 'alive.json'), JSON.stringify({ at: Date.now() - 60_000, pid: process.pid }));

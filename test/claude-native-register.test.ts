@@ -191,27 +191,47 @@ it('a failing waiter keeps the request held for the App: reported as reconnectin
   expect(h.logs.some(line => line.includes('reconnecting'))).toBe(true);
 });
 
-it('with no pane drawn, a fault that outlasts the grace hands the request back as a failure; the pane\'s choice survives Fleet faults', async () => {
-  const unplaced = holding(() => undefined, false);
-  expect(await unplaced.handlers['tool.check'](unplaced.$, ask('toolu_u'), unplaced.next('ask'))).toEqual({ decision: 'ask', reason: 'core' });
-  await tick();
-  expect(unplaced.reports.at(-1).permissions[0].handedBack).toBe('failure');
-  expect(unplaced.logs.some(line => line.includes("answer it in Claude's prompt"))).toBe(true);
-  // A placed pane: Fleet can neither wait nor record the person's choice; the choice is kept and applied here.
+it('no infrastructure fault hands the request back, even with no pane drawn and for long', async () => {
+  // Twenty failing waiter runs (the clock moves a minute per read), no pane: still held, then the App answers.
+  let runs = 0;
+  const h = holding(() => (++runs <= 20 ? undefined : { toolUseId: 'toolu_u', decision: 'deny', by: 'app' }), false);
+  expect(await h.handlers['tool.check'](h.$, ask('toolu_u'), h.next('ask'))).toEqual({ decision: 'deny', reason: 'Denied in Ours App' });
+  expect(h.reports.some(r => r.permissions.some((p: any) => p.handedBack))).toBe(false);
+  // The backoff is capped at 30 s per wait.
+  expect(h.calls.filter(argv => argv[0] === 'sleep').map(argv => argv[1]).slice(-2)).toEqual(['30', '30']);
+});
+
+it('one authority: a pane choice whose claim failed is retried, and an earlier durable App decision stands', async () => {
+  // Fleet's decide fails twice (unknown outcome), then reports that a decision already exists (exit 3); the waiter
+  // returns the decision file's winner: the App's deny. The pane's allow is never applied on its own.
+  let decides = 0;
+  let decided: object | undefined;
   const h = holding(() => undefined);
   h.$.process.run = (async (argv: string[], init: { stdin?: string } = {}) => {
     h.calls.push(argv);
     if (argv.includes('claude-bridge')) { h.reports.push(JSON.parse(init.stdin!)); return { exitCode: 0, stdout: '{}', stderr: '' }; }
-    if (argv.includes('claude-permission-wait') || argv.includes('claude-permission-decide')) return { exitCode: 1, stdout: '', stderr: 'down' };
-    if (argv[0] === 'sleep') { await tick(); return { exitCode: 0, stdout: '', stderr: '' }; }
+    if (argv.includes('claude-permission-decide')) {
+      if (++decides <= 2) return { exitCode: 1, stdout: '', stderr: 'timeout' };
+      decided = { toolUseId: 'toolu_7', decision: 'deny', by: 'app' };
+      return { exitCode: 3, stdout: '', stderr: '' };
+    }
+    if (argv.includes('claude-permission-wait')) {
+      await tick();
+      return { exitCode: 0, stdout: JSON.stringify(decided ?? { toolUseId: 'toolu_7', decision: 'native', by: 'timeout' }) + '\n', stderr: '' };
+    }
     return { exitCode: 0, stdout: '', stderr: '' };
   }) as any;
   const result = h.handlers['tool.check'](h.$, ask('toolu_7'), h.next('ask'));
   await tick();
   const elements = { Box: (p: any) => p, Text: (p: any) => p, Button: (p: any) => p };
   const tree = h.handlers['ui.render']({ ...h.$, ui: { ...h.$.ui, resolve: () => elements } }, { component: 'Pane', requestId: 'ours-approval-toolu_7' }, () => 'other');
+  await tree.children.find((c: any) => c.key === 'allow').onPress();
+  // A second press cannot replace the pending choice.
   await tree.children.find((c: any) => c.key === 'deny').onPress();
-  expect(await result).toEqual({ decision: 'deny', reason: 'Denied in the Ours approval pane' });
+  expect(await result).toEqual({ decision: 'deny', reason: 'Denied in Ours App' });
+  expect(h.calls.filter(argv => argv.includes('claude-permission-decide')).map(argv => argv.at(-1))).toEqual(['allow', 'allow', 'allow']);
+  // While a choice was pending, the waiter ran in short slices so the claim was retried promptly.
+  expect(h.calls.some(argv => argv.includes('claude-permission-wait') && argv.at(-1) === '1000')).toBe(true);
 });
 
 it('holds only ordinary asks to the person; rule, hook, setting, subagent and host asks keep Claude\'s own prompt', async () => {

@@ -19,8 +19,10 @@ import { validateCodexSocket } from './native-codex-wake.js';
  *   also sent, the request leaves as answered with the winner unknown: never as the App's verdict applied.
  * - A lost connection is an infrastructure fault, not an answer: unanswered requests stay held (reconnecting) while
  *   the worker reconnects. A request Codex delivers again on the new connection (same thread, turn, item and
- *   approval id) keeps its identity and its App card. One not delivered again soon after reconnecting, and every
- *   request still held when the worker ends, leaves without a verdict; Codex keeps waiting for the terminal.
+ *   approval id) keeps its identity and its App card. A reconnecting request leaves only when Codex shows it is no
+ *   longer pending: its item or turn completed, or the thread is not waiting on any approval (the resumed thread's
+ *   status, or `thread/status/changed`). Requests still held when the worker ends leave without a verdict; Codex keeps
+ *   waiting for the terminal.
  *
  * Fleet never answers a server request it did not mirror (dynamic tools, input requests, elicitations, auth) and
  * never answers without a decision.
@@ -37,7 +39,7 @@ type RequestId = string | number;
  */
 export type CodexApprovalAsk = { toolUseId: string; tool: string; title: string; at: number; answerable?: true;
   sent?: 'allow' | 'deny'; reconnecting?: true; requestId: RequestId; method: ApprovalMethod; native: string;
-  permissions?: Record<string, unknown> };
+  turnId: string | null; itemId: string | null; permissions?: Record<string, unknown> };
 /**
  * unconfirmed: the App's decision was sent, but the connection ended before Codex settled the request.
  * unattributed: Codex settled it after the App's decision was sent; whose answer it applied is unknown.
@@ -48,8 +50,6 @@ export type CodexApprovalOutcome = { toolUseId: string; outcome: 'approved' | 'd
 const FRESH_MS = 15_000;
 /** At most this many requests are held for the App at once; further ones stay with the terminal only. */
 const MAX_HELD = 50;
-/** After a reconnect, a held request Codex has not delivered again within this long is no longer waiting for the App. */
-const REDELIVERY_MS = 10_000;
 
 const askPath = (directory: string, toolUseId: string) =>
   join(directory, 'ask-' + createHash('sha256').update(toolUseId).digest('hex') + '.json');
@@ -134,9 +134,12 @@ export class CodexApprovalHolder {
       else if (!ask.reconnecting) this.put({ ...ask, reconnecting: true });
     }
   }
-  /** Requests the new connection did not deliver again: no longer waiting for the App (no verdict claimed). */
-  expireReconnecting() {
-    for (const ask of [...this.held.values()]) if (ask.reconnecting) this.settle(ask.toolUseId, { toolUseId: ask.toolUseId, outcome: 'ended' });
+  /**
+   * Codex says these reconnecting requests are no longer pending (their item or turn completed, or the thread waits on
+   * no approval at all): they leave without a verdict. Nothing else ends a reconnecting request but the worker's end.
+   */
+  ended(match: (ask: CodexApprovalAsk) => boolean) {
+    for (const ask of [...this.held.values()]) if (ask.reconnecting && match(ask)) this.settle(ask.toolUseId, { toolUseId: ask.toolUseId, outcome: 'ended' });
   }
   /** The worker stops: nothing is held for the App any more; Codex keeps waiting for the terminal. */
   end() {
@@ -145,6 +148,12 @@ export class CodexApprovalHolder {
       this.settle(ask.toolUseId, { toolUseId: ask.toolUseId, outcome: 'ended', ...(ask.sent ? { unconfirmed: true as const } : {}) });
     rmSync(join(this.directory, 'alive.json'), { force: true });
   }
+}
+
+/** Codex's thread status says an approval is pending (`active` with the `waitingOnApproval` flag). */
+function waitingOnApproval(status: unknown): boolean {
+  const value = status as { type?: unknown; activeFlags?: unknown } | null;
+  return !!value && value.type === 'active' && Array.isArray(value.activeFlags) && value.activeFlags.includes('waitingOnApproval');
 }
 
 function title(method: ApprovalMethod, params: Record<string, unknown>): string {
@@ -207,7 +216,6 @@ export async function observeCodexApprovals(socketPath: string, threadId: string
     socket.send(JSON.stringify({ id, method, params }));
   });
   let poll: NodeJS.Timeout | undefined;
-  let expiry: NodeJS.Timeout | undefined;
   try {
     await Promise.race([new Promise<void>((resolve, reject) => { socket.once('open', resolve); socket.once('error', reject); }), closed]);
     if (signal.aborted || socket.readyState !== WebSocket.OPEN) return;
@@ -216,6 +224,21 @@ export async function observeCodexApprovals(socketPath: string, threadId: string
       try { message = JSON.parse(String(raw)); } catch { return; }
       if (message.method === undefined && typeof message.id === 'number') { replies.get(message.id)?.(message); replies.delete(message.id); return; }
       const params = message.params ?? {};
+      // Proof from Codex that held requests from a lost connection are no longer pending.
+      if (message.method === 'item/completed' && params.threadId === threadId) {
+        const itemId = (params.item as { id?: unknown } | undefined)?.id;
+        if (typeof itemId === 'string') holder.ended(ask => ask.itemId === itemId);
+        return;
+      }
+      if (message.method === 'turn/completed' && params.threadId === threadId) {
+        const turnId = (params.turn as { id?: unknown } | undefined)?.id;
+        if (typeof turnId === 'string') holder.ended(ask => ask.turnId === turnId);
+        return;
+      }
+      if (message.method === 'thread/status/changed' && params.threadId === threadId) {
+        if (!waitingOnApproval(params.status)) holder.ended(() => true);
+        return;
+      }
       if (message.method === 'serverRequest/resolved' && params.threadId === threadId) {
         // Codex settled the request. The notification names neither who answered nor how, so it proves nothing about
         // a decision the App sent: the terminal may have answered first. No verdict is claimed either way.
@@ -239,6 +262,7 @@ export async function observeCodexApprovals(socketPath: string, threadId: string
         params.itemId ?? null, params.approvalId ?? null, message.id])).digest('hex').slice(0, 32);
       if (holder.held.has(toolUseId) || holder.held.size >= MAX_HELD) return;
       holder.put({ toolUseId, requestId: message.id, method, native, title: title(method, params), at: Date.now(), answerable: true,
+        turnId: typeof params.turnId === 'string' ? params.turnId : null, itemId: typeof params.itemId === 'string' ? params.itemId : null,
         tool: method === 'item/commandExecution/requestApproval' ? 'Shell' : method === 'item/fileChange/requestApproval' ? 'Apply patch' : 'Permissions',
         ...(method === 'item/permissions/requestApproval' && params.permissions && typeof params.permissions === 'object'
           ? { permissions: params.permissions as Record<string, unknown> } : {}) });
@@ -246,9 +270,10 @@ export async function observeCodexApprovals(socketPath: string, threadId: string
     await call('initialize', { clientInfo: { name: 'ours_fleet_approvals', version: '0.1.0' }, capabilities: { experimentalApi: true } });
     socket.send(JSON.stringify({ method: 'initialized', params: {} }));
     // Rejoin the running thread to hear its requests; nothing about the thread is overridden.
-    await call('thread/resume', { threadId, excludeTurns: true });
-    // Requests held from a lost connection that Codex does not deliver again here are no longer waiting for the App.
-    expiry = setTimeout(() => holder.expireReconnecting(), REDELIVERY_MS);
+    const resumed = await call('thread/resume', { threadId, excludeTurns: true }) as { thread?: { status?: unknown } } | undefined;
+    // A rejoined thread that is not waiting on any approval has no pending request: held ones from a lost connection
+    // ended meanwhile. Otherwise they stay held until Codex delivers them again or shows that they ended.
+    if (resumed?.thread?.status !== undefined && !waitingOnApproval(resumed.thread.status)) holder.ended(() => true);
     await new Promise<void>(resolve => {
       void closed.then(resolve);
       poll = setInterval(() => {
@@ -272,7 +297,6 @@ export async function observeCodexApprovals(socketPath: string, threadId: string
     socket.removeAllListeners();
     socket.on('error', () => {});
     if (poll) clearInterval(poll);
-    if (expiry) clearTimeout(expiry);
     // Held requests wait for the next connection (or the worker's end).
     holder.disconnected();
     // Closing this connection ends only its own subscription; the terminal stays subscribed.

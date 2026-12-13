@@ -21,7 +21,7 @@ export interface NativeTranscript {status:'idle'|'busy'|'waiting'|'unavailable';
  /** Asks Claude puts to the person in its own terminal (exact tool_use_id), and how earlier ones left; read-only. */
  /** answerable: held for one App decision now; decided: answered (by the App or the terminal pane) and not yet settled. */
  /** reconnecting: held, but the native side's link to Fleet is being retried; handedBack: the native prompt took over and why. */
- permissions?:{asks:Array<{toolUseId:string;tool:string;title:string;at:number;answerable?:true;decided?:'app'|'terminal';reconnecting?:true;handedBack?:'person'|'ended'|'failure'}>;
+ permissions?:{asks:Array<{toolUseId:string;tool:string;title:string;at:number;answerable?:true;decided?:'app'|'terminal';reconnecting?:true;handedBack?:'person'|'ended'}>;
   /**
    * unconfirmed: the App's decision was sent but the native client never confirmed applying it. unattributed: the
    * native client settled the request after the App's decision was sent, without saying whose answer it applied.
@@ -57,7 +57,6 @@ const terminalText=(harness:'claude'|'codex')=>{const name=harness==='codex'?'Co
  approved:`approved in the ${name} terminal`,denied:`denied in the ${name} terminal`,
  handedBack:`you chose the ${name} terminal's own prompt; answer it there`,
  handedBackEnded:`this session stopped taking part in Ours, so the request went to the ${name} terminal's own prompt; nothing was allowed from Ours`,
- handedBackFailure:`Ours couldn't keep its connection to ${name} for this request, so it went to the ${name} terminal's own prompt; nothing was allowed from Ours`,
  unattributed:`${name} settled the request after the App's decision was sent; Ours can't confirm whose answer ${name} applied`,
  unconfirmed:`the App's decision was sent to ${name}, but ${name} did not confirm applying it before the connection ended`,
  ended:harness==='codex'?'the request was answered or ended in the Codex terminal (no verdict is claimed)'
@@ -166,14 +165,14 @@ export class NativeConversation implements RoleSessionControl {
     for(const ask of report.asks){
       const base=prefix+ask.toolUseId;
       const shown=this.observed.get(base);
-      // Held for the App before, and the native side reports that its own prompt took over (the person's choice, the
-      // session leaving Ours, or a hold the session could not keep). A failing link alone (reconnecting, or an ask
+      // Held for the App before, and the native side reports that its own prompt took over (the person's choice, or the
+      // session leaving Ours). A failing link alone (reconnecting, or an ask
       // that is momentarily not answerable) never closes the App's card: it stays actionable.
       if(shown?.options.length&&ask.handedBack&&!ask.decided&&!this.answered.has(base)){
         this.observed.delete(base);this.retired.add(base);
         this.append({sessionGeneration:this.generation,kind:'permission.resolved',permissionId:base,toolCallId:ask.toolUseId,
           payload:{decision:'cancelled',decisionSource:ask.handedBack==='person'?'manual':'automatic',
-            reason:ask.handedBack==='person'?text.handedBack:ask.handedBack==='ended'?text.handedBackEnded:text.handedBackFailure}});
+            reason:ask.handedBack==='person'?text.handedBack:text.handedBackEnded}});
         this.handedBack.add(base);
       }
       const permissionId=keyOf(ask);

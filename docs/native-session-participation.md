@@ -279,26 +279,27 @@ approval is waiting in Ours App.
 
 A connection failure is not an answer. If Fleet's waiter fails, the plugin keeps
 holding the request and reports it as reconnecting. It retries the waiter after
-1, 2, 5, 10 and then every 30 seconds. The App card keeps its **Allow** and
-**Deny**. An App answer given meanwhile is recorded and applied once a waiter
-runs again. If the plugin stops refreshing while its watcher process still runs,
-the card also stays open. An App answer is then refused as retryable: "Couldn't
-reach Claude for this approval… try again". When Fleet cannot record a choice
-made in the pane, the plugin keeps that choice itself and applies it.
+1, 2, 5, 10 and then every 30 seconds, for as long as the call lasts. The App
+card keeps its **Allow** and **Deny**. An App answer given meanwhile is claimed
+durably and applied once a waiter runs again. If the plugin stops refreshing
+while its watcher process still runs, the card also stays open. An App answer is
+then refused as retryable: "Couldn't reach Claude for this approval… try again".
+
+There is one decision authority: Fleet's decision file for that exact request,
+where the first answer wins. A choice in the pane whose recording failed or timed
+out stays pending and is claimed again; it is never applied on its own. If
+another decision was recorded first, such as an App deny, that one stands.
 
 The request goes back to Claude's own prompt, unchanged, only in these cases:
 
 - the person chooses **Use Claude's prompt** or closes the pane;
 - the call is interrupted;
 - Fleet reports that the session no longer takes part in Ours (withdrawn, or
-  Claude exiting);
-- the plugin cannot keep the hold running at all. Either it cannot start the
-  backoff process five times in a row, or no pane is shown (so the person has
-  no other way to answer) and the fault lasts two minutes.
+  Claude exiting).
 
-When that happens, the answerable card is closed in the ledger with the reason.
-It is the person's choice in the first case, and an automatic reason naming
-the session's end or the connection failure in the others. A separate read-only
+No infrastructure fault hands it back. When it does go back, the answerable card
+is closed in the ledger with the reason: the person's choice in the first case,
+and an automatic reason naming the session's end otherwise. A separate read-only
 card then says to answer in the terminal. Once the watcher process is gone too,
 Claude has exited and the cards end without a verdict. Nothing is ever allowed
 without an explicit decision. Fleet never sends keystrokes or edits Claude
@@ -339,10 +340,12 @@ card with **Allow** (once) and **Deny**.
   requests stay held and their cards stay open while the worker reconnects. An
   App answer meanwhile is refused as retryable. If Codex delivers the same
   request again on the new connection (the same thread, turn, item and approval
-  ID), it keeps its card and becomes answerable again. A request that is not
-  delivered again within 10 seconds of reconnecting ends without a verdict.
-  It is not yet qualified whether Codex re-delivers pending approvals to a
-  rejoining connection.
+  ID), it keeps its card and becomes answerable again. A held request leaves only
+  when Codex shows that it is no longer pending: its item or turn completed, or
+  the thread is waiting on no approval (the rejoined thread's status, or
+  `thread/status/changed`). No timer ends it. It is not yet qualified whether
+  Codex re-delivers pending approvals to a rejoining connection. If it does not,
+  the card stays open but can't be answered until the request ends.
 - **Worker stops.** When the worker stops, its held requests stay with the
   terminal, and their cards end without a verdict. A worker that stops beating
   but whose process still runs leaves its cards open (stale) rather than ending
