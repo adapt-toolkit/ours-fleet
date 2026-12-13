@@ -424,7 +424,7 @@ describe('native participant Fleet MCP', () => {
     expect(await resolve({ kind: 'session', id: me.name })).toEqual(expected);
 
     // Rebound to another identity while the registry row stays: retryable refusal, never the recorded or another CID.
-    bound.set(CLAUDE_1, { ...original, address: COORDINATOR });
+    bound.set(CLAUDE_1, { ...original, address: 'another-agent@' + '8'.repeat(64) });
     await expect(resolve({ kind: 'session', id: me.name })).rejects.toMatchObject({ code: 'capability_unavailable' });
     bound.delete(CLAUDE_1);
     await expect(resolve({ kind: 'session', id: me.name })).rejects.toMatchObject({ code: 'capability_unavailable' });
