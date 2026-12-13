@@ -259,14 +259,29 @@ it('an ordinary terminal ask the plugin holds is answerable once from the App, d
   page=await c.conversationPage({limit:1000});
   const card=(id:string)=>findStatus(permissionStatusId(cid,generation,`claude-${id}`));
   expect(card('toolu_H1')).toMatchObject({state:'closed',permission:{resolution:{decision:'allowed',decision_source:'manual',option_id:'allow_once',reason:'allowed once in Ours App'}}});
-  // A held ask handed back to Claude's own prompt (no decision): its answerable card is closed durably, with the reason,
-  // and a separate read-only card takes over; neither can be answered from the App any more.
+  // Infrastructure faults never close an answerable card: a reconnecting waiter, an ask momentarily reported without
+  // answerable, and a stale report (plugin not refreshing) all leave it pending with its Allow/Deny.
   snapshot.permissions.asks=[{toolUseId:'toolu_H2',tool:'Write',title:'Claude wants to use Write: /w/b',at:3,answerable:true}];
   await c.conversationPage({limit:1000});
+  snapshot.permissions.asks=[{toolUseId:'toolu_H2',tool:'Write',title:'Claude wants to use Write: /w/b',at:3,answerable:true,reconnecting:true}];
+  await c.conversationPage({limit:1000});
   snapshot.permissions.asks=[{toolUseId:'toolu_H2',tool:'Write',title:'Claude wants to use Write: /w/b',at:3}];
+  await c.conversationPage({limit:1000});
+  snapshot.permissions={asks:[],outcomes:snapshot.permissions.outcomes,stale:true};
   page=await c.conversationPage({limit:1000});
-  expect(card('toolu_H2')).toMatchObject({state:'closed',permission:{resolution:{decision:'cancelled',decision_source:'automatic',
-   reason:"returned to the Claude terminal's own prompt without an App decision; answer it there"}}});
+  expect(card('toolu_H2')).toMatchObject({state:'open'});
+  expect(page.snapshot.pendingPermissions).toEqual([expect.objectContaining({permissionId:'claude-toolu_H2',options:expect.arrayContaining([expect.objectContaining({optionId:'allow_once'})])})]);
+  // The App can retry while it is unreachable: the refusal is retryable and the card stays answerable.
+  refuse=true;
+  await expect(c.respondPermissionV2({commandId:'x',permissionId:'claude-toolu_H2',optionId:'allow_once',sessionGeneration:generation})).rejects.toBeDefined();
+  refuse=false;
+  expect(c.hasPendingAsk('claude-toolu_H2')).toBe(true);
+  // The person chose Claude's own prompt: the answerable card is closed durably as their choice, and a separate
+  // read-only card takes over; neither can be answered from the App any more.
+  snapshot.permissions={asks:[{toolUseId:'toolu_H2',tool:'Write',title:'Claude wants to use Write: /w/b',at:3,handedBack:'person'}],outcomes:snapshot.permissions.outcomes,answers:true};
+  page=await c.conversationPage({limit:1000});
+  expect(card('toolu_H2')).toMatchObject({state:'closed',permission:{resolution:{decision:'cancelled',decision_source:'manual',
+   reason:"you chose the Claude terminal's own prompt; answer it there"}}});
   expect(page.snapshot.pendingPermissions).toEqual([{permissionId:'claude-toolu_H2.terminal',toolCallId:'toolu_H2',options:[],
    title:'Claude wants to use Write: /w/b (approve or deny it in the Claude terminal; the App cannot answer it)'}]);
   for(const permissionId of ['claude-toolu_H2','claude-toolu_H2.terminal'])

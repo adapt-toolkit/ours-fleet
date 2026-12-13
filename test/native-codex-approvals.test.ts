@@ -1,16 +1,17 @@
 /**
  * Ordinary native Codex approvals held for one App decision by Fleet's worker connection: a fake Codex App Server on a
  * private Unix socket raises approval requests on the rejoined thread; the App's decision is sent back once; a
- * terminal resolution retires the request without a claimed verdict; nothing else is ever answered.
+ * resolution retires the request without a claimed verdict (even after the App's decision was sent); a lost
+ * connection keeps requests held for the App; nothing else is ever answered.
  */
 import { afterEach, beforeEach, expect, it } from 'vitest';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:http';
 import { once } from 'node:events';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { WebSocketServer, type WebSocket } from 'ws';
-import { codexApprovalResponse, decideCodexApproval, observeCodexApprovals, readCodexApprovals } from '../src/native-codex-approvals.js';
+import { CodexApprovalHolder, codexApprovalResponse, decideCodexApproval, observeCodexApprovals, readCodexApprovals } from '../src/native-codex-approvals.js';
 
 let root: string, socket: string, directory: string;
 let server: ReturnType<typeof createServer>, websocket: WebSocketServer;
@@ -47,10 +48,15 @@ const until = async (check: () => boolean, ms = 3000) => {
   while (!check()) { if (Date.now() > end) throw new Error('timed out'); await new Promise(resolve => setTimeout(resolve, 20)); }
 };
 const raise = (id: number | string, method: string, params: object) => client!.send(JSON.stringify({ id, method, params }));
+/** One worker: a holder for its life, one connection, ended with the worker. */
+const worker = (thread: string, dir: string, signal: AbortSignal) => {
+  const holder = new CodexApprovalHolder(dir);
+  return observeCodexApprovals(socket, thread, holder, signal).finally(() => holder.end());
+};
 
 it('rejoins the thread without overrides, holds its approval requests and answers the first App decision once', async () => {
   const controller = new AbortController();
-  const running = observeCodexApprovals(socket, 'thread-1', directory, controller.signal);
+  const running = worker('thread-1', directory, controller.signal);
   await until(() => calls.some(call => call.method === 'thread/resume'));
   expect(calls.find(call => call.method === 'thread/resume')!.params).toEqual({ threadId: 'thread-1', excludeTurns: true });
   await until(() => readCodexApprovals(directory).answers);
@@ -73,10 +79,11 @@ it('rejoins the thread without overrides, holds its approval requests and answer
   expect(readCodexApprovals(directory).asks[0].answerable).toBeUndefined();
   expect(decideCodexApproval(directory, held.toolUseId, 'allow')).toBe('not_held');
   expect(readCodexApprovals(directory).outcomes).toEqual([]);
-  // Codex confirms: only now is the App's decision recorded as applied; its decision file is gone.
+  // Codex settles it. The notification names no actor or verdict (the terminal may have answered first), so the App's
+  // verdict is never claimed as applied: answered, winner unknown. Its decision file is gone.
   client!.send(JSON.stringify({ method: 'serverRequest/resolved', params: { threadId: 'thread-1', requestId: 7 } }));
   await until(() => readCodexApprovals(directory).asks.length === 0);
-  expect(readCodexApprovals(directory).outcomes).toEqual([{ toolUseId: held.toolUseId, outcome: 'denied', decidedBy: 'app' }]);
+  expect(readCodexApprovals(directory).outcomes).toEqual([{ toolUseId: held.toolUseId, outcome: 'ended', unattributed: true }]);
   // Two callbacks of one item (approvalId) are two requests; neither can reuse the earlier decision.
   raise(11, 'item/commandExecution/requestApproval', { threadId: 'thread-1', turnId: 't', itemId: 'call_1', approvalId: 'a-1', command: 'git push' });
   raise(12, 'item/commandExecution/requestApproval', { threadId: 'thread-1', turnId: 't', itemId: 'call_1', approvalId: 'a-2', command: 'git push --tags' });
@@ -95,7 +102,7 @@ it('rejoins the thread without overrides, holds its approval requests and answer
 
 it('a request answered in the terminal first leaves without a verdict; an ended worker leaves its requests to the terminal', async () => {
   const controller = new AbortController();
-  const running = observeCodexApprovals(socket, 'thread-1', directory, controller.signal);
+  const running = worker('thread-1', directory, controller.signal);
   await until(() => readCodexApprovals(directory).answers);
   raise('r-1', 'item/fileChange/requestApproval', { threadId: 'thread-1', itemId: 'patch_1', reason: 'edit README' });
   raise('r-2', 'item/permissions/requestApproval', { threadId: 'thread-1', itemId: 'perm_1', permissions: { network: { enabled: true } } });
@@ -113,9 +120,62 @@ it('a request answered in the terminal first leaves without a verdict; an ended 
   expect(decideCodexApproval(directory, open, 'allow')).toBe('not_held');
 });
 
+it('a lost connection keeps requests held for the App; one Codex delivers again keeps its identity, the rest leave', async () => {
+  const controller = new AbortController();
+  const holder = new CodexApprovalHolder(directory);
+  let running = observeCodexApprovals(socket, 'thread-1', holder, controller.signal);
+  await until(() => readCodexApprovals(directory).answers && !!client);
+  raise(31, 'item/commandExecution/requestApproval', { threadId: 'thread-1', turnId: 't', itemId: 'call_a', command: 'make' });
+  raise(32, 'item/commandExecution/requestApproval', { threadId: 'thread-1', turnId: 't', itemId: 'call_b', command: 'make install' });
+  await until(() => readCodexApprovals(directory).asks.length === 2);
+  const [a, b] = readCodexApprovals(directory).asks;
+  const first = client!;
+  first.terminate();
+  await running;
+  // The connection is gone, not the requests: both stay held and answerable, reconnecting; the App is told to retry.
+  expect(readCodexApprovals(directory).asks.map(row => [row.toolUseId, row.answerable, row.reconnecting])).toEqual([[a.toolUseId, true, true], [b.toolUseId, true, true]]);
+  expect(readCodexApprovals(directory).outcomes).toEqual([]);
+  expect(decideCodexApproval(directory, a.toolUseId, 'allow')).toBe('reconnecting');
+  // Reconnect: Codex delivers call_a again under a new RPC id. It keeps its identity and is answerable again.
+  running = observeCodexApprovals(socket, 'thread-1', holder, controller.signal);
+  await until(() => !!client && client !== first && calls.filter(call => call.method === 'thread/resume').length === 2);
+  raise(41, 'item/commandExecution/requestApproval', { threadId: 'thread-1', turnId: 't', itemId: 'call_a', command: 'make' });
+  await until(() => readCodexApprovals(directory).asks.find(row => row.toolUseId === a.toolUseId)?.reconnecting === undefined);
+  expect(decideCodexApproval(directory, a.toolUseId, 'allow')).toBe('decided');
+  await until(() => responses.length === 1);
+  expect(responses).toEqual([{ id: 41, result: { decision: 'accept' } }]);
+  // call_b was not delivered again: after the redelivery window it leaves without a verdict.
+  await until(() => !readCodexApprovals(directory).asks.some(row => row.toolUseId === b.toolUseId), 15_000);
+  expect(readCodexApprovals(directory).outcomes).toEqual([{ toolUseId: b.toolUseId, outcome: 'ended' }]);
+  controller.abort();
+  await running;
+  holder.end();
+  expect(readCodexApprovals(directory).outcomes.at(-1)).toEqual({ toolUseId: a.toolUseId, outcome: 'ended', unconfirmed: true });
+}, 20_000);
+
+it('a worker that stops beating is stale: its requests are unknown, not gone, and the App is told to retry', () => {
+  const holder = new CodexApprovalHolder(directory);
+  holder.put({ toolUseId: 'cx' + 'a'.repeat(32), tool: 'Shell', title: 'Codex wants to run: ls', at: 1, answerable: true, requestId: 1,
+    method: 'item/commandExecution/requestApproval', native: '[]' });
+  holder.end();
+  // A clean end removes everything; simulate a hung worker instead: an old heartbeat with the ask still on disk.
+  const hung = new CodexApprovalHolder(join(root, 'hung'));
+  hung.put({ toolUseId: 'cx' + 'b'.repeat(32), tool: 'Shell', title: 'Codex wants to run: ls', at: 1, answerable: true, requestId: 1,
+    method: 'item/commandExecution/requestApproval', native: '[]' });
+  (hung as any).beat && clearInterval((hung as any).beat);
+  // This test's own process stands in for a worker that still runs but stopped beating.
+  writeFileSync(join(root, 'hung', 'alive.json'), JSON.stringify({ at: Date.now() - 60_000, pid: process.pid }));
+  expect(readCodexApprovals(join(root, 'hung'))).toMatchObject({ answers: false, stale: true, asks: [{ toolUseId: 'cx' + 'b'.repeat(32) }] });
+  expect(decideCodexApproval(join(root, 'hung'), 'cx' + 'b'.repeat(32), 'allow')).toBe('unreachable');
+  expect(readCodexApprovals(directory)).toMatchObject({ answers: false, stale: false, asks: [] });
+  // A worker killed without its cleanup (its process is gone) holds nothing: not stale, no asks.
+  writeFileSync(join(root, 'hung', 'alive.json'), JSON.stringify({ at: Date.now() - 60_000, pid: 2 ** 22 + 12345 }));
+  expect(readCodexApprovals(join(root, 'hung'))).toMatchObject({ answers: false, stale: false, asks: [] });
+});
+
 it('a decision sent but never confirmed is recorded as unconfirmed, and an abort during setup ends cleanly', async () => {
   const controller = new AbortController();
-  const running = observeCodexApprovals(socket, 'thread-1', directory, controller.signal);
+  const running = worker('thread-1', directory, controller.signal);
   await until(() => readCodexApprovals(directory).answers);
   raise(21, 'item/fileChange/requestApproval', { threadId: 'thread-1', turnId: 't', itemId: 'patch_9' });
   await until(() => readCodexApprovals(directory).asks.length === 1);
@@ -126,7 +186,7 @@ it('a decision sent but never confirmed is recorded as unconfirmed, and an abort
   expect(readCodexApprovals(directory).outcomes.at(-1)).toMatchObject({ outcome: 'ended', unconfirmed: true });
   // Aborted before setup finishes: returns promptly, holds nothing, leaves no heartbeat.
   const early = new AbortController();
-  const starting = observeCodexApprovals(socket, 'thread-2', join(root, 'other', 'codex-approvals'), early.signal);
+  const starting = worker('thread-2', join(root, 'other', 'codex-approvals'), early.signal);
   early.abort();
   await starting;
   expect(readCodexApprovals(join(root, 'other', 'codex-approvals')).answers).toBe(false);

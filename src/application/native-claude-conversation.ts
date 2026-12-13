@@ -12,8 +12,14 @@ import {nativeClaudeProfileDirectory, NATIVE_CLAUDE_UUID} from '../harness/nativ
 import type {FeedReplyOrigin} from '../session/conversation-types.js';
 import {FleetError} from './errors.js';
 
-/** answerable: the plugin is holding this exact request open for one App decision (an ordinary ask to the person). */
-export type NativePermissionAskView={toolUseId:string;tool:string;title:string;at:number;answerable?:true;decided?:'app'|'terminal'};
+/**
+ * answerable: the plugin is holding this exact request open for one App decision (an ordinary ask to the person).
+ * reconnecting: still held, but the plugin's waiter is failing and being retried (an App decision is recorded and
+ * applied once it runs again). handedBack: Claude's own prompt took over: the person chose it (`person`), the session
+ * stopped taking part (`ended`), or the session could not keep it held at all (`failure`).
+ */
+export type NativePermissionAskView={toolUseId:string;tool:string;title:string;at:number;answerable?:true;decided?:'app'|'terminal';
+ reconnecting?:true;handedBack?:'person'|'ended'|'failure'};
 /** How a request left: run (approved), refused by an explicit decision (denied), or ended without one; decidedBy names who decided. */
 export type NativePermissionOutcome={toolUseId:string;outcome:'approved'|'denied'|'ended';decidedBy?:'app'|'terminal'};
 /** One decision for one held request: allow or deny, or `native` (hand it back to Claude's own prompt). */
@@ -52,7 +58,9 @@ export function validPermissionReport(state:Pick<ClaudePulse,'observesPermission
  return state.observesPermissions===true&&Array.isArray(state.permissions)&&state.permissions.length<=100&&Array.isArray(state.permissionOutcomes)&&state.permissionOutcomes.length<=500
   &&state.permissions.every(a=>a&&TOOL_USE_ID.test(a.toolUseId)&&typeof a.tool==='string'&&a.tool.length<=200&&typeof a.title==='string'&&a.title.length<=300&&Number.isFinite(a.at)
    &&(a.answerable===undefined||(a.answerable===true&&state.answersPermissions===true))
-   &&(a.decided===undefined||a.decided==='app'||a.decided==='terminal'))
+   &&(a.decided===undefined||a.decided==='app'||a.decided==='terminal')
+   &&(a.reconnecting===undefined||a.reconnecting===true)
+   &&(a.handedBack===undefined||a.handedBack==='person'||a.handedBack==='ended'||a.handedBack==='failure'))
   &&state.permissionOutcomes.every(o=>o&&TOOL_USE_ID.test(o.toolUseId)&&(o.outcome==='approved'||o.outcome==='denied'||o.outcome==='ended')
    &&(o.decidedBy===undefined||o.decidedBy==='app'||o.decidedBy==='terminal'));
 }
@@ -103,6 +111,15 @@ export class NativeClaudeConversation implements NativeConversationTransport{
   * up to the lock's stale age).
   */
  constructor(private directory:string,private nativeId:string,private guard:()=>void,private projects=join(process.env.CLAUDE_CONFIG_DIR??join(homedir(),'.claude'),'projects'),private handoff?:(claim:()=>void)=>Promise<boolean>,private lockDeadline?:number,private feedReplyPath?:string){}
+ /**
+  * The plugin's watcher process is still running (it exits with its Claude process). A report that stopped
+  * refreshing while it runs is stale (asks unknown); once it is gone, Claude is gone and so are its asks.
+  */
+ private watcherRunning(){
+  let pid=0;try{pid=Number((JSON.parse(readFileSync(join(this.directory,'alive.json'),'utf8')) as {pid?:number}).pid)||0;}catch{}
+  if(!pid)return false;
+  try{process.kill(pid,0);return true;}catch(error){return (error as NodeJS.ErrnoException).code==='EPERM';}
+ }
  private fresh(state:ClaudePulse){
   let alive=0;try{alive=Number((JSON.parse(readFileSync(join(this.directory,'alive.json'),'utf8')) as {at?:number}).at)||0;}catch{}
   return Date.now()-Math.max(state.at,alive)<=15000;
@@ -168,9 +185,11 @@ export class NativeClaudeConversation implements NativeConversationTransport{
   const queued=this.commands().filter(c=>!state.finished.some(f=>f.clientId===c.clientId)&&!Object.values(state.correlations).includes(c.clientId)).map(c=>c.clientId);
   return {messages,queued,finished:state.finished,status:bridged?state.status:'unavailable',
    feedReplies:!!this.feedReplyPath&&bridged&&this.fresh(state)&&state.feedReplySupport===true&&validFeedReplyReport(state),
-   // A report from a plugin that stopped refreshing names no live ask: they all leave, without a verdict.
-   ...(bridged&&state.observesPermissions&&validPermissionReport(state)?{permissions:{asks:this.fresh(state)?state.permissions??[]:[],outcomes:state.permissionOutcomes??[],
-    ...(this.fresh(state)&&state.answersPermissions?{answers:true as const}:{})}}:{})};
+   // A report that stopped refreshing while the plugin's watcher still runs is stale: its asks are unknown now, not
+   // gone, and stay as they were. Once the watcher is gone too, Claude has exited: its asks leave, without a verdict.
+   ...(bridged&&state.observesPermissions&&validPermissionReport(state)?(()=>{const fresh=this.fresh(state),stale=!fresh&&this.watcherRunning();
+    return {permissions:{asks:fresh||stale?state.permissions??[]:[],outcomes:state.permissionOutcomes??[],
+     ...(stale?{stale:true as const}:{}),...(fresh&&state.answersPermissions?{answers:true as const}:{})}};})():{})};
  }
  private commands(){if(!existsSync(this.directory))return [];return readdirSync(this.directory).filter(n=>/^input-[a-f0-9]+\.json$/.test(n)).map(n=>JSON.parse(readFileSync(join(this.directory,n),'utf8')) as Queued).sort((a,b)=>a.sequence-b.sequence);}
  async submit(text:string,clientId:string,feedReply?:FeedReplyInput){const state=this.snapshot();
@@ -181,12 +200,16 @@ export class NativeClaudeConversation implements NativeConversationTransport{
   if(Date.now()-Math.max(state.at,alive)>15000)throw new FleetError('capability_unavailable','The ours-fleet-native plugin is not running in this Claude session. Restart or resume the session in the terminal to send it input from the App.');this.guard();await withFileLock(join(this.directory,'input.lock'),()=>{this.guard();const sequence=Math.max(0,...this.commands().map(row=>row.sequence))+1;atomicPrivateWrite(join(this.directory,'input-'+createHash('sha256').update(clientId).digest('hex')+'.json'),{text,clientId,sequence,...(feedReply?{feedReply}:{})});});}
  /**
   * Record the App's one decision for an exact request the plugin is holding open. The first decision is the only one
-  * (the person may have answered in the terminal's Ours pane already): a second, a request no longer held for the App,
-  * or a plugin that stopped refreshing is refused with nothing written. The plugin's waiter applies it.
+  * (the person may have answered in the terminal's Ours pane already): a second, or a request no longer held for the
+  * App, is refused with nothing written; a plugin that stopped refreshing is refused as retryable. The plugin's waiter
+  * applies it, also after it reconnects.
   */
  async decide(toolUseId:string,decision:'allow'|'deny'){
   if(!TOOL_USE_ID.test(toolUseId)||(decision!=='allow'&&decision!=='deny'))throw new FleetError('invalid_request','Invalid permission decision');
   const state=this.snapshot();
+  // The plugin stopped refreshing: the request may well still be held, so this is a retry, not the request's end.
+  if(!this.fresh(state)&&this.watcherRunning())
+   throw new FleetError('capability_unavailable','Couldn\'t reach Claude for this approval. It is still waiting in the session; try again in a moment, or answer it in the Claude terminal.');
   if(!this.fresh(state)||state.answersPermissions!==true||!validPermissionReport(state)
     ||!state.permissions?.some(a=>a.toolUseId===toolUseId&&a.answerable))
    throw new FleetError('stale_state','This request is no longer waiting for an App decision; answer it in the Claude terminal if it is still open there.');

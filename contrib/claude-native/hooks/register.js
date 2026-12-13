@@ -20,17 +20,24 @@ const correlations = {};
 const finished = [];
 // Tool approvals Claude puts to the person in this session, by exact tool_use_id. An ordinary ask is held open for one
 // decision: from the App (delivered by Fleet for this exact id) or from the person in this terminal's Ours pane, whichever
-// comes first. Choosing Claude's own prompt, a timeout or an interruption hands it back to Claude unchanged; nothing is
+// comes first. Choosing Claude's own prompt or an interruption hands it back to Claude unchanged (a failing waiter does not); nothing is
 // ever allowed without a decision. Other asks (rules, hooks, subagents) stay read-only in the App.
 const asks = {};
 const permissionOutcomes = [];
 // Held asks: tool_use_id -> { pane, title, decide(choice) }.
 const held = new Map();
 // Each Fleet waiter runs at most this long (a $.process.run is capped at ten minutes); the plugin re-arms it, so a
-// held request stays answerable until someone decides. Only the person's choice, an interruption or a waiter that
-// keeps failing hands it back to Claude's own prompt.
+// held request stays answerable until someone decides. A waiter that fails is an infrastructure fault, not a choice:
+// the request stays held for the App (shown as reconnecting) and the waiter is retried with a backoff. Only the
+// person's explicit choice of Claude's prompt, or an interruption, hands it back to Claude.
 const WAIT_SLICE_MS = 9 * 60_000;
-const WAITER_FAILURES = 3;
+const RETRY_MS = [1_000, 2_000, 5_000, 10_000, 30_000];
+// The backoff itself runs as a child process (the hook budget stands still only while a $ call other than
+// clock.sleep is in flight). If even that cannot run this many times in a row, nothing can hold the request.
+const SPAWN_FAILURES = 5;
+// With no Ours pane drawn the person has no way to answer here, so a fault that outlasts this hands the request back
+// to Claude's prompt (reported as a failure hand-back, never as the person's choice) instead of stranding it.
+const UNPLACED_GRACE_MS = 2 * 60_000;
 
 // Run Fleet with the absolute Node and entry its participation hook was installed with. The session's PATH may
 // resolve another `node` (an older system one) that Fleet refuses, which made every bridge call exit 1.
@@ -166,17 +173,26 @@ function settleAsk($, id, outcome, decidedBy) {
 const decidedBy = new Map();
 
 // Hold one exact request open until the first decision. Fleet's waiter returns the decision written first: the App's,
-// or the person's in this terminal's Ours pane. Allow and deny are returned to Claude as that decision; `native`
-// (the person chose Claude's prompt, closed the pane, the wait ended, or the call was interrupted) returns Claude's own
-// verdict unchanged, so Claude asks in its own prompt. The wait runs inside $.process.run, so the hook's budget stands
-// still meanwhile. The pane and the App presentation are both retired before returning.
+// or the person's in this terminal's Ours pane. Allow and deny are returned to Claude as that decision. `native` is the
+// person choosing Claude's own prompt (the pane's button, or closing the pane): Claude's verdict is returned unchanged,
+// so Claude asks in its own prompt, and the ask is marked handed back. The wait runs inside $.process.run, so the
+// hook's budget stands still meanwhile. The pane and the App presentation are both retired before returning.
+//
+// A failing waiter never ends the hold: the ask is reported as reconnecting (the App keeps its Allow/Deny; an App
+// decision is recorded durably and applied once a waiter runs again) and the waiter is retried with a backoff. If
+// Fleet cannot even record the pane's choice, the choice is kept here and applied on the next turn of the loop.
 async function hold($, e, id, verdict, next) {
   const session = await $.session.id();
   const launch = await fleet($);
   const pane = 'ours-approval-' + createHashlessId(id);
-  const decide = choice => $.process.run([...launch, 'participation', 'claude-permission-decide', session, id, choice], { timeoutMs: 10_000 })
-    .catch(() => undefined);
-  held.set(id, { pane, title: asks[id]?.title ?? `Claude wants to use ${e.tool}`, decide });
+  const item = { pane, title: asks[id]?.title ?? `Claude wants to use ${e.tool}`, local: undefined };
+  item.decide = async choice => {
+    const result = await $.process.run([...launch, 'participation', 'claude-permission-decide', session, id, choice], { timeoutMs: 10_000 })
+      .catch(() => undefined);
+    // Exit 3: a decision already exists (it stands). Anything else that is not success: Fleet could not record it.
+    if (!result || (result.exitCode !== 0 && result.exitCode !== 3)) item.local ??= choice;
+  };
+  held.set(id, item);
   const aborted = () => {
     void $.process.run([...launch, 'participation', 'claude-permission-decide', session, id, 'native', '--ended'], { timeoutMs: 4_000 }).catch(() => undefined);
   };
@@ -185,32 +201,57 @@ async function hold($, e, id, verdict, next) {
   try { placed = !!(await $.ui.open({ id: pane, title: 'Ours approval', focus: true, closeOnEscape: true }))?.isPlaced; }
   catch { placed = false; }
   void pulse($);
+  const reconnecting = on => {
+    if (!asks[id] || !!asks[id].reconnecting === on) return;
+    if (on) asks[id].reconnecting = true; else delete asks[id].reconnecting;
+    void pulse($);
+  };
   let outcome = { decision: 'native', by: 'ended' };
+  let failure = false;
   try {
     if (!placed) $.ui.log('Ours: this approval is waiting for your answer in Ours App.');
-    for (let failures = 0; !next.signal?.aborted;) {
+    for (let failures = 0, spawnFailures = 0, since = 0; !next.signal?.aborted;) {
+      if (item.local) { outcome = { toolUseId: id, decision: item.local, by: 'terminal' }; break; }
       let row;
       try {
         const result = await $.process.run([...launch, 'participation', 'claude-permission-wait', session, id, '--timeout-ms', String(WAIT_SLICE_MS)],
           { timeoutMs: WAIT_SLICE_MS + 15_000 });
         if (result.exitCode === 0) row = JSON.parse(result.stdout.trim().split('\n').at(-1) || '{}');
       } catch { row = undefined; }
-      // A slice that ended without a decision is re-armed; nothing was decided.
-      if (row?.toolUseId === id && row.decision === 'native' && row.by === 'timeout') continue;
+      if (item.local) { outcome = { toolUseId: id, decision: item.local, by: 'terminal' }; break; }
+      if (row?.toolUseId === id && row.decision === 'native' && row.by === 'timeout') { failures = 0; since = 0; reconnecting(false); continue; }
+      // `ended` from the waiter is Fleet's answer that this session no longer takes part (withdrawn, or Claude is
+      // exiting): there is no App to answer, so Claude's own prompt takes over.
       if (row?.toolUseId === id && ['allow', 'deny', 'native'].includes(row.decision)) { outcome = row; break; }
-      if (++failures >= WAITER_FAILURES) {
-        $.ui.log('Ours: the approval could not stay open for Ours App; answer it in Claude\'s prompt.');
-        break;
-      }
+      // A waiter that failed outright is retried; nothing was decided.
+      const now = await $.clock.now();
+      since ||= now;
+      if (!placed && now - since >= UNPLACED_GRACE_MS) { failure = true; break; }
+      if (failures === 0) $.ui.log(placed
+        ? 'Ours: lost the connection to Ours App for this approval; reconnecting. You can still answer it in the Ours pane.'
+        : 'Ours: lost the connection to Ours App for this approval; reconnecting.');
+      reconnecting(true);
+      const wait = RETRY_MS[Math.min(failures++, RETRY_MS.length - 1)];
+      try {
+        const slept = await $.process.run(['sleep', String(wait / 1000)], { timeoutMs: wait + 5_000 });
+        spawnFailures = slept.exitCode === 0 ? 0 : spawnFailures + 1;
+      } catch { spawnFailures++; }
+      if (spawnFailures >= SPAWN_FAILURES) { failure = true; break; }
     }
   } finally {
     next.signal?.removeEventListener?.('abort', aborted);
     held.delete(id);
     try { await $.ui.close({ id: pane }); } catch { /* already closed or no surface */ }
   }
-  if (asks[id] && (outcome.decision === 'allow' || outcome.decision === 'deny')) asks[id].decided = outcome.by === 'app' ? 'app' : 'terminal';
-  if (asks[id]) delete asks[id].answerable;
+  if (asks[id]) {
+    if (outcome.decision === 'allow' || outcome.decision === 'deny') asks[id].decided = outcome.by === 'app' ? 'app' : 'terminal';
+    // Claude's prompt takes over: by the person's choice, or because this session cannot run the hold at all.
+    else if (!next.signal?.aborted) asks[id].handedBack = failure ? 'failure' : outcome.by === 'ended' ? 'ended' : 'person';
+    delete asks[id].answerable;
+    delete asks[id].reconnecting;
+  }
   void pulse($);
+  if (failure) $.ui.log('Ours: this session cannot keep the approval open for Ours App; answer it in Claude\'s prompt.');
   if (next.signal?.aborted) return verdict;
   if (outcome.decision === 'allow' || outcome.decision === 'deny') {
     const by = outcome.by === 'app' ? 'app' : 'terminal';

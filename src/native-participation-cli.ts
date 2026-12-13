@@ -5,7 +5,7 @@ import { atomicPrivateWrite } from './agent-ours/state.js';
 import { join, resolve } from 'node:path';
 import { homedir } from 'node:os';
 import { setTimeout as sleep } from 'node:timers/promises';
-import { observeCodexApprovals } from './native-codex-approvals.js';
+import { CodexApprovalHolder, observeCodexApprovals } from './native-codex-approvals.js';
 import { Command, InvalidArgumentError } from 'commander';
 import { inspectCodexThread, listLoadedCodexThreads, validateCodexSocket, verifyCodexBinding, wakeCodexThread } from './native-codex-wake.js';
 import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js';
@@ -171,10 +171,14 @@ async function watch(store: NativeParticipation, host: NativeHarness, session: s
     const approvals = new AbortController();
     const approvalDirectory = host === 'codex' ? store.conversationDirectory('codex', session) : undefined;
     const approving = host === 'codex' && socket && approvalDirectory ? (async () => {
-      while (!approvals.signal.aborted && !signal?.aborted) {
-        await observeCodexApprovals(socket, session, join(approvalDirectory, 'codex-approvals'), approvals.signal, line => console.error(line));
-        if (!approvals.signal.aborted) await sleep(2000);
-      }
+      // One holder for the worker's life: requests survive a lost connection and are ended once, when the worker stops.
+      const holder = new CodexApprovalHolder(join(approvalDirectory, 'codex-approvals'));
+      try {
+        while (!approvals.signal.aborted && !signal?.aborted) {
+          await observeCodexApprovals(socket, session, holder, approvals.signal, line => console.error(line));
+          if (!approvals.signal.aborted) await sleep(2000);
+        }
+      } finally { holder.end(); }
     })() : undefined;
     signal?.addEventListener('abort', () => approvals.abort(), { once: true });
     let unreachable = 0;
@@ -333,7 +337,8 @@ export function registerNativeParticipationCommands(program: Command): void {
     .option('--ended','the request was interrupted, not decided')
     .action(async(session:string,id:string,decision:'allow'|'deny'|'native',{ended}:{ended?:boolean})=>{
       const bridge=await heldBridge(session);
-      if(!bridge){process.exitCode=3;return;}
+      // 4: Fleet cannot record it (the plugin keeps the choice itself); 3: a decision already exists and stands.
+      if(!bridge){process.exitCode=4;return;}
       if(!claimClaudeDecision(bridge.joined.directory,{toolUseId:id,decision,by:ended?'ended':'terminal'}))process.exitCode=3;
     });
   // The plugin's one long-lived child per Claude session: it says "input" when the App queues a prompt and

@@ -107,7 +107,10 @@ function holding(decision: (argv: string[]) => object | undefined, placed = true
       return { exitCode: 0, stdout: '', stderr: '' };
     } },
     ui: { log: (line: string) => { logs.push(line); }, open: async ({ id }: { id: string }) => { panes.push(id); return { isPlaced: placed }; }, close: async ({ id }: { id: string }) => { closed.push(id); } },
+    // Each read of the clock moves it a minute on, so a fault's duration is visible without real waiting.
+    clock: { now: async () => (now += 60_000) },
   };
+  let now = 0;
   const next = (decision: string, extra: Record<string, unknown> = {}, signal = new AbortController().signal) =>
     Object.assign(async () => ({ decision, reason: 'core', ...extra }), { signal, budget: { remainingMs: 10_000 } });
   return { handlers, $, calls, reports, panes, closed, next, logs };
@@ -154,24 +157,61 @@ it('an undecided slice re-arms the wait; the request stays answerable until some
   expect(h.logs).toContain('Ours: this approval is waiting for your answer in Ours App.');
 });
 
-it('choosing Claude\'s prompt, an interruption or a waiter that keeps failing returns Claude\'s own verdict, never an allow', async () => {
+it('choosing Claude\'s prompt or an interruption returns Claude\'s own verdict, never an allow, and says why', async () => {
   const chosen = holding(() => ({ toolUseId: 'toolu_c', decision: 'native', by: 'terminal' }));
   expect(await chosen.handlers['tool.check'](chosen.$, ask('toolu_c'), chosen.next('ask'))).toEqual({ decision: 'ask', reason: 'core' });
-  // The ask stays shown, read-only and undecided, until Claude's own prompt settles it.
+  // The ask stays shown, undecided and no longer answerable, marked as the person's choice of Claude's prompt.
   await tick();
-  expect(chosen.reports.at(-1).permissions).toEqual([expect.objectContaining({ toolUseId: 'toolu_c' })]);
+  expect(chosen.reports.at(-1).permissions).toEqual([expect.objectContaining({ toolUseId: 'toolu_c', handedBack: 'person' })]);
   expect(chosen.reports.at(-1).permissions[0].answerable).toBeUndefined();
   expect(chosen.reports.at(-1).permissions[0].decided).toBeUndefined();
-  // A waiter that prints nothing usable is a failure; after three, the request goes back to Claude, visibly.
-  const broken = holding(() => ({ toolUseId: 'other', decision: 'allow', by: 'app' }));
-  expect(await broken.handlers['tool.check'](broken.$, ask('toolu_4'), broken.next('ask'))).toEqual({ decision: 'ask', reason: 'core' });
-  expect(broken.calls.filter(argv => argv.includes('claude-permission-wait'))).toHaveLength(3);
-  expect(broken.logs.some(line => line.includes("answer it in Claude's prompt"))).toBe(true);
+  // Fleet says the session no longer takes part: Claude's prompt takes over, marked as ended (not the person's choice).
+  const left = holding(() => ({ toolUseId: 'toolu_l', decision: 'native', by: 'ended' }));
+  expect(await left.handlers['tool.check'](left.$, ask('toolu_l'), left.next('ask'))).toEqual({ decision: 'ask', reason: 'core' });
+  await tick();
+  expect(left.reports.at(-1).permissions[0].handedBack).toBe('ended');
   // Interrupted: the plugin hands the request back (written as ended), and returns Claude's verdict.
   const controller = new AbortController();
   const interrupted = holding(() => { controller.abort(); return { toolUseId: 'toolu_5', decision: 'allow', by: 'app' }; });
   expect(await interrupted.handlers['tool.check'](interrupted.$, ask('toolu_5'), interrupted.next('ask', {}, controller.signal))).toEqual({ decision: 'ask', reason: 'core' });
   expect(interrupted.calls.some(argv => argv.includes('claude-permission-decide') && argv.includes('native') && argv.includes('--ended'))).toBe(true);
+});
+
+it('a failing waiter keeps the request held for the App: reported as reconnecting, retried with a backoff, then applied', async () => {
+  // Four waiter runs print nothing usable (a fault, not a choice); the fifth returns the App's allow.
+  let runs = 0;
+  const h = holding(() => (++runs < 5 ? { toolUseId: 'other', decision: 'allow', by: 'app' } : { toolUseId: 'toolu_4', decision: 'allow', by: 'app' }));
+  expect(await h.handlers['tool.check'](h.$, ask('toolu_4'), h.next('ask'))).toEqual({ decision: 'allow', reason: 'Allowed once in Ours App' });
+  expect(h.calls.filter(argv => argv.includes('claude-permission-wait'))).toHaveLength(5);
+  // The backoff runs as child processes (the hook budget stands still), growing 1s, 2s, 5s, 10s.
+  expect(h.calls.filter(argv => argv[0] === 'sleep').map(argv => argv[1])).toEqual(['1', '2', '5', '10']);
+  // Meanwhile it stayed answerable and was reported reconnecting; it was never handed back.
+  expect(h.reports.some(r => r.permissions.some((p: any) => p.toolUseId === 'toolu_4' && p.answerable === true && p.reconnecting === true))).toBe(true);
+  expect(h.reports.some(r => r.permissions.some((p: any) => p.handedBack))).toBe(false);
+  expect(h.logs.some(line => line.includes('reconnecting'))).toBe(true);
+});
+
+it('with no pane drawn, a fault that outlasts the grace hands the request back as a failure; the pane\'s choice survives Fleet faults', async () => {
+  const unplaced = holding(() => undefined, false);
+  expect(await unplaced.handlers['tool.check'](unplaced.$, ask('toolu_u'), unplaced.next('ask'))).toEqual({ decision: 'ask', reason: 'core' });
+  await tick();
+  expect(unplaced.reports.at(-1).permissions[0].handedBack).toBe('failure');
+  expect(unplaced.logs.some(line => line.includes("answer it in Claude's prompt"))).toBe(true);
+  // A placed pane: Fleet can neither wait nor record the person's choice; the choice is kept and applied here.
+  const h = holding(() => undefined);
+  h.$.process.run = (async (argv: string[], init: { stdin?: string } = {}) => {
+    h.calls.push(argv);
+    if (argv.includes('claude-bridge')) { h.reports.push(JSON.parse(init.stdin!)); return { exitCode: 0, stdout: '{}', stderr: '' }; }
+    if (argv.includes('claude-permission-wait') || argv.includes('claude-permission-decide')) return { exitCode: 1, stdout: '', stderr: 'down' };
+    if (argv[0] === 'sleep') { await tick(); return { exitCode: 0, stdout: '', stderr: '' }; }
+    return { exitCode: 0, stdout: '', stderr: '' };
+  }) as any;
+  const result = h.handlers['tool.check'](h.$, ask('toolu_7'), h.next('ask'));
+  await tick();
+  const elements = { Box: (p: any) => p, Text: (p: any) => p, Button: (p: any) => p };
+  const tree = h.handlers['ui.render']({ ...h.$, ui: { ...h.$.ui, resolve: () => elements } }, { component: 'Pane', requestId: 'ours-approval-toolu_7' }, () => 'other');
+  await tree.children.find((c: any) => c.key === 'deny').onPress();
+  expect(await result).toEqual({ decision: 'deny', reason: 'Denied in the Ours approval pane' });
 });
 
 it('holds only ordinary asks to the person; rule, hook, setting, subagent and host asks keep Claude\'s own prompt', async () => {
