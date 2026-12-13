@@ -2,7 +2,9 @@ import { existsSync, mkdirSync, readFileSync, rmSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { dirname, join } from 'node:path';
 import type { FastifyInstance } from 'fastify';
+import { readPrivateFile } from '@ours.network/sdk/connector';
 import { atomicPrivateWrite } from '../agent-ours/state.js';
+import { readClientProfile } from '../client-profile.js';
 import { FleetError } from '../application/errors.js';
 import { stateRoot } from '../paths.js';
 import type { WebAuth } from './auth.js';
@@ -22,7 +24,7 @@ export interface ResolvedTelegramTarget extends TelegramTarget { peerCid: string
 export interface TelegramRoutes {
   /** The Ours identity a target delivers to on this host; throws FleetError when it has none (never guessed). */
   resolveTarget(target: TelegramTarget): Promise<ResolvedTelegramTarget>;
-  /** Connector control API base URL; defaults to the connector's configured loopback port. */
+  /** Connector control API base URL (tests, explicit setups); otherwise resolved per call by connectorEndpoint(). */
   connectorUrl?: string;
   /**
    * Tell a running Assistant, as an authenticated Owner prompt from the App, that the primary channel changed. Resolves
@@ -50,8 +52,19 @@ export function ownerChannelInstructions(channel: OwnerTelegramChannel): string[
   ];
 }
 
-export function defaultConnectorUrl(env: NodeJS.ProcessEnv = process.env): string {
-  if (env.OURS_TG_CONTROL_URL) return env.OURS_TG_CONTROL_URL.replace(/\/$/, '');
+/**
+ * Where this host reaches the Telegram connector's control API, and how.
+ *  - `local`: an explicit OURS_TG_CONTROL_URL/OURS_TG_CONTROL_PORT, or a connector installed on this host
+ *    (`~/.ours-telegram/config.json`), on loopback without a credential.
+ *  - `gateway`: an installation behind the Ours server gateway (the host's gateway client profile). The connector has
+ *    no host port there; the gateway serves it at `<server>/tg-connector/` only with this host's Ours API credential.
+ *  - otherwise the connector's default loopback port.
+ */
+export interface ConnectorEndpoint { base: string; via: 'local' | 'gateway'; credential?: () => string }
+type GatewayProfile = { serverUrl: string; credentialPath: string };
+const gatewayProfile = (env: NodeJS.ProcessEnv): GatewayProfile | undefined => { try { return readClientProfile(env); } catch { return undefined; } };
+export function connectorEndpoint(env: NodeJS.ProcessEnv = process.env, profile: (env: NodeJS.ProcessEnv) => GatewayProfile | undefined = gatewayProfile): ConnectorEndpoint {
+  if (env.OURS_TG_CONTROL_URL) return { base: env.OURS_TG_CONTROL_URL.replace(/\/$/, ''), via: 'local' };
   let port = Number(env.OURS_TG_CONTROL_PORT) || 0;
   if (!port) {
     try {
@@ -59,7 +72,14 @@ export function defaultConnectorUrl(env: NodeJS.ProcessEnv = process.env): strin
       if (existsSync(file)) port = Number((JSON.parse(readFileSync(file, 'utf8')) as { controlPort?: unknown }).controlPort) || 0;
     } catch { port = 0; }
   }
-  return `http://127.0.0.1:${port || 3051}`;
+  if (port) return { base: `http://127.0.0.1:${port}`, via: 'local' };
+  const selected = profile(env);
+  if (selected) return {
+    base: selected.serverUrl.replace(/\/$/, '') + '/tg-connector', via: 'gateway',
+    // Read when used: the installer may rotate it. Never logged or put in an error.
+    credential: () => readPrivateFile(selected.credentialPath, 4096).toString('utf8').trim(),
+  };
+  return { base: 'http://127.0.0.1:3051', via: 'local' };
 }
 
 const target = (value: unknown): TelegramTarget => {
@@ -72,7 +92,7 @@ const CODE = /^[A-Za-z0-9]{16}$/;
 const NAME = /^[A-Za-z0-9_.-]{1,64}$/;
 
 export function registerTelegramRoutes(app: FastifyInstance, auth: WebAuth, deps: TelegramRoutes): void {
-  const base = deps.connectorUrl ?? defaultConnectorUrl();
+  const endpoint = (): ConnectorEndpoint => deps.connectorUrl ? { base: deps.connectorUrl, via: 'local' } : connectorEndpoint();
   /** The change reaches a running Assistant now; a failure never undoes the Owner's choice (the briefing carries it). */
   const tell = async (request: import('fastify').FastifyRequest, text: string) => {
     try { return await deps.notifyAssistant?.(text, request) ?? false; } catch { return false; }
@@ -81,17 +101,38 @@ export function registerTelegramRoutes(app: FastifyInstance, auth: WebAuth, deps
     + 'Send proactive information only in Ours from now on. Telegram chats connected to you stay ordinary conversations.';
   /** One call to the connector; its JSON body, or a FleetError naming what went wrong (never echoing a token). */
   const connector = async (method: string, path: string, body?: unknown): Promise<Record<string, any>> => {
+    const { base, via, credential } = endpoint();
+    const where = via === 'gateway' ? 'through the Ours server gateway' : 'on this host';
+    let token: string | undefined;
+    if (credential) {
+      try { token = credential(); } catch {
+        throw new FleetError('capability_unavailable', 'This host\'s Ours credential for the server gateway is unreadable, so Telegram cannot be reached. Re-run the installer to repair it.');
+      }
+    }
     let response: Response;
     try {
       response = await fetch(base + path, {
-        method, headers: body === undefined ? {} : { 'content-type': 'application/json' },
+        method,
+        headers: { ...(body === undefined ? {} : { 'content-type': 'application/json' }), ...(token ? { 'x-ours-api-token': token } : {}) },
         body: body === undefined ? undefined : JSON.stringify(body), signal: AbortSignal.timeout(15_000),
       });
     } catch {
-      throw new FleetError('capability_unavailable', 'The Telegram connector is not running on this host.');
+      throw new FleetError('capability_unavailable', via === 'gateway'
+        ? 'The Ours server gateway is not answering, so the Telegram connector cannot be reached.'
+        : 'The Telegram connector is not running on this host.');
     }
-    const value = await response.json().catch(() => ({})) as Record<string, any>;
+    const parsed = await response.json().then(v => v as Record<string, any>, () => undefined);
+    const value = parsed ?? {};
     if (response.ok) return value;
+    // The connector always answers with its own JSON error. Anything else came from the gateway in front of it.
+    const fromConnector = !!parsed && typeof parsed === 'object' && 'error' in parsed;
+    if (!fromConnector && via === 'gateway') {
+      if (response.status === 401 || response.status === 403)
+        throw new FleetError('capability_unavailable', 'The Ours server gateway refused this host\'s Ours credential for Telegram. Re-run the installer to repair it.');
+      if (response.status === 404)
+        throw new FleetError('capability_unavailable', 'Telegram is not enabled on this Ours server.');
+      throw new FleetError('capability_unavailable', `The Telegram connector is not answering ${where} (HTTP ${response.status}).`);
+    }
     const error = String(value.error ?? `HTTP ${response.status}`);
     if (response.status === 404) throw new FleetError('role_not_found', error);
     // FleetError.details is read-only (a getter over its options): pass the connector's scalar fields when constructing.
