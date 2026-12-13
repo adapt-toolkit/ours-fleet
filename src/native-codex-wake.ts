@@ -4,7 +4,7 @@ import { dirname, isAbsolute, join, normalize } from 'node:path';
 import WebSocket from 'ws';
 import { nativeParticipationRoot, wakePrompt } from './native-participation.js';
 import { atomicPrivateWrite } from './agent-ours/state.js';
-import { markCodexArchived } from './session-hidden.js';
+import { clearCodexArchived, markCodexArchived } from './session-hidden.js';
 
 export function validateCodexSocket(path: string): void {
   if (!isAbsolute(path) || normalize(path) !== path || path.includes(':')) {
@@ -290,8 +290,10 @@ export async function finishCodexThread(path: string, threadId: string): Promise
     const loaded = await request('thread/read', { threadId, includeTurns: true }) as { thread: { turns?: Array<{ id?: string; status: string }> } };
     const running = [...(loaded.thread.turns ?? [])].reverse().find(turn => turn.status === 'inProgress' && typeof turn.id === 'string');
     if (running) await request('turn/interrupt', { threadId, turnId: running.id }).catch(() => undefined); // it may have just ended
+    // Persist recovery intent before the first remote effect, including a web-process crash between the calls.
+    markCodexArchived(threadId, 'Finish is reopening this retained session.');
     await request('thread/archive', { threadId });
-    try { await request('thread/unarchive', { threadId }); }
+    try { await request('thread/unarchive', { threadId }); clearCodexArchived(threadId); }
     catch (error) {
       const reason = `archived; unarchive failed: ${(error as Error)?.message ?? error}`;
       // Kept startable from Ours: the inactive list still shows it, and Start unarchives it first.

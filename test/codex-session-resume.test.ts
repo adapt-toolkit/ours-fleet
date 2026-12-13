@@ -8,12 +8,14 @@ import { join } from 'node:path';
 import { WebSocketServer } from 'ws';
 import { CodexSessionResume } from '../src/application/codex-session-resume.js';
 import type { NativeParticipation } from '../src/native-participation.js';
+import { codexArchived } from '../src/session-hidden.js';
 
 const THREAD = 'thread-0001-saved';
 let root: string, socket: string;
 let server: ReturnType<typeof createServer>, websocket: WebSocketServer;
 let loaded: Set<string>, rows: Array<{ harness: 'codex'; nativeId: string; name: string }>, calls: string[];
 let joinsOnLoad: boolean, archiveKeepsLoaded: boolean, unarchiveFails: boolean;
+let archiveWasRecoverable: boolean;
 let turns: Array<{ id: string; status: string }>; let order: string[];
 
 beforeEach(async () => {
@@ -21,7 +23,7 @@ beforeEach(async () => {
   vi.stubEnv('OURS_FLEET_HOME', root);
   socket = root + '/app.sock';
   loaded = new Set(['running-thread']); rows = []; calls = []; joinsOnLoad = true; archiveKeepsLoaded = false; unarchiveFails = false;
-  turns = []; order = [];
+  turns = []; order = []; archiveWasRecoverable = false;
   server = createServer();
   websocket = new WebSocketServer({ server });
   websocket.on('connection', ws => ws.on('message', raw => {
@@ -47,7 +49,8 @@ beforeEach(async () => {
       case 'thread/unsubscribe': result = { status: 'unsubscribed' }; break;
       case 'thread/read': result = { thread: { id: params.threadId, turns, ...(params.threadId === 'thread-0002-archived' ? { name: 'Left archived', cwd: '/w/a', updatedAt: 15, ephemeral: false } : {}) } }; break;
       case 'turn/interrupt': order.push(`interrupt:${params.turnId}`); turns = turns.map(t => t.id === params.turnId ? { ...t, status: 'interrupted' } : t); break;
-      case 'thread/archive': order.push('archive'); if (!archiveKeepsLoaded) loaded.delete(params.threadId); break;
+      case 'thread/archive':
+        archiveWasRecoverable = codexArchived(params.threadId); order.push('archive'); if (!archiveKeepsLoaded) loaded.delete(params.threadId); break;
       case 'thread/unarchive':
         order.push(`unarchive${params.threadId === 'thread-0002-archived' ? ':archived' : ''}`);
         if (unarchiveFails) { ws.send(JSON.stringify({ id, error: { message: 'unarchive refused' } })); return; }
@@ -133,6 +136,8 @@ it('finishing a terminal thread ends exactly the running turn first, then unload
   turns = [{ id: 'turn-old', status: 'completed' }, { id: 'turn-now', status: 'inProgress' }];
   expect(await finishCodexThread(socket, 'terminal-thread-1')).toEqual({ state: 'succeeded' });
   expect(order).toEqual(['interrupt:turn-now', 'archive', 'unarchive']);
+  expect(archiveWasRecoverable).toBe(true); // crash recovery is durable before the remote archive
+  expect(codexArchived('terminal-thread-1')).toBe(false); // confirmed unarchive consumes it
   expect(loaded.has('terminal-thread-1')).toBe(false);
 });
 

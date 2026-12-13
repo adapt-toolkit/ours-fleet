@@ -1253,6 +1253,21 @@ export async function buildWebServer(
     return services.removal.previewWeb(request.params.id);
   });
 
+  // A distinct reversible endpoint: an older host must never interpret this action as destructive role deletion.
+  app.post<{ Params: { id: string } }>('/api/v1/sessions/roles/:id/remove', async request => {
+    const session = auth.authenticate(request, true);
+    if (!ROLE_NAME_RE.test(request.params.id)) throw new FleetError('invalid_request', 'invalid role name');
+    if (!services.sessionRemoval) throw new FleetError('capability_unavailable', 'reversible session removal is unavailable');
+    const requestedId = (request.body as { actionId?: unknown } | undefined)?.actionId;
+    const actionId = typeof requestedId === 'string' && /^[A-Za-z0-9_-]{8,200}$/.test(requestedId) ? requestedId : undefined;
+    const hidden = await services.sessionRemoval.removeRole(request.params.id, actionId);
+    if (!hidden) throw new FleetError('capability_unavailable', 'This role is not a removable session.');
+    publishFleetResourceCommit(stateRoot());
+    events.publish('role.removed', { role: request.params.id }, request.params.id);
+    await audit.record({ requestId: request.id, browser: session.id, roleId: request.params.id, action: 'session.remove', result: 'succeeded' });
+    return hidden;
+  });
+
   app.post<{ Params: { id: string } }>('/api/v1/roles/:id/remove', async request => {
     const session = auth.authenticate(request, true);
     if (!ROLE_NAME_RE.test(request.params.id)) throw new FleetError('invalid_request', 'invalid role name');

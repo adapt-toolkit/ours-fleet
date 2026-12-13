@@ -17,7 +17,7 @@ export interface SessionRemovalDeps {
   /** Stop a session started in Ours and wait for the confirmed result. */
   finishManaged(roleId: string, actionId: string): Promise<Outcome>;
   /** Detach from a mission (SessionMissionService.detach); absent when rooms are not configured. */
-  detach?(input: { requestId: string; roleId: string; taskId: string }): Promise<AssociationReceipt>;
+  detach?(input: { requestId: string; roleId: string; taskId: string }): Promise<Omit<AssociationReceipt, 'hash'>>;
   /** End a live native registration if one is left, keeping the session's identity and keys. */
   forgetNative?(harness: 'claude' | 'codex', nativeId: string): Promise<void>;
   /** A durable Ours session whose saved state is gone can no longer be restored. */

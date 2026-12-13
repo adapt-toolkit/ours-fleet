@@ -106,7 +106,7 @@ it('POST /roles/:id/actions and /interrupt reach a native session\'s own channel
 
 // LC #1120/#1130: Remove of a native session through the real route: Finish first, then hidden (never the destructive
 // configured-agent removal), listed under removed sessions, and restored as the same session.
-it('POST /roles/:id/remove finishes and hides a native session; GET /sessions/removed and restore bring it back',async()=>{
+it('POST /sessions/roles/:id/remove finishes and hides a native session; GET /sessions/removed and restore bring it back',async()=>{
  const {buildWebServer}=await import('../../src/web/server.js');
  const {FleetQueryService}=await import('../../src/application/fleet-query-service.js');
  const {FleetEventBus}=await import('../../src/web/events.js');
@@ -126,9 +126,9 @@ it('POST /roles/:id/remove finishes and hides a native session; GET /sessions/re
   audit:{record:async()=>{}},removal,sessionRemoval} as any,{origin:'http://127.0.0.1',host:'127.0.0.1'},{auth:auth as any});
  const headers={'x-test-auth':'ok'};
  try{
-  const denied=await web.app.inject({method:'POST',url:'/api/v1/roles/session-abc/remove',payload:{actionId:'remove-route-1'}});
+  const denied=await web.app.inject({method:'POST',url:'/api/v1/sessions/roles/session-abc/remove',payload:{actionId:'remove-route-1'}});
   expect(denied.statusCode).toBeGreaterThanOrEqual(400);expect(finishes).toEqual([]);
-  const removed=await web.app.inject({method:'POST',url:'/api/v1/roles/session-abc/remove',headers,payload:{actionId:'remove-route-1'}});
+  const removed=await web.app.inject({method:'POST',url:'/api/v1/sessions/roles/session-abc/remove',headers,payload:{actionId:'remove-route-1'}});
   expect(removed.statusCode).toBe(200);
   expect(removed.json()).toEqual({removed:true,key:nativeSessionKey('claude',nativeId),restorable:true});
   expect(finishes).toEqual(['session-abc:remove-route-1']);
@@ -140,6 +140,8 @@ it('POST /roles/:id/remove finishes and hides a native session; GET /sessions/re
   expect(restored.statusCode).toBe(200);expect(restored.json()).toMatchObject({restored:true,nativeId});
   expect((await query.list(true)).map(row=>row.role.id)).toEqual(['session-abc']);
   live=false;
+  const unknown=await web.app.inject({method:'POST',url:'/api/v1/sessions/roles/not-a-session/remove',headers,payload:{confirmed:true}});
+  expect(unknown.statusCode).toBe(422); // no fallback to destructive configured-agent removal
   const inactive=await web.app.inject({method:'POST',url:'/api/v1/native/codex/sessions/thread-0004-saved/remove',headers,payload:{name:'Saved work'}});
   expect(inactive.json()).toEqual({removed:true,key:nativeSessionKey('codex','thread-0004-saved'),restorable:true});
  }finally{await web.app.close();}
