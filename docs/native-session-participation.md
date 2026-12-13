@@ -73,7 +73,11 @@ activity in their status. Managed Fleet agents remain in their normal views.
 
 ### Codex
 
-Use stock Codex 0.172.0 with its standard local App Server. An eligible ordinary
+Use stock Codex with its standard local App Server. No Codex version has been
+qualified for this path yet: the approval path's only bounded run (N3, stock
+0.162.1) stopped at setup before any Codex thread existed, so neither 0.162.1
+nor any other version is claimed here. Note that 0.162.1 refuses
+`approval_policy = "untrusted"` ("no longer supported"). An eligible ordinary
 `codex` invocation discovers that socket automatically. There is no shell alias,
 wrapper, replacement Codex binary, or extra session-launch argument.
 
