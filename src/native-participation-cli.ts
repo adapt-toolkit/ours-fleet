@@ -352,8 +352,19 @@ export function registerNativeParticipationCommands(program: Command): void {
     const activation = await claudeNativeActivation();
     if (!activation) return;
     let joined=registry.claudeBridge(session);
-    // The SessionStart hook creates the session's identity; wait for that join while the grant stands.
-    while(!joined){if(!registry.authorization()||process.ppid!==parent||registry.managed(session))return;await sleep(2000);joined=registry.claudeBridge(session);}
+    // The SessionStart hook creates the session's identity; wait for that join while the grant stands. A session that
+    // was already running when Ours was installed never ran that hook, but installing the plugin loads it into the
+    // running session (S1 probe, Claude Code 2.1.341), and this child of that exact Claude process can then make the
+    // same join: the registry's locked, idempotent start under the same grant and live activation (a closed or
+    // differently-bound session is refused there). It is tried now and every 30 s until it holds. Mail wake for the
+    // session still starts with its next hook event (the Stop hook's watcher).
+    for(let attempt=0;!joined;attempt++){
+      if(!registry.authorization()||process.ppid!==parent||registry.managed(session))return;
+      if(attempt%15===0)await registry.start('claude',session,undefined,activation)
+        .catch(error=>console.error(`Ours couldn't join this session yet: ${(error as Error)?.message??error}`));
+      joined=registry.claudeBridge(session);
+      if(!joined)await sleep(2000);
+    }
     if (joined.activation !== activation) return;
     const directory=joined.directory;mkdirSync(directory,{recursive:true,mode:0o700});
     const unclaimed=()=>readdirSync(directory).filter(name=>/^input-[a-f0-9]+\.json$/.test(name)).some(name=>{
