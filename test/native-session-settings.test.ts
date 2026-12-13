@@ -9,6 +9,7 @@ import { join } from 'node:path';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { CodexApprovalHolder, codexSettingsFrom, readCodexSettings } from '../src/native-codex-approvals.js';
 import { NATIVE_SETTINGS_CONFIRM_MS, NativeConversation, type NativeTranscript } from '../src/application/native-conversation.js';
+import { NativeCodexConversation } from '../src/application/native-codex-conversation.js';
 
 let root: string, previous: string | undefined;
 beforeEach(() => { previous = process.env.OURS_FLEET_HOME; root = mkdtempSync(join(tmpdir(), 'native-settings-')); process.env.OURS_FLEET_HOME = root; });
@@ -147,4 +148,30 @@ it('sandbox and profile switch as one change: the active one offers the other on
     expect(snapshot.nativeSettings?.sandbox).toMatchObject({ value: 'readOnly', editable: true });
     expect(snapshot.nativeSettings?.sandbox?.switchTo).toBeUndefined();
   } finally { solo.close(); }
+});
+
+it('Codex lists both sandbox modes and allowed profiles whichever is active, only when the active one can be shown', () => {
+  const holder = new CodexApprovalHolder(join(root, 'approvals-switch'));
+  const conv = new NativeCodexConversation(join(root, 'no-socket'), 'thread', 'cid', 'name', () => {}, holder.directory);
+  const options = (profiles: Array<{ id: string; description?: string }>) =>
+    (conv as unknown as { settings(m: [], p: typeof profiles): { settings?: object; settingsOptions?: Record<string, Array<{ value: string }>> } })
+      .settings([], profiles);
+  const allowed = [{ id: 'team-safe', description: 'Safe defaults' }];
+  holder.settings({ sandbox: 'workspaceWrite' });
+  let read = options(allowed);
+  expect(read.settings).toEqual({ sandbox: 'workspaceWrite' });
+  expect(read.settingsOptions?.sandbox?.map(o => o.value)).toEqual(['readOnly', 'workspaceWrite', 'dangerFullAccess']);
+  expect(read.settingsOptions?.profile).toEqual([{ value: 'team-safe', label: 'Safe defaults' }]);
+  expect(options([]).settingsOptions?.profile).toBeUndefined();
+  holder.settings({ sandbox: 'workspaceWrite', profile: 'team-safe' });
+  read = options(allowed);
+  expect(read.settings).toEqual({ profile: 'team-safe' });
+  expect(read.settingsOptions?.sandbox?.map(o => o.value)).toEqual(['readOnly', 'workspaceWrite', 'dangerFullAccess']);
+  expect(read.settingsOptions?.profile?.map(o => o.value)).toEqual(['team-safe']);
+  // An active profile Codex does not list as allowed: shown read-only, nothing offered.
+  holder.settings({ profile: 'org-locked' });
+  read = options(allowed);
+  expect(read.settings).toEqual({ profile: 'org-locked' });
+  expect(read.settingsOptions?.sandbox).toBeUndefined();
+  expect(read.settingsOptions?.profile).toBeUndefined();
 });
