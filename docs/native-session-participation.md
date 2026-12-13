@@ -305,8 +305,10 @@ of its own and does not hold a call before Claude asks.
   once**, **Deny** and **Let Claude decide**. In auto mode such calls are never
   held. If the classifier then puts several identical prompts to the person,
   each card stays answerable through its own hook and closes with its turn.
-- **Mode switches** while a call is held hand it back to Claude through the same
-  decision file as **Let Claude decide**, and a decision already recorded stands.
+- **Mode switches** while a call is held (to auto, say) hand it back to Claude
+  through the same decision file as **Let Claude decide**, and a decision
+  already recorded stands. The App card then closes as returned by that mode,
+  with nothing allowed from Ours, and no read-only card follows.
 
 The request stays answerable until someone decides; there is no timeout. A
 connection failure is not an answer: the card is shown as reconnecting, and the
