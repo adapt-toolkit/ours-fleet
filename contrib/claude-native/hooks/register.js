@@ -26,10 +26,11 @@ const asks = {};
 const permissionOutcomes = [];
 // Held asks: tool_use_id -> { pane, title, decide(choice) }.
 const held = new Map();
-// Without a terminal pane, the App alone can answer; Claude's own prompt returns after this long.
-const APP_ONLY_WAIT_MS = 60_000;
-// With the pane, the person can answer here or in the App; Fleet's waiter caps any wait at nine minutes.
-const HELD_WAIT_MS = 9 * 60_000;
+// Each Fleet waiter runs at most this long (a $.process.run is capped at ten minutes); the plugin re-arms it, so a
+// held request stays answerable until someone decides. Only the person's choice, an interruption or a waiter that
+// keeps failing hands it back to Claude's own prompt.
+const WAIT_SLICE_MS = 9 * 60_000;
+const WAITER_FAILURES = 3;
 
 // Run Fleet with the absolute Node and entry its participation hook was installed with. The session's PATH may
 // resolve another `node` (an older system one) that Fleet refuses, which made every bridge call exit 1.
@@ -186,18 +187,28 @@ async function hold($, e, id, verdict, next) {
   void pulse($);
   let outcome = { decision: 'native', by: 'ended' };
   try {
-    const wait = placed ? HELD_WAIT_MS : APP_ONLY_WAIT_MS;
-    const result = await $.process.run([...launch, 'participation', 'claude-permission-wait', session, id, '--timeout-ms', String(wait)],
-      { timeoutMs: wait + 15_000 });
-    if (result.exitCode === 0) {
-      const row = JSON.parse(result.stdout.trim().split('\n').at(-1) || '{}');
-      if (row.toolUseId === id && ['allow', 'deny', 'native'].includes(row.decision)) outcome = row;
+    if (!placed) $.ui.log('Ours: this approval is waiting for your answer in Ours App.');
+    for (let failures = 0; !next.signal?.aborted;) {
+      let row;
+      try {
+        const result = await $.process.run([...launch, 'participation', 'claude-permission-wait', session, id, '--timeout-ms', String(WAIT_SLICE_MS)],
+          { timeoutMs: WAIT_SLICE_MS + 15_000 });
+        if (result.exitCode === 0) row = JSON.parse(result.stdout.trim().split('\n').at(-1) || '{}');
+      } catch { row = undefined; }
+      // A slice that ended without a decision is re-armed; nothing was decided.
+      if (row?.toolUseId === id && row.decision === 'native' && row.by === 'timeout') continue;
+      if (row?.toolUseId === id && ['allow', 'deny', 'native'].includes(row.decision)) { outcome = row; break; }
+      if (++failures >= WAITER_FAILURES) {
+        $.ui.log('Ours: the approval could not stay open for Ours App; answer it in Claude\'s prompt.');
+        break;
+      }
     }
-  } catch { /* no decision: Claude's own prompt */ } finally {
+  } finally {
     next.signal?.removeEventListener?.('abort', aborted);
     held.delete(id);
     try { await $.ui.close({ id: pane }); } catch { /* already closed or no surface */ }
   }
+  if (asks[id] && (outcome.decision === 'allow' || outcome.decision === 'deny')) asks[id].decided = outcome.by === 'app' ? 'app' : 'terminal';
   if (asks[id]) delete asks[id].answerable;
   void pulse($);
   if (next.signal?.aborted) return verdict;

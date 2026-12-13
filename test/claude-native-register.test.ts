@@ -93,6 +93,7 @@ it('reports the exact tool approvals Claude asks the person, without changing th
 
 /** A plugin context whose Fleet waiter answers `wait` with the given decision row; records every Fleet call. */
 function holding(decision: (argv: string[]) => object | undefined, placed = true) {
+  const logs: string[] = [];
   const handlers: Record<string, Function> = {};
   register((name: string, handler: Function) => { handlers[name] = handler; });
   const calls: string[][] = [], reports: any[] = [], panes: string[] = [], closed: string[] = [];
@@ -105,11 +106,11 @@ function holding(decision: (argv: string[]) => object | undefined, placed = true
       if (argv.includes('claude-permission-wait')) return { exitCode: 0, stdout: JSON.stringify(decision(argv) ?? {}) + '\n', stderr: '' };
       return { exitCode: 0, stdout: '', stderr: '' };
     } },
-    ui: { log: () => {}, open: async ({ id }: { id: string }) => { panes.push(id); return { isPlaced: placed }; }, close: async ({ id }: { id: string }) => { closed.push(id); } },
+    ui: { log: (line: string) => { logs.push(line); }, open: async ({ id }: { id: string }) => { panes.push(id); return { isPlaced: placed }; }, close: async ({ id }: { id: string }) => { closed.push(id); } },
   };
   const next = (decision: string, extra: Record<string, unknown> = {}, signal = new AbortController().signal) =>
     Object.assign(async () => ({ decision, reason: 'core', ...extra }), { signal, budget: { remainingMs: 10_000 } });
-  return { handlers, $, calls, reports, panes, closed, next };
+  return { handlers, $, calls, reports, panes, closed, next, logs };
 }
 const ask = (id: string, extra: Record<string, unknown> = {}) => ({ tool: 'Write', input: { file_path: '/w/' + id }, tool_use_id: id, approver: 'person', ...extra });
 const tick = () => new Promise(resolve => setTimeout(resolve, 20));
@@ -124,6 +125,10 @@ it('holds an ordinary ask for one decision: the App allows it once, and the outc
   expect(h.closed).toEqual(['ours-approval-toolu_1']);
   const wait = h.calls.find(argv => argv.includes('claude-permission-wait'))!;
   expect(wait.slice(-3)).toEqual(['toolu_1', '--timeout-ms', String(9 * 60_000)]);
+  // Decided, not yet run: reported as decided by the App, no longer answerable.
+  await tick();
+  expect(h.reports.at(-1).permissions).toEqual([expect.objectContaining({ toolUseId: 'toolu_1', decided: 'app' })]);
+  expect(h.reports.at(-1).permissions[0].answerable).toBeUndefined();
   expect(wait).toContain('session-1');
   await h.handlers['tool.run'](h.$, { tool: 'Write', tool_use_id: 'toolu_1' }, async () => 'ran');
   await tick();
@@ -138,18 +143,30 @@ it('a deny from the terminal pane refuses the call and is reported as denied by 
   expect(h.reports.at(-1).permissionOutcomes).toContainEqual({ toolUseId: 'toolu_2', outcome: 'denied', decidedBy: 'terminal' });
 });
 
-it('a timeout, an interruption or choosing Claude\'s prompt returns Claude\'s own verdict unchanged, never an allow', async () => {
-  const timeout = holding(() => ({ toolUseId: 'toolu_3', decision: 'native', by: 'timeout' }), false);
-  expect(await timeout.handlers['tool.check'](timeout.$, ask('toolu_3'), timeout.next('ask'))).toEqual({ decision: 'ask', reason: 'core' });
-  // Without a placed pane the App alone can answer, for a short wait.
-  expect(timeout.calls.find(argv => argv.includes('claude-permission-wait'))).toContain('60000');
-  // The ask stays shown, read-only, until Claude's own prompt settles it.
+it('an undecided slice re-arms the wait; the request stays answerable until someone decides', async () => {
+  // Two nine-minute slices end undecided, then the App allows: the call is allowed, never handed back meanwhile.
+  let slices = 0;
+  const h = holding(() => (++slices < 3 ? { toolUseId: 'toolu_3', decision: 'native', by: 'timeout' } : { toolUseId: 'toolu_3', decision: 'allow', by: 'app' }), false);
+  expect(await h.handlers['tool.check'](h.$, ask('toolu_3'), h.next('ask'))).toEqual({ decision: 'allow', reason: 'Allowed once in Ours App' });
+  expect(h.calls.filter(argv => argv.includes('claude-permission-wait'))).toHaveLength(3);
+  for (const argv of h.calls.filter(argv => argv.includes('claude-permission-wait'))) expect(argv.slice(-1)).toEqual([String(9 * 60_000)]);
+  // Without a placed pane, the terminal says where to answer.
+  expect(h.logs).toContain('Ours: this approval is waiting for your answer in Ours App.');
+});
+
+it('choosing Claude\'s prompt, an interruption or a waiter that keeps failing returns Claude\'s own verdict, never an allow', async () => {
+  const chosen = holding(() => ({ toolUseId: 'toolu_c', decision: 'native', by: 'terminal' }));
+  expect(await chosen.handlers['tool.check'](chosen.$, ask('toolu_c'), chosen.next('ask'))).toEqual({ decision: 'ask', reason: 'core' });
+  // The ask stays shown, read-only and undecided, until Claude's own prompt settles it.
   await tick();
-  expect(timeout.reports.at(-1).permissions).toEqual([expect.objectContaining({ toolUseId: 'toolu_3' })]);
-  expect(timeout.reports.at(-1).permissions[0].answerable).toBeUndefined();
-  // A waiter that fails or prints nothing usable is no decision.
+  expect(chosen.reports.at(-1).permissions).toEqual([expect.objectContaining({ toolUseId: 'toolu_c' })]);
+  expect(chosen.reports.at(-1).permissions[0].answerable).toBeUndefined();
+  expect(chosen.reports.at(-1).permissions[0].decided).toBeUndefined();
+  // A waiter that prints nothing usable is a failure; after three, the request goes back to Claude, visibly.
   const broken = holding(() => ({ toolUseId: 'other', decision: 'allow', by: 'app' }));
   expect(await broken.handlers['tool.check'](broken.$, ask('toolu_4'), broken.next('ask'))).toEqual({ decision: 'ask', reason: 'core' });
+  expect(broken.calls.filter(argv => argv.includes('claude-permission-wait'))).toHaveLength(3);
+  expect(broken.logs.some(line => line.includes("answer it in Claude's prompt"))).toBe(true);
   // Interrupted: the plugin hands the request back (written as ended), and returns Claude's verdict.
   const controller = new AbortController();
   const interrupted = holding(() => { controller.abort(); return { toolUseId: 'toolu_5', decision: 'allow', by: 'app' }; });

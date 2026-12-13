@@ -272,15 +272,19 @@ decision file that cannot be replaced, and a second answer is refused. **Allow**
 and **Deny** go back to Claude as that decision. The card closes with who
 decided: allowed or denied in Ours App, or in the terminal.
 
-The request goes back to Claude's own prompt, unchanged, when any of these
-happens:
+The request stays answerable until someone decides. There is no timeout:
+Fleet's waiter runs in nine-minute slices and the plugin re-arms it. When no
+terminal pane can be shown, as in the desktop app, the terminal says the
+approval is waiting in Ours App.
+
+The request goes back to Claude's own prompt, unchanged, only in these cases:
 
 - the person chooses **Use Claude's prompt** or closes the pane;
-- nobody answers within nine minutes (one minute when no terminal pane could be
-  shown, such as in the desktop app);
-- the call is interrupted.
+- the call is interrupted;
+- Fleet's waiter keeps failing, which the terminal reports.
 
-After that the card has no options and says to answer in the terminal. Nothing
+When that happens, the answerable card is closed in the ledger with that reason,
+and a separate read-only card says to answer in the terminal. Nothing
 is ever allowed without an explicit decision. Fleet never sends keystrokes or
 edits Claude settings.
 
@@ -305,7 +309,11 @@ card with **Allow** (once) and **Deny**.
 
 - **Answer in the App.** The first App answer is the only one. The worker sends
   Codex `accept` or `decline` (or the requested permissions, scoped to the turn)
-  for that exact request, and the card says it was decided in Ours App.
+  for that exact request. Every callback has its own identity, including several
+  callbacks for one item. While waiting for Codex, the card shows the request as
+  decided. Only Codex's `serverRequest/resolved` records the decision as
+  applied. If the connection ends before that, the card says the decision was
+  sent but not confirmed.
 - **Answer in the terminal.** If the Codex terminal answers first, Codex reports
   `serverRequest/resolved`. The card then ends without claiming a verdict.
 - **Worker stops.** When the worker stops, its held requests stay with the

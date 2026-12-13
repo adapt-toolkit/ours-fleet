@@ -296,8 +296,9 @@ export function registerNativeParticipationCommands(program: Command): void {
     await reply(JSON.stringify(answer));
   });
   // The plugin waits for one decision on an exact held request here, so Claude's hook budget stands still meanwhile:
-  // the App's or the terminal pane's decision (the first one written), else `native` when the wait ends, the Claude
-  // process exits or participation is withdrawn. Prints the decision as JSON; never decides anything itself.
+  // the App's or the terminal pane's decision (the first one written). `native`/`timeout` means only that this slice
+  // ended undecided (the plugin re-arms it); `native`/`ended` that the Claude process exited or participation was
+  // withdrawn. Prints the decision as JSON; never decides anything itself.
   const TOOL_USE_ID=/^[A-Za-z0-9_.-]{1,200}$/;
   const toolUseId=(value:string)=>{if(!TOOL_USE_ID.test(value))throw new InvalidArgumentError('invalid tool_use_id');return value;};
   const heldBridge=async(session:string)=>{
@@ -318,9 +319,8 @@ export function registerNativeParticipationCommands(program: Command): void {
         if(decided){await say(decided);return;}
         if(process.ppid!==parent||bridge.registry.claudeBridge(session)?.directory!==bridge.joined.directory){await say({toolUseId:id,decision:'native',by:'ended'});return;}
         if(Date.now()>=end){
-          // A decision written at the deadline still wins over the timeout.
-          const claimed=claimClaudeDecision(bridge.joined.directory,{toolUseId:id,decision:'native',by:'timeout'});
-          await say(claimed?{toolUseId:id,decision:'native',by:'timeout'}:readClaudeDecision(bridge.joined.directory,id)??{toolUseId:id,decision:'native',by:'timeout'});
+          // The slice ended undecided: nothing is written, so the request stays open and the plugin re-arms the wait.
+          await say(readClaudeDecision(bridge.joined.directory,id)??{toolUseId:id,decision:'native',by:'timeout'});
           return;
         }
         await sleep(200);

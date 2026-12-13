@@ -19,8 +19,10 @@ export interface NativeTranscript {status:'idle'|'busy'|'waiting'|'unavailable';
  /** This activation's bridge can report exact Feed-reply output attribution. */
  feedReplies?:boolean;
  /** Asks Claude puts to the person in its own terminal (exact tool_use_id), and how earlier ones left; read-only. */
- permissions?:{asks:Array<{toolUseId:string;tool:string;title:string;at:number;answerable?:true}>;
-  outcomes:Array<{toolUseId:string;outcome:'approved'|'denied'|'ended';decidedBy?:'app'|'terminal'}>;
+ /** answerable: held for one App decision now; decided: answered (by the App or the terminal pane) and not yet settled. */
+ permissions?:{asks:Array<{toolUseId:string;tool:string;title:string;at:number;answerable?:true;decided?:'app'|'terminal'}>;
+  /** unconfirmed: the App's decision was sent but the native client never confirmed applying it. */
+  outcomes:Array<{toolUseId:string;outcome:'approved'|'denied'|'ended';decidedBy?:'app'|'terminal';unconfirmed?:true}>;
   /** The session's plugin holds ordinary asks open for one App decision (those marked answerable). */
   answers?:true}}
 export interface NativeConversationTransport {read():Promise<NativeTranscript>;submit(text:string,clientId:string,feedReply?:{origin:FeedReplyOrigin;chatActivityAt:string;promptId:string}):Promise<void>;
@@ -47,6 +49,8 @@ const APP_DENIED='denied in Ours App';
 const terminalText=(harness:'claude'|'codex')=>{const name=harness==='codex'?'Codex':'Claude';return {
  only:` (approve or deny it in the ${name} terminal; the App cannot answer it)`,
  approved:`approved in the ${name} terminal`,denied:`denied in the ${name} terminal`,
+ handedBack:`returned to the ${name} terminal's own prompt without an App decision; answer it there`,
+ unconfirmed:`the App's decision was sent to ${name}, but ${name} did not confirm applying it before the connection ended`,
  ended:harness==='codex'?'the request was answered or ended in the Codex terminal (no verdict is claimed)'
   :'the request ended in the Claude terminal without running (refused there, interrupted, or the session closed)',
  refuse:`Approve or deny this in the ${name} terminal; the App cannot answer it.`};};
@@ -143,45 +147,49 @@ export class NativeConversation implements RoleSessionControl {
     const report=snapshot.permissions;
     if(!report)return;
     const prefix=`${this.options.harness}-`,text=terminalText(this.options.harness);
-    const live=new Set(report.asks.map(ask=>prefix+ask.toolUseId));
     const answerable=(ask:{answerable?:true})=>!!ask.answerable&&!!report.answers&&!!this.options.native.decide;
-    // The App can answer an ask only while the plugin holds it open for one decision; otherwise it is shown read-only.
+    // An ask handed back to the terminal is a separate, read-only card: the answerable one is closed durably first.
+    const keyOf=(ask:{toolUseId:string})=>this.handedBack.has(prefix+ask.toolUseId)?`${prefix}${ask.toolUseId}.terminal`:prefix+ask.toolUseId;
     const present=(ask:{toolUseId:string;title:string;answerable?:true}):PermissionRequestedPayload=>answerable(ask)
       ?{toolCallId:ask.toolUseId,title:ask.title.slice(0,2000),options:PERMISSION_OPTIONS}
       :{toolCallId:ask.toolUseId,title:(ask.title+text.only).slice(0,2000),options:[]};
-    let changed=false;
     for(const ask of report.asks){
-      const permissionId=prefix+ask.toolUseId;
-      if(this.permissions.has(permissionId)||this.retired.has(permissionId))continue;
-      const shown=this.observed.get(permissionId);
-      if(shown){
-        // Handed back to Claude's own prompt (timed out, or the person chose the terminal): App options leave.
-        if(shown.options.length&&!answerable(ask)){this.observed.set(permissionId,present(ask));changed=true;}
-        continue;
+      const base=prefix+ask.toolUseId;
+      const shown=this.observed.get(base);
+      // Held for the App before, now neither held nor decided: it went back to the terminal's own prompt.
+      if(shown?.options.length&&!answerable(ask)&&!ask.decided&&!this.answered.has(base)){
+        this.observed.delete(base);this.retired.add(base);
+        this.append({sessionGeneration:this.generation,kind:'permission.resolved',permissionId:base,toolCallId:ask.toolUseId,
+          payload:{decision:'cancelled',decisionSource:'automatic',reason:text.handedBack}});
+        this.handedBack.add(base);
       }
-      const presented=present(ask);
+      const permissionId=keyOf(ask);
+      if(this.permissions.has(permissionId)||this.retired.has(permissionId)||this.observed.has(permissionId))continue;
+      const presented=this.handedBack.has(base)?{toolCallId:ask.toolUseId,title:(ask.title+text.only).slice(0,2000),options:[]}:present(ask);
       this.project();
       this.append({sessionGeneration:this.generation,kind:'permission.requested',permissionId,toolCallId:ask.toolUseId,payload:presented});
       this.observed.set(permissionId,presented);
     }
+    const live=new Set(report.asks.map(keyOf));
     for(const [permissionId,presented] of [...this.observed]){
       if(live.has(permissionId))continue;
-      const outcome=report.outcomes.find(o=>prefix+o.toolUseId===permissionId);
+      const outcome=report.outcomes.find(o=>o.toolUseId===presented.toolCallId);
       this.retireObserved(permissionId,presented,outcome);
     }
-    if(changed)this.changed();
   }
+  /** Asks (by base permission id) that went back to the terminal's own prompt without an App decision. */
+  private handedBack=new Set<string>();
   private retired=new Set<string>();
   /** The App's decision already handed to the plugin, so a second answer is refused. */
   private answered=new Set<string>();
-  private retireObserved(permissionId:string,presented:PermissionRequestedPayload,outcome?:{outcome:'approved'|'denied'|'ended';decidedBy?:'app'|'terminal'}){
+  private retireObserved(permissionId:string,presented:PermissionRequestedPayload,outcome?:{outcome:'approved'|'denied'|'ended';decidedBy?:'app'|'terminal';unconfirmed?:true}){
     this.observed.delete(permissionId);this.retired.add(permissionId);this.answered.delete(permissionId);
     const app=outcome?.decidedBy==='app',text=terminalText(this.options.harness);
     const payload=outcome?.outcome==='approved'
       ?{decision:'allowed' as const,decisionSource:'manual' as const,...(app?{optionId:'allow_once'}:{}),reason:app?APP_APPROVED:text.approved}
       :outcome?.outcome==='denied'
         ?{decision:'denied' as const,decisionSource:'manual' as const,...(app?{optionId:'reject_once'}:{}),reason:app?APP_DENIED:text.denied}
-        :{decision:'cancelled' as const,decisionSource:'automatic' as const,reason:text.ended};
+        :{decision:'cancelled' as const,decisionSource:'automatic' as const,reason:outcome?.unconfirmed?text.unconfirmed:text.ended};
     this.append({sessionGeneration:this.generation,kind:'permission.resolved',permissionId,toolCallId:presented.toolCallId,payload});
   }
   private commandPath(id:string){return join(this.options.directory,`command-${createHash('sha256').update(id).digest('hex')}.json`);}

@@ -13,7 +13,7 @@ import type {FeedReplyOrigin} from '../session/conversation-types.js';
 import {FleetError} from './errors.js';
 
 /** answerable: the plugin is holding this exact request open for one App decision (an ordinary ask to the person). */
-export type NativePermissionAskView={toolUseId:string;tool:string;title:string;at:number;answerable?:true};
+export type NativePermissionAskView={toolUseId:string;tool:string;title:string;at:number;answerable?:true;decided?:'app'|'terminal'};
 /** How a request left: run (approved), refused by an explicit decision (denied), or ended without one; decidedBy names who decided. */
 export type NativePermissionOutcome={toolUseId:string;outcome:'approved'|'denied'|'ended';decidedBy?:'app'|'terminal'};
 /** One decision for one held request: allow or deny, or `native` (hand it back to Claude's own prompt). */
@@ -51,7 +51,8 @@ export function validPermissionReport(state:Pick<ClaudePulse,'observesPermission
  if(state.answersPermissions!==undefined&&state.answersPermissions!==true)return false;
  return state.observesPermissions===true&&Array.isArray(state.permissions)&&state.permissions.length<=100&&Array.isArray(state.permissionOutcomes)&&state.permissionOutcomes.length<=500
   &&state.permissions.every(a=>a&&TOOL_USE_ID.test(a.toolUseId)&&typeof a.tool==='string'&&a.tool.length<=200&&typeof a.title==='string'&&a.title.length<=300&&Number.isFinite(a.at)
-   &&(a.answerable===undefined||(a.answerable===true&&state.answersPermissions===true)))
+   &&(a.answerable===undefined||(a.answerable===true&&state.answersPermissions===true))
+   &&(a.decided===undefined||a.decided==='app'||a.decided==='terminal'))
   &&state.permissionOutcomes.every(o=>o&&TOOL_USE_ID.test(o.toolUseId)&&(o.outcome==='approved'||o.outcome==='denied'||o.outcome==='ended')
    &&(o.decidedBy===undefined||o.decidedBy==='app'||o.decidedBy==='terminal'));
 }

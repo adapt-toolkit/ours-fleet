@@ -12,7 +12,8 @@ export class NativeCodexConversation implements NativeConversationTransport {
  private permissions(){
   if(!this.approvals)return {};
   const {asks,outcomes,answers}=readCodexApprovals(this.approvals);
-  return {permissions:{asks:asks.map(({toolUseId,tool,title,at,answerable})=>({toolUseId,tool,title,at,answerable})),outcomes,...(answers?{answers:true as const}:{})}};
+  // A request whose App decision is on its way to Codex stays listed (pending, no longer answerable) until Codex confirms.
+  return {permissions:{asks:asks.map(({toolUseId,tool,title,at,answerable,sent})=>({toolUseId,tool,title,at,...(answerable?{answerable}:{}),...(sent?{decided:'app' as const}:{})})),outcomes,...(answers?{answers:true as const}:{})}};
  }
  async decide(toolUseId:string,decision:'allow'|'deny'){
   this.guard();
