@@ -423,6 +423,9 @@ export interface ConversationObservationState extends ConversationSnapshot, Obse
     model?: NativeSessionSetting;
     effort?: NativeSessionSetting & { observed?: true };
     mode?: NativeSessionSetting;
+    /** Codex: the thread's approval policy and sandbox mode (protocol names). */
+    approvals?: NativeSessionSetting;
+    sandbox?: NativeSessionSetting;
   };
   /**
    * The App's latest settings change for a native session. `applying` until the session reports its settings again:
@@ -431,7 +434,7 @@ export interface ConversationObservationState extends ConversationSnapshot, Obse
    * alone is never `applied`.
    */
   nativeSettingsChange?: {
-    commandId: string; fields: { model?: string; effort?: string };
+    commandId: string; fields: { model?: string; effort?: string; approvals?: string; sandbox?: string };
     state: 'applying' | 'applied' | 'kept' | 'failed' | 'unconfirmed'; reason?: string;
   };
   /** The App's slash command runs in a native session, with the session's reported outcome (recent ones only). */

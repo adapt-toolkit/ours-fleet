@@ -7,6 +7,13 @@ import {decideCodexApproval,readCodexApprovals,readCodexSettings} from '../nativ
 type CodexModel={model:string;displayName?:string;hidden?:boolean;supportedReasoningEfforts?:Array<{reasoningEffort:string;description?:string}>};
 /** The model catalogue is re-read at most this often (`model/list`); settings themselves are never cached here. */
 const MODELS_MS=300_000;
+/**
+ * The approval policies and sandbox modes the App Server protocol (v2) accepts in thread/settings/update, identical in
+ * Codex 0.162.1 and 0.166.0: these are the protocol's own variants, not a catalogue of ours. A granular approval policy
+ * (experimental) is shown but not offered; the external sandbox is not offered.
+ */
+export const CODEX_APPROVAL_POLICIES=['untrusted','on-request','never'] as const;
+export const CODEX_SANDBOX_MODES=['readOnly','workspaceWrite','dangerFullAccess'] as const;
 
 type Item={id:string;type:string;text?:string;clientId?:string;phase?:string;content?:Array<{type:string;text?:string}>;moderation?:unknown;display?:{mode?:string}};
 /**
@@ -38,17 +45,21 @@ export class NativeCodexConversation implements NativeConversationTransport {
   if(!this.approvals||!readCodexApprovals(this.approvals).answers)return {};
   const reported=readCodexSettings(this.approvals);
   if(!reported)return {};
-  const {model,effort,approvalPolicy,at}=reported;
-  return {settings:{...(model?{model}:{}),...(effort?{effort}:{}),...(approvalPolicy?{mode:approvalPolicy}:{})},settingsAt:at,
-   ...(models.length?{settingsOptions:{model:models.map(m=>({value:m.model,...(m.displayName?{label:m.displayName}:{})})),
-    effort:Object.fromEntries(models.map(m=>[m.model,(m.supportedReasoningEfforts??[]).filter(e=>typeof e?.reasoningEffort==='string').map(e=>({value:e.reasoningEffort}))]))}}:{})};
+  const {model,effort,approvalPolicy,sandbox,at}=reported;
+  return {settings:{...(model?{model}:{}),...(effort?{effort}:{}),...(approvalPolicy?{approvals:approvalPolicy}:{}),...(sandbox?{sandbox}:{})},settingsAt:at,
+   settingsOptions:{
+    ...(models.length?{model:models.map(m=>({value:m.model,...(m.displayName?{label:m.displayName}:{})})),
+     effort:Object.fromEntries(models.map(m=>[m.model,(m.supportedReasoningEfforts??[]).filter(e=>typeof e?.reasoningEffort==='string').map(e=>({value:e.reasoningEffort}))]))}:{}),
+    // Offered only while the session reports a value the App can show among them (a granular policy is not).
+    ...(approvalPolicy&&(CODEX_APPROVAL_POLICIES as readonly string[]).includes(approvalPolicy)?{approvals:CODEX_APPROVAL_POLICIES.map(value=>({value}))}:{}),
+    ...(sandbox&&(CODEX_SANDBOX_MODES as readonly string[]).includes(sandbox)?{sandbox:CODEX_SANDBOX_MODES.map(value=>({value}))}:{})}};
  }
  /**
   * Change this thread's model or effort for its next turns (`thread/settings/update`: scoped to this thread, never the
   * person's defaults). Only values the running Codex lists. Its empty reply only acknowledges the request; the change is
   * applied when Codex reports it (thread/settings/updated, recorded by Fleet's worker).
   */
- async updateSettings(_commandId:string,change:{model?:string;effort?:string}){
+ async updateSettings(_commandId:string,change:{model?:string;effort?:string;approvals?:string;sandbox?:string}){
   this.guard();
   if(!this.approvals||!readCodexApprovals(this.approvals).answers)
    throw new FleetError('capability_unavailable','Ours isn\'t connected to this Codex session\'s settings right now. Change it in the Codex terminal.');
@@ -59,8 +70,15 @@ export class NativeCodexConversation implements NativeConversationTransport {
    if(change.model!==undefined&&!model)throw new FleetError('invalid_request','This Codex session doesn\'t offer that model.');
    if(change.effort!==undefined&&!(model?.supportedReasoningEfforts??[]).some(e=>e.reasoningEffort===change.effort))
     throw new FleetError('invalid_request','That effort isn\'t available for this model.');
+   if(change.approvals!==undefined&&!(CODEX_APPROVAL_POLICIES as readonly string[]).includes(change.approvals))
+    throw new FleetError('invalid_request','Codex doesn\'t offer that approval policy here.');
+   if(change.sandbox!==undefined&&!(CODEX_SANDBOX_MODES as readonly string[]).includes(change.sandbox))
+    throw new FleetError('invalid_request','Codex doesn\'t offer that sandbox here.');
    this.guard();
-   await request('thread/settings/update',{threadId:this.threadId,...(change.model!==undefined?{model:change.model}:{}),...(change.effort!==undefined?{effort:change.effort}:{})});
+   // A sandbox mode is sent as its bare variant: Codex fills the rest with its defaults (workspaceWrite: no extra
+   // writable roots, no network), which the App states before the change.
+   await request('thread/settings/update',{threadId:this.threadId,...(change.model!==undefined?{model:change.model}:{}),...(change.effort!==undefined?{effort:change.effort}:{}),
+    ...(change.approvals!==undefined?{approvalPolicy:change.approvals}:{}),...(change.sandbox!==undefined?{sandboxPolicy:{type:change.sandbox}}:{})});
   });
  }
  private permissions(){

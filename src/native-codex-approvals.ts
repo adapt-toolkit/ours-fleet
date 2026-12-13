@@ -67,18 +67,19 @@ function readJson<T>(path: string): T | undefined {
  * rejoined, then every `thread/settings/updated` notification (the only readback of a settings change; the update RPC's
  * empty reply only acknowledges it). `at` is when this worker recorded them.
  */
-export type CodexThreadSettings = { model?: string; effort?: string; approvalPolicy?: string; at: number };
+export type CodexThreadSettings = { model?: string; effort?: string; approvalPolicy?: string; sandbox?: string; at: number };
 const settingText = (value: unknown, max = 200): string | undefined => {
   // A policy is a name, or one tagged variant (its tag is the name).
   const name = typeof value === 'string' ? value
     : value && typeof value === 'object' ? (typeof (value as { type?: unknown }).type === 'string' ? (value as { type: string }).type : Object.keys(value)[0]) : undefined;
   return name && name.length <= max ? name : undefined;
 };
-export function codexSettingsFrom(value: Record<string, unknown> | undefined, effortKey: 'effort' | 'reasoningEffort'): Omit<CodexThreadSettings, 'at'> {
+/** The resume response names the sandbox `sandbox`; thread settings name it `sandboxPolicy`. */
+export function codexSettingsFrom(value: Record<string, unknown> | undefined, effortKey: 'effort' | 'reasoningEffort', sandboxKey: 'sandbox' | 'sandboxPolicy' = effortKey === 'effort' ? 'sandboxPolicy' : 'sandbox'): Omit<CodexThreadSettings, 'at'> {
   if (!value || typeof value !== 'object') return {};
   const model = typeof value.model === 'string' && value.model && value.model.length <= 200 ? value.model : undefined;
-  const effort = settingText(value[effortKey], 32), approvalPolicy = settingText(value.approvalPolicy, 64);
-  return { ...(model ? { model } : {}), ...(effort ? { effort } : {}), ...(approvalPolicy ? { approvalPolicy } : {}) };
+  const effort = settingText(value[effortKey], 32), approvalPolicy = settingText(value.approvalPolicy, 64), sandbox = settingText(value[sandboxKey], 64);
+  return { ...(model ? { model } : {}), ...(effort ? { effort } : {}), ...(approvalPolicy ? { approvalPolicy } : {}), ...(sandbox ? { sandbox } : {}) };
 }
 export function readCodexSettings(directory: string): CodexThreadSettings | undefined {
   const row = readJson<CodexThreadSettings>(join(directory, 'settings.json'));

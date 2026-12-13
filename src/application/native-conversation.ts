@@ -34,13 +34,13 @@ export interface NativeTranscript {status:'idle'|'busy'|'waiting'|'unavailable';
  /** The installed Ours integration update for this session (see NativeIntegrationUpdate); absent when none applies. */
  integrationUpdate?:NativeIntegrationUpdate;
  /** The session's own settings as it reports them now (read-only unless the transport can change them). */
- settings?:{model?:string;mode?:string;effort?:string};
+ settings?:{model?:string;mode?:string;effort?:string;approvals?:string;sandbox?:string};
  /** Slash commands the App may run in the session through its own command path, and the App's runs with their outcome. */
  commands?:Array<{name:string;description:string;source:string;plugin?:string;scope?:'session_and_default'}>;
  commandRuns?:import('./native-claude-conversation.js').NativeCommandRun[];
  /** When the session last reported its settings (ms), and the values it offers for each, where it can change them. */
  settingsAt?:number;
- settingsOptions?:{model?:Array<{value:string;label?:string}>;effort?:Record<string,Array<{value:string;label?:string}>>}}
+ settingsOptions?:{model?:Array<{value:string;label?:string}>;effort?:Record<string,Array<{value:string;label?:string}>>;approvals?:Array<{value:string;label?:string}>;sandbox?:Array<{value:string;label?:string}>}}
 /**
  * The Ours integration update as the App may act on it. ready: a newer release is installed and this session's running
  * plugin can reload into it (Owner action). waiting: requested, handed over once the session is idle. applying: handed
@@ -66,7 +66,10 @@ export interface NativeConversationTransport {read():Promise<NativeTranscript>;s
  /** Run one listed slash command through the session's own command path; idempotent per runId. */
  runCommand?(runId:string,command:string,args?:string):Promise<import('./native-claude-conversation.js').NativeCommandRun>;
  /** Change the session's own model or effort for this session only; applied only once the session reports it. */
- updateSettings?(commandId:string,change:{model?:string;effort?:string}):Promise<void>}
+ updateSettings?(commandId:string,change:NativeSettingsFields):Promise<void>}
+/** The settings an App change can name (Codex: model, effort, approval policy, sandbox). */
+export type NativeSettingsFields={model?:string;effort?:string;approvals?:string;sandbox?:string};
+const SETTING_FIELDS=['model','effort','approvals','sandbox'] as const;
 interface Options {id:string;cid:string;harness:'claude'|'codex';directory:string;activationGeneration?:string;connected():boolean;native:NativeConversationTransport;correspondence?:(request?:AgentHistoryQuery)=>Promise<unknown>;
  /**
   * Identity-bound admission: verifies the session's live Ours binding is `expectedCid` and holds that binding while
@@ -280,7 +283,10 @@ export class NativeConversation implements RoleSessionControl {
     const efforts=editable&&settings?.model?settingsOptions?.effort?.[settings.model]??[]:[];
     const nativeSettings={...(settings?.model?{model:{value:settings.model,...(models.length?{editable:true as const,options:models}:{})}}:{}),
       ...(settings?.effort?{effort:{value:settings.effort,...(this.options.harness==='claude'?{observed:true as const}:{}),...(efforts.length?{editable:true as const,options:efforts}:{})}}:{}),
-      ...(settings?.mode?{mode:{value:settings.mode}}:{})};
+      ...(settings?.mode?{mode:{value:settings.mode}}:{}),
+      ...(['approvals','sandbox'] as const).reduce((all,field)=>{
+        const value=settings?.[field],options=editable?settingsOptions?.[field]??[]:[];
+        return value?{...all,[field]:{value,...(options.length?{editable:true as const,options}:{})}}:all;},{})};
     const change=this.settleSettingsChange();
     return {commands:this.options.native.runCommand?(commands??[]).map(c=>({name:c.name,description:textBlock(c.description),native:true as const,source:c.source,
       ...(c.scope?{scope:c.scope,inputHint:c.name==='model'?'<model>':'<level>'}:{})})):[],
@@ -297,7 +303,7 @@ export class NativeConversation implements RoleSessionControl {
     if(change.state==='applying'){
       const {settings,settingsAt}=this.nativeState;
       if(settingsAt!==undefined&&settingsAt>change.at&&settings){
-        const matches=(['model','effort'] as const).every(field=>change.fields[field]===undefined||settings[field]===change.fields[field]);
+        const matches=SETTING_FIELDS.every(field=>change.fields[field]===undefined||settings[field]===change.fields[field]);
         change.state=matches?'applied':'kept';
       }else if(Date.now()-change.at>NATIVE_SETTINGS_CONFIRM_MS)change.state='unconfirmed';
     }
@@ -305,12 +311,12 @@ export class NativeConversation implements RoleSessionControl {
     return shown;
   }
   /** Change the session's own model or effort for this session only (Codex `thread/settings/update`). */
-  async changeNativeSettings(request:{commandId:string;sessionGeneration:string;model?:string;effort?:string}){
+  async changeNativeSettings(request:{commandId:string;sessionGeneration:string}&NativeSettingsFields){
     this.assertConnected();
     if(typeof request.commandId!=='string'||!request.commandId.trim())throw new FleetError('invalid_request','commandId is required');
     if(request.sessionGeneration!==this.generation)throw new FleetError('stale_state','Agent session changed. Reopen it to change its settings.');
-    const fields={...(request.model!==undefined?{model:request.model}:{}),...(request.effort!==undefined?{effort:request.effort}:{})};
-    if(!Object.keys(fields).length)throw new FleetError('invalid_request','Choose a model or effort');
+    const fields:NativeSettingsFields=Object.fromEntries(SETTING_FIELDS.flatMap(field=>request[field]!==undefined?[[field,request[field]]]:[]));
+    if(Object.keys(fields).length!==1)throw new FleetError('invalid_request','Choose one setting to change');
     if(!this.options.native.updateSettings)throw new FleetError('capability_unavailable',`Change it in the ${this.options.harness==='codex'?'Codex':'Claude'} terminal.`);
     if(this.settingsChange?.commandId===request.commandId)return this.settleSettingsChange()!;
     this.settingsChange={commandId:request.commandId,fields,state:'applying',at:Date.now()};this.changed();

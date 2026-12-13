@@ -20,7 +20,8 @@ afterEach(() => {
 
 it('reads Codex\'s reported settings from the resume response and the updated notification only', () => {
   expect(codexSettingsFrom({ model: 'gpt-5.5-codex', reasoningEffort: 'high', approvalPolicy: 'on-request', sandbox: { type: 'workspaceWrite' } }, 'reasoningEffort'))
-    .toEqual({ model: 'gpt-5.5-codex', effort: 'high', approvalPolicy: 'on-request' });
+    .toEqual({ model: 'gpt-5.5-codex', effort: 'high', approvalPolicy: 'on-request', sandbox: 'workspaceWrite' });
+  expect(codexSettingsFrom({ model: 'm', sandboxPolicy: { type: 'readOnly', networkAccess: false } }, 'effort')).toEqual({ model: 'm', sandbox: 'readOnly' });
   expect(codexSettingsFrom({ model: 'gpt-5.5-codex', effort: null, approvalPolicy: { granular: {} } }, 'effort'))
     .toEqual({ model: 'gpt-5.5-codex', approvalPolicy: 'granular' });
   expect(codexSettingsFrom(undefined, 'effort')).toEqual({});
@@ -90,5 +91,24 @@ it('a session without a settings path (Claude) shows its settings read-only and 
     expect(snapshot.nativeSettings).toEqual({ model: { value: 'gpt-5.5-codex' }, effort: { value: 'low' } });
     await expect(c.changeNativeSettings({ commandId: 'set-6', sessionGeneration: snapshot.sessionGeneration, model: 'gpt-5.5-mini' }))
       .rejects.toMatchObject({ code: 'capability_unavailable' });
+  } finally { c.close(); }
+});
+
+it('Codex approval policy and sandbox: the protocol\'s own variants, one change at a time, settled by readback', async () => {
+  let reported: Partial<NativeTranscript> = { settings: { model: 'gpt-5.5-codex', approvals: 'on-request', sandbox: 'workspaceWrite' }, settingsAt: 1,
+    settingsOptions: { approvals: [{ value: 'untrusted' }, { value: 'on-request' }, { value: 'never' }], sandbox: [{ value: 'readOnly' }, { value: 'workspaceWrite' }, { value: 'dangerFullAccess' }] } };
+  const calls: object[] = [];
+  const c = codex(() => reported, async (_id, change) => { calls.push(change); });
+  try {
+    const { snapshot } = await c.conversationPage({ limit: 10 });
+    expect(snapshot.nativeSettings?.approvals).toMatchObject({ value: 'on-request', editable: true });
+    expect(snapshot.nativeSettings?.sandbox?.options?.map(o => o.value)).toEqual(['readOnly', 'workspaceWrite', 'dangerFullAccess']);
+    await expect(c.changeNativeSettings({ commandId: 'set-7', sessionGeneration: snapshot.sessionGeneration, approvals: 'never', sandbox: 'readOnly' }))
+      .rejects.toMatchObject({ code: 'invalid_request' });
+    await c.changeNativeSettings({ commandId: 'set-8', sessionGeneration: snapshot.sessionGeneration, sandbox: 'readOnly' });
+    expect(calls).toEqual([{ sandbox: 'readOnly' }]);
+    reported = { ...reported, settings: { ...reported.settings, sandbox: 'readOnly' }, settingsAt: Date.now() + 1 };
+    await c.sync();
+    expect(c.conversationSnapshot().nativeSettingsChange).toMatchObject({ fields: { sandbox: 'readOnly' }, state: 'applied' });
   } finally { c.close(); }
 });
