@@ -1,6 +1,7 @@
 import { registerTelegramRoutes, type TelegramRoutes } from './telegram-routes.js';
 import { registerFileReferenceRoutes } from './file-references.js';
 import { registerNativeClaudeRoutes, type NativeClaudeRoutes } from './native-claude-routes.js';
+import { registerNativeCodexRoutes, type NativeCodexRoutes } from './native-codex-routes.js';
 import { RuntimeActivity } from './runtime-activity.js';
 import { FleetResourceViews, ResourceBindingError, canonicalResourceDescriptor, type ResourceDescriptor } from './resource-views.js';
 import { publishFleetResourceCommit } from '../application/resource-observer.js';
@@ -45,8 +46,10 @@ import type { MergedTopology } from './topology-model.js';
 import type { TopologyDraftStore } from './topology-draft-store.js';
 import type { TopologyPromoteService } from './topology-promote.js';
 import type { RoleRemovalService } from '../application/role-removal-service.js';
+import type { SessionRemovalService } from '../application/session-removal.js';
 import { ROLE_NAME_RE } from '../config.js';
 import type { TaskRoomApplicationService } from '../application/task-room-service.js';
+import { scheduleAssociationReconcile, sessionLookupFrom } from '../application/session-missions.js';
 import { workingFilesSummary } from '../rooms-tasks/workspace-removal.js';
 import type { RoomLayoutDefinitions } from '../application/room-layout-definitions.js';
 import type { PresetProvenance } from '../application/preset-provenance.js';
@@ -95,6 +98,17 @@ export interface WebServices {
   /** The CID a connected native terminal participant's session is live-bound to now; undefined when none or rebound. */
   nativeParticipantCid?(name: string): Promise<string | undefined>;
   nativeClaude?: NativeClaudeRoutes;
+  nativeCodex?: NativeCodexRoutes;
+  /**
+   * Finish of a native session: undefined when `roleId` is not a native participant (the managed lifecycle applies).
+   * Answers succeeded (the session ended and stays saved), failed (with the reason) or uncertain.
+   */
+  nativeLifecycle?: { stop(roleId: string, actionId: string): Promise<{ state: 'succeeded' | 'failed' | 'uncertain'; reason?: string } | undefined> };
+  /**
+   * Remove (hide, reversibly) and Restore for sessions, whatever started them: Ours durable sessions and native Claude
+   * and Codex sessions. Configured agents keep `removal` (destructive Delete).
+   */
+  sessionRemoval?: SessionRemovalService;
   /** Telegram bots, chats and pairing for the App (the Telegram connector holds tokens and routes). */
   telegram?: TelegramRoutes;
   subscriptions?: SubscriptionService;
@@ -195,6 +209,7 @@ export async function buildWebServer(
 
   registerConversationStream(app, services, auth);
   if (services.nativeClaude) registerNativeClaudeRoutes(app, auth, services.nativeClaude);
+  if (services.nativeCodex) registerNativeCodexRoutes(app, auth, services.nativeCodex);
   if (services.telegram) registerTelegramRoutes(app, auth, {
     ...services.telegram,
     // A primary-channel change reaches a running Assistant as a Fleet notice: a technical origin (`fleet_monitor`,
@@ -873,6 +888,50 @@ export async function buildWebServer(
     const {requestId}=request.params as {id:string;requestId:string};const id=taskRef(request);
     return taskApi(()=>requireTaskRooms().memberAddition(id,requestId));
   });
+  // Attach/detach an existing session or agent to a mission, whatever started it. The same identity takes or leaves
+  // the mission room's seat; nothing is recreated or restarted. A failed room operation answers with its error and
+  // leaves the session where it was.
+  const sessionMissions = () => requireTaskRooms().sessionMissions(sessionLookupFrom(() => services.query.list(true)));
+  const associationResult = (receipt: Awaited<ReturnType<ReturnType<typeof sessionMissions>['attach']>>) => {
+    publishFleetResourceCommit(stateRoot());
+    if (receipt.state === 'failed') {
+      const code = (receipt.error?.code ?? 'backend_failure') as ConstructorParameters<typeof FleetError>[0];
+      throw new FleetError(code, receipt.error?.message ?? 'The room did not confirm the change.',
+        { details: { requestId: receipt.requestId, status: 'failed', ...(receipt.compensation ? { compensation: receipt.compensation } : {}) } });
+    }
+    // Not confirmed either way: never answered as a success; Fleet checks the room again and settles the receipt.
+    if (receipt.state === 'running') {
+      reconcileSoon();
+      throw new FleetError('backend_failure', receipt.error?.message ?? 'The room did not answer; Fleet will check this session again.',
+        { details: { requestId: receipt.requestId, settling: true, status: 'checking' } });
+    }
+    return receipt;
+  };
+  // Interrupted or unanswered attach/detach requests settle from the room's own answer: at start, once more after 65 s,
+  // every 60 s while anything is unsettled, and ~65 s after a request answered `settling`.
+  let reconcileSoon: () => void = () => {};
+  if (typeof services.taskRooms?.sessionMissions === 'function')
+    reconcileSoon = scheduleAssociationReconcile(() => sessionMissions().reconcile()).soon;
+  app.post('/api/v1/tasks/:id/sessions', async request => {
+    auth.authenticate(request, true);
+    const body = (request.body ?? {}) as { requestId?: unknown; roleId?: unknown };
+    if (typeof body.requestId !== 'string' || typeof body.roleId !== 'string')
+      throw new FleetError('invalid_request', 'requestId and roleId are required');
+    const taskId = taskRef(request);
+    return associationResult(await taskApi(() => sessionMissions().attach({ requestId: body.requestId as string, roleId: body.roleId as string, taskId })));
+  });
+  app.delete('/api/v1/tasks/:id/sessions/:roleId', async request => {
+    auth.authenticate(request, true);
+    const body = (request.body ?? {}) as { requestId?: unknown };
+    if (typeof body.requestId !== 'string') throw new FleetError('invalid_request', 'requestId is required');
+    const { roleId } = request.params as { roleId: string };
+    const taskId = taskRef(request);
+    return associationResult(await taskApi(() => sessionMissions().detach({ requestId: body.requestId as string, roleId, taskId })));
+  });
+  app.get('/api/v1/session-associations/:requestId', async request => {
+    auth.authenticate(request);
+    return sessionMissions().receipt((request.params as { requestId: string }).requestId);
+  });
   app.patch('/api/v1/tasks/:id/layout', async request => {
     const session = auth.authenticate(request, true);
     const body = request.body as { layout?: unknown; expectedLayout?: unknown };
@@ -1194,14 +1253,69 @@ export async function buildWebServer(
     return services.removal.previewWeb(request.params.id);
   });
 
+  // A distinct reversible endpoint: an older host must never interpret this action as destructive role deletion.
+  app.post<{ Params: { id: string } }>('/api/v1/sessions/roles/:id/remove', async request => {
+    const session = auth.authenticate(request, true);
+    if (!ROLE_NAME_RE.test(request.params.id)) throw new FleetError('invalid_request', 'invalid role name');
+    if (!services.sessionRemoval) throw new FleetError('capability_unavailable', 'reversible session removal is unavailable');
+    const requestedId = (request.body as { actionId?: unknown } | undefined)?.actionId;
+    const actionId = typeof requestedId === 'string' && /^[A-Za-z0-9_-]{8,200}$/.test(requestedId) ? requestedId : undefined;
+    const hidden = await services.sessionRemoval.removeRole(request.params.id, actionId);
+    if (!hidden) throw new FleetError('capability_unavailable', 'This role is not a removable session.');
+    publishFleetResourceCommit(stateRoot());
+    events.publish('role.removed', { role: request.params.id }, request.params.id);
+    await audit.record({ requestId: request.id, browser: session.id, roleId: request.params.id, action: 'session.remove', result: 'succeeded' });
+    return hidden;
+  });
+
   app.post<{ Params: { id: string } }>('/api/v1/roles/:id/remove', async request => {
     const session = auth.authenticate(request, true);
     if (!ROLE_NAME_RE.test(request.params.id)) throw new FleetError('invalid_request', 'invalid role name');
+    // A session (started in Ours, or a native Claude/Codex session): Finish if running, detach, then hide (Restore).
+    if (services.sessionRemoval) {
+      const actionId = typeof (request.body as { actionId?: unknown } | undefined)?.actionId === 'string'
+        && /^[A-Za-z0-9_-]{8,200}$/.test((request.body as { actionId: string }).actionId) ? (request.body as { actionId: string }).actionId : undefined;
+      const hidden = await services.sessionRemoval.removeRole(request.params.id, actionId);
+      if (hidden) {
+        publishFleetResourceCommit(stateRoot());
+        events.publish('role.removed', { role: request.params.id }, request.params.id);
+        await audit.record({ requestId: request.id, browser: session.id, roleId: request.params.id, action: 'session.remove', result: 'succeeded' });
+        return hidden;
+      }
+    }
     if (!services.removal) throw new FleetError('capability_unavailable', 'role removal is unavailable');
     const body = request.body as { confirmation?: string; confirmed?: boolean; coordinatorAcknowledged?: boolean };
     const result = await services.removal.removeWeb({ role: request.params.id, ...body });
     events.publish('role.removed', { role: result.role }, result.role);
     await audit.record({ requestId: request.id, browser: session.id, roleId: result.role, action: 'role.remove', result: 'succeeded' });
+    return result;
+  });
+
+  // Inactive native sessions (no role row): the same Remove, minus the Finish.
+  for (const harness of ['claude', 'codex'] as const)
+    app.post<{ Params: { id: string }; Body: { name?: unknown } }>(`/api/v1/native/${harness}/sessions/:id/remove`, async request => {
+      const session = auth.authenticate(request, true);
+      if (!services.sessionRemoval) throw new FleetError('capability_unavailable', 'session removal is unavailable');
+      const name = typeof request.body?.name === 'string' ? request.body.name.slice(0, 300) : undefined;
+      const result = await services.sessionRemoval.removeNative(harness, request.params.id, name);
+      publishFleetResourceCommit(stateRoot());
+      events.publish('subscription.changed', {});
+      await audit.record({ requestId: request.id, browser: session.id, action: 'session.remove', result: 'succeeded' });
+      return result;
+    });
+  app.get('/api/v1/sessions/removed', async request => {
+    auth.authenticate(request);
+    if (!services.sessionRemoval) throw new FleetError('capability_unavailable', 'session removal is unavailable');
+    return { sessions: services.sessionRemoval.list() };
+  });
+  app.post<{ Params: { key: string } }>('/api/v1/sessions/removed/:key/restore', async request => {
+    const session = auth.authenticate(request, true);
+    if (!services.sessionRemoval) throw new FleetError('capability_unavailable', 'session removal is unavailable');
+    if (!/^[a-f0-9]{64}$/.test(request.params.key)) throw new FleetError('invalid_request', 'invalid session key');
+    const result = services.sessionRemoval.restore(request.params.key);
+    publishFleetResourceCommit(stateRoot());
+    events.publish('subscription.changed', {});
+    await audit.record({ requestId: request.id, browser: session.id, ...(result.roleId ? { roleId: result.roleId } : {}), action: 'session.restore', result: 'succeeded' });
     return result;
   });
 
@@ -1444,6 +1558,17 @@ export async function buildWebServer(
     const body = request.body as { action?: LifecycleAction; actionId?: string; confirmation?: string };
     if (!body.action || !['start', 'stop', 'restart_resume', 'restart_fresh'].includes(body.action))
       throw new FleetError('invalid_request', 'invalid lifecycle action');
+    // A native session: Finish through its own channel (the managed command service does not own it).
+    if (services.nativeLifecycle && (body.action === 'stop' || body.action === 'start')) {
+      const actionId = typeof body.actionId === 'string' && /^[A-Za-z0-9_-]{8,200}$/.test(body.actionId) ? body.actionId : cryptoRandomId();
+      if (body.action === 'start') {
+        const nativeRow = (await services.query.list(true)).find(row => row.role.id === request.params.id && row.role.nativeParticipation);
+        if (nativeRow) throw new FleetError('conflict', 'This session is already running.');
+      } else {
+        const outcome = await services.nativeLifecycle.stop(request.params.id, actionId);
+        if (outcome) return { actionId, roleId: request.params.id, action: 'stop', ...outcome };
+      }
+    }
     let receipt;
     try {
       receipt = await services.commands.execute({

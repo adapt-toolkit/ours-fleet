@@ -77,7 +77,34 @@ export type ClaudePulse={transcriptPath:string;lastMessageId:string|null;status:
   * The plugin can run one Owner-requested reload of this session's plugins (Claude's own /reload-plugins), and reports
   * the version of its own running module and of the release the hook settings name now; a failed reload once.
   */
- reloadSupport?:true;pluginVersion?:string|null;installedPluginVersion?:string|null;reloadFailure?:string};
+ reloadSupport?:true;pluginVersion?:string|null;installedPluginVersion?:string|null;reloadFailure?:string;
+ /**
+  * The plugin can end its running main-loop turn ($.turn.abort) and reports that turn's id (`turnId`, null when no
+  * turn runs), so an App interrupt is fenced to the exact turn it was requested for.
+  */
+ interruptSupport?:true;turnId?:string|null;
+ /** The plugin can end its Claude session the way the person would (built-in /exit), and reports a failed attempt once. */
+ finishSupport?:true;finishFailure?:string;
+ /** Where the session runs, for the App's wording. */
+ client?:'terminal'|'claude-app'};
+/** The plugin's finish report, or nothing when it is malformed. */
+export function validFinishReport(state:Pick<ClaudePulse,'finishSupport'|'finishFailure'|'client'>):boolean{
+ return (state.finishSupport===undefined||state.finishSupport===true)
+  &&(state.finishFailure===undefined||(typeof state.finishFailure==='string'&&state.finishFailure.length>0&&state.finishFailure.length<=200))
+  &&(state.client===undefined||state.client==='terminal'||state.client==='claude-app');
+}
+/** One App Finish for this activation: handed to the plugin once; its failure, if the plugin reports one, is kept here. */
+type FinishRequest={requestId:string;at:number;handedAt?:number;failure?:string};
+export const FINISH_EXPIRY_MS=30_000;
+const TURN_ID=/^[A-Za-z0-9_.:-]{1,200}$/;
+/** The plugin's interrupt report, or nothing when it is malformed. */
+export function validInterruptReport(state:Pick<ClaudePulse,'interruptSupport'|'turnId'>):boolean{
+ return (state.interruptSupport===undefined||state.interruptSupport===true)
+  &&(state.turnId===undefined||state.turnId===null||(typeof state.turnId==='string'&&TURN_ID.test(state.turnId)));
+}
+/** One App interrupt for the exact main-loop turn the plugin last reported; it expires and never outlives that turn. */
+type InterruptRequest={requestId:string;turnId:string;at:number};
+export const INTERRUPT_EXPIRY_MS=30_000;
 const PLUGIN_VERSION=/^[0-9A-Za-z.+-]{1,64}$/;
 /** The plugin's update report, or nothing when it is malformed. */
 export function validReloadReport(state:Pick<ClaudePulse,'reloadSupport'|'pluginVersion'|'installedPluginVersion'|'reloadFailure'>):boolean{
@@ -140,6 +167,17 @@ export function claudeChatActivityAt(nativeId:string):string|undefined{
 }
 /** The Claude bridge ran out of its time budget; nothing was claimed. */
 export class ClaudeBridgeDeadlineError extends Error{}
+
+/** Where the SessionEnd hook records that a Claude session really ended (durable, per session, latest end only). */
+export const claudeEndedPath=(session:string)=>join(nativeParticipationRoot(),'claude-ended',`${createHash('sha256').update(session).digest('hex')}.json`);
+export type ClaudeSessionEnd={at:number;reason?:string;activation?:string};
+export function recordClaudeSessionEnd(session:string,end:{reason?:string;activation?:string}):void{
+ mkdirSync(join(nativeParticipationRoot(),'claude-ended'),{recursive:true,mode:0o700});
+ atomicPrivateWrite(claudeEndedPath(session),{at:Date.now(),...(end.reason?{reason:end.reason}:{}),...(end.activation?{activation:end.activation}:{})} satisfies ClaudeSessionEnd);
+}
+export function claudeSessionEnd(session:string):ClaudeSessionEnd|undefined{
+ try{const end=JSON.parse(readFileSync(claudeEndedPath(session),'utf8')) as ClaudeSessionEnd;return Number.isFinite(end?.at)?end:undefined;}catch{return undefined;}
+}
 type Queued={text:string;clientId:string;sequence:number;claimed?:boolean;feedReply?:FeedReplyInput};
 export class NativeClaudeConversation implements NativeConversationTransport{
  /**
@@ -151,7 +189,7 @@ export class NativeClaudeConversation implements NativeConversationTransport{
   * ClaudeBridgeDeadlineError, holding nothing and changing nothing (a holder killed mid-pulse leaves the lock for
   * up to the lock's stale age).
   */
- constructor(private directory:string,private nativeId:string,private guard:()=>void,private projects=join(process.env.CLAUDE_CONFIG_DIR??join(homedir(),'.claude'),'projects'),private handoff?:(claim:()=>void)=>Promise<boolean>,private lockDeadline?:number,private feedReplyPath?:string){}
+ constructor(private directory:string,private nativeId:string,private guard:()=>void,private projects=join(process.env.CLAUDE_CONFIG_DIR??join(homedir(),'.claude'),'projects'),private handoff?:(claim:()=>void)=>Promise<boolean>,private lockDeadline?:number,private feedReplyPath?:string,private activation?:string){}
  /**
   * The plugin's watcher process is still running (it exits with its Claude process). A report that stopped
   * refreshing while it runs is stale (asks unknown); once it is gone, Claude is gone and so are its asks.
@@ -346,7 +384,7 @@ export class NativeClaudeConversation implements NativeConversationTransport{
   if(!claimClaudeDecision(this.directory,{toolUseId,decision,by:'app'}))
    throw new FleetError('stale_state','This request was already answered.');
  }
- async pulse(state:ClaudePulse):Promise<{command?:Queued;feedReplyReportAccepted?:true;reload?:true}>{
+ async pulse(state:ClaudePulse):Promise<{command?:Queued;feedReplyReportAccepted?:true;reload?:true;interrupt?:{turnId:string};finish?:{requestId:string}}>{
   this.guard();mkdirSync(this.directory,{recursive:true,mode:0o700});
   const deadline=this.lockDeadline;
   const bounded=deadline===undefined?{}:{sleep:(ms:number)=>Date.now()+ms>deadline
@@ -381,7 +419,81 @@ export class NativeClaudeConversation implements NativeConversationTransport{
  private async exchange(state:ClaudePulse,commands:Queued[],report:boolean,stable:boolean){
   const reply=await this.exchangeState(state,commands,report,stable);
   this.dropSettledDecisions(state);
-  return await this.reloadHandoff(state,!!(reply as {command?:unknown}).command)?{...reply,reload:true as const}:reply;
+  const interrupt=this.takeInterrupt(state);
+  const finish=this.takeFinish(state);
+  const withInterrupt={...reply,...(interrupt?{interrupt}:{}),...(finish?{finish}:{})};
+  return await this.reloadHandoff(state,!!(reply as {command?:unknown}).command)?{...withInterrupt,reload:true as const}:withInterrupt;
+ }
+
+ private finishPath(){return join(this.directory,'finish.json');}
+ private finishRequest():FinishRequest|undefined{try{return JSON.parse(readFileSync(this.finishPath(),'utf8')) as FinishRequest;}catch{return undefined;}}
+ /**
+  * The App's Finish for a session running in its terminal or the Claude app: the plugin ends it the way the person
+  * would (built-in /exit, after ending a running turn). Recorded for this activation only; success is the session
+  * actually ending, which the caller observes.
+  */
+ async finish(requestId:string):Promise<void>{
+  if(typeof requestId!=='string'||!/^[A-Za-z0-9_-]{8,200}$/.test(requestId))throw new FleetError('invalid_request','actionId is required');
+  const state=this.snapshot();
+  if(!this.fresh(state))throw new FleetError('capability_unavailable','The ours-fleet-native plugin is not running in this Claude session.');
+  if(state.finishSupport!==true||!validFinishReport(state))
+   throw new FleetError('capability_unavailable','This Claude session\'s Ours plugin cannot finish it yet. Finish it in its terminal or the Claude app, or update Ours.');
+  this.guard();
+  const prior=this.finishRequest();
+  if(prior?.requestId===requestId)return;
+  atomicPrivateWrite(this.finishPath(),{requestId,at:Date.now()} satisfies FinishRequest);
+ }
+ /**
+  * The plugin's reported failure for this Finish, `ended` once the session's own SessionEnd hook recorded its end after
+  * this request (same activation where known); undefined while it may still succeed.
+  */
+ finishOutcome(requestId:string):{failure?:string;expired?:true;ended?:true}|undefined{
+  const request=this.finishRequest();
+  if(!request||request.requestId!==requestId)return {expired:true};
+  const end=claudeSessionEnd(this.nativeId);
+  if(end&&end.at>=request.at&&(!this.activation||!end.activation||end.activation===this.activation))return {ended:true};
+  if(request.failure)return {failure:request.failure};
+  if(!request.handedAt&&Date.now()-request.at>FINISH_EXPIRY_MS)return {expired:true};
+  return undefined;
+ }
+ /** Under pulse.lock: hand a pending Finish over once; record the plugin's reported failure; expire an unhanded one. */
+ private takeFinish(state:ClaudePulse):{requestId:string}|undefined{
+  const request=this.finishRequest();
+  if(!request||typeof request.requestId!=='string'||!Number.isFinite(request.at))return undefined;
+  if(request.handedAt){
+   if(state.finishFailure&&validFinishReport(state)&&!request.failure)atomicPrivateWrite(this.finishPath(),{...request,failure:state.finishFailure});
+   return undefined;
+  }
+  if(Date.now()-request.at>FINISH_EXPIRY_MS||state.finishSupport!==true||!validFinishReport(state)){rmSync(this.finishPath(),{force:true});return undefined;}
+  atomicPrivateWrite(this.finishPath(),{...request,handedAt:Date.now()});
+  return {requestId:request.requestId};
+ }
+ private interruptPath(){return join(this.directory,'interrupt.json');}
+ /**
+  * The App's one fixed action: end the session's running main-loop turn. Recorded for exactly the turn the plugin last
+  * reported as running; refused (requested:false) when nothing runs. The bridge directory belongs to one activation and
+  * participation generation, so a new generation never sees an older request.
+  */
+ async interrupt(requestId:string):Promise<{requested:boolean}>{
+  if(typeof requestId!=='string'||!/^[A-Za-z0-9_-]{8,200}$/.test(requestId))throw new FleetError('invalid_request','commandId is required');
+  const state=this.snapshot();
+  if(!this.fresh(state))throw new FleetError('capability_unavailable','The ours-fleet-native plugin is not running in this Claude session.');
+  if(state.interruptSupport!==true||!validInterruptReport(state))
+   throw new FleetError('capability_unavailable','This Claude session\'s Ours plugin cannot stop a turn yet. It can once the plugin is updated.');
+  if(state.status==='idle'||!state.turnId)return {requested:false};
+  this.guard();
+  atomicPrivateWrite(this.interruptPath(),{requestId,turnId:state.turnId,at:Date.now()} satisfies InterruptRequest);
+  return {requested:true};
+ }
+ /** Under pulse.lock: hand a pending interrupt over once, only for the turn it names; expired or stale ones are dropped. */
+ private takeInterrupt(state:ClaudePulse):{turnId:string}|undefined{
+  let request:InterruptRequest|undefined;
+  try{request=JSON.parse(readFileSync(this.interruptPath(),'utf8')) as InterruptRequest;}catch{return undefined;}
+  rmSync(this.interruptPath(),{force:true});
+  if(!request||typeof request.turnId!=='string'||!Number.isFinite(request.at))return undefined;
+  if(Date.now()-request.at>INTERRUPT_EXPIRY_MS)return undefined;
+  if(state.interruptSupport!==true||!validInterruptReport(state)||state.status==='idle'||state.turnId!==request.turnId)return undefined;
+  return {turnId:request.turnId};
  }
 
  /** A decision file outlives its request only until the plugin's report no longer names that request. */

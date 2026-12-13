@@ -45,7 +45,16 @@ export interface NativeConversationTransport {read():Promise<NativeTranscript>;s
  /** Deliver the App's one decision for an answerable ask; refuses (stale_state) once it is no longer held for the App. */
  decide?(toolUseId:string,decision:'allow'|'deny'):Promise<void>;
  /** Request the one fixed reload of this session's plugins into the installed release (Owner action); idempotent per commandId. */
- requestReload?(commandId:string):Promise<NativeIntegrationUpdate>}
+ requestReload?(commandId:string):Promise<NativeIntegrationUpdate>;
+ /**
+  * The App's one fixed interrupt: end the session's running turn, fenced to the exact turn observed now (never a later
+  * one). requested:false when nothing runs. Never stops the session's process.
+  */
+ interrupt?(commandId:string):Promise<{requested:boolean}>;
+ /** Ask the session to end itself the way the person would (Claude: the plugin runs built-in /exit). */
+ finish?(requestId:string):Promise<void>;
+ /** The session's reported failure for that Finish, `expired` when it was never handed over; undefined while pending. */
+ finishOutcome?(requestId:string):{failure?:string;expired?:true;ended?:true}|undefined}
 interface Options {id:string;cid:string;harness:'claude'|'codex';directory:string;activationGeneration?:string;connected():boolean;native:NativeConversationTransport;correspondence?:(request?:AgentHistoryQuery)=>Promise<unknown>;
  /**
   * Identity-bound admission: verifies the session's live Ours binding is `expectedCid` and holds that binding while
@@ -295,6 +304,36 @@ export class NativeConversation implements RoleSessionControl {
     const update=await this.options.native.requestReload(request.commandId);
     this.nativeState={...this.nativeState,integrationUpdate:update};this.changed();
     return update;
+  }
+  /**
+   * Finish a session running in its terminal or the Claude app through its own supported channel, and confirm it only
+   * by real session-end evidence (the session's SessionEnd hook recording its end after this request). A registration
+   * that merely disappears (withdrawn, grant lost) is not proof: that answers uncertain. Never a signal or a kill.
+   */
+  async finishNative(requestId:string,options:{timeoutMs?:number;pollMs?:number}={}):Promise<{state:'succeeded'|'failed'|'uncertain';reason?:string}>{
+    this.assertConnected();
+    if(!this.options.native.finish)throw new FleetError('capability_unavailable','This session cannot be finished from Ours.');
+    await this.options.native.finish(requestId);
+    const until=Date.now()+(options.timeoutMs??20_000);
+    for(;;){
+      const outcome=this.options.native.finishOutcome?.(requestId);
+      if(outcome?.ended)return {state:'succeeded'};
+      if(outcome?.failure)return {state:'failed',reason:outcome.failure};
+      if(outcome?.expired)return {state:'uncertain'};
+      // The hook records the end before the registration leaves: read again once the registration is gone.
+      if(!this.options.connected())return this.options.native.finishOutcome?.(requestId)?.ended?{state:'succeeded'}:{state:'uncertain'};
+      if(Date.now()>=until)return {state:'uncertain'};
+      await new Promise(resolve=>setTimeout(resolve,options.pollMs??500));
+    }
+  }
+  /** Turn interrupt through the session's own channel (Claude's plugin, Codex's App Server); the process keeps running. */
+  async interruptV2(commandId:string){
+    this.assertConnected();
+    if(typeof commandId!=='string'||!commandId.trim())throw new FleetError('invalid_request','commandId is required');
+    if(!this.options.native.interrupt)throw new FleetError('capability_unavailable','This session cannot stop a turn from Ours.');
+    const result=await this.options.native.interrupt(commandId);
+    if(!result.requested)throw new FleetError('conflict','Nothing is running.');
+    return {accepted:true as const,state:'requested' as const,commandId};
   }
   async respondPermissionV2(request:{commandId:string;permissionId:string;optionId:string;sessionGeneration:string}){
     this.assertConnected();

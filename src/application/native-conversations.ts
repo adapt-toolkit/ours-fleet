@@ -23,6 +23,8 @@ export function nativeIdentityFence(registry:Pick<NativeParticipation,'withVerif
 /** The web process owns projections, while native participation remains the authority for membership. */
 export class NativeConversations implements NativeHostedPermissions {
   private hostedRoles=new Set<string>();
+  /** Participants whose runtime Fleet itself hosts now (a resumed Claude SDK runtime, a Codex thread Fleet holds). */
+  private hostedRuntimes=new Set<string>();
   private sessions=new Map<string,{key:string;generation?:string;session:NativeConversation}>();
   private registry?:NativeParticipation;
   async initialize(){if(!this.registry)this.registry=new NativeParticipation(await nativeHostProfile());}
@@ -36,7 +38,14 @@ export class NativeConversations implements NativeHostedPermissions {
       permissions:row.harness==='claude'?this.hostedRoles.has(row.name)||!!(locator&&this.registry?.claudePermissionsAnswered(locator.nativeId))
         :!!(locator&&this.codexApprovals(locator.nativeId)?.answers),
       permissionsObserved:row.harness==='claude'?(this.hostedRoles.has(row.name)||!!(locator&&this.registry?.claudePermissionsObserved(locator.nativeId)))
-        :!!(locator&&this.codexApprovals(locator.nativeId)?.answers)};
+        :!!(locator&&this.codexApprovals(locator.nativeId)?.answers),
+      // Turn interrupt through the session's own channel: Codex's App Server, or a Claude plugin that supports it.
+      interruptAvailable:row.harness==='codex'||!!(locator&&this.registry?.claudeInterruptAvailable(locator.nativeId)),
+      nativeRuntime:this.hostedRuntimes.has(row.name)?'hosted' as const:'external' as const,
+      // Finish: a runtime Fleet hosts is stopped; a Claude terminal/app session ends itself through its plugin; a
+      // Codex thread is unloaded through its App Server (archive, then unarchive).
+      finishAvailable:this.hostedRuntimes.has(row.name)||row.harness==='codex'||!!(locator&&this.registry?.claudeFinishAvailable(locator.nativeId)),
+      ...(row.harness==='codex'?{nativeClient:'terminal' as const}:(()=>{const client=locator&&this.registry?.claudeClient(locator.nativeId);return client?{nativeClient:client}:{};})())};
   });}
   /** The Codex thread's approval requests held by Fleet's worker, read from the conversation's directory. */
   private codexApprovals(nativeId:string){
@@ -66,7 +75,7 @@ export class NativeConversations implements NativeHostedPermissions {
           directory:join(nativeParticipationRoot(),'native-conversations',createHash('sha256').update(key).digest('hex')),
           connected:()=>{try{guard();return true;}catch{return false;}},identityFence,
           permissionStatuses:true,permissionsHosted:()=>this.hostedRoles.has(id),
-          native:new NativeClaudeConversation(join(nativeParticipationRoot(),'native-conversations',createHash('sha256').update(key).digest('hex'),'bridge'),locator.nativeId,guard,undefined,undefined,undefined,claudeFeedReplyPath(locator.nativeId))});
+          native:new NativeClaudeConversation(join(nativeParticipationRoot(),'native-conversations',createHash('sha256').update(key).digest('hex'),'bridge'),locator.nativeId,guard,undefined,undefined,undefined,claudeFeedReplyPath(locator.nativeId),locator.activation)});
       }else return undefined;
       this.sessions.set(id,{key,generation:locator.generation,session});
     }
@@ -108,6 +117,7 @@ export class NativeConversations implements NativeHostedPermissions {
     }
   }
   hosted(roleId:string,on:boolean){if(on)this.hostedRoles.add(roleId);else this.hostedRoles.delete(roleId);}
+  runtime(roleId:string,on:boolean){if(on)this.hostedRuntimes.add(roleId);else this.hostedRuntimes.delete(roleId);}
   /** A hosted runtime's tool approval, put to the App through the role's own conversation; denied when there is none. */
   async ask(roleId:string,ask:NativePermissionAsk):Promise<'allow'|'deny'>{
     if(!this.hostedRoles.has(roleId))return 'deny';

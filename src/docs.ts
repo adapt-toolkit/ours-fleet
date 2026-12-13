@@ -697,6 +697,71 @@ is a no-op. Files can no longer be attached to To review from the folder; Delete
 still works. The management API equivalent is
 \`POST /api/v1/tasks/<id>/working-files/remove\`.
 
+### Sessions and missions
+
+A session is one conversation with an agent, durable whatever started it: a
+terminal, the Claude app or Ours. Stopping it (or a long idle) ends its worker but
+keeps its identity and history; starting it again resumes the same conversation.
+Remove from Ours is reversible: it hides a session while keeping its identity, keys
+and history. Restore unhides it without starting it or rejoining its old mission.
+Do not use the administrative \`ours-fleet rm\` for this reversible action. Ours
+agents are the always-on configured helpers.
+
+Attach a session to an active mission so it works in the mission room; detach it
+to send it back to Sessions. Its identity, history and worker are unchanged:
+
+\`\`\`sh
+ours-fleet session attach <session> --mission <MSN-key> [--json]
+ours-fleet session detach <session> [--json]
+\`\`\`
+
+Ask the user first ("Attach <session> to <mission>? It will join the mission
+room."), and only report success after the command does.
+
+Sessions started in a terminal or the Claude app are the same sessions:
+
+- Stop a turn: the App's interrupt reaches the session through its own channel
+  (the Claude plugin ends exactly the running turn; Codex's App Server
+  interrupts exactly the running turn). The process is never stopped for it.
+- Finish: a Claude session ends itself through its plugin (built-in /exit, after
+  ending a running turn); a Codex thread is unloaded through its App Server
+  (archive, then unarchive), so its terminal window stays open but what is
+  typed there does not run until the thread is resumed. Success is reported
+  only once the session has really ended (Claude: its own SessionEnd hook
+  recorded the end after the request; a registration that merely disappears is
+  reported as unconfirmed); otherwise it is reported as unconfirmed. History
+  and identity stay. If Codex archived the thread but could not unarchive it,
+  the Finish is reported as failed; the thread stays in the inactive list
+  (\`reopenFailed: true\`) and Start unarchives it before resuming it.
+- Start an inactive one: \`POST /api/v1/native/claude/sessions/<id>/resume\` or
+  \`POST /api/v1/native/codex/sessions/<id>/resume\` (Codex: Fleet opens the saved
+  thread in the Codex App Server and keeps it open until Finish). The terminal
+  can also resume it itself (\`claude --resume <id>\`, \`codex resume <id>\`).
+- Remove from Ours (\`POST /api/v1/sessions/roles/<id>/remove\` for a listed session;
+  \`POST /api/v1/native/claude/sessions/<id>/remove\` or
+  \`POST /api/v1/native/codex/sessions/<id>/remove\` for an inactive one) works the
+  same for sessions started in Ours and sessions started in a terminal or the
+  Claude app. It finishes a running session first (an unconfirmed Finish
+  removes nothing), detaches it from its mission (a failed detach removes
+  nothing), then hides it. Hiding is reversible: the session's Ours identity,
+  keys, mission history and saved record stay; Claude's transcript and Codex's
+  rollout are never deleted, \`thread/delete\` is never called and no process is
+  signalled. A hidden session is in no list, and its hooks and serve-codex do
+  not register it again, until Restore: \`GET /api/v1/sessions/removed\` lists
+  removed sessions (\`key\`, \`name\`, \`harness\`, \`removedAt\`, \`restorable\`) and
+  \`POST /api/v1/sessions/removed/<key>/restore\` brings it back as the same
+  identity: standalone, not running, in no mission. Configured Ours agents keep
+  their own destructive delete (\`ours-fleet rm\`). Ask the user first, and only
+  report success after the call does.
+- Hermes sessions are kept too, but start a new conversation each time. A session is in one
+active mission at a time. A failed room operation leaves the session where it was
+and prints the reason. Members a mission created itself are neither attached nor
+detached. Mission close never removes an attached session. An attach or detach
+the room did not answer is reported as still checking (\`details.status:
+"checking"\`); Fleet asks the room again at start, after a minute, and every
+minute while anything is unsettled, then settles it as done or as not confirmed
+(\`details.status: "failed"\`).
+
 ### Task Progress and To review
 
 A task can carry an append-only **Progress** milestone log and a self-contained

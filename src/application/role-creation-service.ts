@@ -274,8 +274,6 @@ export class RoleCreationService {
         : 'approval=allow maps to an elevated native permission mode');
     if (request.permissions.filesystem === 'unrestricted')
       warnings.push('filesystem=unrestricted grants access outside the workspace');
-    if (request.lifetime === 'temporary')
-      warnings.push('temporary sessions are gone on exit or reboot');
     const existingIdentity = await this.checkIdentity(request.name);
     if (existingIdentity === 'verified')
       warnings.push(`local identity '${request.name}' already exists and will be reused`);

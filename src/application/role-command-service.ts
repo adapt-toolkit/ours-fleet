@@ -3,6 +3,8 @@ import { loadConfig } from '../config.js';
 import { up, restartRoles, type OpsDeps } from '../ops.js';
 import { FleetError, normalizeError } from './errors.js';
 import { RoleRepository } from './role-repository.js';
+import { agentDir } from '../paths.js';
+import { isDurableSession, resumeDurableSession, stopTempSupervisor } from '../temp-lifecycle.js';
 import type { RoleStatus } from './types.js';
 
 export interface RestartBatchPlan {
@@ -98,6 +100,20 @@ export class RoleCommandService {
       return prior;
     }
     const config = loadConfig(this.options.configPath);
+    // A durable session (started in Ours) is stopped and started again with the same identity and conversation; it
+    // is not a configured agent, so restarts with a fresh context do not apply.
+    if (/^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$/.test(input.roleId) && !config.roles.some(role => role.name === input.roleId)
+        && isDurableSession(agentDir(input.roleId, true))) {
+      if (input.action !== 'start' && input.action !== 'stop')
+        throw new FleetError('capability_unavailable', 'A session can be stopped and started again; restarting with a fresh context applies to configured agents.');
+      const receipt: CommandReceipt = {
+        actionId, roleId: input.roleId, action: input.action,
+        acceptedAt: new Date().toISOString(), state: 'accepted',
+      };
+      this.receipts.set(actionId, receipt);
+      void this.serial(input.roleId, async () => this.runSession(receipt));
+      return receipt;
+    }
     if (config.agentTemplates?.[input.roleId] && !config.roles.some(role => role.name === input.roleId))
       throw new FleetError('capability_unavailable',
         `'${input.roleId}' is an inert Agent Template; lifecycle commands target only persistent fleet/agents instances`);
@@ -148,6 +164,26 @@ export class RoleCommandService {
     } catch (error) {
       const normalized = normalizeError(error);
       receipt.error = normalized.toJSON();
+      receipt.state = 'failed';
+    }
+    receipt.completedAt = new Date().toISOString();
+    this.options.onProgress?.(structuredClone(receipt));
+  }
+
+  private async runSession(receipt: CommandReceipt): Promise<void> {
+    receipt.state = 'running';
+    this.options.onProgress?.(structuredClone(receipt));
+    try {
+      if (receipt.action === 'start') await resumeDurableSession(receipt.roleId, this.options.ops.binPath);
+      else await stopTempSupervisor(receipt.roleId);
+      try {
+        const status = await this.options.status(receipt.roleId);
+        receipt.postcondition = { overall: status.overall, observedAt: status.observedAt };
+        receipt.state = (receipt.action === 'stop' ? status.supervisor.liveness === 'stopped'
+          : status.supervisor.liveness === 'running') ? 'succeeded' : 'uncertain';
+      } catch { receipt.state = 'uncertain'; }
+    } catch (error) {
+      receipt.error = normalizeError(error).toJSON();
       receipt.state = 'failed';
     }
     receipt.completedAt = new Date().toISOString();

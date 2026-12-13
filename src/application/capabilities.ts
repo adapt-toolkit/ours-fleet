@@ -36,8 +36,9 @@ export function roleCapabilities(
       respond: online && Boolean(session?.permissions),
     },
     lifecycle: {
-      start: role.lifetime === 'permanent' && status.supervisor.liveness !== 'running',
-      stop: role.lifetime === 'permanent' && !inactive && status.supervisor.liveness !== 'stopped',
+      // A durable session is stopped and started again with its identity and context; restarts stay agent-only.
+      start: (role.lifetime === 'permanent' || Boolean(role.durableSession)) && status.supervisor.liveness !== 'running',
+      stop: (role.lifetime === 'permanent' || Boolean(role.durableSession)) && !inactive && status.supervisor.liveness !== 'stopped',
       restartResume: role.lifetime === 'permanent' && !inactive,
       restartFresh: role.lifetime === 'permanent' && !inactive,
       remove: false,

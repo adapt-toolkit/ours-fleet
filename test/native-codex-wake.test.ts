@@ -12,6 +12,7 @@ let root: string, socket: string;
 let server: ReturnType<typeof createServer>, websocket: WebSocketServer;
 let loseAck: boolean, dispatched: boolean, additions: number;
 let supportsQueue: boolean;
+let turn: { id: string; status: string }; let interrupts: Array<{ threadId: string; turnId: string }>; let endOnInterrupt: boolean;
 let queue: Array<{ id: string; clientUserMessageId: string }>;
 let items: Array<{ item: { type: string; clientId?: string;id?:string;content?:unknown[];text?:string }; turnId: string }>;
 beforeEach(async () => {
@@ -20,6 +21,7 @@ beforeEach(async () => {
   socket = root + '/app.sock';
   loseAck = false; dispatched = false; additions = 0; queue = []; items = [];
   supportsQueue = true;
+  turn = { id: 'turn-1', status: 'inProgress' }; interrupts = []; endOnInterrupt = false;
   server = createServer();
   websocket = new WebSocketServer({ server });
   websocket.on('connection', ws => ws.on('message', raw => {
@@ -30,7 +32,10 @@ beforeEach(async () => {
       case 'initialize': expect(params.capabilities.experimentalApi).toBe(true); break;
       case 'thread/loaded/list': result = { data: ['eligible', 'unrelated'], nextCursor: null }; break;
       case 'thread/read': result = { thread: { id: params.threadId, source: 'vscode',
-        name:'Research',cwd:'/work/ours',status: { type: 'active' }, turns: [{ status:'inProgress',items:items.map(entry=>entry.item) }] } }; break;
+        name:'Research',cwd:'/work/ours',status: { type: 'active' }, turns: [{ id: turn.id, status: turn.status, items:items.map(entry=>entry.item) }] } }; break;
+      case 'turn/interrupt':
+        if (endOnInterrupt) { turn = { ...turn, status: 'completed' }; ws.send(JSON.stringify({ id, error: { message: 'no active turn' } })); return; }
+        interrupts.push(params); break;
       case 'thread/items/list': result = params.cursor
         ? { data: items, nextCursor: null }
         : { data: [], nextCursor: 'older' }; break;
@@ -97,4 +102,20 @@ it('reads the native thread item envelope as Human history without taking termin
  items=[{turnId:'one',item:{type:'userMessage',id:'u',content:[{type:'text',text:'remember blue'}]}},{turnId:'one',item:{type:'agentMessage',id:'a',text:'remembered'}},{turnId:'one',item:{type:'reasoning',id:'hidden',text:'private'}}];
  const native=new NativeCodexConversation(socket,'eligible','cid','name',()=>{});
  expect(await native.read()).toEqual({status:'busy',queued:[],finished:[],messages:[{id:'u',role:'user',text:'remember blue'},{id:'a',role:'assistant',text:'remembered'}]});
+});
+
+it('interrupts exactly the turn running now, and nothing when no turn runs', async () => {
+  const native = new NativeCodexConversation(socket, 'eligible', 'cid', 'name', () => {});
+  expect(await native.interrupt('cmd-1')).toEqual({ requested: true });
+  expect(interrupts).toEqual([{ threadId: 'eligible', turnId: 'turn-1' }]);
+  turn = { id: 'turn-1', status: 'completed' };
+  expect(await native.interrupt('cmd-2')).toEqual({ requested: false });
+  expect(interrupts).toHaveLength(1);
+});
+
+it('a turn that ended between the read and the interrupt is reported as nothing running', async () => {
+  endOnInterrupt = true;
+  const native = new NativeCodexConversation(socket, 'eligible', 'cid', 'name', () => {});
+  expect(await native.interrupt('cmd-3')).toEqual({ requested: false });
+  expect(interrupts).toEqual([]);
 });

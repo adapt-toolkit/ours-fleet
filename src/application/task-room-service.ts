@@ -1,7 +1,8 @@
 import { canonicalAddress, samePrincipal } from '../ours-address.js';
 import type { AddMemberRequest } from '../rooms-tasks/add-member.js';
 import { TaskLayouts, assertLayoutOpenable, writeTaskBrief } from './task-layouts.js';
-import { EMPTY_TASK_LAYOUT } from '../rooms-tasks/empty-layout.js';
+import { EMPTY_TASK_LAYOUT, EMPTY_TASK_ROOM } from '../rooms-tasks/empty-layout.js';
+import { SessionMissionService, type SessionMissionDeps } from './session-missions.js';
 import { FleetError } from './errors.js';
 import { readFileSync } from 'node:fs';
 import { taskLiveReadiness, type LiveReadinessDeps, type TaskReadinessIssue } from '../rooms-tasks/live-readiness.js';
@@ -191,6 +192,31 @@ export class TaskRoomApplicationService {
       cowork:readTask(taskId).layout ? undefined : (this.deps.cowork ?? createCoworkAdapter)(cfg),binPath:(this.deps.binPath ?? getBinPath)(),provision:this.deps.provisionMembers,layouts:this.layouts(),checkNewRequest});
   }
   async memberAddition(taskId:string,requestId:string) { const {memberAddition}=await import('../rooms-tasks/add-member.js');return memberAddition(taskId,requestId); }
+
+  /**
+   * Attach/detach of an existing session or agent: the mission room is the task's room, or its layout's mission room.
+   * The same Cowork connection the task's rooms use seats or removes that same identity.
+   */
+  sessionMissions(lookup: SessionMissionDeps['lookup']): SessionMissionService {
+    return new SessionMissionService({
+      cowork: () => {
+        const cfg = (this.deps.loadConfiguration ?? loadConfig)(this.configurationPath);
+        if (!cfg.rooms) throw new FleetError('capability_unavailable', 'Rooms are not configured on this host.');
+        return this.deps.cowork ? this.deps.cowork(cfg) : createCoworkAdapter({ configPath: cfg.rooms.cowork?.config });
+      },
+      lookup,
+      task: taskId => readTask(taskId),
+      room: task => {
+        if (task.layout) {
+          const rooms = this.withLayoutRooms(task).layout_rooms ?? [];
+          const room = rooms.find(item => item.key === EMPTY_TASK_ROOM && item.room_id)
+            ?? rooms.find(item => item.room_id && item.state === 'active');
+          return room?.room_id ? { roomId: room.room_id, ...(room.identity_cid ? { identityCid: room.identity_cid } : {}) } : undefined;
+        }
+        return task.room_id ? { roomId: task.room_id, ...(task.room_identity_cid ? { identityCid: task.room_identity_cid } : {}) } : undefined;
+      },
+    });
+  }
 
   private layouts(): TaskLayouts {
     return this.deps.taskLayouts ?? new TaskLayouts(this.configurationPath, { binPath: this.deps.binPath });

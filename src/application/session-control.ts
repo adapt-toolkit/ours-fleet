@@ -53,7 +53,8 @@ export interface PassiveConversationFollow extends PassiveConversationFollowRequ
  */
 export interface InterruptReceipt {
   accepted: true;
-  state: 'settled' | 'forced';
+  /** `requested`: handed to a native session's own channel; the turn ends there (observed in its conversation). */
+  state: 'settled' | 'forced' | 'requested';
   reasonCode?: string;
 }
 

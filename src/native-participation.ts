@@ -10,6 +10,7 @@ import { atomicPrivateWrite } from './agent-ours/state.js';
 import { withFileLock } from './atomic-file.js';
 import { incarnationEnded, procIncarnationProbe, processIncarnation, type ProcessIncarnation } from './process-incarnation.js';
 import { agentsRoot, stateRoot, tmpRoot } from './paths.js';
+import { isNativeHidden } from './session-hidden.js';
 import { FleetError } from './application/errors.js';
 
 export type NativeHarness = 'claude' | 'codex';
@@ -495,6 +496,31 @@ export class NativeParticipation {
     catch { return false; }
   }
 
+  /** The session's live plugin can end its running main-loop turn on the App's request ($.turn.abort). */
+  claudeInterruptAvailable(session: string): boolean {
+    if (!this.claudeInputAvailable(session)) return false;
+    const bridge = this.claudeBridge(session);
+    try { return !!bridge && read<{ interruptSupport?: unknown }>(join(bridge.directory, 'state.json'))?.interruptSupport === true; }
+    catch { return false; }
+  }
+
+  /** The session's live plugin can finish it the way the person would (built-in /exit). */
+  claudeFinishAvailable(session: string): boolean {
+    if (!this.claudeInputAvailable(session)) return false;
+    const bridge = this.claudeBridge(session);
+    try { return !!bridge && read<{ finishSupport?: unknown }>(join(bridge.directory, 'state.json'))?.finishSupport === true; }
+    catch { return false; }
+  }
+
+  /** Where the session runs as its plugin last reported it; undefined when unknown. */
+  claudeClient(session: string): 'terminal' | 'claude-app' | undefined {
+    const bridge = this.claudeBridge(session);
+    try {
+      const client = bridge && read<{ client?: unknown }>(join(bridge.directory, 'state.json'))?.client;
+      return client === 'terminal' || client === 'claude-app' ? client : undefined;
+    } catch { return undefined; }
+  }
+
   claudeInputAvailable(session: string): boolean {
     const bridge = this.claudeBridge(session);
     if (!bridge) return false;
@@ -550,6 +576,8 @@ export class NativeParticipation {
     const grant = this.authorization();
     if (!grant || (harness === 'codex' && !grant.codexSocket)) return false;
     if (this.managed(session)) return false;
+    // Removed from Ours (hidden): no hook, watcher or serve-codex pass registers it until Restore.
+    if (isNativeHidden(harness, session)) return false;
     const path = this.sessionPath(harness, session);
     return withFileLock(`${path}.lock`, async () => {
       if (this.authorization()?.grant !== grant.grant) return false;
@@ -596,6 +624,16 @@ export class NativeParticipation {
         await client.close();
       }
     });
+  }
+
+  /**
+   * End a session's live registration, if one is left, the way its own SessionEnd does: the registration and its
+   * visibility go; the session's Ours identity and keys stay (nothing is retired). Used by Remove (hide) from Ours.
+   */
+  async forget(harness: NativeHarness, session: string): Promise<void> {
+    const row = read<Session>(this.sessionPath(harness, session));
+    if (!row) return;
+    await this.leave(harness, session, false, undefined, row.activation, row.generation);
   }
 
   async leave(harness: NativeHarness, session: string, withdraw = true, grant?: string,

@@ -1,3 +1,5 @@
+import { missionView } from './session-missions.js';
+import { getTask } from '../rooms-tasks/task-state.js';
 import { canonicalAddress, OURS_ADDRESS } from '../ours-address.js';
 import { lstatSync, readFileSync } from 'node:fs';
 import { basename, join } from 'node:path';
@@ -12,6 +14,7 @@ import { sessionIdentityCid } from '../statuses/status-ledger.js';
 import { FleetError } from './errors.js';
 import { RoleRepository } from './role-repository.js';
 import type { Problem, RoleCapabilities, RoleRecord, RoleStatus } from './types.js';
+import { isNativeHidden, isRoleHidden } from '../session-hidden.js';
 
 interface MonitorMarker {
   mode: 'fleet' | 'native' | 'unknown';
@@ -81,7 +84,7 @@ function sessionOverall(
 }
 
 export interface FleetQueryOptions {
-  nativeParticipants?: () => Promise<Array<{harness: 'claude' | 'codex'; cid: string; name: string; nativeId?: string; lastSeen: number;title?:string;cwd?:string;inputAvailable?:boolean;activity?:'running'|'idle'|'waiting'|'unknown';permissions?:boolean;permissionsObserved?:boolean}>>;
+  nativeParticipants?: () => Promise<Array<{harness: 'claude' | 'codex'; cid: string; name: string; nativeId?: string; lastSeen: number;title?:string;cwd?:string;inputAvailable?:boolean;activity?:'running'|'idle'|'waiting'|'unknown';permissions?:boolean;permissionsObserved?:boolean;interruptAvailable?:boolean;finishAvailable?:boolean;nativeRuntime?:'hosted'|'external';nativeClient?:'terminal'|'claude-app'}>>;
   repository: RoleRepository;
   supervisor: SupervisorBackend;
   control?: typeof controlRequest;
@@ -102,18 +105,20 @@ export class FleetQueryService {
   }
 
   async list(includeTemporary = false, strict = false): Promise<Array<{ role: RoleRecord; status: RoleStatus; capabilities: RoleCapabilities }>> {
+    // A session removed from Ours (hidden, restorable) is in no list until Restore.
     const roles = (await this.options.repository.list(strict))
-      .filter(role => (role.configured && role.lifetime === 'permanent') || (includeTemporary && role.lifetime === 'temporary'));
+      .filter(role => (role.configured && role.lifetime === 'permanent') || (includeTemporary && role.lifetime === 'temporary'))
+      .filter(role => !(role.durableSession && isRoleHidden(role.id)));
     const managed = await Promise.all(roles.map(async role => {
       const status = await this.status(role);
       return { role, status, capabilities: roleCapabilities(role, status, this.options.capabilityContext) };
     }));
     const native = includeTemporary ? await this.nativeRows() : [];
-    return [...managed, ...native.filter(row => !roles.some(role => role.id === row.role.id))];
+    return [...managed, ...native.filter(row => !roles.some(role => role.id === row.role.id))].map(withMission);
   }
 
   private async nativeRows() {
-    const rows=await this.options.nativeParticipants?.() ?? [];
+    const rows=(await this.options.nativeParticipants?.() ?? []).filter(row=>!(row.nativeId&&isNativeHidden(row.harness,row.nativeId)));
     const labels=rows.map(nativeParticipantLabel);
     return rows.map((row,index)=>nativeParticipantView(row,labels.filter(label=>label===labels[index]).length>1 ? `${labels[index]} · ${row.name.slice(-6)}` : labels[index]));
   }
@@ -122,11 +127,11 @@ export class FleetQueryService {
     const role = await this.options.repository.get(id);
     if (!role) {
       const native = (await this.nativeRows()).find(row => row.role.id === id);
-      if (native) return native;
+      if (native) return withMission(native);
     }
     if (!role) throw new FleetError('role_not_found', `no such role '${id}'`, { provesOffline: false });
     const status = await this.status(role);
-    return { role, status, capabilities: roleCapabilities(role, status, this.options.capabilityContext) };
+    return withMission({ role, status, capabilities: roleCapabilities(role, status, this.options.capabilityContext) });
   }
 
   async status(role: RoleRecord): Promise<RoleStatus> {
@@ -247,12 +252,13 @@ export class FleetQueryService {
 function nativeParticipantLabel(row:{harness:string;title?:string;cwd?:string}) {
   return row.title?.trim()?clean(row.title,160):row.cwd?clean(basename(row.cwd),160):'Terminal session';
 }
-function nativeParticipantView(row: {harness: 'claude' | 'codex'; cid: string; name: string; nativeId?: string; lastSeen: number;title?:string;cwd?:string;inputAvailable?:boolean;activity?:'running'|'idle'|'waiting'|'unknown';permissions?:boolean;permissionsObserved?:boolean},label:string): {role: RoleRecord; status: RoleStatus; capabilities: RoleCapabilities} {
+function nativeParticipantView(row: {harness: 'claude' | 'codex'; cid: string; name: string; nativeId?: string; lastSeen: number;title?:string;cwd?:string;inputAvailable?:boolean;activity?:'running'|'idle'|'waiting'|'unknown';permissions?:boolean;permissionsObserved?:boolean;interruptAvailable?:boolean;finishAvailable?:boolean;nativeRuntime?:'hosted'|'external';nativeClient?:'terminal'|'claude-app'},label:string): {role: RoleRecord; status: RoleStatus; capabilities: RoleCapabilities} {
   return {
     role: {id: row.name, lifetime: 'temporary', configured: false, stateHealth: 'present',
       config:{name:label,harness:row.harness==='codex'?'codex':'claude-code',session:row.harness==='codex'?'codex-app-server':'acp',identity:row.name,cwd:row.cwd,mission:'Independent terminal session; Ours correspondence'},
       detectedBackend: 'none', compatibility: {compatible: true}, problems: [],
-      nativeParticipation: {harness: row.harness, cid: row.cid, ...(row.nativeId ? {nativeId: row.nativeId} : {})}},
+      nativeParticipation: {harness: row.harness, cid: row.cid, ...(row.nativeId ? {nativeId: row.nativeId} : {})},
+      nativeRuntime: row.nativeRuntime ?? 'external', ...(row.nativeClient ? {nativeClient: row.nativeClient} : {})},
     // The App ties feed statuses, session badges and Ask agent to an agent by this CID (the statuses' author CID).
     status: {roleId: row.name, observedAt: new Date(row.lastSeen).toISOString(), identityCid: row.cid,
       overall: row.activity === 'running' ? 'busy' : row.activity === 'waiting' ? 'attention' : row.activity === 'idle' ? 'ready' : 'unknown',
@@ -265,8 +271,21 @@ function nativeParticipantView(row: {harness: 'claude' | 'codex'; cid: string; n
       monitor: {mode: 'native', health: 'armed', stale: false}, isolation: {degraded: false}, problems: []},
     capabilities: {protocolVersion: 1, inventory: true, status: true,
       output: {recent: true, stream: true, structured: true, replayCursor: true},
-      input: {text: row.inputAvailable ?? true, interrupt: false, steering: false}, permissions: {observe: !!(row.permissions || row.permissionsObserved), respond: !!row.permissions},
-      lifecycle: {start: false, stop: false, restartResume: false, restartFresh: false, remove: false},
+      input: {text: row.inputAvailable ?? true, interrupt: row.interruptAvailable ?? false, steering: false}, permissions: {observe: !!(row.permissions || row.permissionsObserved), respond: !!row.permissions},
+      // Finish keeps the session (identity, history); Start of an inactive session is its resume (catalogue rows).
+      lifecycle: {start: false, stop: row.finishAvailable ?? false, restartResume: false, restartFresh: false, remove: false},
       logs: {tail: false, follow: false, cursor: false}},
   };
+}
+
+/**
+ * A member its mission created keeps its fixed taskId. Any other session or agent is in a mission only through a
+ * confirmed attachment; a failed or unsettled one never lists it there.
+ */
+function withMission<T extends { role: RoleRecord }>(row: T): T {
+  if (row.role.taskId) return { ...row, role: { ...row.role, missionOwned: true } };
+  try {
+    const view = missionView(row.role.id, taskId => { try { return getTask(taskId).state; } catch { return undefined; } });
+    return Object.keys(view).length ? { ...row, role: { ...row.role, ...view } } : row;
+  } catch { return row; } // an unreadable link cannot place a session in a mission
 }

@@ -588,6 +588,41 @@ it('a reload is not run while App input is handed over in the same exchange', as
   expect(t.ran).toEqual([]);
 });
 
+it('ends the running main-loop turn only when Fleet names exactly that turn; a stale turn id is ignored', async () => {
+  const aborted: string[] = [];
+  const answers: object[] = [];
+  const reports: any[] = [];
+  const handlers: Record<string, Function> = {};
+  register(collect(handlers));
+  const $ = {
+    settings: { read: async () => ({}) },
+    session: { id: async () => 'session-1', info: async () => ({ transcriptPath: '/dev/null' }), messages: async () => [{ uuid: 'm' }] },
+    process: { run: async (argv: string[], init: { stdin?: string } = {}) => {
+      if (argv.includes('claude-bridge')) { reports.push(JSON.parse(init.stdin!)); return { exitCode: 0, stdout: JSON.stringify(answers.shift() ?? {}), stderr: '' }; }
+      return { exitCode: 0, stdout: '', stderr: '' };
+    } },
+    ui: { log: () => {} },
+    turn: { abort: async ({ turnId }: { turnId: string }) => { aborted.push(turnId); } },
+  };
+  // A stale request for an earlier turn while t2 runs: never ends t2.
+  answers.push({ interrupt: { turnId: 't1' } });
+  await handlers['turn.start']($, { turnId: 't2' }, async () => undefined);
+  await tick();
+  expect(reports.at(-1)).toMatchObject({ interruptSupport: true, turnId: 't2', status: 'busy' });
+  expect(aborted).toEqual([]);
+  // The request names the running turn: that turn, and only it, is ended.
+  answers.push({ interrupt: { turnId: 't3' } });
+  await handlers['turn.start']($, { turnId: 't3' }, async () => undefined);
+  await tick();
+  expect(aborted).toEqual(['t3']);
+  // After the turn completes nothing runs, so a late request for it is ignored too.
+  answers.push({ interrupt: { turnId: 't3' } });
+  await handlers['turn.complete']($, { turnId: 't3', reason: 'aborted' }, async () => undefined);
+  await tick();
+  expect(reports.at(-1)).toMatchObject({ turnId: null });
+  expect(aborted).toEqual(['t3']);
+});
+
 it('a launcher the hook settings do not name yet is looked up again on the next call (installer writes them after the plugin)', async () => {
   // Kept last: once found, the launcher is cached for the module, as in a real session.
   const h = holding(() => undefined);

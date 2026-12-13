@@ -2,6 +2,8 @@ import { existsSync, mkdirSync, readdirSync } from 'node:fs';
 import { basename, isAbsolute, join } from 'node:path';
 import { atomicPrivateWrite } from '../agent-ours/state.js';
 import { FleetError, safeLine } from './errors.js';
+import { lastMissionForNative } from './session-missions.js';
+import { isNativeHidden } from '../session-hidden.js';
 import { NATIVE_CLAUDE_UUID, type ClaudeArchiveSession, type ClaudeLiveSession, type NativeClaudeTransport } from '../harness/native-claude-sdk.js';
 
 export type ClaudeCatalogueRow = {
@@ -15,6 +17,8 @@ export type ClaudeCatalogueRow = {
   roleId?: string;
   /** Active rows only: the session plugin's own live turn report; 'unknown' without one. */
   activity?: 'running' | 'idle' | 'waiting' | 'unknown';
+  /** The mission this session was last attached to (inactive history keeps its mission context). */
+  lastMissionId?: string;
 };
 type Bridged = ClaudeLiveSession & { roleId: string; activity?: ClaudeCatalogueRow['activity'] };
 type CatalogueOptions = {
@@ -35,6 +39,7 @@ const rowView = (row: ClaudeArchiveSession, state: ClaudeCatalogueRow['state'],
   updatedAt: new Date(Number.isFinite(row.timestamp) && Math.abs(row.timestamp) <= 8.64e15 ? row.timestamp : 0).toISOString(),
   state, input, ...(roleId ? { roleId } : {}),
   ...(chatActivityAt === undefined ? {} : { chatActivityAt }),
+  ...(state === 'inactive' ? (() => { const lastMissionId = lastMissionForNative('claude', row.id); return lastMissionId ? { lastMissionId } : {}; })() : {}),
 });
 
 export function exactClaudeId(id: string) {
@@ -72,7 +77,7 @@ export class ClaudeSessionCatalogue {
   /** Preserve native provenance before a verified native archive is reopened by the Agent SDK. */
   async rememberNativeOrigin(id: string) {
     exactClaudeId(id);
-    if (this.options.managed().has(id)) throw new FleetError('resource_not_found', 'No such native Claude session');
+    if (this.options.managed().has(id) || isNativeHidden('claude', id)) throw new FleetError('resource_not_found', 'No such native Claude session');
     const directory = this.options.originDirectory;
     if (!directory) return;
     const path = join(directory, id + '.json');
@@ -104,9 +109,11 @@ export class ClaudeSessionCatalogue {
     ]);
     const live = new Map<string, ClaudeCatalogueRow>();
     for (const row of [...(roster ?? []), ...this.options.resuming()]) {
+      if (isNativeHidden('claude', row.id)) continue;
       if (!managed.has(row.id)) live.set(row.id, { ...rowView(row, 'active', 'unavailable', undefined, this.options.chatActivityAt?.(row.id)), activity: 'unknown' });
     }
     for (const row of bridged) {
+      if (isNativeHidden('claude', row.id)) continue;
       if (!managed.has(row.id)) live.set(row.id, { ...rowView(row, 'active', 'bridge', row.roleId, this.options.chatActivityAt?.(row.id)), activity: row.activity ?? 'unknown' });
     }
     return {
@@ -122,7 +129,7 @@ export class ClaudeSessionCatalogue {
     for (const row of active.sessions) hidden.add(row.id);
     const sessions: ClaudeCatalogueRow[] = [];
     const append = (row: ClaudeArchiveSession) => {
-      if (hidden.has(row.id)) return;
+      if (hidden.has(row.id) || isNativeHidden('claude', row.id)) return;
       hidden.add(row.id);
       sessions.push(rowView(row, 'inactive',
         enabled && !active.partial && row.cwd && isAbsolute(row.cwd) ? 'resume' : 'unavailable', undefined, this.options.chatActivityAt?.(row.id)));
