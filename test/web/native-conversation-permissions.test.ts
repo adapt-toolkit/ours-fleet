@@ -271,7 +271,7 @@ it('an ordinary terminal ask the plugin holds is answerable once from the App, d
   await c.conversationPage({limit:1000});
   snapshot.permissions={asks:[],outcomes:snapshot.permissions.outcomes,stale:true};
   page=await c.conversationPage({limit:1000});
-  expect(card('toolu_H2')).toMatchObject({state:'open'});
+  expect(card('toolu_H2')).toMatchObject({state:'active'});
   // The App is told how it can answer now: unreachable while the report is stale.
   expect(page.snapshot.pendingPermissions[0]).toMatchObject({permissionId:'claude-toolu_H2',availability:'unreachable'});
   expect(page.snapshot.pendingPermissions).toEqual([expect.objectContaining({permissionId:'claude-toolu_H2',options:expect.arrayContaining([expect.objectContaining({optionId:'allow_once'})])})]);

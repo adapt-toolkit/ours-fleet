@@ -242,7 +242,10 @@ async function hold($, e, id, verdict, next) {
       reconnecting(true);
       const wait = RETRY_MS[Math.min(failures++, RETRY_MS.length - 1)];
       try {
-        await $.process.run(['sleep', String(wait / 1000)], { timeoutMs: wait + 5_000 });
+        // A sleep that could not run its wait (any nonzero exit) is treated like one that could not start, so a
+        // failing waiter is never retried without the backoff in between.
+        const slept = await $.process.run(['sleep', String(wait / 1000)], { timeoutMs: wait + 5_000 });
+        if (slept?.exitCode !== 0) throw new Error('sleep did not complete');
       } catch {
         // No child process could start: wait on the clock instead. This spends the hook's own budget; the hold still
         // never ends by itself (the engine's budget, an interruption or a decision does).
