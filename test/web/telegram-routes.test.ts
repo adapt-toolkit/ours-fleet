@@ -79,8 +79,12 @@ it('lists, adds, pairs and chooses the primary channel only as an authenticated 
     const exchange = await server.app.inject({ method: 'POST', url: '/api/v1/auth/exchange', headers: { ...headers, authorization: `Bootstrap ${server.auth.bootstrapSecret}` } });
     const cookie = ([] as string[]).concat(exchange.headers['set-cookie'] ?? []).map(v => v.split(';')[0]).join('; ');
     const session = { ...headers, cookie, 'x-csrf-token': exchange.json().csrfToken as string, 'content-type': 'application/json' };
+    // Like the App's client, a request without a body carries no content-type: Fastify parses a DELETE's body, and an
+    // empty one declared as JSON is refused before the route runs (FST_ERR_CTP_EMPTY_JSON_BODY).
     const call = (method: string, path: string, payload?: unknown, h: Record<string, string> = session) =>
-      server.app.inject({ method: method as any, url: path, headers: h, ...(payload === undefined ? {} : { payload }) });
+      server.app.inject({ method: method as any, url: path,
+        headers: payload === undefined ? Object.fromEntries(Object.entries(h).filter(([key]) => key !== 'content-type')) : h,
+        ...(payload === undefined ? {} : { payload }) });
 
     // Unauthenticated: refused, nothing reaches the connector.
     expect((await call('GET', '/api/v1/telegram/bots', undefined, headers)).statusCode).toBe(401);
