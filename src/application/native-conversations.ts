@@ -1,4 +1,4 @@
-import { canonicalAddress } from '../ours-address.js';
+import { canonicalAddress, OURS_ADDRESS, principalCidOf } from '../ours-address.js';
 import {createHash} from 'node:crypto';
 import {join} from 'node:path';
 import {NativeParticipation,nativeHostProfile,nativeParticipationRoot,type NativeHarness} from '../native-participation.js';
@@ -129,9 +129,18 @@ export class NativeConversations implements NativeHostedPermissions {
   }
   /** The participant's CID only when its session is live-bound to it now; undefined when disconnected or rebound. */
   /** The session's own Ours identity, verified against its live binding: its identity name and bare CID. */
-  async verifiedIdentity(id:string):Promise<{name:string;cid:string}|undefined>{
+  /**
+   * The session's own Ours identity, verified against its live binding. The registry keeps the full address
+   * (`name@principalCid`); it is returned as is, with its Principal CID separately. Undefined unless the address is a
+   * well-formed Ours address whose identity name is the verified one.
+   */
+  async verifiedIdentity(id:string):Promise<{name:string;address:string;principalCid:string}|undefined>{
     await this.initialize();const locator=this.registry?.participant(id);if(!locator||!this.registry)return undefined;
-    try{const self=await this.registry.verifiedSession(locator.harness,locator.nativeId);return {name:self.name,cid:self.cid};}catch{return undefined;}
+    try{
+      const self=await this.registry.verifiedSession(locator.harness,locator.nativeId);
+      if(!OURS_ADDRESS.test(self.cid)||self.cid.slice(0,self.cid.lastIndexOf('@'))!==self.name)return undefined;
+      return {name:self.name,address:self.cid,principalCid:principalCidOf(self.cid)};
+    }catch{return undefined;}
   }
   async verifiedCid(id:string){
     await this.initialize();const locator=this.registry?.participant(id);if(!locator||!this.registry)return undefined;
