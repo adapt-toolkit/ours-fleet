@@ -660,17 +660,23 @@ it('Claude\'s suggestions are offered one by one; the chosen entry is echoed exa
     { type: 'addDirectories', items: ['/w/lib'], destination: 'session' }] });
   // Index 1 of the offered list is the folder entry: exactly it is applied, never the rules or the others.
   expect(await hook).toEqual({ decision: { behavior: 'allow', updatedPermissions: [folder] } });
+  await m.run('toolu_1');
+  await m.call('toolu_1');
 });
 
 it('Deny with a note sends the note to Claude; Deny and stop interrupts; an unoffered index applies nothing', async () => {
   const note = mirroring(id => ({ toolUseId: id, decision: 'deny', by: 'app', message: 'Run the tests with pnpm instead' }));
   await note.check('toolu_1', A);
   expect(await note.prompt(A)).toEqual({ decision: { behavior: 'deny', message: 'Run the tests with pnpm instead' } });
+  await note.call('toolu_1', async () => ({ isError: true }));
   const stop = mirroring(id => ({ toolUseId: id, decision: 'deny', by: 'app', stop: true }));
   await stop.check('toolu_1', A);
   expect(await stop.prompt(A)).toEqual({ decision: { behavior: 'deny', interrupt: true, message: 'Denied in Ours App' } });
+  await stop.call('toolu_1', async () => ({ isError: true }));
   const stray = mirroring(id => ({ toolUseId: id, decision: 'allow', by: 'app', suggestion: 4 }));
   await stray.check('toolu_1', A);
   expect(await stray.prompt(A, { permission_suggestions: [{ type: 'addDirectories', directories: ['/w'], destination: 'session' }] }))
     .toEqual({ decision: { behavior: 'allow' } });
+  await stray.run('toolu_1');
+  await stray.call('toolu_1');
 });
