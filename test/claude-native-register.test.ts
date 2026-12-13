@@ -519,7 +519,8 @@ it('the pane\'s buttons write the person\'s choice through Fleet, and closing th
   const elements = { Box: (p: any) => p, Text: (p: any) => p, Button: (p: any) => p };
   const tree = h.handlers['ui.render']({ ...h.$, ui: { ...h.$.ui, resolve: () => elements } }, { component: 'Pane', requestId: 'ours-approval-toolu_6' }, () => 'other');
   const buttons = tree.children.filter((c: any) => c.key);
-  expect(buttons.map((b: any) => b.label)).toEqual(['Allow once', 'Deny', "Use Claude's prompt"]);
+  expect(buttons.map((b: any) => b.label)).toEqual(['Allow once', 'Deny', 'Let Claude decide']);
+  expect(JSON.stringify(tree.children)).toContain("Let Claude decide uses this session's permission settings.");
   await buttons[1].onPress();
   expect(h.calls.at(-1)).toEqual(expect.arrayContaining(['claude-permission-decide', 'session-1', 'toolu_6', 'deny']));
   await h.handlers['ui.close'](h.$, { id: 'ours-approval-toolu_6', origin: { kind: 'person' } }, async () => undefined);
