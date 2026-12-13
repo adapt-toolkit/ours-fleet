@@ -303,10 +303,11 @@ export async function startWebConsole(options: StartWebOptions): Promise<Running
         }
         await native.initialize();
         const row = native.list().find(candidate => candidate.name === target.id);
-        const cid = row && await native.verifiedCid(row.name);
-        if (!row || !cid) throw new FleetError('role_not_found',
+        // The session's participation identity, verified against its live binding (a bare CID and its identity name).
+        const self = row && await native.verifiedIdentity(row.name);
+        if (!row || !self || !/^[A-Fa-f0-9]{64}$/.test(self.cid)) throw new FleetError('role_not_found',
           'This session cannot receive messages from Telegram right now: it is not connected to Ours as its own identity. Open it with the Ours plugin enabled, then try again.');
-        return { ...target, ...split(cid), label: row.title || (row.harness === 'codex' ? 'Codex session' : 'Claude Code session') };
+        return { ...target, peerName: self.name, peerCid: self.cid.toUpperCase(), label: row.title || (row.harness === 'codex' ? 'Codex session' : 'Claude Code session') };
       },
     },
     async session(roleId) {
