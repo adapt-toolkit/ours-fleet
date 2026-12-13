@@ -105,8 +105,11 @@ required companion `self-reminders`, vendored unchanged from
 commit and file hashes recorded in `skills/SOURCE.json` (license in
 `skills/LICENSE`). Before the configured `Assistant` Agent starts, Fleet copies
 them where its harness discovers project skills in the Agent's own directory:
-`.claude/skills/` for Claude Code, `.agents/skills/` for Codex. An Agent
-configured with another `cwd` gets nothing written there. Fleet updates only a
+`.claude/skills/` for Claude Code, `.agents/skills/` for Codex. Each installed
+folder also carries `LICENSE` and a `SOURCE.json` with that skill's repository,
+commit and per-file hashes. An Agent configured with another `cwd`, or whose
+skills directory or its parent is a link or not a directory, gets nothing
+written there. Fleet updates only a
 copy it installed and nobody changed (a `.ours-fleet-skill.json` marker records
 its content hash); a changed or someone else's copy is kept and reported in the
 Agent's log.

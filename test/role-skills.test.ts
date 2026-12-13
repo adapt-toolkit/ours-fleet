@@ -17,6 +17,18 @@ const SKILLS = join(packagedPresetRoot(), 'skills');
 const files = (root: string): string[] => readdirSync(root, { withFileTypes: true }).flatMap(e =>
   e.isDirectory() ? files(join(root, e.name)).map(f => join(e.name, f)) : [e.name]).sort();
 const logs: string[] = [];
+const sha = (path: string) => createHash('sha256').update(readFileSync(path)).digest('hex');
+/** An older package: both skills with one file each, its source record and license. */
+const olderPackage = (root: string) => {
+  const record: Record<string, string> = {};
+  for (const skill of ['personal-assistant', 'self-reminders']) {
+    mkdirSync(join(root, skill), { recursive: true });
+    writeFileSync(join(root, skill, 'SKILL.md'), `---\nname: ${skill}\n---\nolder\n`);
+    record[`${skill}/SKILL.md`] = sha(join(root, skill, 'SKILL.md'));
+  }
+  writeFileSync(join(root, 'SOURCE.json'), JSON.stringify({ repository: 'https://github.com/adapt-toolkit/ours-skills', commit: 'older', files: record }));
+  writeFileSync(join(root, 'LICENSE'), readFileSync(join(SKILLS, 'LICENSE')));
+};
 const log = (line: string) => logs.push(line);
 
 it('ships both skills unchanged from ours-skills 3c92a514, the tracked files exactly', () => {
@@ -41,12 +53,28 @@ it('installs both for the Assistant where Claude Code and Codex discover project
     const home = join(dir, harness);
     mkdirSync(home);
     expect(installDefaultRoleSkills({ name: 'Assistant', harness }, home, home, log)).toEqual(['personal-assistant', 'self-reminders']);
+    const pkg = JSON.parse(readFileSync(join(SKILLS, 'SOURCE.json'), 'utf8'));
+    let listed = 0;
     for (const skill of ['personal-assistant', 'self-reminders']) {
       const installed = join(home, base, skill);
-      expect(files(installed).filter(f => f !== SKILL_MARKER)).toEqual(files(join(SKILLS, skill)));
-      expect(skillTreeHash(installed)).toBe(skillTreeHash(join(SKILLS, skill)));
-      expect(JSON.parse(readFileSync(join(installed, SKILL_MARKER), 'utf8'))).toMatchObject({ skill, commit: '3c92a5144e05f6ee3e0d539f76fa3aa49f082648' });
+      // The upstream files byte for byte, plus the skill's own LICENSE and SOURCE.json.
+      expect(files(installed).filter(f => f !== SKILL_MARKER)).toEqual([...files(join(SKILLS, skill)), 'LICENSE', 'SOURCE.json'].sort());
+      for (const f of files(join(SKILLS, skill))) expect(sha(join(installed, f)), f).toBe(sha(join(SKILLS, skill, f)));
+      expect(readFileSync(join(installed, 'LICENSE'))).toEqual(readFileSync(join(SKILLS, 'LICENSE')));
+      const own = JSON.parse(readFileSync(join(installed, 'SOURCE.json'), 'utf8'));
+      expect(own).toMatchObject({ repository: 'https://github.com/adapt-toolkit/ours-skills', commit: '3c92a5144e05f6ee3e0d539f76fa3aa49f082648', path: `skills/${skill}` });
+      expect(own.license).toMatch(/^FSL-1\.1-Apache-2\.0 /);
+      expect(Object.keys(own.files).sort()).toEqual(files(join(SKILLS, skill)));
+      for (const [f, hash] of Object.entries(own.files as Record<string, string>)) {
+        expect(sha(join(installed, f)), f).toBe(hash);
+        expect(pkg.files[`${skill}/${f}`], f).toBe(hash);
+      }
+      listed += Object.keys(own.files).length;
+      const marker = JSON.parse(readFileSync(join(installed, SKILL_MARKER), 'utf8'));
+      expect(marker).toMatchObject({ skill, commit: '3c92a5144e05f6ee3e0d539f76fa3aa49f082648' });
+      expect(skillTreeHash(installed)).toBe(marker.hash);
     }
+    expect(listed).toBe(49);
     expect(installDefaultRoleSkills({ name: 'Assistant', harness }, home, home, log)).toEqual([]);
     expect(readdirSync(join(home, base)).sort()).toEqual(['personal-assistant', 'self-reminders']);
   }
@@ -64,11 +92,7 @@ it('installs nothing for other Agents, other harnesses, or an Agent that runs in
 
 it('updates an unchanged older copy it installed, and keeps a changed, foreign or linked copy', () => {
   const old = join(dir, 'old-source');
-  for (const skill of ['personal-assistant', 'self-reminders']) {
-    mkdirSync(join(old, skill), { recursive: true });
-    writeFileSync(join(old, skill, 'SKILL.md'), `---\nname: ${skill}\n---\nolder\n`);
-  }
-  writeFileSync(join(old, 'SOURCE.json'), JSON.stringify({ commit: 'older' }));
+  olderPackage(old);
   installDefaultRoleSkills({ name: 'Assistant', harness: 'claude' }, dir, dir, log, old);
   const pa = join(dir, '.claude/skills/personal-assistant'), sr = join(dir, '.claude/skills/self-reminders');
   // self-reminders changed locally: kept. A run's Python cache alone is not a change.
@@ -76,7 +100,10 @@ it('updates an unchanged older copy it installed, and keeps a changed, foreign o
   mkdirSync(join(pa, '__pycache__'));
   writeFileSync(join(pa, '__pycache__', 'x.pyc'), 'cache');
   expect(installDefaultRoleSkills({ name: 'Assistant', harness: 'claude' }, dir, dir, log)).toEqual(['personal-assistant']);
-  expect(skillTreeHash(pa)).toBe(skillTreeHash(join(SKILLS, 'personal-assistant')));
+  expect(skillTreeHash(pa)).toBe(JSON.parse(readFileSync(join(pa, SKILL_MARKER), 'utf8')).hash);
+  expect(JSON.parse(readFileSync(join(pa, 'SOURCE.json'), 'utf8')).commit).toBe('3c92a5144e05f6ee3e0d539f76fa3aa49f082648');
+  for (const f of files(join(SKILLS, 'personal-assistant'))) expect(sha(join(pa, f)), f).toBe(sha(join(SKILLS, 'personal-assistant', f)));
+  expect(existsSync(join(pa, '__pycache__'))).toBe(false);
   expect(readFileSync(join(sr, 'SKILL.md'), 'utf8')).toBe('my own edits\n');
   expect(logs.some(l => l.includes('self-reminders not updated') && l.includes('changed locally'))).toBe(true);
   expect(readdirSync(join(dir, '.claude/skills')).sort()).toEqual(['personal-assistant', 'self-reminders']);
@@ -93,11 +120,7 @@ it('updates an unchanged older copy it installed, and keeps a changed, foreign o
 
 it('writes nothing through a linked .claude/.agents or skills parent, for both harnesses, and keeps what it points at', () => {
   const older = join(dir, 'older-source');
-  for (const skill of ['personal-assistant', 'self-reminders']) {
-    mkdirSync(join(older, skill), { recursive: true });
-    writeFileSync(join(older, skill, 'SKILL.md'), `---\nname: ${skill}\n---\nolder\n`);
-  }
-  writeFileSync(join(older, 'SOURCE.json'), JSON.stringify({ commit: 'older' }));
+  olderPackage(older);
   const snapshot = (root: string) => files(root).map(f => [f, readFileSync(join(root, f), 'utf8')]);
   for (const [harness, top] of [['claude', '.claude'], ['codex', '.agents']] as const) {
     // The harness directory itself is a link to a directory outside the Agent's.
@@ -133,4 +156,21 @@ it('writes nothing through a linked .claude/.agents or skills parent, for both h
     expect(installDefaultRoleSkills({ name: 'Assistant', harness }, home3, home3, log)).toEqual([]);
     expect(readFileSync(join(home3, top, 'skills'), 'utf8')).toBe('not a directory\n');
   }
+});
+
+it('installs nothing from a package without its source record or license, and keeps a locally changed LICENSE', () => {
+  const pkg = join(dir, 'pkg');
+  olderPackage(pkg);
+  rmSync(join(pkg, 'LICENSE'));
+  const home = join(dir, 'home');
+  mkdirSync(home);
+  expect(installDefaultRoleSkills({ name: 'Assistant', harness: 'claude' }, home, home, log, pkg)).toEqual([]);
+  expect(existsSync(join(home, '.claude/skills/personal-assistant'))).toBe(false);
+  expect(logs.filter(l => l.includes('source record or license is missing'))).toHaveLength(2);
+  // An edited LICENSE is a local change like any other: the copy is kept, not updated.
+  olderPackage(pkg);
+  installDefaultRoleSkills({ name: 'Assistant', harness: 'claude' }, home, home, log, pkg);
+  writeFileSync(join(home, '.claude/skills/self-reminders/LICENSE'), 'edited\n');
+  expect(installDefaultRoleSkills({ name: 'Assistant', harness: 'claude' }, home, home, log)).toEqual(['personal-assistant']);
+  expect(readFileSync(join(home, '.claude/skills/self-reminders/LICENSE'), 'utf8')).toBe('edited\n');
 });
