@@ -528,3 +528,17 @@ it('the pane\'s buttons write the person\'s choice through Fleet, and closing th
   release({ toolUseId: 'toolu_6', decision: 'deny', by: 'terminal' });
   expect(await result).toEqual({ decision: 'deny', reason: 'Denied in the Ours approval pane' });
 });
+
+it('a launcher the hook settings do not name yet is looked up again on the next call (installer writes them after the plugin)', async () => {
+  // Kept last: once found, the launcher is cached for the module, as in a real session.
+  const h = holding(() => undefined);
+  let reads = 0;
+  h.$.settings.read = (async () => (++reads === 1 ? {} : { Stop: [{ hooks: [{ type: 'command', command: '/abs/node', args: ['/abs/cli.js', 'participation', 'hook'] }] }] })) as any;
+  await h.handlers['turn.start'](h.$, { turnId: 't1' }, async () => undefined);
+  await tick();
+  await h.handlers['turn.start'](h.$, { turnId: 't2' }, async () => undefined);
+  await tick();
+  const bridges = h.calls.filter(argv => argv.includes('claude-bridge'));
+  expect(bridges[0].slice(0, 2)).toEqual(['ours-fleet', 'participation']);
+  expect(bridges.at(-1)!.slice(0, 3)).toEqual(['/abs/node', '/abs/cli.js', 'participation']);
+});
