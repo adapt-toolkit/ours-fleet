@@ -1763,7 +1763,7 @@ export function registerSessionCommands(parent: Command, cOpt: (cmd: Command) =>
   const sessionCmd = parent.command('session').description('attach a session to a mission, or detach it');
   const service = (configuration?: string) =>
     taskRoomService(configuration).sessionMissions(sessionLookupFrom(() => rows(configuration)));
-  const report = (receipt: AssociationReceipt, json?: boolean) => {
+  const report = (receipt: Omit<AssociationReceipt, 'hash'>, json?: boolean) => {
     if (json) { console.log(JSON.stringify({ schema_version: 1, receipt }, null, 2)); }
     else if (receipt.state === 'succeeded') {
       console.log(receipt.operation === 'attach'
