@@ -702,8 +702,10 @@ still works. The management API equivalent is
 A session is one conversation with an agent, durable whatever started it: a
 terminal, the Claude app or Ours. Stopping it (or a long idle) ends its worker but
 keeps its identity and history; starting it again resumes the same conversation.
-Removing it (\`ours-fleet rm\`) is the only destructive delete and needs the user's
-explicit request. Ours agents are the always-on configured agents.
+Remove from Ours is reversible: it hides a session while keeping its identity, keys
+and history. Restore unhides it without starting it or rejoining its old mission.
+Do not use the administrative \`ours-fleet rm\` for this reversible action. Ours
+agents are the always-on configured helpers.
 
 Attach a session to an active mission so it works in the mission room; detach it
 to send it back to Sessions. Its identity, history and worker are unchanged:
@@ -735,7 +737,7 @@ Sessions started in a terminal or the Claude app are the same sessions:
   \`POST /api/v1/native/codex/sessions/<id>/resume\` (Codex: Fleet opens the saved
   thread in the Codex App Server and keeps it open until Finish). The terminal
   can also resume it itself (\`claude --resume <id>\`, \`codex resume <id>\`).
-- Remove from Ours (\`POST /api/v1/roles/<id>/remove\` for a listed session;
+- Remove from Ours (\`POST /api/v1/sessions/roles/<id>/remove\` for a listed session;
   \`POST /api/v1/native/claude/sessions/<id>/remove\` or
   \`POST /api/v1/native/codex/sessions/<id>/remove\` for an inactive one) works the
   same for sessions started in Ours and sessions started in a terminal or the
