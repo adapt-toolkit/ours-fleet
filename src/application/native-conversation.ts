@@ -21,7 +21,7 @@ export interface NativeTranscript {status:'idle'|'busy'|'waiting'|'unavailable';
  /** Asks Claude puts to the person in its own terminal (exact tool_use_id), and how earlier ones left; read-only. */
  /** answerable: held for one App decision now; decided: answered (by the App or the terminal pane) and not yet settled. */
  /** reconnecting: held, but the native side's link to Fleet is being retried; handedBack: the native prompt took over and why. */
- permissions?:{asks:Array<{toolUseId:string;tool:string;title:string;at:number;answerable?:true;decided?:'app'|'terminal';reconnecting?:true;handedBack?:'person'|'ended'}>;
+ permissions?:{asks:Array<{toolUseId:string;tool:string;title:string;at:number;answerable?:true;decided?:'app'|'terminal';reconnecting?:true;handedBack?:'person'|'ended'|'mode'}>;
   /**
    * unconfirmed: the App's decision was sent but the native client never confirmed applying it. unattributed: the
    * native client settled the request after the App's decision was sent, without saying whose answer it applied.
@@ -78,6 +78,7 @@ const terminalText=(harness:'claude'|'codex')=>{const name=harness==='codex'?'Co
  approved:`approved in the ${name} terminal`,denied:`denied in the ${name} terminal`,
  handedBack:`you chose to let ${name} decide; this session's own permission settings apply in the ${name} terminal`,
  handedBackEnded:`this session stopped taking part in Ours, so ${name}'s own permission settings apply in its terminal; nothing was allowed from Ours`,
+ handedBackMode:`this session switched to a mode where ${name} decides by itself, such as auto mode; nothing was allowed from Ours`,
  unattributed:`${name} settled the request after the App's decision was sent; Ours can't confirm whose answer ${name} applied`,
  unconfirmed:`the App's decision was sent to ${name}, but ${name} did not confirm applying it before the connection ended`,
  ended:harness==='codex'?'the request was answered or ended in the Codex terminal (no verdict is claimed)'
@@ -195,9 +196,13 @@ export class NativeConversation implements RoleSessionControl {
         this.observed.delete(base);this.retired.add(base);this.availability.delete(base);
         this.append({sessionGeneration:this.generation,kind:'permission.resolved',permissionId:base,toolCallId:ask.toolUseId,
           payload:{decision:'cancelled',decisionSource:ask.handedBack==='person'?'manual':'automatic',
-            reason:ask.handedBack==='person'?text.handedBack:text.handedBackEnded}});
+            reason:ask.handedBack==='person'?text.handedBack:ask.handedBack==='mode'?text.handedBackMode:text.handedBackEnded}});
         this.handedBack.add(base);
       }
+      // Returned because the session's mode now decides by itself (auto): not a person ask any more, so no read-only
+      // terminal card follows, whether or not an answerable card was seen first (a first report may already carry it).
+      // Whatever the mode then does is the native session's own.
+      if(ask.handedBack==='mode')continue;
       const permissionId=keyOf(ask);
       // How the App can answer it now: Claude records an answer durably while its waiter reconnects (applied once it
       // runs again); a Codex request whose connection is being re-established cannot be answered until it is back.
