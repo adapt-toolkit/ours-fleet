@@ -61,7 +61,7 @@ session's own permission settings leave open becomes a permission card for that
 exact tool call (`claude-<tool_use_id>`), answered once in the App (`allow_once`
 or `reject_once`); if the runtime stops first, the card ends as cancelled without
 claiming an outcome. The model is told its own verified Ours identity (and the
-coordinator) as context, so it needs no tool call or approval to know who it is. A request
+host Assistant) as context, so it needs no tool call or approval to know who it is. A request
 that still carries `text` (earlier App versions) activates the same way and
 queues that message once through the plugin bridge.
 
@@ -123,7 +123,7 @@ profiles can bypass native default discovery. Such sessions are not advertised
 as connected. A missing or incompatible socket/queue capability is a setup
 failure, never a fallback to intercepting terminal input.
 
-## Fleet tools: statuses and the coordinator
+## Fleet tools: statuses and the Assistant
 
 Native sessions publish App/Fleet statuses only when the user asks for them or explicitly requests status updates. Keep ordinary progress, answers and decisions in the native conversation: the user may not watch the App. Confirm a requested publish and its returned status ID in that conversation. Managed Fleet roles retain their configured reporting policy.
 
@@ -149,11 +149,10 @@ A joined terminal session also gets Fleet's own tools from a second MCP server,
   outside Fleet cannot be undone by Fleet. Delivery needs the conversation to be connected: Claude
   through the `ours-fleet-native` plugin, Codex through `serve-codex`. Otherwise
   the card shows "not delivered" and the Owner can retry.
-- `fleet_assistant`: the managed Fleet agent configured for terminal sessions,
-  with its agent ID, Ours identity name and CID, plus your own participant
-  identity. Contact it with your existing Ours MCP `send_message` using that CID.
-  The coordinator's reply arrives in your Ours inbox and wakes the session like
-  any other mail.
+- `fleet_assistant`: the host Assistant, with its Ours identity name and CID,
+  plus your own participant identity. Contact it with your existing Ours MCP
+  `send_message` using that CID. The Assistant's reply arrives in your Ours
+  inbox and wakes the session like any other mail.
 
 The server identifies the calling conversation from the host, never from tool
 arguments. Claude Code provides `CLAUDE_CODE_SESSION_ID` to the server. Codex
@@ -167,19 +166,15 @@ withdrawal or revocation waits for it. There is no fallback to another identity 
 send through another agent with `ours-fleet ours call <agent>`: that acts as
 that agent.
 
-Configure the coordinator once (the agent must be a managed agent on this host):
-
-```sh
-ours-fleet participation coordinator Assistant   # set; prints agent, name, CID
-ours-fleet participation coordinator                    # show
-ours-fleet participation coordinator --clear            # remove
-```
-
-The CID is resolved from the agent's current supervisor record on every call,
-so it is never stale. A missing, unknown or ambiguous coordinator (a permanent
-and a temporary agent with the same ID) returns a clear error. Display names
-are never consulted. `participation disable` also clears the coordinator, so
-re-enabling starts without one.
+The Assistant is the host's one identity named `Assistant`. Nothing is
+configured per session or per profile. At each call, Fleet lists the identities on
+the selected Ours daemon through the session's own verified attachment, and picks
+the single permanent agent identity named `Assistant` in the session's own
+Principal. Both identities share that Principal, so `send_message` delivers
+directly with no invite. If there is no such identity, the call fails with
+`assistant_absent`; if there is more than one, it fails with
+`assistant_ambiguous`. Nothing is sent and no identity is created. Fleet's
+agent files and display names are never consulted.
 
 Register the server once per harness. Print the exact entry (absolute Node and
 entry path) and add it:
@@ -193,8 +188,8 @@ The server needs the same `OURS_CONFIG` / `OURS_MCP_CONFIG` as the Ours MCP.
 When those are overridden for Codex, repeat them under
 `[mcp_servers.ours-fleet.env]`. MCP servers start with a session, so restart
 or resume an open Claude session, or start a new Codex thread, to get the tools.
-The server's MCP instructions tell the model about these tools and the
-coordinator path. A managed agent keeps its own supervisor tools and never
+The server's MCP instructions tell the model about these tools and how to
+reach the Assistant. A managed agent keeps its own supervisor tools and never
 uses this server.
 
 `ours-fleet ours tools <participant>` and `ours-fleet ours call <participant>
