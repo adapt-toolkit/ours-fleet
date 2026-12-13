@@ -88,6 +88,11 @@ export interface RoleSessionControl {
     commandId: string; permissionId: string; optionId: string; sessionGeneration: string;
   }): Promise<{ accepted: true; commandId: string }>;
   /**
+   * Native Claude sessions only: the Owner's one fixed action that reloads the session's Ours plugin into the installed
+   * release once the session is idle. Not a command endpoint.
+   */
+  applyIntegrationUpdate?(request: { commandId: string; sessionGeneration: string }): Promise<NonNullable<ConversationObservationState['integrationUpdate']>>;
+  /**
    * Open a live follow on the role's ledger. `onPage` receives the initial
    * replay page; `onEvent` every subsequent durable event; `onClose` fires
    * exactly once when the underlying control stream ends.

@@ -529,6 +529,63 @@ it('the pane\'s buttons write the person\'s choice through Fleet, and closing th
   expect(await result).toEqual({ decision: 'deny', reason: 'Denied in the Ours approval pane' });
 });
 
+/** A plugin whose bridge answers are scripted, with its own manifest and an installed release named by the hook settings. */
+function updating(answers: object[], run: (args: object) => Promise<object>) {
+  const h = holding(() => undefined);
+  const ran: object[] = [];
+  const manifests: Record<string, string> = {
+    '/cache/ours-fleet-native/2.7.0/.claude-plugin/plugin.json': JSON.stringify({ name: 'ours-fleet-native', version: '2.7.0' }),
+    '/install/r2/fleet/contrib/claude-native/.claude-plugin/plugin.json': JSON.stringify({ name: 'ours-fleet-native', version: '2.8.0' }),
+  };
+  Object.assign(h.$ as any, {
+    settings: { read: async () => ({ Stop: [{ hooks: [{ type: 'command', command: '/abs/node', args: ['/install/r2/fleet/dist/cli.js', 'participation', 'hook'] }] }] }) },
+    plugin: { name: 'ours-fleet-native', root: '/cache/ours-fleet-native/2.7.0' },
+    fs: { read: async (path: string) => { if (path in manifests) return manifests[path]; throw new Error('ENOENT'); } },
+    command: { run: (args: object) => { ran.push(args); return run(args); } },
+  });
+  (h.$ as any).process.run = async (argv: string[], init: { stdin?: string } = {}) => {
+    h.calls.push(argv);
+    if (!argv.includes('claude-bridge')) return { exitCode: 0, stdout: '', stderr: '' };
+    h.reports.push(JSON.parse(init.stdin!));
+    return { exitCode: 0, stdout: JSON.stringify(answers.shift() ?? {}), stderr: '' };
+  };
+  const exchange = async () => { await h.handlers['session.append'](h.$, { agentId: undefined, uuid: 'u' + h.reports.length, message: { type: 'assistant' }, origin: { kind: 'engine' } }, async () => undefined); await tick(); };
+  return { h, ran, exchange };
+}
+
+it('reports the version of its own running module and of the installed release, and runs Claude\'s reload once when Fleet hands it over', async () => {
+  let finish: (() => void) | undefined;
+  const t = updating([{ reload: true }, { reload: true }], () => new Promise(resolve => { finish = () => resolve({ text: 'Reloaded' }); }));
+  await t.exchange();
+  expect(t.h.reports[0]).toMatchObject({ reloadSupport: true, pluginVersion: '2.7.0', installedPluginVersion: '2.8.0' });
+  expect(t.h.reports[0].reloadFailure).toBeUndefined();
+  // Claude's own fixed command, nothing else; a second hand-over while it runs starts no other reload.
+  expect(t.ran).toEqual([{ command: 'reload-plugins' }]);
+  await t.exchange();
+  expect(t.ran).toEqual([{ command: 'reload-plugins' }]);
+  finish!();
+  await tick();
+  expect(t.h.reports.at(-1).reloadFailure).toBeUndefined();
+});
+
+it('a reload Claude refuses is reported to Fleet once and shown in the session', async () => {
+  const t = updating([{ reload: true }], async () => { throw new Error('Unknown command: reload-plugins'); });
+  await t.exchange();
+  await tick();
+  const failures = t.h.reports.filter(r => r.reloadFailure);
+  expect(failures.map(r => r.reloadFailure)).toEqual(['Unknown command: reload-plugins']);
+  expect(t.h.logs.some(line => line.includes('the Ours update could not be applied in this session'))).toBe(true);
+  await t.exchange();
+  expect(t.h.reports.at(-1).reloadFailure).toBeUndefined();
+});
+
+it('a reload is not run while App input is handed over in the same exchange', async () => {
+  const t = updating([{ reload: true, command: { text: 'hello', clientId: 'k1', sequence: 1 } }], async () => ({}));
+  (t.h.$ as any).prompt = { submit: async () => new Promise(() => {}) };
+  await t.exchange();
+  expect(t.ran).toEqual([]);
+});
+
 it('a launcher the hook settings do not name yet is looked up again on the next call (installer writes them after the plugin)', async () => {
   // Kept last: once found, the launcher is cached for the module, as in a real session.
   const h = holding(() => undefined);

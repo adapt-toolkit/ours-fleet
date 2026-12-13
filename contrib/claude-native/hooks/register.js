@@ -5,6 +5,12 @@
 // happened: the session started or joined, a turn started or ended, a message was appended, or input arrived.
 
 let launcher = null;
+// The Ours update control. This module's own version (its manifest, read from the directory Claude loaded it from),
+// the version of the release the hook settings name now (the installer writes them for each release), and one
+// Owner-requested reload of this session's plugins at a time. A failure is reported once, then cleared.
+let loadedVersion;
+let reloading = false;
+let reloadFailure = null;
 let polling = false;
 let again = false;
 let turnActive = false;
@@ -40,23 +46,60 @@ const RETRY_MS = [1_000, 2_000, 5_000, 10_000, 30_000];
 
 // Run Fleet with the absolute Node and entry its participation hook was installed with. The session's PATH may
 // resolve another `node` (an older system one) that Fleet refuses, which made every bridge call exit 1.
-async function fleet($) {
-  if (launcher) return launcher;
+async function hookLauncher($) {
   const hooks = await $.settings.read({ key: 'hooks' }).catch(() => undefined);
   for (const entries of Object.values(hooks ?? {})) {
     for (const entry of Array.isArray(entries) ? entries : []) {
       for (const hook of Array.isArray(entry?.hooks) ? entry.hooks : []) {
         if (hook?.type === 'command' && typeof hook.command === 'string' && Array.isArray(hook.args)
-          && hook.args.length === 3 && hook.args[1] === 'participation' && hook.args[2] === 'hook') {
-          launcher = [hook.command, hook.args[0]];
-          return launcher;
-        }
+          && hook.args.length === 3 && typeof hook.args[0] === 'string' && hook.args[1] === 'participation' && hook.args[2] === 'hook')
+          return [hook.command, hook.args[0]];
       }
     }
   }
-  // Not cached: the installer writes these hook settings just after installing the plugin, and installing loads the
-  // plugin into running sessions (S1), which may look first; the next call reads the settings again.
-  return ['ours-fleet'];
+  return null;
+}
+async function fleet($) {
+  if (launcher) return launcher;
+  launcher = await hookLauncher($);
+  // Not cached when absent: the installer writes these hook settings just after installing the plugin, and installing
+  // loads the plugin into running sessions (S1), which may look first; the next call reads the settings again.
+  return launcher ?? ['ours-fleet'];
+}
+
+const manifestVersion = async ($, path) => {
+  try {
+    const version = JSON.parse(String(await $.fs.read(path)))?.version;
+    return typeof version === 'string' && /^[0-9A-Za-z.+-]{1,64}$/.test(version) ? version : null;
+  } catch { return null; }
+};
+// The version of the module that is actually running: its own manifest, never the installed one.
+async function ownVersion($) {
+  if (loadedVersion === undefined) {
+    const root = $.plugin?.root;
+    loadedVersion = typeof root === 'string' && root ? await manifestVersion($, `${root}/.claude-plugin/plugin.json`) : null;
+  }
+  return loadedVersion;
+}
+// The release the hook settings name now: <package>/dist/cli.js -> <package>/contrib/claude-native.
+async function installedVersion($) {
+  const current = await hookLauncher($);
+  const pkg = current?.[1].replace(/\/[^/]+\/[^/]+$/, '');
+  return pkg && pkg !== current[1] ? manifestVersion($, `${pkg}/contrib/claude-native/.claude-plugin/plugin.json`) : null;
+}
+
+// Fleet hands this session one Owner-requested reload, only while it is ready for App input (idle, nothing being
+// submitted). Claude's own /reload-plugins runs it, queued by Claude until the session is idle and recorded in the
+// transcript as a local command; the reloaded plugin starts a new watcher, whose version Fleet confirms.
+function reload($) {
+  if (reloading) return;
+  reloading = true;
+  $.command.run({ command: 'reload-plugins' }).then(() => { reloading = false; }, error => {
+    reloading = false;
+    reloadFailure = String(error?.message ?? error ?? 'reload failed').slice(0, 200) || 'reload failed';
+    failed($, `the Ours update could not be applied in this session (${reloadFailure})`);
+    void pulse($);
+  });
 }
 
 function failed($, text) {
@@ -85,13 +128,18 @@ async function pulse($) {
           status: Object.keys(asks).length ? 'waiting' : turnActive ? 'busy' : 'idle', correlations, finished, ready,
           observesPermissions: true, answersPermissions: true, permissions: Object.values(asks), permissionOutcomes,
           feedReplySupport: true, feedReplyMessages, ordinaryPromptIds,
+          reloadSupport: true, pluginVersion: await ownVersion($), installedPluginVersion: await installedVersion($),
+          ...(reloadFailure ? { reloadFailure } : {}),
           ...(quietMessages.size > feedReplyMessages.length || ordinaryPrompts.size > ordinaryPromptIds.length
             ? { feedReplyMore: true } : {}), chatActivityAt }),
         timeoutMs: 10000,
       });
       if (response.exitCode !== 0) { failed($, response.stderr || `exit code ${response.exitCode}`); return; }
       lastFailure = null;
-      const { command, feedReplyReportAccepted } = JSON.parse(response.stdout);
+      const reportedFailure = reloadFailure;
+      const { command, feedReplyReportAccepted, reload: reloadNow } = JSON.parse(response.stdout);
+      if (reportedFailure && reloadFailure === reportedFailure) reloadFailure = null;
+      if (reloadNow === true && !command && submitting === null && active === null) { reload($); continue; }
       if (feedReplyReportAccepted) {
         for (const { id } of feedReplyMessages) quietMessages.delete(id);
         for (const id of ordinaryPromptIds) ordinaryPrompts.delete(id);

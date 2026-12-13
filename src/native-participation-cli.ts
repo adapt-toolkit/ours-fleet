@@ -1,5 +1,5 @@
 import { canonicalAddress } from './ours-address.js';
-import {ClaudeBridgeDeadlineError,NativeClaudeConversation,claimClaudeDecision,claudeDecisionLine,claudeFeedReplyPath,readClaudeDecision,unreportedClaudeDecisions,validFeedReplyReport,validPermissionReport,type ClaudePulse} from './application/native-claude-conversation.js';
+import {ClaudeBridgeDeadlineError,NativeClaudeConversation,claimClaudeDecision,claudeDecisionLine,claudeFeedReplyPath,readClaudeDecision,unreportedClaudeDecisions,validFeedReplyReport,validPermissionReport,validReloadReport,type ClaudePulse} from './application/native-claude-conversation.js';
 import { mkdirSync, readFileSync, readdirSync, realpathSync, watch as watchDirectory } from 'node:fs';
 import { atomicPrivateWrite } from './agent-ours/state.js';
 import { join, resolve } from 'node:path';
@@ -274,7 +274,7 @@ export function registerNativeParticipationCommands(program: Command): void {
     const joined=registry.claudeBridge(session);
     if(!joined || joined.activation !== await claudeNativeActivation()){console.log('{}');return;}
     const state=JSON.parse(input) as ClaudePulse;
-    if(typeof state.transcriptPath!=='string'||!['idle','busy','waiting'].includes(state.status)||typeof state.correlations!=='object'||!Array.isArray(state.finished)||!validPermissionReport(state)||!validFeedReplyReport(state))throw Error('Invalid Claude bridge state');
+    if(typeof state.transcriptPath!=='string'||!['idle','busy','waiting'].includes(state.status)||typeof state.correlations!=='object'||!Array.isArray(state.finished)||!validPermissionReport(state)||!validFeedReplyReport(state)||!validReloadReport(state))throw Error('Invalid Claude bridge state');
     const guard=()=>{if(registry.claudeBridge(session)?.directory!==joined.directory)throw Error('Native participation withdrawn');};
     // Final admission boundary for App input (including Owner answers): the session's live Ours binding must still be
     // this participant when the plugin is handed the command; a rebound session keeps the input queued, unclaimed.
@@ -375,6 +375,8 @@ export function registerNativeParticipationCommands(program: Command): void {
     decisions();
     const watcher=watchDirectory(directory,(_event,name)=>{
       if(name&&/^input-[a-f0-9]+\.json$/.test(String(name))&&unclaimed())say('input');
+      // An Owner-requested update reload: the plugin exchanges state now; Fleet hands it over when the session is idle.
+      else if(String(name)==='reload.json')say('input');
       else if(name&&/^decision-[a-f0-9]{64}\.json$/.test(String(name)))decisions();
     });
     try{

@@ -1,0 +1,100 @@
+/**
+ * The Owner's one fixed "Apply Ours update" action for a native Claude session: offered only when the session's running
+ * plugin has the reload control and reports an older version than the installed release; handed to that plugin once,
+ * only while the session is ready for App input; confirmed only by the replacement plugin's reported version.
+ */
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { afterEach, beforeEach, expect, it } from 'vitest';
+import { NativeClaudeConversation, RELOAD_CONFIRM_MS, validReloadReport } from '../src/application/native-claude-conversation.js';
+
+let directory: string;
+beforeEach(() => { directory = mkdtempSync(join(tmpdir(), 'claude-update-')); });
+afterEach(() => { rmSync(directory, { recursive: true, force: true }); });
+
+const SESSION = '11111111-1111-4111-8111-111111111111';
+const OLD = { reloadSupport: true, pluginVersion: '2.7.0', installedPluginVersion: '2.8.0' };
+const state = (extra: object = {}) => ({ transcriptPath: `/x/${SESSION}.jsonl`, lastMessageId: null, status: 'idle',
+  correlations: {}, finished: [], ready: true, at: Date.now(), ...extra });
+const report = (extra: object = {}) => writeFileSync(join(directory, 'state.json'), JSON.stringify(state(extra)));
+const bridge = () => new NativeClaudeConversation(directory, SESSION, () => {}, join(directory, 'projects'));
+const update = async () => (await bridge().read()).integrationUpdate;
+const request = () => JSON.parse(readFileSync(join(directory, 'reload.json'), 'utf8'));
+
+it('offers the update only to a fresh running plugin with the reload control; an older plugin gets it at next start', async () => {
+  report(OLD);
+  expect(await update()).toEqual({ state: 'ready', loaded: '2.7.0', installed: '2.8.0' });
+  report({ ...OLD, installedPluginVersion: '2.7.0' });
+  expect(await update()).toBeUndefined();
+  report({ ...OLD, installedPluginVersion: null });
+  expect(await update()).toBeUndefined();
+  // A plugin from before the control reports no versions: its update applies when the session next starts.
+  report({});
+  expect(await update()).toEqual({ state: 'next_start' });
+  await expect(bridge().requestReload('c1')).rejects.toMatchObject({ code: 'capability_unavailable' });
+  // A report that stopped refreshing offers nothing and refuses the request.
+  writeFileSync(join(directory, 'state.json'), JSON.stringify({ ...state(OLD), at: Date.now() - 60_000 }));
+  expect(await update()).toBeUndefined();
+  await expect(bridge().requestReload('c1')).rejects.toMatchObject({ code: 'capability_unavailable' });
+});
+
+it('hands the request to the session once, only when ready and no App input is handed over; only the new version confirms', async () => {
+  report(OLD);
+  expect(await bridge().requestReload('c1')).toEqual({ state: 'waiting', loaded: '2.7.0', installed: '2.8.0', commandId: 'c1' });
+  expect(request()).toMatchObject({ commandId: 'c1', from: '2.7.0', expected: '2.8.0' });
+  // The same command again is its state; another one while this is open is refused (one at a time).
+  expect(await bridge().requestReload('c1')).toMatchObject({ state: 'waiting', commandId: 'c1' });
+  await expect(bridge().requestReload('c2')).rejects.toMatchObject({ code: 'stale_state' });
+  // Busy: not handed over.
+  expect((await bridge().pulse(state({ ...OLD, status: 'busy', ready: false })) as any).reload).toBeUndefined();
+  expect(await update()).toMatchObject({ state: 'waiting' });
+  // Ready but App input is handed over in this exchange: the input goes first, the reload waits.
+  writeFileSync(join(directory, 'input-' + 'a'.repeat(64) + '.json'), JSON.stringify({ text: 'hi', clientId: 'k1', sequence: 1 }));
+  const withInput = await bridge().pulse(state(OLD) as any) as any;
+  expect(withInput.command).toMatchObject({ clientId: 'k1' });
+  expect(withInput.reload).toBeUndefined();
+  rmSync(join(directory, 'input-' + 'a'.repeat(64) + '.json'));
+  // Ready: handed over exactly once.
+  expect((await bridge().pulse(state(OLD) as any) as any).reload).toBe(true);
+  expect(await update()).toMatchObject({ state: 'applying', commandId: 'c1' });
+  expect((await bridge().pulse(state(OLD) as any) as any).reload).toBeUndefined();
+  expect(await update()).toMatchObject({ state: 'applying' });
+  // The replacement plugin reports the expected version: the only success.
+  expect((await bridge().pulse(state({ ...OLD, pluginVersion: '2.8.0' }) as any) as any).reload).toBeUndefined();
+  expect(await update()).toEqual({ state: 'updated', loaded: '2.8.0', installed: '2.8.0', commandId: 'c1' });
+  await expect(bridge().requestReload('c3')).rejects.toMatchObject({ code: 'stale_state' });
+});
+
+it('a request is handed only to the module it was made for', async () => {
+  report(OLD);
+  await bridge().requestReload('c1');
+  // Another module version runs now (e.g. the session restarted on another release): nothing is handed over.
+  expect((await bridge().pulse(state({ ...OLD, pluginVersion: '2.7.5' }) as any) as any).reload).toBeUndefined();
+  expect(request().claimedAt).toBeUndefined();
+});
+
+it('a failed or unconfirmed reload is reported failed, never updated, and can be requested again', async () => {
+  report(OLD);
+  await bridge().requestReload('c1');
+  expect((await bridge().pulse(state(OLD) as any) as any).reload).toBe(true);
+  await bridge().pulse(state({ ...OLD, reloadFailure: 'Unknown command' }) as any);
+  expect(await update()).toMatchObject({ state: 'failed', commandId: 'c1' });
+  expect(request()).toMatchObject({ failure: 'Unknown command' });
+  expect(await bridge().requestReload('c2')).toMatchObject({ state: 'waiting', commandId: 'c2' });
+  // Handed over but never confirmed in time: failed.
+  writeFileSync(join(directory, 'reload.json'), JSON.stringify({ ...request(), claimedAt: Date.now() - RELOAD_CONFIRM_MS - 1 }));
+  expect(await update()).toMatchObject({ state: 'failed', commandId: 'c2' });
+  await bridge().pulse(state(OLD) as any);
+  expect(request()).toMatchObject({ failure: 'not confirmed in time' });
+  expect(request().confirmedAt).toBeUndefined();
+});
+
+it('validates the update report', () => {
+  expect(validReloadReport(state(OLD) as any)).toBe(true);
+  expect(validReloadReport(state({}) as any)).toBe(true);
+  expect(validReloadReport(state({ ...OLD, reloadSupport: 'yes' }) as any)).toBe(false);
+  expect(validReloadReport(state({ ...OLD, pluginVersion: '../x' }) as any)).toBe(false);
+  expect(validReloadReport(state({ ...OLD, installedPluginVersion: 'v'.repeat(65) }) as any)).toBe(false);
+  expect(validReloadReport(state({ ...OLD, reloadFailure: '' }) as any)).toBe(false);
+});

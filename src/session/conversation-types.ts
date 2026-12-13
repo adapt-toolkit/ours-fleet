@@ -395,6 +395,12 @@ export interface ConversationObservationState extends ConversationSnapshot, Obse
   pendingPromptCount: number;
   /** Already presented and sanitized by the backend; never reconstructed from raw options. */
   pendingPermissions: Array<PermissionRequestedPayload & { permissionId: string }>;
+  /**
+   * A native session's installed Ours integration update (Claude): `ready` to apply by the Owner, `waiting` for the
+   * session to become idle, `applying`, `updated` (confirmed only by the replacement plugin's reported version),
+   * `failed` (may be retried), or `next_start` (the running plugin predates the reload control).
+   */
+  integrationUpdate?: { state: 'ready' | 'waiting' | 'applying' | 'updated' | 'failed' | 'next_start'; loaded?: string; installed?: string; commandId?: string };
   commands: NonNullable<CapabilitiesUpdatedPayload['commands']>;
   runtimeModel?: SessionSnapshot['runtimeModel'];
   reasoningEffort?: SessionSnapshot['reasoningEffort'];

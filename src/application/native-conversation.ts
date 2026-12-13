@@ -30,10 +30,22 @@ export interface NativeTranscript {status:'idle'|'busy'|'waiting'|'unavailable';
   /** The session's plugin holds ordinary asks open for one App decision (those marked answerable). */
   answers?:true;
   /** The report could not be refreshed: asks are unknown now (not gone), so nothing is opened, closed or handed back. */
-  stale?:true}}
+  stale?:true};
+ /** The installed Ours integration update for this session (see NativeIntegrationUpdate); absent when none applies. */
+ integrationUpdate?:NativeIntegrationUpdate}
+/**
+ * The Ours integration update as the App may act on it. ready: a newer release is installed and this session's running
+ * plugin can reload into it (Owner action). waiting: requested, handed over once the session is idle. applying: handed
+ * to the session's plugin. updated: the replacement plugin reported the expected version (the only success). failed:
+ * the reload failed or was not confirmed in time; it may be requested again. next_start: the running plugin predates
+ * the reload control, so the update applies when the session next starts.
+ */
+export interface NativeIntegrationUpdate {state:'ready'|'waiting'|'applying'|'updated'|'failed'|'next_start';loaded?:string;installed?:string;commandId?:string}
 export interface NativeConversationTransport {read():Promise<NativeTranscript>;submit(text:string,clientId:string,feedReply?:{origin:FeedReplyOrigin;chatActivityAt:string;promptId:string}):Promise<void>;
  /** Deliver the App's one decision for an answerable ask; refuses (stale_state) once it is no longer held for the App. */
- decide?(toolUseId:string,decision:'allow'|'deny'):Promise<void>}
+ decide?(toolUseId:string,decision:'allow'|'deny'):Promise<void>;
+ /** Request the one fixed reload of this session's plugins into the installed release (Owner action); idempotent per commandId. */
+ requestReload?(commandId:string):Promise<NativeIntegrationUpdate>}
 interface Options {id:string;cid:string;harness:'claude'|'codex';directory:string;activationGeneration?:string;connected():boolean;native:NativeConversationTransport;correspondence?:(request?:AgentHistoryQuery)=>Promise<unknown>;
  /**
   * Identity-bound admission: verifies the session's live Ours binding is `expectedCid` and holds that binding while
@@ -226,7 +238,8 @@ export class NativeConversation implements RoleSessionControl {
         ...[...this.observed].map(([permissionId,presented])=>({permissionId,...presented,
           ...(presented.options.length&&this.availability.has(permissionId)?{availability:this.availability.get(permissionId)}:{})}))],commands:[],historyDegraded:this.store.degraded,
       pendingPrompts:pending.map(c=>({promptId:c.receipt.promptId,source:'owner_admin_console' as const,admittedAt:c.receipt.acceptedAt,bytes:0})),
-      pendingPromptCount:pending.length,activePromptIds:active.map(c=>c.receipt.promptId),...(this.failed?{observationFailure:'capture_failed' as const}:{})};
+      pendingPromptCount:pending.length,activePromptIds:active.map(c=>c.receipt.promptId),...(this.failed?{observationFailure:'capture_failed' as const}:{}),
+      ...(this.nativeState.integrationUpdate?{integrationUpdate:this.nativeState.integrationUpdate}:{})};
   }
   // Apps order the conversation by event time. Native clocks are coarser than the ledger's (Codex reports a
   // turn's start in whole seconds), so a reply could carry a time before the prompt admitted for it. A native
@@ -269,6 +282,19 @@ export class NativeConversation implements RoleSessionControl {
       this.append({sessionGeneration:this.generation,kind:'permission.requested',permissionId,toolCallId:ask.toolUseID,payload:presented});
       this.changed();
     });
+  }
+  /**
+   * The Owner's one fixed action: reload this session's Ours plugin into the installed release (Claude's own
+   * /reload-plugins, run by the session's plugin once it is idle). Bound to the session generation; no other command.
+   */
+  async applyIntegrationUpdate(request:{commandId:string;sessionGeneration:string}){
+    this.assertConnected();
+    if(typeof request.commandId!=='string'||!request.commandId.trim())throw new FleetError('invalid_request','commandId is required');
+    if(request.sessionGeneration!==this.generation)throw new FleetError('stale_state','Agent session changed. Reopen it to apply the update.');
+    if(!this.options.native.requestReload)throw new FleetError('capability_unavailable','This session cannot apply an Ours update. It applies when the session next starts.');
+    const update=await this.options.native.requestReload(request.commandId);
+    this.nativeState={...this.nativeState,integrationUpdate:update};this.changed();
+    return update;
   }
   async respondPermissionV2(request:{commandId:string;permissionId:string;optionId:string;sessionGeneration:string}){
     this.assertConnected();

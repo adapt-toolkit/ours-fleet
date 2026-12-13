@@ -57,6 +57,10 @@ const conversationControl = (onSubmit?: (request: any) => void) => {
       return receipt;
     },
     async interruptV2(commandId: string) { return { accepted: true, commandId }; },
+    async applyIntegrationUpdate(request: { commandId: string; sessionGeneration: string }) {
+      if (request.sessionGeneration !== 'gen') throw new FleetError('stale_state', 'Agent session changed.');
+      return { state: 'waiting', loaded: '2.7.0', installed: '2.8.0', commandId: request.commandId };
+    },
     async respondPermissionV2(request: {
       commandId: string; permissionId: string; optionId: string; sessionGeneration: string;
     }) {
@@ -369,6 +373,33 @@ describe('conversation web routes', () => {
     });
     expect(incomplete.statusCode).toBe(400);
     expect(incomplete.json().error.code).toBe('invalid_request');
+    await server.close();
+  });
+
+  it('applies the Ours update only as the fixed, authenticated, generation-bound action', async () => {
+    const { server, cookie, csrf } = await authenticated();
+    const withoutCsrf = await server.app.inject({
+      method: 'POST', url: '/api/v1/roles/Alpha/integration-update',
+      headers: headers(cookie), payload: { commandId: 'upd-1', sessionGeneration: 'gen' },
+    });
+    expect(withoutCsrf.statusCode).toBe(403);
+    const accepted = await server.app.inject({
+      method: 'POST', url: '/api/v1/roles/Alpha/integration-update',
+      headers: headers(cookie, csrf), payload: { commandId: 'upd-1', sessionGeneration: 'gen', command: 'compact' },
+    });
+    expect(accepted.statusCode).toBe(202);
+    expect(accepted.json()).toEqual({ state: 'waiting', loaded: '2.7.0', installed: '2.8.0', commandId: 'upd-1' });
+    const stale = await server.app.inject({
+      method: 'POST', url: '/api/v1/roles/Alpha/integration-update',
+      headers: headers(cookie, csrf), payload: { commandId: 'upd-2', sessionGeneration: 'old' },
+    });
+    expect(stale.statusCode).toBe(409);
+    expect(stale.json().error.code).toBe('stale_state');
+    const incomplete = await server.app.inject({
+      method: 'POST', url: '/api/v1/roles/Alpha/integration-update',
+      headers: headers(cookie, csrf), payload: { sessionGeneration: 'gen' },
+    });
+    expect(incomplete.statusCode).toBe(400);
     await server.close();
   });
 

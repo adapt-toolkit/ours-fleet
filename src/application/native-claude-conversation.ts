@@ -6,7 +6,7 @@ import {homedir} from 'node:os';
 import {createInterface} from 'node:readline';
 import {atomicPrivateWrite} from '../agent-ours/state.js';
 import {fsyncDirectory,withFileLock} from '../atomic-file.js';
-import type {NativeConversationTransport,NativeTranscript,NativeMessage} from './native-conversation.js';
+import type {NativeConversationTransport,NativeTranscript,NativeMessage,NativeIntegrationUpdate} from './native-conversation.js';
 import {nativeParticipationRoot} from '../native-participation.js';
 import {nativeClaudeProfileDirectory, NATIVE_CLAUDE_UUID} from '../harness/native-claude-sdk.js';
 import type {FeedReplyOrigin} from '../session/conversation-types.js';
@@ -72,7 +72,25 @@ export type ClaudePulse={transcriptPath:string;lastMessageId:string|null;status:
  ordinaryPromptIds?:string[];feedReplyMore?:true;chatActivityAt?:string;
  observesPermissions?:boolean;permissions?:NativePermissionAskView[];permissionOutcomes?:NativePermissionOutcome[];
  /** The plugin can hold an ordinary ask open for one App decision (asks marked answerable). */
- answersPermissions?:true};
+ answersPermissions?:true;
+ /**
+  * The plugin can run one Owner-requested reload of this session's plugins (Claude's own /reload-plugins), and reports
+  * the version of its own running module and of the release the hook settings name now; a failed reload once.
+  */
+ reloadSupport?:true;pluginVersion?:string|null;installedPluginVersion?:string|null;reloadFailure?:string};
+const PLUGIN_VERSION=/^[0-9A-Za-z.+-]{1,64}$/;
+/** The plugin's update report, or nothing when it is malformed. */
+export function validReloadReport(state:Pick<ClaudePulse,'reloadSupport'|'pluginVersion'|'installedPluginVersion'|'reloadFailure'>):boolean{
+ const version=(v:unknown)=>v===undefined||v===null||(typeof v==='string'&&PLUGIN_VERSION.test(v));
+ return (state.reloadSupport===undefined||state.reloadSupport===true)&&version(state.pluginVersion)&&version(state.installedPluginVersion)
+  &&(state.reloadFailure===undefined||(typeof state.reloadFailure==='string'&&state.reloadFailure.length>0&&state.reloadFailure.length<=200));
+}
+/** One Owner-requested reload, bound to this session's activation directory. */
+type ReloadRequest={commandId:string;from:string;expected:string;at:number;claimedAt?:number;confirmedAt?:number;failedAt?:number;failure?:string};
+/** An applying reload not confirmed by the replacement module's version within this long has failed. */
+export const RELOAD_CONFIRM_MS=60_000;
+/** How long a confirmed update stays reported as just applied. */
+const RELOAD_UPDATED_MS=30_000;
 const TOOL_USE_ID=/^[A-Za-z0-9_.-]{1,200}$/;
 /** The plugin's permission report, or nothing when it is malformed (a bridge state is never trusted blindly). */
 export function validPermissionReport(state:Pick<ClaudePulse,'observesPermissions'|'permissions'|'permissionOutcomes'|'answersPermissions'>):boolean{
@@ -212,7 +230,69 @@ export class NativeClaudeConversation implements NativeConversationTransport{
    // gone, and stay as they were. Once the watcher is gone too, Claude has exited: its asks leave, without a verdict.
    ...(bridged&&state.observesPermissions&&validPermissionReport(state)?(()=>{const fresh=this.fresh(state),stale=!fresh&&this.watcherRunning();
     return {permissions:{asks:fresh||stale?state.permissions??[]:[],outcomes:state.permissionOutcomes??[],
-     ...(stale?{stale:true as const}:{}),...(fresh&&state.answersPermissions?{answers:true as const}:{})}};})():{})};
+     ...(stale?{stale:true as const}:{}),...(fresh&&state.answersPermissions?{answers:true as const}:{})}};})():{}),
+   ...(bridged?(()=>{const update=this.integrationUpdate(state);return update?{integrationUpdate:update}:{};})():{})};
+ }
+ private reloadPath(){return join(this.directory,'reload.json');}
+ private reloadRequest():ReloadRequest|undefined{try{return JSON.parse(readFileSync(this.reloadPath(),'utf8')) as ReloadRequest;}catch{return undefined;}}
+ /**
+  * The update as the App may act on it, from the running plugin's own report and this activation's one request.
+  * Success is only the replacement module reporting the expected version; HTTP acceptance or a hand-off is not.
+  */
+ private integrationUpdate(state:ClaudePulse,now=Date.now()):NativeIntegrationUpdate|undefined{
+  if(!validReloadReport(state))return undefined;
+  // A running plugin from before the reload control: its update applies when the session next starts.
+  if(state.reloadSupport!==true)return this.fresh(state)?{state:'next_start'}:undefined;
+  const loaded=state.pluginVersion??undefined,installed=state.installedPluginVersion??undefined,request=this.reloadRequest();
+  const versions={...(loaded?{loaded}:{}),...(installed?{installed}:{})};
+  if(request){
+   const tagged={...versions,commandId:request.commandId};
+   if(request.confirmedAt)return now-request.confirmedAt<=RELOAD_UPDATED_MS?{state:'updated',...tagged}:this.updateReady(state,versions);
+   if(request.failedAt)return {state:'failed',...tagged};
+   if(request.claimedAt)return now-request.claimedAt>RELOAD_CONFIRM_MS?{state:'failed',...tagged}:{state:'applying',...tagged};
+   return {state:'waiting',...tagged};
+  }
+  return this.updateReady(state,versions);
+ }
+ private updateReady(state:ClaudePulse,versions:{loaded?:string;installed?:string}):NativeIntegrationUpdate|undefined{
+  return this.fresh(state)&&versions.loaded&&versions.installed&&versions.loaded!==versions.installed?{state:'ready',...versions}:undefined;
+ }
+ /** The Owner's one fixed reload request. Repeating the same commandId returns its state; one request at a time. */
+ async requestReload(commandId:string):Promise<NativeIntegrationUpdate>{
+  if(typeof commandId!=='string'||!commandId.trim()||commandId.length>200)throw new FleetError('invalid_request','commandId is required');
+  this.guard();mkdirSync(this.directory,{recursive:true,mode:0o700});
+  return withFileLock(join(this.directory,'reload.lock'),async()=>{
+   this.guard();
+   const state=this.snapshot();
+   if(!this.fresh(state))throw new FleetError('capability_unavailable','The ours-fleet-native plugin is not running in this Claude session.');
+   const current=this.integrationUpdate(state);
+   const request=this.reloadRequest();
+   if(request?.commandId===commandId&&current&&current.state!=='ready')return current;
+   if(!current||current.state==='next_start')throw new FleetError('capability_unavailable','This Claude session has no Ours update it can apply now. An installed update applies when the session next starts.');
+   if(current.state==='waiting'||current.state==='applying')throw new FleetError('stale_state','An Ours update is already being applied in this session.');
+   if(current.state==='updated')throw new FleetError('stale_state','The Ours update was already applied in this session.');
+   if(!current.loaded||!current.installed||current.loaded===current.installed)throw new FleetError('capability_unavailable','This Claude session has no Ours update it can apply now.');
+   atomicPrivateWrite(this.reloadPath(),{commandId,from:current.loaded,expected:current.installed,at:Date.now()} satisfies ReloadRequest);
+   return {state:'waiting',loaded:current.loaded,installed:current.installed,commandId};
+  });
+ }
+ /**
+  * Under pulse.lock: settle the request from the running module's report, or hand it over. Handed over only while the
+  * session is ready for App input and no App input is being handed over, and only to the module it was requested from.
+  */
+ private reloadHandoff(state:ClaudePulse,handingInput:boolean):boolean{
+  const request=this.reloadRequest();
+  if(!request||request.confirmedAt||request.failedAt||!validReloadReport(state)||state.reloadSupport!==true)return false;
+  const write=(change:Partial<ReloadRequest>)=>{this.guard();atomicPrivateWrite(this.reloadPath(),{...request,...change});};
+  if(state.pluginVersion===request.expected){write({confirmedAt:Date.now()});return false;}
+  if(request.claimedAt){
+   if(state.reloadFailure)write({failedAt:Date.now(),failure:state.reloadFailure});
+   else if(Date.now()-request.claimedAt>RELOAD_CONFIRM_MS)write({failedAt:Date.now(),failure:'not confirmed in time'});
+   return false;
+  }
+  if(!state.ready||handingInput||state.pluginVersion!==request.from)return false;
+  write({claimedAt:Date.now()});
+  return true;
  }
  private commands(){if(!existsSync(this.directory))return [];return readdirSync(this.directory).filter(n=>/^input-[a-f0-9]+\.json$/.test(n)).map(n=>JSON.parse(readFileSync(join(this.directory,n),'utf8')) as Queued).sort((a,b)=>a.sequence-b.sequence);}
  async submit(text:string,clientId:string,feedReply?:FeedReplyInput){const state=this.snapshot();
@@ -239,7 +319,7 @@ export class NativeClaudeConversation implements NativeConversationTransport{
   if(!claimClaudeDecision(this.directory,{toolUseId,decision,by:'app'}))
    throw new FleetError('stale_state','This request was already answered.');
  }
- async pulse(state:ClaudePulse):Promise<{command?:Queued;feedReplyReportAccepted?:true}>{
+ async pulse(state:ClaudePulse):Promise<{command?:Queued;feedReplyReportAccepted?:true;reload?:true}>{
   this.guard();mkdirSync(this.directory,{recursive:true,mode:0o700});
   const deadline=this.lockDeadline;
   const bounded=deadline===undefined?{}:{sleep:(ms:number)=>Date.now()+ms>deadline
@@ -274,7 +354,7 @@ export class NativeClaudeConversation implements NativeConversationTransport{
  private async exchange(state:ClaudePulse,commands:Queued[],report:boolean,stable:boolean){
   const reply=await this.exchangeState(state,commands,report,stable);
   this.dropSettledDecisions(state);
-  return reply;
+  return this.reloadHandoff(state,!!(reply as {command?:unknown}).command)?{...reply,reload:true as const}:reply;
  }
 
  /** A decision file outlives its request only until the plugin's report no longer names that request. */

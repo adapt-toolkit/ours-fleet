@@ -11,6 +11,7 @@ const manifests = [
   'integrations/claude-code/.claude-plugin/plugin.json',
   'integrations/codex/ours-fleet/package.json',
   'integrations/codex/ours-fleet/.codex-plugin/plugin.json',
+  'contrib/claude-native/.claude-plugin/plugin.json',
 ];
 const dirs: string[] = [];
 afterEach(() => { for (const dir of dirs.splice(0)) rmSync(dir, { recursive: true, force: true }); });
@@ -64,6 +65,14 @@ describe('set-nightly-versions.sh', () => {
     const r = run({ latest: '2.6.4', versions: ['3.0.0-nightly.2'], baseMajor: '3' });
     expect(r.status, r.output).toBe(0);
     expect(r.versions).toEqual(['3.0.0-nightly.3']);
+  });
+
+  it('the native Claude plugin carries the CLI version, so each release is a distinct plugin version', () => {
+    const cli = JSON.parse(readFileSync(resolve('package.json'), 'utf8')).version;
+    expect(JSON.parse(readFileSync(resolve('contrib/claude-native/.claude-plugin/plugin.json'), 'utf8')).version).toBe(cli);
+    const bump = readFileSync(resolve('.github/workflows/scripts/bump-versions.sh'), 'utf8');
+    expect(bump).toContain('patch_version "$NATIVE_MANIFEST" "$cli_old" "$cli_new"');
+    expect(bump).toMatch(/git add [^\n]*"\$NATIVE_MANIFEST"/);
   });
 
   it('rejects a malformed NIGHTLY_BASE_MAJOR', () => {
