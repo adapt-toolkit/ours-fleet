@@ -211,7 +211,7 @@ it('the production refresh still ends terminal cards after the Claude process is
  let observing=true,activity='waiting';
  native.registry={list:()=>[{harness:'claude',name:'session-abc',cid,generation:'g',nativeId:'n',lastSeen:Date.now()}],
   participant:()=>({nativeId:'n',harness:'claude',cid,generation:'g'}),claudeInputAvailable:()=>observing,
-  claudeActivity:()=>activity,claudePermissionsObserved:()=>observing};
+  claudeActivity:()=>activity,claudePermissionsObserved:()=>observing,claudePermissionsAnswered:()=>false};
  const synced:string[]=[];let showing=false;
  const session={hasObservedAsks:()=>showing,sync:async()=>{synced.push('sync');showing=false;},close(){}};
  native.sessions.set('session-abc',{key:'k',session});
