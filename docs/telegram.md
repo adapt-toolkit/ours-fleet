@@ -22,8 +22,11 @@ Every route requires an authenticated App session. Mutations also require the CS
 | `GET/PUT/DELETE /owner-channel` | Shows, chooses or clears the Owner's primary channel. |
 
 `target` is `{kind: "agent" | "session", id}`. Fleet resolves it to the identity that target has on this host and sends
-only that identity to the connector. Any identity in the request is ignored. A native session without a verified
-participation identity is refused; Fleet never guesses one.
+only that identity to the connector. Any identity in the request is ignored. A running native session delivers to its
+own verified participation identity. A saved Claude session that is not running is refused with "Resume it in Ours
+first": the App's "Connect to Telegram" on that session resumes it through the usual resume flow, then continues
+connecting once it is live. A session that is still joining gets a retryable answer. Fleet never guesses an identity
+or substitutes one.
 
 Pairing only records what was observed. A route exists only after the App confirms it. The person who sent the code is
 shown as "Connected by" and gains no authority. Senders in Telegram chats are ordinary participants, never Owners.
