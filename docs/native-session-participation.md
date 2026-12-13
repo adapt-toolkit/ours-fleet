@@ -86,8 +86,18 @@ stock 0.162.1, in an isolated home with a scripted local model:
 - `thread/resume` from a second connection fails with "no rollout found" while
   the terminal's new thread has no turn persisted yet. A second client can join
   only after the thread's first turn starts; the worker retries every 2 s.
-- Not observed: whether a joined second connection receives approval requests,
-  can answer them, or gets them again after rejoining.
+- After a first turn (N5), every connection that had joined with `thread/resume`
+  received the same `item/commandExecution/requestApproval` as the terminal (same
+  request id, item and turn), and `serverRequest/resolved` reached all of them.
+  The holder's App allow ran the command, and its deny declined it.
+- A request already pending when a new connection joined was delivered to that
+  connection (resume status `active` with `waitingOnApproval`). It could be
+  answered from there.
+- A terminal decline ended the holder's ask without a verdict. After the worker
+  stopped, the request stayed with the terminal.
+- Not observed: a terminal approval, redelivery when the same worker drops and
+  rejoins, the file-change path, and whether an already-drawn terminal prompt
+  closes when another client answers.
 
 An eligible ordinary
 `codex` invocation discovers that socket automatically. There is no shell alias,
