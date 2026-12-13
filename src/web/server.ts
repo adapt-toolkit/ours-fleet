@@ -1,4 +1,5 @@
 import { registerTelegramRoutes, type TelegramRoutes } from './telegram-routes.js';
+import { onboardingTour, startOnboardingTour, updateOnboardingTour } from '../application/onboarding-tour.js';
 import { registerFileReferenceRoutes } from './file-references.js';
 import { registerNativeClaudeRoutes, type NativeClaudeRoutes } from './native-claude-routes.js';
 import { registerNativeCodexRoutes, type NativeCodexRoutes } from './native-codex-routes.js';
@@ -403,10 +404,23 @@ export async function buildWebServer(
       const assigned:Record<WorkKind,Record<string,unknown>|undefined>={coordination:brainOf(published.agents.Assistant),development:brainOf(published.agent_templates?.Developer),review:brainOf(published.agent_templates?.Critic)};
       for(const work of ONBOARDING_WORK)if(assigned[work]?.harness!==models[work].harness || assigned[work]?.model!==models[work].model || assigned[work]?.session!==models[work].session || (assigned[work]?.effort ?? null)!==models[work].effort)
         throw new FleetError('conflict','Fleet was set up with different models; review its configuration');
+      // A fresh account: the guided tour starts now (an account set up before the tour existed is never sent through it).
+      startOnboardingTour();
       return {configured:true};
     });
     onboardingSetupQueue=run.catch(()=>{});
     return run;
+  });
+
+  // The guided tour's record for this account (per Fleet home on the host): never per browser, device or App version.
+  app.get('/api/v1/onboarding/tour', async request => {
+    auth.authenticate(request);
+    return onboardingTour(onboardingConfigured());
+  });
+  app.post('/api/v1/onboarding/tour', async request => {
+    auth.authenticate(request, true);
+    const body = (request.body ?? {}) as { checkpoint?: unknown; language?: unknown; state?: unknown };
+    return updateOnboardingTour({ checkpoint: body.checkpoint, language: body.language, state: body.state });
   });
 
   app.get('/api/v1/harness-capabilities', async request => {
