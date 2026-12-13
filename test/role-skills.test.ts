@@ -1,0 +1,92 @@
+/**
+ * The Assistant's default skills: vendored unchanged from ours-skills, installed where its harness discovers project
+ * skills, only in its own Fleet directory, and never over a copy someone else made or changed.
+ */
+import { createHash } from 'node:crypto';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join, relative } from 'node:path';
+import { afterEach, beforeEach, expect, it } from 'vitest';
+import { DEFAULT_ROLE_SKILLS, SKILL_MARKER, installDefaultRoleSkills, skillTreeHash } from '../src/role-skills.js';
+import { packagedPresetRoot } from '../src/preset-bootstrap.js';
+
+let dir: string;
+beforeEach(() => { dir = mkdtempSync(join(tmpdir(), 'role-skills-')); });
+afterEach(() => { rmSync(dir, { recursive: true, force: true }); });
+const SKILLS = join(packagedPresetRoot(), 'skills');
+const files = (root: string): string[] => readdirSync(root, { withFileTypes: true }).flatMap(e =>
+  e.isDirectory() ? files(join(root, e.name)).map(f => join(e.name, f)) : [e.name]).sort();
+const logs: string[] = [];
+const log = (line: string) => logs.push(line);
+
+it('ships both skills unchanged from ours-skills 3c92a514, the tracked files exactly', () => {
+  const source = JSON.parse(readFileSync(join(SKILLS, 'SOURCE.json'), 'utf8'));
+  expect(source).toMatchObject({ repository: 'https://github.com/adapt-toolkit/ours-skills', commit: '3c92a5144e05f6ee3e0d539f76fa3aa49f082648' });
+  const shipped = [...files(join(SKILLS, 'personal-assistant')).map(f => join('personal-assistant', f)),
+    ...files(join(SKILLS, 'self-reminders')).map(f => join('self-reminders', f))].sort();
+  expect(shipped).toEqual(Object.keys(source.files).sort());
+  expect(shipped).toHaveLength(49);
+  for (const [path, hash] of Object.entries(source.files as Record<string, string>))
+    expect(createHash('sha256').update(readFileSync(join(SKILLS, path))).digest('hex'), path).toBe(hash);
+  // The Owner-confirmed SKILL.md contents (byte-identical on ours-skills main d0ad0959).
+  expect(createHash('sha256').update(readFileSync(join(SKILLS, 'personal-assistant/SKILL.md'))).digest('hex')).toMatch(/^e8d38e2a/);
+  expect(createHash('sha256').update(readFileSync(join(SKILLS, 'self-reminders/SKILL.md'))).digest('hex')).toMatch(/^5b1952e0/);
+  expect(shipped.some(f => f.includes('__pycache__') || f.endsWith('.pyc'))).toBe(false);
+  expect(existsSync(join(SKILLS, 'LICENSE'))).toBe(true);
+  expect(DEFAULT_ROLE_SKILLS).toEqual({ Assistant: ['personal-assistant', 'self-reminders'] });
+});
+
+it('installs both for the Assistant where Claude Code and Codex discover project skills, and is idempotent', () => {
+  for (const [harness, base] of [['claude', '.claude/skills'], ['codex', '.agents/skills']] as const) {
+    const home = join(dir, harness);
+    mkdirSync(home);
+    expect(installDefaultRoleSkills({ name: 'Assistant', harness }, home, home, log)).toEqual(['personal-assistant', 'self-reminders']);
+    for (const skill of ['personal-assistant', 'self-reminders']) {
+      const installed = join(home, base, skill);
+      expect(files(installed).filter(f => f !== SKILL_MARKER)).toEqual(files(join(SKILLS, skill)));
+      expect(skillTreeHash(installed)).toBe(skillTreeHash(join(SKILLS, skill)));
+      expect(JSON.parse(readFileSync(join(installed, SKILL_MARKER), 'utf8'))).toMatchObject({ skill, commit: '3c92a5144e05f6ee3e0d539f76fa3aa49f082648' });
+    }
+    expect(installDefaultRoleSkills({ name: 'Assistant', harness }, home, home, log)).toEqual([]);
+    expect(readdirSync(join(home, base)).sort()).toEqual(['personal-assistant', 'self-reminders']);
+  }
+});
+
+it('installs nothing for other Agents, other harnesses, or an Agent that runs in another working directory', () => {
+  expect(installDefaultRoleSkills({ name: 'Developer', harness: 'claude' }, dir, dir, log)).toEqual([]);
+  expect(installDefaultRoleSkills({ name: 'Assistant', harness: 'hermes' }, dir, dir, log)).toEqual([]);
+  const project = join(dir, 'project');
+  mkdirSync(project);
+  expect(installDefaultRoleSkills({ name: 'Assistant', harness: 'claude' }, project, join(dir, 'state'), log)).toEqual([]);
+  expect(readdirSync(dir).sort()).toEqual(['project']);
+  expect(logs.some(l => l.includes('runs in its own working directory'))).toBe(true);
+});
+
+it('updates an unchanged older copy it installed, and keeps a changed, foreign or linked copy', () => {
+  const old = join(dir, 'old-source');
+  for (const skill of ['personal-assistant', 'self-reminders']) {
+    mkdirSync(join(old, skill), { recursive: true });
+    writeFileSync(join(old, skill, 'SKILL.md'), `---\nname: ${skill}\n---\nolder\n`);
+  }
+  writeFileSync(join(old, 'SOURCE.json'), JSON.stringify({ commit: 'older' }));
+  installDefaultRoleSkills({ name: 'Assistant', harness: 'claude' }, dir, dir, log, old);
+  const pa = join(dir, '.claude/skills/personal-assistant'), sr = join(dir, '.claude/skills/self-reminders');
+  // self-reminders changed locally: kept. A run's Python cache alone is not a change.
+  writeFileSync(join(sr, 'SKILL.md'), 'my own edits\n');
+  mkdirSync(join(pa, '__pycache__'));
+  writeFileSync(join(pa, '__pycache__', 'x.pyc'), 'cache');
+  expect(installDefaultRoleSkills({ name: 'Assistant', harness: 'claude' }, dir, dir, log)).toEqual(['personal-assistant']);
+  expect(skillTreeHash(pa)).toBe(skillTreeHash(join(SKILLS, 'personal-assistant')));
+  expect(readFileSync(join(sr, 'SKILL.md'), 'utf8')).toBe('my own edits\n');
+  expect(logs.some(l => l.includes('self-reminders not updated') && l.includes('changed locally'))).toBe(true);
+  expect(readdirSync(join(dir, '.claude/skills')).sort()).toEqual(['personal-assistant', 'self-reminders']);
+  // A copy without Fleet's marker, or a link, is someone else's.
+  const codex = join(dir, 'codex');
+  mkdirSync(join(codex, '.agents/skills/personal-assistant'), { recursive: true });
+  writeFileSync(join(codex, '.agents/skills/personal-assistant/SKILL.md'), 'installed by hand\n');
+  symlinkSync(join(SKILLS, 'self-reminders'), join(codex, '.agents/skills/self-reminders'));
+  expect(installDefaultRoleSkills({ name: 'Assistant', harness: 'codex' }, codex, codex, log)).toEqual([]);
+  expect(readFileSync(join(codex, '.agents/skills/personal-assistant/SKILL.md'), 'utf8')).toBe('installed by hand\n');
+  expect(logs.filter(l => l.includes('was not installed by Fleet; kept'))).toHaveLength(2);
+  expect(relative(dir, codex)).toBe('codex');
+});
