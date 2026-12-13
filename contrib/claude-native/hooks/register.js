@@ -54,8 +54,9 @@ async function fleet($) {
       }
     }
   }
-  launcher = ['ours-fleet'];
-  return launcher;
+  // Not cached: the installer writes these hook settings just after installing the plugin, and installing loads the
+  // plugin into running sessions (S1), which may look first; the next call reads the settings again.
+  return ['ours-fleet'];
 }
 
 function failed($, text) {
