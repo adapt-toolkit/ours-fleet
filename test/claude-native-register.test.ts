@@ -832,21 +832,36 @@ it('a call identical to one still pending is held by its exact id (remote-answer
   expect(m.reports.at(-1).permissionOutcomes).toContainEqual({ toolUseId: 'toolu_2', outcome: 'approved', decidedBy: 'app' });
 });
 
-it('in auto mode identical calls are never held; prompts the classifier puts to the person stay answerable and end with their turn', async () => {
-  const m = mirroring(() => undefined, 'auto');
+it('in auto mode identical calls are never held; their prompts stay answerable, and no answer is ever claimed as the App\'s', async () => {
+  // The App denies the first prompt it is asked about, later than Claude's own Yes on one of the two.
+  let deny = false;
+  const m = mirroring(id => deny && id.startsWith('perm-1-') ? { toolUseId: id, decision: 'deny', by: 'app' } : undefined, 'auto');
   expect(await m.check('toolu_1', A)).toEqual({ decision: 'ask', reason: 'core' });
   expect(await m.check('toolu_2', A)).toEqual({ decision: 'ask', reason: 'core' });
   expect(m.panes).toEqual([]);
   const first = m.prompt(A), second = m.prompt(A);
   await tick();
   expect(m.mirrored().map((a: any) => a.answerable)).toEqual([true, true]);
-  // Unbound (two calls fit): a run settles neither on a guess; the turn's end retires both.
+  // Yes in Claude's prompt runs one call: which prompt it was is unknown, so nothing is retired or claimed yet.
   await m.run('toolu_1');
+  await m.call('toolu_1');
   await tick();
   expect(m.mirrored()).toHaveLength(2);
-  await m.handlers['turn.complete'](m.$, { turnId: 't', reason: 'answer' }, async () => ({ text: '' }));
-  expect(await first).toEqual({ classic: 'beneath' });
+  expect(m.outcomes()).toEqual([]);
+  // The App then denies the first card: its own invocation returns that deny, but no "denied in Ours App" is recorded.
+  deny = true;
+  expect(await first).toEqual({ decision: { behavior: 'deny', message: 'Denied in Ours App' } });
+  await tick();
+  expect(m.outcomes()).toEqual([]);
+  // The last identical call settles: no prompt for these arguments can still be open, so both cards are retired. The
+  // answered one is unattributed (the App's answer was sent; whose answer Claude applied is unknown).
+  await m.run('toolu_2');
+  await m.call('toolu_2');
   expect(await second).toEqual({ classic: 'beneath' });
+  await tick();
+  const [p1, p2] = m.reports.flatMap(r => r.permissions ?? []).filter((a: any) => a.toolUseId.startsWith('perm-')).map((a: any) => a.toolUseId).filter((v: string, i: number, all: string[]) => all.indexOf(v) === i);
+  expect(m.outcomes()).toEqual(expect.arrayContaining([{ toolUseId: p1, outcome: 'ended', unattributed: true }, { toolUseId: p2, outcome: 'ended' }]));
+  expect(m.outcomes()).toHaveLength(2);
 });
 
 it('different arguments bind to different calls: each run retires only its own prompt', async () => {

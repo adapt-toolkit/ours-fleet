@@ -22,7 +22,8 @@ import {FleetError} from './errors.js';
 export type NativePermissionAskView={toolUseId:string;tool:string;title:string;at:number;answerable?:true;decided?:'app'|'terminal';
  reconnecting?:true;handedBack?:'person'|'ended'|'mode'};
 /** How a request left: run (approved), refused by an explicit decision (denied), or ended without one; decidedBy names who decided. */
-export type NativePermissionOutcome={toolUseId:string;outcome:'approved'|'denied'|'ended';decidedBy?:'app'|'terminal'};
+/** unattributed: the App's decision was sent, but whose answer the native client applied is unknown (never claimed as the App's). */
+export type NativePermissionOutcome={toolUseId:string;outcome:'approved'|'denied'|'ended';decidedBy?:'app'|'terminal';unattributed?:true};
 /** One decision for one held request: allow or deny, or `native` (hand it back to Claude's own prompt). */
 export type NativePermissionDecision={toolUseId:string;decision:'allow'|'deny'|'native';by:'app'|'terminal'|'timeout'|'ended';at:number};
 export function claudeDecisionPath(directory:string,toolUseId:string){return join(directory,'decision-'+createHash('sha256').update(toolUseId).digest('hex')+'.json');}
@@ -131,7 +132,7 @@ export function validPermissionReport(state:Pick<ClaudePulse,'observesPermission
    &&(a.reconnecting===undefined||a.reconnecting===true)
    &&(a.handedBack===undefined||a.handedBack==='person'||a.handedBack==='ended'||a.handedBack==='mode'))
   &&state.permissionOutcomes.every(o=>o&&TOOL_USE_ID.test(o.toolUseId)&&(o.outcome==='approved'||o.outcome==='denied'||o.outcome==='ended')
-   &&(o.decidedBy===undefined||o.decidedBy==='app'||o.decidedBy==='terminal'));
+   &&(o.decidedBy===undefined||o.decidedBy==='app'||o.decidedBy==='terminal')&&(o.unattributed===undefined||o.unattributed===true));
 }
 const MAX_FEED_REPLY_REPORT=100;
 const activityTime=(value:unknown):value is string=>typeof value==='string'&&value.length===24

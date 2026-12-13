@@ -304,7 +304,11 @@ of its own and does not hold a call before Claude asks.
   before: the App card, or the terminal's **Ours approval** pane with **Allow
   once**, **Deny** and **Let Claude decide**. In auto mode such calls are never
   held. If the classifier then puts several identical prompts to the person,
-  each card stays answerable through its own hook and closes with its turn.
+  each card stays answerable through its own hook, but a card can't be tied to
+  the call that ran. So an App answer on such a card is never reported as the
+  App's decision: when the last of those identical calls settles, every card for
+  them closes, one the App answered as "can't confirm whose answer Claude
+  applied" and the others as ended.
 - **Mode switches** while a call is held (to auto, say) hand it back to Claude
   through the same decision file as **Let Claude decide**, and a decision
   already recorded stands. The App card then closes as returned by that mode,

@@ -296,10 +296,10 @@ function askTitle(tool, input) {
   return title.length > 300 ? title.slice(0, 299) + '…' : title;
 }
 
-function settleAsk($, id, outcome, decidedBy) {
+function settleAsk($, id, outcome, decidedBy, extra = {}) {
   if (typeof id !== 'string' || !asks[id]) return;
   delete asks[id];
-  permissionOutcomes.push({ toolUseId: id, outcome, ...(decidedBy ? { decidedBy } : {}) });
+  permissionOutcomes.push({ toolUseId: id, outcome, ...(decidedBy ? { decidedBy } : {}), ...extra });
   if (permissionOutcomes.length > 200) permissionOutcomes.splice(0, permissionOutcomes.length - 200);
   void pulse($);
 }
@@ -494,12 +494,23 @@ function canon(value) {
 }
 const same = (a, b) => JSON.stringify(canon(a)) === JSON.stringify(canon(b));
 // Retires one open request once: reported with how it left, and its wait (if any) woken.
-function retire($, item, outcome, by) {
+function retire($, item, outcome, by, extra) {
   if (item.done) return;
   item.done = true;
   open.delete(item.id);
   for (const wake of [...item.wakers]) wake();
-  settleAsk($, item.id, outcome, by);
+  settleAsk($, item.id, outcome, by, extra);
+}
+// Unbound prompts (several identical calls pending, auto mode) cannot be tied to the call that settles. When the last
+// pending call with their tool and arguments settles, none of them can still be open in Claude: all are retired. One
+// the App answered is reported unattributed (the App's answer was sent; whose answer Claude applied is unknown), never
+// as the App's decision; one nobody answered here ended. Before that, nothing is claimed for any of them.
+function settleUnbound($, tool, input, exceptId) {
+  const left = [...pending.values()].some(row => row.id !== exceptId && !row.bound && row.tool === tool && same(row.input, input));
+  if (left) return;
+  for (const item of [...open.values()])
+    if (!item.call && item.tool === tool && same(item.input, input))
+      retire($, item, 'ended', undefined, item.answered ? { unattributed: true } : {});
 }
 // Wait for the first decision on one request: Fleet's decision file for its id (the App's answer), reported by the
 // Fleet waiter or the session's claude-watch child. Ends early, deciding nothing, when the request is retired (Claude's
@@ -592,8 +603,7 @@ async function mirror($, e, next) {
       item.by = outcome.by === 'app' ? 'app' : 'terminal';
       if (asks[id]) { asks[id].decided = item.by; delete asks[id].answerable; delete asks[id].reconnecting; }
       void pulse($);
-      // An unbound request has no call to settle it: it is done once its answer is returned.
-      if (!item.call) retire($, item, outcome.decision === 'allow' ? 'approved' : 'denied', item.by);
+      // An unbound request is settled with its group (see settleUnbound), never as this decision's outcome.
       return outcome.decision === 'allow'
         ? { decision: { behavior: 'allow' } }
         : { decision: { behavior: 'deny', message: item.by === 'app' ? 'Denied in Ours App' : 'Denied' } };
@@ -708,7 +718,13 @@ export function register(on) {
     next.signal?.addEventListener?.('abort', settleOpen, { once: true });
     try {
       return await next(e);
-    } finally { settleOpen(); decidedBy.delete(id); appliedDecision.delete(id); pending.delete(id); ran.delete(id); }
+    } finally {
+      settleOpen();
+      decidedBy.delete(id); appliedDecision.delete(id);
+      const row = pending.get(id);
+      pending.delete(id); ran.delete(id);
+      if (row && !row.bound) settleUnbound($, row.tool, row.input, id);
+    }
   });
   on('session.start', async ($, e, next) => {
     const started = await next(e);
@@ -763,7 +779,7 @@ export function register(on) {
       turnActive = false;
       mainTurn = null;
       // No mirrored prompt outlives its turn: one still open now is retired as ended rather than left answerable.
-      for (const item of [...open.values()]) retire($, item, 'ended');
+      for (const item of [...open.values()]) retire($, item, 'ended', undefined, item.answered ? { unattributed: true } : {});
       if (active && activeTurn === e.turnId) {
         finished.push({ clientId: active, outcome: e.reason === 'aborted' ? 'cancelled' : e.reason === 'answer' ? 'completed' : 'failed' });
         active = null;
