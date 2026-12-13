@@ -55,8 +55,8 @@ const APP_DENIED='denied in Ours App';
 const terminalText=(harness:'claude'|'codex')=>{const name=harness==='codex'?'Codex':'Claude';return {
  only:` (approve or deny it in the ${name} terminal; the App cannot answer it)`,
  approved:`approved in the ${name} terminal`,denied:`denied in the ${name} terminal`,
- handedBack:`you chose the ${name} terminal's own prompt; answer it there`,
- handedBackEnded:`this session stopped taking part in Ours, so the request went to the ${name} terminal's own prompt; nothing was allowed from Ours`,
+ handedBack:`you chose to let ${name} decide; this session's own permission settings apply in the ${name} terminal`,
+ handedBackEnded:`this session stopped taking part in Ours, so ${name}'s own permission settings apply in its terminal; nothing was allowed from Ours`,
  unattributed:`${name} settled the request after the App's decision was sent; Ours can't confirm whose answer ${name} applied`,
  unconfirmed:`the App's decision was sent to ${name}, but ${name} did not confirm applying it before the connection ended`,
  ended:harness==='codex'?'the request was answered or ended in the Codex terminal (no verdict is claimed)'
@@ -195,7 +195,7 @@ export class NativeConversation implements RoleSessionControl {
       this.retireObserved(permissionId,presented,outcome);
     }
   }
-  /** Asks (by base permission id) that went back to the terminal's own prompt without an App decision. */
+  /** Asks (by base permission id) that went back to the native client's own permission handling without an App decision. */
   private handedBack=new Set<string>();
   private retired=new Set<string>();
   /** The App's decision already handed to the plugin, so a second answer is refused. */

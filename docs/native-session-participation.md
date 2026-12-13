@@ -317,7 +317,12 @@ where the first answer wins. A choice in the pane whose recording failed or time
 out stays pending and is claimed again; it is never applied on its own. If
 another decision was recorded first, such as an App deny, that one stands.
 
-The request goes back to Claude's own prompt, unchanged, only in these cases:
+Fleet and the plugin only ever send Claude an **Allow** or a **Deny** that someone
+chose. Otherwise the request goes back to Claude with Claude's own verdict
+unchanged, and this session's permission settings decide what happens next. In
+manual mode, Claude asks in its own prompt. In auto mode, Claude's mode may
+accept or refuse the call without a prompt; such an acceptance is Claude's, not
+an Allow from Ours. The request goes back to Claude only in these cases:
 
 - the person chooses **Let Claude decide** or closes the pane;
 - the call is interrupted;
@@ -327,10 +332,10 @@ The request goes back to Claude's own prompt, unchanged, only in these cases:
 No infrastructure fault hands it back. When it does go back, the answerable card
 is closed in the ledger with the reason: the person's choice in the first case,
 and an automatic reason naming the session's end otherwise. A separate read-only
-card then says to answer in the terminal. Once the watcher process is gone too,
-Claude has exited and the cards end without a verdict. Nothing is ever allowed
-without an explicit decision. Fleet never sends keystrokes or edits Claude
-settings.
+card then says this session's own permission settings apply in the terminal. Once the watcher process is gone too,
+Claude has exited and the cards end without a verdict. Ours never sends an Allow
+without an explicit decision; after a hand-back, what Claude does follows its own
+permission settings. Fleet never sends keystrokes or edits Claude settings.
 
 Some asks always stay read-only in the App and are answered in Claude's own
 prompt:
