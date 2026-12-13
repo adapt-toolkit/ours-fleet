@@ -94,7 +94,9 @@ export function registerTelegramRoutes(app: FastifyInstance, auth: WebAuth, deps
     if (response.ok) return value;
     const error = String(value.error ?? `HTTP ${response.status}`);
     if (response.status === 404) throw new FleetError('role_not_found', error);
-    if (response.status === 409) throw Object.assign(new FleetError('conflict', error), { details: value });
+    // FleetError.details is read-only (a getter over its options): pass the connector's scalar fields when constructing.
+    if (response.status === 409) throw new FleetError('conflict', error, { details: Object.fromEntries(Object.entries(value)
+      .filter(([key, item]) => key !== 'ok' && ['string', 'number', 'boolean'].includes(typeof item))) as Record<string, string | number | boolean> });
     if (response.status === 400) throw new FleetError('invalid_request', error);
     throw new FleetError('capability_unavailable', error);
   };
