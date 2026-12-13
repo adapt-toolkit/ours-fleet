@@ -1,5 +1,5 @@
 import { registerTelegramRoutes, type TelegramRoutes } from './telegram-routes.js';
-import { onboardingTour, startOnboardingTour, updateOnboardingTour } from '../application/onboarding-tour.js';
+import { beginOnboardingSetup, onboardingTour, startOnboardingTour, updateOnboardingTour } from '../application/onboarding-tour.js';
 import { registerFileReferenceRoutes } from './file-references.js';
 import { registerNativeClaudeRoutes, type NativeClaudeRoutes } from './native-claude-routes.js';
 import { registerNativeCodexRoutes, type NativeCodexRoutes } from './native-codex-routes.js';
@@ -393,6 +393,8 @@ export async function buildWebServer(
     // One setup at a time: the first-time check and the publication it guards must not interleave.
     const run=onboardingSetupQueue.then(async()=>{
       if(onboardingConfigured())throw new FleetError('conflict','Fleet is already set up; change its models in the configuration');
+      // Recoverable enrollment: this account is fresh before setup runs, so an interrupted setup never reads as existing.
+      beginOnboardingSetup();
       try{await setup({subscriptions,assignmentStrategy:oneModel?'one-model':'per-job',models});}
       catch(error){
         if(error instanceof PurposeBrainConflictError)throw new FleetError('conflict',error.message);

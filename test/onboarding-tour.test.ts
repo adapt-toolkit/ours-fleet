@@ -33,3 +33,28 @@ it('refuses an unreadable record instead of restarting the tour', () => {
   writeFileSync(join(root, '.ours-fleet', 'onboarding-tour.json'), '{"state":"weird"}');
   expect(() => onboardingTour(true)).toThrow(/Unreadable/);
 });
+
+const bind = (workspaceId: string) => {
+  mkdirSync(join(root, '.ours-fleet', 'workspace'), { recursive: true });
+  writeFileSync(join(root, '.ours-fleet', 'workspace', 'binding.json'),
+    JSON.stringify({ workspaceId, hostWorkspaceId: 'h'.repeat(43), appOrigin: 'https://app.example.com' }));
+};
+
+it('an interrupted first-time setup still reads as a fresh account, never as existing', async () => {
+  const { beginOnboardingSetup } = await import('../src/application/onboarding-tour.js');
+  beginOnboardingSetup();
+  // Setup did not finish: no tour yet.
+  expect(onboardingTour(false)).toEqual({ state: 'none' });
+  // Setup completed (by a retry), but the stamp was lost: still active, not completed as existing.
+  expect(onboardingTour(true)).toMatchObject({ state: 'active', checkpoint: 'none' });
+});
+
+it('a record for another account\'s workspace never suppresses the new account\'s tour', () => {
+  bind('a'.repeat(43));
+  startOnboardingTour();
+  updateOnboardingTour({ state: 'completed' });
+  expect(onboardingTour(true)).toMatchObject({ state: 'completed', workspace: 'a'.repeat(43) });
+  bind('b'.repeat(43));
+  expect(onboardingTour(true)).toMatchObject({ state: 'active', reason: 'relinked', workspace: 'b'.repeat(43) });
+  expect(updateOnboardingTour({ checkpoint: 'language' }).workspace).toBe('b'.repeat(43));
+});
