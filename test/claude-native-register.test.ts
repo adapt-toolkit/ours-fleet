@@ -591,10 +591,13 @@ it('a reload is not run while App input is handed over in the same exchange', as
 it('a launcher the hook settings do not name yet is looked up again on the next call (installer writes them after the plugin)', async () => {
   // Kept last: once found, the launcher is cached for the module, as in a real session.
   const h = holding(() => undefined);
-  let reads = 0;
-  h.$.settings.read = (async () => (++reads === 1 ? {} : { Stop: [{ hooks: [{ type: 'command', command: '/abs/node', args: ['/abs/cli.js', 'participation', 'hook'] }] }] })) as any;
+  // The installer writes the hook settings after the first call (the plugin also reads them for its version report,
+  // so the moment is explicit, not a count of reads).
+  let written = false;
+  h.$.settings.read = (async () => (!written ? {} : { Stop: [{ hooks: [{ type: 'command', command: '/abs/node', args: ['/abs/cli.js', 'participation', 'hook'] }] }] })) as any;
   await h.handlers['turn.start'](h.$, { turnId: 't1' }, async () => undefined);
   await tick();
+  written = true;
   await h.handlers['turn.start'](h.$, { turnId: 't2' }, async () => undefined);
   await tick();
   const bridges = h.calls.filter(argv => argv.includes('claude-bridge'));
