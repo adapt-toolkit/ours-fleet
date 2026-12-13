@@ -150,8 +150,8 @@ export type ClaudeCommand={name:string;description:string;source:string;plugin?:
  * unchanged: every file read, none holds it; unconfirmed: a file could not be read. Never inferred from the request.
  */
 export type ClaudeSavedDefault={state:'confirmed'|'unchanged'|'unconfirmed';source?:'user'|'project'|'local';key?:string;already?:true};
-/** `after` (/model): the session's model read right after this run completed (correlated readback). */
-export type ClaudeCommandResult={id:string;state:'done'|'failed';text?:string;error?:string;saved?:ClaudeSavedDefault;after?:string};
+/** `prior`/`after` (/model): the session's model read right before and right after this run (correlated readback). */
+export type ClaudeCommandResult={id:string;state:'done'|'failed';text?:string;error?:string;saved?:ClaudeSavedDefault;prior?:string;after?:string};
 const SAVED_SOURCES=['user','project','local'];
 const validSaved=(v:ClaudeSavedDefault|undefined)=>v===undefined||(!!v&&['confirmed','unchanged','unconfirmed'].includes(v.state)
  &&(v.source===undefined||SAVED_SOURCES.includes(v.source))&&(v.key===undefined||(typeof v.key==='string'&&v.key.length>0&&v.key.length<=64))
@@ -167,7 +167,7 @@ export function validCommandReport(state:Pick<ClaudePulse,'settings'|'commandSup
   &&(state.commands===undefined||(Array.isArray(state.commands)&&state.commands.length<=300&&state.commands.every(c=>c&&typeof c.name==='string'&&COMMAND_NAME.test(c.name)
    &&typeof c.description==='string'&&c.description.length<=300&&typeof c.source==='string'&&c.source.length<=32&&text(c.plugin,100))))
   &&(state.commandResults===undefined||(Array.isArray(state.commandResults)&&state.commandResults.length<=50&&state.commandResults.every(r=>r&&typeof r.id==='string'&&RUN_ID.test(r.id)
-   &&(r.state==='done'||r.state==='failed')&&(r.text===undefined||(typeof r.text==='string'&&r.text.length<=8000))&&text(r.error,300)&&validSaved(r.saved)&&text(r.after,200)&&(r.after===undefined||r.state==='done'))));
+   &&(r.state==='done'||r.state==='failed')&&(r.text===undefined||(typeof r.text==='string'&&r.text.length<=8000))&&text(r.error,300)&&validSaved(r.saved)&&text(r.after,200)&&(r.after===undefined||r.state==='done')&&text(r.prior,200)&&(r.prior===undefined||r.state==='done'))));
 }
 /**
  * Built-in commands the App may run in a Claude session: ones that act on the session or answer in text. Every other
@@ -194,7 +194,7 @@ type RunRequest={runId:string;command:string;args?:string;at:number;handedAt?:nu
 export const RUN_HANDOFF_MS=60_000;
 /** Runs, with their outcome, are kept this long for the App and then dropped. */
 const RUN_KEEP_MS=3_600_000;
-export type NativeCommandRun={runId:string;command:string;args?:string;state:'waiting'|'running'|'done'|'failed'|'expired';text?:string;error?:string;at:number;before?:string|null;saved?:ClaudeSavedDefault;after?:string};
+export type NativeCommandRun={runId:string;command:string;args?:string;state:'waiting'|'running'|'done'|'failed'|'expired';text?:string;error?:string;at:number;before?:string|null;saved?:ClaudeSavedDefault;prior?:string;after?:string};
 /** The plugin's finish report, or nothing when it is malformed. */
 export function validFinishReport(state:Pick<ClaudePulse,'finishSupport'|'finishFailure'|'client'>):boolean{
  return (state.finishSupport===undefined||state.finishSupport===true)
@@ -337,7 +337,15 @@ export class NativeClaudeConversation implements NativeConversationTransport{
    try{
     const stat=await file.stat();if(!stat.isFile()||stat.uid!==process.getuid?.())throw Error('Claude transcript must be an owned regular file');
     const lines=createInterface({input:file.createReadStream(),crlfDelay:Infinity});
+    // Each main-chain row's App input (clientId), by the transcript's parent chain: a person's prompt starts a new
+    // chain (an App one by its correlation, a terminal one with none); tool results and replies continue their parent's.
+    const roots=new Map<string,string|null>();
     for await(const line of lines){let row:any;try{row=JSON.parse(line);}catch{continue;}
+     if(row.sessionId===this.nativeId&&!row.isSidechain&&typeof row.uuid==='string'){
+      const body=row.message?.content;
+      const prompt=row.type==='user'&&!row.isMeta&&(typeof body==='string'||(Array.isArray(body)&&body.some((b:any)=>b?.type==='text')));
+      roots.set(row.uuid,prompt?state.correlations[row.uuid]??null:typeof row.parentUuid==='string'?roots.get(row.parentUuid)??null:null);
+     }
      const boundary=row.uuid===state.lastMessageId;
      const anchor=row.sessionId===this.nativeId&&!row.isSidechain&&anchors.has(row.uuid)
       ? {before:messages.length,after:messages.length}:undefined;
@@ -347,8 +355,9 @@ export class NativeClaudeConversation implements NativeConversationTransport{
      const content=row.message?.content;const text=typeof content==='string'?content:Array.isArray(content)?content.filter((b:any)=>b.type==='text').map((b:any)=>b.text).join('\n'):'';
      if(text){
       const quiet=quietMessages?.[row.uuid];
+      const replyTo=row.type==='assistant'?roots.get(row.uuid):undefined;
       messages.push({id:row.uuid,role:row.type,text,clientId:state.correlations[row.uuid],at:row.timestamp,
-       ...(quiet?{feedReply:quiet.origin,promptId:quiet.promptId}:{})});
+       ...(quiet?{feedReply:quiet.origin,promptId:quiet.promptId}:{}),...(replyTo?{replyTo}:{})});
      }
      if(anchor)anchor.after=messages.length;
      if(boundary)break;
@@ -406,7 +415,7 @@ export class NativeClaudeConversation implements NativeConversationTransport{
   return this.runRequests().map(row=>{
    const result=results.get(row.runId);
    const base={runId:row.runId,command:row.command,...(row.args?{args:row.args}:{}),at:row.at,...(row.before!==undefined?{before:row.before}:{})};
-   if(result)return {...base,state:result.state,...(result.text?{text:result.text}:{}),...(result.error?{error:result.error}:{}),...(result.saved?{saved:result.saved}:{}),...(result.after?{after:result.after}:{})};
+   if(result)return {...base,state:result.state,...(result.text?{text:result.text}:{}),...(result.error?{error:result.error}:{}),...(result.saved?{saved:result.saved}:{}),...(result.prior?{prior:result.prior}:{}),...(result.after?{after:result.after}:{})};
    return {...base,state:row.expiredAt?'expired' as const:row.handedAt?'running' as const:'waiting' as const};
   });
  }

@@ -104,6 +104,15 @@ it('reads the native thread item envelope as Human history without taking termin
  expect(await native.read()).toEqual({status:'busy',queued:[],finished:[],messages:[{id:'u',role:'user',text:'remember blue'},{id:'a',role:'assistant',text:'remembered'}]});
 });
 
+it('ties a turn\'s output to its App input only when the turn holds exactly that one input',async()=>{
+ const native=new NativeCodexConversation(socket,'eligible','cid','name',()=>{});
+ items=[{turnId:'one',item:{type:'userMessage',id:'u',clientId:'tour',content:[{type:'text',text:'say hello'}]}},{turnId:'one',item:{type:'agentMessage',id:'a',text:'Hello!'}}];
+ expect((await native.read()).messages).toEqual([{id:'u',role:'user',text:'say hello',clientId:'tour'},{id:'a',role:'assistant',text:'Hello!',replyTo:'tour'}]);
+ // Another input in the same turn (typed in the terminal): the output can't be told apart, so it is not attributed.
+ items=[...items,{turnId:'one',item:{type:'userMessage',id:'u2',content:[{type:'text',text:'also this'}]}}];
+ expect((await native.read()).messages.find(m=>m.id==='a')?.replyTo).toBeUndefined();
+});
+
 it('interrupts exactly the turn running now, and nothing when no turn runs', async () => {
   const native = new NativeCodexConversation(socket, 'eligible', 'cid', 'name', () => {});
   expect(await native.interrupt('cmd-1')).toEqual({ requested: true });

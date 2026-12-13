@@ -421,8 +421,8 @@ export async function buildWebServer(
   });
   app.post('/api/v1/onboarding/tour', async request => {
     auth.authenticate(request, true);
-    const body = (request.body ?? {}) as { checkpoint?: unknown; language?: unknown; state?: unknown };
-    return updateOnboardingTour({ checkpoint: body.checkpoint, language: body.language, state: body.state });
+    const body = (request.body ?? {}) as { checkpoint?: unknown; language?: unknown; state?: unknown; workspace?: unknown };
+    return updateOnboardingTour({ checkpoint: body.checkpoint, language: body.language, state: body.state, ...(body.workspace !== undefined ? { workspace: body.workspace } : {}) });
   });
 
   app.get('/api/v1/harness-capabilities', async request => {

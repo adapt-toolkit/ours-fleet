@@ -114,9 +114,13 @@ export function onboardingTour(configured: boolean, now = new Date()): Onboardin
 
 /**
  * One change from the App. A checkpoint only moves forward; `completed` and `skipped` are terminal; `restart` (the
- * explicit replay from Settings › Help) is the only way back to `active`, keeping the chosen language.
+ * explicit replay from Settings › Help) is the only way back to `active`, keeping the chosen language. `workspace`, when
+ * given, must be the workspace bound now (conflict otherwise).
  */
-export function updateOnboardingTour(change: { checkpoint?: unknown; language?: unknown; state?: unknown }, now = new Date()): OnboardingTour {
+export function updateOnboardingTour(change: { checkpoint?: unknown; language?: unknown; state?: unknown; workspace?: unknown }, now = new Date()): OnboardingTour {
+  // A change the App captured for one workspace (an ending saved late) is never written into another one's record.
+  if (change.workspace !== undefined && change.workspace !== tourWorkspace())
+    throw new FleetError('conflict', 'This tour belongs to another workspace.');
   const row = readOnboardingTour();
   if (!row) throw new FleetError('stale_state', 'The tour starts once Fleet setup is complete.');
   const { checkpoint, language, state } = change;

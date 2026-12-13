@@ -15,7 +15,11 @@ import type {RoleSessionControl,LegacyConversationFollowRequest,PassiveConversat
 import {conversationTailPage} from './conversation-history.js';
 import {FleetError} from './errors.js';
 
-export interface NativeMessage {id:string;role:'user'|'assistant';text:string;clientId?:string;at?:string;feedReply?:FeedReplyOrigin;promptId?:string;chatActivityUnverified?:true}
+/**
+ * replyTo: the App input (clientId) whose native turn produced this output, when the transport can tell it exactly (Codex:
+ * the turn holding that one input; Claude: the transcript's parent chain back to it). Unknown otherwise; never guessed.
+ */
+export interface NativeMessage {id:string;role:'user'|'assistant';text:string;clientId?:string;at?:string;feedReply?:FeedReplyOrigin;promptId?:string;chatActivityUnverified?:true;replyTo?:string}
 export interface NativeTranscript {status:'idle'|'busy'|'waiting'|'unavailable';messages:NativeMessage[];queued:string[];finished?:Array<{clientId:string;outcome:'completed'|'cancelled'|'failed'}>;
  /** This activation's bridge can report exact Feed-reply output attribution. */
  feedReplies?:boolean;
@@ -583,7 +587,9 @@ export class NativeConversation implements RoleSessionControl {
         if(message.clientId&&this.commands.has(message.clientId))continue;
         const messageId=`native:${message.id}`;
         const payload={role:message.role,content:textBlock(message.text)};
-        const attribution={feedReply:message.feedReply,promptId:message.promptId,chatActivityUnverified:message.chatActivityUnverified};
+        // Output of an App prompt's own native turn carries that prompt's id (apps count only their own prompt's reply).
+        const replyTo=message.role==='assistant'&&!message.promptId&&message.replyTo?this.commands.get(message.replyTo)?.receipt.promptId:undefined;
+        const attribution={feedReply:message.feedReply,promptId:message.promptId??replyTo,chatActivityUnverified:message.chatActivityUnverified};
         const digest=JSON.stringify({payload,...attribution});if(this.seen.get(messageId)===digest)continue;
         this.append({sessionGeneration:this.generation,kind:'message.replace',messageId,
           source:message.role==='user'?'local_console':'agent',...attribution,...{at:this.nativeAt(messageId,message.at)},payload});

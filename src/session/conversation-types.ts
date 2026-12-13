@@ -457,7 +457,8 @@ export interface ConversationObservationState extends ConversationSnapshot, Obse
     before?: string | null;
     /** /model, /effort: what Claude's settings files hold afterwards (read back; see ClaudeSavedDefault). */
     saved?: { state: 'confirmed' | 'unchanged' | 'unconfirmed'; source?: 'user' | 'project' | 'local'; key?: string; already?: true };
-    /** /model: the session's model read right after this run completed (correlated readback). */
+    /** /model: the session's model read right before and right after this run completed (correlated readback). */
+    prior?: string;
     after?: string;
   }>;
 }

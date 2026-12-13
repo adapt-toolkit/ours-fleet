@@ -714,3 +714,28 @@ it('a session suggestion is reported as kept for the session only, with no setti
   expect(m.outcomes().filter((o: any) => o.toolUseId === id)).toEqual([{ toolUseId: id, outcome: 'approved', decidedBy: 'app', saved: 'session', where: 'session' }]);
   expect(reads).toBe(0);
 });
+
+// R10: a saved default is confirmed only by the exact value under the command's key, never a substring or another model's.
+it('a saved default is confirmed by the exact value only: high is not xhigh, another model\'s effort is not this one\'s', async () => {
+  const { savedDefault } = await import('../contrib/claude-native/hooks/register.js') as any;
+  const files = (user: object) => ({ user, project: {}, local: {} });
+  const fake = (user: object) => ({ settings: { read: async ({ source }: { source: string }) => (files(user) as any)[source] }, clock: { sleep: async () => {} } });
+  // high requested; the file holds xhigh before and after: nothing holds high.
+  expect(await savedDefault(fake({ effortLevel: 'xhigh' }), 'effort', 'high', files({ effortLevel: 'xhigh' }), 'claude-sonnet-5-5')).toEqual({ state: 'unchanged' });
+  // Exactly the same value, held before and after: already the default.
+  expect(await savedDefault(fake({ effortLevel: 'high' }), 'effort', 'high', files({ effortLevel: 'high' }), 'claude-sonnet-5-5'))
+    .toEqual({ state: 'confirmed', already: true, source: 'user', key: 'effortLevel' });
+  // Changed by the run to exactly the value.
+  expect(await savedDefault(fake({ effortLevel: 'high' }), 'effort', 'high', files({ effortLevel: 'low' }), 'claude-sonnet-5-5'))
+    .toEqual({ state: 'confirmed', source: 'user', key: 'effortLevel' });
+  // Kept per model: only this session's model entry counts.
+  const perModel = { effort: { 'claude-opus-5-5': 'high', 'claude-sonnet-5-5': 'medium' } };
+  expect(await savedDefault(fake(perModel), 'effort', 'high', files(perModel), 'claude-sonnet-5-5')).toEqual({ state: 'unchanged' });
+  expect(await savedDefault(fake(perModel), 'effort', 'high', files(perModel), 'claude-opus-5-5'))
+    .toEqual({ state: 'confirmed', already: true, source: 'user', key: 'effort' });
+  // A per-model entry with no known session model proves nothing.
+  expect(await savedDefault(fake(perModel), 'effort', 'high', files(perModel), undefined)).toEqual({ state: 'unchanged' });
+  // /model: the exact name only; a longer name containing it is not it.
+  expect(await savedDefault(fake({ model: 'claude-sonnet-5-5' }), 'model', 'sonnet', files({ model: 'claude-sonnet-5-5' }))).toEqual({ state: 'unchanged' });
+  expect(await savedDefault(fake({ model: 'sonnet' }), 'model', 'sonnet', files({}))).toEqual({ state: 'confirmed', source: 'user', key: 'model' });
+});

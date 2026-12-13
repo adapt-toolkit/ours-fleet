@@ -76,3 +76,18 @@ it('a one-record file from before is read as its workspace\'s record and kept wh
   bind('a'.repeat(43));
   expect(onboardingTour(true)).toMatchObject({ state: 'skipped', checkpoint: 'assistant' });
 });
+
+it('an ending captured for one workspace is refused in another and kept for its own', () => {
+  bind('a'.repeat(43));
+  startOnboardingTour();
+  bind('b'.repeat(43));
+  expect(onboardingTour(true)).toMatchObject({ state: 'active', workspace: 'b'.repeat(43) });
+  // A's late "completed" arrives while B is bound: refused, B stays active.
+  expect(() => updateOnboardingTour({ state: 'completed', workspace: 'a'.repeat(43) })).toThrow(expect.objectContaining({ code: 'conflict' }));
+  expect(onboardingTour(true)).toMatchObject({ state: 'active', workspace: 'b'.repeat(43) });
+  // Back in A, the same ending is written to A.
+  bind('a'.repeat(43));
+  expect(updateOnboardingTour({ state: 'completed', workspace: 'a'.repeat(43) })).toMatchObject({ state: 'completed', workspace: 'a'.repeat(43) });
+  bind('b'.repeat(43));
+  expect(onboardingTour(true)).toMatchObject({ state: 'active', workspace: 'b'.repeat(43) });
+});

@@ -146,12 +146,18 @@ export class NativeCodexConversation implements NativeConversationTransport {
      fallback=await readCodexHistory(loaded.thread.path,this.threadId);
    }
    const messages:NativeMessage[]=[];let cursor:string|null=null;
-   for(const turn of loaded.thread.turns)for(const item of turn.items){
+   for(const turn of loaded.thread.turns){
+    // The turn's output belongs to its input only when the turn holds exactly one input and it is an App one.
+    const inputs=turn.items.filter(item=>item.type==='userMessage');
+    const replyTo=inputs.length===1&&inputs[0]!.clientId?inputs[0]!.clientId:undefined;
+    for(const item of turn.items){
      if(item.type!=='userMessage'&&item.type!=='agentMessage')continue;
      if(item.moderation||item.display?.mode==='hide'||item.display?.mode==='block')continue;
      const text=item.type==='agentMessage'?item.text??'':(item.content??[]).filter(c=>c.type==='text').map(c=>c.text??'').join('\n');
      if(!text)continue;
-     messages.push({id:item.id,role:item.type==='userMessage'?'user':'assistant',text,clientId:item.clientId,...(turn.startedAt?{at:new Date(turn.startedAt*1000).toISOString()}:{})});
+     messages.push({id:item.id,role:item.type==='userMessage'?'user':'assistant',text,clientId:item.clientId,...(turn.startedAt?{at:new Date(turn.startedAt*1000).toISOString()}:{}),
+      ...(item.type==='agentMessage'&&replyTo?{replyTo}:{})});
+    }
    }
    const queued:string[]=[];cursor=null;
    do{const page=await request('thread/queue/list',{threadId:this.threadId,cursor,limit:100}) as {data:Array<{clientUserMessageId?:string}>;nextCursor:string|null};for(const item of page.data)if(item.clientUserMessageId)queued.push(item.clientUserMessageId);cursor=page.nextCursor;}while(cursor);

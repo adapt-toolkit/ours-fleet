@@ -199,3 +199,24 @@ it('retains unreported Feed output across activation without promoting it to ord
   expect(JSON.parse(readFileSync(projection,'utf8')).chatActivityAt).toBe(ordinary);
  }finally{conversation?.close();rmSync(dir,{recursive:true,force:true});}
 });
+it('ties Claude output to the App input it follows by the transcript parent chain; a terminal prompt starts its own chain',async()=>{
+ const dir=mkdtempSync(join(tmpdir(),'claude-chain-')),id='native-session',path=join(dir,id+'.jsonl');
+ const bridge=new NativeClaudeConversation(join(dir,'bridge'),id,()=>{});
+ const state={transcriptPath:path,lastMessageId:'a3',status:'idle' as const,ready:true,correlations:{u1:'tour'},finished:[],at:Date.now()};
+ try{
+  writeFileSync(path,[
+   {type:'assistant',sessionId:id,uuid:'a0',message:{content:[{type:'text',text:'earlier terminal turn'}]}},
+   {type:'user',sessionId:id,uuid:'u1',parentUuid:'a0',message:{content:'say hello'}},
+   {type:'assistant',sessionId:id,uuid:'t1',parentUuid:'u1',message:{content:[{type:'tool_use',id:'x',name:'Read',input:{}}]}},
+   {type:'user',sessionId:id,uuid:'r1',parentUuid:'t1',message:{content:[{type:'tool_result',tool_use_id:'x',content:'ok'}]}},
+   {type:'assistant',sessionId:id,uuid:'a1',parentUuid:'r1',message:{content:[{type:'text',text:'Hello!'}]}},
+   {type:'user',sessionId:id,uuid:'u2',parentUuid:'a1',message:{content:'typed in the terminal'}},
+   {type:'assistant',sessionId:id,uuid:'a3',parentUuid:'u2',message:{content:[{type:'text',text:'terminal reply'}]}}].map(x=>JSON.stringify(x)).join('\n')+'\n');
+  await bridge.pulse(state);
+  const messages=(await bridge.read()).messages;
+  const of=(mid:string)=>messages.find(m=>m.id===mid);
+  expect(of('a0')?.replyTo).toBeUndefined();
+  expect(of('a1')?.replyTo).toBe('tour');
+  expect(of('a3')?.replyTo).toBeUndefined();
+ }finally{rmSync(dir,{recursive:true,force:true});}
+});

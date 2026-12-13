@@ -213,8 +213,11 @@ function runCommand($, run) {
   // /effort saves a default only for a level (max is this session only; auto and status save nothing documented).
   const saves = DEFAULT_KEYS[run.command] && args && (run.command !== 'effort' || /^(low|medium|high|xhigh)$/i.test(args))
     ? run.command : undefined;
+  // /model: the session's model read right before and right after this run (both correlated with this command).
+  const readModel = async () => { try { const m = await $.session.model(); return typeof m === 'string' && m ? m.slice(0, 200) : undefined; } catch { return undefined; } };
   void (async () => {
     const before = saves ? await readSources($) : undefined;
+    const prior = run.command === 'model' ? await readModel() : undefined;
     let result;
     try {
       const out = await $.command.run({ command: run.command, ...(args ? { args } : {}) });
@@ -224,17 +227,21 @@ function runCommand($, run) {
       return;
     }
     // The session's model read right after this run completed: the readback correlated with this command, not whatever
-    // a later report says (the terminal may change it meanwhile). Effort has no such reader (it is seen per turn).
+    // a later report says (the terminal may change it meanwhile). Effort has no session reader in this API (it is only
+    // seen per turn), so an /effort run carries no readback of its own and the App never confirms it from a turn.
     if (run.command === 'model') {
-      try { const model = await $.session.model(); if (typeof model === 'string' && model) result.after = model.slice(0, 200); } catch { /* unknown */ }
+      if (prior) result.prior = prior;
+      const after = await readModel();
+      if (after) result.after = after;
     }
-    if (saves) result.saved = await savedDefault($, saves, args, before);
+    if (saves) result.saved = await savedDefault($, saves, args, before, saves === 'effort' ? await readModel() : undefined);
     done(result);
   })();
 }
 
 // Where a command's saved default is kept: the settings files Claude writes (`$.settings.read({ source })`), read before
-// and after the run. The key is matched, not assumed: `model` for /model, any key naming effort for /effort.
+// and after the run. `model` for /model. The effort key is not declared by the 2.1.341 types, so a top-level key naming
+// effort is read, and only its exact value counts (below).
 const DEFAULT_KEYS = { model: key => key === 'model', effort: key => /effort/i.test(key) };
 const WRITABLE_SOURCES = ['user', 'project', 'local'];
 async function readSources($) {
@@ -244,12 +251,23 @@ async function readSources($) {
   }
   return out;
 }
-const mentions = (value, wanted) => JSON.stringify(value ?? null).toLowerCase().includes(wanted.toLowerCase());
+const same = (a, b) => typeof a === 'string' && typeof b === 'string' && a.trim().toLowerCase() === b.trim().toLowerCase();
 /**
- * confirmed: a settings file holds the requested value under the command's key (changed by the run, or already so);
- * unchanged: every file was read and none holds it; unconfirmed: a file could not be read before or after.
+ * The value a settings entry holds for this command, exactly: a string (`"model": "sonnet"`, `"effortLevel": "high"`),
+ * or, for effort kept per model, only the entry of the session's own model. Any other shape holds nothing provable.
+ * Never a substring: "xhigh" does not hold "high", and another model's entry does not hold this one's.
  */
-async function savedDefault($, command, wanted, before) {
+function holds(command, value, wanted, model) {
+  if (same(value, wanted)) return true;
+  if (command === 'effort' && model && value && typeof value === 'object' && !Array.isArray(value))
+    return Object.entries(value).some(([key, v]) => same(key, model) && same(v, wanted));
+  return false;
+}
+/**
+ * confirmed: a settings file holds exactly the requested value under the command's key (changed by the run, or already
+ * so); unchanged: every file was read and none holds it; unconfirmed: a file could not be read before or after.
+ */
+export async function savedDefault($, command, wanted, before, model) {
   const match = DEFAULT_KEYS[command];
   for (let attempt = 0; attempt < 2; attempt++) {
     if (attempt) { try { await $.clock.sleep(1000); } catch { /* read again at once */ } }
@@ -259,7 +277,7 @@ async function savedDefault($, command, wanted, before) {
       const now = after[source], was = before?.[source];
       if (!now || typeof now !== 'object' || !was || typeof was !== 'object') { unreadable = true; continue; }
       for (const key of Object.keys(now).filter(match)) {
-        if (!mentions(now[key], wanted)) continue;
+        if (!holds(command, now[key], wanted, model)) continue;
         const row = { source, key: key.slice(0, 64) };
         if (JSON.stringify(now[key]) !== JSON.stringify(was[key])) changed ??= row; else held ??= row;
       }

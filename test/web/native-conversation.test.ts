@@ -106,3 +106,25 @@ it('moves an App prompt from waiting to started on its exact native input, once 
   expect(page.snapshot).toMatchObject({activePromptIds:[],pendingPromptCount:0,queueDepth:0});
  }finally{c.close();rmSync(directory,{recursive:true,force:true});}
 });
+
+it('attributes native output to an App prompt only when the transport ties it to that exact input',async()=>{
+ const directory=mkdtempSync(join(tmpdir(),'native-attribution-'));
+ const snapshot:any={status:'busy',queued:[],messages:[],finished:[]};
+ const c=new NativeConversation({id:'native',cid:'e'.repeat(64),harness:'codex',directory,connected:()=>true,native:{read:async()=>snapshot,submit:async(_text,id)=>{snapshot.queued=[id];}}});
+ try{
+  const receipt=await c.submitPromptV2({commandId:'tour',text:'say hello',actorBrowserSession:'test',source:'owner_admin_console'});
+  const clientId=snapshot.queued[0];snapshot.queued=[];
+  snapshot.messages=[
+   // A terminal turn's output, already running before the App prompt: never this prompt's.
+   {id:'term',role:'assistant',text:'earlier terminal output'},
+   {id:'u1',role:'user',text:'say hello',clientId},
+   {id:'a1',role:'assistant',text:'Hello!',replyTo:clientId},
+   // Tied to an input this conversation never sent: not attributed.
+   {id:'a2',role:'assistant',text:'other',replyTo:'someone-else'}];
+  const page=await c.conversationTail({});
+  const by=(id:string)=>page.events.filter(e=>e.messageId===id).at(-1);
+  expect(by('native:a1')).toMatchObject({promptId:receipt.promptId,source:'agent'});
+  expect(by('native:term')?.promptId).toBeUndefined();
+  expect(by('native:a2')?.promptId).toBeUndefined();
+ }finally{c.close();rmSync(directory,{recursive:true,force:true});}
+});
