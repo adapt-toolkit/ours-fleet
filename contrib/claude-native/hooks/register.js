@@ -444,7 +444,8 @@ async function hold($, e, id, verdict, next) {
   if (asks[id]) {
     if (outcome.decision === 'allow' || outcome.decision === 'deny') asks[id].decided = outcome.by === 'app' ? 'app' : 'terminal';
     // Claude's prompt takes over: by the person's choice, or because the session no longer takes part in Ours.
-    else if (!next.signal?.aborted) asks[id].handedBack = outcome.by === 'ended' ? 'ended' : 'person';
+    // A switch to a mode whose asks are not the person's (`mode`) is named as such, never as the person's choice.
+    else if (!next.signal?.aborted) asks[id].handedBack = outcome.by === 'ended' ? 'ended' : item.modeHandBack ? 'mode' : 'person';
     delete asks[id].answerable;
     delete asks[id].reconnecting;
   }
@@ -521,7 +522,10 @@ export function register(on) {
   on('state.set', { plugin: 'engine', key: 'mode' }, async ($, e, next) => {
     const result = await next(e);
     wakeParked();
-    if (!PERSON_MODES.has(e.value)) for (const item of [...held.values()]) void item.decide('native');
+    if (!PERSON_MODES.has(e.value)) for (const item of [...held.values()]) {
+      if (!item.pending) item.modeHandBack = true;
+      void item.decide('native');
+    }
     return result;
   });
   // Claude runs the exact call only after the person approved it.

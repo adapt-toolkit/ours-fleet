@@ -331,6 +331,9 @@ accept or refuse the call without a prompt; such an acceptance is Claude's, not
 an Allow from Ours. The request goes back to Claude only in these cases:
 
 - the person chooses **Let Claude decide** or closes the pane;
+- the session switches to a mode that decides by itself, such as auto. The
+  App card then closes as returned by that mode, with nothing allowed from
+  Ours, and no read-only card follows;
 - the call is interrupted;
 - Fleet reports that the session no longer takes part in Ours (withdrawn, or
   Claude exiting).

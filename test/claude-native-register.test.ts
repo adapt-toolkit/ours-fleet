@@ -720,6 +720,9 @@ it('a switch to auto while an ask is held hands it back through the decision fil
   expect(await result).toEqual({ decision: 'ask', reason: 'core' });
   expect(claims).toEqual(['native']);
   expect(h.closed).toContain(h.panes[0]);
+  // Reported as returned by the mode switch, never as the person's choice.
+  await tick();
+  expect(h.reports.at(-1).permissions.find((p: any) => p.toolUseId === 'toolu_sw').handedBack).toBe('mode');
   // A switch between modes that both ask the person hands nothing back; the hold stays for one decision.
   const h2 = holding(() => undefined);
   const claims2: string[] = [];

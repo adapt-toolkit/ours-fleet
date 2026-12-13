@@ -301,6 +301,17 @@ it('an ordinary terminal ask the plugin holds is answerable once from the App, d
   await c.conversationPage({limit:1000});
   refuse=true;
   await expect(c.respondPermissionV2({commandId:'x',permissionId:'claude-toolu_H3',optionId:'reject_once',sessionGeneration:generation})).rejects.toMatchObject({code:'stale_state'});
+  // The session switched to auto mode while an ask was held: the card closes as returned by the mode (not the person's
+  // choice, nothing allowed), and no read-only terminal card follows, since auto mode now decides by itself.
+  const h3={toolUseId:'toolu_H3',tool:'Write',title:'Claude wants to use Write: /w/c',at:4,answerable:true as const};
+  snapshot.permissions.asks=[h3,{toolUseId:'toolu_H5',tool:'Write',title:'Claude wants to use Write: /w/e',at:6,answerable:true}];
+  await c.conversationPage({limit:1000});
+  snapshot.permissions.asks=[h3,{toolUseId:'toolu_H5',tool:'Write',title:'Claude wants to use Write: /w/e',at:6,handedBack:'mode'}];
+  page=await c.conversationPage({limit:1000});
+  expect(card('toolu_H5')).toMatchObject({state:'closed',permission:{resolution:{decision:'cancelled',decision_source:'automatic',
+   reason:'this session switched to a mode where Claude decides by itself, such as auto mode; nothing was allowed from Ours'}}});
+  expect(page.snapshot.pendingPermissionIds).toEqual(['claude-toolu_H3']);
+  expect(findStatus(permissionStatusId(cid,generation,'claude-toolu_H5.terminal'))).toBeUndefined();
   // Denied in the terminal pane, and requests that ended without a decision.
   snapshot.permissions={asks:[],outcomes:[{toolUseId:'toolu_H3',outcome:'denied',decidedBy:'terminal'},{toolUseId:'toolu_H2',outcome:'ended'},
    {toolUseId:'toolu_T1',outcome:'ended'},{toolUseId:'toolu_H4',outcome:'denied',decidedBy:'terminal'}],answers:true};
