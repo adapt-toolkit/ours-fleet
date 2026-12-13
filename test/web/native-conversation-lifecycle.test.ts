@@ -141,7 +141,8 @@ it('POST /sessions/roles/:id/remove finishes and hides a native session; GET /se
   expect((await query.list(true)).map(row=>row.role.id)).toEqual(['session-abc']);
   live=false;
   const unknown=await web.app.inject({method:'POST',url:'/api/v1/sessions/roles/not-a-session/remove',headers,payload:{confirmed:true}});
-  expect(unknown.statusCode).toBe(422); // no fallback to destructive configured-agent removal
+  expect(unknown.statusCode).toBe(409);
+  expect(unknown.json().error.code).toBe('capability_unavailable'); // no destructive fallback
   const inactive=await web.app.inject({method:'POST',url:'/api/v1/native/codex/sessions/thread-0004-saved/remove',headers,payload:{name:'Saved work'}});
   expect(inactive.json()).toEqual({removed:true,key:nativeSessionKey('codex','thread-0004-saved'),restorable:true});
  }finally{await web.app.close();}
