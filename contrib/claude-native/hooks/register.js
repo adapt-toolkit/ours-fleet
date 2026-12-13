@@ -26,6 +26,10 @@ const asks = {};
 const permissionOutcomes = [];
 // Held asks: tool_use_id -> { pane, title, decide(choice) }.
 const held = new Map();
+// Holds parked because neither a child process nor the clock could wait between waiter retries. Each is woken (never
+// polled) by its own abort signal, a choice in its Ours pane, or the next engine event in this session.
+const parked = new Set();
+function wakeParked() { for (const wake of [...parked]) wake(); }
 // Each Fleet waiter runs at most this long (a $.process.run is capped at ten minutes); the plugin re-arms it, so a
 // held request stays answerable until someone decides. A waiter that fails is an infrastructure fault, not a choice:
 // the request stays held for the App (shown as reconnecting) and the waiter is retried with a backoff, for as long as
@@ -199,6 +203,7 @@ async function hold($, e, id, verdict, next) {
     if (item.pending) return;
     item.pending = choice;
     await claim(choice);
+    item.wake?.();
   };
   held.set(id, item);
   const aborted = () => {
@@ -249,11 +254,32 @@ async function hold($, e, id, verdict, next) {
       } catch {
         // No child process could start: wait on the clock instead. This spends the hook's own budget; the hold still
         // never ends by itself (the engine's budget, an interruption or a decision does).
-        try { await $.clock.sleep(wait, { signal: next.signal }); } catch { /* interrupted */ }
+        try { await $.clock.sleep(wait, { signal: next.signal }); }
+        catch {
+          // Interrupted, or the clock cannot wait either. Then the hold parks instead of retrying at once: still held,
+          // answerable and reported reconnecting (an App answer is recorded durably in Fleet's first-wins decision file
+          // and applied when the waiter runs again). Nothing is decided here; no busy loop. It wakes on its abort, a
+          // choice in its Ours pane, or the next engine event in this session, then runs the waiter once more.
+          if (!next.signal?.aborted) {
+            if (!item.parkedLogged) { item.parkedLogged = true; $.ui.log('Ours: cannot wait between reconnect attempts here; trying again at the next activity in this session. You can still answer in the Ours pane.'); }
+            await new Promise(resolve => {
+              const wake = () => {
+                parked.delete(wake); item.wake = undefined;
+                next.signal?.removeEventListener?.('abort', wake);
+                resolve();
+              };
+              parked.add(wake); item.wake = wake;
+              next.signal?.addEventListener?.('abort', wake, { once: true });
+              // A new pane choice wakes it from item.decide; a choice already pending is retried at the next wake.
+              if (next.signal?.aborted) wake();
+            });
+          }
+        }
       }
     }
   } finally {
     next.signal?.removeEventListener?.('abort', aborted);
+    item.wake?.();
     held.delete(id);
     try { await $.ui.close({ id: pane }); } catch { /* already closed or no surface */ }
   }
@@ -286,6 +312,7 @@ function createHashlessId(id) {
 export function register(on) {
   // Closing a held request's pane (its close mark or Escape) is choosing Claude's own prompt, never a verdict.
   on('ui.close', async ($, e, next) => {
+    wakeParked();
     const item = [...held.values()].find(row => row.pane === e.id);
     if (item && e.origin?.kind === 'person') await item.decide('native');
     return next(e);
@@ -307,6 +334,7 @@ export function register(on) {
   // An ordinary ask to the person is held for one decision (App or this terminal's Ours pane). Every other verdict,
   // and every ask that is not ordinary, is returned unchanged.
   on('tool.check', async ($, e, next) => {
+    wakeParked();
     const verdict = await next(e);
     const id = e.tool_use_id;
     let ordinary = false;
@@ -323,9 +351,10 @@ export function register(on) {
     return hold($, e, id, verdict, next);
   });
   // Claude runs the exact call only after the person approved it.
-  on('tool.run', ($, e, next) => { settleAsk($, e.tool_use_id, 'approved', decidedBy.get(e.tool_use_id)); return next(e); });
+  on('tool.run', ($, e, next) => { wakeParked(); settleAsk($, e.tool_use_id, 'approved', decidedBy.get(e.tool_use_id)); return next(e); });
   // A call that ends without running (refused in the terminal, interrupted, the session closing) retires its ask.
   on('tool.call', async ($, e, next) => {
+    wakeParked();
     const id = e.tool_use_id;
     next.signal?.addEventListener?.('abort', () => settleAsk($, id, 'ended'), { once: true });
     try {

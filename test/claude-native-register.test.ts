@@ -244,6 +244,43 @@ it('one authority: a pane choice whose claim failed is retried, and an earlier d
   expect(h.calls.some(argv => argv.includes('claude-permission-wait') && argv.at(-1) === '1000')).toBe(true);
 });
 
+it('with neither a child process nor the clock able to wait, a failing waiter parks without spinning, stays answerable, and a pane choice decides', async () => {
+  // Every waiter run fails until a decision exists; `sleep` cannot start and the clock has no sleep.
+  let decided: object | undefined;
+  const h = holding(() => undefined);
+  h.$.process.run = (async (argv: string[], init: { stdin?: string } = {}) => {
+    h.calls.push(argv);
+    if (argv.includes('claude-bridge')) { h.reports.push(JSON.parse(init.stdin!)); return { exitCode: 0, stdout: '{}', stderr: '' }; }
+    if (argv[0] === 'sleep') throw new Error('spawn sleep ENOENT');
+    if (argv.includes('claude-permission-decide')) { decided = { toolUseId: 'toolu_p', decision: argv.at(-1), by: 'terminal' }; return { exitCode: 0, stdout: '', stderr: '' }; }
+    if (argv.includes('claude-permission-wait')) {
+      if (!decided) throw new Error('waiter failed');
+      return { exitCode: 0, stdout: JSON.stringify(decided) + '\n', stderr: '' };
+    }
+    return { exitCode: 0, stdout: '', stderr: '' };
+  }) as any;
+  const waits = () => h.calls.filter(argv => argv.includes('claude-permission-wait')).length;
+  const result = h.handlers['tool.check'](h.$, ask('toolu_p'), h.next('ask'));
+  // Timers still run (no microtask spin) and the parked hold does not retry the waiter by itself.
+  await tick(); await tick(); await tick();
+  expect(waits()).toBe(1);
+  expect(h.logs.some(line => line.includes('trying again at the next activity'))).toBe(true);
+  // Still held for the App, reported reconnecting, never handed back or decided.
+  expect(h.reports.some(r => r.permissions.some((p: any) => p.toolUseId === 'toolu_p' && p.answerable === true && p.reconnecting === true))).toBe(true);
+  expect(h.reports.some(r => r.permissions.some((p: any) => p.handedBack || p.decided))).toBe(false);
+  // The next engine event in the session wakes it for exactly one more attempt.
+  await h.handlers['tool.run'](h.$, { tool: 'Read', tool_use_id: 'toolu_unrelated' }, async () => 'ran');
+  await tick(); await tick();
+  expect(waits()).toBe(2);
+  // A choice in the Ours pane is claimed in Fleet's decision file and wakes it; the waiter returns that winner.
+  const elements = { Box: (p: any) => p, Text: (p: any) => p, Button: (p: any) => p };
+  const tree = h.handlers['ui.render']({ ...h.$, ui: { ...h.$.ui, resolve: () => elements } }, { component: 'Pane', requestId: 'ours-approval-toolu_p' }, () => 'other');
+  await tree.children.find((c: any) => c.key === 'allow').onPress();
+  expect(await result).toEqual({ decision: 'allow', reason: 'Allowed once in the Ours approval pane' });
+  expect(waits()).toBe(3);
+  expect(h.calls.filter(argv => argv.includes('claude-permission-decide')).map(argv => argv.at(-1))).toEqual(['allow']);
+});
+
 it('holds only ordinary asks to the person; rule, hook, setting, subagent and host asks keep Claude\'s own prompt', async () => {
   const h = holding(() => ({ toolUseId: 'x', decision: 'allow', by: 'app' }));
   for (const [e, verdict] of [
