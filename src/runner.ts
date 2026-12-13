@@ -75,6 +75,7 @@ import {
 } from './temp-lifecycle.js';
 import { FleetCommandAuditStore } from './fleet-command-audit.js';
 import { assertFleetAdmission } from './external-worker-fence.js';
+import { installDefaultRoleSkills } from './role-skills.js';
 
 export interface RunnerDeps {
   prepareAgentOurs: typeof prepareManagedAgent;
@@ -699,6 +700,12 @@ export async function runOnce(
   writeFileSync(bootedFile, `${new Date(deps.now()).toISOString()} ${mode}\n`);
 
   const runCwd = role.cwd && existsSync(role.cwd) ? role.cwd : dir;
+  // A configured Agent's default skills (the Assistant's personal-assistant and self-reminders), in its own directory
+  // where its harness discovers them; a failure is reported and does not keep the Agent from starting.
+  if (!temp) {
+    try { installDefaultRoleSkills(role, runCwd, dir, line => deps.log(`[${name}] ${line}`)); }
+    catch (error) { deps.log(`[${name}] default skills could not be installed: ${(error as Error)?.message ?? error}`); }
+  }
   role = { ...role, monitor: { ...role.monitor, mode: 'fleet' } };
   // Native policy for Fleet commands run from the harness command sandbox. This
   // is the same step for configured, spawned and task-room agents alike.

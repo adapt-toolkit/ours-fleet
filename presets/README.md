@@ -96,3 +96,26 @@ applies the selection through the SDK's session flag settings. This supports
 that ACP applied the requested effort and fails on rejection. `ultracode` is a
 separate Claude orchestration setting and is not a model effort preset. Account
 and organization restrictions still apply at launch; no fallback model is added.
+
+## Default Assistant skills
+
+`skills/` holds the Assistant's default skills, `personal-assistant` and its
+required companion `self-reminders`, vendored unchanged from
+[adapt-toolkit/ours-skills](https://github.com/adapt-toolkit/ours-skills) at the
+commit and file hashes recorded in `skills/SOURCE.json` (license in
+`skills/LICENSE`). Before the configured `Assistant` Agent starts, Fleet copies
+them where its harness discovers project skills in the Agent's own directory:
+`.claude/skills/` for Claude Code, `.agents/skills/` for Codex. Each installed
+folder also carries `LICENSE` and a `SOURCE.json` with that skill's repository,
+commit and per-file hashes. An Agent configured with another `cwd`, or whose
+skills directory or its parent is a link or not a directory, gets nothing
+written there. Fleet updates only a
+copy it installed and nobody changed (a `.ours-fleet-skill.json` marker records
+its content hash); a changed or someone else's copy is kept and reported in the
+Agent's log.
+
+The skills are instructions and helper scripts, not a configured assistant: no
+private data, setting, service or worker is created. `self-reminders` uses the
+Agent's built-in `fleet_reminder_*` tools (see `docs/self-reminders.md`), which
+need nothing installed or enabled. Private storage and messaging setup follow
+`skills/personal-assistant/references/reproduction.md` when the Owner asks.

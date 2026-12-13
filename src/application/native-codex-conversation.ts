@@ -2,11 +2,30 @@ import {readCodexHistory} from '../native-codex-history.js';
 import {withCodex,verifyCodexBinding} from '../native-codex-wake.js';
 import type {NativeConversationTransport,NativeMessage} from './native-conversation.js';
 import {FleetError} from './errors.js';
+import {decideCodexApproval,readCodexApprovals} from '../native-codex-approvals.js';
 
 type Item={id:string;type:string;text?:string;clientId?:string;phase?:string;content?:Array<{type:string;text?:string}>;moderation?:unknown;display?:{mode?:string}};
 /** Uses only read/queue RPCs: the native terminal remains the controlling client. */
 export class NativeCodexConversation implements NativeConversationTransport {
- constructor(private socket:string,private threadId:string,private cid:string,private name:string,private guard:()=>void){}
+ /** approvals: the directory where Fleet's worker holds this thread's approval requests for one App decision. */
+ constructor(private socket:string,private threadId:string,private cid:string,private name:string,private guard:()=>void,private approvals?:string){}
+ private permissions(){
+  if(!this.approvals)return {};
+  const {asks,outcomes,answers,stale}=readCodexApprovals(this.approvals);
+  // A request whose App decision is on its way to Codex stays listed (pending, no longer answerable) until Codex settles
+  // it; one whose connection is being re-established stays answerable (the App's card keeps its options).
+  return {permissions:{asks:asks.map(({toolUseId,tool,title,at,answerable,sent,reconnecting})=>({toolUseId,tool,title,at,...(answerable?{answerable}:{}),
+   ...(sent?{decided:'app' as const}:{}),...(reconnecting?{reconnecting}:{})})),outcomes,...(answers?{answers:true as const}:{}),...(stale?{stale:true as const}:{})}};
+ }
+ async decide(toolUseId:string,decision:'allow'|'deny'){
+  this.guard();
+  if(!this.approvals)throw new FleetError('capability_unavailable','Approve or deny this in the Codex terminal; the App cannot answer it.');
+  const result=decideCodexApproval(this.approvals,toolUseId,decision);
+  if(result==='unreachable'||result==='reconnecting')
+   throw new FleetError('capability_unavailable','Couldn\'t reach Codex for this approval. It is still waiting in the session; try again in a moment, or answer it in the Codex terminal.');
+  if(result==='not_held')throw new FleetError('stale_state','This request is no longer waiting for an App decision; answer it in the Codex terminal if it is still open there.');
+  if(result==='answered')throw new FleetError('stale_state','This request was already answered.');
+ }
  async read(){
   this.guard();
   return withCodex(this.socket,async request=>{
@@ -32,7 +51,7 @@ export class NativeCodexConversation implements NativeConversationTransport {
    const finished=loaded.thread.turns.flatMap(turn=>turn.status==='completed'||turn.status==='failed'||turn.status==='interrupted'?turn.items.filter(item=>item.type==='userMessage'&&item.clientId).map(item=>({clientId:item.clientId!,outcome:turn.status==='completed'?'completed' as const:turn.status==='interrupted'?'cancelled' as const:'failed' as const})):[]);
    this.guard();
    if(loaded.thread.status.type==='notLoaded')throw new FleetError('role_not_found','Native runtime is unloaded');
-   return {messages:fallback?.messages??messages,queued,finished:fallback?.finished??finished,status:loaded.thread.status.type==='idle'?'idle' as const:'busy' as const};
+   return {messages:fallback?.messages??messages,queued,finished:fallback?.finished??finished,status:loaded.thread.status.type==='idle'?'idle' as const:'busy' as const,...this.permissions()};
   });
  }
  async submit(text:string,clientId:string){

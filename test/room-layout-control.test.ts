@@ -4,6 +4,8 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createLayoutControl } from '../src/rooms-tasks/layout-control.js';
 import type { LayoutInstance } from '../src/rooms-tasks/layout.js';
+import { controlRequest, RoleControlServer } from '../src/session/control.js';
+import type { AgentSession } from '../src/session/types.js';
 let root: string, previous: string | undefined;
 beforeEach(() => { previous = process.env.OURS_FLEET_HOME; root = mkdtempSync(join(tmpdir(), 'layout-control-')); process.env.OURS_FLEET_HOME = root; mkdirSync(join(root, '.ours-fleet')); });
 afterEach(() => { if (previous === undefined) delete process.env.OURS_FLEET_HOME; else process.env.OURS_FLEET_HOME = previous; rmSync(root, { recursive: true, force: true }); });
@@ -21,12 +23,27 @@ describe('native layout exact-instance control', () => {
     await expect(f.handle({ action: 'join', instance, invite: 'invite', roomCid: 'room' })).rejects.toThrow('changed');
     expect(f.runtime.joinAdditionalRoom).not.toHaveBeenCalled();
   });
-  it('queues later assignments on the existing session', async () => {
-    const f = fixture(), instance = await f.handle({ action: 'inspect' }) as LayoutInstance;
+  it('delivers room assignments as technical prompts and preserves human console input', async () => {
+    const f = fixture();
+    const instance = await f.handle({ action: 'inspect' }) as LayoutInstance;
     const assignment = { id: 'design:worker', room_id: 'room', room_cid: 'cid', goal: 'Design', participant: 'worker' };
-    await f.handle({ action: 'assign', instance, assignment });
-    expect(f.session.queuePrompt).toHaveBeenCalledWith(expect.stringContaining(JSON.stringify(assignment)), expect.anything());
-    expect(f.session.queuePrompt).toHaveBeenCalledWith(expect.stringContaining('No reply or room publication is required'), expect.anything());
+    const console = new RoleControlServer(root, f.session as unknown as AgentSession, () => {});
+    await console.start();
+    try {
+      await expect(f.handle({ action: 'assign', instance, assignment })).resolves.toEqual({ promptId: 'prompt' });
+      const humanText = 'Room membership context. Please review my room assignment.';
+      await expect(controlRequest(root, { command: 'submit_prompt', text: humanText })).resolves.toMatchObject({
+        ok: true, result: { state: 'queued', promptId: 'prompt' },
+      });
+      expect(f.session.queuePrompt.mock.calls).toEqual([
+        [expect.stringContaining(JSON.stringify(assignment)), { origin: { kind: 'fleet-monitor' } }],
+        [humanText, { origin: { kind: 'local-console' } }],
+      ]);
+      expect(f.session.queuePrompt).toHaveBeenNthCalledWith(1,
+        expect.stringContaining('No reply or room publication is required'), { origin: { kind: 'fleet-monitor' } });
+    } finally {
+      await console.close();
+    }
   });
   it('serializes retirement intent ahead of subsequent admissions', async () => {
     const f = fixture(), instance = await f.handle({ action: 'inspect' }) as LayoutInstance;

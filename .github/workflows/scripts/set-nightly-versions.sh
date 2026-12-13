@@ -67,7 +67,8 @@ node -e '
     fs.writeFileSync(file, JSON.stringify(manifest, null, 2) + "\n");
   }
 ' "$version" integrations/claude-code/.claude-plugin/plugin.json \
-  integrations/codex/ours-fleet/.codex-plugin/plugin.json
+  integrations/codex/ours-fleet/.codex-plugin/plugin.json \
+  contrib/claude-native/.claude-plugin/plugin.json
 
 if [[ -n "${GITHUB_OUTPUT:-}" ]]; then
   {

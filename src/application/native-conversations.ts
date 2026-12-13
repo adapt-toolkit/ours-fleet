@@ -1,10 +1,11 @@
-import { canonicalAddress } from '../ours-address.js';
+import { canonicalAddress, OURS_ADDRESS, principalCidOf } from '../ours-address.js';
 import {createHash} from 'node:crypto';
 import {join} from 'node:path';
 import {NativeParticipation,nativeHostProfile,nativeParticipationRoot,type NativeHarness} from '../native-participation.js';
 import {FleetError} from './errors.js';
 import {NativeConversation} from './native-conversation.js';
 import {NativeClaudeConversation,claudeFeedReplyPath} from './native-claude-conversation.js';
+import {readCodexApprovals} from '../native-codex-approvals.js';
 import {NativeCodexConversation} from './native-codex-conversation.js';
 import type {NativeHostedPermissions} from './claude-session-resume.js';
 import type {NativePermissionAsk} from './native-conversation.js';
@@ -30,10 +31,18 @@ export class NativeConversations implements NativeHostedPermissions {
     const locator=this.registry?.participant(row.name);
     return {...row,inputAvailable:row.harness==='codex'||!!(locator&&this.registry?.claudeInputAvailable(locator.nativeId)),
       activity:row.harness==='claude'&&locator?this.registry!.claudeActivity(locator.nativeId):'unknown' as const,
-      // A hosted runtime's asks are answered in the App; an ordinary session's are shown, answered only in its terminal.
-      permissions:row.harness==='claude'&&this.hostedRoles.has(row.name),
-      permissionsObserved:row.harness==='claude'&&(this.hostedRoles.has(row.name)||!!(locator&&this.registry?.claudePermissionsObserved(locator.nativeId)))};
+      // Answerable in the App: a hosted runtime's asks, an ordinary Claude session whose plugin holds asks for the App,
+      // or a Codex thread whose approval requests Fleet's worker holds. Other asks are shown, answered in the terminal.
+      permissions:row.harness==='claude'?this.hostedRoles.has(row.name)||!!(locator&&this.registry?.claudePermissionsAnswered(locator.nativeId))
+        :!!(locator&&this.codexApprovals(locator.nativeId)?.answers),
+      permissionsObserved:row.harness==='claude'?(this.hostedRoles.has(row.name)||!!(locator&&this.registry?.claudePermissionsObserved(locator.nativeId)))
+        :!!(locator&&this.codexApprovals(locator.nativeId)?.answers)};
   });}
+  /** The Codex thread's approval requests held by Fleet's worker, read from the conversation's directory. */
+  private codexApprovals(nativeId:string){
+    const directory=this.registry?.conversationDirectory('codex',nativeId);
+    return directory?readCodexApprovals(join(directory,'codex-approvals')):undefined;
+  }
   async session(id:string){
     const row=this.list().find(row=>row.name===id),grant=this.registry?.authorization();
     if(!row||!grant)return undefined;
@@ -50,7 +59,8 @@ export class NativeConversations implements NativeHostedPermissions {
         session=new NativeConversation({id,cid:row.cid,harness:row.harness,activationGeneration:locator.generation,correspondence:(request)=>this.registry!.correspondence(id,request),
           directory:join(nativeParticipationRoot(),'native-conversations',createHash('sha256').update(key).digest('hex')),
           connected:()=>{try{guard();return true;}catch{return false;}},identityFence,
-          native:new NativeCodexConversation(grant.codexSocket,locator.nativeId,row.cid,id,guard)});
+          native:new NativeCodexConversation(grant.codexSocket,locator.nativeId,row.cid,id,guard,
+           join(nativeParticipationRoot(),'native-conversations',createHash('sha256').update(key).digest('hex'),'codex-approvals'))});
       }else if(row.harness==='claude'){
         session=new NativeConversation({id,cid:row.cid,harness:row.harness,activationGeneration:locator.generation,correspondence:(request)=>this.registry!.correspondence(id,request),
           directory:join(nativeParticipationRoot(),'native-conversations',createHash('sha256').update(key).digest('hex')),
@@ -69,11 +79,14 @@ export class NativeConversations implements NativeHostedPermissions {
   async refreshPermissions(){
     await this.initialize();
     for(const row of this.list()){
-      if(row.harness!=='claude'||this.hostedRoles.has(row.name))continue;
+      if(this.hostedRoles.has(row.name))continue;
       // A session still showing terminal asks is synchronized even after its plugin stopped reporting (its Claude
       // exited or was killed): the stale report names no live ask, so its cards end. A new ask needs a live report.
       const showing=!!this.sessions.get(row.name)?.session.hasObservedAsks();
-      if(!showing&&!(row.permissionsObserved&&row.activity==='waiting'))continue;
+      const locator=this.registry?.participant(row.name);
+      const waiting=row.harness==='claude'?row.permissionsObserved&&row.activity==='waiting'
+        :!!(locator&&this.codexApprovals(locator.nativeId)?.asks.length);
+      if(!showing&&!waiting)continue;
       try{await (await this.session(row.name))?.sync();}catch{/* the next pass retries; reads report the error */}
     }
   }
@@ -115,6 +128,20 @@ export class NativeConversations implements NativeHostedPermissions {
     return {snapshot:()=>({...state}),subscribe(fn){listeners.add(fn);return {snapshot:{...state},unsubscribe:()=>{listeners.delete(fn);}};},dispose(){clearInterval(timer);listeners.clear();}};
   }
   /** The participant's CID only when its session is live-bound to it now; undefined when disconnected or rebound. */
+  /** The session's own Ours identity, verified against its live binding: its identity name and bare CID. */
+  /**
+   * The session's own Ours identity, verified against its live binding. The registry keeps the full address
+   * (`name@principalCid`); it is returned as is, with its Principal CID separately. Undefined unless the address is a
+   * well-formed Ours address whose identity name is the verified one.
+   */
+  async verifiedIdentity(id:string):Promise<{name:string;address:string;principalCid:string}|undefined>{
+    await this.initialize();const locator=this.registry?.participant(id);if(!locator||!this.registry)return undefined;
+    try{
+      const self=await this.registry.verifiedSession(locator.harness,locator.nativeId);
+      if(!OURS_ADDRESS.test(self.cid)||self.cid.slice(0,self.cid.lastIndexOf('@'))!==self.name)return undefined;
+      return {name:self.name,address:self.cid,principalCid:principalCidOf(self.cid)};
+    }catch{return undefined;}
+  }
   async verifiedCid(id:string){
     await this.initialize();const locator=this.registry?.participant(id);if(!locator||!this.registry)return undefined;
     try{return (await this.registry.verifiedSession(locator.harness,locator.nativeId)).cid;}catch{return undefined;}

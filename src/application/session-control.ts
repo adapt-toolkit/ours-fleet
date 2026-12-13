@@ -73,6 +73,8 @@ export interface RoleSessionControl {
   conversationPage?(request: { after?: string; limit?: number }): Promise<ConversationPageView>;
   /** The newest visible events (or those before `before`), read backwards from the ledger. */
   conversationTail?(request: { before?: string; limit?: number; signal?: AbortSignal }): Promise<ConversationTailPage>;
+  /** A Fleet configuration notice, admitted with a technical (`fleet_monitor`) origin, never as human input. */
+  fleetNotice?(notice: 'owner_channel', text: string): Promise<{ state: 'queued'; promptId: string }>;
   submitPromptV2?(request: {
     commandId: string; text: string; actorBrowserSession: string; expectedSessionGeneration?: string; requireIdle?: boolean;
     /** Admit only into a session bound to this identity; refused by supervisors without `identity_bound_prompts`. */
@@ -85,6 +87,11 @@ export interface RoleSessionControl {
   respondPermissionV2?(request: {
     commandId: string; permissionId: string; optionId: string; sessionGeneration: string;
   }): Promise<{ accepted: true; commandId: string }>;
+  /**
+   * Native Claude sessions only: the Owner's one fixed action that reloads the session's Ours plugin into the installed
+   * release once the session is idle. Not a command endpoint.
+   */
+  applyIntegrationUpdate?(request: { commandId: string; sessionGeneration: string }): Promise<NonNullable<ConversationObservationState['integrationUpdate']>>;
   /**
    * Open a live follow on the role's ledger. `onPage` receives the initial
    * replay page; `onEvent` every subsequent durable event; `onClose` fires
@@ -229,6 +236,16 @@ export class RoleSessionControlAdapter implements RoleSessionControl {
       if (check.snapshot.sessionGeneration === live.snapshot.sessionGeneration) return page;
     }
     throw new FleetError('stale_state', 'Session generation changed during conversation baseline; explicit recovery required.');
+  }
+
+  /**
+   * Deliver a Fleet configuration notice to the running agent as a supervisor notice (`fleet_monitor`, no retained
+   * body): never recorded as owner or human input. Refused by supervisors without `fleet_notice_v1`.
+   */
+  async fleetNotice(notice: 'owner_channel', text: string): Promise<{ state: 'queued'; promptId: string }> {
+    if (!(await this.describe()).features.includes('fleet_notice_v1'))
+      throw new FleetError('capability_unavailable', 'This agent\'s supervisor cannot take Fleet notices; it learns at its next start.');
+    return await this.call('fleet_notice', { notice, text }) as { state: 'queued'; promptId: string };
   }
 
   async submitPromptV2(request: {

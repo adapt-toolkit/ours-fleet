@@ -1,3 +1,4 @@
+import { ownerChannelInstructions, ownerTelegramChannel } from './web/telegram-routes.js';
 import { userInfo } from 'node:os';
 import type { ResolvedRole } from './config.js';
 import type { BriefingVocab } from './harness/types.js';
@@ -291,6 +292,11 @@ export function generateBriefing(role: ResolvedRole, v: BriefingVocab, opts: Bri
     if (role.bio) L.push('', '## Bio (public card — what peers and a coordinator see)', role.bio.trim());
     if (role.mission) L.push('', '## Mission', role.mission.trim());
   }
+
+  // The Owner's primary channel, chosen in Ours App: a private Telegram chat routed to the Assistant. A change while
+  // the Assistant runs reaches it at once as an authenticated Owner prompt from the App (see telegram-routes.ts).
+  const telegram = role.name === 'Assistant' ? ownerTelegramChannel() : undefined;
+  if (telegram) L.push('', ...ownerChannelInstructions(telegram));
 
   L.push('', '## Do these NOW, in order');
   L.push(`1. ${v.launchNote(role.name)}`);

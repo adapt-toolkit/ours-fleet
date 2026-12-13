@@ -1,3 +1,4 @@
+import { telegramTargetResolver } from './telegram-target.js';
 import { NativeConversations } from '../application/native-conversations.js';
 import { SupervisorOursTools, type SupervisorToolRequest } from '../application/supervisor-ours-tools.js';
 import { NativeParticipation, managedSessionIds, nativeHostProfile, nativeParticipationRoot } from '../native-participation.js';
@@ -292,6 +293,8 @@ export async function startWebConsole(options: StartWebOptions): Promise<Running
     // Verified against the session's live Ours binding, not only the registry's recorded CID.
     nativeParticipantCid: (name: string) => native.verifiedCid(name),
     nativeClaude: { catalogue, resume },
+    // A target is resolved to the identity it really has on this host now; nothing is taken from the request.
+    telegram: { resolveTarget: telegramTargetResolver(native) },
     async session(roleId) {
       const role = await repository.get(roleId);
       if (!role) { await native.initialize(); const participant = await native.session(roleId); if (participant) return participant; }
