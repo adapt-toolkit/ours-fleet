@@ -251,9 +251,16 @@ it('an ordinary terminal ask the plugin holds is answerable once from the App, d
   await expect(c.respondPermissionV2({commandId:'x',permissionId:'claude-toolu_H1',optionId:'allow_once',sessionGeneration:'native-conversation:other'})).rejects.toMatchObject({code:'stale_state'});
   await expect(c.respondPermissionV2({commandId:'x',permissionId:'claude-toolu_H1',optionId:'allow_always',sessionGeneration:generation})).rejects.toMatchObject({code:'stale_state'});
   expect(decided).toEqual([]);
-  // One App answer is delivered for that exact request; a second is refused.
+  // One App answer is delivered for that exact request; a second is refused. Followers are told at once that the
+  // answer is recorded (accepted, not applied): the request stays pending, carrying the recorded option.
+  const states:any[]=[];
+  const follow=c.observeConversation(state=>states.push(state));
   expect(await c.respondPermissionV2({commandId:'cmd-1',permissionId:'claude-toolu_H1',optionId:'allow_once',sessionGeneration:generation})).toEqual({accepted:true,commandId:'cmd-1'});
+  follow.unsubscribe();
   expect(decided).toEqual([['toolu_H1','allow']]);
+  expect(states.at(-1)?.pendingPermissions.find((p:any)=>p.permissionId==='claude-toolu_H1')).toMatchObject({answered:{optionId:'allow_once'}});
+  expect(states.at(-1)?.pendingPermissions.find((p:any)=>p.permissionId==='claude-toolu_T1')?.answered).toBeUndefined();
+  expect(c.conversationSnapshot().pendingPermissionIds).toContain('claude-toolu_H1');
   await expect(c.respondPermissionV2({commandId:'cmd-2',permissionId:'claude-toolu_H1',optionId:'reject_once',sessionGeneration:generation})).rejects.toMatchObject({code:'stale_state'});
   // Claude ran it: the outcome names the App.
   snapshot.permissions={asks:[snapshot.permissions.asks[1]],outcomes:[{toolUseId:'toolu_H1',outcome:'approved',decidedBy:'app'}],answers:true};

@@ -224,8 +224,8 @@ export class NativeConversation implements RoleSessionControl {
   /** Asks (by base permission id) that went back to the native client's own permission handling without an App decision. */
   private handedBack=new Set<string>();
   private retired=new Set<string>();
-  /** The App's decision already handed to the plugin, so a second answer is refused. */
-  private answered=new Set<string>();
+  /** The App's decision already handed to the plugin (its option, by permission id), so a second answer is refused. */
+  private answered=new Map<string,string>();
   /** Answerable observed asks whose link to the native session is degraded, by permission id. */
   private availability=new Map<string,'reconnecting'|'unreachable'>();
   private retireObserved(permissionId:string,presented:PermissionRequestedPayload,outcome?:{outcome:'approved'|'denied'|'ended';decidedBy?:'app'|'terminal';unconfirmed?:true;unattributed?:true}){
@@ -250,7 +250,8 @@ export class NativeConversation implements RoleSessionControl {
       queueDepth:pending.length,pendingPermissionIds:[...this.permissions.keys(),...this.observed.keys()],
       pendingPermissions:[...[...this.permissions.values()].map(p=>({permissionId:p.permissionId,...p.presented})),
         ...[...this.observed].map(([permissionId,presented])=>({permissionId,...presented,
-          ...(presented.options.length&&this.availability.has(permissionId)?{availability:this.availability.get(permissionId)}:{})}))],commands:[],historyDegraded:this.store.degraded,
+          ...(presented.options.length&&this.availability.has(permissionId)?{availability:this.availability.get(permissionId)}:{}),
+          ...(this.answered.has(permissionId)?{answered:{optionId:this.answered.get(permissionId)!}}:{})}))],commands:[],historyDegraded:this.store.degraded,
       pendingPrompts:pending.map(c=>({promptId:c.receipt.promptId,source:'owner_admin_console' as const,admittedAt:c.receipt.acceptedAt,bytes:0})),
       pendingPromptCount:pending.length,activePromptIds:active.map(c=>c.receipt.promptId),...(this.failed?{observationFailure:'capture_failed' as const}:{}),
       ...(this.nativeState.integrationUpdate?{integrationUpdate:this.nativeState.integrationUpdate}:{})};
@@ -350,7 +351,9 @@ export class NativeConversation implements RoleSessionControl {
         throw new FleetError('stale_state','permission is settled, expired, invalid, or belongs to another session generation');
       // One decision, delivered to the plugin holding this exact request; its outcome is journaled when the ask leaves.
       await this.options.native.decide(request.permissionId.slice(this.options.harness.length+1),request.optionId==='allow_once'?'allow':'deny');
-      this.answered.add(request.permissionId);
+      this.answered.set(request.permissionId,request.optionId);
+      // Followers see the recorded answer at once (the card shows it sent), not only when the session settles it.
+      this.changed();
       return {accepted:true as const,commandId:request.commandId};
     }
     const pending=this.permissions.get(request.permissionId);

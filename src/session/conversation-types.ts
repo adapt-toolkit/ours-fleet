@@ -394,7 +394,11 @@ export interface ConversationObservationState extends ConversationSnapshot, Obse
   pendingPrompts: PendingPromptSummary[];
   pendingPromptCount: number;
   /** Already presented and sanitized by the backend; never reconstructed from raw options. */
-  pendingPermissions: Array<PermissionRequestedPayload & { permissionId: string }>;
+  /**
+   * `answered`: the App's decision for this request is recorded and handed to the session, which has not settled it
+   * yet (accepted, not applied; the resolution follows as `permission.resolved`).
+   */
+  pendingPermissions: Array<PermissionRequestedPayload & { permissionId: string; answered?: { optionId: string } }>;
   /**
    * A native session's installed Ours integration update (Claude): `ready` to apply by the Owner, `waiting` for the
    * session to become idle, `applying`, `updated` (confirmed only by the replacement plugin's reported version),
