@@ -131,7 +131,8 @@ export function codexOptions(ask:AskChoices & {tool?:string}):PermissionRequeste
         :{optionId:id,kind:'allow_always',name:`Allow network access · ${c.detail}`.slice(0,200),scope:'Saved in Codex network rules'};
       case 'grantTurn':return {optionId:id,kind:'allow_once',name:'Allow for this turn'};
       case 'grantSession':return {optionId:id,kind:'allow_always',name:'Allow for this session'};
-      case 'cancel':return {optionId:id,kind:'reject_once',name:'Deny and stop'};
+      // The native file menu's No stops the turn; what to do instead is the next normal message (the reply has none).
+      case 'cancel':return {optionId:id,kind:'reject_once',name:ask.tool==='Apply patch'?'Stop and tell Codex instead':'Deny and stop'};
       default:return {optionId:id,kind:'reject_once',name:'Deny'};
     }
   });

@@ -65,7 +65,7 @@ it('Codex: exactly the offered decisions in order (an empty list offers none); a
   ['Allow once','allow_once'],['Allow for this session','allow_always'],['Always allow · npm test','allow_always'],
   ['Allow network access · registry.npmjs.org','allow_always'],['Deny','reject_once'],['Deny and stop','reject_once']]);
  expect(codexOptions({choices:codexChoices('item/fileChange/requestApproval'),tool:'Apply patch'}).map(o=>o.name))
-  .toEqual(['Allow once','Allow these files for this session','Deny and stop']);
+  .toEqual(['Allow once','Allow these files for this session','Stop and tell Codex instead']);
  expect(codexOptions({choices:codexChoices('item/permissions/requestApproval')}).map(o=>o.name)).toEqual(['Allow for this turn','Allow for this session','Deny']);
  expect(nativeChoice('codex_1','allow_always',{choices:codexChoices('item/permissions/requestApproval')})).toEqual({decision:'allow',choice:{scope:'session'}});
  expect(nativeChoice('codex_0','allow_once',{choices:codexChoices('item/permissions/requestApproval')})).toEqual({decision:'allow',choice:{}});
