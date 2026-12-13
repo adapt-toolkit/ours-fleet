@@ -167,10 +167,10 @@ const SAVED_FILE:Record<string,string>={userSettings:'your user settings',projec
 function savedReason(outcome:{saved?:string;where?:string}):string|undefined{
   const file=SAVED_FILE[outcome.where??''];
   switch(outcome.saved){
-    case 'confirmed':return `allowed in Ours App; saved in ${file}`;
-    case 'unchanged':return `allowed in Ours App; the rule is not in ${file}`;
-    case 'unconfirmed':return `allowed in Ours App; couldn't confirm it was saved in ${file}`;
-    case 'session':return outcome.where==='cliArg'?'allowed in Ours App for this run':'allowed in Ours App for this session';
+    case 'confirmed':return `saved in ${file}`;
+    case 'unchanged':return `couldn't confirm the rule was saved (it isn't in ${file})`;
+    case 'unconfirmed':return `couldn't confirm the rule was saved`;
+    case 'session':return outcome.where==='cliArg'?'for this run only':'for this session only';
     default:return undefined;
   }
 }
@@ -384,7 +384,10 @@ export class NativeConversation implements RoleSessionControl {
       ...(settings?.mode?{mode:{value:settings.mode}}:{}),
       ...(['approvals','sandbox','profile'] as const).reduce((all,field)=>{
         const value=settings?.[field],options=editable?settingsOptions?.[field]??[]:[];
-        return value?{...all,[field]:{value,...(options.length?{editable:true as const,options}:{})}}:all;},{})};
+        // Sandbox and profile are one choice: the active one offers the other when the session lists both.
+        const other=field==='sandbox'?'profile':field==='profile'?'sandbox':undefined;
+        const alternate=other&&editable&&options.length?settingsOptions?.[other]??[]:[];
+        return value?{...all,[field]:{value,...(options.length?{editable:true as const,options}:{}),...(other&&alternate.length?{switchTo:{field:other,options:alternate}}:{})}}:all;},{})};
     const change=this.settleSettingsChange();
     return {commands:this.options.native.runCommand?(commands??[]).map(c=>({name:c.name,description:textBlock(c.description),native:true as const,source:c.source,
       ...(c.scope?{scope:c.scope,inputHint:c.name==='model'?'<model>':'<level>'}:{})})):[],

@@ -432,9 +432,9 @@ export interface ConversationObservationState extends ConversationSnapshot, Obse
     mode?: NativeSessionSetting;
     /** Codex: the thread's approval policy and sandbox mode (protocol names). */
     approvals?: NativeSessionSetting;
-    sandbox?: NativeSessionSetting;
+    sandbox?: NativeSessionSetting & { switchTo?: NativeSettingSwitch };
     /** Codex: the active named permissions profile, shown in place of the sandbox (options: allowed profiles). */
-    profile?: NativeSessionSetting;
+    profile?: NativeSessionSetting & { switchTo?: NativeSettingSwitch };
   };
   /**
    * The App's latest settings change for a native session. `applying` until the session reports its settings again:
@@ -460,6 +460,12 @@ export interface ConversationObservationState extends ConversationSnapshot, Obse
     /** /model: the session's model read right after this run completed (correlated readback). */
     after?: string;
   }>;
+}
+
+/** Codex: the other of sandbox/profile, offered from the active one only when both are available (one replaces the other). */
+export interface NativeSettingSwitch {
+  field: 'sandbox' | 'profile';
+  options: Array<{ value: string; label?: string }>;
 }
 
 export interface NativeSessionSetting {

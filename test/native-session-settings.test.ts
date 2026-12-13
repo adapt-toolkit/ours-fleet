@@ -118,3 +118,33 @@ it('a named permissions profile stands in for the sandbox; its options are the a
     .toEqual({ model: 'm', sandbox: 'workspaceWrite', profile: 'team-safe', cwd: '/work/app' });
   expect(codexSettingsFrom({ model: 'm', activePermissionProfile: null }, 'effort')).toEqual({ model: 'm' });
 });
+
+it('sandbox and profile switch as one change: the active one offers the other only when both are listed', async () => {
+  const SANDBOX = [{ value: 'readOnly' }, { value: 'workspaceWrite' }, { value: 'dangerFullAccess' }];
+  const PROFILES = [{ value: 'team-safe', label: 'Team safe' }];
+  let reported: Partial<NativeTranscript> = { settings: { model: 'gpt-5.5-codex', sandbox: 'workspaceWrite' }, settingsAt: 1,
+    settingsOptions: { sandbox: SANDBOX, profile: PROFILES } };
+  const calls: object[] = [];
+  const c = codex(() => reported, async (_id, change) => { calls.push(change); });
+  try {
+    const { snapshot } = await c.conversationPage({ limit: 10 });
+    expect(snapshot.nativeSettings?.sandbox).toMatchObject({ value: 'workspaceWrite', editable: true, switchTo: { field: 'profile', options: PROFILES } });
+    expect(snapshot.nativeSettings?.profile).toBeUndefined();
+    await c.changeNativeSettings({ commandId: 'switch-1', sessionGeneration: snapshot.sessionGeneration, profile: 'team-safe' });
+    expect(calls).toEqual([{ profile: 'team-safe' }]);
+    expect(c.conversationSnapshot().nativeSettingsChange).toMatchObject({ fields: { profile: 'team-safe' }, state: 'applying' });
+    reported = { ...reported, settings: { model: 'gpt-5.5-codex', profile: 'team-safe' }, settingsAt: Date.now() + 1 };
+    await c.sync();
+    const after = c.conversationSnapshot();
+    expect(after.nativeSettingsChange).toMatchObject({ fields: { profile: 'team-safe' }, state: 'applied' });
+    expect(after.nativeSettings?.profile).toMatchObject({ value: 'team-safe', switchTo: { field: 'sandbox', options: SANDBOX } });
+    expect(after.nativeSettings?.sandbox).toBeUndefined();
+  } finally { c.close(); }
+  // No allowed profile: the sandbox is offered alone, with no switch.
+  const solo = codex(() => ({ settings: { sandbox: 'readOnly' }, settingsAt: 1, settingsOptions: { sandbox: SANDBOX } }), async () => {});
+  try {
+    const { snapshot } = await solo.conversationPage({ limit: 10 });
+    expect(snapshot.nativeSettings?.sandbox).toMatchObject({ value: 'readOnly', editable: true });
+    expect(snapshot.nativeSettings?.sandbox?.switchTo).toBeUndefined();
+  } finally { solo.close(); }
+});

@@ -68,15 +68,16 @@ export class NativeCodexConversation implements NativeConversationTransport {
   const reported=readCodexSettings(this.approvals);
   if(!reported)return {};
   const {model,effort,approvalPolicy,sandbox,profile,at}=reported;
-  // A named profile stands in for the sandbox: one or the other is shown, never both.
+  // A named profile stands in for the sandbox: one or the other is shown, never both. Both option lists are offered
+  // (the App switches between them as one change); the profiles are only those Codex allows here.
   return {settings:{...(model?{model}:{}),...(effort?{effort}:{}),...(approvalPolicy?{approvals:approvalPolicy}:{}),...(profile?{profile}:sandbox?{sandbox}:{})},settingsAt:at,
    settingsOptions:{
     ...(models.length?{model:models.map(m=>({value:m.model,...(m.displayName?{label:m.displayName}:{})})),
      effort:Object.fromEntries(models.map(m=>[m.model,(m.supportedReasoningEfforts??[]).filter(e=>typeof e?.reasoningEffort==='string').map(e=>({value:e.reasoningEffort}))]))}:{}),
     // Offered only while the session reports a value the App can show among them (a granular policy is not).
     ...(approvalPolicy&&(CODEX_APPROVAL_POLICIES as readonly string[]).includes(approvalPolicy)?{approvals:CODEX_APPROVAL_POLICIES.map(value=>({value}))}:{}),
-    ...(!profile&&sandbox&&(CODEX_SANDBOX_MODES as readonly string[]).includes(sandbox)?{sandbox:CODEX_SANDBOX_MODES.map(value=>({value}))}:{}),
-    ...(profile&&profiles.some(p=>p.id===profile)?{profile:profiles.map(p=>({value:p.id,...(p.description?{label:p.description}:{})}))}:{})}};
+    ...(profile?profiles.some(p=>p.id===profile):!!sandbox&&(CODEX_SANDBOX_MODES as readonly string[]).includes(sandbox)?{sandbox:CODEX_SANDBOX_MODES.map(value=>({value}))}:{}),
+    ...(profiles.length&&(profile?profiles.some(p=>p.id===profile):!!sandbox&&(CODEX_SANDBOX_MODES as readonly string[]).includes(sandbox))?{profile:profiles.map(p=>({value:p.id,...(p.description?{label:p.description}:{})}))}:{})}};
  }
  /**
   * Change this thread's model or effort for its next turns (`thread/settings/update`: scoped to this thread, never the
@@ -157,7 +158,7 @@ export class NativeCodexConversation implements NativeConversationTransport {
    if(loaded.thread.status.type==='notLoaded')throw new FleetError('role_not_found','Native runtime is unloaded');
    const connected=!!this.approvals&&readCodexApprovals(this.approvals).answers;
    const models=connected?await this.catalogue(request):[];
-   const profiles=connected&&readCodexSettings(this.approvals!)?.profile?await this.allowedProfiles(request):[];
+   const profiles=connected?await this.allowedProfiles(request):[];
    return {messages:fallback?.messages??messages,queued,finished:fallback?.finished??finished,status:loaded.thread.status.type==='idle'?'idle' as const:'busy' as const,...this.permissions(),...this.settings(models,profiles)};
   });
  }

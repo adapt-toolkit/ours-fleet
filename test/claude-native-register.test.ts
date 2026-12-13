@@ -695,7 +695,8 @@ it('an App-chosen durable suggestion settles with what its settings file holds a
     await m.call('toolu_1');
     await tick(); await tick();
     expect(reads).toContain('local');
-    expect(m.outcomes()).toEqual([{ toolUseId: id, outcome: 'approved', decidedBy: 'app', saved, where: 'localSettings' }]);
+    // The plugin's outcome list is module-wide: this request's own row.
+    expect(m.outcomes().filter((o: any) => o.toolUseId === id)).toEqual([{ toolUseId: id, outcome: 'approved', decidedBy: 'app', saved, where: 'localSettings' }]);
   }
 });
 
@@ -710,6 +711,6 @@ it('a session suggestion is reported as kept for the session only, with no setti
   await m.run('toolu_1');
   await m.call('toolu_1');
   await tick(); await tick();
-  expect(m.outcomes()).toEqual([{ toolUseId: id, outcome: 'approved', decidedBy: 'app', saved: 'session', where: 'session' }]);
+  expect(m.outcomes().filter((o: any) => o.toolUseId === id)).toEqual([{ toolUseId: id, outcome: 'approved', decidedBy: 'app', saved: 'session', where: 'session' }]);
   expect(reads).toBe(0);
 });
