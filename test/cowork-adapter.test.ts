@@ -316,4 +316,22 @@ describe('Cowork gateway adapter', () => {
       { role: 'Owner', expected_cid: 'other@' + 'd'.repeat(64) },
     )).rejects.toMatchObject<CoworkProtocolError>({ code: 'invalid_state' });
   });
+
+  it('removes an identity seat by its participant_id and confirms the receipt', async () => {
+    const calls: Array<{ method: string; params: unknown }> = [];
+    const profilePath = await rpcServer(request => {
+      calls.push({ method: String(request.method), params: request.params });
+      if (request.method === 'room.show') return room({ state: 'active', seats: [
+        { participant_id: 'p-owner', identity: OWNER_ADDRESS, state: 'active', role: 'owner' },
+        { participant_id: 'p-agent', identity: AGENT_ADDRESS, state: 'active', role: 'session' },
+      ] });
+      if (request.method === 'room.participant.remove') return { participant_id: 'p-agent', state: 'removed' };
+      throw new Error(`unexpected ${String(request.method)}`);
+    });
+    const adapter = createCoworkAdapter({ env: { OURS_CONFIG: profilePath } });
+    expect(await adapter.removeParticipant!('01ABCDEF0123456789ABCDEFGH', AGENT_ADDRESS)).toEqual({ removed: true });
+    expect(calls.at(-1)).toEqual({ method: 'room.participant.remove',
+      params: { room_id: '01ABCDEF0123456789ABCDEFGH', participant: 'p-agent' } });
+    expect(await adapter.removeParticipant!('01ABCDEF0123456789ABCDEFGH', 'nobody@' + 'd'.repeat(64))).toEqual({ removed: false });
+  });
 });

@@ -697,6 +697,28 @@ is a no-op. Files can no longer be attached to To review from the folder; Delete
 still works. The management API equivalent is
 \`POST /api/v1/tasks/<id>/working-files/remove\`.
 
+### Sessions and missions
+
+A session is one conversation with an agent, durable whatever started it: a
+terminal, the Claude app or Ours. Stopping it (or a long idle) ends its worker but
+keeps its identity and history; starting it again resumes the same conversation.
+Removing it (\`ours-fleet rm\`) is the only destructive delete and needs the user's
+explicit request. Ours agents are the always-on configured agents.
+
+Attach a session to an active mission so it works in the mission room; detach it
+to send it back to Sessions. Its identity, history and worker are unchanged:
+
+\`\`\`sh
+ours-fleet session attach <session> --mission <MSN-key> [--json]
+ours-fleet session detach <session> [--json]
+\`\`\`
+
+Ask the user first ("Attach <session> to <mission>? It will join the mission
+room."), and only report success after the command does. A session is in one
+active mission at a time. A failed room operation leaves the session where it was
+and prints the reason. Members a mission created itself are neither attached nor
+detached. Mission close never removes an attached session.
+
 ### Task Progress and To review
 
 A task can carry an append-only **Progress** milestone log and a self-contained

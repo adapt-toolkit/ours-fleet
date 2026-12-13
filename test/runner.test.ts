@@ -33,7 +33,7 @@ import { formatNotificationLine, type MonitorOpts } from '../src/monitor.js';
 import {
   OwnerBinderConflictError, OwnerBinderHandoffTimeoutError,
 } from '../src/owner-channel/binder.js';
-import { prepareTempSupervisor } from '../src/temp-lifecycle.js';
+import { DURABLE_SESSION_FILE, TEMP_STOP_REQUEST_FILE, prepareTempSupervisor } from '../src/temp-lifecycle.js';
 import type { ResolvedRole } from '../src/config.js';
 import { AcpSession } from '../src/session/acp.js';
 import { ReminderStore } from '../src/reminders/store.js';
@@ -2198,6 +2198,27 @@ describe('runTemp', () => {
     const archived = readdirSync(archiveRoot).find(name => name.includes('-Closed-'))!;
     expect(readFileSync(join(archiveRoot, archived, 'termination.jsonl'), 'utf8'))
       .toContain('"reason":"identity-closed"');
+  });
+
+  it('retains a resumable standalone session when its worker ends: no archive, no identity release, resumable context', async () => {
+    const name = 'Durable', d = agentDir(name, true); mkdirSync(d, { recursive: true });
+    writeFileSync(join(d, 'role.yaml'), stringify({ name, identity: name, harness: 'fake', session: 'acp', sourceFile: 'tmp' }));
+    prepareTempSupervisor(d, name);
+    writeFileSync(join(d, TEMP_STOP_REQUEST_FILE), JSON.stringify({ version: 1, reason: 'operator-stop' }));
+    let stop = false;
+    const world = fakeWorld({ lifeChecks: 30, exitFile: join(d, '.exit-status') });
+    const attempt = async (...args: Parameters<typeof runOnce>) => {
+      const result = await runOnce(...args); stop = true; return result;
+    };
+    const release = vi.fn();
+    const logs: string[] = [];
+    await runTemp(name, { ...world.deps, log: line => logs.push(line), shouldStop: () => stop, suspendOnStop: true, releaseAgentOurs: release }, attempt);
+    expect(release).not.toHaveBeenCalled();
+    expect(existsSync(join(d, 'role.yaml'))).toBe(true);
+    expect(existsSync(join(d, DURABLE_SESSION_FILE))).toBe(true);
+    expect(existsSync(join(d, TEMP_STOP_REQUEST_FILE))).toBe(false);
+    expect(existsSync(join(stateRoot(), 'recovery', 'temporary'))).toBe(false);
+    expect(logs.some(line => line.includes('session retained'))).toBe(true);
   });
 
   it('retains the logical agent on supervisor recycle', async () => {

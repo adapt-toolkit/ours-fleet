@@ -133,3 +133,37 @@ describe('restart-resume adapter parity', () => {
     expect(h.effects).toEqual([]);
   });
 });
+
+describe('durable sessions', () => {
+  it('allows stop and start but refuses fresh-context restarts, with no effect', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'ours-durable-session-'));
+    dirs.push(dir);
+    vi.stubEnv('OURS_FLEET_HOME', dir);
+    const configPath = join(dir, 'fleet.yaml');
+    writeV2Fixture(configPath, { roles: { Alpha: {} } });
+    const { agentDir } = await import('../src/paths.js');
+    const { markDurableSession } = await import('../src/temp-lifecycle.js');
+    const { mkdirSync } = await import('node:fs');
+    mkdirSync(agentDir('chat-1432', true), { recursive: true });
+    markDurableSession(agentDir('chat-1432', true));
+    const restart = vi.fn();
+    const repository = { get: vi.fn(async () => undefined) } as unknown as RoleRepository;
+    const commands = new RoleCommandService({ repository, ops: { backend: {} } as unknown as OpsDeps,
+      status: vi.fn(), restart, configPath });
+    await expect(commands.execute({ roleId: 'chat-1432', action: 'restart_fresh', actionId: 'durable-fresh' }))
+      .rejects.toMatchObject({ code: 'capability_unavailable', message: expect.stringMatching(/stopped and started again/) });
+    expect(restart).not.toHaveBeenCalled();
+    vi.unstubAllEnvs();
+  });
+
+  it('offers start and stop for a durable session and keeps restarts agent-only', async () => {
+    const { roleCapabilities } = await import('../src/application/capabilities.js');
+    const role = { id: 'chat-1432', lifetime: 'temporary', configured: false, durableSession: true } as never;
+    const stopped = roleCapabilities(role, { overall: 'offline', supervisor: { liveness: 'stopped' }, session: { reachability: 'offline' } } as never);
+    expect(stopped.lifecycle).toMatchObject({ start: true, restartResume: false, restartFresh: false });
+    const running = roleCapabilities(role, { overall: 'online', supervisor: { liveness: 'running' }, session: { reachability: 'online' } } as never);
+    expect(running.lifecycle).toMatchObject({ start: false, stop: true });
+    const plain = roleCapabilities({ ...(role as object), durableSession: undefined } as never, { overall: 'offline', supervisor: { liveness: 'stopped' }, session: { reachability: 'offline' } } as never);
+    expect(plain.lifecycle.start).toBe(false);
+  });
+});

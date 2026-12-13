@@ -89,14 +89,15 @@ import './harness/claude-code.js';   // registers the claude-code adapter
 import './harness/codex.js';         // registers the codex adapter
 import './harness/hermes.js';
 import { registerNativeParticipationCommands } from './native-participation-cli.js';
-import { NativeParticipation, nativeHostProfile } from './native-participation.js';
+import { NativeParticipation, nativeHostProfile, nativeParticipationRoot } from './native-participation.js';
 import { registerLayoutCommands } from './rooms-tasks/layout-cli.js';
 import {
   MANAGED_CONFIGURATION_FLAG, assertPinnedConfiguration, enableManagedCli, managedCliReport,
   parseManagedEntry, type ManagedCliReport,
 } from './managed-cli.js';
 import { MANAGED_CLI_WORKFLOW_IDS, type ManagedCliWorkflowId } from './config.js';
-import { registerTemplateCommands, registerTaskCommands, registerRoomCommands } from './rooms-tasks/cli.js';
+import { registerTemplateCommands, registerTaskCommands, registerRoomCommands, registerSessionCommands } from './rooms-tasks/cli.js';
+import { NativeConversations } from './application/native-conversations.js';
 import { RoleCreationService } from './application/role-creation-service.js';
 import { RoleRemovalService } from './application/role-removal-service.js';
 import { RoleRepository } from './application/role-repository.js';
@@ -1691,6 +1692,15 @@ registerNativeParticipationCommands(program);
 registerLayoutCommands(program, cOpt);
 registerTemplateCommands(program, cOpt);
 registerTaskCommands(program, cOpt);
+registerSessionCommands(program, cOpt, configPath => {
+  const native = new NativeConversations();
+  return new FleetQueryService({ repository: new RoleRepository({ configPath }), supervisor: pickBackend(),
+    nativeParticipants: async () => {
+      if (!existsSync(nativeParticipationRoot())) return [];
+      await native.initialize();
+      return native.list();
+    } }).list(true);
+});
 registerRoomCommands(program, cOpt);
 
 program.command('_wait-daemon <name>', { hidden: true }).description('internal: service startup readiness')

@@ -1,7 +1,7 @@
 import { canonicalAddress, OURS_ADDRESS } from '../ours-address.js';
 import type { Command } from 'commander';
 import { readFileSync } from 'node:fs';
-import { createHash } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { join } from 'node:path';
 import { loadConfig, type FleetConfig, ConfigError, findRole } from '../config.js';
 import { provisionMembers, getBinPath } from './provision.js';
@@ -74,6 +74,7 @@ import {
 import { renderAgentConfiguration, type AgentLaunchConfiguration } from '../lifecycle-summary.js';
 import { withFileLock } from '../atomic-file.js';
 import { stateRoot } from '../paths.js';
+import { readAssociation, sessionLookupFrom, type AssociationReceipt } from '../application/session-missions.js';
 
 type TaskRoomPublicErrorCode =
   | 'task_confirmation_mismatch' | 'room_confirmation_mismatch'
@@ -1751,3 +1752,50 @@ export function registerRoomCommands(parent: Command, cOpt: (cmd: Command) => Co
     .option('--json', 'JSON output')
     .action(internalDeleteAction);
 }
+
+type SessionRows = (configuration?: string) => Promise<Array<{ role: import('../application/types.js').RoleRecord; status: { identityCid?: string } }>>;
+
+/**
+ * `session attach|detach`: the same primitive the App's settings picker and the Assistant use. A terminal, Claude app
+ * or Ours session keeps its identity and history; only its seat in the mission room changes.
+ */
+export function registerSessionCommands(parent: Command, cOpt: (cmd: Command) => Command, rows: SessionRows): void {
+  const sessionCmd = parent.command('session').description('attach a session to a mission, or detach it');
+  const service = (configuration?: string) =>
+    taskRoomService(configuration).sessionMissions(sessionLookupFrom(() => rows(configuration)));
+  const report = (receipt: AssociationReceipt, json?: boolean) => {
+    if (json) { console.log(JSON.stringify({ schema_version: 1, receipt }, null, 2)); }
+    else if (receipt.state === 'succeeded') {
+      console.log(receipt.operation === 'attach'
+        ? `${receipt.roleId} joined ${receipt.taskId}.` : `${receipt.roleId} detached from ${receipt.taskId}.`);
+    } else {
+      console.error(receipt.error?.message ?? 'The room did not confirm the change.');
+      if (receipt.compensation === 'failed') console.error('Its seat could not be taken back yet; Fleet retries when the server starts.');
+    }
+    if (receipt.state !== 'succeeded') process.exit(1);
+  };
+  cOpt(sessionCmd.command('attach <session>'))
+    .description('add a session to an active mission room (same identity; nothing is restarted)')
+    .requiredOption('--mission <task>', 'mission key or task id')
+    .option('--request-id <id>', 'idempotency key (default: generated)')
+    .option('--json', 'JSON output')
+    .action(async (session: string, opts: { mission: string; requestId?: string; json?: boolean; configuration?: string }) => {
+      const taskId = cliTaskRef(opts.mission, opts.json);
+      try {
+        report(await service(opts.configuration).attach({ requestId: opts.requestId ?? randomRequestId(), roleId: session, taskId }), opts.json);
+      } catch (e) { die(e); }
+    });
+  cOpt(sessionCmd.command('detach <session>'))
+    .description('return a session from its mission to Sessions (it leaves the room; its messages stay)')
+    .option('--request-id <id>', 'idempotency key (default: generated)')
+    .option('--json', 'JSON output')
+    .action(async (session: string, opts: { requestId?: string; json?: boolean; configuration?: string }) => {
+      try {
+        const link = readAssociation(session);
+        if (!link) throw new Error(`${session} is not attached to a mission.`);
+        report(await service(opts.configuration).detach({ requestId: opts.requestId ?? randomRequestId(), roleId: session, taskId: link.taskId }), opts.json);
+      } catch (e) { die(e); }
+    });
+}
+
+const randomRequestId = () => `cli-${randomUUID()}`;

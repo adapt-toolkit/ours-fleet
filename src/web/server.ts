@@ -47,6 +47,7 @@ import type { TopologyPromoteService } from './topology-promote.js';
 import type { RoleRemovalService } from '../application/role-removal-service.js';
 import { ROLE_NAME_RE } from '../config.js';
 import type { TaskRoomApplicationService } from '../application/task-room-service.js';
+import { sessionLookupFrom } from '../application/session-missions.js';
 import { workingFilesSummary } from '../rooms-tasks/workspace-removal.js';
 import type { RoomLayoutDefinitions } from '../application/room-layout-definitions.js';
 import type { PresetProvenance } from '../application/preset-provenance.js';
@@ -872,6 +873,41 @@ export async function buildWebServer(
     auth.authenticate(request);
     const {requestId}=request.params as {id:string;requestId:string};const id=taskRef(request);
     return taskApi(()=>requireTaskRooms().memberAddition(id,requestId));
+  });
+  // Attach/detach an existing session or agent to a mission, whatever started it. The same identity takes or leaves
+  // the mission room's seat; nothing is recreated or restarted. A failed room operation answers with its error and
+  // leaves the session where it was.
+  const sessionMissions = () => requireTaskRooms().sessionMissions(sessionLookupFrom(() => services.query.list(true)));
+  const associationResult = (receipt: Awaited<ReturnType<ReturnType<typeof sessionMissions>['attach']>>) => {
+    publishFleetResourceCommit(stateRoot());
+    if (receipt.state === 'failed') {
+      const code = (receipt.error?.code ?? 'backend_failure') as ConstructorParameters<typeof FleetError>[0];
+      throw new FleetError(code, receipt.error?.message ?? 'The room did not confirm the change.',
+        { details: { requestId: receipt.requestId, ...(receipt.compensation ? { compensation: receipt.compensation } : {}) } });
+    }
+    return receipt;
+  };
+  // Interrupted attach/detach operations settle from the room's own answer once the server is up.
+  if (services.taskRooms) setImmediate(() => { void sessionMissions().reconcile().catch(() => {}); });
+  app.post('/api/v1/tasks/:id/sessions', async request => {
+    auth.authenticate(request, true);
+    const body = (request.body ?? {}) as { requestId?: unknown; roleId?: unknown };
+    if (typeof body.requestId !== 'string' || typeof body.roleId !== 'string')
+      throw new FleetError('invalid_request', 'requestId and roleId are required');
+    const taskId = taskRef(request);
+    return associationResult(await taskApi(() => sessionMissions().attach({ requestId: body.requestId as string, roleId: body.roleId as string, taskId })));
+  });
+  app.delete('/api/v1/tasks/:id/sessions/:roleId', async request => {
+    auth.authenticate(request, true);
+    const body = (request.body ?? {}) as { requestId?: unknown };
+    if (typeof body.requestId !== 'string') throw new FleetError('invalid_request', 'requestId is required');
+    const { roleId } = request.params as { roleId: string };
+    const taskId = taskRef(request);
+    return associationResult(await taskApi(() => sessionMissions().detach({ requestId: body.requestId as string, roleId, taskId })));
+  });
+  app.get('/api/v1/session-associations/:requestId', async request => {
+    auth.authenticate(request);
+    return sessionMissions().receipt((request.params as { requestId: string }).requestId);
   });
   app.patch('/api/v1/tasks/:id/layout', async request => {
     const session = auth.authenticate(request, true);

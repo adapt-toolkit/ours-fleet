@@ -71,6 +71,7 @@ import { effectivePermissionMode } from './permissions.js';
 import { assertModelPinReachesChild, effectiveRoleModel, repinModelEnv } from './model-env.js';
 import {
   archiveTempState, markTempSupervisorActive, requestedTempStopReason, readTempSupervisor,
+  markDurableSession, clearRequestedTempStop,
   type TempTerminationReason,
 } from './temp-lifecycle.js';
 import { FleetCommandAuditStore } from './fleet-command-audit.js';
@@ -1356,7 +1357,10 @@ export async function runOnce(
     rotated = true;
     deps.log(`[${name}] ${why} -> rotated session-id; next start is FRESH`);
   };
-  if (readTempSupervisor(dir)?.taskOwner || ((!temp || deps.suspendOnStop) && deps.shouldStop?.()))
+  // A standalone session is durable: whenever its worker ends (idle, a clean end, Finish or a Fleet stop) its context
+  // is kept so the next start resumes the same conversation.
+  const durableSession = temp && Boolean(deps.suspendOnStop) && adapter.supportsResume && !role.roomMemberStartup && !readTempSupervisor(dir)?.taskOwner;
+  if (readTempSupervisor(dir)?.taskOwner || durableSession || ((!temp || deps.suspendOnStop) && deps.shouldStop?.()))
     deps.log(`[${name}] supervisor/context retained -> next start RESUMES context`);
   else if (exitRecord.detail.includes(ACP_CANCEL_DEADLINE_EXCEEDED)
       || exitRecord.detail.includes(CODEX_APP_SERVER_CANCEL_DEADLINE_EXCEEDED))
@@ -1674,6 +1678,8 @@ export async function runTemp(
     if (role.roomMemberStartup?.task_id
         || (name.startsWith('layout-') && provenance?.creationActionId?.startsWith('task-')))
       throw Error('TASK_SUPERVISOR_OWNER_MISSING');
+    // Marked before the first attempt, so stale-state reclaim never archives a session between workers.
+    if (deps.suspendOnStop && !role.roomMemberStartup) markDurableSession(dir);
   }
   if (metadata?.taskOwner) {
     // Serialize the entire process lifetime before metadata/session writes.
@@ -1720,8 +1726,19 @@ export async function runTemp(
   } finally {
     process.off('SIGTERM', onTerm);
     process.off('SIGINT', onInt);
+    // A standalone session on a harness that can resume is durable: when its worker ends for any reason (idle, a
+    // clean end, Finish, a Fleet stop or a failed start) it is kept with its identity, context and history, and an
+    // explicit start resumes it. No worker stays resident for it meanwhile.
+    // A closed identity cannot resume as the same session, so that one still retires.
+    const durable = Boolean(deps.suspendOnStop) && !loadTempRole(name).roomMemberStartup
+      && result?.retirementReason !== 'identity-closed';
+    if (durable) {
+      markDurableSession(dir);
+      deps.log?.(`[${name}] session retained (${requestedTempStopReason(dir) ?? result?.retirementReason ?? (signal ? 'supervisor-signal' : failure ? 'startup-failure' : 'session-ended')}); its identity, context and history stay`);
+      clearRequestedTempStop(dir);
+    }
     // A recycle replaces the supervisor process, not the logical temporary agent.
-    if (!((signal || deps.shouldStop?.()) && deps.suspendOnStop && !requestedTempStopReason(dir))
+    else if (!((signal || deps.shouldStop?.()) && deps.suspendOnStop && !requestedTempStopReason(dir))
         && (!(failure instanceof SupervisorRecycleRequiredError) || signal || deps.shouldStop?.())) {
     const requested = requestedTempStopReason(dir);
     const reason: TempTerminationReason = requested

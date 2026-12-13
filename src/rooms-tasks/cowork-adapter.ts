@@ -102,6 +102,11 @@ export interface CoworkAdapter {
   closeRoom(roomId: string): Promise<void>;
   deleteRoom(roomId: string): Promise<void>;
   getSeats(roomId: string): Promise<CoworkSeatInfo[]>;
+  /**
+   * Remove this identity's active or pending seat (`room.participant.remove`). Resolves with whether a seat was removed;
+   * an identity with no seat is already out of the room.
+   */
+  removeParticipant?(roomId: string, identity: string): Promise<{ removed: boolean }>;
   recoverRoom(roomId: string): Promise<CoworkRoomInfo>;
 }
 
@@ -426,6 +431,21 @@ export function createCoworkAdapter(options: CoworkAdapterOptions = {}): CoworkA
       const result = await call('room.participants', { room_id: roomId });
       if (!Array.isArray(result)) throw new CoworkProtocolError('room.participants', 'result must be an array');
       return result.map((seat) => projectSeat(seat, 'room.participants'));
+    },
+    async removeParticipant(roomId, identity) {
+      const operation = 'room.participant.remove';
+      const room = object(await call('room.show', { room_id: roomId }), 'room.show', 'room');
+      if (!Array.isArray(room.seats)) throw new CoworkProtocolError('room.show', 'room.seats must be an array');
+      const wanted = canonicalAddress(identity);
+      const seat = (room.seats as unknown[]).map(value => object(value, 'room.show', 'seat')).find(value =>
+        typeof value.identity === 'string' && canonicalAddress(value.identity) === wanted
+        && ['active', 'pending'].includes(String(value.state ?? value.seat_state)));
+      if (!seat) return { removed: false };
+      const participant = string(seat.participant_id, 'room.show', 'seat.participant_id');
+      const receipt = object(await call(operation, { room_id: roomId, participant }), operation, 'receipt');
+      if (receipt.participant_id !== participant)
+        throw new CoworkProtocolError(operation, 'receipt does not match the requested removal');
+      return { removed: true };
     },
     async setRoleCommands(roomId, opts) {
       const result = await call('room.command.role.set', {

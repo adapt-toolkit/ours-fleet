@@ -6,7 +6,7 @@ import {
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import {
-  TEMP_STOP_REQUEST_FILE, TEMP_SUPERVISOR_FILE, TEMP_TERMINATION_FILE,
+  DURABLE_SESSION_FILE, TEMP_STOP_REQUEST_FILE, TEMP_SUPERVISOR_FILE, clearRequestedTempStop, isDurableSession, markDurableSession, TEMP_TERMINATION_FILE,
   TEMP_LAUNCH_GRACE_MS, archiveTempState, makeTempSupervisorLauncher,
   markTempSupervisorActive, prepareTempSupervisor, readTempSupervisor,
   reclaimStaleTempState, secureStoppedTempArchive, stopTempSupervisor,
@@ -273,6 +273,32 @@ describe('bounded stale-state reclamation', () => {
     expect(existsSync(join(legacy, TEMP_SUPERVISOR_FILE))).toBe(false);
     expect(readdirSync(join(stateRoot(), 'recovery', 'temporary')).some(name => name.includes('-Stopped-')))
       .toBe(true);
+  });
+
+  it('never reclaims a stopped durable session: its identity and history wait for an explicit start or removal', async () => {
+    const retained = temp('Retained');
+    const plain = temp('Plain');
+    for (const [name, dir] of [['Retained', retained], ['Plain', plain]]) {
+      writeFileSync(join(dir, TEMP_SUPERVISOR_FILE), JSON.stringify({
+        ...readTempSupervisor(dir), kind: 'systemd-transient', target: tempSystemdUnit(name), phase: 'active',
+      }));
+    }
+    writeFileSync(join(retained, TEMP_STOP_REQUEST_FILE), '{}');
+    markDurableSession(retained);
+    markDurableSession(retained);
+    expect(isDurableSession(retained)).toBe(true);
+    expect(existsSync(join(retained, DURABLE_SESSION_FILE))).toBe(true);
+    clearRequestedTempStop(retained);
+    expect(existsSync(join(retained, TEMP_STOP_REQUEST_FILE))).toBe(false);
+
+    const archived = await reclaimStaleTempState({
+      exec: async () => ({ stdout: 'inactive\n', stderr: '', code: 0 }),
+      now: () => Date.now() + 10 * TEMP_LAUNCH_GRACE_MS,
+    });
+    // The control without the marker is reclaimed by the same pass; the durable session is not.
+    expect(archived).toHaveLength(1);
+    expect(archived[0]).toContain('-Plain-');
+    expect(existsSync(join(retained, 'role.yaml'))).toBe(true);
   });
 
   it('finishes an interrupted archive and synthesizes missing audit evidence', async () => {

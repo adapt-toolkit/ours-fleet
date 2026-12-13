@@ -28,6 +28,14 @@ export interface RoleRecord {
   configured: boolean;
   /** Read-only display ownership; never authorizes lifecycle operations. */
   taskId?: string;
+  /** The mission created this member itself (its taskId is fixed at launch); it is never attached or detached. */
+  missionOwned?: true;
+  /** An attach/detach in progress or settled for a session that joined a mission later (see session-missions.ts). */
+  missionAssociation?: { taskId: string; state: 'joining' | 'attached' | 'leaving' | 'unwinding' };
+  /** The mission this session was last in, for its history row. */
+  lastMissionId?: string;
+  /** A session started in Ours: kept when its worker ends and started again with the same identity and context. */
+  durableSession?: true;
   config?: ResolvedRoleView;
   stateRef?: { lifetime: 'permanent' | 'temporary' };
   stateHealth: 'present' | 'missing' | 'corrupt';
