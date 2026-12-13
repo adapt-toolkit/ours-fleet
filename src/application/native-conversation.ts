@@ -19,8 +19,21 @@ export interface NativeTranscript {status:'idle'|'busy'|'waiting'|'unavailable';
  /** This activation's bridge can report exact Feed-reply output attribution. */
  feedReplies?:boolean;
  /** Asks Claude puts to the person in its own terminal (exact tool_use_id), and how earlier ones left; read-only. */
- permissions?:{asks:Array<{toolUseId:string;tool:string;title:string;at:number}>;outcomes:Array<{toolUseId:string;outcome:'approved'|'ended'}>}}
-export interface NativeConversationTransport {read():Promise<NativeTranscript>;submit(text:string,clientId:string,feedReply?:{origin:FeedReplyOrigin;chatActivityAt:string;promptId:string}):Promise<void>}
+ /** answerable: held for one App decision now; decided: answered (by the App or the terminal pane) and not yet settled. */
+ /** reconnecting: held, but the native side's link to Fleet is being retried; handedBack: the native prompt took over and why. */
+ permissions?:{asks:Array<{toolUseId:string;tool:string;title:string;at:number;answerable?:true;decided?:'app'|'terminal';reconnecting?:true;handedBack?:'person'|'ended'}>;
+  /**
+   * unconfirmed: the App's decision was sent but the native client never confirmed applying it. unattributed: the
+   * native client settled the request after the App's decision was sent, without saying whose answer it applied.
+   */
+  outcomes:Array<{toolUseId:string;outcome:'approved'|'denied'|'ended';decidedBy?:'app'|'terminal';unconfirmed?:true;unattributed?:true}>;
+  /** The session's plugin holds ordinary asks open for one App decision (those marked answerable). */
+  answers?:true;
+  /** The report could not be refreshed: asks are unknown now (not gone), so nothing is opened, closed or handed back. */
+  stale?:true}}
+export interface NativeConversationTransport {read():Promise<NativeTranscript>;submit(text:string,clientId:string,feedReply?:{origin:FeedReplyOrigin;chatActivityAt:string;promptId:string}):Promise<void>;
+ /** Deliver the App's one decision for an answerable ask; refuses (stale_state) once it is no longer held for the App. */
+ decide?(toolUseId:string,decision:'allow'|'deny'):Promise<void>}
 interface Options {id:string;cid:string;harness:'claude'|'codex';directory:string;activationGeneration?:string;connected():boolean;native:NativeConversationTransport;correspondence?:(request?:AgentHistoryQuery)=>Promise<unknown>;
  /**
   * Identity-bound admission: verifies the session's live Ours binding is `expectedCid` and holds that binding while
@@ -36,9 +49,19 @@ export interface NativePermissionAsk {toolUseID:string;toolName:string;title?:st
 type PendingPermission = {permissionId:string;presented:PermissionRequestedPayload;settle:(decision:'allow'|'deny')=>void;cancel:()=>void};
 const PERMISSION_OPTIONS=[{optionId:'allow_once',name:'Allow',kind:'allow_once'},{optionId:'reject_once',name:'Deny',kind:'reject_once'}];
 const RUNTIME_ENDED='the Claude runtime ended this request before it was answered';
-const TERMINAL_ONLY=' (approve or deny it in the Claude terminal; the App cannot answer it)';
-const TERMINAL_APPROVED='approved in the Claude terminal';
-const TERMINAL_ENDED='the request ended in the Claude terminal without running (refused there, interrupted, or the session closed)';
+const APP_APPROVED='allowed once in Ours App';
+const APP_DENIED='denied in Ours App';
+/** Terminal wording per harness: the native client that owns the request. */
+const terminalText=(harness:'claude'|'codex')=>{const name=harness==='codex'?'Codex':'Claude';return {
+ only:` (approve or deny it in the ${name} terminal; the App cannot answer it)`,
+ approved:`approved in the ${name} terminal`,denied:`denied in the ${name} terminal`,
+ handedBack:`you chose the ${name} terminal's own prompt; answer it there`,
+ handedBackEnded:`this session stopped taking part in Ours, so the request went to the ${name} terminal's own prompt; nothing was allowed from Ours`,
+ unattributed:`${name} settled the request after the App's decision was sent; Ours can't confirm whose answer ${name} applied`,
+ unconfirmed:`the App's decision was sent to ${name}, but ${name} did not confirm applying it before the connection ended`,
+ ended:harness==='codex'?'the request was answered or ended in the Codex terminal (no verdict is claimed)'
+  :'the request ended in the Claude terminal without running (refused there, interrupted, or the session closed)',
+ refuse:`Approve or deny this in the ${name} terminal; the App cannot answer it.`};};
 type Command = {digest:string;receipt:PromptReceipt;status:'intent'|'sent';clientId:string;feedReply?:FeedReplyOrigin};
 const textBlock = (text:string) => ({type:'text' as const,text,bytes:Buffer.byteLength(text)});
 
@@ -122,8 +145,8 @@ export class NativeConversation implements RoleSessionControl {
   conversationSnapshot(){return this.state();}
   /** Terminal asks are shown now (a sync retires them once they leave). */
   hasObservedAsks(){return this.observed.size>0;}
-  /** The App can still answer this hosted ask: it is pending in this process. */
-  hasPendingAsk(permissionId:string){return this.permissions.has(permissionId);}
+  /** The App can still answer this ask: a hosted one pending in this process, or a terminal ask held for the App. */
+  hasPendingAsk(permissionId:string){return this.permissions.has(permissionId)||!!this.observed.get(permissionId)?.options.length;}
   /**
    * Mirror the terminal asks the plugin reports: each exact tool_use_id is journaled once as a request with no App
    * options, and retired when it leaves the report: approved when Claude ran the call, otherwise ended without a verdict.
@@ -131,26 +154,63 @@ export class NativeConversation implements RoleSessionControl {
   private observe(snapshot:NativeTranscript){
     const report=snapshot.permissions;
     if(!report)return;
-    const live=new Set(report.asks.map(ask=>`claude-${ask.toolUseId}`));
+    // A stale report says nothing about the asks: every card stays exactly as it is (answerable ones keep their options),
+    // shown as unreachable: an App answer is refused for now and can be tried again.
+    if(report.stale){for(const [id,p] of this.observed)if(p.options.length)this.availability.set(id,'unreachable');return;}
+    const prefix=`${this.options.harness}-`,text=terminalText(this.options.harness);
+    const answerable=(ask:{answerable?:true})=>!!ask.answerable&&!!report.answers&&!!this.options.native.decide;
+    // An ask handed back to the terminal is a separate, read-only card: the answerable one is closed durably first.
+    const keyOf=(ask:{toolUseId:string})=>this.handedBack.has(prefix+ask.toolUseId)?`${prefix}${ask.toolUseId}.terminal`:prefix+ask.toolUseId;
+    const present=(ask:{toolUseId:string;title:string;answerable?:true}):PermissionRequestedPayload=>answerable(ask)
+      ?{toolCallId:ask.toolUseId,title:ask.title.slice(0,2000),options:PERMISSION_OPTIONS}
+      :{toolCallId:ask.toolUseId,title:(ask.title+text.only).slice(0,2000),options:[]};
     for(const ask of report.asks){
-      const permissionId=`claude-${ask.toolUseId}`;
-      if(this.observed.has(permissionId)||this.permissions.has(permissionId)||this.retired.has(permissionId))continue;
-      const presented:PermissionRequestedPayload={toolCallId:ask.toolUseId,title:(ask.title+TERMINAL_ONLY).slice(0,2000),options:[]};
+      const base=prefix+ask.toolUseId;
+      const shown=this.observed.get(base);
+      // Held for the App before, and the native side reports that its own prompt took over (the person's choice, or the
+      // session leaving Ours). A failing link alone (reconnecting, or an ask
+      // that is momentarily not answerable) never closes the App's card: it stays actionable.
+      if(shown?.options.length&&ask.handedBack&&!ask.decided&&!this.answered.has(base)){
+        this.observed.delete(base);this.retired.add(base);this.availability.delete(base);
+        this.append({sessionGeneration:this.generation,kind:'permission.resolved',permissionId:base,toolCallId:ask.toolUseId,
+          payload:{decision:'cancelled',decisionSource:ask.handedBack==='person'?'manual':'automatic',
+            reason:ask.handedBack==='person'?text.handedBack:text.handedBackEnded}});
+        this.handedBack.add(base);
+      }
+      const permissionId=keyOf(ask);
+      // How the App can answer it now: Claude records an answer durably while its waiter reconnects (applied once it
+      // runs again); a Codex request whose connection is being re-established cannot be answered until it is back.
+      if(ask.reconnecting)this.availability.set(permissionId,this.options.harness==='codex'?'unreachable':'reconnecting');
+      else this.availability.delete(permissionId);
+      if(this.permissions.has(permissionId)||this.retired.has(permissionId)||this.observed.has(permissionId))continue;
+      const presented=this.handedBack.has(base)?{toolCallId:ask.toolUseId,title:(ask.title+text.only).slice(0,2000),options:[]}:present(ask);
       this.project();
       this.append({sessionGeneration:this.generation,kind:'permission.requested',permissionId,toolCallId:ask.toolUseId,payload:presented});
       this.observed.set(permissionId,presented);
     }
+    const live=new Set(report.asks.map(keyOf));
     for(const [permissionId,presented] of [...this.observed]){
       if(live.has(permissionId))continue;
-      const approved=report.outcomes.some(o=>`claude-${o.toolUseId}`===permissionId&&o.outcome==='approved');
-      this.retireObserved(permissionId,presented,approved);
+      const outcome=report.outcomes.find(o=>o.toolUseId===presented.toolCallId);
+      this.retireObserved(permissionId,presented,outcome);
     }
   }
+  /** Asks (by base permission id) that went back to the terminal's own prompt without an App decision. */
+  private handedBack=new Set<string>();
   private retired=new Set<string>();
-  private retireObserved(permissionId:string,presented:PermissionRequestedPayload,approved:boolean){
-    this.observed.delete(permissionId);this.retired.add(permissionId);
-    this.append({sessionGeneration:this.generation,kind:'permission.resolved',permissionId,toolCallId:presented.toolCallId,
-      payload:approved?{decision:'allowed',decisionSource:'manual',reason:TERMINAL_APPROVED}:{decision:'cancelled',decisionSource:'automatic',reason:TERMINAL_ENDED}});
+  /** The App's decision already handed to the plugin, so a second answer is refused. */
+  private answered=new Set<string>();
+  /** Answerable observed asks whose link to the native session is degraded, by permission id. */
+  private availability=new Map<string,'reconnecting'|'unreachable'>();
+  private retireObserved(permissionId:string,presented:PermissionRequestedPayload,outcome?:{outcome:'approved'|'denied'|'ended';decidedBy?:'app'|'terminal';unconfirmed?:true;unattributed?:true}){
+    this.observed.delete(permissionId);this.retired.add(permissionId);this.answered.delete(permissionId);this.availability.delete(permissionId);
+    const app=outcome?.decidedBy==='app',text=terminalText(this.options.harness);
+    const payload=outcome?.outcome==='approved'
+      ?{decision:'allowed' as const,decisionSource:'manual' as const,...(app?{optionId:'allow_once'}:{}),reason:app?APP_APPROVED:text.approved}
+      :outcome?.outcome==='denied'
+        ?{decision:'denied' as const,decisionSource:'manual' as const,...(app?{optionId:'reject_once'}:{}),reason:app?APP_DENIED:text.denied}
+        :{decision:'cancelled' as const,decisionSource:'automatic' as const,reason:outcome?.unattributed?text.unattributed:outcome?.unconfirmed?text.unconfirmed:text.ended};
+    this.append({sessionGeneration:this.generation,kind:'permission.resolved',permissionId,toolCallId:presented.toolCallId,payload});
   }
   private commandPath(id:string){return join(this.options.directory,`command-${createHash('sha256').update(id).digest('hex')}.json`);}
   private assertConnected(){if(this.disposed||!this.options.connected())throw new FleetError('role_not_found','Native participant is disconnected');}
@@ -163,7 +223,8 @@ export class NativeConversation implements RoleSessionControl {
       alive:!this.disposed&&this.options.connected(),readiness:!this.options.connected()?'offline':this.nativeState.status==='unavailable'?'failed':this.nativeState.status==='waiting'||this.permissions.size||this.observed.size?'awaiting_permission':this.nativeState.status==='busy'?'running':'idle',
       queueDepth:pending.length,pendingPermissionIds:[...this.permissions.keys(),...this.observed.keys()],
       pendingPermissions:[...[...this.permissions.values()].map(p=>({permissionId:p.permissionId,...p.presented})),
-        ...[...this.observed].map(([permissionId,presented])=>({permissionId,...presented}))],commands:[],historyDegraded:this.store.degraded,
+        ...[...this.observed].map(([permissionId,presented])=>({permissionId,...presented,
+          ...(presented.options.length&&this.availability.has(permissionId)?{availability:this.availability.get(permissionId)}:{})}))],commands:[],historyDegraded:this.store.degraded,
       pendingPrompts:pending.map(c=>({promptId:c.receipt.promptId,source:'owner_admin_console' as const,admittedAt:c.receipt.acceptedAt,bytes:0})),
       pendingPromptCount:pending.length,activePromptIds:active.map(c=>c.receipt.promptId),...(this.failed?{observationFailure:'capture_failed' as const}:{})};
   }
@@ -181,7 +242,7 @@ export class NativeConversation implements RoleSessionControl {
     return event;
   }
   private changed(){this.revision++;for(const listener of this.listeners)listener(this.state());}
-  async describe(){return {backend:this.options.harness==='codex'?'codex-app-server' as const:'acp' as const,protocolVersion:3,features:['conversation_v3','conversation_live_complete',...(this.options.identityFence?['identity_bound_prompts']:[]),...(this.options.correspondence?['agent_correspondence']:[]),...(this.options.permissionsHosted?.()?['permissions']:[])],snapshot:await this.snapshot()};}
+  async describe(){return {backend:this.options.harness==='codex'?'codex-app-server' as const:'acp' as const,protocolVersion:3,features:['conversation_v3','conversation_live_complete',...(this.options.identityFence?['identity_bound_prompts']:[]),...(this.options.correspondence?['agent_correspondence']:[]),...(this.options.permissionsHosted?.()||this.nativeState.permissions?.answers?['permissions']:[])],snapshot:await this.snapshot()};}
   /**
    * Put one tool approval of the Fleet-hosted runtime to the App: journaled (a feed card), answered once by the App, or
    * ended when the runtime aborts it or this conversation closes. Nothing else answers it, and it never outlives them.
@@ -211,8 +272,17 @@ export class NativeConversation implements RoleSessionControl {
   }
   async respondPermissionV2(request:{commandId:string;permissionId:string;optionId:string;sessionGeneration:string}){
     this.assertConnected();
-    if(this.observed.has(request.permissionId))
-      throw new FleetError('capability_unavailable','Approve or deny this in the Claude terminal; the App cannot answer it.');
+    const observed=this.observed.get(request.permissionId);
+    if(observed){
+      if(!observed.options.length||!this.options.native.decide)
+        throw new FleetError('capability_unavailable',terminalText(this.options.harness).refuse);
+      if(request.sessionGeneration!==this.generation||this.answered.has(request.permissionId)||!PERMISSION_OPTIONS.some(o=>o.optionId===request.optionId))
+        throw new FleetError('stale_state','permission is settled, expired, invalid, or belongs to another session generation');
+      // One decision, delivered to the plugin holding this exact request; its outcome is journaled when the ask leaves.
+      await this.options.native.decide(request.permissionId.slice(this.options.harness.length+1),request.optionId==='allow_once'?'allow':'deny');
+      this.answered.add(request.permissionId);
+      return {accepted:true as const,commandId:request.commandId};
+    }
     const pending=this.permissions.get(request.permissionId);
     if(request.sessionGeneration!==this.generation||!pending||!PERMISSION_OPTIONS.some(o=>o.optionId===request.optionId))
       throw new FleetError('stale_state','permission is settled, expired, invalid, or belongs to another session generation');
@@ -352,6 +422,6 @@ export class NativeConversation implements RoleSessionControl {
   /** `ended`: the participant left (exit, withdrawal, revocation); its terminal asks are retired without a verdict. */
   close(ended=false){this.disposed=true;clearInterval(this.timer);
     for(const pending of [...this.permissions.values()])pending.cancel();
-    if(ended)for(const [permissionId,presented] of [...this.observed])this.retireObserved(permissionId,presented,false);
+    if(ended)for(const [permissionId,presented] of [...this.observed])this.retireObserved(permissionId,presented);
     this.projection?.stop();this.changed();this.store.close();this.listeners.clear();}
 }

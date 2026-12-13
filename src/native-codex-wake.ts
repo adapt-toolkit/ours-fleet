@@ -101,7 +101,8 @@ async function readThread(request: (method: string, params: object) => Promise<u
 }
 
 function interactive(thread: ThreadResult['thread'], threadId: string): boolean {
-  // The stock TUI on the default daemon is classified as vscode by Codex 0.172.
+  // The stock TUI on the default daemon is expected to be classified as vscode (not yet qualified on a real
+  // Codex version; see docs/native-session-participation.md).
   // Skip exec/internal threads; separately verify this runtime's Ours integration.
   return thread?.id === threadId && !thread.ephemeral
     && (thread.source === 'cli' || thread.source === 'vscode');

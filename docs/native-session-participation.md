@@ -73,7 +73,33 @@ activity in their status. Managed Fleet agents remain in their normal views.
 
 ### Codex
 
-Use stock Codex 0.172.0 with its standard local App Server. An eligible ordinary
+Use stock Codex with its standard local App Server. The approval path is not
+qualified on any Codex version. What one bounded fixture (N4) observed with
+stock 0.162.1, in an isolated home with a scripted local model:
+
+- 0.162.1 refuses `approval_policy = "untrusted"`; `on-request` is accepted.
+- A plain `codex` (no flags) attached to an App Server already listening on the
+  default control socket (`codex app-server --listen unix://`, not managed by
+  `app-server daemon`). Its thread reports `source: "vscode"`.
+- A command the model asked to run with `sandbox_permissions:
+  "require_escalated"` raised a real approval prompt in that terminal.
+- `thread/resume` from a second connection fails with "no rollout found" while
+  the terminal's new thread has no turn persisted yet. A second client can join
+  only after the thread's first turn starts; the worker retries every 2 s.
+- After a first turn (N5), every connection that had joined with `thread/resume`
+  received the same `item/commandExecution/requestApproval` as the terminal (same
+  request id, item and turn), and `serverRequest/resolved` reached all of them.
+  The holder's App allow ran the command, and its deny declined it.
+- A request already pending when a new connection joined was delivered to that
+  connection (resume status `active` with `waitingOnApproval`). It could be
+  answered from there.
+- A terminal decline ended the holder's ask without a verdict. After the worker
+  stopped, the request stayed with the terminal.
+- Not observed: a terminal approval, redelivery when the same worker drops and
+  rejoins, the file-change path, and whether an already-drawn terminal prompt
+  closes when another client answers.
+
+An eligible ordinary
 `codex` invocation discovers that socket automatically. There is no shell alias,
 wrapper, replacement Codex binary, or extra session-launch argument.
 
@@ -252,13 +278,107 @@ The main chat in the existing App projects the native terminal's user and
 assistant text. Input from the authenticated workspace Human enters that same
 native conversation; it is not sent as Ours peer mail. Peer correspondence stays
 in the existing contacts/history views, read under the participant's own verified
-CID. Tool approvals and interruption remain in the native client. With the
-`ours-fleet-native` plugin 0.3.0 or later, each approval Claude asks the person
-in the terminal is shown in the App read-only, by its exact tool call: the role
-advertises permissions observe but not respond, the card has no options and says
-to answer in the Claude terminal, and it ends when Claude runs the call
-(approved there) or the call ends without running (refused, interrupted or the
-session closed; no verdict is claimed).
+CID. Interruption remains in the native client.
+
+Tool approvals can be answered from the App. When Claude asks the person to
+approve a tool call in the ordinary way, the `ours-fleet-native` plugin holds
+that exact call (its `tool_use_id`) open for one decision. While it waits:
+
+- The App shows a permission card with **Allow** (once) and **Deny**.
+- The terminal shows an **Ours approval** pane with **Allow once**, **Deny**
+  and **Use Claude's prompt**.
+
+The first answer from either place is the only one. Fleet writes it as a single
+decision file that cannot be replaced, and a second answer is refused. **Allow**
+and **Deny** go back to Claude as that decision. The card closes with who
+decided: allowed or denied in Ours App, or in the terminal.
+
+The request stays answerable until someone decides. There is no timeout:
+Fleet's waiter runs in nine-minute slices and the plugin re-arms it. When no
+terminal pane can be shown, as in the desktop app, the terminal says the
+approval is waiting in Ours App.
+
+A connection failure is not an answer. If Fleet's waiter fails, the plugin keeps
+holding the request and reports it as reconnecting. It retries the waiter after
+1, 2, 5, 10 and then every 30 seconds, for as long as the call lasts. The App
+card keeps its **Allow** and **Deny**. An App answer given meanwhile is claimed
+durably and applied once a waiter runs again. If the plugin stops refreshing
+while its watcher process still runs, the card also stays open. An App answer is
+then refused as retryable: "Couldn't reach Claude for this approval… try again".
+
+There is one decision authority: Fleet's decision file for that exact request,
+where the first answer wins. A choice in the pane whose recording failed or timed
+out stays pending and is claimed again; it is never applied on its own. If
+another decision was recorded first, such as an App deny, that one stands.
+
+The request goes back to Claude's own prompt, unchanged, only in these cases:
+
+- the person chooses **Use Claude's prompt** or closes the pane;
+- the call is interrupted;
+- Fleet reports that the session no longer takes part in Ours (withdrawn, or
+  Claude exiting).
+
+No infrastructure fault hands it back. When it does go back, the answerable card
+is closed in the ledger with the reason: the person's choice in the first case,
+and an automatic reason naming the session's end otherwise. A separate read-only
+card then says to answer in the terminal. Once the watcher process is gone too,
+Claude has exited and the cards end without a verdict. Nothing is ever allowed
+without an explicit decision. Fleet never sends keystrokes or edits Claude
+settings.
+
+Some asks always stay read-only in the App and are answered in Claude's own
+prompt:
+
+- asks raised by a permission rule, a hook, a setting or another plugin;
+- asks from subagents;
+- asks under an approval ceiling;
+- asks a host answers.
+
+A read-only card ends when Claude runs the call (approved there) or the call
+ends without running (refused, interrupted or the session closed; no verdict is
+claimed).
+
+Codex approvals can also be answered from the App. While `serve-codex` watches
+a loaded Codex thread, its worker keeps one more App Server connection. That
+connection rejoins the running thread with `thread/resume` and the thread ID
+only, so nothing about the thread is overridden. Each command, file-change or
+additional-permission approval that Codex raises on that thread becomes an App
+card with **Allow** (once) and **Deny**.
+
+- **Answer in the App.** The first App answer is the only one. The worker sends
+  Codex `accept` or `decline` (or the requested permissions, scoped to the turn)
+  for that exact request. Every callback has its own identity, including several
+  callbacks for one item. While waiting for Codex, the card shows the request as
+  decided. `serverRequest/resolved` names neither who answered nor how, and
+  the terminal may have answered first. So when Codex settles a request after
+  the App's answer was sent, the card says the request was answered and that
+  Ours can't confirm whose answer Codex applied. It never claims the App's
+  verdict. If the connection ends before Codex settles it, the card says the
+  decision was sent but not confirmed.
+- **Answer in the terminal.** If the Codex terminal answers first, Codex reports
+  `serverRequest/resolved`. The card then ends without claiming a verdict.
+- **Connection lost.** Losing the connection is not an answer. Unanswered
+  requests stay held and their cards stay open while the worker reconnects. An
+  App answer meanwhile is refused as retryable. If Codex delivers the same
+  request again on the new connection (the same thread, turn, item and approval
+  ID), it keeps its card and becomes answerable again. A held request leaves only
+  when Codex shows that it is no longer pending: its item or turn completed, or
+  the thread is waiting on no approval (the rejoined thread's status, or
+  `thread/status/changed`). No timer ends it. It is not yet qualified whether
+  Codex re-delivers pending approvals to a rejoining connection. If it does not,
+  the card stays open but can't be answered until the request ends.
+- **Worker stops.** When the worker stops, its held requests stay with the
+  terminal, and their cards end without a verdict. A worker that stops beating
+  but whose process still runs leaves its cards open (stale) rather than ending
+  them.
+
+Fleet never answers any other server request: dynamic tools, input requests,
+MCP elicitations and authentication. It never answers without a decision.
+
+This path is source-complete but not yet qualified against a real Codex
+terminal. One question is still open: does this Codex build send approval
+requests to every subscribed connection, and close the terminal's prompt when
+another client answers?
 
 Codex uses its native input queue. Some default-daemon builds advertise history
 methods in their generated schema but reject them at runtime. Fleet then reads
