@@ -1,3 +1,4 @@
+import { registerTelegramRoutes, type TelegramRoutes } from './telegram-routes.js';
 import { registerFileReferenceRoutes } from './file-references.js';
 import { registerNativeClaudeRoutes, type NativeClaudeRoutes } from './native-claude-routes.js';
 import { RuntimeActivity } from './runtime-activity.js';
@@ -94,6 +95,8 @@ export interface WebServices {
   /** The CID a connected native terminal participant's session is live-bound to now; undefined when none or rebound. */
   nativeParticipantCid?(name: string): Promise<string | undefined>;
   nativeClaude?: NativeClaudeRoutes;
+  /** Telegram bots, chats and pairing for the App (the Telegram connector holds tokens and routes). */
+  telegram?: TelegramRoutes;
   subscriptions?: SubscriptionService;
   /** First-time setup from the packaged presets; the account App supplies only the model choices. */
   onboardingSetup?(answers: InitAnswers): Promise<void>;
@@ -192,6 +195,7 @@ export async function buildWebServer(
 
   registerConversationStream(app, services, auth);
   if (services.nativeClaude) registerNativeClaudeRoutes(app, auth, services.nativeClaude);
+  if (services.telegram) registerTelegramRoutes(app, auth, services.telegram);
   registerFileReferenceRoutes(app, services, auth);
   registerStatusAnswerRoutes(app, services, auth, digestKey, audit);
 

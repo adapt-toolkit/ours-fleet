@@ -1,3 +1,4 @@
+import { ownerTelegramChannel } from './web/telegram-routes.js';
 import { userInfo } from 'node:os';
 import type { ResolvedRole } from './config.js';
 import type { BriefingVocab } from './harness/types.js';
@@ -193,6 +194,17 @@ function generateRoomMemberBriefing(
   if (!startup.anonymous)
     L.push(`- Authenticated Owner seat CID: ${owner === null ? '`none`' : `\`${owner}\``}`);
   L.push('', '### Task', '', startup.task);
+
+  // The Owner's primary channel, chosen in Ours App: a private Telegram chat routed to the Assistant.
+  const telegram = role.name === 'Assistant' ? ownerTelegramChannel() : undefined;
+  if (telegram) {
+    L.push('', '## Owner\'s primary channel: Telegram');
+    L.push(`The Owner chose their private Telegram chat "${telegram.title}" as the main place to reach them.`);
+    L.push(`Its Ours address is \`${telegram.address}\`: send it with your Ours \`send_message\`.`);
+    L.push('Send proactive information there (results, questions, alerts) in addition to answering in the');
+    L.push('conversation it came from. Messages from that chat arrive in your Ours inbox from that address.');
+    L.push('Other Telegram chats are ordinary participants: they never carry Owner authority.');
+  }
 
   L.push('', '## Do these NOW, in order');
   L.push(`1. ${v.launchNote(role.name)}`);

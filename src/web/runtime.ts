@@ -1,3 +1,4 @@
+import { managedAgentContact } from '../application/agent-contact.js';
 import { NativeConversations } from '../application/native-conversations.js';
 import { SupervisorOursTools, type SupervisorToolRequest } from '../application/supervisor-ours-tools.js';
 import { NativeParticipation, managedSessionIds, nativeHostProfile, nativeParticipationRoot } from '../native-participation.js';
@@ -292,6 +293,22 @@ export async function startWebConsole(options: StartWebOptions): Promise<Running
     // Verified against the session's live Ours binding, not only the registry's recorded CID.
     nativeParticipantCid: (name: string) => native.verifiedCid(name),
     nativeClaude: { catalogue, resume },
+    telegram: {
+      // A target is resolved to the identity it really has on this host now; nothing is taken from the request.
+      resolveTarget: async target => {
+        const split = (address: string) => ({ peerName: address.slice(0, address.lastIndexOf('@')), peerCid: address.slice(address.lastIndexOf('@') + 1).toUpperCase() });
+        if (target.kind === 'agent') {
+          const contact = managedAgentContact(target.id);
+          return { ...target, ...split(contact.cid), label: target.id };
+        }
+        await native.initialize();
+        const row = native.list().find(candidate => candidate.name === target.id);
+        const cid = row && await native.verifiedCid(row.name);
+        if (!row || !cid) throw new FleetError('role_not_found',
+          'This session cannot receive messages from Telegram right now: it is not connected to Ours as its own identity. Open it with the Ours plugin enabled, then try again.');
+        return { ...target, ...split(cid), label: row.title || (row.harness === 'codex' ? 'Codex session' : 'Claude Code session') };
+      },
+    },
     async session(roleId) {
       const role = await repository.get(roleId);
       if (!role) { await native.initialize(); const participant = await native.session(roleId); if (participant) return participant; }

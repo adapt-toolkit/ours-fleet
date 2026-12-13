@@ -1,0 +1,138 @@
+/**
+ * Telegram for Ours App through Fleet: authenticated routes only, targets resolved by Fleet (never from the request),
+ * the token passed once and never returned, and the Owner's primary channel limited to a private chat that delivers to
+ * Assistant and was paired from Telegram. The connector is a fake on loopback.
+ */
+import { mkdtempSync, rmSync } from 'node:fs';
+import { createServer, type Server } from 'node:http';
+import { once } from 'node:events';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { afterEach, beforeEach, expect, it } from 'vitest';
+import { WebAuth } from '../../src/web/auth.js';
+import { AuditSink } from '../../src/web/audit.js';
+import { TrustedDeviceStore } from '../../src/web/device-store.js';
+import { buildWebServer } from '../../src/web/server.js';
+import { FleetError } from '../../src/application/errors.js';
+import { ownerTelegramChannel } from '../../src/web/telegram-routes.js';
+
+const boundary = { origin: 'http://127.0.0.1:49272', host: '127.0.0.1:49272' };
+const headers = { host: '127.0.0.1:49272', origin: 'http://127.0.0.1:49272' };
+const CID = 'A'.repeat(64);
+const TOKEN = '123456:' + 'S'.repeat(35);
+
+let root: string, previousHome: string | undefined, connector: Server, url: string;
+const seen: Array<{ method: string; path: string; body: any }> = [];
+let chats: any[] = [];
+beforeEach(async () => {
+  root = mkdtempSync(join(tmpdir(), 'ours-fleet-telegram-'));
+  previousHome = process.env.OURS_FLEET_HOME; process.env.OURS_FLEET_HOME = root;
+  seen.length = 0;
+  chats = [
+    { route: 'tg-dm', chatKey: '42', chatId: '42', chatType: 'private', title: 'Vit', target: { kind: 'agent', id: 'Assistant' }, connectedBy: { id: '42', label: 'Vit', verified: true } },
+    { route: 'tg-group', chatKey: '-100', chatId: '-100', chatType: 'supergroup', title: 'Team', target: { kind: 'agent', id: 'Assistant' }, connectedBy: { id: '7', label: 'M', verified: true } },
+    { route: 'tg-pasted', chatKey: '43', chatId: '43', chatType: 'private', title: 'P', target: { kind: 'agent', id: 'Assistant' }, connectedBy: { id: '', label: '', verified: false } },
+  ];
+  connector = createServer(async (req, res) => {
+    let raw = ''; for await (const chunk of req) raw += chunk;
+    const body = raw ? JSON.parse(raw) : undefined;
+    seen.push({ method: req.method!, path: req.url!, body });
+    const send = (status: number, value: unknown) => { res.writeHead(status, { 'content-type': 'application/json' }); res.end(JSON.stringify(value)); };
+    if (req.method === 'GET' && req.url === '/bots') return send(200, { ok: true, bots: [{ name: 'ours', username: 'OursBot', polling: true, tokenMasked: 'leak', chats }] });
+    if (req.method === 'GET' && req.url === '/connections') return send(200, { ok: true, connections: chats.map(c => ({ name: c.route, cid: 'B'.repeat(64) })) });
+    if (req.method === 'POST' && req.url === '/bots') return send(201, { ok: true, name: body.name, username: 'OursBot' });
+    if (req.method === 'POST' && req.url === '/pairings') return send(201, { ok: true, code: 'ABCDEFGHJKMNPQRS', state: 'pending' });
+    if (req.method === 'POST' && req.url === '/pairings/ABCDEFGHJKMNPQRS/confirm') return send(409, { ok: false, error: 'replace_required' });
+    return send(404, { ok: false, error: 'not found' });
+  });
+  connector.listen(0, '127.0.0.1');
+  await once(connector, 'listening');
+  url = `http://127.0.0.1:${(connector.address() as { port: number }).port}`;
+});
+afterEach(() => {
+  connector.close();
+  if (previousHome === undefined) delete process.env.OURS_FLEET_HOME; else process.env.OURS_FLEET_HOME = previousHome;
+  rmSync(root, { recursive: true, force: true });
+});
+
+it('lists, adds, pairs and chooses the primary channel only as an authenticated App session, with targets resolved by Fleet', async () => {
+  const dir = mkdtempSync(join(root, 'web-'));
+  const auth = new WebAuth(boundary.origin, boundary.host, Date.now, new TrustedDeviceStore(dir));
+  const resolved: unknown[] = [];
+  const server = await buildWebServer({
+    audit: new AuditSink(join(dir, 'audit')),
+    telegram: {
+      connectorUrl: url,
+      resolveTarget: async (target: { kind: string; id: string }) => {
+        resolved.push(target);
+        if (target.id === 'ghost') throw new FleetError('role_not_found', 'no identity');
+        return { ...target, peerCid: CID, peerName: target.id, label: target.id };
+      },
+    },
+  } as any, boundary, { auth });
+  try {
+    const exchange = await server.app.inject({ method: 'POST', url: '/api/v1/auth/exchange', headers: { ...headers, authorization: `Bootstrap ${server.auth.bootstrapSecret}` } });
+    const cookie = ([] as string[]).concat(exchange.headers['set-cookie'] ?? []).map(v => v.split(';')[0]).join('; ');
+    const session = { ...headers, cookie, 'x-csrf-token': exchange.json().csrfToken as string, 'content-type': 'application/json' };
+    const call = (method: string, path: string, payload?: unknown, h: Record<string, string> = session) =>
+      server.app.inject({ method: method as any, url: path, headers: h, ...(payload === undefined ? {} : { payload }) });
+
+    // Unauthenticated: refused, nothing reaches the connector.
+    expect((await call('GET', '/api/v1/telegram/bots', undefined, headers)).statusCode).toBe(401);
+    expect((await call('POST', '/api/v1/telegram/bots', { token: TOKEN }, { ...headers, 'content-type': 'application/json' })).statusCode).toBe(401);
+    expect(seen).toEqual([]);
+
+    // Listing never carries any part of a token.
+    const listed = await call('GET', '/api/v1/telegram/bots');
+    expect(listed.statusCode).toBe(200);
+    expect(JSON.stringify(listed.json())).not.toContain('leak');
+    expect(listed.json().bots[0].chats.map((c: any) => c.mainOwnerChannel)).toEqual([false, false, false]);
+
+    // Adding: the token goes to the connector once and is never echoed; a malformed one is refused locally.
+    expect((await call('POST', '/api/v1/telegram/bots', { token: 'nope' })).statusCode).toBe(400);
+    const added = await call('POST', '/api/v1/telegram/bots', { name: 'ours2', token: TOKEN });
+    expect(added.statusCode).toBe(201);
+    expect(added.json()).toEqual({ name: 'ours2', username: 'OursBot' });
+    expect(JSON.stringify(added.json())).not.toContain(TOKEN.slice(7));
+    expect(seen.find(r => r.method === 'POST' && r.path === '/bots')!.body).toEqual({ name: 'ours2', botToken: TOKEN });
+
+    // Pairing: the connector receives Fleet's resolved identity, not anything the request claimed about it.
+    const pairing = await call('POST', '/api/v1/telegram/pairings', { bot: 'ours', target: { kind: 'agent', id: 'Assistant', peerCid: 'F'.repeat(64) } });
+    expect(pairing.statusCode).toBe(201);
+    expect(seen.at(-1)!.body).toEqual({ botName: 'ours', target: { kind: 'agent', id: 'Assistant', peerCid: CID, peerName: 'Assistant', label: 'Assistant' } });
+    expect((await call('POST', '/api/v1/telegram/pairings', { bot: 'ours', target: { kind: 'session', id: 'ghost' } })).statusCode).toBe(404);
+    expect((await call('POST', '/api/v1/telegram/pairings', { bot: 'ours', target: { kind: 'room', id: 'x' } })).statusCode).toBe(400);
+    // Confirm passes replace only when explicitly true; a needed replacement is a conflict.
+    expect((await call('POST', '/api/v1/telegram/pairings/ABCDEFGHJKMNPQRS/confirm', { replace: 'yes' })).statusCode).toBe(409);
+    expect(seen.at(-1)!.body).toEqual({ replace: false });
+    expect((await call('POST', '/api/v1/telegram/pairings/not-a-code/confirm', {})).statusCode).toBe(400);
+
+    // Primary channel: a group, a pasted (unverified) chat or an unknown route are refused; a paired DM to Assistant is accepted.
+    expect((await call('PUT', '/api/v1/telegram/owner-channel', { route: 'tg-group' })).statusCode).toBe(400);
+    expect((await call('PUT', '/api/v1/telegram/owner-channel', { route: 'tg-pasted' })).statusCode).toBe(400);
+    expect((await call('PUT', '/api/v1/telegram/owner-channel', { route: 'tg-none' })).statusCode).toBe(404);
+    expect(ownerTelegramChannel()).toBeUndefined();
+    const chosen = await call('PUT', '/api/v1/telegram/owner-channel', { route: 'tg-dm' });
+    expect(chosen.statusCode).toBe(200);
+    expect(ownerTelegramChannel()).toMatchObject({ route: 'tg-dm', bot: 'ours', chatId: '42', address: `tg-dm@${'B'.repeat(64)}` });
+    expect((await call('GET', '/api/v1/telegram/bots')).json().bots[0].chats.map((c: any) => c.mainOwnerChannel)).toEqual([true, false, false]);
+    // The bot carrying it cannot be removed, and its chat cannot move away from Assistant.
+    expect((await call('DELETE', '/api/v1/telegram/bots/ours')).statusCode).toBe(409);
+    expect((await call('PATCH', '/api/v1/telegram/connections/tg-dm', { target: { kind: 'agent', id: 'Developer' } })).statusCode).toBe(409);
+    expect((await call('DELETE', '/api/v1/telegram/owner-channel')).statusCode).toBe(200);
+    expect(ownerTelegramChannel()).toBeUndefined();
+  } finally { await server.app.close(); }
+});
+
+it('reports a connector that is not running as unavailable', async () => {
+  const dir = mkdtempSync(join(root, 'web-'));
+  const auth = new WebAuth(boundary.origin, boundary.host, Date.now, new TrustedDeviceStore(dir));
+  const server = await buildWebServer({ audit: new AuditSink(join(dir, 'audit')),
+    telegram: { connectorUrl: 'http://127.0.0.1:1', resolveTarget: async () => { throw new Error('unused'); } } } as any, boundary, { auth });
+  try {
+    const exchange = await server.app.inject({ method: 'POST', url: '/api/v1/auth/exchange', headers: { ...headers, authorization: `Bootstrap ${server.auth.bootstrapSecret}` } });
+    const cookie = ([] as string[]).concat(exchange.headers['set-cookie'] ?? []).map(v => v.split(';')[0]).join('; ');
+    const response = await server.app.inject({ method: 'GET', url: '/api/v1/telegram/bots', headers: { ...headers, cookie } });
+    expect(response.json().error.message).toBe('The Telegram connector is not running on this host.');
+  } finally { await server.app.close(); }
+});

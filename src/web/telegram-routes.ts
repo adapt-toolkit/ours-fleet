@@ -1,0 +1,195 @@
+import { existsSync, mkdirSync, readFileSync, rmSync } from 'node:fs';
+import { homedir } from 'node:os';
+import { dirname, join } from 'node:path';
+import type { FastifyInstance } from 'fastify';
+import { atomicPrivateWrite } from '../agent-ours/state.js';
+import { FleetError } from '../application/errors.js';
+import { stateRoot } from '../paths.js';
+import type { WebAuth } from './auth.js';
+
+/**
+ * Telegram for Ours App: bots, their chats and who handles each, one-time pairing, and the Owner's primary channel.
+ *
+ * Fleet owns no Telegram state of its own beyond the primary-channel choice: bots, tokens, routes and pairings live
+ * in the Telegram connector, reached on its loopback control API. Every route here requires an authenticated App
+ * session; targets are resolved by Fleet to real identities on this host (never taken from the request), and a
+ * token is passed through once on add and never returned.
+ */
+
+export type TelegramTargetKind = 'agent' | 'session';
+export interface TelegramTarget { kind: TelegramTargetKind; id: string }
+export interface ResolvedTelegramTarget extends TelegramTarget { peerCid: string; peerName: string; label: string }
+export interface TelegramRoutes {
+  /** The Ours identity a target delivers to on this host; throws FleetError when it has none (never guessed). */
+  resolveTarget(target: TelegramTarget): Promise<ResolvedTelegramTarget>;
+  /** Connector control API base URL; defaults to the connector's configured loopback port. */
+  connectorUrl?: string;
+}
+
+/** The Owner's primary channel: a private Telegram chat routed to the Assistant, chosen in the App. */
+export interface OwnerTelegramChannel { route: string; bot: string; chatId: string; title: string; address: string; setAt: string }
+export const ownerTelegramChannelPath = () => join(stateRoot(), 'telegram-owner-channel.json');
+export function ownerTelegramChannel(): OwnerTelegramChannel | undefined {
+  try { return JSON.parse(readFileSync(ownerTelegramChannelPath(), 'utf8')) as OwnerTelegramChannel; } catch { return undefined; }
+}
+
+export function defaultConnectorUrl(env: NodeJS.ProcessEnv = process.env): string {
+  if (env.OURS_TG_CONTROL_URL) return env.OURS_TG_CONTROL_URL.replace(/\/$/, '');
+  let port = Number(env.OURS_TG_CONTROL_PORT) || 0;
+  if (!port) {
+    try {
+      const file = env.OURS_TG_CONFIG ?? join(homedir(), '.ours-telegram', 'config.json');
+      if (existsSync(file)) port = Number((JSON.parse(readFileSync(file, 'utf8')) as { controlPort?: unknown }).controlPort) || 0;
+    } catch { port = 0; }
+  }
+  return `http://127.0.0.1:${port || 3051}`;
+}
+
+const target = (value: unknown): TelegramTarget => {
+  const t = value as Record<string, unknown> | null;
+  if (!t || (t.kind !== 'agent' && t.kind !== 'session') || typeof t.id !== 'string' || !t.id || t.id.length > 200)
+    throw new FleetError('invalid_request', 'target must be {kind: "agent" | "session", id}');
+  return { kind: t.kind, id: t.id };
+};
+const CODE = /^[A-Za-z0-9]{16}$/;
+const NAME = /^[A-Za-z0-9_.-]{1,64}$/;
+
+export function registerTelegramRoutes(app: FastifyInstance, auth: WebAuth, deps: TelegramRoutes): void {
+  const base = deps.connectorUrl ?? defaultConnectorUrl();
+  /** One call to the connector; its JSON body, or a FleetError naming what went wrong (never echoing a token). */
+  const connector = async (method: string, path: string, body?: unknown): Promise<Record<string, any>> => {
+    let response: Response;
+    try {
+      response = await fetch(base + path, {
+        method, headers: body === undefined ? {} : { 'content-type': 'application/json' },
+        body: body === undefined ? undefined : JSON.stringify(body), signal: AbortSignal.timeout(15_000),
+      });
+    } catch {
+      throw new FleetError('capability_unavailable', 'The Telegram connector is not running on this host.');
+    }
+    const value = await response.json().catch(() => ({})) as Record<string, any>;
+    if (response.ok) return value;
+    const error = String(value.error ?? `HTTP ${response.status}`);
+    if (response.status === 404) throw new FleetError('role_not_found', error);
+    if (response.status === 409) throw Object.assign(new FleetError('conflict', error), { details: value });
+    if (response.status === 400) throw new FleetError('invalid_request', error);
+    throw new FleetError('capability_unavailable', error);
+  };
+
+  app.get('/api/v1/telegram/bots', async request => {
+    auth.authenticate(request);
+    const owner = ownerTelegramChannel();
+    const { bots } = await connector('GET', '/bots');
+    return {
+      bots: (bots as any[]).map(bot => ({
+        name: bot.name, username: bot.username, polling: bot.polling,
+        chats: (bot.chats ?? []).map((chat: any) => ({ ...chat, mainOwnerChannel: owner?.route === chat.route })),
+      })),
+      ownerChannel: owner ?? null,
+    };
+  });
+
+  app.post('/api/v1/telegram/bots', async (request, reply) => {
+    auth.authenticate(request, true);
+    const body = request.body as { name?: unknown; token?: unknown };
+    const token = typeof body?.token === 'string' ? body.token.trim() : '';
+    if (!/^\d+:[A-Za-z0-9_-]{20,}$/.test(token)) throw new FleetError('invalid_request', 'That does not look like a bot token from BotFather.');
+    const name = typeof body.name === 'string' && body.name.trim() ? body.name.trim() : `bot-${Date.now().toString(36)}`;
+    if (!NAME.test(name)) throw new FleetError('invalid_request', 'Bot names use letters, digits, ".", "_" or "-".');
+    const added = await connector('POST', '/bots', { name, botToken: token });
+    reply.code(201);
+    return { name: added.name ?? name, username: added.username ?? null };
+  });
+
+  app.delete<{ Params: { name: string } }>('/api/v1/telegram/bots/:name', async request => {
+    auth.authenticate(request, true);
+    if (ownerTelegramChannel()?.bot === request.params.name)
+      throw new FleetError('conflict', 'This bot carries your primary channel; choose another primary channel first.');
+    return connector('DELETE', `/bots/${encodeURIComponent(request.params.name)}`);
+  });
+
+  app.post('/api/v1/telegram/pairings', async (request, reply) => {
+    auth.authenticate(request, true);
+    const body = request.body as { bot?: unknown; target?: unknown };
+    const resolved = await deps.resolveTarget(target(body?.target));
+    const pairing = await connector('POST', '/pairings', { botName: String(body.bot ?? ''), target: resolved });
+    reply.code(201);
+    return pairing;
+  });
+
+  app.post('/api/v1/telegram/pairings/manual', async (request, reply) => {
+    auth.authenticate(request, true);
+    const body = request.body as { bot?: unknown; target?: unknown; idJson?: unknown };
+    const resolved = await deps.resolveTarget(target(body?.target));
+    const pairing = await connector('POST', '/pairings/manual', { botName: String(body.bot ?? ''), target: resolved, idJson: String(body.idJson ?? '') });
+    reply.code(201);
+    return pairing;
+  });
+
+  app.get<{ Params: { code: string } }>('/api/v1/telegram/pairings/:code', async request => {
+    auth.authenticate(request);
+    if (!CODE.test(request.params.code)) throw new FleetError('invalid_request', 'invalid pairing code');
+    return connector('GET', `/pairings/${request.params.code}`);
+  });
+
+  app.post<{ Params: { code: string } }>('/api/v1/telegram/pairings/:code/confirm', async request => {
+    auth.authenticate(request, true);
+    if (!CODE.test(request.params.code)) throw new FleetError('invalid_request', 'invalid pairing code');
+    const body = request.body as { replace?: unknown } | undefined;
+    return connector('POST', `/pairings/${request.params.code}/confirm`, { replace: body?.replace === true });
+  });
+
+  app.post<{ Params: { code: string } }>('/api/v1/telegram/pairings/:code/cancel', async request => {
+    auth.authenticate(request, true);
+    if (!CODE.test(request.params.code)) throw new FleetError('invalid_request', 'invalid pairing code');
+    return connector('POST', `/pairings/${request.params.code}/cancel`, {});
+  });
+
+  app.patch<{ Params: { route: string } }>('/api/v1/telegram/connections/:route', async request => {
+    auth.authenticate(request, true);
+    const resolved = await deps.resolveTarget(target((request.body as { target?: unknown })?.target));
+    if (ownerTelegramChannel()?.route === request.params.route && !(resolved.kind === 'agent' && resolved.id === 'Assistant'))
+      throw new FleetError('conflict', 'Your primary channel must stay with Assistant; choose another primary channel first.');
+    return connector('PATCH', `/connections/${encodeURIComponent(request.params.route)}`, { target: resolved });
+  });
+
+  app.delete<{ Params: { route: string } }>('/api/v1/telegram/connections/:route', async request => {
+    auth.authenticate(request, true);
+    const result = await connector('DELETE', `/connections/${encodeURIComponent(request.params.route)}`);
+    if (ownerTelegramChannel()?.route === request.params.route) rmSync(ownerTelegramChannelPath(), { force: true });
+    return result;
+  });
+
+  app.get('/api/v1/telegram/owner-channel', async request => {
+    auth.authenticate(request);
+    return { ownerChannel: ownerTelegramChannel() ?? null };
+  });
+
+  /**
+   * Only an authenticated App session can choose the primary channel, and only a private chat whose route delivers
+   * to Assistant and was connected by a code its sender actually sent (not a pasted id). Group chats never qualify.
+   */
+  app.put('/api/v1/telegram/owner-channel', async request => {
+    auth.authenticate(request, true);
+    const route = String((request.body as { route?: unknown })?.route ?? '');
+    const [{ bots }, { connections }] = await Promise.all([connector('GET', '/bots'), connector('GET', '/connections')]);
+    const chat = (bots as any[]).flatMap(bot => (bot.chats ?? []).map((row: any) => ({ ...row, bot: bot.name }))).find(row => row.route === route);
+    const connection = (connections as any[]).find(row => row.name === route);
+    if (!chat || !connection) throw new FleetError('role_not_found', 'No such Telegram chat.');
+    if (chat.chatType !== 'private') throw new FleetError('invalid_request', 'Only a private chat with the bot can be your primary channel.');
+    if (chat.target?.kind !== 'agent' || chat.target.id !== 'Assistant') throw new FleetError('invalid_request', 'Connect this chat to Assistant first.');
+    if (!chat.connectedBy?.verified) throw new FleetError('invalid_request', 'Connect this chat with a pairing code from Telegram first.');
+    if (!connection.cid) throw new FleetError('capability_unavailable', 'The chat\'s Ours identity is not available right now.');
+    const value: OwnerTelegramChannel = { route, bot: chat.bot, chatId: String(chat.chatId), title: String(chat.title ?? ''),
+      address: `${route}@${connection.cid}`, setAt: new Date().toISOString() };
+    mkdirSync(dirname(ownerTelegramChannelPath()), { recursive: true, mode: 0o700 });
+    atomicPrivateWrite(ownerTelegramChannelPath(), value);
+    return { ownerChannel: value };
+  });
+
+  app.delete('/api/v1/telegram/owner-channel', async request => {
+    auth.authenticate(request, true);
+    rmSync(ownerTelegramChannelPath(), { force: true });
+    return { ownerChannel: null };
+  });
+}
