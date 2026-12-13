@@ -299,20 +299,15 @@ of its own and does not hold a call before Claude asks.
   the call; the run of that exact `tool_use_id` closes the card as approved in
   the terminal.
 - **Identical calls.** A call whose tool and arguments equal another call still
-  pending could not be bound to its prompt uniquely. In a mode whose asks are the
-  person's, it is held by its exact `tool_use_id` for one decision instead, as
-  before: the App card, or the terminal's **Ours approval** pane with **Allow
-  once**, **Deny** and **Let Claude decide**. In auto mode such calls are never
-  held. If the classifier then puts several identical prompts to the person,
-  each card stays answerable through its own hook, but a card can't be tied to
-  the call that ran. So an App answer on such a card is never reported as the
-  App's decision: when the last of those identical calls settles, every card for
-  them closes, one the App answered as "can't confirm whose answer Claude
-  applied" and the others as ended.
-- **Mode switches** while a call is held (to auto, say) hand it back to Claude
-  through the same decision file as **Let Claude decide**, and a decision
-  already recorded stands. The App card then closes as returned by that mode,
-  with nothing allowed from Ours, and no read-only card follows.
+  in flight waits, before its own permission check, until that call finishes
+  (run, refused or interrupted). This is scheduling only: nothing is asked or
+  shown while it waits, and its check then runs as usual, so auto mode's
+  classifier still decides it. At most one prompt for the same tool and
+  arguments is ever open, and each card belongs to exactly one call. An
+  interruption ends the wait.
+- **Mode switches** change nothing in Ours. The plugin neither reads nor keeps
+  the mode, so after Auto, Manual and back to Auto, or in a new session, each
+  call is decided by the mode current for it.
 
 The request stays answerable until someone decides; there is no timeout. A
 connection failure is not an answer: the card is shown as reconnecting, and the
