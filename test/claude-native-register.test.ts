@@ -58,7 +58,17 @@ it('reports the exact tool approvals Claude asks the person, without changing th
   const $ = {
     settings: { read: async () => ({}) },
     session: { id: async () => 'session-1', info: async () => ({ transcriptPath: '/dev/null' }), messages: async () => [{ uuid: 'm' }] },
-    process: { run: async (_argv: string[], { stdin }: { stdin: string }) => { sent.push(JSON.parse(stdin)); return { exitCode: 0, stdout: '{}', stderr: '' }; } },
+    // Ordinary person asks are held for one decision; Fleet's waiter answers each with the person's choice of Claude's
+    // own prompt (as when they answer in the terminal), so the verdict passes through unchanged. Only bridge reports
+    // carry stdin.
+    process: { run: async (argv: string[], init: { stdin?: string } = {}) => {
+      if (argv.includes('claude-bridge')) { sent.push(JSON.parse(init.stdin!)); return { exitCode: 0, stdout: '{}', stderr: '' }; }
+      if (argv.includes('claude-permission-wait')) {
+        const id = argv[argv.indexOf('claude-permission-wait') + 2];
+        return { exitCode: 0, stdout: JSON.stringify({ toolUseId: id, decision: 'native', by: 'terminal' }) + '\n', stderr: '' };
+      }
+      return { exitCode: 0, stdout: '', stderr: '' };
+    } },
     ui: { log: () => {} },
   };
   const settle = () => new Promise(resolve => setTimeout(resolve, 20));
