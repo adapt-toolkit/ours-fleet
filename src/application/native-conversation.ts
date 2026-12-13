@@ -200,8 +200,9 @@ export class NativeConversation implements RoleSessionControl {
         this.handedBack.add(base);
       }
       // Returned because the session's mode now decides by itself (auto): not a person ask any more, so no read-only
-      // terminal card follows. Whatever the mode then does is the native session's own.
-      if(ask.handedBack==='mode'&&this.handedBack.has(base))continue;
+      // terminal card follows, whether or not an answerable card was seen first (a first report may already carry it).
+      // Whatever the mode then does is the native session's own.
+      if(ask.handedBack==='mode')continue;
       const permissionId=keyOf(ask);
       // How the App can answer it now: Claude records an answer durably while its waiter reconnects (applied once it
       // runs again); a Codex request whose connection is being re-established cannot be answered until it is back.

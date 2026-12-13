@@ -312,6 +312,11 @@ it('an ordinary terminal ask the plugin holds is answerable once from the App, d
    reason:'this session switched to a mode where Claude decides by itself, such as auto mode; nothing was allowed from Ours'}}});
   expect(page.snapshot.pendingPermissionIds).toEqual(['claude-toolu_H3']);
   expect(findStatus(permissionStatusId(cid,generation,'claude-toolu_H5.terminal'))).toBeUndefined();
+  // First seen already returned by the mode (a first report coalesced with the switch, or a reconnect): no card at all.
+  snapshot.permissions.asks=[h3,{toolUseId:'toolu_H7',tool:'Write',title:'Claude wants to use Write: /w/g',at:8,handedBack:'mode'}];
+  page=await c.conversationPage({limit:1000});
+  expect(page.snapshot.pendingPermissionIds).toEqual(['claude-toolu_H3']);
+  for(const id of ['claude-toolu_H7','claude-toolu_H7.terminal'])expect(findStatus(permissionStatusId(cid,generation,id))).toBeUndefined();
   // A request whose App answer cannot be tied to what Claude applied (identical prompts in auto mode) closes as
   // unattributed: never as the App's decision.
   snapshot.permissions.asks=[{toolUseId:'toolu_H3',tool:'Write',title:'Claude wants to use Write: /w/c',at:4,answerable:true},{toolUseId:'perm-6-abc',tool:'Write',title:'Claude wants to use Write: /w/f',at:7,answerable:true}];
