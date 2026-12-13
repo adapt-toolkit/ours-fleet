@@ -234,7 +234,8 @@ export interface PermissionRequestedPayload {
    * `scope`: what a choice changes and where, from the native request itself (Claude's suggestion, Codex's amendment);
    * `input`: the choice takes a short message for the agent (Claude: "No, and tell Claude what to do differently").
    */
-  options: Array<{ optionId: string; name: string; kind: string; scope?: string; input?: true }>;
+  /** `compose`: once settled, the follow-up is the person's next ordinary message; this is the composer's hint for it. */
+  options: Array<{ optionId: string; name: string; kind: string; scope?: string; input?: true; compose?: string }>;
   /** The native prompt has choices the App does not show ("More choices are in your terminal."). */
   more?: true;
   expiresAt?: string;
@@ -454,6 +455,10 @@ export interface ConversationObservationState extends ConversationSnapshot, Obse
     text?: string; error?: string;
     /** /model, /effort: the session's reported value when the run was requested; it settles when the report differs. */
     before?: string | null;
+    /** /model, /effort: what Claude's settings files hold afterwards (read back; see ClaudeSavedDefault). */
+    saved?: { state: 'confirmed' | 'unchanged' | 'unconfirmed'; source?: 'user' | 'project' | 'local'; key?: string; already?: true };
+    /** /model: the session's model read right after this run completed (correlated readback). */
+    after?: string;
   }>;
 }
 

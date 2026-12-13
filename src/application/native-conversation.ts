@@ -29,7 +29,8 @@ export interface NativeTranscript {status:'idle'|'busy'|'waiting'|'unavailable';
    * unconfirmed: the App's decision was sent but the native client never confirmed applying it. unattributed: the
    * native client settled the request after the App's decision was sent, without saying whose answer it applied.
    */
-  outcomes:Array<{toolUseId:string;outcome:'approved'|'denied'|'ended';decidedBy?:'app'|'terminal';unconfirmed?:true;unattributed?:true}>;
+  outcomes:Array<{toolUseId:string;outcome:'approved'|'denied'|'ended';decidedBy?:'app'|'terminal';unconfirmed?:true;unattributed?:true;
+   saved?:'confirmed'|'unchanged'|'unconfirmed'|'session';where?:string}>;
   /** The session's plugin holds ordinary asks open for one App decision (those marked answerable). */
   answers?:true;
   /** The report could not be refreshed: asks are unknown now (not gone), so nothing is opened, closed or handed back. */
@@ -132,7 +133,9 @@ export function codexOptions(ask:AskChoices & {tool?:string}):PermissionRequeste
       case 'grantTurn':return {optionId:id,kind:'allow_once',name:'Allow for this turn'};
       case 'grantSession':return {optionId:id,kind:'allow_always',name:'Allow for this session'};
       // The native file menu's No stops the turn; what to do instead is the next normal message (the reply has none).
-      case 'cancel':return {optionId:id,kind:'reject_once',name:ask.tool==='Apply patch'?'Stop and tell Codex instead':'Deny and stop'};
+      case 'cancel':return ask.tool==='Apply patch'
+        ?{optionId:id,kind:'reject_once',name:'Stop and tell Codex instead',compose:'Tell Codex what to do differently…'}
+        :{optionId:id,kind:'reject_once',name:'Deny and stop'};
       default:return {optionId:id,kind:'reject_once',name:'Deny'};
     }
   });
@@ -155,6 +158,22 @@ const RUNTIME_ENDED='the Claude runtime ended this request before it was answere
 /** A settings change the session has not reported within this long is unconfirmed (never assumed applied). */
 export const NATIVE_SETTINGS_CONFIRM_MS=20_000;
 const APP_APPROVED='allowed once in Ours App';
+/** Where a chosen suggestion's destination file is, in the person's terms. */
+const SAVED_FILE:Record<string,string>={userSettings:'your user settings',projectSettings:'this project\'s shared settings',localSettings:'this project\'s local settings'};
+/**
+ * The settled card's words for an App-chosen suggestion, from the plugin's read of its destination file after the call
+ * (never from the request having been sent).
+ */
+function savedReason(outcome:{saved?:string;where?:string}):string|undefined{
+  const file=SAVED_FILE[outcome.where??''];
+  switch(outcome.saved){
+    case 'confirmed':return `allowed in Ours App; saved in ${file}`;
+    case 'unchanged':return `allowed in Ours App; the rule is not in ${file}`;
+    case 'unconfirmed':return `allowed in Ours App; couldn't confirm it was saved in ${file}`;
+    case 'session':return outcome.where==='cliArg'?'allowed in Ours App for this run':'allowed in Ours App for this session';
+    default:return undefined;
+  }
+}
 const APP_DENIED='denied in Ours App';
 /** Terminal wording per harness: the native client that owns the request. */
 const terminalText=(harness:'claude'|'codex')=>{const name=harness==='codex'?'Codex':'Claude';return {
@@ -317,7 +336,8 @@ export class NativeConversation implements RoleSessionControl {
   private answered=new Map<string,string>();
   /** Answerable observed asks whose link to the native session is degraded, by permission id. */
   private availability=new Map<string,'reconnecting'|'unreachable'>();
-  private retireObserved(permissionId:string,presented:PermissionRequestedPayload,outcome?:{outcome:'approved'|'denied'|'ended';decidedBy?:'app'|'terminal';unconfirmed?:true;unattributed?:true}){
+  private retireObserved(permissionId:string,presented:PermissionRequestedPayload,outcome?:{outcome:'approved'|'denied'|'ended';decidedBy?:'app'|'terminal';unconfirmed?:true;unattributed?:true;
+    saved?:'confirmed'|'unchanged'|'unconfirmed'|'session';where?:string}){
     // The App's exact choice (an "always" or a message included), so the settled card names what was chosen.
     const chosen=this.answered.get(permissionId);
     this.observed.delete(permissionId);this.retired.add(permissionId);this.answered.delete(permissionId);this.availability.delete(permissionId);
@@ -327,7 +347,7 @@ export class NativeConversation implements RoleSessionControl {
     const plain=(prefix:'allow'|'reject')=>presented.options.find(o=>o.kind===`${prefix}_once`)?.optionId??`${prefix}_once`;
     const allowId=chosen&&kindOf?.startsWith('allow')?chosen:plain('allow'),rejectId=chosen&&kindOf?.startsWith('reject')?chosen:plain('reject');
     const payload=outcome?.outcome==='approved'
-      ?{decision:'allowed' as const,decisionSource:'manual' as const,...(app?{optionId:allowId}:{}),reason:app?APP_APPROVED:text.approved}
+      ?{decision:'allowed' as const,decisionSource:'manual' as const,...(app?{optionId:allowId}:{}),reason:app?savedReason(outcome)??APP_APPROVED:text.approved}
       :outcome?.outcome==='denied'
         ?{decision:'denied' as const,decisionSource:'manual' as const,...(app?{optionId:rejectId}:{}),reason:app?APP_DENIED:text.denied}
         :{decision:'cancelled' as const,decisionSource:'automatic' as const,reason:outcome?.unattributed?text.unattributed:outcome?.unconfirmed?text.unconfirmed:text.ended};

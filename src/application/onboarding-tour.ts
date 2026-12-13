@@ -15,9 +15,10 @@ import { FleetError } from './errors.js';
  * Fresh accounts get `active` when first-time setup completes in this version; an account set up before this version
  * (configured, no record) is `completed` once, silently (`existing`), so no tour is forced on existing work.
  *
- * Account binding: the record names the account workspace this host is bound to (`workspace/binding.json`
- * workspaceId; `local` for a host with no account binding). A record for another workspace (the host was moved to a
- * different account) is not this account's: its completion never suppresses the new account's tour.
+ * Account binding: one record per account workspace this host has been bound to (`workspace/binding.json`
+ * workspaceId; `local` for a host with no account binding), kept side by side. Another workspace's record never
+ * suppresses this account's tour, and relinking never resets one: A completed → B → A is still completed for A.
+ * A file from before (one record) is read as that workspace's record.
  *
  * Recoverable enrollment: first-time setup writes the `active` record *before* it runs (`beginOnboardingSetup`) and
  * stamps `setupCompletedAt` after it succeeds, so a crash between setup and the stamp can never leave a fresh account
@@ -47,35 +48,53 @@ export function tourWorkspace(): string {
   return readWorkspaceBinding()?.workspaceId ?? 'local';
 }
 
-export function readOnboardingTour(): OnboardingTour | undefined {
+type TourFile = { version: 2; records: Record<string, OnboardingTour> };
+/** At most this many workspaces' records are kept (the oldest by update time go first). */
+const MAX_WORKSPACES = 50;
+const validRow = (row: OnboardingTour | undefined): row is OnboardingTour =>
+  !!row && ['active', 'completed', 'skipped'].includes(row.state) && typeof row.workspace === 'string' && row.workspace.length > 0;
+
+function readAll(): Record<string, OnboardingTour> {
   let raw: string;
   try { raw = readFileSync(path(), 'utf8'); } catch (error) {
-    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return undefined;
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return {};
     throw error;
   }
-  const row = JSON.parse(raw) as OnboardingTour;
-  if (!['active', 'completed', 'skipped'].includes(row?.state)) throw new Error('Unreadable onboarding record');
-  return row;
+  const value = JSON.parse(raw) as TourFile | OnboardingTour;
+  // The earlier one-record file: that workspace's record.
+  if (value && 'state' in value) {
+    if (!validRow(value)) throw new Error('Unreadable onboarding record');
+    return { [value.workspace]: value };
+  }
+  if (!value || value.version !== 2 || !value.records || typeof value.records !== 'object') throw new Error('Unreadable onboarding record');
+  for (const [workspace, row] of Object.entries(value.records))
+    if (!validRow(row) || row.workspace !== workspace) throw new Error('Unreadable onboarding record');
+  return value.records;
+}
+
+/** This account workspace's record (another workspace's records are kept, never returned). */
+export function readOnboardingTour(workspace = tourWorkspace()): OnboardingTour | undefined {
+  return readAll()[workspace];
 }
 
 function write(row: OnboardingTour): OnboardingTour {
+  const records = { ...readAll(), [row.workspace]: row };
+  const kept = Object.values(records).sort((a, b) => b.updatedAt.localeCompare(a.updatedAt)).slice(0, MAX_WORKSPACES);
   mkdirSync(stateRoot(), { recursive: true, mode: 0o700 });
-  atomicPrivateWrite(path(), row);
+  atomicPrivateWrite(path(), { version: 2, records: Object.fromEntries(kept.map(r => [r.workspace, r])) } satisfies TourFile);
   return row;
 }
 
 /** Before first-time setup runs: this account is fresh, whatever happens next (kept if setup fails and is retried). */
 export function beginOnboardingSetup(now = new Date()): void {
-  const row = readOnboardingTour();
-  if (row && row.workspace === tourWorkspace()) return;
+  if (readOnboardingTour()) return;
   write({ state: 'active', checkpoint: 'none', workspace: tourWorkspace(), updatedAt: now.toISOString() });
 }
 
 /** First-time setup completed in this version: the tour starts for this (fresh) account. */
 export function startOnboardingTour(now = new Date()): OnboardingTour {
-  const row = readOnboardingTour();
   const workspace = tourWorkspace();
-  const base: OnboardingTour = row && row.workspace === workspace ? row : { state: 'active', checkpoint: 'none', workspace, updatedAt: now.toISOString() };
+  const base: OnboardingTour = readOnboardingTour(workspace) ?? { state: 'active', checkpoint: 'none', workspace, updatedAt: now.toISOString() };
   return write({ ...base, setupCompletedAt: now.toISOString(), updatedAt: now.toISOString() });
 }
 
@@ -84,12 +103,12 @@ export function startOnboardingTour(now = new Date()): OnboardingTour {
  * completed once, silently. No record and not configured: nothing yet (the tour starts when setup completes).
  */
 export function onboardingTour(configured: boolean, now = new Date()): OnboardingTour | { state: 'none' } {
-  const row = readOnboardingTour();
   const workspace = tourWorkspace();
   if (!configured) return { state: 'none' };
-  if (row && row.workspace === workspace) return row;
-  // Another account's record (the host now serves a different account): this account starts its own tour.
-  if (row) return write({ state: 'active', checkpoint: 'none', workspace, reason: 'relinked', updatedAt: now.toISOString() });
+  const all = readAll();
+  if (all[workspace]) return all[workspace];
+  // Only other accounts' records (the host now serves an account new to it): this account starts its own tour.
+  if (Object.keys(all).length) return write({ state: 'active', checkpoint: 'none', workspace, reason: 'relinked', updatedAt: now.toISOString() });
   return write({ state: 'completed', checkpoint: 'none', workspace, reason: 'existing', updatedAt: now.toISOString() });
 }
 
@@ -98,8 +117,7 @@ export function onboardingTour(configured: boolean, now = new Date()): Onboardin
  * explicit replay from Settings › Help) is the only way back to `active`, keeping the chosen language.
  */
 export function updateOnboardingTour(change: { checkpoint?: unknown; language?: unknown; state?: unknown }, now = new Date()): OnboardingTour {
-  const found = readOnboardingTour();
-  const row = found && found.workspace === tourWorkspace() ? found : undefined;
+  const row = readOnboardingTour();
   if (!row) throw new FleetError('stale_state', 'The tour starts once Fleet setup is complete.');
   const { checkpoint, language, state } = change;
   if (checkpoint !== undefined && !(typeof checkpoint === 'string' && (TOUR_STEPS as readonly string[]).includes(checkpoint)))

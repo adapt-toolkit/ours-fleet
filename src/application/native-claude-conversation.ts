@@ -53,7 +53,12 @@ export const MAX_FEEDBACK=1000;
 export type NativeChoice={suggestion?:number;message?:string;stop?:true;offered?:number;scope?:'session'};
 /** How a request left: run (approved), refused by an explicit decision (denied), or ended without one; decidedBy names who decided. */
 /** unattributed: the App's decision was sent, but whose answer the native client applied is unknown (never claimed as the App's). */
-export type NativePermissionOutcome={toolUseId:string;outcome:'approved'|'denied'|'ended';decidedBy?:'app'|'terminal';unattributed?:true};
+/**
+ * `saved`/`where` (the App's chosen suggestion only): what its destination file holds once the call settled, read by the
+ * plugin. confirmed / unchanged (not there) / unconfirmed (unreadable); `session`: a session or run change, in no file.
+ */
+export type NativePermissionOutcome={toolUseId:string;outcome:'approved'|'denied'|'ended';decidedBy?:'app'|'terminal';unattributed?:true;
+ saved?:'confirmed'|'unchanged'|'unconfirmed'|'session';where?:NativeSuggestionDestination};
 /** One decision for one held request: allow or deny, or `native` (hand it back to Claude's own prompt). */
 /**
  * `suggestion`: allow and apply that one received suggestion (by its index); `message`: a deny's words for Claude;
@@ -139,7 +144,18 @@ export type ClaudePulse={transcriptPath:string;lastMessageId:string|null;status:
  /** The plugin runs App-requested slash commands through Claude's own `$.command.run` and reports each result once. */
  commandSupport?:true;commands?:ClaudeCommand[];commandResults?:ClaudeCommandResult[]};
 export type ClaudeCommand={name:string;description:string;source:string;plugin?:string};
-export type ClaudeCommandResult={id:string;state:'done'|'failed';text?:string;error?:string};
+/**
+ * `saved` (/model, /effort with a value): what Claude's settings files hold afterwards, read by the plugin before and
+ * after the run. confirmed: a file holds the value under the command's key (`already`: it did before the run);
+ * unchanged: every file read, none holds it; unconfirmed: a file could not be read. Never inferred from the request.
+ */
+export type ClaudeSavedDefault={state:'confirmed'|'unchanged'|'unconfirmed';source?:'user'|'project'|'local';key?:string;already?:true};
+/** `after` (/model): the session's model read right after this run completed (correlated readback). */
+export type ClaudeCommandResult={id:string;state:'done'|'failed';text?:string;error?:string;saved?:ClaudeSavedDefault;after?:string};
+const SAVED_SOURCES=['user','project','local'];
+const validSaved=(v:ClaudeSavedDefault|undefined)=>v===undefined||(!!v&&['confirmed','unchanged','unconfirmed'].includes(v.state)
+ &&(v.source===undefined||SAVED_SOURCES.includes(v.source))&&(v.key===undefined||(typeof v.key==='string'&&v.key.length>0&&v.key.length<=64))
+ &&(v.already===undefined||v.already===true)&&(v.state==='confirmed'?v.source!==undefined&&v.key!==undefined:v.source===undefined&&v.key===undefined&&v.already===undefined));
 const COMMAND_NAME=/^[A-Za-z0-9][A-Za-z0-9:_.-]{0,99}$/;
 const RUN_ID=/^[A-Za-z0-9_-]{8,200}$/;
 /** The plugin's settings and command report, or nothing when it is malformed. */
@@ -151,7 +167,7 @@ export function validCommandReport(state:Pick<ClaudePulse,'settings'|'commandSup
   &&(state.commands===undefined||(Array.isArray(state.commands)&&state.commands.length<=300&&state.commands.every(c=>c&&typeof c.name==='string'&&COMMAND_NAME.test(c.name)
    &&typeof c.description==='string'&&c.description.length<=300&&typeof c.source==='string'&&c.source.length<=32&&text(c.plugin,100))))
   &&(state.commandResults===undefined||(Array.isArray(state.commandResults)&&state.commandResults.length<=50&&state.commandResults.every(r=>r&&typeof r.id==='string'&&RUN_ID.test(r.id)
-   &&(r.state==='done'||r.state==='failed')&&(r.text===undefined||(typeof r.text==='string'&&r.text.length<=8000))&&text(r.error,300))));
+   &&(r.state==='done'||r.state==='failed')&&(r.text===undefined||(typeof r.text==='string'&&r.text.length<=8000))&&text(r.error,300)&&validSaved(r.saved)&&text(r.after,200)&&(r.after===undefined||r.state==='done'))));
 }
 /**
  * Built-in commands the App may run in a Claude session: ones that act on the session or answer in text. Every other
@@ -178,7 +194,7 @@ type RunRequest={runId:string;command:string;args?:string;at:number;handedAt?:nu
 export const RUN_HANDOFF_MS=60_000;
 /** Runs, with their outcome, are kept this long for the App and then dropped. */
 const RUN_KEEP_MS=3_600_000;
-export type NativeCommandRun={runId:string;command:string;args?:string;state:'waiting'|'running'|'done'|'failed'|'expired';text?:string;error?:string;at:number;before?:string|null};
+export type NativeCommandRun={runId:string;command:string;args?:string;state:'waiting'|'running'|'done'|'failed'|'expired';text?:string;error?:string;at:number;before?:string|null;saved?:ClaudeSavedDefault;after?:string};
 /** The plugin's finish report, or nothing when it is malformed. */
 export function validFinishReport(state:Pick<ClaudePulse,'finishSupport'|'finishFailure'|'client'>):boolean{
  return (state.finishSupport===undefined||state.finishSupport===true)
@@ -225,7 +241,9 @@ export function validPermissionReport(state:Pick<ClaudePulse,'observesPermission
    &&(a.more===undefined||a.more===true)
    &&(a.feedback===undefined||a.feedback===true)&&(a.stop===undefined||a.stop===true))
   &&state.permissionOutcomes.every(o=>o&&TOOL_USE_ID.test(o.toolUseId)&&(o.outcome==='approved'||o.outcome==='denied'||o.outcome==='ended')
-   &&(o.decidedBy===undefined||o.decidedBy==='app'||o.decidedBy==='terminal')&&(o.unattributed===undefined||o.unattributed===true));
+   &&(o.decidedBy===undefined||o.decidedBy==='app'||o.decidedBy==='terminal')&&(o.unattributed===undefined||o.unattributed===true)
+   &&(o.saved===undefined||(o.outcome==='approved'&&['confirmed','unchanged','unconfirmed','session'].includes(o.saved)&&ALWAYS_DESTINATIONS.includes(o.where as string)))
+   &&(o.where===undefined||o.saved!==undefined));
 }
 const MAX_FEED_REPLY_REPORT=100;
 const activityTime=(value:unknown):value is string=>typeof value==='string'&&value.length===24
@@ -388,7 +406,7 @@ export class NativeClaudeConversation implements NativeConversationTransport{
   return this.runRequests().map(row=>{
    const result=results.get(row.runId);
    const base={runId:row.runId,command:row.command,...(row.args?{args:row.args}:{}),at:row.at,...(row.before!==undefined?{before:row.before}:{})};
-   if(result)return {...base,state:result.state,...(result.text?{text:result.text}:{}),...(result.error?{error:result.error}:{})};
+   if(result)return {...base,state:result.state,...(result.text?{text:result.text}:{}),...(result.error?{error:result.error}:{}),...(result.saved?{saved:result.saved}:{}),...(result.after?{after:result.after}:{})};
    return {...base,state:row.expiredAt?'expired' as const:row.handedAt?'running' as const:'waiting' as const};
   });
  }

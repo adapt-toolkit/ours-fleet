@@ -3,7 +3,7 @@ import {mkdtempSync,rmSync} from 'node:fs';
 import {join} from 'node:path';
 import {tmpdir} from 'node:os';
 import {NativeConversation,claudeOptions,codexOptions,nativeChoice} from '../src/application/native-conversation.js';
-import {claimClaudeDecision,claudeDecisionLine,readClaudeDecision} from '../src/application/native-claude-conversation.js';
+import {claimClaudeDecision,claudeDecisionLine,readClaudeDecision,validPermissionReport} from '../src/application/native-claude-conversation.js';
 import {codexApprovalResponse,codexChoices,codexOffered} from '../src/native-codex-approvals.js';
 
 // Native permission choices: each choice the native request itself offers, labelled for its own effect and scope, and
@@ -123,4 +123,14 @@ it('the App answers with a received suggestion or a note, only where this exact 
   await c.respondPermissionV2({commandId:'d',permissionId:'claude-toolu_P',optionId:'reject_once',sessionGeneration:generation});
   expect(decided).toEqual([['toolu_S','allow',{suggestion:0}],['toolu_P','deny',{}]]);
  }finally{c.close();}
+});
+
+it('a saved-rule readback is accepted only on an approved outcome with the destination it was read from',()=>{
+ const report=(o:object)=>validPermissionReport({observesPermissions:true,permissions:[],permissionOutcomes:[{toolUseId:'perm-1',outcome:'approved',decidedBy:'app',...o}]} as any);
+ expect(report({saved:'confirmed',where:'localSettings'})).toBe(true);
+ expect(report({saved:'session',where:'session'})).toBe(true);
+ expect(report({saved:'confirmed'})).toBe(false);
+ expect(report({where:'localSettings'})).toBe(false);
+ expect(report({saved:'stored',where:'localSettings'})).toBe(false);
+ expect(validPermissionReport({observesPermissions:true,permissions:[],permissionOutcomes:[{toolUseId:'perm-1',outcome:'denied',saved:'confirmed',where:'localSettings'}]} as any)).toBe(false);
 });

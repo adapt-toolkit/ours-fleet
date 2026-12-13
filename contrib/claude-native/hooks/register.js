@@ -208,9 +208,87 @@ function runCommand($, run) {
     if (commandResults.length > 20) commandResults.splice(0, commandResults.length - 20);
     void refreshCommands($).finally(() => pulse($));
   };
-  $.command.run({ command: run.command, ...(typeof run.args === 'string' && run.args ? { args: run.args } : {}) })
-    .then(result => done({ state: 'done', ...(typeof result?.text === 'string' && result.text ? { text: result.text.slice(0, 8000) } : {}) }),
-      error => done({ state: 'failed', error: String(error?.message ?? error ?? 'failed').slice(0, 300) }));
+  const args = typeof run.args === 'string' ? run.args.trim() : '';
+  // A command that also saves a default (/model, /effort) is read back from Claude's settings files afterwards.
+  // /effort saves a default only for a level (max is this session only; auto and status save nothing documented).
+  const saves = DEFAULT_KEYS[run.command] && args && (run.command !== 'effort' || /^(low|medium|high|xhigh)$/i.test(args))
+    ? run.command : undefined;
+  void (async () => {
+    const before = saves ? await readSources($) : undefined;
+    let result;
+    try {
+      const out = await $.command.run({ command: run.command, ...(args ? { args } : {}) });
+      result = { state: 'done', ...(typeof out?.text === 'string' && out.text ? { text: out.text.slice(0, 8000) } : {}) };
+    } catch (error) {
+      done({ state: 'failed', error: String(error?.message ?? error ?? 'failed').slice(0, 300) });
+      return;
+    }
+    // The session's model read right after this run completed: the readback correlated with this command, not whatever
+    // a later report says (the terminal may change it meanwhile). Effort has no such reader (it is seen per turn).
+    if (run.command === 'model') {
+      try { const model = await $.session.model(); if (typeof model === 'string' && model) result.after = model.slice(0, 200); } catch { /* unknown */ }
+    }
+    if (saves) result.saved = await savedDefault($, saves, args, before);
+    done(result);
+  })();
+}
+
+// Where a command's saved default is kept: the settings files Claude writes (`$.settings.read({ source })`), read before
+// and after the run. The key is matched, not assumed: `model` for /model, any key naming effort for /effort.
+const DEFAULT_KEYS = { model: key => key === 'model', effort: key => /effort/i.test(key) };
+const WRITABLE_SOURCES = ['user', 'project', 'local'];
+async function readSources($) {
+  const out = {};
+  for (const source of WRITABLE_SOURCES) {
+    try { out[source] = await $.settings.read({ source }); } catch { out[source] = undefined; }
+  }
+  return out;
+}
+const mentions = (value, wanted) => JSON.stringify(value ?? null).toLowerCase().includes(wanted.toLowerCase());
+/**
+ * confirmed: a settings file holds the requested value under the command's key (changed by the run, or already so);
+ * unchanged: every file was read and none holds it; unconfirmed: a file could not be read before or after.
+ */
+async function savedDefault($, command, wanted, before) {
+  const match = DEFAULT_KEYS[command];
+  for (let attempt = 0; attempt < 2; attempt++) {
+    if (attempt) { try { await $.clock.sleep(1000); } catch { /* read again at once */ } }
+    const after = await readSources($);
+    let unreadable = false, changed, held;
+    for (const source of WRITABLE_SOURCES) {
+      const now = after[source], was = before?.[source];
+      if (!now || typeof now !== 'object' || !was || typeof was !== 'object') { unreadable = true; continue; }
+      for (const key of Object.keys(now).filter(match)) {
+        if (!mentions(now[key], wanted)) continue;
+        const row = { source, key: key.slice(0, 64) };
+        if (JSON.stringify(now[key]) !== JSON.stringify(was[key])) changed ??= row; else held ??= row;
+      }
+    }
+    if (changed) return { state: 'confirmed', ...changed };
+    if (held) return { state: 'confirmed', already: true, ...held };
+    if (unreadable) return { state: 'unconfirmed' };
+  }
+  return { state: 'unchanged' };
+}
+
+// A chosen suggestion with a settings-file destination is read back from that file once its call settled: the rule,
+// folder or mode it named is (confirmed) or is not (unchanged) there; unreadable is unconfirmed. A session or run
+// destination is written to no file (`session`).
+const SOURCE_OF = { userSettings: 'user', projectSettings: 'project', localSettings: 'local' };
+const fullRule = r => (typeof r.ruleContent === 'string' && r.ruleContent ? `${r.toolName}(${r.ruleContent})` : r.toolName);
+async function savedSuggestion($, entry) {
+  const source = SOURCE_OF[entry?.destination];
+  if (!source) return { saved: 'session' };
+  let permissions;
+  try { permissions = (await $.settings.read({ source }))?.permissions ?? {}; } catch { return { saved: 'unconfirmed' }; }
+  const has = (list, value) => Array.isArray(list) && list.includes(value);
+  const rules = Array.isArray(entry.rules) ? entry.rules.map(fullRule) : [], dirs = Array.isArray(entry.directories) ? entry.directories : [];
+  const ok = entry.type === 'addRules' || entry.type === 'replaceRules' ? rules.every(r => has(permissions[entry.behavior], r))
+    : entry.type === 'removeRules' ? rules.every(r => !has(permissions[entry.behavior], r))
+      : entry.type === 'addDirectories' ? dirs.every(d => has(permissions.additionalDirectories, d))
+        : entry.type === 'removeDirectories' ? dirs.every(d => !has(permissions.additionalDirectories, d))
+          : entry.type === 'setMode' ? permissions.defaultMode === entry.mode : false;
+  return { saved: ok ? 'confirmed' : 'unchanged' };
 }
 
 async function pulse($) {
@@ -354,6 +432,14 @@ function retire($, item, outcome, by, extra) {
   item.done = true;
   open.delete(item.id);
   for (const wake of [...item.wakers]) wake();
+  // The App's chosen suggestion ran: its outcome is reported with what its destination file now holds (the request
+  // stays shown as answered meanwhile; one bounded settings read).
+  if (outcome === 'approved' && item.chosen) {
+    void savedSuggestion($, item.chosen)
+      .catch(() => ({ saved: 'unconfirmed' }))
+      .then(saved => settleAsk($, item.id, outcome, by, { ...extra, ...saved, where: item.chosen.destination }));
+    return;
+  }
   settleAsk($, item.id, outcome, by, extra);
 }
 // Unbound prompts (several identical calls pending, auto mode) cannot be tied to the call that settles. When the last
@@ -512,6 +598,7 @@ async function mirror($, e, next) {
       // An unbound request is settled with its group (see settleUnbound), never as this decision's outcome.
       // A chosen suggestion applies exactly that one frozen entry of this request; anything else is this call only.
       const chosen = Number.isInteger(outcome.suggestion) && item.always ? item.always[outcome.suggestion] : undefined;
+      if (chosen && outcome.decision === 'allow') item.chosen = chosen;
       return outcome.decision === 'allow'
         ? { decision: { behavior: 'allow', ...(chosen ? { updatedPermissions: [chosen] } : {}) } }
         : { decision: { behavior: 'deny', ...(outcome.stop === true ? { interrupt: true } : {}), message: typeof outcome.message === 'string' && outcome.message.trim()

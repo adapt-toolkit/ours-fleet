@@ -86,6 +86,20 @@ it('a run the plugin never takes expires instead of running late', async () => {
   expect((await bridge().read()).commandRuns).toMatchObject([{ runId: 'run-compact-4', state: 'expired' }]);
 });
 
+it('a /model run carries the plugin\'s readback: the model right after it and what the settings file holds', async () => {
+  report();
+  await bridge().runCommand('run-model-7', 'model', 'sonnet');
+  await bridge().pulse(state() as any);
+  await bridge().pulse(state({ commandResults: [{ id: 'run-model-7', state: 'done', after: 'claude-sonnet-5-5',
+    saved: { state: 'confirmed', source: 'user', key: 'model' } }] }) as any);
+  expect((await bridge().read()).commandRuns).toMatchObject([{ runId: 'run-model-7', state: 'done', after: 'claude-sonnet-5-5',
+    saved: { state: 'confirmed', source: 'user', key: 'model' } }]);
+  // A readback that claims more than it read is not a report at all.
+  expect(validCommandReport({ commandResults: [{ id: 'run-1-xxxx', state: 'done', saved: { state: 'confirmed' } }] } as any)).toBe(false);
+  expect(validCommandReport({ commandResults: [{ id: 'run-1-xxxx', state: 'done', saved: { state: 'unchanged', source: 'user', key: 'model' } }] } as any)).toBe(false);
+  expect(validCommandReport({ commandResults: [{ id: 'run-1-xxxx', state: 'failed', after: 'x' }] } as any)).toBe(false);
+});
+
 it('validates the plugin report', () => {
   expect(validCommandReport({})).toBe(true);
   expect(validCommandReport(state() as any)).toBe(true);

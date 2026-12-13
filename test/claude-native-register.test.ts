@@ -680,3 +680,36 @@ it('Deny with a note sends the note to Claude; Deny and stop interrupts; an unof
   await stray.run('toolu_1');
   await stray.call('toolu_1');
 });
+
+// Saved-effect readback: what the chosen suggestion's destination file holds after the call, never the request alone.
+it('an App-chosen durable suggestion settles with what its settings file holds afterwards', async () => {
+  const rules = { type: 'addRules', rules: [{ toolName: 'Write', ruleContent: '/w/**' }], behavior: 'allow', destination: 'localSettings' };
+  for (const [file, saved] of [[{ permissions: { allow: ['Write(/w/**)'] } }, 'confirmed'], [{ permissions: { allow: [] } }, 'unchanged']] as const) {
+    const m = mirroring(id => ({ toolUseId: id, decision: 'allow', by: 'app', suggestion: 0 }));
+    const reads: string[] = [];
+    m.$.settings.read = async ({ source }: { source?: string } = {}) => { reads.push(String(source)); return source === 'local' ? file : {}; };
+    await m.check('toolu_1', A);
+    expect(await m.prompt(A, { permission_suggestions: [rules] })).toEqual({ decision: { behavior: 'allow', updatedPermissions: [rules] } });
+    const id = m.mirrored()[0].toolUseId;
+    await m.run('toolu_1');
+    await m.call('toolu_1');
+    await tick(); await tick();
+    expect(reads).toContain('local');
+    expect(m.outcomes()).toEqual([{ toolUseId: id, outcome: 'approved', decidedBy: 'app', saved, where: 'localSettings' }]);
+  }
+});
+
+it('a session suggestion is reported as kept for the session only, with no settings read', async () => {
+  const folder = { type: 'addDirectories', directories: ['/w/lib'], destination: 'session' };
+  const m = mirroring(id => ({ toolUseId: id, decision: 'allow', by: 'app', suggestion: 0 }));
+  let reads = 0;
+  m.$.settings.read = async (args: { source?: string } = {}) => { if (args.source) reads++; return {}; };
+  await m.check('toolu_1', A);
+  await m.prompt(A, { permission_suggestions: [folder] });
+  const id = m.mirrored()[0].toolUseId;
+  await m.run('toolu_1');
+  await m.call('toolu_1');
+  await tick(); await tick();
+  expect(m.outcomes()).toEqual([{ toolUseId: id, outcome: 'approved', decidedBy: 'app', saved: 'session', where: 'session' }]);
+  expect(reads).toBe(0);
+});

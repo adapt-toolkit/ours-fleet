@@ -57,4 +57,22 @@ it('a record for another account\'s workspace never suppresses the new account\'
   bind('b'.repeat(43));
   expect(onboardingTour(true)).toMatchObject({ state: 'active', reason: 'relinked', workspace: 'b'.repeat(43) });
   expect(updateOnboardingTour({ checkpoint: 'language' }).workspace).toBe('b'.repeat(43));
+  // Back to the first account: its tour is still completed (relinking never resets a terminal state), and B's progress
+  // is kept for B.
+  bind('a'.repeat(43));
+  expect(onboardingTour(true)).toMatchObject({ state: 'completed', workspace: 'a'.repeat(43) });
+  bind('b'.repeat(43));
+  expect(onboardingTour(true)).toMatchObject({ state: 'active', checkpoint: 'language', workspace: 'b'.repeat(43) });
+});
+
+it('a one-record file from before is read as its workspace\'s record and kept when another account is added', () => {
+  bind('a'.repeat(43));
+  mkdirSync(join(root, '.ours-fleet'), { recursive: true });
+  writeFileSync(join(root, '.ours-fleet', 'onboarding-tour.json'), JSON.stringify({
+    state: 'skipped', checkpoint: 'assistant', workspace: 'a'.repeat(43), updatedAt: '2026-12-13T10:00:00.000Z' }));
+  expect(onboardingTour(true)).toMatchObject({ state: 'skipped', checkpoint: 'assistant' });
+  bind('b'.repeat(43));
+  expect(onboardingTour(true)).toMatchObject({ state: 'active', reason: 'relinked' });
+  bind('a'.repeat(43));
+  expect(onboardingTour(true)).toMatchObject({ state: 'skipped', checkpoint: 'assistant' });
 });
