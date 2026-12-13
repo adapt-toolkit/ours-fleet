@@ -68,7 +68,7 @@ function readJson<T>(path: string): T | undefined {
  * empty reply only acknowledges it). `at` is when this worker recorded them.
  */
 /** `profile`: the active named permissions profile (`activePermissionProfile.id`), which stands in for the sandbox. */
-export type CodexThreadSettings = { model?: string; effort?: string; approvalPolicy?: string; sandbox?: string; profile?: string; at: number };
+export type CodexThreadSettings = { model?: string; effort?: string; approvalPolicy?: string; sandbox?: string; profile?: string; cwd?: string; at: number };
 const settingText = (value: unknown, max = 200): string | undefined => {
   // A policy is a name, or one tagged variant (its tag is the name).
   const name = typeof value === 'string' ? value
@@ -82,7 +82,9 @@ export function codexSettingsFrom(value: Record<string, unknown> | undefined, ef
   const effort = settingText(value[effortKey], 32), approvalPolicy = settingText(value.approvalPolicy, 64), sandbox = settingText(value[sandboxKey], 64);
   const active = value.activePermissionProfile as { id?: unknown } | null | undefined;
   const profile = active && typeof active.id === 'string' && active.id && active.id.length <= 200 ? active.id : undefined;
-  return { ...(model ? { model } : {}), ...(effort ? { effort } : {}), ...(approvalPolicy ? { approvalPolicy } : {}), ...(sandbox ? { sandbox } : {}), ...(profile ? { profile } : {}) };
+  // The thread's working folder: the permission profiles it may use are listed for it.
+  const cwd = typeof value.cwd === 'string' && value.cwd && value.cwd.length <= 4096 ? value.cwd : undefined;
+  return { ...(model ? { model } : {}), ...(effort ? { effort } : {}), ...(approvalPolicy ? { approvalPolicy } : {}), ...(sandbox ? { sandbox } : {}), ...(profile ? { profile } : {}), ...(cwd ? { cwd } : {}) };
 }
 export function readCodexSettings(directory: string): CodexThreadSettings | undefined {
   const row = readJson<CodexThreadSettings>(join(directory, 'settings.json'));

@@ -14,6 +14,11 @@ const MODELS_MS=300_000;
  */
 export const CODEX_APPROVAL_POLICIES=['untrusted','on-request','never'] as const;
 export const CODEX_SANDBOX_MODES=['readOnly','workspaceWrite','dangerFullAccess'] as const;
+/** Each offered sandbox mode with its fields explicit, as the protocol's generated types require. */
+const CODEX_SANDBOX_POLICY:Record<typeof CODEX_SANDBOX_MODES[number],object>={
+ readOnly:{type:'readOnly',networkAccess:false},
+ workspaceWrite:{type:'workspaceWrite',writableRoots:[],networkAccess:false,excludeTmpdirEnvVar:false,excludeSlashTmp:false},
+ dangerFullAccess:{type:'dangerFullAccess'}};
 
 type Item={id:string;type:string;text?:string;clientId?:string;phase?:string;content?:Array<{type:string;text?:string}>;moderation?:unknown;display?:{mode?:string}};
 /**
@@ -24,19 +29,20 @@ export class NativeCodexConversation implements NativeConversationTransport {
  /** approvals: the directory where Fleet's worker holds this thread's approval requests for one App decision. */
  constructor(private socket:string,private threadId:string,private cid:string,private name:string,private guard:()=>void,private approvals?:string){}
  private models?:{at:number;data:CodexModel[]};
- private profiles?:{at:number;data:Array<{id:string;description?:string}>};
+ private profiles?:{at:number;cwd?:string;data:Array<{id:string;description?:string}>};
  /** The permission profiles this thread may switch to (`permissionProfile/list`, allowed ones only); empty when unavailable. */
  private async allowedProfiles(request:(method:string,params:object)=>Promise<unknown>){
-  if(this.profiles&&Date.now()-this.profiles.at<MODELS_MS)return this.profiles.data;
+  const cwd=this.approvals?readCodexSettings(this.approvals)?.cwd:undefined;
+  if(this.profiles&&this.profiles.cwd===cwd&&Date.now()-this.profiles.at<MODELS_MS)return this.profiles.data;
   const data:Array<{id:string;description?:string}>=[];
   try{
    let cursor:string|null=null;
-   do{const page=await request('permissionProfile/list',{cursor,limit:100}) as {data?:Array<{id?:unknown;description?:unknown;allowed?:unknown}>;nextCursor?:string|null};
+   do{const page=await request('permissionProfile/list',{cursor,limit:100,...(cwd?{cwd}:{})}) as {data?:Array<{id?:unknown;description?:unknown;allowed?:unknown}>;nextCursor?:string|null};
     for(const p of page.data??[])if(p?.allowed===true&&typeof p.id==='string'&&p.id&&p.id.length<=200)
      data.push({id:p.id,...(typeof p.description==='string'&&p.description?{description:p.description.slice(0,300)}:{})});
     cursor=page.nextCursor??null;}while(cursor&&data.length<100);
   }catch{/* an older Codex without it: the profile stays read-only */}
-  this.profiles={at:Date.now(),data};
+  this.profiles={at:Date.now(),...(cwd?{cwd}:{}),data};
   return data;
  }
  /** The running Codex's model catalogue (`model/list`, visible models), re-read every few minutes; empty when unavailable. */
@@ -94,10 +100,10 @@ export class NativeCodexConversation implements NativeConversationTransport {
    if(change.profile!==undefined&&!(await this.allowedProfiles(request)).some(p=>p.id===change.profile))
     throw new FleetError('invalid_request','Codex didn\'t allow this profile.');
    this.guard();
-   // A sandbox mode is sent as its bare variant: Codex fills the rest with its defaults (workspaceWrite: no extra
-   // writable roots, no network), which the App states before the change.
+   // A sandbox mode is sent with its fields explicit (the protocol's own defaults: no extra writable roots, no network).
+   // Only a change of the sandbox itself sends it: a model, effort, approval or profile change never touches it.
    await request('thread/settings/update',{threadId:this.threadId,...(change.model!==undefined?{model:change.model}:{}),...(change.effort!==undefined?{effort:change.effort}:{}),
-    ...(change.approvals!==undefined?{approvalPolicy:change.approvals}:{}),...(change.sandbox!==undefined?{sandboxPolicy:{type:change.sandbox}}:{}),
+    ...(change.approvals!==undefined?{approvalPolicy:change.approvals}:{}),...(change.sandbox!==undefined?{sandboxPolicy:CODEX_SANDBOX_POLICY[change.sandbox as typeof CODEX_SANDBOX_MODES[number]]}:{}),
     ...(change.profile!==undefined?{permissions:change.profile}:{})})
     .catch(error=>{throw change.profile!==undefined?new FleetError('invalid_request','Codex didn\'t allow this profile.'):error;});
   });

@@ -114,7 +114,7 @@ it('Codex approval policy and sandbox: the protocol\'s own variants, one change 
 });
 
 it('a named permissions profile stands in for the sandbox; its options are the allowed profiles', () => {
-  expect(codexSettingsFrom({ model: 'm', sandboxPolicy: { type: 'workspaceWrite' }, activePermissionProfile: { id: 'team-safe', extends: null } }, 'effort'))
-    .toEqual({ model: 'm', sandbox: 'workspaceWrite', profile: 'team-safe' });
+  expect(codexSettingsFrom({ model: 'm', sandboxPolicy: { type: 'workspaceWrite' }, activePermissionProfile: { id: 'team-safe', extends: null }, cwd: '/work/app' }, 'effort'))
+    .toEqual({ model: 'm', sandbox: 'workspaceWrite', profile: 'team-safe', cwd: '/work/app' });
   expect(codexSettingsFrom({ model: 'm', activePermissionProfile: null }, 'effort')).toEqual({ model: 'm' });
 });
