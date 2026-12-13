@@ -43,6 +43,29 @@ export function readClaudeDecision(directory:string,toolUseId:string):NativePerm
   return row.toolUseId===toolUseId&&['allow','deny','native'].includes(row.decision)?row:undefined;
  }catch{return undefined;}
 }
+/**
+ * The decisions in a session's bridge directory not reported yet, each once: a decision file counts only when it is
+ * the valid first-wins winner read back through its exact request's own path (a file under another name, a half
+ * written or invalid one is never reported). `reported` keeps the names already reported across calls.
+ */
+export function unreportedClaudeDecisions(directory:string,reported:Set<string>):NativePermissionDecision[]{
+ const found:NativePermissionDecision[]=[];
+ let names:string[];try{names=readdirSync(directory);}catch{return found;}
+ for(const name of names){
+  if(!/^decision-[a-f0-9]{64}\.json$/.test(name)||reported.has(name))continue;
+  try{
+   const toolUseId=(JSON.parse(readFileSync(join(directory,name),'utf8')) as {toolUseId?:unknown}).toolUseId;
+   const decided=typeof toolUseId==='string'?readClaudeDecision(directory,toolUseId):undefined;
+   if(!decided||basename(claudeDecisionPath(directory,decided.toolUseId))!==name)continue;
+   reported.add(name);found.push(decided);
+  }catch{/* not readable now: a later scan retries */}
+ }
+ return found;
+}
+/** The line the session's claude-watch child prints for one decision; the plugin applies it to that exact held request. */
+export function claudeDecisionLine(row:NativePermissionDecision):string{
+ return 'decided '+JSON.stringify({toolUseId:row.toolUseId,decision:row.decision,by:row.by});
+}
 export type ClaudePulse={transcriptPath:string;lastMessageId:string|null;status:'idle'|'busy'|'waiting';correlations:Record<string,string>;finished:NonNullable<NativeTranscript['finished']>;ready:boolean;at:number;
  /** The plugin reports the tool approvals Claude puts to the person (exact tool_use_id), read-only for the App. */
  feedReplySupport?:true;feedReplyMessages?:Array<{id:string;clientId:string}>;

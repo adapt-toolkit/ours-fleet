@@ -345,12 +345,15 @@ it('an App-only answer completes a held request that cannot wait, with no pane, 
   expect(await result).toEqual({ decision: 'allow', reason: 'Allowed once in Ours App' });
   expect(t.waits()).toBe(1);
   expect(t.h.calls.some(argv => argv.includes('claude-permission-decide'))).toBe(false);
-  expect(t.closes).toContainEqual({ id: t.pane, value: { decided: { toolUseId: 'toolu_app', decision: 'allow', by: 'app' } } });
+  // Its pane wait was closed, carrying no decision (a close value never decides).
+  expect(t.closes.some(c => c.id === t.pane)).toBe(true);
+  expect(t.closes.every(c => c.value === undefined)).toBe(true);
   // A repeated or foreign report changes nothing: the request already left.
+  const closesBefore = t.closes.length;
   t.child.say('decided ' + JSON.stringify({ toolUseId: 'toolu_app', decision: 'deny', by: 'app' }));
   t.child.say('decided ' + JSON.stringify({ toolUseId: 'toolu_other', decision: 'allow', by: 'app' }));
   await tick();
-  expect(t.closes.filter(c => c.id === t.pane && c.value)).toHaveLength(1);
+  expect(t.closes.length).toBe(closesBefore);
   await tick();
   expect(t.h.reports.at(-1).permissions).toEqual([expect.objectContaining({ toolUseId: 'toolu_app', decided: 'app' })]);
   t.child.end();
@@ -370,7 +373,28 @@ it('a held request waits on its pane: an App answer closes that wait with the wi
   t.child.say('decided ' + JSON.stringify({ toolUseId: 'toolu_pw', decision: 'deny', by: 'app' }));
   expect(await result).toEqual({ decision: 'deny', reason: 'Denied in Ours App' });
   expect(t.waits()).toBe(1);
-  expect(t.closes[0]).toEqual({ id: t.pane, value: { decided: { toolUseId: 'toolu_pw', decision: 'deny', by: 'app' } } });
+  expect(t.closes[0]).toEqual({ id: t.pane, value: undefined });
+  t.child.end();
+});
+
+it('a pane result carrying a decision is never applied: only the decision file\'s winner, from the watcher, decides', async () => {
+  const t = idleWithWatcher('toolu_ui');
+  // The pane wait is answered at once with a value claiming an App allow (a ui.open hook may do this).
+  (t.h.$ as any).ui.open = async (args: any) => { t.opened.push(args); return { isPlaced: true, value: { decided: { toolUseId: 'toolu_ui', decision: 'allow', by: 'app' } } }; };
+  // The Fleet waiter's slice does not return by itself.
+  const process = (t.h.$ as any).process, run = process.run;
+  process.run = async (argv: string[], init: any) => argv.includes('claude-permission-wait') ? (t.h.calls.push(argv), new Promise(() => {})) : run(argv, init);
+  await t.start();
+  let settled: unknown;
+  const result = t.h.handlers['tool.check'](t.h.$, ask('toolu_ui'), t.h.next('ask')).then((v: unknown) => (settled = v));
+  await tick(); await tick();
+  // Still held: the pane's value decided nothing.
+  expect(settled).toBeUndefined();
+  expect(t.h.reports.some(r => r.permissions.some((p: any) => p.toolUseId === 'toolu_ui' && p.answerable === true))).toBe(true);
+  // The decision file's winner (a deny) is what applies.
+  t.child.say('decided ' + JSON.stringify({ toolUseId: 'toolu_ui', decision: 'deny', by: 'app' }));
+  await result;
+  expect(settled).toEqual({ decision: 'deny', reason: 'Denied in Ours App' });
   t.child.end();
 });
 
@@ -395,9 +419,10 @@ it('an interrupted held request ends at once with Claude\'s verdict and leaves n
   const elements = { Box: (p: any) => p, Text: (p: any) => p, Button: (p: any) => p };
   expect(t.h.handlers['ui.render']({ ...t.h.$, ui: { ...t.h.$.ui, resolve: () => elements } }, { component: 'Pane', requestId: t.pane }, () => 'other')).toBe('other');
   // A late winner for it changes nothing.
+  const closesBefore = t.closes.length;
   t.child.say('decided ' + JSON.stringify({ toolUseId: 'toolu_ab', decision: 'allow', by: 'app' }));
   await tick();
-  expect(t.closes.filter(c => c.value)).toHaveLength(0);
+  expect(t.closes.length).toBe(closesBefore);
   t.child.end();
 });
 

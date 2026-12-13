@@ -127,11 +127,11 @@ async function watch($) {
       buffer = buffer.slice(end + 1);
       if (line === 'joined' || line === 'input') void pulse($);
       // The first-wins decision file's winner for one request (an App-only answer included): applied to that exact
-      // held request, and its pane wait is closed with it as the value. Rows for requests not held are ignored.
+      // held request, whose pane wait is then closed. Rows for requests not held are ignored.
       else if (line.startsWith('decided ')) {
         let row; try { row = JSON.parse(line.slice('decided '.length)); } catch { row = undefined; }
         const item = row && held.get(row.toolUseId);
-        if (item && !item.winner) { item.won(row); void $.ui.close({ id: item.pane, value: { decided: row } }).catch(() => {}); }
+        if (item && !item.winner) { item.won(row); void $.ui.close({ id: item.pane }).catch(() => {}); }
       }
     }
   }
@@ -223,8 +223,9 @@ async function hold($, e, id, verdict, next) {
     // A parked hold retries now; a running Fleet waiter returns by itself once the decision file has a winner.
     item.wakePark?.();
   };
-  // The one durable winner, as Fleet's first-wins decision file holds it for this exact request (reported by the
-  // session's claude-watch child, or carried by the pane's close). Only such a row decides; nothing else does.
+  // The one durable winner, as Fleet's first-wins decision file holds it for this exact request, reported by the
+  // session's claude-watch child. Only such a row decides (or the Fleet waiter's own row); a pane's close value never
+  // does: a ui.open hook may answer or rewrite it, so it is not proof of the decision file.
   item.won = row => {
     if (item.winner || row?.toolUseId !== id || !['allow', 'deny', 'native'].includes(row.decision)) return;
     item.winner = row;
@@ -238,13 +239,13 @@ async function hold($, e, id, verdict, next) {
   next.signal?.addEventListener?.('abort', aborted, { once: true });
   // The hold waits on its own pane's close (`wait`): the official contract stops the hook's clock for it as for
   // $.ui.ask, and the 20-minute $-call limit on tool.check does not count meanwhile; an aborted turn or an unload closes
-  // it. An App-only decision closes it with the winner as its value (see watch), so it is applied with no terminal
-  // action and no other activity. Where no surface places panes it answers at once (isPlaced false) and the Fleet
-  // waiter loop below is the only wait (then the hook's limits apply as they stand).
+  // it. An App-only decision reaches the hold through the session's claude-watch child (see watch), which applies the
+  // decision file's winner and then closes the pane, so it completes with no terminal action and no other activity. Where no surface places panes it answers at once (isPlaced false) and the Fleet
+  // waiter loop below is the only wait (then the hook's limits apply as they stand). The pane wait only keeps the
+  // hold's lifetime; whatever value its close carries is ignored.
   const paneWait = Promise.resolve()
     .then(() => $.ui.open({ id: pane, title: 'Ours approval', focus: true, closeOnEscape: true, wait: true }))
-    .then(result => result, () => ({ isPlaced: false }))
-    .then(result => { item.won(result?.value?.decided); return result; });
+    .then(result => result, () => ({ isPlaced: false }));
   let placed = false;
   try { placed = !!(await $.ui.panes())?.find?.(row => row.id === pane)?.isPlaced; } catch { placed = false; }
   void pulse($);

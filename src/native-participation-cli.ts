@@ -1,5 +1,5 @@
 import { canonicalAddress } from './ours-address.js';
-import {ClaudeBridgeDeadlineError,NativeClaudeConversation,claimClaudeDecision,claudeFeedReplyPath,readClaudeDecision,validFeedReplyReport,validPermissionReport,type ClaudePulse} from './application/native-claude-conversation.js';
+import {ClaudeBridgeDeadlineError,NativeClaudeConversation,claimClaudeDecision,claudeDecisionLine,claudeFeedReplyPath,readClaudeDecision,unreportedClaudeDecisions,validFeedReplyReport,validPermissionReport,type ClaudePulse} from './application/native-claude-conversation.js';
 import { mkdirSync, readFileSync, readdirSync, realpathSync, watch as watchDirectory } from 'node:fs';
 import { atomicPrivateWrite } from './agent-ours/state.js';
 import { join, resolve } from 'node:path';
@@ -359,19 +359,7 @@ export function registerNativeParticipationCommands(program: Command): void {
     const unclaimed=()=>readdirSync(directory).filter(name=>/^input-[a-f0-9]+\.json$/.test(name)).some(name=>{
       try{return !(JSON.parse(readFileSync(join(directory,name),'utf8')) as {claimed?:boolean}).claimed;}catch{return false;}});
     const reported=new Set<string>();
-    const decisions=()=>{
-      for(const name of readdirSync(directory)){
-        if(!/^decision-[a-f0-9]{64}\.json$/.test(name)||reported.has(name))continue;
-        try{
-          const toolUseId=(JSON.parse(readFileSync(join(directory,name),'utf8')) as {toolUseId?:unknown}).toolUseId;
-          // Read back through the exact request's own path: only that request's valid winner is reported.
-          const decided=typeof toolUseId==='string'?readClaudeDecision(directory,toolUseId):undefined;
-          if(!decided)continue;
-          reported.add(name);
-          say('decided '+JSON.stringify({toolUseId:decided.toolUseId,decision:decided.decision,by:decided.by}));
-        }catch{/* not readable now: the next change or rescan retries */}
-      }
-    };
+    const decisions=()=>{for(const decided of unreportedClaudeDecisions(directory,reported))say(claudeDecisionLine(decided));};
     say('joined');
     decisions();
     const watcher=watchDirectory(directory,(_event,name)=>{
