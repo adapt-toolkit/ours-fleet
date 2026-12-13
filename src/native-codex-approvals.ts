@@ -270,7 +270,8 @@ export function codexOffered(params: Record<string, unknown>): { offered: unknow
 }
 /** The App's choices for one request: offered command decisions, a file change's fixed set, or a grant's turn/session. */
 export function codexChoices(method: ApprovalMethod, offered?: unknown[]): CodexChoice[] | undefined {
-  if (method === 'item/fileChange/requestApproval') return [{ kind: 'accept' }, { kind: 'acceptForSession' }, { kind: 'decline' }];
+  // The native file menu (identical in the pinned versions): proceed, don't ask again for these files, or No (cancel).
+  if (method === 'item/fileChange/requestApproval') return [{ kind: 'accept' }, { kind: 'acceptForSession' }, { kind: 'cancel' }];
   if (method === 'item/permissions/requestApproval') return [{ kind: 'grantTurn' }, { kind: 'grantSession' }, { kind: 'decline' }];
   if (!offered || offered.length > MAX_OFFERED) return undefined;
   const choices = offered.map(codexChoice);
@@ -286,7 +287,7 @@ export function codexApprovalResponse(ask: Pick<CodexApprovalAsk, 'method' | 'pe
   if (ask.method === 'item/commandExecution/requestApproval' && choice.offered !== undefined && ask.offered && choice.offered < ask.offered.length)
     return { decision: ask.offered[choice.offered] };
   if (ask.method === 'item/fileChange/requestApproval' && choice.offered !== undefined)
-    return { decision: (['accept', 'acceptForSession', 'decline'] as const)[choice.offered] ?? (decision === 'allow' ? 'accept' : 'decline') };
+    return { decision: (['accept', 'acceptForSession', 'cancel'] as const)[choice.offered] ?? (decision === 'allow' ? 'accept' : 'decline') };
   if (ask.method !== 'item/permissions/requestApproval') return { decision: decision === 'allow' ? 'accept' : 'decline' };
   const requested = ask.permissions ?? {};
   const permissions: Record<string, unknown> = {};

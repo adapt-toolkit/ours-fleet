@@ -65,7 +65,7 @@ it('Codex: exactly the offered decisions in order (an empty list offers none); a
   ['Allow once','allow_once'],['Allow for this session','allow_always'],['Always allow · npm test','allow_always'],
   ['Allow network access · registry.npmjs.org','allow_always'],['Deny','reject_once'],['Deny and stop','reject_once']]);
  expect(codexOptions({choices:codexChoices('item/fileChange/requestApproval'),tool:'Apply patch'}).map(o=>o.name))
-  .toEqual(['Allow once','Allow these files for this session','Deny']);
+  .toEqual(['Allow once','Allow these files for this session','Deny and stop']);
  expect(codexOptions({choices:codexChoices('item/permissions/requestApproval')}).map(o=>o.name)).toEqual(['Allow for this turn','Allow for this session','Deny']);
  expect(nativeChoice('codex_1','allow_always',{choices:codexChoices('item/permissions/requestApproval')})).toEqual({decision:'allow',choice:{scope:'session'}});
  expect(nativeChoice('codex_0','allow_once',{choices:codexChoices('item/permissions/requestApproval')})).toEqual({decision:'allow',choice:{}});
@@ -78,6 +78,7 @@ it('Codex answers with the exact offered entry, a file session approval, or a se
  expect(codexApprovalResponse(ask,'allow',{offered:1})).toEqual({decision:exec});
  expect(codexApprovalResponse(ask,'deny',{offered:2})).toEqual({decision:'cancel'});
  expect(codexApprovalResponse({method:'item/fileChange/requestApproval'},'allow',{offered:1})).toEqual({decision:'acceptForSession'});
+ expect(codexApprovalResponse({method:'item/fileChange/requestApproval'},'deny',{offered:2})).toEqual({decision:'cancel'});
  expect(codexApprovalResponse({method:'item/permissions/requestApproval',permissions:{network:{enabled:true}}},'allow',{scope:'session'}))
   .toEqual({permissions:{network:{enabled:true}},scope:'session'});
  expect(codexApprovalResponse({method:'item/permissions/requestApproval',permissions:{network:{enabled:true}}},'allow'))
