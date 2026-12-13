@@ -128,6 +128,11 @@ export class NativeConversations implements NativeHostedPermissions {
     return {snapshot:()=>({...state}),subscribe(fn){listeners.add(fn);return {snapshot:{...state},unsubscribe:()=>{listeners.delete(fn);}};},dispose(){clearInterval(timer);listeners.clear();}};
   }
   /** The participant's CID only when its session is live-bound to it now; undefined when disconnected or rebound. */
+  /** The session's own Ours identity, verified against its live binding: its identity name and bare CID. */
+  async verifiedIdentity(id:string):Promise<{name:string;cid:string}|undefined>{
+    await this.initialize();const locator=this.registry?.participant(id);if(!locator||!this.registry)return undefined;
+    try{const self=await this.registry.verifiedSession(locator.harness,locator.nativeId);return {name:self.name,cid:self.cid};}catch{return undefined;}
+  }
   async verifiedCid(id:string){
     await this.initialize();const locator=this.registry?.participant(id);if(!locator||!this.registry)return undefined;
     try{return (await this.registry.verifiedSession(locator.harness,locator.nativeId)).cid;}catch{return undefined;}

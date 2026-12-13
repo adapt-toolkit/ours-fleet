@@ -1,3 +1,4 @@
+import { registerTelegramRoutes, type TelegramRoutes } from './telegram-routes.js';
 import { registerFileReferenceRoutes } from './file-references.js';
 import { registerNativeClaudeRoutes, type NativeClaudeRoutes } from './native-claude-routes.js';
 import { RuntimeActivity } from './runtime-activity.js';
@@ -94,6 +95,8 @@ export interface WebServices {
   /** The CID a connected native terminal participant's session is live-bound to now; undefined when none or rebound. */
   nativeParticipantCid?(name: string): Promise<string | undefined>;
   nativeClaude?: NativeClaudeRoutes;
+  /** Telegram bots, chats and pairing for the App (the Telegram connector holds tokens and routes). */
+  telegram?: TelegramRoutes;
   subscriptions?: SubscriptionService;
   /** First-time setup from the packaged presets; the account App supplies only the model choices. */
   onboardingSetup?(answers: InitAnswers): Promise<void>;
@@ -192,6 +195,30 @@ export async function buildWebServer(
 
   registerConversationStream(app, services, auth);
   if (services.nativeClaude) registerNativeClaudeRoutes(app, auth, services.nativeClaude);
+  if (services.telegram) registerTelegramRoutes(app, auth, {
+    ...services.telegram,
+    // A primary-channel change reaches a running Assistant as a Fleet notice: a technical origin (`fleet_monitor`,
+    // no retained body) that is never shown or counted as Owner input, and never interrupts its current turn. The
+    // authenticated Owner action that caused it is audited here. Not running or an older supervisor: false, and the
+    // briefing carries it from its next start.
+    notifyAssistant: async (text, request) => {
+      const session = auth.authenticate(request, true);
+      let control: Awaited<ReturnType<typeof services.session>>;
+      try { control = await services.session('Assistant'); } catch { return false; }
+      if (!control.fleetNotice) return false;
+      let receipt: { state: string };
+      try { receipt = await control.fleetNotice('owner_channel', text); }
+      catch (error) {
+        if (error instanceof FleetError && ['capability_unavailable', 'offline', 'control_unavailable'].includes(error.code)) return false;
+        throw error;
+      }
+      await audit.record({
+        requestId: request.id, browser: session.id, roleId: 'Assistant', action: 'session.fleet_notice', result: receipt.state,
+        bytes: Buffer.byteLength(text), digest: createHmac('sha256', digestKey).update(text).digest('hex').slice(0, 24),
+      });
+      return true;
+    },
+  });
   registerFileReferenceRoutes(app, services, auth);
   registerStatusAnswerRoutes(app, services, auth, digestKey, audit);
 

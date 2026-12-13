@@ -1,3 +1,4 @@
+import { managedAgentContact } from '../application/agent-contact.js';
 import { NativeConversations } from '../application/native-conversations.js';
 import { SupervisorOursTools, type SupervisorToolRequest } from '../application/supervisor-ours-tools.js';
 import { NativeParticipation, managedSessionIds, nativeHostProfile, nativeParticipationRoot } from '../native-participation.js';
@@ -292,6 +293,29 @@ export async function startWebConsole(options: StartWebOptions): Promise<Running
     // Verified against the session's live Ours binding, not only the registry's recorded CID.
     nativeParticipantCid: (name: string) => native.verifiedCid(name),
     nativeClaude: { catalogue, resume },
+    telegram: {
+      // A target is resolved to the identity it really has on this host now; nothing is taken from the request.
+      resolveTarget: async target => {
+        const split = (address: string) => ({ peerName: address.slice(0, address.lastIndexOf('@')), peerCid: address.slice(address.lastIndexOf('@') + 1).toUpperCase() });
+        if (target.kind === 'agent') {
+          const contact = managedAgentContact(target.id);
+          return { ...target, ...split(contact.cid), label: target.id };
+        }
+        await native.initialize();
+        const row = native.list().find(candidate => candidate.name === target.id);
+        // The session's participation identity, verified against its live binding (a bare CID and its identity name).
+        // A saved session that is not running has no live identity: the supported way in is resuming it in Ours
+        // (it then joins with its own participation identity). Nothing is guessed or put in its place.
+        if (!row) throw /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(target.id)
+          ? new FleetError('prerequisite_unavailable', 'This session isn’t running. Resume it in Ours first; Telegram talks to running sessions.')
+          : new FleetError('role_not_found', 'No such session is taking part in Ours.');
+        const self = await native.verifiedIdentity(row.name);
+        // Listed but not verifiably bound right now (joining, or rebinding): retryable, never a placeholder.
+        if (!self || !/^[A-Fa-f0-9]{64}$/.test(self.cid)) throw new FleetError('capability_unavailable',
+          'This session is still joining Ours with its own identity. Try again in a moment.');
+        return { ...target, peerName: self.name, peerCid: self.cid.toUpperCase(), label: row.title || (row.harness === 'codex' ? 'Codex session' : 'Claude Code session') };
+      },
+    },
     async session(roleId) {
       const role = await repository.get(roleId);
       if (!role) { await native.initialize(); const participant = await native.session(roleId); if (participant) return participant; }
