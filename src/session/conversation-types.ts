@@ -190,9 +190,10 @@ export interface SessionInfoPayload {
 export interface CapabilitiesUpdatedPayload {
   /**
    * `native`: a native session's own slash command, run through the session's command path (never sent as a prompt);
-   * `source` is where it comes from (Claude: builtin, plugin, user or mcp).
+   * `source` is where it comes from (Claude: builtin, plugin, user or mcp). `scope: 'session_and_default'`: run with a
+   * value, it also saves the native client's default for new sessions (Claude `/model <name>`, `/effort <level>`).
    */
-  commands?: Array<{ name: string; description: CappedText; inputHint?: string; native?: true; source?: string }>;
+  commands?: Array<{ name: string; description: CappedText; inputHint?: string; native?: true; source?: string; scope?: 'session_and_default' }>;
   configOptions?: BoundedJson;
 }
 

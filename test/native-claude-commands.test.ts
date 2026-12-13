@@ -32,15 +32,16 @@ const state = (extra: object = {}) => ({ transcriptPath: `/x/${SESSION}.jsonl`, 
 const report = (extra: object = {}) => writeFileSync(join(directory, 'state.json'), JSON.stringify(state(extra)));
 const bridge = () => new NativeClaudeConversation(directory, SESSION, () => {}, join(directory, 'projects'));
 
-it('lists only App-runnable commands: never settings, panel or mode commands, nor Ours\' own', () => {
-  expect(claudeRemoteCommands(COMMANDS).map(c => c.name)).toEqual(['compact', 'deploy-notes', 'lint:fix']);
+it('lists only App-runnable commands: /model and /effort marked as also saving the default; never panel or mode commands, nor Ours\' own', () => {
+  expect(claudeRemoteCommands(COMMANDS).map(c => [c.name, c.scope])).toEqual([['compact', undefined], ['model', 'session_and_default'],
+    ['effort', 'session_and_default'], ['deploy-notes', undefined], ['lint:fix', undefined]]);
 });
 
 it('reports the session\'s settings and runnable commands, read-only', async () => {
   report();
   const read = await bridge().read();
   expect(read.settings).toEqual({ model: 'claude-opus-5-5', mode: 'acceptEdits', effort: 'high' });
-  expect(read.commands?.map(c => c.name)).toEqual(['compact', 'deploy-notes', 'lint:fix']);
+  expect(read.commands?.map(c => c.name)).toEqual(['compact', 'model', 'effort', 'deploy-notes', 'lint:fix']);
   expect(read.commandRuns).toEqual([]);
 });
 
@@ -59,16 +60,20 @@ it('hands one run to the plugin once and settles it only from the plugin\'s repo
   expect((await bridge().read()).commandRuns).toMatchObject([{ runId: 'run-compact-1', state: 'done', text: 'Compacted.' }]);
 });
 
-it('refuses unlisted, terminal-only and settings commands, and stale or old plugins, with nothing written', async () => {
+it('refuses unlisted and terminal-only commands, /model or /effort without a value, and stale or old plugins, with nothing written', async () => {
   report();
-  for (const name of ['model', 'effort', 'permissions', 'plan', 'ours-status', 'unknown'])
+  for (const name of ['permissions', 'plan', 'ours-status', 'unknown'])
     await expect(bridge().runCommand(`run-${name}-1`, name)).rejects.toMatchObject({ code: 'capability_unavailable', message: `/${name} works only in the terminal.` });
+  for (const name of ['model', 'effort'])
+    await expect(bridge().runCommand(`run-${name}-1`, name, '  ')).rejects.toMatchObject({ code: 'invalid_request', message: `Add a value to /${name} here. Its picker works only in the terminal.` });
   report({ commandSupport: undefined });
   await expect(bridge().runCommand('run-compact-2', 'compact')).rejects.toMatchObject({ code: 'capability_unavailable' });
   report({ at: Date.now() - 60_000 });
   await expect(bridge().runCommand('run-compact-3', 'compact')).rejects.toMatchObject({ code: 'capability_unavailable' });
   report();
   expect((await bridge().read()).commandRuns).toEqual([]);
+  // With a value, on the person's explicit action: run like any other command.
+  expect(await bridge().runCommand('run-model-2', 'model', 'sonnet')).toMatchObject({ command: 'model', args: 'sonnet', state: 'waiting' });
 });
 
 it('a run the plugin never takes expires instead of running late', async () => {

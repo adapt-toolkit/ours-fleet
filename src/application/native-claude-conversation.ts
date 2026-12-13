@@ -113,13 +113,21 @@ export function validCommandReport(state:Pick<ClaudePulse,'settings'|'commandSup
 }
 /**
  * Built-in commands the App may run in a Claude session: ones that act on the session or answer in text. Every other
- * built-in stays with the terminal: it opens a panel or dialog there (/permissions, /config, /status, login), switches
- * mode or session (/plan, /resume, /exit), or may save the person's defaults (/model, /effort).
+ * built-in stays with the terminal: it opens a panel or dialog there (/permissions, /config, /status, login, and /model
+ * or /effort without a value), or switches mode or session (/plan, /resume, /exit).
  */
 export const CLAUDE_REMOTE_BUILTINS=new Set(['compact','context','cost','usage','clear','init','review','security-review','pr-comments','todos','release-notes']);
+/**
+ * Built-ins that, typed with a value, change the session and save Claude Code's own default for new sessions (Claude's
+ * documented behavior for inline `/model <name>` and `/effort <level>`). Run only on the person's explicit action, with
+ * that scope stated first; never without a value (their picker is a terminal panel).
+ */
+export const CLAUDE_DEFAULT_COMMANDS=new Set(['model','effort']);
 /** The session's commands the App may run: the built-ins above, and every plugin, user and MCP command except Ours'. */
-export function claudeRemoteCommands(commands:ClaudeCommand[]|undefined):ClaudeCommand[]{
- return (commands??[]).filter(c=>c.source==='builtin'?CLAUDE_REMOTE_BUILTINS.has(c.name):['plugin','user','mcp'].includes(c.source)&&c.plugin!=='ours-fleet-native');
+export function claudeRemoteCommands(commands:ClaudeCommand[]|undefined):Array<ClaudeCommand&{scope?:'session_and_default'}>{
+ return (commands??[]).flatMap(c=>c.source==='builtin'
+  ?CLAUDE_REMOTE_BUILTINS.has(c.name)?[c]:CLAUDE_DEFAULT_COMMANDS.has(c.name)?[{...c,scope:'session_and_default' as const}]:[]
+  :['plugin','user','mcp'].includes(c.source)&&c.plugin!=='ours-fleet-native'?[c]:[]);
 }
 /** One App-requested command run, handed to the plugin once. */
 type RunRequest={runId:string;command:string;args?:string;at:number;handedAt?:number;expiredAt?:number};
@@ -351,8 +359,9 @@ export class NativeClaudeConversation implements NativeConversationTransport{
   if(!this.fresh(state))throw new FleetError('capability_unavailable','The ours-fleet-native plugin is not running in this Claude session.');
   if(state.commandSupport!==true||!validCommandReport(state))
    throw new FleetError('capability_unavailable','This Claude session\'s Ours plugin cannot run commands yet. It can once the plugin is updated.');
-  if(!claudeRemoteCommands(state.commands).some(c=>c.name===command))
-   throw new FleetError('capability_unavailable',`/${command} works only in the terminal.`);
+  const listed=claudeRemoteCommands(state.commands).find(c=>c.name===command);
+  if(!listed)throw new FleetError('capability_unavailable',`/${command} works only in the terminal.`);
+  if(listed.scope&&!args)throw new FleetError('invalid_request',`Add a value to /${command} here. Its picker works only in the terminal.`);
   this.guard();
   return withFileLock(join(this.directory,'run.lock'),async()=>{
    this.guard();

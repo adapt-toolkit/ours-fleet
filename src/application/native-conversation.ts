@@ -36,7 +36,7 @@ export interface NativeTranscript {status:'idle'|'busy'|'waiting'|'unavailable';
  /** The session's own settings as it reports them now (read-only unless the transport can change them). */
  settings?:{model?:string;mode?:string;effort?:string};
  /** Slash commands the App may run in the session through its own command path, and the App's runs with their outcome. */
- commands?:Array<{name:string;description:string;source:string;plugin?:string}>;
+ commands?:Array<{name:string;description:string;source:string;plugin?:string;scope?:'session_and_default'}>;
  commandRuns?:import('./native-claude-conversation.js').NativeCommandRun[];
  /** When the session last reported its settings (ms), and the values it offers for each, where it can change them. */
  settingsAt?:number;
@@ -282,7 +282,8 @@ export class NativeConversation implements RoleSessionControl {
       ...(settings?.effort?{effort:{value:settings.effort,...(this.options.harness==='claude'?{observed:true as const}:{}),...(efforts.length?{editable:true as const,options:efforts}:{})}}:{}),
       ...(settings?.mode?{mode:{value:settings.mode}}:{})};
     const change=this.settleSettingsChange();
-    return {commands:this.options.native.runCommand?(commands??[]).map(c=>({name:c.name,description:textBlock(c.description),native:true as const,source:c.source})):[],
+    return {commands:this.options.native.runCommand?(commands??[]).map(c=>({name:c.name,description:textBlock(c.description),native:true as const,source:c.source,
+      ...(c.scope?{scope:c.scope,inputHint:c.name==='model'?'<model>':'<level>'}:{})})):[],
       ...(Object.keys(nativeSettings).length?{nativeSettings}:{}),
       ...(commandRuns?.length?{nativeCommandRuns:commandRuns.slice(-20)}:{}),
       ...(change?{nativeSettingsChange:change}:{})};
