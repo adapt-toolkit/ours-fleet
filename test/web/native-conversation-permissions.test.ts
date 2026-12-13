@@ -264,12 +264,16 @@ it('an ordinary terminal ask the plugin holds is answerable once from the App, d
   snapshot.permissions.asks=[{toolUseId:'toolu_H2',tool:'Write',title:'Claude wants to use Write: /w/b',at:3,answerable:true}];
   await c.conversationPage({limit:1000});
   snapshot.permissions.asks=[{toolUseId:'toolu_H2',tool:'Write',title:'Claude wants to use Write: /w/b',at:3,answerable:true,reconnecting:true}];
-  await c.conversationPage({limit:1000});
+  page=await c.conversationPage({limit:1000});
+  // Claude's waiter is reconnecting: still answerable (recorded now, applied once it runs again).
+  expect(page.snapshot.pendingPermissions[0]).toMatchObject({permissionId:'claude-toolu_H2',availability:'reconnecting'});
   snapshot.permissions.asks=[{toolUseId:'toolu_H2',tool:'Write',title:'Claude wants to use Write: /w/b',at:3}];
   await c.conversationPage({limit:1000});
   snapshot.permissions={asks:[],outcomes:snapshot.permissions.outcomes,stale:true};
   page=await c.conversationPage({limit:1000});
   expect(card('toolu_H2')).toMatchObject({state:'open'});
+  // The App is told how it can answer now: unreachable while the report is stale.
+  expect(page.snapshot.pendingPermissions[0]).toMatchObject({permissionId:'claude-toolu_H2',availability:'unreachable'});
   expect(page.snapshot.pendingPermissions).toEqual([expect.objectContaining({permissionId:'claude-toolu_H2',options:expect.arrayContaining([expect.objectContaining({optionId:'allow_once'})])})]);
   // The App can retry while it is unreachable: the refusal is retryable and the card stays answerable.
   refuse=true;

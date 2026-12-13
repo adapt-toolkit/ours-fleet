@@ -153,8 +153,10 @@ export class NativeConversation implements RoleSessionControl {
    */
   private observe(snapshot:NativeTranscript){
     const report=snapshot.permissions;
-    // A stale report says nothing about the asks: every card stays exactly as it is (answerable ones keep their options).
-    if(!report||report.stale)return;
+    if(!report)return;
+    // A stale report says nothing about the asks: every card stays exactly as it is (answerable ones keep their options),
+    // shown as unreachable: an App answer is refused for now and can be tried again.
+    if(report.stale){for(const [id,p] of this.observed)if(p.options.length)this.availability.set(id,'unreachable');return;}
     const prefix=`${this.options.harness}-`,text=terminalText(this.options.harness);
     const answerable=(ask:{answerable?:true})=>!!ask.answerable&&!!report.answers&&!!this.options.native.decide;
     // An ask handed back to the terminal is a separate, read-only card: the answerable one is closed durably first.
@@ -169,13 +171,17 @@ export class NativeConversation implements RoleSessionControl {
       // session leaving Ours). A failing link alone (reconnecting, or an ask
       // that is momentarily not answerable) never closes the App's card: it stays actionable.
       if(shown?.options.length&&ask.handedBack&&!ask.decided&&!this.answered.has(base)){
-        this.observed.delete(base);this.retired.add(base);
+        this.observed.delete(base);this.retired.add(base);this.availability.delete(base);
         this.append({sessionGeneration:this.generation,kind:'permission.resolved',permissionId:base,toolCallId:ask.toolUseId,
           payload:{decision:'cancelled',decisionSource:ask.handedBack==='person'?'manual':'automatic',
             reason:ask.handedBack==='person'?text.handedBack:text.handedBackEnded}});
         this.handedBack.add(base);
       }
       const permissionId=keyOf(ask);
+      // How the App can answer it now: Claude records an answer durably while its waiter reconnects (applied once it
+      // runs again); a Codex request whose connection is being re-established cannot be answered until it is back.
+      if(ask.reconnecting)this.availability.set(permissionId,this.options.harness==='codex'?'unreachable':'reconnecting');
+      else this.availability.delete(permissionId);
       if(this.permissions.has(permissionId)||this.retired.has(permissionId)||this.observed.has(permissionId))continue;
       const presented=this.handedBack.has(base)?{toolCallId:ask.toolUseId,title:(ask.title+text.only).slice(0,2000),options:[]}:present(ask);
       this.project();
@@ -194,8 +200,10 @@ export class NativeConversation implements RoleSessionControl {
   private retired=new Set<string>();
   /** The App's decision already handed to the plugin, so a second answer is refused. */
   private answered=new Set<string>();
+  /** Answerable observed asks whose link to the native session is degraded, by permission id. */
+  private availability=new Map<string,'reconnecting'|'unreachable'>();
   private retireObserved(permissionId:string,presented:PermissionRequestedPayload,outcome?:{outcome:'approved'|'denied'|'ended';decidedBy?:'app'|'terminal';unconfirmed?:true;unattributed?:true}){
-    this.observed.delete(permissionId);this.retired.add(permissionId);this.answered.delete(permissionId);
+    this.observed.delete(permissionId);this.retired.add(permissionId);this.answered.delete(permissionId);this.availability.delete(permissionId);
     const app=outcome?.decidedBy==='app',text=terminalText(this.options.harness);
     const payload=outcome?.outcome==='approved'
       ?{decision:'allowed' as const,decisionSource:'manual' as const,...(app?{optionId:'allow_once'}:{}),reason:app?APP_APPROVED:text.approved}
@@ -215,7 +223,8 @@ export class NativeConversation implements RoleSessionControl {
       alive:!this.disposed&&this.options.connected(),readiness:!this.options.connected()?'offline':this.nativeState.status==='unavailable'?'failed':this.nativeState.status==='waiting'||this.permissions.size||this.observed.size?'awaiting_permission':this.nativeState.status==='busy'?'running':'idle',
       queueDepth:pending.length,pendingPermissionIds:[...this.permissions.keys(),...this.observed.keys()],
       pendingPermissions:[...[...this.permissions.values()].map(p=>({permissionId:p.permissionId,...p.presented})),
-        ...[...this.observed].map(([permissionId,presented])=>({permissionId,...presented}))],commands:[],historyDegraded:this.store.degraded,
+        ...[...this.observed].map(([permissionId,presented])=>({permissionId,...presented,
+          ...(presented.options.length&&this.availability.has(permissionId)?{availability:this.availability.get(permissionId)}:{})}))],commands:[],historyDegraded:this.store.degraded,
       pendingPrompts:pending.map(c=>({promptId:c.receipt.promptId,source:'owner_admin_console' as const,admittedAt:c.receipt.acceptedAt,bytes:0})),
       pendingPromptCount:pending.length,activePromptIds:active.map(c=>c.receipt.promptId),...(this.failed?{observationFailure:'capture_failed' as const}:{})};
   }
