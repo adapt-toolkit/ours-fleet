@@ -191,7 +191,7 @@ export function registerTelegramRoutes(app: FastifyInstance, auth: WebAuth, deps
     if (!CODE.test(request.params.code)) throw new FleetError('invalid_request', 'invalid pairing code');
     const body = request.body as { replace?: unknown; expectedRoute?: unknown; expectedRevision?: unknown } | undefined;
     const expectedRoute = typeof body?.expectedRoute === 'string' ? body.expectedRoute : null;
-    const expectedRevision = Number.isInteger(body?.expectedRevision) ? body!.expectedRevision as number : null;
+    const expectedRevision = typeof body?.expectedRevision === 'string' && body.expectedRevision ? body.expectedRevision : null;
     if (expectedRoute && expectedRevision === null) throw new FleetError('invalid_request', 'expectedRevision is required when replacing a chat');
     const owner = ownerTelegramChannel();
     if (owner) {
@@ -224,9 +224,10 @@ export function registerTelegramRoutes(app: FastifyInstance, auth: WebAuth, deps
       throw error;
     }
   };
-  const revisionOf = (value: unknown): number => {
-    if (!Number.isInteger(value) || (value as number) < 0) throw new FleetError('invalid_request', 'expectedRevision is required');
-    return value as number;
+  /** The opaque binding revision token the connector listed (route incarnation and change counter). */
+  const revisionOf = (value: unknown): string => {
+    if (typeof value !== 'string' || !/^[A-Za-z0-9._-]{1,80}$/.test(value)) throw new FleetError('invalid_request', 'expectedRevision is required');
+    return value;
   };
 
   /** Changes a chat's handler: a compare-and-swap on the binding revision the person saw (`expectedRevision`). */
@@ -243,9 +244,9 @@ export function registerTelegramRoutes(app: FastifyInstance, auth: WebAuth, deps
   /** Disconnects a chat, refused when its handler moved since the person saw it (`?expectedRevision=`). */
   app.delete<{ Params: { route: string }; Querystring: { expectedRevision?: string } }>('/api/v1/telegram/connections/:route', async request => {
     auth.authenticate(request, true);
-    const expectedRevision = revisionOf(Number(request.query?.expectedRevision ?? NaN));
+    const expectedRevision = revisionOf(request.query?.expectedRevision);
     const result = await staleBinding(() =>
-      connector('DELETE', `/connections/${encodeURIComponent(request.params.route)}?expectedRevision=${expectedRevision}`));
+      connector('DELETE', `/connections/${encodeURIComponent(request.params.route)}?expectedRevision=${encodeURIComponent(expectedRevision)}`));
     // Disconnecting the primary channel's chat also stops using it as the primary channel: no stale address survives.
     const cleared = ownerTelegramChannel()?.route === request.params.route;
     if (cleared) rmSync(ownerTelegramChannelPath(), { force: true });

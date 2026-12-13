@@ -46,8 +46,8 @@ beforeEach(async () => {
     if (req.method === 'POST' && req.url === '/pairings/ABCDEFGHJKMNPQRS/confirm') return send(409, { ok: false, error: 'replace_required' });
     if (req.method === 'GET' && req.url === '/pairings/ABCDEFGHJKMNPQRS') return send(200, { ok: true, code: 'ABCDEFGHJKMNPQRS', state: 'observed', replaces: { route: 'tg-dm', target: { kind: 'agent', id: 'Assistant' } } });
     if (req.method === 'POST' && req.url === '/pairings/BBBBBBBBBBBBBBBB/confirm') return send(409, { ok: false, error: 'binding_changed' });
-    if (req.method === 'PATCH' && req.url === '/connections/tg-group') return body.expectedRevision === 3 ? send(200, { ok: true, connection: { name: 'tg-group', revision: 4 } }) : send(409, { ok: false, error: 'binding_changed' });
-    if (req.method === 'DELETE' && req.url?.startsWith('/connections/tg-group?')) return req.url.endsWith('expectedRevision=4') ? send(200, { ok: true, removed: 'tg-group' }) : send(409, { ok: false, error: 'binding_changed' });
+    if (req.method === 'PATCH' && req.url === '/connections/tg-group') return body.expectedRevision === 'i1.3' ? send(200, { ok: true, connection: { name: 'tg-group', revision: 'i1.4' } }) : send(409, { ok: false, error: 'binding_changed' });
+    if (req.method === 'DELETE' && req.url?.startsWith('/connections/tg-group?')) return req.url.endsWith('expectedRevision=i1.4') ? send(200, { ok: true, removed: 'tg-group' }) : send(409, { ok: false, error: 'binding_changed' });
     return send(404, { ok: false, error: 'not found' });
   });
   connector.listen(0, '127.0.0.1');
@@ -124,21 +124,21 @@ it('lists, adds, pairs and chooses the primary channel only as an authenticated 
     // Replacing names the whole binding the person saw: route and revision.
     expect((await call('POST', '/api/v1/telegram/pairings/BBBBBBBBBBBBBBBB/confirm', { replace: true, expectedRoute: 'tg-x' })).statusCode).toBe(400);
     // The binding the person saw changed meanwhile: a retryable refusal naming it.
-    const changed = await call('POST', '/api/v1/telegram/pairings/BBBBBBBBBBBBBBBB/confirm', { replace: true, expectedRoute: 'tg-x', expectedRevision: 2 });
+    const changed = await call('POST', '/api/v1/telegram/pairings/BBBBBBBBBBBBBBBB/confirm', { replace: true, expectedRoute: 'tg-x', expectedRevision: 'i1.2' });
     expect(changed.statusCode).toBe(409);
     expect(changed.json().error.message).toBe('This chat changed while you were confirming. Check it again.');
-    expect(seen.at(-1)!.body).toEqual({ replace: true, expectedRoute: 'tg-x', expectedRevision: 2 });
+    expect(seen.at(-1)!.body).toEqual({ replace: true, expectedRoute: 'tg-x', expectedRevision: 'i1.2' });
     // Moving or disconnecting a chat is a compare-and-swap on the revision the person saw.
     expect((await call('PATCH', '/api/v1/telegram/connections/tg-group', { target: { kind: 'agent', id: 'Developer' } })).statusCode).toBe(400);
-    const movedStale = await call('PATCH', '/api/v1/telegram/connections/tg-group', { target: { kind: 'agent', id: 'Developer' }, expectedRevision: 2 });
+    const movedStale = await call('PATCH', '/api/v1/telegram/connections/tg-group', { target: { kind: 'agent', id: 'Developer' }, expectedRevision: 'i0.3' });
     expect(movedStale.statusCode).toBe(409);
     expect(movedStale.json().error.message).toBe('This chat changed while you were changing it. Check it again.');
-    const moved = await call('PATCH', '/api/v1/telegram/connections/tg-group', { target: { kind: 'agent', id: 'Developer' }, expectedRevision: 3 });
+    const moved = await call('PATCH', '/api/v1/telegram/connections/tg-group', { target: { kind: 'agent', id: 'Developer' }, expectedRevision: 'i1.3' });
     expect(moved.statusCode).toBe(200);
-    expect(seen.at(-1)!.body).toEqual({ target: { kind: 'agent', id: 'Developer', peerCid: CID, peerName: 'Developer', label: 'Developer' }, expectedRevision: 3 });
+    expect(seen.at(-1)!.body).toEqual({ target: { kind: 'agent', id: 'Developer', peerCid: CID, peerName: 'Developer', label: 'Developer' }, expectedRevision: 'i1.3' });
     expect((await call('DELETE', '/api/v1/telegram/connections/tg-group')).statusCode).toBe(400);
-    expect((await call('DELETE', '/api/v1/telegram/connections/tg-group?expectedRevision=3')).statusCode).toBe(409);
-    expect((await call('DELETE', '/api/v1/telegram/connections/tg-group?expectedRevision=4')).statusCode).toBe(200);
+    expect((await call('DELETE', '/api/v1/telegram/connections/tg-group?expectedRevision=i1.3')).statusCode).toBe(409);
+    expect((await call('DELETE', '/api/v1/telegram/connections/tg-group?expectedRevision=i1.4')).statusCode).toBe(200);
     expect((await call('POST', '/api/v1/telegram/pairings/not-a-code/confirm', {})).statusCode).toBe(400);
 
     // Primary channel: a group, a pasted (unverified) chat or an unknown route are refused; a paired DM to Assistant is accepted.
@@ -154,7 +154,7 @@ it('lists, adds, pairs and chooses the primary channel only as an authenticated 
     // A pairing can never replace the primary channel's chat: refused before reaching the connector's confirm, and
     // the pairing shows it as the main channel.
     const before = seen.length;
-    const replacing = await call('POST', '/api/v1/telegram/pairings/ABCDEFGHJKMNPQRS/confirm', { replace: true, expectedRoute: 'tg-dm', expectedRevision: 0 });
+    const replacing = await call('POST', '/api/v1/telegram/pairings/ABCDEFGHJKMNPQRS/confirm', { replace: true, expectedRoute: 'tg-dm', expectedRevision: 'i0.0' });
     expect(replacing.statusCode).toBe(409);
     expect(replacing.json().error.message).toContain('main channel');
     expect(seen.slice(before).some(r => r.path.endsWith('/confirm'))).toBe(false);
@@ -162,7 +162,7 @@ it('lists, adds, pairs and chooses the primary channel only as an authenticated 
     expect((await call('GET', '/api/v1/telegram/bots')).json().bots[0].chats.map((c: any) => c.mainOwnerChannel)).toEqual([true, false, false]);
     // The bot carrying it cannot be removed, and its chat cannot move away from Assistant.
     expect((await call('DELETE', '/api/v1/telegram/bots/ours')).statusCode).toBe(409);
-    expect((await call('PATCH', '/api/v1/telegram/connections/tg-dm', { target: { kind: 'agent', id: 'Developer' }, expectedRevision: 0 })).statusCode).toBe(409);
+    expect((await call('PATCH', '/api/v1/telegram/connections/tg-dm', { target: { kind: 'agent', id: 'Developer' }, expectedRevision: 'i0.0' })).statusCode).toBe(409);
     expect((await call('DELETE', '/api/v1/telegram/owner-channel')).statusCode).toBe(200);
     expect(ownerTelegramChannel()).toBeUndefined();
   } finally { await server.app.close(); }
