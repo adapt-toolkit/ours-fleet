@@ -75,7 +75,7 @@ export class NativeConversations implements NativeHostedPermissions {
           directory:join(nativeParticipationRoot(),'native-conversations',createHash('sha256').update(key).digest('hex')),
           connected:()=>{try{guard();return true;}catch{return false;}},identityFence,
           permissionStatuses:true,permissionsHosted:()=>this.hostedRoles.has(id),
-          native:new NativeClaudeConversation(join(nativeParticipationRoot(),'native-conversations',createHash('sha256').update(key).digest('hex'),'bridge'),locator.nativeId,guard,undefined,undefined,undefined,claudeFeedReplyPath(locator.nativeId))});
+          native:new NativeClaudeConversation(join(nativeParticipationRoot(),'native-conversations',createHash('sha256').update(key).digest('hex'),'bridge'),locator.nativeId,guard,undefined,undefined,undefined,claudeFeedReplyPath(locator.nativeId),locator.activation)});
       }else return undefined;
       this.sessions.set(id,{key,generation:locator.generation,session});
     }

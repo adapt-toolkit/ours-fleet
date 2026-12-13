@@ -1,12 +1,13 @@
 /**
  * Native turn interrupt and Finish through the session's own channel: never a process stop or signal; a Finish is
- * confirmed only by the session actually ending (its participation registration leaving).
+ * confirmed only by real session-end evidence (the SessionEnd hook's end marker, newer than the request).
  */
 import {afterEach,beforeEach,expect,it} from 'vitest';
-import {mkdtempSync,rmSync} from 'node:fs';
+import {mkdirSync,mkdtempSync,rmSync,writeFileSync} from 'node:fs';
 import {join} from 'node:path';
 import {tmpdir} from 'node:os';
 import {NativeConversation,type NativeConversationTransport} from '../../src/application/native-conversation.js';
+import {NativeClaudeConversation,claudeEndedPath,recordClaudeSessionEnd} from '../../src/application/native-claude-conversation.js';
 
 const cid='session-abc@'+'f'.repeat(64);
 let previous:string|undefined,root:string,directory:string;
@@ -32,10 +33,35 @@ it('refuses an interrupt the session cannot take',async()=>{
  try{await expect(c.interruptV2('cmd-3')).rejects.toMatchObject({code:'capability_unavailable'});}finally{c.close();}
 });
 
-it('Finish succeeds only once the session actually ends',async()=>{
- let live=true;
- const c=make({finish:async()=>{setTimeout(()=>{live=false;},50);},finishOutcome:()=>undefined},()=>live);
+it('Finish succeeds only once the session\'s end is recorded',async()=>{
+ let live=true,ended=false;
+ const c=make({finish:async()=>{setTimeout(()=>{ended=true;live=false;},50);},finishOutcome:()=>ended?{ended:true}:undefined},()=>live);
  try{expect(await c.finishNative('finish-0001',{timeoutMs:2_000,pollMs:10})).toEqual({state:'succeeded'});}finally{c.close();}
+});
+
+it('a registration that disappears without an end marker is uncertain, never success',async()=>{
+ let live=true;
+ const c=make({finish:async()=>{setTimeout(()=>{live=false;},20);},finishOutcome:()=>undefined},()=>live);
+ try{expect(await c.finishNative('finish-0005',{timeoutMs:2_000,pollMs:10})).toEqual({state:'uncertain'});}finally{c.close();}
+});
+
+it('the Claude transport reports ended only for an end marker newer than the request, of the same activation',()=>{
+ const session='00000000-0000-4000-8000-0000000000e1';
+ const bridge=join(root,'bridge');mkdirSync(bridge,{recursive:true});
+ const at=Date.now();
+ writeFileSync(join(bridge,'finish.json'),JSON.stringify({requestId:'finish-0006',at,handedAt:at}));
+ const transport=new NativeClaudeConversation(bridge,session,()=>{},undefined,undefined,undefined,undefined,'activation-1');
+ expect(transport.finishOutcome('finish-0006')).toBeUndefined();
+ // A stale marker (an earlier end of this session) is ignored.
+ mkdirSync(join(root,'.ours-fleet','native-participation','claude-ended'),{recursive:true});
+ writeFileSync(claudeEndedPath(session),JSON.stringify({at:at-60_000,activation:'activation-1'}));
+ expect(transport.finishOutcome('finish-0006')).toBeUndefined();
+ // Another activation's end is not this Finish.
+ writeFileSync(claudeEndedPath(session),JSON.stringify({at:at+1,activation:'activation-0'}));
+ expect(transport.finishOutcome('finish-0006')).toBeUndefined();
+ recordClaudeSessionEnd(session,{reason:'prompt_input_exit',activation:'activation-1'});
+ expect(transport.finishOutcome('finish-0006')).toEqual({ended:true});
+ expect(transport.finishOutcome('finish-other')).toEqual({expired:true});
 });
 
 it('Finish reports the session\'s own failure, and is uncertain when the end is never observed',async()=>{
@@ -52,8 +78,8 @@ it('POST /roles/:id/actions and /interrupt reach a native session\'s own channel
  const {buildWebServer}=await import('../../src/web/server.js');
  const {FleetQueryService}=await import('../../src/application/fleet-query-service.js');
  const {FleetEventBus}=await import('../../src/web/events.js');
- let live=true;const interrupts:string[]=[];const writes:boolean[]=[];
- const c=make({interrupt:async id=>{interrupts.push(id);return {requested:true};},finish:async()=>{setTimeout(()=>{live=false;},30);},finishOutcome:()=>undefined},()=>live);
+ let live=true,ended=false;const interrupts:string[]=[];const writes:boolean[]=[];
+ const c=make({interrupt:async id=>{interrupts.push(id);return {requested:true};},finish:async()=>{setTimeout(()=>{ended=true;live=false;},30);},finishOutcome:()=>ended?{ended:true}:undefined},()=>live);
  const commands={execute:async()=>{throw new Error('managed command service must not run for a native session');},get:()=>undefined};
  const auth={shutdown(){},validateBoundary(){},authenticate(request:any,write?:boolean){writes.push(!!write);if(request.headers['x-test-auth']!=='ok')throw Object.assign(new Error('unauthenticated'),{statusCode:401});return {id:'browser'};},sessionValid(){return true;},bindTransport(){return()=>{};}};
  const repository={get:async()=>undefined,list:async()=>[]};
@@ -76,4 +102,45 @@ it('POST /roles/:id/actions and /interrupt reach a native session\'s own channel
   expect(finish.json()).toEqual({actionId:'finish-route-1',roleId:'session-abc',action:'stop',state:'succeeded'});
   expect(writes.every(Boolean)).toBe(true);
  }finally{c.close();await web.app.close();}
+});
+
+// LC #1120/#1130: Remove of a native session through the real route: Finish first, then hidden (never the destructive
+// configured-agent removal), listed under removed sessions, and restored as the same session.
+it('POST /roles/:id/remove finishes and hides a native session; GET /sessions/removed and restore bring it back',async()=>{
+ const {buildWebServer}=await import('../../src/web/server.js');
+ const {FleetQueryService}=await import('../../src/application/fleet-query-service.js');
+ const {FleetEventBus}=await import('../../src/web/events.js');
+ const {SessionRemovalService}=await import('../../src/application/session-removal.js');
+ const {nativeSessionKey}=await import('../../src/session-hidden.js');
+ const nativeId='00000000-0000-4000-8000-0000000000b2';
+ let live=true;const finishes:string[]=[];
+ const query=new FleetQueryService({repository:{list:async()=>[]} as any,supervisor:{} as any,
+  nativeParticipants:async()=>live?[{name:'session-abc',cid,harness:'claude' as const,nativeId,lastSeen:Date.now()}]:[]});
+ const sessionRemoval=new SessionRemovalService({rows:()=>query.list(true),
+  finishNative:async(roleId,actionId)=>{finishes.push(`${roleId}:${actionId}`);live=false;return {state:'succeeded'};},
+  finishManaged:async()=>{throw new Error('not an Ours session');},forgetNative:async()=>{}});
+ const removal={removeWeb:async()=>{throw new Error('the destructive configured-agent removal must not run for a session');}};
+ const auth={shutdown(){},validateBoundary(){},authenticate(request:any){if(request.headers['x-test-auth']!=='ok')throw Object.assign(new Error('unauthenticated'),{statusCode:401});return {id:'browser'};},sessionValid(){return true;},bindTransport(){return()=>{};}};
+ const web=await buildWebServer({query,repository:{get:async()=>undefined,list:async()=>[]},events:new FleetEventBus(),
+  commands:{execute:async()=>{throw new Error('no managed command');},get:()=>undefined},session:async()=>{throw new Error('no session');},
+  audit:{record:async()=>{}},removal,sessionRemoval} as any,{origin:'http://127.0.0.1',host:'127.0.0.1'},{auth:auth as any});
+ const headers={'x-test-auth':'ok'};
+ try{
+  const denied=await web.app.inject({method:'POST',url:'/api/v1/roles/session-abc/remove',payload:{actionId:'remove-route-1'}});
+  expect(denied.statusCode).toBeGreaterThanOrEqual(400);expect(finishes).toEqual([]);
+  const removed=await web.app.inject({method:'POST',url:'/api/v1/roles/session-abc/remove',headers,payload:{actionId:'remove-route-1'}});
+  expect(removed.statusCode).toBe(200);
+  expect(removed.json()).toEqual({removed:true,key:nativeSessionKey('claude',nativeId),restorable:true});
+  expect(finishes).toEqual(['session-abc:remove-route-1']);
+  live=true; // the session runs again: still hidden from every list until Restore
+  expect((await query.list(true)).map(row=>row.role.id)).toEqual([]);
+  const listed=await web.app.inject({method:'GET',url:'/api/v1/sessions/removed',headers});
+  expect(listed.json().sessions).toEqual([expect.objectContaining({key:nativeSessionKey('claude',nativeId),name:expect.any(String),harness:'claude',restorable:true})]);
+  const restored=await web.app.inject({method:'POST',url:`/api/v1/sessions/removed/${nativeSessionKey('claude',nativeId)}/restore`,headers});
+  expect(restored.statusCode).toBe(200);expect(restored.json()).toMatchObject({restored:true,nativeId});
+  expect((await query.list(true)).map(row=>row.role.id)).toEqual(['session-abc']);
+  live=false;
+  const inactive=await web.app.inject({method:'POST',url:'/api/v1/native/codex/sessions/thread-0004-saved/remove',headers,payload:{name:'Saved work'}});
+  expect(inactive.json()).toEqual({removed:true,key:nativeSessionKey('codex','thread-0004-saved'),restorable:true});
+ }finally{await web.app.close();}
 });

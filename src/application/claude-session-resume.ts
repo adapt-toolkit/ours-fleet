@@ -10,6 +10,7 @@ import type { ClaudeHostRequest, ClaudeHostedRuntime, ClaudeLiveSession, NativeC
 import { exactClaudeId, type ClaudeSessionCatalogue } from './claude-session-catalogue.js';
 import { NativeClaudeConversation } from './native-claude-conversation.js';
 import { FleetError } from './errors.js';
+import { isNativeHidden } from '../session-hidden.js';
 
 /**
  * activate: open the exact session for App chat without any model turn; settles `ready` with the verified roleId.
@@ -131,6 +132,7 @@ export class ClaudeSessionResume {
 
   async start(id: string, requestIdValue: unknown, textValue?: unknown): Promise<Receipt> {
     exactClaudeId(id);
+    if (isNativeHidden('claude', id)) throw new FleetError('resource_not_found', 'This session was removed from Ours. Restore it first.');
     const requestId = requestIdentifier(requestIdValue);
     const mode: Mode = textValue === undefined ? 'activate' : 'send';
     if (mode === 'send' && (typeof textValue !== 'string' || !textValue.trim() || Buffer.byteLength(textValue) > 64 * 1024))

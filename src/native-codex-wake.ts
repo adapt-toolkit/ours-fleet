@@ -4,6 +4,7 @@ import { dirname, isAbsolute, join, normalize } from 'node:path';
 import WebSocket from 'ws';
 import { nativeParticipationRoot, wakePrompt } from './native-participation.js';
 import { atomicPrivateWrite } from './agent-ours/state.js';
+import { markCodexArchived } from './session-hidden.js';
 
 export function validateCodexSocket(path: string): void {
   if (!isAbsolute(path) || normalize(path) !== path || path.includes(':')) {
@@ -219,25 +220,41 @@ export async function wakeCodexThread(path: string, threadId: string, wakeId: st
 }
 
 /** A saved Codex thread the App can resume: interactive (terminal or editor), not archived, not loaded now. */
-export interface SavedCodexThread { id: string; title: string; cwd?: string; updatedAt: string }
+/** `reopenFailed`: a Finish from Ours archived this thread and could not unarchive it; Start unarchives it first. */
+export interface SavedCodexThread { id: string; title: string; cwd?: string; updatedAt: string; reopenFailed?: true }
 
 /**
  * Saved Codex threads on the standard App Server that are not running now, newest first. Read only; needs the App
  * Server to be up (the Codex daemon a terminal uses).
  */
-export async function listSavedCodexThreads(path: string, limit = 50): Promise<SavedCodexThread[]> {
+export async function listSavedCodexThreads(path: string, limit = 50, archived: string[] = []): Promise<SavedCodexThread[]> {
   return withCodex(path, async request => {
+    type Row = { id: string; name?: string | null; preview?: string; cwd?: string; updatedAt?: number; ephemeral?: boolean };
     const loaded = new Set(await loadedThreads(request));
     const page = await request('thread/list', { archived: false, sourceKinds: ['cli', 'vscode'], limit,
-      sortKey: 'updated_at', sortDirection: 'desc' }) as {
-      data: Array<{ id: string; name?: string | null; preview?: string; cwd?: string; updatedAt?: number; ephemeral?: boolean }>;
-    };
-    return page.data.filter(thread => !thread.ephemeral && !loaded.has(thread.id)).map(thread => ({
+      sortKey: 'updated_at', sortDirection: 'desc' }) as { data: Row[] };
+    const listed = new Set(page.data.map(thread => thread.id));
+    // Threads a failed Finish left archived (Fleet's markers only, never other archived threads), read one by one.
+    const kept: Array<Row & { reopenFailed?: true }> = [];
+    for (const threadId of archived) {
+      if (listed.has(threadId)) continue;
+      try {
+        const { thread } = await request('thread/read', { threadId, includeTurns: false }) as { thread: Row };
+        if (thread?.id === threadId) kept.push({ ...thread, reopenFailed: true });
+      } catch { /* gone or unreadable: not listed */ }
+    }
+    return [...page.data, ...kept].filter(thread => !thread.ephemeral && !loaded.has(thread.id)).map(thread => ({
       id: thread.id, title: (thread.name?.trim() || thread.preview?.trim() || 'Codex session').slice(0, 300),
       ...(thread.cwd ? { cwd: thread.cwd } : {}),
       updatedAt: new Date((thread.updatedAt ?? 0) * 1000).toISOString(),
-    }));
+      ...('reopenFailed' in thread && thread.reopenFailed ? { reopenFailed: true as const } : {}),
+    })).sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
   });
+}
+
+/** Unarchive a thread (a failed Finish left it archived) so it can be resumed. */
+export async function unarchiveCodexThread(path: string, threadId: string): Promise<void> {
+  await withCodex(path, async request => { await request('thread/unarchive', { threadId }); });
 }
 
 /**
@@ -276,7 +293,10 @@ export async function finishCodexThread(path: string, threadId: string): Promise
     await request('thread/archive', { threadId });
     try { await request('thread/unarchive', { threadId }); }
     catch (error) {
-      return { state: 'failed' as const, reason: `archived; unarchive failed: ${(error as Error)?.message ?? error}` };
+      const reason = `archived; unarchive failed: ${(error as Error)?.message ?? error}`;
+      // Kept startable from Ours: the inactive list still shows it, and Start unarchives it first.
+      try { markCodexArchived(threadId, reason); } catch { /* the failure is still answered */ }
+      return { state: 'failed' as const, reason };
     }
     try {
       if ((await loadedThreads(request)).includes(threadId)) return { state: 'uncertain' as const, reason: 'Codex still lists this session as open.' };

@@ -198,3 +198,24 @@ it('adopting a registration written before generations keeps its live bridge, so
  // Fencing is unchanged: another proof cannot take the adopted registration.
  expect(await registry.start('claude',terminal,undefined,'p-'+'d'.repeat(64))).toBe(false);
 });
+
+it('a session removed from Ours (hidden) is not registered again until Restore, then joins as the same identity',async()=>{
+ const previous=process.env.OURS_FLEET_HOME;process.env.OURS_FLEET_HOME=temp('native-hidden-home-');
+ try{
+  const {hideSession,nativeSessionKey,unhideSession}=await import('../src/session-hidden.js');
+  const {registry,calls,sessionFiles}=fixture(new Set());
+  await registry.authorize();
+  expect(await registry.start('claude',terminal,undefined,terminal)).toBe(true);
+  const before=registry.list()[0];
+  hideSession({key:nativeSessionKey('claude',terminal),origin:'native',harness:'claude',name:'Terminal',nativeId:terminal});
+  await registry.forget('claude',terminal);
+  expect(sessionFiles()).toEqual([]);
+  expect(calls).toContain('end-owner');
+  // Hooks (SessionStart/Stop watch) and serve-codex all register through start(): refused while hidden.
+  expect(await registry.start('claude',terminal,undefined,terminal)).toBe(false);
+  expect(registry.list()).toEqual([]);
+  unhideSession(nativeSessionKey('claude',terminal));
+  expect(await registry.start('claude',terminal,undefined,terminal)).toBe(true);
+  expect(registry.list()[0]).toMatchObject({name:before.name,cid:before.cid});
+ }finally{if(previous===undefined)delete process.env.OURS_FLEET_HOME;else process.env.OURS_FLEET_HOME=previous;}
+});

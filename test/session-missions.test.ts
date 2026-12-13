@@ -306,4 +306,55 @@ describe('session missions', () => {
     expect(rows['claude-old-plugin'].capabilities).toMatchObject({ input: { interrupt: false }, lifecycle: { stop: false } });
     expect(rows['codex-hosted'].role).toMatchObject({ nativeRuntime: 'hosted', nativeClient: 'terminal' });
   });
+
+  it('a periodic pass runs only while something is unsettled, and a settling answer asks for one more pass', async () => {
+    const { scheduleAssociationReconcile } = await import('../src/application/session-missions.js');
+    const timeouts: Array<{ fn: () => void; ms: number; unref: boolean }> = [];
+    const intervals: Array<{ fn: () => void; ms: number; unref: boolean }> = [];
+    const handle = (list: typeof timeouts) => (fn: () => void, ms: number) => {
+      const entry = { fn, ms, unref: false }; list.push(entry); return { unref: () => { entry.unref = true; } };
+    };
+    let settles = 0, unsettled = false;
+    const immediate: Array<() => void> = [];
+    const scheduled = scheduleAssociationReconcile(async () => { settles += 1; }, {
+      timers: { setTimeout: handle(timeouts), setInterval: handle(intervals) },
+      unsettled: () => unsettled, immediate: fn => immediate.push(fn),
+    });
+    immediate[0]();
+    expect(settles).toBe(1);
+    expect(timeouts).toMatchObject([{ ms: 65_000, unref: true }]);
+    expect(intervals).toMatchObject([{ ms: 60_000, unref: true }]);
+    intervals[0].fn();
+    expect(settles).toBe(1);
+    unsettled = true;
+    intervals[0].fn();
+    expect(settles).toBe(2);
+    scheduled.soon();
+    expect(timeouts).toHaveLength(2);
+    expect(timeouts[1]).toMatchObject({ ms: 65_000, unref: true });
+    timeouts[1].fn();
+    expect(settles).toBe(3);
+  });
+
+  it('the periodic pass never throws, even when settling or the check fails', async () => {
+    const { scheduleAssociationReconcile } = await import('../src/application/session-missions.js');
+    const fns: Array<() => void> = [];
+    const timers = { setTimeout: (fn: () => void) => { fns.push(fn); return {}; }, setInterval: (fn: () => void) => { fns.push(fn); return {}; } };
+    scheduleAssociationReconcile(() => { throw new Error('rooms not configured'); }, { timers, unsettled: () => true, immediate: fn => fns.push(fn) });
+    scheduleAssociationReconcile(async () => { throw new Error('room unreachable'); }, { timers, unsettled: () => { throw new Error('unreadable'); }, immediate: fn => fns.push(fn) });
+    for (const fn of fns) expect(() => fn()).not.toThrow();
+  });
+
+  it('the cheap check sees a non-attached link or a running receipt', async () => {
+    const { hasUnsettledAssociations } = await import('../src/application/session-missions.js');
+    expect(hasUnsettledAssociations()).toBe(false);
+    await service(fakeRoom().cowork).attach({ requestId: 'req-attach-cheap', roleId: 'claude-1432', taskId: 'task-1' });
+    expect(hasUnsettledAssociations()).toBe(false);
+    const { writeFileSync, mkdirSync } = await import('node:fs');
+    const dir = join(home, '.ours-fleet', 'session-associations', 'receipts');
+    mkdirSync(dir, { recursive: true });
+    writeFileSync(join(dir, 'req-lost-3.json'), JSON.stringify({ requestId: 'req-lost-3', operation: 'attach', roleId: 'claude-1432',
+      taskId: 'task-1', state: 'running', hash: 'h', updatedAt: new Date().toISOString() }));
+    expect(hasUnsettledAssociations()).toBe(true);
+  });
 });

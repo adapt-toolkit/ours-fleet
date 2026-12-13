@@ -415,3 +415,38 @@ export class SessionMissionService {
 
 /** Exposed for tests: whether a link file exists at all, whatever its state. */
 export const hasAssociationFile = (roleId: string) => existsSync(associationPath(roleId));
+
+/** Cheap check for the periodic pass: any link that is not settled `attached`, or any receipt still running. */
+export function hasUnsettledAssociations(): boolean {
+  if (listAssociations().some(link => link.state !== 'attached')) return true;
+  let receipts: string[] = [];
+  try { receipts = readdirSync(join(root(), 'receipts')).filter(file => file.endsWith('.json')); }
+  catch { return false; }
+  return receipts.some(file => {
+    try { return readJson<AssociationReceipt>(join(root(), 'receipts', file))?.state === 'running'; }
+    catch { return false; }
+  });
+}
+
+export interface ReconcileTimers {
+  setTimeout: (fn: () => void, ms: number) => { unref?: () => unknown };
+  setInterval: (fn: () => void, ms: number) => { unref?: () => unknown };
+}
+
+/**
+ * When interrupted or unanswered attach/detach requests are settled from the room: at start, once more after 65 s, then
+ * every 60 s while anything is unsettled; `soon()` asks for one more pass ~65 s after a request answered `settling`.
+ * The pass never throws; timers never keep the process alive.
+ */
+export function scheduleAssociationReconcile(settle: () => Promise<void>, options: {
+  timers?: ReconcileTimers; unsettled?: () => boolean; immediate?: (fn: () => void) => void;
+} = {}): { soon: () => void } {
+  const timers: ReconcileTimers = options.timers ?? { setTimeout, setInterval };
+  const unsettled = options.unsettled ?? hasUnsettledAssociations;
+  const run = () => { try { void settle().catch(() => {}); } catch { /* rooms not configured: nothing to settle */ } };
+  const runIfNeeded = () => { try { if (unsettled()) run(); } catch { /* unreadable state: next pass */ } };
+  (options.immediate ?? setImmediate)(run);
+  timers.setTimeout(run, 65_000).unref?.();
+  timers.setInterval(runIfNeeded, 60_000).unref?.();
+  return { soon: () => { timers.setTimeout(run, 65_000).unref?.(); } };
+}

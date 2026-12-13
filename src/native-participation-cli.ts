@@ -1,5 +1,5 @@
 import { canonicalAddress } from './ours-address.js';
-import {ClaudeBridgeDeadlineError,NativeClaudeConversation,claimClaudeDecision,claudeDecisionLine,claudeFeedReplyPath,readClaudeDecision,unreportedClaudeDecisions,validFeedReplyReport,validPermissionReport,validReloadReport,validInterruptReport,validFinishReport,type ClaudePulse} from './application/native-claude-conversation.js';
+import {ClaudeBridgeDeadlineError,NativeClaudeConversation,claimClaudeDecision,claudeDecisionLine,claudeFeedReplyPath,readClaudeDecision,unreportedClaudeDecisions,validFeedReplyReport,validPermissionReport,validReloadReport,validInterruptReport,validFinishReport,recordClaudeSessionEnd,type ClaudePulse} from './application/native-claude-conversation.js';
 import { mkdirSync, readFileSync, readdirSync, realpathSync, statSync, watch as watchDirectory } from 'node:fs';
 import { atomicPrivateWrite } from './agent-ours/state.js';
 import { join, resolve } from 'node:path';
@@ -11,6 +11,7 @@ import { inspectCodexThread, listLoadedCodexThreads, validateCodexSocket, verify
 import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js';
 import { createNativeFleetMcpServer } from './native-participation-mcp.js';
 import { NativeParticipation, claudeNativeActivation, launchedByFleet, nativeHostProfile, wakePrompt, type NativeHarness } from './native-participation.js';
+import { isNativeHidden } from './session-hidden.js';
 
 function harness(value: string): NativeHarness {
   if (value === 'claude' || value === 'codex') return value;
@@ -24,16 +25,16 @@ function nativeId(value: unknown): string {
   return value;
 }
 
-async function hookInput(): Promise<{ session: string; event: string;title?:string;cwd?:string }> {
+async function hookInput(): Promise<{ session: string; event: string;title?:string;cwd?:string;reason?:string }> {
   let input = '';
   process.stdin.setEncoding('utf8');
   for await (const chunk of process.stdin) {
     input += chunk;
     if (input.length > 128 * 1024) throw new Error('Native hook payload exceeded 128 KiB.');
   }
-  const value = JSON.parse(input) as { session_id?: unknown; hook_event_name?: unknown;session_title?:unknown;cwd?:unknown };
+  const value = JSON.parse(input) as { session_id?: unknown; hook_event_name?: unknown;session_title?:unknown;cwd?:unknown;reason?:unknown };
   if (typeof value.hook_event_name !== 'string') throw new Error('Expected a native hook event.');
-  return { session: nativeId(value.session_id), event: value.hook_event_name,...(typeof value.session_title==='string'?{title:value.session_title}:{}),...(typeof value.cwd==='string'?{cwd:value.cwd}:{}) };
+  return { session: nativeId(value.session_id), event: value.hook_event_name,...(typeof value.session_title==='string'?{title:value.session_title}:{}),...(typeof value.cwd==='string'?{cwd:value.cwd}:{}),...(typeof value.reason==='string'&&value.reason.length<=200?{reason:value.reason}:{}) };
 }
 
 /**
@@ -254,10 +255,15 @@ export function registerNativeParticipationCommands(program: Command): void {
     });
   participation.command('hook', { hidden: true })
     .action(async () => {
-      const { event, session, title, cwd } = await hookInput();
+      const { event, session, title, cwd, reason } = await hookInput();
       const registry = await store();
       if (managedHookSession(registry, session)) return;
       const activation = await claudeNativeActivation();
+      // Real session-end evidence, kept apart from the registration (which also leaves on withdraw or a lost grant):
+      // an App Finish is confirmed only by this marker.
+      if (event === 'SessionEnd') recordClaudeSessionEnd(session, { reason, activation });
+      // Removed from Ours (hidden): its hooks never register or refresh it until Restore.
+      if (isNativeHidden('claude', session)) return;
       if(event!=='SessionEnd')registry.setMetadata('claude',session,{title,cwd},activation);
       if (event === 'UserPromptSubmit') {
         const notice = await registry.identityNotice(session, activation).catch(() => undefined);

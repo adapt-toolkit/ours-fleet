@@ -5,7 +5,8 @@ import { setTimeout as sleep } from 'node:timers/promises';
 import { atomicPrivateWrite } from '../agent-ours/state.js';
 import { withFileLock } from '../atomic-file.js';
 import type { NativeParticipation } from '../native-participation.js';
-import { finishCodexThread, holdCodexThread, listSavedCodexThreads, type SavedCodexThread } from '../native-codex-wake.js';
+import { finishCodexThread, holdCodexThread, listSavedCodexThreads, unarchiveCodexThread, type SavedCodexThread } from '../native-codex-wake.js';
+import { clearCodexArchived, codexArchived, codexArchivedIds, isNativeHidden } from '../session-hidden.js';
 import { lastMissionForNative } from './session-missions.js';
 import { FleetError } from './errors.js';
 
@@ -47,13 +48,19 @@ export class CodexSessionResume {
     return { registry, socket: grant.codexSocket, grant: grant.grant };
   }
 
-  /** Saved Codex sessions not running now, with the mission each was last in. */
+  /**
+   * Saved Codex sessions not running now, with the mission each was last in. Includes a thread a failed Finish left
+   * archived (`reopenFailed: true`; Start/Resume retries the unarchive first); never a session removed from Ours (hidden).
+   */
   async inactive(limit = 50): Promise<{ sessions: CodexCatalogueRow[] }> {
     const { socket } = await this.socket();
     let threads: SavedCodexThread[];
-    try { threads = await listSavedCodexThreads(socket, limit); }
+    const marked = codexArchivedIds();
+    try { threads = await listSavedCodexThreads(socket, limit, marked); }
     catch { throw new FleetError('capability_unavailable', 'Codex is not running on this computer. Open Codex once to list its saved sessions.'); }
-    return { sessions: threads.map(thread => {
+    // A marked thread listed as not archived was unarchived elsewhere: its marker is done.
+    for (const thread of threads) if (!thread.reopenFailed && marked.includes(thread.id)) clearCodexArchived(thread.id);
+    return { sessions: threads.filter(thread => !isNativeHidden('codex', thread.id)).map(thread => {
       const lastMissionId = lastMissionForNative('codex', thread.id);
       return { ...thread, state: 'inactive' as const, ...(lastMissionId ? { lastMissionId } : {}) };
     }) };
@@ -72,6 +79,7 @@ export class CodexSessionResume {
   async start(id: string, requestIdValue: unknown): Promise<CodexResumeReceipt> {
     exactThread(id);
     if (typeof requestIdValue !== 'string' || !REQUEST_ID.test(requestIdValue)) throw new FleetError('invalid_request', 'requestId is required');
+    if (isNativeHidden('codex', id)) throw new FleetError('resource_not_found', 'This session was removed from Ours. Restore it first.');
     const requestId = requestIdValue;
     mkdirSync(join(this.directory, 'receipts'), { recursive: true, mode: 0o700 });
     return withFileLock(join(this.directory, `${id}.lock`), async () => {
@@ -104,6 +112,14 @@ export class CodexSessionResume {
     job: { roleId?: string }) {
     let current = receipt;
     const update = (patch: Partial<StoredReceipt>) => { current = { ...current, ...patch }; atomicPrivateWrite(this.receiptPath(id, receipt.requestId), current); };
+    // A thread a failed Finish left archived is unarchived first (its marker cleared), then resumed.
+    if (codexArchived(id)) {
+      try { await unarchiveCodexThread(socket, id); clearCodexArchived(id); }
+      catch (error) {
+        update({ state: 'failed', settled: true, error: `Codex could not unarchive this session: ${(error as Error)?.message ?? error}` });
+        return;
+      }
+    }
     const hold = new AbortController();
     signal.addEventListener('abort', () => hold.abort(), { once: true });
     let loadError: unknown;

@@ -14,6 +14,7 @@ import { sessionIdentityCid } from '../statuses/status-ledger.js';
 import { FleetError } from './errors.js';
 import { RoleRepository } from './role-repository.js';
 import type { Problem, RoleCapabilities, RoleRecord, RoleStatus } from './types.js';
+import { isNativeHidden, isRoleHidden } from '../session-hidden.js';
 
 interface MonitorMarker {
   mode: 'fleet' | 'native' | 'unknown';
@@ -104,8 +105,10 @@ export class FleetQueryService {
   }
 
   async list(includeTemporary = false, strict = false): Promise<Array<{ role: RoleRecord; status: RoleStatus; capabilities: RoleCapabilities }>> {
+    // A session removed from Ours (hidden, restorable) is in no list until Restore.
     const roles = (await this.options.repository.list(strict))
-      .filter(role => (role.configured && role.lifetime === 'permanent') || (includeTemporary && role.lifetime === 'temporary'));
+      .filter(role => (role.configured && role.lifetime === 'permanent') || (includeTemporary && role.lifetime === 'temporary'))
+      .filter(role => !(role.durableSession && isRoleHidden(role.id)));
     const managed = await Promise.all(roles.map(async role => {
       const status = await this.status(role);
       return { role, status, capabilities: roleCapabilities(role, status, this.options.capabilityContext) };
@@ -115,7 +118,7 @@ export class FleetQueryService {
   }
 
   private async nativeRows() {
-    const rows=await this.options.nativeParticipants?.() ?? [];
+    const rows=(await this.options.nativeParticipants?.() ?? []).filter(row=>!(row.nativeId&&isNativeHidden(row.harness,row.nativeId)));
     const labels=rows.map(nativeParticipantLabel);
     return rows.map((row,index)=>nativeParticipantView(row,labels.filter(label=>label===labels[index]).length>1 ? `${labels[index]} · ${row.name.slice(-6)}` : labels[index]));
   }

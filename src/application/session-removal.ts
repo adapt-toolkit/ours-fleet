@@ -1,0 +1,132 @@
+import { randomUUID } from 'node:crypto';
+import {
+  hiddenSession, hideSession, listHiddenSessions, nativeSessionKey, roleSessionKey, unhideSession, type HiddenSession,
+} from '../session-hidden.js';
+import { FleetError } from './errors.js';
+import { listAssociations, readAssociation, type AssociationReceipt, type SessionAssociation } from './session-missions.js';
+import type { RoleRecord, RoleStatus } from './types.js';
+
+type Outcome = { state: 'succeeded' | 'failed' | 'uncertain'; reason?: string };
+export interface RemovedSessionView { key: string; name: string; harness: string; removedAt: string; restorable: boolean; origin: 'ours' | 'native' }
+
+export interface SessionRemovalDeps {
+  /** The current listing (`query.list(true)`); hidden sessions are already left out of it. */
+  rows(): Promise<Array<{ role: RoleRecord; status: RoleStatus }>>;
+  /** Finish a native session through its own channel (the native lifecycle stop); undefined when it is not native. */
+  finishNative(roleId: string, actionId: string): Promise<Outcome | undefined>;
+  /** Stop a session started in Ours and wait for the confirmed result. */
+  finishManaged(roleId: string, actionId: string): Promise<Outcome>;
+  /** Detach from a mission (SessionMissionService.detach); absent when rooms are not configured. */
+  detach?(input: { requestId: string; roleId: string; taskId: string }): Promise<AssociationReceipt>;
+  /** End a live native registration if one is left, keeping the session's identity and keys. */
+  forgetNative?(harness: 'claude' | 'codex', nativeId: string): Promise<void>;
+  /** A durable Ours session whose saved state is gone can no longer be restored. */
+  managedStateExists?(roleId: string): boolean;
+}
+
+const NATIVE_ID: Record<'claude' | 'codex', RegExp> = {
+  claude: /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i,
+  codex: /^[A-Za-z0-9][A-Za-z0-9_-]{7,79}$/,
+};
+
+/**
+ * Remove a session from Ours, reversibly, whatever started it (a session started in Ours, a native Claude or Codex
+ * session): Finish it if it runs (an unconfirmed Finish fails the remove, nothing changes), detach it from its mission
+ * (a failed detach fails the remove), then hide it. Hiding keeps the session's Ours identity, keys, mission history and
+ * saved record; it never deletes the harness transcript (Claude JSONL, Codex rollout), never calls `thread/delete` and
+ * never signals a process. A hidden session is in no list and is not registered again by hooks or serve-codex until
+ * Restore, which unhides it as the same identity: standalone, not running, in no mission.
+ *
+ * Configured agents keep their own destructive Delete (RoleRemovalService); `removeRole` answers undefined for them.
+ */
+export class SessionRemovalService {
+  constructor(private readonly deps: SessionRemovalDeps) {}
+
+  async removeRole(roleId: string, actionId: string = randomUUID()): Promise<{ removed: true; key: string; restorable: true } | undefined> {
+    const row = (await this.deps.rows()).find(item => item.role.id === roleId);
+    if (!row) return undefined;
+    const { role, status } = row;
+    const name = role.config?.name?.trim() || role.id;
+    const native = role.nativeParticipation;
+    if (native) {
+      if (!native.nativeId) throw new FleetError('capability_unavailable', `${name} can't be removed from Ours yet.`);
+      // A listed native session is live: Finish first, through its own channel.
+      this.confirmed(name, await this.deps.finishNative(roleId, actionId));
+      return this.hideNative(native.harness, native.nativeId, name, native.cid, roleId);
+    }
+    if (!role.durableSession) return undefined;
+    if (status.supervisor.liveness !== 'stopped') this.confirmed(name, await this.deps.finishManaged(roleId, actionId));
+    await this.detachAll(this.links({ roleId }), name);
+    hideSession({ key: roleSessionKey(roleId), origin: 'ours', harness: role.config?.harness ?? role.configuredBackend ?? 'unknown', name, roleId });
+    return { removed: true, key: roleSessionKey(roleId), restorable: true };
+  }
+
+  /** Remove an inactive native session (no role row): the same steps, minus the Finish. */
+  async removeNative(harness: 'claude' | 'codex', nativeId: string, name?: string) {
+    if (!NATIVE_ID[harness].test(nativeId)) throw new FleetError('invalid_request', `Invalid ${harness === 'claude' ? 'Claude' : 'Codex'} session id`);
+    const live = (await this.deps.rows()).find(item => item.role.nativeParticipation?.harness === harness && item.role.nativeParticipation.nativeId === nativeId);
+    if (live) throw new FleetError('conflict', 'This session is running. Remove it from its row so it is finished first.');
+    return this.hideNative(harness, nativeId, name?.trim() || (harness === 'claude' ? 'Claude session' : 'Codex session'));
+  }
+
+  list(): RemovedSessionView[] {
+    return listHiddenSessions().map(record => ({ key: record.key, name: record.name, harness: record.harness,
+      removedAt: record.removedAt, origin: record.origin, restorable: this.restorable(record) }));
+  }
+
+  /** Unhide as the same identity and key: standalone, not running, no mission rejoin, no automatic start. */
+  restore(key: string) {
+    const record = hiddenSession(key);
+    if (!record) throw new FleetError('resource_not_found', 'No such removed session');
+    if (!this.restorable(record)) throw new FleetError('conflict', `${record.name} can no longer be restored.`);
+    unhideSession(key);
+    return { restored: true as const, key, name: record.name, harness: record.harness, origin: record.origin,
+      ...(record.roleId ? { roleId: record.roleId } : {}), ...(record.nativeId ? { nativeId: record.nativeId } : {}) };
+  }
+
+  private restorable(record: HiddenSession): boolean {
+    // Only a record that is genuinely retired is not restorable: a durable session whose saved state is gone.
+    if (record.origin === 'ours' && record.roleId && this.deps.managedStateExists) return this.deps.managedStateExists(record.roleId);
+    return true;
+  }
+
+  private async hideNative(harness: 'claude' | 'codex', nativeId: string, name: string, cid?: string, roleId?: string) {
+    await this.detachAll(this.links({ roleId, native: { harness, nativeId } }), name);
+    const key = nativeSessionKey(harness, nativeId);
+    // Hidden first, so a hook or serve-codex pass racing this removal cannot register it again.
+    hideSession({ key, origin: 'native', harness, name, nativeId, ...(cid ? { cid } : {}), ...(roleId ? { roleId } : {}) });
+    try { await this.deps.forgetNative?.(harness, nativeId); }
+    catch (error) {
+      unhideSession(key);
+      throw new FleetError('backend_failure', `Couldn't remove ${name} from Ours: ${error instanceof Error ? error.message : String(error)}`);
+    }
+    return { removed: true as const, key, restorable: true as const };
+  }
+
+  private confirmed(name: string, outcome: Outcome | undefined) {
+    if (outcome?.state === 'succeeded') return;
+    if (outcome?.state === 'failed')
+      throw new FleetError('backend_failure', `Couldn't finish ${name}${outcome.reason ? `: ${outcome.reason}` : ''}. Nothing was removed.`, { details: { finish: 'failed' } });
+    throw new FleetError('backend_failure', `Couldn't confirm ${name} finished. Nothing was removed.`, { details: { finish: 'uncertain' } });
+  }
+
+  private links(of: { roleId?: string; native?: { harness: 'claude' | 'codex'; nativeId: string } }): SessionAssociation[] {
+    const found = new Map<string, SessionAssociation>();
+    const own = of.roleId ? readAssociation(of.roleId) : undefined;
+    if (own) found.set(own.roleId, own);
+    if (of.native) for (const link of listAssociations())
+      if (link.native?.harness === of.native.harness && link.native.nativeId === of.native.nativeId) found.set(link.roleId, link);
+    return [...found.values()];
+  }
+
+  private async detachAll(links: SessionAssociation[], name: string) {
+    for (const link of links) {
+      if (!this.deps.detach) throw new FleetError('capability_unavailable', `${name} is in a mission and missions are unavailable. Nothing was removed.`);
+      const receipt = await this.deps.detach({ requestId: `remove-${randomUUID().replaceAll('-', '')}`.slice(0, 80), roleId: link.roleId, taskId: link.taskId });
+      if (receipt.state === 'succeeded') continue;
+      const code = (receipt.error?.code ?? 'backend_failure') as ConstructorParameters<typeof FleetError>[0];
+      throw new FleetError(code, `Couldn't detach ${name} from its mission${receipt.error?.message ? `: ${receipt.error.message}` : ''}. Nothing was removed.`,
+        { details: { requestId: receipt.requestId, ...(receipt.state === 'running' ? { settling: true, status: 'checking' } : {}) } });
+    }
+  }
+}

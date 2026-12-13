@@ -167,6 +167,17 @@ export function claudeChatActivityAt(nativeId:string):string|undefined{
 }
 /** The Claude bridge ran out of its time budget; nothing was claimed. */
 export class ClaudeBridgeDeadlineError extends Error{}
+
+/** Where the SessionEnd hook records that a Claude session really ended (durable, per session, latest end only). */
+export const claudeEndedPath=(session:string)=>join(nativeParticipationRoot(),'claude-ended',`${createHash('sha256').update(session).digest('hex')}.json`);
+export type ClaudeSessionEnd={at:number;reason?:string;activation?:string};
+export function recordClaudeSessionEnd(session:string,end:{reason?:string;activation?:string}):void{
+ mkdirSync(join(nativeParticipationRoot(),'claude-ended'),{recursive:true,mode:0o700});
+ atomicPrivateWrite(claudeEndedPath(session),{at:Date.now(),...(end.reason?{reason:end.reason}:{}),...(end.activation?{activation:end.activation}:{})} satisfies ClaudeSessionEnd);
+}
+export function claudeSessionEnd(session:string):ClaudeSessionEnd|undefined{
+ try{const end=JSON.parse(readFileSync(claudeEndedPath(session),'utf8')) as ClaudeSessionEnd;return Number.isFinite(end?.at)?end:undefined;}catch{return undefined;}
+}
 type Queued={text:string;clientId:string;sequence:number;claimed?:boolean;feedReply?:FeedReplyInput};
 export class NativeClaudeConversation implements NativeConversationTransport{
  /**
@@ -178,7 +189,7 @@ export class NativeClaudeConversation implements NativeConversationTransport{
   * ClaudeBridgeDeadlineError, holding nothing and changing nothing (a holder killed mid-pulse leaves the lock for
   * up to the lock's stale age).
   */
- constructor(private directory:string,private nativeId:string,private guard:()=>void,private projects=join(process.env.CLAUDE_CONFIG_DIR??join(homedir(),'.claude'),'projects'),private handoff?:(claim:()=>void)=>Promise<boolean>,private lockDeadline?:number,private feedReplyPath?:string){}
+ constructor(private directory:string,private nativeId:string,private guard:()=>void,private projects=join(process.env.CLAUDE_CONFIG_DIR??join(homedir(),'.claude'),'projects'),private handoff?:(claim:()=>void)=>Promise<boolean>,private lockDeadline?:number,private feedReplyPath?:string,private activation?:string){}
  /**
   * The plugin's watcher process is still running (it exits with its Claude process). A report that stopped
   * refreshing while it runs is stale (asks unknown); once it is gone, Claude is gone and so are its asks.
@@ -432,10 +443,15 @@ export class NativeClaudeConversation implements NativeConversationTransport{
   if(prior?.requestId===requestId)return;
   atomicPrivateWrite(this.finishPath(),{requestId,at:Date.now()} satisfies FinishRequest);
  }
- /** The plugin's reported failure for this Finish, if any; undefined while it may still succeed. */
- finishOutcome(requestId:string):{failure?:string;expired?:true}|undefined{
+ /**
+  * The plugin's reported failure for this Finish, `ended` once the session's own SessionEnd hook recorded its end after
+  * this request (same activation where known); undefined while it may still succeed.
+  */
+ finishOutcome(requestId:string):{failure?:string;expired?:true;ended?:true}|undefined{
   const request=this.finishRequest();
   if(!request||request.requestId!==requestId)return {expired:true};
+  const end=claudeSessionEnd(this.nativeId);
+  if(end&&end.at>=request.at&&(!this.activation||!end.activation||end.activation===this.activation))return {ended:true};
   if(request.failure)return {failure:request.failure};
   if(!request.handedAt&&Date.now()-request.at>FINISH_EXPIRY_MS)return {expired:true};
   return undefined;

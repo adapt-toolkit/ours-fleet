@@ -38,17 +38,18 @@ beforeEach(async () => {
         { id: 'thread-ephemeral-1', preview: 'x', cwd: '/w', updatedAt: 5, ephemeral: true },
       ] }; break;
       case 'thread/resume':
+        order.push(`resume:${params.threadId}`);
         loaded.add(params.threadId);
         // The standard native participation (serve-codex) joins a loaded interactive thread on its own.
         if (joinsOnLoad) setTimeout(() => rows.push({ harness: 'codex', nativeId: params.threadId, name: 'codex-saved' }), 30);
         result = { thread: { id: params.threadId } }; break;
       // Per-connection: an unsubscribe never unloads the thread (bounded probe, codex-cli 0.162.1).
       case 'thread/unsubscribe': result = { status: 'unsubscribed' }; break;
-      case 'thread/read': result = { thread: { id: params.threadId, turns } }; break;
+      case 'thread/read': result = { thread: { id: params.threadId, turns, ...(params.threadId === 'thread-0002-archived' ? { name: 'Left archived', cwd: '/w/a', updatedAt: 15, ephemeral: false } : {}) } }; break;
       case 'turn/interrupt': order.push(`interrupt:${params.turnId}`); turns = turns.map(t => t.id === params.turnId ? { ...t, status: 'interrupted' } : t); break;
       case 'thread/archive': order.push('archive'); if (!archiveKeepsLoaded) loaded.delete(params.threadId); break;
       case 'thread/unarchive':
-        order.push('unarchive');
+        order.push(`unarchive${params.threadId === 'thread-0002-archived' ? ':archived' : ''}`);
         if (unarchiveFails) { ws.send(JSON.stringify({ id, error: { message: 'unarchive refused' } })); return; }
         break;
       default: ws.send(JSON.stringify({ id, error: { message: 'Unexpected method: ' + method } })); return;
@@ -91,7 +92,7 @@ it('resumes a saved thread in the Codex App Server, becomes ready once it joins,
     // Replays read the stored receipt.
     expect(await service.start(THREAD, 'request-codex-1')).toMatchObject({ state: 'ready' });
     expect(await service.finish(THREAD)).toEqual({ state: 'succeeded' });
-    expect(order).toEqual(['archive', 'unarchive']);
+    expect(order).toEqual([`resume:${THREAD}`, 'archive', 'unarchive']);
     expect(loaded.has(THREAD)).toBe(false);
     expect(runtimes.at(-1)).toEqual(['codex-saved', false]);
     expect(service.hosts(THREAD)).toBe(false);
@@ -140,6 +141,48 @@ it('a thread archived but not unarchived is a failure, never a success', async (
   loaded.add('terminal-thread-2');
   unarchiveFails = true;
   expect(await finishCodexThread(socket, 'terminal-thread-2')).toEqual({ state: 'failed', reason: 'archived; unarchive failed: unarchive refused' });
+  const { codexArchived } = await import('../src/session-hidden.js');
+  expect(codexArchived('terminal-thread-2')).toBe(true); // kept startable from Ours
+});
+
+it('a thread a failed Finish left archived stays listed and startable: Start unarchives it first, then resumes it', async () => {
+  const { markCodexArchived, codexArchived } = await import('../src/session-hidden.js');
+  markCodexArchived('thread-0002-archived', 'archived; unarchive failed: unarchive refused');
+  const service = new CodexSessionResume(join(root, 'resumes'), async () => registry(), undefined, { readyMs: 5_000, pollMs: 20 });
+  try {
+    const { sessions } = await service.inactive();
+    expect(sessions.map(row => row.id)).toEqual(['thread-0002-archived', THREAD]);
+    expect(sessions[0]).toMatchObject({ title: 'Left archived', cwd: '/w/a', reopenFailed: true, state: 'inactive' });
+    expect(calls.filter(call => call === 'thread/list')).toHaveLength(1); // only Fleet's marked threads are read
+    await service.start('thread-0002-archived', 'request-codex-a1');
+    await vi.waitFor(() => expect(service.receipt('thread-0002-archived', 'request-codex-a1')).toMatchObject({ state: 'ready' }));
+    expect(order.slice(0, 2)).toEqual(['unarchive:archived', 'resume:thread-0002-archived']);
+    expect(codexArchived('thread-0002-archived')).toBe(false);
+  } finally { await service.close(); }
+});
+
+it('Start of a thread left archived fails without resuming when Codex refuses the unarchive', async () => {
+  const { markCodexArchived, codexArchived } = await import('../src/session-hidden.js');
+  markCodexArchived('thread-0002-archived', 'x');
+  unarchiveFails = true;
+  const service = new CodexSessionResume(join(root, 'resumes'), async () => registry(), undefined, { readyMs: 5_000, pollMs: 20 });
+  try {
+    await service.start('thread-0002-archived', 'request-codex-a2');
+    await vi.waitFor(() => expect(service.receipt('thread-0002-archived', 'request-codex-a2')).toMatchObject({ state: 'failed', settled: true }));
+    expect(calls).not.toContain('thread/resume');
+    expect(codexArchived('thread-0002-archived')).toBe(true);
+  } finally { await service.close(); }
+});
+
+it('a session removed from Ours is not listed or started until Restore', async () => {
+  const { hideSession, nativeSessionKey, unhideSession } = await import('../src/session-hidden.js');
+  hideSession({ key: nativeSessionKey('codex', THREAD), origin: 'native', harness: 'codex', name: 'Saved work', nativeId: THREAD });
+  const service = new CodexSessionResume(join(root, 'resumes'), async () => registry());
+  expect((await service.inactive()).sessions).toEqual([]);
+  await expect(service.start(THREAD, 'request-codex-t1')).rejects.toMatchObject({ code: 'resource_not_found' });
+  expect(calls).not.toContain('thread/resume');
+  unhideSession(nativeSessionKey('codex', THREAD));
+  expect((await service.inactive()).sessions.map(row => row.id)).toEqual([THREAD]);
 });
 
 it('an idle thread is unloaded without any interrupt', async () => {

@@ -10,6 +10,7 @@ import { atomicPrivateWrite } from './agent-ours/state.js';
 import { withFileLock } from './atomic-file.js';
 import { incarnationEnded, procIncarnationProbe, processIncarnation, type ProcessIncarnation } from './process-incarnation.js';
 import { agentsRoot, stateRoot, tmpRoot } from './paths.js';
+import { isNativeHidden } from './session-hidden.js';
 import { FleetError } from './application/errors.js';
 
 export type NativeHarness = 'claude' | 'codex';
@@ -575,6 +576,8 @@ export class NativeParticipation {
     const grant = this.authorization();
     if (!grant || (harness === 'codex' && !grant.codexSocket)) return false;
     if (this.managed(session)) return false;
+    // Removed from Ours (hidden): no hook, watcher or serve-codex pass registers it until Restore.
+    if (isNativeHidden(harness, session)) return false;
     const path = this.sessionPath(harness, session);
     return withFileLock(`${path}.lock`, async () => {
       if (this.authorization()?.grant !== grant.grant) return false;
@@ -621,6 +624,16 @@ export class NativeParticipation {
         await client.close();
       }
     });
+  }
+
+  /**
+   * End a session's live registration, if one is left, the way its own SessionEnd does: the registration and its
+   * visibility go; the session's Ours identity and keys stay (nothing is retired). Used by Remove (hide) from Ours.
+   */
+  async forget(harness: NativeHarness, session: string): Promise<void> {
+    const row = read<Session>(this.sessionPath(harness, session));
+    if (!row) return;
+    await this.leave(harness, session, false, undefined, row.activation, row.generation);
   }
 
   async leave(harness: NativeHarness, session: string, withdraw = true, grant?: string,

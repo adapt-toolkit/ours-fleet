@@ -46,9 +46,10 @@ import type { MergedTopology } from './topology-model.js';
 import type { TopologyDraftStore } from './topology-draft-store.js';
 import type { TopologyPromoteService } from './topology-promote.js';
 import type { RoleRemovalService } from '../application/role-removal-service.js';
+import type { SessionRemovalService } from '../application/session-removal.js';
 import { ROLE_NAME_RE } from '../config.js';
 import type { TaskRoomApplicationService } from '../application/task-room-service.js';
-import { sessionLookupFrom } from '../application/session-missions.js';
+import { scheduleAssociationReconcile, sessionLookupFrom } from '../application/session-missions.js';
 import { workingFilesSummary } from '../rooms-tasks/workspace-removal.js';
 import type { RoomLayoutDefinitions } from '../application/room-layout-definitions.js';
 import type { PresetProvenance } from '../application/preset-provenance.js';
@@ -103,6 +104,11 @@ export interface WebServices {
    * Answers succeeded (the session ended and stays saved), failed (with the reason) or uncertain.
    */
   nativeLifecycle?: { stop(roleId: string, actionId: string): Promise<{ state: 'succeeded' | 'failed' | 'uncertain'; reason?: string } | undefined> };
+  /**
+   * Remove (hide, reversibly) and Restore for sessions, whatever started them: Ours durable sessions and native Claude
+   * and Codex sessions. Configured agents keep `removal` (destructive Delete).
+   */
+  sessionRemoval?: SessionRemovalService;
   /** Telegram bots, chats and pairing for the App (the Telegram connector holds tokens and routes). */
   telegram?: TelegramRoutes;
   subscriptions?: SubscriptionService;
@@ -891,25 +897,21 @@ export async function buildWebServer(
     if (receipt.state === 'failed') {
       const code = (receipt.error?.code ?? 'backend_failure') as ConstructorParameters<typeof FleetError>[0];
       throw new FleetError(code, receipt.error?.message ?? 'The room did not confirm the change.',
-        { details: { requestId: receipt.requestId, ...(receipt.compensation ? { compensation: receipt.compensation } : {}) } });
+        { details: { requestId: receipt.requestId, status: 'failed', ...(receipt.compensation ? { compensation: receipt.compensation } : {}) } });
     }
     // Not confirmed either way: never answered as a success; Fleet checks the room again and settles the receipt.
-    if (receipt.state === 'running')
+    if (receipt.state === 'running') {
+      reconcileSoon();
       throw new FleetError('backend_failure', receipt.error?.message ?? 'The room did not answer; Fleet will check this session again.',
-        { details: { requestId: receipt.requestId, settling: true } });
+        { details: { requestId: receipt.requestId, settling: true, status: 'checking' } });
+    }
     return receipt;
   };
-  // Interrupted attach/detach operations settle from the room's own answer once the server is up.
-  // Interrupted attach/detach requests settle from the room's own answer: once at start, and once more a little later
-  // for anything the room could not answer the first time.
-  if (typeof services.taskRooms?.sessionMissions === 'function') {
-    const settle = () => {
-      try { void sessionMissions().reconcile().catch(() => {}); }
-      catch { /* rooms not configured: nothing to settle */ }
-    };
-    setImmediate(settle);
-    setTimeout(settle, 65_000).unref();
-  }
+  // Interrupted or unanswered attach/detach requests settle from the room's own answer: at start, once more after 65 s,
+  // every 60 s while anything is unsettled, and ~65 s after a request answered `settling`.
+  let reconcileSoon: () => void = () => {};
+  if (typeof services.taskRooms?.sessionMissions === 'function')
+    reconcileSoon = scheduleAssociationReconcile(() => sessionMissions().reconcile()).soon;
   app.post('/api/v1/tasks/:id/sessions', async request => {
     auth.authenticate(request, true);
     const body = (request.body ?? {}) as { requestId?: unknown; roleId?: unknown };
@@ -1254,11 +1256,51 @@ export async function buildWebServer(
   app.post<{ Params: { id: string } }>('/api/v1/roles/:id/remove', async request => {
     const session = auth.authenticate(request, true);
     if (!ROLE_NAME_RE.test(request.params.id)) throw new FleetError('invalid_request', 'invalid role name');
+    // A session (started in Ours, or a native Claude/Codex session): Finish if running, detach, then hide (Restore).
+    if (services.sessionRemoval) {
+      const actionId = typeof (request.body as { actionId?: unknown } | undefined)?.actionId === 'string'
+        && /^[A-Za-z0-9_-]{8,200}$/.test((request.body as { actionId: string }).actionId) ? (request.body as { actionId: string }).actionId : undefined;
+      const hidden = await services.sessionRemoval.removeRole(request.params.id, actionId);
+      if (hidden) {
+        publishFleetResourceCommit(stateRoot());
+        events.publish('role.removed', { role: request.params.id }, request.params.id);
+        await audit.record({ requestId: request.id, browser: session.id, roleId: request.params.id, action: 'session.remove', result: 'succeeded' });
+        return hidden;
+      }
+    }
     if (!services.removal) throw new FleetError('capability_unavailable', 'role removal is unavailable');
     const body = request.body as { confirmation?: string; confirmed?: boolean; coordinatorAcknowledged?: boolean };
     const result = await services.removal.removeWeb({ role: request.params.id, ...body });
     events.publish('role.removed', { role: result.role }, result.role);
     await audit.record({ requestId: request.id, browser: session.id, roleId: result.role, action: 'role.remove', result: 'succeeded' });
+    return result;
+  });
+
+  // Inactive native sessions (no role row): the same Remove, minus the Finish.
+  for (const harness of ['claude', 'codex'] as const)
+    app.post<{ Params: { id: string }; Body: { name?: unknown } }>(`/api/v1/native/${harness}/sessions/:id/remove`, async request => {
+      const session = auth.authenticate(request, true);
+      if (!services.sessionRemoval) throw new FleetError('capability_unavailable', 'session removal is unavailable');
+      const name = typeof request.body?.name === 'string' ? request.body.name.slice(0, 300) : undefined;
+      const result = await services.sessionRemoval.removeNative(harness, request.params.id, name);
+      publishFleetResourceCommit(stateRoot());
+      events.publish('subscription.changed', {});
+      await audit.record({ requestId: request.id, browser: session.id, action: 'session.remove', result: 'succeeded' });
+      return result;
+    });
+  app.get('/api/v1/sessions/removed', async request => {
+    auth.authenticate(request);
+    if (!services.sessionRemoval) throw new FleetError('capability_unavailable', 'session removal is unavailable');
+    return { sessions: services.sessionRemoval.list() };
+  });
+  app.post<{ Params: { key: string } }>('/api/v1/sessions/removed/:key/restore', async request => {
+    const session = auth.authenticate(request, true);
+    if (!services.sessionRemoval) throw new FleetError('capability_unavailable', 'session removal is unavailable');
+    if (!/^[a-f0-9]{64}$/.test(request.params.key)) throw new FleetError('invalid_request', 'invalid session key');
+    const result = services.sessionRemoval.restore(request.params.key);
+    publishFleetResourceCommit(stateRoot());
+    events.publish('subscription.changed', {});
+    await audit.record({ requestId: request.id, browser: session.id, ...(result.roleId ? { roleId: result.roleId } : {}), action: 'session.restore', result: 'succeeded' });
     return result;
   });
 
