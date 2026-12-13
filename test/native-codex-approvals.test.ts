@@ -105,7 +105,8 @@ it('rejoins the thread without overrides, holds its approval requests and answer
 it('a request answered in the terminal first leaves without a verdict; an ended worker leaves its requests to the terminal', async () => {
   const controller = new AbortController();
   const running = worker('thread-1', directory, controller.signal);
-  await until(() => readCodexApprovals(directory).answers);
+  // The holder beats from its start (it outlives connections): also wait until this worker has rejoined its thread.
+  await until(() => readCodexApprovals(directory).answers && calls.some(call => call.method === 'thread/resume'));
   raise('r-1', 'item/fileChange/requestApproval', { threadId: 'thread-1', itemId: 'patch_1', reason: 'edit README' });
   raise('r-2', 'item/permissions/requestApproval', { threadId: 'thread-1', itemId: 'perm_1', permissions: { network: { enabled: true } } });
   await until(() => readCodexApprovals(directory).asks.length === 2);
@@ -202,7 +203,8 @@ it('a worker that stops beating is stale: its requests are unknown, not gone, an
 it('a decision sent but never confirmed is recorded as unconfirmed, and an abort during setup ends cleanly', async () => {
   const controller = new AbortController();
   const running = worker('thread-1', directory, controller.signal);
-  await until(() => readCodexApprovals(directory).answers);
+  // The holder beats from its start (it outlives connections): also wait until this worker has rejoined its thread.
+  await until(() => readCodexApprovals(directory).answers && calls.some(call => call.method === 'thread/resume'));
   raise(21, 'item/fileChange/requestApproval', { threadId: 'thread-1', turnId: 't', itemId: 'patch_9' });
   await until(() => readCodexApprovals(directory).asks.length === 1);
   expect(decideCodexApproval(directory, readCodexApprovals(directory).asks[0].toolUseId, 'allow')).toBe('decided');

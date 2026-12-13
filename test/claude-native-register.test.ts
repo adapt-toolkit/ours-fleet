@@ -1,11 +1,20 @@
-import { expect, it } from 'vitest';
-// @ts-expect-error plain ESM plugin module without types
-import { register } from '../contrib/claude-native/hooks/register.js';
+import { beforeEach, expect, it, vi } from 'vitest';
+
+// The plugin keeps session state at module level (asks, held requests, outcomes), as one Claude session would. Each test
+// loads a fresh copy so no test sees another test's requests.
+let register: (on: (name: string, ...args: any[]) => void) => void;
+beforeEach(async () => {
+  vi.resetModules();
+  // @ts-expect-error plain ESM plugin module without types
+  ({ register } = await import('../contrib/claude-native/hooks/register.js'));
+});
+/** Records each handler; the plugin registers some with a matcher: on(name, matcher, hook). */
+const collect = (handlers: Record<string, Function>) => (name: string, a: any, b?: any) => { handlers[name] = typeof a === 'function' ? a : b; };
 
 /** Drives the plugin's session.start handler with a fake plugin context and records whether it starts the watcher. */
 async function sessionStart(event: { isInteractive: boolean; surface?: string | null }, entrypoint?: string, envFails = false, nested: string[] = [], extra: Record<string, string> = {}) {
   const handlers: Record<string, Function> = {};
-  register((name: string, handler: Function) => { handlers[name] = handler; });
+  register(collect(handlers));
   const spawned: string[][] = [];
   const $ = {
     env: { get: async (name: string) => { if (envFails) throw Error('no env api'); return name === 'CLAUDE_CODE_ENTRYPOINT' ? entrypoint : nested.includes(name) ? '1' : extra[name]; } },
@@ -53,7 +62,7 @@ it('admits only the exact runtime Fleet hosts for an App resume, never other SDK
 
 it('reports the exact tool approvals Claude asks the person, without changing them, and how each ask left', async () => {
   const handlers: Record<string, Function> = {};
-  register((name: string, handler: Function) => { handlers[name] = handler; });
+  register(collect(handlers));
   const sent: any[] = [];
   const $ = {
     settings: { read: async () => ({}) },
@@ -105,7 +114,7 @@ it('reports the exact tool approvals Claude asks the person, without changing th
 function holding(decision: (argv: string[]) => object | undefined, placed = true) {
   const logs: string[] = [];
   const handlers: Record<string, Function> = {};
-  register((name: string, handler: Function) => { handlers[name] = handler; });
+  register(collect(handlers));
   const calls: string[][] = [], reports: any[] = [], panes: string[] = [], closed: string[] = [];
   const $ = {
     settings: { read: async () => ({}) },
@@ -179,7 +188,8 @@ it('choosing Claude\'s prompt or an interruption returns Claude\'s own verdict, 
   const left = holding(() => ({ toolUseId: 'toolu_l', decision: 'native', by: 'ended' }));
   expect(await left.handlers['tool.check'](left.$, ask('toolu_l'), left.next('ask'))).toEqual({ decision: 'ask', reason: 'core' });
   await tick();
-  expect(left.reports.at(-1).permissions[0].handedBack).toBe('ended');
+  // Its own request (the earlier toolu_c stays shown in this session until Claude settles it).
+  expect(left.reports.at(-1).permissions.find((p: any) => p.toolUseId === 'toolu_l').handedBack).toBe('ended');
   // Interrupted: the plugin hands the request back (written as ended), and returns Claude's verdict.
   const controller = new AbortController();
   const interrupted = holding(() => { controller.abort(); return { toolUseId: 'toolu_5', decision: 'allow', by: 'app' }; });
