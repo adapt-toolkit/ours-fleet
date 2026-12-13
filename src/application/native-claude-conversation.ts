@@ -288,11 +288,22 @@ export class NativeClaudeConversation implements NativeConversationTransport{
   * session is ready for App input and no App input is being handed over, and only to the module it was requested from.
   */
  private async reloadHandoff(state:ClaudePulse,handingInput:boolean):Promise<boolean>{
-  if(!existsSync(this.reloadPath())||!validReloadReport(state)||state.reloadSupport!==true)return false;
+  // Never after App input was claimed in this exchange: its reply must not wait on reload state (settled next time).
+  if(handingInput||!validReloadReport(state)||state.reloadSupport!==true)return false;
+  const pending=this.reloadRequest();
+  if(!pending||pending.confirmedAt)return false;
+  // Within the bridge's budget: a busy reload.lock ends the wait before the deadline, with nothing written (retried on
+  // the next exchange), and the deadline is checked again before any write.
+  const deadline=this.lockDeadline;
+  const expired=()=>deadline!==undefined&&Date.now()>=deadline;
+  if(expired())return false;
+  const busy=new Error('reload.lock busy until the bridge deadline');
+  const bounded=deadline===undefined?{}:{sleep:(ms:number)=>Date.now()+ms>=deadline?Promise.reject(busy):new Promise<void>(done=>{setTimeout(done,ms);})};
   // Every transition of reload.json happens under reload.lock (the Owner's request in the web process, settlement and
   // hand-over here, taken inside pulse.lock: one lock order), re-read under that lock, so no transition writes over
   // another: a retry accepted meanwhile is never overwritten with an older request's settlement.
   return withFileLock(join(this.directory,'reload.lock'),async()=>{
+   if(expired())return false;
    this.guard();
    const request=this.reloadRequest();
    if(!request||request.confirmedAt)return false;
@@ -308,7 +319,7 @@ export class NativeClaudeConversation implements NativeConversationTransport{
    if(!state.ready||handingInput||state.pluginVersion!==request.from)return false;
    write({claimedAt:Date.now()});
    return true;
-  });
+  },bounded).catch(error=>{if(error===busy)return false;throw error;});
  }
  private commands(){if(!existsSync(this.directory))return [];return readdirSync(this.directory).filter(n=>/^input-[a-f0-9]+\.json$/.test(n)).map(n=>JSON.parse(readFileSync(join(this.directory,n),'utf8')) as Queued).sort((a,b)=>a.sequence-b.sequence);}
  async submit(text:string,clientId:string,feedReply?:FeedReplyInput){const state=this.snapshot();

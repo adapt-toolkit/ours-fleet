@@ -150,3 +150,33 @@ it('R14: settlement and hand-over re-read the request under the one reload lock,
   expect(request().failedAt).toBeUndefined();
   expect(request().failure).toBeUndefined();
 });
+
+it('R16: claimed App input never waits on reload state, and a busy reload lock ends within the bridge deadline with nothing written', async () => {
+  const { withFileLock } = await import('../src/atomic-file.js');
+  report(OLD);
+  await bridge().requestReload('c1');
+  const before = readFileSync(join(directory, 'reload.json'), 'utf8');
+  const withDeadline = (ms: number) => new NativeClaudeConversation(directory, SESSION, () => {}, join(directory, 'projects'), undefined, Date.now() + ms);
+  let release!: () => void;
+  const held = withFileLock(join(directory, 'reload.lock'), () => new Promise<void>(resolve => { release = resolve; }));
+  await new Promise(resolve => setTimeout(resolve, 50));
+  // Queued App input with the reload lock held: the input is handed over at once, without any reload wait.
+  writeFileSync(join(directory, 'input-' + 'b'.repeat(64) + '.json'), JSON.stringify({ text: 'hi', clientId: 'k2', sequence: 1 }));
+  const t0 = Date.now();
+  const handed = await withDeadline(5_000).pulse(state(OLD) as any) as any;
+  expect(Date.now() - t0).toBeLessThan(1_000);
+  expect(handed.command).toMatchObject({ clientId: 'k2' });
+  expect(handed.reload).toBeUndefined();
+  rmSync(join(directory, 'input-' + 'b'.repeat(64) + '.json'));
+  // No input: the busy reload lock is waited on only until the bridge deadline; the reply comes back, nothing written.
+  const t1 = Date.now();
+  const reply = await withDeadline(400).pulse(state(OLD) as any) as any;
+  expect(Date.now() - t1).toBeLessThan(1_500);
+  expect(reply.reload).toBeUndefined();
+  release(); await held;
+  await new Promise(resolve => setTimeout(resolve, 300));
+  // No late write once the lock is free.
+  expect(readFileSync(join(directory, 'reload.json'), 'utf8')).toBe(before);
+  // With the lock free and time left, the request is handed over as usual.
+  expect((await withDeadline(5_000).pulse(state(OLD) as any) as any).reload).toBe(true);
+});
