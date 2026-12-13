@@ -53,14 +53,17 @@ export interface PermissionDetails {
   permission_id: string;
   tool_call_id?: string;
   /** The harness's own options, IDs and labels unchanged; answered only through the existing permission route. */
-  options: Array<{ option_id: string; name: string; kind: string }>;
+  /** `scope`: what the choice changes and where; `input`: it takes an optional note for the agent. */
+  options: Array<{ option_id: string; name: string; kind: string; scope?: string; input?: true }>;
+  /** The native prompt has choices not shown here ("More choices are in your terminal."). */
+  more?: true;
   requested_at: string;
   /** From the harness's own resolution record. */
   resolution?: { decision: 'allowed' | 'denied' | 'cancelled' | 'expired'; decision_source: 'automatic' | 'manual'; option_id?: string; reason?: string; at: string };
 }
 export interface PermissionRequestInput {
   sessionGeneration: string; permissionId: string; toolCallId?: string; title?: string;
-  options: Array<{ optionId: string; name: string; kind: string }>; requestedAt: string;
+  options: Array<{ optionId: string; name: string; kind: string; scope?: string; input?: true }>; more?: true; requestedAt: string;
 }
 export interface PermissionResolutionInput {
   sessionGeneration: string; permissionId: string;
@@ -637,7 +640,9 @@ export function recordPermissionRequest(binding: StatusAuthorBinding, input: Per
       permission: {
         session_generation: input.sessionGeneration, permission_id: input.permissionId,
         ...(input.toolCallId ? { tool_call_id: input.toolCallId } : {}),
-        options: input.options.map(option => ({ option_id: option.optionId, name: option.name, kind: option.kind })),
+        options: input.options.map(option => ({ option_id: option.optionId, name: option.name, kind: option.kind,
+          ...(typeof option.scope === 'string' && option.scope ? { scope: option.scope.slice(0, 300) } : {}), ...(option.input === true ? { input: true as const } : {}) })),
+        ...(input.more === true ? { more: true as const } : {}),
         requested_at: input.requestedAt,
       },
       notification_events: [{ op: 'send', eventId: id, delivery: 'until-resolved' }],

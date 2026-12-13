@@ -230,7 +230,13 @@ export interface PromptInterruptRequestedPayload {
 export interface PermissionRequestedPayload {
   toolCallId?: string;
   title?: string;
-  options: Array<{ optionId: string; name: string; kind: string }>;
+  /**
+   * `scope`: what a choice changes and where, from the native request itself (Claude's suggestion, Codex's amendment);
+   * `input`: the choice takes a short message for the agent (Claude: "No, and tell Claude what to do differently").
+   */
+  options: Array<{ optionId: string; name: string; kind: string; scope?: string; input?: true }>;
+  /** The native prompt has choices the App does not show ("More choices are in your terminal."). */
+  more?: true;
   expiresAt?: string;
 }
 

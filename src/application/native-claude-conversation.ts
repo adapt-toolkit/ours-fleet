@@ -20,12 +20,48 @@ import {FleetError} from './errors.js';
  * (`mode`). No infrastructure fault hands a request back.
  */
 export type NativePermissionAskView={toolUseId:string;tool:string;title:string;at:number;answerable?:true;decided?:'app'|'terminal';
- reconnecting?:true;handedBack?:'person'|'ended'|'mode'};
+ reconnecting?:true;handedBack?:'person'|'ended'|'mode';
+ /**
+  * Claude's own suggested permission changes for this request (`permission_suggestions`), one per received entry and in
+  * the order received. The API exposes the entries, not Claude's buttons, labels or order: each is described from its own
+  * type, items and destination, and choosing it echoes exactly that one frozen entry. `more`: some entry is not shown.
+  */
+ suggestions?:NativeSuggestion[];more?:true;
+ /** The request can be refused with a message for Claude ("No, and tell Claude what to do differently"). */
+ feedback?:true;
+ /** The request can be refused and Claude's turn stopped with it (a deny with `interrupt`). */
+ stop?:true};
+export type NativeSuggestionDestination='session'|'localSettings'|'projectSettings'|'userSettings'|'cliArg';
+/** update: a change that replaces or removes rules, or removes folders (`change`/`behavior` say which). */
+export type NativeSuggestion={type:'addRules'|'setMode'|'addDirectories'|'update';items:string[];destination:NativeSuggestionDestination;
+ change?:'replaceRules'|'removeRules'|'removeDirectories';behavior?:'allow'|'deny'|'ask'};
+const ALWAYS_DESTINATIONS=['session','localSettings','projectSettings','userSettings','cliArg'];
+export const MAX_SUGGESTIONS=8;
+export const MAX_OFFERED=12;
+function validSuggestion(v:NativeSuggestion):boolean{
+ if(!v||!ALWAYS_DESTINATIONS.includes(v.destination)||!Array.isArray(v.items)||!v.items.length||v.items.length>20
+  ||!v.items.every(i=>typeof i==='string'&&i.length>0&&i.length<=300))return false;
+ if(v.type==='addRules'||v.type==='addDirectories')return v.change===undefined&&v.behavior===undefined;
+ if(v.type==='setMode')return v.items.length===1&&/^[A-Za-z]{1,40}$/.test(v.items[0])&&v.items[0]!=='bypassPermissions'&&v.change===undefined&&v.behavior===undefined;
+ if(v.type!=='update')return false;
+ if(v.change==='removeDirectories')return v.behavior===undefined;
+ return (v.change==='replaceRules'||v.change==='removeRules')
+  &&(v.behavior==='allow'||v.behavior==='deny'||v.behavior==='ask');
+}
+export const MAX_FEEDBACK=1000;
+/** One App choice beyond allow/deny: Claude's suggestion or note or stop; Codex's offered decision or session scope. */
+export type NativeChoice={suggestion?:number;message?:string;stop?:true;offered?:number;scope?:'session'};
 /** How a request left: run (approved), refused by an explicit decision (denied), or ended without one; decidedBy names who decided. */
 /** unattributed: the App's decision was sent, but whose answer the native client applied is unknown (never claimed as the App's). */
 export type NativePermissionOutcome={toolUseId:string;outcome:'approved'|'denied'|'ended';decidedBy?:'app'|'terminal';unattributed?:true};
 /** One decision for one held request: allow or deny, or `native` (hand it back to Claude's own prompt). */
-export type NativePermissionDecision={toolUseId:string;decision:'allow'|'deny'|'native';by:'app'|'terminal'|'timeout'|'ended';at:number};
+/**
+ * `suggestion`: allow and apply that one received suggestion (by its index); `message`: a deny's words for Claude;
+ * `stop`: deny and stop the turn. Codex: `offered` answers with that one offered decision (by index), exactly as Codex
+ * offered it; `scope: 'session'` grants requested permissions for the session instead of the turn.
+ */
+export type NativePermissionDecision={toolUseId:string;decision:'allow'|'deny'|'native';by:'app'|'terminal'|'timeout'|'ended';at:number;
+ suggestion?:number;message?:string;stop?:true;offered?:number;scope?:'session'};
 export function claudeDecisionPath(directory:string,toolUseId:string){return join(directory,'decision-'+createHash('sha256').update(toolUseId).digest('hex')+'.json');}
 /**
  * Create the one decision file for an exact request; false when a decision already exists (the first one stands).
@@ -42,7 +78,12 @@ export function claimClaudeDecision(directory:string,row:Omit<NativePermissionDe
 export function readClaudeDecision(directory:string,toolUseId:string):NativePermissionDecision|undefined{
  try{
   const row=JSON.parse(readFileSync(claudeDecisionPath(directory,toolUseId),'utf8')) as NativePermissionDecision;
-  return row.toolUseId===toolUseId&&['allow','deny','native'].includes(row.decision)?row:undefined;
+  return row.toolUseId===toolUseId&&['allow','deny','native'].includes(row.decision)
+   &&(row.suggestion===undefined||(row.decision==='allow'&&Number.isInteger(row.suggestion)&&row.suggestion>=0&&row.suggestion<MAX_SUGGESTIONS))
+   &&(row.message===undefined||(row.decision==='deny'&&typeof row.message==='string'&&row.message.length>0&&row.message.length<=MAX_FEEDBACK))
+   &&(row.stop===undefined||(row.decision==='deny'&&row.stop===true))
+   &&(row.offered===undefined||(row.decision!=='native'&&Number.isInteger(row.offered)&&row.offered>=0&&row.offered<MAX_OFFERED))
+   &&(row.scope===undefined||(row.decision==='allow'&&row.scope==='session'))?row:undefined;
  }catch{return undefined;}
 }
 /**
@@ -66,7 +107,8 @@ export function unreportedClaudeDecisions(directory:string,reported:Set<string>)
 }
 /** The line the session's claude-watch child prints for one decision; the plugin applies it to that exact held request. */
 export function claudeDecisionLine(row:NativePermissionDecision):string{
- return 'decided '+JSON.stringify({toolUseId:row.toolUseId,decision:row.decision,by:row.by});
+ return 'decided '+JSON.stringify({toolUseId:row.toolUseId,decision:row.decision,by:row.by,
+  ...(row.suggestion!==undefined?{suggestion:row.suggestion}:{}),...(row.message!==undefined?{message:row.message}:{}),...(row.stop?{stop:true}:{})});
 }
 export type ClaudePulse={transcriptPath:string;lastMessageId:string|null;status:'idle'|'busy'|'waiting';correlations:Record<string,string>;finished:NonNullable<NativeTranscript['finished']>;ready:boolean;at:number;
  /** The plugin reports the tool approvals Claude puts to the person (exact tool_use_id), read-only for the App. */
@@ -178,7 +220,10 @@ export function validPermissionReport(state:Pick<ClaudePulse,'observesPermission
    &&(a.answerable===undefined||(a.answerable===true&&state.answersPermissions===true))
    &&(a.decided===undefined||a.decided==='app'||a.decided==='terminal')
    &&(a.reconnecting===undefined||a.reconnecting===true)
-   &&(a.handedBack===undefined||a.handedBack==='person'||a.handedBack==='ended'||a.handedBack==='mode'))
+   &&(a.handedBack===undefined||a.handedBack==='person'||a.handedBack==='ended'||a.handedBack==='mode')
+   &&(a.suggestions===undefined||(Array.isArray(a.suggestions)&&a.suggestions.length>0&&a.suggestions.length<=MAX_SUGGESTIONS&&a.suggestions.every(validSuggestion)))
+   &&(a.more===undefined||a.more===true)
+   &&(a.feedback===undefined||a.feedback===true)&&(a.stop===undefined||a.stop===true))
   &&state.permissionOutcomes.every(o=>o&&TOOL_USE_ID.test(o.toolUseId)&&(o.outcome==='approved'||o.outcome==='denied'||o.outcome==='ended')
    &&(o.decidedBy===undefined||o.decidedBy==='app'||o.decidedBy==='terminal')&&(o.unattributed===undefined||o.unattributed===true));
 }
@@ -495,16 +540,25 @@ export class NativeClaudeConversation implements NativeConversationTransport{
   * App, is refused with nothing written; a plugin that stopped refreshing is refused as retryable. The plugin's waiter
   * applies it, also after it reconnects.
   */
- async decide(toolUseId:string,decision:'allow'|'deny'){
+ async decide(toolUseId:string,decision:'allow'|'deny',choice:NativeChoice={}){
   if(!TOOL_USE_ID.test(toolUseId)||(decision!=='allow'&&decision!=='deny'))throw new FleetError('invalid_request','Invalid permission decision');
+  if(choice.suggestion!==undefined&&(decision!=='allow'||!Number.isInteger(choice.suggestion)||choice.suggestion<0||choice.suggestion>=MAX_SUGGESTIONS))throw new FleetError('invalid_request','Invalid permission decision');
+  if(choice.message!==undefined&&(decision!=='deny'||typeof choice.message!=='string'||!choice.message.trim()||choice.message.length>MAX_FEEDBACK))
+   throw new FleetError('invalid_request','Write what Claude should do differently (up to 1000 characters).');
+  if(choice.stop!==undefined&&(decision!=='deny'||choice.stop!==true))throw new FleetError('invalid_request','Invalid permission decision');
+  if(choice.offered!==undefined||choice.scope!==undefined)throw new FleetError('invalid_request','Invalid permission decision');
   const state=this.snapshot();
   // The plugin stopped refreshing: the request may well still be held, so this is a retry, not the request's end.
   if(!this.fresh(state)&&this.watcherRunning())
    throw new FleetError('capability_unavailable','Couldn\'t reach Claude for this approval. It is still waiting in the session; try again in a moment, or answer it in the Claude terminal.');
-  if(!this.fresh(state)||state.answersPermissions!==true||!validPermissionReport(state)
-    ||!state.permissions?.some(a=>a.toolUseId===toolUseId&&a.answerable))
+  const ask=state.permissions?.find(a=>a.toolUseId===toolUseId&&a.answerable);
+  if(!this.fresh(state)||state.answersPermissions!==true||!validPermissionReport(state)||!ask)
    throw new FleetError('stale_state','This request is no longer waiting for an App decision; answer it in the Claude terminal if it is still open there.');
-  if(!claimClaudeDecision(this.directory,{toolUseId,decision,by:'app'}))
+  // Only a choice this exact request offers: one of its own received suggestions, feedback only where Claude takes it.
+  if(choice.suggestion!==undefined&&!ask.suggestions?.[choice.suggestion])throw new FleetError('stale_state','That choice is no longer offered for this request.');
+  if(choice.stop&&!ask.stop)throw new FleetError('stale_state','That choice is no longer offered for this request.');
+  if(choice.message!==undefined&&!ask.feedback)throw new FleetError('stale_state','That choice is no longer offered for this request.');
+  if(!claimClaudeDecision(this.directory,{toolUseId,decision,by:'app',...(choice.suggestion!==undefined?{suggestion:choice.suggestion}:{}),...(choice.message!==undefined?{message:choice.message.trim()}:{}),...(choice.stop?{stop:true as const}:{})}))
    throw new FleetError('stale_state','This request was already answered.');
  }
  async pulse(state:ClaudePulse):Promise<{command?:Queued;feedReplyReportAccepted?:true;reload?:true;interrupt?:{turnId:string};finish?:{requestId:string};run?:{id:string;command:string;args?:string}}>{

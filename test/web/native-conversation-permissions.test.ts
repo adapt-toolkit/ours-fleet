@@ -243,7 +243,7 @@ it('an ordinary terminal ask the plugin holds is answerable once from the App, d
   expect((await c.describe()).features).toContain('permissions');
   expect(page.snapshot.pendingPermissions).toEqual([
    {permissionId:'claude-toolu_H1',toolCallId:'toolu_H1',title:'Claude wants to use Write: /w/a',
-    options:[{optionId:'allow_once',name:'Allow',kind:'allow_once'},{optionId:'reject_once',name:'Deny',kind:'reject_once'}]},
+    options:[{optionId:'allow_once',name:'Allow once',kind:'allow_once'},{optionId:'reject_once',name:'Deny',kind:'reject_once'}]},
    {permissionId:'claude-toolu_T1',toolCallId:'toolu_T1',options:[],
     title:'Claude wants to use Bash: ls (approve or deny it in the Claude terminal; the App cannot answer it)'}]);
   // A non-held ask, another generation or an unknown option is refused and nothing is delivered.

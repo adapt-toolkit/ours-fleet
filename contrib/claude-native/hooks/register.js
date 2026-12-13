@@ -426,6 +426,53 @@ const settled = (item, next) => new Promise(resolve => {
   next.signal?.addEventListener?.('abort', () => resolve(undefined), { once: true });
 });
 
+// Claude's own suggested permission changes for one request (`permission_suggestions`), one choice per received entry:
+// choosing it echoes exactly that frozen entry as `updatedPermissions`. The API exposes the entries, not Claude's
+// dialog buttons, labels or order, so the App derives each label from the entry's own type and destination. An entry
+// this cannot describe exactly is not offered (Claude's prompt still has it).
+const ALWAYS_DESTINATIONS = ['session', 'localSettings', 'projectSettings', 'userSettings', 'cliArg'];
+const RULE_BEHAVIORS = ['allow', 'deny', 'ask'];
+const ruleText = r => (r && typeof r.toolName === 'string' && r.toolName
+  ? (typeof r.ruleContent === 'string' && r.ruleContent ? `${r.toolName}(${r.ruleContent})` : r.toolName).slice(0, 300) : undefined);
+function suggestionView(u) {
+  if (!u || !ALWAYS_DESTINATIONS.includes(u.destination)) return undefined;
+  const list = (values, text) => {
+    if (!Array.isArray(values) || !values.length || values.length > 20) return undefined;
+    const out = values.map(text);
+    return out.every(Boolean) ? out : undefined;
+  };
+  if (u.type === 'addRules' || u.type === 'replaceRules' || u.type === 'removeRules') {
+    if (!RULE_BEHAVIORS.includes(u.behavior)) return undefined;
+    const items = list(u.rules, ruleText);
+    if (!items) return undefined;
+    // A change rides only on an allow (a deny takes no `updatedPermissions`), so an added ask or deny rule, which would
+    // read as blocking while it lets this call run, is left to Claude's prompt.
+    if (u.type === 'addRules') return u.behavior === 'allow' ? { type: 'addRules', items, destination: u.destination } : undefined;
+    return { type: 'update', change: u.type, behavior: u.behavior, items, destination: u.destination };
+  }
+  if (u.type === 'addDirectories' || u.type === 'removeDirectories') {
+    const items = list(u.directories, d => (typeof d === 'string' && d ? d.slice(0, 300) : undefined));
+    if (!items) return undefined;
+    return u.type === 'addDirectories' ? { type: 'addDirectories', items, destination: u.destination }
+      : { type: 'update', change: u.type, items, destination: u.destination };
+  }
+  // A switch to bypassing permissions is never offered from the App; Claude's prompt keeps it.
+  if (u.type === 'setMode' && typeof u.mode === 'string' && /^[A-Za-z]{1,40}$/.test(u.mode) && u.mode !== 'bypassPermissions')
+    return { type: 'setMode', items: [u.mode], destination: u.destination };
+  return undefined;
+}
+function suggestionChoices(suggestions) {
+  if (!Array.isArray(suggestions) || !suggestions.length) return undefined;
+  const views = [], frozen = [];
+  for (const u of suggestions.slice(0, 8)) {
+    const view = suggestionView(u);
+    if (!view) continue;
+    views.push(view);
+    frozen.push(JSON.parse(JSON.stringify(u)));
+  }
+  return views.length ? { views, frozen, hidden: suggestions.length > views.length } : undefined;
+}
+
 // One prompt Claude shows the person, mirrored to Ours while it stays open.
 async function mirror($, e, next) {
   const tool = String(e.tool_name);
@@ -436,7 +483,8 @@ async function mirror($, e, next) {
   const candidates = e.agent_id ? [] : [...pending.values()].filter(row => !row.bound && row.tool === tool && same(row.input, e.tool_input));
   const call = candidates.length === 1 ? candidates[0] : undefined;
   const answerable = !!call && call.ordinary;
-  const item = { id, tool, input: e.tool_input, call: call?.id, answered: undefined, by: undefined, done: false, winner: undefined, wakers: new Set() };
+  const always = answerable ? suggestionChoices(e.permission_suggestions) : undefined;
+  const item = { id, tool, input: e.tool_input, call: call?.id, answered: undefined, by: undefined, done: false, winner: undefined, wakers: new Set(), always: always?.frozen };
   if (call) call.bound = item;
   item.won = row => {
     if (item.winner || item.done || row?.toolUseId !== id || !['allow', 'deny', 'native'].includes(row.decision)) return;
@@ -444,7 +492,11 @@ async function mirror($, e, next) {
     for (const wake of [...item.wakers]) wake();
   };
   open.set(id, item);
-  asks[id] = { toolUseId: id, tool, title: askTitle(tool, e.tool_input), at: Date.now(), ...(answerable ? { answerable: true } : {}) };
+  // An answerable request offers the App: once, each of Claude's own suggested changes (exactly as received), deny with
+  // an optional note for Claude (a deny's message is what Claude reads), or deny and stop (Claude's interrupt). `more`: some suggestion could not be shown.
+  asks[id] = { toolUseId: id, tool, title: askTitle(tool, e.tool_input), at: Date.now(),
+    ...(answerable ? { answerable: true, feedback: true, stop: true, ...(always ? { suggestions: always.views } : {}),
+      ...(always?.hidden || (!always && Array.isArray(e.permission_suggestions) && e.permission_suggestions.length) ? { more: true } : {}) } : {}) };
   void pulse($);
   // Claude's "No" or an interruption: the invocation is aborted, and the request ends with it.
   const aborted = () => retire($, item, 'ended');
@@ -458,9 +510,12 @@ async function mirror($, e, next) {
       if (asks[id]) { asks[id].decided = item.by; delete asks[id].answerable; delete asks[id].reconnecting; }
       void pulse($);
       // An unbound request is settled with its group (see settleUnbound), never as this decision's outcome.
+      // A chosen suggestion applies exactly that one frozen entry of this request; anything else is this call only.
+      const chosen = Number.isInteger(outcome.suggestion) && item.always ? item.always[outcome.suggestion] : undefined;
       return outcome.decision === 'allow'
-        ? { decision: { behavior: 'allow' } }
-        : { decision: { behavior: 'deny', message: item.by === 'app' ? 'Denied in Ours App' : 'Denied' } };
+        ? { decision: { behavior: 'allow', ...(chosen ? { updatedPermissions: [chosen] } : {}) } }
+        : { decision: { behavior: 'deny', ...(outcome.stop === true ? { interrupt: true } : {}), message: typeof outcome.message === 'string' && outcome.message.trim()
+          ? outcome.message.trim().slice(0, 1000) : item.by === 'app' ? 'Denied in Ours App' : 'Denied' } };
     }
     if (outcome?.decision === 'native' && !item.done && asks[id]) {
       // This session left Ours: only Claude's prompt answers it now.

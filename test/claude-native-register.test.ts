@@ -643,3 +643,34 @@ it('an App-only answer reported by the watcher completes a mirrored prompt that 
   await tick();
   expect(m.outcomes()).toEqual([{ toolUseId: id, outcome: 'approved', decidedBy: 'app' }]);
 });
+
+// Parity with Claude's own choices: each received suggestion is offered on its own and echoed exactly when chosen.
+it('Claude\'s suggestions are offered one by one; the chosen entry is echoed exactly as updatedPermissions', async () => {
+  const rules = { type: 'addRules', rules: [{ toolName: 'Write', ruleContent: '/w/**' }], behavior: 'allow', destination: 'localSettings' };
+  const folder = { type: 'addDirectories', directories: ['/w/lib'], destination: 'session' };
+  const block = { type: 'addRules', rules: [{ toolName: 'Bash' }], behavior: 'deny', destination: 'session' };
+  const bypass = { type: 'setMode', mode: 'bypassPermissions', destination: 'session' };
+  const m = mirroring(id => ({ toolUseId: id, decision: 'allow', by: 'app', suggestion: 1 }));
+  await m.check('toolu_1', A);
+  const hook = m.prompt(A, { permission_suggestions: [rules, folder, block, bypass] });
+  await tick();
+  const [ask] = m.mirrored();
+  expect(ask).toMatchObject({ answerable: true, feedback: true, stop: true, more: true, suggestions: [
+    { type: 'addRules', items: ['Write(/w/**)'], destination: 'localSettings' },
+    { type: 'addDirectories', items: ['/w/lib'], destination: 'session' }] });
+  // Index 1 of the offered list is the folder entry: exactly it is applied, never the rules or the others.
+  expect(await hook).toEqual({ decision: { behavior: 'allow', updatedPermissions: [folder] } });
+});
+
+it('Deny with a note sends the note to Claude; Deny and stop interrupts; an unoffered index applies nothing', async () => {
+  const note = mirroring(id => ({ toolUseId: id, decision: 'deny', by: 'app', message: 'Run the tests with pnpm instead' }));
+  await note.check('toolu_1', A);
+  expect(await note.prompt(A)).toEqual({ decision: { behavior: 'deny', message: 'Run the tests with pnpm instead' } });
+  const stop = mirroring(id => ({ toolUseId: id, decision: 'deny', by: 'app', stop: true }));
+  await stop.check('toolu_1', A);
+  expect(await stop.prompt(A)).toEqual({ decision: { behavior: 'deny', interrupt: true, message: 'Denied in Ours App' } });
+  const stray = mirroring(id => ({ toolUseId: id, decision: 'allow', by: 'app', suggestion: 4 }));
+  await stray.check('toolu_1', A);
+  expect(await stray.prompt(A, { permission_suggestions: [{ type: 'addDirectories', directories: ['/w'], destination: 'session' }] }))
+    .toEqual({ decision: { behavior: 'allow' } });
+});

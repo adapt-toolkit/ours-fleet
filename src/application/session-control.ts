@@ -86,7 +86,7 @@ export interface RoleSessionControl {
   interruptPromptV2?(request: { commandId: string; expectedSessionGeneration: string; promptId: string }): Promise<InterruptReceipt>;
   interruptV2?(commandId: string): Promise<InterruptReceipt & { commandId: string }>;
   respondPermissionV2?(request: {
-    commandId: string; permissionId: string; optionId: string; sessionGeneration: string;
+    commandId: string; permissionId: string; optionId: string; sessionGeneration: string; feedback?: string;
   }): Promise<{ accepted: true; commandId: string }>;
   /**
    * Native Claude sessions only: the Owner's one fixed action that reloads the session's Ours plugin into the installed
@@ -330,7 +330,7 @@ export class RoleSessionControlAdapter implements RoleSessionControl {
   }
 
   async respondPermissionV2(request: {
-    commandId: string; permissionId: string; optionId: string; sessionGeneration: string;
+    commandId: string; permissionId: string; optionId: string; sessionGeneration: string; feedback?: string;
   }): Promise<{ accepted: true; commandId: string }> {
     try {
       return await this.call('respond_permission_v2', request) as {

@@ -1515,8 +1515,11 @@ export async function buildWebServer(
       const session = auth.authenticate(request, true);
       const control = await services.session(request.params.id);
       const body = request.body as {
-        optionId?: unknown; commandId?: unknown; sessionGeneration?: unknown;
+        optionId?: unknown; commandId?: unknown; sessionGeneration?: unknown; feedback?: unknown;
       };
+      // The words that go with a refusal the native prompt takes a message for; never logged.
+      const feedback = body?.feedback === undefined ? undefined : typeof body.feedback === 'string' && body.feedback.length <= 1000 ? body.feedback : null;
+      if (feedback === null) throw new FleetError('invalid_request', 'feedback must be text of at most 1000 characters');
       const commandId = typeof body?.commandId === 'string' ? body.commandId.trim() : '';
       const sessionGeneration = typeof body?.sessionGeneration === 'string'
         ? body.sessionGeneration.trim() : '';
@@ -1527,6 +1530,7 @@ export async function buildWebServer(
             'commandId, sessionGeneration and optionId are required');
         const receipt = await control.respondPermissionV2({
           commandId, permissionId: request.params.permissionId, optionId, sessionGeneration,
+          ...(feedback !== undefined ? { feedback } : {}),
         });
         await audit.record({
           requestId: request.id, browser: session.id, roleId: request.params.id,
