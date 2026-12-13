@@ -78,7 +78,9 @@ const manifestVersion = async ($, path) => {
 // The version of the module that is actually running: its own manifest, never the installed one.
 async function ownVersion($) {
   if (loadedVersion === undefined) {
-    const root = $.plugin?.root;
+    // Spelled exactly $.plugin.root: Claude validates how a module reaches $ and refuses other spellings.
+    let root = null;
+    try { root = $.plugin.root; } catch { root = null; }
     loadedVersion = typeof root === 'string' && root ? await manifestVersion($, `${root}/.claude-plugin/plugin.json`) : null;
   }
   return loadedVersion;
