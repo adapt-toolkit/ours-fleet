@@ -79,6 +79,8 @@ it('reports the exact tool approvals Claude asks the person, without changing th
       return { exitCode: 0, stdout: '', stderr: '' };
     } },
     ui: { log: () => {} },
+    // Manual mode: Claude puts its asks to the person.
+    state: { get: async () => ({ value: 'default', version: 1 }) },
   };
   const settle = () => new Promise(resolve => setTimeout(resolve, 20));
   const last = () => sent.at(-1);
@@ -111,7 +113,7 @@ it('reports the exact tool approvals Claude asks the person, without changing th
 });
 
 /** A plugin context whose Fleet waiter answers `wait` with the given decision row; records every Fleet call. */
-function holding(decision: (argv: string[]) => object | undefined, placed = true) {
+function holding(decision: (argv: string[]) => object | undefined, placed = true, mode: { value: unknown } = { value: 'default' }) {
   const logs: string[] = [];
   const handlers: Record<string, Function> = {};
   register(collect(handlers));
@@ -128,11 +130,17 @@ function holding(decision: (argv: string[]) => object | undefined, placed = true
     ui: { log: (line: string) => { logs.push(line); }, open: async ({ id }: { id: string }) => { panes.push(id); return { isPlaced: placed }; }, close: async ({ id }: { id: string }) => { closed.push(id); } },
     // Each read of the clock moves it a minute on, so a fault's duration is visible without real waiting.
     clock: { now: async () => (now += 60_000) },
+    // The session's permission mode as the engine serves it; a test may switch it.
+    state: { get: async ({ plugin, key }: { plugin: string; key: string }) => {
+      if (plugin !== 'engine' || key !== 'mode') throw Error('unexpected state read');
+      if (mode.value instanceof Error) throw mode.value;
+      return { value: mode.value, version: 1 };
+    } },
   };
   let now = 0;
   const next = (decision: string, extra: Record<string, unknown> = {}, signal = new AbortController().signal) =>
     Object.assign(async () => ({ decision, reason: 'core', ...extra }), { signal, budget: { remainingMs: 10_000 } });
-  return { handlers, $, calls, reports, panes, closed, next, logs };
+  return { handlers, $, calls, reports, panes, closed, next, logs, mode };
 }
 const ask = (id: string, extra: Record<string, unknown> = {}) => ({ tool: 'Write', input: { file_path: '/w/' + id }, tool_use_id: id, approver: 'person', ...extra });
 const tick = () => new Promise(resolve => setTimeout(resolve, 20));
@@ -638,4 +646,90 @@ it('a launcher the hook settings do not name yet is looked up again on the next 
   const bridges = h.calls.filter(argv => argv.includes('claude-bridge'));
   expect(bridges[0].slice(0, 2)).toEqual(['ours-fleet', 'participation']);
   expect(bridges.at(-1)!.slice(0, 3)).toEqual(['/abs/node', '/abs/cli.js', 'participation']);
+});
+
+// The Auto -> Manual -> Auto regression. Core's `tool.check` verdict `ask` is reached before the mode's decider runs; in
+// auto mode that decider is the classifier, so the plugin must hand the verdict back untouched instead of holding it.
+it('in auto mode hands every ask back to Claude unchanged: nothing held, recorded or asked in Ours', async () => {
+  const h = holding(() => ({ decision: 'allow', by: 'app' }), true, { value: 'auto' });
+  for (const id of ['toolu_auto1', 'toolu_auto2'])
+    expect(await h.handlers['tool.check'](h.$, ask(id), h.next('ask'))).toEqual({ decision: 'ask', reason: 'core' });
+  await tick();
+  expect(h.panes).toEqual([]);
+  expect(h.calls.filter(argv => argv.includes('claude-permission-wait') || argv.includes('claude-permission-decide'))).toEqual([]);
+  expect(h.reports.flatMap(r => r.permissions ?? [])).toEqual([]);
+});
+
+it('follows the current mode across Auto -> Manual -> Auto in one session', async () => {
+  const mode = { value: 'auto' as unknown };
+  const h = holding(argv => ({ toolUseId: argv[argv.indexOf('claude-permission-wait') + 2], decision: 'allow', by: 'app' }), true, mode);
+  expect(await h.handlers['tool.check'](h.$, ask('toolu_a1'), h.next('ask'))).toEqual({ decision: 'ask', reason: 'core' });
+  mode.value = 'default';
+  expect(await h.handlers['tool.check'](h.$, ask('toolu_m1'), h.next('ask'))).toEqual({ decision: 'allow', reason: 'Allowed once in Ours App' });
+  expect(h.panes).toHaveLength(1);
+  mode.value = 'auto';
+  expect(await h.handlers['tool.check'](h.$, ask('toolu_a2'), h.next('ask'))).toEqual({ decision: 'ask', reason: 'core' });
+  expect(h.panes).toHaveLength(1);
+  expect(h.calls.filter(argv => argv.includes('claude-permission-wait')).map(argv => argv.at(-3))).toEqual(['toolu_m1']);
+});
+
+it('a new session in auto mode after a manual one holds nothing: no mode survives the session', async () => {
+  const manual = holding(argv => ({ toolUseId: argv[argv.indexOf('claude-permission-wait') + 2], decision: 'allow', by: 'app' }));
+  expect(await manual.handlers['tool.check'](manual.$, ask('toolu_s1'), manual.next('ask'))).toEqual({ decision: 'allow', reason: 'Allowed once in Ours App' });
+  vi.resetModules();
+  // @ts-expect-error plain ESM plugin module without types
+  ({ register } = await import('../contrib/claude-native/hooks/register.js'));
+  const fresh = holding(() => ({ decision: 'allow', by: 'app' }), true, { value: 'auto' });
+  expect(await fresh.handlers['tool.check'](fresh.$, ask('toolu_s2'), fresh.next('ask'))).toEqual({ decision: 'ask', reason: 'core' });
+  expect(fresh.panes).toEqual([]);
+});
+
+it('an unreadable or unknown mode keeps Claude\'s own prompt: nothing is held', async () => {
+  for (const value of [new Error('no engine state'), undefined, 'dontAsk', 'bypassPermissions']) {
+    const h = holding(() => ({ decision: 'allow', by: 'app' }), true, { value });
+    expect(await h.handlers['tool.check'](h.$, ask('toolu_x'), h.next('ask'))).toEqual({ decision: 'ask', reason: 'core' });
+    expect(h.panes).toEqual([]);
+  }
+});
+
+it('a switch to auto while an ask is held hands it back through the decision file; another manual mode does not', async () => {
+  // Fleet's decision file: the first claim wins, and the waiter reports it (or a timeout row while none exists).
+  const fleet = (h: ReturnType<typeof holding>, claims: string[]) => {
+    h.$.process.run = (async (argv: string[], init: { stdin?: string } = {}) => {
+      h.calls.push(argv);
+      if (argv.includes('claude-bridge')) { h.reports.push(JSON.parse(init.stdin!)); return { exitCode: 0, stdout: '{}', stderr: '' }; }
+      const id = argv[argv.indexOf('claude-permission-wait') + 2];
+      if (argv.includes('claude-permission-decide')) { claims.push(argv.at(-1)!); return { exitCode: claims.length === 1 ? 0 : 3, stdout: '', stderr: '' }; }
+      if (argv.includes('claude-permission-wait')) {
+        await tick();
+        return { exitCode: 0, stdout: JSON.stringify(claims.length ? { toolUseId: id, decision: claims[0], by: 'terminal' } : { toolUseId: id, decision: 'native', by: 'timeout' }) + '\n', stderr: '' };
+      }
+      return { exitCode: 0, stdout: '', stderr: '' };
+    }) as any;
+  };
+  const mode = { value: 'default' as unknown };
+  const h = holding(() => undefined, true, mode);
+  const claims: string[] = [];
+  fleet(h, claims);
+  const result = h.handlers['tool.check'](h.$, ask('toolu_sw'), h.next('ask'));
+  await tick();
+  expect(h.panes).toHaveLength(1);
+  mode.value = 'auto';
+  await h.handlers['state.set'](h.$, { plugin: 'engine', key: 'mode', value: 'auto', previous: 'default' }, async () => undefined);
+  // Back to Claude unchanged: its verdict now goes to auto mode's classifier.
+  expect(await result).toEqual({ decision: 'ask', reason: 'core' });
+  expect(claims).toEqual(['native']);
+  expect(h.closed).toContain(h.panes[0]);
+  // A switch between modes that both ask the person hands nothing back; the hold stays for one decision.
+  const h2 = holding(() => undefined);
+  const claims2: string[] = [];
+  fleet(h2, claims2);
+  const controller = new AbortController();
+  const held = h2.handlers['tool.check'](h2.$, ask('toolu_sw2'), h2.next('ask', {}, controller.signal));
+  await tick();
+  await h2.handlers['state.set'](h2.$, { plugin: 'engine', key: 'mode', value: 'acceptEdits', previous: 'default' }, async () => undefined);
+  await tick(); await tick();
+  expect(claims2).toEqual([]);
+  controller.abort();
+  expect(await held).toEqual({ decision: 'ask', reason: 'core' });
 });

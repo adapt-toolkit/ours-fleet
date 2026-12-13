@@ -282,7 +282,18 @@ CID. Interruption remains in the native client.
 
 Tool approvals can be answered from the App. When Claude asks the person to
 approve a tool call in the ordinary way, the `ours-fleet-native` plugin holds
-that exact call (its `tool_use_id`) open for one decision. While it waits:
+that exact call (its `tool_use_id`) open for one decision.
+
+Only a mode that puts its asks to the person holds a call: `default` (manual),
+`acceptEdits` and `plan`. The plugin reads the session's current mode for each
+call. In `auto` mode Claude's classifier decides next, so the call goes back to
+Claude untouched and nothing appears in the App or the terminal pane. The same
+applies in `dontAsk` and `bypassPermissions`, and whenever the mode can't be
+read. Switching a session to auto while a call is held hands that call back to
+Claude, through the same decision file as **Let Claude decide**. A decision
+already recorded still stands.
+
+While it waits:
 
 - The App shows a permission card with **Allow** (once) and **Deny**.
 - The terminal shows an **Ours approval** pane with **Allow once**, **Deny**

@@ -51,6 +51,19 @@ function wakeParked() { for (const wake of [...parked]) wake(); }
 // the call lasts. Only the person's explicit choice of Claude's prompt, Fleet's answer that the session left Ours, or
 // an interruption hands it back to Claude. No infrastructure fault does.
 const WAIT_SLICE_MS = 9 * 60_000;
+
+// The permission modes whose asks go to the person. Core's `tool.check` verdict `ask` means "put it to this mode's
+// decider" and is reached before that decider runs (official mods events docs): in `auto` mode the decider is the
+// classifier, so an `ask` there is not a question for the person and must never be held for one; `dontAsk` refuses and
+// `bypassPermissions` never asks. Holding every `ask` regardless of mode was the Auto -> Manual -> Auto regression:
+// every Auto session (new or switched back) still put the classifier's calls to the person in Ours.
+const PERSON_MODES = new Set(['default', 'acceptEdits', 'plan']);
+// The session's current permission mode, read when it is needed (the engine's own value, as it stands in the main
+// conversation). Unknown (a host that serves none, or a failed read) reads as "not the person's": Claude's own prompt
+// and verdict then stand unchanged, and nothing is held.
+async function currentMode($) {
+  try { return (await $.state.get({ plugin: 'engine', key: 'mode' }))?.value; } catch { return undefined; }
+}
 const RETRY_MS = [1_000, 2_000, 5_000, 10_000, 30_000];
 
 // Run Fleet with the absolute Node and entry its participation hook was installed with. The session's PATH may
@@ -488,7 +501,10 @@ export function register(on) {
     const id = e.tool_use_id;
     let ordinary = false;
     try {
-      if (verdict?.decision === 'ask' && e.approver === 'person' && typeof id === 'string' && !asks[id]) {
+      // Only an ask this session's mode puts to the person is one. In auto mode the classifier decides next, so the
+      // verdict goes back unchanged and nothing is recorded or held.
+      if (verdict?.decision === 'ask' && e.approver === 'person' && typeof id === 'string' && !asks[id]
+        && PERSON_MODES.has(await currentMode($))) {
         // Asks from a rule, hook, setting or plugin, from a subagent, or with an approval ceiling keep Claude's own prompt.
         ordinary = !e.agentId && !e.op && !e.ceiling && !e.isCeilingUnread
           && !verdict.rule && !verdict.hook && !verdict.setting && !verdict.plugin;
@@ -498,6 +514,15 @@ export function register(on) {
     } catch { ordinary = false; }
     if (!ordinary) return verdict;
     return hold($, e, id, verdict, next);
+  });
+  // A switch to a mode whose asks are not the person's (Manual -> Auto) hands every held ask back to Claude, through the
+  // same first-wins decision file as the pane's "Let Claude decide": Claude's verdict then goes to the new mode's
+  // decider. A decision already recorded (App or pane) stands, since the claim only settles the first.
+  on('state.set', { plugin: 'engine', key: 'mode' }, async ($, e, next) => {
+    const result = await next(e);
+    wakeParked();
+    if (!PERSON_MODES.has(e.value)) for (const item of [...held.values()]) void item.decide('native');
+    return result;
   });
   // Claude runs the exact call only after the person approved it.
   on('tool.run', ($, e, next) => { wakeParked(); settleAsk($, e.tool_use_id, 'approved', decidedBy.get(e.tool_use_id)); return next(e); });
