@@ -24,6 +24,21 @@ export class NativeCodexConversation implements NativeConversationTransport {
  /** approvals: the directory where Fleet's worker holds this thread's approval requests for one App decision. */
  constructor(private socket:string,private threadId:string,private cid:string,private name:string,private guard:()=>void,private approvals?:string){}
  private models?:{at:number;data:CodexModel[]};
+ private profiles?:{at:number;data:Array<{id:string;description?:string}>};
+ /** The permission profiles this thread may switch to (`permissionProfile/list`, allowed ones only); empty when unavailable. */
+ private async allowedProfiles(request:(method:string,params:object)=>Promise<unknown>){
+  if(this.profiles&&Date.now()-this.profiles.at<MODELS_MS)return this.profiles.data;
+  const data:Array<{id:string;description?:string}>=[];
+  try{
+   let cursor:string|null=null;
+   do{const page=await request('permissionProfile/list',{cursor,limit:100}) as {data?:Array<{id?:unknown;description?:unknown;allowed?:unknown}>;nextCursor?:string|null};
+    for(const p of page.data??[])if(p?.allowed===true&&typeof p.id==='string'&&p.id&&p.id.length<=200)
+     data.push({id:p.id,...(typeof p.description==='string'&&p.description?{description:p.description.slice(0,300)}:{})});
+    cursor=page.nextCursor??null;}while(cursor&&data.length<100);
+  }catch{/* an older Codex without it: the profile stays read-only */}
+  this.profiles={at:Date.now(),data};
+  return data;
+ }
  /** The running Codex's model catalogue (`model/list`, visible models), re-read every few minutes; empty when unavailable. */
  private async catalogue(request:(method:string,params:object)=>Promise<unknown>):Promise<CodexModel[]>{
   if(this.models&&Date.now()-this.models.at<MODELS_MS)return this.models.data;
@@ -41,25 +56,27 @@ export class NativeCodexConversation implements NativeConversationTransport {
   * The thread's settings as Codex last reported them to Fleet's worker (resume response, then thread/settings/updated),
   * and the options the running Codex offers (its model catalogue, and that model's efforts). Only while the worker runs.
   */
- private settings(models:CodexModel[]){
+ private settings(models:CodexModel[],profiles:Array<{id:string;description?:string}>=[]){
   if(!this.approvals||!readCodexApprovals(this.approvals).answers)return {};
   const reported=readCodexSettings(this.approvals);
   if(!reported)return {};
-  const {model,effort,approvalPolicy,sandbox,at}=reported;
-  return {settings:{...(model?{model}:{}),...(effort?{effort}:{}),...(approvalPolicy?{approvals:approvalPolicy}:{}),...(sandbox?{sandbox}:{})},settingsAt:at,
+  const {model,effort,approvalPolicy,sandbox,profile,at}=reported;
+  // A named profile stands in for the sandbox: one or the other is shown, never both.
+  return {settings:{...(model?{model}:{}),...(effort?{effort}:{}),...(approvalPolicy?{approvals:approvalPolicy}:{}),...(profile?{profile}:sandbox?{sandbox}:{})},settingsAt:at,
    settingsOptions:{
     ...(models.length?{model:models.map(m=>({value:m.model,...(m.displayName?{label:m.displayName}:{})})),
      effort:Object.fromEntries(models.map(m=>[m.model,(m.supportedReasoningEfforts??[]).filter(e=>typeof e?.reasoningEffort==='string').map(e=>({value:e.reasoningEffort}))]))}:{}),
     // Offered only while the session reports a value the App can show among them (a granular policy is not).
     ...(approvalPolicy&&(CODEX_APPROVAL_POLICIES as readonly string[]).includes(approvalPolicy)?{approvals:CODEX_APPROVAL_POLICIES.map(value=>({value}))}:{}),
-    ...(sandbox&&(CODEX_SANDBOX_MODES as readonly string[]).includes(sandbox)?{sandbox:CODEX_SANDBOX_MODES.map(value=>({value}))}:{})}};
+    ...(!profile&&sandbox&&(CODEX_SANDBOX_MODES as readonly string[]).includes(sandbox)?{sandbox:CODEX_SANDBOX_MODES.map(value=>({value}))}:{}),
+    ...(profile&&profiles.some(p=>p.id===profile)?{profile:profiles.map(p=>({value:p.id,...(p.description?{label:p.description}:{})}))}:{})}};
  }
  /**
   * Change this thread's model or effort for its next turns (`thread/settings/update`: scoped to this thread, never the
   * person's defaults). Only values the running Codex lists. Its empty reply only acknowledges the request; the change is
   * applied when Codex reports it (thread/settings/updated, recorded by Fleet's worker).
   */
- async updateSettings(_commandId:string,change:{model?:string;effort?:string;approvals?:string;sandbox?:string}){
+ async updateSettings(_commandId:string,change:{model?:string;effort?:string;approvals?:string;sandbox?:string;profile?:string}){
   this.guard();
   if(!this.approvals||!readCodexApprovals(this.approvals).answers)
    throw new FleetError('capability_unavailable','Ours isn\'t connected to this Codex session\'s settings right now. Change it in the Codex terminal.');
@@ -74,11 +91,15 @@ export class NativeCodexConversation implements NativeConversationTransport {
     throw new FleetError('invalid_request','Codex doesn\'t offer that approval policy here.');
    if(change.sandbox!==undefined&&!(CODEX_SANDBOX_MODES as readonly string[]).includes(change.sandbox))
     throw new FleetError('invalid_request','Codex doesn\'t offer that sandbox here.');
+   if(change.profile!==undefined&&!(await this.allowedProfiles(request)).some(p=>p.id===change.profile))
+    throw new FleetError('invalid_request','Codex didn\'t allow this profile.');
    this.guard();
    // A sandbox mode is sent as its bare variant: Codex fills the rest with its defaults (workspaceWrite: no extra
    // writable roots, no network), which the App states before the change.
    await request('thread/settings/update',{threadId:this.threadId,...(change.model!==undefined?{model:change.model}:{}),...(change.effort!==undefined?{effort:change.effort}:{}),
-    ...(change.approvals!==undefined?{approvalPolicy:change.approvals}:{}),...(change.sandbox!==undefined?{sandboxPolicy:{type:change.sandbox}}:{})});
+    ...(change.approvals!==undefined?{approvalPolicy:change.approvals}:{}),...(change.sandbox!==undefined?{sandboxPolicy:{type:change.sandbox}}:{}),
+    ...(change.profile!==undefined?{permissions:change.profile}:{})})
+    .catch(error=>{throw change.profile!==undefined?new FleetError('invalid_request','Codex didn\'t allow this profile.'):error;});
   });
  }
  private permissions(){
@@ -123,8 +144,10 @@ export class NativeCodexConversation implements NativeConversationTransport {
    const finished=loaded.thread.turns.flatMap(turn=>turn.status==='completed'||turn.status==='failed'||turn.status==='interrupted'?turn.items.filter(item=>item.type==='userMessage'&&item.clientId).map(item=>({clientId:item.clientId!,outcome:turn.status==='completed'?'completed' as const:turn.status==='interrupted'?'cancelled' as const:'failed' as const})):[]);
    this.guard();
    if(loaded.thread.status.type==='notLoaded')throw new FleetError('role_not_found','Native runtime is unloaded');
-   const models=this.approvals&&readCodexApprovals(this.approvals).answers?await this.catalogue(request):[];
-   return {messages:fallback?.messages??messages,queued,finished:fallback?.finished??finished,status:loaded.thread.status.type==='idle'?'idle' as const:'busy' as const,...this.permissions(),...this.settings(models)};
+   const connected=!!this.approvals&&readCodexApprovals(this.approvals).answers;
+   const models=connected?await this.catalogue(request):[];
+   const profiles=connected&&readCodexSettings(this.approvals!)?.profile?await this.allowedProfiles(request):[];
+   return {messages:fallback?.messages??messages,queued,finished:fallback?.finished??finished,status:loaded.thread.status.type==='idle'?'idle' as const:'busy' as const,...this.permissions(),...this.settings(models,profiles)};
   });
  }
  /**

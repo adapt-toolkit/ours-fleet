@@ -101,7 +101,7 @@ export interface RoleSessionControl {
    * Native sessions only: change the session's own model or effort for this session (Codex `thread/settings/update`),
    * settled only by the session's reported settings (`nativeSettingsChange`).
    */
-  changeNativeSettings?(request: { commandId: string; sessionGeneration: string; model?: string; effort?: string; approvals?: string; sandbox?: string }): Promise<NonNullable<ConversationObservationState['nativeSettingsChange']>>;
+  changeNativeSettings?(request: { commandId: string; sessionGeneration: string; model?: string; effort?: string; approvals?: string; sandbox?: string; profile?: string }): Promise<NonNullable<ConversationObservationState['nativeSettingsChange']>>;
   runNativeCommand?(request: { commandId: string; sessionGeneration: string; command: string; args?: string }): Promise<NonNullable<ConversationObservationState['nativeCommandRuns']>[number]>;
   /**
    * Open a live follow on the role's ledger. `onPage` receives the initial

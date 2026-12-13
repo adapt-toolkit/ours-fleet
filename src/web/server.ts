@@ -1564,19 +1564,19 @@ export async function buildWebServer(
   // `thread/settings/update`); applied only once the session reports it (`nativeSettingsChange`).
   app.post<{ Params: { id: string } }>('/api/v1/roles/:id/native-settings', async (request, reply) => {
     const session = auth.authenticate(request, true);
-    const body = request.body as { commandId?: unknown; sessionGeneration?: unknown; model?: unknown; effort?: unknown; approvals?: unknown; sandbox?: unknown };
+    const body = request.body as { commandId?: unknown; sessionGeneration?: unknown; model?: unknown; effort?: unknown; approvals?: unknown; sandbox?: unknown; profile?: unknown };
     const commandId = typeof body?.commandId === 'string' ? body.commandId.trim() : '';
     const sessionGeneration = typeof body?.sessionGeneration === 'string' ? body.sessionGeneration.trim() : '';
     const value = (v: unknown, max: number) => v === undefined ? undefined : typeof v === 'string' && v.trim() && v.length <= max ? v.trim() : null;
-    const model = value(body?.model, 200), effort = value(body?.effort, 32), approvals = value(body?.approvals, 64), sandbox = value(body?.sandbox, 64);
-    const chosen = [model, effort, approvals, sandbox];
+    const model = value(body?.model, 200), effort = value(body?.effort, 32), approvals = value(body?.approvals, 64), sandbox = value(body?.sandbox, 64), profile = value(body?.profile, 200);
+    const chosen = [model, effort, approvals, sandbox, profile];
     if (!commandId || commandId.length > 200 || !sessionGeneration || chosen.includes(null) || chosen.filter(v => v !== undefined).length !== 1)
       throw new FleetError('invalid_request', 'commandId, sessionGeneration and one setting are required');
     const control = await services.session(request.params.id);
     if (!control.changeNativeSettings)
       throw new FleetError('capability_unavailable', 'Change it in the terminal.');
     const change = await control.changeNativeSettings({ commandId, sessionGeneration, ...(model ? { model } : {}), ...(effort ? { effort } : {}),
-      ...(approvals ? { approvals } : {}), ...(sandbox ? { sandbox } : {}) });
+      ...(approvals ? { approvals } : {}), ...(sandbox ? { sandbox } : {}), ...(profile ? { profile } : {}) });
     await audit.record({
       requestId: request.id, browser: session.id, roleId: request.params.id,
       action: 'session.native_settings', result: change.state,

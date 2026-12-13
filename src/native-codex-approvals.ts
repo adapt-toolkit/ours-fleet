@@ -67,7 +67,8 @@ function readJson<T>(path: string): T | undefined {
  * rejoined, then every `thread/settings/updated` notification (the only readback of a settings change; the update RPC's
  * empty reply only acknowledges it). `at` is when this worker recorded them.
  */
-export type CodexThreadSettings = { model?: string; effort?: string; approvalPolicy?: string; sandbox?: string; at: number };
+/** `profile`: the active named permissions profile (`activePermissionProfile.id`), which stands in for the sandbox. */
+export type CodexThreadSettings = { model?: string; effort?: string; approvalPolicy?: string; sandbox?: string; profile?: string; at: number };
 const settingText = (value: unknown, max = 200): string | undefined => {
   // A policy is a name, or one tagged variant (its tag is the name).
   const name = typeof value === 'string' ? value
@@ -79,7 +80,9 @@ export function codexSettingsFrom(value: Record<string, unknown> | undefined, ef
   if (!value || typeof value !== 'object') return {};
   const model = typeof value.model === 'string' && value.model && value.model.length <= 200 ? value.model : undefined;
   const effort = settingText(value[effortKey], 32), approvalPolicy = settingText(value.approvalPolicy, 64), sandbox = settingText(value[sandboxKey], 64);
-  return { ...(model ? { model } : {}), ...(effort ? { effort } : {}), ...(approvalPolicy ? { approvalPolicy } : {}), ...(sandbox ? { sandbox } : {}) };
+  const active = value.activePermissionProfile as { id?: unknown } | null | undefined;
+  const profile = active && typeof active.id === 'string' && active.id && active.id.length <= 200 ? active.id : undefined;
+  return { ...(model ? { model } : {}), ...(effort ? { effort } : {}), ...(approvalPolicy ? { approvalPolicy } : {}), ...(sandbox ? { sandbox } : {}), ...(profile ? { profile } : {}) };
 }
 export function readCodexSettings(directory: string): CodexThreadSettings | undefined {
   const row = readJson<CodexThreadSettings>(join(directory, 'settings.json'));

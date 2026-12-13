@@ -34,13 +34,13 @@ export interface NativeTranscript {status:'idle'|'busy'|'waiting'|'unavailable';
  /** The installed Ours integration update for this session (see NativeIntegrationUpdate); absent when none applies. */
  integrationUpdate?:NativeIntegrationUpdate;
  /** The session's own settings as it reports them now (read-only unless the transport can change them). */
- settings?:{model?:string;mode?:string;effort?:string;approvals?:string;sandbox?:string};
+ settings?:{model?:string;mode?:string;effort?:string;approvals?:string;sandbox?:string;profile?:string};
  /** Slash commands the App may run in the session through its own command path, and the App's runs with their outcome. */
  commands?:Array<{name:string;description:string;source:string;plugin?:string;scope?:'session_and_default'}>;
  commandRuns?:import('./native-claude-conversation.js').NativeCommandRun[];
  /** When the session last reported its settings (ms), and the values it offers for each, where it can change them. */
  settingsAt?:number;
- settingsOptions?:{model?:Array<{value:string;label?:string}>;effort?:Record<string,Array<{value:string;label?:string}>>;approvals?:Array<{value:string;label?:string}>;sandbox?:Array<{value:string;label?:string}>}}
+ settingsOptions?:{model?:Array<{value:string;label?:string}>;effort?:Record<string,Array<{value:string;label?:string}>>;approvals?:Array<{value:string;label?:string}>;sandbox?:Array<{value:string;label?:string}>;profile?:Array<{value:string;label?:string}>}}
 /**
  * The Ours integration update as the App may act on it. ready: a newer release is installed and this session's running
  * plugin can reload into it (Owner action). waiting: requested, handed over once the session is idle. applying: handed
@@ -68,8 +68,8 @@ export interface NativeConversationTransport {read():Promise<NativeTranscript>;s
  /** Change the session's own model or effort for this session only; applied only once the session reports it. */
  updateSettings?(commandId:string,change:NativeSettingsFields):Promise<void>}
 /** The settings an App change can name (Codex: model, effort, approval policy, sandbox). */
-export type NativeSettingsFields={model?:string;effort?:string;approvals?:string;sandbox?:string};
-const SETTING_FIELDS=['model','effort','approvals','sandbox'] as const;
+export type NativeSettingsFields={model?:string;effort?:string;approvals?:string;sandbox?:string;profile?:string};
+const SETTING_FIELDS=['model','effort','approvals','sandbox','profile'] as const;
 interface Options {id:string;cid:string;harness:'claude'|'codex';directory:string;activationGeneration?:string;connected():boolean;native:NativeConversationTransport;correspondence?:(request?:AgentHistoryQuery)=>Promise<unknown>;
  /**
   * Identity-bound admission: verifies the session's live Ours binding is `expectedCid` and holds that binding while
@@ -284,7 +284,7 @@ export class NativeConversation implements RoleSessionControl {
     const nativeSettings={...(settings?.model?{model:{value:settings.model,...(models.length?{editable:true as const,options:models}:{})}}:{}),
       ...(settings?.effort?{effort:{value:settings.effort,...(this.options.harness==='claude'?{observed:true as const}:{}),...(efforts.length?{editable:true as const,options:efforts}:{})}}:{}),
       ...(settings?.mode?{mode:{value:settings.mode}}:{}),
-      ...(['approvals','sandbox'] as const).reduce((all,field)=>{
+      ...(['approvals','sandbox','profile'] as const).reduce((all,field)=>{
         const value=settings?.[field],options=editable?settingsOptions?.[field]??[]:[];
         return value?{...all,[field]:{value,...(options.length?{editable:true as const,options}:{})}}:all;},{})};
     const change=this.settleSettingsChange();
