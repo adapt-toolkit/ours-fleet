@@ -557,8 +557,10 @@ it('reports the version of its own running module and of the installed release, 
   let finish: (() => void) | undefined;
   const t = updating([{ reload: true }, { reload: true }], () => new Promise(resolve => { finish = () => resolve({ text: 'Reloaded' }); }));
   await t.exchange();
-  expect(t.h.reports[0]).toMatchObject({ reloadSupport: true, pluginVersion: '2.7.0', installedPluginVersion: '2.8.0' });
-  expect(t.h.reports[0].reloadFailure).toBeUndefined();
+  // The versions are read off the state-capture path; once known, they are reported by one more exchange.
+  expect(t.h.reports.length).toBeGreaterThanOrEqual(2);
+  expect(t.h.reports.at(-1)).toMatchObject({ reloadSupport: true, pluginVersion: '2.7.0', installedPluginVersion: '2.8.0' });
+  expect(t.h.reports.every(r => r.reloadFailure === undefined)).toBe(true);
   // Claude's own fixed command, nothing else; a second hand-over while it runs starts no other reload.
   expect(t.ran).toEqual([{ command: 'reload-plugins' }]);
   await t.exchange();

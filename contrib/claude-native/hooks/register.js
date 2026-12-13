@@ -9,6 +9,8 @@ let launcher = null;
 // the version of the release the hook settings name now (the installer writes them for each release), and one
 // Owner-requested reload of this session's plugins at a time. A failure is reported once, then cleared.
 let loadedVersion;
+let versions = { pluginVersion: null, installedPluginVersion: null };
+let refreshingVersions = false;
 let reloading = false;
 let reloadFailure = null;
 let polling = false;
@@ -88,6 +90,19 @@ async function installedVersion($) {
   return pkg && pkg !== current[1] ? manifestVersion($, `${pkg}/contrib/claude-native/.claude-plugin/plugin.json`) : null;
 }
 
+// Read off the state-capture path (a report is never delayed by them); a change is reported by one more exchange, so
+// a replacement module's version reaches Fleet without waiting for other activity.
+async function refreshVersions($) {
+  if (refreshingVersions) return;
+  refreshingVersions = true;
+  try {
+    const next = { pluginVersion: await ownVersion($), installedPluginVersion: await installedVersion($) };
+    const changed = next.pluginVersion !== versions.pluginVersion || next.installedPluginVersion !== versions.installedPluginVersion;
+    versions = next;
+    if (changed) void pulse($);
+  } catch { /* reported as unknown */ } finally { refreshingVersions = false; }
+}
+
 // Fleet hands this session one Owner-requested reload, only while it is ready for App input (idle, nothing being
 // submitted). Claude's own /reload-plugins runs it, queued by Claude until the session is idle and recorded in the
 // transcript as a local command; the reloaded plugin starts a new watcher, whose version Fleet confirms.
@@ -116,6 +131,7 @@ async function pulse($) {
   try {
     do {
       again = false;
+      void refreshVersions($);
       const id = await $.session.id();
       const info = await $.session.info();
       const tail = await $.session.messages({ last: 1 });
@@ -128,7 +144,7 @@ async function pulse($) {
           status: Object.keys(asks).length ? 'waiting' : turnActive ? 'busy' : 'idle', correlations, finished, ready,
           observesPermissions: true, answersPermissions: true, permissions: Object.values(asks), permissionOutcomes,
           feedReplySupport: true, feedReplyMessages, ordinaryPromptIds,
-          reloadSupport: true, pluginVersion: await ownVersion($), installedPluginVersion: await installedVersion($),
+          reloadSupport: true, ...versions,
           ...(reloadFailure ? { reloadFailure } : {}),
           ...(quietMessages.size > feedReplyMessages.length || ordinaryPrompts.size > ordinaryPromptIds.length
             ? { feedReplyMore: true } : {}), chatActivityAt }),
