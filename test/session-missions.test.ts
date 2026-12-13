@@ -16,14 +16,24 @@ let home: string;
 beforeEach(() => { home = mkdtempSync(join(tmpdir(), 'fleet-session-missions-')); process.env.OURS_FLEET_HOME = home; });
 afterEach(() => { delete process.env.OURS_FLEET_HOME; rmSync(home, { recursive: true, force: true }); });
 
-function fakeRoom(options: { seats?: CoworkSeatInfo[]; admitFails?: boolean; removeFails?: boolean; neverSeats?: boolean } = {}) {
+function fakeRoom(options: { seats?: CoworkSeatInfo[]; admitFails?: boolean; admitAppliesThenThrows?: boolean; removeFails?: boolean; neverSeats?: boolean; seatsFailAfter?: number; admitGate?: Promise<void> } = {}) {
   const seats: CoworkSeatInfo[] = [...(options.seats ?? [])];
   const calls: string[] = [];
   const cowork = {
-    async getSeats() { calls.push('getSeats'); return seats.map(seat => ({ ...seat })); },
+    async getSeats() {
+      calls.push('getSeats');
+      if (options.seatsFailAfter !== undefined && calls.filter(call => call === 'getSeats').length > options.seatsFailAfter)
+        throw new Error('room unreachable');
+      return seats.map(seat => ({ ...seat }));
+    },
     async admitLocal(_room: string, opts: { identity: string; role: string }) {
       calls.push(`admit:${opts.role}`);
+      if (options.admitGate) await options.admitGate;
       if (options.admitFails) throw new Error('room refused');
+      if (options.admitAppliesThenThrows) {
+        seats.push({ identity_cid: opts.identity, display_name: 'x', invite_id: '', role: opts.role, seat_state: 'active' });
+        throw new Error('connection reset after the room applied it');
+      }
       if (!options.neverSeats) seats.push({ identity_cid: opts.identity, display_name: 'x', invite_id: '', role: opts.role, seat_state: 'active' });
       return { seat_cid: opts.identity, seat_state: 'active' };
     },
@@ -79,7 +89,9 @@ describe('session missions', () => {
     const room = fakeRoom({ admitFails: true });
     const receipt = await service(room.cowork).attach({ requestId: 'req-attach-2', roleId: 'claude-1432', taskId: 'task-1' });
     expect(receipt).toMatchObject({ state: 'failed', error: { message: 'room refused' } });
-    expect(receipt.compensation).toBeUndefined();
+    // Critic #1087 (3): an admission error may still have reached the room, so the seat is always checked back out.
+    expect(receipt.compensation).toBe('removed');
+    expect(room.calls).toContain('remove');
     expect(hasAssociationFile('claude-1432')).toBe(false);
     expect(missionView('claude-1432', active).taskId).toBeUndefined();
   });
@@ -181,7 +193,7 @@ describe('session missions', () => {
       { role: { id: 'codex-7', nativeParticipation: { harness: 'codex', cid: SESSION, nativeId: 'n' } } as never, status: {} },
       { role: { id: 'dev', taskId: 'task-1', missionOwned: true } as never, status: { identityCid: SESSION } },
     ]);
-    expect(await lookup('codex-7')).toEqual({ roleId: 'codex-7', name: 'codex-7', cid: SESSION });
+    expect(await lookup('codex-7')).toEqual({ roleId: 'codex-7', name: 'codex-7', cid: SESSION, native: { harness: 'codex', nativeId: 'n' } });
     expect(await lookup('dev')).toMatchObject({ missionOwner: 'task-1' });
     expect(await lookup('nobody')).toBeUndefined();
   });
@@ -202,5 +214,96 @@ describe('session missions', () => {
     const [row] = await query.list(true);
     expect(row.role).toMatchObject({ id: 'claude-1432', taskId: task.task_id, missionAssociation: { state: 'attached' } });
     expect(row.role.missionOwned).toBeUndefined();
+  });
+
+  it('an admission that reached the room before it threw is taken back out, never left as an orphan', async () => {
+    const room = fakeRoom({ admitAppliesThenThrows: true });
+    const receipt = await service(room.cowork).attach({ requestId: 'req-attach-30', roleId: 'claude-1432', taskId: 'task-1' });
+    expect(receipt).toMatchObject({ state: 'failed', compensation: 'removed' });
+    expect(room.seats).toHaveLength(0);
+    expect(hasAssociationFile('claude-1432')).toBe(false);
+  });
+
+  it('keeps the only record as unwinding when an applied admission cannot be taken back', async () => {
+    const room = fakeRoom({ admitAppliesThenThrows: true, removeFails: true });
+    const receipt = await service(room.cowork).attach({ requestId: 'req-attach-31', roleId: 'claude-1432', taskId: 'task-1' });
+    expect(receipt).toMatchObject({ state: 'failed', compensation: 'failed' });
+    expect(readAssociation('claude-1432')).toMatchObject({ state: 'unwinding' });
+    expect(missionView('claude-1432', active).taskId).toBeUndefined();
+  });
+
+  it('a detach issued during an attach waits for it instead of deleting its joining link', async () => {
+    let open!: () => void;
+    const gate = new Promise<void>(resolve => { open = resolve; });
+    const room = fakeRoom({ admitGate: gate });
+    const svc = service(room.cowork);
+    const attaching = svc.attach({ requestId: 'req-attach-32', roleId: 'claude-1432', taskId: 'task-1' });
+    await new Promise(resolve => setTimeout(resolve, 50));
+    expect(readAssociation('claude-1432')).toMatchObject({ state: 'joining' });
+    const detaching = svc.detach({ requestId: 'req-detach-32', roleId: 'claude-1432', taskId: 'task-1' });
+    await new Promise(resolve => setTimeout(resolve, 50));
+    expect(readAssociation('claude-1432')).toMatchObject({ state: 'joining' }); // the detach has not run underneath
+    open();
+    expect(await attaching).toMatchObject({ state: 'succeeded' });
+    expect(await detaching).toMatchObject({ state: 'succeeded' });
+    expect(room.seats).toHaveLength(0);
+    expect(hasAssociationFile('claude-1432')).toBe(false);
+  });
+
+  it('a detach whose removal worked but whose check could not be read stays leaving, and reconcile settles it', async () => {
+    const room = fakeRoom({ seatsFailAfter: 2 }); // attach reads seats twice; the detach check fails
+    const svc = service(room.cowork);
+    await svc.attach({ requestId: 'req-attach-33', roleId: 'claude-1432', taskId: 'task-1' });
+    const receipt = await svc.detach({ requestId: 'req-detach-33', roleId: 'claude-1432', taskId: 'task-1' });
+    expect(receipt.state).toBe('running'); // neither attached nor detached is claimed
+    expect(readAssociation('claude-1432')).toMatchObject({ state: 'leaving' });
+    await service(fakeRoom().cowork).reconcile();
+    expect(hasAssociationFile('claude-1432')).toBe(false);
+    expect(svc.receipt('req-detach-33')).toMatchObject({ state: 'succeeded' });
+  });
+
+  it('reconcile settles a running receipt that has no link', async () => {
+    const { writeFileSync, mkdirSync } = await import('node:fs');
+    const dir = join(home, '.ours-fleet', 'session-associations', 'receipts');
+    mkdirSync(dir, { recursive: true });
+    writeFileSync(join(dir, 'req-lost-2.json'), JSON.stringify({ requestId: 'req-lost-2', operation: 'attach', roleId: 'claude-1432',
+      taskId: 'task-1', state: 'running', hash: 'h', updatedAt: new Date().toISOString() }));
+    const svc = service(fakeRoom().cowork);
+    await svc.reconcile();
+    expect(svc.receipt('req-lost-2')).toMatchObject({ state: 'failed', error: { message: 'Fleet restarted during this request; the room was checked again.' } });
+  });
+
+  it('keeps a native session\'s mission for its inactive history row', async () => {
+    const { lastMissionForNative } = await import('../src/application/session-missions.js');
+    const room = fakeRoom();
+    const svc = new SessionMissionService({
+      cowork: () => room.cowork,
+      lookup: async roleId => ({ roleId, name: roleId, cid: SESSION, native: { harness: 'claude', nativeId: '00000000-0000-4000-8000-000000000009' } }),
+      task: () => ({ task_id: 'task-1', key: 'MSN-1', state: 'active', room_id: '01ROOM' }) as TaskRecord,
+      room: () => ({ roomId: '01ROOM', identityCid: ROOM }),
+    });
+    await svc.attach({ requestId: 'req-attach-34', roleId: 'claude-1432', taskId: 'task-1' });
+    expect(readAssociation('claude-1432')?.native).toEqual({ harness: 'claude', nativeId: '00000000-0000-4000-8000-000000000009' });
+    expect(lastMissionForNative('claude', '00000000-0000-4000-8000-000000000009')).toBe('task-1');
+    expect(lastMissionForNative('codex', '00000000-0000-4000-8000-000000000009')).toBeUndefined();
+  });
+
+  it('native rows carry interrupt, Finish and where they run', async () => {
+    const { FleetQueryService } = await import('../src/application/fleet-query-service.js');
+    const query = new FleetQueryService({
+      repository: { list: async () => [] } as never, supervisor: {} as never,
+      nativeParticipants: async () => [
+        { harness: 'claude' as const, cid: SESSION, name: 'claude-app-1', lastSeen: Date.now(), interruptAvailable: true, finishAvailable: true, nativeRuntime: 'external' as const, nativeClient: 'claude-app' as const },
+        { harness: 'claude' as const, cid: SESSION, name: 'claude-old-plugin', lastSeen: Date.now() },
+        { harness: 'codex' as const, cid: SESSION, name: 'codex-hosted', lastSeen: Date.now(), interruptAvailable: true, finishAvailable: true, nativeRuntime: 'hosted' as const, nativeClient: 'terminal' as const },
+      ],
+    });
+    const rows = Object.fromEntries((await query.list(true)).map(row => [row.role.id, row]));
+    expect(rows['claude-app-1'].role).toMatchObject({ nativeRuntime: 'external', nativeClient: 'claude-app' });
+    expect(rows['claude-app-1'].capabilities).toMatchObject({ input: { interrupt: true }, lifecycle: { stop: true, start: false } });
+    expect(rows['claude-old-plugin'].role).toMatchObject({ nativeRuntime: 'external' });
+    expect(rows['claude-old-plugin'].role.nativeClient).toBeUndefined();
+    expect(rows['claude-old-plugin'].capabilities).toMatchObject({ input: { interrupt: false }, lifecycle: { stop: false } });
+    expect(rows['codex-hosted'].role).toMatchObject({ nativeRuntime: 'hosted', nativeClient: 'terminal' });
   });
 });

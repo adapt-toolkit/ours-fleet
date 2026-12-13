@@ -714,7 +714,24 @@ ours-fleet session detach <session> [--json]
 \`\`\`
 
 Ask the user first ("Attach <session> to <mission>? It will join the mission
-room."), and only report success after the command does. A session is in one
+room."), and only report success after the command does.
+
+Sessions started in a terminal or the Claude app are the same sessions:
+
+- Stop a turn: the App's interrupt reaches the session through its own channel
+  (the Claude plugin ends exactly the running turn; Codex's App Server
+  interrupts exactly the running turn). The process is never stopped for it.
+- Finish: a Claude session ends itself through its plugin (built-in /exit, after
+  ending a running turn); a Codex thread is unloaded through its App Server
+  (archive, then unarchive), so its terminal window stays open but what is
+  typed there does not run until the thread is resumed. Success is reported
+  only once the session has really ended; otherwise it is reported as
+  unconfirmed. History and identity stay.
+- Start an inactive one: \`POST /api/v1/native/claude/sessions/<id>/resume\` or
+  \`POST /api/v1/native/codex/sessions/<id>/resume\` (Codex: Fleet opens the saved
+  thread in the Codex App Server and keeps it open until Finish). The terminal
+  can also resume it itself (\`claude --resume <id>\`, \`codex resume <id>\`).
+- Hermes sessions are kept too, but start a new conversation each time. A session is in one
 active mission at a time. A failed room operation leaves the session where it was
 and prints the reason. Members a mission created itself are neither attached nor
 detached. Mission close never removes an attached session.

@@ -5,6 +5,8 @@ import { NativeParticipation, managedSessionIds, nativeHostProfile, nativePartic
 import { claudeChatActivityAt } from '../application/native-claude-conversation.js';
 import { ClaudeSessionCatalogue } from '../application/claude-session-catalogue.js';
 import { ClaudeSessionResume } from '../application/claude-session-resume.js';
+import { CodexSessionResume } from '../application/codex-session-resume.js';
+import { finishCodexThread } from '../native-codex-wake.js';
 import { InstalledNativeClaude, nativeClaudeProfileDirectory } from '../harness/native-claude-sdk.js';
 import { createHash } from 'node:crypto';
 import { ConversationRoleObserver, type ConversationRoleState } from '../application/conversation-role-observer.js';
@@ -162,6 +164,7 @@ export async function startWebConsole(options: StartWebOptions): Promise<Running
   });
   const resume = new ClaudeSessionResume(join(nativeClaudeRoot, 'resumes'), nativeClaudeTransport,
     catalogue, () => native.participation(), {}, native);
+  const codexResume = new CodexSessionResume(join(nativeParticipationRoot(), 'codex-resumes'), () => native.participation(), native);
   const supervisorTools = new SupervisorOursTools();
   try { if (existsSync(nativeParticipationRoot())) await native.initialize(); }
   catch (error) { lock.release(); throw error; }
@@ -293,6 +296,37 @@ export async function startWebConsole(options: StartWebOptions): Promise<Running
     // Verified against the session's live Ours binding, not only the registry's recorded CID.
     nativeParticipantCid: (name: string) => native.verifiedCid(name),
     nativeClaude: { catalogue, resume },
+    nativeCodex: { resume: codexResume },
+    // Finish of a native session (Start of an inactive one is its resume route). A runtime Fleet hosts is stopped and
+    // the session stays saved; a Claude terminal/app session ends itself through its plugin (built-in /exit), confirmed
+    // only by the session ending; a Codex thread is unloaded through the App Server's thread lifecycle.
+    nativeLifecycle: {
+      async stop(roleId: string, actionId: string) {
+        if (!existsSync(nativeParticipationRoot())) return undefined;
+        await native.initialize();
+        const row = native.list().find(item => item.name === roleId);
+        if (!row) return undefined;
+        const name = row.title?.trim() || roleId;
+        if (row.harness === 'claude' && row.nativeId && await resume.finish(row.nativeId)) return { state: 'succeeded' as const };
+        if (row.harness === 'codex' && row.nativeId) {
+          // A thread Fleet holds ends that hold first; either way Codex unloads it (archive, then unarchive).
+          const hosted = await codexResume.finish(row.nativeId);
+          const socket = (await native.participation()).authorization()?.codexSocket;
+          if (hosted === 'not_hosted' && !socket) throw new FleetError('capability_unavailable', `${name} runs in your terminal; finish it there.`);
+          const outcome = hosted !== 'not_hosted' ? hosted : await finishCodexThread(socket!, row.nativeId).catch(() => ({ state: 'uncertain' as const, reason: undefined }));
+          return outcome.state === 'uncertain'
+            ? { state: 'uncertain' as const, reason: `Couldn't confirm ${name} finished. It may still be running in your terminal.` } : outcome;
+        }
+        if (row.harness === 'claude') {
+          const session = await native.session(roleId);
+          if (!session) throw new FleetError('role_not_found', 'Native participant is disconnected');
+          const outcome = await session.finishNative(actionId);
+          return outcome.state === 'uncertain'
+            ? { ...outcome, reason: `Couldn't confirm ${name} finished. It may still be running in your terminal.` } : outcome;
+        }
+        return undefined;
+      },
+    },
     // A target is resolved to the identity it really has on this host now; nothing is taken from the request.
     telegram: { resolveTarget: telegramTargetResolver(native) },
     async session(roleId) {
@@ -413,7 +447,7 @@ export async function startWebConsole(options: StartWebOptions): Promise<Running
     async close() {
       clearInterval(nativeExpiry);
       native.close();
-      try { await resume.close(); await stopTunnel(); await notifications?.close(); await control?.close(); await gateway?.close(); await server.close(); }
+      try { await resume.close(); await codexResume.close(); await stopTunnel(); await notifications?.close(); await control?.close(); await gateway?.close(); await server.close(); }
       finally { lock.release(); }
     },
   };

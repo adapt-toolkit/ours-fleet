@@ -31,6 +31,8 @@ export interface SessionAssociation {
   updatedAt: string;
   /** The identity already held an active seat before this attach: a failed attach never removes it. */
   seatPreexisting?: boolean;
+  /** A native session's own id, so its inactive history row can show the mission too. */
+  native?: { harness: 'claude' | 'codex'; nativeId: string };
   error?: { code: string; message: string };
 }
 export interface AssociationReceipt {
@@ -55,6 +57,7 @@ export interface SessionLookup {
   cid?: string;
   /** Set for members a mission created itself (taskOwner/layout); those are never attached or detached. */
   missionOwner?: string;
+  native?: { harness: 'claude' | 'codex'; nativeId: string };
 }
 /** One lookup for every caller (App routes, CLI, Assistant): the roles listing, native sessions included. */
 export function sessionLookupFrom(rows: () => Promise<Array<{ role: RoleRecord; status: { identityCid?: string } }>>) {
@@ -65,6 +68,9 @@ export function sessionLookupFrom(rows: () => Promise<Array<{ role: RoleRecord; 
       roleId, name: row.role.config?.name ?? roleId,
       cid: row.status.identityCid ?? row.role.nativeParticipation?.cid,
       ...(row.role.missionOwned && row.role.taskId ? { missionOwner: row.role.taskId } : {}),
+      ...((row.role.nativeParticipation?.harness === 'claude' || row.role.nativeParticipation?.harness === 'codex')
+        && row.role.nativeParticipation.nativeId
+        ? { native: { harness: row.role.nativeParticipation.harness, nativeId: row.role.nativeParticipation.nativeId } } : {}),
     };
   };
 }
@@ -88,6 +94,9 @@ const keyOf = (roleId: string) => createHash('sha256').update(`role:${roleId}`).
 const associationPath = (roleId: string) => join(root(), 'links', `${keyOf(roleId)}.json`);
 const receiptPath = (requestId: string) => join(root(), 'receipts', `${requestId}.json`);
 const historyPath = (roleId: string) => join(root(), 'history', `${keyOf(roleId)}.json`);
+const nativeKey = (harness: string, nativeId: string) => createHash('sha256').update(`native:${harness}:${nativeId}`).digest('hex');
+const nativeHistoryPath = (harness: string, nativeId: string) => join(root(), 'history', `${nativeKey(harness, nativeId)}.json`);
+const NATIVE_ID = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,200}$/;
 
 function readJson<T>(path: string): T | undefined {
   try { return JSON.parse(readFileSync(path, 'utf8')) as T; }
@@ -111,6 +120,11 @@ export function readAssociation(roleId: string): SessionAssociation | undefined 
 export function lastMission(roleId: string): string | undefined {
   if (!ROLE_ID.test(roleId)) return undefined;
   return readJson<{ taskId?: string }>(historyPath(roleId))?.taskId;
+}
+/** The last mission a native session was in, by its own session id: inactive native history rows carry no role. */
+export function lastMissionForNative(harness: 'claude' | 'codex', nativeId: string): string | undefined {
+  if (!NATIVE_ID.test(nativeId)) return undefined;
+  return readJson<{ taskId?: string }>(nativeHistoryPath(harness, nativeId))?.taskId;
 }
 export function listAssociations(): SessionAssociation[] {
   let files: string[] = [];
@@ -138,6 +152,11 @@ export function missionView(roleId: string, taskState: (taskId: string) => strin
     missionAssociation: { taskId: link.taskId, state: link.state },
     lastMissionId: link.taskId,
   };
+}
+
+/** The room's answer is unknown: the receipt stays `running` and reconcile settles it from the room. */
+export class AssociationUnsettledError extends FleetError {
+  constructor(text: string) { super('backend_failure', text); }
 }
 
 /** Seat removal is required for detach and for rolling back a failed attach. */
@@ -184,11 +203,51 @@ export class SessionMissionService {
         if (receipt.state === 'running') record({ state: 'succeeded' });
       } catch (error) {
         const code = error instanceof FleetError ? error.code : 'backend_failure';
-        record({ state: 'failed', error: { code, message: message(error) } });
+        // An outcome the room has not confirmed either way stays running until reconcile reads the room again.
+        if (error instanceof AssociationUnsettledError) record({ error: { code, message: message(error) } });
+        else record({ state: 'failed', error: { code, message: message(error) } });
       }
       const { hash: _h, ...view } = receipt;
       return view;
     });
+  }
+
+  private recordHistory(link: SessionAssociation) {
+    const entry = { taskId: link.taskId, at: this.now() };
+    write(historyPath(link.roleId), entry);
+    if (link.native && NATIVE_ID.test(link.native.nativeId)) write(nativeHistoryPath(link.native.harness, link.native.nativeId), entry);
+  }
+
+  private seated(seats: Awaited<ReturnType<CoworkAdapter['getSeats']>>, cid: string) {
+    return seats.some(seat => canonicalAddress(seat.identity_cid) === cid && seat.seat_state === 'active');
+  }
+
+  /**
+   * Settle an in-progress link from the room's own answer. The caller holds the link lock (no operation is running on
+   * it). Returns the link afterwards (`attached`, or unchanged when the room's answer is unknown) or undefined when
+   * the link was resolved away. Never deletes a record whose seat may still exist.
+   */
+  private async settleLink(current: SessionAssociation): Promise<SessionAssociation | undefined> {
+    if (current.state === 'attached') return current;
+    const cowork = this.deps.cowork();
+    if (current.state === 'unwinding') {
+      try { await removeSeat(cowork, current.roomId, current.cid); }
+      catch { return current; } // still unsettled: keep the record so the orphan seat is retried
+      rmSync(associationPath(current.roleId), { force: true });
+      return undefined;
+    }
+    let seated: boolean;
+    try { seated = this.seated(await cowork.getSeats(current.roomId), current.cid); }
+    catch { return current; } // the room's answer is unknown: keep the in-progress state rather than guess
+    if (seated) {
+      const attached: SessionAssociation = { ...current, state: 'attached', updatedAt: this.now() };
+      delete attached.error;
+      write(associationPath(current.roleId), attached);
+      if (current.state === 'joining') this.recordHistory(attached);
+      return attached;
+    }
+    rmSync(associationPath(current.roleId), { force: true });
+    return undefined;
   }
 
   /** Same primitive for every session origin; the session keeps its identity, history and process. */
@@ -209,124 +268,148 @@ export class SessionMissionService {
       if (room.identityCid && !samePrincipal(session.cid, room.identityCid))
         throw new FleetError('capability_unavailable', `${session.name}'s identity belongs to another account and can't join this room directly.`);
       const cid = canonicalAddress(session.cid);
+      // The link lock is held for the whole room exchange: attach, detach and reconcile never interleave on a session.
       await withFileLock(associationPath(input.roleId) + '.lock', async () => {
-        const current = readAssociation(input.roleId);
+        let current = readAssociation(input.roleId);
+        if (current && current.state !== 'attached') {
+          current = await this.settleLink(current);
+          if (current && current.state !== 'attached')
+            throw new FleetError('conflict', `${session.name}'s last change is still settling with the room. Try again shortly.`);
+        }
         if (current && current.taskId !== input.taskId) {
-          const other = (() => { try { return this.deps.task(current.taskId); } catch { return undefined; } })();
+          const otherId = current.taskId;
+          const other = (() => { try { return this.deps.task(otherId); } catch { return undefined; } })();
           if (other && ACTIVE_STATES.has(other.state))
             throw new FleetError('conflict', `${session.name} is already in ${other.key ?? other.title}.`, { details: { taskId: other.task_id } });
         }
         if (current?.taskId === input.taskId && current.state === 'attached') return;
-        if (current && current.state !== 'attached' && current.requestId !== input.requestId
-          && readJson<AssociationReceipt>(receiptPath(current.requestId))?.state === 'running')
-          throw new FleetError('conflict', `${session.name} is already ${current.state === 'leaving' ? 'leaving' : 'joining'} a mission room.`);
-        if (current?.state === 'unwinding')
-          throw new FleetError('conflict', `${session.name}'s last attach is still being undone. Try again shortly.`);
-        write(associationPath(input.roleId), {
+        const link: SessionAssociation = {
           version: 1, roleId: input.roleId, cid, taskId: input.taskId, roomId: room.roomId,
           state: 'joining', requestId: input.requestId, updatedAt: this.now(),
-        } satisfies SessionAssociation);
-      });
-      if (readAssociation(input.roleId)?.state === 'attached') return;
-      const cowork = this.deps.cowork();
-      const active = (seats: Awaited<ReturnType<CoworkAdapter['getSeats']>>) =>
-        seats.some(seat => canonicalAddress(seat.identity_cid) === cid && seat.seat_state === 'active');
-      let preexisting: boolean;
-      try { preexisting = active(await cowork.getSeats(room.roomId)); }
-      catch (error) { rmSync(associationPath(input.roleId), { force: true }); throw error; }
-      if (preexisting) write(associationPath(input.roleId), { ...readAssociation(input.roleId)!, seatPreexisting: true });
-      let admitted = false;
-      try {
-        if (!preexisting) {
-          await cowork.admitLocal(room.roomId, { identity: cid, role: SESSION_ROOM_ROLE });
-          admitted = true;
+          ...(session.native ? { native: session.native } : {}),
+        };
+        write(associationPath(input.roleId), link);
+        const cowork = this.deps.cowork();
+        let preexisting: boolean;
+        try { preexisting = this.seated(await cowork.getSeats(room.roomId), cid); }
+        catch (error) { rmSync(associationPath(input.roleId), { force: true }); throw error; } // nothing changed yet
+        if (preexisting) {
+          // Already seated: nothing to admit, and a failure never removes a seat this attach did not create.
+          const attached: SessionAssociation = { ...link, state: 'attached', seatPreexisting: true, updatedAt: this.now() };
+          write(associationPath(input.roleId), attached);
+          this.recordHistory(attached);
+          return;
         }
-        if (!active(await cowork.getSeats(room.roomId)))
-          throw new FleetError('backend_failure', 'The room did not confirm the new seat.');
-      } catch (error) {
-        // Roll back so the session stays in Sessions. Only a seat this attach created is taken back out; when that
-        // removal fails, the link is kept as `unwinding` (never listed as attached) so the orphan seat is retried.
-        if (admitted) {
+        try {
+          // An admission that throws may still have reached the room, so from here a failure always compensates.
+          await cowork.admitLocal(room.roomId, { identity: cid, role: SESSION_ROOM_ROLE });
+          if (!this.seated(await cowork.getSeats(room.roomId), cid))
+            throw new FleetError('backend_failure', 'The room did not confirm the new seat.');
+        } catch (error) {
+          // Roll back so the session stays in Sessions. When the removal itself fails, the link is kept as
+          // `unwinding` (never listed as attached) so the possible orphan seat is retried; the record is never
+          // deleted before the room has answered.
           try {
             await removeSeat(cowork, room.roomId, cid);
             record({ compensation: 'removed' });
             rmSync(associationPath(input.roleId), { force: true });
           } catch (cleanup) {
             record({ compensation: 'failed' });
-            write(associationPath(input.roleId), { ...readAssociation(input.roleId)!, state: 'unwinding', updatedAt: this.now(),
+            write(associationPath(input.roleId), { ...link, state: 'unwinding', updatedAt: this.now(),
               error: { code: 'backend_failure', message: `The seat could not be removed yet: ${message(cleanup)}` } });
           }
-        } else rmSync(associationPath(input.roleId), { force: true });
-        throw error;
-      }
-      write(associationPath(input.roleId), { ...readAssociation(input.roleId)!, state: 'attached', updatedAt: this.now() });
-      write(historyPath(input.roleId), { taskId: input.taskId, at: this.now() });
+          throw error;
+        }
+        const attached: SessionAssociation = { ...link, state: 'attached', updatedAt: this.now() };
+        write(associationPath(input.roleId), attached);
+        this.recordHistory(attached);
+      });
     });
   }
 
   /** Leaves the room from now on; the room keeps what the session already posted. */
   async detach(input: { requestId: string; roleId: string; taskId: string }) {
-    return this.once(input.requestId, 'detach', input.roleId, input.taskId, async () => {
-      const current = readAssociation(input.roleId);
-      if (!current || current.taskId !== input.taskId) {
-        const session = await this.deps.lookup(input.roleId);
-        if (session?.missionOwner === input.taskId)
-          throw new FleetError('conflict', `${session.name} was created by its mission and can't be detached from it.`);
-        throw new FleetError('conflict', 'This session is not attached to that mission.');
-      }
-      write(associationPath(input.roleId), { ...current, state: 'leaving', requestId: input.requestId, updatedAt: this.now() });
-      const cowork = this.deps.cowork();
-      try {
-        await removeSeat(cowork, current.roomId, current.cid);
-        const seats = await cowork.getSeats(current.roomId);
-        if (seats.some(seat => canonicalAddress(seat.identity_cid) === current.cid && seat.seat_state === 'active'))
-          throw new FleetError('backend_failure', 'The room still lists this session.');
-      } catch (error) {
-        write(associationPath(input.roleId), { ...current, state: 'attached', updatedAt: this.now() });
-        throw error;
-      }
-      rmSync(associationPath(input.roleId), { force: true });
+    return this.once(input.requestId, 'detach', input.roleId, input.taskId, async record => {
+      await withFileLock(associationPath(input.roleId) + '.lock', async () => {
+        let current = readAssociation(input.roleId);
+        if (current && current.taskId === input.taskId && (current.state === 'joining' || current.state === 'unwinding')) {
+          current = await this.settleLink(current);
+          if (current && current.state !== 'attached')
+            throw new FleetError('conflict', 'This session is still joining or leaving the room. Try again shortly.');
+        }
+        if (!current || current.taskId !== input.taskId) {
+          const session = await this.deps.lookup(input.roleId);
+          if (session?.missionOwner === input.taskId)
+            throw new FleetError('conflict', `${session.name} was created by its mission and can't be detached from it.`);
+          throw new FleetError('conflict', 'This session is not attached to that mission.');
+        }
+        const leaving: SessionAssociation = { ...current, state: 'leaving', requestId: input.requestId, updatedAt: this.now() };
+        delete leaving.error;
+        write(associationPath(input.roleId), leaving);
+        const cowork = this.deps.cowork();
+        let removalError: unknown;
+        try { await removeSeat(cowork, current.roomId, current.cid); }
+        catch (error) { removalError = error; } // it may or may not have reached the room: the room decides below
+        let seated: boolean;
+        try { seated = this.seated(await cowork.getSeats(current.roomId), current.cid); }
+        catch (error) {
+          // The room's answer is unknown: keep `leaving` for reconcile, never claim attached or detached.
+          write(associationPath(input.roleId), { ...leaving, updatedAt: this.now(),
+            error: { code: 'backend_failure', message: `The room's answer is unknown: ${message(error)}` } });
+          throw new AssociationUnsettledError('The room did not answer; Fleet will check this session again.');
+        }
+        if (seated) {
+          write(associationPath(input.roleId), { ...current, state: 'attached', updatedAt: this.now() });
+          throw removalError ?? new FleetError('backend_failure', 'The room still lists this session.');
+        }
+        rmSync(associationPath(input.roleId), { force: true });
+        if (removalError) record({ error: { code: 'backend_failure', message: `Removal answered with an error, but the room no longer lists this session: ${message(removalError)}` } });
+      });
     });
   }
 
   /**
-   * After a restart, an operation that was interrupted is settled from the room's own answer: a confirmed seat is
-   * attached, anything else is not. A session is never shown in a mission without a confirmed seat.
+   * Settle what an interrupted process left: every in-progress link (from the room's own answer) and every receipt
+   * still marked running. Each is taken under its request's own lock first, so a request still in flight in a live
+   * process is waited for, never settled underneath it. A session is never shown in a mission without a confirmed seat.
    */
   async reconcile(): Promise<void> {
     for (const link of listAssociations().filter(item => item.state !== 'attached')) {
-      await withFileLock(associationPath(link.roleId) + '.lock', async () => {
-        const current = readAssociation(link.roleId);
-        if (!current || current.state === 'attached') return;
-        const receipt = readJson<AssociationReceipt>(receiptPath(current.requestId));
-        if (receipt?.state === 'running' && Date.parse(receipt.updatedAt) > Date.now() - 60_000) return;
-        if (current.state === 'unwinding') {
-          try { await removeSeat(this.deps.cowork(), current.roomId, current.cid); }
-          catch { return; } // still unsettled: keep the record so the orphan seat stays visible to the next pass
-          rmSync(associationPath(current.roleId), { force: true });
-          return;
-        }
-        let seated: boolean | undefined;
-        try {
-          seated = (await this.deps.cowork().getSeats(current.roomId))
-            .some(seat => canonicalAddress(seat.identity_cid) === current.cid && seat.seat_state === 'active');
-        } catch { return; } // the room's answer is unknown: keep the in-progress state rather than guess
-        if (current.state === 'joining' && seated) {
-          write(associationPath(current.roleId), { ...current, state: 'attached', updatedAt: this.now() });
-          write(historyPath(current.roleId), { taskId: current.taskId, at: this.now() });
-        } else if (current.state === 'leaving' && seated) {
-          write(associationPath(current.roleId), { ...current, state: 'attached', updatedAt: this.now() });
-        } else {
-          rmSync(associationPath(current.roleId), { force: true });
-        }
-        if (receipt?.state === 'running')
-          write(receiptPath(current.requestId), {
-            ...receipt, updatedAt: this.now(),
-            state: (current.state === 'joining') === Boolean(seated) ? 'succeeded' : 'failed',
-            ...((current.state === 'joining') === Boolean(seated) ? {} : { error: { code: 'backend_failure', message: 'Fleet restarted during this request; the room was checked again.' } }),
-          });
-      });
+      await withFileLock(receiptPath(link.requestId) + '.lock', () =>
+        withFileLock(associationPath(link.roleId) + '.lock', async () => {
+          const current = readAssociation(link.roleId);
+          if (!current || current.state === 'attached' || current.requestId !== link.requestId) return;
+          const after = await this.settleLink(current);
+          if (after && after.state !== 'attached') return; // still unsettled; the next pass retries
+          this.settleReceipt(current.requestId, after?.state === 'attached' ? 'attached' : 'gone');
+        }));
     }
+    let receipts: string[] = [];
+    try { receipts = readdirSync(join(root(), 'receipts')).filter(file => file.endsWith('.json')); }
+    catch { return; }
+    for (const file of receipts) {
+      const requestId = file.slice(0, -'.json'.length);
+      if (!REQUEST_ID.test(requestId)) continue;
+      const peek = readJson<AssociationReceipt>(receiptPath(requestId));
+      if (peek?.state !== 'running') continue;
+      await withFileLock(receiptPath(requestId) + '.lock', () =>
+        withFileLock(associationPath(peek.roleId) + '.lock', async () => {
+          const link = readAssociation(peek.roleId);
+          if (link?.requestId === requestId && link.state !== 'attached') return; // a link pass settles it
+          this.settleReceipt(requestId, link?.requestId === requestId && link.taskId === peek.taskId ? 'attached' : 'gone');
+        }));
+    }
+  }
+
+  /** A running receipt from an interrupted request, settled by what the session's link shows now. */
+  private settleReceipt(requestId: string, outcome: 'attached' | 'gone') {
+    const receipt = readJson<AssociationReceipt>(receiptPath(requestId));
+    if (receipt?.state !== 'running') return;
+    const succeeded = receipt.operation === 'attach' ? outcome === 'attached' : outcome === 'gone';
+    write(receiptPath(requestId), {
+      ...receipt, updatedAt: this.now(), state: succeeded ? 'succeeded' : 'failed',
+      ...(succeeded ? {} : { error: { code: 'backend_failure', message: 'Fleet restarted during this request; the room was checked again.' } }),
+    });
   }
 }
 

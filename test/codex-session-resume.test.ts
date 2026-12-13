@@ -1,0 +1,151 @@
+import { afterEach, beforeEach, expect, it, vi } from 'vitest';
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { createHash } from 'node:crypto';
+import { createServer } from 'node:http';
+import { once } from 'node:events';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { WebSocketServer } from 'ws';
+import { CodexSessionResume } from '../src/application/codex-session-resume.js';
+import type { NativeParticipation } from '../src/native-participation.js';
+
+const THREAD = 'thread-0001-saved';
+let root: string, socket: string;
+let server: ReturnType<typeof createServer>, websocket: WebSocketServer;
+let loaded: Set<string>, rows: Array<{ harness: 'codex'; nativeId: string; name: string }>, calls: string[];
+let joinsOnLoad: boolean, archiveKeepsLoaded: boolean, unarchiveFails: boolean;
+let turns: Array<{ id: string; status: string }>; let order: string[];
+
+beforeEach(async () => {
+  root = mkdtempSync(join(process.platform === 'darwin' ? '/private/tmp' : tmpdir(), 'ours-codex-resume-'));
+  vi.stubEnv('OURS_FLEET_HOME', root);
+  socket = root + '/app.sock';
+  loaded = new Set(['running-thread']); rows = []; calls = []; joinsOnLoad = true; archiveKeepsLoaded = false; unarchiveFails = false;
+  turns = []; order = [];
+  server = createServer();
+  websocket = new WebSocketServer({ server });
+  websocket.on('connection', ws => ws.on('message', raw => {
+    const { id, method, params } = JSON.parse(String(raw));
+    if (id === undefined) return;
+    calls.push(method);
+    let result: unknown = {};
+    switch (method) {
+      case 'initialize': break;
+      case 'thread/loaded/list': result = { data: [...loaded], nextCursor: null }; break;
+      case 'thread/list': result = { data: [
+        { id: 'running-thread', preview: 'running', cwd: '/w', updatedAt: 20, ephemeral: false },
+        { id: THREAD, name: 'Saved work', cwd: '/w/saved', updatedAt: 10, ephemeral: false },
+        { id: 'thread-ephemeral-1', preview: 'x', cwd: '/w', updatedAt: 5, ephemeral: true },
+      ] }; break;
+      case 'thread/resume':
+        loaded.add(params.threadId);
+        // The standard native participation (serve-codex) joins a loaded interactive thread on its own.
+        if (joinsOnLoad) setTimeout(() => rows.push({ harness: 'codex', nativeId: params.threadId, name: 'codex-saved' }), 30);
+        result = { thread: { id: params.threadId } }; break;
+      // Per-connection: an unsubscribe never unloads the thread (bounded probe, codex-cli 0.162.1).
+      case 'thread/unsubscribe': result = { status: 'unsubscribed' }; break;
+      case 'thread/read': result = { thread: { id: params.threadId, turns } }; break;
+      case 'turn/interrupt': order.push(`interrupt:${params.turnId}`); turns = turns.map(t => t.id === params.turnId ? { ...t, status: 'interrupted' } : t); break;
+      case 'thread/archive': order.push('archive'); if (!archiveKeepsLoaded) loaded.delete(params.threadId); break;
+      case 'thread/unarchive':
+        order.push('unarchive');
+        if (unarchiveFails) { ws.send(JSON.stringify({ id, error: { message: 'unarchive refused' } })); return; }
+        break;
+      default: ws.send(JSON.stringify({ id, error: { message: 'Unexpected method: ' + method } })); return;
+    }
+    ws.send(JSON.stringify({ id, result }));
+  }));
+  server.listen(socket); await once(server, 'listening');
+});
+afterEach(async () => {
+  for (const ws of websocket.clients) ws.terminate();
+  await new Promise<void>(resolve => websocket.close(() => resolve()));
+  await new Promise<void>(resolve => server.close(() => resolve()));
+  vi.unstubAllEnvs(); rmSync(root, { recursive: true, force: true });
+});
+
+const registry = () => ({
+  authorization: () => ({ grant: 'g', codexSocket: socket }),
+  list: () => rows,
+}) as unknown as NativeParticipation;
+
+it('lists saved Codex sessions that are not running, with the mission each was last in', async () => {
+  const dir = join(root, '.ours-fleet', 'session-associations', 'history');
+  mkdirSync(dir, { recursive: true });
+  writeFileSync(join(dir, createHash('sha256').update(`native:codex:${THREAD}`).digest('hex') + '.json'), JSON.stringify({ taskId: 'task-3', at: 'x' }));
+  const service = new CodexSessionResume(join(root, 'resumes'), async () => registry());
+  const { sessions } = await service.inactive();
+  expect(sessions).toEqual([{ id: THREAD, title: 'Saved work', cwd: '/w/saved', updatedAt: new Date(10_000).toISOString(), state: 'inactive', lastMissionId: 'task-3' }]);
+});
+
+it('resumes a saved thread in the Codex App Server, becomes ready once it joins, and Finish ends the hold', async () => {
+  const runtimes: Array<[string, boolean]> = [];
+  const service = new CodexSessionResume(join(root, 'resumes'), async () => registry(),
+    { runtime: (roleId, on) => { runtimes.push([roleId, on]); } }, { readyMs: 5_000, pollMs: 20 });
+  try {
+    expect(await service.start(THREAD, 'request-codex-1')).toMatchObject({ state: 'starting', settled: false });
+    await vi.waitFor(() => expect(service.receipt(THREAD, 'request-codex-1')).toEqual({
+      id: THREAD, requestId: 'request-codex-1', state: 'ready', settled: true, roleId: 'codex-saved' }));
+    expect(service.hosts(THREAD)).toBe(true);
+    expect(runtimes).toEqual([['codex-saved', true]]);
+    // Replays read the stored receipt.
+    expect(await service.start(THREAD, 'request-codex-1')).toMatchObject({ state: 'ready' });
+    expect(await service.finish(THREAD)).toEqual({ state: 'succeeded' });
+    expect(order).toEqual(['archive', 'unarchive']);
+    expect(loaded.has(THREAD)).toBe(false);
+    expect(runtimes.at(-1)).toEqual(['codex-saved', false]);
+    expect(service.hosts(THREAD)).toBe(false);
+  } finally { await service.close(); }
+});
+
+it('Finish is uncertain when Codex still lists the thread as loaded', async () => {
+  archiveKeepsLoaded = true;
+  const service = new CodexSessionResume(join(root, 'resumes'), async () => registry(), undefined, { readyMs: 5_000, pollMs: 10 });
+  try {
+    await service.start(THREAD, 'request-codex-2');
+    await vi.waitFor(() => expect(service.receipt(THREAD, 'request-codex-2')).toMatchObject({ state: 'ready' }));
+    expect(await service.finish(THREAD)).toMatchObject({ state: 'uncertain' });
+  } finally { await service.close(); }
+});
+
+it('fails and releases the hold when the thread never joins Ours', async () => {
+  joinsOnLoad = false;
+  const service = new CodexSessionResume(join(root, 'resumes'), async () => registry(), undefined, { readyMs: 200, pollMs: 20 });
+  try {
+    await service.start(THREAD, 'request-codex-3');
+    await vi.waitFor(() => expect(service.receipt(THREAD, 'request-codex-3')).toMatchObject({ state: 'failed', settled: true }));
+    await vi.waitFor(() => expect(service.hosts(THREAD)).toBe(false));
+    expect(calls).toContain('thread/unsubscribe');
+  } finally { await service.close(); }
+});
+
+it('a thread already running and joined is ready without a hold; a Finish of it is not this Fleet\'s', async () => {
+  rows.push({ harness: 'codex', nativeId: THREAD, name: 'codex-terminal' });
+  const service = new CodexSessionResume(join(root, 'resumes'), async () => registry());
+  expect(await service.start(THREAD, 'request-codex-4')).toEqual({ id: THREAD, requestId: 'request-codex-4', state: 'ready', settled: true, roleId: 'codex-terminal' });
+  expect(await service.finish(THREAD)).toBe('not_hosted');
+});
+
+it('finishing a terminal thread ends exactly the running turn first, then unloads it and keeps it saved', async () => {
+  const { finishCodexThread } = await import('../src/native-codex-wake.js');
+  loaded.add('terminal-thread-1');
+  turns = [{ id: 'turn-old', status: 'completed' }, { id: 'turn-now', status: 'inProgress' }];
+  expect(await finishCodexThread(socket, 'terminal-thread-1')).toEqual({ state: 'succeeded' });
+  expect(order).toEqual(['interrupt:turn-now', 'archive', 'unarchive']);
+  expect(loaded.has('terminal-thread-1')).toBe(false);
+});
+
+it('a thread archived but not unarchived is a failure, never a success', async () => {
+  const { finishCodexThread } = await import('../src/native-codex-wake.js');
+  loaded.add('terminal-thread-2');
+  unarchiveFails = true;
+  expect(await finishCodexThread(socket, 'terminal-thread-2')).toEqual({ state: 'failed', reason: 'archived; unarchive failed: unarchive refused' });
+});
+
+it('an idle thread is unloaded without any interrupt', async () => {
+  const { finishCodexThread } = await import('../src/native-codex-wake.js');
+  loaded.add('terminal-thread-3');
+  turns = [{ id: 'turn-done', status: 'completed' }];
+  expect(await finishCodexThread(socket, 'terminal-thread-3')).toEqual({ state: 'succeeded' });
+  expect(order).toEqual(['archive', 'unarchive']);
+});

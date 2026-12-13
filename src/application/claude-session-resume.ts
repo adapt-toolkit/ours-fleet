@@ -34,6 +34,8 @@ export interface NativeHostedPermissions {
   ask(roleId: string, ask: Parameters<NonNullable<ClaudeHostRequest['permission']>>[0]): Promise<'allow' | 'deny'>;
   /** The role's runtime is hosted (App approvals available) or no longer is. */
   hosted(roleId: string, on: boolean): void;
+  /** Marks a participant whose runtime this Fleet hosts (its Finish stops that runtime). */
+  runtime?(roleId: string, on: boolean): void;
 }
 
 const hash = (value: string) => createHash('sha256').update(value).digest('hex');
@@ -201,6 +203,20 @@ export class ClaudeSessionResume {
     this.jobs.set(key, { abort, work: job });
   }
 
+  /**
+   * Finish the runtime this Fleet hosts for the session: its Claude process ends, its registration leaves, and the
+   * session stays saved (inactive, resumable). False when this Fleet hosts no runtime for it.
+   */
+  async finish(id: string): Promise<boolean> {
+    exactClaudeId(id);
+    const active = read<Active>(this.activePath(id));
+    const job = active && this.jobs.get(`runtime:${active.activation}`);
+    if (!active || !job) return false;
+    job.abort.abort();
+    await job.work;
+    return true;
+  }
+
   /** Stop every runtime this Fleet hosts; their sessions return to inactive and can be resumed again. */
   async close() {
     this.closing = true;
@@ -302,6 +318,7 @@ export class ClaudeSessionResume {
         && read<Active>(activePath)?.activation === activation;
       askRole = roleId;
       this.permissions?.hosted(roleId, true);
+      this.permissions?.runtime?.(roleId, true);
       if (text === undefined) update({ state: 'ready', phase: 'ready', roleId, settled: true });
       else {
         update({ phase: 'ready', roleId });
@@ -317,7 +334,7 @@ export class ClaudeSessionResume {
     } finally {
       // Whatever ended this activation, its hosted Claude process never outlives it.
       if (runtime) { runtime.stop(); await runtime.ended.catch(() => ({})); }
-      if (current.roleId) this.permissions?.hosted(current.roleId, false);
+      if (current.roleId) { this.permissions?.hosted(current.roleId, false); this.permissions?.runtime?.(current.roleId, false); }
       if (!current.settled) {
         const state = current.state === 'submitted' ? 'submitted' : current.phase === 'dispatching' ? 'delivery_unknown' : 'failed';
         update({ state, settled: true, error: failure ?? (state === 'delivery_unknown'

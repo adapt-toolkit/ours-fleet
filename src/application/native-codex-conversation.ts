@@ -5,7 +5,10 @@ import {FleetError} from './errors.js';
 import {decideCodexApproval,readCodexApprovals} from '../native-codex-approvals.js';
 
 type Item={id:string;type:string;text?:string;clientId?:string;phase?:string;content?:Array<{type:string;text?:string}>;moderation?:unknown;display?:{mode?:string}};
-/** Uses only read/queue RPCs: the native terminal remains the controlling client. */
+/**
+ * Uses only read/queue RPCs plus the App's one fixed turn interrupt: the native terminal remains the controlling client
+ * and its process is never stopped from here.
+ */
 export class NativeCodexConversation implements NativeConversationTransport {
  /** approvals: the directory where Fleet's worker holds this thread's approval requests for one App decision. */
  constructor(private socket:string,private threadId:string,private cid:string,private name:string,private guard:()=>void,private approvals?:string){}
@@ -52,6 +55,27 @@ export class NativeCodexConversation implements NativeConversationTransport {
    this.guard();
    if(loaded.thread.status.type==='notLoaded')throw new FleetError('role_not_found','Native runtime is unloaded');
    return {messages:fallback?.messages??messages,queued,finished:fallback?.finished??finished,status:loaded.thread.status.type==='idle'?'idle' as const:'busy' as const,...this.permissions()};
+  });
+ }
+ /**
+  * End the thread's running turn: exactly the turn read as in progress now (an interrupt never reaches a later turn);
+  * requested:false when no turn runs. The App Server ends it the way the terminal's own interrupt does.
+  */
+ async interrupt(_commandId:string):Promise<{requested:boolean}>{
+  this.guard();
+  return withCodex(this.socket,async request=>{
+   const loaded=await request('thread/read',{threadId:this.threadId,includeTurns:true}) as {thread:{turns:Array<{id?:string;status:string}>}};
+   const running=[...loaded.thread.turns].reverse().find(turn=>turn.status==='inProgress'&&typeof turn.id==='string');
+   if(!running)return {requested:false};
+   this.guard();
+   try{await request('turn/interrupt',{threadId:this.threadId,turnId:running.id});}
+   catch(error){
+    // The turn ended between the read and the request: nothing is running any more.
+    const again=await request('thread/read',{threadId:this.threadId,includeTurns:true}) as {thread:{turns:Array<{id?:string;status:string}>}};
+    if(!again.thread.turns.some(turn=>turn.id===running.id&&turn.status==='inProgress'))return {requested:false};
+    throw error;
+   }
+   return {requested:true};
   });
  }
  async submit(text:string,clientId:string){

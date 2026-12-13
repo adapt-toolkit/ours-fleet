@@ -30,9 +30,11 @@ type Reply = { id?: number; method?: string; result?: unknown; error?: { message
 
 // Requests are sequential and use a separate connection. The native TUI keeps
 // handling input, interrupts, approvals and all server-initiated requests.
-export async function withCodex<T>(path: string, run: (request: (method: string, params: object) => Promise<unknown>) => Promise<T>): Promise<T> {
+export async function withCodex<T>(path: string, run: (request: (method: string, params: object) => Promise<unknown>, closed: Promise<void>) => Promise<T>): Promise<T> {
   validateCodexSocket(path);
   const socket = new WebSocket(`ws+unix://${path}:/`, { handshakeTimeout: 2500, maxPayload: 32 * 1024 * 1024 });
+  // Resolves when the App Server connection ends, for a caller that holds the connection open (a hosted thread).
+  const closed = new Promise<void>(resolve => { socket.once('close', () => resolve()); });
   try {
     await new Promise<void>((resolve, reject) => {
       socket.once('open', resolve);
@@ -76,7 +78,7 @@ export async function withCodex<T>(path: string, run: (request: (method: string,
     await request('initialize', { clientInfo: { name: 'ours_fleet', version: '0.1.0' },
       capabilities: { experimentalApi: true } });
     socket.send(JSON.stringify({ method: 'initialized', params: {} }));
-    return await run(request);
+    return await run(request, closed);
   } finally {
     socket.terminate();
   }
@@ -213,5 +215,72 @@ export async function wakeCodexThread(path: string, threadId: string, wakeId: st
       input: [{ type: 'text', text: wakePrompt, text_elements: [] }] });
     atomicPrivateWrite(receipt, { accepted: true });
     return true;
+  });
+}
+
+/** A saved Codex thread the App can resume: interactive (terminal or editor), not archived, not loaded now. */
+export interface SavedCodexThread { id: string; title: string; cwd?: string; updatedAt: string }
+
+/**
+ * Saved Codex threads on the standard App Server that are not running now, newest first. Read only; needs the App
+ * Server to be up (the Codex daemon a terminal uses).
+ */
+export async function listSavedCodexThreads(path: string, limit = 50): Promise<SavedCodexThread[]> {
+  return withCodex(path, async request => {
+    const loaded = new Set(await loadedThreads(request));
+    const page = await request('thread/list', { archived: false, sourceKinds: ['cli', 'vscode'], limit,
+      sortKey: 'updated_at', sortDirection: 'desc' }) as {
+      data: Array<{ id: string; name?: string | null; preview?: string; cwd?: string; updatedAt?: number; ephemeral?: boolean }>;
+    };
+    return page.data.filter(thread => !thread.ephemeral && !loaded.has(thread.id)).map(thread => ({
+      id: thread.id, title: (thread.name?.trim() || thread.preview?.trim() || 'Codex session').slice(0, 300),
+      ...(thread.cwd ? { cwd: thread.cwd } : {}),
+      updatedAt: new Date((thread.updatedAt ?? 0) * 1000).toISOString(),
+    }));
+  });
+}
+
+/**
+ * Load a saved thread into the standard App Server (`thread/resume`) and keep this connection's subscription while
+ * `signal` stands: Fleet hosts it there, so the existing native participation picks it up like a terminal thread.
+ * On abort the subscription ends (`thread/unsubscribe`). Resolves when the hold ends; rejects if loading fails.
+ */
+export async function holdCodexThread(path: string, threadId: string, signal: AbortSignal, loaded?: () => void): Promise<void> {
+  await withCodex(path, async (request, closed) => {
+    await request('thread/resume', { threadId, excludeTurns: true });
+    loaded?.();
+    await Promise.race([closed, new Promise<void>(resolve => {
+      if (signal.aborted) resolve(); else signal.addEventListener('abort', () => resolve(), { once: true });
+    })]);
+    if (signal.aborted) await request('thread/unsubscribe', { threadId }).catch(() => undefined);
+  });
+}
+
+/** Whether the App Server still has this thread loaded. */
+export async function codexThreadLoaded(path: string, threadId: string): Promise<boolean> {
+  return withCodex(path, async request => (await loadedThreads(request)).includes(threadId));
+}
+
+/**
+ * Finish a native Codex thread through the App Server's public thread lifecycle: end a running turn (exactly the turn
+ * read as in progress), then `thread/archive` (which unloads the thread for every client, the terminal's included) and
+ * at once `thread/unarchive` (it stays saved and listed, unloaded). Confirmed only when the App Server no longer lists
+ * it as loaded. The thread, its history and its Ours identity stay; it is resumed later. Never a process signal. The
+ * terminal window stays open; what is typed there afterwards does not run until the thread is resumed.
+ */
+export async function finishCodexThread(path: string, threadId: string): Promise<{ state: 'succeeded' | 'failed' | 'uncertain'; reason?: string }> {
+  return withCodex(path, async request => {
+    const loaded = await request('thread/read', { threadId, includeTurns: true }) as { thread: { turns?: Array<{ id?: string; status: string }> } };
+    const running = [...(loaded.thread.turns ?? [])].reverse().find(turn => turn.status === 'inProgress' && typeof turn.id === 'string');
+    if (running) await request('turn/interrupt', { threadId, turnId: running.id }).catch(() => undefined); // it may have just ended
+    await request('thread/archive', { threadId });
+    try { await request('thread/unarchive', { threadId }); }
+    catch (error) {
+      return { state: 'failed' as const, reason: `archived; unarchive failed: ${(error as Error)?.message ?? error}` };
+    }
+    try {
+      if ((await loadedThreads(request)).includes(threadId)) return { state: 'uncertain' as const, reason: 'Codex still lists this session as open.' };
+    } catch { return { state: 'uncertain' as const }; }
+    return { state: 'succeeded' as const };
   });
 }

@@ -16,6 +16,13 @@ let reloadFailure = null;
 let polling = false;
 let again = false;
 let turnActive = false;
+// The running main-loop turn's id: the only turn an App interrupt may end (fenced by Fleet and checked here).
+let mainTurn = null;
+// The App's Finish: handled once per request; a failed attempt is reported once in the next exchange.
+const finishes = new Set();
+let finishFailure = null;
+// Where this session runs, for the App's wording (Claude app or a terminal); null until known.
+let client = null;
 let submitting = null;
 let active = null;
 let activeTurn = null;
@@ -119,6 +126,20 @@ function reload($) {
   });
 }
 
+// Finish from the App: end this session the way the person would. A running main-loop turn is ended first, then the
+// built-in /exit runs (queued until the session is idle). Fleet confirms success only by the session actually ending.
+async function finishSession($) {
+  try {
+    const commands = await $.command.list();
+    if (!commands.some(c => c.name === 'exit' && c.source === 'builtin')) throw new Error('the built-in /exit command is unavailable in this session');
+    if (turnActive && mainTurn) await $.turn.abort({ turnId: mainTurn }).catch(() => {});
+    await $.command.run({ command: 'exit' });
+  } catch (error) {
+    finishFailure = String(error?.message ?? error ?? 'finish failed').slice(0, 200) || 'finish failed';
+    void pulse($);
+  }
+}
+
 function failed($, text) {
   const reason = String(text ?? '').trim().split('\n').filter(Boolean).at(-1) || 'no detail';
   // One visible line per distinct failure; every occurrence goes to the debug log.
@@ -146,6 +167,8 @@ async function pulse($) {
           status: Object.keys(asks).length ? 'waiting' : turnActive ? 'busy' : 'idle', correlations, finished, ready,
           observesPermissions: true, answersPermissions: true, permissions: Object.values(asks), permissionOutcomes,
           feedReplySupport: true, feedReplyMessages, ordinaryPromptIds,
+          interruptSupport: true, turnId: turnActive ? mainTurn : null,
+          finishSupport: true, ...(finishFailure ? { finishFailure } : {}), ...(client ? { client } : {}),
           reloadSupport: true, ...versions,
           ...(reloadFailure ? { reloadFailure } : {}),
           ...(quietMessages.size > feedReplyMessages.length || ordinaryPrompts.size > ordinaryPromptIds.length
@@ -155,7 +178,16 @@ async function pulse($) {
       if (response.exitCode !== 0) { failed($, response.stderr || `exit code ${response.exitCode}`); return; }
       lastFailure = null;
       const reportedFailure = reloadFailure;
-      const { command, feedReplyReportAccepted, reload: reloadNow } = JSON.parse(response.stdout);
+      const reportedFinishFailure = finishFailure;
+      const { command, feedReplyReportAccepted, reload: reloadNow, interrupt, finish } = JSON.parse(response.stdout);
+      if (reportedFinishFailure && finishFailure === reportedFinishFailure) finishFailure = null;
+      if (finish && typeof finish.requestId === 'string' && !finishes.has(finish.requestId)) {
+        finishes.add(finish.requestId);
+        void finishSession($);
+      }
+      // The App's one fixed interrupt: end the main-loop turn only if it is still the exact turn Fleet named.
+      if (interrupt && typeof interrupt.turnId === 'string' && turnActive && interrupt.turnId === mainTurn)
+        $.turn.abort({ turnId: mainTurn }).catch(() => {});
       if (reportedFailure && reloadFailure === reportedFailure) reloadFailure = null;
       if (reloadNow === true && !command && submitting === null && active === null) { reload($); continue; }
       if (feedReplyReportAccepted) {
@@ -490,7 +522,9 @@ export function register(on) {
     // queued turns like the terminal REPL, and so does the runtime Fleet hosts for an App resume. Other
     // non-interactive runs (-p, SDK) get no watcher. The watcher exits
     // with its Claude process, so the App sees the session as unreachable once the process is gone.
-    if (e.isInteractive || await desktop($) || await fleetHosted($)) {
+    const inApp = await desktop($);
+    if (e.isInteractive || inApp || await fleetHosted($)) {
+      client = inApp ? 'claude-app' : e.isInteractive ? 'terminal' : null;
       void pulse($);
       void watch($).catch(error => failed($, `the Fleet watcher stopped (${error?.message ?? error})`));
     }
@@ -524,6 +558,7 @@ export function register(on) {
   on('turn.start', ($, e, next) => {
     if (e.agentId === undefined) {
       turnActive = true;
+      mainTurn = e.turnId;
       if (active && activeTurn === null) activeTurn = e.turnId;
       void pulse($);
     }
@@ -532,6 +567,7 @@ export function register(on) {
   on('turn.complete', ($, e, next) => {
     if (e.agentId === undefined) {
       turnActive = false;
+      mainTurn = null;
       if (active && activeTurn === e.turnId) {
         finished.push({ clientId: active, outcome: e.reason === 'aborted' ? 'cancelled' : e.reason === 'answer' ? 'completed' : 'failed' });
         active = null;

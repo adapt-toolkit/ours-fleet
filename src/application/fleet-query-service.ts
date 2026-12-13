@@ -83,7 +83,7 @@ function sessionOverall(
 }
 
 export interface FleetQueryOptions {
-  nativeParticipants?: () => Promise<Array<{harness: 'claude' | 'codex'; cid: string; name: string; nativeId?: string; lastSeen: number;title?:string;cwd?:string;inputAvailable?:boolean;activity?:'running'|'idle'|'waiting'|'unknown';permissions?:boolean;permissionsObserved?:boolean}>>;
+  nativeParticipants?: () => Promise<Array<{harness: 'claude' | 'codex'; cid: string; name: string; nativeId?: string; lastSeen: number;title?:string;cwd?:string;inputAvailable?:boolean;activity?:'running'|'idle'|'waiting'|'unknown';permissions?:boolean;permissionsObserved?:boolean;interruptAvailable?:boolean;finishAvailable?:boolean;nativeRuntime?:'hosted'|'external';nativeClient?:'terminal'|'claude-app'}>>;
   repository: RoleRepository;
   supervisor: SupervisorBackend;
   control?: typeof controlRequest;
@@ -249,12 +249,13 @@ export class FleetQueryService {
 function nativeParticipantLabel(row:{harness:string;title?:string;cwd?:string}) {
   return row.title?.trim()?clean(row.title,160):row.cwd?clean(basename(row.cwd),160):'Terminal session';
 }
-function nativeParticipantView(row: {harness: 'claude' | 'codex'; cid: string; name: string; nativeId?: string; lastSeen: number;title?:string;cwd?:string;inputAvailable?:boolean;activity?:'running'|'idle'|'waiting'|'unknown';permissions?:boolean;permissionsObserved?:boolean},label:string): {role: RoleRecord; status: RoleStatus; capabilities: RoleCapabilities} {
+function nativeParticipantView(row: {harness: 'claude' | 'codex'; cid: string; name: string; nativeId?: string; lastSeen: number;title?:string;cwd?:string;inputAvailable?:boolean;activity?:'running'|'idle'|'waiting'|'unknown';permissions?:boolean;permissionsObserved?:boolean;interruptAvailable?:boolean;finishAvailable?:boolean;nativeRuntime?:'hosted'|'external';nativeClient?:'terminal'|'claude-app'},label:string): {role: RoleRecord; status: RoleStatus; capabilities: RoleCapabilities} {
   return {
     role: {id: row.name, lifetime: 'temporary', configured: false, stateHealth: 'present',
       config:{name:label,harness:row.harness==='codex'?'codex':'claude-code',session:row.harness==='codex'?'codex-app-server':'acp',identity:row.name,cwd:row.cwd,mission:'Independent terminal session; Ours correspondence'},
       detectedBackend: 'none', compatibility: {compatible: true}, problems: [],
-      nativeParticipation: {harness: row.harness, cid: row.cid, ...(row.nativeId ? {nativeId: row.nativeId} : {})}},
+      nativeParticipation: {harness: row.harness, cid: row.cid, ...(row.nativeId ? {nativeId: row.nativeId} : {})},
+      nativeRuntime: row.nativeRuntime ?? 'external', ...(row.nativeClient ? {nativeClient: row.nativeClient} : {})},
     // The App ties feed statuses, session badges and Ask agent to an agent by this CID (the statuses' author CID).
     status: {roleId: row.name, observedAt: new Date(row.lastSeen).toISOString(), identityCid: row.cid,
       overall: row.activity === 'running' ? 'busy' : row.activity === 'waiting' ? 'attention' : row.activity === 'idle' ? 'ready' : 'unknown',
@@ -267,8 +268,9 @@ function nativeParticipantView(row: {harness: 'claude' | 'codex'; cid: string; n
       monitor: {mode: 'native', health: 'armed', stale: false}, isolation: {degraded: false}, problems: []},
     capabilities: {protocolVersion: 1, inventory: true, status: true,
       output: {recent: true, stream: true, structured: true, replayCursor: true},
-      input: {text: row.inputAvailable ?? true, interrupt: false, steering: false}, permissions: {observe: !!(row.permissions || row.permissionsObserved), respond: !!row.permissions},
-      lifecycle: {start: false, stop: false, restartResume: false, restartFresh: false, remove: false},
+      input: {text: row.inputAvailable ?? true, interrupt: row.interruptAvailable ?? false, steering: false}, permissions: {observe: !!(row.permissions || row.permissionsObserved), respond: !!row.permissions},
+      // Finish keeps the session (identity, history); Start of an inactive session is its resume (catalogue rows).
+      lifecycle: {start: false, stop: row.finishAvailable ?? false, restartResume: false, restartFresh: false, remove: false},
       logs: {tail: false, follow: false, cursor: false}},
   };
 }

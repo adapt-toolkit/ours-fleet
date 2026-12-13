@@ -2,6 +2,7 @@ import { existsSync, mkdirSync, readdirSync } from 'node:fs';
 import { basename, isAbsolute, join } from 'node:path';
 import { atomicPrivateWrite } from '../agent-ours/state.js';
 import { FleetError, safeLine } from './errors.js';
+import { lastMissionForNative } from './session-missions.js';
 import { NATIVE_CLAUDE_UUID, type ClaudeArchiveSession, type ClaudeLiveSession, type NativeClaudeTransport } from '../harness/native-claude-sdk.js';
 
 export type ClaudeCatalogueRow = {
@@ -15,6 +16,8 @@ export type ClaudeCatalogueRow = {
   roleId?: string;
   /** Active rows only: the session plugin's own live turn report; 'unknown' without one. */
   activity?: 'running' | 'idle' | 'waiting' | 'unknown';
+  /** The mission this session was last attached to (inactive history keeps its mission context). */
+  lastMissionId?: string;
 };
 type Bridged = ClaudeLiveSession & { roleId: string; activity?: ClaudeCatalogueRow['activity'] };
 type CatalogueOptions = {
@@ -35,6 +38,7 @@ const rowView = (row: ClaudeArchiveSession, state: ClaudeCatalogueRow['state'],
   updatedAt: new Date(Number.isFinite(row.timestamp) && Math.abs(row.timestamp) <= 8.64e15 ? row.timestamp : 0).toISOString(),
   state, input, ...(roleId ? { roleId } : {}),
   ...(chatActivityAt === undefined ? {} : { chatActivityAt }),
+  ...(state === 'inactive' ? (() => { const lastMissionId = lastMissionForNative('claude', row.id); return lastMissionId ? { lastMissionId } : {}; })() : {}),
 });
 
 export function exactClaudeId(id: string) {

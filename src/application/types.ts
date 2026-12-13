@@ -38,6 +38,10 @@ export interface RoleRecord {
   durableSession?: true;
   /** `false` when this session's harness cannot continue a conversation (Hermes): Start begins a new one. */
   contextResume?: false;
+  /** Native sessions: `hosted` when Fleet runs it (a resume from Ours), `external` when its terminal or app does. */
+  nativeRuntime?: 'hosted' | 'external';
+  /** Native sessions: where it runs, as its own client reports it; absent when unknown. */
+  nativeClient?: 'terminal' | 'claude-app';
   config?: ResolvedRoleView;
   stateRef?: { lifetime: 'permanent' | 'temporary' };
   stateHealth: 'present' | 'missing' | 'corrupt';

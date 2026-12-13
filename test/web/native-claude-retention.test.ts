@@ -158,6 +158,41 @@ it('activates an inactive session without any message and keeps it chat-ready ac
   } finally { await controller.close(); rmSync(root, { force: true, recursive: true }); }
 });
 
+it('Finish stops a runtime this Fleet hosts and leaves the session saved and resumable', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'fleet-claude-host-'));
+  const fixture = hostedFixture(root);
+  const runtimes: Array<[string, boolean]> = [];
+  const permissions = { ask: async () => 'deny' as const, hosted: () => {}, runtime: (roleId: string, on: boolean) => { runtimes.push([roleId, on]); } };
+  const controller = new ClaudeSessionResume(join(root, 'state'), fixture.sdk, fixture.catalogue, async () => fixture.registry, {}, permissions);
+  try {
+    expect(await controller.finish(archivedId)).toBe(false); // nothing hosted yet
+    await controller.start(archivedId, 'request-f');
+    await vi.waitFor(() => expect(controller.receipt(archivedId, 'request-f')).toMatchObject({ state: 'ready' }));
+    expect(runtimes).toEqual([['NativeRole', true]]);
+    expect(await controller.finish(archivedId)).toBe(true);
+    // The registration leaves (identity and history are not withdrawn); the session can be resumed again.
+    expect(fixture.calls.leave).toBe(1);
+    expect(runtimes.at(-1)).toEqual(['NativeRole', false]);
+    expect(await controller.start(archivedId, 'request-g')).toMatchObject({ state: 'starting' });
+  } finally { await controller.close(); rmSync(root, { force: true, recursive: true }); }
+});
+
+it('inactive rows keep the mission the session was last attached to', async () => {
+  const home = mkdtempSync(join(tmpdir(), 'fleet-claude-mission-'));
+  vi.stubEnv('OURS_FLEET_HOME', home);
+  try {
+    const { createHash } = await import('node:crypto');
+    const dir = join(home, '.ours-fleet', 'session-associations', 'history');
+    mkdirSync(dir, { recursive: true });
+    writeFileSync(join(dir, createHash('sha256').update(`native:claude:${archivedId}`).digest('hex') + '.json'), JSON.stringify({ taskId: 'task-7', at: 'x' }));
+    const catalogue = new ClaudeSessionCatalogue({ transport: transport(), managed: () => new Set([managedId]),
+      bridged: async () => [], resumeEnabled: async () => true, resuming: () => [] });
+    const { sessions } = await catalogue.inactive(10, undefined);
+    expect(sessions.find(session => session.id === archivedId)).toMatchObject({ lastMissionId: 'task-7' });
+    expect(sessions.find(session => session.id === otherId)).not.toHaveProperty('lastMissionId');
+  } finally { vi.unstubAllEnvs(); rmSync(home, { force: true, recursive: true }); }
+});
+
 it('a compatibility send activates and queues one message through the plugin bridge without ending the runtime', async () => {
   const root = mkdtempSync(join(tmpdir(), 'fleet-claude-host-send-'));
   const fixture = hostedFixture(root);

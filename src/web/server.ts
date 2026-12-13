@@ -1,6 +1,7 @@
 import { registerTelegramRoutes, type TelegramRoutes } from './telegram-routes.js';
 import { registerFileReferenceRoutes } from './file-references.js';
 import { registerNativeClaudeRoutes, type NativeClaudeRoutes } from './native-claude-routes.js';
+import { registerNativeCodexRoutes, type NativeCodexRoutes } from './native-codex-routes.js';
 import { RuntimeActivity } from './runtime-activity.js';
 import { FleetResourceViews, ResourceBindingError, canonicalResourceDescriptor, type ResourceDescriptor } from './resource-views.js';
 import { publishFleetResourceCommit } from '../application/resource-observer.js';
@@ -96,6 +97,12 @@ export interface WebServices {
   /** The CID a connected native terminal participant's session is live-bound to now; undefined when none or rebound. */
   nativeParticipantCid?(name: string): Promise<string | undefined>;
   nativeClaude?: NativeClaudeRoutes;
+  nativeCodex?: NativeCodexRoutes;
+  /**
+   * Finish of a native session: undefined when `roleId` is not a native participant (the managed lifecycle applies).
+   * Answers succeeded (the session ended and stays saved), failed (with the reason) or uncertain.
+   */
+  nativeLifecycle?: { stop(roleId: string, actionId: string): Promise<{ state: 'succeeded' | 'failed' | 'uncertain'; reason?: string } | undefined> };
   /** Telegram bots, chats and pairing for the App (the Telegram connector holds tokens and routes). */
   telegram?: TelegramRoutes;
   subscriptions?: SubscriptionService;
@@ -196,6 +203,7 @@ export async function buildWebServer(
 
   registerConversationStream(app, services, auth);
   if (services.nativeClaude) registerNativeClaudeRoutes(app, auth, services.nativeClaude);
+  if (services.nativeCodex) registerNativeCodexRoutes(app, auth, services.nativeCodex);
   if (services.telegram) registerTelegramRoutes(app, auth, {
     ...services.telegram,
     // A primary-channel change reaches a running Assistant as a Fleet notice: a technical origin (`fleet_monitor`,
@@ -885,14 +893,23 @@ export async function buildWebServer(
       throw new FleetError(code, receipt.error?.message ?? 'The room did not confirm the change.',
         { details: { requestId: receipt.requestId, ...(receipt.compensation ? { compensation: receipt.compensation } : {}) } });
     }
+    // Not confirmed either way: never answered as a success; Fleet checks the room again and settles the receipt.
+    if (receipt.state === 'running')
+      throw new FleetError('backend_failure', receipt.error?.message ?? 'The room did not answer; Fleet will check this session again.',
+        { details: { requestId: receipt.requestId, settling: true } });
     return receipt;
   };
   // Interrupted attach/detach operations settle from the room's own answer once the server is up.
-  if (typeof services.taskRooms?.sessionMissions === 'function')
-    setImmediate(() => {
+  // Interrupted attach/detach requests settle from the room's own answer: once at start, and once more a little later
+  // for anything the room could not answer the first time.
+  if (typeof services.taskRooms?.sessionMissions === 'function') {
+    const settle = () => {
       try { void sessionMissions().reconcile().catch(() => {}); }
       catch { /* rooms not configured: nothing to settle */ }
-    });
+    };
+    setImmediate(settle);
+    setTimeout(settle, 65_000).unref();
+  }
   app.post('/api/v1/tasks/:id/sessions', async request => {
     auth.authenticate(request, true);
     const body = (request.body ?? {}) as { requestId?: unknown; roleId?: unknown };
@@ -1484,6 +1501,17 @@ export async function buildWebServer(
     const body = request.body as { action?: LifecycleAction; actionId?: string; confirmation?: string };
     if (!body.action || !['start', 'stop', 'restart_resume', 'restart_fresh'].includes(body.action))
       throw new FleetError('invalid_request', 'invalid lifecycle action');
+    // A native session: Finish through its own channel (the managed command service does not own it).
+    if (services.nativeLifecycle && (body.action === 'stop' || body.action === 'start')) {
+      const actionId = typeof body.actionId === 'string' && /^[A-Za-z0-9_-]{8,200}$/.test(body.actionId) ? body.actionId : cryptoRandomId();
+      if (body.action === 'start') {
+        const nativeRow = (await services.query.list(true)).find(row => row.role.id === request.params.id && row.role.nativeParticipation);
+        if (nativeRow) throw new FleetError('conflict', 'This session is already running.');
+      } else {
+        const outcome = await services.nativeLifecycle.stop(request.params.id, actionId);
+        if (outcome) return { actionId, roleId: request.params.id, action: 'stop', ...outcome };
+      }
+    }
     let receipt;
     try {
       receipt = await services.commands.execute({
