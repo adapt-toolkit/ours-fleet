@@ -285,7 +285,7 @@ it('an ordinary terminal ask the plugin holds is answerable once from the App, d
   snapshot.permissions={asks:[{toolUseId:'toolu_H2',tool:'Write',title:'Claude wants to use Write: /w/b',at:3,handedBack:'person'}],outcomes:snapshot.permissions.outcomes,answers:true};
   page=await c.conversationPage({limit:1000});
   expect(card('toolu_H2')).toMatchObject({state:'closed',permission:{resolution:{decision:'cancelled',decision_source:'manual',
-   reason:"you chose the Claude terminal's own prompt; answer it there"}}});
+   reason:"you chose to let Claude decide; this session's own permission settings apply in the Claude terminal"}}});
   expect(page.snapshot.pendingPermissions).toEqual([{permissionId:'claude-toolu_H2.terminal',toolCallId:'toolu_H2',options:[],
    title:'Claude wants to use Write: /w/b (approve or deny it in the Claude terminal; the App cannot answer it)'}]);
   for(const permissionId of ['claude-toolu_H2','claude-toolu_H2.terminal'])
