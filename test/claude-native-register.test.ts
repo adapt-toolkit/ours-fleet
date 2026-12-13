@@ -264,7 +264,7 @@ it('with neither a child process nor the clock able to wait, a failing waiter pa
   // Timers still run (no microtask spin) and the parked hold does not retry the waiter by itself.
   await tick(); await tick(); await tick();
   expect(waits()).toBe(1);
-  expect(h.logs.some(line => line.includes('trying again at the next activity'))).toBe(true);
+  expect(h.logs.some(line => line.includes('cannot wait between reconnect attempts here; an answer in Ours App or in the Ours pane still applies'))).toBe(true);
   // Still held for the App, reported reconnecting, never handed back or decided.
   expect(h.reports.some(r => r.permissions.some((p: any) => p.toolUseId === 'toolu_p' && p.answerable === true && p.reconnecting === true))).toBe(true);
   expect(h.reports.some(r => r.permissions.some((p: any) => p.handedBack || p.decided))).toBe(false);
@@ -279,6 +279,126 @@ it('with neither a child process nor the clock able to wait, a failing waiter pa
   expect(await result).toEqual({ decision: 'allow', reason: 'Allowed once in the Ours approval pane' });
   expect(waits()).toBe(3);
   expect(h.calls.filter(argv => argv.includes('claude-permission-decide')).map(argv => argv.at(-1))).toEqual(['allow']);
+});
+
+/** A controllable claude-watch child: the plugin reads it as the async iterable $.process.spawn returns. */
+function watchChild() {
+  const queue: Array<{ stream: string; text: string }> = [];
+  let notify: (() => void) | undefined, done = false;
+  return {
+    say(line: string) { queue.push({ stream: 'stdout', text: line + '\n' }); notify?.(); },
+    end() { done = true; notify?.(); },
+    async *[Symbol.asyncIterator]() {
+      for (;;) {
+        while (queue.length) yield queue.shift()!;
+        if (done) return;
+        await new Promise<void>(resolve => { notify = resolve; });
+        notify = undefined;
+      }
+    },
+  };
+}
+
+/** holding() plus a started session (its watcher child) and process faults: no sleep, no clock sleep, failing waiters. */
+function idleWithWatcher(id: string, options: { paneWaits?: boolean } = {}) {
+  const h = holding(() => undefined);
+  const child = watchChild();
+  const opened: any[] = [], closes: any[] = [];
+  const waiting = new Map<string, (result: object) => void>();
+  (h.$ as any).process = {
+    run: async (argv: string[], init: { stdin?: string } = {}) => {
+      h.calls.push(argv);
+      if (argv.includes('claude-bridge')) { h.reports.push(JSON.parse(init.stdin!)); return { exitCode: 0, stdout: '{}', stderr: '' }; }
+      if (argv[0] === 'sleep') throw new Error('spawn sleep ENOENT');
+      if (argv.includes('claude-permission-wait')) throw new Error('waiter failed');
+      if (argv.includes('claude-permission-decide')) throw new Error('decide failed');
+      return { exitCode: 0, stdout: '', stderr: '' };
+    },
+    spawn: ({ argv }: { argv: string[] }) => { h.calls.push(argv); return child; },
+  };
+  (h.$ as any).ui.open = async (args: any) => {
+    opened.push(args);
+    // A placed pane's wait resolves only at its close; without pane waits it answers at once (no surface).
+    if (args.wait && options.paneWaits) return new Promise(resolve => waiting.set(args.id, resolve));
+    return { isPlaced: false, reason: 'no-surface' };
+  };
+  (h.$ as any).ui.close = async ({ id: pane, value }: { id: string; value?: unknown }) => {
+    closes.push({ id: pane, value });
+    waiting.get(pane)?.({ isPlaced: true, value }); waiting.delete(pane);
+  };
+  const waits = () => h.calls.filter(argv => argv.includes('claude-permission-wait')).length;
+  const start = () => h.handlers['session.start'](h.$, { isInteractive: true, surface: 'repl' }, async () => 'started');
+  return { h, child, opened, closes, waits, start, pane: 'ours-approval-' + id };
+}
+
+it('an App-only answer completes a held request that cannot wait, with no pane, no input and no other activity, exactly once', async () => {
+  const t = idleWithWatcher('toolu_app');
+  await t.start();
+  t.child.say('joined');
+  const result = t.h.handlers['tool.check'](t.h.$, ask('toolu_app'), t.h.next('ask'));
+  await tick(); await tick(); await tick();
+  // Both delay mechanisms failed: parked after one waiter attempt, still answerable, nothing decided or handed back.
+  expect(t.waits()).toBe(1);
+  expect(t.h.reports.some(r => r.permissions.some((p: any) => p.toolUseId === 'toolu_app' && p.answerable === true && p.reconnecting === true))).toBe(true);
+  // The App's answer is the decision file's winner, reported by the session's watcher: it alone completes the request.
+  t.child.say('decided ' + JSON.stringify({ toolUseId: 'toolu_app', decision: 'allow', by: 'app' }));
+  expect(await result).toEqual({ decision: 'allow', reason: 'Allowed once in Ours App' });
+  expect(t.waits()).toBe(1);
+  expect(t.h.calls.some(argv => argv.includes('claude-permission-decide'))).toBe(false);
+  expect(t.closes).toContainEqual({ id: t.pane, value: { decided: { toolUseId: 'toolu_app', decision: 'allow', by: 'app' } } });
+  // A repeated or foreign report changes nothing: the request already left.
+  t.child.say('decided ' + JSON.stringify({ toolUseId: 'toolu_app', decision: 'deny', by: 'app' }));
+  t.child.say('decided ' + JSON.stringify({ toolUseId: 'toolu_other', decision: 'allow', by: 'app' }));
+  await tick();
+  expect(t.closes.filter(c => c.id === t.pane && c.value)).toHaveLength(1);
+  await tick();
+  expect(t.h.reports.at(-1).permissions).toEqual([expect.objectContaining({ toolUseId: 'toolu_app', decided: 'app' })]);
+  t.child.end();
+});
+
+it('a held request waits on its pane: an App answer closes that wait with the winner while the Fleet waiter is still out', async () => {
+  const t = idleWithWatcher('toolu_pw', { paneWaits: true });
+  // The Fleet waiter's slice never returns by itself here.
+  const process = (t.h.$ as any).process;
+  const run = process.run;
+  process.run = async (argv: string[], init: any) => argv.includes('claude-permission-wait') ? (t.h.calls.push(argv), new Promise(() => {})) : run(argv, init);
+  await t.start();
+  t.child.say('joined');
+  const result = t.h.handlers['tool.check'](t.h.$, ask('toolu_pw'), t.h.next('ask'));
+  await tick();
+  expect(t.opened).toContainEqual(expect.objectContaining({ id: t.pane, wait: true }));
+  t.child.say('decided ' + JSON.stringify({ toolUseId: 'toolu_pw', decision: 'deny', by: 'app' }));
+  expect(await result).toEqual({ decision: 'deny', reason: 'Denied in Ours App' });
+  expect(t.waits()).toBe(1);
+  expect(t.closes[0]).toEqual({ id: t.pane, value: { decided: { toolUseId: 'toolu_pw', decision: 'deny', by: 'app' } } });
+  t.child.end();
+});
+
+it('an interrupted held request ends at once with Claude\'s verdict and leaves no listener, pane or held entry behind', async () => {
+  const t = idleWithWatcher('toolu_ab');
+  await t.start();
+  const controller = new AbortController();
+  let added = 0, removed = 0;
+  const signal = controller.signal;
+  const add = signal.addEventListener.bind(signal), remove = signal.removeEventListener.bind(signal);
+  (signal as any).addEventListener = (...args: any[]) => { added++; return (add as any)(...args); };
+  (signal as any).removeEventListener = (...args: any[]) => { removed++; return (remove as any)(...args); };
+  const result = t.h.handlers['tool.check'](t.h.$, ask('toolu_ab'), t.h.next('ask', {}, signal));
+  await tick(); await tick();
+  expect(t.waits()).toBe(1);
+  controller.abort();
+  expect(await result).toEqual({ decision: 'ask', reason: 'core' });
+  // Every listener it added was removed (its own abort listener and the park's), and its pane was closed.
+  expect(removed).toBeGreaterThanOrEqual(added - 1);
+  expect(t.closes.some(c => c.id === t.pane)).toBe(true);
+  // Its pane is no longer drawn by the plugin: the held entry is gone.
+  const elements = { Box: (p: any) => p, Text: (p: any) => p, Button: (p: any) => p };
+  expect(t.h.handlers['ui.render']({ ...t.h.$, ui: { ...t.h.$.ui, resolve: () => elements } }, { component: 'Pane', requestId: t.pane }, () => 'other')).toBe('other');
+  // A late winner for it changes nothing.
+  t.child.say('decided ' + JSON.stringify({ toolUseId: 'toolu_ab', decision: 'allow', by: 'app' }));
+  await tick();
+  expect(t.closes.filter(c => c.value)).toHaveLength(0);
+  t.child.end();
 });
 
 it('holds only ordinary asks to the person; rule, hook, setting, subagent and host asks keep Claude\'s own prompt', async () => {

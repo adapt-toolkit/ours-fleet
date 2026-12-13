@@ -341,7 +341,9 @@ export function registerNativeParticipationCommands(program: Command): void {
       if(!claimClaudeDecision(bridge.joined.directory,{toolUseId:id,decision,by:ended?'ended':'terminal'}))process.exitCode=3;
     });
   // The plugin's one long-lived child per Claude session: it says "input" when the App queues a prompt and
-  // keeps a heartbeat, so the plugin runs claude-bridge only when something happened.
+  // keeps a heartbeat, so the plugin runs claude-bridge only when something happened. It also reports each held
+  // request's decision as the first-wins decision file holds it ("decided <row>"), so an App-only answer reaches the
+  // plugin's held request without any other activity in the session; each file is reported once.
   participation.command('claude-watch',{hidden:true}).argument('<session-id>','native session UUID',nativeId).action(async(session:string)=>{
     const registry=await store(),parent=process.ppid;
     // A managed agent's session never joins, so there is no registration to wait for.
@@ -356,8 +358,26 @@ export function registerNativeParticipationCommands(program: Command): void {
     const directory=joined.directory;mkdirSync(directory,{recursive:true,mode:0o700});
     const unclaimed=()=>readdirSync(directory).filter(name=>/^input-[a-f0-9]+\.json$/.test(name)).some(name=>{
       try{return !(JSON.parse(readFileSync(join(directory,name),'utf8')) as {claimed?:boolean}).claimed;}catch{return false;}});
+    const reported=new Set<string>();
+    const decisions=()=>{
+      for(const name of readdirSync(directory)){
+        if(!/^decision-[a-f0-9]{64}\.json$/.test(name)||reported.has(name))continue;
+        try{
+          const toolUseId=(JSON.parse(readFileSync(join(directory,name),'utf8')) as {toolUseId?:unknown}).toolUseId;
+          // Read back through the exact request's own path: only that request's valid winner is reported.
+          const decided=typeof toolUseId==='string'?readClaudeDecision(directory,toolUseId):undefined;
+          if(!decided)continue;
+          reported.add(name);
+          say('decided '+JSON.stringify({toolUseId:decided.toolUseId,decision:decided.decision,by:decided.by}));
+        }catch{/* not readable now: the next change or rescan retries */}
+      }
+    };
     say('joined');
-    const watcher=watchDirectory(directory,(_event,name)=>{if(name&&/^input-[a-f0-9]+\.json$/.test(String(name))&&unclaimed())say('input');});
+    decisions();
+    const watcher=watchDirectory(directory,(_event,name)=>{
+      if(name&&/^input-[a-f0-9]+\.json$/.test(String(name))&&unclaimed())say('input');
+      else if(name&&/^decision-[a-f0-9]{64}\.json$/.test(String(name)))decisions();
+    });
     try{
       for(let tick=0;;tick++){
         if(registry.claudeBridge(session)?.directory!==joined.directory){say('left');return;}
@@ -366,6 +386,7 @@ export function registerNativeParticipationCommands(program: Command): void {
         atomicPrivateWrite(join(directory,'alive.json'),{pid:process.pid,at:Date.now()});
         // A missed change notification is caught by this rescan.
         if(tick%6===5&&unclaimed())say('input');
+        if(tick%6===5)decisions();
         await sleep(5000);
       }
     }finally{watcher.close();}
