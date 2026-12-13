@@ -94,6 +94,16 @@ export interface RoleSessionControl {
    */
   applyIntegrationUpdate?(request: { commandId: string; sessionGeneration: string }): Promise<NonNullable<ConversationObservationState['integrationUpdate']>>;
   /**
+   * Native sessions only: run one slash command the session lists as runnable from the App, through the session's own
+   * command path (never as a prompt). Idempotent per commandId; the outcome follows in `nativeCommandRuns`.
+   */
+  /**
+   * Native sessions only: change the session's own model or effort for this session (Codex `thread/settings/update`),
+   * settled only by the session's reported settings (`nativeSettingsChange`).
+   */
+  changeNativeSettings?(request: { commandId: string; sessionGeneration: string; model?: string; effort?: string }): Promise<NonNullable<ConversationObservationState['nativeSettingsChange']>>;
+  runNativeCommand?(request: { commandId: string; sessionGeneration: string; command: string; args?: string }): Promise<NonNullable<ConversationObservationState['nativeCommandRuns']>[number]>;
+  /**
    * Open a live follow on the role's ledger. `onPage` receives the initial
    * replay page; `onEvent` every subsequent durable event; `onClose` fires
    * exactly once when the underlying control stream ends.

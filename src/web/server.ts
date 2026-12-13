@@ -1546,6 +1546,51 @@ export async function buildWebServer(
     return reply.code(202).send(update);
   });
 
+  // A native session's own model or effort, changed for this session only through its own settings path (Codex
+  // `thread/settings/update`); applied only once the session reports it (`nativeSettingsChange`).
+  app.post<{ Params: { id: string } }>('/api/v1/roles/:id/native-settings', async (request, reply) => {
+    const session = auth.authenticate(request, true);
+    const body = request.body as { commandId?: unknown; sessionGeneration?: unknown; model?: unknown; effort?: unknown };
+    const commandId = typeof body?.commandId === 'string' ? body.commandId.trim() : '';
+    const sessionGeneration = typeof body?.sessionGeneration === 'string' ? body.sessionGeneration.trim() : '';
+    const value = (v: unknown, max: number) => v === undefined ? undefined : typeof v === 'string' && v.trim() && v.length <= max ? v.trim() : null;
+    const model = value(body?.model, 200), effort = value(body?.effort, 32);
+    if (!commandId || commandId.length > 200 || !sessionGeneration || model === null || effort === null || (model === undefined && effort === undefined))
+      throw new FleetError('invalid_request', 'commandId, sessionGeneration and a model or effort are required');
+    const control = await services.session(request.params.id);
+    if (!control.changeNativeSettings)
+      throw new FleetError('capability_unavailable', 'Change it in the terminal.');
+    const change = await control.changeNativeSettings({ commandId, sessionGeneration, ...(model ? { model } : {}), ...(effort ? { effort } : {}) });
+    await audit.record({
+      requestId: request.id, browser: session.id, roleId: request.params.id,
+      action: 'session.native_settings', result: change.state,
+    });
+    return reply.code(202).send(change);
+  });
+
+  // One of a native session's own slash commands, run through the session's command path (Claude: `$.command.run`),
+  // never sent as a prompt. Only commands the session lists as runnable from the App; the outcome follows in the
+  // conversation state's `nativeCommandRuns`. Arguments are never logged.
+  app.post<{ Params: { id: string } }>('/api/v1/roles/:id/native-commands', async (request, reply) => {
+    const session = auth.authenticate(request, true);
+    const body = request.body as { commandId?: unknown; sessionGeneration?: unknown; command?: unknown; args?: unknown };
+    const commandId = typeof body?.commandId === 'string' ? body.commandId.trim() : '';
+    const sessionGeneration = typeof body?.sessionGeneration === 'string' ? body.sessionGeneration.trim() : '';
+    const command = typeof body?.command === 'string' ? body.command.trim().replace(/^\//, '') : '';
+    const args = body?.args === undefined ? '' : typeof body.args === 'string' ? body.args : null;
+    if (!commandId || commandId.length > 200 || !sessionGeneration || !command || args === null || args.length > 2000)
+      throw new FleetError('invalid_request', 'commandId, sessionGeneration and command are required');
+    const control = await services.session(request.params.id);
+    if (!control.runNativeCommand)
+      throw new FleetError('capability_unavailable', `/${command} works only in the terminal.`);
+    const run = await control.runNativeCommand({ commandId, sessionGeneration, command, args });
+    await audit.record({
+      requestId: request.id, browser: session.id, roleId: request.params.id,
+      action: 'session.native_command', result: run.state,
+    });
+    return reply.code(202).send(run);
+  });
+
   app.get<{ Params: { id: string }; Querystring: { limit?: string; cursor?: string } }>(
     '/api/v1/roles/:id/logs', async request => {
       auth.authenticate(request);

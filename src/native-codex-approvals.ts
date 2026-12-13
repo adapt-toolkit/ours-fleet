@@ -62,6 +62,29 @@ function readJson<T>(path: string): T | undefined {
  * What the conversation shows: the held asks and how earlier ones left. `answers` while the worker's heartbeat is
  * fresh; `stale` when the worker is still registered but stopped beating, so its asks are unknown now (not gone).
  */
+/**
+ * The thread's settings exactly as Codex reported them to this worker's connection: the `thread/resume` response when it
+ * rejoined, then every `thread/settings/updated` notification (the only readback of a settings change; the update RPC's
+ * empty reply only acknowledges it). `at` is when this worker recorded them.
+ */
+export type CodexThreadSettings = { model?: string; effort?: string; approvalPolicy?: string; at: number };
+const settingText = (value: unknown, max = 200): string | undefined => {
+  // A policy is a name, or one tagged variant (its tag is the name).
+  const name = typeof value === 'string' ? value
+    : value && typeof value === 'object' ? (typeof (value as { type?: unknown }).type === 'string' ? (value as { type: string }).type : Object.keys(value)[0]) : undefined;
+  return name && name.length <= max ? name : undefined;
+};
+export function codexSettingsFrom(value: Record<string, unknown> | undefined, effortKey: 'effort' | 'reasoningEffort'): Omit<CodexThreadSettings, 'at'> {
+  if (!value || typeof value !== 'object') return {};
+  const model = typeof value.model === 'string' && value.model && value.model.length <= 200 ? value.model : undefined;
+  const effort = settingText(value[effortKey], 32), approvalPolicy = settingText(value.approvalPolicy, 64);
+  return { ...(model ? { model } : {}), ...(effort ? { effort } : {}), ...(approvalPolicy ? { approvalPolicy } : {}) };
+}
+export function readCodexSettings(directory: string): CodexThreadSettings | undefined {
+  const row = readJson<CodexThreadSettings>(join(directory, 'settings.json'));
+  return row && Number.isFinite(row.at) ? row : undefined;
+}
+
 export function readCodexApprovals(directory: string): { asks: CodexApprovalAsk[]; outcomes: CodexApprovalOutcome[]; answers: boolean; stale: boolean } {
   const beat = readJson<{ at?: number; pid?: number }>(join(directory, 'alive.json'));
   const answers = !!beat && Date.now() - (Number(beat.at) || 0) <= FRESH_MS;
@@ -110,6 +133,10 @@ export class CodexApprovalHolder {
     this.beat.unref?.();
   }
   private heartbeat() { atomicPrivateWrite(join(this.directory, 'alive.json'), { at: Date.now(), pid: process.pid }); }
+  /** Record the thread's settings as Codex just reported them (nothing reported: nothing recorded). */
+  settings(reported: Omit<CodexThreadSettings, 'at'>) {
+    if (Object.keys(reported).length) atomicPrivateWrite(join(this.directory, 'settings.json'), { ...reported, at: Date.now() } satisfies CodexThreadSettings);
+  }
   put(ask: CodexApprovalAsk) { this.held.set(ask.toolUseId, ask); atomicPrivateWrite(askPath(this.directory, ask.toolUseId), ask); }
   settle(toolUseId: string, outcome: CodexApprovalOutcome) {
     this.held.delete(toolUseId);
@@ -239,6 +266,10 @@ export async function observeCodexApprovals(socketPath: string, threadId: string
         if (!waitingOnApproval(params.status)) holder.ended(() => true);
         return;
       }
+      if (message.method === 'thread/settings/updated' && params.threadId === threadId) {
+        holder.settings(codexSettingsFrom(params.threadSettings as Record<string, unknown> | undefined, 'effort'));
+        return;
+      }
       if (message.method === 'serverRequest/resolved' && params.threadId === threadId) {
         // Codex settled the request. The notification names neither who answered nor how, so it proves nothing about
         // a decision the App sent: the terminal may have answered first. No verdict is claimed either way.
@@ -270,7 +301,8 @@ export async function observeCodexApprovals(socketPath: string, threadId: string
     await call('initialize', { clientInfo: { name: 'ours_fleet_approvals', version: '0.1.0' }, capabilities: { experimentalApi: true } });
     socket.send(JSON.stringify({ method: 'initialized', params: {} }));
     // Rejoin the running thread to hear its requests; nothing about the thread is overridden.
-    const resumed = await call('thread/resume', { threadId, excludeTurns: true }) as { thread?: { status?: unknown } } | undefined;
+    const resumed = await call('thread/resume', { threadId, excludeTurns: true }) as { thread?: { status?: unknown } } & Record<string, unknown> | undefined;
+    holder.settings(codexSettingsFrom(resumed, 'reasoningEffort'));
     // A rejoined thread that is not waiting on any approval has no pending request: held ones from a lost connection
     // ended meanwhile. Otherwise they stay held until Codex delivers them again or shows that they ended.
     if (resumed?.thread?.status !== undefined && !waitingOnApproval(resumed.thread.status)) holder.ended(() => true);

@@ -33,6 +33,16 @@ const ordinaryPrompts = new Set();
 let lastFailure = null;
 const correlations = {};
 const finished = [];
+// The session's own settings as Claude reports them, for the App to show (read-only here: changing them stays with
+// the terminal). The model is `$.session.model()`; the permission mode is the engine's; effort is only what the last
+// main-loop model request actually used (absent until one ran, or on a model without effort).
+let observedEffort = null;
+// The slash commands Claude lists for this session (`$.command.list()`), refreshed when the session starts and after
+// each main-loop turn. The App offers the ones it can run remotely; each run goes through `$.command.run`.
+let commandCatalog = null;
+// App-requested command runs, by Fleet's request id: run once, their result reported until Fleet stops asking.
+const commandRuns = new Map();
+const commandResults = [];
 // Tool approvals Claude puts to the person in this session. Claude's own (stock) prompt is always shown and stays the
 // person's; this plugin draws no prompt and holds no call for a human answer. Ours answers the same prompt remotely:
 // one decision for one request, whoever answers first.
@@ -168,6 +178,41 @@ function failed($, text) {
   lastFailure = reason;
 }
 
+async function sessionSettings($) {
+  const settings = {};
+  try { const model = await $.session.model(); if (typeof model === 'string' && model) settings.model = model.slice(0, 200); } catch { /* unknown */ }
+  try {
+    const mode = (await $.state.get({ plugin: 'engine', key: 'mode' }))?.value;
+    if (typeof mode === 'string' && mode) settings.mode = mode.slice(0, 64);
+  } catch { /* unknown */ }
+  if (observedEffort) settings.effort = observedEffort;
+  return settings;
+}
+async function refreshCommands($) {
+  try {
+    const listed = await $.command.list();
+    commandCatalog = (Array.isArray(listed) ? listed : []).slice(0, 300).map(c => ({
+      name: String(c.name).slice(0, 100), description: String(c.description ?? '').slice(0, 300), source: String(c.source ?? ''),
+      ...(typeof c.plugin === 'string' ? { plugin: c.plugin.slice(0, 100) } : {}) }));
+  } catch { commandCatalog = null; }
+}
+// One App-requested command: run once through Claude's own command path (queued by Claude until the session is idle),
+// then its result is reported. Output text is the command's transcript line; none (a panel, a prompt for the model)
+// is reported as such, never as the command having applied anything.
+function runCommand($, run) {
+  if (!run || typeof run.id !== 'string' || typeof run.command !== 'string' || commandRuns.has(run.id)) return;
+  commandRuns.set(run.id, 'running');
+  const done = result => {
+    commandRuns.set(run.id, 'done');
+    commandResults.push({ id: run.id, ...result });
+    if (commandResults.length > 20) commandResults.splice(0, commandResults.length - 20);
+    void refreshCommands($).finally(() => pulse($));
+  };
+  $.command.run({ command: run.command, ...(typeof run.args === 'string' && run.args ? { args: run.args } : {}) })
+    .then(result => done({ state: 'done', ...(typeof result?.text === 'string' && result.text ? { text: result.text.slice(0, 8000) } : {}) }),
+      error => done({ state: 'failed', error: String(error?.message ?? error ?? 'failed').slice(0, 300) }));
+}
+
 async function pulse($) {
   if (polling) { again = true; return; }
   polling = true;
@@ -190,6 +235,8 @@ async function pulse($) {
           interruptSupport: true, turnId: turnActive ? mainTurn : null,
           finishSupport: true, ...(finishFailure ? { finishFailure } : {}), ...(client ? { client } : {}),
           reloadSupport: true, ...versions,
+          settings: await sessionSettings($), commandSupport: true,
+          ...(commandCatalog ? { commands: commandCatalog } : {}), commandResults,
           ...(reloadFailure ? { reloadFailure } : {}),
           ...(quietMessages.size > feedReplyMessages.length || ordinaryPrompts.size > ordinaryPromptIds.length
             ? { feedReplyMore: true } : {}), chatActivityAt }),
@@ -199,7 +246,8 @@ async function pulse($) {
       lastFailure = null;
       const reportedFailure = reloadFailure;
       const reportedFinishFailure = finishFailure;
-      const { command, feedReplyReportAccepted, reload: reloadNow, interrupt, finish } = JSON.parse(response.stdout);
+      const { command, feedReplyReportAccepted, reload: reloadNow, interrupt, finish, run } = JSON.parse(response.stdout);
+      runCommand($, run);
       if (reportedFinishFailure && finishFailure === reportedFinishFailure) finishFailure = null;
       if (finish && typeof finish.requestId === 'string' && !finishes.has(finish.requestId)) {
         finishes.add(finish.requestId);
@@ -511,8 +559,14 @@ export function register(on) {
       release(id);
     }
   });
+  // The effort the main loop's model request actually uses (observed, never set here).
+  on('turn.step', ($, e, next) => {
+    if (e.agentId === undefined) observedEffort = e.effort === undefined ? null : String(e.effort).slice(0, 32);
+    return next(e);
+  });
   on('session.start', async ($, e, next) => {
     const started = await next(e);
+    void refreshCommands($);
     // The Claude desktop app drives a long-lived stream-json session that reports isInteractive false, yet accepts
     // queued turns like the terminal REPL, and so does the runtime Fleet hosts for an App resume. Other
     // non-interactive runs (-p, SDK) get no watcher. The watcher exits
@@ -563,6 +617,7 @@ export function register(on) {
     if (e.agentId === undefined) {
       turnActive = false;
       mainTurn = null;
+      void refreshCommands($);
       // No mirrored prompt outlives its turn: one still open now is retired as ended rather than left answerable.
       for (const item of [...open.values()]) retire($, item, 'ended', undefined, item.answered ? { unattributed: true } : {});
       if (active && activeTurn === e.turnId) {

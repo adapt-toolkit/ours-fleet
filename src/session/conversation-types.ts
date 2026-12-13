@@ -188,7 +188,11 @@ export interface SessionInfoPayload {
 }
 
 export interface CapabilitiesUpdatedPayload {
-  commands?: Array<{ name: string; description: CappedText; inputHint?: string }>;
+  /**
+   * `native`: a native session's own slash command, run through the session's command path (never sent as a prompt);
+   * `source` is where it comes from (Claude: builtin, plugin, user or mcp).
+   */
+  commands?: Array<{ name: string; description: CappedText; inputHint?: string; native?: true; source?: string }>;
   configOptions?: BoundedJson;
 }
 
@@ -409,6 +413,40 @@ export interface ConversationObservationState extends ConversationSnapshot, Obse
   runtimeModel?: SessionSnapshot['runtimeModel'];
   reasoningEffort?: SessionSnapshot['reasoningEffort'];
   permissionMode?: SessionSnapshot['permissionMode'];
+  /**
+   * A native session's own settings exactly as it reports them; a field it does not report is absent (never guessed).
+   * `editable` with `options` only where a verified per-session setter exists; otherwise read-only (change it in the
+   * native client). Claude's effort is `observed`: what the last main-loop model request used.
+   */
+  nativeSettings?: {
+    model?: NativeSessionSetting;
+    effort?: NativeSessionSetting & { observed?: true };
+    mode?: NativeSessionSetting;
+  };
+  /**
+   * The App's latest settings change for a native session. `applying` until the session reports its settings again:
+   * `applied` when they show the requested values, `kept` when they show others (the session kept its own), `failed` when
+   * the request was refused (`reason`), `unconfirmed` when no report followed in time. The request's acknowledgement
+   * alone is never `applied`.
+   */
+  nativeSettingsChange?: {
+    commandId: string; fields: { model?: string; effort?: string };
+    state: 'applying' | 'applied' | 'kept' | 'failed' | 'unconfirmed'; reason?: string;
+  };
+  /** The App's slash command runs in a native session, with the session's reported outcome (recent ones only). */
+  nativeCommandRuns?: Array<{
+    runId: string; command: string; args?: string; at: number;
+    /** waiting: not yet taken by the session; running: taken (queued by the session until idle); expired: never taken. */
+    state: 'waiting' | 'running' | 'done' | 'failed' | 'expired';
+    /** The command's own output, when it printed any (no text proves nothing about what it did). */
+    text?: string; error?: string;
+  }>;
+}
+
+export interface NativeSessionSetting {
+  value: string;
+  editable?: true;
+  options?: Array<{ value: string; label?: string }>;
 }
 
 export interface ConversationObservation {

@@ -2,7 +2,11 @@ import {readCodexHistory} from '../native-codex-history.js';
 import {withCodex,verifyCodexBinding} from '../native-codex-wake.js';
 import type {NativeConversationTransport,NativeMessage} from './native-conversation.js';
 import {FleetError} from './errors.js';
-import {decideCodexApproval,readCodexApprovals} from '../native-codex-approvals.js';
+import {decideCodexApproval,readCodexApprovals,readCodexSettings} from '../native-codex-approvals.js';
+
+type CodexModel={model:string;displayName?:string;hidden?:boolean;supportedReasoningEfforts?:Array<{reasoningEffort:string;description?:string}>};
+/** The model catalogue is re-read at most this often (`model/list`); settings themselves are never cached here. */
+const MODELS_MS=300_000;
 
 type Item={id:string;type:string;text?:string;clientId?:string;phase?:string;content?:Array<{type:string;text?:string}>;moderation?:unknown;display?:{mode?:string}};
 /**
@@ -12,6 +16,53 @@ type Item={id:string;type:string;text?:string;clientId?:string;phase?:string;con
 export class NativeCodexConversation implements NativeConversationTransport {
  /** approvals: the directory where Fleet's worker holds this thread's approval requests for one App decision. */
  constructor(private socket:string,private threadId:string,private cid:string,private name:string,private guard:()=>void,private approvals?:string){}
+ private models?:{at:number;data:CodexModel[]};
+ /** The running Codex's model catalogue (`model/list`, visible models), re-read every few minutes; empty when unavailable. */
+ private async catalogue(request:(method:string,params:object)=>Promise<unknown>):Promise<CodexModel[]>{
+  if(this.models&&Date.now()-this.models.at<MODELS_MS)return this.models.data;
+  const data:CodexModel[]=[];
+  try{
+   let cursor:string|null=null;
+   do{const page=await request('model/list',{cursor,limit:100}) as {data?:CodexModel[];nextCursor?:string|null};
+    for(const m of page.data??[])if(typeof m?.model==='string'&&m.model&&!m.hidden)data.push(m);
+    cursor=page.nextCursor??null;}while(cursor&&data.length<200);
+  }catch{/* an older Codex without it: no options, the settings stay read-only */}
+  this.models={at:Date.now(),data};
+  return data;
+ }
+ /**
+  * The thread's settings as Codex last reported them to Fleet's worker (resume response, then thread/settings/updated),
+  * and the options the running Codex offers (its model catalogue, and that model's efforts). Only while the worker runs.
+  */
+ private settings(models:CodexModel[]){
+  if(!this.approvals||!readCodexApprovals(this.approvals).answers)return {};
+  const reported=readCodexSettings(this.approvals);
+  if(!reported)return {};
+  const {model,effort,approvalPolicy,at}=reported;
+  return {settings:{...(model?{model}:{}),...(effort?{effort}:{}),...(approvalPolicy?{mode:approvalPolicy}:{})},settingsAt:at,
+   ...(models.length?{settingsOptions:{model:models.map(m=>({value:m.model,...(m.displayName?{label:m.displayName}:{})})),
+    effort:Object.fromEntries(models.map(m=>[m.model,(m.supportedReasoningEfforts??[]).filter(e=>typeof e?.reasoningEffort==='string').map(e=>({value:e.reasoningEffort}))]))}}:{})};
+ }
+ /**
+  * Change this thread's model or effort for its next turns (`thread/settings/update`: scoped to this thread, never the
+  * person's defaults). Only values the running Codex lists. Its empty reply only acknowledges the request; the change is
+  * applied when Codex reports it (thread/settings/updated, recorded by Fleet's worker).
+  */
+ async updateSettings(_commandId:string,change:{model?:string;effort?:string}){
+  this.guard();
+  if(!this.approvals||!readCodexApprovals(this.approvals).answers)
+   throw new FleetError('capability_unavailable','Ours isn\'t connected to this Codex session\'s settings right now. Change it in the Codex terminal.');
+  await withCodex(this.socket,async request=>{
+   const models=await this.catalogue(request);
+   const current=readCodexSettings(this.approvals!);
+   const model=models.find(m=>m.model===(change.model??current?.model));
+   if(change.model!==undefined&&!model)throw new FleetError('invalid_request','This Codex session doesn\'t offer that model.');
+   if(change.effort!==undefined&&!(model?.supportedReasoningEfforts??[]).some(e=>e.reasoningEffort===change.effort))
+    throw new FleetError('invalid_request','That effort isn\'t available for this model.');
+   this.guard();
+   await request('thread/settings/update',{threadId:this.threadId,...(change.model!==undefined?{model:change.model}:{}),...(change.effort!==undefined?{effort:change.effort}:{})});
+  });
+ }
  private permissions(){
   if(!this.approvals)return {};
   const {asks,outcomes,answers,stale}=readCodexApprovals(this.approvals);
@@ -54,7 +105,8 @@ export class NativeCodexConversation implements NativeConversationTransport {
    const finished=loaded.thread.turns.flatMap(turn=>turn.status==='completed'||turn.status==='failed'||turn.status==='interrupted'?turn.items.filter(item=>item.type==='userMessage'&&item.clientId).map(item=>({clientId:item.clientId!,outcome:turn.status==='completed'?'completed' as const:turn.status==='interrupted'?'cancelled' as const:'failed' as const})):[]);
    this.guard();
    if(loaded.thread.status.type==='notLoaded')throw new FleetError('role_not_found','Native runtime is unloaded');
-   return {messages:fallback?.messages??messages,queued,finished:fallback?.finished??finished,status:loaded.thread.status.type==='idle'?'idle' as const:'busy' as const,...this.permissions()};
+   const models=this.approvals&&readCodexApprovals(this.approvals).answers?await this.catalogue(request):[];
+   return {messages:fallback?.messages??messages,queued,finished:fallback?.finished??finished,status:loaded.thread.status.type==='idle'?'idle' as const:'busy' as const,...this.permissions(),...this.settings(models)};
   });
  }
  /**

@@ -32,7 +32,15 @@ export interface NativeTranscript {status:'idle'|'busy'|'waiting'|'unavailable';
   /** The report could not be refreshed: asks are unknown now (not gone), so nothing is opened, closed or handed back. */
   stale?:true};
  /** The installed Ours integration update for this session (see NativeIntegrationUpdate); absent when none applies. */
- integrationUpdate?:NativeIntegrationUpdate}
+ integrationUpdate?:NativeIntegrationUpdate;
+ /** The session's own settings as it reports them now (read-only unless the transport can change them). */
+ settings?:{model?:string;mode?:string;effort?:string};
+ /** Slash commands the App may run in the session through its own command path, and the App's runs with their outcome. */
+ commands?:Array<{name:string;description:string;source:string;plugin?:string}>;
+ commandRuns?:import('./native-claude-conversation.js').NativeCommandRun[];
+ /** When the session last reported its settings (ms), and the values it offers for each, where it can change them. */
+ settingsAt?:number;
+ settingsOptions?:{model?:Array<{value:string;label?:string}>;effort?:Record<string,Array<{value:string;label?:string}>>}}
 /**
  * The Ours integration update as the App may act on it. ready: a newer release is installed and this session's running
  * plugin can reload into it (Owner action). waiting: requested, handed over once the session is idle. applying: handed
@@ -54,7 +62,11 @@ export interface NativeConversationTransport {read():Promise<NativeTranscript>;s
  /** Ask the session to end itself the way the person would (Claude: the plugin runs built-in /exit). */
  finish?(requestId:string):Promise<void>;
  /** The session's reported failure for that Finish, `expired` when it was never handed over; undefined while pending. */
- finishOutcome?(requestId:string):{failure?:string;expired?:true;ended?:true}|undefined}
+ finishOutcome?(requestId:string):{failure?:string;expired?:true;ended?:true}|undefined;
+ /** Run one listed slash command through the session's own command path; idempotent per runId. */
+ runCommand?(runId:string,command:string,args?:string):Promise<import('./native-claude-conversation.js').NativeCommandRun>;
+ /** Change the session's own model or effort for this session only; applied only once the session reports it. */
+ updateSettings?(commandId:string,change:{model?:string;effort?:string}):Promise<void>}
 interface Options {id:string;cid:string;harness:'claude'|'codex';directory:string;activationGeneration?:string;connected():boolean;native:NativeConversationTransport;correspondence?:(request?:AgentHistoryQuery)=>Promise<unknown>;
  /**
   * Identity-bound admission: verifies the session's live Ours binding is `expectedCid` and holds that binding while
@@ -70,6 +82,8 @@ export interface NativePermissionAsk {toolUseID:string;toolName:string;title?:st
 type PendingPermission = {permissionId:string;presented:PermissionRequestedPayload;settle:(decision:'allow'|'deny')=>void;cancel:()=>void};
 const PERMISSION_OPTIONS=[{optionId:'allow_once',name:'Allow',kind:'allow_once'},{optionId:'reject_once',name:'Deny',kind:'reject_once'}];
 const RUNTIME_ENDED='the Claude runtime ended this request before it was answered';
+/** A settings change the session has not reported within this long is unconfirmed (never assumed applied). */
+export const NATIVE_SETTINGS_CONFIRM_MS=20_000;
 const APP_APPROVED='allowed once in Ours App';
 const APP_DENIED='denied in Ours App';
 /** Terminal wording per harness: the native client that owns the request. */
@@ -251,10 +265,70 @@ export class NativeConversation implements RoleSessionControl {
       pendingPermissions:[...[...this.permissions.values()].map(p=>({permissionId:p.permissionId,...p.presented})),
         ...[...this.observed].map(([permissionId,presented])=>({permissionId,...presented,
           ...(presented.options.length&&this.availability.has(permissionId)?{availability:this.availability.get(permissionId)}:{}),
-          ...(this.answered.has(permissionId)?{answered:{optionId:this.answered.get(permissionId)!}}:{})}))],commands:[],historyDegraded:this.store.degraded,
+          ...(this.answered.has(permissionId)?{answered:{optionId:this.answered.get(permissionId)!}}:{})}))],historyDegraded:this.store.degraded,
       pendingPrompts:pending.map(c=>({promptId:c.receipt.promptId,source:'owner_admin_console' as const,admittedAt:c.receipt.acceptedAt,bytes:0})),
       pendingPromptCount:pending.length,activePromptIds:active.map(c=>c.receipt.promptId),...(this.failed?{observationFailure:'capture_failed' as const}:{}),
-      ...(this.nativeState.integrationUpdate?{integrationUpdate:this.nativeState.integrationUpdate}:{})};
+      ...(this.nativeState.integrationUpdate?{integrationUpdate:this.nativeState.integrationUpdate}:{}),
+      ...this.nativeControls()};
+  }
+  /** The session's reported settings (read-only) and its App-runnable commands with the App's runs. */
+  private nativeControls():Pick<ConversationObservationState,'nativeSettings'|'nativeCommandRuns'|'nativeSettingsChange'>&{commands:ConversationObservationState['commands']}{
+    const {settings,commands,commandRuns,settingsOptions}=this.nativeState;
+    // Editable only where the transport can change it and the session lists the values it accepts.
+    const editable=!!this.options.native.updateSettings;
+    const models=editable?settingsOptions?.model??[]:[];
+    const efforts=editable&&settings?.model?settingsOptions?.effort?.[settings.model]??[]:[];
+    const nativeSettings={...(settings?.model?{model:{value:settings.model,...(models.length?{editable:true as const,options:models}:{})}}:{}),
+      ...(settings?.effort?{effort:{value:settings.effort,...(this.options.harness==='claude'?{observed:true as const}:{}),...(efforts.length?{editable:true as const,options:efforts}:{})}}:{}),
+      ...(settings?.mode?{mode:{value:settings.mode}}:{})};
+    const change=this.settleSettingsChange();
+    return {commands:this.options.native.runCommand?(commands??[]).map(c=>({name:c.name,description:textBlock(c.description),native:true as const,source:c.source})):[],
+      ...(Object.keys(nativeSettings).length?{nativeSettings}:{}),
+      ...(commandRuns?.length?{nativeCommandRuns:commandRuns.slice(-20)}:{}),
+      ...(change?{nativeSettingsChange:change}:{})};
+  }
+  /** The App's latest settings change; `at` is when it was requested. */
+  private settingsChange?:NonNullable<ConversationObservationState['nativeSettingsChange']>&{at:number};
+  /** Settle an applying change from the session's own report after it was requested; never from the acknowledgement. */
+  private settleSettingsChange(){
+    const change=this.settingsChange;
+    if(!change)return undefined;
+    if(change.state==='applying'){
+      const {settings,settingsAt}=this.nativeState;
+      if(settingsAt!==undefined&&settingsAt>change.at&&settings){
+        const matches=(['model','effort'] as const).every(field=>change.fields[field]===undefined||settings[field]===change.fields[field]);
+        change.state=matches?'applied':'kept';
+      }else if(Date.now()-change.at>NATIVE_SETTINGS_CONFIRM_MS)change.state='unconfirmed';
+    }
+    const {at:_at,...shown}=change;
+    return shown;
+  }
+  /** Change the session's own model or effort for this session only (Codex `thread/settings/update`). */
+  async changeNativeSettings(request:{commandId:string;sessionGeneration:string;model?:string;effort?:string}){
+    this.assertConnected();
+    if(typeof request.commandId!=='string'||!request.commandId.trim())throw new FleetError('invalid_request','commandId is required');
+    if(request.sessionGeneration!==this.generation)throw new FleetError('stale_state','Agent session changed. Reopen it to change its settings.');
+    const fields={...(request.model!==undefined?{model:request.model}:{}),...(request.effort!==undefined?{effort:request.effort}:{})};
+    if(!Object.keys(fields).length)throw new FleetError('invalid_request','Choose a model or effort');
+    if(!this.options.native.updateSettings)throw new FleetError('capability_unavailable',`Change it in the ${this.options.harness==='codex'?'Codex':'Claude'} terminal.`);
+    if(this.settingsChange?.commandId===request.commandId)return this.settleSettingsChange()!;
+    this.settingsChange={commandId:request.commandId,fields,state:'applying',at:Date.now()};this.changed();
+    try{await this.options.native.updateSettings(request.commandId,fields);}
+    catch(error){
+      if(this.settingsChange?.commandId===request.commandId){this.settingsChange={...this.settingsChange,state:'failed',reason:(error as Error).message.slice(0,300)};this.changed();}
+      throw error;
+    }
+    return this.settleSettingsChange()!;
+  }
+  /** Run one of the session's App-runnable slash commands through its own command path (Claude's `$.command.run`). */
+  async runNativeCommand(request:{commandId:string;sessionGeneration:string;command:string;args?:string}){
+    this.assertConnected();
+    if(request.sessionGeneration!==this.generation)throw new FleetError('stale_state','Agent session changed. Reopen it to run the command.');
+    if(!this.options.native.runCommand)throw new FleetError('capability_unavailable',`/${request.command} works only in the terminal.`);
+    const run=await this.options.native.runCommand(request.commandId,request.command,request.args??'');
+    const runs=(this.nativeState.commandRuns??[]).filter(r=>r.runId!==run.runId);
+    this.nativeState={...this.nativeState,commandRuns:[...runs,run]};this.changed();
+    return run;
   }
   // Apps order the conversation by event time. Native clocks are coarser than the ledger's (Codex reports a
   // turn's start in whole seconds), so a reply could carry a time before the prompt admitted for it. A native
