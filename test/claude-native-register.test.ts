@@ -194,13 +194,33 @@ it('a deny stays reported as denied when the refused call then ends by abort', a
   expect(h.reports.at(-1).permissionOutcomes).not.toContainEqual(expect.objectContaining({ toolUseId: 'toolu_2d', outcome: 'ended' }));
 });
 
-it('an allowed call that ends without running is not reported as denied', async () => {
-  const h = holding(() => ({ toolUseId: 'toolu_2c', decision: 'allow', by: 'app' }));
-  expect(await h.handlers['tool.check'](h.$, ask('toolu_2c'), h.next('ask'))).toEqual({ decision: 'allow', reason: 'Allowed once in Ours App' });
-  await h.handlers['tool.call'](h.$, { tool: 'Write', tool_use_id: 'toolu_2c' },
-    Object.assign(async () => ({ result: 'interrupted', isError: true }), { signal: new AbortController().signal }));
+it('a recorded allow whose call never runs ends, whatever refused it or however the call ends', async () => {
+  // Another hook or rule refusing the call after the App's Allow must not be reported as the App denying it (R11).
+  const endings: (() => Promise<unknown>)[] = [
+    async () => ({ deny: 'Blocked by another hook' }),
+    async () => ({ result: 'interrupted', isError: true }),
+    async () => undefined,
+    async () => { throw new Error('engine failure'); },
+  ];
+  for (const [n, end] of endings.entries()) {
+    const id = `toolu_2c${n}`;
+    const h = holding(() => ({ toolUseId: id, decision: 'allow', by: 'app' }));
+    expect(await h.handlers['tool.check'](h.$, ask(id), h.next('ask'))).toEqual({ decision: 'allow', reason: 'Allowed once in Ours App' });
+    await h.handlers['tool.call'](h.$, { tool: 'Write', tool_use_id: id }, Object.assign(end, { signal: new AbortController().signal })).catch(() => {});
+    await tick();
+    expect(h.reports.at(-1).permissionOutcomes).toContainEqual({ toolUseId: id, outcome: 'ended' });
+    expect(h.reports.at(-1).permissionOutcomes).not.toContainEqual(expect.objectContaining({ toolUseId: id, outcome: 'denied' }));
+  }
+});
+
+it('a recorded deny stays denied when the refused call rejects, and the rejection still propagates', async () => {
+  const h = holding(() => ({ toolUseId: 'toolu_2e', decision: 'deny', by: 'app' }));
+  expect(await h.handlers['tool.check'](h.$, ask('toolu_2e'), h.next('ask'))).toEqual({ decision: 'deny', reason: 'Denied in Ours App' });
+  await expect(h.handlers['tool.call'](h.$, { tool: 'Write', tool_use_id: 'toolu_2e' },
+    Object.assign(async () => { throw new Error('engine failure'); }, { signal: new AbortController().signal }))).rejects.toThrow('engine failure');
   await tick();
-  expect(h.reports.at(-1).permissionOutcomes).toContainEqual({ toolUseId: 'toolu_2c', outcome: 'ended' });
+  expect(h.reports.at(-1).permissionOutcomes).toContainEqual({ toolUseId: 'toolu_2e', outcome: 'denied', decidedBy: 'app' });
+  expect(h.reports.at(-1).permissionOutcomes).not.toContainEqual(expect.objectContaining({ toolUseId: 'toolu_2e', outcome: 'ended' }));
 });
 
 it('an undecided slice re-arms the wait; the request stays answerable until someone decides', async () => {

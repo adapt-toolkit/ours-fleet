@@ -403,15 +403,16 @@ export function register(on) {
   on('tool.call', async ($, e, next) => {
     wakeParked();
     const id = e.tool_use_id;
-    // tool.run settles an allowed call as approved before it runs; an ask still open here did not run, so a deny this
-    // session applied refused it however the call then ends (result shape or abort).
-    const refused = () => decidedBy.has(id) && appliedDecision.get(id) === 'deny';
-    next.signal?.addEventListener?.('abort', () => refused() ? settleAsk($, id, 'denied', decidedBy.get(id)) : settleAsk($, id, 'ended'), { once: true });
+    // tool.run settles an allowed call as approved before it runs, so an ask still open here did not run. The decision
+    // this session recorded is the only authority for how it settles, however the call then ends (any result shape, a
+    // rejection, an abort): a recorded deny refused it, and anything else (a recorded allow another hook or rule then
+    // refused, or no recorded decision) ended without running.
+    const settleOpen = () => decidedBy.has(id) && appliedDecision.get(id) === 'deny'
+      ? settleAsk($, id, 'denied', decidedBy.get(id)) : settleAsk($, id, 'ended');
+    next.signal?.addEventListener?.('abort', settleOpen, { once: true });
     try {
-      const result = await next(e);
-      if (decidedBy.has(id) && (result?.deny || refused())) settleAsk($, id, 'denied', decidedBy.get(id));
-      return result;
-    } finally { settleAsk($, id, 'ended'); decidedBy.delete(id); appliedDecision.delete(id); }
+      return await next(e);
+    } finally { settleOpen(); decidedBy.delete(id); appliedDecision.delete(id); }
   });
   on('session.start', async ($, e, next) => {
     const started = await next(e);
