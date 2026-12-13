@@ -177,6 +177,10 @@ function settleAsk($, id, outcome, decidedBy) {
 
 // Who decided a request this session answered, until the call settles: 'app' or 'terminal'.
 const decidedBy = new Map();
+// The decision this session applied to a request (allow or deny), until the call settles. A call that ends without
+// running after a deny was refused by that decision, whatever shape the engine gives its result: Claude Code 2.1.341
+// settles its own permission denial without the hook-style `deny` (N8 C2), so the shape alone cannot say it.
+const appliedDecision = new Map();
 
 // Hold one exact request open until the first decision. There is one authority: Fleet's decision file for this exact
 // request, claimed first-wins (the App's answer, or the person's choice in this terminal's Ours pane). The waiter
@@ -337,6 +341,7 @@ async function hold($, e, id, verdict, next) {
   if (outcome.decision === 'allow' || outcome.decision === 'deny') {
     const by = outcome.by === 'app' ? 'app' : 'terminal';
     decidedBy.set(id, by);
+    appliedDecision.set(id, outcome.decision);
     const where = by === 'app' ? 'in Ours App' : 'in the Ours approval pane';
     return outcome.decision === 'allow'
       ? { decision: 'allow', reason: `Allowed once ${where}` }
@@ -398,12 +403,15 @@ export function register(on) {
   on('tool.call', async ($, e, next) => {
     wakeParked();
     const id = e.tool_use_id;
-    next.signal?.addEventListener?.('abort', () => settleAsk($, id, 'ended'), { once: true });
+    // tool.run settles an allowed call as approved before it runs; an ask still open here did not run, so a deny this
+    // session applied refused it however the call then ends (result shape or abort).
+    const refused = () => decidedBy.has(id) && appliedDecision.get(id) === 'deny';
+    next.signal?.addEventListener?.('abort', () => refused() ? settleAsk($, id, 'denied', decidedBy.get(id)) : settleAsk($, id, 'ended'), { once: true });
     try {
       const result = await next(e);
-      if (result?.deny && decidedBy.has(id)) settleAsk($, id, 'denied', decidedBy.get(id));
+      if (decidedBy.has(id) && (result?.deny || refused())) settleAsk($, id, 'denied', decidedBy.get(id));
       return result;
-    } finally { settleAsk($, id, 'ended'); decidedBy.delete(id); }
+    } finally { settleAsk($, id, 'ended'); decidedBy.delete(id); appliedDecision.delete(id); }
   });
   on('session.start', async ($, e, next) => {
     const started = await next(e);

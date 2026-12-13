@@ -165,6 +165,44 @@ it('a deny from the terminal pane refuses the call and is reported as denied by 
   expect(h.reports.at(-1).permissionOutcomes).toContainEqual({ toolUseId: 'toolu_2', outcome: 'denied', decidedBy: 'terminal' });
 });
 
+it('a deny is reported as denied by its decider whatever shape the engine gives the refused call', async () => {
+  // N8 C2 (real Claude Code 2.1.341): the App's deny refused the call, but the plugin reported it 'ended', because the
+  // engine's own permission denial did not come back as a hook-style `{ deny }`. The outcome now follows the decision
+  // the hold applied and the call not having run (tool.run never fired), not the result's shape.
+  // The N8 C2 transcript recorded the refused call's tool_result as is_error with this text (the hook result itself was not captured).
+  const engine = 'Permission to use Bash denied by plugins ours-fleet-native, cc-plugin-privacy: Denied in Ours App';
+  const shapes: unknown[] = [undefined, { deny: 'Denied in Ours App' }, { result: engine, isError: true }, { result: engine }];
+  for (const [n, shape] of shapes.entries()) {
+    const id = `toolu_2b${n}`;
+    const h = holding(() => ({ toolUseId: id, decision: 'deny', by: 'app' }));
+    expect(await h.handlers['tool.check'](h.$, ask(id), h.next('ask'))).toEqual({ decision: 'deny', reason: 'Denied in Ours App' });
+    await h.handlers['tool.call'](h.$, { tool: 'Write', tool_use_id: id }, Object.assign(async () => shape, { signal: new AbortController().signal }));
+    await tick();
+    expect(h.reports.at(-1).permissionOutcomes).toContainEqual({ toolUseId: id, outcome: 'denied', decidedBy: 'app' });
+    expect(h.reports.at(-1).permissionOutcomes).not.toContainEqual(expect.objectContaining({ toolUseId: id, outcome: 'ended' }));
+  }
+});
+
+it('a deny stays reported as denied when the refused call then ends by abort', async () => {
+  const h = holding(() => ({ toolUseId: 'toolu_2d', decision: 'deny', by: 'terminal' }));
+  expect(await h.handlers['tool.check'](h.$, ask('toolu_2d'), h.next('ask'))).toEqual({ decision: 'deny', reason: 'Denied in the Ours approval pane' });
+  const controller = new AbortController();
+  await h.handlers['tool.call'](h.$, { tool: 'Write', tool_use_id: 'toolu_2d' },
+    Object.assign(async () => { controller.abort(); return undefined; }, { signal: controller.signal }));
+  await tick();
+  expect(h.reports.at(-1).permissionOutcomes).toContainEqual({ toolUseId: 'toolu_2d', outcome: 'denied', decidedBy: 'terminal' });
+  expect(h.reports.at(-1).permissionOutcomes).not.toContainEqual(expect.objectContaining({ toolUseId: 'toolu_2d', outcome: 'ended' }));
+});
+
+it('an allowed call that ends without running is not reported as denied', async () => {
+  const h = holding(() => ({ toolUseId: 'toolu_2c', decision: 'allow', by: 'app' }));
+  expect(await h.handlers['tool.check'](h.$, ask('toolu_2c'), h.next('ask'))).toEqual({ decision: 'allow', reason: 'Allowed once in Ours App' });
+  await h.handlers['tool.call'](h.$, { tool: 'Write', tool_use_id: 'toolu_2c' },
+    Object.assign(async () => ({ result: 'interrupted', isError: true }), { signal: new AbortController().signal }));
+  await tick();
+  expect(h.reports.at(-1).permissionOutcomes).toContainEqual({ toolUseId: 'toolu_2c', outcome: 'ended' });
+});
+
 it('an undecided slice re-arms the wait; the request stays answerable until someone decides', async () => {
   // Two nine-minute slices end undecided, then the App allows: the call is allowed, never handed back meanwhile.
   let slices = 0;
