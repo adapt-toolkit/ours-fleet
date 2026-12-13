@@ -165,7 +165,17 @@ export class ClaudeSessionResume {
       }
       const active = read<Active>(activePath);
       if (active && this.live(active)) throw conflict('resume_in_progress');
-      if (!await this.inactive(id)) throw conflict('active_session');
+      // Running in its own terminal but not chat-ready: Fleet never starts a second process for the same session and
+      // never substitutes an identity. A session that has joined Ours (a participant row) becomes ready once its
+      // plugin bridge verifies; one that has not joins on its own at its next turn end if its hooks are installed,
+      // and otherwise only when it is restarted. Each case says so, with a typed reason.
+      if (!await this.inactive(id)) {
+        const joined = registry.list().some(row => row.harness === 'claude' && row.nativeId === id);
+        throw new FleetError('conflict', joined
+          ? 'This session is still joining Ours. Try again in a moment.'
+          : 'Ours can’t join this running session. When it ends in its terminal, open it here and choose Resume.',
+        { details: { reason: 'active_session', joined }, retryable: joined });
+      }
       const saved = await this.catalogue.archived(id);
       if (!saved) throw new FleetError('resource_not_found', 'No such saved Claude session');
       if (!saved.cwd || !isAbsolute(saved.cwd) || !statSync(saved.cwd, { throwIfNoEntry: false })?.isDirectory())

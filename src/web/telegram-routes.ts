@@ -181,15 +181,18 @@ export function registerTelegramRoutes(app: FastifyInstance, auth: WebAuth, deps
   });
 
   /**
-   * Binds the observed chat. `expectedRoute` is the binding the person saw (the route the chat goes to now, or null);
-   * the connector refuses if it changed meanwhile. The Owner's primary channel is never replaced from a pairing: it
+   * Binds the observed chat. `expectedRoute` and `expectedRevision` are the binding the person saw (the route the
+   * chat goes to now and its binding revision, or null); the connector refuses if it changed meanwhile, including a
+   * route that kept its name but now goes to another handler. The Owner's primary channel is never replaced from a pairing: it
    * must stay with Assistant, so the person changes or clears the primary channel in Settings first.
    */
   app.post<{ Params: { code: string } }>('/api/v1/telegram/pairings/:code/confirm', async request => {
     auth.authenticate(request, true);
     if (!CODE.test(request.params.code)) throw new FleetError('invalid_request', 'invalid pairing code');
-    const body = request.body as { replace?: unknown; expectedRoute?: unknown } | undefined;
+    const body = request.body as { replace?: unknown; expectedRoute?: unknown; expectedRevision?: unknown } | undefined;
     const expectedRoute = typeof body?.expectedRoute === 'string' ? body.expectedRoute : null;
+    const expectedRevision = Number.isInteger(body?.expectedRevision) ? body!.expectedRevision as number : null;
+    if (expectedRoute && expectedRevision === null) throw new FleetError('invalid_request', 'expectedRevision is required when replacing a chat');
     const owner = ownerTelegramChannel();
     if (owner) {
       const pairing = await connector('GET', `/pairings/${request.params.code}`);
@@ -198,7 +201,7 @@ export function registerTelegramRoutes(app: FastifyInstance, auth: WebAuth, deps
         throw new FleetError('conflict', 'This chat is your Assistant’s main channel. Choose another chat, or change the main channel in Settings → Telegram first.');
     }
     try {
-      return annotate(await connector('POST', `/pairings/${request.params.code}/confirm`, { replace: body?.replace === true, expectedRoute }));
+      return annotate(await connector('POST', `/pairings/${request.params.code}/confirm`, { replace: body?.replace === true, expectedRoute, expectedRevision }));
     } catch (error) {
       if ((error as Error).message === 'binding_changed')
         throw new FleetError('stale_state', 'This chat changed while you were confirming. Check it again.');
@@ -212,17 +215,37 @@ export function registerTelegramRoutes(app: FastifyInstance, auth: WebAuth, deps
     return connector('POST', `/pairings/${request.params.code}/cancel`, {});
   });
 
+  /** A connector `binding_changed` refusal: the chat's handler moved since the person saw it. */
+  const staleBinding = async <T>(work: () => Promise<T>): Promise<T> => {
+    try { return await work(); }
+    catch (error) {
+      if ((error as Error).message === 'binding_changed')
+        throw new FleetError('stale_state', 'This chat changed while you were changing it. Check it again.');
+      throw error;
+    }
+  };
+  const revisionOf = (value: unknown): number => {
+    if (!Number.isInteger(value) || (value as number) < 0) throw new FleetError('invalid_request', 'expectedRevision is required');
+    return value as number;
+  };
+
+  /** Changes a chat's handler: a compare-and-swap on the binding revision the person saw (`expectedRevision`). */
   app.patch<{ Params: { route: string } }>('/api/v1/telegram/connections/:route', async request => {
     auth.authenticate(request, true);
-    const resolved = await deps.resolveTarget(target((request.body as { target?: unknown })?.target));
+    const body = request.body as { target?: unknown; expectedRevision?: unknown } | undefined;
+    const expectedRevision = revisionOf(body?.expectedRevision);
+    const resolved = await deps.resolveTarget(target(body?.target));
     if (ownerTelegramChannel()?.route === request.params.route && !(resolved.kind === 'agent' && resolved.id === 'Assistant'))
       throw new FleetError('conflict', 'Your primary channel must stay with Assistant; choose another primary channel first.');
-    return connector('PATCH', `/connections/${encodeURIComponent(request.params.route)}`, { target: resolved });
+    return staleBinding(() => connector('PATCH', `/connections/${encodeURIComponent(request.params.route)}`, { target: resolved, expectedRevision }));
   });
 
-  app.delete<{ Params: { route: string } }>('/api/v1/telegram/connections/:route', async request => {
+  /** Disconnects a chat, refused when its handler moved since the person saw it (`?expectedRevision=`). */
+  app.delete<{ Params: { route: string }; Querystring: { expectedRevision?: string } }>('/api/v1/telegram/connections/:route', async request => {
     auth.authenticate(request, true);
-    const result = await connector('DELETE', `/connections/${encodeURIComponent(request.params.route)}`);
+    const expectedRevision = revisionOf(Number(request.query?.expectedRevision ?? NaN));
+    const result = await staleBinding(() =>
+      connector('DELETE', `/connections/${encodeURIComponent(request.params.route)}?expectedRevision=${expectedRevision}`));
     // Disconnecting the primary channel's chat also stops using it as the primary channel: no stale address survives.
     const cleared = ownerTelegramChannel()?.route === request.params.route;
     if (cleared) rmSync(ownerTelegramChannelPath(), { force: true });

@@ -701,6 +701,31 @@ describe('AcpSession', () => {
     await session.close();
   });
 
+  it('queues a Fleet notice with a technical origin, never as owner or human input', async () => {
+    const session = await start();
+    const stateDir = dirs.at(-1)!;
+    const control = new RoleControlServer(stateDir, session, () => {});
+    await control.start();
+    try {
+      const queue = vi.spyOn(session, 'queuePrompt');
+      const status = await controlRequest(stateDir, { command: 'status' });
+      expect((status.result as { features: string[] }).features).toContain('fleet_notice_v1');
+      const unknown = await controlRequest(stateDir, { command: 'fleet_notice', notice: 'other', text: 'x' });
+      expect(unknown).toMatchObject({ ok: false, kind: 'rejected' });
+      const oversized = await controlRequest(stateDir, { command: 'fleet_notice', notice: 'owner_channel', text: 'x'.repeat(4097) });
+      expect(oversized).toMatchObject({ ok: false, kind: 'rejected' });
+      expect(queue).not.toHaveBeenCalled();
+      const queued = await controlRequest(stateDir, { command: 'fleet_notice', notice: 'owner_channel', text: 'Primary channel changed.' });
+      expect(queued).toMatchObject({ ok: true, result: { state: 'queued' } });
+      expect(queue).toHaveBeenCalledWith('[fleet-notice:owner_channel] Primary channel changed.', {
+        origin: { kind: 'fleet-monitor' }, interrupt: false, steer: false,
+      });
+    } finally {
+      await control.close();
+      await session.close();
+    }
+  });
+
   it('routes typed spawn requests only through the attached live role spawner', async () => {
     const session = await start();
     const stateDir = dirs.at(-1)!;

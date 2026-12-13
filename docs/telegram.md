@@ -16,9 +16,9 @@ Every route requires an authenticated App session. Mutations also require the CS
 | `POST /pairings {bot, target}` | Starts a one-time pairing (`/connect <code>` in a group, or the `t.me/<bot>?start=<code>` link in a private chat). |
 | `POST /pairings/manual {bot, target, idJson}` | The `/id_json` fallback. The chat is recorded as unverified. |
 | `GET /pairings/:code` | Shows the pairing status and the chat that was observed. |
-| `POST /pairings/:code/confirm {replace?, expectedRoute}` | Confirms the observed chat. `expectedRoute` is the route the chat goes to now, as the person saw it (`replaces.route`), or `null`; if it differs by then, nothing changes ("This chat changed while you were confirming"). Replacing also requires `replace: true`. A replacement updates the existing route in place, so its Ours identity stays the same. The primary channel's chat is never replaced from a pairing. |
+| `POST /pairings/:code/confirm {replace?, expectedRoute, expectedRevision}` | Confirms the observed chat. `expectedRoute` and `expectedRevision` are the route the chat goes to now and its binding revision, as the person saw them (`replaces.route`, `replaces.revision`), or `null`. The revision moves on every change of the chat's handler, so a route that kept its name but now goes elsewhere counts as changed. If the binding differs by then, nothing changes ("This chat changed while you were confirming"). Replacing also requires `replace: true`. A replacement updates the existing route in place, so its Ours identity stays the same. The primary channel's chat is never replaced from a pairing. |
 | `POST /pairings/:code/cancel` | Cancels the pairing. |
-| `PATCH /connections/:route {target}`, `DELETE /connections/:route` | Moves or disconnects a chat. Disconnecting the primary channel's chat also stops using it as the primary channel. |
+| `PATCH /connections/:route {target, expectedRevision}`, `DELETE /connections/:route?expectedRevision=<n>` | Moves or disconnects a chat. Each chat in `GET /bots` carries its binding `revision`; both calls are refused ("This chat changed while you were changing it") when it moved since the person saw it. Disconnecting the primary channel's chat also stops using it as the primary channel. |
 | `GET/PUT/DELETE /owner-channel` | Shows, chooses or clears the Owner's primary channel. |
 
 `target` is `{kind: "agent" | "session", id}`. Fleet resolves it to the identity that target has on this host and sends
@@ -46,6 +46,9 @@ The choice is stored in `~/.ours-fleet/telegram-owner-channel.json` with mode 06
 removed and the chat can't be moved away from Assistant.
 
 Assistant learns about the change at once if it is running. Choosing, clearing or disconnecting the primary channel
-sends Assistant an authenticated Owner prompt from the App, on the same admitted and audited path as the App's own chat
-input. The response's `assistantNotified` says whether Assistant took it. If Assistant is not running, the choice still
+queues a Fleet notice for Assistant through its supervisor's `fleet_notice` control command (feature
+`fleet_notice_v1`). The notice has a technical origin (`fleet_monitor`, body not retained), so it is never shown or
+counted as Owner input and never interrupts Assistant's current turn; the Owner's authenticated settings action is
+audited as `session.fleet_notice`. The response's `assistantNotified` says whether Assistant took it (an older
+supervisor without the feature counts as not notified). If Assistant is not running, the choice still
 stands, and its briefing names the primary channel from its next start.

@@ -286,6 +286,29 @@ it('a compatibility send to an already-ready ordinary session reports progress, 
   } finally { await controller.close(); rmSync(root, { force: true, recursive: true }); }
 });
 
+it('a running terminal session that is not chat-ready is never started again: joining is retryable, unjoined says why', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'fleet-claude-running-s1-'));
+  const host = vi.fn();
+  for (const joined of [true, false]) {
+    const registry = {
+      authorization: () => ({ grant: 'test-grant' }),
+      chatReadyClaudeRole: async () => undefined,
+      list: () => joined ? [{ harness: 'claude', nativeId: archivedId, name: 'TerminalRole', cid: 'cid' }] : [],
+    } as unknown as NativeParticipation;
+    const controller = new ClaudeSessionResume(join(root, `state-${joined}`), transport({ host, live: async () => [row(archivedId, root)] }),
+      { archived: async () => row(archivedId, root), rememberNativeOrigin: async () => {} }, async () => registry);
+    try {
+      await expect(controller.start(archivedId, `running-${joined}`)).rejects.toMatchObject({
+        code: 'conflict', retryable: joined, details: { reason: 'active_session', joined },
+        message: joined ? 'This session is still joining Ours. Try again in a moment.'
+          : 'Ours can’t join this running session. When it ends in its terminal, open it here and choose Resume.',
+      });
+    } finally { await controller.close(); }
+  }
+  expect(host).not.toHaveBeenCalled();
+  rmSync(root, { force: true, recursive: true });
+});
+
 it('an unclaimed compatibility message does not hold a revoked or shut-down runtime until the claim timeout', async () => {
   for (const change of ['revoke', 'shutdown'] as const) {
     const root = mkdtempSync(join(tmpdir(), `fleet-claude-host-r2b-${change}-`));

@@ -197,19 +197,23 @@ export async function buildWebServer(
   if (services.nativeClaude) registerNativeClaudeRoutes(app, auth, services.nativeClaude);
   if (services.telegram) registerTelegramRoutes(app, auth, {
     ...services.telegram,
-    // A primary-channel change reaches a running Assistant as an authenticated Owner prompt (the same admitted,
-    // audited path as the App's own chat input). Not running: false, and the briefing carries it from its next start.
+    // A primary-channel change reaches a running Assistant as a Fleet notice: a technical origin (`fleet_monitor`,
+    // no retained body) that is never shown or counted as Owner input, and never interrupts its current turn. The
+    // authenticated Owner action that caused it is audited here. Not running or an older supervisor: false, and the
+    // briefing carries it from its next start.
     notifyAssistant: async (text, request) => {
       const session = auth.authenticate(request, true);
       let control: Awaited<ReturnType<typeof services.session>>;
       try { control = await services.session('Assistant'); } catch { return false; }
-      if (!control.submitPromptV2) return false;
-      const receipt = await control.submitPromptV2({
-        commandId: randomBytes(16).toString('hex'), text, source: 'owner_admin_console',
-        actorBrowserSession: createHmac('sha256', digestKey).update(session.id).digest('hex').slice(0, 24),
-      });
+      if (!control.fleetNotice) return false;
+      let receipt: { state: string };
+      try { receipt = await control.fleetNotice('owner_channel', text); }
+      catch (error) {
+        if (error instanceof FleetError && ['capability_unavailable', 'offline', 'control_unavailable'].includes(error.code)) return false;
+        throw error;
+      }
       await audit.record({
-        requestId: request.id, browser: session.id, roleId: 'Assistant', action: 'session.submit_prompt', result: receipt.state,
+        requestId: request.id, browser: session.id, roleId: 'Assistant', action: 'session.fleet_notice', result: receipt.state,
         bytes: Buffer.byteLength(text), digest: createHmac('sha256', digestKey).update(text).digest('hex').slice(0, 24),
       });
       return true;

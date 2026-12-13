@@ -27,6 +27,8 @@ import {
 } from '../application/session-mutations.js';
 
 const MAX_LINE_BYTES = 64 * 1024;
+/** Fleet notices a running agent may receive over `fleet_notice`. */
+const FLEET_NOTICE_KINDS = new Set(['owner_channel']);
 
 export interface ControlRequest {
   version: 1 | 2 | 3;
@@ -35,7 +37,8 @@ export interface ControlRequest {
   command: 'status' | 'snapshot' | 'submit_prompt' | 'respond_permission' | 'interrupt' | 'follow' | 'events_since' | 'owner_channel_manage'
     | 'loop_status' | 'loop_run_now' | 'loop_disable' | 'loop_enable' | 'reload_config'
     | 'conversation_page' | 'conversation_follow' | 'submit_prompt_v2' | 'submit_voice_prompt' | 'interrupt_v2' | 'interrupt_voice_v2'
-    | 'layout_control' | 'agent_contacts' | 'agent_history' | 'respond_permission_v2' | 'fleet_spawn' | 'fleet_audit_begin' | 'fleet_audit_present' | 'fleet_audit_finish' | 'file_read';
+    | 'layout_control' | 'agent_contacts' | 'agent_history' | 'respond_permission_v2' | 'fleet_spawn' | 'fleet_audit_begin' | 'fleet_audit_present' | 'fleet_audit_finish' | 'file_read'
+    | 'fleet_notice';
   fileReference?: FileReferenceRequest;
   layout?: LayoutControlRequest;
   agentHistory?: AgentHistoryQuery;
@@ -64,6 +67,8 @@ export interface ControlRequest {
   actor?: string;
   /** Server-stamped provenance. User-controlled text cannot set this field. */
   source?: 'owner_admin_console';
+  /** A Fleet notice kind for `fleet_notice` (allowlisted; never an owner prompt). */
+  notice?: string;
   /** Runner generation shown with a permission card. */
   sessionGeneration?: string;
   /** Typed managed-spawn request accepted only over the authenticated role control plane. */
@@ -423,6 +428,7 @@ export class RoleControlServer {
                 ...(this.session.conversationPage ? ['conversation_v3'] : []),
                 ...this.observationFeatures(),
                 ...(this.session.submitPromptBrowser ? ['generation_bound_prompts', 'identity_bound_prompts', 'feed_reply_origin_v1'] : []),
+                'fleet_notice_v1',
                 ...(this.session.liveVoiceSupported ? ['idle_bound_prompts', 'targeted_voice_interrupt'] : []),
                 ...(this.session.capabilities?.steering ? ['steering'] : []),
                 ...(this.session.capabilities?.permissions ? ['permissions'] : []),
@@ -445,6 +451,24 @@ export class RoleControlServer {
             result: {
               state: 'queued', promptId: queued.promptId, queuedBehind: queued.queuedBehind,
             },
+          });
+          return;
+        }
+        // A Fleet-generated configuration notice for the running agent (for example, the Owner's primary channel
+        // changed in Ours App). It is queued as a supervisor notice (`fleet-monitor`): recorded as `fleet_monitor`
+        // with no retained body, never as owner or human input. Only allowlisted kinds are accepted, with bounded text.
+        case 'fleet_notice': {
+          if (request.version !== 2 || !request.notice || !FLEET_NOTICE_KINDS.has(request.notice))
+            throw new SessionControlError('rejected', 'unknown Fleet notice');
+          if (!request.text?.trim() || Buffer.byteLength(request.text) > 4096)
+            throw new SessionControlError('rejected', 'notice text is required and must be at most 4 KiB');
+          const queued = await queueSessionPrompt(this.session, `[fleet-notice:${request.notice}] ${request.text}`, {
+            // A configuration notice never cancels or steers the agent's current turn; it waits its turn.
+            origin: { kind: 'fleet-monitor' }, interrupt: false, steer: false,
+          });
+          this.write(socket, {
+            version: 1, id: request.id, ok: true,
+            result: { state: 'queued', promptId: queued.promptId, queuedBehind: queued.queuedBehind },
           });
           return;
         }
