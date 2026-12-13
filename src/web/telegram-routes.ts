@@ -83,6 +83,8 @@ export function registerTelegramRoutes(app: FastifyInstance, auth: WebAuth, deps
     return {
       bots: (bots as any[]).map(bot => ({
         name: bot.name, username: bot.username, polling: bot.polling,
+        // False once Telegram rejects the bot's token (revoked or regenerated); repaired with PATCH /bots/:name.
+        healthy: bot.healthy !== false, ...(bot.error ? { error: String(bot.error) } : {}),
         chats: (bot.chats ?? []).map((chat: any) => ({ ...chat, mainOwnerChannel: owner?.route === chat.route })),
       })),
       ownerChannel: owner ?? null,
@@ -99,6 +101,23 @@ export function registerTelegramRoutes(app: FastifyInstance, auth: WebAuth, deps
     const added = await connector('POST', '/bots', { name, botToken: token });
     reply.code(201);
     return { name: added.name ?? name, username: added.username ?? null };
+  });
+
+  /** A new token for the same bot (the old one was revoked or regenerated); sent once and never returned. */
+  app.patch<{ Params: { name: string } }>('/api/v1/telegram/bots/:name', async request => {
+    auth.authenticate(request, true);
+    const token = typeof (request.body as { token?: unknown })?.token === 'string' ? (request.body as { token: string }).token.trim() : '';
+    if (!/^\d+:[A-Za-z0-9_-]{20,}$/.test(token)) throw new FleetError('invalid_request', 'That does not look like a bot token from BotFather.');
+    try {
+      const replaced = await connector('PATCH', `/bots/${encodeURIComponent(request.params.name)}`, { botToken: token });
+      return { name: replaced.name ?? request.params.name, username: replaced.username ?? null };
+    } catch (error) {
+      const code = (error as Error).message;
+      if (code === 'other_bot') throw new FleetError('invalid_request', 'That token belongs to a different bot. Use the token of this bot from BotFather.');
+      if (code === 'invalid_token') throw new FleetError('invalid_request', 'That token didn’t work. Copy it again from BotFather.');
+      if (code === 'duplicate_token') throw new FleetError('conflict', 'That token is already used by another bot in Ours.');
+      throw error;
+    }
   });
 
   app.delete<{ Params: { name: string } }>('/api/v1/telegram/bots/:name', async request => {

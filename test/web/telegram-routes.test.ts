@@ -38,9 +38,10 @@ beforeEach(async () => {
     const body = raw ? JSON.parse(raw) : undefined;
     seen.push({ method: req.method!, path: req.url!, body });
     const send = (status: number, value: unknown) => { res.writeHead(status, { 'content-type': 'application/json' }); res.end(JSON.stringify(value)); };
-    if (req.method === 'GET' && req.url === '/bots') return send(200, { ok: true, bots: [{ name: 'ours', username: 'OursBot', polling: true, tokenMasked: 'leak', chats }] });
+    if (req.method === 'GET' && req.url === '/bots') return send(200, { ok: true, bots: [{ name: 'ours', username: 'OursBot', polling: true, healthy: false, error: 'token_rejected', tokenMasked: 'leak', chats }] });
     if (req.method === 'GET' && req.url === '/connections') return send(200, { ok: true, connections: chats.map(c => ({ name: c.route, cid: 'B'.repeat(64) })) });
     if (req.method === 'POST' && req.url === '/bots') return send(201, { ok: true, name: body.name, username: 'OursBot' });
+    if (req.method === 'PATCH' && req.url === '/bots/ours') return body.botToken === TOKEN ? send(200, { ok: true, name: 'ours', username: 'OursBot' }) : send(400, { ok: false, error: 'other_bot' });
     if (req.method === 'POST' && req.url === '/pairings') return send(201, { ok: true, code: 'ABCDEFGHJKMNPQRS', state: 'pending' });
     if (req.method === 'POST' && req.url === '/pairings/ABCDEFGHJKMNPQRS/confirm') return send(409, { ok: false, error: 'replace_required' });
     return send(404, { ok: false, error: 'not found' });
@@ -95,6 +96,17 @@ it('lists, adds, pairs and chooses the primary channel only as an authenticated 
     expect(added.json()).toEqual({ name: 'ours2', username: 'OursBot' });
     expect(JSON.stringify(added.json())).not.toContain(TOKEN.slice(7));
     expect(seen.find(r => r.method === 'POST' && r.path === '/bots')!.body).toEqual({ name: 'ours2', botToken: TOKEN });
+
+    // A rejected token is visible, and repairable with a new token for the same bot; neither response echoes it.
+    expect(listed.json().bots[0]).toMatchObject({ healthy: false, error: 'token_rejected' });
+    const repaired = await call('PATCH', '/api/v1/telegram/bots/ours', { token: TOKEN });
+    expect(repaired.statusCode).toBe(200);
+    expect(repaired.json()).toEqual({ name: 'ours', username: 'OursBot' });
+    expect(seen.at(-1)!.body).toEqual({ botToken: TOKEN });
+    const wrong = await call('PATCH', '/api/v1/telegram/bots/ours', { token: '999:' + 'W'.repeat(35) });
+    expect(wrong.statusCode).toBe(400);
+    expect(wrong.json().error.message).toContain('different bot');
+    expect(JSON.stringify(wrong.json())).not.toContain('W'.repeat(35));
 
     // Pairing: the connector receives Fleet's resolved identity, not anything the request claimed about it.
     const pairing = await call('POST', '/api/v1/telegram/pairings', { bot: 'ours', target: { kind: 'agent', id: 'Assistant', peerCid: 'F'.repeat(64) } });

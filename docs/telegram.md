@@ -11,6 +11,7 @@ Every route requires an authenticated App session. Mutations also require the CS
 | --- | --- |
 | `GET /bots` | Lists bots, their chats, who connected each one and the agent or session it delivers to. The list never includes a token or any part of one. |
 | `POST /bots {name?, token}` | Adds a bot from a BotFather token. The token goes to the connector once and is never returned. |
+| `PATCH /bots/:name {token}` | Repairs a bot whose token was revoked or regenerated (`healthy: false` in the list). The new token must belong to the same bot, is checked first, and is never returned. Chats and routes are kept. |
 | `DELETE /bots/:name` | Removes a bot. This is refused while the bot carries the primary channel. |
 | `POST /pairings {bot, target}` | Starts a one-time pairing (`/connect <code>` in a group, or the `t.me/<bot>?start=<code>` link in a private chat). |
 | `POST /pairings/manual {bot, target, idJson}` | The `/id_json` fallback. The chat is recorded as unverified. |
