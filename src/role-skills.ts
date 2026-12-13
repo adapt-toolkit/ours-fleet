@@ -8,7 +8,7 @@
  * its content hash). A changed or foreign copy is kept and reported. Installing a skill installs instructions and helper
  * scripts, not a configured assistant: no private data, setting, service or worker is created.
  */
-import { cpSync, existsSync, lstatSync, readFileSync, readdirSync, renameSync, rmSync, writeFileSync, mkdirSync } from 'node:fs';
+import { cpSync, existsSync, lstatSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync, writeFileSync, mkdirSync } from 'node:fs';
 import { createHash } from 'node:crypto';
 import { join, relative, resolve } from 'node:path';
 import { packagedPresetRoot } from './preset-bootstrap.js';
@@ -35,6 +35,27 @@ export function skillTreeHash(root: string): string {
   };
   walk(root);
   return hash.digest('hex');
+}
+
+/**
+ * The skills directory inside the Agent's own directory, created if missing, or why it cannot be used: each of its
+ * parents (`.claude`, `.claude/skills`; `.agents`, `.agents/skills`) must be a real directory, not a link or a file, so
+ * nothing Fleet copies, renames or removes lands outside the Agent's directory. A linked or foreign parent is kept.
+ */
+function ownSkillsDir(runCwd: string, base: readonly string[]): { dir: string } | { refused: string } {
+  let dir = runCwd;
+  for (const part of base) {
+    dir = join(dir, part);
+    let stat;
+    try { stat = lstatSync(dir); } catch { stat = undefined; }
+    if (!stat) {
+      try { mkdirSync(dir, { mode: 0o700 }); } catch (err) { if ((err as NodeJS.ErrnoException).code !== 'EEXIST') throw err; }
+      stat = lstatSync(dir);
+    }
+    if (stat.isSymbolicLink() || !stat.isDirectory()) return { refused: `${join(...base.slice(0, base.indexOf(part) + 1))} is ${stat.isSymbolicLink() ? 'a link' : 'not a directory'}` };
+  }
+  if (realpathSync(dir) !== join(realpathSync(runCwd), ...base)) return { refused: `${join(...base)} resolves outside this Agent's directory` };
+  return { dir };
 }
 
 const readMarker = (dir: string): Marker | undefined => {
@@ -64,8 +85,12 @@ export function installDefaultRoleSkills(
   try { commit = (JSON.parse(readFileSync(join(source, 'SOURCE.json'), 'utf8')) as { commit?: string }).commit ?? null; } catch { commit = null; }
   const changed: string[] = [];
   for (const skill of skills) {
-    const from = join(source, skill), to = join(runCwd, ...base, skill), shown = join(...base, skill);
+    const shown = join(...base, skill), from = join(source, skill);
     if (!existsSync(join(from, 'SKILL.md'))) { log(`default skill ${skill} is missing from this Fleet package`); continue; }
+    // Checked again for every skill, right before anything in it is written.
+    const own = ownSkillsDir(runCwd, base);
+    if ('refused' in own) { log(`default skill ${skill} not installed: ${own.refused}; kept`); continue; }
+    const to = join(own.dir, skill);
     const want = skillTreeHash(from);
     const write = (target: string) => {
       cpSync(from, target, { recursive: true, errorOnExist: true, force: false });
@@ -74,7 +99,6 @@ export function installDefaultRoleSkills(
     let stat;
     try { stat = lstatSync(to); } catch { stat = undefined; }
     if (!stat) {
-      mkdirSync(join(runCwd, ...base), { recursive: true, mode: 0o700 });
       const tmp = `${to}.installing-${process.pid}`;
       rmSync(tmp, { recursive: true, force: true });
       write(tmp);

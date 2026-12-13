@@ -3,7 +3,7 @@
  * skills, only in its own Fleet directory, and never over a copy someone else made or changed.
  */
 import { createHash } from 'node:crypto';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, relative } from 'node:path';
 import { afterEach, beforeEach, expect, it } from 'vitest';
@@ -89,4 +89,48 @@ it('updates an unchanged older copy it installed, and keeps a changed, foreign o
   expect(readFileSync(join(codex, '.agents/skills/personal-assistant/SKILL.md'), 'utf8')).toBe('installed by hand\n');
   expect(logs.filter(l => l.includes('was not installed by Fleet; kept'))).toHaveLength(2);
   expect(relative(dir, codex)).toBe('codex');
+});
+
+it('writes nothing through a linked .claude/.agents or skills parent, for both harnesses, and keeps what it points at', () => {
+  const older = join(dir, 'older-source');
+  for (const skill of ['personal-assistant', 'self-reminders']) {
+    mkdirSync(join(older, skill), { recursive: true });
+    writeFileSync(join(older, skill, 'SKILL.md'), `---\nname: ${skill}\n---\nolder\n`);
+  }
+  writeFileSync(join(older, 'SOURCE.json'), JSON.stringify({ commit: 'older' }));
+  const snapshot = (root: string) => files(root).map(f => [f, readFileSync(join(root, f), 'utf8')]);
+  for (const [harness, top] of [['claude', '.claude'], ['codex', '.agents']] as const) {
+    // The harness directory itself is a link to a directory outside the Agent's.
+    const outside = join(dir, `${harness}-outside`), home = join(dir, `${harness}-home`);
+    mkdirSync(outside);
+    mkdirSync(home);
+    symlinkSync(outside, join(home, top));
+    expect(installDefaultRoleSkills({ name: 'Assistant', harness }, home, home, log)).toEqual([]);
+    expect(readdirSync(outside)).toEqual([]);
+    expect(logs.filter(l => l.includes(`${top} is a link`))).toHaveLength(2);
+
+    // The skills directory is a link to someone else's skills, holding an unchanged older copy Fleet once installed:
+    // neither updated nor removed, byte for byte.
+    const theirs = join(dir, `${harness}-theirs`), home2 = join(dir, `${harness}-home2`);
+    mkdirSync(home2);
+    installDefaultRoleSkills({ name: 'Assistant', harness }, home2, home2, log, older);
+    const installedAt = join(home2, top, 'skills');
+    expect(readdirSync(installedAt).sort()).toEqual(['personal-assistant', 'self-reminders']);
+    mkdirSync(theirs);
+    for (const skill of ['personal-assistant', 'self-reminders']) cpSync(join(installedAt, skill), join(theirs, skill), { recursive: true });
+    rmSync(installedAt, { recursive: true });
+    symlinkSync(theirs, installedAt);
+    const before = snapshot(theirs);
+    expect(installDefaultRoleSkills({ name: 'Assistant', harness }, home2, home2, log)).toEqual([]);
+    expect(snapshot(theirs)).toEqual(before);
+    expect(readdirSync(theirs).sort()).toEqual(['personal-assistant', 'self-reminders']);
+    expect(logs.filter(l => l.includes(`${top}/skills is a link`))).toHaveLength(2);
+
+    // A file where the skills directory belongs is kept as well.
+    const home3 = join(dir, `${harness}-home3`);
+    mkdirSync(join(home3, top), { recursive: true });
+    writeFileSync(join(home3, top, 'skills'), 'not a directory\n');
+    expect(installDefaultRoleSkills({ name: 'Assistant', harness }, home3, home3, log)).toEqual([]);
+    expect(readFileSync(join(home3, top, 'skills'), 'utf8')).toBe('not a directory\n');
+  }
 });
