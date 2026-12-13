@@ -16,11 +16,10 @@ import {FleetError} from './errors.js';
  * answerable: the plugin is holding this exact request open for one App decision (an ordinary ask to the person).
  * reconnecting: still held, but the plugin's waiter is failing and being retried (an App decision is recorded and
  * applied once it runs again). handedBack: Claude's own prompt took over: the person chose it (`person`), the session
- * stopped taking part in Ours (`ended`), or the session switched to a mode whose asks are not the person's, such as auto
- * (`mode`). No infrastructure fault hands a request back.
+ * stopped taking part in Ours (`ended`). No infrastructure fault hands a request back.
  */
 export type NativePermissionAskView={toolUseId:string;tool:string;title:string;at:number;answerable?:true;decided?:'app'|'terminal';
- reconnecting?:true;handedBack?:'person'|'ended'|'mode'};
+ reconnecting?:true;handedBack?:'person'|'ended'};
 /** How a request left: run (approved), refused by an explicit decision (denied), or ended without one; decidedBy names who decided. */
 export type NativePermissionOutcome={toolUseId:string;outcome:'approved'|'denied'|'ended';decidedBy?:'app'|'terminal'};
 /** One decision for one held request: allow or deny, or `native` (hand it back to Claude's own prompt). */
@@ -129,7 +128,7 @@ export function validPermissionReport(state:Pick<ClaudePulse,'observesPermission
    &&(a.answerable===undefined||(a.answerable===true&&state.answersPermissions===true))
    &&(a.decided===undefined||a.decided==='app'||a.decided==='terminal')
    &&(a.reconnecting===undefined||a.reconnecting===true)
-   &&(a.handedBack===undefined||a.handedBack==='person'||a.handedBack==='ended'||a.handedBack==='mode'))
+   &&(a.handedBack===undefined||a.handedBack==='person'||a.handedBack==='ended'))
   &&state.permissionOutcomes.every(o=>o&&TOOL_USE_ID.test(o.toolUseId)&&(o.outcome==='approved'||o.outcome==='denied'||o.outcome==='ended')
    &&(o.decidedBy===undefined||o.decidedBy==='app'||o.decidedBy==='terminal'));
 }

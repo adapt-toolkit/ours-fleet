@@ -60,56 +60,27 @@ it('admits only the exact runtime Fleet hosts for an App resume, never other SDK
   expect(await sessionStart({ isInteractive: false, surface: null }, 'sdk-ts', true, [], hosted)).toHaveLength(0);
 });
 
-it('reports the exact tool approvals Claude asks the person, without changing them, and how each ask left', async () => {
+it('on the native path the permission check returns every verdict unchanged and shows nothing until Claude prompts', async () => {
   const handlers: Record<string, Function> = {};
   register(collect(handlers));
   const sent: any[] = [];
   const $ = {
     settings: { read: async () => ({}) },
     session: { id: async () => 'session-1', info: async () => ({ transcriptPath: '/dev/null' }), messages: async () => [{ uuid: 'm' }] },
-    // Ordinary person asks are held for one decision; Fleet's waiter answers each with the person's choice of Claude's
-    // own prompt (as when they answer in the terminal), so the verdict passes through unchanged. Only bridge reports
-    // carry stdin.
     process: { run: async (argv: string[], init: { stdin?: string } = {}) => {
-      if (argv.includes('claude-bridge')) { sent.push(JSON.parse(init.stdin!)); return { exitCode: 0, stdout: '{}', stderr: '' }; }
-      if (argv.includes('claude-permission-wait')) {
-        const id = argv[argv.indexOf('claude-permission-wait') + 2];
-        return { exitCode: 0, stdout: JSON.stringify({ toolUseId: id, decision: 'native', by: 'terminal' }) + '\n', stderr: '' };
-      }
-      return { exitCode: 0, stdout: '', stderr: '' };
+      if (argv.includes('claude-bridge')) sent.push(JSON.parse(init.stdin!));
+      return { exitCode: 0, stdout: '{}', stderr: '' };
     } },
     ui: { log: () => {} },
-    // Manual mode: Claude puts its asks to the person.
     state: { get: async () => ({ value: 'default', version: 1 }) },
   };
-  const settle = () => new Promise(resolve => setTimeout(resolve, 20));
-  const last = () => sent.at(-1);
   const check = async (e: any, decision: string) => handlers['tool.check']($, e, async () => ({ decision, reason: 'r' }));
-  // Verdicts pass through unchanged; only an ask put to the person, with an exact id, is reported.
   expect(await check({ tool: 'Write', input: { file_path: '/w/a', content: 'secret' }, tool_use_id: 'toolu_W', approver: 'person' }, 'ask')).toEqual({ decision: 'ask', reason: 'r' });
   expect(await check({ tool: 'Read', input: { file_path: '/w/b' }, tool_use_id: 'toolu_H', approver: 'host' }, 'ask')).toEqual({ decision: 'ask', reason: 'r' });
   expect(await check({ tool: 'Read', input: { file_path: '/w/c' }, tool_use_id: 'toolu_A', approver: 'person' }, 'allow')).toEqual({ decision: 'allow', reason: 'r' });
-  expect(await check({ tool: 'Read', input: { file_path: '/w/d' }, approver: 'person' }, 'ask')).toEqual({ decision: 'ask', reason: 'r' });
-  await check({ tool: 'Read', input: { file_path: '/w/e' }, tool_use_id: 'toolu_R', approver: 'person' }, 'ask');
-  await settle();
-  expect(last()).toMatchObject({ status: 'waiting', observesPermissions: true,
-    permissions: [{ toolUseId: 'toolu_W', tool: 'Write', title: 'Claude wants to use Write: /w/a' }, { toolUseId: 'toolu_R', tool: 'Read', title: 'Claude wants to use Read: /w/e' }] });
+  await new Promise(resolve => setTimeout(resolve, 20));
+  expect(sent.flatMap(r => r.permissions ?? [])).toEqual([]);
   expect(JSON.stringify(sent)).not.toContain('secret');
-  // Approved in the terminal: Claude runs the exact call.
-  expect(await handlers['tool.run']($, { tool: 'Write', tool_use_id: 'toolu_W' }, async () => 'ran')).toBe('ran');
-  // Refused in the terminal: the call is aborted and never settles.
-  const aborted = new AbortController();
-  const next = Object.assign(() => new Promise(() => {}), { signal: aborted.signal });
-  void handlers['tool.call']($, { tool: 'Read', tool_use_id: 'toolu_R' }, next);
-  aborted.abort();
-  await settle();
-  expect(last().permissions).toEqual([]);
-  expect(last().status).not.toBe('waiting');
-  expect(last().permissionOutcomes).toEqual(expect.arrayContaining([{ toolUseId: 'toolu_W', outcome: 'approved' }, { toolUseId: 'toolu_R', outcome: 'ended' }]));
-  // A call that settles normally after its run keeps the approved outcome (reported once).
-  const done = Object.assign(async () => ({ result: 'ok' }), { signal: new AbortController().signal });
-  expect(await handlers['tool.call']($, { tool: 'Write', tool_use_id: 'toolu_W' }, done)).toEqual({ result: 'ok' });
-  expect(last().permissionOutcomes.filter((o: any) => o.toolUseId === 'toolu_W')).toEqual([{ toolUseId: 'toolu_W', outcome: 'approved' }]);
 });
 
 /** A plugin context whose Fleet waiter answers `wait` with the given decision row; records every Fleet call. */
@@ -140,6 +111,14 @@ function holding(decision: (argv: string[]) => object | undefined, placed = true
   let now = 0;
   const next = (decision: string, extra: Record<string, unknown> = {}, signal = new AbortController().signal) =>
     Object.assign(async () => ({ decision, reason: 'core', ...extra }), { signal, budget: { remainingMs: 10_000 } });
+  // The exact-ID hold is the fallback for a call whose tool and arguments equal another call still pending: each check
+  // here first records such a twin on the native path (unchanged verdict, nothing shown), then checks the call itself.
+  const check = handlers['tool.check'];
+  handlers['tool.check'] = async ($$: any, e: any, n: any) => {
+    if (e?.tool_use_id && !String(e.tool_use_id).endsWith('-twin'))
+      await check($$, { ...e, tool_use_id: e.tool_use_id + '-twin' }, Object.assign(async () => ({ decision: 'ask', reason: 'core' }), { signal: new AbortController().signal }));
+    return check($$, e, n);
+  };
   return { handlers, $, calls, reports, panes, closed, next, logs, mode };
 }
 const ask = (id: string, extra: Record<string, unknown> = {}) => ({ tool: 'Write', input: { file_path: '/w/' + id }, tool_use_id: id, approver: 'person', ...extra });
@@ -735,4 +714,216 @@ it('a switch to auto while an ask is held hands it back through the decision fil
   expect(claims2).toEqual([]);
   controller.abort();
   expect(await held).toEqual({ decision: 'ask', reason: 'core' });
+});
+
+// The native path: Claude's own prompt, raced by the classic PermissionRequest hook and bound to its exact call.
+function mirroring(waiter: (id: string) => object | undefined = () => undefined, mode = 'default') {
+  const handlers: Record<string, Function> = {};
+  register(collect(handlers));
+  const calls: string[][] = [], reports: any[] = [], logs: string[] = [], panes: string[] = [];
+  const $: any = {
+    settings: { read: async () => ({}) },
+    session: { id: async () => 'session-1', info: async () => ({ transcriptPath: '/dev/null' }), messages: async () => [{ uuid: 'm' }] },
+    process: { run: async (argv: string[], init: { stdin?: string } = {}) => {
+      calls.push(argv);
+      if (argv.includes('claude-bridge')) { reports.push(JSON.parse(init.stdin!)); return { exitCode: 0, stdout: '{}', stderr: '' }; }
+      if (argv.includes('claude-permission-wait')) {
+        await tick();
+        const id = argv[argv.indexOf('claude-permission-wait') + 2];
+        return { exitCode: 0, stdout: JSON.stringify(waiter(id) ?? { toolUseId: id, decision: 'native', by: 'timeout' }) + '\n', stderr: '' };
+      }
+      return { exitCode: 0, stdout: '', stderr: '' };
+    } },
+    ui: { log: (line: string) => { logs.push(line); }, open: async ({ id }: { id: string }) => { panes.push(id); return { isPlaced: true }; }, close: async () => {}, panes: async () => [] },
+    clock: { sleep: async () => {} },
+    state: { get: async () => ({ value: mode, version: 1 }) },
+  };
+  const next = (signal = new AbortController().signal) => Object.assign(async () => ({ classic: 'beneath' }), { signal });
+  const check = (id: string, input: Record<string, unknown>, extra: Record<string, unknown> = {}) =>
+    handlers['tool.check']($, { tool: 'Write', input, tool_use_id: id, approver: 'person', ...extra }, Object.assign(async () => ({ decision: 'ask', reason: 'core' }), { signal: new AbortController().signal }));
+  const prompt = (input: Record<string, unknown>, extra: Record<string, unknown> = {}, signal?: AbortSignal) =>
+    handlers['classic.PermissionRequest']($, { hook_event_name: 'PermissionRequest', tool_name: 'Write', tool_input: input, permission_mode: mode, ...extra }, next(signal));
+  const run = (id: string) => handlers['tool.run']($, { tool: 'Write', tool_use_id: id }, async () => 'ran');
+  const call = (id: string, result: () => Promise<unknown> = async () => ({ result: 'ok' })) =>
+    handlers['tool.call']($, { tool: 'Write', tool_use_id: id }, Object.assign(result, { signal: new AbortController().signal }));
+  const mirrored = () => (reports.at(-1)?.permissions ?? []).filter((a: any) => a.toolUseId.startsWith('perm-'));
+  const outcomes = () => (reports.at(-1)?.permissionOutcomes ?? []).filter((o: any) => o.toolUseId.startsWith('perm-'));
+  return { handlers, $, calls, reports, logs, panes, check, prompt, run, call, mirrored, outcomes };
+}
+const A = { file_path: '/w/a', content: 'secret' };
+const B = { file_path: '/w/b', content: 'other' };
+
+it('a prompt Claude shows is mirrored as one answerable request with its own id and no content; nothing is drawn', async () => {
+  const m = mirroring();
+  expect(await m.check('toolu_1', A)).toEqual({ decision: 'ask', reason: 'core' });
+  void m.prompt(A);
+  await tick();
+  const [ask] = m.mirrored();
+  expect(ask).toMatchObject({ tool: 'Write', title: 'Claude wants to use Write: /w/a', answerable: true });
+  expect(ask.toolUseId).toMatch(/^perm-1-[a-z0-9]+$/);
+  expect(m.panes).toEqual([]);
+  expect(JSON.stringify(m.reports)).not.toContain('secret');  await m.handlers['turn.complete'](m.$, { turnId: 't', reason: 'answer' }, async () => ({ text: '' }));
+});
+
+it('the App allows the prompt: that invocation returns allow, and its exact call settles it as approved in the App', async () => {
+  const m = mirroring(id => ({ toolUseId: id, decision: 'allow', by: 'app' }));
+  await m.check('toolu_1', A);
+  expect(await m.prompt(A)).toEqual({ decision: { behavior: 'allow' } });
+  const id = m.mirrored()[0].toolUseId;
+  await m.run('toolu_1');
+  await m.call('toolu_1');
+  await tick();
+  expect(m.mirrored()).toEqual([]);
+  expect(m.outcomes()).toEqual([{ toolUseId: id, outcome: 'approved', decidedBy: 'app' }]);
+});
+
+it('the App denies the prompt: that invocation returns deny, and its exact call that never ran settles it as denied in the App', async () => {
+  const m = mirroring(id => ({ toolUseId: id, decision: 'deny', by: 'app' }));
+  await m.check('toolu_1', A);
+  expect(await m.prompt(A)).toEqual({ decision: { behavior: 'deny', message: 'Denied in Ours App' } });
+  const id = m.mirrored()[0].toolUseId;
+  await m.call('toolu_1', async () => ({ isError: true }));
+  await tick();
+  expect(m.outcomes()).toEqual([{ toolUseId: id, outcome: 'denied', decidedBy: 'app' }]);
+});
+
+it('Yes in Claude\'s prompt: the exact call\'s run retires the request as approved in the terminal; nothing is applied from Ours', async () => {
+  const m = mirroring();
+  await m.check('toolu_1', A);
+  const hook = m.prompt(A);
+  await tick();
+  const id = m.mirrored()[0].toolUseId;
+  await m.run('toolu_1');
+  expect(await hook).toEqual({ classic: 'beneath' });
+  await tick();
+  expect(m.outcomes()).toEqual([{ toolUseId: id, outcome: 'approved', decidedBy: 'terminal' }]);
+});
+
+it('No in Claude\'s prompt aborts the invocation: the request ends, and a later App answer changes nothing', async () => {
+  let late = false;
+  const m = mirroring(id => late ? { toolUseId: id, decision: 'allow', by: 'app' } : undefined);
+  await m.check('toolu_1', A);
+  const controller = new AbortController();
+  const hook = m.prompt(A, {}, controller.signal);
+  await tick();
+  const id = m.mirrored()[0].toolUseId;
+  controller.abort();
+  late = true;
+  expect(await hook).toEqual({ classic: 'beneath' });
+  await m.call('toolu_1', async () => ({ isError: true }));
+  await tick();
+  expect(m.outcomes()).toEqual([{ toolUseId: id, outcome: 'ended' }]);
+});
+
+it('a call identical to one still pending is held by its exact id (remote-answerable), so a delayed run of the first retires only its own prompt', async () => {
+  const m = mirroring(id => id === 'toolu_2' ? { toolUseId: id, decision: 'allow', by: 'app' } : undefined);
+  await m.check('toolu_1', A);
+  const first = m.prompt(A);
+  await tick();
+  const firstId = m.mirrored()[0].toolUseId;
+  // The person answered the first prompt Yes; before its run arrives, an identical call is checked: it is held by its
+  // exact id for the App (its prompt could not be bound uniquely), and the App allows it.
+  expect(await m.check('toolu_2', A)).toEqual({ decision: 'allow', reason: 'Allowed once in Ours App' });
+  await m.run('toolu_1');
+  expect(await first).toEqual({ classic: 'beneath' });
+  await m.run('toolu_2');
+  await tick();
+  expect(m.outcomes()).toEqual([{ toolUseId: firstId, outcome: 'approved', decidedBy: 'terminal' }]);
+  expect(m.reports.at(-1).permissionOutcomes).toContainEqual({ toolUseId: 'toolu_2', outcome: 'approved', decidedBy: 'app' });
+});
+
+it('in auto mode identical calls are never held; prompts the classifier puts to the person stay answerable and end with their turn', async () => {
+  const m = mirroring(() => undefined, 'auto');
+  expect(await m.check('toolu_1', A)).toEqual({ decision: 'ask', reason: 'core' });
+  expect(await m.check('toolu_2', A)).toEqual({ decision: 'ask', reason: 'core' });
+  expect(m.panes).toEqual([]);
+  const first = m.prompt(A), second = m.prompt(A);
+  await tick();
+  expect(m.mirrored().map((a: any) => a.answerable)).toEqual([true, true]);
+  // Unbound (two calls fit): a run settles neither on a guess; the turn's end retires both.
+  await m.run('toolu_1');
+  await tick();
+  expect(m.mirrored()).toHaveLength(2);
+  await m.handlers['turn.complete'](m.$, { turnId: 't', reason: 'answer' }, async () => ({ text: '' }));
+  expect(await first).toEqual({ classic: 'beneath' });
+  expect(await second).toEqual({ classic: 'beneath' });
+});
+
+it('different arguments bind to different calls: each run retires only its own prompt', async () => {
+  const m = mirroring();
+  await m.check('toolu_a', A);
+  await m.check('toolu_b', B);
+  void m.prompt(A);
+  void m.prompt(B);
+  await tick();
+  const [a, b] = m.mirrored();
+  expect([a.answerable, b.answerable]).toEqual([true, true]);
+  await m.run('toolu_b');
+  await tick();
+  expect(m.mirrored().map((x: any) => x.toolUseId)).toEqual([a.toolUseId]);
+  expect(m.outcomes()).toEqual([{ toolUseId: b.toolUseId, outcome: 'approved', decidedBy: 'terminal' }]);  await m.handlers['turn.complete'](m.$, { turnId: 't', reason: 'answer' }, async () => ({ text: '' }));
+});
+
+it('subagent and rule prompts stay read-only, as before', async () => {
+  const m = mirroring(id => ({ toolUseId: id, decision: 'allow', by: 'app' }));
+  const sub = m.prompt(A, { agent_id: 'sub-1' });
+  await m.handlers['tool.check'](m.$, { tool: 'Write', input: B, tool_use_id: 'toolu_r', approver: 'person' }, Object.assign(async () => ({ decision: 'ask', reason: 'core', rule: 'Write(/w/*)' }), { signal: new AbortController().signal }));
+  const rule = m.prompt(B);
+  await tick();
+  expect(m.mirrored().map((a: any) => a.answerable)).toEqual([undefined, undefined]);
+  expect(m.calls.some(argv => argv.includes('claude-permission-wait'))).toBe(false);
+  await m.run('toolu_r');
+  expect(await rule).toEqual({ classic: 'beneath' });
+  await m.handlers['turn.complete'](m.$, { turnId: 't', reason: 'answer' }, async () => ({ text: '' }));
+  expect(await sub).toEqual({ classic: 'beneath' });
+});
+
+it('a winner the watcher reports answers its exact open prompt', async () => {
+  const m = mirroring();
+  await m.check('toolu_1', A);
+  const hook = m.prompt(A);
+  await tick();
+  const id = m.mirrored()[0].toolUseId;
+  const lines: string[] = [];
+  let push: (() => void) | undefined;
+  m.$.process.spawn = () => (async function* () {
+    for (;;) { while (lines.length) yield { stream: 'stdout', text: lines.shift()! }; await new Promise<void>(r => (push = r)); }
+  })();
+  m.$.env = { get: async () => undefined };
+  m.$.prompt = { submit: async () => ({}) };
+  await m.handlers['session.start'](m.$, { isInteractive: true, surface: 'repl' }, async () => 'started');
+  await tick();
+  lines.push(`decided ${JSON.stringify({ toolUseId: 'perm-unknown', decision: 'allow', by: 'app' })}\n`);
+  lines.push(`decided ${JSON.stringify({ toolUseId: id, decision: 'deny', by: 'app' })}\n`);
+  push?.();
+  expect(await hook).toEqual({ decision: { behavior: 'deny', message: 'Denied in Ours App' } });
+});
+
+it('a failing waiter keeps the mirrored prompt answerable: reported reconnecting, retried with a backoff, then applied', async () => {
+  let attempts = 0;
+  const m = mirroring();
+  const run = m.$.process.run;
+  m.$.process.run = async (argv: string[], init?: any) => {
+    if (argv.includes('claude-permission-wait')) {
+      await tick();
+      const id = argv[argv.indexOf('claude-permission-wait') + 2];
+      if (++attempts <= 2) return { exitCode: 1, stdout: '', stderr: 'down' };
+      return { exitCode: 0, stdout: JSON.stringify({ toolUseId: id, decision: 'allow', by: 'app' }) + '\n', stderr: '' };
+    }
+    return run(argv, init);
+  };
+  await m.check('toolu_1', A);
+  expect(await m.prompt(A)).toEqual({ decision: { behavior: 'allow' } });
+  expect(m.calls.filter(argv => argv[0] === 'sleep').map(argv => argv[1])).toEqual(['1', '2']);
+  expect(m.reports.some(r => r.permissions.some((p: any) => p.reconnecting === true && p.answerable === true))).toBe(true);
+});
+
+it('a session that left Ours leaves the prompt to Claude alone: read-only until its call settles', async () => {
+  const m = mirroring(id => ({ toolUseId: id, decision: 'native', by: 'ended' }));
+  await m.check('toolu_1', A);
+  const hook = m.prompt(A);
+  await tick(); await tick();
+  expect(m.mirrored()[0]).toMatchObject({ handedBack: 'ended' });
+  await m.run('toolu_1');
+  expect(await hook).toEqual({ classic: 'beneath' });
 });

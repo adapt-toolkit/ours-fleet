@@ -280,71 +280,42 @@ native conversation; it is not sent as Ours peer mail. Peer correspondence stays
 in the existing contacts/history views, read under the participant's own verified
 CID. Interruption remains in the native client.
 
-Tool approvals can be answered from the App. When Claude asks the person to
-approve a tool call in the ordinary way, the `ours-fleet-native` plugin holds
-that exact call (its `tool_use_id`) open for one decision.
+Tool approvals can be answered from the App, while Claude's own permission
+prompt stays on screen unchanged. The `ours-fleet-native` plugin draws no prompt
+of its own and does not hold a call before Claude asks.
 
-Only a mode that puts its asks to the person holds a call: `default` (manual),
-`acceptEdits` and `plan`. The plugin reads the session's current mode for each
-call. In `auto` mode Claude's classifier decides next, so the call goes back to
-Claude untouched and nothing appears in the App or the terminal pane. The same
-applies in `dontAsk` and `bypassPermissions`, and whenever the mode can't be
-read. Switching a session to auto while a call is held hands that call back to
-Claude, through the same decision file as **Let Claude decide**. A decision
-already recorded still stands.
+- **The permission check is untouched.** The plugin records each ask to the
+  person by its exact `tool_use_id` and returns Claude's verdict unchanged. Auto
+  mode's classifier, and every other mode, decide exactly as without Ours. Only
+  a prompt Claude really shows reaches Ours.
+- **One prompt, two places to answer.** When Claude shows its prompt, the
+  plugin's `PermissionRequest` hook runs alongside it and binds it to the one
+  pending call with that tool and those arguments. The App shows a card with
+  **Allow** (once) and **Deny**. The first answer wins: an App answer goes back
+  through that same hook and closes Claude's prompt, and Fleet writes it as a
+  single decision file that cannot be replaced.
+- **Answered in Claude's prompt.** **No** (or an interruption) ends the hook,
+  and the card closes as ended; a later App answer changes nothing. **Yes** runs
+  the call; the run of that exact `tool_use_id` closes the card as approved in
+  the terminal.
+- **Identical calls.** A call whose tool and arguments equal another call still
+  pending could not be bound to its prompt uniquely. In a mode whose asks are the
+  person's, it is held by its exact `tool_use_id` for one decision instead, as
+  before: the App card, or the terminal's **Ours approval** pane with **Allow
+  once**, **Deny** and **Let Claude decide**. In auto mode such calls are never
+  held. If the classifier then puts several identical prompts to the person,
+  each card stays answerable through its own hook and closes with its turn.
+- **Mode switches** while a call is held hand it back to Claude through the same
+  decision file as **Let Claude decide**, and a decision already recorded stands.
 
-While it waits:
-
-- The App shows a permission card with **Allow** (once) and **Deny**.
-- The terminal shows an **Ours approval** pane with **Allow once**, **Deny**
-  and **Let Claude decide**, which uses this session's permission settings:
-  Claude's own prompt in manual mode, or the mode's own decision in auto mode.
-
-The first answer from either place is the only one. Fleet writes it as a single
-decision file that cannot be replaced, and a second answer is refused. **Allow**
-and **Deny** go back to Claude as that decision. The card closes with who
-decided: allowed or denied in Ours App, or in the terminal.
-
-The request stays answerable until someone decides. There is no timeout:
-Fleet's waiter runs in nine-minute slices and the plugin re-arms it. When no
-terminal pane can be shown, as in the desktop app, the terminal says the
-approval is waiting in Ours App.
-
-A connection failure is not an answer. If Fleet's waiter fails, the plugin keeps
-holding the request and reports it as reconnecting. It retries the waiter after
-1, 2, 5, 10 and then every 30 seconds, for as long as the call lasts. The App
-card keeps its **Allow** and **Deny**. An App answer given meanwhile is claimed
-durably and applied once a waiter runs again. If the plugin stops refreshing
-while its watcher process still runs, the card also stays open. An App answer is
-then refused as retryable: "Couldn't reach Claude for this approval… try again".
-
-There is one decision authority: Fleet's decision file for that exact request,
-where the first answer wins. A choice in the pane whose recording failed or timed
-out stays pending and is claimed again; it is never applied on its own. If
-another decision was recorded first, such as an App deny, that one stands.
+The request stays answerable until someone decides; there is no timeout. A
+connection failure is not an answer: the card is shown as reconnecting, and the
+plugin retries Fleet's waiter after 1, 2, 5, 10 and then every 30 seconds. No
+prompt outlives its turn: a card still open when the main turn ends is closed as
+ended.
 
 Fleet and the plugin only ever send Claude an **Allow** or a **Deny** that someone
-chose. Otherwise the request goes back to Claude with Claude's own verdict
-unchanged, and this session's permission settings decide what happens next. In
-manual mode, Claude asks in its own prompt. In auto mode, Claude's mode may
-accept or refuse the call without a prompt; such an acceptance is Claude's, not
-an Allow from Ours. The request goes back to Claude only in these cases:
-
-- the person chooses **Let Claude decide** or closes the pane;
-- the session switches to a mode that decides by itself, such as auto. The
-  App card then closes as returned by that mode, with nothing allowed from
-  Ours, and no read-only card follows;
-- the call is interrupted;
-- Fleet reports that the session no longer takes part in Ours (withdrawn, or
-  Claude exiting).
-
-No infrastructure fault hands it back. When it does go back, the answerable card
-is closed in the ledger with the reason: the person's choice in the first case,
-and an automatic reason naming the session's end otherwise. A separate read-only
-card then says this session's own permission settings apply in the terminal. Once the watcher process is gone too,
-Claude has exited and the cards end without a verdict. Ours never sends an Allow
-without an explicit decision; after a hand-back, what Claude does follows its own
-permission settings. Fleet never sends keystrokes or edits Claude settings.
+chose. Fleet never sends keystrokes or edits Claude settings.
 
 Some asks always stay read-only in the App and are answered in Claude's own
 prompt:

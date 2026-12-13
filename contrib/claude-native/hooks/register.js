@@ -33,14 +33,30 @@ const ordinaryPrompts = new Set();
 let lastFailure = null;
 const correlations = {};
 const finished = [];
-// Tool approvals Claude puts to the person in this session, by exact tool_use_id. An ordinary ask is held open for one
-// decision: from the App (delivered by Fleet for this exact id) or from the person in this terminal's Ours pane, whichever
-// comes first. Choosing Claude's own prompt or an interruption hands it back to Claude unchanged (no infrastructure fault does); nothing is
-// ever allowed without a decision. Other asks (rules, hooks, subagents) stay read-only in the App.
+// Tool approvals Claude puts to the person in this session. Claude's own (stock) prompt is shown and stays the person's;
+// Ours answers the same prompt remotely, one decision for one request, whoever answers first.
+// - Native path (the default). `tool.check` only records each person ask by its exact tool_use_id (`pending`) and
+//   returns Claude's verdict untouched, so auto mode's classifier and every other mode decide as they would without
+//   Ours. When Claude then shows its prompt, the `classic.PermissionRequest` hook races it (official: the hook runs
+//   while the dialog is open) and binds to the one pending call with that tool and those arguments, which gives the
+//   request its exact tool_use_id for retirement. The App's answer goes back through that same invocation (its own id,
+//   `perm-<n>-<random>`, claimed first-wins in Fleet's decision file). Claude's "No" or an interruption aborts the
+//   invocation; Claude's "Yes" runs the exact call, and `tool.run` for that tool_use_id retires the request.
+// - Exact-ID fallback. A call whose tool and arguments equal another call still pending cannot be bound to a prompt
+//   uniquely, so in a mode whose asks are the person's it is held at `tool.check` by its exact tool_use_id for one
+//   decision (the App, or this terminal's Ours pane), as before. Nothing is ever allowed without a decision.
+// - Asks from a rule, hook, setting or plugin, from a subagent, or under a ceiling stay read-only in the App.
 const asks = {};
 const permissionOutcomes = [];
 // Held asks: tool_use_id -> { pane, title, decide(choice) }.
 const held = new Map();
+// Person asks seen at tool.check, by exact tool_use_id, until their call settles: { id, tool, input, ordinary, bound }.
+const pending = new Map();
+// Prompts Claude shows, mirrored to Ours while open: request id -> { id, tool, input, call, answered, by, done, winner, wakers }.
+const open = new Map();
+let requestSeq = 0;
+// Calls that ran (by tool_use_id) until their tool.call settles.
+const ran = new Set();
 // Holds parked because neither a child process nor the clock could wait between waiter retries. Each is woken (never
 // polled) by its own abort signal, a choice in its Ours pane, or the next engine event in this session.
 const parked = new Set();
@@ -244,6 +260,7 @@ async function watch($) {
         let row; try { row = JSON.parse(line.slice('decided '.length)); } catch { row = undefined; }
         const item = row && held.get(row.toolUseId);
         if (item && !item.winner) { item.won(row); void $.ui.close({ id: item.pane }).catch(() => {}); }
+        open.get(row?.toolUseId)?.won(row);
       }
     }
   }
@@ -469,6 +486,131 @@ function createHashlessId(id) {
   return safe.length <= 50 ? safe : safe.slice(0, 25) + safe.slice(-25);
 }
 
+// Arguments in one canonical form (keys sorted), so equal arguments compare equal however they were built.
+function canon(value) {
+  if (Array.isArray(value)) return value.map(canon);
+  if (value && typeof value === 'object') return Object.fromEntries(Object.keys(value).sort().map(key => [key, canon(value[key])]));
+  return value;
+}
+const same = (a, b) => JSON.stringify(canon(a)) === JSON.stringify(canon(b));
+// Retires one open request once: reported with how it left, and its wait (if any) woken.
+function retire($, item, outcome, by) {
+  if (item.done) return;
+  item.done = true;
+  open.delete(item.id);
+  for (const wake of [...item.wakers]) wake();
+  settleAsk($, item.id, outcome, by);
+}
+// Wait for the first decision on one request: Fleet's decision file for its id (the App's answer), reported by the
+// Fleet waiter or the session's claude-watch child. Ends early, deciding nothing, when the request is retired (Claude's
+// prompt answered it) or the invocation is aborted. A failing waiter keeps the request open
+// (reported reconnecting) and is retried with a backoff; no infrastructure fault decides anything.
+async function decision($, item, next) {
+  const session = await $.session.id();
+  const launch = await fleet($);
+  const id = item.id;
+  const race = work => {
+    let wake;
+    const woken = new Promise(resolve => { wake = () => resolve({ woken: true }); item.wakers.add(wake); });
+    return Promise.race([work, woken]).finally(() => item.wakers.delete(wake));
+  };
+  const stop = () => item.done || !!next.signal?.aborted;
+  const reconnecting = on => {
+    if (!asks[id] || !!asks[id].reconnecting === on) return;
+    if (on) asks[id].reconnecting = true; else delete asks[id].reconnecting;
+    void pulse($);
+  };
+  for (let failures = 0; !stop();) {
+    if (item.winner) return item.winner;
+    let row;
+    try {
+      const result = await race($.process.run([...launch, 'participation', 'claude-permission-wait', session, id, '--timeout-ms', String(WAIT_SLICE_MS)],
+        { timeoutMs: WAIT_SLICE_MS + 15_000 }));
+      if (result?.woken) continue;
+      if (result.exitCode === 0) row = JSON.parse(result.stdout.trim().split('\n').at(-1) || '{}');
+    } catch { row = undefined; }
+    if (row?.toolUseId === id && row.decision === 'native' && row.by === 'timeout') { failures = 0; reconnecting(false); continue; }
+    // The decision file's winner, or `ended`: this session no longer takes part in Ours, so only Claude's prompt is left.
+    if (row?.toolUseId === id && ['allow', 'deny', 'native'].includes(row.decision)) return item.winner ?? row;
+    if (failures === 0) $.ui.log('Ours: lost the connection to Ours App for this approval; reconnecting. Claude\'s own prompt still works.');
+    reconnecting(true);
+    const wait = RETRY_MS[Math.min(failures++, RETRY_MS.length - 1)];
+    try {
+      const slept = await race($.process.run(['sleep', String(wait / 1000)], { timeoutMs: wait + 5_000 }));
+      if (!slept?.woken && slept?.exitCode !== 0) throw new Error('sleep did not complete');
+    } catch {
+      try { await race($.clock.sleep(wait, { signal: next.signal })); }
+      catch {
+        // Neither can wait: park, woken by the abort, a winner, the retirement or the next engine event. No busy loop.
+        if (!stop() && !item.winner) await new Promise(resolve => {
+          const wake = () => { parked.delete(wake); item.wakers.delete(wake); next.signal?.removeEventListener?.('abort', wake); resolve(); };
+          parked.add(wake); item.wakers.add(wake);
+          next.signal?.addEventListener?.('abort', wake, { once: true });
+          if (stop() || item.winner) wake();
+        });
+      }
+    }
+  }
+  return item.winner;
+}
+// A read-only request waits only for its retirement or the invocation's abort.
+const settled = (item, next) => new Promise(resolve => {
+  if (item.done || next.signal?.aborted) return resolve(undefined);
+  item.wakers.add(resolve);
+  next.signal?.addEventListener?.('abort', () => resolve(undefined), { once: true });
+});
+
+// One prompt Claude shows the person, mirrored to Ours while it stays open.
+async function mirror($, e, next) {
+  const tool = String(e.tool_name);
+  const id = `perm-${++requestSeq}-${Math.random().toString(36).slice(2, 10)}`;
+  // The pending call this prompt is about: the one person ask still unbound with this tool and these arguments. A
+  // second identical ordinary ask never reaches the native path in a person mode (it is held by its exact id), so in
+  // those modes there is at most one. Several (identical asks in auto mode that its classifier then put to the
+  // person) leave the prompt unbound: answerable by its own invocation, retired by its abort or the turn's end.
+  const candidates = e.agent_id ? [] : [...pending.values()].filter(row => !row.bound && row.tool === tool && same(row.input, e.tool_input));
+  const call = candidates.length === 1 ? candidates[0] : undefined;
+  const answerable = candidates.length > 0 && candidates.every(row => row.ordinary);
+  const item = { id, tool, input: e.tool_input, call: call?.id, answered: undefined, by: undefined, done: false, winner: undefined, wakers: new Set() };
+  if (call) call.bound = item;
+  item.won = row => {
+    if (item.winner || item.done || row?.toolUseId !== id || !['allow', 'deny', 'native'].includes(row.decision)) return;
+    item.winner = row;
+    for (const wake of [...item.wakers]) wake();
+  };
+  open.set(id, item);
+  asks[id] = { toolUseId: id, tool, title: askTitle(tool, e.tool_input), at: Date.now(), ...(answerable ? { answerable: true } : {}) };
+  void pulse($);
+  // Claude's "No" or an interruption: the invocation is aborted, and the request ends with it.
+  const aborted = () => retire($, item, 'ended');
+  next.signal?.addEventListener?.('abort', aborted, { once: true });
+  try {
+    const outcome = answerable ? await decision($, item, next) : undefined;
+    if (!outcome && !item.done && !next.signal?.aborted) await settled(item, next);
+    if (outcome && (outcome.decision === 'allow' || outcome.decision === 'deny') && !item.done && !next.signal?.aborted) {
+      item.answered = outcome.decision;
+      item.by = outcome.by === 'app' ? 'app' : 'terminal';
+      if (asks[id]) { asks[id].decided = item.by; delete asks[id].answerable; delete asks[id].reconnecting; }
+      void pulse($);
+      // An unbound request has no call to settle it: it is done once its answer is returned.
+      if (!item.call) retire($, item, outcome.decision === 'allow' ? 'approved' : 'denied', item.by);
+      return outcome.decision === 'allow'
+        ? { decision: { behavior: 'allow' } }
+        : { decision: { behavior: 'deny', message: item.by === 'app' ? 'Denied in Ours App' : 'Denied' } };
+    }
+    if (outcome?.decision === 'native' && !item.done && asks[id]) {
+      // This session left Ours: only Claude's prompt answers it now.
+      asks[id].handedBack = 'ended';
+      delete asks[id].answerable; delete asks[id].reconnecting;
+      void pulse($);
+      await settled(item, next);
+    }
+    return next(e);
+  } finally {
+    next.signal?.removeEventListener?.('abort', aborted);
+  }
+}
+
 export function register(on) {
   // Closing a held request's pane (its close mark or Escape) is choosing Claude's own prompt, never a verdict.
   on('ui.close', async ($, e, next) => {
@@ -494,28 +636,36 @@ export function register(on) {
       Button({ key: 'native', label: 'Let Claude decide', hotkey: 'c', onPress: () => item.decide('native') }),
     ] });
   });
-  // An ordinary ask to the person is held for one decision (App or this terminal's Ours pane). Every other verdict,
-  // and every ask that is not ordinary, is returned unchanged.
+  // Every person ask is recorded by its exact tool_use_id and its verdict returned untouched (the native path): auto
+  // mode's classifier and every other mode decide as without Ours. Only an ordinary ask whose tool and arguments equal
+  // another call still pending, in a mode whose asks are the person's, is held here by its exact id for one decision
+  // (App or this terminal's Ours pane), since its prompt could not be bound uniquely.
   on('tool.check', async ($, e, next) => {
     wakeParked();
     const verdict = await next(e);
     const id = e.tool_use_id;
-    let ordinary = false;
     try {
-      // Only an ask this session's mode puts to the person is one. In auto mode the classifier decides next, so the
-      // verdict goes back unchanged and nothing is recorded or held.
-      if (verdict?.decision === 'ask' && e.approver === 'person' && typeof id === 'string' && !asks[id]
-        && PERSON_MODES.has(await currentMode($))) {
-        // Asks from a rule, hook, setting or plugin, from a subagent, or with an approval ceiling keep Claude's own prompt.
-        ordinary = !e.agentId && !e.op && !e.ceiling && !e.isCeilingUnread
-          && !verdict.rule && !verdict.hook && !verdict.setting && !verdict.plugin;
-        asks[id] = { toolUseId: id, tool: String(e.tool), title: askTitle(e.tool, e.input), at: Date.now(), ...(ordinary ? { answerable: true } : {}) };
-        void pulse($);
+      if (verdict?.decision !== 'ask' || e.approver !== 'person' || typeof id !== 'string' || asks[id] || pending.has(id)) return verdict;
+      // Asks from a rule, hook, setting or plugin, from a subagent, or with an approval ceiling stay Claude's alone.
+      const ordinary = !e.agentId && !e.op && !e.ceiling && !e.isCeilingUnread
+        && !verdict.rule && !verdict.hook && !verdict.setting && !verdict.plugin;
+      const tool = String(e.tool);
+      const twin = [...pending.values()].some(row => row.tool === tool && same(row.input, e.input));
+      if (!ordinary || !twin || !PERSON_MODES.has(await currentMode($))) {
+        if (!e.agentId) pending.set(id, { id, tool, input: e.input, ordinary, bound: undefined });
+        return verdict;
       }
-    } catch { ordinary = false; }
-    if (!ordinary) return verdict;
-    return hold($, e, id, verdict, next);
+      asks[id] = { toolUseId: id, tool, title: askTitle(e.tool, e.input), at: Date.now(), answerable: true };
+      void pulse($);
+      const result = await hold($, e, id, verdict, next);
+      // Handed back to Claude's prompt (Claude's own verdict returned): that prompt is recorded too, as the person's
+      // alone, so it can never bind to the other call with the same arguments.
+      if (result === verdict && !pending.has(id)) pending.set(id, { id, tool, input: e.input, ordinary: false, bound: undefined });
+      return result;
+    } catch { return verdict; }
   });
+  // Every prompt Claude shows the person, mirrored to Ours while it is open (see `mirror`).
+  on('classic.PermissionRequest', ($, e, next) => { wakeParked(); return mirror($, e, next); });
   // A switch to a mode whose asks are not the person's (Manual -> Auto) hands every held ask back to Claude, through the
   // same first-wins decision file as the pane's "Let Claude decide": Claude's verdict then goes to the new mode's
   // decider. A decision already recorded (App or pane) stands, since the claim only settles the first.
@@ -529,7 +679,16 @@ export function register(on) {
     return result;
   });
   // Claude runs the exact call only after the person approved it.
-  on('tool.run', ($, e, next) => { wakeParked(); settleAsk($, e.tool_use_id, 'approved', decidedBy.get(e.tool_use_id)); return next(e); });
+  on('tool.run', ($, e, next) => {
+    wakeParked();
+    const id = e.tool_use_id;
+    ran.add(id);
+    // A mirrored prompt bound to this exact call: approved, by the App if it allowed it, else in Claude's prompt.
+    const item = pending.get(id)?.bound;
+    if (item) retire($, item, 'approved', item.answered === 'allow' ? item.by : 'terminal');
+    settleAsk($, id, 'approved', decidedBy.get(id));
+    return next(e);
+  });
   // A call that ends without running (refused in the terminal, interrupted, the session closing) retires its ask.
   on('tool.call', async ($, e, next) => {
     wakeParked();
@@ -538,12 +697,18 @@ export function register(on) {
     // this session recorded is the only authority for how it settles, however the call then ends (any result shape, a
     // rejection, an abort): a recorded deny refused it, and anything else (a recorded allow another hook or rule then
     // refused, or no recorded decision) ended without running.
-    const settleOpen = () => decidedBy.has(id) && appliedDecision.get(id) === 'deny'
-      ? settleAsk($, id, 'denied', decidedBy.get(id)) : settleAsk($, id, 'ended');
+    const settleOpen = () => {
+      // A mirrored prompt bound to this exact call that never ran: denied by the App's deny, else ended (refused in
+      // Claude's prompt or interrupted, when the abort did not already retire it).
+      const item = !ran.has(id) ? pending.get(id)?.bound : undefined;
+      if (item) retire($, item, item.answered === 'deny' ? 'denied' : 'ended', item.answered === 'deny' ? item.by : undefined);
+      if (decidedBy.has(id) && appliedDecision.get(id) === 'deny') settleAsk($, id, 'denied', decidedBy.get(id));
+      else settleAsk($, id, 'ended');
+    };
     next.signal?.addEventListener?.('abort', settleOpen, { once: true });
     try {
       return await next(e);
-    } finally { settleOpen(); decidedBy.delete(id); appliedDecision.delete(id); }
+    } finally { settleOpen(); decidedBy.delete(id); appliedDecision.delete(id); pending.delete(id); ran.delete(id); }
   });
   on('session.start', async ($, e, next) => {
     const started = await next(e);
@@ -597,6 +762,8 @@ export function register(on) {
     if (e.agentId === undefined) {
       turnActive = false;
       mainTurn = null;
+      // No mirrored prompt outlives its turn: one still open now is retired as ended rather than left answerable.
+      for (const item of [...open.values()]) retire($, item, 'ended');
       if (active && activeTurn === e.turnId) {
         finished.push({ clientId: active, outcome: e.reason === 'aborted' ? 'cancelled' : e.reason === 'answer' ? 'completed' : 'failed' });
         active = null;
