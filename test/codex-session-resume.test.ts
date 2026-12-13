@@ -149,3 +149,21 @@ it('an idle thread is unloaded without any interrupt', async () => {
   expect(await finishCodexThread(socket, 'terminal-thread-3')).toEqual({ state: 'succeeded' });
   expect(order).toEqual(['archive', 'unarchive']);
 });
+
+// LC #1114: a web-process stop ends only Fleet's hold. The thread, its history and the session's identity stay, and the
+// session can still be finished (through the App Server) and started again by the next Fleet process.
+it('a web-process stop keeps the Codex session: identity and history stay, Finish and Start still work afterwards', async () => {
+  const first = new CodexSessionResume(join(root, 'resumes'), async () => registry(), undefined, { readyMs: 5_000, pollMs: 20 });
+  await first.start(THREAD, 'request-codex-r1');
+  await vi.waitFor(() => expect(first.receipt(THREAD, 'request-codex-r1')).toMatchObject({ state: 'ready', roleId: 'codex-saved' }));
+  await first.close(); // the web process stops; its connection (and hold) goes away
+  expect(loaded.has(THREAD)).toBe(true); // the App Server keeps the thread: closing a connection never unloads it
+  expect(rows).toContainEqual({ harness: 'codex', nativeId: THREAD, name: 'codex-saved' }); // identity still joined
+  const next = new CodexSessionResume(join(root, 'resumes'), async () => registry(), undefined, { readyMs: 5_000, pollMs: 20 });
+  try {
+    expect(next.receipt(THREAD, 'request-codex-r1')).toMatchObject({ state: 'ready', settled: true }); // settled history
+    expect(next.hosts(THREAD)).toBe(false);
+    expect(await next.finish(THREAD)).toBe('not_hosted'); // the runtime then unloads it through the App Server
+    expect(await next.start(THREAD, 'request-codex-r2')).toMatchObject({ state: 'ready', roleId: 'codex-saved' });
+  } finally { await next.close(); }
+});
