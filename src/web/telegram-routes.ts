@@ -24,6 +24,11 @@ export interface TelegramRoutes {
   resolveTarget(target: TelegramTarget): Promise<ResolvedTelegramTarget>;
   /** Connector control API base URL; defaults to the connector's configured loopback port. */
   connectorUrl?: string;
+  /**
+   * Tell a running Assistant, as an authenticated Owner prompt from the App, that the primary channel changed. Resolves
+   * false when Assistant cannot take it now (not running); its briefing carries the setting from its next start.
+   */
+  notifyAssistant?(text: string, request: import('fastify').FastifyRequest): Promise<boolean>;
 }
 
 /** The Owner's primary channel: a private Telegram chat routed to the Assistant, chosen in the App. */
@@ -31,6 +36,18 @@ export interface OwnerTelegramChannel { route: string; bot: string; chatId: stri
 export const ownerTelegramChannelPath = () => join(stateRoot(), 'telegram-owner-channel.json');
 export function ownerTelegramChannel(): OwnerTelegramChannel | undefined {
   try { return JSON.parse(readFileSync(ownerTelegramChannelPath(), 'utf8')) as OwnerTelegramChannel; } catch { return undefined; }
+}
+
+/** What the Assistant is told about the primary channel: in its briefing, and when it changes while it runs. */
+export function ownerChannelInstructions(channel: OwnerTelegramChannel): string[] {
+  return [
+    '## Owner\'s primary channel: Telegram',
+    `The Owner chose their private Telegram chat "${channel.title}" as the main place to reach them.`,
+    `Its Ours address is \`${channel.address}\`: send it with your Ours \`send_message\`.`,
+    'Send proactive information there (results, questions, alerts) in addition to answering in the',
+    'conversation it came from. Messages from that chat arrive in your Ours inbox from that address.',
+    'Other Telegram chats are ordinary participants: they never carry Owner authority.',
+  ];
 }
 
 export function defaultConnectorUrl(env: NodeJS.ProcessEnv = process.env): string {
@@ -56,6 +73,12 @@ const NAME = /^[A-Za-z0-9_.-]{1,64}$/;
 
 export function registerTelegramRoutes(app: FastifyInstance, auth: WebAuth, deps: TelegramRoutes): void {
   const base = deps.connectorUrl ?? defaultConnectorUrl();
+  /** The change reaches a running Assistant now; a failure never undoes the Owner's choice (the briefing carries it). */
+  const tell = async (request: import('fastify').FastifyRequest, text: string) => {
+    try { return await deps.notifyAssistant?.(text, request) ?? false; } catch { return false; }
+  };
+  const stoppedText = 'From the Owner, in Ours App (Settings → Telegram): stop using Telegram as your main channel to me. '
+    + 'Send proactive information only in Ours from now on. Telegram chats connected to you stay ordinary conversations.';
   /** One call to the connector; its JSON body, or a FleetError naming what went wrong (never echoing a token). */
   const connector = async (method: string, path: string, body?: unknown): Promise<Record<string, any>> => {
     let response: Response;
@@ -74,6 +97,12 @@ export function registerTelegramRoutes(app: FastifyInstance, auth: WebAuth, deps
     if (response.status === 409) throw Object.assign(new FleetError('conflict', error), { details: value });
     if (response.status === 400) throw new FleetError('invalid_request', error);
     throw new FleetError('capability_unavailable', error);
+  };
+
+  /** A pairing as the App shows it: whether the chat it would replace is the Owner's primary channel. */
+  const annotate = (pairing: Record<string, any>) => {
+    const owner = ownerTelegramChannel();
+    return pairing.replaces ? { ...pairing, replaces: { ...pairing.replaces, mainOwnerChannel: !!owner && owner.route === pairing.replaces.route } } : pairing;
   };
 
   app.get('/api/v1/telegram/bots', async request => {
@@ -142,20 +171,39 @@ export function registerTelegramRoutes(app: FastifyInstance, auth: WebAuth, deps
     const resolved = await deps.resolveTarget(target(body?.target));
     const pairing = await connector('POST', '/pairings/manual', { botName: String(body.bot ?? ''), target: resolved, idJson: String(body.idJson ?? '') });
     reply.code(201);
-    return pairing;
+    return annotate(pairing);
   });
 
   app.get<{ Params: { code: string } }>('/api/v1/telegram/pairings/:code', async request => {
     auth.authenticate(request);
     if (!CODE.test(request.params.code)) throw new FleetError('invalid_request', 'invalid pairing code');
-    return connector('GET', `/pairings/${request.params.code}`);
+    return annotate(await connector('GET', `/pairings/${request.params.code}`));
   });
 
+  /**
+   * Binds the observed chat. `expectedRoute` is the binding the person saw (the route the chat goes to now, or null);
+   * the connector refuses if it changed meanwhile. The Owner's primary channel is never replaced from a pairing: it
+   * must stay with Assistant, so the person changes or clears the primary channel in Settings first.
+   */
   app.post<{ Params: { code: string } }>('/api/v1/telegram/pairings/:code/confirm', async request => {
     auth.authenticate(request, true);
     if (!CODE.test(request.params.code)) throw new FleetError('invalid_request', 'invalid pairing code');
-    const body = request.body as { replace?: unknown } | undefined;
-    return connector('POST', `/pairings/${request.params.code}/confirm`, { replace: body?.replace === true });
+    const body = request.body as { replace?: unknown; expectedRoute?: unknown } | undefined;
+    const expectedRoute = typeof body?.expectedRoute === 'string' ? body.expectedRoute : null;
+    const owner = ownerTelegramChannel();
+    if (owner) {
+      const pairing = await connector('GET', `/pairings/${request.params.code}`);
+      const replacing = pairing.replaces?.route ?? null;
+      if ((replacing && replacing === owner.route) || (expectedRoute && expectedRoute === owner.route))
+        throw new FleetError('conflict', 'This chat is your Assistant’s main channel. Choose another chat, or change the main channel in Settings → Telegram first.');
+    }
+    try {
+      return annotate(await connector('POST', `/pairings/${request.params.code}/confirm`, { replace: body?.replace === true, expectedRoute }));
+    } catch (error) {
+      if ((error as Error).message === 'binding_changed')
+        throw new FleetError('stale_state', 'This chat changed while you were confirming. Check it again.');
+      throw error;
+    }
   });
 
   app.post<{ Params: { code: string } }>('/api/v1/telegram/pairings/:code/cancel', async request => {
@@ -175,8 +223,11 @@ export function registerTelegramRoutes(app: FastifyInstance, auth: WebAuth, deps
   app.delete<{ Params: { route: string } }>('/api/v1/telegram/connections/:route', async request => {
     auth.authenticate(request, true);
     const result = await connector('DELETE', `/connections/${encodeURIComponent(request.params.route)}`);
-    if (ownerTelegramChannel()?.route === request.params.route) rmSync(ownerTelegramChannelPath(), { force: true });
-    return result;
+    // Disconnecting the primary channel's chat also stops using it as the primary channel: no stale address survives.
+    const cleared = ownerTelegramChannel()?.route === request.params.route;
+    if (cleared) rmSync(ownerTelegramChannelPath(), { force: true });
+    const assistantNotified = cleared ? await tell(request, stoppedText) : false;
+    return { ...result, ownerChannelCleared: cleared, assistantNotified };
   });
 
   app.get('/api/v1/telegram/owner-channel', async request => {
@@ -203,12 +254,18 @@ export function registerTelegramRoutes(app: FastifyInstance, auth: WebAuth, deps
       address: `${route}@${connection.cid}`, setAt: new Date().toISOString() };
     mkdirSync(dirname(ownerTelegramChannelPath()), { recursive: true, mode: 0o700 });
     atomicPrivateWrite(ownerTelegramChannelPath(), value);
-    return { ownerChannel: value };
+    const assistantNotified = await tell(request, [
+      'From the Owner, in Ours App (Settings → Telegram): I chose a Telegram chat as your main channel to me.', '',
+      ...ownerChannelInstructions(value),
+    ].join('\n'));
+    return { ownerChannel: value, assistantNotified };
   });
 
   app.delete('/api/v1/telegram/owner-channel', async request => {
     auth.authenticate(request, true);
+    const had = !!ownerTelegramChannel();
     rmSync(ownerTelegramChannelPath(), { force: true });
-    return { ownerChannel: null };
+    const assistantNotified = had ? await tell(request, stoppedText) : false;
+    return { ownerChannel: null, assistantNotified };
   });
 }

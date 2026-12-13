@@ -44,6 +44,8 @@ beforeEach(async () => {
     if (req.method === 'PATCH' && req.url === '/bots/ours') return body.botToken === TOKEN ? send(200, { ok: true, name: 'ours', username: 'OursBot' }) : send(400, { ok: false, error: 'other_bot' });
     if (req.method === 'POST' && req.url === '/pairings') return send(201, { ok: true, code: 'ABCDEFGHJKMNPQRS', state: 'pending' });
     if (req.method === 'POST' && req.url === '/pairings/ABCDEFGHJKMNPQRS/confirm') return send(409, { ok: false, error: 'replace_required' });
+    if (req.method === 'GET' && req.url === '/pairings/ABCDEFGHJKMNPQRS') return send(200, { ok: true, code: 'ABCDEFGHJKMNPQRS', state: 'observed', replaces: { route: 'tg-dm', target: { kind: 'agent', id: 'Assistant' } } });
+    if (req.method === 'POST' && req.url === '/pairings/BBBBBBBBBBBBBBBB/confirm') return send(409, { ok: false, error: 'binding_changed' });
     return send(404, { ok: false, error: 'not found' });
   });
   connector.listen(0, '127.0.0.1');
@@ -116,7 +118,12 @@ it('lists, adds, pairs and chooses the primary channel only as an authenticated 
     expect((await call('POST', '/api/v1/telegram/pairings', { bot: 'ours', target: { kind: 'room', id: 'x' } })).statusCode).toBe(400);
     // Confirm passes replace only when explicitly true; a needed replacement is a conflict.
     expect((await call('POST', '/api/v1/telegram/pairings/ABCDEFGHJKMNPQRS/confirm', { replace: 'yes' })).statusCode).toBe(409);
-    expect(seen.at(-1)!.body).toEqual({ replace: false });
+    expect(seen.at(-1)!.body).toEqual({ replace: false, expectedRoute: null });
+    // The binding the person saw changed meanwhile: a retryable refusal naming it.
+    const changed = await call('POST', '/api/v1/telegram/pairings/BBBBBBBBBBBBBBBB/confirm', { replace: true, expectedRoute: 'tg-x' });
+    expect(changed.statusCode).toBe(409);
+    expect(changed.json().error.message).toBe('This chat changed while you were confirming. Check it again.');
+    expect(seen.at(-1)!.body).toEqual({ replace: true, expectedRoute: 'tg-x' });
     expect((await call('POST', '/api/v1/telegram/pairings/not-a-code/confirm', {})).statusCode).toBe(400);
 
     // Primary channel: a group, a pasted (unverified) chat or an unknown route are refused; a paired DM to Assistant is accepted.
@@ -127,6 +134,16 @@ it('lists, adds, pairs and chooses the primary channel only as an authenticated 
     const chosen = await call('PUT', '/api/v1/telegram/owner-channel', { route: 'tg-dm' });
     expect(chosen.statusCode).toBe(200);
     expect(ownerTelegramChannel()).toMatchObject({ route: 'tg-dm', bot: 'ours', chatId: '42', address: `tg-dm@${'B'.repeat(64)}` });
+    // No running Assistant in this test: the choice stands, and the response says Assistant was not told yet.
+    expect(chosen.json().assistantNotified).toBe(false);
+    // A pairing can never replace the primary channel's chat: refused before reaching the connector's confirm, and
+    // the pairing shows it as the main channel.
+    const before = seen.length;
+    const replacing = await call('POST', '/api/v1/telegram/pairings/ABCDEFGHJKMNPQRS/confirm', { replace: true, expectedRoute: 'tg-dm' });
+    expect(replacing.statusCode).toBe(409);
+    expect(replacing.json().error.message).toContain('main channel');
+    expect(seen.slice(before).some(r => r.path.endsWith('/confirm'))).toBe(false);
+    expect((await call('GET', '/api/v1/telegram/pairings/ABCDEFGHJKMNPQRS')).json().replaces.mainOwnerChannel).toBe(true);
     expect((await call('GET', '/api/v1/telegram/bots')).json().bots[0].chats.map((c: any) => c.mainOwnerChannel)).toEqual([true, false, false]);
     // The bot carrying it cannot be removed, and its chat cannot move away from Assistant.
     expect((await call('DELETE', '/api/v1/telegram/bots/ours')).statusCode).toBe(409);

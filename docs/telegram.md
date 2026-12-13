@@ -16,9 +16,9 @@ Every route requires an authenticated App session. Mutations also require the CS
 | `POST /pairings {bot, target}` | Starts a one-time pairing (`/connect <code>` in a group, or the `t.me/<bot>?start=<code>` link in a private chat). |
 | `POST /pairings/manual {bot, target, idJson}` | The `/id_json` fallback. The chat is recorded as unverified. |
 | `GET /pairings/:code` | Shows the pairing status and the chat that was observed. |
-| `POST /pairings/:code/confirm {replace?}` | Confirms the observed chat. Replacing an existing route requires `replace: true`. |
+| `POST /pairings/:code/confirm {replace?, expectedRoute}` | Confirms the observed chat. `expectedRoute` is the route the chat goes to now, as the person saw it (`replaces.route`), or `null`; if it differs by then, nothing changes ("This chat changed while you were confirming"). Replacing also requires `replace: true`. A replacement updates the existing route in place, so its Ours identity stays the same. The primary channel's chat is never replaced from a pairing. |
 | `POST /pairings/:code/cancel` | Cancels the pairing. |
-| `PATCH /connections/:route {target}`, `DELETE /connections/:route` | Moves or disconnects a chat. |
+| `PATCH /connections/:route {target}`, `DELETE /connections/:route` | Moves or disconnects a chat. Disconnecting the primary channel's chat also stops using it as the primary channel. |
 | `GET/PUT/DELETE /owner-channel` | Shows, chooses or clears the Owner's primary channel. |
 
 `target` is `{kind: "agent" | "session", id}`. Fleet resolves it to the identity that target has on this host and sends
@@ -36,8 +36,13 @@ shown as "Connected by" and gains no authority. Senders in Telegram chats are or
 - it delivers to Assistant;
 - it was connected with a pairing code sent from Telegram, not a pasted `/id_json`.
 
+While a chat is the primary channel, a pairing can't replace its binding and "Change agent" can't move it away from
+Assistant.
+
 The choice is stored in `~/.ours-fleet/telegram-owner-channel.json` with mode 0600. While it is set, the bot can't be
 removed and the chat can't be moved away from Assistant.
 
-Assistant's briefing names this channel as the Owner's primary channel. **The briefing only takes effect at Assistant's
-next start.** A running Assistant keeps its current briefing until it restarts.
+Assistant learns about the change at once if it is running. Choosing, clearing or disconnecting the primary channel
+sends Assistant an authenticated Owner prompt from the App, on the same admitted and audited path as the App's own chat
+input. The response's `assistantNotified` says whether Assistant took it. If Assistant is not running, the choice still
+stands, and its briefing names the primary channel from its next start.
