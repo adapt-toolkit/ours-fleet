@@ -73,7 +73,8 @@ it('refuses unlisted and terminal-only commands, /model or /effort without a val
   report();
   expect((await bridge().read()).commandRuns).toEqual([]);
   // With a value, on the person's explicit action: run like any other command.
-  expect(await bridge().runCommand('run-model-2', 'model', 'sonnet')).toMatchObject({ command: 'model', args: 'sonnet', state: 'waiting' });
+  expect(await bridge().runCommand('run-model-2', 'model', 'sonnet')).toMatchObject({ command: 'model', args: 'sonnet', state: 'waiting', before: 'claude-opus-5-5' });
+  expect((await bridge().runCommand('run-compact-9', 'compact')).before).toBeUndefined();
 });
 
 it('a run the plugin never takes expires instead of running late', async () => {

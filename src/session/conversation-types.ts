@@ -441,6 +441,8 @@ export interface ConversationObservationState extends ConversationSnapshot, Obse
     state: 'waiting' | 'running' | 'done' | 'failed' | 'expired';
     /** The command's own output, when it printed any (no text proves nothing about what it did). */
     text?: string; error?: string;
+    /** /model, /effort: the session's reported value when the run was requested; it settles when the report differs. */
+    before?: string | null;
   }>;
 }
 

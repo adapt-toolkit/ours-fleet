@@ -130,12 +130,13 @@ export function claudeRemoteCommands(commands:ClaudeCommand[]|undefined):Array<C
   :['plugin','user','mcp'].includes(c.source)&&c.plugin!=='ours-fleet-native'?[c]:[]);
 }
 /** One App-requested command run, handed to the plugin once. */
-type RunRequest={runId:string;command:string;args?:string;at:number;handedAt?:number;expiredAt?:number};
+/** `before`: for /model and /effort, the session's reported value when the run was requested (its readback baseline). */
+type RunRequest={runId:string;command:string;args?:string;at:number;handedAt?:number;expiredAt?:number;before?:string|null};
 /** A run not handed to the plugin within this long (the plugin stopped exchanging) has expired. */
 export const RUN_HANDOFF_MS=60_000;
 /** Runs, with their outcome, are kept this long for the App and then dropped. */
 const RUN_KEEP_MS=3_600_000;
-export type NativeCommandRun={runId:string;command:string;args?:string;state:'waiting'|'running'|'done'|'failed'|'expired';text?:string;error?:string;at:number};
+export type NativeCommandRun={runId:string;command:string;args?:string;state:'waiting'|'running'|'done'|'failed'|'expired';text?:string;error?:string;at:number;before?:string|null};
 /** The plugin's finish report, or nothing when it is malformed. */
 export function validFinishReport(state:Pick<ClaudePulse,'finishSupport'|'finishFailure'|'client'>):boolean{
  return (state.finishSupport===undefined||state.finishSupport===true)
@@ -341,7 +342,7 @@ export class NativeClaudeConversation implements NativeConversationTransport{
   const results=new Map((state.commandResults??[]).map(r=>[r.id,r]));
   return this.runRequests().map(row=>{
    const result=results.get(row.runId);
-   const base={runId:row.runId,command:row.command,...(row.args?{args:row.args}:{}),at:row.at};
+   const base={runId:row.runId,command:row.command,...(row.args?{args:row.args}:{}),at:row.at,...(row.before!==undefined?{before:row.before}:{})};
    if(result)return {...base,state:result.state,...(result.text?{text:result.text}:{}),...(result.error?{error:result.error}:{})};
    return {...base,state:row.expiredAt?'expired' as const:row.handedAt?'running' as const:'waiting' as const};
   });
@@ -374,8 +375,10 @@ export class NativeClaudeConversation implements NativeConversationTransport{
    const results=new Set((state.commandResults??[]).map(r=>r.id));
    if(requests.filter(r=>!r.expiredAt&&!results.has(r.runId)).length>=5)throw new FleetError('conflict','Several commands are already waiting for this session. Try again once they ran.');
    const at=Date.now();
-   atomicPrivateWrite(this.runPath(runId),{runId,command,...(args?{args}:{}),at} satisfies RunRequest);
-   return {runId,command,...(args?{args}:{}),state:'waiting',at};
+   // A settings command settles only on the session's fresh report differing from this baseline (never on its text).
+   const before=listed.scope?(state.settings?.[command as 'model'|'effort']??null):undefined;
+   atomicPrivateWrite(this.runPath(runId),{runId,command,...(args?{args}:{}),at,...(before!==undefined?{before}:{})} satisfies RunRequest);
+   return {runId,command,...(args?{args}:{}),state:'waiting',at,...(before!==undefined?{before}:{})};
   });
  }
  /** Under pulse.lock: hand the oldest waiting run to the plugin once; expire runs it never took; drop old ones. */
