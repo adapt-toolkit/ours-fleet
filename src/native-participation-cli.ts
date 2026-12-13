@@ -1,6 +1,6 @@
 import { canonicalAddress } from './ours-address.js';
 import {ClaudeBridgeDeadlineError,NativeClaudeConversation,claimClaudeDecision,claudeDecisionLine,claudeFeedReplyPath,readClaudeDecision,unreportedClaudeDecisions,validFeedReplyReport,validPermissionReport,validReloadReport,type ClaudePulse} from './application/native-claude-conversation.js';
-import { mkdirSync, readFileSync, readdirSync, realpathSync, watch as watchDirectory } from 'node:fs';
+import { mkdirSync, readFileSync, readdirSync, realpathSync, statSync, watch as watchDirectory } from 'node:fs';
 import { atomicPrivateWrite } from './agent-ours/state.js';
 import { join, resolve } from 'node:path';
 import { homedir } from 'node:os';
@@ -379,9 +379,16 @@ export function registerNativeParticipationCommands(program: Command): void {
       else if(String(name)==='reload.json')say('input');
       else if(name&&/^decision-[a-f0-9]{64}\.json$/.test(String(name)))decisions();
     });
+    // The installer rewrites Claude's settings for each release (the hook launcher names the installed release): a change
+    // makes the plugin exchange state, so the App learns of an installed Ours update without other session activity.
+    const settingsPath=join(process.env.CLAUDE_CONFIG_DIR||join(homedir(),'.claude'),'settings.json');
+    const settingsAt=()=>{try{return statSync(settingsPath).mtimeMs;}catch{return 0;}};
+    let settingsSeen=settingsAt();
     try{
       for(let tick=0;;tick++){
         if(registry.claudeBridge(session)?.directory!==joined.directory){say('left');return;}
+        const settingsNow=settingsAt();
+        if(settingsNow!==settingsSeen){settingsSeen=settingsNow;say('input');}
         // Orphaned when Claude exits without unloading the plugin.
         if(process.ppid!==parent)return;
         atomicPrivateWrite(join(directory,'alive.json'),{pid:process.pid,at:Date.now()});
