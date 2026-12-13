@@ -2142,7 +2142,7 @@ describe('runOnce config-path fallback', () => {
 });
 
 describe('runTemp', () => {
-  it('starts a non-resumable Hermes temporary and archives it on parent stop', async () => {
+  it('starts a non-resumable Hermes session fresh and keeps it (identity, history) when its worker ends', async () => {
     const original = getAdapter('fake');
     registerAdapter({ ...original, id: 'hermes-finite-fixture', supportsResume: false });
     const name = 'HermesFinite', d = agentDir(name, true); mkdirSync(d, { recursive: true });
@@ -2157,7 +2157,9 @@ describe('runTemp', () => {
     await runTemp(name, { ...world.deps, shouldStop: () => stop, suspendOnStop: true, releaseAgentOurs: release }, attempt);
     expect(world.starts[0].mode).toBe('fresh');
     expect(world.submittedPrompts[0]).toContain('Fleet readiness check.');
-    expect(release).toHaveBeenCalledTimes(1); expect(existsSync(d)).toBe(false);
+    // LC #1086: a finite worker never deletes the session; only its conversation cannot be continued.
+    expect(release).not.toHaveBeenCalled(); expect(existsSync(join(d, 'role.yaml'))).toBe(true);
+    expect(existsSync(join(d, DURABLE_SESSION_FILE))).toBe(true);
   });
 
   it('runs from the tmp snapshot and archives evidence outside the live roster afterwards', async () => {

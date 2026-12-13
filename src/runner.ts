@@ -1670,6 +1670,10 @@ export async function runTemp(
   const metadata = readTempSupervisor(dir);
   // Non-resumable standalone temporaries retain their prior finite lifecycle:
   // a parent stop retires them rather than promising retained conversation.
+  // A standalone session is kept whenever its worker ends, on every harness. A harness that cannot resume (Hermes)
+  // still runs its worker as before (a parent stop ends it rather than suspending it) and starts a new conversation
+  // next time; its identity, history and catalog entry stay until an explicit Delete.
+  const keepSession = !metadata?.taskOwner && Boolean(deps.suspendOnStop);
   if (!metadata?.taskOwner && deps.suspendOnStop && !getAdapter(loadTempRole(name).harness).supportsResume)
     deps = { ...deps, suspendOnStop: false };
   if (!metadata?.taskOwner) {
@@ -1679,7 +1683,7 @@ export async function runTemp(
         || (name.startsWith('layout-') && provenance?.creationActionId?.startsWith('task-')))
       throw Error('TASK_SUPERVISOR_OWNER_MISSING');
     // Marked before the first attempt, so stale-state reclaim never archives a session between workers.
-    if (deps.suspendOnStop && !role.roomMemberStartup) markDurableSession(dir);
+    if (keepSession && !role.roomMemberStartup) markDurableSession(dir);
   }
   if (metadata?.taskOwner) {
     // Serialize the entire process lifetime before metadata/session writes.
@@ -1726,11 +1730,11 @@ export async function runTemp(
   } finally {
     process.off('SIGTERM', onTerm);
     process.off('SIGINT', onInt);
-    // A standalone session on a harness that can resume is durable: when its worker ends for any reason (idle, a
+    // A standalone session is durable: when its worker ends for any reason (idle, a
     // clean end, Finish, a Fleet stop or a failed start) it is kept with its identity, context and history, and an
     // explicit start resumes it. No worker stays resident for it meanwhile.
     // A closed identity cannot resume as the same session, so that one still retires.
-    const durable = Boolean(deps.suspendOnStop) && !loadTempRole(name).roomMemberStartup
+    const durable = keepSession && !loadTempRole(name).roomMemberStartup
       && result?.retirementReason !== 'identity-closed';
     if (durable) {
       markDurableSession(dir);

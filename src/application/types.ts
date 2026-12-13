@@ -36,6 +36,8 @@ export interface RoleRecord {
   lastMissionId?: string;
   /** A session started in Ours: kept when its worker ends and started again with the same identity and context. */
   durableSession?: true;
+  /** `false` when this session's harness cannot continue a conversation (Hermes): Start begins a new one. */
+  contextResume?: false;
   config?: ResolvedRoleView;
   stateRef?: { lifetime: 'permanent' | 'temporary' };
   stateHealth: 'present' | 'missing' | 'corrupt';

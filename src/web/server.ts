@@ -888,7 +888,11 @@ export async function buildWebServer(
     return receipt;
   };
   // Interrupted attach/detach operations settle from the room's own answer once the server is up.
-  if (services.taskRooms) setImmediate(() => { void sessionMissions().reconcile().catch(() => {}); });
+  if (typeof services.taskRooms?.sessionMissions === 'function')
+    setImmediate(() => {
+      try { void sessionMissions().reconcile().catch(() => {}); }
+      catch { /* rooms not configured: nothing to settle */ }
+    });
   app.post('/api/v1/tasks/:id/sessions', async request => {
     auth.authenticate(request, true);
     const body = (request.body ?? {}) as { requestId?: unknown; roleId?: unknown };

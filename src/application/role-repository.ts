@@ -1,4 +1,7 @@
 import { DURABLE_SESSION_FILE } from '../temp-lifecycle.js';
+import { getAdapter } from '../harness/registry.js';
+
+const harnessResumes = (harness: string) => { try { return getAdapter(harness).supportsResume; } catch { return true; } };
 import { existsSync, lstatSync, readFileSync, readdirSync, realpathSync } from 'node:fs';
 import { join, relative } from 'node:path';
 import { parse } from 'yaml';
@@ -182,7 +185,11 @@ export class RoleRepository {
       lifetime: config ? 'permanent' : inTemporary ? 'temporary' : 'orphan',
       configured: Boolean(config),
       ...(taskId ? { taskId } : {}),
-      ...(!config && !taskId && tempStateDir && existsSync(join(tempStateDir, DURABLE_SESSION_FILE)) ? { durableSession: true as const } : {}),
+      ...(!config && !taskId && tempStateDir && existsSync(join(tempStateDir, DURABLE_SESSION_FILE)) ? {
+        durableSession: true as const,
+        // Hermes cannot continue a conversation: Start begins a new one in the same kept session.
+        ...(tempRole?.harness && !harnessResumes(tempRole.harness) ? { contextResume: false as const } : {}),
+      } : {}),
       config: config ? view(config) : tempRole ? view(tempRole) : undefined,
       stateRef,
       stateHealth,
