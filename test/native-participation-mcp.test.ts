@@ -19,6 +19,7 @@ import { NativeConversation } from '../src/application/native-conversation.js';
 import { NativeConversations, nativeIdentityFence } from '../src/application/native-conversations.js';
 import { NativeClaudeConversation } from '../src/application/native-claude-conversation.js';
 import { claudeHandoff } from '../src/native-participation-cli.js';
+import { telegramTargetResolver } from '../src/web/telegram-target.js';
 
 const principalCid = 'a'.repeat(64);
 const COORDINATOR = 'FleetCoordinator@' + '8'.repeat(64);
@@ -399,5 +400,39 @@ describe('native participant Fleet MCP', () => {
       managedRole = { id: me.name };
       expect(await port.identityCid(me.name)).toBeUndefined();
     } finally { conversation.close(); }
+  });
+
+  it('resolves a joined session as a Telegram target from the registry\'s own name@CID address (producer to resolver)', async () => {
+    const { registry, bound } = fixture();
+    await registry.authorize();
+    expect(await registry.start('claude', CLAUDE_1, undefined, CLAUDE_1)).toBe(true);
+    const me = registry.list()[0];
+    const original = bound.get(CLAUDE_1), { name, address } = original;
+    // The producer's actual representation, written by the real join: the full Ours address, never a bare CID.
+    expect(me.cid).toBe(address);
+    expect(me.cid).toBe(`${name}@${principalCid}`);
+    expect(me.cid).not.toMatch(/^[A-Fa-f0-9]{64}$/);
+    // The production consumer chain: NativeConversations.verifiedIdentity over that registry, then the Telegram resolver.
+    const conversations = new NativeConversations();
+    (conversations as any).registry = registry;
+    const resolve = telegramTargetResolver(conversations, () => { throw Error('not an agent target'); });
+    const expected = { kind: 'session', id: me.name, peerName: name, peerCid: principalCid.toUpperCase(), label: me.title || 'Claude Code session' };
+    expect(await resolve({ kind: 'session', id: me.name })).toEqual(expected);
+
+    // The daemon reports the same address with an upper-case Principal CID: still the same participant.
+    bound.set(CLAUDE_1, { ...original, address: `${name}@${principalCid.toUpperCase()}` });
+    expect(await resolve({ kind: 'session', id: me.name })).toEqual(expected);
+
+    // Rebound to another identity while the registry row stays: retryable refusal, never the recorded or another CID.
+    bound.set(CLAUDE_1, { ...original, address: COORDINATOR });
+    await expect(resolve({ kind: 'session', id: me.name })).rejects.toMatchObject({ code: 'capability_unavailable' });
+    bound.delete(CLAUDE_1);
+    await expect(resolve({ kind: 'session', id: me.name })).rejects.toMatchObject({ code: 'capability_unavailable' });
+    bound.set(CLAUDE_1, original);
+    expect(await resolve({ kind: 'session', id: me.name })).toEqual(expected);
+
+    // Not taking part: a saved session id must be resumed first; any other name is unknown.
+    await expect(resolve({ kind: 'session', id: CLAUDE_2 })).rejects.toMatchObject({ code: 'prerequisite_unavailable' });
+    await expect(resolve({ kind: 'session', id: 'session-not-here' })).rejects.toMatchObject({ code: 'role_not_found' });
   });
 });
