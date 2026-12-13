@@ -73,11 +73,23 @@ activity in their status. Managed Fleet agents remain in their normal views.
 
 ### Codex
 
-Use stock Codex with its standard local App Server. No Codex version has been
-qualified for this path yet: the approval path's only bounded run (N3, stock
-0.162.1) stopped at setup before any Codex thread existed, so neither 0.162.1
-nor any other version is claimed here. Note that 0.162.1 refuses
-`approval_policy = "untrusted"` ("no longer supported"). An eligible ordinary
+Use stock Codex with its standard local App Server. The approval path is not
+qualified on any Codex version. What one bounded fixture (N4) observed with
+stock 0.162.1, in an isolated home with a scripted local model:
+
+- 0.162.1 refuses `approval_policy = "untrusted"`; `on-request` is accepted.
+- A plain `codex` (no flags) attached to an App Server already listening on the
+  default control socket (`codex app-server --listen unix://`, not managed by
+  `app-server daemon`). Its thread reports `source: "vscode"`.
+- A command the model asked to run with `sandbox_permissions:
+  "require_escalated"` raised a real approval prompt in that terminal.
+- `thread/resume` from a second connection fails with "no rollout found" while
+  the terminal's new thread has no turn persisted yet. A second client can join
+  only after the thread's first turn starts; the worker retries every 2 s.
+- Not observed: whether a joined second connection receives approval requests,
+  can answer them, or gets them again after rejoining.
+
+An eligible ordinary
 `codex` invocation discovers that socket automatically. There is no shell alias,
 wrapper, replacement Codex binary, or extra session-launch argument.
 
