@@ -251,16 +251,16 @@ async function readSources($) {
   }
   return out;
 }
-const same = (a, b) => typeof a === 'string' && typeof b === 'string' && a.trim().toLowerCase() === b.trim().toLowerCase();
+const sameValue = (a, b) => typeof a === 'string' && typeof b === 'string' && a.trim().toLowerCase() === b.trim().toLowerCase();
 /**
  * The value a settings entry holds for this command, exactly: a string (`"model": "sonnet"`, `"effortLevel": "high"`),
  * or, for effort kept per model, only the entry of the session's own model. Any other shape holds nothing provable.
  * Never a substring: "xhigh" does not hold "high", and another model's entry does not hold this one's.
  */
 function holds(command, value, wanted, model) {
-  if (same(value, wanted)) return true;
+  if (sameValue(value, wanted)) return true;
   if (command === 'effort' && model && value && typeof value === 'object' && !Array.isArray(value))
-    return Object.entries(value).some(([key, v]) => same(key, model) && same(v, wanted));
+    return Object.entries(value).some(([key, v]) => sameValue(key, model) && sameValue(v, wanted));
   return false;
 }
 /**
