@@ -303,7 +303,8 @@ export async function startWebConsole(options: StartWebOptions): Promise<Running
         }
         await native.initialize();
         const row = native.list().find(candidate => candidate.name === target.id);
-        // The session's participation identity, verified against its live binding (a bare CID and its identity name).
+        // The session's participation identity, verified against its live binding (its identity name, and the Principal
+        // CID of its registered address `name@principalCid`).
         // A saved session that is not running has no live identity: the supported way in is resuming it in Ours
         // (it then joins with its own participation identity). Nothing is guessed or put in its place.
         if (!row) throw /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(target.id)
@@ -311,9 +312,9 @@ export async function startWebConsole(options: StartWebOptions): Promise<Running
           : new FleetError('role_not_found', 'No such session is taking part in Ours.');
         const self = await native.verifiedIdentity(row.name);
         // Listed but not verifiably bound right now (joining, or rebinding): retryable, never a placeholder.
-        if (!self || !/^[A-Fa-f0-9]{64}$/.test(self.cid)) throw new FleetError('capability_unavailable',
+        if (!self || !/^[A-Fa-f0-9]{64}$/.test(self.principalCid)) throw new FleetError('capability_unavailable',
           'This session is still joining Ours with its own identity. Try again in a moment.');
-        return { ...target, peerName: self.name, peerCid: self.cid.toUpperCase(), label: row.title || (row.harness === 'codex' ? 'Codex session' : 'Claude Code session') };
+        return { ...target, peerName: self.name, peerCid: self.principalCid.toUpperCase(), label: row.title || (row.harness === 'codex' ? 'Codex session' : 'Claude Code session') };
       },
     },
     async session(roleId) {
