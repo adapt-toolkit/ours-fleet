@@ -247,9 +247,16 @@ export class NativeClaudeConversation implements NativeConversationTransport{
   const versions={...(loaded?{loaded}:{}),...(installed?{installed}:{})};
   if(request){
    const tagged={...versions,commandId:request.commandId};
-   if(request.confirmedAt)return now-request.confirmedAt<=RELOAD_UPDATED_MS?{state:'updated',...tagged}:this.updateReady(state,versions);
-   if(request.failedAt)return {state:'failed',...tagged};
-   if(request.claimedAt)return now-request.claimedAt>RELOAD_CONFIRM_MS?{state:'failed',...tagged}:{state:'applying',...tagged};
+   // The running module's version wins over a recorded failure: proof of the expected version is the update applied
+   // (a timeout or refusal stays in the request as history), and a failure is reported only while an update remains.
+   const proven=loaded!==undefined&&loaded===request.expected;
+   if(request.confirmedAt||proven){
+    const at=request.confirmedAt??now;
+    return now-at<=RELOAD_UPDATED_MS?{state:'updated',...tagged}:this.updateReady(state,versions);
+   }
+   const failed=!!request.failedAt||(!!request.claimedAt&&now-request.claimedAt>RELOAD_CONFIRM_MS);
+   if(failed)return loaded&&installed&&loaded!==installed?{state:'failed',...tagged}:this.updateReady(state,versions);
+   if(request.claimedAt)return {state:'applying',...tagged};
    return {state:'waiting',...tagged};
   }
   return this.updateReady(state,versions);
@@ -280,19 +287,28 @@ export class NativeClaudeConversation implements NativeConversationTransport{
   * Under pulse.lock: settle the request from the running module's report, or hand it over. Handed over only while the
   * session is ready for App input and no App input is being handed over, and only to the module it was requested from.
   */
- private reloadHandoff(state:ClaudePulse,handingInput:boolean):boolean{
-  const request=this.reloadRequest();
-  if(!request||request.confirmedAt||request.failedAt||!validReloadReport(state)||state.reloadSupport!==true)return false;
-  const write=(change:Partial<ReloadRequest>)=>{this.guard();atomicPrivateWrite(this.reloadPath(),{...request,...change});};
-  if(state.pluginVersion===request.expected){write({confirmedAt:Date.now()});return false;}
-  if(request.claimedAt){
-   if(state.reloadFailure)write({failedAt:Date.now(),failure:state.reloadFailure});
-   else if(Date.now()-request.claimedAt>RELOAD_CONFIRM_MS)write({failedAt:Date.now(),failure:'not confirmed in time'});
-   return false;
-  }
-  if(!state.ready||handingInput||state.pluginVersion!==request.from)return false;
-  write({claimedAt:Date.now()});
-  return true;
+ private async reloadHandoff(state:ClaudePulse,handingInput:boolean):Promise<boolean>{
+  if(!existsSync(this.reloadPath())||!validReloadReport(state)||state.reloadSupport!==true)return false;
+  // Every transition of reload.json happens under reload.lock (the Owner's request in the web process, settlement and
+  // hand-over here, taken inside pulse.lock: one lock order), re-read under that lock, so no transition writes over
+  // another: a retry accepted meanwhile is never overwritten with an older request's settlement.
+  return withFileLock(join(this.directory,'reload.lock'),async()=>{
+   this.guard();
+   const request=this.reloadRequest();
+   if(!request||request.confirmedAt)return false;
+   const write=(change:Partial<ReloadRequest>)=>{this.guard();atomicPrivateWrite(this.reloadPath(),{...request,...change});};
+   // Proof of the expected version settles the request even after a recorded failure (kept as history).
+   if(state.pluginVersion===request.expected){write({confirmedAt:Date.now()});return false;}
+   if(request.failedAt)return false;
+   if(request.claimedAt){
+    if(state.reloadFailure)write({failedAt:Date.now(),failure:state.reloadFailure});
+    else if(Date.now()-request.claimedAt>RELOAD_CONFIRM_MS)write({failedAt:Date.now(),failure:'not confirmed in time'});
+    return false;
+   }
+   if(!state.ready||handingInput||state.pluginVersion!==request.from)return false;
+   write({claimedAt:Date.now()});
+   return true;
+  });
  }
  private commands(){if(!existsSync(this.directory))return [];return readdirSync(this.directory).filter(n=>/^input-[a-f0-9]+\.json$/.test(n)).map(n=>JSON.parse(readFileSync(join(this.directory,n),'utf8')) as Queued).sort((a,b)=>a.sequence-b.sequence);}
  async submit(text:string,clientId:string,feedReply?:FeedReplyInput){const state=this.snapshot();
@@ -354,7 +370,7 @@ export class NativeClaudeConversation implements NativeConversationTransport{
  private async exchange(state:ClaudePulse,commands:Queued[],report:boolean,stable:boolean){
   const reply=await this.exchangeState(state,commands,report,stable);
   this.dropSettledDecisions(state);
-  return this.reloadHandoff(state,!!(reply as {command?:unknown}).command)?{...reply,reload:true as const}:reply;
+  return await this.reloadHandoff(state,!!(reply as {command?:unknown}).command)?{...reply,reload:true as const}:reply;
  }
 
  /** A decision file outlives its request only until the plugin's report no longer names that request. */

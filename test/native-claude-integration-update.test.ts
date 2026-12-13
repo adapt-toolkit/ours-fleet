@@ -98,3 +98,55 @@ it('validates the update report', () => {
   expect(validReloadReport(state({ ...OLD, installedPluginVersion: 'v'.repeat(65) }) as any)).toBe(false);
   expect(validReloadReport(state({ ...OLD, reloadFailure: '' }) as any)).toBe(false);
 });
+
+it('R15: proof of the expected version wins over a recorded failure, which stays as history', async () => {
+  report(OLD);
+  await bridge().requestReload('c1');
+  expect((await bridge().pulse(state(OLD) as any) as any).reload).toBe(true);
+  writeFileSync(join(directory, 'reload.json'), JSON.stringify({ ...request(), claimedAt: Date.now() - RELOAD_CONFIRM_MS - 1 }));
+  await bridge().pulse(state(OLD) as any);
+  expect(request()).toMatchObject({ failure: 'not confirmed in time' });
+  expect(await update()).toMatchObject({ state: 'failed' });
+  // The replacement plugin reports the expected version after the timeout was recorded: updated, never failed.
+  await bridge().pulse(state({ ...OLD, pluginVersion: '2.8.0' }) as any);
+  expect(await update()).toEqual({ state: 'updated', loaded: '2.8.0', installed: '2.8.0', commandId: 'c1' });
+  expect(request()).toMatchObject({ failure: 'not confirmed in time' });
+  expect(typeof request().failedAt).toBe('number');
+  expect(typeof request().confirmedAt).toBe('number');
+  await expect(bridge().requestReload('c2')).rejects.toMatchObject({ code: 'stale_state' });
+  // Before the bridge settles it, a fresh report of the expected version already reads as updated.
+  rmSync(join(directory, 'reload.json'));
+  report(OLD);
+  await bridge().requestReload('c3');
+  await bridge().pulse(state(OLD) as any);
+  writeFileSync(join(directory, 'reload.json'), JSON.stringify({ ...request(), failedAt: Date.now(), failure: 'x' }));
+  report({ ...OLD, pluginVersion: '2.8.0' });
+  expect(await update()).toMatchObject({ state: 'updated', commandId: 'c3' });
+  // A failure is offered for retry only while an update remains: loaded equal to installed is no failure to retry.
+  writeFileSync(join(directory, 'reload.json'), JSON.stringify({ ...request(), expected: '2.9.0' }));
+  report({ ...OLD, pluginVersion: '2.8.0', installedPluginVersion: '2.8.0' });
+  expect(await update()).toBeUndefined();
+});
+
+it('R14: settlement and hand-over re-read the request under the one reload lock, never writing over an accepted retry', async () => {
+  const { withFileLock } = await import('../src/atomic-file.js');
+  report(OLD);
+  await bridge().requestReload('c1');
+  expect((await bridge().pulse(state(OLD) as any) as any).reload).toBe(true);
+  writeFileSync(join(directory, 'reload.json'), JSON.stringify({ ...request(), claimedAt: Date.now() - RELOAD_CONFIRM_MS - 1 }));
+  let pulse!: Promise<any>;
+  await withFileLock(join(directory, 'reload.lock'), async () => {
+    // A pulse that would settle c1 as timed out waits for the lock ...
+    pulse = bridge().pulse(state(OLD) as any);
+    await new Promise(resolve => setTimeout(resolve, 150));
+    expect(request().failedAt).toBeUndefined();
+    // ... while the Owner's retry is accepted under it (as requestReload writes it).
+    writeFileSync(join(directory, 'reload.json'), JSON.stringify({ commandId: 'c2', from: '2.7.0', expected: '2.8.0', at: Date.now() }));
+  });
+  // The pulse re-reads under the lock: it hands over the retry and writes nothing of c1 over it.
+  expect((await pulse).reload).toBe(true);
+  expect(request()).toMatchObject({ commandId: 'c2', from: '2.7.0', expected: '2.8.0' });
+  expect(typeof request().claimedAt).toBe('number');
+  expect(request().failedAt).toBeUndefined();
+  expect(request().failure).toBeUndefined();
+});
