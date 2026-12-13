@@ -5,6 +5,7 @@ import { atomicPrivateWrite } from './agent-ours/state.js';
 import { join, resolve } from 'node:path';
 import { homedir } from 'node:os';
 import { setTimeout as sleep } from 'node:timers/promises';
+import { observeCodexApprovals } from './native-codex-approvals.js';
 import { Command, InvalidArgumentError } from 'commander';
 import { inspectCodexThread, listLoadedCodexThreads, validateCodexSocket, verifyCodexBinding, wakeCodexThread } from './native-codex-wake.js';
 import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js';
@@ -166,6 +167,16 @@ async function watch(store: NativeParticipation, host: NativeHarness, session: s
       return verifyCodexBinding(socket, session, cid, name);
     } : undefined, activation)) return;
     const generation = store.runtimeGeneration(host, session);
+    // Approval requests this Codex thread raises are held for one App decision while this worker runs.
+    const approvals = new AbortController();
+    const approvalDirectory = host === 'codex' ? store.conversationDirectory('codex', session) : undefined;
+    const approving = host === 'codex' && socket && approvalDirectory ? (async () => {
+      while (!approvals.signal.aborted && !signal?.aborted) {
+        await observeCodexApprovals(socket, session, join(approvalDirectory, 'codex-approvals'), approvals.signal, line => console.error(line));
+        if (!approvals.signal.aborted) await sleep(2000);
+      }
+    })() : undefined;
+    signal?.addEventListener('abort', () => approvals.abort(), { once: true });
     let unreachable = 0;
     while (!signal?.aborted && store.authorization()?.grant === grant.grant) {
       try {
@@ -196,6 +207,8 @@ async function watch(store: NativeParticipation, host: NativeHarness, session: s
       }
       await sleep(1000);
     }
+    approvals.abort();
+    await approving;
     await store.leave(host, session, false, grant.grant, activation, generation);
   });
 }

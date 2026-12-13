@@ -41,12 +41,15 @@ export interface NativePermissionAsk {toolUseID:string;toolName:string;title?:st
 type PendingPermission = {permissionId:string;presented:PermissionRequestedPayload;settle:(decision:'allow'|'deny')=>void;cancel:()=>void};
 const PERMISSION_OPTIONS=[{optionId:'allow_once',name:'Allow',kind:'allow_once'},{optionId:'reject_once',name:'Deny',kind:'reject_once'}];
 const RUNTIME_ENDED='the Claude runtime ended this request before it was answered';
-const TERMINAL_ONLY=' (approve or deny it in the Claude terminal; the App cannot answer it)';
-const TERMINAL_APPROVED='approved in the Claude terminal';
 const APP_APPROVED='allowed once in Ours App';
 const APP_DENIED='denied in Ours App';
-const TERMINAL_DENIED='denied in the Claude terminal';
-const TERMINAL_ENDED='the request ended in the Claude terminal without running (refused there, interrupted, or the session closed)';
+/** Terminal wording per harness: the native client that owns the request. */
+const terminalText=(harness:'claude'|'codex')=>{const name=harness==='codex'?'Codex':'Claude';return {
+ only:` (approve or deny it in the ${name} terminal; the App cannot answer it)`,
+ approved:`approved in the ${name} terminal`,denied:`denied in the ${name} terminal`,
+ ended:harness==='codex'?'the request was answered or ended in the Codex terminal (no verdict is claimed)'
+  :'the request ended in the Claude terminal without running (refused there, interrupted, or the session closed)',
+ refuse:`Approve or deny this in the ${name} terminal; the App cannot answer it.`};};
 type Command = {digest:string;receipt:PromptReceipt;status:'intent'|'sent';clientId:string;feedReply?:FeedReplyOrigin};
 const textBlock = (text:string) => ({type:'text' as const,text,bytes:Buffer.byteLength(text)});
 
@@ -130,8 +133,8 @@ export class NativeConversation implements RoleSessionControl {
   conversationSnapshot(){return this.state();}
   /** Terminal asks are shown now (a sync retires them once they leave). */
   hasObservedAsks(){return this.observed.size>0;}
-  /** The App can still answer this hosted ask: it is pending in this process. */
-  hasPendingAsk(permissionId:string){return this.permissions.has(permissionId);}
+  /** The App can still answer this ask: a hosted one pending in this process, or a terminal ask held for the App. */
+  hasPendingAsk(permissionId:string){return this.permissions.has(permissionId)||!!this.observed.get(permissionId)?.options.length;}
   /**
    * Mirror the terminal asks the plugin reports: each exact tool_use_id is journaled once as a request with no App
    * options, and retired when it leaves the report: approved when Claude ran the call, otherwise ended without a verdict.
@@ -139,15 +142,16 @@ export class NativeConversation implements RoleSessionControl {
   private observe(snapshot:NativeTranscript){
     const report=snapshot.permissions;
     if(!report)return;
-    const live=new Set(report.asks.map(ask=>`claude-${ask.toolUseId}`));
+    const prefix=`${this.options.harness}-`,text=terminalText(this.options.harness);
+    const live=new Set(report.asks.map(ask=>prefix+ask.toolUseId));
     const answerable=(ask:{answerable?:true})=>!!ask.answerable&&!!report.answers&&!!this.options.native.decide;
     // The App can answer an ask only while the plugin holds it open for one decision; otherwise it is shown read-only.
     const present=(ask:{toolUseId:string;title:string;answerable?:true}):PermissionRequestedPayload=>answerable(ask)
       ?{toolCallId:ask.toolUseId,title:ask.title.slice(0,2000),options:PERMISSION_OPTIONS}
-      :{toolCallId:ask.toolUseId,title:(ask.title+TERMINAL_ONLY).slice(0,2000),options:[]};
+      :{toolCallId:ask.toolUseId,title:(ask.title+text.only).slice(0,2000),options:[]};
     let changed=false;
     for(const ask of report.asks){
-      const permissionId=`claude-${ask.toolUseId}`;
+      const permissionId=prefix+ask.toolUseId;
       if(this.permissions.has(permissionId)||this.retired.has(permissionId))continue;
       const shown=this.observed.get(permissionId);
       if(shown){
@@ -162,7 +166,7 @@ export class NativeConversation implements RoleSessionControl {
     }
     for(const [permissionId,presented] of [...this.observed]){
       if(live.has(permissionId))continue;
-      const outcome=report.outcomes.find(o=>`claude-${o.toolUseId}`===permissionId);
+      const outcome=report.outcomes.find(o=>prefix+o.toolUseId===permissionId);
       this.retireObserved(permissionId,presented,outcome);
     }
     if(changed)this.changed();
@@ -172,12 +176,12 @@ export class NativeConversation implements RoleSessionControl {
   private answered=new Set<string>();
   private retireObserved(permissionId:string,presented:PermissionRequestedPayload,outcome?:{outcome:'approved'|'denied'|'ended';decidedBy?:'app'|'terminal'}){
     this.observed.delete(permissionId);this.retired.add(permissionId);this.answered.delete(permissionId);
-    const app=outcome?.decidedBy==='app';
+    const app=outcome?.decidedBy==='app',text=terminalText(this.options.harness);
     const payload=outcome?.outcome==='approved'
-      ?{decision:'allowed' as const,decisionSource:'manual' as const,...(app?{optionId:'allow_once'}:{}),reason:app?APP_APPROVED:TERMINAL_APPROVED}
+      ?{decision:'allowed' as const,decisionSource:'manual' as const,...(app?{optionId:'allow_once'}:{}),reason:app?APP_APPROVED:text.approved}
       :outcome?.outcome==='denied'
-        ?{decision:'denied' as const,decisionSource:'manual' as const,...(app?{optionId:'reject_once'}:{}),reason:app?APP_DENIED:TERMINAL_DENIED}
-        :{decision:'cancelled' as const,decisionSource:'automatic' as const,reason:TERMINAL_ENDED};
+        ?{decision:'denied' as const,decisionSource:'manual' as const,...(app?{optionId:'reject_once'}:{}),reason:app?APP_DENIED:text.denied}
+        :{decision:'cancelled' as const,decisionSource:'automatic' as const,reason:text.ended};
     this.append({sessionGeneration:this.generation,kind:'permission.resolved',permissionId,toolCallId:presented.toolCallId,payload});
   }
   private commandPath(id:string){return join(this.options.directory,`command-${createHash('sha256').update(id).digest('hex')}.json`);}
@@ -242,11 +246,11 @@ export class NativeConversation implements RoleSessionControl {
     const observed=this.observed.get(request.permissionId);
     if(observed){
       if(!observed.options.length||!this.options.native.decide)
-        throw new FleetError('capability_unavailable','Approve or deny this in the Claude terminal; the App cannot answer it.');
+        throw new FleetError('capability_unavailable',terminalText(this.options.harness).refuse);
       if(request.sessionGeneration!==this.generation||this.answered.has(request.permissionId)||!PERMISSION_OPTIONS.some(o=>o.optionId===request.optionId))
         throw new FleetError('stale_state','permission is settled, expired, invalid, or belongs to another session generation');
       // One decision, delivered to the plugin holding this exact request; its outcome is journaled when the ask leaves.
-      await this.options.native.decide(request.permissionId.slice("claude-".length),request.optionId==='allow_once'?'allow':'deny');
+      await this.options.native.decide(request.permissionId.slice(this.options.harness.length+1),request.optionId==='allow_once'?'allow':'deny');
       this.answered.add(request.permissionId);
       return {accepted:true as const,commandId:request.commandId};
     }

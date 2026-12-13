@@ -303,6 +303,18 @@ export class NativeParticipation {
       });
   }
 
+  /**
+   * The directory of a session's current native conversation generation (as the App's conversation keys it), for a
+   * joined, open registration under the current grant; undefined otherwise.
+   */
+  conversationDirectory(harness: NativeHarness, session: string): string | undefined {
+    const grant = this.authorization();
+    const row = read<Session>(this.sessionPath(harness, session));
+    if (!grant || !row?.cid || row.closed || row.grant !== grant.grant || this.managed(session)) return undefined;
+    const storageKey = row.generation ? `${row.cid}:${grant.grant}:${row.generation}` : `${row.cid}:${grant.grant}`;
+    return join(this.directory, 'native-conversations', createHash('sha256').update(storageKey).digest('hex'));
+  }
+
   private bridgeDirectory(row: Pick<Session, 'cid' | 'generation'>, grant: string): string {
     const storageKey = row.generation ? `${row.cid}:${grant}:${row.generation}` : `${row.cid}:${grant}`;
     return join(this.directory, 'native-conversations', createHash('sha256').update(storageKey).digest('hex'), 'bridge');
@@ -460,6 +472,14 @@ export class NativeParticipation {
     if (!this.claudeInputAvailable(session)) return false;
     const bridge = this.claudeBridge(session);
     try { return !!bridge && read<{ observesPermissions?: unknown }>(join(bridge.directory, 'state.json'))?.observesPermissions === true; }
+    catch { return false; }
+  }
+
+  /** The session's live plugin holds ordinary asks open for one App decision. */
+  claudePermissionsAnswered(session: string): boolean {
+    if (!this.claudePermissionsObserved(session)) return false;
+    const bridge = this.claudeBridge(session);
+    try { return !!bridge && read<{ answersPermissions?: unknown }>(join(bridge.directory, 'state.json'))?.answersPermissions === true; }
     catch { return false; }
   }
 

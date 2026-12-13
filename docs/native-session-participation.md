@@ -296,6 +296,29 @@ A read-only card ends when Claude runs the call (approved there) or the call
 ends without running (refused, interrupted or the session closed; no verdict is
 claimed).
 
+Codex approvals can also be answered from the App. While `serve-codex` watches
+a loaded Codex thread, its worker keeps one more App Server connection. That
+connection rejoins the running thread with `thread/resume` and the thread ID
+only, so nothing about the thread is overridden. Each command, file-change or
+additional-permission approval that Codex raises on that thread becomes an App
+card with **Allow** (once) and **Deny**.
+
+- **Answer in the App.** The first App answer is the only one. The worker sends
+  Codex `accept` or `decline` (or the requested permissions, scoped to the turn)
+  for that exact request, and the card says it was decided in Ours App.
+- **Answer in the terminal.** If the Codex terminal answers first, Codex reports
+  `serverRequest/resolved`. The card then ends without claiming a verdict.
+- **Worker stops.** When the worker stops, its held requests stay with the
+  terminal, and their cards end without a verdict.
+
+Fleet never answers any other server request: dynamic tools, input requests,
+MCP elicitations and authentication. It never answers without a decision.
+
+This path is source-complete but not yet qualified against a real Codex
+terminal. One question is still open: does this Codex build send approval
+requests to every subscribed connection, and close the terminal's prompt when
+another client answers?
+
 Codex uses its native input queue. Some default-daemon builds advertise history
 methods in their generated schema but reject them at runtime. Fleet then reads
 the owned rollout file named by `thread/read`, verifies its embedded thread ID,
