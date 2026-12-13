@@ -188,7 +188,12 @@ export interface SessionInfoPayload {
 }
 
 export interface CapabilitiesUpdatedPayload {
-  commands?: Array<{ name: string; description: CappedText; inputHint?: string }>;
+  /**
+   * `native`: a native session's own slash command, run through the session's command path (never sent as a prompt);
+   * `source` is where it comes from (Claude: builtin, plugin, user or mcp). `scope: 'session_and_default'`: run with a
+   * value, it also saves the native client's default for new sessions (Claude `/model <name>`, `/effort <level>`).
+   */
+  commands?: Array<{ name: string; description: CappedText; inputHint?: string; native?: true; source?: string; scope?: 'session_and_default' }>;
   configOptions?: BoundedJson;
 }
 
@@ -225,7 +230,14 @@ export interface PromptInterruptRequestedPayload {
 export interface PermissionRequestedPayload {
   toolCallId?: string;
   title?: string;
-  options: Array<{ optionId: string; name: string; kind: string }>;
+  /**
+   * `scope`: what a choice changes and where, from the native request itself (Claude's suggestion, Codex's amendment);
+   * `input`: the choice takes a short message for the agent (Claude: "No, and tell Claude what to do differently").
+   */
+  /** `compose`: once settled, the follow-up is the person's next ordinary message; this is the composer's hint for it. */
+  options: Array<{ optionId: string; name: string; kind: string; scope?: string; input?: true; compose?: string }>;
+  /** The native prompt has choices the App does not show ("More choices are in your terminal."). */
+  more?: true;
   expiresAt?: string;
 }
 
@@ -394,7 +406,11 @@ export interface ConversationObservationState extends ConversationSnapshot, Obse
   pendingPrompts: PendingPromptSummary[];
   pendingPromptCount: number;
   /** Already presented and sanitized by the backend; never reconstructed from raw options. */
-  pendingPermissions: Array<PermissionRequestedPayload & { permissionId: string }>;
+  /**
+   * `answered`: the App's decision for this request is recorded and handed to the session, which has not settled it
+   * yet (accepted, not applied; the resolution follows as `permission.resolved`).
+   */
+  pendingPermissions: Array<PermissionRequestedPayload & { permissionId: string; answered?: { optionId: string } }>;
   /**
    * A native session's installed Ours integration update (Claude): `ready` to apply by the Owner, `waiting` for the
    * session to become idle, `applying`, `updated` (confirmed only by the replacement plugin's reported version),
@@ -405,6 +421,58 @@ export interface ConversationObservationState extends ConversationSnapshot, Obse
   runtimeModel?: SessionSnapshot['runtimeModel'];
   reasoningEffort?: SessionSnapshot['reasoningEffort'];
   permissionMode?: SessionSnapshot['permissionMode'];
+  /**
+   * A native session's own settings exactly as it reports them; a field it does not report is absent (never guessed).
+   * `editable` with `options` only where a verified per-session setter exists; otherwise read-only (change it in the
+   * native client). Claude's effort is `observed`: what the last main-loop model request used.
+   */
+  nativeSettings?: {
+    model?: NativeSessionSetting;
+    effort?: NativeSessionSetting & { observed?: true };
+    mode?: NativeSessionSetting;
+    /** Codex: the thread's approval policy and sandbox mode (protocol names). */
+    approvals?: NativeSessionSetting;
+    sandbox?: NativeSessionSetting & { switchTo?: NativeSettingSwitch };
+    /** Codex: the active named permissions profile, shown in place of the sandbox (options: allowed profiles). */
+    profile?: NativeSessionSetting & { switchTo?: NativeSettingSwitch };
+  };
+  /**
+   * The App's latest settings change for a native session. `applying` until the session reports its settings again:
+   * `applied` when they show the requested values, `kept` when they show others (the session kept its own), `failed` when
+   * the request was refused (`reason`), `unconfirmed` when no report followed in time. The request's acknowledgement
+   * alone is never `applied`.
+   */
+  nativeSettingsChange?: {
+    commandId: string; fields: { model?: string; effort?: string; approvals?: string; sandbox?: string; profile?: string };
+    state: 'applying' | 'applied' | 'kept' | 'failed' | 'unconfirmed'; reason?: string;
+  };
+  /** The App's slash command runs in a native session, with the session's reported outcome (recent ones only). */
+  nativeCommandRuns?: Array<{
+    runId: string; command: string; args?: string; at: number;
+    /** waiting: not yet taken by the session; running: taken (queued by the session until idle); expired: never taken. */
+    state: 'waiting' | 'running' | 'done' | 'failed' | 'expired';
+    /** The command's own output, when it printed any (no text proves nothing about what it did). */
+    text?: string; error?: string;
+    /** /model, /effort: the session's reported value when the run was requested; it settles when the report differs. */
+    before?: string | null;
+    /** /model, /effort: what Claude's settings files hold afterwards (read back; see ClaudeSavedDefault). */
+    saved?: { state: 'confirmed' | 'unchanged' | 'unconfirmed'; source?: 'user' | 'project' | 'local'; key?: string; already?: true };
+    /** /model: the session's model read right before and right after this run completed (correlated readback). */
+    prior?: string;
+    after?: string;
+  }>;
+}
+
+/** Codex: the other of sandbox/profile, offered from the active one only when both are available (one replaces the other). */
+export interface NativeSettingSwitch {
+  field: 'sandbox' | 'profile';
+  options: Array<{ value: string; label?: string }>;
+}
+
+export interface NativeSessionSetting {
+  value: string;
+  editable?: true;
+  options?: Array<{ value: string; label?: string }>;
 }
 
 export interface ConversationObservation {

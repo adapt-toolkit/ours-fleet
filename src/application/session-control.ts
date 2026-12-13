@@ -86,13 +86,23 @@ export interface RoleSessionControl {
   interruptPromptV2?(request: { commandId: string; expectedSessionGeneration: string; promptId: string }): Promise<InterruptReceipt>;
   interruptV2?(commandId: string): Promise<InterruptReceipt & { commandId: string }>;
   respondPermissionV2?(request: {
-    commandId: string; permissionId: string; optionId: string; sessionGeneration: string;
+    commandId: string; permissionId: string; optionId: string; sessionGeneration: string; feedback?: string;
   }): Promise<{ accepted: true; commandId: string }>;
   /**
    * Native Claude sessions only: the Owner's one fixed action that reloads the session's Ours plugin into the installed
    * release once the session is idle. Not a command endpoint.
    */
   applyIntegrationUpdate?(request: { commandId: string; sessionGeneration: string }): Promise<NonNullable<ConversationObservationState['integrationUpdate']>>;
+  /**
+   * Native sessions only: run one slash command the session lists as runnable from the App, through the session's own
+   * command path (never as a prompt). Idempotent per commandId; the outcome follows in `nativeCommandRuns`.
+   */
+  /**
+   * Native sessions only: change the session's own model or effort for this session (Codex `thread/settings/update`),
+   * settled only by the session's reported settings (`nativeSettingsChange`).
+   */
+  changeNativeSettings?(request: { commandId: string; sessionGeneration: string; model?: string; effort?: string; approvals?: string; sandbox?: string; profile?: string }): Promise<NonNullable<ConversationObservationState['nativeSettingsChange']>>;
+  runNativeCommand?(request: { commandId: string; sessionGeneration: string; command: string; args?: string }): Promise<NonNullable<ConversationObservationState['nativeCommandRuns']>[number]>;
   /**
    * Open a live follow on the role's ledger. `onPage` receives the initial
    * replay page; `onEvent` every subsequent durable event; `onClose` fires
@@ -320,7 +330,7 @@ export class RoleSessionControlAdapter implements RoleSessionControl {
   }
 
   async respondPermissionV2(request: {
-    commandId: string; permissionId: string; optionId: string; sessionGeneration: string;
+    commandId: string; permissionId: string; optionId: string; sessionGeneration: string; feedback?: string;
   }): Promise<{ accepted: true; commandId: string }> {
     try {
       return await this.call('respond_permission_v2', request) as {

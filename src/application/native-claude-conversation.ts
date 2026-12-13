@@ -20,12 +20,53 @@ import {FleetError} from './errors.js';
  * (`mode`). No infrastructure fault hands a request back.
  */
 export type NativePermissionAskView={toolUseId:string;tool:string;title:string;at:number;answerable?:true;decided?:'app'|'terminal';
- reconnecting?:true;handedBack?:'person'|'ended'|'mode'};
+ reconnecting?:true;handedBack?:'person'|'ended'|'mode';
+ /**
+  * Claude's own suggested permission changes for this request (`permission_suggestions`), one per received entry and in
+  * the order received. The API exposes the entries, not Claude's buttons, labels or order: each is described from its own
+  * type, items and destination, and choosing it echoes exactly that one frozen entry. `more`: some entry is not shown.
+  */
+ suggestions?:NativeSuggestion[];more?:true;
+ /** The request can be refused with a message for Claude ("No, and tell Claude what to do differently"). */
+ feedback?:true;
+ /** The request can be refused and Claude's turn stopped with it (a deny with `interrupt`). */
+ stop?:true};
+export type NativeSuggestionDestination='session'|'localSettings'|'projectSettings'|'userSettings'|'cliArg';
+/** update: a change that replaces or removes rules, or removes folders (`change`/`behavior` say which). */
+export type NativeSuggestion={type:'addRules'|'setMode'|'addDirectories'|'update';items:string[];destination:NativeSuggestionDestination;
+ change?:'replaceRules'|'removeRules'|'removeDirectories';behavior?:'allow'|'deny'|'ask'};
+const ALWAYS_DESTINATIONS=['session','localSettings','projectSettings','userSettings','cliArg'];
+export const MAX_SUGGESTIONS=8;
+export const MAX_OFFERED=12;
+function validSuggestion(v:NativeSuggestion):boolean{
+ if(!v||!ALWAYS_DESTINATIONS.includes(v.destination)||!Array.isArray(v.items)||!v.items.length||v.items.length>20
+  ||!v.items.every(i=>typeof i==='string'&&i.length>0&&i.length<=300))return false;
+ if(v.type==='addRules'||v.type==='addDirectories')return v.change===undefined&&v.behavior===undefined;
+ if(v.type==='setMode')return v.items.length===1&&/^[A-Za-z]{1,40}$/.test(v.items[0])&&v.items[0]!=='bypassPermissions'&&v.change===undefined&&v.behavior===undefined;
+ if(v.type!=='update')return false;
+ if(v.change==='removeDirectories')return v.behavior===undefined;
+ return (v.change==='replaceRules'||v.change==='removeRules')
+  &&(v.behavior==='allow'||v.behavior==='deny'||v.behavior==='ask');
+}
+export const MAX_FEEDBACK=1000;
+/** One App choice beyond allow/deny: Claude's suggestion or note or stop; Codex's offered decision or session scope. */
+export type NativeChoice={suggestion?:number;message?:string;stop?:true;offered?:number;scope?:'session'};
 /** How a request left: run (approved), refused by an explicit decision (denied), or ended without one; decidedBy names who decided. */
 /** unattributed: the App's decision was sent, but whose answer the native client applied is unknown (never claimed as the App's). */
-export type NativePermissionOutcome={toolUseId:string;outcome:'approved'|'denied'|'ended';decidedBy?:'app'|'terminal';unattributed?:true};
+/**
+ * `saved`/`where` (the App's chosen suggestion only): what its destination file holds once the call settled, read by the
+ * plugin. confirmed / unchanged (not there) / unconfirmed (unreadable); `session`: a session or run change, in no file.
+ */
+export type NativePermissionOutcome={toolUseId:string;outcome:'approved'|'denied'|'ended';decidedBy?:'app'|'terminal';unattributed?:true;
+ saved?:'confirmed'|'unchanged'|'unconfirmed'|'session';where?:NativeSuggestionDestination};
 /** One decision for one held request: allow or deny, or `native` (hand it back to Claude's own prompt). */
-export type NativePermissionDecision={toolUseId:string;decision:'allow'|'deny'|'native';by:'app'|'terminal'|'timeout'|'ended';at:number};
+/**
+ * `suggestion`: allow and apply that one received suggestion (by its index); `message`: a deny's words for Claude;
+ * `stop`: deny and stop the turn. Codex: `offered` answers with that one offered decision (by index), exactly as Codex
+ * offered it; `scope: 'session'` grants requested permissions for the session instead of the turn.
+ */
+export type NativePermissionDecision={toolUseId:string;decision:'allow'|'deny'|'native';by:'app'|'terminal'|'timeout'|'ended';at:number;
+ suggestion?:number;message?:string;stop?:true;offered?:number;scope?:'session'};
 export function claudeDecisionPath(directory:string,toolUseId:string){return join(directory,'decision-'+createHash('sha256').update(toolUseId).digest('hex')+'.json');}
 /**
  * Create the one decision file for an exact request; false when a decision already exists (the first one stands).
@@ -42,7 +83,12 @@ export function claimClaudeDecision(directory:string,row:Omit<NativePermissionDe
 export function readClaudeDecision(directory:string,toolUseId:string):NativePermissionDecision|undefined{
  try{
   const row=JSON.parse(readFileSync(claudeDecisionPath(directory,toolUseId),'utf8')) as NativePermissionDecision;
-  return row.toolUseId===toolUseId&&['allow','deny','native'].includes(row.decision)?row:undefined;
+  return row.toolUseId===toolUseId&&['allow','deny','native'].includes(row.decision)
+   &&(row.suggestion===undefined||(row.decision==='allow'&&Number.isInteger(row.suggestion)&&row.suggestion>=0&&row.suggestion<MAX_SUGGESTIONS))
+   &&(row.message===undefined||(row.decision==='deny'&&typeof row.message==='string'&&row.message.length>0&&row.message.length<=MAX_FEEDBACK))
+   &&(row.stop===undefined||(row.decision==='deny'&&row.stop===true))
+   &&(row.offered===undefined||(row.decision!=='native'&&Number.isInteger(row.offered)&&row.offered>=0&&row.offered<MAX_OFFERED))
+   &&(row.scope===undefined||(row.decision==='allow'&&row.scope==='session'))?row:undefined;
  }catch{return undefined;}
 }
 /**
@@ -66,7 +112,8 @@ export function unreportedClaudeDecisions(directory:string,reported:Set<string>)
 }
 /** The line the session's claude-watch child prints for one decision; the plugin applies it to that exact held request. */
 export function claudeDecisionLine(row:NativePermissionDecision):string{
- return 'decided '+JSON.stringify({toolUseId:row.toolUseId,decision:row.decision,by:row.by});
+ return 'decided '+JSON.stringify({toolUseId:row.toolUseId,decision:row.decision,by:row.by,
+  ...(row.suggestion!==undefined?{suggestion:row.suggestion}:{}),...(row.message!==undefined?{message:row.message}:{}),...(row.stop?{stop:true}:{})});
 }
 export type ClaudePulse={transcriptPath:string;lastMessageId:string|null;status:'idle'|'busy'|'waiting';correlations:Record<string,string>;finished:NonNullable<NativeTranscript['finished']>;ready:boolean;at:number;
  /** The plugin reports the tool approvals Claude puts to the person (exact tool_use_id), read-only for the App. */
@@ -88,7 +135,66 @@ export type ClaudePulse={transcriptPath:string;lastMessageId:string|null;status:
  /** The plugin can end its Claude session the way the person would (built-in /exit), and reports a failed attempt once. */
  finishSupport?:true;finishFailure?:string;
  /** Where the session runs, for the App's wording. */
- client?:'terminal'|'claude-app'};
+ client?:'terminal'|'claude-app';
+ /**
+  * The session's settings as Claude reports them (model: `$.session.model()`; mode: the engine's permission mode;
+  * effort: what the last main-loop model request used). Read-only: no session-local setter is established.
+  */
+ settings?:{model?:string;mode?:string;effort?:string};
+ /** The plugin runs App-requested slash commands through Claude's own `$.command.run` and reports each result once. */
+ commandSupport?:true;commands?:ClaudeCommand[];commandResults?:ClaudeCommandResult[]};
+export type ClaudeCommand={name:string;description:string;source:string;plugin?:string};
+/**
+ * `saved` (/model, /effort with a value): what Claude's settings files hold afterwards, read by the plugin before and
+ * after the run. confirmed: a file holds the value under the command's key (`already`: it did before the run);
+ * unchanged: every file read, none holds it; unconfirmed: a file could not be read. Never inferred from the request.
+ */
+export type ClaudeSavedDefault={state:'confirmed'|'unchanged'|'unconfirmed';source?:'user'|'project'|'local';key?:string;already?:true};
+/** `prior`/`after` (/model): the session's model read right before and right after this run (correlated readback). */
+export type ClaudeCommandResult={id:string;state:'done'|'failed';text?:string;error?:string;saved?:ClaudeSavedDefault;prior?:string;after?:string};
+const SAVED_SOURCES=['user','project','local'];
+const validSaved=(v:ClaudeSavedDefault|undefined)=>v===undefined||(!!v&&['confirmed','unchanged','unconfirmed'].includes(v.state)
+ &&(v.source===undefined||SAVED_SOURCES.includes(v.source))&&(v.key===undefined||(typeof v.key==='string'&&v.key.length>0&&v.key.length<=64))
+ &&(v.already===undefined||v.already===true)&&(v.state==='confirmed'?v.source!==undefined&&v.key!==undefined:v.source===undefined&&v.key===undefined&&v.already===undefined));
+const COMMAND_NAME=/^[A-Za-z0-9][A-Za-z0-9:_.-]{0,99}$/;
+const RUN_ID=/^[A-Za-z0-9_-]{8,200}$/;
+/** The plugin's settings and command report, or nothing when it is malformed. */
+export function validCommandReport(state:Pick<ClaudePulse,'settings'|'commandSupport'|'commands'|'commandResults'>):boolean{
+ const text=(v:unknown,max:number)=>v===undefined||(typeof v==='string'&&v.length>0&&v.length<=max);
+ const settings=state.settings;
+ return (settings===undefined||(!!settings&&typeof settings==='object'&&text(settings.model,200)&&text(settings.mode,64)&&text(settings.effort,32)))
+  &&(state.commandSupport===undefined||state.commandSupport===true)
+  &&(state.commands===undefined||(Array.isArray(state.commands)&&state.commands.length<=300&&state.commands.every(c=>c&&typeof c.name==='string'&&COMMAND_NAME.test(c.name)
+   &&typeof c.description==='string'&&c.description.length<=300&&typeof c.source==='string'&&c.source.length<=32&&text(c.plugin,100))))
+  &&(state.commandResults===undefined||(Array.isArray(state.commandResults)&&state.commandResults.length<=50&&state.commandResults.every(r=>r&&typeof r.id==='string'&&RUN_ID.test(r.id)
+   &&(r.state==='done'||r.state==='failed')&&(r.text===undefined||(typeof r.text==='string'&&r.text.length<=8000))&&text(r.error,300)&&validSaved(r.saved)&&text(r.after,200)&&(r.after===undefined||r.state==='done')&&text(r.prior,200)&&(r.prior===undefined||r.state==='done'))));
+}
+/**
+ * Built-in commands the App may run in a Claude session: ones that act on the session or answer in text. Every other
+ * built-in stays with the terminal: it opens a panel or dialog there (/permissions, /config, /status, login, and /model
+ * or /effort without a value), or switches mode or session (/plan, /resume, /exit).
+ */
+export const CLAUDE_REMOTE_BUILTINS=new Set(['compact','context','cost','usage','clear','init','review','security-review','pr-comments','todos','release-notes']);
+/**
+ * Built-ins that, typed with a value, change the session and save Claude Code's own default for new sessions (Claude's
+ * documented behavior for inline `/model <name>` and `/effort <level>`). Run only on the person's explicit action, with
+ * that scope stated first; never without a value (their picker is a terminal panel).
+ */
+export const CLAUDE_DEFAULT_COMMANDS=new Set(['model','effort']);
+/** The session's commands the App may run: the built-ins above, and every plugin, user and MCP command except Ours'. */
+export function claudeRemoteCommands(commands:ClaudeCommand[]|undefined):Array<ClaudeCommand&{scope?:'session_and_default'}>{
+ return (commands??[]).flatMap(c=>c.source==='builtin'
+  ?CLAUDE_REMOTE_BUILTINS.has(c.name)?[c]:CLAUDE_DEFAULT_COMMANDS.has(c.name)?[{...c,scope:'session_and_default' as const}]:[]
+  :['plugin','user','mcp'].includes(c.source)&&c.plugin!=='ours-fleet-native'?[c]:[]);
+}
+/** One App-requested command run, handed to the plugin once. */
+/** `before`: for /model and /effort, the session's reported value when the run was requested (its readback baseline). */
+type RunRequest={runId:string;command:string;args?:string;at:number;handedAt?:number;expiredAt?:number;before?:string|null};
+/** A run not handed to the plugin within this long (the plugin stopped exchanging) has expired. */
+export const RUN_HANDOFF_MS=60_000;
+/** Runs, with their outcome, are kept this long for the App and then dropped. */
+const RUN_KEEP_MS=3_600_000;
+export type NativeCommandRun={runId:string;command:string;args?:string;state:'waiting'|'running'|'done'|'failed'|'expired';text?:string;error?:string;at:number;before?:string|null;saved?:ClaudeSavedDefault;prior?:string;after?:string};
 /** The plugin's finish report, or nothing when it is malformed. */
 export function validFinishReport(state:Pick<ClaudePulse,'finishSupport'|'finishFailure'|'client'>):boolean{
  return (state.finishSupport===undefined||state.finishSupport===true)
@@ -130,9 +236,14 @@ export function validPermissionReport(state:Pick<ClaudePulse,'observesPermission
    &&(a.answerable===undefined||(a.answerable===true&&state.answersPermissions===true))
    &&(a.decided===undefined||a.decided==='app'||a.decided==='terminal')
    &&(a.reconnecting===undefined||a.reconnecting===true)
-   &&(a.handedBack===undefined||a.handedBack==='person'||a.handedBack==='ended'||a.handedBack==='mode'))
+   &&(a.handedBack===undefined||a.handedBack==='person'||a.handedBack==='ended'||a.handedBack==='mode')
+   &&(a.suggestions===undefined||(Array.isArray(a.suggestions)&&a.suggestions.length>0&&a.suggestions.length<=MAX_SUGGESTIONS&&a.suggestions.every(validSuggestion)))
+   &&(a.more===undefined||a.more===true)
+   &&(a.feedback===undefined||a.feedback===true)&&(a.stop===undefined||a.stop===true))
   &&state.permissionOutcomes.every(o=>o&&TOOL_USE_ID.test(o.toolUseId)&&(o.outcome==='approved'||o.outcome==='denied'||o.outcome==='ended')
-   &&(o.decidedBy===undefined||o.decidedBy==='app'||o.decidedBy==='terminal')&&(o.unattributed===undefined||o.unattributed===true));
+   &&(o.decidedBy===undefined||o.decidedBy==='app'||o.decidedBy==='terminal')&&(o.unattributed===undefined||o.unattributed===true)
+   &&(o.saved===undefined||(o.outcome==='approved'&&['confirmed','unchanged','unconfirmed','session'].includes(o.saved)&&ALWAYS_DESTINATIONS.includes(o.where as string)))
+   &&(o.where===undefined||o.saved!==undefined));
 }
 const MAX_FEED_REPLY_REPORT=100;
 const activityTime=(value:unknown):value is string=>typeof value==='string'&&value.length===24
@@ -226,7 +337,15 @@ export class NativeClaudeConversation implements NativeConversationTransport{
    try{
     const stat=await file.stat();if(!stat.isFile()||stat.uid!==process.getuid?.())throw Error('Claude transcript must be an owned regular file');
     const lines=createInterface({input:file.createReadStream(),crlfDelay:Infinity});
+    // Each main-chain row's App input (clientId), by the transcript's parent chain: a person's prompt starts a new
+    // chain (an App one by its correlation, a terminal one with none); tool results and replies continue their parent's.
+    const roots=new Map<string,string|null>();
     for await(const line of lines){let row:any;try{row=JSON.parse(line);}catch{continue;}
+     if(row.sessionId===this.nativeId&&!row.isSidechain&&typeof row.uuid==='string'){
+      const body=row.message?.content;
+      const prompt=row.type==='user'&&!row.isMeta&&(typeof body==='string'||(Array.isArray(body)&&body.some((b:any)=>b?.type==='text')));
+      roots.set(row.uuid,prompt?state.correlations[row.uuid]??null:typeof row.parentUuid==='string'?roots.get(row.parentUuid)??null:null);
+     }
      const boundary=row.uuid===state.lastMessageId;
      const anchor=row.sessionId===this.nativeId&&!row.isSidechain&&anchors.has(row.uuid)
       ? {before:messages.length,after:messages.length}:undefined;
@@ -236,8 +355,9 @@ export class NativeClaudeConversation implements NativeConversationTransport{
      const content=row.message?.content;const text=typeof content==='string'?content:Array.isArray(content)?content.filter((b:any)=>b.type==='text').map((b:any)=>b.text).join('\n'):'';
      if(text){
       const quiet=quietMessages?.[row.uuid];
+      const replyTo=row.type==='assistant'?roots.get(row.uuid):undefined;
       messages.push({id:row.uuid,role:row.type,text,clientId:state.correlations[row.uuid],at:row.timestamp,
-       ...(quiet?{feedReply:quiet.origin,promptId:quiet.promptId}:{})});
+       ...(quiet?{feedReply:quiet.origin,promptId:quiet.promptId}:{}),...(replyTo?{replyTo}:{})});
      }
      if(anchor)anchor.after=messages.length;
      if(boundary)break;
@@ -271,7 +391,80 @@ export class NativeClaudeConversation implements NativeConversationTransport{
    ...(bridged&&state.observesPermissions&&validPermissionReport(state)?(()=>{const fresh=this.fresh(state),stale=!fresh&&this.watcherRunning();
     return {permissions:{asks:fresh||stale?state.permissions??[]:[],outcomes:state.permissionOutcomes??[],
      ...(stale?{stale:true as const}:{}),...(fresh&&state.answersPermissions?{answers:true as const}:{})}};})():{}),
-   ...(bridged?(()=>{const update=this.integrationUpdate(state);return update?{integrationUpdate:update}:{};})():{})};
+   ...(bridged?(()=>{const update=this.integrationUpdate(state);return update?{integrationUpdate:update}:{};})():{}),
+   ...(bridged&&this.fresh(state)&&validCommandReport(state)?{
+    ...(state.settings?{settings:{...state.settings}}:{}),
+    ...(state.commandSupport?{commands:claudeRemoteCommands(state.commands),commandRuns:this.commandRuns(state)}:{})}:{})};
+ }
+ private runPath(runId:string){return join(this.directory,'run-'+createHash('sha256').update(runId).digest('hex')+'.json');}
+ private runRequests():RunRequest[]{
+  if(!existsSync(this.directory))return [];
+  const rows:RunRequest[]=[];
+  for(const name of readdirSync(this.directory))if(/^run-[a-f0-9]{64}\.json$/.test(name)){
+   try{const row=JSON.parse(readFileSync(join(this.directory,name),'utf8')) as RunRequest;if(typeof row.runId==='string'&&Number.isFinite(row.at))rows.push(row);}catch{/* being replaced: read next time */}
+  }
+  return rows.sort((a,b)=>a.at-b.at);
+ }
+ /**
+  * The App's runs and how each went, from this activation's requests and the plugin's reports: `waiting` until handed
+  * to the plugin, `running` once handed (Claude queues it until the session is idle), then the plugin's `done` (with the
+  * command's own text, if it printed any) or `failed`; `expired` when the plugin never took it.
+  */
+ private commandRuns(state:ClaudePulse):NativeCommandRun[]{
+  const results=new Map((state.commandResults??[]).map(r=>[r.id,r]));
+  return this.runRequests().map(row=>{
+   const result=results.get(row.runId);
+   const base={runId:row.runId,command:row.command,...(row.args?{args:row.args}:{}),at:row.at,...(row.before!==undefined?{before:row.before}:{})};
+   if(result)return {...base,state:result.state,...(result.text?{text:result.text}:{}),...(result.error?{error:result.error}:{}),...(result.saved?{saved:result.saved}:{}),...(result.prior?{prior:result.prior}:{}),...(result.after?{after:result.after}:{})};
+   return {...base,state:row.expiredAt?'expired' as const:row.handedAt?'running' as const:'waiting' as const};
+  });
+ }
+ /**
+  * Run one slash command in the session through Claude's own command path, as if the person typed `/command args`.
+  * Only commands the session lists and the App may run remotely (claudeRemoteCommands). Idempotent per runId; the
+  * outcome is the plugin's report (commandRuns), never this acceptance.
+  */
+ async runCommand(runId:string,command:string,args=''):Promise<NativeCommandRun>{
+  if(typeof runId!=='string'||!RUN_ID.test(runId))throw new FleetError('invalid_request','commandId is required');
+  if(typeof command!=='string'||!COMMAND_NAME.test(command)||typeof args!=='string'||args.length>2000)throw new FleetError('invalid_request','Invalid command');
+  args=args.trim();
+  const state=this.snapshot();
+  if(!this.fresh(state))throw new FleetError('capability_unavailable','The ours-fleet-native plugin is not running in this Claude session.');
+  if(state.commandSupport!==true||!validCommandReport(state))
+   throw new FleetError('capability_unavailable','This Claude session\'s Ours plugin cannot run commands yet. It can once the plugin is updated.');
+  const listed=claudeRemoteCommands(state.commands).find(c=>c.name===command);
+  if(!listed)throw new FleetError('capability_unavailable',`/${command} works only in the terminal.`);
+  if(listed.scope&&!args)throw new FleetError('invalid_request',`Add a value to /${command} here. Its picker works only in the terminal.`);
+  this.guard();
+  return withFileLock(join(this.directory,'run.lock'),async()=>{
+   this.guard();
+   const requests=this.runRequests();
+   const prior=requests.find(r=>r.runId===runId);
+   if(prior){
+    if(prior.command!==command||(prior.args??'')!==args)throw new FleetError('idempotency_conflict','Command ID was already used for a different command');
+    return this.commandRuns(state).find(r=>r.runId===runId)!;
+   }
+   const results=new Set((state.commandResults??[]).map(r=>r.id));
+   if(requests.filter(r=>!r.expiredAt&&!results.has(r.runId)).length>=5)throw new FleetError('conflict','Several commands are already waiting for this session. Try again once they ran.');
+   const at=Date.now();
+   // A settings command settles only on the session's fresh report differing from this baseline (never on its text).
+   const before=listed.scope?(state.settings?.[command as 'model'|'effort']??null):undefined;
+   atomicPrivateWrite(this.runPath(runId),{runId,command,...(args?{args}:{}),at,...(before!==undefined?{before}:{})} satisfies RunRequest);
+   return {runId,command,...(args?{args}:{}),state:'waiting',at,...(before!==undefined?{before}:{})};
+  });
+ }
+ /** Under pulse.lock: hand the oldest waiting run to the plugin once; expire runs it never took; drop old ones. */
+ private takeRun(state:ClaudePulse):{id:string;command:string;args?:string}|undefined{
+  const now=Date.now();let next:RunRequest|undefined;
+  for(const row of this.runRequests()){
+   if(now-row.at>RUN_KEEP_MS){rmSync(this.runPath(row.runId),{force:true});continue;}
+   if(row.handedAt||row.expiredAt)continue;
+   if(now-row.at>RUN_HANDOFF_MS){atomicPrivateWrite(this.runPath(row.runId),{...row,expiredAt:now});continue;}
+   next??=row;
+  }
+  if(!next||state.commandSupport!==true||!validCommandReport(state))return undefined;
+  atomicPrivateWrite(this.runPath(next.runId),{...next,handedAt:now});
+  return {id:next.runId,command:next.command,...(next.args?{args:next.args}:{})};
  }
  private reloadPath(){return join(this.directory,'reload.json');}
  private reloadRequest():ReloadRequest|undefined{try{return JSON.parse(readFileSync(this.reloadPath(),'utf8')) as ReloadRequest;}catch{return undefined;}}
@@ -374,19 +567,28 @@ export class NativeClaudeConversation implements NativeConversationTransport{
   * App, is refused with nothing written; a plugin that stopped refreshing is refused as retryable. The plugin's waiter
   * applies it, also after it reconnects.
   */
- async decide(toolUseId:string,decision:'allow'|'deny'){
+ async decide(toolUseId:string,decision:'allow'|'deny',choice:NativeChoice={}){
   if(!TOOL_USE_ID.test(toolUseId)||(decision!=='allow'&&decision!=='deny'))throw new FleetError('invalid_request','Invalid permission decision');
+  if(choice.suggestion!==undefined&&(decision!=='allow'||!Number.isInteger(choice.suggestion)||choice.suggestion<0||choice.suggestion>=MAX_SUGGESTIONS))throw new FleetError('invalid_request','Invalid permission decision');
+  if(choice.message!==undefined&&(decision!=='deny'||typeof choice.message!=='string'||!choice.message.trim()||choice.message.length>MAX_FEEDBACK))
+   throw new FleetError('invalid_request','Write what Claude should do differently (up to 1000 characters).');
+  if(choice.stop!==undefined&&(decision!=='deny'||choice.stop!==true))throw new FleetError('invalid_request','Invalid permission decision');
+  if(choice.offered!==undefined||choice.scope!==undefined)throw new FleetError('invalid_request','Invalid permission decision');
   const state=this.snapshot();
   // The plugin stopped refreshing: the request may well still be held, so this is a retry, not the request's end.
   if(!this.fresh(state)&&this.watcherRunning())
    throw new FleetError('capability_unavailable','Couldn\'t reach Claude for this approval. It is still waiting in the session; try again in a moment, or answer it in the Claude terminal.');
-  if(!this.fresh(state)||state.answersPermissions!==true||!validPermissionReport(state)
-    ||!state.permissions?.some(a=>a.toolUseId===toolUseId&&a.answerable))
+  const ask=state.permissions?.find(a=>a.toolUseId===toolUseId&&a.answerable);
+  if(!this.fresh(state)||state.answersPermissions!==true||!validPermissionReport(state)||!ask)
    throw new FleetError('stale_state','This request is no longer waiting for an App decision; answer it in the Claude terminal if it is still open there.');
-  if(!claimClaudeDecision(this.directory,{toolUseId,decision,by:'app'}))
+  // Only a choice this exact request offers: one of its own received suggestions, feedback only where Claude takes it.
+  if(choice.suggestion!==undefined&&!ask.suggestions?.[choice.suggestion])throw new FleetError('stale_state','That choice is no longer offered for this request.');
+  if(choice.stop&&!ask.stop)throw new FleetError('stale_state','That choice is no longer offered for this request.');
+  if(choice.message!==undefined&&!ask.feedback)throw new FleetError('stale_state','That choice is no longer offered for this request.');
+  if(!claimClaudeDecision(this.directory,{toolUseId,decision,by:'app',...(choice.suggestion!==undefined?{suggestion:choice.suggestion}:{}),...(choice.message!==undefined?{message:choice.message.trim()}:{}),...(choice.stop?{stop:true as const}:{})}))
    throw new FleetError('stale_state','This request was already answered.');
  }
- async pulse(state:ClaudePulse):Promise<{command?:Queued;feedReplyReportAccepted?:true;reload?:true;interrupt?:{turnId:string};finish?:{requestId:string}}>{
+ async pulse(state:ClaudePulse):Promise<{command?:Queued;feedReplyReportAccepted?:true;reload?:true;interrupt?:{turnId:string};finish?:{requestId:string};run?:{id:string;command:string;args?:string}}>{
   this.guard();mkdirSync(this.directory,{recursive:true,mode:0o700});
   const deadline=this.lockDeadline;
   const bounded=deadline===undefined?{}:{sleep:(ms:number)=>Date.now()+ms>deadline
@@ -423,7 +625,8 @@ export class NativeClaudeConversation implements NativeConversationTransport{
   this.dropSettledDecisions(state);
   const interrupt=this.takeInterrupt(state);
   const finish=this.takeFinish(state);
-  const withInterrupt={...reply,...(interrupt?{interrupt}:{}),...(finish?{finish}:{})};
+  const run=this.takeRun(state);
+  const withInterrupt={...reply,...(interrupt?{interrupt}:{}),...(finish?{finish}:{}),...(run?{run}:{})};
   return await this.reloadHandoff(state,!!(reply as {command?:unknown}).command)?{...withInterrupt,reload:true as const}:withInterrupt;
  }
 
@@ -510,6 +713,7 @@ export class NativeClaudeConversation implements NativeConversationTransport{
   const path=join(this.directory,'state.json');
   const previous=existsSync(path)?JSON.parse(readFileSync(path,'utf8')) as ClaudePulse:undefined;
   state={...state,correlations:{...previous?.correlations,...state.correlations},finished:[...new Map([...(previous?.finished??[]),...state.finished].map(row=>[row.clientId,row])).values()],
+   ...(state.commandSupport&&validCommandReport(state)?{commandResults:[...new Map([...(previous?.commandResults??[]),...(state.commandResults??[])].map(row=>[row.id,row])).values()].slice(-50)}:{}),
    ...(state.observesPermissions?{permissionOutcomes:[...new Map([...(previous?.permissionOutcomes??[]),...(state.permissionOutcomes??[])].map(row=>[row.toolUseId,row])).values()].slice(-500)}:{})};
   const activityVerified=stable&&!this.writeAttributionFence(state);
   if(stable)this.updateFeedReplyProjection(state,commands,activityVerified);

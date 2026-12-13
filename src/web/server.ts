@@ -1,4 +1,5 @@
 import { registerTelegramRoutes, type TelegramRoutes } from './telegram-routes.js';
+import { beginOnboardingSetup, onboardingTour, startOnboardingTour, updateOnboardingTour } from '../application/onboarding-tour.js';
 import { registerFileReferenceRoutes } from './file-references.js';
 import { registerNativeClaudeRoutes, type NativeClaudeRoutes } from './native-claude-routes.js';
 import { registerNativeCodexRoutes, type NativeCodexRoutes } from './native-codex-routes.js';
@@ -392,6 +393,8 @@ export async function buildWebServer(
     // One setup at a time: the first-time check and the publication it guards must not interleave.
     const run=onboardingSetupQueue.then(async()=>{
       if(onboardingConfigured())throw new FleetError('conflict','Fleet is already set up; change its models in the configuration');
+      // Recoverable enrollment: this account is fresh before setup runs, so an interrupted setup never reads as existing.
+      beginOnboardingSetup();
       try{await setup({subscriptions,assignmentStrategy:oneModel?'one-model':'per-job',models});}
       catch(error){
         if(error instanceof PurposeBrainConflictError)throw new FleetError('conflict',error.message);
@@ -403,10 +406,23 @@ export async function buildWebServer(
       const assigned:Record<WorkKind,Record<string,unknown>|undefined>={coordination:brainOf(published.agents.Assistant),development:brainOf(published.agent_templates?.Developer),review:brainOf(published.agent_templates?.Critic)};
       for(const work of ONBOARDING_WORK)if(assigned[work]?.harness!==models[work].harness || assigned[work]?.model!==models[work].model || assigned[work]?.session!==models[work].session || (assigned[work]?.effort ?? null)!==models[work].effort)
         throw new FleetError('conflict','Fleet was set up with different models; review its configuration');
+      // A fresh account: the guided tour starts now (an account set up before the tour existed is never sent through it).
+      startOnboardingTour();
       return {configured:true};
     });
     onboardingSetupQueue=run.catch(()=>{});
     return run;
+  });
+
+  // The guided tour's record for this account (per Fleet home on the host): never per browser, device or App version.
+  app.get('/api/v1/onboarding/tour', async request => {
+    auth.authenticate(request);
+    return onboardingTour(onboardingConfigured());
+  });
+  app.post('/api/v1/onboarding/tour', async request => {
+    auth.authenticate(request, true);
+    const body = (request.body ?? {}) as { checkpoint?: unknown; language?: unknown; state?: unknown; workspace?: unknown };
+    return updateOnboardingTour({ checkpoint: body.checkpoint, language: body.language, state: body.state, ...(body.workspace !== undefined ? { workspace: body.workspace } : {}) });
   });
 
   app.get('/api/v1/harness-capabilities', async request => {
@@ -1499,8 +1515,11 @@ export async function buildWebServer(
       const session = auth.authenticate(request, true);
       const control = await services.session(request.params.id);
       const body = request.body as {
-        optionId?: unknown; commandId?: unknown; sessionGeneration?: unknown;
+        optionId?: unknown; commandId?: unknown; sessionGeneration?: unknown; feedback?: unknown;
       };
+      // The words that go with a refusal the native prompt takes a message for; never logged.
+      const feedback = body?.feedback === undefined ? undefined : typeof body.feedback === 'string' && body.feedback.length <= 1000 ? body.feedback : null;
+      if (feedback === null) throw new FleetError('invalid_request', 'feedback must be text of at most 1000 characters');
       const commandId = typeof body?.commandId === 'string' ? body.commandId.trim() : '';
       const sessionGeneration = typeof body?.sessionGeneration === 'string'
         ? body.sessionGeneration.trim() : '';
@@ -1511,6 +1530,7 @@ export async function buildWebServer(
             'commandId, sessionGeneration and optionId are required');
         const receipt = await control.respondPermissionV2({
           commandId, permissionId: request.params.permissionId, optionId, sessionGeneration,
+          ...(feedback !== undefined ? { feedback } : {}),
         });
         await audit.record({
           requestId: request.id, browser: session.id, roleId: request.params.id,
@@ -1544,6 +1564,53 @@ export async function buildWebServer(
       action: 'session.apply_integration_update', result: update.state,
     });
     return reply.code(202).send(update);
+  });
+
+  // A native session's own model or effort, changed for this session only through its own settings path (Codex
+  // `thread/settings/update`); applied only once the session reports it (`nativeSettingsChange`).
+  app.post<{ Params: { id: string } }>('/api/v1/roles/:id/native-settings', async (request, reply) => {
+    const session = auth.authenticate(request, true);
+    const body = request.body as { commandId?: unknown; sessionGeneration?: unknown; model?: unknown; effort?: unknown; approvals?: unknown; sandbox?: unknown; profile?: unknown };
+    const commandId = typeof body?.commandId === 'string' ? body.commandId.trim() : '';
+    const sessionGeneration = typeof body?.sessionGeneration === 'string' ? body.sessionGeneration.trim() : '';
+    const value = (v: unknown, max: number) => v === undefined ? undefined : typeof v === 'string' && v.trim() && v.length <= max ? v.trim() : null;
+    const model = value(body?.model, 200), effort = value(body?.effort, 32), approvals = value(body?.approvals, 64), sandbox = value(body?.sandbox, 64), profile = value(body?.profile, 200);
+    const chosen = [model, effort, approvals, sandbox, profile];
+    if (!commandId || commandId.length > 200 || !sessionGeneration || chosen.includes(null) || chosen.filter(v => v !== undefined).length !== 1)
+      throw new FleetError('invalid_request', 'commandId, sessionGeneration and one setting are required');
+    const control = await services.session(request.params.id);
+    if (!control.changeNativeSettings)
+      throw new FleetError('capability_unavailable', 'Change it in the terminal.');
+    const change = await control.changeNativeSettings({ commandId, sessionGeneration, ...(model ? { model } : {}), ...(effort ? { effort } : {}),
+      ...(approvals ? { approvals } : {}), ...(sandbox ? { sandbox } : {}), ...(profile ? { profile } : {}) });
+    await audit.record({
+      requestId: request.id, browser: session.id, roleId: request.params.id,
+      action: 'session.native_settings', result: change.state,
+    });
+    return reply.code(202).send(change);
+  });
+
+  // One of a native session's own slash commands, run through the session's command path (Claude: `$.command.run`),
+  // never sent as a prompt. Only commands the session lists as runnable from the App; the outcome follows in the
+  // conversation state's `nativeCommandRuns`. Arguments are never logged.
+  app.post<{ Params: { id: string } }>('/api/v1/roles/:id/native-commands', async (request, reply) => {
+    const session = auth.authenticate(request, true);
+    const body = request.body as { commandId?: unknown; sessionGeneration?: unknown; command?: unknown; args?: unknown };
+    const commandId = typeof body?.commandId === 'string' ? body.commandId.trim() : '';
+    const sessionGeneration = typeof body?.sessionGeneration === 'string' ? body.sessionGeneration.trim() : '';
+    const command = typeof body?.command === 'string' ? body.command.trim().replace(/^\//, '') : '';
+    const args = body?.args === undefined ? '' : typeof body.args === 'string' ? body.args : null;
+    if (!commandId || commandId.length > 200 || !sessionGeneration || !command || args === null || args.length > 2000)
+      throw new FleetError('invalid_request', 'commandId, sessionGeneration and command are required');
+    const control = await services.session(request.params.id);
+    if (!control.runNativeCommand)
+      throw new FleetError('capability_unavailable', `/${command} works only in the terminal.`);
+    const run = await control.runNativeCommand({ commandId, sessionGeneration, command, args });
+    await audit.record({
+      requestId: request.id, browser: session.id, roleId: request.params.id,
+      action: 'session.native_command', result: run.state,
+    });
+    return reply.code(202).send(run);
   });
 
   app.get<{ Params: { id: string }; Querystring: { limit?: string; cursor?: string } }>(

@@ -73,6 +73,18 @@ describe('first-time setup through the API', () => {
       expect(done.json()).toEqual({ configured: true });
       expect(done.statusCode).toBe(200);
       expect(hostSetups).toBe(1);
+      // A fresh account: the guided tour starts when setup completes, kept on the host; only forward, CSRF-bound.
+      const tour = (payload?: object, extra: Record<string, string> = session) => payload
+        ? server.app.inject({ method: 'POST', url: '/api/v1/onboarding/tour', headers: { ...extra, 'content-type': 'application/json' }, payload })
+        : server.app.inject({ method: 'GET', url: '/api/v1/onboarding/tour', headers: session });
+      expect((await tour()).json()).toMatchObject({ state: 'active', checkpoint: 'none' });
+      expect((await tour({ checkpoint: 'language', language: 'Русский' }, headers)).statusCode).toBe(401);
+      expect((await tour({ checkpoint: 'assistant', language: 'Русский' })).json()).toMatchObject({ state: 'active', checkpoint: 'assistant', language: 'Русский' });
+      expect((await tour({ checkpoint: 'language' })).json().checkpoint).toBe('assistant');
+      expect((await tour({ checkpoint: 'demo-agent' })).statusCode).toBe(400);
+      expect((await tour({ state: 'skipped' })).json().state).toBe('skipped');
+      expect((await tour({ checkpoint: 'remote' })).json().error.code).toBe('stale_state');
+      expect((await tour({ state: 'restart' })).json()).toMatchObject({ state: 'active', checkpoint: 'none', language: 'Русский' });
       const model = configuration.read(true).model;
       // Exactly three editable purpose Brains hold the chosen triples; no model/effort combination catalog is installed.
       expect(model.agents.Assistant.brain).toEqual({ ref: 'coordination' });

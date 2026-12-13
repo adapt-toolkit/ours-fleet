@@ -1,0 +1,177 @@
+/**
+ * A native session's model and effort, changed from the App for that session only, and settled only by the session's
+ * own report (Codex `thread/settings/updated` or the resume response, recorded by Fleet's worker), never by the
+ * update's acknowledgement (LC #1235, Designer contract 2b).
+ */
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { afterEach, beforeEach, expect, it, vi } from 'vitest';
+import { CodexApprovalHolder, codexSettingsFrom, readCodexSettings } from '../src/native-codex-approvals.js';
+import { NATIVE_SETTINGS_CONFIRM_MS, NativeConversation, type NativeTranscript } from '../src/application/native-conversation.js';
+import { NativeCodexConversation } from '../src/application/native-codex-conversation.js';
+
+let root: string, previous: string | undefined;
+beforeEach(() => { previous = process.env.OURS_FLEET_HOME; root = mkdtempSync(join(tmpdir(), 'native-settings-')); process.env.OURS_FLEET_HOME = root; });
+afterEach(() => {
+  vi.useRealTimers();
+  if (previous === undefined) delete process.env.OURS_FLEET_HOME; else process.env.OURS_FLEET_HOME = previous;
+  rmSync(root, { recursive: true, force: true });
+});
+
+it('reads Codex\'s reported settings from the resume response and the updated notification only', () => {
+  expect(codexSettingsFrom({ model: 'gpt-5.5-codex', reasoningEffort: 'high', approvalPolicy: 'on-request', sandbox: { type: 'workspaceWrite' } }, 'reasoningEffort'))
+    .toEqual({ model: 'gpt-5.5-codex', effort: 'high', approvalPolicy: 'on-request', sandbox: 'workspaceWrite' });
+  expect(codexSettingsFrom({ model: 'm', sandboxPolicy: { type: 'readOnly', networkAccess: false } }, 'effort')).toEqual({ model: 'm', sandbox: 'readOnly' });
+  expect(codexSettingsFrom({ model: 'gpt-5.5-codex', effort: null, approvalPolicy: { granular: {} } }, 'effort'))
+    .toEqual({ model: 'gpt-5.5-codex', approvalPolicy: 'granular' });
+  expect(codexSettingsFrom(undefined, 'effort')).toEqual({});
+  const holder = new CodexApprovalHolder(join(root, 'approvals'));
+  holder.settings({});
+  expect(readCodexSettings(holder.directory)).toBeUndefined();
+  holder.settings({ model: 'gpt-5.5-codex', effort: 'low' });
+  expect(readCodexSettings(holder.directory)).toMatchObject({ model: 'gpt-5.5-codex', effort: 'low' });
+});
+
+const OPTIONS = { model: [{ value: 'gpt-5.5-codex', label: 'GPT-5.5 Codex' }, { value: 'gpt-5.5-mini' }],
+  effort: { 'gpt-5.5-codex': [{ value: 'low' }, { value: 'high' }], 'gpt-5.5-mini': [{ value: 'low' }] } };
+
+function codex(report: () => Partial<NativeTranscript>, updateSettings?: (id: string, change: object) => Promise<void>) {
+  const directory = mkdtempSync(join(root, 'conv-'));
+  return new NativeConversation({ id: 'codex-a', cid: 'codex-a@' + 'e'.repeat(64), harness: 'codex', directory, connected: () => true,
+    native: { submit: async () => {}, read: async () => ({ status: 'idle', messages: [], queued: [], finished: [], ...report() }),
+      ...(updateSettings ? { updateSettings } : {}) } });
+}
+
+it('shows editable model and effort with the session\'s own options, and settles a change only from its report', async () => {
+  let reported: Partial<NativeTranscript> = { settings: { model: 'gpt-5.5-codex', effort: 'low', mode: 'on-request' }, settingsAt: 1, settingsOptions: OPTIONS };
+  const calls: object[] = [];
+  const c = codex(() => reported, async (_id, change) => { calls.push(change); });
+  try {
+    let { snapshot } = await c.conversationPage({ limit: 10 });
+    expect(snapshot.nativeSettings).toEqual({ model: { value: 'gpt-5.5-codex', editable: true, options: OPTIONS.model },
+      effort: { value: 'low', editable: true, options: OPTIONS.effort['gpt-5.5-codex'] }, mode: { value: 'on-request' } });
+    expect(await c.changeNativeSettings({ commandId: 'set-1', sessionGeneration: snapshot.sessionGeneration, effort: 'high' }))
+      .toEqual({ commandId: 'set-1', fields: { effort: 'high' }, state: 'applying' });
+    expect(calls).toEqual([{ effort: 'high' }]);
+    // The acknowledgement and an unchanged report are not applied.
+    await c.sync();
+    expect(c.conversationSnapshot().nativeSettingsChange?.state).toBe('applying');
+    reported = { ...reported, settings: { ...reported.settings, effort: 'high' }, settingsAt: Date.now() + 1 };
+    await c.sync();
+    expect(c.conversationSnapshot().nativeSettingsChange).toEqual({ commandId: 'set-1', fields: { effort: 'high' }, state: 'applied' });
+    // Codex reports another value: it kept its own.
+    await c.changeNativeSettings({ commandId: 'set-2', sessionGeneration: snapshot.sessionGeneration, model: 'gpt-5.5-mini' });
+    reported = { ...reported, settingsAt: Date.now() + 2 };
+    await c.sync();
+    expect(c.conversationSnapshot().nativeSettingsChange?.state).toBe('kept');
+    ({ snapshot } = await c.conversationPage({ limit: 10 }));
+    await expect(c.changeNativeSettings({ commandId: 'set-3', sessionGeneration: 'other', model: 'gpt-5.5-mini' })).rejects.toMatchObject({ code: 'stale_state' });
+  } finally { c.close(); }
+});
+
+it('a refused change is failed with its reason; no report in time is unconfirmed, never applied', async () => {
+  let refuse = true;
+  const c = codex(() => ({ settings: { model: 'gpt-5.5-codex' }, settingsAt: 1, settingsOptions: OPTIONS }),
+    async () => { if (refuse) throw new Error('That effort isn\'t available for this model.'); });
+  try {
+    const generation = (await c.conversationPage({ limit: 10 })).snapshot.sessionGeneration;
+    await expect(c.changeNativeSettings({ commandId: 'set-4', sessionGeneration: generation, effort: 'max' })).rejects.toThrow();
+    expect(c.conversationSnapshot().nativeSettingsChange).toMatchObject({ state: 'failed', reason: 'That effort isn\'t available for this model.' });
+    refuse = false;
+    await c.changeNativeSettings({ commandId: 'set-5', sessionGeneration: generation, effort: 'high' });
+    vi.useFakeTimers({ now: Date.now() + NATIVE_SETTINGS_CONFIRM_MS + 1_000, toFake: ['Date'] });
+    expect(c.conversationSnapshot().nativeSettingsChange?.state).toBe('unconfirmed');
+  } finally { c.close(); }
+});
+
+it('a session without a settings path (Claude) shows its settings read-only and refuses changes', async () => {
+  const c = codex(() => ({ settings: { model: 'gpt-5.5-codex', effort: 'low' }, settingsAt: 1, settingsOptions: OPTIONS }));
+  try {
+    const { snapshot } = await c.conversationPage({ limit: 10 });
+    expect(snapshot.nativeSettings).toEqual({ model: { value: 'gpt-5.5-codex' }, effort: { value: 'low' } });
+    await expect(c.changeNativeSettings({ commandId: 'set-6', sessionGeneration: snapshot.sessionGeneration, model: 'gpt-5.5-mini' }))
+      .rejects.toMatchObject({ code: 'capability_unavailable' });
+  } finally { c.close(); }
+});
+
+it('Codex approval policy and sandbox: the protocol\'s own variants, one change at a time, settled by readback', async () => {
+  let reported: Partial<NativeTranscript> = { settings: { model: 'gpt-5.5-codex', approvals: 'on-request', sandbox: 'workspaceWrite' }, settingsAt: 1,
+    settingsOptions: { approvals: [{ value: 'untrusted' }, { value: 'on-request' }, { value: 'never' }], sandbox: [{ value: 'readOnly' }, { value: 'workspaceWrite' }, { value: 'dangerFullAccess' }] } };
+  const calls: object[] = [];
+  const c = codex(() => reported, async (_id, change) => { calls.push(change); });
+  try {
+    const { snapshot } = await c.conversationPage({ limit: 10 });
+    expect(snapshot.nativeSettings?.approvals).toMatchObject({ value: 'on-request', editable: true });
+    expect(snapshot.nativeSettings?.sandbox?.options?.map(o => o.value)).toEqual(['readOnly', 'workspaceWrite', 'dangerFullAccess']);
+    await expect(c.changeNativeSettings({ commandId: 'set-7', sessionGeneration: snapshot.sessionGeneration, approvals: 'never', sandbox: 'readOnly' }))
+      .rejects.toMatchObject({ code: 'invalid_request' });
+    await c.changeNativeSettings({ commandId: 'set-8', sessionGeneration: snapshot.sessionGeneration, sandbox: 'readOnly' });
+    expect(calls).toEqual([{ sandbox: 'readOnly' }]);
+    reported = { ...reported, settings: { ...reported.settings, sandbox: 'readOnly' }, settingsAt: Date.now() + 1 };
+    await c.sync();
+    expect(c.conversationSnapshot().nativeSettingsChange).toMatchObject({ fields: { sandbox: 'readOnly' }, state: 'applied' });
+  } finally { c.close(); }
+});
+
+it('a named permissions profile stands in for the sandbox; its options are the allowed profiles', () => {
+  expect(codexSettingsFrom({ model: 'm', sandboxPolicy: { type: 'workspaceWrite' }, activePermissionProfile: { id: 'team-safe', extends: null }, cwd: '/work/app' }, 'effort'))
+    .toEqual({ model: 'm', sandbox: 'workspaceWrite', profile: 'team-safe', cwd: '/work/app' });
+  expect(codexSettingsFrom({ model: 'm', activePermissionProfile: null }, 'effort')).toEqual({ model: 'm' });
+});
+
+it('sandbox and profile switch as one change: the active one offers the other only when both are listed', async () => {
+  const SANDBOX = [{ value: 'readOnly' }, { value: 'workspaceWrite' }, { value: 'dangerFullAccess' }];
+  const PROFILES = [{ value: 'team-safe', label: 'Team safe' }];
+  let reported: Partial<NativeTranscript> = { settings: { model: 'gpt-5.5-codex', sandbox: 'workspaceWrite' }, settingsAt: 1,
+    settingsOptions: { sandbox: SANDBOX, profile: PROFILES } };
+  const calls: object[] = [];
+  const c = codex(() => reported, async (_id, change) => { calls.push(change); });
+  try {
+    const { snapshot } = await c.conversationPage({ limit: 10 });
+    expect(snapshot.nativeSettings?.sandbox).toMatchObject({ value: 'workspaceWrite', editable: true, switchTo: { field: 'profile', options: PROFILES } });
+    expect(snapshot.nativeSettings?.profile).toBeUndefined();
+    await c.changeNativeSettings({ commandId: 'switch-1', sessionGeneration: snapshot.sessionGeneration, profile: 'team-safe' });
+    expect(calls).toEqual([{ profile: 'team-safe' }]);
+    expect(c.conversationSnapshot().nativeSettingsChange).toMatchObject({ fields: { profile: 'team-safe' }, state: 'applying' });
+    reported = { ...reported, settings: { model: 'gpt-5.5-codex', profile: 'team-safe' }, settingsAt: Date.now() + 1 };
+    await c.sync();
+    const after = c.conversationSnapshot();
+    expect(after.nativeSettingsChange).toMatchObject({ fields: { profile: 'team-safe' }, state: 'applied' });
+    expect(after.nativeSettings?.profile).toMatchObject({ value: 'team-safe', switchTo: { field: 'sandbox', options: SANDBOX } });
+    expect(after.nativeSettings?.sandbox).toBeUndefined();
+  } finally { c.close(); }
+  // No allowed profile: the sandbox is offered alone, with no switch.
+  const solo = codex(() => ({ settings: { sandbox: 'readOnly' }, settingsAt: 1, settingsOptions: { sandbox: SANDBOX } }), async () => {});
+  try {
+    const { snapshot } = await solo.conversationPage({ limit: 10 });
+    expect(snapshot.nativeSettings?.sandbox).toMatchObject({ value: 'readOnly', editable: true });
+    expect(snapshot.nativeSettings?.sandbox?.switchTo).toBeUndefined();
+  } finally { solo.close(); }
+});
+
+it('Codex lists both sandbox modes and allowed profiles whichever is active, only when the active one can be shown', () => {
+  const holder = new CodexApprovalHolder(join(root, 'approvals-switch'));
+  const conv = new NativeCodexConversation(join(root, 'no-socket'), 'thread', 'cid', 'name', () => {}, holder.directory);
+  const options = (profiles: Array<{ id: string; description?: string }>) =>
+    (conv as unknown as { settings(m: [], p: typeof profiles): { settings?: object; settingsOptions?: Record<string, Array<{ value: string }>> } })
+      .settings([], profiles);
+  const allowed = [{ id: 'team-safe', description: 'Safe defaults' }];
+  holder.settings({ sandbox: 'workspaceWrite' });
+  let read = options(allowed);
+  expect(read.settings).toEqual({ sandbox: 'workspaceWrite' });
+  expect(read.settingsOptions?.sandbox?.map(o => o.value)).toEqual(['readOnly', 'workspaceWrite', 'dangerFullAccess']);
+  expect(read.settingsOptions?.profile).toEqual([{ value: 'team-safe', label: 'Safe defaults' }]);
+  expect(options([]).settingsOptions?.profile).toBeUndefined();
+  holder.settings({ sandbox: 'workspaceWrite', profile: 'team-safe' });
+  read = options(allowed);
+  expect(read.settings).toEqual({ profile: 'team-safe' });
+  expect(read.settingsOptions?.sandbox?.map(o => o.value)).toEqual(['readOnly', 'workspaceWrite', 'dangerFullAccess']);
+  expect(read.settingsOptions?.profile?.map(o => o.value)).toEqual(['team-safe']);
+  // An active profile Codex does not list as allowed: shown read-only, nothing offered.
+  holder.settings({ profile: 'org-locked' });
+  read = options(allowed);
+  expect(read.settings).toEqual({ profile: 'org-locked' });
+  expect(read.settingsOptions?.sandbox).toBeUndefined();
+  expect(read.settingsOptions?.profile).toBeUndefined();
+});

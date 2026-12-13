@@ -33,6 +33,16 @@ const ordinaryPrompts = new Set();
 let lastFailure = null;
 const correlations = {};
 const finished = [];
+// The session's own settings as Claude reports them, for the App to show (read-only here: changing them stays with
+// the terminal). The model is `$.session.model()`; the permission mode is the engine's; effort is only what the last
+// main-loop model request actually used (absent until one ran, or on a model without effort).
+let observedEffort = null;
+// The slash commands Claude lists for this session (`$.command.list()`), refreshed when the session starts and after
+// each main-loop turn. The App offers the ones it can run remotely; each run goes through `$.command.run`.
+let commandCatalog = null;
+// App-requested command runs, by Fleet's request id: run once, their result reported until Fleet stops asking.
+const commandRuns = new Map();
+const commandResults = [];
 // Tool approvals Claude puts to the person in this session. Claude's own (stock) prompt is always shown and stays the
 // person's; this plugin draws no prompt and holds no call for a human answer. Ours answers the same prompt remotely:
 // one decision for one request, whoever answers first.
@@ -168,6 +178,137 @@ function failed($, text) {
   lastFailure = reason;
 }
 
+async function sessionSettings($) {
+  const settings = {};
+  try { const model = await $.session.model(); if (typeof model === 'string' && model) settings.model = model.slice(0, 200); } catch { /* unknown */ }
+  try {
+    const mode = (await $.state.get({ plugin: 'engine', key: 'mode' }))?.value;
+    if (typeof mode === 'string' && mode) settings.mode = mode.slice(0, 64);
+  } catch { /* unknown */ }
+  if (observedEffort) settings.effort = observedEffort;
+  return settings;
+}
+async function refreshCommands($) {
+  try {
+    const listed = await $.command.list();
+    commandCatalog = (Array.isArray(listed) ? listed : []).slice(0, 300).map(c => ({
+      name: String(c.name).slice(0, 100), description: String(c.description ?? '').slice(0, 300), source: String(c.source ?? ''),
+      ...(typeof c.plugin === 'string' ? { plugin: c.plugin.slice(0, 100) } : {}) }));
+  } catch { commandCatalog = null; }
+}
+// One App-requested command: run once through Claude's own command path (queued by Claude until the session is idle),
+// then its result is reported. Output text is the command's transcript line; none (a panel, a prompt for the model)
+// is reported as such, never as the command having applied anything.
+function runCommand($, run) {
+  if (!run || typeof run.id !== 'string' || typeof run.command !== 'string' || commandRuns.has(run.id)) return;
+  commandRuns.set(run.id, 'running');
+  const done = result => {
+    commandRuns.set(run.id, 'done');
+    commandResults.push({ id: run.id, ...result });
+    if (commandResults.length > 20) commandResults.splice(0, commandResults.length - 20);
+    void refreshCommands($).finally(() => pulse($));
+  };
+  const args = typeof run.args === 'string' ? run.args.trim() : '';
+  // A command that also saves a default (/model, /effort) is read back from Claude's settings files afterwards.
+  // /effort saves a default only for a level (max is this session only; auto and status save nothing documented).
+  const saves = DEFAULT_KEYS[run.command] && args && (run.command !== 'effort' || /^(low|medium|high|xhigh)$/i.test(args))
+    ? run.command : undefined;
+  // /model: the session's model read right before and right after this run (both correlated with this command).
+  const readModel = async () => { try { const m = await $.session.model(); return typeof m === 'string' && m ? m.slice(0, 200) : undefined; } catch { return undefined; } };
+  void (async () => {
+    const before = saves ? await readSources($) : undefined;
+    const prior = run.command === 'model' ? await readModel() : undefined;
+    let result;
+    try {
+      const out = await $.command.run({ command: run.command, ...(args ? { args } : {}) });
+      result = { state: 'done', ...(typeof out?.text === 'string' && out.text ? { text: out.text.slice(0, 8000) } : {}) };
+    } catch (error) {
+      done({ state: 'failed', error: String(error?.message ?? error ?? 'failed').slice(0, 300) });
+      return;
+    }
+    // The session's model read right after this run completed: the readback correlated with this command, not whatever
+    // a later report says (the terminal may change it meanwhile). Effort has no session reader in this API (it is only
+    // seen per turn), so an /effort run carries no readback of its own and the App never confirms it from a turn.
+    if (run.command === 'model') {
+      if (prior) result.prior = prior;
+      const after = await readModel();
+      if (after) result.after = after;
+    }
+    if (saves) result.saved = await savedDefault($, saves, args, before, saves === 'effort' ? await readModel() : undefined);
+    done(result);
+  })();
+}
+
+// Where a command's saved default is kept: the settings files Claude writes (`$.settings.read({ source })`), read before
+// and after the run. `model` for /model. The effort key is not declared by the 2.1.341 types, so a top-level key naming
+// effort is read, and only its exact value counts (below).
+const DEFAULT_KEYS = { model: key => key === 'model', effort: key => /effort/i.test(key) };
+const WRITABLE_SOURCES = ['user', 'project', 'local'];
+async function readSources($) {
+  const out = {};
+  for (const source of WRITABLE_SOURCES) {
+    try { out[source] = await $.settings.read({ source }); } catch { out[source] = undefined; }
+  }
+  return out;
+}
+const sameValue = (a, b) => typeof a === 'string' && typeof b === 'string' && a.trim().toLowerCase() === b.trim().toLowerCase();
+/**
+ * The value a settings entry holds for this command, exactly: a string (`"model": "sonnet"`, `"effortLevel": "high"`),
+ * or, for effort kept per model, only the entry of the session's own model. Any other shape holds nothing provable.
+ * Never a substring: "xhigh" does not hold "high", and another model's entry does not hold this one's.
+ */
+function holds(command, value, wanted, model) {
+  if (sameValue(value, wanted)) return true;
+  if (command === 'effort' && model && value && typeof value === 'object' && !Array.isArray(value))
+    return Object.entries(value).some(([key, v]) => sameValue(key, model) && sameValue(v, wanted));
+  return false;
+}
+/**
+ * confirmed: a settings file holds exactly the requested value under the command's key (changed by the run, or already
+ * so); unchanged: every file was read and none holds it; unconfirmed: a file could not be read before or after.
+ */
+export async function savedDefault($, command, wanted, before, model) {
+  const match = DEFAULT_KEYS[command];
+  for (let attempt = 0; attempt < 2; attempt++) {
+    if (attempt) { try { await $.clock.sleep(1000); } catch { /* read again at once */ } }
+    const after = await readSources($);
+    let unreadable = false, changed, held;
+    for (const source of WRITABLE_SOURCES) {
+      const now = after[source], was = before?.[source];
+      if (!now || typeof now !== 'object' || !was || typeof was !== 'object') { unreadable = true; continue; }
+      for (const key of Object.keys(now).filter(match)) {
+        if (!holds(command, now[key], wanted, model)) continue;
+        const row = { source, key: key.slice(0, 64) };
+        if (JSON.stringify(now[key]) !== JSON.stringify(was[key])) changed ??= row; else held ??= row;
+      }
+    }
+    if (changed) return { state: 'confirmed', ...changed };
+    if (held) return { state: 'confirmed', already: true, ...held };
+    if (unreadable) return { state: 'unconfirmed' };
+  }
+  return { state: 'unchanged' };
+}
+
+// A chosen suggestion with a settings-file destination is read back from that file once its call settled: the rule,
+// folder or mode it named is (confirmed) or is not (unchanged) there; unreadable is unconfirmed. A session or run
+// destination is written to no file (`session`).
+const SOURCE_OF = { userSettings: 'user', projectSettings: 'project', localSettings: 'local' };
+const fullRule = r => (typeof r.ruleContent === 'string' && r.ruleContent ? `${r.toolName}(${r.ruleContent})` : r.toolName);
+async function savedSuggestion($, entry) {
+  const source = SOURCE_OF[entry?.destination];
+  if (!source) return { saved: 'session' };
+  let permissions;
+  try { permissions = (await $.settings.read({ source }))?.permissions ?? {}; } catch { return { saved: 'unconfirmed' }; }
+  const has = (list, value) => Array.isArray(list) && list.includes(value);
+  const rules = Array.isArray(entry.rules) ? entry.rules.map(fullRule) : [], dirs = Array.isArray(entry.directories) ? entry.directories : [];
+  const ok = entry.type === 'addRules' || entry.type === 'replaceRules' ? rules.every(r => has(permissions[entry.behavior], r))
+    : entry.type === 'removeRules' ? rules.every(r => !has(permissions[entry.behavior], r))
+      : entry.type === 'addDirectories' ? dirs.every(d => has(permissions.additionalDirectories, d))
+        : entry.type === 'removeDirectories' ? dirs.every(d => !has(permissions.additionalDirectories, d))
+          : entry.type === 'setMode' ? permissions.defaultMode === entry.mode : false;
+  return { saved: ok ? 'confirmed' : 'unchanged' };
+}
+
 async function pulse($) {
   if (polling) { again = true; return; }
   polling = true;
@@ -190,6 +331,8 @@ async function pulse($) {
           interruptSupport: true, turnId: turnActive ? mainTurn : null,
           finishSupport: true, ...(finishFailure ? { finishFailure } : {}), ...(client ? { client } : {}),
           reloadSupport: true, ...versions,
+          settings: await sessionSettings($), commandSupport: true,
+          ...(commandCatalog ? { commands: commandCatalog } : {}), commandResults,
           ...(reloadFailure ? { reloadFailure } : {}),
           ...(quietMessages.size > feedReplyMessages.length || ordinaryPrompts.size > ordinaryPromptIds.length
             ? { feedReplyMore: true } : {}), chatActivityAt }),
@@ -199,7 +342,8 @@ async function pulse($) {
       lastFailure = null;
       const reportedFailure = reloadFailure;
       const reportedFinishFailure = finishFailure;
-      const { command, feedReplyReportAccepted, reload: reloadNow, interrupt, finish } = JSON.parse(response.stdout);
+      const { command, feedReplyReportAccepted, reload: reloadNow, interrupt, finish, run } = JSON.parse(response.stdout);
+      runCommand($, run);
       if (reportedFinishFailure && finishFailure === reportedFinishFailure) finishFailure = null;
       if (finish && typeof finish.requestId === 'string' && !finishes.has(finish.requestId)) {
         finishes.add(finish.requestId);
@@ -306,6 +450,14 @@ function retire($, item, outcome, by, extra) {
   item.done = true;
   open.delete(item.id);
   for (const wake of [...item.wakers]) wake();
+  // The App's chosen suggestion ran: its outcome is reported with what its destination file now holds (the request
+  // stays shown as answered meanwhile; one bounded settings read).
+  if (outcome === 'approved' && item.chosen) {
+    void savedSuggestion($, item.chosen)
+      .catch(() => ({ saved: 'unconfirmed' }))
+      .then(saved => settleAsk($, item.id, outcome, by, { ...extra, ...saved, where: item.chosen.destination }));
+    return;
+  }
   settleAsk($, item.id, outcome, by, extra);
 }
 // Unbound prompts (several identical calls pending, auto mode) cannot be tied to the call that settles. When the last
@@ -378,6 +530,53 @@ const settled = (item, next) => new Promise(resolve => {
   next.signal?.addEventListener?.('abort', () => resolve(undefined), { once: true });
 });
 
+// Claude's own suggested permission changes for one request (`permission_suggestions`), one choice per received entry:
+// choosing it echoes exactly that frozen entry as `updatedPermissions`. The API exposes the entries, not Claude's
+// dialog buttons, labels or order, so the App derives each label from the entry's own type and destination. An entry
+// this cannot describe exactly is not offered (Claude's prompt still has it).
+const ALWAYS_DESTINATIONS = ['session', 'localSettings', 'projectSettings', 'userSettings', 'cliArg'];
+const RULE_BEHAVIORS = ['allow', 'deny', 'ask'];
+const ruleText = r => (r && typeof r.toolName === 'string' && r.toolName
+  ? (typeof r.ruleContent === 'string' && r.ruleContent ? `${r.toolName}(${r.ruleContent})` : r.toolName).slice(0, 300) : undefined);
+function suggestionView(u) {
+  if (!u || !ALWAYS_DESTINATIONS.includes(u.destination)) return undefined;
+  const list = (values, text) => {
+    if (!Array.isArray(values) || !values.length || values.length > 20) return undefined;
+    const out = values.map(text);
+    return out.every(Boolean) ? out : undefined;
+  };
+  if (u.type === 'addRules' || u.type === 'replaceRules' || u.type === 'removeRules') {
+    if (!RULE_BEHAVIORS.includes(u.behavior)) return undefined;
+    const items = list(u.rules, ruleText);
+    if (!items) return undefined;
+    // A change rides only on an allow (a deny takes no `updatedPermissions`), so an added ask or deny rule, which would
+    // read as blocking while it lets this call run, is left to Claude's prompt.
+    if (u.type === 'addRules') return u.behavior === 'allow' ? { type: 'addRules', items, destination: u.destination } : undefined;
+    return { type: 'update', change: u.type, behavior: u.behavior, items, destination: u.destination };
+  }
+  if (u.type === 'addDirectories' || u.type === 'removeDirectories') {
+    const items = list(u.directories, d => (typeof d === 'string' && d ? d.slice(0, 300) : undefined));
+    if (!items) return undefined;
+    return u.type === 'addDirectories' ? { type: 'addDirectories', items, destination: u.destination }
+      : { type: 'update', change: u.type, items, destination: u.destination };
+  }
+  // A switch to bypassing permissions is never offered from the App; Claude's prompt keeps it.
+  if (u.type === 'setMode' && typeof u.mode === 'string' && /^[A-Za-z]{1,40}$/.test(u.mode) && u.mode !== 'bypassPermissions')
+    return { type: 'setMode', items: [u.mode], destination: u.destination };
+  return undefined;
+}
+function suggestionChoices(suggestions) {
+  if (!Array.isArray(suggestions) || !suggestions.length) return undefined;
+  const views = [], frozen = [];
+  for (const u of suggestions.slice(0, 8)) {
+    const view = suggestionView(u);
+    if (!view) continue;
+    views.push(view);
+    frozen.push(JSON.parse(JSON.stringify(u)));
+  }
+  return views.length ? { views, frozen, hidden: suggestions.length > views.length } : undefined;
+}
+
 // One prompt Claude shows the person, mirrored to Ours while it stays open.
 async function mirror($, e, next) {
   const tool = String(e.tool_name);
@@ -388,7 +587,8 @@ async function mirror($, e, next) {
   const candidates = e.agent_id ? [] : [...pending.values()].filter(row => !row.bound && row.tool === tool && same(row.input, e.tool_input));
   const call = candidates.length === 1 ? candidates[0] : undefined;
   const answerable = !!call && call.ordinary;
-  const item = { id, tool, input: e.tool_input, call: call?.id, answered: undefined, by: undefined, done: false, winner: undefined, wakers: new Set() };
+  const always = answerable ? suggestionChoices(e.permission_suggestions) : undefined;
+  const item = { id, tool, input: e.tool_input, call: call?.id, answered: undefined, by: undefined, done: false, winner: undefined, wakers: new Set(), always: always?.frozen };
   if (call) call.bound = item;
   item.won = row => {
     if (item.winner || item.done || row?.toolUseId !== id || !['allow', 'deny', 'native'].includes(row.decision)) return;
@@ -396,7 +596,11 @@ async function mirror($, e, next) {
     for (const wake of [...item.wakers]) wake();
   };
   open.set(id, item);
-  asks[id] = { toolUseId: id, tool, title: askTitle(tool, e.tool_input), at: Date.now(), ...(answerable ? { answerable: true } : {}) };
+  // An answerable request offers the App: once, each of Claude's own suggested changes (exactly as received), deny with
+  // an optional note for Claude (a deny's message is what Claude reads), or deny and stop (Claude's interrupt). `more`: some suggestion could not be shown.
+  asks[id] = { toolUseId: id, tool, title: askTitle(tool, e.tool_input), at: Date.now(),
+    ...(answerable ? { answerable: true, feedback: true, stop: true, ...(always ? { suggestions: always.views } : {}),
+      ...(always?.hidden || (!always && Array.isArray(e.permission_suggestions) && e.permission_suggestions.length) ? { more: true } : {}) } : {}) };
   void pulse($);
   // Claude's "No" or an interruption: the invocation is aborted, and the request ends with it.
   const aborted = () => retire($, item, 'ended');
@@ -410,9 +614,13 @@ async function mirror($, e, next) {
       if (asks[id]) { asks[id].decided = item.by; delete asks[id].answerable; delete asks[id].reconnecting; }
       void pulse($);
       // An unbound request is settled with its group (see settleUnbound), never as this decision's outcome.
+      // A chosen suggestion applies exactly that one frozen entry of this request; anything else is this call only.
+      const chosen = Number.isInteger(outcome.suggestion) && item.always ? item.always[outcome.suggestion] : undefined;
+      if (chosen && outcome.decision === 'allow') item.chosen = chosen;
       return outcome.decision === 'allow'
-        ? { decision: { behavior: 'allow' } }
-        : { decision: { behavior: 'deny', message: item.by === 'app' ? 'Denied in Ours App' : 'Denied' } };
+        ? { decision: { behavior: 'allow', ...(chosen ? { updatedPermissions: [chosen] } : {}) } }
+        : { decision: { behavior: 'deny', ...(outcome.stop === true ? { interrupt: true } : {}), message: typeof outcome.message === 'string' && outcome.message.trim()
+          ? outcome.message.trim().slice(0, 1000) : item.by === 'app' ? 'Denied in Ours App' : 'Denied' } };
     }
     if (outcome?.decision === 'native' && !item.done && asks[id]) {
       // This session left Ours: only Claude's prompt answers it now.
@@ -511,8 +719,14 @@ export function register(on) {
       release(id);
     }
   });
+  // The effort the main loop's model request actually uses (observed, never set here).
+  on('turn.step', ($, e, next) => {
+    if (e.agentId === undefined) observedEffort = e.effort === undefined ? null : String(e.effort).slice(0, 32);
+    return next(e);
+  });
   on('session.start', async ($, e, next) => {
     const started = await next(e);
+    void refreshCommands($);
     // The Claude desktop app drives a long-lived stream-json session that reports isInteractive false, yet accepts
     // queued turns like the terminal REPL, and so does the runtime Fleet hosts for an App resume. Other
     // non-interactive runs (-p, SDK) get no watcher. The watcher exits
@@ -563,6 +777,7 @@ export function register(on) {
     if (e.agentId === undefined) {
       turnActive = false;
       mainTurn = null;
+      void refreshCommands($);
       // No mirrored prompt outlives its turn: one still open now is retired as ended rather than left answerable.
       for (const item of [...open.values()]) retire($, item, 'ended', undefined, item.answered ? { unattributed: true } : {});
       if (active && activeTurn === e.turnId) {

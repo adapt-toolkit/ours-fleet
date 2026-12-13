@@ -109,7 +109,7 @@ const requestInput = (event: PermissionEvent) => {
   const payload = event.payload as PermissionRequestedPayload;
   return { sessionGeneration: event.sessionGeneration, permissionId: event.permissionId,
     ...(event.toolCallId ? { toolCallId: event.toolCallId } : {}), ...(payload.title ? { title: payload.title } : {}),
-    options: payload.options ?? [], requestedAt: event.at };
+    options: payload.options ?? [], ...(payload.more === true ? { more: true as const } : {}), requestedAt: event.at };
 };
 const resolutionInput = (event: PermissionEvent) => {
   const payload = event.payload as PermissionResolvedPayload;

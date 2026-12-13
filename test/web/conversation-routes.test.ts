@@ -61,6 +61,15 @@ const conversationControl = (onSubmit?: (request: any) => void) => {
       if (request.sessionGeneration !== 'gen') throw new FleetError('stale_state', 'Agent session changed.');
       return { state: 'waiting', loaded: '2.7.0', installed: '2.8.0', commandId: request.commandId };
     },
+    async changeNativeSettings(request: { commandId: string; sessionGeneration: string; model?: string; effort?: string }) {
+      if (request.sessionGeneration !== 'gen') throw new FleetError('stale_state', 'Agent session changed.');
+      return { commandId: request.commandId, fields: { ...(request.model ? { model: request.model } : {}), ...(request.effort ? { effort: request.effort } : {}) }, state: 'applying' };
+    },
+    async runNativeCommand(request: { commandId: string; sessionGeneration: string; command: string; args?: string }) {
+      if (request.sessionGeneration !== 'gen') throw new FleetError('stale_state', 'Agent session changed.');
+      if (request.command !== 'compact') throw new FleetError('capability_unavailable', `/${request.command} works only in the terminal.`);
+      return { runId: request.commandId, command: request.command, ...(request.args ? { args: request.args } : {}), state: 'waiting', at: 1 };
+    },
     async respondPermissionV2(request: {
       commandId: string; permissionId: string; optionId: string; sessionGeneration: string;
     }) {
@@ -400,6 +409,39 @@ describe('conversation web routes', () => {
       headers: headers(cookie, csrf), payload: { sessionGeneration: 'gen' },
     });
     expect(incomplete.statusCode).toBe(400);
+    await server.close();
+  });
+
+  it('runs a native session command only as the authenticated, generation-bound command route', async () => {
+    const { server, cookie, csrf } = await authenticated();
+    const url = '/api/v1/roles/Alpha/native-commands';
+    const withoutCsrf = await server.app.inject({ method: 'POST', url, headers: headers(cookie), payload: { commandId: 'run-0001', sessionGeneration: 'gen', command: 'compact' } });
+    expect(withoutCsrf.statusCode).toBe(403);
+    const accepted = await server.app.inject({ method: 'POST', url, headers: headers(cookie, csrf),
+      payload: { commandId: 'run-0001', sessionGeneration: 'gen', command: '/compact', args: 'keep tests' } });
+    expect(accepted.statusCode).toBe(202);
+    expect(accepted.json()).toEqual({ runId: 'run-0001', command: 'compact', args: 'keep tests', state: 'waiting', at: 1 });
+    const terminal = await server.app.inject({ method: 'POST', url, headers: headers(cookie, csrf), payload: { commandId: 'run-0002', sessionGeneration: 'gen', command: 'model' } });
+    expect(terminal.json().error).toMatchObject({ code: 'capability_unavailable', message: '/model works only in the terminal.' });
+    const stale = await server.app.inject({ method: 'POST', url, headers: headers(cookie, csrf), payload: { commandId: 'run-0003', sessionGeneration: 'old', command: 'compact' } });
+    expect(stale.json().error.code).toBe('stale_state');
+    const invalid = await server.app.inject({ method: 'POST', url, headers: headers(cookie, csrf), payload: { commandId: 'run-0004', sessionGeneration: 'gen', command: 'compact', args: 7 } });
+    expect(invalid.statusCode).toBe(400);
+    await server.close();
+  });
+
+  it('changes a native session\'s settings only as the authenticated, generation-bound settings route', async () => {
+    const { server, cookie, csrf } = await authenticated();
+    const url = '/api/v1/roles/Alpha/native-settings';
+    const withoutCsrf = await server.app.inject({ method: 'POST', url, headers: headers(cookie), payload: { commandId: 'set-1', sessionGeneration: 'gen', effort: 'high' } });
+    expect(withoutCsrf.statusCode).toBe(403);
+    const accepted = await server.app.inject({ method: 'POST', url, headers: headers(cookie, csrf), payload: { commandId: 'set-1', sessionGeneration: 'gen', effort: 'high' } });
+    expect(accepted.statusCode).toBe(202);
+    expect(accepted.json()).toEqual({ commandId: 'set-1', fields: { effort: 'high' }, state: 'applying' });
+    const empty = await server.app.inject({ method: 'POST', url, headers: headers(cookie, csrf), payload: { commandId: 'set-2', sessionGeneration: 'gen' } });
+    expect(empty.statusCode).toBe(400);
+    const stale = await server.app.inject({ method: 'POST', url, headers: headers(cookie, csrf), payload: { commandId: 'set-3', sessionGeneration: 'old', model: 'm' } });
+    expect(stale.json().error.code).toBe('stale_state');
     await server.close();
   });
 

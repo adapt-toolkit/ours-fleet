@@ -39,7 +39,20 @@ type RequestId = string | number;
  */
 export type CodexApprovalAsk = { toolUseId: string; tool: string; title: string; at: number; answerable?: true;
   sent?: 'allow' | 'deny'; reconnecting?: true; requestId: RequestId; method: ApprovalMethod; native: string;
-  turnId: string | null; itemId: string | null; permissions?: Record<string, unknown> };
+  turnId: string | null; itemId: string | null; permissions?: Record<string, unknown>;
+  /** Command approvals: the decisions Codex offers, in its order, each exactly as offered (answered verbatim). */
+  offered?: unknown[];
+  /** How `offered` was obtained: Codex's own list (`availableDecisions`, possibly empty) or the pinned legacy fallback. */
+  offeredFrom?: 'codex' | 'fallback';
+  /** What the App shows for each offered decision; an entry this cannot describe exactly makes the request terminal-only. */
+  choices?: CodexChoice[] };
+/**
+ * One decision Codex offers for a command (or the fixed responses a file change or permission grant takes). `detail`:
+ * the exact prefix tokens or network host the offered amendment carries.
+ */
+export type CodexChoice = { kind: 'accept' | 'acceptForSession' | 'acceptWithExecpolicyAmendment' | 'applyNetworkPolicyAmendment' | 'decline' | 'cancel'
+  | 'grantTurn' | 'grantSession'; detail?: string; allow?: false };
+const MAX_OFFERED = 12;
 /**
  * unconfirmed: the App's decision was sent, but the connection ended before Codex settled the request.
  * unattributed: Codex settled it after the App's decision was sent; whose answer it applied is unknown.
@@ -62,6 +75,35 @@ function readJson<T>(path: string): T | undefined {
  * What the conversation shows: the held asks and how earlier ones left. `answers` while the worker's heartbeat is
  * fresh; `stale` when the worker is still registered but stopped beating, so its asks are unknown now (not gone).
  */
+/**
+ * The thread's settings exactly as Codex reported them to this worker's connection: the `thread/resume` response when it
+ * rejoined, then every `thread/settings/updated` notification (the only readback of a settings change; the update RPC's
+ * empty reply only acknowledges it). `at` is when this worker recorded them.
+ */
+/** `profile`: the active named permissions profile (`activePermissionProfile.id`), which stands in for the sandbox. */
+export type CodexThreadSettings = { model?: string; effort?: string; approvalPolicy?: string; sandbox?: string; profile?: string; cwd?: string; at: number };
+const settingText = (value: unknown, max = 200): string | undefined => {
+  // A policy is a name, or one tagged variant (its tag is the name).
+  const name = typeof value === 'string' ? value
+    : value && typeof value === 'object' ? (typeof (value as { type?: unknown }).type === 'string' ? (value as { type: string }).type : Object.keys(value)[0]) : undefined;
+  return name && name.length <= max ? name : undefined;
+};
+/** The resume response names the sandbox `sandbox`; thread settings name it `sandboxPolicy`. */
+export function codexSettingsFrom(value: Record<string, unknown> | undefined, effortKey: 'effort' | 'reasoningEffort', sandboxKey: 'sandbox' | 'sandboxPolicy' = effortKey === 'effort' ? 'sandboxPolicy' : 'sandbox'): Omit<CodexThreadSettings, 'at'> {
+  if (!value || typeof value !== 'object') return {};
+  const model = typeof value.model === 'string' && value.model && value.model.length <= 200 ? value.model : undefined;
+  const effort = settingText(value[effortKey], 32), approvalPolicy = settingText(value.approvalPolicy, 64), sandbox = settingText(value[sandboxKey], 64);
+  const active = value.activePermissionProfile as { id?: unknown } | null | undefined;
+  const profile = active && typeof active.id === 'string' && active.id && active.id.length <= 200 ? active.id : undefined;
+  // The thread's working folder: the permission profiles it may use are listed for it.
+  const cwd = typeof value.cwd === 'string' && value.cwd && value.cwd.length <= 4096 ? value.cwd : undefined;
+  return { ...(model ? { model } : {}), ...(effort ? { effort } : {}), ...(approvalPolicy ? { approvalPolicy } : {}), ...(sandbox ? { sandbox } : {}), ...(profile ? { profile } : {}), ...(cwd ? { cwd } : {}) };
+}
+export function readCodexSettings(directory: string): CodexThreadSettings | undefined {
+  const row = readJson<CodexThreadSettings>(join(directory, 'settings.json'));
+  return row && Number.isFinite(row.at) ? row : undefined;
+}
+
 export function readCodexApprovals(directory: string): { asks: CodexApprovalAsk[]; outcomes: CodexApprovalOutcome[]; answers: boolean; stale: boolean } {
   const beat = readJson<{ at?: number; pid?: number }>(join(directory, 'alive.json'));
   const answers = !!beat && Date.now() - (Number(beat.at) || 0) <= FRESH_MS;
@@ -83,13 +125,22 @@ function running(pid: number): boolean {
  * The App's one decision for a held request. `unreachable` (the worker stopped beating) and `reconnecting` (its
  * connection to Codex is being re-established) are retryable: the request is still waiting in Codex.
  */
-export function decideCodexApproval(directory: string, toolUseId: string, decision: 'allow' | 'deny'): 'decided' | 'not_held' | 'answered' | 'unreachable' | 'reconnecting' {
+export function decideCodexApproval(directory: string, toolUseId: string, decision: 'allow' | 'deny', choice: { offered?: number; scope?: 'session' } = {}): 'decided' | 'not_held' | 'answered' | 'unreachable' | 'reconnecting' | 'not_offered' {
   const { asks, answers } = readCodexApprovals(directory);
   const ask = asks.find(row => row.toolUseId === toolUseId);
   if (!answers) return ask ? 'unreachable' : 'not_held';
   if (!ask?.answerable) return 'not_held';
   if (ask.reconnecting) return 'reconnecting';
-  return claimClaudeDecision(directory, { toolUseId, decision, by: 'app' }) ? 'decided' : 'answered';
+  // Only a choice this exact request offers, answered as offered: never a richer or reconstructed one.
+  if (choice.offered !== undefined) {
+    const offered = ask.choices?.[choice.offered];
+    if (!offered || offered.kind === 'grantTurn' || offered.kind === 'grantSession') return 'not_offered';
+    const allows = offered.kind !== 'decline' && offered.kind !== 'cancel' && offered.allow !== false;
+    if (allows !== (decision === 'allow')) return 'not_offered';
+  }
+  if (choice.scope !== undefined && (ask.method !== 'item/permissions/requestApproval' || decision !== 'allow')) return 'not_offered';
+  return claimClaudeDecision(directory, { toolUseId, decision, by: 'app', ...(choice.offered !== undefined ? { offered: choice.offered } : {}),
+    ...(choice.scope ? { scope: choice.scope } : {}) }) ? 'decided' : 'answered';
 }
 
 /**
@@ -110,6 +161,10 @@ export class CodexApprovalHolder {
     this.beat.unref?.();
   }
   private heartbeat() { atomicPrivateWrite(join(this.directory, 'alive.json'), { at: Date.now(), pid: process.pid }); }
+  /** Record the thread's settings as Codex just reported them (nothing reported: nothing recorded). */
+  settings(reported: Omit<CodexThreadSettings, 'at'>) {
+    if (Object.keys(reported).length) atomicPrivateWrite(join(this.directory, 'settings.json'), { ...reported, at: Date.now() } satisfies CodexThreadSettings);
+  }
   put(ask: CodexApprovalAsk) { this.held.set(ask.toolUseId, ask); atomicPrivateWrite(askPath(this.directory, ask.toolUseId), ask); }
   settle(toolUseId: string, outcome: CodexApprovalOutcome) {
     this.held.delete(toolUseId);
@@ -150,6 +205,14 @@ export class CodexApprovalHolder {
   }
 }
 
+function offeredFields(method: ApprovalMethod, params: Record<string, unknown>): Pick<CodexApprovalAsk, 'offered' | 'offeredFrom' | 'choices'> {
+  if (method !== 'item/commandExecution/requestApproval') { const choices = codexChoices(method); return choices ? { choices } : {}; }
+  const { offered, from } = codexOffered(params);
+  const choices = codexChoices(method, offered);
+  // A list with a decision this cannot describe exactly is answered in the terminal only (choices absent).
+  return { offered: JSON.parse(JSON.stringify(offered)) as unknown[], offeredFrom: from, ...(choices ? { choices } : {}) };
+}
+
 /** Codex's thread status says an approval is pending (`active` with the `waitingOnApproval` flag). */
 function waitingOnApproval(status: unknown): boolean {
   const value = status as { type?: unknown; activeFlags?: unknown } | null;
@@ -167,8 +230,64 @@ function title(method: ApprovalMethod, params: Record<string, unknown>): string 
   return value.length > 300 ? value.slice(0, 299) + '…' : value;
 }
 
-/** Codex's response for a decision, in the shape each approval method takes. */
-export function codexApprovalResponse(ask: Pick<CodexApprovalAsk, 'method' | 'permissions'>, decision: 'allow' | 'deny'): Record<string, unknown> {
+const SIMPLE_DECISIONS = ['accept', 'acceptForSession', 'decline', 'cancel'] as const;
+/** One offered command decision as the App describes it, or undefined when it is not a decision this knows exactly. */
+export function codexChoice(value: unknown): CodexChoice | undefined {
+  if (typeof value === 'string') return (SIMPLE_DECISIONS as readonly string[]).includes(value) ? { kind: value as CodexChoice['kind'] } : undefined;
+  if (!value || typeof value !== 'object' || Object.keys(value).length !== 1) return undefined;
+  const exec = (value as { acceptWithExecpolicyAmendment?: { execpolicy_amendment?: unknown } }).acceptWithExecpolicyAmendment;
+  if (exec) {
+    const prefix = exec.execpolicy_amendment;
+    return Array.isArray(prefix) && prefix.length && prefix.every(t => typeof t === 'string')
+      ? { kind: 'acceptWithExecpolicyAmendment', detail: prefix.join(' ').slice(0, 300) } : undefined;
+  }
+  const network = (value as { applyNetworkPolicyAmendment?: { network_policy_amendment?: { host?: unknown; action?: unknown } } }).applyNetworkPolicyAmendment;
+  if (network) {
+    const amendment = network.network_policy_amendment;
+    if (!amendment || typeof amendment.host !== 'string' || !amendment.host) return undefined;
+    // A deny amendment blocks the host; it is not an approval.
+    return { kind: 'applyNetworkPolicyAmendment', detail: amendment.host.slice(0, 300), ...(amendment.action === 'deny' ? { allow: false as const } : {}) };
+  }
+  return undefined;
+}
+/**
+ * The decisions a command request offers: Codex's own ordered `availableDecisions` when present (an empty list offers
+ * the App nothing), otherwise the pinned App Server's documented fallback (never the whole enum): with network context,
+ * accept, acceptForSession, the first proposed allow-network amendment, cancel; with additional permissions, accept,
+ * cancel; otherwise accept, the proposed prefix amendment, cancel.
+ */
+export function codexOffered(params: Record<string, unknown>): { offered: unknown[]; from: 'codex' | 'fallback' } {
+  if (Array.isArray(params.availableDecisions)) return { offered: params.availableDecisions.slice(0, MAX_OFFERED + 1), from: 'codex' };
+  const present = (value: unknown) => value !== undefined && value !== null;
+  if (present(params.networkApprovalContext)) {
+    const amendments = Array.isArray(params.proposedNetworkPolicyAmendments) ? params.proposedNetworkPolicyAmendments : [];
+    const allow = amendments.find(a => a && typeof a === 'object' && (a as { action?: unknown }).action === 'allow');
+    return { offered: ['accept', 'acceptForSession', ...(allow ? [{ applyNetworkPolicyAmendment: { network_policy_amendment: allow } }] : []), 'cancel'], from: 'fallback' };
+  }
+  if (present(params.additionalPermissions)) return { offered: ['accept', 'cancel'], from: 'fallback' };
+  const prefix = Array.isArray(params.proposedExecpolicyAmendment) && params.proposedExecpolicyAmendment.length ? params.proposedExecpolicyAmendment : undefined;
+  return { offered: ['accept', ...(prefix ? [{ acceptWithExecpolicyAmendment: { execpolicy_amendment: prefix } }] : []), 'cancel'], from: 'fallback' };
+}
+/** The App's choices for one request: offered command decisions, a file change's fixed set, or a grant's turn/session. */
+export function codexChoices(method: ApprovalMethod, offered?: unknown[]): CodexChoice[] | undefined {
+  // The native file menu (identical in the pinned versions): proceed, don't ask again for these files, or No (cancel).
+  if (method === 'item/fileChange/requestApproval') return [{ kind: 'accept' }, { kind: 'acceptForSession' }, { kind: 'cancel' }];
+  if (method === 'item/permissions/requestApproval') return [{ kind: 'grantTurn' }, { kind: 'grantSession' }, { kind: 'decline' }];
+  if (!offered || offered.length > MAX_OFFERED) return undefined;
+  const choices = offered.map(codexChoice);
+  return choices.every(Boolean) ? choices as CodexChoice[] : undefined;
+}
+
+/**
+ * Codex's response for a decision, in the shape each approval method takes. `offered`: the index of the offered
+ * command decision, sent exactly as Codex offered it; `scope: 'session'`: a grant for the session instead of the turn.
+ */
+export function codexApprovalResponse(ask: Pick<CodexApprovalAsk, 'method' | 'permissions' | 'offered'>, decision: 'allow' | 'deny',
+  choice: { offered?: number; scope?: 'session' } = {}): Record<string, unknown> {
+  if (ask.method === 'item/commandExecution/requestApproval' && choice.offered !== undefined && ask.offered && choice.offered < ask.offered.length)
+    return { decision: ask.offered[choice.offered] };
+  if (ask.method === 'item/fileChange/requestApproval' && choice.offered !== undefined)
+    return { decision: (['accept', 'acceptForSession', 'cancel'] as const)[choice.offered] ?? (decision === 'allow' ? 'accept' : 'decline') };
   if (ask.method !== 'item/permissions/requestApproval') return { decision: decision === 'allow' ? 'accept' : 'decline' };
   const requested = ask.permissions ?? {};
   const permissions: Record<string, unknown> = {};
@@ -176,7 +295,7 @@ export function codexApprovalResponse(ask: Pick<CodexApprovalAsk, 'method' | 'pe
     if (requested.network && typeof requested.network === 'object') permissions.network = requested.network;
     if (requested.fileSystem && typeof requested.fileSystem === 'object') permissions.fileSystem = requested.fileSystem;
   }
-  return { permissions, scope: 'turn' };
+  return { permissions, scope: decision === 'allow' && choice.scope === 'session' ? 'session' : 'turn' };
 }
 
 /**
@@ -239,6 +358,10 @@ export async function observeCodexApprovals(socketPath: string, threadId: string
         if (!waitingOnApproval(params.status)) holder.ended(() => true);
         return;
       }
+      if (message.method === 'thread/settings/updated' && params.threadId === threadId) {
+        holder.settings(codexSettingsFrom(params.threadSettings as Record<string, unknown> | undefined, 'effort'));
+        return;
+      }
       if (message.method === 'serverRequest/resolved' && params.threadId === threadId) {
         // Codex settled the request. The notification names neither who answered nor how, so it proves nothing about
         // a decision the App sent: the terminal may have answered first. No verdict is claimed either way.
@@ -265,12 +388,14 @@ export async function observeCodexApprovals(socketPath: string, threadId: string
         turnId: typeof params.turnId === 'string' ? params.turnId : null, itemId: typeof params.itemId === 'string' ? params.itemId : null,
         tool: method === 'item/commandExecution/requestApproval' ? 'Shell' : method === 'item/fileChange/requestApproval' ? 'Apply patch' : 'Permissions',
         ...(method === 'item/permissions/requestApproval' && params.permissions && typeof params.permissions === 'object'
-          ? { permissions: params.permissions as Record<string, unknown> } : {}) });
+          ? { permissions: params.permissions as Record<string, unknown> } : {}),
+        ...offeredFields(method, params) });
     });
     await call('initialize', { clientInfo: { name: 'ours_fleet_approvals', version: '0.1.0' }, capabilities: { experimentalApi: true } });
     socket.send(JSON.stringify({ method: 'initialized', params: {} }));
     // Rejoin the running thread to hear its requests; nothing about the thread is overridden.
-    const resumed = await call('thread/resume', { threadId, excludeTurns: true }) as { thread?: { status?: unknown } } | undefined;
+    const resumed = await call('thread/resume', { threadId, excludeTurns: true }) as { thread?: { status?: unknown } } & Record<string, unknown> | undefined;
+    holder.settings(codexSettingsFrom(resumed, 'reasoningEffort'));
     // A rejoined thread that is not waiting on any approval has no pending request: held ones from a lost connection
     // ended meanwhile. Otherwise they stay held until Codex delivers them again or shows that they ended.
     if (resumed?.thread?.status !== undefined && !waitingOnApproval(resumed.thread.status)) holder.ended(() => true);
@@ -282,7 +407,8 @@ export async function observeCodexApprovals(socketPath: string, threadId: string
           const decided = readClaudeDecision(holder.directory, ask.toolUseId);
           if (!decided || (decided.decision !== 'allow' && decided.decision !== 'deny')) continue;
           if (socket.readyState !== WebSocket.OPEN) return;
-          socket.send(JSON.stringify({ id: ask.requestId, result: codexApprovalResponse(ask, decided.decision) }));
+          socket.send(JSON.stringify({ id: ask.requestId, result: codexApprovalResponse(ask, decided.decision,
+            { ...(decided.offered !== undefined ? { offered: decided.offered } : {}), ...(decided.scope ? { scope: decided.scope } : {}) }) }));
           // Written to Codex, not yet applied: shown as sent until Codex settles (or the connection ends) the request.
           const next: CodexApprovalAsk = { ...ask, sent: decided.decision };
           delete next.answerable;
