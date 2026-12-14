@@ -12,6 +12,7 @@ let root: string, socket: string;
 let server: ReturnType<typeof createServer>, websocket: WebSocketServer;
 let loseAck: boolean, dispatched: boolean, additions: number;
 let supportsQueue: boolean;
+let steered: any[], flags:string[], rejectSteer:boolean;
 let turn: { id: string; status: string }; let interrupts: Array<{ threadId: string; turnId: string }>; let endOnInterrupt: boolean;
 let queue: Array<{ id: string; clientUserMessageId: string }>;
 let items: Array<{ item: { type: string; clientId?: string;id?:string;content?:unknown[];text?:string }; turnId: string }>;
@@ -20,7 +21,7 @@ beforeEach(async () => {
   vi.stubEnv('OURS_FLEET_HOME', root);
   socket = root + '/app.sock';
   loseAck = false; dispatched = false; additions = 0; queue = []; items = [];
-  supportsQueue = true;
+  supportsQueue = true; steered=[]; flags=[]; rejectSteer=false;
   turn = { id: 'turn-1', status: 'inProgress' }; interrupts = []; endOnInterrupt = false;
   server = createServer();
   websocket = new WebSocketServer({ server });
@@ -32,7 +33,14 @@ beforeEach(async () => {
       case 'initialize': expect(params.capabilities.experimentalApi).toBe(true); break;
       case 'thread/loaded/list': result = { data: ['eligible', 'unrelated'], nextCursor: null }; break;
       case 'thread/read': result = { thread: { id: params.threadId, source: 'vscode',
-        name:'Research',cwd:'/work/ours',status: { type: 'active' }, turns: [{ id: turn.id, status: turn.status, items:items.map(entry=>entry.item) }] } }; break;
+        name:'Research',cwd:'/work/ours',status: { type: turn.status==='inProgress'?'active':'idle',activeFlags:flags }, turns: [{ id: turn.id, status: turn.status, items:items.map(entry=>entry.item) }] } }; break;
+      case 'mcpServer/tool/call':result={content:[{type:'text',text:'Bound to "name" (cid, type test)'}]};break;
+      case 'thread/turns/list':result={data:[turn]};break;
+      case 'turn/steer':
+        steered.push(params);
+        if(rejectSteer){ws.close();return;}
+        if(endOnInterrupt){ws.send(JSON.stringify({id,error:{message:'no active turn to steer'}}));return;}
+        result={turnId:turn.id};break;
       case 'turn/interrupt':
         if (endOnInterrupt) { turn = { ...turn, status: 'completed' }; ws.send(JSON.stringify({ id, error: { message: 'no active turn' } })); return; }
         interrupts.push(params); break;
@@ -73,7 +81,7 @@ it('discovers only roots whose actual runtime has the Ours integration', async (
   const metadata=vi.fn();
   expect(await listLoadedCodexThreads(socket,metadata)).toEqual(['eligible']);
   expect(metadata).toHaveBeenCalledTimes(1);
-  expect(metadata).toHaveBeenCalledWith('eligible',{title:'Research',cwd:'/work/ours'});
+  expect(metadata).toHaveBeenCalledWith('eligible',{title:'Research',cwd:'/work/ours',activity:'running'});
 });
 it('reports missing queue capability before discovering a participant', async () => {
   supportsQueue = false;
@@ -127,4 +135,34 @@ it('a turn that ended between the read and the interrupt is reported as nothing 
   const native = new NativeCodexConversation(socket, 'eligible', 'cid', 'name', () => {});
   expect(await native.interrupt('cmd-3')).toEqual({ requested: false });
   expect(interrupts).toEqual([]);
+});
+
+it('injects App text into exactly the active turn and never resends an uncertain steer',async()=>{
+ const native=new NativeCodexConversation(socket,'eligible','cid','name',()=>{});
+ await native.submit('adjust course','human-1');
+ expect(steered).toEqual([{threadId:'eligible',expectedTurnId:'turn-1',clientUserMessageId:'human-1',input:[{type:'text',text:'adjust course',text_elements:[]}]}]);
+ rejectSteer=true;
+ await expect(native.submit('another','human-2')).rejects.toThrow(/disconnected/);
+ expect(additions).toBe(0);
+});
+it('keeps waiting and idle input in the ordinary queue and reports the actual activity',async()=>{
+ const native=new NativeCodexConversation(socket,'eligible','cid','name',()=>{});
+ const metadata=vi.fn();
+ flags=['waitingOnApproval'];
+ await listLoadedCodexThreads(socket,metadata);
+ expect(metadata.mock.calls[0]![1].activity).toBe('waiting');
+ await native.submit('after approval','human-1');
+ turn.status='completed';flags=[];
+ await listLoadedCodexThreads(socket,metadata);
+ expect(metadata.mock.calls[1]![1].activity).toBe('idle');
+ await native.submit('start','human-2');
+ expect(steered).toEqual([]);
+ expect(queue.map(q=>q.clientUserMessageId)).toEqual(['human-1','human-2']);
+});
+
+it('falls back to queue admission only after an explicit end of turn rejection',async()=>{
+ endOnInterrupt=true;
+ await new NativeCodexConversation(socket,'eligible','cid','name',()=>{}).submit('follow up','human');
+ expect(steered).toHaveLength(1);
+ expect(queue.map(q=>q.clientUserMessageId)).toEqual(['human']);
 });

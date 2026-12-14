@@ -189,7 +189,7 @@ A joined terminal session also gets Fleet's own tools from a second MCP server,
   plugin only inside a fresh live check, directly after it and before any cleanup.
   A rebound session keeps the input queued and unclaimed. For Codex, the answer
   is queued inside the live check. The App Server runtime's own identity is
-  verified once more right before `thread/queue/add`; one socket round trip
+  verified once more before the native input RPC; one socket round trip
   separates that check from the queue call. After hand-off to the native runtime, an identity change made
   outside Fleet cannot be undone by Fleet. Delivery needs the conversation to be connected: Claude
   through the `ours-fleet-native` plugin, Codex through `serve-codex`. Otherwise
@@ -397,7 +397,9 @@ terminal. One question is still open: does this Codex build send approval
 requests to every subscribed connection, and close the terminal's prompt when
 another client answers?
 
-Codex uses its native input queue. Some default-daemon builds advertise history
+An App message joins the running Codex turn using its exact turn ID. Idle threads and threads awaiting permission or user input use the native queue. An explicit no-active-turn rejection permits queueing once. An uncertain reply never triggers a second submission. Mail wakes keep their independent queued delivery. The participant watcher reports running, waiting and idle activity for the session list. A stale report expires after 15 seconds.
+
+Some default-daemon builds advertise history
 methods in their generated schema but reject them at runtime. Fleet then reads
 the owned rollout file named by `thread/read`, verifies its embedded thread ID,
 and projects visible completed message items and explicit turn outcomes. It does

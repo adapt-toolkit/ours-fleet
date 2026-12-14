@@ -302,7 +302,7 @@ export class NativeParticipation {
     }
   }
 
-  list(): Array<{ harness: NativeHarness; cid: string; name: string; nativeId: string; lastSeen: number; generation?: string; title?:string; cwd?:string }> {
+  list(): Array<{ harness: NativeHarness; cid: string; name: string; nativeId: string; lastSeen: number; generation?: string; title?:string; cwd?:string; activity?:NativeActivity }> {
     const grant = this.authorization();
     if (!grant) return [];
     const managed = this.managedSessions();
@@ -314,8 +314,10 @@ export class NativeParticipation {
         // A Claude session is live while its hook watcher polls or its plugin watcher keeps the bridge heartbeat.
         const seen = Math.max(row.lastSeen ?? 0, row.harness === 'claude' ? this.bridgeHeartbeat(row, grant.grant) : 0);
         if (!seen || Date.now() - seen >= 90_000) return [];
+        const metadata=read<{title?:string;cwd?:string;activity?:NativeActivity;observedAt?:number}>(this.sessionPath(row.harness,row.nativeId)+'.metadata');
+        const activity=metadata?.observedAt && Date.now()-metadata.observedAt<15000 ? metadata.activity : undefined;
         return [{ harness: row.harness, cid: row.cid, name: row.name, nativeId: row.nativeId, lastSeen: seen, generation: row.generation,
-          ...read<{title?:string;cwd?:string}>(this.sessionPath(row.harness,row.nativeId)+'.metadata') }];
+          ...(metadata?.title!==undefined?{title:metadata.title}:{}),...(metadata?.cwd!==undefined?{cwd:metadata.cwd}:{}),...(activity?{activity}:{}) }];
       });
   }
 
@@ -534,15 +536,19 @@ export class NativeParticipation {
     } catch { return false; }
   }
 
-  setMetadata(harness:NativeHarness,session:string,metadata:{title?:string;cwd?:string},activation?:string):void {
+  setMetadata(harness:NativeHarness,session:string,metadata:{title?:string;cwd?:string;activity?:NativeActivity},activation?:string):void {
     if(!this.authorization()||(harness==='claude'&&!activation))return;
     const sessionPath=this.sessionPath(harness,session);
     const row=read<Session>(sessionPath);
     if(row?.activation&&row.activation!==activation)return;
     const path=sessionPath+'.metadata';
-    const previous=read<{title?:string;cwd?:string}>(path)??{};
+    const previous=read<{title?:string;cwd?:string;activity?:NativeActivity;observedAt?:number}>(path)??{};
     const clean=(value:string)=>value.replace(/[\x00-\x1f\x7f]/g,'').trim().slice(0,512);
     const next={...previous,...(typeof metadata.title==='string'?{title:clean(metadata.title)}:{}),...(typeof metadata.cwd==='string'?{cwd:clean(metadata.cwd)}:{})};
+    if(harness==='codex'&&metadata.activity&&(metadata.activity!==previous.activity||Date.now()-(previous.observedAt??0)>=5000)){
+      next.activity=metadata.activity;
+      next.observedAt=Date.now();
+    }
     if(JSON.stringify(next)!==JSON.stringify(previous))atomicPrivateWrite(path,next);
   }
 

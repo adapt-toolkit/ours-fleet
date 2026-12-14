@@ -447,7 +447,7 @@ export async function startWebConsole(options: StartWebOptions): Promise<Running
       await native.refreshPermissions();
       // Activity is part of the signature, so a native turn starting or finishing reaches live role views.
       const membership = JSON.stringify(rows.map(row => [row.name, row.cid, row.generation,
-        row.harness === 'claude' ? registry.claudeActivity(row.nativeId) : 'unknown',
+        row.harness === 'claude' ? registry.claudeActivity(row.nativeId) : row.activity ?? 'unknown',
         // Whether App approvals are available (a Fleet-hosted runtime) is a role capability too.
         native.list().find(view => view.name === row.name)?.permissions ?? false,
         native.list().find(view => view.name === row.name)?.permissionsObserved ?? false]).sort());

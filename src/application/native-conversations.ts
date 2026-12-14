@@ -32,7 +32,7 @@ export class NativeConversations implements NativeHostedPermissions {
   list(){return (this.registry?.list()??[]).map(row=>{
     const locator=this.registry?.participant(row.name);
     return {...row,inputAvailable:row.harness==='codex'||!!(locator&&this.registry?.claudeInputAvailable(locator.nativeId)),
-      activity:row.harness==='claude'&&locator?this.registry!.claudeActivity(locator.nativeId):'unknown' as const,
+      activity:row.harness==='claude'&&locator?this.registry!.claudeActivity(locator.nativeId):row.activity??'unknown' as const,
       // Answerable in the App: a hosted runtime's asks, an ordinary Claude session whose plugin holds asks for the App,
       // or a Codex thread whose approval requests Fleet's worker holds. Other asks are shown, answered in the terminal.
       permissions:row.harness==='claude'?this.hostedRoles.has(row.name)||!!(locator&&this.registry?.claudePermissionsAnswered(locator.nativeId))
