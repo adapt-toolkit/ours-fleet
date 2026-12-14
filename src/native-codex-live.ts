@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import { existsSync, readFileSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
 import { atomicPrivateWrite } from './agent-ours/state.js';
@@ -27,6 +28,8 @@ export type CodexLiveMessage = {
   final?: true;
   /** The text was cut at MAX_TEXT. */
   truncated?: true;
+  /** Set with `final`: sha256 of Codex's exact final text (whole, even when `text` was cut), for pairing. */
+  sha256?: string;
 };
 /** A tool call of the running turn as Codex last reported it (started, then completed): its own id; no streamed output. */
 export type CodexLiveTool = { id: string; title: string; status?: string; kind?: string; rawInput?: BoundedJson; rawOutput?: BoundedJson };
@@ -35,6 +38,10 @@ export type CodexLive = { threadId: string; turnId: string; messages: CodexLiveM
 export const MAX_LIVE_MESSAGES = 20;
 export const MAX_LIVE_TEXT = 64 * 1024;
 export const MAX_LIVE_TOOLS = 50;
+/** A tool row's title (a command line can be long) is cut to this many characters, live and persisted. */
+export const MAX_TOOL_TITLE = 1024;
+export const toolTitle = (title: string) => (title.length <= MAX_TOOL_TITLE ? title : title.slice(0, MAX_TOOL_TITLE - 1) + '…');
+const sha256 = (text: string) => createHash('sha256').update(text).digest('hex');
 /** Live text held at once by every projection of this process together; past it, streamed text is cut. */
 export const MAX_LIVE_TOTAL = 8 * 1024 * 1024;
 const FLUSH_MS = 250;
@@ -74,7 +81,9 @@ export class CodexLiveProjection {
         if (item?.type !== 'agentMessage' || !id) return;
         const live = this.turn(params);
         if (!live || live.messages.some(message => message.id === id) || live.messages.length >= MAX_LIVE_MESSAGES) return;
-        live.messages.push(bounded({ id, text: string(item.text) ?? '' }));
+        const initial = string(item.text) ?? '';
+        const room = Math.max(0, MAX_LIVE_TOTAL - heldTotal());
+        live.messages.push({ ...bounded({ id, text: initial.slice(0, room) }), ...(initial.length > room ? { truncated: true as const } : {}) });
         this.changed();
         return;
       }
@@ -103,6 +112,7 @@ export class CodexLiveProjection {
         const final = bounded({ id: message.id, text: exact.length <= room ? exact : message.text });
         message.text = final.text;
         message.final = true;
+        message.sha256 = sha256(exact);
         if (final.truncated || exact.length > room) message.truncated = true;
         else delete message.truncated;
         this.changed();
@@ -121,14 +131,17 @@ export class CodexLiveProjection {
     if (this.state && turnId && turnId !== this.state.turnId) return;
     const live = this.turn(params);
     if (!live) return;
-    const row: CodexLiveTool = { id, title: tool.title, ...(tool.status ? { status: tool.status } : {}),
+    const row: CodexLiveTool = { id, title: toolTitle(tool.title), ...(tool.status ? { status: tool.status } : {}),
       ...(typeof item.type === 'string' ? { kind: item.type } : {}), ...codexToolFields(item) };
     const tools = live.tools ?? (live.tools = []);
     const at = tools.findIndex(entry => entry.id === id);
     if (at < 0 && tools.length >= MAX_LIVE_TOOLS) return;
-    // Past the process-wide bound the row keeps its title and status, without its input or output.
-    const size = toolSize(row) - (at < 0 ? 0 : toolSize(tools[at]!));
-    const kept = size <= MAX_LIVE_TOTAL - heldTotal() ? row : { id, title: row.title, ...(row.status ? { status: row.status } : {}), ...(row.kind ? { kind: row.kind } : {}) };
+    // Past the process-wide bound the row keeps its (bounded) title and status, without its input or output; a row
+    // that does not fit even so is not recorded (persisted history still shows it).
+    const room = MAX_LIVE_TOTAL - heldTotal() + (at < 0 ? 0 : toolSize(tools[at]!));
+    const minimal: CodexLiveTool = { id, title: row.title, ...(row.status ? { status: row.status } : {}), ...(row.kind ? { kind: row.kind } : {}) };
+    const kept = toolSize(row) <= room ? row : toolSize(minimal) <= room ? minimal : undefined;
+    if (!kept) return;
     if (at < 0) tools.push(kept); else tools[at] = kept;
     this.changed();
   }
@@ -182,8 +195,9 @@ export class CodexLiveProjection {
 const toolSize = (tool: CodexLiveTool) => JSON.stringify(tool).length;
 
 function bounded(message: CodexLiveMessage): CodexLiveMessage {
-  if (message.text.length <= MAX_LIVE_TEXT) return { id: message.id, text: message.text, ...(message.final ? { final: true as const } : {}) };
-  return { id: message.id, text: message.text.slice(0, MAX_LIVE_TEXT), truncated: true, ...(message.final ? { final: true as const } : {}) };
+  const keep = { ...(message.final ? { final: true as const } : {}), ...(message.sha256 ? { sha256: message.sha256 } : {}) };
+  if (message.text.length <= MAX_LIVE_TEXT) return { id: message.id, text: message.text, ...keep };
+  return { id: message.id, text: message.text.slice(0, MAX_LIVE_TEXT), truncated: true, ...keep };
 }
 
 /** The live record for `threadId`, or nothing (absent, unreadable, or about another thread). */
@@ -201,7 +215,7 @@ export function readCodexLive(directory: string, threadId: string): CodexLive | 
  * Which persisted message each streamed one became, kept on disk so a reload or a restart never shows both. `shown`:
  * the live messages already put in the conversation, with the text they were last shown with.
  */
-type LiveAliases = { aliases: Record<string, string>; shown: Record<string, { text: string; final?: true; after?: string | null }> };
+type LiveAliases = { aliases: Record<string, string>; shown: Record<string, { text: string; final?: true; sha256?: string; after?: string | null }> };
 const MAX_ALIASES = 500;
 const aliasPath = (directory: string) => join(directory, 'codex-live-aliases.json');
 
@@ -224,13 +238,14 @@ export type LiveConversationMessage = { id: string; role: 'user' | 'assistant'; 
  * A streamed message keeps its live id for good: once Codex persists it, the persisted message is shown under that
  * same id (an alias), never as a second row. Matching is one-to-one and by order, never by guess: the streamed messages
  * first shown after the same persisted message are paired, in the order Codex started them, with the assistant
- * messages persisted after it, in order. A pair holds only if the texts agree (exactly, for a message whose completion
- * was heard; as a continuation of the text last shown, otherwise); the first disagreement stops pairing for that group,
+ * messages persisted after it, in order. A pair holds only for a message whose completion was heard, and only if the
+ * persisted text is exactly its final text (by sha256, so a final cut for display still pairs); the first message that
+ * does not pair stops pairing for that group,
  * so identical texts are never merged out of order. An unpaired streamed message is shown as Codex last sent it while
  * its live record lasts. Every text shown is Codex's own.
  */
 export function withCodexLive<M extends LiveConversationMessage>(directory: string, threadId: string, persisted: M[],
-  make: (id: string, text: string) => M): M[] {
+  make: (id: string, text: string, turnId: string) => M): M[] {
   const live = readCodexLive(directory, threadId);
   const state = readAliases(directory);
   let changed = false;
@@ -239,13 +254,12 @@ export function withCodexLive<M extends LiveConversationMessage>(directory: stri
   for (const message of live?.messages ?? []) {
     if (!message.text) continue;
     const before = state.shown[message.id];
-    if (!before || before.text !== message.text || !!before.final !== !!message.final) {
+    if (!before || before.text !== message.text || !!before.final !== !!message.final || before.sha256 !== message.sha256) {
       state.shown[message.id] = { text: message.text, ...(message.final ? { final: true as const } : {}),
-        after: before ? before.after ?? null : last };
+        ...(message.final && message.sha256 ? { sha256: message.sha256 } : {}), after: before ? before.after ?? null : last };
       changed = true;
     }
   }
-  const streaming = new Set((live?.messages ?? []).filter(m => !m.final).map(m => m.id));
   const aliased = new Set(Object.values(state.aliases));
   // Group the shown messages by the persisted message they followed, keeping their order.
   const groups = new Map<string | null, string[]>();
@@ -260,8 +274,10 @@ export function withCodexLive<M extends LiveConversationMessage>(directory: stri
     for (let k = 0; k < ids.length && k < following.length; k++) {
       const liveId = ids[k]!, shown = state.shown[liveId]!, candidate = following[k]!;
       if (state.aliases[candidate.id] === liveId) continue;
-      if (aliased.has(liveId) || state.aliases[candidate.id] || streaming.has(liveId)) break;
-      if (!(shown.final ? candidate.text === shown.text : candidate.text.startsWith(shown.text))) break;
+      if (aliased.has(liveId) || state.aliases[candidate.id]) break;
+      // Only a message whose completion was heard pairs, and only with exactly its final text: a message never
+      // completed (still streaming, or its connection or turn ended first) never pairs, whatever it began with.
+      if (!shown.final || !shown.sha256 || sha256(candidate.text) !== shown.sha256) break;
       state.aliases[candidate.id] = liveId;
       aliased.add(liveId);
       changed = true;
@@ -275,17 +291,20 @@ export function withCodexLive<M extends LiveConversationMessage>(directory: stri
   const messages = persisted.map(m => (state.aliases[m.id] ? { ...m, id: state.aliases[m.id]! } : m));
   // Streamed messages not yet persisted (or not yet paired) are shown as Codex last sent them, while their record lasts.
   for (const message of live?.messages ?? [])
-    if (message.text && !aliased.has(message.id)) messages.push(make(message.id, message.text));
+    if (message.text && !aliased.has(message.id)) messages.push(make(message.id, message.text, live!.turnId));
   return messages;
 }
 
 /**
  * The tool calls persisted history gives, with the running turn's live ones not persisted yet. Codex names a tool call
- * by its own call id both live and in persisted history (rust-v0.166.0 item_builders.rs), so the same id is the same
- * row: the persisted form wins and nothing is matched by content.
+ * by its own id both live and in persisted history (rust-v0.166.0: core tools/events.rs → ItemStarted/Completed →
+ * protocol v2/item.rs; thread_history.rs uses those same items or legacy_events.rs call_id → item_builders.rs).
+ * The persisted form of the same provider id wins; unequal ids are never matched by content.
  */
 export function withCodexLiveTools<T extends { id: string }>(directory: string, threadId: string, persisted: T[],
-  make: (tool: CodexLiveTool) => T): T[] {
+  make: (tool: CodexLiveTool, turnId: string) => T): T[] {
   const ids = new Set(persisted.map(tool => tool.id));
-  return [...persisted, ...(readCodexLive(directory, threadId)?.tools ?? []).filter(tool => !ids.has(tool.id)).map(make)];
+  const live = readCodexLive(directory, threadId);
+  // Only live rows go through make; persisted rows are returned exactly as history gives them.
+  return [...persisted, ...(live?.tools ?? []).filter(tool => !ids.has(tool.id)).map(tool => make(tool, live!.turnId))];
 }
