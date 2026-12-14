@@ -186,7 +186,7 @@ it('installs Fleet\'s own onboarding guide for the Assistant from its own preset
   expect(FLEET_ROLE_SKILLS).toEqual({ Assistant: ['ours-onboarding-tour'] });
   const guide = readFileSync(join(FLEET, 'ours-onboarding-tour', 'SKILL.md'), 'utf8');
   // The guide answers the App's own kickoff and choice lines, and holds trials to read-back evidence.
-  for (const line of ['[Ours onboarding tour · <language>]', 'Show me:', 'Let me try:', 'Next topic:', 'End the tour.', 'fleet_status_get'])
+  for (const line of ['[Ours onboarding tour · <language>]', 'Show me:', 'Let me try:', 'Next topic:', 'End the tour.', 'fleet_status_get', 'Never post the example from the Assistant', 'matching update is unread', 'Only the author', 'ours-fleet spawn', 'ours-fleet send'])
     expect(guide).toContain(line);
   for (const [harness, base] of [['claude', '.claude/skills'], ['codex', '.agents/skills']] as const) {
     const home = join(dir, harness);
