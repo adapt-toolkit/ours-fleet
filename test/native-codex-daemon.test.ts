@@ -1,5 +1,11 @@
 import { expect, it, vi } from 'vitest';
+import { linkSync, mkdirSync, mkdtempSync, rmSync } from 'node:fs';
+import { createServer } from 'node:net';
+import { once } from 'node:events';
+import { tmpdir } from 'node:os';
+import { dirname, join } from 'node:path';
 import { CodexDaemonRecovery, type CodexDaemonGrant, type CodexDaemonOptions } from '../src/native-codex-daemon.js';
+import { withCodex } from '../src/native-codex-wake.js';
 
 const home = '/private/codex-profile';
 const socket = `${home}/app-server-control/app-server-control.sock`;
@@ -91,4 +97,29 @@ it('does not perform Linux daemon recovery on another platform', async () => {
   const recovery = new CodexDaemonRecovery({ authorization: () => ({ grant: 'g', codexSocket: socket, codexHome: home }), home, platform: 'darwin', run });
   expect(await recovery.start()).toBe(false); expect(await recovery.recover(missing)).toBe(false);
   expect(run).not.toHaveBeenCalled();
+});
+
+it.skipIf(process.platform !== 'linux')('recognizes actual absent and refused sockets from the public provider transport', async () => {
+  const home = mkdtempSync(join(process.env.OURS_FLEET_SOCKET_ROOT ?? tmpdir(), 'cd-'));
+  const socket = join(home, 'app-server-control', 'app-server-control.sock');
+  const run = vi.fn(async () => {});
+  const recovery = new CodexDaemonRecovery({ home, authorization: () => ({ grant: 'g', codexSocket: socket, codexHome: home }), run });
+  const read = () => withCodex(socket, async () => []);
+  const server = createServer();
+  try {
+    const absent = await read().catch(error => error);
+    expect(absent).toMatchObject({ code: 'ENOENT' });
+    expect(await recovery.recover(absent)).toBe(true);
+    mkdirSync(dirname(socket), { recursive: true, mode: 0o700 });
+    const bound = join(home, 'bound.sock');
+    server.listen(bound); await once(server, 'listening');
+    // Keep a socket inode after its listener stops, as after an interrupted daemon, without spawning a provider.
+    linkSync(bound, socket);
+    await new Promise<void>((resolve, reject) => server.close(error => error ? reject(error) : resolve()));
+    const refused = await read().catch(error => error);
+    expect(refused).toMatchObject({ code: 'ECONNREFUSED' });
+    recovery.connected();
+    expect(await recovery.recover(refused)).toBe(true);
+    expect(run).toHaveBeenCalledTimes(2);
+  } finally { server.close(); rmSync(home, { recursive: true, force: true }); }
 });

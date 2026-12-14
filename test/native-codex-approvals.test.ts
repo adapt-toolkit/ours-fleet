@@ -252,3 +252,15 @@ it('certifies availability only after thread resume, withdraws it on disconnect 
     await until(() => readCodexApprovals(directory).answers);
   } finally { controller.abort(); await observed; holder.end(); }
 });
+
+
+it('a missing socket never certifies attachment and returns for the worker to retry', async () => {
+  const holder = new CodexApprovalHolder(directory);
+  const controller = new AbortController();
+  const logs: string[] = [];
+  try {
+    await observeCodexApprovals(join(root,'missing.sock'),'thread-1',holder,controller.signal,line=>logs.push(line));
+    expect(readCodexApprovals(directory)).toMatchObject({answers:false,stale:false});
+    expect(logs).toHaveLength(1);
+  } finally { controller.abort(); holder.end(); }
+});

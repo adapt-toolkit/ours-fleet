@@ -106,11 +106,12 @@ export function readCodexSettings(directory: string): CodexThreadSettings | unde
 }
 
 export function readCodexApprovals(directory: string): { asks: CodexApprovalAsk[]; outcomes: CodexApprovalOutcome[]; answers: boolean; stale: boolean } {
-  const beat = readJson<{ at?: number; pid?: number }>(join(directory, 'alive.json'));
-  const answers = !!beat && Date.now() - (Number(beat.at) || 0) <= FRESH_MS;
+  const beat = readJson<{ at?: number; pid?: number; connected?: boolean }>(join(directory, 'alive.json'));
+  const fresh = !!beat && Date.now() - (Number(beat.at) || 0) <= FRESH_MS;
+  const answers = fresh && beat?.connected === true;
   // A worker that stopped beating but still runs is stale; one that is gone (killed without its cleanup) holds nothing.
-  const stale = !!beat && !answers && running(Number(beat.pid) || 0);
-  const asks = (answers || stale) && existsSync(directory)
+  const stale = !!beat && !fresh && running(Number(beat.pid) || 0);
+  const asks = (fresh || stale) && existsSync(directory)
     ? readdirSync(directory).filter(name => /^ask-[a-f0-9]+\.json$/.test(name))
       .flatMap(name => readJson<CodexApprovalAsk>(join(directory, name)) ?? []).sort((a, b) => a.at - b.at)
     : [];
@@ -127,9 +128,9 @@ function running(pid: number): boolean {
  * connection to Codex is being re-established) are retryable: the request is still waiting in Codex.
  */
 export function decideCodexApproval(directory: string, toolUseId: string, decision: 'allow' | 'deny', choice: { offered?: number; scope?: 'session' } = {}): 'decided' | 'not_held' | 'answered' | 'unreachable' | 'reconnecting' | 'not_offered' {
-  const { asks, answers } = readCodexApprovals(directory);
+  const { asks, answers, stale } = readCodexApprovals(directory);
   const ask = asks.find(row => row.toolUseId === toolUseId);
-  if (!answers) return ask ? 'unreachable' : 'not_held';
+  if (!answers) return ask ? (!stale && ask.reconnecting ? 'reconnecting' : 'unreachable') : 'not_held';
   if (!ask?.answerable) return 'not_held';
   if (ask.reconnecting) return 'reconnecting';
   // Only a choice this exact request offers, answered as offered: never a richer or reconstructed one.
@@ -152,6 +153,7 @@ export class CodexApprovalHolder {
   readonly held = new Map<string, CodexApprovalAsk>();
   private readonly outcomes: CodexApprovalOutcome[];
   private readonly beat: NodeJS.Timeout;
+  private attached = false;
   constructor(readonly directory: string) {
     mkdirSync(directory, { recursive: true, mode: 0o700 });
     this.outcomes = readJson<CodexApprovalOutcome[]>(join(directory, 'outcomes.json')) ?? [];
@@ -161,7 +163,9 @@ export class CodexApprovalHolder {
     this.beat = setInterval(() => this.heartbeat(), 5_000);
     this.beat.unref?.();
   }
-  private heartbeat() { atomicPrivateWrite(join(this.directory, 'alive.json'), { at: Date.now(), pid: process.pid }); }
+  private heartbeat() { atomicPrivateWrite(join(this.directory, 'alive.json'), { at: Date.now(), pid: process.pid, connected: this.attached }); }
+  /** Only a completed initialize/thread-resume subscription certifies attachment. */
+  connected() { this.attached = true; this.heartbeat(); }
   /** Record the thread's settings as Codex just reported them (nothing reported: nothing recorded). */
   settings(reported: Omit<CodexThreadSettings, 'at'>) {
     if (Object.keys(reported).length) atomicPrivateWrite(join(this.directory, 'settings.json'), { ...reported, at: Date.now() } satisfies CodexThreadSettings);
@@ -185,6 +189,8 @@ export class CodexApprovalHolder {
    * (Codex may or may not have applied it); the others stay held, reconnecting, keeping their App cards.
    */
   disconnected() {
+    this.attached = false;
+    this.heartbeat();
     for (const ask of [...this.held.values()]) {
       if (ask.sent) this.settle(ask.toolUseId, { toolUseId: ask.toolUseId, outcome: 'ended', unconfirmed: true });
       else if (!ask.reconnecting) this.put({ ...ask, reconnecting: true });
@@ -306,8 +312,13 @@ export function codexApprovalResponse(ask: Pick<CodexApprovalAsk, 'method' | 'pe
  */
 export async function observeCodexApprovals(socketPath: string, threadId: string, holder: CodexApprovalHolder, signal: AbortSignal,
   log: (line: string) => void = () => {}): Promise<void> {
-  validateCodexSocket(socketPath);
   if (signal.aborted) return;
+  try { validateCodexSocket(socketPath); }
+  catch (error) {
+    holder.disconnected();
+    log(`Codex approvals for ${threadId} are unavailable: ${(error as Error).message}`);
+    return;
+  }
   // Each connection's callbacks get identities of their own: a request is never confused with one from an earlier
   // connection, and a decision file can only ever answer the exact request it was written for.
   const connection = randomUUID();
@@ -404,6 +415,8 @@ export async function observeCodexApprovals(socketPath: string, threadId: string
     // A rejoined thread that is not waiting on any approval has no pending request: held ones from a lost connection
     // ended meanwhile. Otherwise they stay held until Codex delivers them again or shows that they ended.
     if (resumed?.thread?.status !== undefined && !waitingOnApproval(resumed.thread.status)) holder.ended(() => true);
+    if (signal.aborted || socket.readyState !== WebSocket.OPEN) return;
+    holder.connected();
     await new Promise<void>(resolve => {
       void closed.then(resolve);
       poll = setInterval(() => {
