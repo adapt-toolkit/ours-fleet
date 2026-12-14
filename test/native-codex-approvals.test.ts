@@ -4,7 +4,7 @@
  * resolution retires the request without a claimed verdict (even after the App's decision was sent); a lost
  * connection keeps requests held for the App; nothing else is ever answered.
  */
-import { afterEach, beforeEach, expect, it } from 'vitest';
+import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:http';
 import { once } from 'node:events';
@@ -49,8 +49,8 @@ afterEach(async () => {
 });
 
 const until = async (check: () => boolean, ms = 3000) => {
-  const end = Date.now() + ms;
-  while (!check()) { if (Date.now() > end) throw new Error('timed out'); await new Promise(resolve => setTimeout(resolve, 20)); }
+  const end = performance.now() + ms;
+  while (!check()) { if (performance.now() > end) throw new Error('timed out'); await new Promise(resolve => setTimeout(resolve, 20)); }
 };
 const raise = (id: number | string, method: string, params: object) => client!.send(JSON.stringify({ id, method, params }));
 /** One worker: a holder for its life, one connection, ended with the worker. */
@@ -131,15 +131,21 @@ it('a lost connection keeps requests held for the App; one Codex delivers again 
   const holder = new CodexApprovalHolder(directory);
   let running = observeCodexApprovals(socket, 'thread-1', holder, controller.signal);
   await until(() => readCodexApprovals(directory).answers && !!client);
-  raise(31, 'item/commandExecution/requestApproval', { threadId: 'thread-1', turnId: 't', itemId: 'call_a', command: 'make' });
-  raise(32, 'item/commandExecution/requestApproval', { threadId: 'thread-1', turnId: 't', itemId: 'call_b', command: 'make install' });
-  await until(() => readCodexApprovals(directory).asks.length === 2);
-  const [a, b] = readCodexApprovals(directory).asks;
+  // Equal timestamps are valid: directory enumeration/hash filenames never establish callback identity.
+  const timestamp = vi.spyOn(Date, 'now').mockReturnValue(Date.now());
+  try {
+    raise(31, 'item/commandExecution/requestApproval', { threadId: 'thread-1', turnId: 't', itemId: 'call_a', command: 'make' });
+    raise(32, 'item/commandExecution/requestApproval', { threadId: 'thread-1', turnId: 't', itemId: 'call_b', command: 'make install' });
+    await until(() => readCodexApprovals(directory).asks.length === 2);
+  } finally { timestamp.mockRestore(); }
+  const asks = readCodexApprovals(directory).asks;
+  const a = asks.find(ask => ask.itemId === 'call_a')!, b = asks.find(ask => ask.itemId === 'call_b')!;
+  expect(a.at).toBe(b.at);
   const first = client!;
   first.terminate();
   await running;
   // The connection is gone, not the requests: both stay held and answerable, reconnecting; the App is told to retry.
-  expect(readCodexApprovals(directory).asks.map(row => [row.toolUseId, row.answerable, row.reconnecting])).toEqual([[a.toolUseId, true, true], [b.toolUseId, true, true]]);
+  expect(readCodexApprovals(directory).asks.slice().sort((x,y)=>x.itemId!.localeCompare(y.itemId!)).map(row => [row.toolUseId, row.answerable, row.reconnecting])).toEqual([[a.toolUseId, true, true], [b.toolUseId, true, true]]);
   expect(readCodexApprovals(directory).outcomes).toEqual([]);
   expect(decideCodexApproval(directory, a.toolUseId, 'allow')).toBe('reconnecting');
   // Reconnect: Codex delivers call_a again under a new RPC id. It keeps its identity and is answerable again.
