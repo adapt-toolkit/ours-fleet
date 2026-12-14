@@ -421,8 +421,8 @@ export async function buildWebServer(
   });
   app.post('/api/v1/onboarding/tour', async request => {
     const session = auth.authenticate(request, true);
-    const body = (request.body ?? {}) as { checkpoint?: unknown; language?: unknown; state?: unknown; workspace?: unknown; brainApply?: unknown; notify?: unknown };
-    const row = updateOnboardingTour({ checkpoint: body.checkpoint, language: body.language, state: body.state, brainApply: body.brainApply, ...(body.workspace !== undefined ? { workspace: body.workspace } : {}) });
+    const body = (request.body ?? {}) as { checkpoint?: unknown; language?: unknown; state?: unknown; workspace?: unknown; brainApply?: unknown; brainApplyOwner?: unknown; notify?: unknown };
+    const row = updateOnboardingTour({ checkpoint: body.checkpoint, language: body.language, state: body.state, brainApply: body.brainApply, brainApplyOwner: body.brainApplyOwner, ...(body.workspace !== undefined ? { workspace: body.workspace } : {}) });
     // End tour: once the ending is written (only an active tour gets here), the Assistant is told, best effort; the
     // ending never waits for it or depends on it.
     if (body.notify === true && body.state === 'completed') {

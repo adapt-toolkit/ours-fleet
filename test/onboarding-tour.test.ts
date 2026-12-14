@@ -167,31 +167,50 @@ it('a tour message is reserved in its workspace before it is sent: resumed by id
 it('the last topic completes the tour, and a brain change waiting for its restart is kept until cleared', () => {
   startOnboardingTour();
   const brain = { harness: 'codex', model: 'gpt-6.1-sol', effort: 'high', session: 'acp' };
-  // Prepared with its one action id, then saved with the same id.
-  expect(updateOnboardingTour({ brainApply: { action: 'restart_resume', brain, phase: 'saving', actionId: 'brain-action-1', extra: 1 } }).brainApply)
+  // Prepared with its one action id (no mark before it), then saved with the same id by its owner.
+  expect(updateOnboardingTour({ brainApply: { action: 'restart_resume', brain, phase: 'saving', actionId: 'brain-action-1', extra: 1 }, brainApplyOwner: null }).brainApply)
     .toEqual({ action: 'restart_resume', brain, phase: 'saving', actionId: 'brain-action-1' });
-  expect(updateOnboardingTour({ brainApply: { action: 'restart_resume', brain, phase: 'saving' } }).brainApply)
-    .toEqual({ action: 'restart_resume', brain, phase: 'saving' });
   const saved = { action: 'restart_resume', brain, phase: 'saved', actionId: 'brain-action-1' };
-  updateOnboardingTour({ brainApply: saved });
+  updateOnboardingTour({ brainApply: saved, brainApplyOwner: 'brain-action-1' });
   expect(readOnboardingTour()?.brainApply).toEqual(saved);
   for (const bad of ['restart_resume', { action: 'reboot', brain, phase: 'saving' }, { action: 'start', phase: 'saving' },
     { action: 'start', brain: { model: 'x', effort: '' }, phase: 'saving' }, { action: 'start', brain }, { action: 'start', brain, phase: 'saved' },
     { action: 'start', brain, phase: 'saving', actionId: 'bad id!' }])
-    expect(() => updateOnboardingTour({ brainApply: bad })).toThrow(/Unknown brain action/);
-  expect(updateOnboardingTour({ checkpoint: 'brain', brainApply: null }).brainApply).toBeUndefined();
+    expect(() => updateOnboardingTour({ brainApply: bad, brainApplyOwner: 'brain-action-1' })).toThrow(/Unknown brain action/);
+  // Every write or clear names the mark it replaces.
+  for (const owner of [undefined, 'bad id!', 7])
+    expect(() => updateOnboardingTour({ brainApply: null, brainApplyOwner: owner })).toThrow(/Name the brain change/);
+  expect(updateOnboardingTour({ checkpoint: 'brain', brainApply: null, brainApplyOwner: 'brain-action-1' }).brainApply).toBeUndefined();
   expect(readOnboardingTour()).not.toHaveProperty('brainApply');
   // After Skip the mark alone can still be written and cleared (a change already running keeps its outcome); nothing
   // else reopens or moves the ended tour.
   updateOnboardingTour({ state: 'skipped' });
-  expect(updateOnboardingTour({ brainApply: saved }).brainApply).toEqual(saved);
-  expect(() => updateOnboardingTour({ brainApply: null, checkpoint: 'kickoff' })).toThrow(/already skipped/);
-  expect(updateOnboardingTour({ brainApply: null })).toMatchObject({ state: 'skipped' });
+  expect(updateOnboardingTour({ brainApply: saved, brainApplyOwner: null }).brainApply).toEqual(saved);
+  expect(() => updateOnboardingTour({ brainApply: null, brainApplyOwner: 'brain-action-1', checkpoint: 'kickoff' })).toThrow(/already skipped/);
+  expect(updateOnboardingTour({ brainApply: null, brainApplyOwner: 'brain-action-1' })).toMatchObject({ state: 'skipped' });
   expect(readOnboardingTour()).not.toHaveProperty('brainApply');
   updateOnboardingTour({ state: 'restart' });
   updateOnboardingTour({ checkpoint: 'colleagues' });
   reserveTourTransition({ workspace: 'local', commandId: 'choice-last', kind: 'choice', text: 'Skip Telegram', choice: 'skip', topic: 4 });
   expect(applyTourTransition('choice-last')).toMatchObject({ state: 'completed' });
+});
+
+it('the brain-change mark has one owner at a time: a stale finalizer or phase update never replaces or erases a newer change', () => {
+  startOnboardingTour();
+  const brain = (effort: string) => ({ harness: 'codex', model: 'gpt-6.1-sol', effort, session: 'acp' });
+  const mark = (actionId: string, phase: 'saving' | 'saved', effort = 'high') => ({ action: 'restart_resume', brain: brain(effort), phase, actionId });
+  // Device A prepares and saves X; device B, having read X, replaces it with Y.
+  updateOnboardingTour({ brainApply: mark('change-x-0001', 'saving'), brainApplyOwner: null });
+  updateOnboardingTour({ brainApply: mark('change-x-0001', 'saved'), brainApplyOwner: 'change-x-0001' });
+  updateOnboardingTour({ brainApply: mark('change-y-0002', 'saving', 'low'), brainApplyOwner: 'change-x-0001' });
+  // A's late finalizer (it read X before Y existed) and its stale phase update are refused; Y survives both.
+  expect(() => updateOnboardingTour({ brainApply: null, brainApplyOwner: 'change-x-0001' })).toThrow(/changed on another device/);
+  expect(() => updateOnboardingTour({ brainApply: mark('change-x-0001', 'saved'), brainApplyOwner: 'change-x-0001' })).toThrow(/changed on another device/);
+  // A device that believes there is no mark cannot install over Y either.
+  expect(() => updateOnboardingTour({ brainApply: mark('change-z-0003', 'saving'), brainApplyOwner: null })).toThrow(/changed on another device/);
+  expect(readOnboardingTour()?.brainApply).toEqual(mark('change-y-0002', 'saving', 'low'));
+  // Y's owner retires it.
+  expect(updateOnboardingTour({ brainApply: null, brainApplyOwner: 'change-y-0002' }).brainApply).toBeUndefined();
 });
 
 it('a reserved message stays fenced to its workspace: not sent once another is bound, applied only to its own record', () => {

@@ -244,6 +244,43 @@ describe('first-time setup through the API', () => {
     } finally { await server.close(); }
   });
 
+  it('keeps a newer brain change when a stale device finalizes or updates its older one at the host', async () => {
+    startOnboardingTour();
+    updateOnboardingTour({ checkpoint: 'language' });
+    const dir = mkdtempSync(join(root, 'web-'));
+    const auth = new WebAuth(boundary.origin, boundary.host, Date.now, new TrustedDeviceStore(dir));
+    const server = await buildWebServer({ audit: new AuditSink(join(dir, 'audit')), session: async () => ({}) } as any, boundary, { auth });
+    try {
+      const exchange = await server.app.inject({ method: 'POST', url: '/api/v1/auth/exchange', headers: { ...headers, authorization: `Bootstrap ${server.auth.bootstrapSecret}` } });
+      const cookie = ([] as string[]).concat(exchange.headers['set-cookie'] ?? []).map(v => v.split(';')[0]).join('; ');
+      const session = { ...headers, cookie, 'x-csrf-token': exchange.json().csrfToken as string, 'content-type': 'application/json' };
+      const post = (payload: object) => server.app.inject({ method: 'POST', url: '/api/v1/onboarding/tour', headers: session, payload });
+      const read = async () => readOnboardingTour() as any;
+      const mark = (actionId: string, phase: string, effort = 'high') =>
+        ({ action: 'restart_resume', brain: { harness: 'codex', model: 'gpt-6.1-sol', effort, session: 'acp' }, phase, actionId });
+      // Device A: X prepared, then saved by its owner.
+      expect((await post({ workspace: 'local', brainApply: mark('change-x-0001', 'saving'), brainApplyOwner: null })).statusCode).toBe(200);
+      expect((await post({ workspace: 'local', brainApply: mark('change-x-0001', 'saved'), brainApplyOwner: 'change-x-0001' })).statusCode).toBe(200);
+      // A's finalizer holds its read of X ...
+      const held = await read();
+      expect(held.brainApply.actionId).toBe('change-x-0001');
+      // ... device B establishes Y over X ...
+      expect((await post({ workspace: 'local', brainApply: mark('change-y-0002', 'saving', 'low'), brainApplyOwner: 'change-x-0001' })).statusCode).toBe(200);
+      // ... then A's clear for X is released: refused, Y survives.
+      const stale = await post({ workspace: 'local', brainApply: null, brainApplyOwner: held.brainApply.actionId });
+      expect(stale.statusCode).toBe(409);
+      expect(stale.json().error.code).toBe('stale_state');
+      // A stale phase update for X is refused the same way.
+      const phase = await post({ workspace: 'local', brainApply: mark('change-x-0001', 'saved'), brainApplyOwner: 'change-x-0001' });
+      expect(phase.statusCode).toBe(409);
+      expect((await read()).brainApply).toEqual(mark('change-y-0002', 'saving', 'low'));
+      // A write that names no owner is not accepted.
+      expect((await post({ workspace: 'local', brainApply: null })).json().error.code).toBe('invalid_request');
+      // Y's owner finalizes it.
+      expect((await post({ workspace: 'local', brainApply: null, brainApplyOwner: 'change-y-0002' })).json()).not.toHaveProperty('brainApply');
+    } finally { await server.close(); }
+  });
+
   it('sends nothing when the tour ended while the message waited for the Assistant', async () => {
     startOnboardingTour();
     updateOnboardingTour({ checkpoint: 'brain' });

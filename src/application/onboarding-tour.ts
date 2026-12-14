@@ -176,7 +176,7 @@ export function onboardingTour(configured: boolean, now = new Date()): Onboardin
  * explicit replay from Settings › Help) is the only way back to `active`, keeping the chosen language. `workspace`, when
  * given, must be the workspace bound now (conflict otherwise).
  */
-export function updateOnboardingTour(change: { checkpoint?: unknown; language?: unknown; state?: unknown; workspace?: unknown; brainApply?: unknown }, now = new Date()): OnboardingTour {
+export function updateOnboardingTour(change: { checkpoint?: unknown; language?: unknown; state?: unknown; workspace?: unknown; brainApply?: unknown; brainApplyOwner?: unknown }, now = new Date()): OnboardingTour {
   // A change the App captured for one workspace (an ending saved late) is never written into another one's record.
   if (change.workspace !== undefined && change.workspace !== tourWorkspace())
     throw new FleetError('conflict', 'This tour belongs to another workspace.');
@@ -192,6 +192,16 @@ export function updateOnboardingTour(change: { checkpoint?: unknown; language?: 
   const { brainApply } = change;
   if (brainApply !== undefined && brainApply !== null && !validBrainApply(brainApply))
     throw new FleetError('invalid_request', 'Unknown brain action');
+  // The brain-change mark is owned by one change at a time: a write or clear names the action id of the mark it
+  // replaces or retires (null: none), compared here against the record read for this same synchronous write. A device
+  // holding a stale view is refused (and reconciles from the host) instead of replacing or erasing a newer change.
+  if (brainApply !== undefined) {
+    const owner = change.brainApplyOwner;
+    if (!(owner === null || (typeof owner === 'string' && ACTION_ID.test(owner))))
+      throw new FleetError('invalid_request', 'Name the brain change this replaces');
+    if (state !== 'restart' && (row.brainApply?.actionId ?? null) !== owner)
+      throw new FleetError('stale_state', 'Your Assistant’s brain was changed on another device.');
+  }
   if (state === 'restart')
     return write({ ...row, state: 'active', checkpoint: 'none', reason: undefined, transition: undefined, underway: undefined, brainApply: undefined, updatedAt: now.toISOString() });
   // A brain change outlives the tour visit that began it (Skip doesn't cancel an admitted restart): its mark alone can
@@ -221,7 +231,7 @@ function validBrainApply(v: unknown): v is BrainApply {
   const a = v as BrainApply;
   return !!v && typeof v === 'object' && ['start', 'restart_resume'].includes(a.action)
     && (a.phase === 'saving' || a.phase === 'saved')
-    && (a.actionId === undefined ? a.phase === 'saving' : typeof a.actionId === 'string' && /^[A-Za-z0-9_-]{8,200}$/.test(a.actionId))
+    && (a.actionId === undefined ? a.phase === 'saving' : typeof a.actionId === 'string' && ACTION_ID.test(a.actionId))
     && !!b && typeof b === 'object' && SHORT(b.harness) && !!b.harness && (b.model === null || SHORT(b.model)) && SHORT(b.effort, 40)
     && (b.session === undefined || SHORT(b.session));
 }
@@ -231,6 +241,7 @@ const brainApplyOf = (v: BrainApply): BrainApply => ({
   ...(v.actionId !== undefined ? { actionId: v.actionId } : {}),
   brain: { harness: v.brain.harness, model: v.brain.model, effort: v.brain.effort, ...(v.brain.session !== undefined ? { session: v.brain.session } : {}) },
 });
+const ACTION_ID = /^[A-Za-z0-9_-]{8,200}$/;
 const COMMAND_ID = /^[A-Za-z0-9._:-]{8,128}$/;
 const CHOICES: readonly TourChoice[] = ['show', 'try', 'skip', 'next', 'end'];
 
