@@ -63,6 +63,9 @@ export interface OnboardingTour {
 export interface BrainApply {
   action: 'start' | 'restart_resume';
   brain: { harness: string; model: string | null; effort: string; session?: string };
+  /** `saving`: marked before the configuration save; `saved`: the save succeeded and `actionId` is the action to run. */
+  phase: 'saving' | 'saved';
+  actionId?: string;
 }
 
 /** The Assistant-led topics, in order: topic `n` is done at checkpoint TOUR_STEPS[3 + n] (feed … telegram). */
@@ -208,12 +211,16 @@ const order = (step: TourCheckpoint) => step === 'none' ? -1 : TOUR_STEPS.indexO
 const SHORT = (v: unknown, max = 200) => typeof v === 'string' && v.length <= max;
 function validBrainApply(v: unknown): v is BrainApply {
   const b = (v as BrainApply | null)?.brain;
-  return !!v && typeof v === 'object' && ['start', 'restart_resume'].includes((v as BrainApply).action)
+  const a = v as BrainApply;
+  return !!v && typeof v === 'object' && ['start', 'restart_resume'].includes(a.action)
+    && (a.phase === 'saving' || (a.phase === 'saved' && typeof a.actionId === 'string' && /^[A-Za-z0-9_-]{8,200}$/.test(a.actionId)))
     && !!b && typeof b === 'object' && SHORT(b.harness) && !!b.harness && (b.model === null || SHORT(b.model)) && SHORT(b.effort, 40)
     && (b.session === undefined || SHORT(b.session));
 }
 const brainApplyOf = (v: BrainApply): BrainApply => ({
   action: v.action,
+  phase: v.phase,
+  ...(v.phase === 'saved' ? { actionId: v.actionId } : {}),
   brain: { harness: v.brain.harness, model: v.brain.model, effort: v.brain.effort, ...(v.brain.session !== undefined ? { session: v.brain.session } : {}) },
 });
 const COMMAND_ID = /^[A-Za-z0-9._:-]{8,128}$/;
@@ -263,8 +270,9 @@ export function reserveTourTransition(input: { workspace?: unknown; commandId?: 
  * The message reserved with this command id, while it still is (the tour active, the reservation not dropped by an
  * ending or applied meanwhile): checked again right before it is sent.
  */
-export function reservedTourTransition(commandId: string): TourTransition | undefined {
-  const row = readOnboardingTour();
+export function reservedTourTransition(commandId: string, workspace: string): TourTransition | undefined {
+  if (tourWorkspace() !== workspace) return undefined;
+  const row = readOnboardingTour(workspace);
   return row?.state === 'active' && row.transition?.commandId === commandId ? row.transition : undefined;
 }
 
@@ -272,8 +280,9 @@ export function reservedTourTransition(commandId: string): TourTransition | unde
  * The reserved message was admitted by the Assistant: its effect is applied once (the kickoff checkpoint and language;
  * a topic underway; a topic done; the tour completed after the last topic or End) and the reservation cleared.
  */
-export function applyTourTransition(commandId: string, now = new Date()): OnboardingTour {
-  const row = readOnboardingTour();
+export function applyTourTransition(commandId: string, workspace = tourWorkspace(), now = new Date()): OnboardingTour {
+  // Applied only to the record of the workspace it was reserved in, whatever is bound by now.
+  const row = readOnboardingTour(workspace);
   if (!row) throw new FleetError('stale_state', 'The tour starts once Fleet setup is complete.');
   const t = row.transition;
   if (!t || t.commandId !== commandId) return row;

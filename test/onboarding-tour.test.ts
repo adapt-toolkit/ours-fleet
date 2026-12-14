@@ -3,7 +3,7 @@ import { mkdtempSync, rmSync, writeFileSync, mkdirSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, expect, it } from 'vitest';
-import { applyTourTransition, onboardingTour, readOnboardingTour, reserveTourTransition, startOnboardingTour, updateOnboardingTour } from '../src/application/onboarding-tour.js';
+import { applyTourTransition, onboardingTour, readOnboardingTour, reservedTourTransition, reserveTourTransition, startOnboardingTour, updateOnboardingTour } from '../src/application/onboarding-tour.js';
 
 let root: string, previous: string | undefined;
 beforeEach(() => { previous = process.env.OURS_FLEET_HOME; root = mkdtempSync(join(tmpdir(), 'tour-')); process.env.OURS_FLEET_HOME = root; });
@@ -167,9 +167,14 @@ it('a tour message is reserved in its workspace before it is sent: resumed by id
 it('the last topic completes the tour, and a brain change waiting for its restart is kept until cleared', () => {
   startOnboardingTour();
   const brain = { harness: 'codex', model: 'gpt-6.1-sol', effort: 'high', session: 'acp' };
-  expect(updateOnboardingTour({ brainApply: { action: 'restart_resume', brain, extra: 1 } }).brainApply).toEqual({ action: 'restart_resume', brain });
-  expect(readOnboardingTour()?.brainApply).toEqual({ action: 'restart_resume', brain });
-  for (const bad of ['restart_resume', { action: 'reboot', brain }, { action: 'start' }, { action: 'start', brain: { model: 'x', effort: '' } }])
+  // Before the configuration save, then saved with the action to run.
+  expect(updateOnboardingTour({ brainApply: { action: 'restart_resume', brain, phase: 'saving', actionId: 'ignored-x', extra: 1 } }).brainApply)
+    .toEqual({ action: 'restart_resume', brain, phase: 'saving' });
+  const saved = { action: 'restart_resume', brain, phase: 'saved', actionId: 'brain-action-1' };
+  updateOnboardingTour({ brainApply: saved });
+  expect(readOnboardingTour()?.brainApply).toEqual(saved);
+  for (const bad of ['restart_resume', { action: 'reboot', brain, phase: 'saving' }, { action: 'start', phase: 'saving' },
+    { action: 'start', brain: { model: 'x', effort: '' }, phase: 'saving' }, { action: 'start', brain }, { action: 'start', brain, phase: 'saved' }])
     expect(() => updateOnboardingTour({ brainApply: bad })).toThrow(/Unknown brain action/);
   expect(updateOnboardingTour({ checkpoint: 'brain', brainApply: null }).brainApply).toBeUndefined();
   expect(readOnboardingTour()).not.toHaveProperty('brainApply');
@@ -177,3 +182,19 @@ it('the last topic completes the tour, and a brain change waiting for its restar
   reserveTourTransition({ workspace: 'local', commandId: 'choice-last', kind: 'choice', text: 'Skip Telegram', choice: 'skip', topic: 4 });
   expect(applyTourTransition('choice-last')).toMatchObject({ state: 'completed' });
 });
+
+it('a reserved message stays fenced to its workspace: not sent once another is bound, applied only to its own record', () => {
+  bind('a'.repeat(43));
+  startOnboardingTour();
+  updateOnboardingTour({ checkpoint: 'brain' });
+  const a = 'a'.repeat(43);
+  reserveTourTransition({ workspace: a, commandId: 'tour-kickoff-ws', kind: 'kickoff', text: 'k', language: 'English' });
+  expect(reservedTourTransition('tour-kickoff-ws', a)).toMatchObject({ commandId: 'tour-kickoff-ws' });
+  bind('b'.repeat(43));
+  startOnboardingTour();
+  expect(reservedTourTransition('tour-kickoff-ws', a)).toBeUndefined();
+  expect(applyTourTransition('tour-kickoff-ws', a)).toMatchObject({ workspace: a, checkpoint: 'kickoff' });
+  expect(readOnboardingTour()).toMatchObject({ workspace: 'b'.repeat(43), checkpoint: 'none' });
+  expect(readOnboardingTour(a)).toMatchObject({ checkpoint: 'kickoff', lastCommandId: 'tour-kickoff-ws' });
+});
+
