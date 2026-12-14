@@ -306,3 +306,99 @@ it('appends one tool row per provider id and a change of the same call as its up
     if (previous === undefined) delete process.env.OURS_FLEET_HOME; else process.env.OURS_FLEET_HOME = previous;
   }
 });
+
+it('attributes a live row to the turn Codex streamed it in, never to a later running input', async () => {
+  const controller = new AbortController();
+  const holder = new CodexApprovalHolder(directory);
+  const worker = observeCodexApprovals(socket, 'thread-1', holder, controller.signal).finally(() => holder.end());
+  await until(() => !!subscriber && readCodexApprovals(directory).answers);
+  const native = new NativeCodexConversation(socket, 'thread-1', 'cid', 'name', () => {}, holder.directory);
+  notify('turn/started', { threadId: 'thread-1', turn: { id: 'turn-1' } });
+  notify('item/started', { threadId: 'thread-1', turnId: 'turn-1', item: { type: 'agentMessage', id: 'msg_a', text: '' } });
+  notify('item/completed', { threadId: 'thread-1', turnId: 'turn-1', item: { type: 'agentMessage', id: 'msg_a', text: 'First reply.' } });
+  notify('item/started', { threadId: 'thread-1', turnId: 'turn-1', item: { type: 'commandExecution', id: 'call_1', command: 'ls', status: 'inProgress' } });
+  notify('turn/completed', { threadId: 'thread-1', turn: { id: 'turn-1' } });
+  // History lags: turn-1 is persisted without its output, and a second App input already runs (turn/started for it
+  // not heard yet). The live rows still answer turn-1's input, not the running one.
+  turns = [
+    { id: 'turn-0', status: 'completed', items: [user('item-0', 'old request', 'client-0'),
+      { type: 'commandExecution', id: 'persist-old', command: 'old', status: 'completed' }] },
+    { id: 'turn-1', status: 'completed', items: [user('item-1', 'one', 'client-1')] },
+    { id: 'turn-terminal', status: 'completed', items: [user('item-terminal', 'terminal-only'),
+      { type: 'commandExecution', id: 'persist-terminal', command: 'terminal', status: 'completed' }] },
+    { id: 'turn-2', status: 'inProgress', items: [user('item-2', 'two', 'client-2')] },
+  ];
+  await until(async () => (await native.read()).messages.some(m => m.id === 'msg_a') && ((await native.read()).tools ?? []).length === 3);
+  const read = await native.read();
+  expect(read.messages.find(m => m.id === 'msg_a')).toMatchObject({ replyTo: 'client-1' });
+  expect(read.tools!.map(tool => [tool.id, tool.replyTo])).toEqual([
+    ['persist-old', 'client-0'], ['persist-terminal', undefined], ['call_1', 'client-1'],
+  ]);
+  controller.abort();
+  await worker.catch(() => {});
+});
+
+it('never pairs a message whose completion was not heard, even when a later persisted text begins with it', () => {
+  const dir = join(root, 'unfinished');
+  const live = projection(dir);
+  const history = [message('item-1', 'user', 'go')];
+  stream(live, 'turn-1', [['msg_a', 'Partial']]);
+  expect(texts(withCodexLive(dir, 'thread-1', history, make))).toEqual([['item-1', 'go'], ['msg_a', 'Partial']]);
+  // The connection ends before the message completes; later history shows a message that begins with the same text.
+  live.reset();
+  const persisted = [...history, message('item-2', 'assistant', 'Partial answer, a different message.')];
+  expect(texts(withCodexLive(dir, 'thread-1', persisted, make))).toEqual([['item-1', 'go'], ['item-2', 'Partial answer, a different message.']]);
+  // A new turn after an unfinished one: still never paired by prefix.
+  const next = projection(join(root, 'unfinished-2'));
+  stream(next, 'turn-1', [['msg_b', 'Start']]);
+  withCodexLive(next.directory, 'thread-1', history, make);
+  stream(next, 'turn-2', []);
+  expect(texts(withCodexLive(next.directory, 'thread-1', [...history, message('item-3', 'assistant', 'Start of something else.')], make)))
+    .toEqual([['item-1', 'go'], ['item-3', 'Start of something else.']]);
+  next.reset();
+});
+
+it('pairs a final message cut for display by its exact full text', () => {
+  const dir = join(root, 'long-final');
+  const live = projection(dir);
+  const long = 'z'.repeat(MAX_LIVE_TEXT + 100);
+  stream(live, 'turn-1', [['msg_a', long, true]]);
+  const history = [message('item-1', 'user', 'go')];
+  withCodexLive(dir, 'thread-1', history, make);
+  const result = withCodexLive(dir, 'thread-1', [...history, message('item-2', 'assistant', long)], make);
+  expect(result.map(m => [m.id, m.text.length])).toEqual([['item-1', 2], ['msg_a', long.length]]);
+  live.reset();
+});
+
+it('keeps initial message text and tool titles within the process-wide bound', () => {
+  const dir = join(root, 'title');
+  const live = projection(dir);
+  live.observe('turn/started', { threadId: 'thread-1', turn: { id: 't' } });
+  live.observe('item/started', { threadId: 'thread-1', turnId: 't', item: { type: 'commandExecution', id: 'call_long', command: 'c'.repeat(100_000), status: 'inProgress' } });
+  live.flush();
+  expect(readCodexLive(dir, 'thread-1')!.tools![0]!.title.length).toBe(1024);
+  // Fill the process-wide budget with other projections.
+  const fillers: CodexLiveProjection[] = [];
+  for (let p = 0; heldOf(fillers) < MAX_LIVE_TOTAL - 1024 && p < 20; p++) {
+    const other = projection(join(root, `fill-${p}`), `fill-${p}`);
+    fillers.push(other);
+    other.observe('turn/started', { threadId: other.threadId, turn: { id: 't' } });
+    for (let i = 0; i < MAX_LIVE_MESSAGES; i++) {
+      other.observe('item/started', { threadId: other.threadId, turnId: 't', item: { type: 'agentMessage', id: `m${i}`, text: '' } });
+      other.observe('item/agentMessage/delta', { threadId: other.threadId, turnId: 't', itemId: `m${i}`, delta: 'y'.repeat(MAX_LIVE_TEXT) });
+    }
+    other.flush();
+  }
+  // An initial text and a tool row past the bound: the text is cut to what fits; the row keeps at most a bounded title.
+  live.observe('item/started', { threadId: 'thread-1', turnId: 't', item: { type: 'agentMessage', id: 'msg_big', text: 'x'.repeat(MAX_LIVE_TEXT) } });
+  live.observe('item/started', { threadId: 'thread-1', turnId: 't', item: { type: 'commandExecution', id: 'call_2', command: 'd'.repeat(100_000), cwd: '/w', status: 'inProgress' } });
+  live.flush();
+  const all = [live, ...fillers];
+  const total = all.reduce((sum, p) => { const r = readCodexLive(p.directory, p.threadId);
+    return sum + (r?.messages.reduce((n, m) => n + m.text.length, 0) ?? 0) + (r?.tools ?? []).reduce((n, t) => n + JSON.stringify(t).length, 0); }, 0);
+  expect(total).toBeLessThanOrEqual(MAX_LIVE_TOTAL);
+  for (const tool of readCodexLive(dir, 'thread-1')!.tools ?? []) expect(tool.title.length).toBeLessThanOrEqual(1024);
+  for (const p of all) p.reset();
+});
+const heldOf = (list: CodexLiveProjection[]) => list.reduce((sum, p) =>
+  sum + (readCodexLive(p.directory, p.threadId)?.messages.reduce((n, m) => n + m.text.length, 0) ?? 0), 0);
