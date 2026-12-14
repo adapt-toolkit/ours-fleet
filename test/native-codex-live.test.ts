@@ -5,7 +5,7 @@
  * guess; nothing crosses threads or connections; every record is bounded.
  */
 import { afterEach, beforeEach, expect, it } from 'vitest';
-import { existsSync, mkdtempSync, rmSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, rmSync } from 'node:fs';
 import { createServer } from 'node:http';
 import { once } from 'node:events';
 import { tmpdir } from 'node:os';
@@ -34,7 +34,7 @@ beforeEach(async () => {
       const { id, method, params } = JSON.parse(String(raw));
       if (id === undefined || !method) return;
       let result: unknown = {};
-      if (method === 'thread/resume') result = { thread: { id: params.threadId } };
+      if (method === 'thread/resume') { subscriber = ws; result = { thread: { id: params.threadId } }; }
       else if (method === 'thread/read') result = { thread: { id: params.threadId, status: { type: 'active' }, turns } };
       else if (/\/list$/.test(method)) result = { data: [], nextCursor: null };
       ws.send(JSON.stringify({ id, result }));
@@ -64,8 +64,8 @@ it('shows streamed agent text before the turn ends, then the persisted message u
   const controller = new AbortController();
   const holder = new CodexApprovalHolder(directory);
   const worker = observeCodexApprovals(socket, 'thread-1', holder, controller.signal).finally(() => holder.end());
-  await until(() => readCodexApprovals(directory).answers);
-  subscriber = client;
+  // The worker's own connection is the one that rejoined the thread; reads open connections of their own.
+  await until(() => !!subscriber && readCodexApprovals(directory).answers);
   const native = new NativeCodexConversation(socket, 'thread-1', 'cid', 'name', () => {}, holder.directory);
   turns = [{ id: 'turn-1', status: 'inProgress', items: [user('item-1', 'explain', 'client-1')] }];
   notify('turn/started', { threadId: 'thread-1', turn: { id: 'turn-1' } });
@@ -107,7 +107,7 @@ it('shows streamed agent text before the turn ends, then the persisted message u
 const message = (id: string, role: 'user' | 'assistant', text: string): LiveConversationMessage => ({ id, role, text });
 const make = (id: string, text: string) => message(id, 'assistant', text);
 /** One projection fed directly, written at once. */
-const projection = (dir: string, thread = 'thread-1') => new CodexLiveProjection(dir, thread, 0);
+const projection = (dir: string, thread = 'thread-1') => { mkdirSync(dir, { recursive: true }); return new CodexLiveProjection(dir, thread, 0); };
 const stream = (live: CodexLiveProjection, turnId: string, entries: Array<[string, string, boolean?]>) => {
   live.observe('turn/started', { threadId: live.threadId, turn: { id: turnId } });
   for (const [id, text, final] of entries) {
