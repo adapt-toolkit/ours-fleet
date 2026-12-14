@@ -4,7 +4,7 @@
  * resolution retires the request without a claimed verdict (even after the App's decision was sent); a lost
  * connection keeps requests held for the App; nothing else is ever answered.
  */
-import { afterEach, beforeEach, expect, it } from 'vitest';
+import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:http';
 import { once } from 'node:events';
@@ -17,13 +17,15 @@ let root: string, socket: string, directory: string;
 let server: ReturnType<typeof createServer>, websocket: WebSocketServer;
 let client: WebSocket | undefined;
 let resumeStatus: object | undefined;
+let holdResume = false;
+let heldResume: { ws: WebSocket; id: number } | undefined;
 const calls: Array<{ method: string; params: any }> = [];
 const responses: Array<{ id: unknown; result: any }> = [];
 beforeEach(async () => {
   root = mkdtempSync(join(process.platform === 'darwin' ? '/private/tmp' : tmpdir(), 'ours-codex-approvals-'));
   socket = root + '/app.sock';
   directory = join(root, 'conversation', 'codex-approvals');
-  calls.length = 0; responses.length = 0; client = undefined; resumeStatus = undefined;
+  calls.length = 0; responses.length = 0; client = undefined; resumeStatus = undefined; holdResume = false; heldResume = undefined;
   server = createServer();
   websocket = new WebSocketServer({ server });
   websocket.on('connection', ws => {
@@ -32,6 +34,7 @@ beforeEach(async () => {
       const message = JSON.parse(String(raw));
       if (message.method) {
         calls.push({ method: message.method, params: message.params });
+        if (message.method === 'thread/resume' && holdResume) { heldResume = { ws, id: message.id }; return; }
         if (message.id !== undefined) ws.send(JSON.stringify({ id: message.id, result: message.method === 'thread/resume'
           ? { thread: { id: message.params.threadId, ...(resumeStatus ? { status: resumeStatus } : {}) } } : {} }));
       } else responses.push({ id: message.id, result: message.result });
@@ -46,8 +49,8 @@ afterEach(async () => {
 });
 
 const until = async (check: () => boolean, ms = 3000) => {
-  const end = Date.now() + ms;
-  while (!check()) { if (Date.now() > end) throw new Error('timed out'); await new Promise(resolve => setTimeout(resolve, 20)); }
+  const end = performance.now() + ms;
+  while (!check()) { if (performance.now() > end) throw new Error('timed out'); await new Promise(resolve => setTimeout(resolve, 20)); }
 };
 const raise = (id: number | string, method: string, params: object) => client!.send(JSON.stringify({ id, method, params }));
 /** One worker: a holder for its life, one connection, ended with the worker. */
@@ -128,15 +131,21 @@ it('a lost connection keeps requests held for the App; one Codex delivers again 
   const holder = new CodexApprovalHolder(directory);
   let running = observeCodexApprovals(socket, 'thread-1', holder, controller.signal);
   await until(() => readCodexApprovals(directory).answers && !!client);
-  raise(31, 'item/commandExecution/requestApproval', { threadId: 'thread-1', turnId: 't', itemId: 'call_a', command: 'make' });
-  raise(32, 'item/commandExecution/requestApproval', { threadId: 'thread-1', turnId: 't', itemId: 'call_b', command: 'make install' });
-  await until(() => readCodexApprovals(directory).asks.length === 2);
-  const [a, b] = readCodexApprovals(directory).asks;
+  // Equal timestamps are valid: directory enumeration/hash filenames never establish callback identity.
+  const timestamp = vi.spyOn(Date, 'now').mockReturnValue(Date.now());
+  try {
+    raise(31, 'item/commandExecution/requestApproval', { threadId: 'thread-1', turnId: 't', itemId: 'call_a', command: 'make' });
+    raise(32, 'item/commandExecution/requestApproval', { threadId: 'thread-1', turnId: 't', itemId: 'call_b', command: 'make install' });
+    await until(() => readCodexApprovals(directory).asks.length === 2);
+  } finally { timestamp.mockRestore(); }
+  const asks = readCodexApprovals(directory).asks;
+  const a = asks.find(ask => ask.itemId === 'call_a')!, b = asks.find(ask => ask.itemId === 'call_b')!;
+  expect(a.at).toBe(b.at);
   const first = client!;
   first.terminate();
   await running;
   // The connection is gone, not the requests: both stay held and answerable, reconnecting; the App is told to retry.
-  expect(readCodexApprovals(directory).asks.map(row => [row.toolUseId, row.answerable, row.reconnecting])).toEqual([[a.toolUseId, true, true], [b.toolUseId, true, true]]);
+  expect(readCodexApprovals(directory).asks.slice().sort((x,y)=>x.itemId!.localeCompare(y.itemId!)).map(row => [row.toolUseId, row.answerable, row.reconnecting])).toEqual([[a.toolUseId, true, true], [b.toolUseId, true, true]]);
   expect(readCodexApprovals(directory).outcomes).toEqual([]);
   expect(decideCodexApproval(directory, a.toolUseId, 'allow')).toBe('reconnecting');
   // Reconnect: Codex delivers call_a again under a new RPC id. It keeps its identity and is answerable again.
@@ -227,4 +236,37 @@ it('maps decisions to each approval method\'s response shape', () => {
     .toEqual({ permissions: { network: { enabled: true } }, scope: 'turn' });
   expect(codexApprovalResponse({ method: 'item/permissions/requestApproval', permissions: { network: { enabled: true } } }, 'deny'))
     .toEqual({ permissions: {}, scope: 'turn' });
+});
+
+
+it('certifies availability only after thread resume, withdraws it on disconnect and restores it on rejoin', async () => {
+  const holder = new CodexApprovalHolder(directory);
+  const controller = new AbortController();
+  let observed: Promise<void> | undefined;
+  try {
+    expect(readCodexApprovals(directory)).toMatchObject({ answers: false, stale: false });
+    holdResume = true;
+    observed = observeCodexApprovals(socket, 'thread-1', holder, controller.signal);
+    await until(() => !!heldResume);
+    expect(readCodexApprovals(directory).answers).toBe(false);
+    heldResume!.ws.send(JSON.stringify({ id: heldResume!.id, result: { thread: { id: 'thread-1' } } }));
+    await until(() => readCodexApprovals(directory).answers);
+    client!.terminate(); await observed;
+    expect(readCodexApprovals(directory)).toMatchObject({ answers: false, stale: false });
+    holdResume = false;
+    observed = observeCodexApprovals(socket, 'thread-1', holder, controller.signal);
+    await until(() => readCodexApprovals(directory).answers);
+  } finally { controller.abort(); await observed; holder.end(); }
+});
+
+
+it('a missing socket never certifies attachment and returns for the worker to retry', async () => {
+  const holder = new CodexApprovalHolder(directory);
+  const controller = new AbortController();
+  const logs: string[] = [];
+  try {
+    await observeCodexApprovals(join(root,'missing.sock'),'thread-1',holder,controller.signal,line=>logs.push(line));
+    expect(readCodexApprovals(directory)).toMatchObject({answers:false,stale:false});
+    expect(logs).toHaveLength(1);
+  } finally { controller.abort(); holder.end(); }
 });

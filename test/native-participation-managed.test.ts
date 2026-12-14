@@ -3,7 +3,8 @@ import {mkdirSync,mkdtempSync,readdirSync,readFileSync,rmSync,writeFileSync} fro
 import {join} from 'node:path';
 import {tmpdir} from 'node:os';
 import {NativeParticipation,launchedByFleet,managedSessionIds} from '../src/native-participation.js';
-import {managedHookSession} from '../src/native-participation-cli.js';
+import {managedHookSession,registerNativeParticipationCommands} from '../src/native-participation-cli.js';
+import {Command} from 'commander';
 
 const principalCid='a'.repeat(64);
 const terminal='11111111-2222-3333-4444-555555555555',managedId='99999999-8888-7777-6666-555555555555';
@@ -218,4 +219,36 @@ it('a session removed from Ours (hidden) is not registered again until Restore, 
   expect(await registry.start('claude',terminal,undefined,terminal)).toBe(true);
   expect(registry.list()[0]).toMatchObject({name:before.name,cid:before.cid});
  }finally{if(previous===undefined)delete process.env.OURS_FLEET_HOME;else process.env.OURS_FLEET_HOME=previous;}
+});
+
+
+it('records default daemon provenance only on explicit enable and preserves the grant identity', async () => {
+ const {registry}=fixture(new Set());
+ const home='/private/codex-profile', socket=join(home,'app-server-control','app-server-control.sock');
+ await registry.authorize(socket);
+ const original=registry.authorization()!;
+ expect(original).not.toHaveProperty('codexHome');
+ await registry.authorize(socket,home);
+ expect(registry.authorization()).toEqual({...original,codexHome:home});
+ await registry.authorize(socket);
+ expect(registry.authorization()).toEqual({...original,codexHome:home});
+ await registry.disable();
+ expect(registry.authorization()).toBeUndefined();
+});
+
+
+it('public enable distinguishes default consent from a custom socket and permits the default before first startup', async()=>{
+ const {registry}=fixture(new Set());
+ const previous=process.env.CODEX_HOME;
+ const home=temp('codex-default-');
+ process.env.CODEX_HOME=home;
+ try {
+  const command=()=>{const program=new Command().exitOverride();registerNativeParticipationCommands(program,async()=>registry);return program;};
+  await expect(command().parseAsync(['node','fleet','participation','enable','--authorize-registration-and-wake','--codex-socket',join(home,'missing-custom.sock')])).rejects.toMatchObject({code:'ENOENT'});
+  expect(registry.authorization()).toBeUndefined();
+  await command().parseAsync(['node','fleet','participation','enable','--authorize-registration-and-wake','--codex']);
+  expect(registry.authorization()).toMatchObject({codexHome:home,codexSocket:join(home,'app-server-control','app-server-control.sock')});
+  await registry.disable();
+  expect(registry.authorization()).toBeUndefined();
+ } finally { if(previous===undefined)delete process.env.CODEX_HOME;else process.env.CODEX_HOME=previous; }
 });

@@ -18,6 +18,14 @@ import { packagedPresetRoot } from './preset-bootstrap.js';
 export const DEFAULT_ROLE_SKILLS: Readonly<Record<string, readonly string[]>> = {
   Assistant: ['personal-assistant', 'self-reminders'],
 };
+/**
+ * Default skills written in this repository (`presets/fleet-skills`, with its own SOURCE.json and LICENSE; the vendored
+ * folder's record stays exactly its upstream's), installed the same way: ours-onboarding-tour is the guide the App's
+ * onboarding kickoff names.
+ */
+export const FLEET_ROLE_SKILLS: Readonly<Record<string, readonly string[]>> = {
+  Assistant: ['ours-onboarding-tour'],
+};
 const SKILL_DIRS: Readonly<Record<string, readonly string[]>> = { claude: ['.claude', 'skills'], codex: ['.agents', 'skills'] };
 export const SKILL_MARKER = '.ours-fleet-skill.json';
 type Marker = { skill: string; commit: string; hash: string };
@@ -48,7 +56,7 @@ export function skillTreeHash(root: string, extra: Readonly<Record<string, strin
   return hash.digest('hex');
 }
 
-type Source = { repository?: string; commit?: string; license?: string; files?: Record<string, string> };
+type Source = { repository?: string; commit?: string; license?: string; pathPrefix?: string; files?: Record<string, string> };
 
 /** The provenance files of one skill, from the package's SOURCE.json and LICENSE; undefined when either is missing. */
 function provenance(source: string, skill: string): Record<string, string> | undefined {
@@ -62,8 +70,8 @@ function provenance(source: string, skill: string): Record<string, string> | und
     .filter(([path]) => path.startsWith(`${skill}/`)).map(([path, sha]) => [path.slice(skill.length + 1), sha]).sort());
   const own = {
     description: `The ${skill} skill, installed by Ours Fleet as a default skill of the Assistant, unchanged from its source.`,
-    repository: record.repository, commit: record.commit, path: `skills/${skill}`,
-    license: 'FSL-1.1-Apache-2.0 (LICENSE in this directory, from the same commit)', files,
+    repository: record.repository, commit: record.commit, path: `${record.pathPrefix ?? 'skills'}/${skill}`,
+    license: record.license ?? 'FSL-1.1-Apache-2.0 (LICENSE in this directory, from the same commit)', files,
   };
   return { LICENSE: license, 'SOURCE.json': JSON.stringify(own, null, 2) + '\n' };
 }
@@ -103,8 +111,9 @@ const readMarker = (dir: string): Marker | undefined => {
 export function installDefaultRoleSkills(
   role: { name: string; harness: string }, runCwd: string, stateDir: string, log: (line: string) => void,
   source = join(packagedPresetRoot(), 'skills'),
+  table: Readonly<Record<string, readonly string[]>> = DEFAULT_ROLE_SKILLS,
 ): string[] {
-  const skills = DEFAULT_ROLE_SKILLS[role.name];
+  const skills = table[role.name];
   if (!skills?.length) return [];
   const base = SKILL_DIRS[role.harness];
   if (!base) { log(`default skills (${skills.join(', ')}) are not installed: the ${role.harness} harness has no supported skill directory`); return []; }

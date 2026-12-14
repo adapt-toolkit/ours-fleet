@@ -32,14 +32,21 @@ type Reply = { id?: number; method?: string; result?: unknown; error?: { message
 // Requests are sequential and use a separate connection. The native TUI keeps
 // handling input, interrupts, approvals and all server-initiated requests.
 export async function withCodex<T>(path: string, run: (request: (method: string, params: object) => Promise<unknown>, closed: Promise<void>) => Promise<T>): Promise<T> {
-  validateCodexSocket(path);
+  // Only failures opening this exact transport may authorize default-daemon recovery. A callback's unrelated
+  // ENOENT (for example writing metadata) must never be treated as evidence that Codex's socket is unavailable.
+  const socketError = (error: unknown) => {
+    if (error && typeof error === 'object' && ['ENOENT', 'ECONNREFUSED'].includes(String((error as NodeJS.ErrnoException).code)))
+      Object.assign(error, { codexSocket: path });
+    return error;
+  };
+  try { validateCodexSocket(path); } catch (error) { throw socketError(error); }
   const socket = new WebSocket(`ws+unix://${path}:/`, { handshakeTimeout: 2500, maxPayload: 32 * 1024 * 1024 });
   // Resolves when the App Server connection ends, for a caller that holds the connection open (a hosted thread).
   const closed = new Promise<void>(resolve => { socket.once('close', () => resolve()); });
   try {
     await new Promise<void>((resolve, reject) => {
       socket.once('open', resolve);
-      socket.on('error', reject);
+      socket.on('error', error => reject(socketError(error)));
     });
     let nextId = 0;
     async function request(method: string, params: object): Promise<unknown> {

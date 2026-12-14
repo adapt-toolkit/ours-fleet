@@ -114,6 +114,25 @@ ours-fleet participation enable \
 ours-fleet participation serve-codex
 ```
 
+On Linux, installer setup records explicit default-daemon consent with this grant's
+CODEX_HOME. A startup-only user service runs `ours-fleet participation start-codex`
+once before discovery at login. It uses the supported, idempotent
+`codex app-server daemon start`; it does not supervise the detached daemon's
+process. Startup failure is reported rather than silently accepting a working
+connection.
+
+While that same grant remains active, discovery can retry an absent or refused
+default socket with a bounded daemon start (30-second command limit; retry delays
+30 seconds, then doubling to at most ten minutes). A successful provider read
+resets the delay. Custom sockets, address-only legacy grants, other profiles,
+permission errors and protocol failures never trigger a daemon start. Explicit
+`participation enable --authorize-registration-and-wake --codex` can add default
+provenance to an existing matching grant. Revocation cancels the worker's own
+start attempt and prevents more attempts; it does not stop a shared provider.
+Stopping discovery stops its recovery. No recovery command changes thread settings,
+updates or restarts Codex, sends model input, or answers an approval.
+
+
 Run the last command as a persistent user service. It must use the same Ours
 profile and MCP application state as the native integration. Configure Ours MCP
 in Codex's normal user configuration once. Then open any trusted project with:
@@ -363,6 +382,12 @@ card with **Allow** (once) and **Deny**.
   terminal, and their cards end without a verdict. A worker that stops beating
   but whose process still runs leaves its cards open (stale) rather than ending
   them.
+
+Approval/settings availability requires a fresh worker heartbeat and a successful
+initialize/thread-resume subscription. It becomes unavailable on disconnect and
+returns only after a successful rejoin; heartbeat freshness alone does not certify
+attachment. Held reconnecting requests remain visible and cannot be answered until
+their actual callback is delivered again.
 
 Fleet never answers any other server request: dynamic tools, input requests,
 MCP elicitations and authentication. It never answers without a decision.

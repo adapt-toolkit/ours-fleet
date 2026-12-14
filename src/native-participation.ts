@@ -50,7 +50,7 @@ export function managedSessionIds(roots: string[] = [agentsRoot(), tmpRoot()]): 
   return ids;
 }
 
-type Authorization = { codexSocket?: string; grant: string };
+type Authorization = { codexSocket?: string; codexHome?: string; grant: string };
 type Session = {
   harness: NativeHarness;
   nativeId: string;
@@ -232,7 +232,7 @@ export class NativeParticipation {
     }));
   }
 
-  async authorize(codexSocket?: string): Promise<void> {
+  async authorize(codexSocket?: string, codexHome?: string): Promise<void> {
     mkdirSync(this.profileDirectory, { recursive: true, mode: 0o700 });
     await withFileLock(this.authorizationLock, () => {
       const current = this.authorization();
@@ -241,7 +241,10 @@ export class NativeParticipation {
       }
       if (!current) {
         const grant = randomUUID();
-        atomicPrivateWrite(this.authorizationPath, { codexSocket, grant });
+        atomicPrivateWrite(this.authorizationPath, { codexSocket, ...(codexHome ? { codexHome } : {}), grant });
+      } else if (codexHome && current.codexHome !== codexHome) {
+        // Only an explicit --codex enable adds default-daemon provenance to an existing address-only grant.
+        atomicPrivateWrite(this.authorizationPath, { ...current, codexHome });
       }
     });
   }

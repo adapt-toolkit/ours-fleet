@@ -1,5 +1,5 @@
 import { registerTelegramRoutes, type TelegramRoutes } from './telegram-routes.js';
-import { beginOnboardingSetup, onboardingTour, startOnboardingTour, updateOnboardingTour } from '../application/onboarding-tour.js';
+import { applyTourTransition, beginOnboardingSetup, onboardingTour, readOnboardingTour, reservedTourTransition, reserveTourTransition, startOnboardingTour, updateOnboardingTour } from '../application/onboarding-tour.js';
 import { registerFileReferenceRoutes } from './file-references.js';
 import { registerNativeClaudeRoutes, type NativeClaudeRoutes } from './native-claude-routes.js';
 import { registerNativeCodexRoutes, type NativeCodexRoutes } from './native-codex-routes.js';
@@ -420,9 +420,46 @@ export async function buildWebServer(
     return onboardingTour(onboardingConfigured());
   });
   app.post('/api/v1/onboarding/tour', async request => {
-    auth.authenticate(request, true);
-    const body = (request.body ?? {}) as { checkpoint?: unknown; language?: unknown; state?: unknown; workspace?: unknown };
-    return updateOnboardingTour({ checkpoint: body.checkpoint, language: body.language, state: body.state, ...(body.workspace !== undefined ? { workspace: body.workspace } : {}) });
+    const session = auth.authenticate(request, true);
+    const body = (request.body ?? {}) as { checkpoint?: unknown; language?: unknown; state?: unknown; workspace?: unknown; brainApply?: unknown; brainApplyOwner?: unknown; notify?: unknown };
+    const row = updateOnboardingTour({ checkpoint: body.checkpoint, language: body.language, state: body.state, brainApply: body.brainApply, brainApplyOwner: body.brainApplyOwner, ...(body.workspace !== undefined ? { workspace: body.workspace } : {}) });
+    // End tour: once the ending is written (only an active tour gets here), the Assistant is told, best effort; the
+    // ending never waits for it or depends on it.
+    if (body.notify === true && body.state === 'completed') {
+      try {
+        const control = await services.session('Assistant');
+        if (control.submitPromptV2) {
+          const text = 'End the tour.';
+          const receipt = await control.submitPromptV2({ commandId: `tour-end-${randomBytes(12).toString('hex')}`, text, source: 'owner_admin_console', actorBrowserSession: 'onboarding-tour' });
+          await audit.record({ requestId: request.id, browser: session.id, roleId: 'Assistant', action: 'session.submit_prompt', result: receipt.state,
+            bytes: Buffer.byteLength(text), digest: createHmac('sha256', digestKey).update(text).digest('hex').slice(0, 24) });
+        }
+      } catch { /* the tour is ended either way */ }
+    }
+    return row;
+  });
+  // A tour message to the Assistant, captured for one workspace: reserved in that workspace's record before it is
+  // sent, sent with its command id (admitted once), then applied there. Any device resumes a reserved one by its id.
+  app.post('/api/v1/onboarding/tour/transition', async request => {
+    const session = auth.authenticate(request, true);
+    const reserved = reserveTourTransition((request.body ?? {}) as Record<string, unknown>);
+    if ('applied' in reserved) return reserved.row;
+    const { transition } = reserved;
+    const control = await services.session('Assistant');
+    if (!control.submitPromptV2) throw new FleetError('capability_unavailable', 'Your Assistant can’t take tour messages right now.');
+    // Checked again after the wait, with no await before the send starts: an ending (or another request applying it)
+    // that landed meanwhile means nothing is sent.
+    const workspace = reserved.row.workspace;
+    if (!reservedTourTransition(transition.commandId, workspace)) {
+      const row = readOnboardingTour(workspace);
+      if (!row) throw new FleetError('stale_state', 'The tour starts once Fleet setup is complete.');
+      if (row.lastCommandId === transition.commandId) return row;
+      throw new FleetError('stale_state', `The tour was already ${row.state === 'active' ? 'moved on' : row.state}.`);
+    }
+    const receipt = await control.submitPromptV2({ commandId: transition.commandId, text: transition.text, source: 'owner_admin_console', actorBrowserSession: 'onboarding-tour' });
+    await audit.record({ requestId: request.id, browser: session.id, roleId: 'Assistant', action: 'session.submit_prompt', result: receipt.state,
+      bytes: Buffer.byteLength(transition.text), digest: createHmac('sha256', digestKey).update(transition.text).digest('hex').slice(0, 24) });
+    return applyTourTransition(transition.commandId, workspace);
   });
 
   app.get('/api/v1/harness-capabilities', async request => {

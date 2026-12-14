@@ -6,6 +6,7 @@ import { join, resolve } from 'node:path';
 import { homedir } from 'node:os';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { CodexApprovalHolder, observeCodexApprovals } from './native-codex-approvals.js';
+import { CodexDaemonRecovery, defaultCodexHome, defaultCodexSocket } from './native-codex-daemon.js';
 import { Command, InvalidArgumentError } from 'commander';
 import { inspectCodexThread, listLoadedCodexThreads, validateCodexSocket, verifyCodexBinding, wakeCodexThread } from './native-codex-wake.js';
 import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js';
@@ -126,14 +127,18 @@ export function claudeNativeHooks(executable: string, entry: string) {
 async function serveCodex(store: NativeParticipation): Promise<void> {
   const grant = store.authorization();
   if (!grant?.codexSocket) throw new Error('Enable participation with --codex first.');
+  const recovery = new CodexDaemonRecovery({ authorization: () => store.authorization(), home: defaultCodexHome(),
+    log: line => console.error(line) });
   const workers = new Map<string, {task:Promise<void>;controller:AbortController}>();
   const retryAfter = new Map<string,number>();
   while (store.authorization()?.grant === grant.grant) {
     let ids: string[];
     try {
       ids = await listLoadedCodexThreads(grant.codexSocket,(id,metadata)=>store.setMetadata('codex',id,metadata));
+      recovery.connected();
     } catch (error) {
       console.error('Waiting for the Codex App Server:', (error as Error).message);
+      await recovery.recover(error);
       await sleep(2500);
       continue;
     }
@@ -217,10 +222,10 @@ async function watch(store: NativeParticipation, host: NativeHarness, session: s
   });
 }
 
-export function registerNativeParticipationCommands(program: Command): void {
+export function registerNativeParticipationCommands(program: Command,
+  store = async () => new NativeParticipation(await nativeHostProfile())): void {
   const participation = program.command('participation')
     .description('Let ordinary Claude Code and Codex terminal sessions join Fleet voluntarily');
-  const store = async () => new NativeParticipation(await nativeHostProfile());
   participation.command('enable')
     .description('Authorize automatic registration and peer-triggered wake')
     .requiredOption('--authorize-registration-and-wake', 'explicitly grant both capabilities')
@@ -228,10 +233,23 @@ export function registerNativeParticipationCommands(program: Command): void {
     .option('--codex-socket <absolute-path>', 'private socket of the App Server serving the Codex terminal')
     .action(async ({ codex, codexSocket }: { codex?: boolean; codexSocket?: string }) => {
       if (codex && codexSocket) throw new Error('Choose --codex or --codex-socket, not both.');
-      if (codex) codexSocket = join(process.env.CODEX_HOME ?? join(homedir(), '.codex'),
-        'app-server-control', 'app-server-control.sock');
-      if (codexSocket) validateCodexSocket(codexSocket);
-      await (await store()).authorize(codexSocket);
+      const home = codex ? defaultCodexHome() : undefined;
+      if (home) codexSocket = defaultCodexSocket(home);
+      if (codexSocket) {
+        try { validateCodexSocket(codexSocket); }
+        catch (error) {
+          // Explicit default-daemon consent can precede its first start. Custom sockets still must validate now.
+          if (!codex || (error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
+          if (!codexSocket.startsWith('/')) throw error;
+        }
+      }
+      await (await store()).authorize(codexSocket, home);
+    });
+  participation.command('start-codex')
+    .description('Start the explicitly authorized default Codex daemon once, for this profile')
+    .action(async () => {
+      const registry = await store();
+      await new CodexDaemonRecovery({ authorization: () => registry.authorization(), home: defaultCodexHome() }).start();
     });
   participation.command('disable').description('Revoke the local grant and withdraw its sessions')
     .action(async () => (await store()).disable());

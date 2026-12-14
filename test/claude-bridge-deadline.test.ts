@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, expect, it } from 'vitest';
+import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -11,12 +11,12 @@ const ACTIVATION = '22222222-2222-4222-8222-222222222222';
 const principalCid = 'a'.repeat(64);
 let home: string, oldHome: string | undefined;
 beforeEach(() => { home = mkdtempSync(join(tmpdir(), 'bridge-deadline-')); oldHome = process.env.OURS_FLEET_HOME; process.env.OURS_FLEET_HOME = home; });
-afterEach(() => { if (oldHome === undefined) delete process.env.OURS_FLEET_HOME; else process.env.OURS_FLEET_HOME = oldHome; rmSync(home, { recursive: true, force: true }); });
+afterEach(() => { vi.useRealTimers(); if (oldHome === undefined) delete process.env.OURS_FLEET_HOME; else process.env.OURS_FLEET_HOME = oldHome; rmSync(home, { recursive: true, force: true }); });
 
 /** A registry whose fake daemon can stall identity lookups (a busy session guard, a slow gateway, a held lock). */
 function fixture() {
   const bound = new Map<string, any>();
-  const stall: { gate?: Promise<void>; release?: () => void; closeGate?: Promise<void> } = {};
+  const stall: { gate?: Promise<void>; release?: () => void; closeGate?: Promise<void>; closeEntered?: () => void } = {};
   const connect = async (_profile: unknown, session: string) => ({
     currentIdentity: async () => {
       if (stall.gate) await stall.gate;
@@ -28,7 +28,7 @@ function fixture() {
       const value = { name, type: 'agent', principal: 'default', principalCid, address: `${name}@${principalCid}`, temporary: false };
       bound.set(session, value); return value;
     },
-    close: async () => { if (stall.closeGate) await stall.closeGate; },
+    close: async () => { stall.closeEntered?.(); if (stall.closeGate) await stall.closeGate; },
   } as any);
   const registry = new NativeParticipation({ expectedInstanceId: '00000000-0000-4000-8000-000000000000' } as any,
     join(home, '.ours-fleet', 'native-participation'), connect, { add: async () => {}, remove: async () => {} } as any, () => new Set());
@@ -74,18 +74,27 @@ it('answers within the hand-off deadline when the live verification stalls, and 
 
 it('reports a claim made inside the verification even when its cleanup outlasts the deadline', async () => {
   const { registry, stall, me, dir, state, claims } = await joined();
-  const bridge = new NativeClaudeConversation(join(dir, 'bridge'), SESSION, () => {}, dir, claudeHandoff(registry, SESSION, me.cid, Date.now() + 150));
-  await bridge.pulse(state);
-  await bridge.submit('App prompt', 'client-1');
+  // Prepare the input before starting this exchange's deadline; CI scheduling must not consume its setup budget.
+  const setup = new NativeClaudeConversation(join(dir, 'bridge'), SESSION, () => {}, dir);
+  await setup.pulse(state);
+  await setup.submit('App prompt', 'client-1');
   let releaseClose!: () => void;
   stall.closeGate = new Promise(resolve => { releaseClose = resolve; });
-  const started = Date.now();
-  expect((await bridge.pulse(state)).command).toMatchObject({ text: 'App prompt' });
-  expect(Date.now() - started).toBeLessThan(1_000);
-  expect(claims()).toEqual([true]);
-  releaseClose(); stall.closeGate = undefined;
-  await new Promise(resolve => setTimeout(resolve, 20));
-  expect(pendingAbandonedHandoffs()).toBe(0);
+  const closing = new Promise<void>(resolve => { stall.closeEntered = resolve; });
+  vi.useFakeTimers({ toFake: ['Date', 'setTimeout', 'clearTimeout'] });
+  try {
+    const bridge = new NativeClaudeConversation(join(dir, 'bridge'), SESSION, () => {}, dir,
+      claudeHandoff(registry, SESSION, me.cid, Date.now() + 150));
+    const pulse = bridge.pulse(state);
+    // The verified claim happened, but close is held: the deadline must report that claim without awaiting cleanup.
+    await closing;
+    await vi.advanceTimersByTimeAsync(151);
+    expect((await pulse).command).toMatchObject({ text: 'App prompt' });
+    expect(claims()).toEqual([true]);
+    expect(pendingAbandonedHandoffs()).toBe(1);
+    releaseClose(); stall.closeGate = undefined;
+    await vi.waitFor(() => expect(pendingAbandonedHandoffs()).toBe(0));
+  } finally { releaseClose(); vi.useRealTimers(); }
 });
 
 it('stops waiting for a pulse.lock left by an interrupted exchange at the deadline, holding and changing nothing', async () => {

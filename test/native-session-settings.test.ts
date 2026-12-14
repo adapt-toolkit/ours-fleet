@@ -27,6 +27,7 @@ it('reads Codex\'s reported settings from the resume response and the updated no
     .toEqual({ model: 'gpt-5.5-codex', approvalPolicy: 'granular' });
   expect(codexSettingsFrom(undefined, 'effort')).toEqual({});
   const holder = new CodexApprovalHolder(join(root, 'approvals'));
+  holder.connected(); // This settings-only fixture represents an established provider subscription.
   holder.settings({});
   expect(readCodexSettings(holder.directory)).toBeUndefined();
   holder.settings({ model: 'gpt-5.5-codex', effort: 'low' });
@@ -152,6 +153,7 @@ it('sandbox and profile switch as one change: the active one offers the other on
 
 it('Codex lists both sandbox modes and allowed profiles whichever is active, only when the active one can be shown', () => {
   const holder = new CodexApprovalHolder(join(root, 'approvals-switch'));
+  holder.connected(); // This settings-only fixture represents an established provider subscription.
   const conv = new NativeCodexConversation(join(root, 'no-socket'), 'thread', 'cid', 'name', () => {}, holder.directory);
   const options = (profiles: Array<{ id: string; description?: string }>) =>
     (conv as unknown as { settings(m: [], p: typeof profiles): { settings?: object; settingsOptions?: Record<string, Array<{ value: string }>> } })

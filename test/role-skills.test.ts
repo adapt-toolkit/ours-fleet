@@ -7,7 +7,7 @@ import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, 
 import { tmpdir } from 'node:os';
 import { join, relative } from 'node:path';
 import { afterEach, beforeEach, expect, it } from 'vitest';
-import { DEFAULT_ROLE_SKILLS, SKILL_MARKER, installDefaultRoleSkills, skillTreeHash } from '../src/role-skills.js';
+import { DEFAULT_ROLE_SKILLS, FLEET_ROLE_SKILLS, SKILL_MARKER, installDefaultRoleSkills, skillTreeHash } from '../src/role-skills.js';
 import { packagedPresetRoot } from '../src/preset-bootstrap.js';
 
 let dir: string;
@@ -173,4 +173,31 @@ it('installs nothing from a package without its source record or license, and ke
   writeFileSync(join(home, '.claude/skills/self-reminders/LICENSE'), 'edited\n');
   expect(installDefaultRoleSkills({ name: 'Assistant', harness: 'claude' }, home, home, log)).toEqual(['personal-assistant']);
   expect(readFileSync(join(home, '.claude/skills/self-reminders/LICENSE'), 'utf8')).toBe('edited\n');
+});
+
+it('installs Fleet\'s own onboarding guide for the Assistant from its own preset folder, with that folder\'s provenance', () => {
+  const FLEET = join(packagedPresetRoot(), 'fleet-skills');
+  const record = JSON.parse(readFileSync(join(FLEET, 'SOURCE.json'), 'utf8'));
+  expect(record).toMatchObject({ repository: 'https://github.com/adapt-toolkit/ours-fleet', pathPrefix: 'presets/fleet-skills' });
+  // The shipped guide is exactly what its record lists, and the vendored folder's record names none of it.
+  expect(files(join(FLEET, 'ours-onboarding-tour')).map(f => join('ours-onboarding-tour', f))).toEqual(Object.keys(record.files));
+  for (const [path, hash] of Object.entries(record.files as Record<string, string>)) expect(sha(join(FLEET, path)), path).toBe(hash);
+  expect(Object.keys(JSON.parse(readFileSync(join(SKILLS, 'SOURCE.json'), 'utf8')).files).some(f => f.startsWith('ours-onboarding-tour/'))).toBe(false);
+  expect(FLEET_ROLE_SKILLS).toEqual({ Assistant: ['ours-onboarding-tour'] });
+  const guide = readFileSync(join(FLEET, 'ours-onboarding-tour', 'SKILL.md'), 'utf8');
+  // The guide answers the App's own kickoff and choice lines, and holds trials to read-back evidence.
+  for (const line of ['[Ours onboarding tour · <language>]', 'Show me:', 'Let me try:', 'Next topic:', 'End the tour.', 'fleet_status_get'])
+    expect(guide).toContain(line);
+  for (const [harness, base] of [['claude', '.claude/skills'], ['codex', '.agents/skills']] as const) {
+    const home = join(dir, harness);
+    mkdirSync(home);
+    expect(installDefaultRoleSkills({ name: 'Assistant', harness }, home, home, log, FLEET, FLEET_ROLE_SKILLS)).toEqual(['ours-onboarding-tour']);
+    const installed = join(home, base, 'ours-onboarding-tour');
+    expect(readFileSync(join(installed, 'SKILL.md'))).toEqual(readFileSync(join(FLEET, 'ours-onboarding-tour', 'SKILL.md')));
+    expect(JSON.parse(readFileSync(join(installed, 'SOURCE.json'), 'utf8'))).toMatchObject({
+      repository: 'https://github.com/adapt-toolkit/ours-fleet', path: 'presets/fleet-skills/ours-onboarding-tour' });
+    expect(installDefaultRoleSkills({ name: 'Assistant', harness }, home, home, log, FLEET, FLEET_ROLE_SKILLS)).toEqual([]);
+    // Only the Assistant gets it.
+    expect(installDefaultRoleSkills({ name: 'Developer', harness }, home, home, log, FLEET, FLEET_ROLE_SKILLS)).toEqual([]);
+  }
 });
