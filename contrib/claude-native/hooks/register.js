@@ -740,7 +740,7 @@ export function register(on) {
     }
     return started;
   });
-  on('session.append', ($, e, next) => {
+  on('session.append', async ($, e, next) => {
     if (e.agentId === undefined) {
       const current = e.message.type === 'user' && e.origin.kind === 'plugin'
         && e.origin.name === 'ours-fleet-native' ? submitting : null;
@@ -761,8 +761,10 @@ export function register(on) {
       else if (!current?.feedReply && !e.message.isMeta && (e.door === 'prompt' || e.door === 'response')
           && e.message.content.some(block => block.type === 'text' && block.text)) chatActivityAt = new Date().toISOString();
     }
-    const result = next(e);
-    if (e.agentId === undefined) void pulse($);
+    // The watermark names the transcript's last stored row: report only once Claude has stored this one (a report
+    // before then names the row before it, and nothing may follow until the next append or turn end).
+    const result = await next(e);
+    if (e.agentId === undefined && !result?.deny) void pulse($);
     return result;
   });
   on('turn.start', ($, e, next) => {
