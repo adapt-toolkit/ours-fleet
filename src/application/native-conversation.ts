@@ -46,6 +46,8 @@ export interface NativeTranscript {status:'idle'|'busy'|'waiting'|'unavailable';
  /** Slash commands the App may run in the session through its own command path, and the App's runs with their outcome. */
  commands?:Array<{name:string;description:string;source:string;plugin?:string;scope?:'session_and_default'}>;
  commandRuns?:import('./native-claude-conversation.js').NativeCommandRun[];
+ /** Listed commands left out because their entry was malformed (the rest of the report still applies). */
+ commandsOmitted?:number;
  /** When the session last reported its settings (ms), and the values it offers for each, where it can change them. */
  settingsAt?:number;
  settingsOptions?:{model?:Array<{value:string;label?:string}>;effort?:Record<string,Array<{value:string;label?:string}>>;approvals?:Array<{value:string;label?:string}>;sandbox?:Array<{value:string;label?:string}>;profile?:Array<{value:string;label?:string}>}}
@@ -377,7 +379,7 @@ export class NativeConversation implements RoleSessionControl {
       ...this.nativeControls()};
   }
   /** The session's reported settings (read-only) and its App-runnable commands with the App's runs. */
-  private nativeControls():Pick<ConversationObservationState,'nativeSettings'|'nativeCommandRuns'|'nativeSettingsChange'>&{commands:ConversationObservationState['commands']}{
+  private nativeControls():Pick<ConversationObservationState,'nativeSettings'|'nativeCommandRuns'|'nativeSettingsChange'|'nativeCommandsOmitted'>&{commands:ConversationObservationState['commands']}{
     const {settings,commands,commandRuns,settingsOptions}=this.nativeState;
     // Editable only where the transport can change it and the session lists the values it accepts.
     const editable=!!this.options.native.updateSettings;
@@ -397,6 +399,7 @@ export class NativeConversation implements RoleSessionControl {
       ...(c.scope?{scope:c.scope,inputHint:c.name==='model'?'<model>':'<level>'}:{})})):[],
       ...(Object.keys(nativeSettings).length?{nativeSettings}:{}),
       ...(commandRuns?.length?{nativeCommandRuns:commandRuns.slice(-20)}:{}),
+      ...(this.options.native.runCommand&&this.nativeState.commandsOmitted?{nativeCommandsOmitted:this.nativeState.commandsOmitted}:{}),
       ...(change?{nativeSettingsChange:change}:{})};
   }
   /** The App's latest settings change; `at` is when it was requested. */

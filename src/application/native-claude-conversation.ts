@@ -158,16 +158,49 @@ const validSaved=(v:ClaudeSavedDefault|undefined)=>v===undefined||(!!v&&['confir
  &&(v.already===undefined||v.already===true)&&(v.state==='confirmed'?v.source!==undefined&&v.key!==undefined:v.source===undefined&&v.key===undefined&&v.already===undefined));
 const COMMAND_NAME=/^[A-Za-z0-9][A-Za-z0-9:_.-]{0,99}$/;
 const RUN_ID=/^[A-Za-z0-9_-]{8,200}$/;
-/** The plugin's settings and command report, or nothing when it is malformed. */
+const reportText=(v:unknown,max:number)=>v===undefined||(typeof v==='string'&&v.length>0&&v.length<=max);
+/** The session's reported settings are well formed (each value absent, or a bounded non-empty string). */
+export function validClaudeSettings(settings:ClaudePulse['settings']):boolean{
+ return settings===undefined||(!!settings&&typeof settings==='object'&&reportText(settings.model,200)&&reportText(settings.mode,64)&&reportText(settings.effort,32));
+}
+/** One listed slash command is well formed. */
+export function validClaudeCommand(c:ClaudeCommand):boolean{
+ return !!c&&typeof c.name==='string'&&COMMAND_NAME.test(c.name)&&typeof c.description==='string'&&c.description.length<=300
+  &&typeof c.source==='string'&&c.source.length<=32&&reportText(c.plugin,100);
+}
+/** The plugin's command results are well formed. */
+export function validCommandResults(results:ClaudePulse['commandResults']):boolean{
+ return results===undefined||(Array.isArray(results)&&results.length<=50&&results.every(r=>r&&typeof r.id==='string'&&RUN_ID.test(r.id)
+  &&(r.state==='done'||r.state==='failed')&&(r.text===undefined||(typeof r.text==='string'&&r.text.length<=8000))&&reportText(r.error,300)&&validSaved(r.saved)&&reportText(r.after,200)&&(r.after===undefined||r.state==='done')&&reportText(r.prior,200)&&(r.prior===undefined||r.state==='done')));
+}
+/** The plugin's settings and command report is well formed as a whole (every part; see claudeCommandReport for the parts). */
 export function validCommandReport(state:Pick<ClaudePulse,'settings'|'commandSupport'|'commands'|'commandResults'>):boolean{
- const text=(v:unknown,max:number)=>v===undefined||(typeof v==='string'&&v.length>0&&v.length<=max);
- const settings=state.settings;
- return (settings===undefined||(!!settings&&typeof settings==='object'&&text(settings.model,200)&&text(settings.mode,64)&&text(settings.effort,32)))
+ return validClaudeSettings(state.settings)
   &&(state.commandSupport===undefined||state.commandSupport===true)
-  &&(state.commands===undefined||(Array.isArray(state.commands)&&state.commands.length<=300&&state.commands.every(c=>c&&typeof c.name==='string'&&COMMAND_NAME.test(c.name)
-   &&typeof c.description==='string'&&c.description.length<=300&&typeof c.source==='string'&&c.source.length<=32&&text(c.plugin,100))))
-  &&(state.commandResults===undefined||(Array.isArray(state.commandResults)&&state.commandResults.length<=50&&state.commandResults.every(r=>r&&typeof r.id==='string'&&RUN_ID.test(r.id)
-   &&(r.state==='done'||r.state==='failed')&&(r.text===undefined||(typeof r.text==='string'&&r.text.length<=8000))&&text(r.error,300)&&validSaved(r.saved)&&text(r.after,200)&&(r.after===undefined||r.state==='done')&&text(r.prior,200)&&(r.prior===undefined||r.state==='done'))));
+  &&(state.commands===undefined||(Array.isArray(state.commands)&&state.commands.length<=300&&state.commands.every(validClaudeCommand)))
+  &&validCommandResults(state.commandResults);
+}
+/**
+ * The plugin's report, part by part: a malformed part never hides the others. Valid settings stand on their own; a
+ * malformed listed command is left out alone (counted, by name in `omittedNames` for diagnosis); command runs need the
+ * plugin's command support and well-formed results.
+ */
+export function claudeCommandReport(state:Pick<ClaudePulse,'settings'|'commandSupport'|'commands'|'commandResults'>):{
+ settings?:NonNullable<ClaudePulse['settings']>;commands:ClaudeCommand[];omittedNames:string[];runs:boolean}{
+ const listed=Array.isArray(state.commands)?state.commands.slice(0,300):[];
+ const commands=listed.filter(validClaudeCommand);
+ const omittedNames=listed.filter(c=>!validClaudeCommand(c)).map(c=>String(c?.name??'').slice(0,100));
+ return {...(state.settings&&validClaudeSettings(state.settings)?{settings:state.settings}:{}),commands,omittedNames,
+  runs:state.commandSupport===true&&validCommandResults(state.commandResults)};
+}
+const loggedOmissions=new Set<string>();
+/** Name the commands a session's report left out, once per distinct set, so a blank `/` entry can be diagnosed. */
+function logOmitted(session:string,names:string[]){
+ if(!names.length)return;
+ const key=session+'\0'+names.join('\0');
+ if(loggedOmissions.has(key)||loggedOmissions.size>=200)return;
+ loggedOmissions.add(key);
+ console.error(`Claude session ${session}: ${names.length} listed command(s) left out as malformed: ${names.slice(0,20).map(n=>JSON.stringify(n)).join(', ')}`);
 }
 /**
  * Built-in commands the App may run in a Claude session: ones that act on the session or answer in text. Every other
@@ -392,9 +425,11 @@ export class NativeClaudeConversation implements NativeConversationTransport{
     return {permissions:{asks:fresh||stale?state.permissions??[]:[],outcomes:state.permissionOutcomes??[],
      ...(stale?{stale:true as const}:{}),...(fresh&&state.answersPermissions?{answers:true as const}:{})}};})():{}),
    ...(bridged?(()=>{const update=this.integrationUpdate(state);return update?{integrationUpdate:update}:{};})():{}),
-   ...(bridged&&this.fresh(state)&&validCommandReport(state)?{
-    ...(state.settings?{settings:{...state.settings}}:{}),
-    ...(state.commandSupport?{commands:claudeRemoteCommands(state.commands),commandRuns:this.commandRuns(state)}:{})}:{})};
+   ...(bridged&&this.fresh(state)?(()=>{const report=claudeCommandReport(state);
+    if(report.runs)logOmitted(this.nativeId,report.omittedNames);
+    return {...(report.settings?{settings:{...report.settings}}:{}),
+     ...(report.runs?{commands:claudeRemoteCommands(report.commands),commandRuns:this.commandRuns(state),
+      ...(report.omittedNames.length?{commandsOmitted:report.omittedNames.length}:{})}:{})};})():{})};
  }
  private runPath(runId:string){return join(this.directory,'run-'+createHash('sha256').update(runId).digest('hex')+'.json');}
  private runRequests():RunRequest[]{
@@ -430,9 +465,10 @@ export class NativeClaudeConversation implements NativeConversationTransport{
   args=args.trim();
   const state=this.snapshot();
   if(!this.fresh(state))throw new FleetError('capability_unavailable','The ours-fleet-native plugin is not running in this Claude session.');
-  if(state.commandSupport!==true||!validCommandReport(state))
+  const report=claudeCommandReport(state);
+  if(!report.runs)
    throw new FleetError('capability_unavailable','This Claude session\'s Ours plugin cannot run commands yet. It can once the plugin is updated.');
-  const listed=claudeRemoteCommands(state.commands).find(c=>c.name===command);
+  const listed=claudeRemoteCommands(report.commands).find(c=>c.name===command);
   if(!listed)throw new FleetError('capability_unavailable',`/${command} works only in the terminal.`);
   if(listed.scope&&!args)throw new FleetError('invalid_request',`Add a value to /${command} here. Its picker works only in the terminal.`);
   this.guard();
@@ -462,7 +498,7 @@ export class NativeClaudeConversation implements NativeConversationTransport{
    if(now-row.at>RUN_HANDOFF_MS){atomicPrivateWrite(this.runPath(row.runId),{...row,expiredAt:now});continue;}
    next??=row;
   }
-  if(!next||state.commandSupport!==true||!validCommandReport(state))return undefined;
+  if(!next||!claudeCommandReport(state).runs)return undefined;
   atomicPrivateWrite(this.runPath(next.runId),{...next,handedAt:now});
   return {id:next.runId,command:next.command,...(next.args?{args:next.args}:{})};
  }
@@ -713,7 +749,7 @@ export class NativeClaudeConversation implements NativeConversationTransport{
   const path=join(this.directory,'state.json');
   const previous=existsSync(path)?JSON.parse(readFileSync(path,'utf8')) as ClaudePulse:undefined;
   state={...state,correlations:{...previous?.correlations,...state.correlations},finished:[...new Map([...(previous?.finished??[]),...state.finished].map(row=>[row.clientId,row])).values()],
-   ...(state.commandSupport&&validCommandReport(state)?{commandResults:[...new Map([...(previous?.commandResults??[]),...(state.commandResults??[])].map(row=>[row.id,row])).values()].slice(-50)}:{}),
+   ...(state.commandSupport===true&&validCommandResults(state.commandResults)?{commandResults:[...new Map([...(previous?.commandResults??[]),...(state.commandResults??[])].map(row=>[row.id,row])).values()].slice(-50)}:{}),
    ...(state.observesPermissions?{permissionOutcomes:[...new Map([...(previous?.permissionOutcomes??[]),...(state.permissionOutcomes??[])].map(row=>[row.toolUseId,row])).values()].slice(-500)}:{})};
   const activityVerified=stable&&!this.writeAttributionFence(state);
   if(stable)this.updateFeedReplyProjection(state,commands,activityVerified);

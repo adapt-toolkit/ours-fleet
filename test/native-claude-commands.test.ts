@@ -8,7 +8,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import {
-  NativeClaudeConversation, RUN_HANDOFF_MS, claudeRemoteCommands, validCommandReport,
+  NativeClaudeConversation, RUN_HANDOFF_MS, claudeCommandReport, claudeRemoteCommands, validCommandReport,
 } from '../src/application/native-claude-conversation.js';
 
 let directory: string;
@@ -100,6 +100,35 @@ it('a /model run carries the plugin\'s readback: the model right after it and wh
   expect(validCommandReport({ commandResults: [{ id: 'run-1-xxxx', state: 'failed', after: 'x' }] } as any)).toBe(false);
 });
 
+it('a malformed listed command is left out alone: the settings, the other commands and runs still show, and it is counted', async () => {
+  const errors = vi.spyOn(console, 'error').mockImplementation(() => {});
+  try {
+    // One odd user or MCP command once blanked the model, effort and mode and every command (Owner #1442).
+    report({ commands: [...COMMANDS, { name: 'bad name', description: 'x', source: 'mcp' }, { name: 'tidy', description: 'x', source: 'plugin', plugin: '' }] });
+    const read = await bridge().read();
+    expect(read.settings).toEqual({ model: 'claude-opus-5-5', mode: 'acceptEdits', effort: 'high' });
+    expect(read.commands?.map(c => c.name)).toEqual(['compact', 'model', 'effort', 'deploy-notes', 'lint:fix']);
+    expect(read.commandsOmitted).toBe(2);
+    expect(await bridge().runCommand('run-compact-5', 'compact')).toMatchObject({ state: 'waiting' });
+    await expect(bridge().runCommand('run-tidy-5', 'tidy')).rejects.toMatchObject({ code: 'capability_unavailable' });
+    // Named once for diagnosis, however often the session is read.
+    await bridge().read();
+    expect(errors.mock.calls.filter(([line]) => String(line).includes('left out as malformed'))).toHaveLength(1);
+    expect(String(errors.mock.calls.find(([line]) => String(line).includes('left out'))?.[0])).toContain('"bad name", "tidy"');
+  } finally { errors.mockRestore(); }
+});
+
+it('malformed settings are left out alone: the commands still show; a well-formed report omits nothing', async () => {
+  report({ settings: { model: '', mode: 'default' } });
+  const read = await bridge().read();
+  expect(read.settings).toBeUndefined();
+  expect(read.commands?.map(c => c.name)).toEqual(['compact', 'model', 'effort', 'deploy-notes', 'lint:fix']);
+  report();
+  expect((await bridge().read()).commandsOmitted).toBeUndefined();
+  expect(claudeCommandReport({ settings: { model: 'm' }, commandSupport: true, commands: [], commandResults: [{ id: 'run-1-xxxx', state: 'applied' as never }] }))
+    .toEqual({ settings: { model: 'm' }, commands: [], omittedNames: [], runs: false });
+});
+
 it('validates the plugin report', () => {
   expect(validCommandReport({})).toBe(true);
   expect(validCommandReport(state() as any)).toBe(true);
@@ -116,12 +145,13 @@ it('the conversation shows the reported settings read-only and the runnable comm
   const c = new NativeConversation({ id: 'session-abc', cid: 'session-abc@' + 'f'.repeat(64), harness: 'claude', directory, connected: () => true,
     native: { submit: async () => {},
       read: async () => ({ status: 'idle', messages: [], queued: [], finished: [], settings: { model: 'claude-opus-5-5', mode: 'default', effort: 'high' },
-        commands: [{ name: 'compact', description: 'Compact the conversation', source: 'builtin' }], commandRuns: [] }),
+        commands: [{ name: 'compact', description: 'Compact the conversation', source: 'builtin' }], commandRuns: [], commandsOmitted: 2 }),
       runCommand: async (runId, command, args) => { runs.push([runId, command, args]); return { runId, command, state: 'waiting', at: 1 }; } } });
   try {
     const { snapshot } = await c.conversationPage({ limit: 10 });
     expect(snapshot.nativeSettings).toEqual({ model: { value: 'claude-opus-5-5' }, effort: { value: 'high', observed: true }, mode: { value: 'default' } });
     expect(snapshot.commands).toEqual([{ name: 'compact', description: { type: 'text', text: 'Compact the conversation', bytes: 24 }, native: true, source: 'builtin' }]);
+    expect(snapshot.nativeCommandsOmitted).toBe(2);
     await expect(c.runNativeCommand({ commandId: 'run-c-0001', sessionGeneration: 'other', command: 'compact' })).rejects.toMatchObject({ code: 'stale_state' });
     expect(await c.runNativeCommand({ commandId: 'run-c-0001', sessionGeneration: snapshot.sessionGeneration, command: 'compact', args: 'x' })).toMatchObject({ state: 'waiting' });
     expect(runs).toEqual([['run-c-0001', 'compact', 'x']]);

@@ -446,6 +446,8 @@ export interface ConversationObservationState extends ConversationSnapshot, Obse
     commandId: string; fields: { model?: string; effort?: string; approvals?: string; sandbox?: string; profile?: string };
     state: 'applying' | 'applied' | 'kept' | 'failed' | 'unconfirmed'; reason?: string;
   };
+  /** How many of the native session's listed commands were left out of `commands` because their entry was malformed. */
+  nativeCommandsOmitted?: number;
   /** The App's slash command runs in a native session, with the session's reported outcome (recent ones only). */
   nativeCommandRuns?: Array<{
     runId: string; command: string; args?: string; at: number;
