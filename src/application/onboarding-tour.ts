@@ -24,8 +24,14 @@ import { FleetError } from './errors.js';
  * stamps `setupCompletedAt` after it succeeds, so a crash between setup and the stamp can never leave a fresh account
  * looking like an existing one (no record + configured). Until setup completes, the tour reads as `none`.
  */
-export const TOUR_STEPS = ['language', 'assistant', 'native-session', 'remote', 'feed', 'mission', 'telegram'] as const;
+/**
+ * The checkpoints of the onboarding flow (Designer contract onboarding rev 4.1): the modal's language and brain panels,
+ * the Assistant kickoff, then the Assistant-led topics.
+ */
+export const TOUR_STEPS = ['language', 'brain', 'kickoff', 'feed', 'missions', 'sessions', 'colleagues', 'telegram'] as const;
 export type TourCheckpoint = 'none' | typeof TOUR_STEPS[number];
+/** The flow a record's checkpoint belongs to: absent on records written before rev 4 (their step names differ). */
+const FLOW = 2;
 export interface OnboardingTour {
   state: 'active' | 'completed' | 'skipped';
   checkpoint: TourCheckpoint;
@@ -38,6 +44,19 @@ export interface OnboardingTour {
   /** The account workspace the record belongs to (`local` without an account binding). */
   workspace: string;
   updatedAt: string;
+  /** 2: `checkpoint` names a rev 4 step. */
+  flow?: 2;
+}
+
+/**
+ * A record from the earlier (rev 3) tour, read in this flow: its state, language and dates are kept exactly (a
+ * completed or skipped tour stays ended). An active tour keeps its progress as far as the new flow has it: past the
+ * language step it resumes after the language (the brain panel), since rev 3 had no brain or Assistant-led topics.
+ */
+function current(row: OnboardingTour): OnboardingTour {
+  if (row.flow === FLOW) return row;
+  const checkpoint: TourCheckpoint = row.checkpoint === 'none' ? 'none' : 'language';
+  return { ...row, checkpoint, flow: FLOW };
 }
 
 const path = () => join(stateRoot(), 'onboarding-tour.json');
@@ -64,12 +83,12 @@ function readAll(): Record<string, OnboardingTour> {
   // The earlier one-record file: that workspace's record.
   if (value && 'state' in value) {
     if (!validRow(value)) throw new Error('Unreadable onboarding record');
-    return { [value.workspace]: value };
+    return { [value.workspace]: current(value) };
   }
   if (!value || value.version !== 2 || !value.records || typeof value.records !== 'object') throw new Error('Unreadable onboarding record');
   for (const [workspace, row] of Object.entries(value.records))
     if (!validRow(row) || row.workspace !== workspace) throw new Error('Unreadable onboarding record');
-  return value.records;
+  return Object.fromEntries(Object.entries(value.records).map(([workspace, row]) => [workspace, current(row)]));
 }
 
 /** This account workspace's record (another workspace's records are kept, never returned). */
@@ -88,13 +107,13 @@ function write(row: OnboardingTour): OnboardingTour {
 /** Before first-time setup runs: this account is fresh, whatever happens next (kept if setup fails and is retried). */
 export function beginOnboardingSetup(now = new Date()): void {
   if (readOnboardingTour()) return;
-  write({ state: 'active', checkpoint: 'none', workspace: tourWorkspace(), updatedAt: now.toISOString() });
+  write({ state: 'active', checkpoint: 'none', workspace: tourWorkspace(), updatedAt: now.toISOString(), flow: FLOW });
 }
 
 /** First-time setup completed in this version: the tour starts for this (fresh) account. */
 export function startOnboardingTour(now = new Date()): OnboardingTour {
   const workspace = tourWorkspace();
-  const base: OnboardingTour = readOnboardingTour(workspace) ?? { state: 'active', checkpoint: 'none', workspace, updatedAt: now.toISOString() };
+  const base: OnboardingTour = readOnboardingTour(workspace) ?? { state: 'active', checkpoint: 'none', workspace, updatedAt: now.toISOString(), flow: FLOW };
   return write({ ...base, setupCompletedAt: now.toISOString(), updatedAt: now.toISOString() });
 }
 
@@ -108,8 +127,8 @@ export function onboardingTour(configured: boolean, now = new Date()): Onboardin
   const all = readAll();
   if (all[workspace]) return all[workspace];
   // Only other accounts' records (the host now serves an account new to it): this account starts its own tour.
-  if (Object.keys(all).length) return write({ state: 'active', checkpoint: 'none', workspace, reason: 'relinked', updatedAt: now.toISOString() });
-  return write({ state: 'completed', checkpoint: 'none', workspace, reason: 'existing', updatedAt: now.toISOString() });
+  if (Object.keys(all).length) return write({ state: 'active', checkpoint: 'none', workspace, reason: 'relinked', updatedAt: now.toISOString(), flow: FLOW });
+  return write({ state: 'completed', checkpoint: 'none', workspace, reason: 'existing', updatedAt: now.toISOString(), flow: FLOW });
 }
 
 /**

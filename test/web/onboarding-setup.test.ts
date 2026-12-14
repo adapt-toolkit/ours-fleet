@@ -79,11 +79,11 @@ describe('first-time setup through the API', () => {
         : server.app.inject({ method: 'GET', url: '/api/v1/onboarding/tour', headers: session });
       expect((await tour()).json()).toMatchObject({ state: 'active', checkpoint: 'none' });
       expect((await tour({ checkpoint: 'language', language: 'Русский' }, headers)).statusCode).toBe(401);
-      expect((await tour({ checkpoint: 'assistant', language: 'Русский' })).json()).toMatchObject({ state: 'active', checkpoint: 'assistant', language: 'Русский' });
-      expect((await tour({ checkpoint: 'language' })).json().checkpoint).toBe('assistant');
+      expect((await tour({ checkpoint: 'brain', language: 'Русский' })).json()).toMatchObject({ state: 'active', checkpoint: 'brain', language: 'Русский' });
+      expect((await tour({ checkpoint: 'language' })).json().checkpoint).toBe('brain');
       expect((await tour({ checkpoint: 'demo-agent' })).statusCode).toBe(400);
       expect((await tour({ state: 'skipped' })).json().state).toBe('skipped');
-      expect((await tour({ checkpoint: 'remote' })).json().error.code).toBe('stale_state');
+      expect((await tour({ checkpoint: 'sessions' })).json().error.code).toBe('stale_state');
       expect((await tour({ state: 'restart' })).json()).toMatchObject({ state: 'active', checkpoint: 'none', language: 'Русский' });
       const model = configuration.read(true).model;
       // Exactly three editable purpose Brains hold the chosen triples; no model/effort combination catalog is installed.

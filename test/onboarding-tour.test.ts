@@ -23,7 +23,7 @@ it('an account set up before the tour existed is completed once, silently', () =
 it('a fresh account starts active at setup and is never reclassified as existing', () => {
   startOnboardingTour();
   expect(onboardingTour(true)).toMatchObject({ state: 'active', checkpoint: 'none' });
-  expect(updateOnboardingTour({ checkpoint: 'native-session' }).checkpoint).toBe('native-session');
+  expect(updateOnboardingTour({ checkpoint: 'kickoff' }).checkpoint).toBe('kickoff');
   expect(updateOnboardingTour({ state: 'completed' }).state).toBe('completed');
   expect(() => updateOnboardingTour({ state: 'skipped' })).toThrow(/already completed/);
 });
@@ -70,11 +70,39 @@ it('a one-record file from before is read as its workspace\'s record and kept wh
   mkdirSync(join(root, '.ours-fleet'), { recursive: true });
   writeFileSync(join(root, '.ours-fleet', 'onboarding-tour.json'), JSON.stringify({
     state: 'skipped', checkpoint: 'assistant', workspace: 'a'.repeat(43), updatedAt: '2026-12-13T10:00:00.000Z' }));
-  expect(onboardingTour(true)).toMatchObject({ state: 'skipped', checkpoint: 'assistant' });
+  // A rev 3 record: its ending stays exactly as it was; its old step reads as this flow's language step.
+  expect(onboardingTour(true)).toMatchObject({ state: 'skipped', checkpoint: 'language' });
   bind('b'.repeat(43));
   expect(onboardingTour(true)).toMatchObject({ state: 'active', reason: 'relinked' });
   bind('a'.repeat(43));
-  expect(onboardingTour(true)).toMatchObject({ state: 'skipped', checkpoint: 'assistant' });
+  expect(onboardingTour(true)).toMatchObject({ state: 'skipped', checkpoint: 'language' });
+});
+
+it('a record from the earlier tour never reopens an ended tour, and an active one keeps its progress past the language', () => {
+  bind('a'.repeat(43));
+  mkdirSync(join(root, '.ours-fleet'), { recursive: true });
+  const row = (workspace: string, state: string, checkpoint: string) =>
+    ({ state, checkpoint, language: 'Deutsch', workspace, updatedAt: '2026-12-13T10:00:00.000Z' });
+  writeFileSync(join(root, '.ours-fleet', 'onboarding-tour.json'), JSON.stringify({ version: 2, records: {
+    ['a'.repeat(43)]: row('a'.repeat(43), 'completed', 'telegram'),
+    ['b'.repeat(43)]: row('b'.repeat(43), 'active', 'mission'),
+    ['c'.repeat(43)]: row('c'.repeat(43), 'active', 'none'),
+    ['d'.repeat(43)]: row('d'.repeat(43), 'active', 'feed'),
+  } }));
+  // Ended stays ended (a same-named rev 3 step is never read as rev 4 progress).
+  expect(onboardingTour(true)).toMatchObject({ state: 'completed', language: 'Deutsch' });
+  expect(() => updateOnboardingTour({ checkpoint: 'feed' })).toThrow(/already completed/);
+  // Active past the language: resumes at the brain panel with its language; not started: from the beginning.
+  bind('b'.repeat(43));
+  expect(onboardingTour(true)).toMatchObject({ state: 'active', checkpoint: 'language', language: 'Deutsch' });
+  bind('c'.repeat(43));
+  expect(onboardingTour(true)).toMatchObject({ state: 'active', checkpoint: 'none' });
+  // rev 3's "feed" is not rev 4's feed topic (no kickoff happened): it reads as the language step too.
+  bind('d'.repeat(43));
+  expect(onboardingTour(true)).toMatchObject({ state: 'active', checkpoint: 'language' });
+  // Once written in this flow, a checkpoint is this flow's own and moves forward from there.
+  expect(updateOnboardingTour({ checkpoint: 'feed' })).toMatchObject({ checkpoint: 'feed', flow: 2 });
+  expect(onboardingTour(true)).toMatchObject({ state: 'active', checkpoint: 'feed' });
 });
 
 it('an ending captured for one workspace is refused in another and kept for its own', () => {
