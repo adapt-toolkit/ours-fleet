@@ -61,7 +61,7 @@ it('never registers a managed Claude session as a terminal session, and still re
 
 it('never registers a managed Codex thread under an authorized Codex grant, and still registers a standalone one',async()=>{
  const thread='aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee';
- const {registry,calls,sessionFiles}=fixture(new Set([managedId]));
+ const {registry,calls,sessionFiles,directory}=fixture(new Set([managedId]));
  await registry.authorize('/private/codex/app-server-control.sock');
  let verified=0;
  const verify=async()=>{verified++;return true;};
@@ -71,6 +71,13 @@ it('never registers a managed Codex thread under an authorized Codex grant, and 
  expect(verified).toBe(0);
  expect(await registry.start('codex',thread,verify)).toBe(true);
  expect(registry.list()).toEqual([expect.objectContaining({harness:'codex'})]);
+ registry.setMetadata('codex',thread,{activity:'running',title:'Review'});
+ expect(registry.list()[0]).toMatchObject({activity:'running',title:'Review'});
+ registry.setMetadata('codex',thread,{activity:'waiting'});
+ expect(registry.list()[0]).toMatchObject({activity:'waiting',title:'Review'});
+ const metadata=join(directory,sessionFiles().find(file=>file.endsWith('.json'))!+'.metadata');
+ writeFileSync(metadata,JSON.stringify({title:'Review',activity:'running',observedAt:Date.now()-20000}));
+ expect(registry.list()[0]?.activity).toBeUndefined();
 });
 
 it('hides an existing registration of a managed session without withdrawing it or touching its identity',async()=>{

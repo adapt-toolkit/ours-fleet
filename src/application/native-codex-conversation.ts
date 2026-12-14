@@ -1,5 +1,5 @@
 import {readCodexHistory} from '../native-codex-history.js';
-import {withCodex,verifyCodexBinding} from '../native-codex-wake.js';
+import {withCodex,verifyCodexBinding,codexActivity} from '../native-codex-wake.js';
 import type {NativeConversationTransport,NativeMessage,NativeTool} from './native-conversation.js';
 import {FleetError} from './errors.js';
 import {decideCodexApproval,readCodexApprovals,readCodexSettings} from '../native-codex-approvals.js';
@@ -25,7 +25,7 @@ const CODEX_SANDBOX_POLICY:Record<typeof CODEX_SANDBOX_MODES[number],object>={
 
 type Item={id:string;type:string;text?:string;clientId?:string;phase?:string;content?:Array<{type:string;text?:string}>;moderation?:unknown;display?:{mode?:string}};
 /**
- * Uses only read/queue RPCs plus the App's one fixed turn interrupt: the native terminal remains the controlling client
+ * Human input may join the exact active turn. The native terminal remains the controlling client
  * and its process is never stopped from here.
  */
 export class NativeCodexConversation implements NativeConversationTransport {
@@ -204,10 +204,42 @@ export class NativeCodexConversation implements NativeConversationTransport {
  }
  async submit(text:string,clientId:string){
   this.guard();
-  if(!await verifyCodexBinding(this.socket,this.threadId,this.cid,this.name))throw new FleetError('conflict','Native Ours identity changed');
   await withCodex(this.socket,async request=>{
+   const threadId=this.threadId;
+   const {thread}=await request('thread/read',{threadId,includeTurns:false}) as {thread:{id:string;status:{type:string;activeFlags?:string[]}}};
+   if(thread.id!==threadId||thread.status.type==='notLoaded')throw new FleetError('role_not_found','Native runtime is unloaded');
+   const input=[{type:'text',text,text_elements:[]}];
+   const params={threadId,clientUserMessageId:clientId,input};
+   // Only explicit human messages steer. Never turn a mail wake or a pending decision into steering.
+   let expectedTurnId:string|undefined;
+   if(codexActivity(thread.status)==='running'){
+    try{
+     const page=await request('thread/turns/list',{threadId,limit:1,sortDirection:'desc'}) as {data:{status:string;id:string}[]};
+     if(page.data[0]?.status==='inProgress')expectedTurnId=page.data[0].id;
+    }catch(error){
+     if(!/unsupported|not supported|unknown method|method not found/i.test(String(error)))throw error;
+     // Older servers can expose an active turn through thread/read only.
+     try{
+      const result=await request('thread/read',{threadId,includeTurns:true}) as {thread:{turns:{status:string;id:string}[]}};
+      expectedTurnId=result.thread.turns.reverse().find(turn=>turn.status==='inProgress')?.id;
+     }catch(fallback){if(!/list_turns is not supported/.test(String(fallback)))throw fallback;}
+    }
+   }
    this.guard();
-   await request('thread/queue/add',{threadId:this.threadId,clientUserMessageId:clientId,input:[{type:'text',text,text_elements:[]}]});
+   if(!await verifyCodexBinding(this.socket,threadId,this.cid,this.name))throw new FleetError('conflict','Native Ours identity changed');
+   this.guard();
+   if(expectedTurnId){
+    // A lost acknowledgement must never trigger a second submission.
+    try{await request('turn/steer',{...params,expectedTurnId});return;}
+    catch(error){
+     // The server explicitly rejected the steer because the observed turn ended.
+     if(!(error instanceof Error)||error.message!=='no active turn to steer')throw error;
+     this.guard();
+     if(!await verifyCodexBinding(this.socket,threadId,this.cid,this.name))throw new FleetError('conflict','Native Ours identity changed');
+     this.guard();
+    }
+   }
+   await request('thread/queue/add',params);
   });
  }
 }

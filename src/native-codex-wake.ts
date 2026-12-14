@@ -2,7 +2,7 @@ import { existsSync, lstatSync, mkdirSync, readFileSync, realpathSync } from 'no
 import { createHash } from 'node:crypto';
 import { dirname, isAbsolute, join, normalize } from 'node:path';
 import WebSocket from 'ws';
-import { nativeParticipationRoot, wakePrompt } from './native-participation.js';
+import { nativeParticipationRoot, wakePrompt, type NativeActivity } from './native-participation.js';
 import { atomicPrivateWrite } from './agent-ours/state.js';
 import { clearCodexArchived, markCodexArchived } from './session-hidden.js';
 
@@ -26,7 +26,7 @@ export function validateCodexSocket(path: string): void {
   }
 }
 
-type ThreadResult = { thread?: { id?: string; name?:string|null; cwd?:string; ephemeral?: boolean; source?: unknown; status?: { type?: string } } };
+type ThreadResult = { thread?: { id?: string; name?:string|null; cwd?:string; ephemeral?: boolean; source?: unknown; status?: { type?: string; activeFlags?:string[] } } };
 type Reply = { id?: number; method?: string; result?: unknown; error?: { message?: string } };
 
 // Requests are sequential and use a separate connection. The native TUI keeps
@@ -126,7 +126,13 @@ async function hasOursIntegration(request: Request, threadId: string): Promise<b
     && Object.hasOwn(server.tools, 'get_messages') && Object.hasOwn(server.tools, 'send_message'));
 }
 
-export async function listLoadedCodexThreads(path: string, metadata?: (id:string,value:{title?:string;cwd?:string})=>void): Promise<string[]> {
+export function codexActivity(status?: {type?:string;activeFlags?:string[]}):NativeActivity {
+  if(status?.type==='idle')return 'idle';
+  if(status?.type!=='active')return 'unknown';
+  return status.activeFlags?.some(flag=>flag==='waitingOnApproval'||flag==='waitingOnUserInput')?'waiting':'running';
+}
+
+export async function listLoadedCodexThreads(path: string, metadata?: (id:string,value:{title?:string;cwd?:string;activity:NativeActivity})=>void): Promise<string[]> {
   return withCodex(path, async request => {
     const ids = await loadedThreads(request);
     const eligible: string[] = [];
@@ -136,7 +142,7 @@ export async function listLoadedCodexThreads(path: string, metadata?: (id:string
         if (interactive(thread, id) && await hasOursIntegration(request, id)) {
           await queued(request, id);
           eligible.push(id);
-          metadata?.(id,{title:thread?.name??'',cwd:thread?.cwd});
+          metadata?.(id,{title:thread?.name??'',cwd:thread?.cwd,activity:codexActivity(thread?.status)});
         }
       } catch (error) {
         // Ignore a confirmed unload race, not a missing capability or bad reply.
