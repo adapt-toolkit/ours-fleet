@@ -3,6 +3,7 @@ import {withCodex,verifyCodexBinding} from '../native-codex-wake.js';
 import type {NativeConversationTransport,NativeMessage} from './native-conversation.js';
 import {FleetError} from './errors.js';
 import {decideCodexApproval,readCodexApprovals,readCodexSettings} from '../native-codex-approvals.js';
+import {withCodexLive} from '../native-codex-live.js';
 import type {NativeChoice} from './native-claude-conversation.js';
 
 type CodexModel={model:string;displayName?:string;hidden?:boolean;supportedReasoningEfforts?:Array<{reasoningEffort:string;description?:string}>};
@@ -167,7 +168,13 @@ export class NativeCodexConversation implements NativeConversationTransport {
    const connected=!!this.approvals&&readCodexApprovals(this.approvals).answers;
    const models=connected?await this.catalogue(request):[];
    const profiles=connected?await this.allowedProfiles(request):[];
-   return {messages:fallback?.messages??messages,queued,finished:fallback?.finished??finished,status:loaded.thread.status.type==='idle'?'idle' as const:'busy' as const,...this.permissions(),...this.settings(models,profiles)};
+   // Agent messages Codex is still streaming (thread/read holds only persisted ones), from the worker's own subscription.
+   const running=loaded.thread.turns.at(-1);
+   const runningInputs=running?.status==='inProgress'?running.items.filter(item=>item.type==='userMessage'):[];
+   const runningReplyTo=runningInputs.length===1&&runningInputs[0]!.clientId?runningInputs[0]!.clientId:undefined;
+   const persisted=fallback?.messages??messages;
+   const shown=this.approvals?withCodexLive(this.approvals,this.threadId,persisted,(id,text):NativeMessage=>({id,role:'assistant',text,...(runningReplyTo?{replyTo:runningReplyTo}:{})})):persisted;
+   return {messages:shown,queued,finished:fallback?.finished??finished,status:loaded.thread.status.type==='idle'?'idle' as const:'busy' as const,...this.permissions(),...this.settings(models,profiles)};
   });
  }
  /**

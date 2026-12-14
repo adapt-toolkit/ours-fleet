@@ -1,0 +1,224 @@
+/**
+ * An ordinary native Codex thread's agent messages shown while Codex streams them, before `thread/read` (persisted
+ * history only, rust-v0.166.0) holds them: Fleet's worker subscription records the running turn's streamed text; the
+ * conversation shows it, then the persisted message under the same id (never both), pairing one-to-one and never by
+ * guess; nothing crosses threads or connections; every record is bounded.
+ */
+import { afterEach, beforeEach, expect, it } from 'vitest';
+import { existsSync, mkdtempSync, rmSync } from 'node:fs';
+import { createServer } from 'node:http';
+import { once } from 'node:events';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { WebSocketServer, type WebSocket } from 'ws';
+import { CodexApprovalHolder, observeCodexApprovals, readCodexApprovals } from '../src/native-codex-approvals.js';
+import { NativeCodexConversation } from '../src/application/native-codex-conversation.js';
+import { CodexLiveProjection, MAX_LIVE_MESSAGES, MAX_LIVE_TEXT, MAX_LIVE_TOTAL, readCodexLive, withCodexLive,
+  type LiveConversationMessage } from '../src/native-codex-live.js';
+
+type Item = { type: string; id: string; text?: string; content?: Array<{ type: string; text: string }>; clientId?: string };
+let root: string, socket: string, directory: string;
+let server: ReturnType<typeof createServer>, websocket: WebSocketServer;
+let client: WebSocket | undefined, subscriber: WebSocket | undefined;
+let turns: Array<{ id: string; status: string; items: Item[] }>;
+beforeEach(async () => {
+  root = mkdtempSync(join(process.platform === 'darwin' ? '/private/tmp' : tmpdir(), 'ours-codex-live-'));
+  socket = root + '/app.sock';
+  directory = join(root, 'conversation', 'codex-approvals');
+  client = undefined; subscriber = undefined; turns = [];
+  server = createServer();
+  websocket = new WebSocketServer({ server });
+  websocket.on('connection', ws => {
+    client = ws;
+    ws.on('message', raw => {
+      const { id, method, params } = JSON.parse(String(raw));
+      if (id === undefined || !method) return;
+      let result: unknown = {};
+      if (method === 'thread/resume') result = { thread: { id: params.threadId } };
+      else if (method === 'thread/read') result = { thread: { id: params.threadId, status: { type: 'active' }, turns } };
+      else if (/\/list$/.test(method)) result = { data: [], nextCursor: null };
+      ws.send(JSON.stringify({ id, result }));
+    });
+  });
+  server.listen(socket);
+  await once(server, 'listening');
+});
+afterEach(async () => {
+  for (const ws of websocket.clients) ws.terminate();
+  await new Promise<void>(resolve => websocket.close(() => resolve()));
+  await new Promise<void>(resolve => server.close(() => resolve()));
+  rmSync(root, { recursive: true, force: true });
+});
+
+const until = async (check: () => boolean | Promise<boolean>, ms = 3000) => {
+  const end = Date.now() + ms;
+  while (!(await check())) { if (Date.now() > end) throw new Error('timed out'); await new Promise(resolve => setTimeout(resolve, 20)); }
+};
+/** A notification on the worker's own subscription (reads open connections of their own). */
+const notify = (method: string, params: object) => subscriber!.send(JSON.stringify({ method, params }));
+const user = (id: string, text: string, clientId?: string): Item => ({ type: 'userMessage', id, content: [{ type: 'text', text }], ...(clientId ? { clientId } : {}) });
+const agent = (id: string, text: string): Item => ({ type: 'agentMessage', id, text });
+const texts = (messages: Array<{ id: string; text: string }>) => messages.map(m => [m.id, m.text]);
+
+it('shows streamed agent text before the turn ends, then the persisted message under the same id once, even when history lags turn/completed', async () => {
+  const controller = new AbortController();
+  const holder = new CodexApprovalHolder(directory);
+  const worker = observeCodexApprovals(socket, 'thread-1', holder, controller.signal).finally(() => holder.end());
+  await until(() => readCodexApprovals(directory).answers);
+  subscriber = client;
+  const native = new NativeCodexConversation(socket, 'thread-1', 'cid', 'name', () => {}, holder.directory);
+  turns = [{ id: 'turn-1', status: 'inProgress', items: [user('item-1', 'explain', 'client-1')] }];
+  notify('turn/started', { threadId: 'thread-1', turn: { id: 'turn-1' } });
+  notify('item/started', { threadId: 'thread-1', turnId: 'turn-1', item: { type: 'agentMessage', id: 'msg_a', text: '' } });
+  notify('item/agentMessage/delta', { threadId: 'thread-1', turnId: 'turn-1', itemId: 'msg_a', delta: 'Reading ' });
+  notify('item/agentMessage/delta', { threadId: 'thread-1', turnId: 'turn-1', itemId: 'msg_a', delta: 'the code' });
+  // Another thread's stream on the same connection is never shown here.
+  notify('item/started', { threadId: 'thread-2', turnId: 'turn-9', item: { type: 'agentMessage', id: 'msg_x', text: 'other' } });
+  notify('item/agentMessage/delta', { threadId: 'thread-2', turnId: 'turn-9', itemId: 'msg_x', delta: ' thread' });
+
+  // Mid-turn: the partial text is shown, attributed to the App input of the running turn, before turn/completed.
+  await until(async () => (await native.read()).messages.some(m => m.id === 'msg_a' && m.text === 'Reading the code'));
+  let read = await native.read();
+  expect(texts(read.messages)).toEqual([['item-1', 'explain'], ['msg_a', 'Reading the code']]);
+  expect(read.messages[1]).toMatchObject({ role: 'assistant', replyTo: 'client-1' });
+
+  notify('item/agentMessage/delta', { threadId: 'thread-1', turnId: 'turn-1', itemId: 'msg_a', delta: ' now' });
+  notify('item/completed', { threadId: 'thread-1', turnId: 'turn-1', item: { type: 'agentMessage', id: 'msg_a', text: 'Reading the code now.' } });
+  notify('turn/completed', { threadId: 'thread-1', turn: { id: 'turn-1', status: 'completed' } });
+  // turn/completed arrived; persisted history does not show the message yet: the final text is still shown, once.
+  await until(async () => (await native.read()).messages.some(m => m.id === 'msg_a' && m.text === 'Reading the code now.'));
+  read = await native.read();
+  expect(texts(read.messages)).toEqual([['item-1', 'explain'], ['msg_a', 'Reading the code now.']]);
+
+  // History catches up under its own synthetic id: shown under the streamed id, never as a second row.
+  turns = [{ id: 'turn-1', status: 'completed', items: [user('item-1', 'explain', 'client-1'), agent('item-2', 'Reading the code now.')] }];
+  read = await native.read();
+  expect(texts(read.messages)).toEqual([['item-1', 'explain'], ['msg_a', 'Reading the code now.']]);
+  expect(read.messages[1]).toMatchObject({ role: 'assistant', replyTo: 'client-1' });
+
+  // The worker's connection ends: the live record goes, the pairing stays.
+  controller.abort();
+  await worker.catch(() => {});
+  expect(readCodexLive(directory, 'thread-1')).toBeUndefined();
+  read = await native.read();
+  expect(texts(read.messages)).toEqual([['item-1', 'explain'], ['msg_a', 'Reading the code now.']]);
+});
+
+const message = (id: string, role: 'user' | 'assistant', text: string): LiveConversationMessage => ({ id, role, text });
+const make = (id: string, text: string) => message(id, 'assistant', text);
+/** One projection fed directly, written at once. */
+const projection = (dir: string, thread = 'thread-1') => new CodexLiveProjection(dir, thread, 0);
+const stream = (live: CodexLiveProjection, turnId: string, entries: Array<[string, string, boolean?]>) => {
+  live.observe('turn/started', { threadId: live.threadId, turn: { id: turnId } });
+  for (const [id, text, final] of entries) {
+    live.observe('item/started', { threadId: live.threadId, turnId, item: { type: 'agentMessage', id, text: '' } });
+    live.observe('item/agentMessage/delta', { threadId: live.threadId, turnId, itemId: id, delta: text });
+    if (final) live.observe('item/completed', { threadId: live.threadId, turnId, item: { type: 'agentMessage', id, text } });
+  }
+  live.flush();
+};
+
+it('pairs identical texts one-to-one in order and never merges a streamed message by a guess', () => {
+  const dir = join(root, 'pairs');
+  const live = projection(dir);
+  const history = [message('item-1', 'user', 'go')];
+  stream(live, 'turn-1', [['msg_a', 'Done.', true], ['msg_b', 'Done.', true]]);
+  expect(texts(withCodexLive(dir, 'thread-1', history, make))).toEqual([['item-1', 'go'], ['msg_a', 'Done.'], ['msg_b', 'Done.']]);
+  // Only one of two identical messages persisted so far: it pairs with the first, the second stays streamed.
+  const one = [...history, message('item-2', 'assistant', 'Done.')];
+  expect(texts(withCodexLive(dir, 'thread-1', one, make))).toEqual([['item-1', 'go'], ['msg_a', 'Done.'], ['msg_b', 'Done.']]);
+  const both = [...one, message('item-3', 'assistant', 'Done.')];
+  expect(texts(withCodexLive(dir, 'thread-1', both, make))).toEqual([['item-1', 'go'], ['msg_a', 'Done.'], ['msg_b', 'Done.']]);
+  // Stable across reads, and after the live record is gone.
+  live.reset();
+  expect(texts(withCodexLive(dir, 'thread-1', both, make))).toEqual([['item-1', 'go'], ['msg_a', 'Done.'], ['msg_b', 'Done.']]);
+
+  // A persisted message whose text is not what was streamed in that place is not paired: both are shown, no guess.
+  const other = join(root, 'other');
+  const second = projection(other);
+  stream(second, 'turn-1', [['msg_c', 'First answer.', true]]);
+  withCodexLive(other, 'thread-1', history, make);
+  const differs = [...history, message('item-2', 'assistant', 'A different answer.')];
+  expect(texts(withCodexLive(other, 'thread-1', differs, make)))
+    .toEqual([['item-1', 'go'], ['item-2', 'A different answer.'], ['msg_c', 'First answer.']]);
+  // An assistant message persisted before the stream was first shown is never taken for it.
+  const earlier = join(root, 'earlier');
+  const third = projection(earlier);
+  const before = [message('item-1', 'user', 'go'), message('item-2', 'assistant', 'Same.')];
+  stream(third, 'turn-2', [['msg_d', 'Same.', true]]);
+  expect(texts(withCodexLive(earlier, 'thread-1', before, make))).toEqual([['item-1', 'go'], ['item-2', 'Same.'], ['msg_d', 'Same.']]);
+  const after = [...before, message('item-3', 'user', 'again'), message('item-4', 'assistant', 'Same.')];
+  expect(texts(withCodexLive(earlier, 'thread-1', after, make)))
+    .toEqual([['item-1', 'go'], ['item-2', 'Same.'], ['item-3', 'again'], ['msg_d', 'Same.']]);
+});
+
+it('keeps a message still streaming unpaired until its completion is heard, then pairs only the exact final text', () => {
+  const dir = join(root, 'streaming');
+  const live = projection(dir);
+  const history = [message('item-1', 'user', 'go')];
+  stream(live, 'turn-1', [['msg_a', 'Partial']]);
+  expect(texts(withCodexLive(dir, 'thread-1', history, make))).toEqual([['item-1', 'go'], ['msg_a', 'Partial']]);
+  // History already holds a message beginning with the streamed text, but the stream is not complete: no pairing.
+  const persisted = [...history, message('item-2', 'assistant', 'Partial answer.')];
+  expect(texts(withCodexLive(dir, 'thread-1', persisted, make)))
+    .toEqual([['item-1', 'go'], ['item-2', 'Partial answer.'], ['msg_a', 'Partial']]);
+  live.observe('item/completed', { threadId: 'thread-1', turnId: 'turn-1', item: { type: 'agentMessage', id: 'msg_a', text: 'Partial answer.' } });
+  live.flush();
+  expect(texts(withCodexLive(dir, 'thread-1', persisted, make))).toEqual([['item-1', 'go'], ['msg_a', 'Partial answer.']]);
+});
+
+it('isolates threads, turns and connections: a new turn or connection keeps nothing from the last one', () => {
+  const dir = join(root, 'isolation');
+  const live = projection(dir);
+  stream(live, 'turn-1', [['msg_a', 'one']]);
+  expect(readCodexLive(dir, 'thread-1')?.messages).toEqual([{ id: 'msg_a', text: 'one' }]);
+  expect(readCodexLive(dir, 'thread-2')).toBeUndefined();
+  // A late delta for a turn that is no longer the running one is not applied.
+  stream(live, 'turn-2', [['msg_b', 'two']]);
+  live.observe('item/agentMessage/delta', { threadId: 'thread-1', turnId: 'turn-1', itemId: 'msg_b', delta: ' stale' });
+  live.flush();
+  expect(readCodexLive(dir, 'thread-1')).toEqual({ threadId: 'thread-1', turnId: 'turn-2', messages: [{ id: 'msg_b', text: 'two' }] });
+  // turn/completed keeps the record (history may lag); a new connection's projection starts empty.
+  live.observe('turn/completed', { threadId: 'thread-1', turn: { id: 'turn-2' } });
+  expect(readCodexLive(dir, 'thread-1')?.messages).toEqual([{ id: 'msg_b', text: 'two' }]);
+  const again = projection(dir);
+  again.reset();
+  expect(existsSync(join(dir, 'codex-live.json'))).toBe(false);
+  expect(texts(withCodexLive(dir, 'thread-1', [], make))).toEqual([]);
+});
+
+it('bounds each message, each turn and every projection together', () => {
+  const dir = join(root, 'bounds');
+  const live = projection(dir);
+  live.observe('turn/started', { threadId: 'thread-1', turn: { id: 'turn-1' } });
+  for (let i = 0; i < MAX_LIVE_MESSAGES + 5; i++)
+    live.observe('item/started', { threadId: 'thread-1', turnId: 'turn-1', item: { type: 'agentMessage', id: `m${i}`, text: '' } });
+  live.observe('item/agentMessage/delta', { threadId: 'thread-1', turnId: 'turn-1', itemId: 'm0', delta: 'x'.repeat(MAX_LIVE_TEXT + 10) });
+  live.flush();
+  const record = readCodexLive(dir, 'thread-1')!;
+  expect(record.messages).toHaveLength(MAX_LIVE_MESSAGES);
+  expect(record.messages[0]).toEqual({ id: 'm0', text: 'x'.repeat(MAX_LIVE_TEXT), truncated: true });
+
+  // Many projections at once never hold more than MAX_LIVE_TOTAL of text together.
+  const many: CodexLiveProjection[] = [];
+  const count = Math.ceil(MAX_LIVE_TOTAL / (MAX_LIVE_MESSAGES * MAX_LIVE_TEXT)) + 2;
+  for (let p = 0; p < count; p++) {
+    const other = projection(join(root, `many-${p}`), `thread-${p}`);
+    many.push(other);
+    other.observe('turn/started', { threadId: other.threadId, turn: { id: 't' } });
+    for (let i = 0; i < MAX_LIVE_MESSAGES; i++) {
+      other.observe('item/started', { threadId: other.threadId, turnId: 't', item: { type: 'agentMessage', id: `m${i}`, text: '' } });
+      other.observe('item/agentMessage/delta', { threadId: other.threadId, turnId: 't', itemId: `m${i}`, delta: 'y'.repeat(MAX_LIVE_TEXT) });
+    }
+    other.flush();
+  }
+  const total = [live, ...many].reduce((sum, p) =>
+    sum + (readCodexLive(p.directory, p.threadId)?.messages.reduce((size, m) => size + m.text.length, 0) ?? 0), 0);
+  expect(total).toBeLessThanOrEqual(MAX_LIVE_TOTAL);
+  // Ended projections release their share.
+  for (const p of [live, ...many]) p.reset();
+  const fresh = projection(join(root, 'fresh'), 'thread-fresh');
+  stream(fresh, 't', [['m', 'z'.repeat(1000)]]);
+  expect(readCodexLive(fresh.directory, 'thread-fresh')?.messages[0]?.text).toHaveLength(1000);
+  fresh.reset();
+});
