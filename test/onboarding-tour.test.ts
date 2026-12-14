@@ -3,7 +3,7 @@ import { mkdtempSync, rmSync, writeFileSync, mkdirSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, expect, it } from 'vitest';
-import { onboardingTour, readOnboardingTour, startOnboardingTour, updateOnboardingTour } from '../src/application/onboarding-tour.js';
+import { applyTourTransition, onboardingTour, readOnboardingTour, reserveTourTransition, startOnboardingTour, updateOnboardingTour } from '../src/application/onboarding-tour.js';
 
 let root: string, previous: string | undefined;
 beforeEach(() => { previous = process.env.OURS_FLEET_HOME; root = mkdtempSync(join(tmpdir(), 'tour-')); process.env.OURS_FLEET_HOME = root; });
@@ -118,4 +118,54 @@ it('an ending captured for one workspace is refused in another and kept for its 
   expect(updateOnboardingTour({ state: 'completed', workspace: 'a'.repeat(43) })).toMatchObject({ state: 'completed', workspace: 'a'.repeat(43) });
   bind('b'.repeat(43));
   expect(onboardingTour(true)).toMatchObject({ state: 'active', workspace: 'b'.repeat(43) });
+});
+
+it('a tour message is reserved in its workspace before it is sent: resumed by id from any device, never admitted twice, applied once', () => {
+  startOnboardingTour();
+  updateOnboardingTour({ checkpoint: 'brain' });
+  const kickoff = { workspace: 'local', commandId: 'tour-kickoff-1', kind: 'kickoff', text: '[Ours onboarding tour · Deutsch]', language: 'Deutsch' };
+  // Captured for another workspace: refused, nothing reserved.
+  expect(() => reserveTourTransition({ ...kickoff, workspace: 'other' })).toThrow(/another workspace/);
+  expect(() => reserveTourTransition({ ...kickoff, workspace: undefined })).toThrow(/another workspace/);
+  const first = reserveTourTransition(kickoff);
+  expect('transition' in first && first.transition).toMatchObject({ commandId: 'tour-kickoff-1', kind: 'kickoff', language: 'Deutsch' });
+  expect(readOnboardingTour()).toMatchObject({ checkpoint: 'brain', transition: { commandId: 'tour-kickoff-1' } });
+  // Another device (its send was not confirmed): the same id resumes the stored text; a new kickoff is refused.
+  const resumed = reserveTourTransition({ ...kickoff, text: 'different' });
+  expect('transition' in resumed && resumed.transition.text).toBe('[Ours onboarding tour · Deutsch]');
+  expect(() => reserveTourTransition({ ...kickoff, commandId: 'tour-kickoff-2' })).toThrow(/being sent/);
+  // Admitted: applied once; a late retry of the same id changes nothing.
+  expect(applyTourTransition('tour-kickoff-1')).toMatchObject({ checkpoint: 'kickoff', language: 'Deutsch', lastCommandId: 'tour-kickoff-1' });
+  expect(readOnboardingTour()?.transition).toBeUndefined();
+  expect(reserveTourTransition(kickoff)).toMatchObject({ applied: true });
+  expect(applyTourTransition('tour-kickoff-1').checkpoint).toBe('kickoff');
+  expect(() => reserveTourTransition({ ...kickoff, commandId: 'tour-kickoff-3' })).toThrow(/already started/);
+  // Choices: only for the current topic; Show me is underway; Skip finishes the topic.
+  const choice = (commandId: string, value: string, topic: number) => ({ workspace: 'local', commandId, kind: 'choice', text: value, choice: value, topic });
+  expect(() => reserveTourTransition(choice('choice-0001', 'skip', 1))).toThrow(/moved on/);
+  reserveTourTransition(choice('choice-0001', 'show', 0));
+  expect(applyTourTransition('choice-0001')).toMatchObject({ checkpoint: 'kickoff', underway: 0 });
+  reserveTourTransition(choice('choice-0002', 'next', 0));
+  expect(applyTourTransition('choice-0002')).toMatchObject({ checkpoint: 'feed' });
+  expect(readOnboardingTour()?.underway).toBeUndefined();
+  // An ending drops a reserved message; its late retry or apply never revives the tour.
+  reserveTourTransition(choice('choice-0003', 'skip', 1));
+  expect(updateOnboardingTour({ state: 'completed' })).toMatchObject({ state: 'completed' });
+  expect(readOnboardingTour()?.transition).toBeUndefined();
+  expect(applyTourTransition('choice-0003')).toMatchObject({ state: 'completed', checkpoint: 'feed' });
+  expect(() => reserveTourTransition(choice('choice-0003', 'skip', 1))).toThrow(/already completed/);
+  expect(() => updateOnboardingTour({ checkpoint: 'missions' })).toThrow(/already completed/);
+  // Restart clears it all.
+  expect(updateOnboardingTour({ state: 'restart' })).toMatchObject({ state: 'active', checkpoint: 'none' });
+  expect(readOnboardingTour()).not.toHaveProperty('underway');
+});
+
+it('the last topic completes the tour, and a brain change waiting for its restart is kept until cleared', () => {
+  startOnboardingTour();
+  expect(updateOnboardingTour({ brainApply: 'restart_resume' }).brainApply).toBe('restart_resume');
+  expect(() => updateOnboardingTour({ brainApply: 'reboot' })).toThrow(/Unknown brain action/);
+  expect(updateOnboardingTour({ checkpoint: 'brain', brainApply: null })).not.toHaveProperty('brainApply');
+  updateOnboardingTour({ checkpoint: 'colleagues' });
+  reserveTourTransition({ workspace: 'local', commandId: 'choice-last', kind: 'choice', text: 'Next topic', choice: 'next', topic: 4 });
+  expect(applyTourTransition('choice-last')).toMatchObject({ state: 'completed' });
 });

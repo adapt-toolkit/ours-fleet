@@ -46,6 +46,36 @@ export interface OnboardingTour {
   updatedAt: string;
   /** 2: `checkpoint` names a rev 4 step. */
   flow?: 2;
+  /** The Assistant message being sent for the tour, reserved here before it is sent (see `reserveTourTransition`). */
+  transition?: TourTransition;
+  /** The topic (0-based) whose Show me / Let me try is underway: the App offers Next topic for it. */
+  underway?: number;
+  /** The command id of the last transition applied: a late retry of it changes nothing and sends nothing. */
+  lastCommandId?: string;
+  /**
+   * The Assistant's brain was (being) changed in onboarding and the Assistant not yet restarted or started with it:
+   * set before the configuration is saved, cleared once the action was accepted, so any device retries it.
+   */
+  brainApply?: 'start' | 'restart_resume';
+}
+
+/** The Assistant-led topics, in order: topic `n` is done at checkpoint TOUR_STEPS[3 + n] (feed … telegram). */
+export const TOUR_TOPIC_COUNT = 5;
+const TOPIC_BASE = TOUR_STEPS.indexOf('kickoff') + 1;
+export type TourChoice = 'show' | 'try' | 'skip' | 'next' | 'end';
+/**
+ * A tour message to the Assistant (the kickoff, or a choice for one topic), kept in the workspace's record from before
+ * it is sent until it is admitted and applied: any device resumes it with the same command id and text (the Assistant
+ * admits a command id once), and no other kickoff or choice is admitted meanwhile.
+ */
+export interface TourTransition {
+  commandId: string;
+  kind: 'kickoff' | 'choice';
+  text: string;
+  language?: string;
+  choice?: TourChoice;
+  topic?: number;
+  at: string;
 }
 
 /**
@@ -136,7 +166,7 @@ export function onboardingTour(configured: boolean, now = new Date()): Onboardin
  * explicit replay from Settings › Help) is the only way back to `active`, keeping the chosen language. `workspace`, when
  * given, must be the workspace bound now (conflict otherwise).
  */
-export function updateOnboardingTour(change: { checkpoint?: unknown; language?: unknown; state?: unknown; workspace?: unknown }, now = new Date()): OnboardingTour {
+export function updateOnboardingTour(change: { checkpoint?: unknown; language?: unknown; state?: unknown; workspace?: unknown; brainApply?: unknown }, now = new Date()): OnboardingTour {
   // A change the App captured for one workspace (an ending saved late) is never written into another one's record.
   if (change.workspace !== undefined && change.workspace !== tourWorkspace())
     throw new FleetError('conflict', 'This tour belongs to another workspace.');
@@ -149,15 +179,77 @@ export function updateOnboardingTour(change: { checkpoint?: unknown; language?: 
     throw new FleetError('invalid_request', 'Choose a language');
   if (state !== undefined && !['completed', 'skipped', 'restart'].includes(state as string))
     throw new FleetError('invalid_request', 'Unknown tour state');
-  if (state === 'restart') return write({ ...row, state: 'active', checkpoint: 'none', reason: undefined, updatedAt: now.toISOString() });
+  const { brainApply } = change;
+  if (brainApply !== undefined && brainApply !== null && brainApply !== 'start' && brainApply !== 'restart_resume')
+    throw new FleetError('invalid_request', 'Unknown brain action');
+  if (state === 'restart')
+    return write({ ...row, state: 'active', checkpoint: 'none', reason: undefined, transition: undefined, underway: undefined, brainApply: undefined, updatedAt: now.toISOString() });
   if (row.state !== 'active') throw new FleetError('stale_state', `The tour was already ${row.state}.`);
-  const order = (step: TourCheckpoint) => step === 'none' ? -1 : TOUR_STEPS.indexOf(step);
+  const advances = checkpoint !== undefined && order(checkpoint as TourCheckpoint) > order(row.checkpoint);
   const next: OnboardingTour = {
     ...row,
-    ...(checkpoint !== undefined && order(checkpoint as TourCheckpoint) > order(row.checkpoint) ? { checkpoint: checkpoint as TourCheckpoint } : {}),
+    ...(advances ? { checkpoint: checkpoint as TourCheckpoint, underway: undefined } : {}),
     ...(language !== undefined ? { language: (language as string).trim() } : {}),
-    ...(state !== undefined ? { state: state as 'completed' | 'skipped' } : {}),
+    ...(brainApply !== undefined ? { brainApply: (brainApply ?? undefined) as OnboardingTour['brainApply'] } : {}),
+    // An ending drops whatever was reserved: a later retry of it finds the tour ended and sends nothing.
+    ...(state !== undefined ? { state: state as 'completed' | 'skipped', transition: undefined, underway: undefined } : {}),
     updatedAt: now.toISOString(),
   };
   return write(next);
+}
+
+const order = (step: TourCheckpoint) => step === 'none' ? -1 : TOUR_STEPS.indexOf(step);
+const COMMAND_ID = /^[A-Za-z0-9._:-]{8,128}$/;
+const CHOICES: readonly TourChoice[] = ['show', 'try', 'skip', 'next', 'end'];
+
+/**
+ * Reserve a tour message in the bound workspace's record before it is sent. The same command id again resumes the
+ * reserved message (its stored text, whichever device asks) or, once applied, reports it done; any other message is
+ * refused while one is reserved, a kickoff once the tour has started, and a choice for any topic but the current one.
+ */
+export function reserveTourTransition(input: { workspace?: unknown; commandId?: unknown; kind?: unknown; text?: unknown; language?: unknown; choice?: unknown; topic?: unknown }, now = new Date()):
+  { row: OnboardingTour; applied: true } | { row: OnboardingTour; transition: TourTransition } {
+  if (typeof input.workspace !== 'string' || input.workspace !== tourWorkspace())
+    throw new FleetError('conflict', 'This tour belongs to another workspace.');
+  const row = readOnboardingTour();
+  if (!row) throw new FleetError('stale_state', 'The tour starts once Fleet setup is complete.');
+  const { commandId, kind, text, language, choice, topic } = input;
+  if (typeof commandId !== 'string' || !COMMAND_ID.test(commandId)) throw new FleetError('invalid_request', 'A tour message needs its command id');
+  if (row.lastCommandId === commandId) return { row, applied: true };
+  if (row.state !== 'active') throw new FleetError('stale_state', `The tour was already ${row.state}.`);
+  if (row.transition) {
+    if (row.transition.commandId === commandId) return { row, transition: row.transition };
+    throw new FleetError('stale_state', 'Another tour message is being sent.');
+  }
+  if (typeof text !== 'string' || !text.trim() || Buffer.byteLength(text) > 16_384) throw new FleetError('invalid_request', 'A tour message needs its text');
+  let transition: TourTransition;
+  if (kind === 'kickoff') {
+    if (!(typeof language === 'string' && LANGUAGE.test(language.trim()))) throw new FleetError('invalid_request', 'Choose a language');
+    if (order(row.checkpoint) >= order('kickoff')) throw new FleetError('stale_state', 'The tour has already started.');
+    transition = { commandId, kind, text, language: language.trim(), at: now.toISOString() };
+  } else if (kind === 'choice') {
+    if (!CHOICES.includes(choice as TourChoice)) throw new FleetError('invalid_request', 'Unknown tour choice');
+    const at = order(row.checkpoint) - order('kickoff');
+    if (!(Number.isInteger(topic) && at >= 0 && topic === at && at < TOUR_TOPIC_COUNT))
+      throw new FleetError('stale_state', 'The tour has moved on from that topic.');
+    transition = { commandId, kind, text, choice: choice as TourChoice, topic: topic as number, at: now.toISOString() };
+  } else throw new FleetError('invalid_request', 'Unknown tour message');
+  return { row: write({ ...row, transition, updatedAt: now.toISOString() }), transition };
+}
+
+/**
+ * The reserved message was admitted by the Assistant: its effect is applied once (the kickoff checkpoint and language;
+ * a topic underway; a topic done; the tour completed after the last topic or End) and the reservation cleared.
+ */
+export function applyTourTransition(commandId: string, now = new Date()): OnboardingTour {
+  const row = readOnboardingTour();
+  if (!row) throw new FleetError('stale_state', 'The tour starts once Fleet setup is complete.');
+  const t = row.transition;
+  if (!t || t.commandId !== commandId) return row;
+  const base: OnboardingTour = { ...row, transition: undefined, lastCommandId: commandId, updatedAt: now.toISOString() };
+  if (t.kind === 'kickoff') return write({ ...base, checkpoint: 'kickoff', language: t.language ?? row.language, underway: undefined });
+  const topic = t.topic!;
+  if (t.choice === 'show' || t.choice === 'try') return write({ ...base, underway: topic });
+  if (t.choice === 'end' || topic === TOUR_TOPIC_COUNT - 1) return write({ ...base, state: 'completed', underway: undefined });
+  return write({ ...base, checkpoint: TOUR_STEPS[TOPIC_BASE + topic]!, underway: undefined });
 }

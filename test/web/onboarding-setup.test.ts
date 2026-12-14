@@ -6,6 +6,8 @@ import { WebAuth } from '../../src/web/auth.js';
 import { AuditSink } from '../../src/web/audit.js';
 import { TrustedDeviceStore } from '../../src/web/device-store.js';
 import { buildWebServer } from '../../src/web/server.js';
+import { readOnboardingTour, startOnboardingTour, updateOnboardingTour } from '../../src/application/onboarding-tour.js';
+import { FleetError } from '../../src/application/errors.js';
 import { FleetConfigService } from '../../src/web/fleet-config-service.js';
 import { ensureMinimalSetup } from '../../src/minimal-setup.js';
 import { splitRootFor } from '../../src/config.js';
@@ -199,4 +201,47 @@ describe('first-time setup through the API', () => {
       expect(configuration.read(false).model.agents.Assistant).toBeDefined();
     } finally { await server.close(); }
   });
+
+  it('sends a tour message once per command id, only into the workspace it was captured for, and tells the Assistant an ending', async () => {
+    startOnboardingTour();
+    updateOnboardingTour({ checkpoint: 'brain' });
+    const dir = mkdtempSync(join(root, 'web-'));
+    const auth = new WebAuth(boundary.origin, boundary.host, Date.now, new TrustedDeviceStore(dir));
+    const admitted = new Map<string, string>();
+    let down = true;
+    const prompts: string[] = [];
+    const control = {
+      submitPromptV2: async (request: { commandId: string; text: string }) => {
+        if (down) throw new FleetError('offline', 'Assistant offline');
+        prompts.push(request.text);
+        if (!admitted.has(request.commandId)) admitted.set(request.commandId, request.text);
+        return { commandId: request.commandId, promptId: 'p', state: 'queued', queuedBehind: 0, acceptedAt: new Date().toISOString(), eventCursor: 'c' };
+      },
+    };
+    const server = await buildWebServer({ audit: new AuditSink(join(dir, 'audit')), session: async () => control } as any, boundary, { auth });
+    try {
+      const exchange = await server.app.inject({ method: 'POST', url: '/api/v1/auth/exchange', headers: { ...headers, authorization: `Bootstrap ${server.auth.bootstrapSecret}` } });
+      const cookie = ([] as string[]).concat(exchange.headers['set-cookie'] ?? []).map(v => v.split(';')[0]).join('; ');
+      const session = { ...headers, cookie, 'x-csrf-token': exchange.json().csrfToken as string, 'content-type': 'application/json' };
+      const send = (payload: object) => server.app.inject({ method: 'POST', url: '/api/v1/onboarding/tour/transition', headers: session, payload });
+      const kickoff = { workspace: 'local', commandId: 'tour-kickoff-a', kind: 'kickoff', text: 'kickoff text', language: 'English' };
+      expect((await send({ ...kickoff, workspace: 'other' })).json().error.code).toBe('conflict');
+      // Reserved, then the send fails: kept for any device to resume with the same id.
+      expect((await send(kickoff)).statusCode).toBeGreaterThanOrEqual(500);
+      expect(readOnboardingTour()?.transition?.commandId).toBe('tour-kickoff-a');
+      expect((await send({ ...kickoff, commandId: 'tour-kickoff-b' })).json().error.code).toBe('stale_state');
+      down = false;
+      expect((await send(kickoff)).json()).toMatchObject({ checkpoint: 'kickoff', language: 'English' });
+      expect((await send(kickoff)).json()).toMatchObject({ checkpoint: 'kickoff' });
+      expect([...admitted.keys()]).toEqual(['tour-kickoff-a']);
+      expect(prompts).toEqual(['kickoff text']);
+      // End tour: written first, then the Assistant is told once; a repeat is refused and tells nothing.
+      const end = (payload: object) => server.app.inject({ method: 'POST', url: '/api/v1/onboarding/tour', headers: session, payload });
+      expect((await end({ state: 'completed', workspace: 'local', notify: true })).json().state).toBe('completed');
+      expect((await end({ state: 'completed', workspace: 'local', notify: true })).json().error.code).toBe('stale_state');
+      expect(prompts).toEqual(['kickoff text', 'End the tour.']);
+      expect((await send({ ...kickoff, commandId: 'tour-choice-a', kind: 'choice', choice: 'skip', topic: 0 })).json().error.code).toBe('stale_state');
+    } finally { await server.close(); }
+  });
 });
+
