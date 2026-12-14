@@ -63,8 +63,9 @@ export interface OnboardingTour {
 export interface BrainApply {
   action: 'start' | 'restart_resume';
   brain: { harness: string; model: string | null; effort: string; session?: string };
-  /** `saving`: marked before the configuration save; `saved`: the save succeeded and `actionId` is the action to run. */
+  /** `saving`: marked before the configuration save; `saved`: the save succeeded. */
   phase: 'saving' | 'saved';
+  /** The one action id for this change, chosen when it is prepared (every device resumes it). */
   actionId?: string;
 }
 
@@ -193,7 +194,13 @@ export function updateOnboardingTour(change: { checkpoint?: unknown; language?: 
     throw new FleetError('invalid_request', 'Unknown brain action');
   if (state === 'restart')
     return write({ ...row, state: 'active', checkpoint: 'none', reason: undefined, transition: undefined, underway: undefined, brainApply: undefined, updatedAt: now.toISOString() });
-  if (row.state !== 'active') throw new FleetError('stale_state', `The tour was already ${row.state}.`);
+  // A brain change outlives the tour visit that began it (Skip doesn't cancel an admitted restart): its mark alone can
+  // still be recorded or cleared on an ended tour, so its outcome stays recoverable.
+  if (row.state !== 'active') {
+    if (brainApply !== undefined && checkpoint === undefined && language === undefined && state === undefined)
+      return write({ ...row, brainApply: brainApply === null ? undefined : brainApplyOf(brainApply as BrainApply), updatedAt: now.toISOString() });
+    throw new FleetError('stale_state', `The tour was already ${row.state}.`);
+  }
   const advances = checkpoint !== undefined && order(checkpoint as TourCheckpoint) > order(row.checkpoint);
   const next: OnboardingTour = {
     ...row,
@@ -213,14 +220,15 @@ function validBrainApply(v: unknown): v is BrainApply {
   const b = (v as BrainApply | null)?.brain;
   const a = v as BrainApply;
   return !!v && typeof v === 'object' && ['start', 'restart_resume'].includes(a.action)
-    && (a.phase === 'saving' || (a.phase === 'saved' && typeof a.actionId === 'string' && /^[A-Za-z0-9_-]{8,200}$/.test(a.actionId)))
+    && (a.phase === 'saving' || a.phase === 'saved')
+    && (a.actionId === undefined ? a.phase === 'saving' : typeof a.actionId === 'string' && /^[A-Za-z0-9_-]{8,200}$/.test(a.actionId))
     && !!b && typeof b === 'object' && SHORT(b.harness) && !!b.harness && (b.model === null || SHORT(b.model)) && SHORT(b.effort, 40)
     && (b.session === undefined || SHORT(b.session));
 }
 const brainApplyOf = (v: BrainApply): BrainApply => ({
   action: v.action,
   phase: v.phase,
-  ...(v.phase === 'saved' ? { actionId: v.actionId } : {}),
+  ...(v.actionId !== undefined ? { actionId: v.actionId } : {}),
   brain: { harness: v.brain.harness, model: v.brain.model, effort: v.brain.effort, ...(v.brain.session !== undefined ? { session: v.brain.session } : {}) },
 });
 const COMMAND_ID = /^[A-Za-z0-9._:-]{8,128}$/;

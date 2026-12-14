@@ -167,17 +167,28 @@ it('a tour message is reserved in its workspace before it is sent: resumed by id
 it('the last topic completes the tour, and a brain change waiting for its restart is kept until cleared', () => {
   startOnboardingTour();
   const brain = { harness: 'codex', model: 'gpt-6.1-sol', effort: 'high', session: 'acp' };
-  // Before the configuration save, then saved with the action to run.
-  expect(updateOnboardingTour({ brainApply: { action: 'restart_resume', brain, phase: 'saving', actionId: 'ignored-x', extra: 1 } }).brainApply)
+  // Prepared with its one action id, then saved with the same id.
+  expect(updateOnboardingTour({ brainApply: { action: 'restart_resume', brain, phase: 'saving', actionId: 'brain-action-1', extra: 1 } }).brainApply)
+    .toEqual({ action: 'restart_resume', brain, phase: 'saving', actionId: 'brain-action-1' });
+  expect(updateOnboardingTour({ brainApply: { action: 'restart_resume', brain, phase: 'saving' } }).brainApply)
     .toEqual({ action: 'restart_resume', brain, phase: 'saving' });
   const saved = { action: 'restart_resume', brain, phase: 'saved', actionId: 'brain-action-1' };
   updateOnboardingTour({ brainApply: saved });
   expect(readOnboardingTour()?.brainApply).toEqual(saved);
   for (const bad of ['restart_resume', { action: 'reboot', brain, phase: 'saving' }, { action: 'start', phase: 'saving' },
-    { action: 'start', brain: { model: 'x', effort: '' }, phase: 'saving' }, { action: 'start', brain }, { action: 'start', brain, phase: 'saved' }])
+    { action: 'start', brain: { model: 'x', effort: '' }, phase: 'saving' }, { action: 'start', brain }, { action: 'start', brain, phase: 'saved' },
+    { action: 'start', brain, phase: 'saving', actionId: 'bad id!' }])
     expect(() => updateOnboardingTour({ brainApply: bad })).toThrow(/Unknown brain action/);
   expect(updateOnboardingTour({ checkpoint: 'brain', brainApply: null }).brainApply).toBeUndefined();
   expect(readOnboardingTour()).not.toHaveProperty('brainApply');
+  // After Skip the mark alone can still be written and cleared (a change already running keeps its outcome); nothing
+  // else reopens or moves the ended tour.
+  updateOnboardingTour({ state: 'skipped' });
+  expect(updateOnboardingTour({ brainApply: saved }).brainApply).toEqual(saved);
+  expect(() => updateOnboardingTour({ brainApply: null, checkpoint: 'kickoff' })).toThrow(/already skipped/);
+  expect(updateOnboardingTour({ brainApply: null })).toMatchObject({ state: 'skipped' });
+  expect(readOnboardingTour()).not.toHaveProperty('brainApply');
+  updateOnboardingTour({ state: 'restart' });
   updateOnboardingTour({ checkpoint: 'colleagues' });
   reserveTourTransition({ workspace: 'local', commandId: 'choice-last', kind: 'choice', text: 'Skip Telegram', choice: 'skip', topic: 4 });
   expect(applyTourTransition('choice-last')).toMatchObject({ state: 'completed' });
