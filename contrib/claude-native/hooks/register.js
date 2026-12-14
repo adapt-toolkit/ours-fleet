@@ -720,9 +720,10 @@ export function register(on) {
     }
   });
   // The effort the main loop's model request actually uses (observed, never set here).
-  on('turn.step', ($, e, next) => {
+  // turn.step streams: Claude Code loads the plugin only when this hook is an async generator that passes the stream on.
+  on('turn.step', async function* ($, e, next) {
     if (e.agentId === undefined) observedEffort = e.effort === undefined ? null : String(e.effort).slice(0, 32);
-    return next(e);
+    return yield* next(e);
   });
   on('session.start', async ($, e, next) => {
     const started = await next(e);

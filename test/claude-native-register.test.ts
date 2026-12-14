@@ -739,3 +739,24 @@ it('a saved default is confirmed by the exact value only: high is not xhigh, ano
   expect(await savedDefault(fake({ model: 'claude-sonnet-5-5' }), 'model', 'sonnet', files({ model: 'claude-sonnet-5-5' }))).toEqual({ state: 'unchanged' });
   expect(await savedDefault(fake({ model: 'sonnet' }), 'model', 'sonnet', files({}))).toEqual({ state: 'confirmed', source: 'user', key: 'model' });
 });
+
+it('hooks each streaming event with an async generator, which Claude Code requires to load the plugin at all', async () => {
+  // Claude Code refuses the whole plugin when a turn.step or process.spawn hook is a plain function (nightly.12).
+  const handlers: Record<string, Function> = {};
+  register(collect(handlers));
+  const streaming = ['turn.step', 'process.spawn'].filter(name => handlers[name]);
+  expect(streaming).toContain('turn.step');
+  for (const name of streaming) expect(handlers[name].constructor.name, name).toBe('AsyncGeneratorFunction');
+});
+
+it('passes every turn.step chunk and the result through unchanged while it observes the main loop effort', async () => {
+  const handlers: Record<string, Function> = {};
+  register(collect(handlers));
+  const next = async function* () { yield { text: 'a' }; yield { text: 'b' }; return { done: true }; };
+  const seen: unknown[] = [];
+  const stream = handlers['turn.step']({}, { effort: 'high' }, next);
+  let step = await stream.next();
+  while (!step.done) { seen.push(step.value); step = await stream.next(); }
+  expect(seen).toEqual([{ text: 'a' }, { text: 'b' }]);
+  expect(step.value).toEqual({ done: true });
+});
