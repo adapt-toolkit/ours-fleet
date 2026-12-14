@@ -243,5 +243,39 @@ describe('first-time setup through the API', () => {
       expect((await send({ ...kickoff, commandId: 'tour-choice-a', kind: 'choice', choice: 'skip', topic: 0 })).json().error.code).toBe('stale_state');
     } finally { await server.close(); }
   });
-});
 
+  it('sends nothing when the tour ended while the message waited for the Assistant', async () => {
+    startOnboardingTour();
+    updateOnboardingTour({ checkpoint: 'brain' });
+    const dir = mkdtempSync(join(root, 'web-'));
+    const auth = new WebAuth(boundary.origin, boundary.host, Date.now, new TrustedDeviceStore(dir));
+    const prompts: string[] = [];
+    let release!: () => void;
+    const gate = new Promise<void>(resolve => { release = resolve; });
+    let first = true;
+    const control = {
+      submitPromptV2: async (request: { commandId: string; text: string }) => {
+        prompts.push(request.text);
+        return { commandId: request.commandId, promptId: 'p', state: 'queued', queuedBehind: 0, acceptedAt: new Date().toISOString(), eventCursor: 'c' };
+      },
+    };
+    // The kickoff's request waits for the Assistant's session; the ending's notice does not.
+    const session = async () => { if (first) { first = false; await gate; } return control; };
+    const server = await buildWebServer({ audit: new AuditSink(join(dir, 'audit')), session } as any, boundary, { auth });
+    try {
+      const exchange = await server.app.inject({ method: 'POST', url: '/api/v1/auth/exchange', headers: { ...headers, authorization: `Bootstrap ${server.auth.bootstrapSecret}` } });
+      const cookie = ([] as string[]).concat(exchange.headers['set-cookie'] ?? []).map(v => v.split(';')[0]).join('; ');
+      const headersWithSession = { ...headers, cookie, 'x-csrf-token': exchange.json().csrfToken as string, 'content-type': 'application/json' };
+      const kickoff = server.app.inject({ method: 'POST', url: '/api/v1/onboarding/tour/transition', headers: headersWithSession,
+        payload: { workspace: 'local', commandId: 'tour-kickoff-race', kind: 'kickoff', text: 'kickoff text', language: 'English' } });
+      for (let i = 0; i < 50 && !readOnboardingTour()?.transition; i++) await new Promise(resolve => setTimeout(resolve, 10));
+      expect(readOnboardingTour()?.transition?.commandId).toBe('tour-kickoff-race');
+      const ended = await server.app.inject({ method: 'POST', url: '/api/v1/onboarding/tour', headers: headersWithSession, payload: { state: 'completed', workspace: 'local', notify: true } });
+      expect(ended.json().state).toBe('completed');
+      release();
+      expect((await kickoff).json().error.code).toBe('stale_state');
+      expect(prompts).toEqual(['End the tour.']);
+      expect(readOnboardingTour()).toMatchObject({ state: 'completed', checkpoint: 'brain' });
+    } finally { await server.close(); }
+  });
+});

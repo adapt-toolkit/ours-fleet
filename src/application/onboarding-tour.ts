@@ -53,10 +53,16 @@ export interface OnboardingTour {
   /** The command id of the last transition applied: a late retry of it changes nothing and sends nothing. */
   lastCommandId?: string;
   /**
-   * The Assistant's brain was (being) changed in onboarding and the Assistant not yet restarted or started with it:
-   * set before the configuration is saved, cleared once the action was accepted, so any device retries it.
+   * A brain change in onboarding not yet applied: the Assistant must be restarted (or started) with `brain`. Set before
+   * the configuration is saved and cleared once the action succeeded. A device that finds it compares `brain` with the
+   * Assistant's saved Brain: equal, the save happened and only the action is retried; different, the save never
+   * happened and the mark is dropped.
    */
-  brainApply?: 'start' | 'restart_resume';
+  brainApply?: BrainApply;
+}
+export interface BrainApply {
+  action: 'start' | 'restart_resume';
+  brain: { harness: string; model: string | null; effort: string; session?: string };
 }
 
 /** The Assistant-led topics, in order: topic `n` is done at checkpoint TOUR_STEPS[3 + n] (feed … telegram). */
@@ -180,7 +186,7 @@ export function updateOnboardingTour(change: { checkpoint?: unknown; language?: 
   if (state !== undefined && !['completed', 'skipped', 'restart'].includes(state as string))
     throw new FleetError('invalid_request', 'Unknown tour state');
   const { brainApply } = change;
-  if (brainApply !== undefined && brainApply !== null && brainApply !== 'start' && brainApply !== 'restart_resume')
+  if (brainApply !== undefined && brainApply !== null && !validBrainApply(brainApply))
     throw new FleetError('invalid_request', 'Unknown brain action');
   if (state === 'restart')
     return write({ ...row, state: 'active', checkpoint: 'none', reason: undefined, transition: undefined, underway: undefined, brainApply: undefined, updatedAt: now.toISOString() });
@@ -190,7 +196,7 @@ export function updateOnboardingTour(change: { checkpoint?: unknown; language?: 
     ...row,
     ...(advances ? { checkpoint: checkpoint as TourCheckpoint, underway: undefined } : {}),
     ...(language !== undefined ? { language: (language as string).trim() } : {}),
-    ...(brainApply !== undefined ? { brainApply: (brainApply ?? undefined) as OnboardingTour['brainApply'] } : {}),
+    ...(brainApply !== undefined ? { brainApply: brainApply === null ? undefined : brainApplyOf(brainApply as BrainApply) } : {}),
     // An ending drops whatever was reserved: a later retry of it finds the tour ended and sends nothing.
     ...(state !== undefined ? { state: state as 'completed' | 'skipped', transition: undefined, underway: undefined } : {}),
     updatedAt: now.toISOString(),
@@ -199,6 +205,17 @@ export function updateOnboardingTour(change: { checkpoint?: unknown; language?: 
 }
 
 const order = (step: TourCheckpoint) => step === 'none' ? -1 : TOUR_STEPS.indexOf(step);
+const SHORT = (v: unknown, max = 200) => typeof v === 'string' && v.length <= max;
+function validBrainApply(v: unknown): v is BrainApply {
+  const b = (v as BrainApply | null)?.brain;
+  return !!v && typeof v === 'object' && ['start', 'restart_resume'].includes((v as BrainApply).action)
+    && !!b && typeof b === 'object' && SHORT(b.harness) && !!b.harness && (b.model === null || SHORT(b.model)) && SHORT(b.effort, 40)
+    && (b.session === undefined || SHORT(b.session));
+}
+const brainApplyOf = (v: BrainApply): BrainApply => ({
+  action: v.action,
+  brain: { harness: v.brain.harness, model: v.brain.model, effort: v.brain.effort, ...(v.brain.session !== undefined ? { session: v.brain.session } : {}) },
+});
 const COMMAND_ID = /^[A-Za-z0-9._:-]{8,128}$/;
 const CHOICES: readonly TourChoice[] = ['show', 'try', 'skip', 'next', 'end'];
 
@@ -232,9 +249,23 @@ export function reserveTourTransition(input: { workspace?: unknown; commandId?: 
     const at = order(row.checkpoint) - order('kickoff');
     if (!(Number.isInteger(topic) && at >= 0 && topic === at && at < TOUR_TOPIC_COUNT))
       throw new FleetError('stale_state', 'The tour has moved on from that topic.');
+    // Show me / Let me try / Skip are offered before a topic is underway, Next topic only while it is: a second device
+    // repeating the first one's choice is refused.
+    const underway = row.underway === topic;
+    if (choice !== 'end' && (choice === 'next') !== underway)
+      throw new FleetError('stale_state', underway ? 'That topic is already underway.' : 'That topic is not underway yet.');
     transition = { commandId, kind, text, choice: choice as TourChoice, topic: topic as number, at: now.toISOString() };
   } else throw new FleetError('invalid_request', 'Unknown tour message');
   return { row: write({ ...row, transition, updatedAt: now.toISOString() }), transition };
+}
+
+/**
+ * The message reserved with this command id, while it still is (the tour active, the reservation not dropped by an
+ * ending or applied meanwhile): checked again right before it is sent.
+ */
+export function reservedTourTransition(commandId: string): TourTransition | undefined {
+  const row = readOnboardingTour();
+  return row?.state === 'active' && row.transition?.commandId === commandId ? row.transition : undefined;
 }
 
 /**

@@ -143,8 +143,12 @@ it('a tour message is reserved in its workspace before it is sent: resumed by id
   // Choices: only for the current topic; Show me is underway; Skip finishes the topic.
   const choice = (commandId: string, value: string, topic: number) => ({ workspace: 'local', commandId, kind: 'choice', text: value, choice: value, topic });
   expect(() => reserveTourTransition(choice('choice-0001', 'skip', 1))).toThrow(/moved on/);
+  expect(() => reserveTourTransition(choice('choice-0000', 'next', 0))).toThrow(/not underway yet/);
   reserveTourTransition(choice('choice-0001', 'show', 0));
   expect(applyTourTransition('choice-0001')).toMatchObject({ checkpoint: 'kickoff', underway: 0 });
+  // A second device still showing the chips: its Show me / Let me try / Skip for the topic underway is refused.
+  for (const value of ['show', 'try', 'skip'])
+    expect(() => reserveTourTransition(choice(`choice-dup-${value}`, value, 0))).toThrow(/already underway/);
   reserveTourTransition(choice('choice-0002', 'next', 0));
   expect(applyTourTransition('choice-0002')).toMatchObject({ checkpoint: 'feed' });
   expect(readOnboardingTour()?.underway).toBeUndefined();
@@ -162,11 +166,14 @@ it('a tour message is reserved in its workspace before it is sent: resumed by id
 
 it('the last topic completes the tour, and a brain change waiting for its restart is kept until cleared', () => {
   startOnboardingTour();
-  expect(updateOnboardingTour({ brainApply: 'restart_resume' }).brainApply).toBe('restart_resume');
-  expect(() => updateOnboardingTour({ brainApply: 'reboot' })).toThrow(/Unknown brain action/);
+  const brain = { harness: 'codex', model: 'gpt-6.1-sol', effort: 'high', session: 'acp' };
+  expect(updateOnboardingTour({ brainApply: { action: 'restart_resume', brain, extra: 1 } }).brainApply).toEqual({ action: 'restart_resume', brain });
+  expect(readOnboardingTour()?.brainApply).toEqual({ action: 'restart_resume', brain });
+  for (const bad of ['restart_resume', { action: 'reboot', brain }, { action: 'start' }, { action: 'start', brain: { model: 'x', effort: '' } }])
+    expect(() => updateOnboardingTour({ brainApply: bad })).toThrow(/Unknown brain action/);
   expect(updateOnboardingTour({ checkpoint: 'brain', brainApply: null }).brainApply).toBeUndefined();
   expect(readOnboardingTour()).not.toHaveProperty('brainApply');
   updateOnboardingTour({ checkpoint: 'colleagues' });
-  reserveTourTransition({ workspace: 'local', commandId: 'choice-last', kind: 'choice', text: 'Next topic', choice: 'next', topic: 4 });
+  reserveTourTransition({ workspace: 'local', commandId: 'choice-last', kind: 'choice', text: 'Skip Telegram', choice: 'skip', topic: 4 });
   expect(applyTourTransition('choice-last')).toMatchObject({ state: 'completed' });
 });

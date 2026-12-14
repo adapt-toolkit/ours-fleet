@@ -1,5 +1,5 @@
 import { registerTelegramRoutes, type TelegramRoutes } from './telegram-routes.js';
-import { applyTourTransition, beginOnboardingSetup, onboardingTour, reserveTourTransition, startOnboardingTour, updateOnboardingTour } from '../application/onboarding-tour.js';
+import { applyTourTransition, beginOnboardingSetup, onboardingTour, readOnboardingTour, reservedTourTransition, reserveTourTransition, startOnboardingTour, updateOnboardingTour } from '../application/onboarding-tour.js';
 import { registerFileReferenceRoutes } from './file-references.js';
 import { registerNativeClaudeRoutes, type NativeClaudeRoutes } from './native-claude-routes.js';
 import { registerNativeCodexRoutes, type NativeCodexRoutes } from './native-codex-routes.js';
@@ -447,6 +447,14 @@ export async function buildWebServer(
     const { transition } = reserved;
     const control = await services.session('Assistant');
     if (!control.submitPromptV2) throw new FleetError('capability_unavailable', 'Your Assistant can’t take tour messages right now.');
+    // Checked again after the wait, with no await before the send starts: an ending (or another request applying it)
+    // that landed meanwhile means nothing is sent.
+    if (!reservedTourTransition(transition.commandId)) {
+      const row = readOnboardingTour();
+      if (!row) throw new FleetError('stale_state', 'The tour starts once Fleet setup is complete.');
+      if (row.lastCommandId === transition.commandId) return row;
+      throw new FleetError('stale_state', `The tour was already ${row.state === 'active' ? 'moved on' : row.state}.`);
+    }
     const receipt = await control.submitPromptV2({ commandId: transition.commandId, text: transition.text, source: 'owner_admin_console', actorBrowserSession: 'onboarding-tour' });
     await audit.record({ requestId: request.id, browser: session.id, roleId: 'Assistant', action: 'session.submit_prompt', result: receipt.state,
       bytes: Buffer.byteLength(transition.text), digest: createHmac('sha256', digestKey).update(transition.text).digest('hex').slice(0, 24) });
