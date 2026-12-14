@@ -54,8 +54,10 @@ export class CodexDaemonRecovery {
   /** Only a missing/refused authorized default socket admits recovery; protocol or permission errors never do. */
   async recover(error: unknown, signal?: AbortSignal): Promise<boolean> {
     const code = (error as NodeJS.ErrnoException | undefined)?.code;
+    const socket = (error as { codexSocket?: unknown } | undefined)?.codexSocket;
     const now = this.options.now ?? Date.now;
-    if ((code !== 'ENOENT' && code !== 'ECONNREFUSED') || this.busy || signal?.aborted
+    if ((code !== 'ENOENT' && code !== 'ECONNREFUSED') || socket !== defaultCodexSocket(this.options.home)
+      || this.busy || signal?.aborted
       || !this.authorized() || now() < this.retryAt) return false;
     try { return await this.start(signal); }
     catch (error) {

@@ -17,7 +17,7 @@ function fixture(run?: CodexDaemonOptions['run']) {
     run: async (...args) => { calls.push(args); return run?.(...args); } });
   return { recovery, calls, grant: (next: CodexDaemonGrant | undefined) => { grant = next; }, at: (next: number) => { now = next; } };
 }
-const missing = { code: 'ENOENT' }, refused = { code: 'ECONNREFUSED' };
+const missing = { code: 'ENOENT', codexSocket: socket }, refused = { code: 'ECONNREFUSED', codexSocket: socket };
 
 it('starts only the same-profile default daemon with a bounded public command', async () => {
   const f = fixture();
@@ -66,7 +66,8 @@ it('never starts without the original explicit default grant, on custom/legacy s
     expect(await f.recovery.start()).toBe(false);
     expect(f.calls).toEqual([]);
   }
-  for (const error of [{ code: 'EACCES' }, Error('initialize timed out'), { code: 'EPROTO' }]) {
+  for (const error of [{ code: 'EACCES' }, Error('initialize timed out'), { code: 'EPROTO' },
+    { code: 'ENOENT', path: '/unrelated/metadata' }, { code: 'ECONNREFUSED', codexSocket: '/another/socket' }]) {
     const f = fixture(); expect(await f.recovery.recover(error)).toBe(false); expect(f.calls).toEqual([]);
   }
 });

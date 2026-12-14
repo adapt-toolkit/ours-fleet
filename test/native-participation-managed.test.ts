@@ -243,11 +243,10 @@ it('public enable distinguishes default consent from a custom socket and permits
  const home=temp('codex-default-');
  process.env.CODEX_HOME=home;
  try {
-  const program=new Command().exitOverride();
-  registerNativeParticipationCommands(program,async()=>registry);
-  await expect(program.parseAsync(['node','fleet','participation','enable','--authorize-registration-and-wake','--codex-socket',join(home,'missing-custom.sock')])).rejects.toMatchObject({code:'ENOENT'});
+  const command=()=>{const program=new Command().exitOverride();registerNativeParticipationCommands(program,async()=>registry);return program;};
+  await expect(command().parseAsync(['node','fleet','participation','enable','--authorize-registration-and-wake','--codex-socket',join(home,'missing-custom.sock')])).rejects.toMatchObject({code:'ENOENT'});
   expect(registry.authorization()).toBeUndefined();
-  await program.parseAsync(['node','fleet','participation','enable','--authorize-registration-and-wake','--codex']);
+  await command().parseAsync(['node','fleet','participation','enable','--authorize-registration-and-wake','--codex']);
   expect(registry.authorization()).toMatchObject({codexHome:home,codexSocket:join(home,'app-server-control','app-server-control.sock')});
   await registry.disable();
   expect(registry.authorization()).toBeUndefined();
