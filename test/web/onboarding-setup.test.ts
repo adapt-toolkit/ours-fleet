@@ -52,8 +52,8 @@ describe('first-time setup through the API', () => {
       const exchange = await server.app.inject({ method: 'POST', url: '/api/v1/auth/exchange', headers: { ...headers, authorization: `Bootstrap ${server.auth.bootstrapSecret}` } });
       const cookie = ([] as string[]).concat(exchange.headers['set-cookie'] ?? []).map(v => v.split(';')[0]).join('; ');
       const session = { ...headers, cookie, 'x-csrf-token': exchange.json().csrfToken as string };
-      const setup = (models: unknown, extra: Record<string, string> = session) =>
-        server.app.inject({ method: 'POST', url: '/api/v1/onboarding/setup', headers: { ...extra, 'content-type': 'application/json' }, payload: { models } });
+      const setup = (models: unknown, extra: Record<string, string> = session, tourLanguage?: string) =>
+        server.app.inject({ method: 'POST', url: '/api/v1/onboarding/setup', headers: { ...extra, 'content-type': 'application/json' }, payload: { models, tourLanguage } });
 
       expect((await server.app.inject({ method: 'GET', url: '/api/v1/onboarding', headers: session })).json().configured).toBe(false);
       expect((await setup({ coordination: sol, development: sol, review: sol }, headers)).statusCode).toBe(401);
@@ -71,7 +71,9 @@ describe('first-time setup through the API', () => {
       expect(hostSetups).toBe(0);
       expect(configuration.read(false).model.agents.Assistant).toBeUndefined();
 
-      const done = await setup({ coordination: { ...sol, effort: 'low' }, development: { ...sol, effort: 'ultra' }, review: { harness: 'codex', model: 'gpt-6-astra', effort: 'xhigh' } });
+      expect((await setup({ coordination: sol, development: sol, review: sol }, session, 'bad!')).statusCode).toBe(400);
+      expect(hostSetups).toBe(0);
+      const done = await setup({ coordination: { ...sol, effort: 'low' }, development: { ...sol, effort: 'ultra' }, review: { harness: 'codex', model: 'gpt-6-astra', effort: 'xhigh' } }, session, 'Deutsch');
       expect(done.json()).toEqual({ configured: true });
       expect(done.statusCode).toBe(200);
       expect(hostSetups).toBe(1);
@@ -79,10 +81,10 @@ describe('first-time setup through the API', () => {
       const tour = (payload?: object, extra: Record<string, string> = session) => payload
         ? server.app.inject({ method: 'POST', url: '/api/v1/onboarding/tour', headers: { ...extra, 'content-type': 'application/json' }, payload })
         : server.app.inject({ method: 'GET', url: '/api/v1/onboarding/tour', headers: session });
-      expect((await tour()).json()).toMatchObject({ state: 'active', checkpoint: 'none' });
+      expect((await tour()).json()).toMatchObject({ state: 'active', checkpoint: 'brain', language: 'Deutsch' });
       expect((await tour({ checkpoint: 'language', language: 'Русский' }, headers)).statusCode).toBe(401);
       expect((await tour({ checkpoint: 'brain', language: 'Русский' })).json()).toMatchObject({ state: 'active', checkpoint: 'brain', language: 'Русский' });
-      expect((await tour({ checkpoint: 'language' })).json().checkpoint).toBe('brain');
+      expect((await tour({ checkpoint: 'language', language: 'English' })).json()).toMatchObject({ checkpoint: 'brain', language: 'Русский' });
       expect((await tour({ checkpoint: 'demo-agent' })).statusCode).toBe(400);
       expect((await tour({ state: 'skipped' })).json().state).toBe('skipped');
       expect((await tour({ checkpoint: 'sessions' })).json().error.code).toBe('stale_state');

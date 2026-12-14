@@ -107,6 +107,12 @@ export function tourWorkspace(): string {
   return readWorkspaceBinding()?.workspaceId ?? 'local';
 }
 
+export function setupTourLanguage(value: unknown): string | undefined {
+  if (value === undefined) return undefined;
+  if (typeof value !== 'string' || !LANGUAGE.test(value.trim())) throw new FleetError('invalid_request', 'Choose a language');
+  return value.trim();
+}
+
 type TourFile = { version: 2; records: Record<string, OnboardingTour> };
 /** At most this many workspaces' records are kept (the oldest by update time go first). */
 const MAX_WORKSPACES = 50;
@@ -151,10 +157,13 @@ export function beginOnboardingSetup(now = new Date()): void {
 }
 
 /** First-time setup completed in this version: the tour starts for this (fresh) account. */
-export function startOnboardingTour(now = new Date()): OnboardingTour {
+export function startOnboardingTour(now = new Date(), chosenLanguage?: string): OnboardingTour {
   const workspace = tourWorkspace();
   const base: OnboardingTour = readOnboardingTour(workspace) ?? { state: 'active', checkpoint: 'none', workspace, updatedAt: now.toISOString(), flow: FLOW };
-  return write({ ...base, setupCompletedAt: now.toISOString(), updatedAt: now.toISOString() });
+  // New clients already introduced the Assistant and confirmed the model during setup.
+  const confirmed = chosenLanguage && base.state === 'active' && base.checkpoint === 'none'
+    ? { checkpoint: 'brain' as const, language: chosenLanguage } : {};
+  return write({ ...base, ...confirmed, setupCompletedAt: now.toISOString(), updatedAt: now.toISOString() });
 }
 
 /**
@@ -215,7 +224,7 @@ export function updateOnboardingTour(change: { checkpoint?: unknown; language?: 
   const next: OnboardingTour = {
     ...row,
     ...(advances ? { checkpoint: checkpoint as TourCheckpoint, underway: undefined } : {}),
-    ...(language !== undefined ? { language: (language as string).trim() } : {}),
+    ...(language !== undefined && (checkpoint === undefined || order(checkpoint as TourCheckpoint) >= order(row.checkpoint)) ? { language: (language as string).trim() } : {}),
     ...(brainApply !== undefined ? { brainApply: brainApply === null ? undefined : brainApplyOf(brainApply as BrainApply) } : {}),
     // An ending drops whatever was reserved: a later retry of it finds the tour ended and sends nothing.
     ...(state !== undefined ? { state: state as 'completed' | 'skipped', transition: undefined, underway: undefined } : {}),

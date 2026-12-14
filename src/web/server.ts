@@ -1,5 +1,5 @@
 import { registerTelegramRoutes, type TelegramRoutes } from './telegram-routes.js';
-import { applyTourTransition, beginOnboardingSetup, onboardingTour, readOnboardingTour, reservedTourTransition, reserveTourTransition, startOnboardingTour, updateOnboardingTour } from '../application/onboarding-tour.js';
+import { setupTourLanguage, applyTourTransition, beginOnboardingSetup, onboardingTour, readOnboardingTour, reservedTourTransition, reserveTourTransition, startOnboardingTour, updateOnboardingTour } from '../application/onboarding-tour.js';
 import { registerFileReferenceRoutes } from './file-references.js';
 import { registerNativeClaudeRoutes, type NativeClaudeRoutes } from './native-claude-routes.js';
 import { registerNativeCodexRoutes, type NativeCodexRoutes } from './native-codex-routes.js';
@@ -367,6 +367,7 @@ export async function buildWebServer(
   app.post('/api/v1/onboarding/setup',async request=>{
     auth.authenticate(request,true);
     if(!services.configuration || !services.onboardingSetup)throw new FleetError('capability_unavailable','first-time Fleet setup is unavailable');
+    const tourLanguage = setupTourLanguage((request.body as { tourLanguage?: unknown } | undefined)?.tourLanguage);
     const requested=(request.body as {models?:Record<string,{harness?:unknown;model?:unknown;effort?:unknown}>}|undefined)?.models;
     const capabilities=await harnessCapabilities({harnesses:['codex','claude-code'],codexModels:services.codexModels,checkReadiness:false});
     const models={} as Record<WorkKind,PurposeChoice>;
@@ -407,7 +408,7 @@ export async function buildWebServer(
       for(const work of ONBOARDING_WORK)if(assigned[work]?.harness!==models[work].harness || assigned[work]?.model!==models[work].model || assigned[work]?.session!==models[work].session || (assigned[work]?.effort ?? null)!==models[work].effort)
         throw new FleetError('conflict','Fleet was set up with different models; review its configuration');
       // A fresh account: the guided tour starts now (an account set up before the tour existed is never sent through it).
-      startOnboardingTour();
+      startOnboardingTour(new Date(), tourLanguage);
       return {configured:true};
     });
     onboardingSetupQueue=run.catch(()=>{});
