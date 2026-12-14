@@ -1,6 +1,8 @@
 import { existsSync, readFileSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
 import { atomicPrivateWrite } from './agent-ours/state.js';
+import { codexToolFields, toolItem } from './session/codex-app-server.js';
+import type { BoundedJson } from './session/conversation-types.js';
 
 /**
  * What an ordinary native Codex thread is saying right now, before Codex persists it.
@@ -11,7 +13,8 @@ import { atomicPrivateWrite } from './agent-ours/state.js';
  * `item/agentMessage/delta`, `item/completed`, `turn/started`, `turn/completed`); this records the agent messages of
  * the running turn from them, as Codex streamed them, for the conversation to show before they are persisted.
  *
- * Only provider-visible agent text: no reasoning, no fabricated text. Bounded per message, per turn and across every
+ * Tool calls are recorded too, as Codex reports them started and completed (title, status, bounded input and final
+ * output; no streamed output). Only provider-visible agent text and tool items: no reasoning, no fabricated text. Bounded per message, per turn and across every
  * projection of the process (MAX_LIVE_TOTAL). A turn's record stays after it completes (persisted history may show it
  * later) and is replaced when the next turn starts; it is cleared whenever the connection that observed it starts or
  * ends.
@@ -25,10 +28,13 @@ export type CodexLiveMessage = {
   /** The text was cut at MAX_TEXT. */
   truncated?: true;
 };
-export type CodexLive = { threadId: string; turnId: string; messages: CodexLiveMessage[] };
+/** A tool call of the running turn as Codex last reported it (started, then completed): its own id; no streamed output. */
+export type CodexLiveTool = { id: string; title: string; status?: string; kind?: string; rawInput?: BoundedJson; rawOutput?: BoundedJson };
+export type CodexLive = { threadId: string; turnId: string; messages: CodexLiveMessage[]; tools?: CodexLiveTool[] };
 
 export const MAX_LIVE_MESSAGES = 20;
 export const MAX_LIVE_TEXT = 64 * 1024;
+export const MAX_LIVE_TOOLS = 50;
 /** Live text held at once by every projection of this process together; past it, streamed text is cut. */
 export const MAX_LIVE_TOTAL = 8 * 1024 * 1024;
 const FLUSH_MS = 250;
@@ -64,6 +70,7 @@ export class CodexLiveProjection {
       case 'item/started': {
         const item = params.item as Record<string, unknown> | undefined;
         const id = string(item?.id);
+        if (item && id && item.type !== 'agentMessage') { this.tool(item, id, params); return; }
         if (item?.type !== 'agentMessage' || !id) return;
         const live = this.turn(params);
         if (!live || live.messages.some(message => message.id === id) || live.messages.length >= MAX_LIVE_MESSAGES) return;
@@ -87,6 +94,7 @@ export class CodexLiveProjection {
       case 'item/completed': {
         const item = params.item as Record<string, unknown> | undefined;
         const id = string(item?.id);
+        if (item && id && item.type !== 'agentMessage') { this.tool(item, id, params); return; }
         const message = item?.type === 'agentMessage' && id ? this.state?.messages.find(row => row.id === id) : undefined;
         if (!message) return;
         // The exact final text, so the persisted message that replaces this one can be matched without guessing.
@@ -101,6 +109,28 @@ export class CodexLiveProjection {
         return;
       }
     }
+  }
+
+  /** A tool item Codex started or completed: recorded as Codex reports it, under its own id, within the bounds. */
+  private tool(item: Record<string, unknown>, id: string, params: Record<string, unknown>): void {
+    const tool = toolItem(item);
+    if (!tool) return;
+    // A command can complete after a newer turn started (Codex routes it by its own turn id): persisted history shows
+    // it in its turn; the running turn's record is left as it is.
+    const turnId = string(params.turnId);
+    if (this.state && turnId && turnId !== this.state.turnId) return;
+    const live = this.turn(params);
+    if (!live) return;
+    const row: CodexLiveTool = { id, title: tool.title, ...(tool.status ? { status: tool.status } : {}),
+      ...(typeof item.type === 'string' ? { kind: item.type } : {}), ...codexToolFields(item) };
+    const tools = live.tools ?? (live.tools = []);
+    const at = tools.findIndex(entry => entry.id === id);
+    if (at < 0 && tools.length >= MAX_LIVE_TOOLS) return;
+    // Past the process-wide bound the row keeps its title and status, without its input or output.
+    const size = toolSize(row) - (at < 0 ? 0 : toolSize(tools[at]!));
+    const kept = size <= MAX_LIVE_TOTAL - heldTotal() ? row : { id, title: row.title, ...(row.status ? { status: row.status } : {}), ...(row.kind ? { kind: row.kind } : {}) };
+    if (at < 0) tools.push(kept); else tools[at] = kept;
+    this.changed();
   }
 
   /** The connection that observed the turn started or ended: nothing it saw is kept. */
@@ -132,7 +162,8 @@ export class CodexLiveProjection {
   }
 
   private changed(): void {
-    held.set(this, this.state ? this.state.messages.reduce((size, message) => size + message.text.length, 0) : 0);
+    held.set(this, this.state ? this.state.messages.reduce((size, message) => size + message.text.length, 0)
+      + (this.state.tools ?? []).reduce((size, tool) => size + toolSize(tool), 0) : 0);
     if (this.timer) return;
     this.timer = setTimeout(() => { this.timer = undefined; this.write(); }, this.flushMs);
     this.timer.unref?.();
@@ -148,6 +179,8 @@ export class CodexLiveProjection {
   }
 }
 
+const toolSize = (tool: CodexLiveTool) => JSON.stringify(tool).length;
+
 function bounded(message: CodexLiveMessage): CodexLiveMessage {
   if (message.text.length <= MAX_LIVE_TEXT) return { id: message.id, text: message.text, ...(message.final ? { final: true as const } : {}) };
   return { id: message.id, text: message.text.slice(0, MAX_LIVE_TEXT), truncated: true, ...(message.final ? { final: true as const } : {}) };
@@ -158,8 +191,9 @@ export function readCodexLive(directory: string, threadId: string): CodexLive | 
   try {
     const value = JSON.parse(readFileSync(livePath(directory), 'utf8')) as CodexLive;
     if (value?.threadId !== threadId || typeof value.turnId !== 'string' || !Array.isArray(value.messages)) return undefined;
+    const tools = Array.isArray(value.tools) ? value.tools.filter(t => typeof t?.id === 'string' && typeof t.title === 'string').slice(0, MAX_LIVE_TOOLS) : [];
     return { threadId, turnId: value.turnId, messages: value.messages.filter(m => typeof m?.id === 'string' && typeof m.text === 'string')
-      .slice(0, MAX_LIVE_MESSAGES) };
+      .slice(0, MAX_LIVE_MESSAGES), ...(tools.length ? { tools } : {}) };
   } catch { return undefined; }
 }
 
@@ -243,4 +277,15 @@ export function withCodexLive<M extends LiveConversationMessage>(directory: stri
   for (const message of live?.messages ?? [])
     if (message.text && !aliased.has(message.id)) messages.push(make(message.id, message.text));
   return messages;
+}
+
+/**
+ * The tool calls persisted history gives, with the running turn's live ones not persisted yet. Codex names a tool call
+ * by its own call id both live and in persisted history (rust-v0.166.0 item_builders.rs), so the same id is the same
+ * row: the persisted form wins and nothing is matched by content.
+ */
+export function withCodexLiveTools<T extends { id: string }>(directory: string, threadId: string, persisted: T[],
+  make: (tool: CodexLiveTool) => T): T[] {
+  const ids = new Set(persisted.map(tool => tool.id));
+  return [...persisted, ...(readCodexLive(directory, threadId)?.tools ?? []).filter(tool => !ids.has(tool.id)).map(make)];
 }

@@ -1,9 +1,10 @@
 import {readCodexHistory} from '../native-codex-history.js';
 import {withCodex,verifyCodexBinding} from '../native-codex-wake.js';
-import type {NativeConversationTransport,NativeMessage} from './native-conversation.js';
+import type {NativeConversationTransport,NativeMessage,NativeTool} from './native-conversation.js';
 import {FleetError} from './errors.js';
 import {decideCodexApproval,readCodexApprovals,readCodexSettings} from '../native-codex-approvals.js';
-import {withCodexLive} from '../native-codex-live.js';
+import {withCodexLive,withCodexLiveTools} from '../native-codex-live.js';
+import {codexToolFields,toolItem} from '../session/codex-app-server.js';
 import type {NativeChoice} from './native-claude-conversation.js';
 
 type CodexModel={model:string;displayName?:string;hidden?:boolean;supportedReasoningEfforts?:Array<{reasoningEffort:string;description?:string}>};
@@ -146,12 +147,14 @@ export class NativeCodexConversation implements NativeConversationTransport {
      if(!loaded.thread.path)throw new FleetError('capability_unavailable','Native history path is unavailable');
      fallback=await readCodexHistory(loaded.thread.path,this.threadId);
    }
-   const messages:NativeMessage[]=[];let cursor:string|null=null;
+   const messages:NativeMessage[]=[];const tools:NativeTool[]=[];let cursor:string|null=null;
    for(const turn of loaded.thread.turns){
     // The turn's output belongs to its input only when the turn holds exactly one input and it is an App one.
     const inputs=turn.items.filter(item=>item.type==='userMessage');
     const replyTo=inputs.length===1&&inputs[0]!.clientId?inputs[0]!.clientId:undefined;
     for(const item of turn.items){
+     const tool=item.type!=='userMessage'&&item.type!=='agentMessage'&&item.id?toolItem(item as Record<string,unknown>):undefined;
+     if(tool){tools.push({id:item.id!,title:tool.title,...(tool.status?{status:tool.status}:{}),kind:item.type,...codexToolFields(item as Record<string,unknown>),...(replyTo?{replyTo}:{})});continue;}
      if(item.type!=='userMessage'&&item.type!=='agentMessage')continue;
      if(item.moderation||item.display?.mode==='hide'||item.display?.mode==='block')continue;
      const text=item.type==='agentMessage'?item.text??'':(item.content??[]).filter(c=>c.type==='text').map(c=>c.text??'').join('\n');
@@ -174,7 +177,8 @@ export class NativeCodexConversation implements NativeConversationTransport {
    const runningReplyTo=runningInputs.length===1&&runningInputs[0]!.clientId?runningInputs[0]!.clientId:undefined;
    const persisted=fallback?.messages??messages;
    const shown=this.approvals?withCodexLive(this.approvals,this.threadId,persisted,(id,text):NativeMessage=>({id,role:'assistant',text,...(runningReplyTo?{replyTo:runningReplyTo}:{})})):persisted;
-   return {messages:shown,queued,finished:fallback?.finished??finished,status:loaded.thread.status.type==='idle'?'idle' as const:'busy' as const,...this.permissions(),...this.settings(models,profiles)};
+   const shownTools=this.approvals?withCodexLiveTools(this.approvals,this.threadId,tools,(tool):NativeTool=>({...tool,...(runningReplyTo?{replyTo:runningReplyTo}:{})})):tools;
+   return {messages:shown,...(shownTools.length?{tools:shownTools}:{}),queued,finished:fallback?.finished??finished,status:loaded.thread.status.type==='idle'?'idle' as const:'busy' as const,...this.permissions(),...this.settings(models,profiles)};
   });
  }
  /**

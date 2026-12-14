@@ -13,10 +13,11 @@ import { join } from 'node:path';
 import { WebSocketServer, type WebSocket } from 'ws';
 import { CodexApprovalHolder, observeCodexApprovals, readCodexApprovals } from '../src/native-codex-approvals.js';
 import { NativeCodexConversation } from '../src/application/native-codex-conversation.js';
-import { CodexLiveProjection, MAX_LIVE_MESSAGES, MAX_LIVE_TEXT, MAX_LIVE_TOTAL, readCodexLive, withCodexLive,
+import { CodexLiveProjection, MAX_LIVE_MESSAGES, MAX_LIVE_TEXT, MAX_LIVE_TOOLS, MAX_LIVE_TOTAL, readCodexLive, withCodexLive,
   type LiveConversationMessage } from '../src/native-codex-live.js';
+import { NativeConversation, type NativeTranscript } from '../src/application/native-conversation.js';
 
-type Item = { type: string; id: string; text?: string; content?: Array<{ type: string; text: string }>; clientId?: string };
+type Item = { type: string; id: string; text?: string; content?: Array<{ type: string; text: string }>; clientId?: string; [key: string]: unknown };
 let root: string, socket: string, directory: string;
 let server: ReturnType<typeof createServer>, websocket: WebSocketServer;
 let client: WebSocket | undefined, subscriber: WebSocket | undefined;
@@ -221,4 +222,87 @@ it('bounds each message, each turn and every projection together', () => {
   stream(fresh, 't', [['m', 'z'.repeat(1000)]]);
   expect(readCodexLive(fresh.directory, 'thread-fresh')?.messages[0]?.text).toHaveLength(1000);
   fresh.reset();
+});
+
+it('shows a tool call while it runs and then its persisted form under the same provider id, once; late and foreign items change nothing', async () => {
+  const controller = new AbortController();
+  const holder = new CodexApprovalHolder(directory);
+  const worker = observeCodexApprovals(socket, 'thread-1', holder, controller.signal).finally(() => holder.end());
+  await until(() => !!subscriber && readCodexApprovals(directory).answers);
+  const native = new NativeCodexConversation(socket, 'thread-1', 'cid', 'name', () => {}, holder.directory);
+  turns = [{ id: 'turn-2', status: 'inProgress', items: [user('item-1', 'build it', 'client-2')] }];
+  notify('turn/started', { threadId: 'thread-1', turn: { id: 'turn-2' } });
+  notify('item/started', { threadId: 'thread-1', turnId: 'turn-2', item: { type: 'commandExecution', id: 'call_1', command: 'npm run build', cwd: '/w', status: 'inProgress' } });
+  // Streamed command output and reasoning are not recorded; another thread's tool is never shown here.
+  notify('item/commandExecution/outputDelta', { threadId: 'thread-1', turnId: 'turn-2', itemId: 'call_1', delta: 'compiling' });
+  notify('item/started', { threadId: 'thread-1', turnId: 'turn-2', item: { type: 'reasoning', id: 'rs_1', summary: ['hidden'] } });
+  notify('item/started', { threadId: 'thread-2', turnId: 'turn-9', item: { type: 'commandExecution', id: 'call_x', command: 'ls', status: 'inProgress' } });
+
+  await until(async () => ((await native.read()).tools ?? []).length === 1);
+  let read = await native.read();
+  expect(read.tools).toEqual([{ id: 'call_1', title: 'npm run build', status: 'inProgress', kind: 'commandExecution',
+    rawInput: expect.objectContaining({}), replyTo: 'client-2' }]);
+  expect(JSON.stringify(read.tools)).toContain('npm run build');
+  expect(JSON.stringify(read)).not.toContain('compiling');
+  expect(JSON.stringify(read)).not.toContain('hidden');
+
+  // A command of an earlier turn completing late leaves the running turn's record as it is.
+  notify('item/completed', { threadId: 'thread-1', turnId: 'turn-1', item: { type: 'commandExecution', id: 'call_0', command: 'old', status: 'completed' } });
+  notify('item/completed', { threadId: 'thread-1', turnId: 'turn-2', item: { type: 'commandExecution', id: 'call_1', command: 'npm run build', cwd: '/w',
+    status: 'completed', aggregatedOutput: 'built', exitCode: 0 } });
+  await until(async () => (await native.read()).tools?.[0]?.status === 'completed');
+  read = await native.read();
+  expect(read.tools!.map(t => [t.id, t.status])).toEqual([['call_1', 'completed']]);
+  expect(JSON.stringify(read.tools![0]!.rawOutput)).toContain('built');
+  notify('turn/completed', { threadId: 'thread-1', turn: { id: 'turn-2' } });
+
+  // Persisted under the same call id: one row, the persisted form.
+  turns = [{ id: 'turn-2', status: 'completed', items: [user('item-1', 'build it', 'client-2'),
+    { type: 'commandExecution', id: 'call_1', command: 'npm run build', cwd: '/w', status: 'completed', aggregatedOutput: 'built', exitCode: 0 }] }];
+  read = await native.read();
+  expect(read.tools!.map(t => [t.id, t.status, t.replyTo])).toEqual([['call_1', 'completed', 'client-2']]);
+  controller.abort();
+  await worker.catch(() => {});
+  read = await native.read();
+  expect(read.tools!.map(t => t.id)).toEqual(['call_1']);
+});
+
+it('bounds tool rows per turn and keeps reasoning and agent messages out of them', () => {
+  const dir = join(root, 'tools');
+  const live = projection(dir);
+  live.observe('turn/started', { threadId: 'thread-1', turn: { id: 't' } });
+  for (let i = 0; i < MAX_LIVE_TOOLS + 5; i++)
+    live.observe('item/started', { threadId: 'thread-1', turnId: 't', item: { type: 'mcpToolCall', id: `call_${i}`, server: 's', tool: 'x', status: 'inProgress' } });
+  live.observe('item/started', { threadId: 'thread-1', turnId: 't', item: { type: 'reasoning', id: 'rs' } });
+  live.flush();
+  const record = readCodexLive(dir, 'thread-1')!;
+  expect(record.tools).toHaveLength(MAX_LIVE_TOOLS);
+  expect(record.tools![0]).toMatchObject({ id: 'call_0', title: 's / x', status: 'inProgress', kind: 'mcpToolCall' });
+  expect(record.messages).toEqual([]);
+  live.reset();
+});
+
+it('appends one tool row per provider id and a change of the same call as its update, never a second row', async () => {
+  const home = join(root, 'home');
+  mkdirSync(home, { recursive: true });
+  const previous = process.env.OURS_FLEET_HOME;
+  process.env.OURS_FLEET_HOME = home;
+  let transcript: NativeTranscript = { status: 'busy', messages: [], queued: [], finished: [],
+    tools: [{ id: 'call_1', title: 'npm test', status: 'inProgress', kind: 'commandExecution' }] };
+  const conversation = () => new NativeConversation({ id: 'session-t', cid: 'session-t@' + 'e'.repeat(64), harness: 'codex', directory: home,
+    connected: () => true, native: { submit: async () => {}, read: async () => transcript } } as any);
+  const rows = (page: { events: Array<{ kind: string; toolCallId?: string; payload: any }> }) =>
+    page.events.filter(e => e.kind === 'tool.upsert').map(e => [e.toolCallId, e.payload.status]);
+  try {
+    const c = conversation();
+    await c.conversationPage({ limit: 100 });
+    await c.conversationPage({ limit: 100 });
+    transcript = { ...transcript, tools: [{ id: 'call_1', title: 'npm test', status: 'completed', kind: 'commandExecution' }] };
+    await c.conversationPage({ limit: 100 });
+    expect(rows(await c.conversationPage({ limit: 100 }))).toEqual([['call_1', 'inProgress'], ['call_1', 'completed']]);
+    // A restart reads what was appended: the same call in the same form is not appended again.
+    expect(rows(await conversation().conversationPage({ limit: 100 }))).toEqual([['call_1', 'inProgress'], ['call_1', 'completed']]);
+  } finally {
+    if (previous === undefined) delete process.env.OURS_FLEET_HOME; else process.env.OURS_FLEET_HOME = previous;
+  }
 });
