@@ -365,3 +365,20 @@ describe('migrate-assistant', () => {
     expect(() => migratePackagedRoleDefaults(config)).toThrow(/ASSISTANT_MIGRATION_PENDING/);
   });
 });
+
+it('keeps the feed and bindings of a distinct identity differing only by name case', async () => {
+  const { fleet, agent } = previousHost();
+  const other = 'fleetcoordinator@' + P.toUpperCase();
+  const { hooks } = daemon(['FleetCoordinator', 'fleetcoordinator']);
+  const statuses = join(fleet, 'statuses');
+  renameSync(join(statuses, OLD), join(statuses, other));
+  const file = join(statuses, other, 'st_1.json');
+  const status = { author: { role: 'fleetcoordinator', identity_cid: other }, body: 'separate' };
+  writeJson(file, status);
+  const binding = { role: 'fleetcoordinator', identityCid: other };
+  writeJson(join(agent, '.permission-bindings.json'), { other: binding });
+  await migrateToAssistant(config, { write: true }, hooks);
+  expect(existsSync(file)).toBe(true);
+  expect(json(file)).toEqual(status);
+  expect(json(join(fleet, 'agents', 'Assistant', '.permission-bindings.json')).other).toEqual(binding);
+});
