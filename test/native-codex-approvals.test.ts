@@ -17,13 +17,15 @@ let root: string, socket: string, directory: string;
 let server: ReturnType<typeof createServer>, websocket: WebSocketServer;
 let client: WebSocket | undefined;
 let resumeStatus: object | undefined;
+let holdResume = false;
+let heldResume: { ws: WebSocket; id: number } | undefined;
 const calls: Array<{ method: string; params: any }> = [];
 const responses: Array<{ id: unknown; result: any }> = [];
 beforeEach(async () => {
   root = mkdtempSync(join(process.platform === 'darwin' ? '/private/tmp' : tmpdir(), 'ours-codex-approvals-'));
   socket = root + '/app.sock';
   directory = join(root, 'conversation', 'codex-approvals');
-  calls.length = 0; responses.length = 0; client = undefined; resumeStatus = undefined;
+  calls.length = 0; responses.length = 0; client = undefined; resumeStatus = undefined; holdResume = false; heldResume = undefined;
   server = createServer();
   websocket = new WebSocketServer({ server });
   websocket.on('connection', ws => {
@@ -32,6 +34,7 @@ beforeEach(async () => {
       const message = JSON.parse(String(raw));
       if (message.method) {
         calls.push({ method: message.method, params: message.params });
+        if (message.method === 'thread/resume' && holdResume) { heldResume = { ws, id: message.id }; return; }
         if (message.id !== undefined) ws.send(JSON.stringify({ id: message.id, result: message.method === 'thread/resume'
           ? { thread: { id: message.params.threadId, ...(resumeStatus ? { status: resumeStatus } : {}) } } : {} }));
       } else responses.push({ id: message.id, result: message.result });
@@ -227,4 +230,25 @@ it('maps decisions to each approval method\'s response shape', () => {
     .toEqual({ permissions: { network: { enabled: true } }, scope: 'turn' });
   expect(codexApprovalResponse({ method: 'item/permissions/requestApproval', permissions: { network: { enabled: true } } }, 'deny'))
     .toEqual({ permissions: {}, scope: 'turn' });
+});
+
+
+it('certifies availability only after thread resume, withdraws it on disconnect and restores it on rejoin', async () => {
+  const holder = new CodexApprovalHolder(directory);
+  const controller = new AbortController();
+  let observed: Promise<void> | undefined;
+  try {
+    expect(readCodexApprovals(directory)).toMatchObject({ answers: false, stale: false });
+    holdResume = true;
+    observed = observeCodexApprovals(socket, 'thread-1', holder, controller.signal);
+    await until(() => !!heldResume);
+    expect(readCodexApprovals(directory).answers).toBe(false);
+    heldResume!.ws.send(JSON.stringify({ id: heldResume!.id, result: { thread: { id: 'thread-1' } } }));
+    await until(() => readCodexApprovals(directory).answers);
+    client!.terminate(); await observed;
+    expect(readCodexApprovals(directory)).toMatchObject({ answers: false, stale: false });
+    holdResume = false;
+    observed = observeCodexApprovals(socket, 'thread-1', holder, controller.signal);
+    await until(() => readCodexApprovals(directory).answers);
+  } finally { controller.abort(); await observed; holder.end(); }
 });

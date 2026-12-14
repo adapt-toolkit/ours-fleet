@@ -219,3 +219,18 @@ it('a session removed from Ours (hidden) is not registered again until Restore, 
   expect(registry.list()[0]).toMatchObject({name:before.name,cid:before.cid});
  }finally{if(previous===undefined)delete process.env.OURS_FLEET_HOME;else process.env.OURS_FLEET_HOME=previous;}
 });
+
+
+it('records default daemon provenance only on explicit enable and preserves the grant identity', async () => {
+ const {registry}=fixture(new Set());
+ const home='/private/codex-profile', socket=join(home,'app-server-control','app-server-control.sock');
+ await registry.authorize(socket);
+ const original=registry.authorization()!;
+ expect(original).not.toHaveProperty('codexHome');
+ await registry.authorize(socket,home);
+ expect(registry.authorization()).toEqual({...original,codexHome:home});
+ await registry.authorize(socket);
+ expect(registry.authorization()).toEqual({...original,codexHome:home});
+ await registry.disable();
+ expect(registry.authorization()).toBeUndefined();
+});
