@@ -164,7 +164,8 @@ it('the last topic completes the tour, and a brain change waiting for its restar
   startOnboardingTour();
   expect(updateOnboardingTour({ brainApply: 'restart_resume' }).brainApply).toBe('restart_resume');
   expect(() => updateOnboardingTour({ brainApply: 'reboot' })).toThrow(/Unknown brain action/);
-  expect(updateOnboardingTour({ checkpoint: 'brain', brainApply: null })).not.toHaveProperty('brainApply');
+  expect(updateOnboardingTour({ checkpoint: 'brain', brainApply: null }).brainApply).toBeUndefined();
+  expect(readOnboardingTour()).not.toHaveProperty('brainApply');
   updateOnboardingTour({ checkpoint: 'colleagues' });
   reserveTourTransition({ workspace: 'local', commandId: 'choice-last', kind: 'choice', text: 'Next topic', choice: 'next', topic: 4 });
   expect(applyTourTransition('choice-last')).toMatchObject({ state: 'completed' });
