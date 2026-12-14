@@ -5,6 +5,7 @@ import WebSocket from 'ws';
 import { atomicPrivateWrite } from './agent-ours/state.js';
 import { claimClaudeDecision, claudeDecisionPath, readClaudeDecision } from './application/native-claude-conversation.js';
 import { validateCodexSocket } from './native-codex-wake.js';
+import { CodexLiveProjection } from './native-codex-live.js';
 
 /**
  * Tool approvals an ordinary native Codex session raises, answerable once from Ours App.
@@ -335,6 +336,9 @@ export async function observeCodexApprovals(socketPath: string, threadId: string
     socket.send(JSON.stringify({ id, method, params }));
   });
   let poll: NodeJS.Timeout | undefined;
+  // The running turn's agent messages as this connection hears them stream (before Codex persists them).
+  const live = new CodexLiveProjection(holder.directory, threadId);
+  live.reset();
   try {
     await Promise.race([new Promise<void>((resolve, reject) => { socket.once('open', resolve); socket.once('error', reject); }), closed]);
     if (signal.aborted || socket.readyState !== WebSocket.OPEN) return;
@@ -343,6 +347,7 @@ export async function observeCodexApprovals(socketPath: string, threadId: string
       try { message = JSON.parse(String(raw)); } catch { return; }
       if (message.method === undefined && typeof message.id === 'number') { replies.get(message.id)?.(message); replies.delete(message.id); return; }
       const params = message.params ?? {};
+      live.observe(message.method, params);
       // Proof from Codex that held requests from a lost connection are no longer pending.
       if (message.method === 'item/completed' && params.threadId === threadId) {
         const itemId = (params.item as { id?: unknown } | undefined)?.id;
@@ -423,6 +428,8 @@ export async function observeCodexApprovals(socketPath: string, threadId: string
     socket.removeAllListeners();
     socket.on('error', () => {});
     if (poll) clearInterval(poll);
+    // What this connection heard stream is not kept past it: persisted history stays the record.
+    live.reset();
     // Held requests wait for the next connection (or the worker's end).
     holder.disconnected();
     // Closing this connection ends only its own subscription; the terminal stays subscribed.

@@ -10,7 +10,7 @@ import type { CommonPermissions } from '../config.js';
 import { boundedJson } from './conversation-normalizer.js';
 import { ConversationEventStore } from './conversation-store.js';
 import type {
-  ConversationEventV1, ConversationObservationState, ConversationSnapshot, ConversationSource,
+  BoundedJson, ConversationEventV1, ConversationObservationState, ConversationSnapshot, ConversationSource,
   PermissionRequestedPayload, PromptOrigin, PromptReceipt,
   SubmitPromptCommand,
 } from './conversation-types.js';
@@ -187,7 +187,7 @@ export function nativeBatchAdditionalContext(
   };
 }
 
-function toolItem(item: JsonObject): { title: string; status?: string } | undefined {
+export function toolItem(item: JsonObject): { title: string; status?: string } | undefined {
   switch (item.type) {
     case 'commandExecution': return {
       title: string(item.command) ?? 'Command execution', status: string(item.status),
@@ -208,6 +208,16 @@ function toolItem(item: JsonObject): { title: string; status?: string } | undefi
     case 'imageGeneration': return { title: 'Generate image', status: string(item.status) };
     default: return undefined;
   }
+}
+
+/** A Codex tool item's bounded input and output, as its tool row shows them (shared by managed and native sessions). */
+export function codexToolFields(item: JsonObject): { rawInput?: BoundedJson; rawOutput?: BoundedJson } {
+  return {
+    ...(item.arguments !== undefined ? { rawInput: boundedJson(item.arguments) } : {}),
+    ...(item.type === 'commandExecution' ? { rawInput: boundedJson({command:item.command,cwd:item.cwd}), ...(item.aggregatedOutput !== undefined ? { rawOutput: boundedJson({output:item.aggregatedOutput,exitCode:item.exitCode}) } : {}) } : {}),
+    ...(item.type === 'fileChange' && item.changes !== undefined ? { rawOutput: boundedJson(item.changes) } : {}),
+    ...(item.result !== undefined || item.error !== undefined ? { rawOutput: boundedJson({result:item.result,error:item.error}) } : {}),
+  };
 }
 
 /** Native Codex session implementing Fleet's provider-neutral live-session contract. */
@@ -1016,10 +1026,7 @@ export class CodexAppServerSession implements AgentSession {
         toolCallId: scheduled ? 'scheduled-loop-tool' : id, snapshot,
         title: scheduled ? 'scheduled-loop tool' : tool.title, status: tool.status,
         kind: string(item.type),
-        ...(!scheduled && item.arguments !== undefined ? { rawInput: boundedJson(item.arguments) } : {}),
-        ...(!scheduled && item.type === 'commandExecution' ? { rawInput: boundedJson({command:item.command,cwd:item.cwd}), ...(item.aggregatedOutput !== undefined ? { rawOutput: boundedJson({output:item.aggregatedOutput,exitCode:item.exitCode}) } : {}) } : {}),
-        ...(!scheduled && item.type === 'fileChange' && item.changes !== undefined ? { rawOutput: boundedJson(item.changes) } : {}),
-        ...(!scheduled && (item.result !== undefined || item.error !== undefined) ? { rawOutput: boundedJson({result:item.result,error:item.error}) } : {}),
+        ...(!scheduled ? codexToolFields(item) : {}),
       },
     });
   }

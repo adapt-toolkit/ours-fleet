@@ -6,7 +6,7 @@ import {join} from 'node:path';
 import {atomicPrivateWrite} from '../agent-ours/state.js';
 import {ConversationEventStore} from '../session/conversation-store.js';
 import {startConversationReplay, type ConversationReplayRequest} from '../session/conversation-replay.js';
-import type {ConversationEventV1,ConversationObservationState,FeedReplyOrigin,PermissionRequestedPayload,PromptReceipt} from '../session/conversation-types.js';
+import type {BoundedJson,ConversationEventV1,ConversationObservationState,ToolUpsertPayload,FeedReplyOrigin,PermissionRequestedPayload,PromptReceipt} from '../session/conversation-types.js';
 import {startPermissionProjection} from '../statuses/permission-projection.js';
 import type {NativeChoice} from './native-claude-conversation.js';
 import {listAuthorStatuses,recordPermissionResolution,SESSION_ENDED_REASON} from '../statuses/status-store.js';
@@ -20,7 +20,11 @@ import {FleetError} from './errors.js';
  * the turn holding that one input; Claude: the transcript's parent chain back to it). Unknown otherwise; never guessed.
  */
 export interface NativeMessage {id:string;role:'user'|'assistant';text:string;clientId?:string;at?:string;feedReply?:FeedReplyOrigin;promptId?:string;chatActivityUnverified?:true;replyTo?:string}
-export interface NativeTranscript {status:'idle'|'busy'|'waiting'|'unavailable';messages:NativeMessage[];queued:string[];finished?:Array<{clientId:string;outcome:'completed'|'cancelled'|'failed'}>;
+/** A native tool call as its row shows it: the provider's own id, never renamed; bounded input and final output only. */
+export interface NativeTool {id:string;title:string;status?:string;kind?:string;rawInput?:BoundedJson;rawOutput?:BoundedJson;replyTo?:string}
+export interface NativeTranscript {status:'idle'|'busy'|'waiting'|'unavailable';messages:NativeMessage[];queued:string[];
+ /** Tool calls the native session made (Codex), each by its provider id. */
+ tools?:NativeTool[];finished?:Array<{clientId:string;outcome:'completed'|'cancelled'|'failed'}>;
  /** This activation's bridge can report exact Feed-reply output attribution. */
  feedReplies?:boolean;
  /** Asks Claude puts to the person in its own terminal (exact tool_use_id), and how earlier ones left; read-only. */
@@ -243,7 +247,7 @@ export class NativeConversation implements RoleSessionControl {
     this.store=new ConversationEventStore(join(options.directory,'.conversation'),{roleId:options.id});
     for(let after: string|undefined;;){
       const page=this.store.page({after,limit:1000});
-      for(const event of page.events){if(event.at>this.lastAt)this.lastAt=event.at;if(event.messageId?.startsWith('native:')){this.seen.set(event.messageId,JSON.stringify({payload:event.payload,feedReply:event.feedReply,promptId:event.promptId,chatActivityUnverified:event.chatActivityUnverified}));this.times.set(event.messageId,event.at);}if(event.kind==='prompt.started'&&event.promptId)this.started.add(event.promptId);if(event.kind==='turn.completed'&&event.promptId)this.completed.add(event.promptId);}
+      for(const event of page.events){if(event.at>this.lastAt)this.lastAt=event.at;if(event.messageId?.startsWith('native:')){this.seen.set(event.messageId,JSON.stringify({payload:event.payload,feedReply:event.feedReply,promptId:event.promptId,chatActivityUnverified:event.chatActivityUnverified}));this.times.set(event.messageId,event.at);}if(event.kind==='tool.upsert'&&event.toolCallId&&event.source==='agent')this.seen.set('tool:'+event.toolCallId,JSON.stringify({payload:event.payload,promptId:event.promptId}));if(event.kind==='prompt.started'&&event.promptId)this.started.add(event.promptId);if(event.kind==='turn.completed'&&event.promptId)this.completed.add(event.promptId);}
       if(!page.hasMore)break;after=page.nextCursor;
     }
     for(const file of readdirSync(options.directory).filter(n=>/^command-[a-f0-9]+\.json$/.test(n))){
@@ -597,6 +601,15 @@ export class NativeConversation implements RoleSessionControl {
         this.append({sessionGeneration:this.generation,kind:'message.replace',messageId,
           source:message.role==='user'?'local_console':'agent',...attribution,...{at:this.nativeAt(messageId,message.at)},payload});
         this.seen.set(messageId,digest);
+      }
+      for(const tool of snapshot.tools??[]){
+        // The provider's own tool id is the row's id: a live row and its persisted form are the same row, never two.
+        const payload:ToolUpsertPayload={toolCallId:tool.id,snapshot:true,title:tool.title,...(tool.kind?{kind:tool.kind}:{}),...(tool.status?{status:tool.status}:{}),
+          ...(tool.rawInput?{rawInput:tool.rawInput}:{}),...(tool.rawOutput?{rawOutput:tool.rawOutput}:{})};
+        const promptId=tool.replyTo?this.commands.get(tool.replyTo)?.receipt.promptId:undefined;
+        const key='tool:'+tool.id,digest=JSON.stringify({payload,promptId});if(this.seen.get(key)===digest)continue;
+        this.append({sessionGeneration:this.generation,kind:'tool.upsert',toolCallId:tool.id,source:'agent',...(promptId?{promptId}:{}),payload});
+        this.seen.set(key,digest);
       }
       this.observe(snapshot);
       for(const command of open){

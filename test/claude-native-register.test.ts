@@ -760,3 +760,45 @@ it('passes every turn.step chunk and the result through unchanged while it obser
   expect(seen).toEqual([{ text: 'a' }, { text: 'b' }]);
   expect(step.value).toEqual({ done: true });
 });
+
+it('reports the transcript watermark only once Claude has stored the appended row, passing its result or rejection through', async () => {
+  const h = holding(() => undefined);
+  // The session as stored: the appended row joins it only when Claude's own append (next) completes.
+  const stored = [{ uuid: 'earlier' }];
+  (h.$ as any).session.messages = async () => stored.slice(-1);
+  const deferred = () => { let resolve!: (value: unknown) => void, reject!: (error: unknown) => void;
+    const promise = new Promise((a, b) => { resolve = a; reject = b; }); return { promise, resolve, reject }; };
+  const append = (uuid: string, next: () => Promise<unknown>, agentId?: string) =>
+    h.handlers['session.append'](h.$, { agentId, uuid, message: { type: 'assistant', content: [] }, origin: { kind: 'model' } }, next);
+
+  const pending = deferred();
+  const appended = append('row-1', () => pending.promise.then(value => { stored.push({ uuid: 'row-1' }); return value; }));
+  await tick();
+  // Nothing is reported while the row is not stored: a report now could only name the row before it.
+  expect(h.reports).toEqual([]);
+  const result = { uuid: 'row-1', message: { type: 'assistant', content: [] } };
+  pending.resolve(result);
+  expect(await appended).toBe(result);
+  await tick();
+  expect(h.reports.at(-1)?.lastMessageId).toBe('row-1');
+  expect(h.reports.map(r => r.lastMessageId)).not.toContain('earlier');
+
+  // A refused append is passed through unchanged and reports nothing.
+  const count = h.reports.length;
+  const refused = Error('append refused');
+  await expect(append('row-2', async () => { throw refused; })).rejects.toBe(refused);
+  await tick();
+  expect(h.reports).toHaveLength(count);
+
+  // A denied append stores nothing: its answer is passed through and reports nothing.
+  const denied = { deny: 'not kept' };
+  expect(await append('row-3', async () => denied)).toBe(denied);
+  await tick();
+  expect(h.reports).toHaveLength(count);
+
+  // A subagent's row is passed through and reports nothing, as before.
+  const sub = { uuid: 'sub-1' };
+  expect(await append('sub-1', async () => sub, 'agent-7')).toBe(sub);
+  await tick();
+  expect(h.reports).toHaveLength(count);
+});
