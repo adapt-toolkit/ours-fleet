@@ -31,7 +31,11 @@ it('never blindly resubmits after a lost native queue acknowledgement',async()=>
  const directory=mkdtempSync(join(tmpdir(),'native-uncertain-'));let sends=0;
  const options={id:'native',cid:'b'.repeat(64),harness:'codex' as const,directory,connected:()=>true,native:{read:async()=>({status:'idle' as const,queued:[],messages:[]}),submit:async()=>{sends++;throw Error('ack lost');}}};
  let c=new NativeConversation(options);const request={commandId:'one',text:'hello',actorBrowserSession:'test',source:'owner_admin_console' as const};
- try{await expect(c.submitPromptV2(request)).rejects.toThrow('ack lost');c.close();c=new NativeConversation(options);await expect(c.submitPromptV2(request)).rejects.toMatchObject({code:'conflict'});expect(sends).toBe(1);}
+ try{await expect(c.submitPromptV2(request)).rejects.toThrow('ack lost');c.close();c=new NativeConversation(options);
+ const page=await c.conversationPage();
+ expect(page.snapshot.pendingPromptCount).toBe(0);
+ expect(page.snapshot.unconfirmedPromptIds).toEqual([page.events[0]!.promptId]);
+ await expect(c.submitPromptV2(request)).rejects.toMatchObject({code:'conflict'});expect(sends).toBe(1);}
  finally{c.close();rmSync(directory,{recursive:true,force:true});}
 });
 
@@ -43,7 +47,10 @@ it('imports earlier terminal text before direct POST and reconciles lost acknowl
  try{
   await expect(c.submitPromptV2(request)).rejects.toThrow('ack lost');
   const receipt=await c.submitPromptV2(request);expect(sends).toBe(1);
-  let page=await c.conversationTail({});expect(page.events.slice(0,2).map(e=>e.kind)).toEqual(['message.replace','prompt.admitted']);
+  let page=await c.conversationTail({});
+  expect(page.snapshot.unconfirmedPromptIds).toBeUndefined();
+  expect(page.snapshot.pendingPromptCount).toBe(1);
+  expect(page.events.slice(0,2).map(e=>e.kind)).toEqual(['message.replace','prompt.admitted']);
   snapshot.messages.push({id:'new',role:'user',text:'later',clientId});snapshot.queued=[];
   page=await c.conversationTail({});expect(page.events.some(e=>e.kind==='turn.completed')).toBe(false);
   snapshot.finished=[{clientId,outcome:'cancelled'}];page=await c.conversationTail({});

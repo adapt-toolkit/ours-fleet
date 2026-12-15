@@ -198,6 +198,8 @@ const terminalText=(harness:'claude'|'codex')=>{const name=harness==='codex'?'Co
   :'the request ended in the Claude terminal without running (refused there, interrupted, or the session closed)',
  refuse:`Approve or deny this in the ${name} terminal; the App cannot answer it.`};};
 type Command = {digest:string;receipt:PromptReceipt;status:'intent'|'sent';clientId:string;feedReply?:FeedReplyOrigin};
+// The persisted ledger sequence stays ordered across restarts, including same-millisecond sends.
+const byAdmission=(a:Command,b:Command)=>Number(a.receipt.eventCursor)-Number(b.receipt.eventCursor);
 const textBlock = (text:string) => ({type:'text' as const,text,bytes:Buffer.byteLength(text)});
 
 /**
@@ -369,7 +371,9 @@ export class NativeConversation implements RoleSessionControl {
     // Waiting: admitted but its native input not seen yet. Active: the native session accepted it and is answering.
     const open=[...this.commands.values()].filter(c=>!this.completed.has(c.receipt.promptId));
     const active=open.filter(c=>this.started.has(c.receipt.promptId));
-    const pending=open.filter(c=>!this.started.has(c.receipt.promptId)).sort((a,b)=>a.receipt.acceptedAt.localeCompare(b.receipt.acceptedAt));
+    // A persisted intent protects against duplicate sends. Only native acknowledgement makes it queued.
+    const unconfirmedPromptIds=open.filter(c=>c.status==='intent'&&!this.started.has(c.receipt.promptId)).map(c=>c.receipt.promptId);
+    const pending=open.filter(c=>c.status==='sent'&&!this.started.has(c.receipt.promptId)).sort(byAdmission);
     return {sessionGeneration:this.generation,stateRevision:this.revision,ledgerBarrier:Number(this.store.lastCursor()??0),
       alive:!this.disposed&&this.options.connected(),readiness:!this.options.connected()?'offline':this.nativeState.status==='unavailable'?'failed':this.nativeState.status==='waiting'||this.permissions.size||this.observed.size?'awaiting_permission':this.nativeState.status==='busy'?'running':'idle',
       queueDepth:pending.length,pendingPermissionIds:[...this.permissions.keys(),...this.observed.keys()],
@@ -377,6 +381,7 @@ export class NativeConversation implements RoleSessionControl {
         ...[...this.observed].map(([permissionId,presented])=>({permissionId,...presented,
           ...(presented.options.length&&this.availability.has(permissionId)?{availability:this.availability.get(permissionId)}:{}),
           ...(this.answered.has(permissionId)?{answered:{optionId:this.answered.get(permissionId)!}}:{})}))],historyDegraded:this.store.degraded,
+      ...(unconfirmedPromptIds.length?{unconfirmedPromptIds}:{}),
       pendingPrompts:pending.map(c=>({promptId:c.receipt.promptId,source:'owner_admin_console' as const,admittedAt:c.receipt.acceptedAt,bytes:0})),
       pendingPromptCount:pending.length,activePromptIds:active.map(c=>c.receipt.promptId),...(this.failed?{observationFailure:'capture_failed' as const}:{}),
       ...(this.nativeState.integrationUpdate?{integrationUpdate:this.nativeState.integrationUpdate}:{}),
@@ -575,7 +580,7 @@ export class NativeConversation implements RoleSessionControl {
       const snapshot=await this.options.native.read();
       this.assertConnected();this.nativeState=snapshot;
       const open=[...this.commands.values()].filter(c=>!this.completed.has(c.receipt.promptId))
-        .sort((a,b)=>a.receipt.acceptedAt.localeCompare(b.receipt.acceptedAt));
+        .sort(byAdmission);
       const start=(command:Command)=>{
         if(this.started.has(command.receipt.promptId))return;
         this.append({sessionGeneration:this.generation,kind:'prompt.started',promptId:command.receipt.promptId,source:'owner_admin_console',feedReply:command.feedReply,payload:{}});

@@ -1,3 +1,4 @@
+import { canonicalAddress } from './ours-address.js';
 import { existsSync, lstatSync, mkdirSync, readFileSync, realpathSync } from 'node:fs';
 import { createHash } from 'node:crypto';
 import { dirname, isAbsolute, join, normalize } from 'node:path';
@@ -163,8 +164,15 @@ export async function verifyCodexBinding(path: string, threadId: string, cid: st
     const result = await request('mcpServer/tool/call', {
       threadId, server: 'ours', tool: 'current_identity', arguments: {},
     }) as { isError?: boolean; content?: Array<{ type: string; text?: string }> };
-    return !result.isError && !!result.content?.some(item => item.type === 'text'
-      && item.text?.startsWith(`Bound to "${name}" (${cid}, type `));
+    const prefix = `Bound to "${name}" (`;
+    const expected = canonicalAddress(cid);
+    return !result.isError && !!result.content?.some(item => {
+      if (item.type !== 'text' || !item.text?.startsWith(prefix)) return false;
+      // The MCP display may uppercase the principal hex. The identity name is case-sensitive.
+      const end = prefix.length + expected.length;
+      return item.text.startsWith(', type ', end)
+        && canonicalAddress(item.text.slice(prefix.length, end)) === expected;
+    });
   });
 }
 

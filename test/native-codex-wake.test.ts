@@ -6,8 +6,9 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { WebSocketServer } from 'ws';
 import {NativeCodexConversation} from '../src/application/native-codex-conversation.js';
-import { cancelCodexWakes, listLoadedCodexThreads, wakeCodexThread } from '../src/native-codex-wake.js';
+import { verifyCodexBinding, cancelCodexWakes, listLoadedCodexThreads, wakeCodexThread } from '../src/native-codex-wake.js';
 
+let binding: string;
 let root: string, socket: string;
 let server: ReturnType<typeof createServer>, websocket: WebSocketServer;
 let loseAck: boolean, dispatched: boolean, additions: number;
@@ -21,6 +22,7 @@ beforeEach(async () => {
   vi.stubEnv('OURS_FLEET_HOME', root);
   socket = root + '/app.sock';
   loseAck = false; dispatched = false; additions = 0; queue = []; items = [];
+  binding='Bound to "name" (cid, type test)';
   supportsQueue = true; started=[]; steered=[]; flags=[]; rejectSteer=false;
   turn = { id: 'turn-1', status: 'inProgress' }; interrupts = []; endOnInterrupt = false;
   server = createServer();
@@ -34,7 +36,7 @@ beforeEach(async () => {
       case 'thread/loaded/list': result = { data: ['eligible', 'unrelated'], nextCursor: null }; break;
       case 'thread/read': result = { thread: { id: params.threadId, source: 'vscode',
         name:'Research',cwd:'/work/ours',status: { type: turn.status==='inProgress'?'active':'idle',activeFlags:flags }, turns: [{ id: turn.id, status: turn.status, items:items.map(entry=>entry.item) }] } }; break;
-      case 'mcpServer/tool/call':result={content:[{type:'text',text:'Bound to "name" (cid, type test)'}]};break;
+      case 'mcpServer/tool/call':result={content:[{type:'text',text:binding}]};break;
       case 'thread/turns/list':result={data:[turn]};break;
       case 'turn/start':
         started.push(params);
@@ -180,5 +182,22 @@ it('never falls back to queue after losing the acknowledgement of an idle turn',
  const native=new NativeCodexConversation(socket,'eligible','cid','name',()=>{});
  await expect(native.submit('only once','human')).rejects.toThrow(/disconnected/);
  expect(started).toHaveLength(1);
+ expect(additions).toBe(0);
+});
+
+it('matches only the exact session name and principal, ignoring hex case in the MCP display',async()=>{
+ const cid='Session@'+'af'.repeat(32);
+ binding='Bound to "Session" (Session@'+'AF'.repeat(32)+', type agent, principal "Fixture").';
+ expect(await verifyCodexBinding(socket,'eligible',cid,'Session')).toBe(true);
+ expect(await verifyCodexBinding(socket,'eligible',cid,'session')).toBe(false);
+ expect(await verifyCodexBinding(socket,'eligible',cid.toLowerCase(),'Session')).toBe(false);
+ expect(await verifyCodexBinding(socket,'eligible','Session@'+'ab'.repeat(32),'Session')).toBe(false);
+ const native=new NativeCodexConversation(socket,'eligible',cid,'Session',()=>{});
+ turn.status='completed';
+ await native.submit('start','client');
+ expect(started).toHaveLength(1);
+ binding=binding.replace('Session@','Other@');
+ await expect(native.submit('refuse','another')).rejects.toThrow('identity changed');
+ expect(steered).toHaveLength(0);
  expect(additions).toBe(0);
 });
