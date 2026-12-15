@@ -270,3 +270,38 @@ it('a missing socket never certifies attachment and returns for the worker to re
     expect(logs).toHaveLength(1);
   } finally { controller.abort(); holder.end(); }
 });
+
+it('mirrors fieldless MCP tool confirmations on the right thread and routes each answer exactly once', async () => {
+  const controller = new AbortController();
+  const running = worker('thread-1', directory, controller.signal);
+  try {
+    await until(() => readCodexApprovals(directory).answers);
+    const method = 'mcpServer/elicitation/request';
+    const params = { threadId: 'thread-1', turnId: null, serverName: 'ours', mode: 'form',
+      _meta: { codex_approval_kind: 'mcp_tool_call', tool_name: 'get_messages', tool_params: { limit: 1 } },
+      requestedSchema: { type: 'object', properties: {} }, message: 'Allow tool get_messages?' };
+    raise(81, method, { ...params, threadId: 'other' });
+    raise(82, method, { ...params, mode: 'url' });
+    raise(83, method, { ...params, requestedSchema: { type: 'object', properties: { note: { type: 'string' } } } });
+    raise(84, method, { ...params, _meta: { codex_approval_kind: 'browser_auth' } });
+    raise(85, method, { ...params, _meta: { codex_requires_user_input: true } });
+    raise(86, method, params);
+    raise(87, method, { ...params, _meta: null });
+    await until(() => readCodexApprovals(directory).asks.some(a => a.requestId === 87));
+    const { asks } = readCodexApprovals(directory);
+    expect(asks).toHaveLength(2);
+    expect(responses).toEqual([]);
+    const first = asks.find(a => a.requestId === 86)!;
+    const second = asks.find(a => a.requestId === 87)!;
+    expect(first).toMatchObject({ title: 'ours: Allow tool get_messages?', answerable: true, choices: [{kind:'accept'}, {kind:'decline'}] });
+    expect(first.native).not.toEqual(second.native);
+    expect(JSON.stringify(asks)).not.toContain('tool_params');
+    expect(decideCodexApproval(directory, first.toolUseId, 'allow', {offered: 1})).toBe('not_offered');
+    expect(decideCodexApproval(directory, first.toolUseId, 'allow', {offered: 0})).toBe('decided');
+    expect(decideCodexApproval(directory, second.toolUseId, 'deny', {offered: 1})).toBe('decided');
+    await until(() => responses.length === 2);
+    expect(responses).toEqual([{id:86,result:{action:'accept',content:{},_meta:null}}, {id:87,result:{action:'decline',content:null,_meta:null}}]);
+    for (const requestId of [86,87]) client!.send(JSON.stringify({method:'serverRequest/resolved',params:{threadId:'thread-1',requestId}}));
+    await until(() => !readCodexApprovals(directory).asks.length);
+  } finally { controller.abort(); await running; }
+});

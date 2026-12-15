@@ -1,3 +1,4 @@
+import { codexConfirmation, confirmationResponse } from './codex-confirmation.js';
 import { ConversationObservation } from './conversation-observation.js';
 import { recordSessionOwnership } from './session-ownership.js';
 import {appendTaskCreated,type TaskNoticeBinding,type TaskCreatedNotice} from './task-notice.js';
@@ -1162,13 +1163,7 @@ export class CodexAppServerSession implements AgentSession {
       return;
     }
     if (method === 'mcpServer/elicitation/request') {
-      const schema = params.requestedSchema;
-      // The permission UI can answer a confirmation, but cannot collect form
-      // fields or perform URL-based verification on the user's behalf.
-      if (params.mode !== 'form' || !isObject(schema) || schema.type !== 'object'
-          || !isObject(schema.properties) || Object.keys(schema.properties).length
-          || (schema.required !== undefined
-            && (!Array.isArray(schema.required) || schema.required.length))) {
+      if (!codexConfirmation(params)) {
         this.options.log(`[${this.options.name}] codex app-server: unsupported MCP elicitation form`);
         this.transport.respond(id, { action: 'decline', content: null, _meta: null });
         return;
@@ -1293,11 +1288,8 @@ export class CodexAppServerSession implements AgentSession {
   private permissionResponse(
     pending: PendingPermission, decision: 'accept' | 'acceptForSession' | 'decline' | 'cancel',
   ): JsonObject {
-    if (pending.method === 'mcpServer/elicitation/request') return {
-      action: decision === 'acceptForSession' ? 'accept' : decision,
-      content: decision.startsWith('accept') ? {} : null,
-      _meta: null,
-    };
+    if (pending.method === 'mcpServer/elicitation/request')
+      return confirmationResponse(decision === 'acceptForSession' ? 'accept' : decision);
     if (pending.method !== 'item/permissions/requestApproval') return { decision };
     const requested = pending.requestedPermissions ?? {};
     const permissions: JsonObject = {};

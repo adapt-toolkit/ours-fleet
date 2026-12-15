@@ -1,3 +1,4 @@
+import { codexConfirmation, confirmationResponse } from './session/codex-confirmation.js';
 import { createHash, randomUUID } from 'node:crypto';
 import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
@@ -25,12 +26,12 @@ import { CodexLiveProjection } from './native-codex-live.js';
  *   status, or `thread/status/changed`). Requests still held when the worker ends leave without a verdict; Codex keeps
  *   waiting for the terminal.
  *
- * Fleet never answers a server request it did not mirror (dynamic tools, input requests, elicitations, auth) and
+ * Fleet never answers a server request it did not mirror (dynamic tools, input requests, interactive forms, auth) and
  * never answers without a decision.
  */
 
 export const CODEX_APPROVAL_METHODS = ['item/commandExecution/requestApproval', 'item/fileChange/requestApproval',
-  'item/permissions/requestApproval'] as const;
+  'item/permissions/requestApproval', 'mcpServer/elicitation/request'] as const;
 type ApprovalMethod = typeof CODEX_APPROVAL_METHODS[number];
 type RequestId = string | number;
 /**
@@ -228,6 +229,8 @@ function waitingOnApproval(status: unknown): boolean {
 
 function title(method: ApprovalMethod, params: Record<string, unknown>): string {
   const text = (value: unknown) => typeof value === 'string' ? value.replace(/\s+/g, ' ').trim() : '';
+  if (method === 'mcpServer/elicitation/request')
+    return (text(params.serverName) + ': ' + text(params.message)).slice(0, 2000);
   const command = Array.isArray(params.command) ? params.command.map(String).join(' ') : text(params.command);
   const value = method === 'item/commandExecution/requestApproval'
     ? `Codex wants to run: ${command || text(params.reason) || 'a command'}`
@@ -277,6 +280,7 @@ export function codexOffered(params: Record<string, unknown>): { offered: unknow
 }
 /** The App's choices for one request: offered command decisions, a file change's fixed set, or a grant's turn/session. */
 export function codexChoices(method: ApprovalMethod, offered?: unknown[]): CodexChoice[] | undefined {
+  if (method === 'mcpServer/elicitation/request') return [{ kind: 'accept' }, { kind: 'decline' }];
   // The native file menu (identical in the pinned versions): proceed, don't ask again for these files, or No (cancel).
   if (method === 'item/fileChange/requestApproval') return [{ kind: 'accept' }, { kind: 'acceptForSession' }, { kind: 'cancel' }];
   if (method === 'item/permissions/requestApproval') return [{ kind: 'grantTurn' }, { kind: 'grantSession' }, { kind: 'decline' }];
@@ -291,6 +295,7 @@ export function codexChoices(method: ApprovalMethod, offered?: unknown[]): Codex
  */
 export function codexApprovalResponse(ask: Pick<CodexApprovalAsk, 'method' | 'permissions' | 'offered'>, decision: 'allow' | 'deny',
   choice: { offered?: number; scope?: 'session' } = {}): Record<string, unknown> {
+  if (ask.method === 'mcpServer/elicitation/request') return confirmationResponse(decision === 'allow' ? 'accept' : 'decline');
   if (ask.method === 'item/commandExecution/requestApproval' && choice.offered !== undefined && ask.offered && choice.offered < ask.offered.length)
     return { decision: ask.offered[choice.offered] };
   if (ask.method === 'item/fileChange/requestApproval' && choice.offered !== undefined)
@@ -387,7 +392,14 @@ export async function observeCodexApprovals(socketPath: string, threadId: string
       }
       if (message.id === undefined || !CODEX_APPROVAL_METHODS.includes(message.method as ApprovalMethod) || params.threadId !== threadId) return;
       const method = message.method as ApprovalMethod;
-      const native = JSON.stringify([threadId, params.turnId ?? null, params.itemId ?? null, params.approvalId ?? null]);
+      const confirmation = method === 'mcpServer/elicitation/request';
+      if (confirmation && (!codexConfirmation(params) || typeof params.serverName !== 'string' || !params.serverName.trim()
+        || typeof params.message !== 'string' || !params.message.trim())) return;
+      // MCP confirmations may share a turn and have no item ID. Never carry a decision
+      // between requests. Include the callback and its contents without storing raw tool arguments.
+      const native = confirmation
+        ? createHash('sha256').update(JSON.stringify([method, message.id, params])).digest('hex')
+        : JSON.stringify([threadId, params.turnId ?? null, params.itemId ?? null, params.approvalId ?? null]);
       // The same request delivered again after a reconnect keeps its identity, its App card and any App decision.
       const again = holder.redelivered(native);
       if (again) {
@@ -402,7 +414,7 @@ export async function observeCodexApprovals(socketPath: string, threadId: string
       if (holder.held.has(toolUseId) || holder.held.size >= MAX_HELD) return;
       holder.put({ toolUseId, requestId: message.id, method, native, title: title(method, params), at: Date.now(), answerable: true,
         turnId: typeof params.turnId === 'string' ? params.turnId : null, itemId: typeof params.itemId === 'string' ? params.itemId : null,
-        tool: method === 'item/commandExecution/requestApproval' ? 'Shell' : method === 'item/fileChange/requestApproval' ? 'Apply patch' : 'Permissions',
+        tool: confirmation ? 'MCP' : method === 'item/commandExecution/requestApproval' ? 'Shell' : method === 'item/fileChange/requestApproval' ? 'Apply patch' : 'Permissions',
         ...(method === 'item/permissions/requestApproval' && params.permissions && typeof params.permissions === 'object'
           ? { permissions: params.permissions as Record<string, unknown> } : {}),
         ...offeredFields(method, params) });
