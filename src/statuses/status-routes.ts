@@ -1,3 +1,4 @@
+import { welcomeFeed, seeWelcome } from './welcome-feed.js';
 import { createHmac } from 'node:crypto';
 import type { FastifyInstance } from 'fastify';
 
@@ -121,6 +122,11 @@ export function registerStatusAnswerRoutes(app: FastifyInstance, services: WebSe
 
   app.get<{ Params: { statusId: string } }>('/api/v1/statuses/:statusId', async request => {
     auth.authenticate(request);
+    if (request.params.statusId.startsWith('welcome:')) {
+      const status = welcomeFeed().find(item => item.status_id === request.params.statusId);
+      if (!status) throw new FleetError('resource_not_found', 'status not found');
+      return { status };
+    }
     const status = findStatus(request.params.statusId);
     if (!status) throw new FleetError('resource_not_found', 'status not found');
     return { status: publicStatus(status) };
@@ -158,6 +164,7 @@ export function registerStatusAnswerRoutes(app: FastifyInstance, services: WebSe
     const body = (request.body ?? {}) as Record<string, unknown>;
     if (typeof body !== 'object' || Object.keys(body).some(key => key !== 'revision')) throw new FleetError('invalid_request', 'expected { revision }');
     try {
+      if (request.params.statusId.startsWith('welcome:')) return seeWelcome(request.params.statusId, body.revision as number);
       const projected = /^(progress|review):/.test(request.params.statusId);
       if (projected) return markFeedItemSeen(request.params.statusId, body.revision as number);
       const result = markStatusSeen(request.params.statusId, body.revision as number);

@@ -157,13 +157,13 @@ export function beginOnboardingSetup(now = new Date()): void {
 }
 
 /** First-time setup completed in this version: the tour starts for this (fresh) account. */
-export function startOnboardingTour(now = new Date(), chosenLanguage?: string): OnboardingTour {
+export function startOnboardingTour(now = new Date(), chosenLanguage?: string, slidesOnly = false): OnboardingTour {
   const workspace = tourWorkspace();
   const base: OnboardingTour = readOnboardingTour(workspace) ?? { state: 'active', checkpoint: 'none', workspace, updatedAt: now.toISOString(), flow: FLOW };
   // New clients already introduced the Assistant and confirmed the model during setup.
   const confirmed = chosenLanguage && base.state === 'active' && base.checkpoint === 'none'
     ? { checkpoint: 'brain' as const, language: chosenLanguage } : {};
-  return write({ ...base, ...confirmed, setupCompletedAt: now.toISOString(), updatedAt: now.toISOString() });
+  return write({ ...base, ...confirmed, ...(slidesOnly ? { state: 'completed' as const } : {}), setupCompletedAt: now.toISOString(), updatedAt: now.toISOString() });
 }
 
 /**

@@ -1,3 +1,4 @@
+import { createWelcomeFeed } from '../statuses/welcome-feed.js';
 import { registerTelegramRoutes, type TelegramRoutes } from './telegram-routes.js';
 import { setupTourLanguage, applyTourTransition, beginOnboardingSetup, onboardingTour, readOnboardingTour, reservedTourTransition, reserveTourTransition, startOnboardingTour, updateOnboardingTour } from '../application/onboarding-tour.js';
 import { registerFileReferenceRoutes } from './file-references.js';
@@ -407,8 +408,11 @@ export async function buildWebServer(
       const assigned:Record<WorkKind,Record<string,unknown>|undefined>={coordination:brainOf(published.agents.Assistant),development:brainOf(published.agent_templates?.Developer),review:brainOf(published.agent_templates?.Critic)};
       for(const work of ONBOARDING_WORK)if(assigned[work]?.harness!==models[work].harness || assigned[work]?.model!==models[work].model || assigned[work]?.session!==models[work].session || (assigned[work]?.effort ?? null)!==models[work].effort)
         throw new FleetError('conflict','Fleet was set up with different models; review its configuration');
-      // A fresh account: the guided tour starts now (an account set up before the tour existed is never sent through it).
-      startOnboardingTour(new Date(), tourLanguage);
+      // The slides-only App opts into global Feed updates. Older clients still own their tour.
+      if ((request.body as { welcomeFeed?: boolean }).welcomeFeed === true) {
+        createWelcomeFeed();
+        startOnboardingTour(new Date(), undefined, true);
+      } else startOnboardingTour(new Date(), tourLanguage);
       return {configured:true};
     });
     onboardingSetupQueue=run.catch(()=>{});

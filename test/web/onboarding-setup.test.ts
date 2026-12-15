@@ -1,3 +1,4 @@
+import { welcomeFeed } from '../../src/statuses/welcome-feed.js';
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -158,8 +159,9 @@ describe('first-time setup through the API', () => {
       const session = { ...headers, cookie, 'x-csrf-token': exchange.json().csrfToken as string, 'content-type': 'application/json' };
       const astra = { harness: 'codex', model: 'gpt-6-astra', effort: 'medium' };
       const [first, second] = await Promise.all([sol, astra].map(model =>
-        server.app.inject({ method: 'POST', url: '/api/v1/onboarding/setup', headers: session, payload: { models: { coordination: model, development: model, review: model } } })));
+        server.app.inject({ method: 'POST', url: '/api/v1/onboarding/setup', headers: session, payload: { welcomeFeed: true, models: { coordination: model, development: model, review: model } } })));
       expect([first.statusCode, second.statusCode].sort()).toEqual([200, 409]);
+      expect(welcomeFeed()).toHaveLength(2);
       const winner = first.statusCode === 200 ? 'gpt-6.1-sol' : 'gpt-6-astra';
       const published = configuration.read(true).model;
       for (const holder of [published.agents.Assistant, published.agent_templates.Developer, published.agent_templates.Critic])

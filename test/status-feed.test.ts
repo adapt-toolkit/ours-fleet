@@ -1,3 +1,4 @@
+import { createWelcomeFeed } from '../src/statuses/welcome-feed.js';
 import { mkdirSync, mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -104,6 +105,18 @@ describe('HTTP routes', () => {
       const post = (url: string, body: unknown, h: Record<string, string> = headers) =>
         server.app.inject({ method: 'POST', url, headers: { ...h, 'content-type': 'application/json' }, payload: JSON.stringify(body) });
 
+      createWelcomeFeed(at(0));
+      const welcome = listFeed({ kind: 'global' }).items.slice(0, 2);
+      expect(welcome.map(item => item.author?.role)).toEqual(['Ours', 'Ours']);
+      for (const item of welcome) {
+        const url = '/api/v1/statuses/' + encodeURIComponent(item.status_id);
+        expect((await get(url)).json().status.body).toContain('Ours');
+        expect((await post(url + '/seen', { revision: 2 })).statusCode).toBe(400);
+        expect((await post(url + '/seen', { revision: 1 })).json()).toEqual({ seen: true });
+        createWelcomeFeed(at(5));
+        expect((await get(url)).json().status.seen).toBe(true);
+      }
+      expect(listFeed({ kind: 'global' }, { eligible: true }).items.some(i => i.status_id.startsWith('welcome:'))).toBe(false);
       expect((await get('/api/v1/statuses', anonymous)).statusCode).toBe(401);
       expect((await get(`/api/v1/statuses?scope=mission&task=task_T`)).json()).toMatchObject({ total: 2, opens_at: m1.status_id, open_questions: [m1.status_id] });
       expect((await get(`/api/v1/statuses?scope=agent&agent=${STANDALONE}`)).json().items.map((item: any) => item.status_id)).toEqual([s1.status_id]);
