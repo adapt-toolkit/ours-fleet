@@ -460,3 +460,17 @@ This establishes backend compatibility tests, not visual acceptance of the PWA.
 Full-suite green and final upstream readiness are not claimed. Keep the
 experimental package installed for operator acceptance; retain its previous
 package and Claude configuration backups, and do not push remotely.
+
+### Codex Desktop on Linux
+
+On a host already sharing Codex sessions, opt in to viewing open Desktop chats with
+`ours-fleet participation enable --codex --codex-desktop --authorize-registration-and-wake`.
+The web service lists open chats from the same user’s bundled Desktop App Server
+when the standard local Codex daemon confirms the matching saved thread and path.
+Linux must expose the app’s open rollout files under /proc. A history preview alone
+does not qualify. Closing the runtime returns the chat to the saved list.
+
+This is read-only. Send messages and answer approvals in Desktop. Fleet never
+starts a second runtime to mirror an open Desktop chat. Native terminal sessions
+on the shared daemon retain their controls. Use `ours-fleet participation leave codex <session-id>`
+to withdraw a chat or `ours-fleet participation disable` to revoke all sharing.

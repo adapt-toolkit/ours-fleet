@@ -168,7 +168,7 @@ export async function startWebConsole(options: StartWebOptions): Promise<Running
     catalogue, () => native.participation(), {}, native);
   const codexResume = new CodexSessionResume(join(nativeParticipationRoot(), 'codex-resumes'), () => native.participation(), native);
   const supervisorTools = new SupervisorOursTools();
-  try { if (existsSync(nativeParticipationRoot())) await native.initialize(); }
+  try { if (existsSync(nativeParticipationRoot())) { await native.initialize(); await native.refreshDesktop(); } }
   catch (error) { lock.release(); throw error; }
   const observeRole = (roleId: string, listener: (state: ConversationRoleState) => void) => native.list().some(row => row.name === roleId) ? native.observe(roleId, listener) : new ConversationRoleObserver({
     roleId, configPath: options.configPath,
@@ -265,6 +265,7 @@ export async function startWebConsole(options: StartWebOptions): Promise<Running
       await native.initialize();
       const row = native.list().find(item => item.name === roleId);
       if (!row) return undefined;
+      if ('path' in row) throw new FleetError('capability_unavailable','Close this session in Codex Desktop');
       const name = row.title?.trim() || roleId;
       if (row.harness === 'claude' && row.nativeId && await resume.finish(row.nativeId)) return { state: 'succeeded' as const };
       if (row.harness === 'codex' && row.nativeId) {
@@ -443,10 +444,14 @@ export async function startWebConsole(options: StartWebOptions): Promise<Running
         }
       }
       const rows = registry.list();
-      native.retireDisconnected(new Map(rows.map(row => [row.name, row.generation])));
+      await native.refreshDesktop();
+      const desktop = native.list().filter(row=>'path' in row);
+      const active = new Map(rows.map(row => [row.name, row.generation]));
+      for(const row of desktop) active.set(row.name,undefined);
+      native.retireDisconnected(active);
       await native.refreshPermissions();
       // Activity is part of the signature, so a native turn starting or finishing reaches live role views.
-      const membership = JSON.stringify(rows.map(row => [row.name, row.cid, row.generation,
+      const membership = JSON.stringify(desktop.map(r=>[r.name,r.activity,r.title])) + JSON.stringify(rows.map(row => [row.name, row.cid, row.generation,
         row.harness === 'claude' ? registry.claudeActivity(row.nativeId) : row.activity ?? 'unknown',
         // Whether App approvals are available (a Fleet-hosted runtime) is a role capability too.
         native.list().find(view => view.name === row.name)?.permissions ?? false,

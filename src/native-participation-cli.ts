@@ -230,8 +230,10 @@ export function registerNativeParticipationCommands(program: Command,
     .description('Authorize automatic registration and peer-triggered wake')
     .requiredOption('--authorize-registration-and-wake', 'explicitly grant both capabilities')
     .option('--codex', 'discover sessions on the standard local Codex App Server')
+    .option('--codex-desktop', 'also show open Linux Codex Desktop chats read-only (requires --codex)')
     .option('--codex-socket <absolute-path>', 'private socket of the App Server serving the Codex terminal')
-    .action(async ({ codex, codexSocket }: { codex?: boolean; codexSocket?: string }) => {
+    .action(async ({ codex, codexSocket, codexDesktop }: { codexDesktop?: boolean; codex?: boolean; codexSocket?: string }) => {
+      if (codexDesktop && !codex) throw Error('--codex-desktop requires --codex');
       if (codex && codexSocket) throw new Error('Choose --codex or --codex-socket, not both.');
       const home = codex ? defaultCodexHome() : undefined;
       if (home) codexSocket = defaultCodexSocket(home);
@@ -243,7 +245,7 @@ export function registerNativeParticipationCommands(program: Command,
           if (!codexSocket.startsWith('/')) throw error;
         }
       }
-      await (await store()).authorize(codexSocket, home);
+      await (await store()).authorize(codexSocket, home, codexDesktop);
     });
   participation.command('start-codex')
     .description('Start the explicitly authorized default Codex daemon once, for this profile')
