@@ -84,7 +84,7 @@ function sessionOverall(
 }
 
 export interface FleetQueryOptions {
-  nativeParticipants?: () => Promise<Array<{harness: 'claude' | 'codex'; cid: string; name: string; nativeId?: string; lastSeen: number;title?:string;cwd?:string;inputAvailable?:boolean;activity?:'running'|'idle'|'waiting'|'unknown';permissions?:boolean;permissionsObserved?:boolean;interruptAvailable?:boolean;finishAvailable?:boolean;nativeRuntime?:'hosted'|'external';nativeClient?:'terminal'|'claude-app'}>>;
+  nativeParticipants?: () => Promise<Array<{harness: 'claude' | 'codex'; cid: string; name: string; nativeId?: string; lastSeen: number;title?:string;cwd?:string;inputAvailable?:boolean;activity?:'running'|'idle'|'waiting'|'unknown';permissions?:boolean;permissionsObserved?:boolean;interruptAvailable?:boolean;finishAvailable?:boolean;nativeRuntime?:'hosted'|'external';nativeClient?:'terminal'|'claude-app'|'codex-app'}>>;
   repository: RoleRepository;
   supervisor: SupervisorBackend;
   control?: typeof controlRequest;
@@ -252,7 +252,7 @@ export class FleetQueryService {
 function nativeParticipantLabel(row:{harness:string;title?:string;cwd?:string}) {
   return row.title?.trim()?clean(row.title,160):row.cwd?clean(basename(row.cwd),160):'Terminal session';
 }
-function nativeParticipantView(row: {harness: 'claude' | 'codex'; cid: string; name: string; nativeId?: string; lastSeen: number;title?:string;cwd?:string;inputAvailable?:boolean;activity?:'running'|'idle'|'waiting'|'unknown';permissions?:boolean;permissionsObserved?:boolean;interruptAvailable?:boolean;finishAvailable?:boolean;nativeRuntime?:'hosted'|'external';nativeClient?:'terminal'|'claude-app'},label:string): {role: RoleRecord; status: RoleStatus; capabilities: RoleCapabilities} {
+function nativeParticipantView(row: {harness: 'claude' | 'codex'; cid: string; name: string; nativeId?: string; lastSeen: number;title?:string;cwd?:string;inputAvailable?:boolean;activity?:'running'|'idle'|'waiting'|'unknown';permissions?:boolean;permissionsObserved?:boolean;interruptAvailable?:boolean;finishAvailable?:boolean;nativeRuntime?:'hosted'|'external';nativeClient?:'terminal'|'claude-app'|'codex-app'},label:string): {role: RoleRecord; status: RoleStatus; capabilities: RoleCapabilities} {
   return {
     role: {id: row.name, lifetime: 'temporary', configured: false, stateHealth: 'present',
       config:{name:label,harness:row.harness==='codex'?'codex':'claude-code',session:row.harness==='codex'?'codex-app-server':'acp',identity:row.name,cwd:row.cwd,mission:'Independent terminal session; Ours correspondence'},
@@ -260,7 +260,7 @@ function nativeParticipantView(row: {harness: 'claude' | 'codex'; cid: string; n
       nativeParticipation: {harness: row.harness, cid: row.cid, ...(row.nativeId ? {nativeId: row.nativeId} : {})},
       nativeRuntime: row.nativeRuntime ?? 'external', ...(row.nativeClient ? {nativeClient: row.nativeClient} : {})},
     // The App ties feed statuses, session badges and Ask agent to an agent by this CID (the statuses' author CID).
-    status: {roleId: row.name, observedAt: new Date(row.lastSeen).toISOString(), identityCid: row.cid,
+    status: {roleId: row.name, observedAt: new Date(row.lastSeen).toISOString(), ...(row.cid?{identityCid: row.cid}:{}),
       overall: row.activity === 'running' ? 'busy' : row.activity === 'waiting' ? 'attention' : row.activity === 'idle' ? 'ready' : 'unknown',
       supervisor: {backend: 'none', liveness: 'unknown', detail: 'Independently launched native session'},
       // Only the session plugin's own turn reports set readiness and activity; anything else stays unknown.

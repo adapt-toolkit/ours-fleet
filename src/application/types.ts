@@ -41,7 +41,7 @@ export interface RoleRecord {
   /** Native sessions: `hosted` when Fleet runs it (a resume from Ours), `external` when its terminal or app does. */
   nativeRuntime?: 'hosted' | 'external';
   /** Native sessions: where it runs, as its own client reports it; absent when unknown. */
-  nativeClient?: 'terminal' | 'claude-app';
+  nativeClient?: 'terminal' | 'claude-app' | 'codex-app';
   config?: ResolvedRoleView;
   stateRef?: { lifetime: 'permanent' | 'temporary' };
   stateHealth: 'present' | 'missing' | 'corrupt';

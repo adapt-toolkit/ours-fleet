@@ -84,7 +84,7 @@ export interface NativeConversationTransport {read():Promise<NativeTranscript>;s
 /** The settings an App change can name (Codex: model, effort, approval policy, sandbox). */
 export type NativeSettingsFields={model?:string;effort?:string;approvals?:string;sandbox?:string;profile?:string};
 const SETTING_FIELDS=['model','effort','approvals','sandbox','profile'] as const;
-interface Options {id:string;cid:string;harness:'claude'|'codex';directory:string;activationGeneration?:string;connected():boolean;native:NativeConversationTransport;correspondence?:(request?:AgentHistoryQuery)=>Promise<unknown>;
+interface Options {readOnly?:boolean;id:string;cid:string;harness:'claude'|'codex';directory:string;activationGeneration?:string;connected():boolean;native:NativeConversationTransport;correspondence?:(request?:AgentHistoryQuery)=>Promise<unknown>;
  /**
   * Identity-bound admission: verifies the session's live Ours binding is `expectedCid` and holds that binding while
   * `work` admits the prompt (throws `identity_mismatch` otherwise). Without it the session refuses identity-bound prompts.
@@ -634,6 +634,7 @@ export class NativeConversation implements RoleSessionControl {
   async conversationPage(request:{after?:string;limit?:number}={}){await this.sync();return {...this.store.page(request),snapshot:this.state()};}
   async conversationTail(request:{before?:string;limit?:number;signal?:AbortSignal}={}){await this.sync();return conversationTailPage(this.options.directory,request,this.state(),undefined,request.signal);}
   async submitPromptV2(request:{commandId:string;text:string;actorBrowserSession:string;source:'owner_admin_console';expectedSessionGeneration?:string;requireIdle?:boolean;expectedIdentityCid?:string;feedReply?:FeedReplyOrigin}):Promise<PromptReceipt>{
+    if(this.options.readOnly)throw new FleetError('capability_unavailable','Send messages in Codex Desktop');
     await this.sync();
     const run=async()=>{
       this.assertConnected();

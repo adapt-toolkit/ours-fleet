@@ -1,3 +1,4 @@
+import {desktopOpen} from '../codex-desktop.js';
 import { createHash } from 'node:crypto';
 import { mkdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
@@ -53,14 +54,15 @@ export class CodexSessionResume {
    * archived (`reopenFailed: true`; Start/Resume retries the unarchive first); never a session removed from Ours (hidden).
    */
   async inactive(limit = 50): Promise<{ sessions: CodexCatalogueRow[] }> {
-    const { socket } = await this.socket();
+    const { socket,registry } = await this.socket();
+    const open=await desktopOpen(registry);
     let threads: SavedCodexThread[];
     const marked = codexArchivedIds();
     try { threads = await listSavedCodexThreads(socket, limit, marked); }
     catch { throw new FleetError('capability_unavailable', 'Codex is not running on this computer. Open Codex once to list its saved sessions.'); }
     // A marked thread listed as not archived was unarchived elsewhere: its marker is done.
     for (const thread of threads) if (!thread.reopenFailed && marked.includes(thread.id)) clearCodexArchived(thread.id);
-    return { sessions: threads.filter(thread => !isNativeHidden('codex', thread.id)).map(thread => {
+    return { sessions: threads.filter(thread => !open.has(thread.id) && !isNativeHidden('codex', thread.id)).map(thread => {
       const lastMissionId = lastMissionForNative('codex', thread.id);
       return { ...thread, state: 'inactive' as const, ...(lastMissionId ? { lastMissionId } : {}) };
     }) };
@@ -87,6 +89,7 @@ export class CodexSessionResume {
       if (prior) return this.receipt(id, requestId);
       if (this.closing) throw new FleetError('capability_unavailable', 'Fleet is shutting down');
       const { registry, socket } = await this.socket();
+      if((await desktopOpen(registry)).has(id))throw new FleetError('conflict','This session is open in Codex Desktop');
       const joined = registry.list().find(row => row.harness === 'codex' && row.nativeId === id);
       const base = { id, requestId, hash: hash(requestId), pid: process.pid };
       if (joined) {

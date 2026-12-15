@@ -1,3 +1,6 @@
+import {stat} from 'node:fs/promises';
+import {discoverDesktop} from '../codex-desktop.js';
+import {isNativeHidden} from '../session-hidden.js';
 import { canonicalAddress, OURS_ADDRESS, principalCidOf } from '../ours-address.js';
 import {createHash} from 'node:crypto';
 import {join} from 'node:path';
@@ -29,7 +32,16 @@ export class NativeConversations implements NativeHostedPermissions {
   private registry?:NativeParticipation;
   async initialize(){if(!this.registry)this.registry=new NativeParticipation(await nativeHostProfile());}
   async participation(){await this.initialize();return this.registry!;}
-  list(){return (this.registry?.list()??[]).map(row=>{
+  private desktop:Awaited<ReturnType<typeof discoverDesktop>>=[];
+  async refreshDesktop(){
+    this.desktop=this.registry?await discoverDesktop(this.registry).catch(()=>[]):[];
+  }
+  list(){
+    const grant=this.desktop.length ? this.registry?.authorization() : undefined;
+    const active=this.registry?.list()??[];
+    const desktop=this.desktop.filter(r=>grant?.codexDesktop && r.grant===grant.grant &&
+      !active.some(a=>a.nativeId===r.nativeId) && this.registry?.desktopAllowed(r.nativeId) && !isNativeHidden('codex',r.nativeId));
+    return [...desktop,...active.map(row=>{
     const locator=this.registry?.participant(row.name);
     return {...row,inputAvailable:row.harness==='codex'||!!(locator&&this.registry?.claudeInputAvailable(locator.nativeId)),
       activity:row.harness==='claude'&&locator?this.registry!.claudeActivity(locator.nativeId):row.activity??'unknown' as const,
@@ -46,7 +58,7 @@ export class NativeConversations implements NativeHostedPermissions {
       // Codex thread is unloaded through its App Server (archive, then unarchive).
       finishAvailable:this.hostedRuntimes.has(row.name)||row.harness==='codex'||!!(locator&&this.registry?.claudeFinishAvailable(locator.nativeId)),
       ...(row.harness==='codex'?{nativeClient:'terminal' as const}:(()=>{const client=locator&&this.registry?.claudeClient(locator.nativeId);return client?{nativeClient:client}:{};})())};
-  });}
+  })];}
   /** The Codex thread's approval requests held by Fleet's worker, read from the conversation's directory. */
   private codexApprovals(nativeId:string){
     const directory=this.registry?.conversationDirectory('codex',nativeId);
@@ -55,6 +67,29 @@ export class NativeConversations implements NativeHostedPermissions {
   async session(id:string){
     const row=this.list().find(row=>row.name===id),grant=this.registry?.authorization();
     if(!row||!grant)return undefined;
+    if('path' in row && grant.codexSocket){
+      const key=grant.grant+':'+id;
+      const cached=this.sessions.get(id);
+      if(cached?.key===key)return cached.session;
+      cached?.session.close();
+      const connected=()=>this.list().some(item=>item.name===id && 'path' in item && item.grant===row.grant);
+      const guard=()=>{if(!connected())throw new FleetError('role_not_found','Desktop session closed');};
+      const source=new NativeCodexConversation(grant.codexSocket,row.nativeId,'',id,guard);
+      let cachedRead:{version:string;data:Awaited<ReturnType<typeof source.read>>}|undefined;
+      const session=new NativeConversation({id,cid:id,harness:'codex',readOnly:true,connected,
+        directory:join(nativeParticipationRoot(),'native-conversations',createHash('sha256').update(key).digest('hex')),
+        native:{read:async()=>{
+          guard();
+          const info=await stat(row.path);
+          const version=[info.ino,info.size,info.mtimeMs].join(':');
+          if(cachedRead?.version!==version)cachedRead={version,data:await source.read(row.path)};
+          guard();
+          return {...cachedRead.data,status:this.desktop.find(r=>r.name===id)?.activity==='running'?'busy':'idle'};
+        },
+          submit:async()=>{throw new FleetError('capability_unavailable','Send messages in Codex Desktop');}}});
+      this.sessions.set(id,{key,session});
+      return session;
+    }
     const locator=this.registry?.participant(id);
     if(!locator)return undefined;
     const key=locator.generation?`${row.cid}:${grant.grant}:${locator.generation}`:`${row.cid}:${grant.grant}`;
@@ -127,11 +162,11 @@ export class NativeConversations implements NativeHostedPermissions {
   observe(id:string,listener:(state:ConversationRoleState)=>void):ConversationRoleObservation{
     const initial=this.list().find(row=>row.name===id);
     const lifetime=()=>this.registry?.participant(id)?.generation;
-    let state:ConversationRoleState={roleId:id,roleRevision:0,roleLifetime:lifetime()??initial?.cid??id,availability:initial?'available':'missing',health:'healthy',fallbackHarness:initial?.harness==='codex'?'codex':'claude-code'};
+    let state:ConversationRoleState={roleId:id,roleRevision:0,roleLifetime:lifetime()??(initial?.cid||id),availability:initial?'available':'missing',health:'healthy',fallbackHarness:initial?.harness==='codex'?'codex':'claude-code'};
     const listeners=new Set<(state:ConversationRoleState)=>void>();
     const timer=setInterval(()=>{
       const row=this.list().find(row=>row.name===id);
-      const availability=row?'available':'missing',roleLifetime=lifetime()??row?.cid??state.roleLifetime;
+      const availability=row?'available':'missing',roleLifetime=lifetime()??(row?.cid||state.roleLifetime);
       if(availability===state.availability&&roleLifetime===state.roleLifetime)return;
       state={...state,availability,roleLifetime,roleRevision:state.roleRevision+1};listener({...state});for(const fn of listeners)fn({...state});
     },1000);timer.unref();
@@ -157,7 +192,7 @@ export class NativeConversations implements NativeHostedPermissions {
     try{return (await this.registry.verifiedSession(locator.harness,locator.nativeId)).cid;}catch{return undefined;}
   }
   /** The App's agent tools for a native participant, or undefined when the role is not one. */
-  async oursTools(id:string){await this.initialize();return this.list().some(row=>row.name===id)?this.registry:undefined;}
+  async oursTools(id:string){await this.initialize();return this.list().some(row=>row.name===id&&row.cid)?this.registry:undefined;}
   retireDisconnected(active: ReadonlyMap<string,string|undefined>) {
     for (const [id, {session,generation}] of this.sessions) {
       if (active.has(id) && active.get(id) === generation) continue;

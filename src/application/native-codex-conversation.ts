@@ -135,7 +135,7 @@ export class NativeCodexConversation implements NativeConversationTransport {
   if(result==='not_held')throw new FleetError('stale_state','This request is no longer waiting for an App decision; answer it in the Codex terminal if it is still open there.');
   if(result==='answered')throw new FleetError('stale_state','This request was already answered.');
  }
- async read(){
+ async read(desktopPath?:string){
   this.guard();
   return withCodex(this.socket,async request=>{
    let loaded:{thread:{status:{type:string};path?:string;turns:Array<{id?:string;status:string;startedAt?:number;items:Item[]}>}};
@@ -165,9 +165,13 @@ export class NativeCodexConversation implements NativeConversationTransport {
     }
    }
    const queued:string[]=[];cursor=null;
-   do{const page=await request('thread/queue/list',{threadId:this.threadId,cursor,limit:100}) as {data:Array<{clientUserMessageId?:string}>;nextCursor:string|null};for(const item of page.data)if(item.clientUserMessageId)queued.push(item.clientUserMessageId);cursor=page.nextCursor;}while(cursor);
+   if(!desktopPath) do{const page=await request('thread/queue/list',{threadId:this.threadId,cursor,limit:100}) as {data:Array<{clientUserMessageId?:string}>;nextCursor:string|null};for(const item of page.data)if(item.clientUserMessageId)queued.push(item.clientUserMessageId);cursor=page.nextCursor;}while(cursor);
    const finished=loaded.thread.turns.flatMap(turn=>turn.status==='completed'||turn.status==='failed'||turn.status==='interrupted'?turn.items.filter(item=>item.type==='userMessage'&&item.clientId).map(item=>({clientId:item.clientId!,outcome:turn.status==='completed'?'completed' as const:turn.status==='interrupted'?'cancelled' as const:'failed' as const})):[]);
    this.guard();
+   if(desktopPath){
+    if(loaded.thread.path!==desktopPath || loaded.thread.status.type!=='notLoaded')throw new FleetError('role_not_found','Desktop session changed');
+    return {messages:fallback?.messages??messages,tools,queued:[],status:'idle' as const};
+   }
    if(loaded.thread.status.type==='notLoaded')throw new FleetError('role_not_found','Native runtime is unloaded');
    const connected=!!this.approvals&&readCodexApprovals(this.approvals).answers;
    const models=connected?await this.catalogue(request):[];

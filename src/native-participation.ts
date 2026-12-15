@@ -50,7 +50,7 @@ export function managedSessionIds(roots: string[] = [agentsRoot(), tmpRoot()]): 
   return ids;
 }
 
-type Authorization = { codexSocket?: string; codexHome?: string; grant: string };
+type Authorization = { codexDesktop?: boolean; codexSocket?: string; codexHome?: string; grant: string };
 type Session = {
   harness: NativeHarness;
   nativeId: string;
@@ -232,19 +232,24 @@ export class NativeParticipation {
     }));
   }
 
-  async authorize(codexSocket?: string, codexHome?: string): Promise<void> {
+  desktopAllowed(id: string) {
+    return !this.managed(id) && !read<Session>(this.sessionPath('codex',id))?.withdrawn;
+  }
+
+  async authorize(codexSocket?: string, codexHome?: string, codexDesktop = false): Promise<void> {
     mkdirSync(this.profileDirectory, { recursive: true, mode: 0o700 });
     await withFileLock(this.authorizationLock, () => {
       const current = this.authorization();
       if (current && current.codexSocket !== codexSocket) {
         throw new Error('Disable the current native participation grant before replacing it.');
       }
+      const desktop = codexDesktop ? {codexDesktop:true} : {};
       if (!current) {
         const grant = randomUUID();
-        atomicPrivateWrite(this.authorizationPath, { codexSocket, ...(codexHome ? { codexHome } : {}), grant });
-      } else if (codexHome && current.codexHome !== codexHome) {
+        atomicPrivateWrite(this.authorizationPath, { ...desktop, codexSocket, ...(codexHome ? { codexHome } : {}), grant });
+      } else if (codexHome && (current.codexHome !== codexHome || codexDesktop)) {
         // Only an explicit --codex enable adds default-daemon provenance to an existing address-only grant.
-        atomicPrivateWrite(this.authorizationPath, { ...current, codexHome });
+        atomicPrivateWrite(this.authorizationPath, { ...current, ...desktop, codexHome });
       }
     });
   }
@@ -651,6 +656,10 @@ export class NativeParticipation {
     if (!read<Session>(path) && !this.authorization()) return;
     await withFileLock(`${path}.lock`, async () => {
       const row = read<Session>(path);
+      if (!row && withdraw && harness === 'codex' && this.authorization()?.codexDesktop) {
+        atomicPrivateWrite(path,{harness,nativeId:session,grant:this.authorization()?.grant,closed:true,withdrawn:true,cursor:0,name:''});
+        return;
+      }
       if (!row || (grant && row.grant !== grant) || (generation && row.generation !== generation)
           || (harness === 'claude' && !row.activation)
           || (!withdraw && row.activation !== activation && (row.generation || row.activation))) return;
