@@ -402,6 +402,8 @@ export interface ObservationPosition {
 
 export interface ConversationObservationState extends ConversationSnapshot, ObservationPosition {
   alive: boolean;
+  /** Native submissions without proof of acceptance. Never automatically resend these. */
+  unconfirmedPromptIds?: string[];
   activePromptIds: string[];
   pendingPrompts: PendingPromptSummary[];
   pendingPromptCount: number;
