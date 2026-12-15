@@ -133,7 +133,10 @@ describe('StatusNotificationProducer', () => {
   });
 
   it('events the service keeps rejecting never starve later statuses: each bounded pass continues after the last one', async () => {
-    const rejected = Array.from({ length: 64 }, (_, i) => publishStatus(agent, { kind: 'update', title: `Old ${i}`, body: '' }).status);
+    // Equal timestamps are ordered by random status ID. Give the burst a fixed order
+    // so the healthy event actually falls beyond the first 64-event pass.
+    const start = Date.now() - 1000;
+    const rejected = Array.from({ length: 64 }, (_, i) => publishStatus(agent, { kind: 'update', title: `Old ${i}`, body: '' }, new Date(start + i)).status);
     const healthy = publishStatus(agent, { kind: 'update', title: 'New', body: '' }).status;
     const blocked = new Set(rejected.map(s => `status:${s.status_id}:1`));
     const fake = service({ rejectEvent: id => blocked.has(id) });
