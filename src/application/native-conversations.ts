@@ -37,7 +37,7 @@ export class NativeConversations implements NativeHostedPermissions {
     this.desktop=this.registry?await discoverDesktop(this.registry).catch(()=>[]):[];
   }
   list(){
-    const grant=this.registry?.authorization();
+    const grant=this.desktop.length ? this.registry?.authorization() : undefined;
     const active=this.registry?.list()??[];
     const desktop=this.desktop.filter(r=>grant?.codexDesktop && r.grant===grant.grant &&
       !active.some(a=>a.nativeId===r.nativeId) && this.registry?.desktopAllowed(r.nativeId) && !isNativeHidden('codex',r.nativeId));
