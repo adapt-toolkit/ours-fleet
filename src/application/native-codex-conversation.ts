@@ -228,15 +228,27 @@ export class NativeCodexConversation implements NativeConversationTransport {
    this.guard();
    if(!await verifyCodexBinding(this.socket,threadId,this.cid,this.name))throw new FleetError('conflict','Native Ours identity changed');
    this.guard();
+   // A passive native queue can stay undrained without a foreground client.
+   // Starting an idle thread is an explicit user action. Never replay a lost response.
+   if(thread.status.type==='idle'){
+    await request('turn/start',params);
+    return;
+   }
    if(expectedTurnId){
     // A lost acknowledgement must never trigger a second submission.
     try{await request('turn/steer',{...params,expectedTurnId});return;}
     catch(error){
      // The server explicitly rejected the steer because the observed turn ended.
      if(!(error instanceof Error)||error.message!=='no active turn to steer')throw error;
+     const latest=await request('thread/read',{threadId,includeTurns:false}) as {thread:typeof thread};
+     if(latest.thread.id!==threadId||latest.thread.status.type==='notLoaded')throw new FleetError('role_not_found','Native runtime is unloaded');
      this.guard();
      if(!await verifyCodexBinding(this.socket,threadId,this.cid,this.name))throw new FleetError('conflict','Native Ours identity changed');
      this.guard();
+     if(latest.thread.status.type==='idle'){
+      await request('turn/start',params);
+      return;
+     }
     }
    }
    await request('thread/queue/add',params);
