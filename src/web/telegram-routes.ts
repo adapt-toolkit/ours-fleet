@@ -1,3 +1,4 @@
+import { setStatusChannel, statusChannel, statusError } from '../statuses/telegram.js';
 import { existsSync, mkdirSync, readFileSync, rmSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { dirname, join } from 'node:path';
@@ -12,7 +13,7 @@ import type { WebAuth } from './auth.js';
 /**
  * Telegram for Ours App: bots, their chats and who handles each, one-time pairing, and the Owner's primary channel.
  *
- * Fleet owns no Telegram state of its own beyond the primary-channel choice: bots, tokens, routes and pairings live
+ * Fleet owns no Telegram state of its own beyond primary-channel and status delivery choices: bots, tokens, routes and pairings live
  * in the Telegram connector, reached on its loopback control API. Every route here requires an authenticated App
  * session; targets are resolved by Fleet to real identities on this host (never taken from the request), and a
  * token is passed through once on add and never returned.
@@ -147,6 +148,53 @@ export function registerTelegramRoutes(app: FastifyInstance, auth: WebAuth, deps
     const owner = ownerTelegramChannel();
     return pairing.replaces ? { ...pairing, replaces: { ...pairing.replaces, mainOwnerChannel: !!owner && owner.route === pairing.replaces.route } } : pairing;
   };
+
+  // External agents publish through Messenger on the server. Its status store owns
+  // their notification decisions even when this Fleet process is offline.
+  async function saveDelivery(channel?: import('../statuses/telegram.js').StatusChannel) {
+    const target = endpoint();
+    if (target.via === 'gateway') {
+      const url = new URL(target.base.replace(/\/tg-connector$/, '/messenger/api/status-telegram'));
+      try {
+        const response = await fetch(url, {
+          method: 'POST', redirect: 'error', signal: AbortSignal.timeout(15000),
+          headers: { 'Content-Type': 'application/json', Origin: url.origin, 'X-Ours-Messenger-CSRF': '1',
+            'X-Ours-Api-Token': target.credential!() },
+          body: JSON.stringify(channel ?? { route: null }),
+        });
+        if (!response.ok) throw Error();
+        await response.body?.cancel();
+      } catch {
+        throw new FleetError('capability_unavailable', 'Could not confirm external status delivery. Check the Messenger service and save this setting again.');
+      }
+    }
+    setStatusChannel(channel);
+  }
+
+  app.get('/api/v1/telegram/statuses', async request => {
+    auth.authenticate(request);
+    return { channel: statusChannel() ?? null, error: statusError() };
+  });
+
+  app.put('/api/v1/telegram/statuses', async request => {
+    auth.authenticate(request, true);
+    const body = request.body as { route?: unknown; revision?: unknown; workspace?: unknown };
+    if (body?.route === null) {
+      await saveDelivery();
+      return { channel: null };
+    }
+    const workspace = body?.workspace;
+    if (typeof workspace !== 'string' || !/^https?:\/\/[^/?#]+\/(nightly\/)?workspace\/[A-Za-z0-9_-]{1,128}$/.test(workspace))
+      throw new FleetError('invalid_request', 'Open Telegram settings in your workspace.');
+    const { bots } = await connector('GET', '/bots');
+    const chat = bots.filter((bot: any) => bot.healthy !== false).flatMap((bot: any) => bot.chats)
+      .find((row: any) => row.route === body.route && row.revision && row.revision === body.revision);
+    if (!chat || chat.chatType !== 'private' || !chat.connectedBy?.verified || chat.target?.kind !== 'agent' || chat.target.id !== 'Assistant')
+      throw new FleetError('conflict', 'Connect a private chat to Assistant with a Telegram pairing code, then select it again.');
+    const channel = { route: chat.route, revision: chat.revision, workspace, since: new Date().toISOString() };
+    await saveDelivery(channel);
+    return { channel };
+  });
 
   app.get('/api/v1/telegram/bots', async request => {
     auth.authenticate(request);

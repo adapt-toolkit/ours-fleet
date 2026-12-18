@@ -161,7 +161,7 @@ export function listFeed(scope: FeedScope, options: { after?: string; limit?: nu
   if (!Number.isSafeInteger(limit) || limit < 1 || limit > FEED_PAGE_MAX) throw new StatusError('invalid_request', `limit must be 1-${FEED_PAGE_MAX}`);
   // One chronological sequence of native statuses and projected mission items.
   const projected = allTaskContributions();
-  const scoped = [...listAllStatuses().map(feedItem), ...projected.items.map(projectedItem), ...(scope.kind === 'global' ? welcomeFeed() : [])].filter(inScope(scope))
+  const scoped = [...listAllStatuses().filter(status => !status.telegram_only).map(feedItem), ...projected.items.map(projectedItem), ...(scope.kind === 'global' ? welcomeFeed() : [])].filter(inScope(scope))
     .sort((a, b) => a.created_at.localeCompare(b.created_at) || a.status_id.localeCompare(b.status_id));
   let from = 0;
   if (options.after !== undefined) {

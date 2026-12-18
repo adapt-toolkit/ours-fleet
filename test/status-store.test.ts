@@ -67,7 +67,7 @@ describe('publish', () => {
 
   it('validates kinds, questions and their modes', () => {
     for (const [input, message] of [
-      [update({ kind: 'progress' }), /kind must be one of update, question, alert/],
+      [update({ kind: 'progress' }), /kind must be one of update, secret, question, alert/],
       [update({ kind: 'permission' }), /kind must be one of/],
       [update({ kind: 'constructor' }), /kind must be one of/],
       [update({ interaction: { mode: 'text' } }), /cannot have an interaction/],
@@ -160,7 +160,8 @@ describe('retention', () => {
 
 describe('kind registry', () => {
   it('lists the initial kinds with answerability and push templates; unknown kinds have no spec', () => {
-    expect(Object.keys(STATUS_KINDS)).toEqual(['update', 'question', 'alert', 'progress', 'review', 'permission']);
+    expect(Object.keys(STATUS_KINDS)).toEqual(['update', 'secret', 'question', 'alert', 'progress', 'review', 'permission']);
+    expect(statusKind('secret')).toMatchObject({ publishable: true, answerable: true });
     expect(statusKind('question')).toMatchObject({ publishable: true, answerable: true, push: '<Agent> asks: <title>' });
     expect(statusKind('permission')).toMatchObject({ publishable: false, answerable: true });
     expect(statusKind('digest')).toBeUndefined();

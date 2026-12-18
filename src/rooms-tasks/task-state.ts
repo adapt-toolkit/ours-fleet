@@ -1,3 +1,4 @@
+import { sendTelegram, statusChannel, message } from '../statuses/telegram.js';
 import { canonicalAddress } from '../ours-address.js';
 import { publishFleetResourceCommit } from '../application/resource-observer.js';
 import type { ArchivedMemberAbsence } from './types.js';
@@ -162,6 +163,7 @@ function writeTask(record: TaskRecord | StoredTaskRecord, options: { durable?: b
   // Read pending events under the same task lock as every mutation. Metadata edits
   // and retries preserve the queue; acknowledgement cannot be resurrected by stale input.
   let pending = [...(previous?.notification_events ?? [])];
+  const telegram: Array<() => void> = [];
   if (record.deletion?.status === 'pending') {
     // Deletion acceptance is the notification fence: queued transitions are obsolete and nothing new is produced.
     pending = [];
@@ -173,7 +175,28 @@ function writeTask(record: TaskRecord | StoredTaskRecord, options: { durable?: b
         body: taskSentence(record, `${before ? `${before} → ` : 'created in '}${next}.`),
         target: { kind: 'task', taskId: record.task_id }, delivery: 'push-only' });
     }
-    pending.push(...contributionEvents(previous, record));
+    if (previous && contributionsChanged(previous, record)) {
+      const channel = statusChannel();
+      if (channel) {
+        const queue = (kind: 'progress' | 'review', text: string, author: { kind: string; role?: string }) => {
+          const label = author.role || 'Operator';
+          const body = label + ' · ' + taskLabel(record) + ' · ' + kind + '\n' + text;
+          telegram.push(() => void sendTelegram(channel, message(channel, body, 'Open Ours App', '/tasks/' + record.task_id + '/' + kind)));
+        };
+        for (const entry of record.progress ?? []) {
+          if (previous.progress?.some(old => old.id === entry.id)) continue;
+          entry.telegram_only = true;
+          queue('progress', entry.text, entry.author);
+        }
+        if (record.review && reviewRevision(record.review) > reviewRevision(previous.review)) {
+          record.review.telegram_only = true;
+          queue('review', record.review.markdown || (record.review.artifacts.length ? 'Attachments updated' : 'Review cleared'), record.review.updated_by);
+        }
+      } else {
+        if (record.review && reviewRevision(record.review) > reviewRevision(previous.review)) delete record.review.telegram_only;
+        pending.push(...contributionEvents(previous, record));
+      }
+    }
   }
   if (previous && !previous.contribution_reads && contributionsChanged(previous, record))
     // First post-upgrade change: everything that existed before it counts as read, under this same lock.
@@ -182,6 +205,7 @@ function writeTask(record: TaskRecord | StoredTaskRecord, options: { durable?: b
   else delete persisted.notification_events;
   replaceFileAtomically(taskPath(record.task_id), JSON.stringify(persisted, null, 2) + '\n', 0o600, {},
     { durable: options.durable });
+  for (const send of telegram) send();
   publishFleetResourceCommit(taskPath(record.task_id));
 }
 
@@ -224,7 +248,7 @@ export function contributionUnread(task: Pick<TaskRecord, 'progress' | 'review' 
   const reads = task.contribution_reads;
   if (!reads) return { progress: 0, review: false };
   const seen = new Set(reads.progress_read);
-  return { progress: (task.progress ?? []).filter(entry => !seen.has(entry.id)).length, review: reviewRevision(task.review) > reads.review_revision };
+  return { progress: (task.progress ?? []).filter(entry => !entry.telegram_only && !seen.has(entry.id)).length, review: !task.review?.telegram_only && reviewRevision(task.review) > reads.review_revision };
 }
 
 /** Acknowledge Progress entries the user actually viewed; unknown IDs are ignored and the set only grows. */

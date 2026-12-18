@@ -38,7 +38,7 @@ beforeEach(async () => {
     const body = raw ? JSON.parse(raw) : undefined;
     seen.push({ method: req.method!, path: req.url!, body });
     const send = (status: number, value: unknown) => { res.writeHead(status, { 'content-type': 'application/json' }); res.end(JSON.stringify(value)); };
-    if (req.method === 'GET' && req.url === '/bots') return send(200, { ok: true, bots: [{ name: 'ours', username: 'OursBot', polling: true, healthy: false, error: 'token_rejected', tokenMasked: 'leak', chats }] });
+    if (req.method === 'GET' && req.url === '/bots') return send(200, { ok: true, bots: [{ name: 'ours', username: 'OursBot', polling: true, healthy: !!chats[0]?.revision, error: 'token_rejected', tokenMasked: 'leak', chats }] });
     if (req.method === 'GET' && req.url === '/connections') return send(200, { ok: true, connections: chats.map(c => ({ name: c.route, cid: 'B'.repeat(64) })) });
     if (req.method === 'POST' && req.url === '/bots') return send(201, { ok: true, name: body.name, username: 'OursBot' });
     if (req.method === 'PATCH' && req.url === '/bots/ours') return body.botToken === TOKEN ? send(200, { ok: true, name: 'ours', username: 'OursBot' }) : send(400, { ok: false, error: 'other_bot' });
@@ -96,6 +96,18 @@ it('lists, adds, pairs and chooses the primary channel only as an authenticated 
     expect(listed.statusCode).toBe(200);
     expect(JSON.stringify(listed.json())).not.toContain('leak');
     expect(listed.json().bots[0].chats.map((c: any) => c.mainOwnerChannel)).toEqual([false, false, false]);
+
+    const settings = '/api/v1/telegram/statuses';
+    const choice = { route: 'tg-dm', revision: 'r.1', workspace: 'https://app.test/nightly/workspace/a' };
+    expect((await call('PUT', settings, choice, headers)).statusCode).toBe(401);
+    expect((await call('GET', settings)).json().channel).toBeNull();
+    for (const chat of chats) chat.revision = 'r.1';
+    for (const route of ['tg-pasted', 'tg-group', 'absent'])
+      expect((await call('PUT', settings, { ...choice, route })).statusCode).toBe(409);
+    expect((await call('PUT', settings, choice)).json().channel).toMatchObject(choice);
+    expect((await call('GET', settings)).json().channel).toMatchObject(choice);
+    expect((await call('PUT', settings, {route:null})).json().channel).toBeNull();
+    for (const chat of chats) delete chat.revision;
 
     // Adding: the token goes to the connector once and is never echoed; a malformed one is refused locally.
     expect((await call('POST', '/api/v1/telegram/bots', { token: 'nope' })).statusCode).toBe(400);
