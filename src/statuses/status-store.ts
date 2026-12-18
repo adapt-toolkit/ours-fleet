@@ -1,3 +1,4 @@
+import { sendTelegram, statusChannel, statusMessage } from './telegram.js';
 import { canonicalAddress, OURS_ADDRESS } from '../ours-address.js';
 /**
  * Canonical store of Fleet agents' native statuses (update, question, alert).
@@ -9,8 +10,8 @@ import { canonicalAddress, OURS_ADDRESS } from '../ours-address.js';
  * no automatic pruning or expiry.
  */
 import { createHash, randomBytes } from 'node:crypto';
-import { existsSync, readdirSync, readFileSync, rmSync } from 'node:fs';
-import { join } from 'node:path';
+import { writeFileSync, existsSync, readdirSync, readFileSync, rmSync } from 'node:fs';
+import { isAbsolute, join } from 'node:path';
 
 import { replaceFileAtomically, withSynchronousFileLock } from '../atomic-file.js';
 import { canonicalJson } from '../canonical-json.js';
@@ -71,6 +72,7 @@ export interface PermissionResolutionInput {
 }
 
 export interface StatusRecord {
+  telegram_only?: true;
   version: 1;
   status_id: string;
   source: 'fleet';
@@ -81,6 +83,7 @@ export interface StatusRecord {
   title: string;
   body: string;
   attachments: StatusAttachment[];
+  secret_path?: string;
   interaction?: StatusInteraction;
   state: 'active' | 'closed';
   closed?: { reason: string; at: string; superseded_by?: string };
@@ -118,7 +121,7 @@ export interface StatusAnswer {
   feed_reply?: true;
   delivery: AnswerDelivery;
 }
-export interface AnswerInput { expectedRevision: number; submissionId: string; selection?: string[]; text?: string; surface?: 'feed' | 'session' }
+export interface AnswerInput { secret?: string; expectedRevision: number; submissionId: string; selection?: string[]; text?: string; surface?: 'feed' | 'session' }
 export const STATUS_ANSWER_TEXT_MAX = 8_000;
 /** The existing session admission refuses prompts over 32 KiB (RoleSessionControlAdapter.submitPromptV2). */
 export const ANSWER_PROMPT_MAX_BYTES = 32 * 1024;
@@ -135,26 +138,27 @@ export type StatusNotificationEvent =
   | { op: 'send'; eventId: string; delivery: 'inbox' | 'until-resolved' }
   | { op: 'resolve'; eventId: string };
 const sendEvent = (status: Pick<StatusRecord, 'status_id' | 'revision' | 'kind'>): StatusNotificationEvent =>
-  ({ op: 'send', eventId: `status:${status.status_id}:${status.revision}`, delivery: status.kind === 'question' ? 'until-resolved' : 'inbox' });
+  ({ op: 'send', eventId: `status:${status.status_id}:${status.revision}`, delivery: (status.kind === 'question' || status.kind === 'secret') ? 'until-resolved' : 'inbox' });
 /** Ending an unanswered open question resolves its pending notification. */
 const resolveEvents = (status: StatusRecord): StatusNotificationEvent[] =>
-  status.kind === 'question' && status.state === 'active' && !status.answer ? [{ op: 'resolve', eventId: `status:${status.status_id}:${status.revision}` }] : [];
+  (status.kind === 'question' || status.kind === 'secret') && status.state === 'active' && !status.answer ? [{ op: 'resolve', eventId: `status:${status.status_id}:${status.revision}` }] : [];
 /**
  * Resolves for the rows of revisions seen since the last link: every revision may have pushed (one row each); a
  * revision that never did is "event not found". Questions and requests are resolved by their answer or decision.
  */
 const seenEvents = (status: StatusRecord, revision: number): StatusNotificationEvent[] =>
-  status.kind === 'question' || status.kind === 'permission' ? []
+  (status.kind === 'question' || status.kind === 'secret') || status.kind === 'permission' ? []
     : Array.from({ length: Math.max(0, revision - (status.seen_notified ?? 0)) }, (_, index) =>
       ({ op: 'resolve', eventId: `status:${status.status_id}:${(status.seen_notified ?? 0) + index + 1}` }));
 const withEvents = (status: StatusRecord, events: StatusNotificationEvent[]): StatusRecord =>
-  events.length ? { ...status, notification_events: [...(status.notification_events ?? []), ...events] } : status;
+  !status.telegram_only && events.length ? { ...status, notification_events: [...(status.notification_events ?? []), ...events] } : status;
 
 export interface PublishInput {
   kind: string;
   title: string;
   body: string;
   attachments?: StatusAttachment[];
+  secret_path?: string;
   interaction?: StatusInteraction;
   supersedes?: string;
   request_key?: string;
@@ -169,7 +173,7 @@ const knownStatusId = (id: unknown): id is string => typeof id === 'string' && (
 const REQUEST_KEY = /^[A-Za-z0-9._:-]{1,128}$/;
 const OPTION_ID = /^[A-Za-z0-9_-]{1,64}$/;
 const TASK_ID = /^[A-Za-z0-9_-]{1,120}$/;
-const PUBLISH_FIELDS = ['kind', 'title', 'body', 'attachments', 'interaction', 'supersedes', 'request_key'];
+const PUBLISH_FIELDS = ['secret_path', 'kind', 'title', 'body', 'attachments', 'interaction', 'supersedes', 'request_key'];
 
 export const statusesDir = () => join(stateRoot(), 'statuses');
 const authorDir = (cid: string) => join(statusesDir(), cid);
@@ -260,7 +264,11 @@ export function validatePublish(raw: unknown): Required<Pick<PublishInput, 'kind
   if (Buffer.byteLength(input.body as string, 'utf8') > STATUS_BODY_MAX_BYTES)
     throw new StatusError('limit_exceeded', `body exceeds the 64 KiB Markdown limit`);
   const attachments = validAttachments(input.attachments);
-  const answerable = statusKind(kind)!.answerable;
+  if (kind === 'secret') {
+    if (typeof input.secret_path !== 'string' || !isAbsolute(input.secret_path) || /[\x00-\x1f]/.test(input.secret_path) || input.secret_path.length > 4096)
+      invalid('A secret request needs an absolute secret_path on the Fleet host.');
+  } else if (input.secret_path !== undefined) invalid('Only a secret request takes secret_path.');
+  const answerable = kind === 'question';
   if (answerable && input.interaction === undefined) invalid(`a ${kind} needs an interaction`);
   if (!answerable && input.interaction !== undefined) invalid(`a ${kind} cannot have an interaction`);
   if (input.supersedes !== undefined && (kind !== 'question' || typeof input.supersedes !== 'string' || !STATUS_ID.test(input.supersedes)))
@@ -268,6 +276,7 @@ export function validatePublish(raw: unknown): Required<Pick<PublishInput, 'kind
   if (input.request_key !== undefined && (typeof input.request_key !== 'string' || !REQUEST_KEY.test(input.request_key)))
     invalid('request_key must be 1-128 letters, digits, ".", "_", ":" or "-"');
   return { kind, title, body: input.body as string, attachments,
+    ...(kind === 'secret' ? { secret_path: input.secret_path as string } : {}),
     ...(input.interaction === undefined ? {} : { interaction: validInteraction(input.interaction) }),
     ...(input.supersedes === undefined ? {} : { supersedes: input.supersedes as string }),
     ...(input.request_key === undefined ? {} : { request_key: input.request_key as string }) };
@@ -304,8 +313,8 @@ function newStatusId(cid: string, requestKey?: string): string {
   if (requestKey) return `st_k${createHash('sha256').update(`${cid}\0${requestKey}`).digest('hex').slice(0, 32)}`;
   return `st_${Date.now().toString(36)}${randomBytes(10).toString('hex')}`;
 }
-const content = (record: Pick<StatusRecord, 'kind' | 'title' | 'body' | 'attachments' | 'interaction' | 'supersedes' | 'task_id'>) =>
-  canonicalJson([record.kind, record.title, record.body, record.attachments, record.interaction ?? null, record.supersedes ?? null, record.task_id ?? null]);
+const content = (record: Pick<StatusRecord, 'kind' | 'secret_path' | 'title' | 'body' | 'attachments' | 'interaction' | 'supersedes' | 'task_id'>) =>
+  canonicalJson([record.kind, record.secret_path ?? null, record.title, record.body, record.attachments, record.interaction ?? null, record.supersedes ?? null, record.task_id ?? null]);
 
 export interface PublishResult { status: StatusRecord; replayed: boolean; superseded?: StatusRecord }
 
@@ -322,6 +331,7 @@ export function publishStatus(bindingInput: StatusAuthorBinding, raw: unknown, n
       author: { identity_cid: cid, role: binding.role, ...(binding.displayName ? { display_name: binding.displayName } : {}) },
       ...(binding.taskId ? { task_id: binding.taskId } : {}),
       revision: 1, title: input.title, body: input.body, attachments: input.attachments,
+      ...(input.secret_path ? { secret_path: input.secret_path } : {}),
       ...(input.interaction ? { interaction: input.interaction } : {}),
       state: 'active',
       ...(input.supersedes ? { supersedes: input.supersedes } : {}),
@@ -330,7 +340,7 @@ export function publishStatus(bindingInput: StatusAuthorBinding, raw: unknown, n
     };
     const stores = Object.fromEntries(input.attachments.flatMap(a => binding.attachmentStores?.[a.id] ? [[a.id, binding.attachmentStores[a.id]]] : []));
     if (Object.keys(stores).length) record.attachment_stores = stores;
-    record.notification_events = [sendEvent(record)];
+
     /** The still-open question this publication closes, or none when it was already closed. */
     const supersede = (replacement: string): StatusRecord | undefined => {
       if (!input.supersedes) return undefined;
@@ -357,7 +367,11 @@ export function publishStatus(bindingInput: StatusAuthorBinding, raw: unknown, n
     const superseded = supersede(id);
     // The new question is stored first: a crash between the two writes leaves both open, never a closed question
     // whose replacement does not exist. A retried publish (same request_key) then completes the supersede.
+    const channel = statusChannel();
+    if (channel) record.telegram_only = true;
+    else record.notification_events = [sendEvent(record)];
     writeStatus(record);
+    if (channel) void sendTelegram(channel, statusMessage(record, channel));
     if (superseded) writeStatus(superseded);
     return { status: record, replayed: false, ...(superseded ? { superseded } : {}) };
   });
@@ -387,6 +401,7 @@ export function closeStatus(bindingInput: StatusAuthorBinding, statusId: string,
 
 /** The fixed prompt the originating agent receives. */
 export function answerPrompt(status: StatusRecord, answer: Pick<StatusAnswer, 'selection' | 'text'>): string {
+  if (status.kind === 'secret') return `Secret submitted for ${status.status_id}. Saved to ${status.secret_path}.`;
   const labels = (answer.selection ?? []).map(id => status.interaction?.options?.find(option => option.id === id)?.label ?? id);
   const parts = [...labels, ...(answer.text === undefined ? [] : [labels.length ? `Other: ${answer.text}` : answer.text])];
   return `Owner answered your question ${status.status_id} "${status.title}": ${parts.join('; ')}`;
@@ -434,7 +449,12 @@ export function recordAnswer(statusId: string, input: AnswerInput, now = new Dat
     const path = statusPath(cid, statusId);
     if (!existsSync(path)) throw new StatusError('not_found', `status ${statusId} not found`);
     const current = readStatus(path);
-    if (current.kind !== 'question' || !current.interaction) throw new StatusError('invalid_request', 'only a question can be answered');
+    const secret = current.kind === 'secret';
+    if (secret) {
+      if (!current.secret_path || typeof input.secret !== 'string' || !input.secret.length || input.text !== undefined || input.selection !== undefined)
+        throw new StatusError('invalid_request', 'Submit a non-empty secret using the secret field.');
+    } else if (input.secret !== undefined) throw new StatusError('invalid_request', 'This status does not accept a secret.');
+    else if (current.kind !== 'question' || !current.interaction) throw new StatusError('invalid_request', 'only a question can be answered');
     if (current.answer) {
       if (current.answer.submission_id === input.submissionId) return { status: current, replayed: true };
       throw new AlreadyAnsweredError(current);
@@ -442,7 +462,7 @@ export function recordAnswer(statusId: string, input: AnswerInput, now = new Dat
     if (current.state === 'closed') throw new StatusError('conflict', `closed: the question was closed (${current.closed?.reason ?? 'no reason'}) and can no longer be answered`);
     if (current.revision !== input.expectedRevision) throw new StatusError('conflict', 'stale_revision: the question changed; reload it');
     const at = now.toISOString();
-    const chosen = validAnswer(current, input);
+    const chosen = secret ? {} : validAnswer(current, input);
     // An answer is accepted only if it can be delivered: refused while the question stays open, never truncated.
     const bytes = Buffer.byteLength(answerPrompt(current, chosen), 'utf8');
     if (bytes > ANSWER_PROMPT_MAX_BYTES)
@@ -452,7 +472,15 @@ export function recordAnswer(statusId: string, input: AnswerInput, now = new Dat
       ...(input.surface === 'session' ? {} : { feed_reply: true }),
       delivery: { state: 'pending', command_id: answerCommandId(statusId, input.submissionId), at },
     } };
-    writeStatus(answered);
+    if (secret) {
+      try { writeFileSync(current.secret_path!, input.secret!, { mode: 0o600, flag: 'wx', flush: true }); }
+      catch { throw new StatusError('conflict', 'Could not create the secret file. Check that the directory is writable and the file does not exist.'); }
+    }
+    try { writeStatus(answered); }
+    catch (error) {
+      if (secret) throw new StatusError('conflict', 'File saved, but the receipt could not be confirmed. Check the file before trying again.');
+      throw error;
+    }
     return { status: answered, replayed: false };
   });
 }
@@ -481,7 +509,7 @@ export function setAnswerDelivery(statusId: string, submissionId: string, delive
  * without the Owner's answer (closed or superseded) is informational from then on.
  */
 export function statusSeen(status: StatusRecord): boolean {
-  if (status.kind === 'question' && status.state === 'active') return !!status.answer;
+  if ((status.kind === 'question' || status.kind === 'secret') && status.state === 'active') return !!status.answer;
   // A permission is pending until the harness resolves it; the Owner's own decision is seeing it.
   if (status.kind === 'permission' && status.state === 'active') return false;
   if (status.kind === 'permission' && status.permission?.resolution?.decision_source === 'manual') return true;
@@ -489,12 +517,12 @@ export function statusSeen(status: StatusRecord): boolean {
   // Owner here, and the closed card stays in the audit feed.
   if (status.kind === 'permission' && status.state === 'closed' && status.permission?.options.length === 0
     && status.permission.session_generation.startsWith('native-conversation:')) return true;
-  if (status.kind === 'question' && status.answer) return true;
+  if ((status.kind === 'question' || status.kind === 'secret') && status.answer) return true;
   return (status.seen_revision ?? 0) >= status.revision;
 }
 /** Waiting for the Owner: an open, unanswered question or a pending permission request. */
 export const statusAwaitsOwner = (status: StatusRecord) =>
-  (status.kind === 'question' && status.state === 'active' && !status.answer) || (status.kind === 'permission' && status.state === 'active');
+  ((status.kind === 'question' || status.kind === 'secret') && status.state === 'active' && !status.answer) || (status.kind === 'permission' && status.state === 'active');
 
 /**
  * Record that the Owner displayed `revision` of a status. An open question is not marked (it stays unseen until
@@ -530,7 +558,7 @@ export function resolveSeenNotifications(): number {
         let current: StatusRecord;
         try { current = readStatus(path); } catch { continue; }
         const seen = current.seen_revision ?? 0;
-        if (current.kind === 'question' || current.kind === 'permission' || seen <= (current.seen_notified ?? 0)) continue;
+        if (current.telegram_only || current.kind === 'secret' || current.kind === 'question' || current.kind === 'permission' || seen <= (current.seen_notified ?? 0)) continue;
         writeStatus(withEvents({ ...current, seen_notified: seen }, seenEvents(current, seen)));
         linked++;
       }
@@ -648,7 +676,11 @@ export function recordPermissionRequest(binding: StatusAuthorBinding, input: Per
       notification_events: [{ op: 'send', eventId: id, delivery: 'until-resolved' }],
       created_at: input.requestedAt, updated_at: input.requestedAt,
     };
+    const channel = statusChannel();
+    const routed = channel && input.requestedAt >= channel.since;
+    if (routed) { record.telegram_only = true; delete record.notification_events; }
     writeStatus(record);
+    if (channel && routed) void sendTelegram(channel, statusMessage(record, channel));
     return record;
   });
 }
@@ -684,7 +716,7 @@ export function recordPermissionResolution(identityCid: string, input: Permissio
     const closed: StatusRecord = {
       ...current, state: 'closed', closed: { reason: input.reason ?? input.decision, at: input.at }, updated_at: input.at,
       permission: { ...current.permission!, resolution },
-      notification_events: [...(current.notification_events ?? []), { op: 'resolve', eventId: id }],
+      ...(current.telegram_only ? {} : { notification_events: [...(current.notification_events ?? []), { op: 'resolve' as const, eventId: id }] }),
     };
     writeStatus(closed);
     return closed;

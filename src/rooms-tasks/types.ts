@@ -163,6 +163,7 @@ export type TaskContributionAuthor =
 
 /** One append-only milestone; text is stored exactly as authored. */
 export interface TaskProgressEntry {
+  telegram_only?: true;
   id: string;
   at: string;
   author: TaskContributionAuthor;
@@ -185,6 +186,7 @@ export interface TaskReviewArtifact {
 
 /** Self-contained material the Owner reviews: Markdown plus retained files. */
 export interface TaskReview {
+  telegram_only?: true;
   /** Increases with every change to the Markdown or the files; absent on packages written before it. */
   revision?: number;
   markdown: string;

@@ -57,6 +57,8 @@ function ownerAttentionGuidance(role: ResolvedRole): string[] {
     '  when you have a view; `allowOther` for free text), or `text`. This includes choosing a room template, team,',
     '  preset or option. Make it self-contained; the Owner may read only the card. The answer arrives in your',
     '  session as a message; until then, do not repeat the question in chat.',
+    '- `secret` for credentials: supply secret_path for a new file in an existing directory on this host. Only the',
+    '  file receipt reaches you. Configure the tool using that file. Never read or echo its contents into the session.',
     '- `alert` when you are blocked or something failed and the Owner must look.',
     '- `update` for a result the Owner would want to know without asking.',
     'Keep the existing channels for everything else: answer the Owner in the same session or chat they wrote in,',

@@ -87,12 +87,12 @@ export function registerStatusTools(server: McpServer, binding: StatusBindingRes
 
   server.registerTool('fleet_status_publish', {
     description: options.native
-      ? 'Publish an update, alert or question card to the Owner App feed only when the user asks for a Fleet/App status or explicitly requests status updates. '
+      ? 'Publish an update, alert, secret request or question card only when the user asks for a Fleet/App status or explicitly requests status updates. '
         + 'Keep ordinary progress, answers and decisions in this native conversation; do not proactively replace chat with statuses or assume the App is watched. '
         + 'Uses this session own verified identity; no author/task overrides or attachments. Questions need interaction; read answers with fleet_status_get. '
         + 'Confirm the returned status ID in conversation. Repeating identical content with the same request_key returns the original card.'
-      : 'Publish ONE self-contained status to the Owner\'s feed and devices: an "update" (progress worth knowing), an "alert" '
-      + '(blocked or failed, needs attention) or a "question" (you need the Owner\'s input). Works with or without a mission. '
+      : 'Publish ONE self-contained status to the Owner\'s selected channel: an "update" (progress worth knowing), an "alert" '
+      + '(blocked or failed, needs attention) a "secret" (save a credential to secret_path) or a "question" (you need the Owner\'s input). Works with or without a mission. '
       + 'Use it by default for anything that needs the Owner\'s attention or decision (including choosing a template, team or '
       + 'preset), instead of asking in plain text. Every status is pushed to the Owner, so do not post routine chatter. A question waits for the Owner\'s answer, which is '
       + 'delivered to your session as a message and is readable with fleet_status_get. To replace your own open question, '
@@ -101,6 +101,7 @@ export function registerStatusTools(server: McpServer, binding: StatusBindingRes
       kind: z.string().describe(`One of ${PUBLISHABLE_STATUS_KINDS.join(', ')}.`),
       title: z.string().describe(`One line, at most ${STATUS_TITLE_MAX} characters; the card heading and push title.`),
       body: z.string().describe(`Markdown body, at most ${STATUS_BODY_MAX_BYTES / 1024} KiB. Longer content is refused, not cut.`),
+      secret_path: z.string().optional().describe('Required for kind secret. Absolute path of a new file in an existing directory on the Fleet host. Only a receipt is delivered. Never read or echo the secret.'),
       attachment_ids: z.array(z.string()).optional().describe(`Up to ${STATUS_ATTACHMENTS_MAX} IDs of files you already sent in this conversation with send_file (send each file first; up to 20 MiB). The Owner sees photos (PNG, JPEG, GIF, WebP) inline, previews Markdown and HTML, and can download any file.`),
       interaction: z.object({
         mode: z.enum(['text', 'single', 'multi']),

@@ -23,7 +23,7 @@ function turnAskedQuestion(roleDir: string, from: string | undefined, to: string
   const cid = sessionIdentityCid(roleDir);
   if (!cid) return false;
   try {
-    return listAuthorStatuses(cid).some(status => status.kind === 'question' && status.created_at >= from && status.created_at <= to);
+    return listAuthorStatuses(cid).some(status => (status.kind === 'question' || status.kind === 'secret') && status.created_at >= from && status.created_at <= to);
   } catch { return false; }
 }
 

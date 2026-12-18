@@ -93,12 +93,13 @@ export function registerStatusAnswerRoutes(app: FastifyInstance, services: WebSe
   app.post<{ Params: { statusId: string } }>('/api/v1/statuses/:statusId/answer', async request => {
     const session = auth.authenticate(request, true);
     const body = (request.body ?? {}) as Record<string, unknown>;
-    const allowed = ['expectedRevision', 'submissionId', 'selection', 'text', 'surface'];
+    const allowed = ['expectedRevision', 'submissionId', 'secret', 'selection', 'text', 'surface'];
     if (typeof body !== 'object' || Object.keys(body).some(key => !allowed.includes(key))) throw new FleetError('invalid_request', 'unexpected answer field');
     if (body.surface !== undefined && body.surface !== 'feed' && body.surface !== 'session') throw new FleetError('invalid_request', 'surface must be feed or session');
     try {
       const status = await answers.answer(request.params.statusId, {
         expectedRevision: body.expectedRevision as number, submissionId: body.submissionId as string,
+        ...(body.secret === undefined ? {} : { secret: body.secret as string }),
         ...(body.selection === undefined ? {} : { selection: body.selection as string[] }),
         ...(body.text === undefined ? {} : { text: body.text as string }),
         ...(body.surface === undefined ? {} : { surface: body.surface as 'feed' | 'session' }),
