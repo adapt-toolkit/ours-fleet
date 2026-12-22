@@ -3,12 +3,12 @@
  * the token passed once and never returned, and the Owner's primary channel limited to a private chat that delivers to
  * Assistant and was paired from Telegram. The connector is a fake on loopback.
  */
-import { mkdtempSync, rmSync } from 'node:fs';
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { createServer, type Server } from 'node:http';
 import { once } from 'node:events';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { afterEach, beforeEach, expect, it } from 'vitest';
+import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { WebAuth } from '../../src/web/auth.js';
 import { AuditSink } from '../../src/web/audit.js';
 import { TrustedDeviceStore } from '../../src/web/device-store.js';
@@ -195,4 +195,49 @@ it('reports a connector that is not running as unavailable', async () => {
     const response = await server.app.inject({ method: 'GET', url: '/api/v1/telegram/bots', headers: { ...headers, cookie } });
     expect(response.json().error.message).toBe('The Telegram connector is not running on this host.');
   } finally { await server.app.close(); }
+});
+
+it('includes external failures in authenticated gateway settings and preserves Fleet warnings when Messenger is down', async () => {
+  const credentialPath = join(root, 'credential');
+  const profile = join(root, 'profile.json');
+  writeFileSync(credentialPath, TOKEN, { mode: 0o600 });
+  writeFileSync(profile, JSON.stringify({ endpoint: url + '/base/daemon', serverUrl: url + '/base',
+    expectedInstanceId: '11111111-2222-3333-4444-555555555555', credentialPath }), { mode: 0o600 });
+  const auth = new WebAuth(boundary.origin, boundary.host, Date.now, new TrustedDeviceStore(root));
+  const server = await buildWebServer({ telegram: { resolveTarget: async () => { throw Error('unused'); } } } as any, boundary, { auth });
+  try {
+    vi.stubEnv('OURS_CONFIG', profile);
+    vi.stubEnv('OURS_TG_CONTROL_URL', '');
+    vi.stubEnv('OURS_TG_CONTROL_PORT', '');
+    vi.stubEnv('OURS_TG_CONFIG', join(root, 'no-config'));
+    const { setStatusChannel, sendTelegram } = await import('../../src/statuses/telegram.js');
+    const channel = { route: 'dm', revision: 'r1', workspace: 'https://app.test/workspace/a', since: 'now' };
+    setStatusChannel(channel);
+    const exchange = await server.app.inject({ method: 'POST', url: '/api/v1/auth/exchange', headers: { ...headers, authorization: 'Bootstrap ' + server.auth.bootstrapSecret } });
+    const cookie = ([] as string[]).concat(exchange.headers['set-cookie'] ?? []).map(v => v.split(';')[0]).join('; ');
+    const path = '/api/v1/telegram/statuses';
+    const get = async () => (await server.app.inject({method:'GET', url:path, headers:{...headers,cookie}})).json();
+    const failedAt = '2026-01-03T10:11:12.000Z';
+    const fetch = vi.fn().mockResolvedValueOnce(Response.json({failedAt}))
+      .mockResolvedValueOnce(Response.json({failedAt:null}))
+      .mockResolvedValueOnce(Response.json({}, {status:409}))
+      .mockResolvedValueOnce(Response.json({failedAt:'private detail'}));
+    vi.stubGlobal('fetch', fetch);
+    expect((await server.app.inject({method:'GET', url:path, headers})).statusCode).toBe(401);
+    expect(fetch).not.toHaveBeenCalled();
+    const first = await get();
+    expect(first.error).toContain(failedAt);
+    expect(first.error).toContain('external agent');
+    expect(String(fetch.mock.calls[0][0])).toBe(url + '/base/messenger/api/status-telegram');
+    expect(fetch.mock.calls[0][1].headers['X-Ours-Api-Token']).toBe(TOKEN);
+    expect((await get()).error).toBeUndefined();
+    await sendTelegram(channel,'test');
+    const unavailable = await get();
+    expect(unavailable.channel).toEqual(channel);
+    expect(unavailable.error).toMatch(/Fleet status.*Check the Messenger service/);
+    expect(unavailable.error).not.toContain('private detail');
+    setStatusChannel();
+    expect((await get()).channel).toBeNull();
+    expect(fetch).toHaveBeenCalledTimes(4);
+  } finally { vi.unstubAllEnvs(); vi.unstubAllGlobals(); await server.app.close(); }
 });
