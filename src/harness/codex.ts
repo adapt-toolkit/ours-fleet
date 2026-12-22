@@ -428,7 +428,9 @@ export function makeCodexAdapter(
             ok: hasOursPlugin,
             detail: hasOursPlugin
               ? 'installed and enabled — ours tools and monitor tools are available'
-              : 'not installed — run: npm i -g @ours.network/codex && ours-codex-install',
+              : plugins.code !== 0
+                ? 'Could not verify the Ours plugin. Check codex plugin list --json on the host.'
+                : 'not installed — run: npm i -g @ours.network/codex && ours-codex-install',
           },
         ],
       };

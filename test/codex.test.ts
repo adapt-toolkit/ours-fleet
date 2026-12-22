@@ -267,9 +267,22 @@ describe('validateOptions / prereqs', () => {
     expect(rep.checks.find(c => c.name === 'ours-codex')).toMatchObject({ ok: true });
     expect(rep.checks.find(c => c.name === 'ours-codex')?.detail).toContain('fall back');
   });
+  it('distinguishes a failed plugin probe from a confirmed missing plugin', async () => {
+    const adapter = makeCodexAdapter(async (_, args, opts) => {
+      if (args[0] === 'plugin') {
+        expect(opts?.timeout).toBe(5_000);
+        return { stdout: '', stderr: '', code: 1 };
+      }
+      return { stdout: '1.0.0', stderr: '', code: 0 };
+    });
+    const report = await adapter.checkPrereqs();
+    expect(report.installed).toBe(true);
+    expect(report.checks.find(c => c.name === 'ours plugin')?.detail).toContain('Could not verify');
+  });
   it('requires the native ours plugin for monitor tools', async () => {
     const exec: Exec = async (cmd, args) => {
       if (cmd === 'codex' && args[0] === '--version') return { stdout: 'codex-cli 1.0.0', stderr: '', code: 0 };
+      if (args[0] === 'plugin') return { stdout: '{"installed":[]}', stderr: '', code: 0 };
       return { stdout: '', stderr: '', code: 1 };
     };
     const rep = await makeCodexAdapter(exec).checkPrereqs();
