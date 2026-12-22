@@ -154,8 +154,10 @@ export function registerTelegramRoutes(app: FastifyInstance, auth: WebAuth, deps
   const messengerSettings = (target: ConnectorEndpoint) =>
     new URL(target.base.replace(/\/tg-connector$/, '/messenger/api/status-telegram'));
 
-  type ExternalSettings = { enabled: boolean; channel?: Omit<StatusChannel, 'since'> | null; failedAt: string | null };
+  type ExternalSettings = { supported?: boolean; enabled: boolean; channel?: Omit<StatusChannel, 'since'> | null; failedAt: string | null };
   function matches(settings: ExternalSettings, channel?: StatusChannel) {
+    // Typed commands can be disabled independently of Fleet delivery.
+    if (settings.supported === false) return settings.enabled === false && settings.channel === null;
     if (settings.enabled !== !!channel) return false;
     // Older Messenger versions acknowledge only the enabled flag.
     if (settings.channel === undefined) return true;

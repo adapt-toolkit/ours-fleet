@@ -252,5 +252,11 @@ it('includes external failures in authenticated gateway settings and preserves F
       .mockResolvedValueOnce(Response.json(mismatch));
     expect((await put()).statusCode).toBe(200);
     expect((await get()).error).toMatch(/different Telegram status settings/);
+    setStatusChannel();
+    const unsupported = {supported:false,enabled:false,channel:null,failedAt:null};
+    fetch.mockResolvedValueOnce(Response.json(bots)).mockResolvedValueOnce(Response.json(unsupported))
+      .mockResolvedValueOnce(Response.json(unsupported));
+    expect((await put()).statusCode).toBe(200);
+    expect(await get()).toEqual({channel:{...channel,since:expect.any(String)}});
   } finally { vi.unstubAllEnvs(); vi.unstubAllGlobals(); await server.app.close(); }
 });
