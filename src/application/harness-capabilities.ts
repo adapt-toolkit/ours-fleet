@@ -26,7 +26,7 @@ export interface HarnessCapability {
   discovery?: { state: 'known' } | { state: 'unknown'; reason: string };
 }
 
-/** A supported harness whose executable is not on this host: reported with its checks, never offered as a choice. */
+/** A missing harness or one whose installation could not be verified. */
 export interface UnavailableHarness { harness: string; reason: string; checks: PrereqCheck[] }
 
 export interface HarnessCapabilitiesReport { harnesses: HarnessCapability[]; unavailable?: UnavailableHarness[] }
@@ -43,6 +43,19 @@ export interface HarnessCapabilityDeps {
   checkReadiness?: boolean;
 }
 
+// The App allows 20s for the entire catalogue. A slow provider must leave time
+// for the other choices to reach the user, including on a cold start.
+async function probe<T>(read: () => Promise<T>, ms: number, label: string): Promise<T | string> {
+  let timer: NodeJS.Timeout | undefined;
+  try {
+    const timeout = new Promise<string>(resolve => {
+      timer = setTimeout(() => resolve(label + ' timed out'), ms);
+    });
+    return await Promise.race([read(), timeout]);
+  } catch { return label + ' failed'; }
+  finally { clearTimeout(timer); }
+}
+
 /**
  * Harnesses installed on this host with their models: each adapter's maintained list combined with what the
  * installed runtime offers the active account. Without readiness checks nothing is known about installation.
@@ -57,22 +70,25 @@ export async function harnessCapabilities(deps: HarnessCapabilityDeps = {}): Pro
     if (!capabilities) return undefined;
     let ready = true, checks: PrereqCheck[] = [];
     if (deps.checkReadiness !== false) {
-      try {
-        const report = await adapter.checkPrereqs();
-        ({ ok: ready, checks } = report);
-        if (!(report.installed ?? report.ok)) {
-          unavailable.set(id, { harness: id, checks,
-            reason: checks.find(check => !check.ok)?.detail ?? `${id} is not installed on this host` });
-          return undefined;
-        }
-      } catch { ready = false; checks = [{ name: 'availability', ok: false, detail: 'Harness checks unavailable' }]; }
+      const report = await probe(() => adapter.checkPrereqs(), 6_000, id + ' installation check');
+      if (typeof report === 'string') {
+        unavailable.set(id, { harness: id, reason: report, checks: [{ name: 'availability', ok: false, detail: report }] });
+        return undefined;
+      }
+      ({ ok: ready, checks } = report);
+      if (!(report.installed ?? report.ok)) {
+        unavailable.set(id, { harness: id, checks,
+          reason: checks.find(check => !check.ok)?.detail ?? `${id} is not installed on this host` });
+        return undefined;
+      }
     }
     let models: CapabilityModel[] = capabilities.models.map(model => ({
       id: model.id, label: model.label, efforts: [...model.efforts], available: true, source: 'adapter' as const,
     }));
     let discovery: HarnessCapability['discovery'];
     if (id === 'codex' && deps.codexModels) {
-      const offered = await deps.codexModels();
+      const result = await probe(deps.codexModels, 9_000, 'Codex model discovery');
+      const offered = typeof result === 'string' ? { state: 'unknown' as const, reason: result } : result;
       discovery = offered.state === 'known' ? { state: 'known' } : { state: 'unknown', reason: offered.reason };
       if (offered.state === 'known') {
         models = models.map(model => offered.models.includes(model.id) ? model
@@ -86,7 +102,8 @@ export async function harnessCapabilities(deps: HarnessCapabilityDeps = {}): Pro
       }
     }
     if (id === 'claude-code' && deps.claudeModels) {
-      const offered = await deps.claudeModels();
+      const result = await probe(deps.claudeModels, 9_000, 'Claude Code model discovery');
+      const offered = typeof result === 'string' ? { state: 'unknown' as const, reason: result } : result;
       discovery = offered.state === 'known' ? { state: 'known' } : { state: 'unknown', reason: offered.reason };
       // Claude's list names current choices, not everything the account may run: a maintained model it omits stays
       // selectable and Claude checks it at launch, as before.
