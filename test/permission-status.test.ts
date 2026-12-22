@@ -105,6 +105,34 @@ const resolvedEvent = (permissionId: string, payload: Record<string, unknown>) =
 describe('permission projection in the runner', () => {
   beforeEach(() => { logs = []; });
 
+  it('only sends actionable requests on recovery and keeps command titles in the App', async () => {
+    const { setStatusChannel } = await import('../src/statuses/telegram.js');
+    const r = role(), old = randomUUID(), live = randomUUID(), ended = randomUUID(), decided = randomUUID(), active = randomUUID();
+    const sent: string[] = [];
+    vi.stubEnv('OURS_TG_CONTROL_URL', 'http://localhost:12345');
+    vi.stubGlobal('fetch', async (_url: string, init: RequestInit) => {
+      sent.push(JSON.parse(String(init.body)).text);
+      return Response.json({ ok: true });
+    });
+    try {
+      setStatusChannel({ route: 'dm', revision: 'r', workspace: 'https://app.test/workspace/a', since: '2025-01-01' });
+      r.start(old).stop();
+      r.append(old, requestedEvent(ended));
+      r.append(live, requestedEvent(decided));
+      r.append(live, resolvedEvent(decided, { decision: 'allowed', decisionSource: 'manual' }));
+      r.append(live, requestedEvent(active, 'command --token=private'));
+      r.start(live);
+      const id = permissionStatusId(CID, live, active);
+      expect(findStatus(id)?.title).toBe('command --token=private');
+      expect(findStatus(permissionStatusId(CID, old, ended))?.state).toBe('closed');
+      expect(findStatus(permissionStatusId(CID, live, decided))?.state).toBe('closed');
+      await vi.waitFor(() => expect(sent).toHaveLength(1));
+      expect(sent[0]).toContain(encodeURIComponent(id));
+      expect(sent[0]).toContain('Permission request');
+      expect(sent[0]).not.toContain('private');
+    } finally { r.close(); vi.unstubAllEnvs(); vi.unstubAllGlobals(); }
+  });
+
   it('records live requests with the generation\'s author and mission, keeps the full native title, and ends them with the native resolution', () => {
     const r = role(), generation = randomUUID();
     let binding = author;

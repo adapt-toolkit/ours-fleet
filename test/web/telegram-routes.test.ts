@@ -239,5 +239,24 @@ it('includes external failures in authenticated gateway settings and preserves F
     setStatusChannel();
     expect((await get()).channel).toBeNull();
     expect(fetch).toHaveBeenCalledTimes(4);
+    const put = () => server.app.inject({ method:'PUT', url:path, payload:channel,
+      headers:{...headers,cookie,'x-csrf-token':exchange.json().csrfToken,'content-type':'application/json'} });
+    const bots = { ok:true, bots:[{chats:[{...chats[0],route:'dm',revision:'r1'}]}] };
+    const mismatch = {enabled:true,channel:{...channel,revision:'old'},failedAt:null};
+    for (const result of [{enabled:false}, mismatch, {}]) {
+      fetch.mockResolvedValueOnce(Response.json(bots)).mockResolvedValueOnce(Response.json(result));
+      expect((await put()).json().error.message).toMatch(/Could not confirm external/);
+      expect((await get()).channel).toBeNull();
+    }
+    fetch.mockResolvedValueOnce(Response.json(bots)).mockResolvedValueOnce(Response.json({enabled:true,channel}))
+      .mockResolvedValueOnce(Response.json(mismatch));
+    expect((await put()).statusCode).toBe(200);
+    expect((await get()).error).toMatch(/different Telegram status settings/);
+    setStatusChannel();
+    const unsupported = {supported:false,enabled:false,channel:null,failedAt:null};
+    fetch.mockResolvedValueOnce(Response.json(bots)).mockResolvedValueOnce(Response.json(unsupported))
+      .mockResolvedValueOnce(Response.json(unsupported));
+    expect((await put()).statusCode).toBe(200);
+    expect(await get()).toEqual({channel:{...channel,since:expect.any(String)}});
   } finally { vi.unstubAllEnvs(); vi.unstubAllGlobals(); await server.app.close(); }
 });

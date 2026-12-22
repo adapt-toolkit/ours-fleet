@@ -70,6 +70,11 @@ it('saves exact bytes and only admits a receipt, never overwriting an existing f
   const path = join(process.env.OURS_FLEET_HOME!, 'key');
   const input = {kind:'secret', secret_path:path, title:'API key', body:'Setup'};
   const s = publishStatus(author,input).status;
+  await vi.waitFor(() => expect(sent).toHaveLength(1));
+  expect(sent[0]).toContain('Secret submission request');
+  expect(sent[0]).toContain(s.status_id);
+  expect(sent[0]).not.toMatch(/API key|Setup/);
+  expect(sent[0]).not.toContain(path);
   const prompts: string[] = [];
   const service = new StatusAnswerService({ identityCid: async () => author.identityCid,
     submit: async (_,p) => { prompts.push(p.text); return {promptId:'id'}; } });

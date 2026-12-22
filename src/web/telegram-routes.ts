@@ -1,4 +1,4 @@
-import { setStatusChannel, statusChannel, statusError } from '../statuses/telegram.js';
+import { type StatusChannel, setStatusChannel, statusChannel, statusError } from '../statuses/telegram.js';
 import { existsSync, mkdirSync, readFileSync, rmSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { dirname, join } from 'node:path';
@@ -154,7 +154,19 @@ export function registerTelegramRoutes(app: FastifyInstance, auth: WebAuth, deps
   const messengerSettings = (target: ConnectorEndpoint) =>
     new URL(target.base.replace(/\/tg-connector$/, '/messenger/api/status-telegram'));
 
-  async function saveDelivery(channel?: import('../statuses/telegram.js').StatusChannel) {
+  type ExternalSettings = { supported?: boolean; enabled: boolean; channel?: Omit<StatusChannel, 'since'> | null; failedAt: string | null };
+  function matches(settings: ExternalSettings, channel?: StatusChannel) {
+    // Typed commands can be disabled independently of Fleet delivery.
+    if (settings.supported === false) return settings.enabled === false && settings.channel === null;
+    if (settings.enabled !== !!channel) return false;
+    // Older Messenger versions acknowledge only the enabled flag.
+    if (settings.channel === undefined) return true;
+    if (!channel) return settings.channel === null;
+    return settings.channel?.route === channel.route && settings.channel.revision === channel.revision
+      && settings.channel.workspace === channel.workspace;
+  }
+
+  async function saveDelivery(channel?: StatusChannel) {
     const target = endpoint();
     if (target.via === 'gateway') {
       const url = messengerSettings(target);
@@ -166,7 +178,7 @@ export function registerTelegramRoutes(app: FastifyInstance, auth: WebAuth, deps
           body: JSON.stringify(channel ?? { route: null }),
         });
         if (!response.ok) throw Error();
-        await response.body?.cancel();
+        if (!matches(await response.json() as ExternalSettings, channel)) throw Error();
       } catch {
         throw new FleetError('capability_unavailable', 'Could not confirm external status delivery. Check the Messenger service and save this setting again.');
       }
@@ -186,7 +198,10 @@ export function registerTelegramRoutes(app: FastifyInstance, auth: WebAuth, deps
           headers: { 'X-Ours-Api-Token': target.credential!() },
         });
         if (!response.ok) throw Error();
-        const { failedAt } = await response.json() as { failedAt: string | null };
+        const settings = await response.json() as ExternalSettings;
+        if ('enabled' in settings && !matches(settings, channel!))
+          errors.push('Messenger and Fleet have different Telegram status settings. Select the Assistant chat again.');
+        const { failedAt } = settings;
         if (failedAt !== null) {
           if (typeof failedAt !== 'string' || new Date(failedAt).toISOString() !== failedAt) throw Error();
           errors.push(`An external agent’s status could not be delivered at ${failedAt}. Check the Telegram connector and reconnect Assistant if needed.`);

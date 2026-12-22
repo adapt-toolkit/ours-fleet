@@ -651,7 +651,7 @@ const generationToken = (generation: string) => /^[A-Za-z0-9-]{1,64}$/.test(gene
 export const permissionStatusId = (cid: string, generation: string, permissionId: string) => `permission:${cid}:${generationToken(generation)}:${permissionId}`;
 
 /** A request became pending: one status and one push (until resolved). Idempotent; the first record wins. */
-export function recordPermissionRequest(binding: StatusAuthorBinding, input: PermissionRequestInput): StatusRecord {
+export function recordPermissionRequest(binding: StatusAuthorBinding, input: PermissionRequestInput, options: { suppressTelegram?: boolean } = {}): StatusRecord {
   const cid = canonicalCid(binding.identityCid);
   const id = permissionStatusId(cid, input.sessionGeneration, input.permissionId);
   if (!PERMISSION_STATUS_ID.test(id)) invalid('invalid permission identity');
@@ -680,7 +680,7 @@ export function recordPermissionRequest(binding: StatusAuthorBinding, input: Per
     const routed = channel && input.requestedAt >= channel.since;
     if (routed) { record.telegram_only = true; delete record.notification_events; }
     writeStatus(record);
-    if (channel && routed) void sendTelegram(channel, statusMessage(record, channel));
+    if (channel && routed && !options.suppressTelegram) void sendTelegram(channel, statusMessage(record, channel));
     return record;
   });
 }
