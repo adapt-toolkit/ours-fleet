@@ -25,6 +25,11 @@ export function statusMessage(status: StatusRecord, channel: StatusChannel) {
   const action = ['question', 'permission', 'secret'].includes(status.kind);
   const target = '/feed/agents/' + encodeURIComponent(status.author.identity_cid) + '/' + encodeURIComponent(status.status_id);
   const label = action ? 'Open Ours App to answer' : 'Open Ours App';
+  if (status.kind === 'permission' || status.kind === 'secret') {
+    // A native title may be a complete shell command. Keep request details in the App.
+    const request = status.kind === 'permission' ? 'Permission request' : 'Secret submission request';
+    return message(channel, agent + ' · ' + request, label, target);
+  }
   const heading = agent + ' · ' + status.kind + '\n' + status.title;
   return message(channel, action ? heading : heading + '\n' + status.body, label, target);
 }

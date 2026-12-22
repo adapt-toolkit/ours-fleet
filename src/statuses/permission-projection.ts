@@ -190,7 +190,9 @@ export function startPermissionProjection(session: ProjectionSession,
         if (!status) {
           const author = bindingFor(generation);
           if (!author) { complete = false; log(`permission ${request.permissionId}: no recorded author for its session generation; not shown`); continue; }
-          status = recordPermissionRequest(author, requestInput(request));
+          status = recordPermissionRequest(author, requestInput(request), {
+            suppressTelegram: generation !== live || resolutions.has(key),
+          });
         }
         const resolved = resolutions.get(key);
         const cid = status.author.identity_cid;
@@ -215,19 +217,24 @@ export function startPermissionProjection(session: ProjectionSession,
   };
 
   // Changes the store could not take yet, retried in order.
-  const retained: Array<() => void> = [];
+  const retained: PermissionEvent[] = [];
   const flush = () => {
+    if (!current) return;
     while (retained.length) {
-      try { retained[0]!(); retained.shift(); }
-      catch (error) { failed('live', error); return; }
+      const event = retained[0]!;
+      try {
+        if (event.kind === 'permission.requested') {
+          const resolved = retained.some(next => next.kind === 'permission.resolved' && next.permissionId === event.permissionId);
+          recordPermissionRequest(current, requestInput(event), { suppressTelegram: resolved });
+        } else recordPermissionResolution(current.identityCid, resolutionInput(event));
+        retained.shift();
+      } catch (error) { failed('live', error); return; }
     }
   };
   const handle = (event: ConversationEventV1) => {
-    if (event.sessionGeneration === live && event.permissionId && current) {
-      const permissionEvent = event as PermissionEvent;
-      if (event.kind === 'permission.requested') retained.push(() => recordPermissionRequest(current, requestInput(permissionEvent)));
-      else if (event.kind === 'permission.resolved')
-        retained.push(() => recordPermissionResolution(current.identityCid, resolutionInput(permissionEvent)));
+    if (event.sessionGeneration === live && event.permissionId && current &&
+        (event.kind === 'permission.requested' || event.kind === 'permission.resolved')) {
+      retained.push(event as PermissionEvent);
     }
     flush();
   };
