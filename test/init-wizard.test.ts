@@ -188,9 +188,9 @@ describe('interactive questionnaire', () => {
   });
 
   it.each([
-    { selected: [0], labels: ['Codex'], models: /\(Codex\)/, poolSize: 13, first: 'GPT-6 Astra', id: 'gpt-6-astra' },
-    { selected: [1], labels: ['Claude'], models: /\(Claude\)/, poolSize: 7, first: 'Claude Fable 5', id: 'claude-fable-5' },
-    { selected: [0, 1], labels: ['Codex', 'Claude'], models: /\((Codex|Claude)\)/, poolSize: 20, first: 'GPT-6 Astra', id: 'gpt-6-astra' },
+    { selected: [0], labels: ['Codex'], models: /\(Codex\)/, poolSize: 15, first: 'GPT-6 Astra', id: 'gpt-6-astra' },
+    { selected: [1], labels: ['Claude'], models: /\(Claude\)/, poolSize: 11, first: 'Claude Fable 5', id: 'claude-fable-5' },
+    { selected: [0, 1], labels: ['Codex', 'Claude'], models: /\((Codex|Claude)\)/, poolSize: 26, first: 'GPT-6 Astra', id: 'gpt-6-astra' },
   ])('supports one-model subscription combination $labels', async ({ selected, models, poolSize, first, id }) => {
     // One model, then a distinct effort for each purpose: medium, high, xhigh.
     const prompt = new ScriptedPrompter([true, selected, 0, 0, 1, 2, 3, true]);

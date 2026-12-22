@@ -17,7 +17,7 @@ import { conversationHasAttachment } from '../application/conversation-history.j
 import { readDeliveredFile } from '../file-delivery/store.js';
 import { WorkspaceDeviceAuthError } from './workspace-devices.js';
 import { PURPOSE_BRAINS, PurposeBrainConflictError, type InitAnswers, type PurposeChoice, type Subscription, type WorkKind } from '../init-wizard.js';
-import { harnessCapabilities, validateBrainChoice } from '../application/harness-capabilities.js';
+import { harnessCapabilities, validateBrainChoice, type OfferedClaudeModels } from '../application/harness-capabilities.js';
 import { getAdapter } from '../harness/registry.js';
 import { storeAgentAttachment, attachmentPrompt, MAX_ATTACHMENT_BODY, readAgentAttachment, prepareAttachmentPresentation, presentAttachmentEvent } from './agent-attachments.js';
 import { readChatIdle } from '../temp-idle.js';
@@ -118,6 +118,10 @@ export interface WebServices {
   onboardingSetup?(answers: InitAnswers): Promise<void>;
   /** The Codex models the runtime that sessions will use offers the active account. Absent: this server cannot tell, and filters nothing. */
   codexModels?(): Promise<OfferedModels>;
+  /** The models the installed Claude Code offers the active account. Absent: only the maintained list is known. */
+  claudeModels?(): Promise<OfferedClaudeModels>;
+  /** Why a supported harness cannot start on this host, when its executable is missing. */
+  harnessMissing?(harness: string): Promise<string | undefined>;
 }
 
 export interface WebServer {
@@ -469,7 +473,7 @@ export async function buildWebServer(
 
   app.get('/api/v1/harness-capabilities', async request => {
     auth.authenticate(request);
-    return harnessCapabilities({codexModels:services.codexModels});
+    return harnessCapabilities({codexModels:services.codexModels,claudeModels:services.claudeModels});
   });
 
   app.get('/api/v1/creation-capabilities', async request => {
@@ -481,10 +485,12 @@ export async function buildWebServer(
   const checkBrainChoice=async(brain:object|undefined)=>{
     if(!brain || typeof brain!=='object')return;
     const value=brain as Record<string,unknown>;
-    const check=validateBrainChoice(await harnessCapabilities({codexModels:services.codexModels,checkReadiness:false}),{
+    const check=validateBrainChoice(await harnessCapabilities({codexModels:services.codexModels,claudeModels:services.claudeModels,checkReadiness:false}),{
       harness:String(value.harness),session:value.session as string|undefined,
       model:value.model as string|null|undefined,effort:value.effort as string|undefined});
     if(!check.ok)throw new FleetError('invalid_request',`Brain: ${check.message}`);
+    const missing=await services.harnessMissing?.(String(value.harness));
+    if(missing)throw new FleetError('prerequisite_unavailable',`Brain: ${missing}`);
   };
   const checkInlineBrain=(creation:CreateRoleSessionRequest|undefined)=>
     checkBrainChoice((creation as {brain?:{inline?:object}}|undefined)?.brain?.inline);
@@ -1503,6 +1509,14 @@ export async function buildWebServer(
         commandId: admittedCommandId, text, source: 'owner_admin_console',
         expectedSessionGeneration: body.expectedSessionGeneration as string | undefined, requireIdle: body.requireIdle === true,
         actorBrowserSession: createHmac('sha256', digestKey).update(session.id).digest('hex').slice(0, 24),
+      }).catch(async error => {
+        // A refused message leaves no trace in the conversation: this record is the only host evidence of it.
+        await audit.record({
+          requestId: request.id, browser: session.id, roleId: request.params.id,
+          action: 'session.submit_prompt', result: 'failed', errorCode: normalizeError(error).code,
+          bytes: Buffer.byteLength(text),
+        });
+        throw error;
       });
       await audit.record({
         requestId: request.id, browser: session.id, roleId: request.params.id,

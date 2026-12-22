@@ -329,6 +329,9 @@ describe('conversation web routes', () => {
     });
     expect(conflict.statusCode).toBe(409);
     expect(conflict.json().error.code).toBe('idempotency_conflict');
+    // A refused message is recorded with its reason, never with its text.
+    expect(server.audit.list().find(event => event.result === 'failed')).toMatchObject({ roleId: 'Alpha', action: 'session.submit_prompt', result: 'failed', errorCode: 'idempotency_conflict' });
+    expect(JSON.stringify(server.audit.list())).not.toContain('DIFFERENT');
     await server.close();
   });
 
