@@ -1,3 +1,4 @@
+import { tempSupervisorLiveness } from '../temp-lifecycle.js';
 import { missionView } from './session-missions.js';
 import { getTask } from '../rooms-tasks/task-state.js';
 import { canonicalAddress, OURS_ADDRESS } from '../ours-address.js';
@@ -136,9 +137,13 @@ export class FleetQueryService {
 
   async status(role: RoleRecord): Promise<RoleStatus> {
     const observedAt = new Date().toISOString();
-    const live = await this.options.supervisor.liveness(role.id)
-      .catch(error => ({ state: 'unknown' as const, detail: (error as Error).message }));
     const dir = this.options.repository.stateDir(role);
+    // App sessions keep their identity but register a temporary worker. The permanent
+    // backend would report it stopped, allowing Remove to hide a live session.
+    const live = await (role.durableSession && dir
+      ? tempSupervisorLiveness(dir).then(state => ({ state, detail: `session supervisor ${state}` }))
+      : this.options.supervisor.liveness(role.id))
+      .catch(error => ({ state: 'unknown' as const, detail: (error as Error).message }));
     const restart = dir ? readRestartLedger(dir) : {
       circuit: 'closed' as const, consecutiveImmediateFailures: 0, nextDelayMs: 0,
       lastReason: '', openedAt: undefined,
