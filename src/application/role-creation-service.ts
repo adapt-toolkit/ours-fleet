@@ -274,6 +274,8 @@ export class RoleCreationService {
         : 'approval=allow maps to an elevated native permission mode');
     if (request.permissions.filesystem === 'unrestricted')
       warnings.push('filesystem=unrestricted grants access outside the workspace');
+    if (request.permissions.filesystem === 'read-only' && effective.harness === 'claude-code')
+      warnings.push('Claude Code has no read-only permission mode: the agent asks before each change, and an approved change is made');
     const existingIdentity = await this.checkIdentity(request.name);
     if (existingIdentity === 'verified')
       warnings.push(`local identity '${request.name}' already exists and will be reused`);
@@ -350,7 +352,8 @@ export class RoleCreationService {
     return action;
   }
 
-  get(actionId: string): CreationAction | undefined { return this.actions.get(actionId); }
+  /** A copy: progress advances the stored receipt in place, and a reader compares or serializes what it was given later. */
+  get(actionId: string): CreationAction | undefined { return structuredClone(this.actions.get(actionId)); }
 
   private async run(action: CreationAction, preview: CreationPreview): Promise<void> {
     try {
