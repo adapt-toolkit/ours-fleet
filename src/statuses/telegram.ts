@@ -46,7 +46,7 @@ export async function sendTelegram(channel: StatusChannel, text: string) {
     });
     if (!response.ok || !(await response.json() as { ok?: boolean }).ok) throw Error();
   } catch {
-    const message = 'A status could not be delivered. Check the Telegram connector and reconnect Assistant or turn off Telegram status delivery.';
+    const message = `A Fleet status could not be delivered at ${new Date().toISOString()}. Check the Telegram connector and reconnect Assistant if needed.`;
     console.warn(message);
     try { if (statusChannel()?.since === channel.since) atomicPrivateWrite(errorPath(), { message }); }
     catch { console.warn('Could not save Telegram delivery error.'); }

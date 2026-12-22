@@ -151,10 +151,13 @@ export function registerTelegramRoutes(app: FastifyInstance, auth: WebAuth, deps
 
   // External agents publish through Messenger on the server. Its status store owns
   // their notification decisions even when this Fleet process is offline.
+  const messengerSettings = (target: ConnectorEndpoint) =>
+    new URL(target.base.replace(/\/tg-connector$/, '/messenger/api/status-telegram'));
+
   async function saveDelivery(channel?: import('../statuses/telegram.js').StatusChannel) {
     const target = endpoint();
     if (target.via === 'gateway') {
-      const url = new URL(target.base.replace(/\/tg-connector$/, '/messenger/api/status-telegram'));
+      const url = messengerSettings(target);
       try {
         const response = await fetch(url, {
           method: 'POST', redirect: 'error', signal: AbortSignal.timeout(15000),
@@ -173,7 +176,26 @@ export function registerTelegramRoutes(app: FastifyInstance, auth: WebAuth, deps
 
   app.get('/api/v1/telegram/statuses', async request => {
     auth.authenticate(request);
-    return { channel: statusChannel() ?? null, error: statusError() };
+    const channel = statusChannel() ?? null;
+    const errors = [statusError()];
+    const target = channel && endpoint();
+    if (target?.via === 'gateway') {
+      try {
+        const response = await fetch(messengerSettings(target), {
+          redirect: 'error', signal: AbortSignal.timeout(3000),
+          headers: { 'X-Ours-Api-Token': target.credential!() },
+        });
+        if (!response.ok) throw Error();
+        const { failedAt } = await response.json() as { failedAt: string | null };
+        if (failedAt !== null) {
+          if (typeof failedAt !== 'string' || new Date(failedAt).toISOString() !== failedAt) throw Error();
+          errors.push(`An external agent’s status could not be delivered at ${failedAt}. Check the Telegram connector and reconnect Assistant if needed.`);
+        }
+      } catch {
+        errors.push('Could not check external status delivery. Check the Messenger service.');
+      }
+    }
+    return { channel, error: errors.filter(Boolean).join(' ') || undefined };
   });
 
   app.put('/api/v1/telegram/statuses', async request => {

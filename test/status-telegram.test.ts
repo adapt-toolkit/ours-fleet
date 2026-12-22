@@ -61,7 +61,7 @@ it('fails without fallback', async () => {
   setStatusChannel(channel);
   vi.stubGlobal('fetch', async () => Response.json({}, {status:409}));
   publishStatus(author, {kind:'alert',title:'Error',body:''});
-  await vi.waitFor(() => expect(statusError()).toMatch(/reconnect/));
+  await vi.waitFor(() => expect(statusError()).toMatch(/delivered at \d{4}-\d{2}-\d{2}T.*Z\. .*reconnect/));
   expect(pendingStatusNotifications()).toEqual([]);
   expect(listFeed({kind:'global'}).total).toBe(0);
 });
