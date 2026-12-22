@@ -485,7 +485,7 @@ export async function buildWebServer(
   const checkBrainChoice=async(brain:object|undefined)=>{
     if(!brain || typeof brain!=='object')return;
     const value=brain as Record<string,unknown>;
-    const check=validateBrainChoice(await harnessCapabilities({codexModels:services.codexModels,claudeModels:services.claudeModels,checkReadiness:false}),{
+    const check=validateBrainChoice(await harnessCapabilities({harnesses:[String(value.harness)],codexModels:services.codexModels,claudeModels:services.claudeModels,checkReadiness:false}),{
       harness:String(value.harness),session:value.session as string|undefined,
       model:value.model as string|null|undefined,effort:value.effort as string|undefined});
     if(!check.ok)throw new FleetError('invalid_request',`Brain: ${check.message}`);

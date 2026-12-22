@@ -335,7 +335,7 @@ function commonFlags(role: ResolvedRole): string[] {
 }
 
 async function commandAvailable(command: string, exec: Exec): Promise<boolean> {
-  const r = await exec('sh', ['-c', `command -v ${command} >/dev/null 2>&1`]);
+  const r = await exec('sh', ['-c', `command -v ${command} >/dev/null 2>&1`], { timeout: 5_000 });
   return r.code === 0;
 }
 
@@ -400,9 +400,9 @@ export function makeCodexAdapter(
 
     async checkPrereqs() {
       const [r, hasOursCodex, plugins] = await Promise.all([
-        exec('codex', ['--version']),
+        exec('codex', ['--version'], { timeout: 5_000 }),
         commandAvailable('ours-codex', exec),
-        exec('codex', ['plugin', 'list', '--json']),
+        exec('codex', ['plugin', 'list', '--json'], { timeout: 5_000 }),
       ]);
       const ok = r.code === 0;
       const hasOursPlugin = plugins.code === 0 && hasInstalledOursPlugin(plugins.stdout);
@@ -428,7 +428,9 @@ export function makeCodexAdapter(
             ok: hasOursPlugin,
             detail: hasOursPlugin
               ? 'installed and enabled — ours tools and monitor tools are available'
-              : 'not installed — run: npm i -g @ours.network/codex && ours-codex-install',
+              : plugins.code !== 0
+                ? 'Could not verify the Ours plugin. Check codex plugin list --json on the host.'
+                : 'not installed — run: npm i -g @ours.network/codex && ours-codex-install',
           },
         ],
       };

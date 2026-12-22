@@ -239,7 +239,7 @@ export function makeClaudeCodeAdapter(
     }),
 
     async checkPrereqs() {
-      const r = await exec('claude', ['--version']);
+      const r = await exec('claude', ['--version'], { timeout: 5_000 });
       const ok = r.code === 0;
       return {
         ok,

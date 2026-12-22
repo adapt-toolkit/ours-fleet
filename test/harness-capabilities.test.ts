@@ -194,3 +194,31 @@ describe('manual harness/model/effort for one member', () => {
     }
   });
 });
+
+describe('web harness discovery deadlines', () => {
+  afterEach(() => { vi.useRealTimers(); vi.restoreAllMocks(); });
+  it('returns healthy choices when a different installed runtime never lists its models', async () => {
+    vi.useFakeTimers();
+    const pending = harnessCapabilities({ harnesses: ['claude-code', 'codex'], checkReadiness: false,
+      claudeModels: async () => ({ state: 'known', models: [] }), codexModels: () => new Promise(() => {}) });
+    await vi.advanceTimersByTimeAsync(15_000);
+    const result = await Promise.race([pending, Promise.resolve(undefined)]);
+    expect(result?.harnesses[0].discovery?.state).toBe('known');
+    expect(result?.harnesses[1].discovery).toMatchObject({ state: 'unknown', reason: expect.stringMatching(/timed out/) });
+    expect(result?.harnesses[1].models.every(model => !model.available)).toBe(true);
+  });
+
+  it('reports a stuck prerequisite separately and keeps the packaged Claude fallback after a failed probe', async () => {
+    vi.useFakeTimers();
+    vi.spyOn(getAdapter('codex'), 'checkPrereqs').mockImplementation(() => new Promise(() => {}));
+    vi.spyOn(getAdapter('claude-code'), 'checkPrereqs').mockResolvedValue({ ok: true, checks: [] });
+    const pending = harnessCapabilities({ harnesses: ['codex', 'claude-code'],
+      claudeModels: async () => { throw Error('provider failed'); } });
+    const result = Promise.allSettled([pending]);
+    await vi.advanceTimersByTimeAsync(15_000);
+    expect((await Promise.race([result, Promise.resolve(undefined)]))?.[0]).toMatchObject({
+      status: 'fulfilled', value: { unavailable: [{ harness: 'codex', reason: expect.stringMatching(/timed out/) }],
+        harnesses: [{ harness: 'claude-code', discovery: { state: 'unknown' }, models: expect.arrayContaining([expect.objectContaining({available:true})]) }] },
+    });
+  });
+});
