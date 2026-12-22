@@ -257,7 +257,7 @@ describe('neutral permission mapping and the unattended floor', () => {
       return (t as { native: Record<string, unknown> }).native.permission_mode;
     };
     expect(mode('ask')).toBe('default');
-    expect(mode('auto')).toBe('acceptEdits');
+    expect(mode('auto')).toBe('auto');
     expect(mode('deny')).toBe('plan');
   });
 

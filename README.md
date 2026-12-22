@@ -506,7 +506,7 @@ Additional operational field inventory (schematic, not one YAML document):
       plugins: { "name@marketplace": false }   # claude-code: plugin overrides
       # mem_palace: false                      # claude-code: disable memory plugin
       # permission_mode: dontAsk               # claude-code: launch permission mode —
-      #   one of default | acceptEdits | plan | dontAsk | bypassPermissions
+      #   one of default | acceptEdits | auto | plan | dontAsk | bypassPermissions
       # Codex ACP compatibility only: native codex-app-server rejects Codex
       # permission overrides here; use the common permissions block above.
       # launcher: auto                          # codex: auto | ours-codex | codex
@@ -926,9 +926,11 @@ meet the floor **warns**: those requests will wait for the Owner's answer.
 `auto` → `on-request`, and `allow` → `never`; users configure only the Fleet
 names. `permissions.filesystem` independently maps `read-only` → `read-only`,
 `workspace` → `workspace-write`, and `unrestricted` → `danger-full-access`.
-Claude maps `ask` to `default`, `auto` to `acceptEdits`, and `allow` to
+Claude maps `ask` to `default` (Manual), `auto` to `auto` (Auto), and `allow` to
 `bypassPermissions`. Codex ACP retains its adapter-specific coupled modes:
-`auto` selects `agent`, while `allow` selects `agent-full-access`.
+`auto` selects `agent` (Codex's Auto review: a model answers its requests), `ask`
+with workspace access selects `workspace-write`, whose requests reach the Owner,
+and `allow` selects `agent-full-access`.
 `dontAsk` suppresses only the *prompt*, not the denial, which is why an
 `allow` role previously ran unable to do its job. Legacy `deny` is accepted
 only for compatibility and retains its conservative Codex `on-request` /

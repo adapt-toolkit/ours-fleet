@@ -636,6 +636,12 @@ export class CodexAppServerSession implements AgentSession {
     return receipt;
   }
 
+  /** Codex may default an account to automatic review; a role that asks names the Owner's own review. */
+  private approvals(): JsonObject {
+    return { approvalPolicy: this.options.approvalPolicy,
+      ...(this.options.approvalPolicy === 'untrusted' ? { approvalsReviewer: 'user' } : {}) };
+  }
+
   private async initialize(): Promise<void> {
     await this.transport.request('initialize', {
       clientInfo: { name: 'ours-fleet', title: 'ours-fleet', version: '1' },
@@ -647,7 +653,7 @@ export class CodexAppServerSession implements AgentSession {
     if (this.options.requireResume && !persisted) throw new Error('TASK_CONTEXT_RESUME_UNAVAILABLE');
     const common: JsonObject = {
       cwd: this.options.cwd,
-      approvalPolicy: this.options.approvalPolicy,
+      ...this.approvals(),
       sandbox: this.options.sandbox,
       model: this.options.model ?? null,
       config: this.options.config ?? {},
@@ -778,7 +784,7 @@ export class CodexAppServerSession implements AgentSession {
         threadId: this.threadId,
         // One unchanged user text item per admitted prompt, in admission order.
         input: members.map(member => ({ type: 'text', text: member.text, text_elements: [] })),
-        approvalPolicy: this.options.approvalPolicy,
+        ...this.approvals(),
         model: this.options.model ?? null,
         effort: this.options.effort ?? null,
         ...(nativeBatchAdditionalContext(members)
