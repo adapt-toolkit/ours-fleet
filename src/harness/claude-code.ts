@@ -57,7 +57,7 @@ const declaresOursConnector = (servers: Record<string, McpServerSpec>): boolean 
       /(^|[/\\])ours-mcp($|\s)|@ours\.network[/\\]mcp/.test(part)));
 
 /** Claude Code's accepted --permission-mode values. */
-const PERMISSION_MODES = ['default', 'acceptEdits', 'plan', 'dontAsk', 'bypassPermissions'];
+const PERMISSION_MODES = ['default', 'acceptEdits', 'auto', 'plan', 'dontAsk', 'bypassPermissions'];
 
 /**
  * Neutral approval → native Claude mode. The ONE definition, shared by launch
@@ -75,7 +75,7 @@ export function nativePermissionMode(
 ): string | undefined {
   switch (approval) {
     case 'allow': return 'bypassPermissions';
-    case 'auto': return 'acceptEdits';
+    case 'auto': return 'auto';
     case 'deny': return 'plan';
     default: return undefined;               // ask uses Claude's native default
   }
@@ -89,7 +89,7 @@ export function nativePermissionMode(
 export function claudeCapabilities(
   mode: string | undefined, filesystem: ResolvedRole['permissions']['filesystem'],
 ): UnattendedCapability[] {
-  // `plan` may not act at all; `default` and `acceptEdits` still stop to ask,
+  // `plan` may not act at all; `default` and `acceptEdits` still stop to ask, `auto` leaves it to Claude's classifier,
   // and with no console attached that request is refused rather than answered.
   if (mode !== 'bypassPermissions' && mode !== 'dontAsk') return ['read-state'];
   // `dontAsk` reaches the tools but is refused the actions behind them.
@@ -411,7 +411,7 @@ export function makeClaudeCodeAdapter(
     effectivePermissionMode(role) {
       const nativeMode = permissionMode(role) ?? 'default';
       const fleetMode = nativeMode === 'bypassPermissions' ? 'allow'
-        : nativeMode === 'acceptEdits' || nativeMode === 'dontAsk' ? 'auto'
+        : nativeMode === 'acceptEdits' || nativeMode === 'auto' || nativeMode === 'dontAsk' ? 'auto'
           : nativeMode === 'default' || nativeMode === 'plan' ? 'ask' : undefined;
       if (!fleetMode) throw new Error(`unsupported Claude permission mode '${nativeMode}'`);
       return { fleetMode, nativeMode };

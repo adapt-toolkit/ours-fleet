@@ -134,7 +134,8 @@ export class RoleCommandService {
     return receipt;
   }
 
-  get(actionId: string): CommandReceipt | undefined { return this.receipts.get(actionId); }
+  /** A copy: progress advances the stored receipt in place. */
+  get(actionId: string): CommandReceipt | undefined { return structuredClone(this.receipts.get(actionId)); }
 
   private async run(receipt: CommandReceipt): Promise<void> {
     receipt.state = 'running';

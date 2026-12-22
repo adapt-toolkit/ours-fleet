@@ -95,11 +95,20 @@ function modeForSandbox(sandbox: string | undefined): string | undefined {
  */
 function acpAgentMode(role: ResolvedRole): string | undefined {
   const explicitSandbox = (role.harness_options as CodexOptions | undefined)?.sandbox;
-  if (explicitSandbox != null) return modeForSandbox(sandboxMode(role));
+  if (explicitSandbox != null) return ownerReviewedMode(role, modeForSandbox(sandboxMode(role)));
   if (role.permissions?.approval === 'allow') return 'agent-full-access';
   if (role.permissions?.approval === 'auto') return 'agent';
-  const sandbox = sandboxMode(role);
-  return modeForSandbox(sandbox);
+  return ownerReviewedMode(role, modeForSandbox(sandboxMode(role)));
+}
+
+/**
+ * The adapter's `agent` preset is Codex's Auto review: a model, not the Owner, answers its approval requests.
+ * A role that asks takes the preset with the same sandbox whose requests reach the Owner. A custom ACP command
+ * may be an adapter without that preset, so its mode is left as it was.
+ */
+function ownerReviewedMode(role: ResolvedRole, mode: string | undefined): string | undefined {
+  if (mode !== 'agent' || role.session_options?.acp?.command != null) return mode;
+  return role.permissions?.approval === 'deny' || approvalPolicy(role) === 'untrusted' ? 'workspace-write' : mode;
 }
 
 function acpModePermissions(mode: string | undefined): {
@@ -399,6 +408,7 @@ export function makeCodexAdapter(
       const hasOursPlugin = plugins.code === 0 && hasInstalledOursPlugin(plugins.stdout);
       return {
         ok: ok && hasOursPlugin,
+        installed: ok,
         checks: [
           {
             name: 'codex',

@@ -22,6 +22,8 @@ import { FleetNotificationProducer } from '../notifications/fleet-producer.js';
 import { producerConfig } from '../notifications/outbox.js';
 import { SubscriptionService } from '../subscriptions/service.js';
 import { createCodexModelDiscovery } from '../application/codex-models.js';
+import { createClaudeModelDiscovery } from '../application/claude-models.js';
+import { harnessCapabilities } from '../application/harness-capabilities.js';
 import { existsSync, mkdirSync, realpathSync,readFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { loadConfig, type FleetConfig } from '../config.js';
@@ -326,6 +328,8 @@ export async function startWebConsole(options: StartWebOptions): Promise<Running
       });
     },
     codexModels: createCodexModelDiscovery(),
+    claudeModels: createClaudeModelDiscovery(),
+    harnessMissing: async harness => (await harnessCapabilities({ harnesses: [harness] })).unavailable?.[0]?.reason,
     subscriptions: new SubscriptionService({
       agents: async () => (await query.list(true)).filter(({role}) => !role.nativeParticipation).map(({ role, status }) => ({
         roleId: role.id, stateDir: repository.stateDir(role), running: status.supervisor.liveness === 'running',

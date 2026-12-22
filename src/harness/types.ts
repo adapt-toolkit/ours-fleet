@@ -4,7 +4,9 @@ import type { CommonPermissions, FleetPermissionMode, ResolvedRole } from '../co
 import type { AgentSessionAdapter } from './agent-session.js';
 
 export interface PrereqCheck { name: string; ok: boolean; detail: string }
-export interface PrereqReport { ok: boolean; checks: PrereqCheck[] }
+export interface PrereqReport {
+  /** Whether the harness executable itself was found; defaults to `ok`. A missing add-on is not a missing harness. */
+  installed?: boolean; ok: boolean; checks: PrereqCheck[] }
 
 export interface RoleDirs { stateDir: string; runCwd: string }
 /** Extra command/argv/env contributed by prepareSession (overlays, trust, limits). */

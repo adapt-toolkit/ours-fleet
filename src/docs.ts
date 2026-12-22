@@ -1065,9 +1065,11 @@ Security meaning: native Codex maps \`ask\` → \`untrusted\`, \`auto\` →
 \`on-request\`, and \`allow\` → \`never\`; its independent filesystem mapping is
 \`read-only\` → \`read-only\`, \`workspace\` → \`workspace-write\`, and
 \`unrestricted\` → \`danger-full-access\`. Users configure only the Fleet names.
-Claude maps \`ask\` to \`default\`, \`auto\` to \`acceptEdits\`, and \`allow\` to
+Claude maps \`ask\` to \`default\`, \`auto\` to \`auto\`, and \`allow\` to
 \`bypassPermissions\`. Codex ACP retains its adapter-specific coupled modes:
-\`auto\` selects \`agent\`, while \`allow\` selects \`agent-full-access\`. These
+\`auto\` selects \`agent\` (Auto review), \`ask\` with workspace access selects
+\`workspace-write\`, whose requests reach the Owner, and \`allow\` selects
+\`agent-full-access\`. These
 modes genuinely permit the actions the role was authorized to take —
 \`dontAsk\` only suppresses the prompt while still refusing the action. Nothing
 other than an explicit \`allow\` becomes non-interactive. Legacy \`deny\` keeps
@@ -1093,7 +1095,7 @@ See also: \`spawn --approval/--filesystem\` set this intent at
 creation, and \`ours-fleet config\` prints each role's neutral settings, their
 native translation, and any warning — the same text \`doctor\` reports.
 
-Claude \`harness_options\`: \`permission_mode\` (default, acceptEdits, plan,
+Claude \`harness_options\`: \`permission_mode\` (default, acceptEdits, auto, plan,
 dontAsk, bypassPermissions), \`plugins\`, \`mem_palace\`,
 \`mem_palace_midsession_autosave\`, \`mcp_servers\` and \`mcp_servers_only\`.
 

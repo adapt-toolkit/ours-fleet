@@ -212,7 +212,8 @@ interface View {
   descriptor: ResourceDescriptor; epoch: number; baselineId: string; controller: AbortController;
   revision: number; sequence: number; dirty: boolean; running: boolean; failed: boolean;
   initial: Promise<BoundProjection>; resolveInitial(value: BoundProjection): void; rejectInitial(error: Error): void;
-  payload?: unknown; covered?: FleetResourceState; qualifiedAt?: number;
+  /** The last published payload, serialized when captured: a projection may return an object its owner later changes. */
+  published?: string; covered?: FleetResourceState; qualifiedAt?: number;
   source: ViewSource; scheduledPosition: number;
   captureSource: ViewSource;
   /** Runtime-sourced views (live activity) never depend on filesystem observation. */
@@ -361,7 +362,7 @@ export class FleetResourceViews {
   }
   /** Certify each view's last projected source; never a position its capture did not read. */
   private cover(connection:Connection,candidates:View[],now:number) {
-    const eligible=candidates.filter(view=>this.current(connection,view)&&!view.failed&&view.payload!==undefined&&view.covered&&view.covered.health==='healthy');
+    const eligible=candidates.filter(view=>this.current(connection,view)&&!view.failed&&view.published!==undefined&&view.covered&&view.covered.health==='healthy');
     if(!eligible.length)return Promise.resolve();
     const views=eligible.map(view=>({protocolVersion:1 as const,producerGeneration:this.producerGeneration,viewId:view.descriptor.viewId,subscriptionEpoch:view.epoch,baselineId:view.baselineId,sequence:view.sequence+1,revision:view.revision,source:view.covered!}));
     return connection.output.send({protocolVersion:1,producerGeneration:this.producerGeneration,views},()=>{for(const view of eligible){view.sequence++;view.qualifiedAt=now;}});
@@ -505,9 +506,10 @@ export class FleetResourceViews {
       }
       if(!source)throw Error('resource projection unstable');
       if(!this.current(connection,view))return;
-      const first=view.payload===undefined,changed=first||JSON.stringify(payload, (key,value)=>key==='observedAt'?undefined:value)!==JSON.stringify(view.payload, (key,value)=>key==='observedAt'?undefined:value);
+      const content=JSON.stringify(payload, (key,value)=>key==='observedAt'?undefined:value)??'';
+      const first=view.published===undefined,changed=first||content!==view.published;
       view.covered=source;
-      if(changed) {view.revision++;await this.emit(connection,view,'snapshot',payload,source);if(!this.current(connection,view))return;view.payload=payload;}
+      if(changed) {view.revision++;await this.emit(connection,view,'snapshot',payload,source);if(!this.current(connection,view))return;view.published=content;}
       // Sustained activity can keep a view dirty at every health tick while its payload is
       // unchanged; the completed capture still qualifies the source it read.
       else if(Date.now()-(view.qualifiedAt??0)>=COVERAGE_INTERVAL_MS)await this.cover(connection,[view],Date.now());

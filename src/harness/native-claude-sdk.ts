@@ -39,6 +39,8 @@ export type ClaudeHostRequest = {
 export type ClaudeHostedRuntime = { pid?: number; ended: Promise<{ failed?: string }>; stop: () => void };
 /** Marks the one Claude process Fleet hosts for a session; the ours-fleet-native plugin admits only that process. */
 export const FLEET_HOSTED_SESSION_ENV = 'OURS_FLEET_HOSTED_SESSION';
+/** One row of Claude's own model list; `resolvedModel` is the exact ID an alias stands for. */
+export type ClaudeOfferedModel = { value: string; resolvedModel?: string; displayName: string; supportedEffortLevels?: string[] };
 export interface NativeClaudeTransport {
   live(): Promise<ClaudeLiveSession[]>;
   archive(offset: number, limit: number, includeProgrammatic?: boolean): Promise<ClaudeArchiveSession[]>;
@@ -79,6 +81,23 @@ export class InstalledNativeClaude implements NativeClaudeTransport {
   private executable() {
     try { return executableOnPath('claude', process.env); }
     catch { throw new FleetError('capability_unavailable', 'An installed Claude Code CLI is required'); }
+  }
+
+  /** Ask the runtime which models it offers. No prompt is sent, and no settings, hooks, tools or MCP servers are loaded. */
+  async offeredModels(executable: string, env: NodeJS.ProcessEnv, budgetMs = 15_000): Promise<ClaudeOfferedModel[]> {
+    const sdk = await this.sdk();
+    const { CLAUDECODE: _nested, CLAUDE_CODE_CHILD_SESSION: _child, CLAUDE_CODE_ENTRYPOINT: _entry, ...clean } = env;
+    const abortController = new AbortController();
+    const closed = new Promise<void>(resolve => abortController.signal.addEventListener('abort', () => resolve(), { once: true }));
+    let expire!: (error: Error) => void;
+    const expired = new Promise<never>((_, reject) => { expire = reject; });
+    const timer = setTimeout(() => expire(new Error('Claude Code did not list its models in time')), budgetMs);
+    try {
+      const query = sdk.query({ prompt: (async function* (): AsyncGenerator<SDKUserMessage> { await closed; })(),
+        options: { cwd: homedir(), env: clean, abortController, pathToClaudeCodeExecutable: executable,
+          settingSources: [], persistSession: false, tools: [], mcpServers: {}, strictMcpConfig: true } });
+      return await Promise.race([query.supportedModels(), expired]);
+    } finally { clearTimeout(timer); abortController.abort(); }
   }
 
   async live(): Promise<ClaudeLiveSession[]> {

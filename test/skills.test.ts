@@ -90,7 +90,7 @@ describe('native permission mapping', () => {
   it.each([
     ['codex', 'codex', 'auto', 'agent'],
     ['codex', 'codex', 'allow', 'agent-full-access'],
-    ['claude-code', 'claude-code', 'auto', 'acceptEdits'],
+    ['claude-code', 'claude-code', 'auto', 'auto'],
     ['claude-code', 'claude-code', 'allow', 'bypassPermissions'],
   ] as const)('%s: %s approval=%s maps to native %s',
     (_variantId, harness, approval, nativeMode) => {

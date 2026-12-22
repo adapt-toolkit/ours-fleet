@@ -26,27 +26,46 @@ export interface HarnessCapability {
   discovery?: { state: 'known' } | { state: 'unknown'; reason: string };
 }
 
-export interface HarnessCapabilitiesReport { harnesses: HarnessCapability[] }
+/** A supported harness whose executable is not on this host: reported with its checks, never offered as a choice. */
+export interface UnavailableHarness { harness: string; reason: string; checks: PrereqCheck[] }
+
+export interface HarnessCapabilitiesReport { harnesses: HarnessCapability[]; unavailable?: UnavailableHarness[] }
+
+export type OfferedClaudeModels = { state: 'known'; models: { id: string; label: string; efforts: string[] }[] }
+  | { state: 'unknown'; reason: string };
 
 export interface HarnessCapabilityDeps {
   harnesses?: string[];
   codexModels?: () => Promise<OfferedModels>;
+  /** The models the installed Claude Code offers the active account. */
+  claudeModels?: () => Promise<OfferedClaudeModels>;
   /** Skip executable checks when only model facts are needed. */
   checkReadiness?: boolean;
 }
 
-/** Each production adapter's maintained models, narrowed by what the active Codex account offers. */
+/**
+ * Harnesses installed on this host with their models: each adapter's maintained list combined with what the
+ * installed runtime offers the active account. Without readiness checks nothing is known about installation.
+ */
 export async function harnessCapabilities(deps: HarnessCapabilityDeps = {}): Promise<HarnessCapabilitiesReport> {
   // Only harnesses whose adapter is registered in this process can report facts.
   const ids = (deps.harnesses ?? productionAdapters()).filter(id => knownAdapters().includes(id));
+  const unavailable = new Map<string, UnavailableHarness>();
   const harnesses = await Promise.all(ids.map(async (id): Promise<HarnessCapability | undefined> => {
     const adapter = getAdapter(id);
     const capabilities = adapter.modelCapabilities?.();
     if (!capabilities) return undefined;
     let ready = true, checks: PrereqCheck[] = [];
     if (deps.checkReadiness !== false) {
-      try { ({ ok: ready, checks } = await adapter.checkPrereqs()); }
-      catch { ready = false; checks = [{ name: 'availability', ok: false, detail: 'Harness checks unavailable' }]; }
+      try {
+        const report = await adapter.checkPrereqs();
+        ({ ok: ready, checks } = report);
+        if (!(report.installed ?? report.ok)) {
+          unavailable.set(id, { harness: id, checks,
+            reason: checks.find(check => !check.ok)?.detail ?? `${id} is not installed on this host` });
+          return undefined;
+        }
+      } catch { ready = false; checks = [{ name: 'availability', ok: false, detail: 'Harness checks unavailable' }]; }
     }
     let models: CapabilityModel[] = capabilities.models.map(model => ({
       id: model.id, label: model.label, efforts: [...model.efforts], available: true, source: 'adapter' as const,
@@ -66,10 +85,22 @@ export async function harnessCapabilities(deps: HarnessCapabilityDeps = {}): Pro
           reason: `Codex could not report the models offered to the active account: ${offered.reason}` }));
       }
     }
+    if (id === 'claude-code' && deps.claudeModels) {
+      const offered = await deps.claudeModels();
+      discovery = offered.state === 'known' ? { state: 'known' } : { state: 'unknown', reason: offered.reason };
+      // Claude's list names current choices, not everything the account may run: a maintained model it omits stays
+      // selectable and Claude checks it at launch, as before.
+      if (offered.state === 'known') models = [
+        ...offered.models.map(model => models.find(known => known.id === model.id)
+          ?? { ...model, efforts: [...model.efforts], available: true, source: 'runtime-discovery' as const }),
+        ...models.filter(known => !offered.models.some(model => model.id === known.id)),
+      ];
+    }
     return { harness: id, ready, checks, sessions: [...capabilities.sessions], modelRequired: capabilities.modelRequired,
       customModels: capabilities.customModels, models, ...(discovery ? { discovery } : {}) };
   }));
-  return { harnesses: harnesses.filter((item): item is HarnessCapability => item !== undefined) };
+  return { harnesses: harnesses.filter((item): item is HarnessCapability => item !== undefined),
+    ...(unavailable.size ? { unavailable: ids.flatMap(id => unavailable.get(id) ?? []) } : {}) };
 }
 
 export interface BrainChoice { harness: string; session?: string; model?: string | null; effort?: string | null }
