@@ -354,8 +354,8 @@ export async function startWebConsole(options: StartWebOptions): Promise<Running
     nativeLifecycle, sessionRemoval,
     // A target is resolved to the identity it really has on this host now; nothing is taken from the request.
     telegram: { resolveTarget: telegramTargetResolver(native) },
-    async session(roleId) {
-      const role = await repository.get(roleId);
+    async session(roleId, resolved) {
+      const role = resolved ? resolved.role : await repository.get(roleId);
       if (!role) { await native.initialize(); const participant = await native.session(roleId); if (participant) return participant; }
       if (!role) throw new FleetError('role_not_found', `no such role '${roleId}'`);
       if (role.configuredBackend === 'acp'

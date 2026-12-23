@@ -17,12 +17,12 @@ export class WorkspaceRefreshReuseError extends WorkspaceDeviceAuthError {
 }
 /**
  * Credential lifetimes of an App browser link. Rotation is not expiry: every refresh replaces the
- * refresh credential, each one lapses when unused for REFRESH_IDLE_TTL, and no rotation moves a
- * link past the FAMILY_TTL fixed when it was created.
+ * refresh credential and moves the link deadline to seven days from use. A repeated
+ * request for the same successor extends neither deadline.
  */
 export const ACCESS_TTL = 5 * 60_000;
 export const REFRESH_IDLE_TTL = 7 * 86_400_000;
-export const FAMILY_TTL = 30 * 86_400_000;
+
 /** How long after this store first runs rotating credentials the earlier fixed bearer is still accepted. */
 export const LEGACY_BEARER_WINDOW = 30 * 86_400_000;
 const ACCESS_PREFIX = 'owa.', REFRESH_PREFIX = 'owr.';
@@ -103,7 +103,7 @@ export class WorkspaceDeviceStore {
         this.db.prepare('INSERT INTO devices(id,hash,label,createdAt,lastUsedAt,expiresAt,revokedAt,issuer) VALUES(?,?,?,?,?,?,NULL,?)').run(id,hash(token),device.label,now,now,device.expiresAt,issuer);
         return {token,device,workspaceId};
       }
-      const familyExpiresAt=now+FAMILY_TTL,refreshToken=REFRESH_PREFIX+opaque(),refreshExpiresAt=Math.min(now+REFRESH_IDLE_TTL,familyExpiresAt);
+      const refreshToken=REFRESH_PREFIX+opaque(),refreshExpiresAt=now+REFRESH_IDLE_TTL,familyExpiresAt=refreshExpiresAt;
       const device={id,label:label.trim(),createdAt:now,lastUsedAt:now,expiresAt:refreshExpiresAt,revokedAt:null};
       this.db.prepare('INSERT INTO devices(id,hash,label,createdAt,lastUsedAt,expiresAt,revokedAt,familyExpiresAt,issuer) VALUES(?,?,?,?,?,?,NULL,?,?)').run(id,'',device.label,now,now,refreshExpiresAt,familyExpiresAt,issuer);
       this.db.prepare('INSERT INTO refresh_tokens VALUES(?,?,?,?,NULL,NULL,NULL)').run(hash(refreshToken),id,now,refreshExpiresAt);
@@ -167,12 +167,13 @@ export class WorkspaceDeviceStore {
     const next=REFRESH_PREFIX+createHmac('sha256',this.rotationKey).update(`ours.fleet.workspace-refresh.v1\0${device.id}\0${refreshToken}`).digest('base64url');
     if(row.consumedAt===null) {
       if(Number(row.expiresAt)<=now) throw new WorkspaceDeviceAuthError();
-      const expiresAt=Math.min(now+REFRESH_IDLE_TTL,device.familyExpiresAt);
+      const expiresAt=now+REFRESH_IDLE_TTL;
       this.db.prepare('UPDATE refresh_tokens SET consumedAt=?,confirmedAt=coalesce(confirmedAt,?) WHERE hash=?').run(now,now,key);
       this.db.prepare('INSERT INTO refresh_tokens VALUES(?,?,?,?,NULL,?,?)').run(hash(next),device.id,now,expiresAt,strict ? now : null,key);
-      // The link itself lapses with its newest refresh credential.
-      this.db.prepare('UPDATE devices SET expiresAt=?,lastUsedAt=? WHERE id=?').run(expiresAt,now,device.id);
-      return this.grant(this.device(device,{expiresAt,lastUsedAt:now}),device.familyExpiresAt,next,expiresAt,now);
+      // A valid rotation also moves live links created under the old fixed cap.
+      // Keep familyExpiresAt numeric for older clients. Null denotes a legacy bearer.
+      this.db.prepare('UPDATE devices SET expiresAt=?,familyExpiresAt=?,lastUsedAt=? WHERE id=?').run(expiresAt,expiresAt,now,device.id);
+      return this.grant(this.device(device,{expiresAt,lastUsedAt:now}),expiresAt,next,expiresAt,now);
     }
     const successor=this.db.prepare('SELECT * FROM refresh_tokens WHERE parent=?').get(key);
     if(strict || !successor || successor.confirmedAt!==null || successor.consumedAt!==null) return this.revokeRows(device.id,now,true);
@@ -181,13 +182,13 @@ export class WorkspaceDeviceStore {
   }
   /**
    * One-time move of a fixed bearer to rotating credentials. The device keeps its identity, the
-   * bearer stops working in the same transaction, and the link ends no later than it would have.
+   * bearer stops working in the same transaction, and the first credential respects the remaining bearer lifetime.
    */
   exchange(token: string): WorkspaceCredentials {
     const now=this.now();
     return this.transaction(() => {
       const legacy=this.legacy(token,now);
-      const familyExpiresAt=Math.min(legacy.expiresAt,now+FAMILY_TTL),refreshToken=REFRESH_PREFIX+opaque(),refreshExpiresAt=Math.min(now+REFRESH_IDLE_TTL,familyExpiresAt);
+      const refreshToken=REFRESH_PREFIX+opaque(),refreshExpiresAt=Math.min(legacy.expiresAt,now+REFRESH_IDLE_TTL),familyExpiresAt=refreshExpiresAt;
       this.db.prepare('UPDATE devices SET hash=?,familyExpiresAt=?,expiresAt=?,lastUsedAt=? WHERE id=?').run('',familyExpiresAt,refreshExpiresAt,now,legacy.id);
       this.db.prepare('INSERT INTO refresh_tokens VALUES(?,?,?,?,NULL,NULL,NULL)').run(hash(refreshToken),legacy.id,now,refreshExpiresAt);
       return this.grant({...legacy,expiresAt:refreshExpiresAt,lastUsedAt:now},familyExpiresAt,refreshToken,refreshExpiresAt,now);

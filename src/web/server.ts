@@ -1,3 +1,6 @@
+import { gzip } from 'node:zlib';
+import { promisify } from 'node:util';
+import type { RoleRecord } from '../application/types.js';
 import { createWelcomeFeed } from '../statuses/welcome-feed.js';
 import { registerTelegramRoutes, type TelegramRoutes } from './telegram-routes.js';
 import { setupTourLanguage, applyTourTransition, beginOnboardingSetup, onboardingTour, readOnboardingTour, reservedTourTransition, reserveTourTransition, startOnboardingTour, updateOnboardingTour } from '../application/onboarding-tour.js';
@@ -74,6 +77,8 @@ import { feedScope, listFeed } from '../statuses/status-feed.js';
 
 const ONBOARDING_WORK = ['coordination', 'development', 'review'] as const;
 
+const gzipPage = promisify(gzip);
+
 export interface WebServices {
   resourceScope?: FleetResourceScope;
   invalidateResourceCaches?(): void;
@@ -81,7 +86,7 @@ export interface WebServices {
   layoutBindings?: Pick<LayoutBindingGrants, 'control'>;
   query: FleetQueryService;
   repository: RoleRepository;
-  session(roleId: string): Promise<RoleSessionControl>;
+  session(roleId: string, resolved?: { role?: RoleRecord }): Promise<RoleSessionControl>;
   logs: StructuredLogService;
   commands: RoleCommandService;
   creation: RoleCreationService;
@@ -1396,7 +1401,10 @@ export async function buildWebServer(
   app.get<{ Params: { id: string }; Querystring: { after?: string; before?: string; latest?: string; limit?: string } }>(
     '/api/v1/roles/:id/conversation', async (request, reply) => {
       auth.authenticate(request);
-      const control = await services.session(request.params.id);
+      // Resolve the target once for both the control and attachment presentation.
+      // No backend probe is needed: the page comes from the control itself.
+      const role = await services.repository.get(request.params.id, { probeBackend: false });
+      const control = await services.session(request.params.id, { role });
       if (!control.conversationPage)
         throw new FleetError('capability_unavailable', 'this role has no conversation ledger');
       const limit = request.query.limit ? Number(request.query.limit) : undefined;
@@ -1406,9 +1414,21 @@ export async function buildWebServer(
         throw new FleetError('invalid_request', 'after cannot be combined with latest or before');
       if (backward && !control.conversationTail)
         throw new FleetError('capability_unavailable', 'this role cannot page its conversation backwards');
-      const role = await services.repository.get(request.params.id);
       const stateDir = role ? services.repository.stateDir(role) : undefined;
       const present = (event: Parameters<typeof presentAttachmentEvent>[2]) => presentAttachmentEvent(stateDir, request.params.id, event);
+      const deliver = async (result: unknown) => {
+        const vary = reply.getHeader('Vary');
+        reply.header('Vary', vary ? `${vary}, Accept-Encoding` : 'Accept-Encoding');
+        const accepts = request.headers['accept-encoding']?.split(',').some(value =>
+          /^gzip(?:\s*;\s*q=(?:1(?:\.0{0,3})?|0\.(?=\d*[1-9])\d{1,3}))?$/i.test(value.trim()));
+        if (!accepts) return result;
+        const json = JSON.stringify(result);
+        reply.type('application/json; charset=utf-8');
+        if (json.length < 4096) return json;
+        const bytes = await gzipPage(json, { level: 1 });
+        reply.header('Content-Encoding', 'gzip');
+        return bytes;
+      };
       if (backward) {
         const owner = new AbortController();
         const cancel = () => owner.abort();
@@ -1418,14 +1438,14 @@ export async function buildWebServer(
         try {
           const page = await control.conversationTail!({ before: request.query.before, limit, signal: owner.signal });
           owner.signal.throwIfAborted();
-          return { ...page, events: page.events.map(present), context: page.context.map(present) };
+          return deliver({ ...page, events: page.events.map(present), context: page.context.map(present) });
         } finally {
           request.raw.off('aborted', cancel);
           reply.raw.off('close', cancel);
         }
       }
       const page = await control.conversationPage({ after: request.query.after, limit });
-      return { ...page, events: page.events.map(present) };
+      return deliver({ ...page, events: page.events.map(present) });
     });
 
   app.get<{ Params: { id: string; artifactId: string } }>('/api/v1/roles/:id/artifacts/:artifactId', async (request, reply) => {

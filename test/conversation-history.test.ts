@@ -374,3 +374,25 @@ describe('healthy older seek safety',()=>{
   });
  });
 });
+
+it('both tail snapshot checks bypass replay while the ledger supplies the complete page', async () => {
+  const { RoleSessionControlAdapter } = await import('../src/application/session-control.js');
+  const dir = mkdtempSync(join(tmpdir(), 'fleet-tail-probes-'));
+  try {
+    mkdirSync(join(dir, '.conversation'));
+    const events = [1, 2, 3].map(seq => ({ schemaVersion: 1, seq, kind: 'message.chunk',
+      sessionGeneration: 'g', source: 'agent', payload: {} }));
+    writeFileSync(join(dir, '.conversation/events-000001.jsonl'), events.map(e => JSON.stringify(e)).join('\n') + '\n');
+    const probes: number[] = [];
+    const control = new RoleSessionControlAdapter(dir, async (_dir, request) => {
+      if (request.command === 'snapshot') return { version: 1, id: 'x', ok: true, result: { backend: 'acp' } };
+      probes.push(Number(request.after ?? 0));
+      return { version: 1, id: 'x', ok: true, result: { events: [], hasMore: false,
+        snapshot: { sessionGeneration: 'g', readiness: 'idle', pendingPermissionIds: [], queueDepth: 0 } } };
+    });
+    const tail = await control.conversationTail({ limit: 2 });
+    expect(tail.events.map(e => e.seq)).toEqual([2, 3]);
+    expect(tail.hasOlder).toBe(true);
+    expect(probes).toEqual([Number.MAX_SAFE_INTEGER, Number.MAX_SAFE_INTEGER]);
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});

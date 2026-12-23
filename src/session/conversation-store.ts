@@ -131,22 +131,43 @@ export class ConversationEventStore {
    * the caller must fail its command rather than acknowledge a lost prompt.
    */
   append(draft: EventDraft): ConversationEventV1 {
-    const event: ConversationEventV1 = {
-      schemaVersion: 1,
-      roleId: this.roleId,
-      eventId: `e${this.nextSeq}`,
-      seq: this.nextSeq,
-      at: new Date().toISOString(),
-      ...draft,
-    };
-    let line: string;
+    return this.appendGroup([draft], 0);
+  }
+
+  /** Import one native transcript, syncing each segment before reporting any of its rows. */
+  appendTranscript(drafts: (EventDraft & { at?: string })[], committed: (event: ConversationEventV1, index: number) => void): void {
+    let index = 0;
+    while (index < drafts.length) {
+      this.appendGroup(drafts, index, event => committed(event, index++));
+    }
+  }
+
+  private appendGroup(drafts: (EventDraft & { at?: string })[], from: number,
+    committed?: (event: ConversationEventV1) => void): ConversationEventV1 {
+    const generation = drafts[from]!.sessionGeneration;
+    const events: ConversationEventV1[] = [];
+    let length = 0;
     try {
-      line = JSON.stringify(event) + '\n';
-      const fd = this.segmentFd(Buffer.byteLength(line));
-      // From this point writes may have reached disk even if write/fsync throws.
-      // Never let a later generation reuse that identity; gaps are safer than collisions.
-      this.nextSeq++;
-      const bytes = Buffer.from(line);
+      const lines: string[] = [];
+      let capacity = this.rotateBeforeAppend ? this.segmentBytes : this.segmentBytes - this.activeBytes;
+      for (let i = from; i < drafts.length; i++) {
+        const draft = drafts[i]!;
+        if (draft.sessionGeneration !== generation) break;
+        const seq = this.nextSeq + events.length;
+        const event = { schemaVersion: 1 as const, roleId: this.roleId, eventId: `e${seq}`, seq,
+          at: new Date().toISOString(), ...draft };
+        const line = JSON.stringify(event) + '\n';
+        const size = Buffer.byteLength(line);
+        if (!events.length && size > capacity) capacity = this.segmentBytes;
+        if (events.length && length + size > capacity) break;
+        events.push(event);
+        lines.push(line);
+        length += size;
+      }
+      const fd = this.segmentFd(length);
+      // A partial write may already have reached disk. Never reuse its sequences.
+      this.nextSeq += events.length;
+      const bytes = Buffer.from(lines.join(''));
       let offset = 0;
       while (offset < bytes.length) {
         const written = writeSync(fd, bytes, offset, bytes.length - offset);
@@ -155,16 +176,26 @@ export class ConversationEventStore {
       }
       fsyncSync(fd);
     } catch (error) {
-      const firstFailure = !this.failedGenerations.has(draft.sessionGeneration);
-      this.failedGenerations.add(draft.sessionGeneration);
+      const firstFailure = !this.failedGenerations.has(generation);
+      this.failedGenerations.add(generation);
       this.rotateBeforeAppend = true;
       this.writeManifest();
       this.markDegraded(`event append failed: ${(error as Error).message}`);
       if (firstFailure) for (const listener of this.failureListeners) {
-        try { listener(draft.sessionGeneration); } catch { /* observers cannot interrupt owner failure handling */ }
+        try { listener(generation); } catch { /* observers cannot interrupt owner failure handling */ }
       }
       throw error;
     }
+    this.activeBytes += length;
+    for (const event of events) {
+      this.trackDurable(event);
+      committed?.(event);
+    }
+    for (const event of events) for (const listener of this.listeners) listener(event);
+    return events[0]!;
+  }
+
+  private trackDurable(event: ConversationEventV1): void {
     if (!this.generationFloors.has(event.sessionGeneration)) this.generationFloors.set(event.sessionGeneration, event.seq - 1);
     const segment = this.segments.at(-1)!;
     const range = this.segmentRanges.get(segment) ?? { damaged: false };
@@ -172,12 +203,9 @@ export class ConversationEventStore {
     this.segmentRanges.set(segment, range);
     this.firstAvailableSeq ??= event.seq;
     this.lastDurableSeq = event.seq;
-    this.activeBytes += Buffer.byteLength(line);
     this.tail.push(event);
     if (this.tail.length > TAIL_EVENTS) this.tail.shift();
     this.trackPromptState(event);
-    for (const listener of this.listeners) listener(event);
-    return event;
   }
 
   /**

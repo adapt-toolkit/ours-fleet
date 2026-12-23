@@ -6,7 +6,7 @@ import { tmpdir } from 'node:os';
 import { afterEach, describe, it, expect, vi } from 'vitest';
 import {
   WorkspaceDeviceStore, WorkspaceRefreshReuseError, WorkspaceDeviceAuthError,
-  ACCESS_TTL, REFRESH_IDLE_TTL, FAMILY_TTL, LEGACY_BEARER_WINDOW,
+  ACCESS_TTL, REFRESH_IDLE_TTL, LEGACY_BEARER_WINDOW,
 } from '../../src/web/workspace-devices.js';
 import { WebAuth } from '../../src/web/auth.js';
 import type { FastifyRequest } from 'fastify';
@@ -27,14 +27,14 @@ const disk=(dir: string)=>Buffer.concat(['workspace-devices.db','workspace-devic
 
 describe('workspace link lifetimes',()=>{
   it('uses the documented lifetimes',()=>{
-    expect([ACCESS_TTL,REFRESH_IDLE_TTL,FAMILY_TTL]).toEqual([5*60_000,7*86_400_000,30*86_400_000]);
+    expect([ACCESS_TTL,REFRESH_IDLE_TTL]).toEqual([5*60_000,7*86_400_000]);
   });
   it('issues credentials that are stored only as hashes',()=>{
     const {dir,store,link,clock}=open();
     const issued=link();
     expect(issued.accessExpiresAt).toBe(clock.now+ACCESS_TTL);
     expect(issued.refreshExpiresAt).toBe(clock.now+REFRESH_IDLE_TTL);
-    expect(issued.familyExpiresAt).toBe(clock.now+FAMILY_TTL);
+    expect(issued.familyExpiresAt).toBe(clock.now+REFRESH_IDLE_TTL);
     const next=store.refresh(issued.refreshToken);
     const bytes=disk(dir);
     for(const secret of [issued.accessToken,issued.refreshToken,next.accessToken,next.refreshToken])expect(bytes).not.toContain(secret.slice(4));
@@ -63,27 +63,26 @@ describe('workspace link lifetimes',()=>{
     expect(store.valid(kept.device.id)).toBe(true);
     store.close();
   });
-  it('never moves a link past the family deadline fixed when it was linked',()=>{
-    const {store,link,clock}=open();
-    let current=link();const familyExpiresAt=current.familyExpiresAt;
-    while(clock.now+6*86_400_000<familyExpiresAt) {
-      clock.now+=6*86_400_000;
-      current=store.refresh(current.refreshToken);
-      store.authenticate(current.accessToken);
-      expect(current.familyExpiresAt).toBe(familyExpiresAt);
-      expect(current.refreshExpiresAt).toBe(Math.min(clock.now+REFRESH_IDLE_TTL,familyExpiresAt));
-    }
-    expect(current.refreshExpiresAt).toBe(familyExpiresAt);
-    clock.now=familyExpiresAt-1;
-    const last=store.refresh(current.refreshToken);
-    expect(last.accessExpiresAt).toBe(familyExpiresAt);
-    expect(last.refreshExpiresAt).toBe(familyExpiresAt);
-    expect(store.authenticate(last.accessToken).authorizedUntil).toBe(familyExpiresAt);
-    clock.now=familyExpiresAt;
-    expect(()=>store.authenticate(last.accessToken)).toThrow(WorkspaceDeviceAuthError);
-    expect(()=>store.refresh(last.refreshToken)).toThrow(WorkspaceDeviceAuthError);
-    expect(store.valid(current.device.id)).toBe(false);
+  it('renews a previously capped link beyond thirty days, then lapses exactly at seven idle days',()=>{
+    const {dir,store,link,clock,reopen}=open();
+    let current=link();
     store.close();
+    const raw=new DatabaseSync(join(dir,'workspace-devices.db'));
+    raw.prepare('UPDATE devices SET familyExpiresAt=? WHERE id=?').run(clock.now+30*86_400_000,current.device.id);
+    raw.close();
+    const next=reopen();
+    try {
+      for(let day=6;day<=42;day+=6) {
+        clock.now+=6*86_400_000;
+        current=next.refresh(current.refreshToken);
+        expect(current.refreshExpiresAt).toBe(clock.now+REFRESH_IDLE_TTL);
+        expect(current.familyExpiresAt).toBe(current.refreshExpiresAt);
+        expect(next.authenticate(current.accessToken).authorizedUntil).toBe(clock.now+ACCESS_TTL);
+      }
+      clock.now=current.refreshExpiresAt;
+      expect(()=>next.refresh(current.refreshToken)).toThrow(WorkspaceDeviceAuthError);
+      expect(next.valid(current.device.id)).toBe(false);
+    } finally { next.close(); }
   });
 });
 
@@ -228,14 +227,14 @@ describe('workspace refresh rotation',()=>{
 });
 
 describe('fixed bearer transition',()=>{
-  it('exchanges a fixed bearer once, keeping the device and never lengthening its life',()=>{
+  it('exchanges a fixed bearer once, keeping the device and retiring the old token',()=>{
     const {store,clock}=open();
     const legacy=()=>{const code=store.mint();return store.enroll(code.enrollment,code.workspaceId,'old browser');};
     const old=legacy(),short=legacy();
     expect(store.authenticate(old.token)).toMatchObject({id:old.device.id,rotating:false});
     const issued=store.exchange(old.token);
     expect(issued.device.id).toBe(old.device.id);
-    expect(issued.familyExpiresAt).toBe(clock.now+FAMILY_TTL);
+    expect(issued.familyExpiresAt).toBe(clock.now+REFRESH_IDLE_TTL);
     expect(()=>store.authenticate(old.token)).toThrow(WorkspaceDeviceAuthError);
     expect(()=>store.exchange(old.token)).toThrow(WorkspaceDeviceAuthError);
     expect(store.authenticate(issued.accessToken).id).toBe(old.device.id);
@@ -247,13 +246,13 @@ describe('fixed bearer transition',()=>{
     const {dir,store,clock,reopen}=open();
     const code=store.mint(),old=store.enroll(code.enrollment,code.workspaceId,'old browser');
     store.close();
-    // A bearer issued long before this version: ten days of its ninety are left.
+    // A bearer issued long before this version: two days of its ninety are left.
     const raw=new DatabaseSync(join(dir,'workspace-devices.db'));
-    raw.prepare('UPDATE devices SET expiresAt=? WHERE id=?').run(clock.now+10*86_400_000,old.device.id);raw.close();
+    raw.prepare('UPDATE devices SET expiresAt=? WHERE id=?').run(clock.now+2*86_400_000,old.device.id);raw.close();
     const reopened=reopen(),issued=reopened.exchange(old.token);
-    expect(issued.familyExpiresAt).toBe(clock.now+10*86_400_000);
-    expect(issued.refreshExpiresAt).toBe(clock.now+REFRESH_IDLE_TTL);
-    clock.now=issued.familyExpiresAt-1;
+    expect(issued.familyExpiresAt).toBe(clock.now+2*86_400_000);
+    expect(issued.refreshExpiresAt).toBe(issued.familyExpiresAt);
+    clock.now=issued.familyExpiresAt;
     expect(()=>reopened.refresh(issued.refreshToken)).toThrow(WorkspaceDeviceAuthError);
     reopened.close();
   });

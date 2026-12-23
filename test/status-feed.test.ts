@@ -1,12 +1,12 @@
 import { createWelcomeFeed } from '../src/statuses/welcome-feed.js';
-import { mkdirSync, mkdtempSync, rmSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 
 import { feedScope, listFeed } from '../src/statuses/status-feed.js';
-import { closeStatus, findStatus, markStatusSeen, publishStatus, recordAnswer, recordPermissionRequest, StatusError } from '../src/statuses/status-store.js';
+import { closeStatus, findStatus, markStatusSeen, publishStatus, recordAnswer, recordPermissionRequest, statusesDir, StatusError } from '../src/statuses/status-store.js';
 import { buildWebServer } from '../src/web/server.js';
 import { WebAuth } from '../src/web/auth.js';
 import { TrustedDeviceStore } from '../src/web/device-store.js';
@@ -128,6 +128,17 @@ describe('HTTP routes', () => {
       expect(read).not.toHaveProperty('seen_revision');
       expect((await get('/api/v1/statuses/st_unknown000')).statusCode).toBe(404);
 
+      const batch = '/api/v1/statuses/seen';
+      const other = publishStatus({ identityCid: MISSION, role: 'dev-1' }, update('Also seen')).status;
+      const items = [{ status_id: s1.status_id, revision: 2 }, { status_id: m1.status_id, revision: 1 },
+        { status_id: other.status_id, revision: 1 }];
+      expect((await post(batch, { items }, { ...headers, 'x-csrf-token': 'wrong' })).statusCode).toBe(403);
+      expect((await post(batch, { items: [...items, { status_id: 'invalid' }] })).statusCode).toBe(400);
+      expect((await post(batch, { items })).json()).toEqual({ changed: 1 });
+      expect((await post(batch, { items })).json()).toEqual({ changed: 0 });
+      expect(findStatus(other.status_id)?.seen_revision).toBe(1);
+      expect(findStatus(m1.status_id)?.seen_revision).toBeUndefined();
+      expect(findStatus(s1.status_id)?.seen_revision).toBeUndefined();
       expect((await post(`/api/v1/statuses/${s1.status_id}/seen`, { revision: 1 }, { ...headers, 'x-csrf-token': 'wrong' })).statusCode).toBe(403);
       expect((await post(`/api/v1/statuses/${s1.status_id}/seen`, { revision: 1 })).json()).toMatchObject({ changed: true, status: { seen: true } });
       expect((await post(`/api/v1/statuses/${m1.status_id}/seen`, { revision: 1 })).json()).toMatchObject({ changed: false, status: { seen: false, awaits_owner: true } });
@@ -175,4 +186,15 @@ describe('HTTP routes', () => {
       expect(decide.statusCode).not.toBe(414);
     } finally { await server.app.close(); }
   });
+});
+
+it('an agent feed does not read other authors’ files and tracks reads at the correct revision', () => {
+  const { s1, m1 } = fixture();
+  writeFileSync(join(statusesDir(), MISSION, m1.status_id + '.json'), 'invalid unrelated status');
+  const scope = feedScope({ scope: 'agent', agent: STANDALONE });
+  const page = listFeed(scope, { eligible: true, limit: 1 });
+  expect(page.total).toBe(1);
+  markStatusSeen(s1.status_id, 1);
+  expect(listFeed(scope, { eligible: true, limit: 1 }).total).toBe(0);
+  expect(() => listFeed({ kind: 'agent', identityCid: MISSION })).toThrow();
 });

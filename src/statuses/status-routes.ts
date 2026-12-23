@@ -10,7 +10,7 @@ import type { WebServices } from '../web/server.js';
 import { sessionIdentityCid } from './status-ledger.js';
 export { sessionIdentityCid };
 import { StatusAnswerService, type AnswerDeliveryPort } from './status-answers.js';
-import { AlreadyAnsweredError, ANSWER_PROMPT_MAX_BYTES, findStatus, markStatusSeen, statusAwaitsOwner, statusSeen, StatusError, type StatusRecord } from './status-store.js';
+import { AlreadyAnsweredError, ANSWER_PROMPT_MAX_BYTES, findStatus, markStatusSeen, markStatusesSeen, statusAwaitsOwner, statusSeen, StatusError, type StatusRecord } from './status-store.js';
 import { exactProjectedItem, feedScope, listFeed, markFeedItemSeen } from './status-feed.js';
 import { findDeliveredFile } from '../file-delivery/store.js';
 
@@ -157,6 +157,13 @@ export function registerStatusAnswerRoutes(app: FastifyInstance, services: WebSe
     reply.header('Content-Security-Policy', "default-src 'none'; sandbox");
     reply.header('Content-Disposition', `attachment; filename*=UTF-8''${encodeURIComponent(found.record.name).replace(/'/g, '%27')}`);
     return reply.type('application/octet-stream').send(found.bytes);
+  });
+
+  app.post('/api/v1/statuses/seen', async request => {
+    auth.authenticate(request, true);
+    const body = request.body as { items: { status_id: string; revision: number }[] };
+    if (!body || Object.keys(body).some(key => key !== 'items')) throw new FleetError('invalid_request', 'expected { items }');
+    try { return markStatusesSeen(body.items); } catch (error) { throw statusFleetError(error); }
   });
 
   /** The Owner displayed this revision as the current feed card or its session card came on screen. */

@@ -128,11 +128,11 @@ export class RoleRepository {
   }
 
   // One role's record is built from its own state and probe; the other roles are never probed.
-  async get(id: string): Promise<RoleRecord | undefined> {
+  async get(id: string, options: { probeBackend?: boolean } = {}): Promise<RoleRecord | undefined> {
     if (!ROLE_NAME_RE.test(id)) return undefined;
     const scan = this.scan(false);
     if (!scan.configuredByName.has(id) && !scan.permanent.has(id) && !scan.temporary.has(id)) return undefined;
-    return this.record(scan, id, false);
+    return this.record(scan, id, false, options.probeBackend);
   }
 
   private scan(strict: boolean) {
@@ -153,7 +153,7 @@ export class RoleRepository {
     };
   }
 
-  private async record(scan: ReturnType<RoleRepository['scan']>, name: string, strict: boolean): Promise<RoleRecord> {
+  private async record(scan: ReturnType<RoleRepository['scan']>, name: string, strict: boolean, probeBackend = true): Promise<RoleRecord> {
     const { temporaryRoot, configProblem } = scan;
     const config = scan.configuredByName.get(name);
     const inPermanent = scan.permanent.has(name);
@@ -170,7 +170,7 @@ export class RoleRepository {
     if (inPermanent && inTemporary)
       problems.push({ code: 'duplicate_state', severity: 'error', detail: 'both permanent and temporary state exist' });
     const intended = config?.session ?? tempRole?.session;
-    const detected = await this.detect(name, intended);
+    const detected = probeBackend ? await this.detect(name, intended) : 'none';
     if (intended && detected !== 'none' && detected !== intended && detected !== 'ambiguous')
       problems.push({
         code: 'backend_mismatch', severity: 'warning',

@@ -457,10 +457,9 @@ export class NativeConversation implements RoleSessionControl {
   // Apps order the conversation by event time. Native clocks are coarser than the ledger's (Codex reports a
   // turn's start in whole seconds), so a reply could carry a time before the prompt admitted for it. A native
   // message keeps the time it was first recorded with, and a new one is never placed before the ledger's end.
-  private nativeAt(messageId:string,at?:string):string{
-    const known=this.times.get(messageId);if(known)return known;
+  private nativeAt(lastAt:string,at?:string):string{
     const parsed=at&&!Number.isNaN(Date.parse(at))?new Date(at).toISOString():new Date().toISOString();
-    return parsed>this.lastAt?parsed:new Date(Date.parse(this.lastAt)+1).toISOString();
+    return parsed>lastAt?parsed:new Date(Date.parse(lastAt)+1).toISOString();
   }
   private append(draft:Parameters<ConversationEventStore['append']>[0]){
     const event=this.store.append(draft);if(event.at>this.lastAt)this.lastAt=event.at;
@@ -595,6 +594,10 @@ export class NativeConversation implements RoleSessionControl {
         // the reply it causes, so the reply's ledger time follows it.
         if(observed)start(command);
       }
+      const drafts: Parameters<ConversationEventStore['appendTranscript']>[0] = [];
+      const pending = new Map<string,string>(), times = new Map<string,string>();
+      const updates: [string,string][] = [];
+      let lastAt = this.lastAt;
       for(const message of snapshot.messages){
         if(message.clientId&&this.commands.has(message.clientId))continue;
         const messageId=`native:${message.id}`;
@@ -602,20 +605,28 @@ export class NativeConversation implements RoleSessionControl {
         // Output of an App prompt's own native turn carries that prompt's id (apps count only their own prompt's reply).
         const replyTo=message.role==='assistant'&&!message.promptId&&message.replyTo?this.commands.get(message.replyTo)?.receipt.promptId:undefined;
         const attribution={feedReply:message.feedReply,promptId:message.promptId??replyTo,chatActivityUnverified:message.chatActivityUnverified};
-        const digest=JSON.stringify({payload,...attribution});if(this.seen.get(messageId)===digest)continue;
-        this.append({sessionGeneration:this.generation,kind:'message.replace',messageId,
-          source:message.role==='user'?'local_console':'agent',...attribution,...{at:this.nativeAt(messageId,message.at)},payload});
-        this.seen.set(messageId,digest);
+        const digest=JSON.stringify({payload,...attribution});if((pending.get(messageId)??this.seen.get(messageId))===digest)continue;
+        const at=times.get(messageId)??this.times.get(messageId)??this.nativeAt(lastAt,message.at);
+        times.set(messageId,at);
+        if(at>lastAt)lastAt=at;
+        drafts.push({sessionGeneration:this.generation,kind:'message.replace',messageId,
+          source:message.role==='user'?'local_console':'agent',...attribution,at,payload});
+        pending.set(messageId,digest); updates.push([messageId,digest]);
       }
       for(const tool of snapshot.tools??[]){
         // The provider's own tool id is the row's id: a live row and its persisted form are the same row, never two.
         const payload:ToolUpsertPayload={toolCallId:tool.id,snapshot:true,title:tool.title,...(tool.kind?{kind:tool.kind}:{}),...(tool.status?{status:tool.status}:{}),
           ...(tool.rawInput?{rawInput:tool.rawInput}:{}),...(tool.rawOutput?{rawOutput:tool.rawOutput}:{})};
         const promptId=tool.replyTo?this.commands.get(tool.replyTo)?.receipt.promptId:undefined;
-        const key='tool:'+tool.id,digest=JSON.stringify({payload,promptId});if(this.seen.get(key)===digest)continue;
-        this.append({sessionGeneration:this.generation,kind:'tool.upsert',toolCallId:tool.id,source:'agent',...(promptId?{promptId}:{}),payload});
-        this.seen.set(key,digest);
+        const key='tool:'+tool.id,digest=JSON.stringify({payload,promptId});if((pending.get(key)??this.seen.get(key))===digest)continue;
+        drafts.push({sessionGeneration:this.generation,kind:'tool.upsert',toolCallId:tool.id,source:'agent',...(promptId?{promptId}:{}),payload});
+        pending.set(key,digest); updates.push([key,digest]);
       }
+      this.store.appendTranscript(drafts, (event,index) => {
+        if(event.at>this.lastAt)this.lastAt=event.at;
+        if(event.messageId)this.times.set(event.messageId,event.at);
+        this.seen.set(...updates[index]!);
+      });
       this.observe(snapshot);
       for(const command of open){
         // A queue acknowledgement is not a completed native turn; only the native outcome for this exact input is.

@@ -1,5 +1,5 @@
 import {expect,it} from 'vitest';
-import {mkdtempSync,rmSync} from 'node:fs';
+import {mkdtempSync,rmSync,readFileSync,writeFileSync} from 'node:fs';
 import {join} from 'node:path';
 import {tmpdir} from 'node:os';
 import {NativeConversation} from '../../src/application/native-conversation.js';
@@ -133,5 +133,25 @@ it('attributes native output to an App prompt only when the transport ties it to
   expect(by('native:a1')).toMatchObject({promptId:receipt.promptId,source:'agent'});
   expect(by('native:term')?.promptId).toBeUndefined();
   expect(by('native:a2')?.promptId).toBeUndefined();
+ }finally{c.close();rmSync(directory,{recursive:true,force:true});}
+});
+
+it('reimports only the missing suffix after a torn transcript batch',async()=>{
+ const directory=mkdtempSync(join(tmpdir(),'native-torn-'));
+ const messages=Array.from({length:20},(_,i)=>({id:String(i),role:'assistant' as const,text:'row '+i,at:'2026-01-01T00:00:00Z'}));
+ const native={read:async()=>({status:'idle' as const,messages,queued:[]}),submit:async()=>{}};
+ const options={id:'native',cid:'a'.repeat(64),harness:'codex' as const,directory,connected:()=>true,native};
+ let c=new NativeConversation(options);
+ try{
+  const original=await c.conversationTail({});
+  c.close();
+  const path=join(directory,'.conversation/events-000001.jsonl');
+  const lines=readFileSync(path,'utf8').split('\n');
+  writeFileSync(path,lines.slice(0,8).join('\n')+'\n'+lines[8]!.slice(0,25));
+  c=new NativeConversation(options);
+  await c.sync();
+  const page=await c.conversationTail({});
+  expect(page.events.map(e=>[e.messageId,e.at])).toEqual(original.events.map(e=>[e.messageId,e.at]));
+  expect(new Set(page.events.map(e=>e.seq)).size).toBe(20);
  }finally{c.close();rmSync(directory,{recursive:true,force:true});}
 });
