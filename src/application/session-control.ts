@@ -212,6 +212,12 @@ export class RoleSessionControlAdapter implements RoleSessionControl {
     };
   }
 
+  // The generation and barrier are independent of the requested cursor. Request no
+  // events so a snapshot never parses the first segment or walks old replay rows.
+  private async historySnapshot(): Promise<ConversationPageView> {
+    return await this.call('conversation_page', { after: String(Number.MAX_SAFE_INTEGER), limit: 1 }) as ConversationPageView;
+  }
+
   async conversationPage(request: { after?: string; limit?: number } = {}): Promise<ConversationPageView> {
     const live = await this.call('conversation_page', {
       after: request.after, limit: request.limit,
@@ -220,7 +226,7 @@ export class RoleSessionControlAdapter implements RoleSessionControl {
     if(snapshot.backend!=='acp'||!snapshot.sessionId)return live;
     try{
       const history=await resumedConversationPage(this.stateDir,request,live,snapshot.sessionId);
-      const check=await this.call('conversation_page',{limit:1}) as ConversationPageView;
+      const check=await this.historySnapshot();
       return check.snapshot.sessionGeneration===live.snapshot.sessionGeneration?history:await this.call('conversation_page',request) as ConversationPageView;
     }catch{return live;}
   }
@@ -229,7 +235,7 @@ export class RoleSessionControlAdapter implements RoleSessionControl {
     // A replacement while reading disk invalidates both the tail and its snapshot.
     for (let attempt = 0; attempt < 3; attempt++) {
       request.signal?.throwIfAborted();
-      const live = await this.call('conversation_page', { limit: 1 }) as ConversationPageView;
+      const live = await this.historySnapshot();
       request.signal?.throwIfAborted();
       const snapshot = await this.snapshot();
       let resumed: string | undefined;
@@ -242,7 +248,7 @@ export class RoleSessionControlAdapter implements RoleSessionControl {
       try { page = await conversationTailPage(this.stateDir, request, live.snapshot, resumed, request.signal); }
       catch (error) { request.signal?.throwIfAborted(); throw new FleetError('invalid_request', (error as Error).message); }
       request.signal?.throwIfAborted();
-      const check = await this.call('conversation_page', { limit: 1 }) as ConversationPageView;
+      const check = await this.historySnapshot();
       request.signal?.throwIfAborted();
       if (check.snapshot.sessionGeneration === live.snapshot.sessionGeneration) return page;
     }

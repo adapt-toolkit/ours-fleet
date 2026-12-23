@@ -466,3 +466,24 @@ describe('conversation web routes', () => {
     await server.close();
   });
 });
+
+it('compresses large negotiated pages losslessly and respects gzip opt-out', async () => {
+  const { gunzipSync } = await import('node:zlib');
+  const page = await conversationControl().conversationPage();
+  const response = { ...page, events: Array.from({ length: 200 }, (_, i) => ({
+    ...page.events[0], seq: i + 1, payload: { text: 'пример'.repeat(200) },
+  })) };
+  const { server, cookie } = await authenticated({ ...conversationControl(), conversationPage: async () => response });
+  try {
+    const read = (encoding: string) => server.app.inject({ method: 'GET', url: '/api/v1/roles/Alpha/conversation',
+      headers: { ...headers(cookie), 'accept-encoding': encoding } });
+    const plain = await read('gzip;q=0, br');
+    expect(plain.headers['content-encoding']).toBeUndefined();
+    expect(plain.json()).toEqual(response);
+    const zipped = await read('br, gzip;q=0.8');
+    expect(zipped.headers['content-encoding']).toBe('gzip');
+    expect(zipped.headers.vary).toContain('Accept-Encoding');
+    expect(zipped.rawPayload.length).toBeLessThan(plain.rawPayload.length);
+    expect(gunzipSync(zipped.rawPayload).equals(plain.rawPayload)).toBe(true);
+  } finally { await server.app.close(); }
+});
