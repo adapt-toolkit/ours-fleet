@@ -43,7 +43,7 @@ it('serves rotating workspace credentials to the account server only, through th
   expect(enrolled.status,enrolled.text).toBe(200);expect(enrolled.headers.get('cache-control')).toBe('no-store');expect(enrolled.headers.get('access-control-allow-origin')).toBeNull();
   const link=enrolled.body as {accessToken:string;refreshToken:string;accessExpiresAt:number;refreshExpiresAt:number;familyExpiresAt:number;device:{id:string};token?:string};
   expect(link.token).toBeUndefined();expect(link.accessToken).toMatch(/^owa\./);expect(link.refreshToken).toMatch(/^owr\./);
-  expect(link.accessExpiresAt-Date.now()).toBeLessThanOrEqual(5*60_000);expect(link.familyExpiresAt-link.refreshExpiresAt).toBe(23*86_400_000);
+  expect(link.accessExpiresAt-Date.now()).toBeLessThanOrEqual(5*60_000);expect(link.familyExpiresAt).toBe(link.refreshExpiresAt);
 
   // The page works with the access credential exactly as it did with the fixed bearer.
   expect((await call(api+'/devices',{headers:page(link.accessToken)})).status).toBe(200);
