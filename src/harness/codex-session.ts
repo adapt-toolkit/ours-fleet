@@ -59,7 +59,8 @@ export class CodexAgentSessionAdapter implements AgentSessionAdapter {
       name: role.name, argv: launch.argv, cwd: options.cwd, env: launch.env,
       stateDir: options.stateDir, mode: options.mode, requireResume: options.requireResume, deferRecoveredPrompts: options.deferRecoveredPrompts, permissions: options.permissions,
       permissionMode: options.permissionMode,
-      model: role.model, effort: role.effort,
+      model: role.model, effort: role.effort ?? (typeof original.model_reasoning_effort === 'string'
+        ? original.model_reasoning_effort : undefined),
       approvalPolicy: this.strategy.approvalPolicy(role),
       sandbox: this.strategy.sandbox(role),
       config,

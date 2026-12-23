@@ -420,3 +420,13 @@ describe('managed proxy environment policy gate', () => {
       expect(managedCodexToolPolicy({ FLEET_OURS_MANAGED: '1', CODEX_CONFIG: bad })).toBeUndefined();
   });
 });
+
+it('resumes saved Codex settings without the ACP default provider override', () => {
+  const request = { method: 'thread/resume', params: { threadId: 'T', modelProvider: 'openai', config: { projects: {} } } };
+  const rewrite = (value: unknown) => JSON.parse(rewriteCodexAppServerRequest(JSON.stringify(value), 'on-request', 'workspace-write', true));
+  const [resume, fresh, pinned] = rewrite([request, { ...request, method: 'thread/start' },
+    { ...request, params: { ...request.params, model: 'pinned' } }]);
+  expect(resume.params).toEqual({ threadId: 'T', config: { projects: {}, mcp_servers: {} } });
+  expect(fresh.params.modelProvider).toBe('openai');
+  expect(pinned.params.modelProvider).toBe('openai');
+});

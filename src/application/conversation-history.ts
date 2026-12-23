@@ -226,6 +226,36 @@ async function tailPage(stateDir:string,request:{before?:string;limit?:number},s
     ...(before===Infinity&&(barrier!==undefined||newest!==undefined)?{nextCursor:String(barrier??newest)}:{})};
 }
 
+/** Read a stopped worker's last committed generation without opening the writer.
+ * Never revive commands, approvals or pending work from the saved transcript. */
+export async function stoppedHistory(stateDir:string,signal?:AbortSignal) {
+  const dir=join(stateDir,'.conversation');
+  const files=await readdir(dir).catch(error=>{
+    if(error.code==='ENOENT')return [] as string[];
+    throw error;
+  });
+  let generation='', barrier=0;
+  for(const name of files.filter(n=>/^events-\d{6}\.jsonl$/.test(n)).sort().reverse()){
+    await readLinesBackward(join(dir,name),line=>{
+      let event:ConversationEventV1;
+      try{event=JSON.parse(line);}catch{return true;}
+      if(event?.schemaVersion!==1||!Number.isSafeInteger(event.seq)||event.seq<=0||
+        typeof event.sessionGeneration!=='string'||!event.sessionGeneration)return true;
+      generation=event.sessionGeneration;barrier=event.seq;
+      return false;
+    },signal);
+    if(generation)break;
+  }
+  const sessionId=await readFile(join(stateDir,'.acp-session-id'),'utf8').then(s=>s.trim(),error=>{
+    if(error.code==='ENOENT')return undefined;
+    throw error;
+  });
+  const snapshot = {sessionGeneration:generation||'inactive',readiness:'offline' as const,alive:false,
+    queueDepth:0,pendingPermissionIds:[],pendingPermissions:[],commands:[],pendingPrompts:[],
+    stateRevision:0,ledgerBarrier:barrier, inactive:true};
+  return {snapshot,sessionId,files:files.filter(n=>/^events-\d{6}\.jsonl$/.test(n)).sort()};
+}
+
 /** Read the existing ACP session ledger without opening its writer/recovery store. */
 export async function resumedConversationPage(stateDir:string, request:{after?:string;limit?:number}, live:ConversationPageView, expectedSessionId:string):Promise<ConversationPageView> {
   let sessionId:string;let files:string[];
@@ -234,6 +264,13 @@ export async function resumedConversationPage(stateDir:string, request:{after?:s
     files=(await readdir(join(stateDir,'.conversation'))).filter(n=>/^events-\d{6}\.jsonl$/.test(n)).sort();
   } catch {return live;}
   if(!sessionId||sessionId!==expectedSessionId||!files.length)return live;
+  const page=await forwardHistory(stateDir,request,live,files,sessionId);
+  if((await readFile(join(stateDir,'.acp-session-id'),'utf8')).trim()!==sessionId)return live;
+  return page;
+}
+
+export async function forwardHistory(stateDir:string,request:{after?:string;limit?:number},live:ConversationPageView,
+  files:string[],sessionId?:string):Promise<ConversationPageView>{
   const after=Number(request.after??0);
   if(!Number.isSafeInteger(after)||after<0)return live;
   const limit=Math.min(1000,Math.max(1,Number.isFinite(request.limit)?Math.floor(request.limit!):200));
@@ -250,16 +287,13 @@ export async function resumedConversationPage(stateDir:string, request:{after?:s
         let event:ConversationEventV1;try{event=JSON.parse(line);}catch{continue;}
         const cursor=Number(event.seq);
         if(!Number.isSafeInteger(cursor)||cursor<=after)continue;
-        const historical=['file.attached','fleet.task_created','status.published','status.updated','status.answered','status.closed','prompt.admitted','message.chunk','message.replace','tool.upsert','tool.content_chunk','turn.completed'].includes(event.kind);
-        const visible=event.source!=='agent_replay' && (event.sessionGeneration===live.snapshot.sessionGeneration || (historical&&event.acpSessionId===sessionId));
+        const visible=conversationEventVisible(event,live.snapshot.sessionGeneration,sessionId);
         if(!visible){next=String(cursor);continue;}
         if(events.length===limit){hasMore=true;break scan;}
         first??=String(cursor);events.push(event);next=String(cursor);
       }
     } finally {lines.close();input.destroy();}
   }
-  // If a fresh/resumed session changed during the read, use the live page only.
-  if((await readFile(join(stateDir,'.acp-session-id'),'utf8')).trim()!==sessionId)return live;
   return {...live,events,firstAvailableCursor:first,nextCursor:next,hasMore};
 }
 
