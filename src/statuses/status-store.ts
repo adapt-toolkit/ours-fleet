@@ -533,17 +533,42 @@ export function markStatusSeen(statusId: string, revision: number): { status: St
   const found = findStatus(statusId);
   if (!found) throw new StatusError('not_found', `status ${statusId} not found`);
   const cid = found.author.identity_cid;
-  return withSynchronousFileLock(authorLock(cid), () => {
-    const current = readStatus(statusPath(cid, statusId));
-    if (statusAwaitsOwner(current) || revision !== current.revision || (current.seen_revision ?? 0) >= revision)
-      return { status: current, seen: statusSeen(current), changed: false };
-    // Seeing an update or alert in the feed or its session reads its notification too (the service's own row for
-    // this status, by its event ID), so the Notifications screen and unread totals follow. Questions and requests are
-    // resolved by their answer or decision instead.
-    const updated: StatusRecord = withEvents({ ...current, seen_revision: revision, seen_notified: revision }, seenEvents(current, revision));
-    writeStatus(updated);
-    return { status: updated, seen: statusSeen(updated), changed: true };
+  return withSynchronousFileLock(authorLock(cid), () => markLocked(readStatus(statusPath(cid, statusId)), revision));
+}
+
+function markLocked(current: StatusRecord, revision: number) {
+  if (statusAwaitsOwner(current) || revision !== current.revision || (current.seen_revision ?? 0) >= revision)
+    return { status: current, seen: statusSeen(current), changed: false };
+  // Seeing an update or alert in the feed or its session reads its notification too (the service's own row for
+  // this status, by its event ID), so the Notifications screen and unread totals follow. Questions and requests are
+  // resolved by their answer or decision instead.
+  const updated: StatusRecord = withEvents({ ...current, seen_revision: revision, seen_notified: revision }, seenEvents(current, revision));
+  writeStatus(updated);
+  return { status: updated, seen: statusSeen(updated), changed: true };
+}
+
+/** Read the displayed revisions independently, taking the durable lock once per author. */
+export function markStatusesSeen(items: { status_id: string; revision: number }[]): { changed: number } {
+  if (!Array.isArray(items) || !items.length || items.length > 64 || items.some(item =>
+    !item || typeof item.status_id !== 'string' || !STATUS_ID.test(item.status_id)
+    || !Number.isSafeInteger(item.revision) || item.revision < 1
+    || Object.keys(item).some(key => key !== 'status_id' && key !== 'revision')))
+    invalid('expected 1 to 64 status IDs with positive revisions');
+  const groups = new Map<string, typeof items>();
+  for (const item of items) {
+    const cid = findStatus(item.status_id)?.author.identity_cid;
+    if (!cid) continue;
+    if (!groups.has(cid)) groups.set(cid, []);
+    groups.get(cid)!.push(item);
+  }
+  let changed = 0;
+  for (const [cid, group] of groups) withSynchronousFileLock(authorLock(cid), () => {
+    for (const item of group) {
+      const path = statusPath(cid, item.status_id);
+      if (existsSync(path) && markLocked(readStatus(path), item.revision).changed) changed++;
+    }
   });
+  return { changed };
 }
 
 /**
@@ -577,16 +602,32 @@ export function acknowledgeStatusNotification(statusId: string, eventId: string,
   const found = findStatus(statusId);
   if (!found) return;
   const cid = found.author.identity_cid;
-  withSynchronousFileLock(authorLock(cid), () => {
-    const path = statusPath(cid, statusId);
-    if (!existsSync(path)) return;
-    const current = readStatus(path);
-    const events = current.notification_events ?? [];
-    const index = events.findIndex(event => event.eventId === eventId && event.op === op);
-    if (index < 0) return;
-    const rest = events.filter((_, i) => i !== index);
-    const { notification_events: _events, ...base } = current;
-    writeStatus(rest.length ? { ...base, notification_events: rest } : base);
+  withSynchronousFileLock(authorLock(cid), () => acknowledgeLocked(cid, statusId, eventId, op));
+}
+
+function acknowledgeLocked(cid: string, statusId: string, eventId: string, op: StatusNotificationEvent['op']) {
+  const path = statusPath(cid, statusId);
+  if (!existsSync(path)) return;
+  const current = readStatus(path);
+  const events = current.notification_events ?? [];
+  const index = events.findIndex(event => event.eventId === eventId && event.op === op);
+  if (index < 0) return;
+  const rest = events.filter((_, i) => i !== index);
+  const { notification_events: _events, ...base } = current;
+  writeStatus(rest.length ? { ...base, notification_events: rest } : base);
+}
+
+/** Only acknowledge the exact resolves accepted for these captured rows. */
+export function acknowledgeResolves(rows: StatusRecord[]): void {
+  const groups = new Map<string, StatusRecord[]>();
+  for (const row of rows) {
+    const cid = canonicalCid(row.author.identity_cid);
+    if (!knownStatusId(row.status_id)) invalid('unknown status ID');
+    if (!groups.has(cid)) groups.set(cid, []);
+    groups.get(cid)!.push(row);
+  }
+  for (const [cid, group] of groups) withSynchronousFileLock(authorLock(cid), () => {
+    for (const row of group) acknowledgeLocked(cid, row.status_id, row.notification_events![0]!.eventId, 'resolve');
   });
 }
 

@@ -15,7 +15,7 @@ import { createHash } from 'node:crypto';
 
 import { acknowledgeTaskProgress, acknowledgeTaskReview, getTask, TaskStateError } from '../rooms-tasks/task-state.js';
 import { allTaskContributions, taskContribution, type ContributionItem } from '../rooms-tasks/task-contributions.js';
-import { canonicalCid, listAllStatuses, markStatusSeen, statusAwaitsOwner, statusSeen, StatusError, type StatusRecord } from './status-store.js';
+import { canonicalCid, listAllStatuses, listAuthorStatuses, markStatusSeen, statusAwaitsOwner, statusSeen, StatusError, type StatusRecord } from './status-store.js';
 
 export type FeedScope = { kind: 'global' } | { kind: 'agent'; identityCid: string } | { kind: 'mission'; taskId: string };
 export interface FeedItem {
@@ -161,7 +161,10 @@ export function listFeed(scope: FeedScope, options: { after?: string; limit?: nu
   if (!Number.isSafeInteger(limit) || limit < 1 || limit > FEED_PAGE_MAX) throw new StatusError('invalid_request', `limit must be 1-${FEED_PAGE_MAX}`);
   // One chronological sequence of native statuses and projected mission items.
   const projected = allTaskContributions();
-  const scoped = [...listAllStatuses().filter(status => !status.telegram_only).map(feedItem), ...projected.items.map(projectedItem), ...(scope.kind === 'global' ? welcomeFeed() : [])].filter(inScope(scope))
+  // Sidebar badges request one scope per author. Read only that author's native
+  // files, retaining the task projection (including its unavailable count).
+  const statuses = scope.kind === 'agent' ? listAuthorStatuses(scope.identityCid) : listAllStatuses();
+  const scoped = [...statuses.filter(status => !status.telegram_only).map(feedItem), ...projected.items.map(projectedItem), ...(scope.kind === 'global' ? welcomeFeed() : [])].filter(inScope(scope))
     .sort((a, b) => a.created_at.localeCompare(b.created_at) || a.status_id.localeCompare(b.status_id));
   let from = 0;
   if (options.after !== undefined) {

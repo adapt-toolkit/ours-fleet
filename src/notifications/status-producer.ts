@@ -1,7 +1,7 @@
 import { observeFleetResources } from '../application/resource-observer.js';
 import { statusKind } from '../statuses/status-kinds.js';
 import {
-  acknowledgeStatusNotification, pendingStatusNotifications, resolveSeenNotifications, statusesDir,
+  acknowledgeResolves, acknowledgeStatusNotification, pendingStatusNotifications, resolveSeenNotifications, statusesDir,
   type StatusNotificationEvent, type StatusRecord,
 } from '../statuses/status-store.js';
 import type { ProducerConfig } from './outbox.js';
@@ -78,6 +78,18 @@ export class StatusNotificationProducer {
     this.timer = setTimeout(() => { this.timer = undefined; void this.drain(); }, delay);
     this.timer.unref();
   }
+  private async post(path: string, body: Record<string, unknown>) {
+    const response = await this.request(this.config.origin + path, {
+      method: 'POST', redirect: 'error', signal: AbortSignal.any([this.shutdown.signal, AbortSignal.timeout(10_000)]),
+      headers: { ...(this.config.gatewayCredential
+        ? { 'X-Ours-Api-Token': this.config.gatewayCredential, 'X-Ours-Notifications-Producer': this.config.token }
+        : { Authorization: `Bearer ${this.config.token}` }), 'Content-Type': 'application/json' },
+      body: JSON.stringify(body),
+    });
+    const text = await response.text().catch(() => '');
+    return { response, text };
+  }
+
   private async drainOnce(): Promise<void> {
     const all = pendingStatusNotifications();
     // Pending statuses come oldest first; continue after the last attempted one, wrapping around.
@@ -86,21 +98,37 @@ export class StatusNotificationProducer {
     const start = cursor ? Math.max(0, all.findIndex(after)) : 0;
     const pending = [...all.slice(start), ...all.slice(0, start)].slice(0, 64);
     let retained = false;
+    // Only independent resolves for previously admitted sends. Preserve the
+    // original ordered path for any row with a send or multiple events.
+    const batch = pending.filter(row => row.notification_events?.length === 1
+      && row.notification_events[0]!.op === 'resolve');
+    const eventIds = batch.map(row => row.notification_events![0]!.eventId);
+    const handled = new Set<StatusRecord>();
+    if (batch.length > 1 && Buffer.byteLength(JSON.stringify({ eventIds })) <= 16384) {
+      try {
+        const { response, text } = await this.post('/api/v1/resolve', { eventIds });
+        if (response.ok && JSON.parse(text).processed === batch.length) {
+          acknowledgeResolves(batch);
+          for (const row of batch) handled.add(row);
+        } else if (response.status !== 400 && response.status !== 404) {
+          throw new Error('unconfirmed resolve batch');
+        }
+        // Older services reject the batch field. Fall through to the single-event API.
+      } catch {
+        this.warn('Status notification batch pending; committed events retained');
+        retained = true;
+        for (const row of batch) handled.add(row);
+      }
+    }
     for (const status of pending) {
       if (this.stopped) return;
       this.cursor = { created_at: status.created_at, status_id: status.status_id };
+      if (handled.has(status)) continue;
       for (const event of status.notification_events!) {
         if (this.stopped) return;
         const { path, body } = statusRequest(status, event);
         try {
-          const response = await this.request(this.config.origin + path, {
-            method: 'POST', redirect: 'error', signal: AbortSignal.any([this.shutdown.signal, AbortSignal.timeout(10_000)]),
-            headers: { ...(this.config.gatewayCredential
-              ? { 'X-Ours-Api-Token': this.config.gatewayCredential, 'X-Ours-Notifications-Producer': this.config.token }
-              : { Authorization: `Bearer ${this.config.token}` }), 'Content-Type': 'application/json' },
-            body: JSON.stringify(body),
-          });
-          const text = await response.text().catch(() => '');
+          const { response, text } = await this.post(path, body);
           // A resolve for an event the service never admitted (dropped or deleted) has nothing left to end.
           const nothingToResolve = event.op === 'resolve' && response.status === 404 && /event not found/.test(text);
           if (!response.ok && !nothingToResolve) {

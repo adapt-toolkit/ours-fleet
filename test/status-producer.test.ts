@@ -167,3 +167,30 @@ describe('StatusNotificationProducer', () => {
     } finally { await producer.close(); }
   });
 });
+
+it.each(['accepted', 'legacy', 'unconfirmed'])('batches only resolves after successful sends (%s)', async mode => {
+  const fake = service();
+  const updates = Array.from({ length: 8 }, (_, i) =>
+    publishStatus(agent, { kind: 'update', title: 'Update ' + i, body: '' }).status);
+  const batches: string[][] = [];
+  const producer = new StatusNotificationProducer(config, () => {}, async (url, init) => {
+    const { eventIds } = JSON.parse(String(init?.body));
+    if (!eventIds) return fake.request(url, init);
+    batches.push(eventIds);
+    if (mode === 'legacy') return new Response('unexpected field', { status: 400 });
+    return new Response(JSON.stringify({ processed: mode === 'accepted' ? eventIds.length : 0 }));
+  }, false);
+  try {
+    await settle(producer);
+    for (const update of updates) markStatusSeen(update.status_id, 1);
+    const fresh = publishStatus(agent, { kind: 'update', title: 'Just published', body: '' }).status;
+    markStatusSeen(fresh.status_id, 1);
+    await producer.drain();
+    expect(batches).toHaveLength(1);
+    expect(batches[0]!.sort()).toEqual(updates.map(s => 'status:' + s.status_id + ':1').sort());
+    expect(fake.requests.filter(r => r.body.eventId === 'status:' + fresh.status_id + ':1').map(r => r.path))
+      .toEqual(['/api/v1/send', '/api/v1/resolve']);
+    expect(pendingStatusNotifications()).toHaveLength(mode === 'unconfirmed' ? updates.length : 0);
+    expect(fake.requests.filter(r => r.path.endsWith('/resolve'))).toHaveLength(mode === 'legacy' ? 9 : 1);
+  } finally { await producer.close(); }
+});
