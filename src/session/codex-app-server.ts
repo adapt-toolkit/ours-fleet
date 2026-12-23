@@ -660,6 +660,14 @@ export class CodexAppServerSession implements AgentSession {
       runtimeWorkspaceRoots: [this.options.cwd, ...(this.options.addDirs ?? []).map(path =>
         isAbsolute(path) ? path : resolve(this.options.cwd, path))],
     };
+    // A partial selector override resets the other selector to the harness
+    // default. Restore the pair first, then apply role pins at turn/start.
+    if (persisted) {
+      const config = { ...this.options.config };
+      delete config.model_reasoning_effort;
+      common.config = config;
+      common.model = null;
+    }
     const response = persisted
       ? await this.transport.request<JsonObject>('thread/resume', {
           threadId: persisted, ...common, excludeTurns: true,
@@ -672,9 +680,9 @@ export class CodexAppServerSession implements AgentSession {
     if (!this.threadId) throw new Error('Codex app-server did not return a thread id');
     if (this.options.requireResume && this.threadId !== persisted) throw new Error('TASK_CONTEXT_RESUME_MISMATCH');
     writeFileSync(this.threadFile, this.threadId + '\n', { mode: 0o600 });
-    const model = string(response.model) ?? this.options.model ?? undefined;
+    const model = this.options.model ?? string(response.model);
     if (model) this.runtimeModel = { value: model };
-    const effort = string(response.reasoningEffort) ?? this.options.effort;
+    const effort = this.options.effort ?? string(response.reasoningEffort);
     if (effort) this.reasoningEffort = { value: effort };
     this.readiness = 'idle';
     this.events.emit('state', { status: 'idle', text: `Codex thread ${this.threadId}` });

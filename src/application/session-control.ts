@@ -3,7 +3,8 @@ import { MAX_FILE_BYTES } from '../file-delivery/reader.js';
 import type { ConversationRoleObservation, ConversationRoleState, ObserveConversationRole } from './conversation-role-observer.js';
 import {readFile} from 'node:fs/promises';
 import {join} from 'node:path';
-import {conversationTailPage,resumedConversationPage,type ConversationTailPage} from './conversation-history.js';
+import { isDurableSession, readTempSupervisor, tempSupervisorLiveness } from '../temp-lifecycle.js';
+import {stoppedHistory,forwardHistory,conversationTailPage,resumedConversationPage,type ConversationTailPage} from './conversation-history.js';
 import type { AgentHistoryQuery } from '../agent-ours/correspondence.js';
 import { controlRequest, followConversation } from '../session/control.js';
 import type {
@@ -218,10 +219,29 @@ export class RoleSessionControlAdapter implements RoleSessionControl {
     return await this.call('conversation_page', { after: String(Number.MAX_SAFE_INTEGER), limit: 1 }) as ConversationPageView;
   }
 
+  private async stoppedPage<T>(error:unknown,read:()=>Promise<T>):Promise<T> {
+    if (!(error instanceof FleetError) || !['offline','control_unavailable'].includes(error.code)
+        || !isDurableSession(this.stateDir)) throw error;
+    const worker=readTempSupervisor(this.stateDir);
+    if (!worker || worker.taskOwner || await tempSupervisorLiveness(this.stateDir)!=='stopped') throw error;
+    const page=await read();
+    if (readTempSupervisor(this.stateDir)?.launchId!==worker.launchId ||
+        await tempSupervisorLiveness(this.stateDir)!=='stopped') throw error;
+    return page;
+  }
+
   async conversationPage(request: { after?: string; limit?: number } = {}): Promise<ConversationPageView> {
-    const live = await this.call('conversation_page', {
-      after: request.after, limit: request.limit,
-    }) as ConversationPageView;
+    let live:ConversationPageView;
+    try {
+      live = await this.call('conversation_page', {
+        after: request.after, limit: request.limit,
+      }) as ConversationPageView;
+    } catch (error) {
+      return this.stoppedPage(error, async()=>{
+        const {snapshot,sessionId,files}=await stoppedHistory(this.stateDir);
+        return forwardHistory(this.stateDir,request,{events:[],hasMore:false,snapshot},files,sessionId);
+      });
+    }
     const snapshot = await this.snapshot();
     if(snapshot.backend!=='acp'||!snapshot.sessionId)return live;
     try{
@@ -235,7 +255,14 @@ export class RoleSessionControlAdapter implements RoleSessionControl {
     // A replacement while reading disk invalidates both the tail and its snapshot.
     for (let attempt = 0; attempt < 3; attempt++) {
       request.signal?.throwIfAborted();
-      const live = await this.historySnapshot();
+      let live:ConversationPageView;
+      try { live = await this.historySnapshot(); }
+      catch (error) {
+        return this.stoppedPage(error,async()=>{
+          const {snapshot,sessionId}=await stoppedHistory(this.stateDir,request.signal);
+          return conversationTailPage(this.stateDir,request,snapshot,sessionId,request.signal);
+        });
+      }
       request.signal?.throwIfAborted();
       const snapshot = await this.snapshot();
       let resumed: string | undefined;

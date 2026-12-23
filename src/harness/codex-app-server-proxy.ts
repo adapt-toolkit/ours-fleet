@@ -334,6 +334,12 @@ function rewriteMessage(
     return value.map(candidate =>
       rewriteMessage(candidate, approval, expectedSandbox, disableInheritedMcp, managedOursTools));
   if (!isObject(value) || !isObject(value.params)) return value;
+  // codex-acp supplies the current provider on load/resume. Without an explicit
+  // model that override makes Codex discard both saved thread selectors.
+  if (value.method === 'thread/resume' && value.params.model == null && 'modelProvider' in value.params) {
+    const { modelProvider: _defaultProvider, ...params } = value.params;
+    return rewriteMessage({ ...value, params }, approval, expectedSandbox, disableInheritedMcp, managedOursTools);
+  }
   if (value.method === 'turn/start') {
     if (sandboxMode(value.params.sandboxPolicy) !== expectedSandbox) return value;
     return { ...value, params: { ...value.params, approvalPolicy: approval } };

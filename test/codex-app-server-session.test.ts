@@ -885,3 +885,17 @@ describe('native Codex passive observation', () => {
     } finally { stop(); existing.unsubscribe(); follows.forEach(follow => follow.unsubscribe()); await session.close(); rmSync(dir, { recursive: true, force: true }); }
   });
 });
+
+it('restores saved model and applies the explicit effort only on the next turn', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'codex-resume-'));
+  writeFileSync(join(dir, '.session-id'), 'saved');
+  let server!: FakeAppServer;
+  const session = await start(dir, 'resume', 'allow', async options => server = new FakeAppServer(options),
+    { model: undefined, effort: 'high', config: { model_reasoning_effort: 'high', mcp_servers: {} } });
+  try {
+    expect(server.requests.find(r => r.method === 'thread/resume')!.params.config).toEqual({ mcp_servers: {} });
+    await session.queuePrompt('hello');
+    await waitFor(() => server.requests.some(r => r.method === 'turn/start'));
+    expect(server.requests.find(r => r.method === 'turn/start')!.params).toMatchObject({ model: null, effort: 'high' });
+  } finally { await session.close(); rmSync(dir, {recursive:true,force:true}); }
+});
