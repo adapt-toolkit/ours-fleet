@@ -48,7 +48,8 @@ export function statusFleetError(error: unknown): unknown {
 }
 /** The stored envelope plus the derived Owner state the cards render. */
 export const publicStatus = (status: StatusRecord) => {
-  const { version: _version, request_key: _key, seen_revision: _seen, seen_notified: _notified, notification_events: _events, attachment_stores: _stores, ...visible } = status;
+  // Legacy clients interpret telegram_only as an item absent from the feed.
+  const { telegram_only: _telegram, version: _version, request_key: _key, seen_revision: _seen, seen_notified: _notified, notification_events: _events, attachment_stores: _stores, ...visible } = status;
   const answer = visible.answer;
   if (answer) {
     const { feed_reply: _feedReply, ...publicAnswer } = answer;

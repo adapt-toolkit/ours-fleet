@@ -164,7 +164,7 @@ export function listFeed(scope: FeedScope, options: { after?: string; limit?: nu
   // Sidebar badges request one scope per author. Read only that author's native
   // files, retaining the task projection (including its unavailable count).
   const statuses = scope.kind === 'agent' ? listAuthorStatuses(scope.identityCid) : listAllStatuses();
-  const scoped = [...statuses.filter(status => !status.telegram_only).map(feedItem), ...projected.items.map(projectedItem), ...(scope.kind === 'global' ? welcomeFeed() : [])].filter(inScope(scope))
+  const scoped = [...statuses.map(feedItem), ...projected.items.map(projectedItem), ...(scope.kind === 'global' ? welcomeFeed() : [])].filter(inScope(scope))
     .sort((a, b) => a.created_at.localeCompare(b.created_at) || a.status_id.localeCompare(b.status_id));
   let from = 0;
   if (options.after !== undefined) {

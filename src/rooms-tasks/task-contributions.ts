@@ -62,12 +62,12 @@ function project(task: TaskRecord, stamp: string): Projected {
     task_id: task.task_id, ...(task.key ? { mission_key: task.key } : {}), task_title: task.title, task_state: task.state,
   };
   const reads = task.contribution_reads, seen = new Set(reads?.progress_read);
-  const items: Projected['items'] = (task.progress ?? []).filter(entry => !entry.telegram_only).map(entry => ({
+  const items: Projected['items'] = (task.progress ?? []).map(entry => ({
     ...base, id: `p:${task.task_id}:${entry.id}`, kind: 'progress', at: entry.at, order: time(entry.at),
-    excerpt: excerpt(entry.text), unread: !!reads && !seen.has(entry.id), entry_id: entry.id, ...agentAuthor(entry.author),
+    excerpt: excerpt(entry.text), unread: !entry.telegram_only && !!reads && !seen.has(entry.id), entry_id: entry.id, ...agentAuthor(entry.author),
   }));
   const unread = contributionUnread(task);
-  if (task.review && !task.review.telegram_only) {
+  if (task.review) {
     const revision = reviewRevision(task.review);
     items.push({ ...base, id: `r:${task.task_id}:${revision}`, kind: 'review', at: task.review.updated_at,
       order: time(task.review.updated_at), excerpt: reviewExcerpt(task), unread: unread.review, revision, ...agentAuthor(task.review.updated_by),

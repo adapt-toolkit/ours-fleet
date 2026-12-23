@@ -31,7 +31,8 @@ export function statusMessage(status: StatusRecord, channel: StatusChannel) {
     return message(channel, agent + ' · ' + request, label, target);
   }
   const heading = agent + ' · ' + status.kind + '\n' + status.title;
-  return message(channel, action ? heading : heading + '\n' + status.body, label, target);
+  const choices = status.interaction?.options?.map(option => '• ' + option.label + (option.recommended ? ' (recommended)' : '')) ?? [];
+  return message(channel, [heading, status.body, ...choices].filter(Boolean).join('\n'), label, target);
 }
 export function message(channel: StatusChannel, content: string, label: string, target: string) {
   const link = '\n\n' + label + '\n' + channel.workspace + target;
