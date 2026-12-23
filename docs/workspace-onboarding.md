@@ -31,25 +31,14 @@ A linked browser holds two credentials with different jobs and lifetimes.
 | --- | --- | --- |
 | Access | 5 minutes | Page memory only. Sent on each request to this host. |
 | Refresh | Single use; lapses after 7 days unused | `HttpOnly` cookie on the account origin. Never readable by a page. |
-| Link (the family of refresh credentials) | 30 days from linking, fixed | The device row on this host. |
+| Link (the family of refresh credentials) | 7 days without renewal | The device row on this host. |
 
-Rotation and expiry are separate. Every refresh replaces the refresh credential,
-so an active browser changes it every few minutes; that is rotation. Expiry is
-the two deadlines above: an unused refresh credential lapses after 7 days, and
-no amount of rotation moves a link past the 30 days fixed when it was created.
-After either deadline the browser needs a new link code.
-
-No standard prescribes these numbers. RFC 9700 §4.14.2 requires rotation or
-sender-constraining for public clients and says refresh credentials should
-expire after inactivity; RFC 10017 §6.3.2.3 requires a maximum lifetime or
-inactivity expiry and forbids extending a rotated credential past the initial one. The
-values are this project's choice: 5 minutes bounds what a copied access
-credential is worth, 7 days ends links on browsers that stopped being used, and
-30 days (the same bound NIST SP 800-63B-4 suggests for its lowest assurance
-level, used here only as a comparison) is the longest a link lasts, down from
-the fixed 90-day bearer it replaces. A shorter maximum would send every browser
-back to the host for a code more often, because linking needs a code from the
-host or from another linked browser.
+Each successful rotation issues a new refresh credential and renews that device
+link for seven days, including links created under the previous 30-day limit.
+Repeating a request for the same successor leaves the deadline unchanged.
+The App also checks the other linked workspaces on this browser. Each reachable
+host renews its own link. An expired or revoked link needs a new link code.
+The five-minute access credential remains short lived.
 
 The cookie belongs to the account origin because this host is a different site
 from the App: a cookie set here would be a third-party cookie, which browsers
