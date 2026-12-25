@@ -17,7 +17,7 @@ export function conversationEventVisible(event:ConversationEventV1,sessionGenera
 class SeekFallback extends Error {}
 type SegmentStamp = {dev:number;ino:number;size:number;mtimeMs:number;ctimeMs:number};
 const stamp=(info:SegmentStamp)=>`${info.dev}:${info.ino}:${info.size}:${info.mtimeMs}:${info.ctimeMs}`;
-type TailSeek = {before:number;checked:Array<{path:string;key:string}>};
+type TailSeek = {before:number;checked:Array<{path:string;key:string;skipped?:SegmentStamp}>};
 
 /** Strict lower bound in an admitted monotonic writer segment, on this FD only. */
 async function seekBefore(file:Awaited<ReturnType<typeof open>>,size:number,before:number,signal?:AbortSignal):Promise<number> {
@@ -64,6 +64,24 @@ async function seekBefore(file:Awaited<ReturnType<typeof open>>,size:number,befo
   return low;
 }
 
+// When an entire newer segment was skipped, none of its bytes belong to
+// this page. Re-establish the exclusion on a fresh stable descriptor after
+// growth. A replacement, partial line, changed lower bound or second race
+// still invalidates the entire attempt.
+async function confirmSkipped(path:string,prior:SegmentStamp,before:number,signal?:AbortSignal):Promise<SegmentStamp> {
+  signal?.throwIfAborted();
+  const file=await open(path,'r').catch(()=>{throw new SeekFallback('segment disappeared');});
+  try {
+    const current=await file.stat(),key=stamp(current);
+    if(current.dev!==prior.dev||current.ino!==prior.ino||current.size<=prior.size
+      ||await seekBefore(file,current.size,before,signal)!==0
+      ||stamp(await file.stat())!==key||stamp(await stat(path))!==key)
+      throw new SeekFallback('skipped segment changed');
+    return current;
+  }catch{signal?.throwIfAborted();throw new SeekFallback('cannot confirm skipped segment');}
+  finally{await file.close();}
+}
+
 /** Newest-first lines; optional finite-before seek is only for a healthy writer. */
 async function readLinesBackward(path:string,visit:(line:string)=>boolean,signal?:AbortSignal,seek?:TailSeek):Promise<boolean> {
   signal?.throwIfAborted();
@@ -72,6 +90,7 @@ async function readLinesBackward(path:string,visit:(line:string)=>boolean,signal
   try {
     const initial=await file.stat(),key=stamp(initial);
     let position=seek?await seekBefore(file,initial.size,seek.before,signal):initial.size;
+    const skipped=position===0&&initial.size>0&&seek?.checked.length===0;
     let carry=Buffer.alloc(0),more=true;
     scan: while(position>0){
       signal?.throwIfAborted();
@@ -91,8 +110,11 @@ async function readLinesBackward(path:string,visit:(line:string)=>boolean,signal
     if(seek){
       signal?.throwIfAborted();
       const current=await stat(path).catch(()=>undefined);
-      if(stamp(await file.stat())!==key||!current||stamp(current)!==key)throw new SeekFallback('segment changed during read');
-      seek.checked.push({path,key});
+      if(stamp(await file.stat())!==key||!current||stamp(current)!==key){
+        if(!skipped)throw new SeekFallback('segment changed during read');
+        const fresh=await confirmSkipped(path,initial,seek.before,signal);
+        seek.checked.push({path,key:stamp(fresh),skipped:fresh});
+      }else seek.checked.push({path,key,...(skipped?{skipped:initial}:{})});
     }
     return more;
   } catch(error){signal?.throwIfAborted();if(seek&&!(error instanceof SeekFallback))throw new SeekFallback('seek read unavailable');throw error;}
@@ -217,7 +239,11 @@ async function tailPage(stateDir:string,request:{before?:string;limit?:number},s
     for(const checked of seek.checked){
       signal?.throwIfAborted();
       const current=await stat(checked.path).catch(()=>undefined);
-      if(!current||stamp(current)!==checked.key)throw new SeekFallback('segment replaced during page');
+      if(!current)throw new SeekFallback('segment disappeared during page');
+      if(stamp(current)!==checked.key){
+        if(!checked.skipped)throw new SeekFallback('segment replaced during page');
+        await confirmSkipped(checked.path,checked.skipped,seek.before,signal);
+      }
     }
   }
   events.reverse();context.reverse();

@@ -336,6 +336,42 @@ describe('healthy older seek safety',()=>{
    expect((await conversationTailPage(dir,{before:'3',limit:10},snapshot)).events.map(x=>x.seq)).toEqual([1,2]);
   });
  });
+ it('rechecks a skipped active segment that grew while paging an older one',async()=>{
+  for(const change of ['append','double','partial','rewrite','replace'])await fixture(async(dir,write,manifest)=>{
+   const rows=Array.from({length:900},(_,i)=>event(i+1));
+   write(one,rows.slice(0,200));write(two,rows.slice(200));manifest([one,two]);
+   const path=join(dir,'.conversation',two);
+   const target=statSync(join(dir,'.conversation',one)).ino;
+   const handle=await open(dir,'r'),proto=Object.getPrototypeOf(handle);await handle.close();const read=proto.read;
+   let changed=false,activeBytes=0,first=true;
+   try{
+    proto.read=async function(this:{fd:number},...args:any[]){
+     const result=await read.apply(this,args);
+     if(fstatSync(this.fd).ino!==target){
+      activeBytes+=result.bytesRead;
+      if(change==='double'&&first){
+       first=false;
+       appendFileSync(path,JSON.stringify(event(901))+'\n');
+      }
+     }
+     else if(!changed){
+      changed=true;
+      if(change==='replace'){
+       write('replacement',[event(145),...rows.slice(200)]);
+       renameSync(join(dir,'.conversation/replacement'),path);
+      }else if(change==='rewrite')write(two,[event(145),...rows.slice(200)]);
+      else appendFileSync(path,change==='partial'?'{':JSON.stringify(event(change==='double'?902:901))+'\n');
+     }
+     return result;
+    };
+    const page=await conversationTailPage(dir,{before:'150',limit:3},snapshot);
+    expect(changed).toBe(true);
+    expect(page.events.map(e=>e.seq)).toEqual(change==='rewrite'||change==='replace'?[148,149,145]:[147,148,149]);
+    if(change==='append'||change==='double')expect(activeBytes).toBeLessThan(16384);
+    else expect(activeBytes).toBeGreaterThan(65536);
+   }finally{proto.read=read;}
+  });
+ });
  it('discards the whole seek attempt on append, rotation, truncation, replacement or short read',async()=>{
   for(const change of ['append','rotation','truncate','replace','short','during-page'])await fixture(async(dir,write,manifest)=>{
    const original=Array.from({length:40},(_,i)=>event(i+1));write(one,original);manifest([one]);
