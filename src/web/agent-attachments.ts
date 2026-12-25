@@ -74,7 +74,9 @@ function* prepareUpload(stateDir: string, generation: string, input: unknown): G
   for (let i = 0; i < data.length; i += block) {
     if (i) yield;
     const part = data.slice(i, i + block);
-    if ((i + block < data.length && part.includes('=')) || /[^A-Za-z0-9+/=]/.test(part))
+    // The byte-for-byte canonical round trip below also rejects every
+    // character outside the alphabet. Only between-block padding needs a guard.
+    if (i + block < data.length && part.includes('='))
       fail('Invalid base64 file data or file exceeds 20 MiB');
     const end = written + bytes.write(part, written, 'base64');
     const decoded = bytes.subarray(written, end);

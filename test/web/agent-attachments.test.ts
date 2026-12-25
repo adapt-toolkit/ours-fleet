@@ -20,6 +20,17 @@ describe('agent attachment storage',()=>{
     await expect(storeUploadedAttachment(root,'gen',{...body,data})).rejects.toThrow(/Invalid/);
   await expect(storeUploadedAttachment(root,'gen',input('large',Buffer.alloc(MAX_ATTACHMENT_BYTES+1)))).rejects.toThrow(/20 MiB/);
  });
+ it('requires an exact base64 round trip even for unicode, URL-safe input, whitespace and internal padding',async()=>{
+  const root=temp();
+  for(const data of ['AＡA=', 'AŁA=', 'AA_=', 'AA-=', 'AA =', 'AA\t=', 'AA\n=', 'AA\u0000=', 'AA==AAAA', 'QQ=='.padStart(1048576,'A')+'AAAA','AB==','AAB=']){
+   await expect(storeUploadedAttachment(root,'gen',{...input(),data})).rejects.toThrow(/Invalid/);
+  }
+  for(const size of [0,1,2,3,786431,786432,786433]){
+   const file=Buffer.alloc(size,0xff);
+   const saved=await storeUploadedAttachment(root,'gen',input('test.bin',file));
+   expect(saved.size).toEqual(size);
+  }
+ });
  it('preserves bytes, safely names paths, and gives identical IDs and prompts on retry',()=>{
   const dir=temp(),body=input('../../metadata.json'),a=storeAgentAttachment(dir,'gen1',body),b=storeAgentAttachment(dir,'gen1',body);expect(a).toEqual(b);
   const prompt=attachmentPrompt(dir,'gen1',[a.id],'Read this');const files=JSON.parse(prompt.slice(prompt.indexOf('[\n')));expect(readFileSync(files[0].path).toString()).toBe('exact file bytes');expect(files[0].path.startsWith(join(dir,'web-attachments',a.id)+'/')).toBe(true);expect(attachmentPrompt(dir,'gen1',[a.id],'Read this')).toBe(prompt);
