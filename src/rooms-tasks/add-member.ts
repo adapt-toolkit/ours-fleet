@@ -1,3 +1,4 @@
+import { requireManualLaunch } from '../application/team-authority.js';
 import { publishFleetResourceCommit } from '../application/resource-observer.js';
 import { createHash } from 'node:crypto';
 import { existsSync, mkdirSync, readFileSync } from 'node:fs';
@@ -59,6 +60,7 @@ export async function requestMemberAddition(input:{taskId:string;request:AddMemb
   /** Checks a new request only; a retry of an accepted request returns its receipt. */
   checkNewRequest?:(request:AddMemberRequest)=>Promise<void>}) {
   const {request:r,taskId}=input;
+  requireManualLaunch();
   if(!r || typeof r.slot!=='string' || !/^[A-Za-z][A-Za-z0-9_-]{0,31}$/.test(r.slot)
       || ![r.role,r.agentTemplate].every(v=>text(v)) || !validMemberBrain(r.brain))
     // No receipt lookup has happened yet: this request ID may already be accepted.

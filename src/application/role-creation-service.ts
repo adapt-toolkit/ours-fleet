@@ -1,3 +1,4 @@
+import { requireManualLaunch } from './team-authority.js';
 import { createHash, randomUUID } from 'node:crypto';
 import { mkdirSync, readFileSync, readdirSync, realpathSync, statSync } from 'node:fs';
 import { isAbsolute, relative } from 'node:path';
@@ -179,11 +180,13 @@ export class RoleCreationService {
   async createDirect(options: SpawnOpts): Promise<{
     plan: Extract<CreationPlan, { origin: 'direct' }>; statePath: string;
   }> {
+    requireManualLaunch();
     const plan = this.previewSpawn({ origin: 'direct', options }) as Extract<CreationPlan, { origin: 'direct' }>;
     return { plan, statePath: await this.launchSync(plan.options) };
   }
 
   async createManaged(caller: ResolvedRole, requested: SpawnOpts): Promise<ManagedFleetSpawnResult> {
+    requireManualLaunch(true);
     const plan = this.previewSpawn({ origin: 'managed', caller, options: requested }) as
       Extract<CreationPlan, { origin: 'managed' }>;
     const creationActionId = requested.roomMemberStartup?.task_id
@@ -314,6 +317,7 @@ export class RoleCreationService {
     /** Checks a new request only; a retry of an accepted request returns its action. */
     checkNewRequest?: (input: CreateRoleSessionRequest) => Promise<void>,
   ): Promise<CreationAction> {
+    requireManualLaunch();
     if (!/^[A-Za-z0-9_-]{22,256}$/.test(idempotencyKey))
       throw new FleetError('invalid_request', 'Idempotency-Key must contain at least 128 bits');
     const requestHash = hash(this.validate(input));

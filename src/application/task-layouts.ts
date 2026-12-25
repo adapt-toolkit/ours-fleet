@@ -1,3 +1,4 @@
+import { requireManualLaunch } from './team-authority.js';
 import { publishFleetResourceCommit } from './resource-observer.js';
 /** Task ↔ Room Layout bridge.
  * A layout task owns exactly one Room Layout run, `task-<task_id>`, snapshotted
@@ -211,6 +212,7 @@ export class TaskLayouts {
 
   /** Accept an operation and run it in a detached worker; the outcome is recorded for polling. */
   async launch(task: TaskRecord, operation: TaskLayoutOperation, room?: string): Promise<TaskLayoutOperationRecord> {
+    if (operation === 'start' || operation === 'open') requireManualLaunch();
     const link = task.layout;
     if (!link) throw Error(`task ${task.task_id} has no layout`);
     if (!['start', 'close'].includes(operation) && (!room || !ROOM_KEY.test(room))) throw new FleetError('invalid_request', 'a valid room key is required');
@@ -246,6 +248,7 @@ export class TaskLayouts {
   /** Worker body. Errors are recorded and rethrown; unknown engine outcomes stay in run state for inspection. */
   /** Without an ID (direct CLI use) the worker claims a new current operation. */
   async run(task: TaskRecord, operation: TaskLayoutOperation, room?: string, operationId?: string): Promise<void> {
+    if (operation === 'start' || operation === 'open') requireManualLaunch();
     const link = task.layout;
     if (!link) throw Error(`task ${task.task_id} has no layout`);
     const record = { id: operationId ?? randomUUID(), operation, ...(room ? { room } : {}) };

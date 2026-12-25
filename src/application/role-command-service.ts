@@ -1,3 +1,4 @@
+import { requireManualLaunch } from './team-authority.js';
 import { randomUUID } from 'node:crypto';
 import { loadConfig } from '../config.js';
 import { up, restartRoles, type OpsDeps } from '../ops.js';
@@ -92,6 +93,7 @@ export class RoleCommandService {
   async execute(input: {
     roleId: string; action: LifecycleAction; actionId?: string; confirmation?: string;
   }): Promise<CommandReceipt> {
+    if (input.action !== 'stop') requireManualLaunch();
     const actionId = input.actionId ?? randomUUID();
     const prior = this.receipts.get(actionId);
     if (prior) {

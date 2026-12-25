@@ -471,7 +471,7 @@ roles: {}
       message: 'unsupported web creation field: harness' });
   });
 
-  it('persists equivalent role state once through direct, managed, and web creation', async () => {
+  it('keeps manual CLI and web creation equivalent and denies unmanaged team launches', async () => {
     const root = fixture();
     const configPath = join(root, 'fleet.yaml');
     writeV2Fixture(configPath, 'defaults: { harness: codex, session: acp }\nroles: {}\n');
@@ -497,12 +497,9 @@ roles: {}
     expect(managedPlan.origin === 'managed' && managedPlan.inherited).toEqual(expect.arrayContaining([
       'brain', 'role', 'coordinator', 'approval', 'filesystem', 'monitorConfig',
     ]));
-    const managed = await direct.createManaged(caller, { name: 'ManagedParity', temp: true });
-    expect(managed).toMatchObject({ caller: 'TrustedCaller', role: 'ManagedParity',
-      lifetime: 'temporary' });
-    expect(managed.inherited).toEqual(expect.arrayContaining([
-      'brain', 'role', 'coordinator', 'approval', 'filesystem', 'monitorConfig',
-    ]));
+    await expect(direct.createManaged(caller, { name: 'ManagedParity', temp: true }))
+      .rejects.toThrow('approved Assistant team');
+    expect(launches).toBe(1);
     const web = new RoleCreationService({ ...common,
       journalDir: join(root, '.ours-fleet', 'web-actions'), probeReady: async () => 'ready' });
     const request = canonicalWeb({ name: 'WebParity', harness: 'codex' as const, session: 'acp' as const,
@@ -515,16 +512,14 @@ roles: {}
     const role = (name: string) => parse(readFileSync(
       join(root, '.ours-fleet', 'tmp', name, 'role.yaml'), 'utf8')) as Record<string, unknown>;
     const directRole = role('DirectParity');
-    const managedRole = role('ManagedParity');
     const webRole = role('WebParity');
     // Without an explicit interrupt, every creation path persists the after_tool default.
     expect(directRole.monitor).toMatchObject({ interrupt: 'after_tool' });
     expect(preview.effective.monitor).toMatchObject({ interrupt: 'after_tool' });
     for (const key of ['harness', 'session', 'permissions', 'monitor']) {
       expect(webRole[key]).toEqual(directRole[key]);
-      expect(managedRole[key]).toEqual(directRole[key]);
     }
-    expect(launches).toBe(3);
+    expect(launches).toBe(2);
   });
 });
 

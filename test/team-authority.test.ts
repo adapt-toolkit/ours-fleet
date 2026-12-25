@@ -1,0 +1,71 @@
+import { it, expect, vi, beforeEach, afterEach } from 'vitest';
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { RoleCreationService } from '../src/application/role-creation-service.js';
+import { RoleCommandService } from '../src/application/role-command-service.js';
+import { TaskRoomApplicationService } from '../src/application/task-room-service.js';
+import { spawnTemp, spawnPermanent, resumeTaskSupervisor } from '../src/spawn.js';
+import { requestMemberAddition } from '../src/rooms-tasks/add-member.js';
+import { provisionMembers } from '../src/rooms-tasks/provision.js';
+import { verifiedFleetCaller } from '../src/fleet-caller.js';
+vi.mock('../src/fleet-caller.js', async (original) => ({
+  ...(await original<typeof import('../src/fleet-caller.js')>()),
+  verifiedFleetCaller: vi.fn(),
+}));
+let root: string;
+beforeEach(() => {
+  root = mkdtempSync(join(tmpdir(), 'authority-'));
+  vi.stubEnv('OURS_FLEET_HOME', root);
+  vi.mocked(verifiedFleetCaller).mockReturnValue({ caller: 'AnyAgent', stateDir: root });
+});
+afterEach(() => {
+  vi.unstubAllEnvs();
+  rmSync(root, { recursive: true, force: true });
+});
+const launch = vi.fn();
+const args = { name: 'Developer', temp: true };
+const direct = () =>
+  new RoleCreationService({
+    journal: false,
+    tempLauncher: launch,
+    ops: {},
+    binPath: '/invalid',
+  } as never);
+it.each([
+  ['temp', () => spawnTemp(args, '/invalid', launch)],
+  ['permanent', () => spawnPermanent({ ...args, temp: false }, {} as never)],
+  ['create role from App', () => direct().create({} as never, 'preview', 'abcd', 'browser')],
+  [
+    'start durable session',
+    () => new RoleCommandService({} as never).execute({ roleId: 'dev', action: 'start' }),
+  ],
+  [
+    'restart',
+    () => new RoleCommandService({} as never).execute({ roleId: 'dev', action: 'restart_resume' }),
+  ],
+  ['template', () => provisionMembers({ roomId: 'fake' } as never)],
+  ['member', () => requestMemberAddition({} as never)],
+  [
+    'task',
+    () => new TaskRoomApplicationService({} as never).ensureTaskWork({ taskId: 'fake' } as never),
+  ],
+  [
+    'create unlabelled task',
+    () => new TaskRoomApplicationService({} as never).createTask({ title: 'fake' } as never),
+  ],
+  ['resume', () => resumeTaskSupervisor('fake', '/invalid')],
+] as const)(
+  'rejects managed %s before configuration, reservation or effects',
+  async (_, action) => {
+    await expect(action()).rejects.toThrow('approved Assistant team');
+    expect(launch).not.toHaveBeenCalled();
+  },
+);
+it('rejects a managed supervisor request independently of CLI context and declared task flags', async () => {
+  vi.mocked(verifiedFleetCaller).mockReturnValue(undefined);
+  await expect(
+    direct().createManaged({ name: 'Assistant' } as never, { ...args, surface: 'cli' }),
+  ).rejects.toThrow('approved Assistant team');
+  expect(launch).not.toHaveBeenCalled();
+});

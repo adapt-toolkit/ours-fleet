@@ -282,10 +282,11 @@ it('does not bootstrap an existing macOS service when liveness cannot be read', 
   expect(exec.mock.calls).toHaveLength(1);
 });
 
-it('uses explicit layout ownership and excludes borrowed participants from recovery', async () => {
+import { allocateLayoutMemberName } from '../src/rooms-tasks/layout-member-retirement.js';
+it.each(['legacy','allocated'])('uses explicit %s layout ownership and excludes borrowed participants from recovery', async (naming) => {
   const task = createTask({ title: 'Layout', origin: { type: 'cli' }, layout: { name: 'work', definition_hash: 'hash' } });
   const runId = task.layout!.run_id, key = 'room:developer';
-  const name = `layout-${createHash('sha256').update(runId + ':' + key).digest('hex').slice(0, 16)}`;
+  const name = naming === 'allocated' ? allocateLayoutMemberName(runId,key,[{label:'Developer',source:'template_ref'}]) : `layout-${createHash('sha256').update(runId + ':' + key).digest('hex').slice(0, 16)}`;
   const dir = agentDir(name, true); mkdirSync(dir, { recursive: true });
   writeFileSync(join(dir, 'role.yaml'), stringify({ name, identity: name, cwd: task.workspace!.path }));
   writeFileSync(join(dir, 'creation.json'), JSON.stringify({ role: name, creationActionId: `${runId}:${key}` }));

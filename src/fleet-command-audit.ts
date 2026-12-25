@@ -55,10 +55,7 @@ export function lifecycleEventDigestBasis(value: FleetAuditPresentation): string
   return `${resourceKind}\0${value.id}\0${value.eventId}`;
 }
 
-let verifiedCaller: { caller: string; stateDir: string } | undefined;
-/** The managed agent the supervisor authenticated for this CLI process (fleet_audit_begin) and its state directory. */
-export function setVerifiedFleetCaller(caller: string, stateDir: string): void { verifiedCaller = { caller, stateDir }; }
-export function verifiedFleetCaller(): { caller: string; stateDir: string } | undefined { return verifiedCaller; }
+export { setVerifiedFleetCaller, verifiedFleetCaller } from './fleet-caller.js';
 
 let collection: { resourceIds: Record<string, string>; presentations: FleetAuditPresentation[];
   failure?: { class: FleetCommandOutcomeClass; effect: 'not_started' | 'completed' | 'unknown' } } | undefined;

@@ -1,3 +1,4 @@
+import { requireManualLaunch } from '../application/team-authority.js';
 import { canonicalAddress, principalCidOf } from '../ours-address.js';
 import { readDefaultPrincipalCid, readRoomReadiness } from '../agent-ours/service.js';
 import { ensureWorkspace, validateWorkspace } from './workspace.js';
@@ -585,6 +586,8 @@ function assertProvisioningOpen(input: ProvisionMembersInput): void {
 }
 
 export async function provisionMembers(input: ProvisionMembersInput): Promise<RoomOrchestrationRecord> {
+  requireManualLaunch();
+  if (input.taskId && getTask(input.taskId).assistant_intent) throw Error('Assistant task requires its sealed layout');
   // Same lock order as terminal/deletion settlement. Serialize concurrent retries
   // and standalone retirement as well as member publication. Seat waits are bounded.
   const run = () => withFileLock(roomCloseLockPath(input.roomId), () => {

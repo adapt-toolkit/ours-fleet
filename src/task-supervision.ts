@@ -6,7 +6,7 @@ import { readTempSupervisor } from './temp-lifecycle.js';
 import { createHash } from 'node:crypto';
 import { readProvenance } from './creation.js';
 import type { ResolvedRole } from './config.js';
-import { getTask } from './rooms-tasks/task-state.js';
+import { getTask, recordedMemberName } from './rooms-tasks/task-state.js';
 import { getRoomRecord } from './rooms-tasks/room-state.js';
 import { assertWorkspacePresent } from './rooms-tasks/workspace.js';
 import { privateRuntimeRoot } from './agent-ours/service.js';
@@ -68,7 +68,8 @@ export function taskSupervisorMayRun(name: string): boolean {
   }
   if (owner.layout) {
     const { runId, participant } = owner.layout;
-    const expectedName = `layout-${createHash('sha256').update(runId + ':' + participant).digest('hex').slice(0, 16)}`;
+    const expectedName = recordedMemberName(task.task_id, `layout:${runId}:${participant}`)
+      ?? `layout-${createHash('sha256').update(runId + ':' + participant).digest('hex').slice(0, 16)}`;
     if (!task.layout || task.layout.run_id !== runId || runId !== `task-${owner.taskId}`
         || !/^[A-Za-z0-9_-]+$/.test(runId) || expectedName !== name
         || owner.creationActionId !== `${runId}:${participant}`) throw Error('TASK_LAYOUT_OWNER_MISMATCH');

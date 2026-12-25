@@ -1,3 +1,4 @@
+import { requireManualLaunch } from './application/team-authority.js';
 import {
   appendFileSync, existsSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync, statSync,
 } from 'node:fs';
@@ -661,6 +662,7 @@ export async function reclaimStaleTempState(deps: TempLifecycleDeps = {}): Promi
  * supervisor. Resolves once the worker is running.
  */
 export async function resumeDurableSession(role: string, binPath: string, deps: { exec?: Exec; sleep?: (ms: number) => Promise<void> } = {}): Promise<void> {
+  requireManualLaunch();
   const dir = join(tmpRoot(), role);
   if (!isDurableSession(dir)) throw new Error(`temporary role '${role}' is not a retained session`);
   if (readTempSupervisor(dir)?.taskOwner) throw new Error(`temporary role '${role}' belongs to its mission`);

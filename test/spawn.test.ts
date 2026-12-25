@@ -811,24 +811,19 @@ describe('creation provenance', () => {
     expect(provenanceOf('Scout', true).lifetime).toBe('temporary');
   });
 
-  it('persists managed caller inheritance sources while explicit overrides stay explicit', async () => {
+  it('rejects unmanaged inheritance before persisting a role and keeps manual overrides explicit', async () => {
     const inherited = [
       'brain', 'cwd', 'coordinator', 'approval', 'filesystem',
       'monitorConfig',
     ];
-    await spawnTemp({
+    await expect(spawnTemp({
       name: 'Inherited', harness: 'codex', session: 'acp', model: 'gpt-test',
       cwd: '/work/project', coordinator: 'Coord', approval: 'allow',
       filesystem: 'unrestricted',
       monitorConfig: { mode: 'fleet', interrupt: true },
       surface: 'agent', callerRole: 'Coord', inheritedFromCaller: inherited,
-    }, '/b/ours-fleet', () => {});
-    const p = provenanceOf('Inherited', true);
-    expect(p.callerRole).toBe('Coord');
-    for (const key of [
-      'brain', 'cwd', 'coordinator', 'approval', 'filesystem',
-      'monitor',
-    ]) expect(p.settings[key].source, key).toBe('caller-role');
+    }, '/b/ours-fleet', () => {})).rejects.toThrow('approved Assistant team');
+    expect(existsSync(agentDir('Inherited', true))).toBe(false);
 
     await spawnTemp({
       name: 'Explicit', harness: 'codex', approval: 'ask',

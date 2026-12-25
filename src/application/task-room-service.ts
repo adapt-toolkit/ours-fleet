@@ -1,3 +1,4 @@
+import { requireManualLaunch } from './team-authority.js';
 import { canonicalAddress, samePrincipal } from '../ours-address.js';
 import type { AddMemberRequest } from '../rooms-tasks/add-member.js';
 import { TaskLayouts, assertLayoutOpenable, writeTaskBrief } from './task-layouts.js';
@@ -186,6 +187,7 @@ export class TaskRoomApplicationService {
   ) {}
 
   async addMember(taskId: string, request: AddMemberRequest, checkNewRequest?: (request: AddMemberRequest) => Promise<void>) {
+    requireManualLaunch();
     const {requestMemberAddition}=await import('../rooms-tasks/add-member.js');
     const cfg = (this.deps.loadConfiguration ?? loadConfig)(this.configurationPath);
     return requestMemberAddition({taskId,request,cfg,configPath:this.configurationPath,
@@ -323,6 +325,7 @@ export class TaskRoomApplicationService {
   }
 
   async createTask(request: CreateTaskRequest): Promise<TaskRecord> {
+    if (!request.backlog && !request.noRoom) requireManualLaunch();
     await this.ensureMissionKeys();
     if (request.layout !== undefined) return this.createLayoutTask(request);
     const cfg = (this.deps.loadConfiguration ?? loadConfig)(this.configurationPath);
@@ -397,6 +400,7 @@ export class TaskRoomApplicationService {
   }
 
   async createRoom(request: CreateRoomRequest): Promise<RoomOrchestrationRecord> {
+    if (request.template) requireManualLaunch();
     const cfg = (this.deps.loadConfiguration ?? loadConfig)(this.configurationPath);
     const brief = request.briefFile ? readFileSync(request.briefFile, 'utf8') : request.brief;
     let template: TemplateSnapshot | undefined;
@@ -1109,6 +1113,7 @@ export class TaskRoomApplicationService {
   async ensureTaskWork(input: {
     actor: TaskRoomActor; taskId: string; template?: string; members?: MemberOverrides; anonymous?: boolean; deferLayoutStart?: boolean;
   }): Promise<{ task: TaskRecord; status: 'ready' | 'already_active' | 'in_progress' }> {
+    requireManualLaunch();
     const cfg = (this.deps.loadConfiguration ?? loadConfig)(this.configurationPath);
     let task = readTask(input.taskId);
     if (task.layout) {

@@ -1,3 +1,4 @@
+import { requireManualLaunch } from './application/team-authority.js';
 import { taskSupervisorMayRun } from './task-supervision.js';
 import { currentAgentId } from './agent-renames.js';
 import { randomUUID } from 'node:crypto';
@@ -304,6 +305,7 @@ function provenanceSettings(
 export async function spawnPermanent(
   o: SpawnOpts, deps: OpsDeps, creation: CreationDeps = {},
 ): Promise<string> {
+  requireManualLaunch(o.surface === 'agent' || !!o.callerRole);
   validateSpawnOpts(o);
   if (o.isolationFile) readIsolationFile(o.isolationFile);   // fail before reserving
   // Preserve the detailed owner/source diagnostic for an existing identity.
@@ -404,6 +406,7 @@ export async function spawnTemp(
   launch: SupervisorLauncher = independentSupervisor,
   creation: CreationDeps = {},
 ): Promise<string> {
+  requireManualLaunch(o.surface === 'agent' || !!o.callerRole);
   validateSpawnOpts(o);
   if (o.isolationFile) readIsolationFile(o.isolationFile);   // fail before reserving
   const prepared = resolvedSpawn(o);                         // canonical validation before mutation
@@ -504,6 +507,7 @@ async function spawnTempInner(
 
 /** Resume the exact durable task launch; no creation, invite issuance or state rotation. */
 export async function resumeTaskSupervisor(name: string, binPath: string): Promise<void> {
+  requireManualLaunch();
   if (!taskSupervisorMayRun(name)) throw Error('TASK_SUPERVISOR_RETIRED');
   const dir = agentDir(name, true);
   if (requestedTempStopReason(dir)) throw Error('TASK_SUPERVISOR_STOP_REQUESTED');

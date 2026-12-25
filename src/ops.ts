@@ -1,3 +1,4 @@
+import { requireManualLaunch } from './application/team-authority.js';
 import { retireNotificationTarget } from './notifications/target-cleanup.js';
 import { withTaskFolderUseFence } from './rooms-tasks/workspace-removal.js';
 import {
@@ -126,6 +127,7 @@ export async function up(
   cfg: FleetConfig, names: string[], deps: OpsDeps, configPath?: string,
   identityGuarantee?: 'verified' | 'created' | 'unverified',
 ): Promise<InstallOutcome[]> {
+  requireManualLaunch();
   const outcomes: InstallOutcome[] = [];
   for (const role of selectRoles(cfg, names)) {
     const guarantee = await reconcilePermanentRoleIdentities(
@@ -275,6 +277,7 @@ export async function down(cfg: FleetConfig, names: string[], deps: OpsDeps): Pr
 export async function restartRoles(
   cfg: FleetConfig, names: string[], deps: OpsDeps, mode: 'keep' | 'fresh', configPath?: string,
 ): Promise<void> {
+  requireManualLaunch();
   for (const role of selectRoles(cfg, names)) {
     const guarantee = await reconcilePermanentRoleIdentities(
       role, deps.identityProvisioner ?? daemonIdentityProvisioner(), deps.log);
