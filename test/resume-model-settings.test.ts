@@ -83,3 +83,47 @@ it('bounds silent adapters and releases prompt admission', async () => {
     await session.close();
   }
 }, 9000);
+const delayed = { FIXTURE_DELAY: '3800' };
+const waitForReply = () => new Promise((resolve) => setTimeout(resolve, 1200));
+it('updates the live header and saved choice after a late reply, including on resume', async () => {
+  const dir = directory();
+  const live = await open(dir, 'fresh', delayed);
+  try {
+    const { generation, revision } = await live.configureModel();
+    const result = await live.configureModel({
+      generation,
+      revision,
+      kind: 'model',
+      value: 'haiku',
+    });
+    expect(result.error).toBe('unconfirmed');
+    await waitForReply();
+    expect(live.snapshot().runtimeModel?.value).toBe('haiku');
+    expect((await live.configureModel()).fields[0].value).toBe('haiku');
+  } finally {
+    await live.close();
+  }
+  const resumed = await open(dir, 'resume', delayed);
+  try {
+    expect((await resumed.configureModel()).warning).toBe('saved_unconfirmed');
+    await waitForReply();
+    expect(resumed.snapshot().runtimeModel?.value).toBe('haiku');
+    expect((await resumed.configureModel()).warning).toBeUndefined();
+  } finally {
+    await resumed.close();
+  }
+}, 15000);
+it('ignores a late reply after a newer confirmed change', async () => {
+  const live = await open(directory(), 'fresh', delayed);
+  try {
+    const { generation, revision } = await live.configureModel();
+    expect(
+      (await live.configureModel({ generation, revision, kind: 'effort', value: 'high' })).error,
+    ).toBe('unconfirmed');
+    await apply(live, 'effort', 'low');
+    await waitForReply();
+    expect((await live.configureModel()).fields[1].value).toBe('low');
+  } finally {
+    await live.close();
+  }
+}, 9000);

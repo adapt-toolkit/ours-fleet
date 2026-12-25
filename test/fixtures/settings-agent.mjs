@@ -2,6 +2,7 @@ import readline from 'node:readline';
 const models = (process.env.FIXTURE_MODELS ?? 'opus,haiku').split(',');
 let model = process.env.FIXTURE_START ?? 'opus',
   effort = 'medium';
+let delay = Number(process.env.FIXTURE_DELAY);
 const levels = () => (model === 'haiku' ? [] : ['low', 'medium', 'high']);
 const opts = () => [
   {
@@ -46,7 +47,13 @@ readline.createInterface({ input: process.stdin }).on('line', (l) => {
       model = value;
       if (!levels().includes(effort)) effort = 'medium';
     } else effort = value;
-    return ok({ configOptions: opts() });
+    const reply = { configOptions: opts() };
+    if (delay) {
+      setTimeout(() => ok(reply), delay);
+      delay = 0;
+      return;
+    }
+    return ok(reply);
   }
   if (m.method === 'session/prompt') return ok({ stopReason: 'end_turn' });
   if (m.id !== undefined) ok({});

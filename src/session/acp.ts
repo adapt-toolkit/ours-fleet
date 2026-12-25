@@ -318,24 +318,47 @@ export class AcpSession implements AgentSession {
   private modelStorage(id:string){
     return selectedModel(this.options.stateDir,'acp:'+this.options.harness,id,[this.options.roleModel,this.options.configSelections??[]]);
   }
-  async configureModel(change?:Change):Promise<Settings>{
-    const sessionId=this.sessionId;
-    if(!sessionId||!this.isAlive())throw Error('Session offline');
-    const adapter=acpSettings(this.configOptions,async(configId,value)=>{
-      const result=await boundedSetting(this.connection.agent.request(acp.methods.agent.session.setConfigOption,{sessionId,configId,value})) as {configOptions: acp.SessionConfigOption[]};
-      if(this.sessionId!==sessionId||!Array.isArray(result.configOptions))throw Error('Session changed');
-      this.captureRuntimeMetadata(result.configOptions);
-      return result.configOptions;
-    });
-    if(!change)return {...settingsSnapshot(this.sessionGeneration,adapter),warning:this.modelWarning};
-    const next=await changeSettings(this.sessionGeneration,adapter,change,this.snapshot().readiness!=='idle');
-    if(!next.error){
-      try{
-        this.modelWarning=undefined;
-        this.modelStorage(sessionId).write({model:this.runtimeModel?.value,effort:runtimeSelector(this.configOptions,'thought_level')?.value});
-      }catch{next.error='unconfirmed';}
+  // The prompt queue can move on before an adapter answers. Only the latest
+  // admitted write in this session may publish or persist its response.
+  private selectionEpoch = 0;
+  private selectionCurrent(sessionId: string, epoch: number) {
+    return !this.closing && this.isAlive() && this.sessionId === sessionId && this.selectionEpoch === epoch;
+  }
+  private async setModelOption(sessionId: string, epoch: number, configId: string, value: string) {
+    if (!this.selectionCurrent(sessionId, epoch)) throw Error('Session changed');
+    const result = await this.connection.agent.request(
+      acp.methods.agent.session.setConfigOption, { sessionId, configId, value },
+    ) as { configOptions: acp.SessionConfigOption[] };
+    if (!this.selectionCurrent(sessionId, epoch) || !Array.isArray(result.configOptions))
+      throw Error('Session changed');
+    this.captureRuntimeMetadata(result.configOptions);
+    this.observation.publish();
+    return result.configOptions;
+  }
+  async configureModel(change?: Change): Promise<Settings> {
+    const sessionId = this.sessionId;
+    if (!sessionId || !this.isAlive()) throw Error('Session offline');
+    let epoch: number;
+    const adapter = acpSettings(this.configOptions, (configId, value) =>
+      this.setModelOption(sessionId, epoch = ++this.selectionEpoch, configId, value));
+    if (!change) return { ...settingsSnapshot(this.sessionGeneration, adapter), warning: this.modelWarning };
+    const apply = async () => {
+      const next = await changeSettings(this.sessionGeneration, adapter, change, this.snapshot().readiness !== 'idle');
+      if (!next.error) {
+        if (!this.selectionCurrent(sessionId, epoch)) throw Error('Session changed');
+        this.modelStorage(sessionId).write({
+          model: this.runtimeModel?.value,
+          effort: runtimeSelector(this.configOptions, 'thought_level')?.value,
+        });
+        this.modelWarning = undefined;
+      }
+      return next;
+    };
+    try {
+      return await boundedSetting(apply());
+    } catch {
+      return { ...settingsSnapshot(this.sessionGeneration, adapter), error: 'unconfirmed' };
     }
-    return next;
   }
   private runtimeModel?: RuntimeSelectorMetadata;
   private reasoningEffort?: RuntimeSelectorMetadata;
@@ -1461,6 +1484,7 @@ export class AcpSession implements AgentSession {
     }
     let restored=false;
     if(persisted && this.sessionId===persisted){
+      const epoch = ++this.selectionEpoch;
       const initialModel=this.runtimeModel?.value;
       const initialEffort=runtimeSelector(this.configOptions,'thought_level')?.value;
       const set=async(kind:'model'|'effort',value:string)=>{
@@ -1471,25 +1495,36 @@ export class AcpSession implements AgentSession {
         if(option.currentValue===value)return;
         if(!acpSettings(this.configOptions,async()=>[]).fields.find(f=>f.kind===kind)?.options.some(o=>o.value===value))
           throw Error('unavailable');
-        const result=await boundedSetting(this.connection.agent.request(acp.methods.agent.session.setConfigOption,
-          {sessionId:persisted,configId:option.id,value})) as {configOptions: acp.SessionConfigOption[]};
-        this.captureRuntimeMetadata(result.configOptions);
+        await this.setModelOption(persisted, epoch, option.id, value);
         const applied=this.configOptions.find(o=>o.category===category);
         if(applied?.currentValue!==value)throw Error('unavailable');
       };
-      try{
-        const saved=this.modelStorage(persisted).read();
-        if(saved){
-          if(saved.model)await set('model',saved.model);
-          if(saved.effort)await set('effort',saved.effort);
-          restored=true;
+      const restore = async () => {
+        try {
+          const saved = this.modelStorage(persisted).read();
+          if (!saved) return false;
+          if (saved.model) await set('model', saved.model);
+          if (saved.effort) await set('effort', saved.effort);
+          if (this.selectionCurrent(persisted, epoch)) this.modelWarning = undefined;
+          return true;
+        } catch (error) {
+          if (!this.selectionCurrent(persisted, epoch)) return false;
+          this.modelWarning = (error as Error).message === 'unavailable' ? 'saved_unavailable' : 'saved_unconfirmed';
+          try {
+            if (initialModel) await set('model', initialModel);
+            if (initialEffort) await set('effort', initialEffort);
+          } catch {
+            if (this.selectionCurrent(persisted, epoch)) this.modelWarning = 'saved_unconfirmed';
+          }
+          return false;
         }
-      }catch(error){
-        this.modelWarning=(error as Error).message==='unavailable'?'saved_unavailable':'saved_unconfirmed';
-        try{
-          if(initialModel)await set('model',initialModel);
-          if(initialEffort)await set('effort',initialEffort);
-        }catch{this.modelWarning='saved_unconfirmed';}
+      };
+      try {
+        restored = await boundedSetting(restore());
+      } catch {
+        // Still pending. Do not race the outstanding write with role defaults.
+        this.modelWarning = 'saved_unconfirmed';
+        restored = true;
       }
       advertisedConfigOptions=this.configOptions;
     }
