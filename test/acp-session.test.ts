@@ -1647,3 +1647,28 @@ describe.each(['resume', 'load'] as const)('session/%s carries required MCP stat
     await session.close();
   });
 });
+
+it.each(['effort','reasoning_effort'])('retains the live ACP %s selection for that session only', async id=>{
+  const dir=mkdtempSync(join(tmpdir(),'acp-choices-'));
+  dirs.push(dir);
+  const options=[{id,name:'Effort',type:'select',category:'thought_level',currentValue:'low',
+    options:['low','high'].map(value=>({value,name:value}))}];
+  const open=(mode:'fresh'|'resume')=>AcpSession.start({name:'A',stateDir:dir,mode,
+    argv:[process.execPath,fixture],cwd:dir,env:{ACP_FIXTURE_CONFIG_OPTIONS:JSON.stringify(options),ACP_FIXTURE_RESUME_SESSION:'1'},
+    permissions:{approval:'allow',filesystem:'workspace'},log:()=>{},configSelections:[{configId:id,value:'low'}]});
+  const first=await open('fresh');
+  let generation:string;
+  try {
+    const current=await first.configureModel();
+    generation=current.generation;
+    const updated=await first.configureModel({generation,revision:current.revision,kind:'effort',value:'high'});
+    expect(updated.fields[0].value).toBe('high');
+    expect(updated.error).toBeUndefined();
+  }finally{await first.close();}
+  const second=await open('resume');
+  try{
+    const resumed=await second.configureModel();
+    expect(resumed.fields[0].value).toBe('high');
+    expect(resumed.generation).not.toBe(generation);
+  }finally{await second.close();}
+});

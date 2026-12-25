@@ -34,7 +34,7 @@ export function livePersonalScope(roleId: string) {
 }
 
 const legacy =
-  /^\/api\/v1\/roles\/:id\/(?:conversation(?:-stream)?|input|output|logs|files|attachments|artifacts|live-presence|native-commands)(?:\/|$)/;
+  /^\/api\/v1\/roles\/:id\/(?:conversation(?:-stream)?|input|output|logs|files|attachments|artifacts|live-presence|native-commands|model-settings)(?:\/|$)/;
 function hidden(request: FastifyRequest) {
   const route = request.routeOptions.url;
   if (!route || !legacy.test(route)) return false;

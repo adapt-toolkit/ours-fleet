@@ -221,6 +221,23 @@ export function endEarlierNativePermissions(cid:string,liveGeneration:string,liv
 
 /** Native Human conversation implementation of Fleet's existing conversation contract. It never controls the native terminal. */
 export class NativeConversation implements RoleSessionControl {
+  private changingModel=false;
+  async configureModel(change?:import('../session/model-settings.js').Change,deps:import('./harness-capabilities.js').HarnessCapabilityDeps={}){
+    const {nativeModelSettings}=await import('./native-model-settings.js');
+    this.assertConnected();
+    const generation=this.generation;
+    const alreadyChanging=this.changingModel;
+    if(change&&!alreadyChanging)this.changingModel=true;
+    try{
+      return await nativeModelSettings(this.options.harness,{
+        generation,read:()=>this.nativeState,
+        busy:()=>alreadyChanging||this.options.readOnly===true||this.state().readiness!=='idle'||
+          this.settleSettingsChange()?.state==='applying'||!!this.nativeState.commandRuns?.some(c=>c.state==='waiting'||c.state==='running'),
+        write:this.options.native.updateSettings?c=>this.changeNativeSettings({commandId:randomUUID(),sessionGeneration:generation,[c.kind]:c.value}):undefined,
+        run:this.options.native.runCommand?c=>this.runNativeCommand({commandId:randomUUID(),sessionGeneration:generation,command:c.kind,args:c.value}):undefined,
+      },deps,change);
+    }finally{if(change&&!alreadyChanging)this.changingModel=false;}
+  }
   private store:ConversationEventStore;
   private generation:string;
   private seen=new Map<string,string>();

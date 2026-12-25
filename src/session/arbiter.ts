@@ -118,7 +118,17 @@ export class RoleTurnArbiter implements AgentSession {
   /** Resolves the instant the CURRENT generation is retired. */
   private retirement = retirementSignal();
 
+  readonly configureModel?: AgentSession['configureModel'];
   constructor(private readonly session: AgentSession) {
+    if (session.configureModel) this.configureModel = change => {
+      if (!change) return session.configureModel!();
+      return this.exclusive(async () => {
+        if(this.retiring || this.stopping || this.unsettled>0 || session.snapshot().readiness!=='idle'
+           || (session.conversationSnapshot?.().queueDepth ?? 0)>0)
+          return {...await session.configureModel!(),error:'busy' as const};
+        return session.configureModel!(change);
+      });
+    };
     this.backend = session.backend;
     this.pid = session.pid;
     this.capabilities = session.capabilities;

@@ -399,6 +399,7 @@ export interface ConversationHandlePage {
  * on any concrete transport which implements it.
  */
 export interface AgentSession {
+  configureModel?: import('./model-settings.js').Configure;
   sendFileToChat?: (input: import('../file-delivery/types.js').FileDeliveryInput, signal: AbortSignal, copy: import('../file-delivery/types.js').CopyChatFile, policy: import('../config.js').CommonPermissions, mode?: 'stage') => Promise<import('../file-delivery/types.js').DeliveredFile>;
   readonly backend: SessionBackendId;
   readonly pid: number;

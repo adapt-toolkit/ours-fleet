@@ -1,3 +1,5 @@
+import {selectedModel} from './selected-model.js';
+import {settingsSnapshot,changeSettings,type Change,type Settings,appServerSettings,type CodexModel} from './model-settings.js';
 import { TurnMessages, type MessageSource } from './message-activity.js';
 import { CODEX_RESUME_PROVIDER_ERROR, CODEX_RESUME_RETRY } from '../harness/codex-app-server-proxy.js';
 import { codexConfirmation, confirmationResponse } from './codex-confirmation.js';
@@ -244,6 +246,32 @@ export class CodexAppServerSession implements AgentSession {
   private transport: CodexAppServerConnection;
   private threadId?: string;
   private readiness: SessionSnapshot['readiness'] = 'starting';
+  private override?:import('./model-settings.js').Values;
+  private async offeredSettings(){
+    const rows:CodexModel[]=[];
+    let cursor:string|null=null;
+    for(let i=0;i<20;i++){
+      const page:{data:CodexModel[];nextCursor?:string|null}=await this.transport.request('model/list',{cursor,limit:null});
+      if(!Array.isArray(page.data))throw Error('Model list unavailable');
+      rows.push(...page.data);
+      if(!page.nextCursor)return rows;
+      cursor=page.nextCursor;
+    }
+    throw Error('Incomplete model list');
+  }
+  async configureModel(change?:Change):Promise<Settings>{
+    const thread=this.threadId;
+    if(!thread||!this.isAlive())throw Error('Session offline');
+    const models=await this.offeredSettings();
+    const adapter=appServerSettings(models,{model:this.runtimeModel?.value,effort:this.reasoningEffort?.value},next=>{
+      if(this.threadId!==thread||!this.isAlive())throw Error('Session changed');
+      selectedModel(this.options.stateDir,'codex-app-server',thread).write(next);
+      this.override=next;
+      this.runtimeModel=next.model?{value:next.model}:undefined;
+      this.reasoningEffort=next.effort?{value:next.effort}:undefined;
+    });
+    return change?changeSettings(this.sessionGeneration,adapter,change,this.readiness!=='idle'):settingsSnapshot(this.sessionGeneration,adapter);
+  }
   private runtimeModel?: RuntimeSelectorMetadata;
   private reasoningEffort?: RuntimeSelectorMetadata;
   private lastUpdateAt?: string;
@@ -712,9 +740,16 @@ export class CodexAppServerSession implements AgentSession {
     if (!this.threadId) throw new Error('Codex app-server did not return a thread id');
     if (this.options.requireResume && this.threadId !== persisted) throw new Error('TASK_CONTEXT_RESUME_MISMATCH');
     writeFileSync(this.threadFile, this.threadId + '\n', { mode: 0o600 });
-    const model = this.options.model ?? string(response.model);
+    if (persisted && this.threadId===persisted) {
+      this.override=selectedModel(this.options.stateDir,'codex-app-server',persisted).read();
+      if(this.override){
+        const fields=appServerSettings(await this.offeredSettings(),this.override,()=>{}).fields;
+        if(fields.some(f=>f.value&&!f.options.some(o=>o.value===f.value)))throw Error('Saved session setting unavailable');
+      }
+    }
+    const model = this.override?.model ?? this.options.model ?? string(response.model);
     if (model) this.runtimeModel = { value: model };
-    const effort = this.options.effort ?? string(response.reasoningEffort);
+    const effort = this.override?this.override.effort:this.options.effort ?? string(response.reasoningEffort);
     if (effort) this.reasoningEffort = { value: effort };
     this.readiness = 'idle';
     this.events.emit('state', { status: 'idle', text: `Codex thread ${this.threadId}` });
@@ -826,8 +861,8 @@ export class CodexAppServerSession implements AgentSession {
         // One unchanged user text item per admitted prompt, in admission order.
         input: members.map(member => ({ type: 'text', text: member.text, text_elements: [] })),
         ...this.approvals(),
-        model: this.options.model ?? null,
-        effort: this.options.effort ?? null,
+        model: this.override?.model ?? this.options.model ?? null,
+        effort: (this.override?this.override.effort:this.options.effort) ?? null,
         ...(nativeBatchAdditionalContext(members)
           ? { additionalContext: nativeBatchAdditionalContext(members) } : {}),
       });

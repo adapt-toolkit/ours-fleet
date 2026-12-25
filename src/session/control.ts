@@ -34,7 +34,8 @@ export interface ControlRequest {
   version: 1 | 2 | 3;
   id: string;
   token: string;
-  command: 'status' | 'snapshot' | 'submit_prompt' | 'respond_permission' | 'interrupt' | 'follow' | 'events_since' | 'owner_channel_manage'
+  change?: import('./model-settings.js').Change;
+  command: 'model_settings' | 'status' | 'snapshot' | 'submit_prompt' | 'respond_permission' | 'interrupt' | 'follow' | 'events_since' | 'owner_channel_manage'
     | 'loop_status' | 'loop_run_now' | 'loop_disable' | 'loop_enable' | 'reload_config'
     | 'conversation_page' | 'conversation_follow' | 'submit_prompt_v2' | 'submit_voice_prompt' | 'interrupt_v2' | 'interrupt_voice_v2'
     | 'layout_control' | 'channel_contacts' | 'agent_contacts' | 'agent_history' | 'respond_permission_v2' | 'fleet_spawn' | 'fleet_audit_begin' | 'fleet_audit_present' | 'fleet_audit_finish' | 'file_read'
@@ -385,6 +386,12 @@ export class RoleControlServer {
     }
     try {
       switch (request.command) {
+        case 'model_settings': {
+          if (!this.session.configureModel) throw new SessionControlError('rejected','SETTINGS_UNSUPPORTED');
+          const result = await this.session.configureModel(request.change);
+          this.write(socket, {version:1,id:request.id,ok:true,result});
+          return;
+        }
         case 'file_read': {
           const input = request.fileReference;
           if (!input || !['acp', 'codex-app-server'].includes(input.sourceBackend) || typeof input.path !== 'string' || typeof input.sourceSessionId !== 'string' || !input.sourceSessionId
@@ -423,6 +430,7 @@ export class RoleControlServer {
               protocolVersion: this.session.conversationPage ? 3 : 2,
               features: [
                 'events_since', 'observer_follow', 'retained_range',
+                ...(this.session.configureModel ? ['model_settings_v1'] : []),
                 ...(this.fileReferenceReader ? ['file_references_v1'] : []),
                 ...(this.correspondence ? ['agent_correspondence'] : []),
               ...(this.correspondence?.channelContacts ? ['channel_contacts'] : []),

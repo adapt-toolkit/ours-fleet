@@ -1,3 +1,4 @@
+import {registerModelSettings} from './model-settings.js';
 import { registerAgentPrivacy, livePersonalScope, withChatModes } from './agent-chat-privacy.js';
 import { gzip } from 'node:zlib';
 import { promisify } from 'node:util';
@@ -227,6 +228,20 @@ export async function buildWebServer(
   });
 
   registerAgentPrivacy(app,auth);
+  registerModelSettings(app,'/api/v1/roles/:id/model-settings',async(req,change)=>{
+    const session=auth.authenticate(req,!!change);
+    const id=(req.params as {id:string}).id;
+    const control=await services.session(id);
+    if (!control.configureModel) throw new FleetError('capability_unavailable','Model settings are not supported.');
+    try{
+      const data=await control.configureModel(change,{codexModels:services.codexModels,claudeModels:services.claudeModels});
+      if(change)await audit.record({requestId:req.id,browser:session.id,roleId:id,action:'session.model_settings',result:data.error??'applied'});
+      return data;
+    }catch(error){
+      if(error instanceof FleetError&&error.code==='capability_unavailable')throw error;
+      throw new FleetError('offline','Could not confirm session settings.');
+    }
+  });
   const boundedChannels=channelReads();
   registerChatRoutes(app,services,auth,boundedChannels);
   registerAgentProfile(app,auth);

@@ -1,3 +1,5 @@
+import {selectedModel} from './selected-model.js';
+import {settingsSnapshot,changeSettings,type Change,type Settings,acpSettings} from './model-settings.js';
 import { TurnMessages, type MessageSource } from './message-activity.js';
 import { privateTranscriptBlocked } from '../assistant-chat/binding.js';
 import { agentDir as primaryAgentDir } from '../paths.js';
@@ -310,6 +312,25 @@ export class AcpSession implements AgentSession {
   private exit: ExitRecord | null = null;
   private steeringSupported = false;
   private agentCapabilities?: acp.AgentCapabilities;
+  private configOptions: acp.SessionConfigOption[]=[];
+  async configureModel(change?:Change):Promise<Settings>{
+    const sessionId=this.sessionId;
+    if(!sessionId||!this.isAlive())throw Error('Session offline');
+    const adapter=acpSettings(this.configOptions,async(configId,value)=>{
+      const result=await this.connection.agent.request(acp.methods.agent.session.setConfigOption,{sessionId,configId,value}) as {configOptions: acp.SessionConfigOption[]};
+      if(this.sessionId!==sessionId||!Array.isArray(result.configOptions))throw Error('Session changed');
+      this.captureRuntimeMetadata(result.configOptions);
+      return result.configOptions;
+    });
+    if(!change)return settingsSnapshot(this.sessionGeneration,adapter);
+    const next=await changeSettings(this.sessionGeneration,adapter,change,this.snapshot().readiness!=='idle');
+    if(!next.error){
+      try{
+        selectedModel(this.options.stateDir,'acp:'+this.options.harness,sessionId).write({model:this.runtimeModel?.value,effort:runtimeSelector(this.configOptions,'thought_level')?.value});
+      }catch{next.error='unconfirmed';}
+    }
+    return next;
+  }
   private runtimeModel?: RuntimeSelectorMetadata;
   private reasoningEffort?: RuntimeSelectorMetadata;
   private closing = false;
@@ -1432,7 +1453,16 @@ export class AcpSession implements AgentSession {
       advertisedModelId = created.models?.currentModelId;
       this.captureRuntimeMetadata(advertisedConfigOptions, advertisedModelId);
     }
-    for (const selection of this.options.configSelections ?? []) {
+    const saved=persisted && this.sessionId===persisted
+      ? selectedModel(this.options.stateDir,'acp:'+this.options.harness,persisted).read() : undefined;
+    const selections = saved ? (['model','effort'] as const).flatMap(kind => {
+      const value=saved[kind];
+      if (!value) return [];
+      const field=advertisedConfigOptions?.find(o=>o.category===(kind==='model'?'model':'thought_level'));
+      if (!field) throw Error('Saved session setting unavailable');
+      return [{configId:field.id,value}];
+    }) : this.options.configSelections ?? [];
+    for (const selection of selections) {
       if (!advertisedConfigOptions?.some(option => option.id === selection.configId)) {
         if (selection.configId === 'reasoning_effort'
             && reasoningFromModelId(advertisedModelId)?.value === selection.value) continue;
@@ -1499,6 +1529,7 @@ export class AcpSession implements AgentSession {
   private captureRuntimeMetadata(
     options: acp.SessionConfigOption[] | null | undefined, modelId?: string,
   ): void {
+    this.configOptions=options??[];
     this.runtimeModel = runtimeSelector(options, 'model');
     this.reasoningEffort = runtimeSelector(options, 'thought_level') ?? reasoningFromModelId(modelId);
   }

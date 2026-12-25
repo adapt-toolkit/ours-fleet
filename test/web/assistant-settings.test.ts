@@ -57,7 +57,7 @@ async function fixture(readOnly=false){
   const cookie=([] as string[]).concat(exchange.headers['set-cookie']??[]).map(v=>v.split(';')[0]).join('; ');
   const headers={...boundary,cookie,'x-csrf-token':exchange.json().csrfToken as string};
   const url='/api/v1/assistant-chat/settings';
-  const get=()=>server.app.inject({method:'GET',url:url+'?scopeToken='+scopeToken,headers});
+  const get=(suffix='')=>server.app.inject({method:'GET',url:url+suffix+'?scopeToken='+scopeToken,headers});
   const post=(payload:object,action='')=>server.app.inject({method:'POST',url:url+action,headers,payload:{scopeToken,...payload}});
   const revision=configuration.read(true).revision;
   return {configuration,get,post,revision,execute,check,brain,split:splitRootFor(configPath)};
@@ -115,4 +115,17 @@ it('can reset a saved inline Assistant effort to the harness default and set it 
   const again=await post({revision:reset.json().revision,...other});
   expect(again.statusCode,again.body).toBe(200);
   expect(again.json().saved.effort).toBe('high');
+});
+
+it('scopes adapter settings to the selected personal agent and rejects stale or non-model changes',async()=>{
+  const {get,post,execute}=await fixture();
+  const path='/model-settings';
+  const data=(await get(path)).json();
+  expect(data.fields.map((f:any)=>f.kind)).toEqual(['model','effort']);
+  expect(JSON.stringify(data)).not.toContain('private');
+  const change={generation:data.generation,revision:data.revision,kind:'effort',value:'high'};
+  expect((await post({change:{...change,kind:'mode'}},path)).statusCode).toBe(400);
+  expect((await post({change},path)).json().fields[1].value).toBe('high');
+  expect((await post({change},path)).json().error).toBe('stale');
+  expect(execute).not.toHaveBeenCalled();
 });

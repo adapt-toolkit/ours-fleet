@@ -948,3 +948,25 @@ describe('native resume provider selection', () => {
     } finally { rmSync(dir, {recursive:true,force:true}); }
   });
 });
+
+it('retains model selection across native app-server resume on the same thread',async()=>{
+  const dir=mkdtempSync(join(tmpdir(),'native-choices-'));
+  class SettingsServer extends FakeAppServer {
+    override async request<T=unknown>(method:string,params:Record<string,unknown>={}):Promise<T>{
+      if(method==='model/list')return {data:['gpt-fixture','other'].map(id=>({id,supportedReasoningEfforts:[{reasoningEffort:'medium'}]}))} as T;
+      return super.request<T>(method,params);
+    }
+  }
+  const transport:CodexAppServerTransportFactory=async options=>new SettingsServer(options);
+  try{
+    const first=await start(dir,'fresh','allow',transport);
+    try{
+      const current=await first.configureModel();
+      const next=await first.configureModel({generation:current.generation,revision:current.revision,kind:'model',value:'other'});
+      expect(next.fields[0].value).toBe('other');
+    }finally{await first.close();}
+    const second=await start(dir,'resume','allow',transport);
+    try{expect(second.snapshot().runtimeModel?.value).toBe('other');}
+    finally{await second.close();}
+  }finally{rmSync(dir,{recursive:true,force:true});}
+});

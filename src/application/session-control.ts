@@ -60,6 +60,7 @@ export interface InterruptReceipt {
 }
 
 export interface RoleSessionControl {
+  configureModel?(change?:import('../session/model-settings.js').Change,deps?:import('./harness-capabilities.js').HarnessCapabilityDeps):Promise<import('../session/model-settings.js').Settings>;
   readFileReference?(request: FileReferenceRequest, signal?: AbortSignal): Promise<FileReferenceBytes>;
   /** Standalone owner for role-only observation; dispose with that connection. */
   observeRole?: ObserveConversationRole;
@@ -170,6 +171,12 @@ export class RoleSessionControlAdapter implements RoleSessionControl {
           && features.includes('conversation_observation') && features.includes('control_heartbeat')) features.push('conversation_live_complete');
       return { backend: result.backend, protocolVersion: result.protocolVersion ?? 1, features, snapshot: result };
     } finally { if (!roleObservation) role?.dispose(); }
+  }
+
+  async configureModel(change?:import('../session/model-settings.js').Change){
+    if(!(await this.describe()).features.includes('model_settings_v1'))
+      throw new FleetError('capability_unavailable','This session does not provide model settings.');
+    return await this.call('model_settings',{change}) as import('../session/model-settings.js').Settings;
   }
 
   async snapshot(): Promise<SessionSnapshot> {
