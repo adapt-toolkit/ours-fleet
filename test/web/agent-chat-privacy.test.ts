@@ -67,6 +67,7 @@ beforeEach(async () => {
       },
       session: async () => ({
         recentOutput: read,
+        readFileReference: read,
         conversationPage: read,
         followConversation: attach,
         describe: async () => ({ features: [] }),
@@ -108,6 +109,7 @@ it('blocks all legacy sources while a newly created personal agent is pending', 
     expect(reply.statusCode, path).toBe(403);
     expect(reply.body).not.toContain(marker);
   }
+  expect((await request('/roles/A/files/read', 'POST', {})).statusCode).toBe(403);
   expect(read).not.toHaveBeenCalled();
   const previews = await request('/previews?ids=A');
   expect(previews.statusCode).toBe(200);
@@ -234,4 +236,27 @@ it('does not attach legacy voice after chat enrollment during session discovery'
   });
   expect(attach).not.toHaveBeenCalled();
   expect(response.statusCode).toBe(403);
+});
+
+it('discards a file read started before enrollment including its attachment headers', async () => {
+  read.mockImplementationOnce(async () => {
+    await add();
+    return {
+      text: marker,
+      name: marker + '.txt',
+      data: Buffer.from(marker).toString('base64'),
+      size: Buffer.byteLength(marker),
+      mime: 'text/plain',
+    };
+  });
+  const reply = await request('/roles/A/files/read', 'POST', {
+    path: 'file.txt',
+    sourceBackend: 'acp',
+    sourceSessionId: 'one',
+    expectedSessionGeneration: 'same',
+  });
+  expect(read).toHaveBeenCalledOnce();
+  expect(reply.statusCode).toBe(403);
+  expect(reply.body).not.toContain(marker);
+  expect(reply.headers['content-disposition']).toBeUndefined();
 });
