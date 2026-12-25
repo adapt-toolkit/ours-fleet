@@ -58,7 +58,7 @@ export function indexCard(record:StatusRecord){
    const seen=!!record.answer || !!record.seen_revision;
    const version=digest(['shared-seen',record.revision,record.state,record.seen_revision??0,record.answer??null]);
    const result=s.db.prepare(`INSERT INTO entries(scope,id,seq,side,text,files,at,seen,statusId,version,promptId)
-     VALUES(?,?,?,'assistant','','[]',?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET version=excluded.version,seen=excluded.seen
+     VALUES(?,?,?,'assistant','','[]',?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET version=excluded.version,seen=MAX(entries.seen,excluded.seen)
      WHERE entries.version<>excluded.version`).run(p.scope,p.id,p.seq,Date.parse(record.created_at),+seen,record.status_id,version,p.promptIds?.length===1?p.promptIds[0]:null);
    if(result.changes){s.linkShared(p.scope,p.id,p.promptIds??[]);s.changed(p.scope,p.id)}
   });

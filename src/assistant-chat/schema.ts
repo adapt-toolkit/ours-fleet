@@ -44,10 +44,13 @@ export function openDatabase(dir:string) {
     CREATE TABLE IF NOT EXISTS shared_replies(
       scope TEXT, promptId TEXT, id TEXT REFERENCES entries(id), PRIMARY KEY(scope,promptId,id));
     PRAGMA user_version=2; COMMIT;`);
-  if(version!==3){
+  // Keep the v2 writer contract for rolling upgrades and rollback. SQLite
+  // triggers also maintain the projection for a worker still running v2.
+  const projected=()=>!!db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='unread_summary'").get();
+  if(version===3||!projected()){
    db.exec('BEGIN IMMEDIATE');
    // A concurrent first open can finish the migration while this connection waits.
-   if(db.prepare('PRAGMA user_version').get()!.user_version!==3){
+   if(!projected()){
     db.exec(`CREATE INDEX IF NOT EXISTS delayed_push ON jobs(scope) WHERE kind='push' AND error IS NOT NULL;
      CREATE TABLE unread_summary(
       scope TEXT PRIMARY KEY, count INTEGER NOT NULL CHECK(count>=0),
@@ -64,8 +67,9 @@ export function openDatabase(dir:string) {
      CREATE TRIGGER unread_delete AFTER DELETE ON entries WHEN OLD.seen=0 BEGIN ${remove} END;
      CREATE TRIGGER unread_change AFTER UPDATE OF seen ON entries WHEN NEW.seen=1 AND OLD.seen=0 BEGIN ${remove} END;
      CREATE TRIGGER unread_restore AFTER UPDATE OF seen ON entries WHEN NEW.seen=0 AND OLD.seen=1 BEGIN ${add} END;
-     PRAGMA user_version=3;`);
+     `);
    }
+   if(version===3)db.exec('PRAGMA user_version=2');
    db.exec('COMMIT');
   }
   if(!existing)replaceFileAtomically(marker,'1',0o600,{}, {durable:true});

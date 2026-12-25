@@ -300,10 +300,10 @@ function readStatus(path: string): StatusRecord {
   if (record?.version !== 1 || typeof record.status_id !== 'string') throw new Error(`unsupported status record ${path}`);
   return record;
 }
-function writeStatus(record: StatusRecord): void {
+function writeStatus(record: StatusRecord, deferIndex=false): void {
   replaceFileAtomically(statusPath(record.author.identity_cid, record.status_id), JSON.stringify(record, null, 2) + '\n', 0o600, {}, { durable: true });
   // The committed file is authoritative. Index failure must never prevent answer delivery.
-  if(record.personal)try{indexCard(record)}catch{/* repaired by the runner */}
+  if(record.personal&&!deferIndex)try{indexCard(record)}catch{/* repaired by the runner */}
 }
 
 function recoverReplacement(cid:string){
@@ -623,15 +623,32 @@ export function markStatusSeen(statusId: string, revision: number): { status: St
   return withSynchronousFileLock(authorLock(cid), () => markLocked(readStatus(statusPath(cid, statusId)), revision));
 }
 
-function markLocked(current: StatusRecord, revision: number) {
+function markLocked(current: StatusRecord, revision: number, deferIndex=false) {
   if (current.telegram_only || (!current.personal && statusAwaitsOwner(current)) || revision !== current.revision || (current.seen_revision ?? 0) >= revision)
     return { status: current, seen: statusSeen(current), changed: false };
   // Seeing an update or alert in the feed or its session reads its notification too (the service's own row for
   // this status, by its event ID), so the Notifications screen and unread totals follow. Questions and requests are
   // resolved by their answer or decision instead.
   const updated: StatusRecord = withEvents({ ...current, seen_revision: revision, seen_notified: revision }, seenEvents(current, revision));
-  writeStatus(updated);
+  writeStatus(updated,deferIndex);
   return { status: updated, seen: statusSeen(updated), changed: true };
+}
+
+// The caller commits the matching chat flags together after the durable files.
+// A crash between these steps is repaired by recoverPersonalCards.
+export function markPersonalCardsSeen(cid:string,scope:string,ids:string[]){
+  if(!ids.length)return;
+  if(ids.length>8||ids.some(id=>!STATUS_ID.test(id)))invalid('invalid personal card batch');
+  withSynchronousFileLock(authorLock(cid),()=>{
+    for(const id of ids){
+      const path=statusPath(cid,id);
+      // A deleted card no longer has a display marker to update.
+      if(!existsSync(path))continue;
+      const card=readStatus(path);
+      if(card.status_id!==id||card.author.identity_cid!==cid||card.personal?.scope!==scope)throw Error('not_found');
+      markLocked(card,card.revision,true);
+    }
+  });
 }
 
 /** Read the displayed revisions independently, taking the durable lock once per author. */

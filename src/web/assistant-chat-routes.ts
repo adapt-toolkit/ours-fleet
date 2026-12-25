@@ -8,7 +8,7 @@ import { chatEnabled, chatConfig, type ChatConfig } from '../assistant-chat/bind
 import { openChat, type ChatStore } from '../assistant-chat/store.js';
 import { loadFile, removeFile, stageBytes } from '../assistant-chat/files.js';
 import { queueOwner } from '../assistant-chat/delivery.js';
-import { findStatus, markStatusSeen } from '../statuses/status-store.js';
+import { findStatus, markPersonalCardsSeen } from '../statuses/status-store.js';
 import { sessionIdentityCid } from '../statuses/status-ledger.js';
 import { publicStatus } from '../statuses/status-routes.js';
 import { FleetError } from '../application/errors.js';
@@ -176,17 +176,23 @@ export function registerChatRoutes(app:FastifyInstance,services:WebServices,auth
   const body=req.body as Parameters<typeof queueOwner>[2];
   return queueOwner(s,b,{key:body.key,text:body.text??'',attachment_ids:body.attachment_ids});
  }));
- app.post(routeBase+'/seen',async req=>read(req,true,(s,b)=>{
+ app.post(routeBase+'/seen',async req=>{
   const body=req.body as {ids?:string[];throughCursor?:string};
-  if(body.ids!==undefined&&!Array.isArray(body.ids))throw Error('invalid_request');
-  if(body.throughCursor!==undefined && (typeof body.throughCursor!=='string'||!/^\d+$/.test(body.throughCursor)))throw Error('invalid_request');
-  s.seen(b.scope,body.ids??[],body.throughCursor===undefined?undefined:Number(body.throughCursor),statusId=>{
-    const card=findStatus(statusId);
-    if(card?.personal?.scope!==b.scope)throw Error('not_found');
-    markStatusSeen(statusId,card.revision);
-  });
-  return s.summary(b.scope);
- }));
+  // Give other clients a turn between batches. Each iteration reacquires the
+  // agent lock and revalidates the original target before opening the store.
+  for(;;){
+   const done=read(req,true,(s,b)=>{
+    if(body.ids!==undefined&&!Array.isArray(body.ids))throw Error('invalid_request');
+    if(body.throughCursor!==undefined && (typeof body.throughCursor!=='string'||!/^\d+$/.test(body.throughCursor)))throw Error('invalid_request');
+    const more=s.seen(b.scope,body.ids??[],body.throughCursor===undefined?undefined:Number(body.throughCursor),ids=>{
+      markPersonalCardsSeen(b.cid,b.scope,ids);
+    });
+    return more?undefined:s.summary(b.scope);
+   });
+   if(done)return done;
+   await new Promise<void>(resolve=>setImmediate(resolve));
+  }
+ });
  app.post(routeBase+'/uploads',{bodyLimit:MAX_ATTACHMENT_BODY},async req=>read(req,true,(s,b)=>{
   const body=req.body as {name:string;mime:string;data:string};
   if(typeof body.name!=='string'||typeof body.mime!=='string'||typeof body.data!=='string')throw Error('invalid_file');

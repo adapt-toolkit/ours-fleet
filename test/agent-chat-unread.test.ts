@@ -51,6 +51,8 @@ it('migrates 100k older entries once, isolates scopes and rolls back an interrup
     check('a');
     check('b');
     check('empty');
+    // Fleet nightly.40 can still open and write to the migrated database.
+    expect(s.db.prepare('PRAGMA user_version').get()?.user_version).toBe(2);
     const before = s.summary('a');
     expect(s.page('a', { firstUnread: true, limit: 8 }).items.some((r) => r.id === 'm2')).toBe(
       true,
@@ -140,6 +142,24 @@ it('shares card reads with the feed and never answers a question on view', async
     const current = findStatus(question.status_id)!;
     expect(current.answer).toBeUndefined();
     expect(statusAwaitsOwner(current)).toBe(true);
+  } finally {
+    s.close();
+  }
+});
+
+it('does not reopen cards previously displayed by a v2 agent on recovery', async () => {
+  const { first } = await provision();
+  const b = verifiedAgentBinding(first.runtime)!;
+  const card = publishStatus(
+    { role: 'Analyst', identityCid: b.cid, personal: b },
+    { kind: 'update', title: 'First', body: 'v2', request_key: 'legacy' },
+  ).status;
+  const s = openChat(stateRoot());
+  try {
+    s.db.prepare("UPDATE entries SET seen=1,version='legacy' WHERE statusId=?").run(card.status_id);
+    const { recoverPersonalCards } = await import('../src/statuses/status-store.js');
+    recoverPersonalCards(b.cid);
+    expect(s.summary(b.scope).count).toBe(0);
   } finally {
     s.close();
   }

@@ -159,6 +159,29 @@ it('checks the live target for every operation and never resolves a file from an
     const receipt = await post(a + '/seen', { ...current, throughCursor: page.cursor });
     expect(receipt.json().count).toBe(1);
     expect(findStatus(card.status_id)?.seen_revision).toBe(card.revision);
+    const { statusesDir } = await import('../../src/statuses/status-store.js');
+    const cards = Array.from(
+      { length: 18 },
+      (_, i) =>
+        publishStatus(
+          { personal: binding, role: 'Analyst', identityCid: binding.cid },
+          { kind: 'update', title: 'New', body: 'Batch', request_key: 'batch' + i },
+        ).status,
+    );
+    const snapshot = (await get(a + '/summary' + query(current))).json();
+    const { unlinkSync } = await import('node:fs');
+    unlinkSync(join(statusesDir(), binding.cid, cards[0].status_id + '.json'));
+    const locks = vi.spyOn(scopeModule, 'withAgentConversation');
+    try {
+      const response = await post(a + '/seen', { ...current, throughCursor: snapshot.cursor });
+      expect(response.statusCode).toBe(200);
+      expect(response.json().count).toBe(0);
+      expect(locks.mock.calls.length).toBeGreaterThan(1);
+      expect(locks.mock.calls.length).toBeLessThan(10);
+      expect(findStatus(cards[17].status_id)?.seen_revision).toBe(1);
+    } finally {
+      locks.mockRestore();
+    }
   } finally {
     await server.close();
   }

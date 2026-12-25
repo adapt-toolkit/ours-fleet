@@ -153,18 +153,27 @@ export class ChatStore {
    return {...summary,cursor:String(rows.at(-1)?.cursor??summary.cursor),items:[...new Map(rows.map(r=>[r.id,entry(r)])).values()]};
   },false);
  }
- seen(scope:Scope,ids:string[],through?:number,readCard?:(statusId:string)=>void){
+ seen(scope:Scope,ids:string[],through?:number,readCards?:(ids:string[])=>void){
   if(ids.length>100||ids.some(id=>typeof id!=='string'))throw Error('invalid_request');
   if(through!==undefined){
    if(ids.length||!Number.isSafeInteger(through)||through<0||through>+this.summary(scope).cursor)throw Error('invalid_request');
   }
   // The status file owns the marker. Never take its author lock inside SQLite.
-  if(readCard){
-   const cards=this.db.prepare(`SELECT statusId FROM entries WHERE scope=? AND statusId IS NOT NULL AND seen=0
-     AND ${through===undefined?'id IN (SELECT value FROM json_each(?))':'createdCursor<=?'}`).all(scope,through??JSON.stringify(ids));
-   for(const card of cards)readCard(String(card.statusId));
+  let more=false;
+  const cards:string[]=[];
+  if(readCards){
+   const rows=this.db.prepare(`SELECT statusId FROM entries WHERE scope=? AND statusId IS NOT NULL AND seen=0
+     AND ${through===undefined?'id IN (SELECT value FROM json_each(?))':'createdCursor<=?'} LIMIT 9`).all(scope,through??JSON.stringify(ids));
+   more=rows.length>8;
+   cards.push(...rows.slice(0,8).map(row=>String(row.statusId)));
+   if(cards.length)readCards(cards);
   }
   this.transaction(()=>{
+   for(const statusId of cards){
+    const row=this.db.prepare('UPDATE entries SET seen=1 WHERE scope=? AND seen=0 AND statusId=? RETURNING id').get(scope,statusId);
+    if(row)this.changed(scope,String(row.id));
+   }
+   if(more)return;
    if(through!==undefined){
     ids=this.db.prepare(`SELECT id FROM entries WHERE scope=? AND seen=0 AND statusId IS NULL AND createdCursor<=? LIMIT 101`).all(scope,through).map(r=>String(r.id));
     if(ids.length>100){
@@ -180,5 +189,6 @@ export class ChatStore {
    const mark=this.db.prepare('UPDATE entries SET seen=1 WHERE scope=? AND id=? AND seen=0 AND statusId IS NULL');
    for(const id of ids)if(mark.run(scope,id).changes)this.changed(scope,id);
   });
+  return more;
  }
 }
