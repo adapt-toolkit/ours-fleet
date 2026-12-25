@@ -1,3 +1,4 @@
+import { messageSource, type MessageSource } from '../session/message-activity.js';
 import { readFileReference, type FileReferenceHandler } from '../file-delivery/reference.js';
 import * as managedMcp from '@ours.network/mcp/server';
 import type { FileDeliveryInput, DeliveredFile } from '../file-delivery/types.js';
@@ -39,6 +40,8 @@ export interface EndpointOptions {
   /** Status publish/close/get for this agent, with or without a task. */
   status?: () => StatusToolBinding | undefined;
   personal?: () => ChatBinding | undefined;
+  currentTurn?: () => readonly string[] | undefined;
+  messages?: (turn: readonly string[], source: MessageSource) => void;
   chatTools?: () => boolean;
   teamReadiness?: () => Promise<unknown>;
   teamInputs?: Parameters<typeof registerIntentTool>[3];
@@ -120,6 +123,20 @@ export async function startMcpEndpoint(
   // The descriptor is published after listen. Verify the live binding per connection and response.
   const deliveries = options.personal && options.teamInputs && options.teamStart
     ? new (await import('../application/telegram-deliveries.js')).TelegramDeliveries() : undefined;
+  const currentTurn = () => options.currentTurn ? options.currentTurn() : options.personal?.()?.runtime.promptIds?.();
+  async function observeInbox(payload: unknown, turn: readonly string[]) {
+    const {cid,generation} = options.runtime.snapshot;
+    if (!cid || generation !== options.generation || turn !== currentTurn()) return;
+    const { verifiedMessagePeer } = await import('../assistant-chat/agent-scope.js');
+    const source = await messageSource(payload,cid,verifiedMessagePeer,async wireId => {
+      const delivery = await deliveries?.resolve(wireId,cid);
+      return !!delivery?.inTurn?.(turn);
+    });
+    if (!source || turn !== currentTurn()) return;
+    const now = options.runtime.snapshot;
+    if (now.generation === generation && now.cid === cid && ['READY','SERVING'].includes(now.phase))
+      options.messages?.(turn, source);
+  }
   const sockets = new Set<Wire>();
   const readers = new Map<Wire, FileCallbacks>();
   let ownerReadBusy = false;
@@ -154,7 +171,9 @@ export async function startMcpEndpoint(
         // Only a successful, correlated host response can attest to delivery.
         if (received && 'result' in message && !message.result.isError) {
           try {
-            const bound = options.personal?.();
+            if (options.messages && turn?.length && turn === currentTurn())
+              void observeInbox(message.result.structuredContent,turn).catch(()=>{});
+            const bound = deliveries ? options.personal?.() : undefined;
             if (bound) deliveries?.accept(message.result.structuredContent, bound.cid,
               turn === bound.runtime.promptIds?.() ? turn : undefined);
           } catch { /* fail closed without losing the delivered inbox */ }
@@ -229,8 +248,8 @@ export async function startMcpEndpoint(
       if ('method' in message && 'id' in message) {
         if (ids.has(message.id) || ids.size >= 64) throw Error('MCP_REQUEST_LIMIT');
         ids.add(message.id);
-        if (deliveries && message.method === 'tools/call' && message.params?.name === 'get_messages')
-          inbox.set(message.id, options.personal?.()?.runtime.promptIds?.());
+        if ((deliveries || options.messages) && message.method === 'tools/call' && message.params?.name === 'get_messages')
+          inbox.set(message.id, currentTurn());
       }
       transport.onmessage?.(message);
     };

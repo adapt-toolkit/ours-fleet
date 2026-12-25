@@ -163,6 +163,18 @@ function evidence({ member, role }: ReturnType<typeof permanent>) {
   return { instance: journal.instance, cid, generation, credential };
 }
 
+// A sender's display name is not proof of membership. Match the complete
+// authenticated Ours address to the registered identity and live generation.
+export function verifiedMessagePeer(sender: string): boolean {
+  if (!OURS_ADDRESS.test(sender)) return false;
+  try {
+    const current = permanent(sender.slice(0, sender.lastIndexOf('@')));
+    const proof = evidence(current);
+    return current.member.desired === 'running' && !!proof.credential &&
+      canonicalAddress(sender) === proof.cid;
+  } catch { return false; }
+}
+
 export function activateAgentChat(runtime: ManagedRuntime, launch: FleetMember) {
   if (
     runtime.task ||

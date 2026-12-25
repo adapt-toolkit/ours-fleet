@@ -876,7 +876,7 @@ export async function runOnce(
       permissionMode: effectivePermissionMode(role), log: deps.log,
     }));
     if (tracked) bindAssistantSession(dir, role, 'ready');
-    managedService.setPersonalPrompt?.(agentSession.personalPromptIds?.bind(agentSession)??(()=>[]));
+    managedService.setPersonalPrompt?.(agentSession.personalPromptIds?.bind(agentSession)??(()=>[]), agentSession.observeMessages?.bind(agentSession));
     managedService.setFileDelivery?.(agentSession.sendFileToChat?.bind(agentSession));
     startupTelemetry.mark('harness_ready');
     saveRecovery({ session: 'established' });

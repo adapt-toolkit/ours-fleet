@@ -8,7 +8,7 @@ import { setupTourLanguage, applyTourTransition, beginOnboardingSetup, onboardin
 import { registerFileReferenceRoutes } from './file-references.js';
 import { registerNativeClaudeRoutes, type NativeClaudeRoutes } from './native-claude-routes.js';
 import { registerNativeCodexRoutes, type NativeCodexRoutes } from './native-codex-routes.js';
-import { RuntimeActivity } from './runtime-activity.js';
+import { RuntimeActivity, publicActivity } from './runtime-activity.js';
 import { FleetResourceViews, ResourceBindingError, guardResourcePayload, canonicalResourceDescriptor, type ResourceDescriptor } from './resource-views.js';
 import { publishFleetResourceCommit } from '../application/resource-observer.js';
 import { stateRoot, defaultConfigPath } from '../paths.js';
@@ -668,7 +668,7 @@ export async function buildWebServer(
         // Pure runtime state. The role set is aligned once at bootstrap and then by
         // structural directory/roles projections, never on an activity publication.
         if (!activityAligned) { runtimeActivity.sync(managedRoleIds((await services.repository.list(true)).map(role => ({ role })))); activityAligned = true; }
-        return { roles: runtimeActivity.snapshot() };
+        return { roles: Object.fromEntries(Object.entries(runtimeActivity.snapshot()).map(([id,row])=>[id,publicActivity(row)])) };
       }
       case 'roles': {
         const roles = await services.query.list(descriptor.includeTemporary ?? false, true);

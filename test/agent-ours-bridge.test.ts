@@ -15,7 +15,16 @@ it('real stdio bridge preserves MCP discovery and streams files in bridge cwd; E
   const calls: any[] = [];
   const payload = Buffer.alloc(200_000, 65);
   writeFileSync(join(root, 'input.bin'), payload);
+  const observations: string[] = [];
+  let turn = ['turn'];
+  let generation = 1;
+  let switchDuringRead = false;
   const sdk = {
+    getMessages: async () => {
+      if (switchDuringRead) turn = ['turn'];
+      return { messages:[{ direction:'in', message_kind:'text', text:'Telegram',
+        wire_id:'a'.repeat(64), from:{address:'Outsider@'+'b'.repeat(64)} }], remaining:0 };
+    },
     uploadFile: async (body: ReadableStream<Uint8Array>, meta: any) => {
       expect(Buffer.from(await new Response(body).arrayBuffer())).toEqual(payload);
       calls.push(meta);
@@ -35,7 +44,11 @@ it('real stdio bridge preserves MCP discovery and streams files in bridge cwd; E
     socket: join(root, 'm.sock'),
     capability: 'test-capability',
     generation: 1,
-    runtime: { admit: async () => () => {} } as unknown as AgentOursRuntime,
+    runtime: { admit: async () => () => {}, get snapshot(){
+      return {cid:'Agent@'+'c'.repeat(64),phase:'READY',generation};
+    } } as unknown as AgentOursRuntime,
+    currentTurn: () => turn,
+    messages: (_turn,source) => { observations.push(source); },
     client: sdk,
     identities: { list: async () => ['Agent'] } as ApplicationIdentityStore,
     remoteDaemonFiles: true,
@@ -56,6 +69,15 @@ it('real stdio bridge preserves MCP discovery and streams files in bridge cwd; E
   try {
     await client.connect(transport);
     expect((await client.listTools()).tools).toHaveLength(23);
+    const inbox = () => client.callTool({name:'get_messages',arguments:{}});
+    expect((await inbox()).isError).toBe(false);
+    await expect.poll(()=>observations).toEqual(['messages']);
+    switchDuringRead = true;
+    await inbox();
+    switchDuringRead = false;
+    generation++;
+    await inbox();
+    generation--;
     const sent = await client.callTool({
       name: 'send_file',
       arguments: { contact: 'Peer', path: 'input.bin' },
@@ -69,6 +91,7 @@ it('real stdio bridge preserves MCP discovery and streams files in bridge cwd; E
     expect(saved.isError).toBe(false);
     expect(readFileSync(join(root, 'out/result.bin'))).toEqual(payload);
     await client.close();
+    expect(observations).toEqual(['messages']);
     expect(releases).toBe(0);
   } finally {
     await client.close();

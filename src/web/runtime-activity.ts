@@ -21,6 +21,7 @@ export type RoleActivityState =
   | 'busy' | 'awaiting_permission' | 'idle' | 'failed' | 'starting' | 'stopped' | 'unavailable' | 'unknown';
 export interface RoleActivity {
   state: RoleActivityState;
+  source?: SessionSnapshot['messageSource'];
   boundary?: 'unobserved';
   detail?: string;
   /**
@@ -38,7 +39,19 @@ export interface RoleActivity {
 export const TURN_BOUNDARY_UNOBSERVED = 'turn-boundary-unobserved';
 
 /** Session events that change turn or session lifecycle. Output and tool events do not. */
-const LIFECYCLE: ReadonlySet<SessionEventKind> = new Set(['state', 'turn_stop', 'permission', 'error']);
+const LIFECYCLE: ReadonlySet<SessionEventKind> = new Set(['state', 'turn_stop', 'permission', 'error', 'message_activity']);
+
+function messageField(state: RoleActivityState, source: RoleActivity['source']) {
+  return state === 'busy' && (source === 'telegram' || source === 'peer' || source === 'messages')
+    ? { source } : {};
+}
+
+// Runtime diagnostics remain local to the observer. They can contain private paths and tool output.
+export function publicActivity(row: RoleActivity): RoleActivity {
+  const {state, observedAt, boundary, discovery} = row;
+  return {state, observedAt, ...messageField(state,row.source),
+    ...(boundary ? {boundary} : {}), ...(discovery ? {discovery} : {})};
+}
 
 export function activityFromSnapshot(snapshot: SessionSnapshot, observedAt = new Date().toISOString()): RoleActivity {
   const activity = activityState(snapshot, observedAt);
@@ -49,7 +62,7 @@ export function activityFromSnapshot(snapshot: SessionSnapshot, observedAt = new
 function activityState(snapshot: SessionSnapshot, observedAt: string): RoleActivity {
   if (!snapshot.alive) return { state: 'stopped', ...(snapshot.lastError ? { detail: snapshot.lastError } : {}), observedAt };
   switch (snapshot.readiness) {
-    case 'running': return { state: 'busy', observedAt };
+    case 'running': return { state: 'busy', observedAt, ...messageField('busy',snapshot.messageSource) };
     case 'awaiting_permission': return { state: 'awaiting_permission', observedAt };
     case 'starting': return { state: 'starting', observedAt };
     case 'failed': return { state: 'failed', ...(snapshot.lastError ? { detail: snapshot.lastError } : {}), observedAt };
@@ -259,6 +272,7 @@ export class RuntimeActivity {
       return;
     }
     if (event.kind === 'turn_stop') {
+      if (current.source) this.#set(id,entry,{...keep,state:'unknown'});
       if (entry.turn) entry.turn.stop = {
         ...(event.turnId ? { turnId: event.turnId } : {}),
         ...(event.stopReason ? { stopReason: event.stopReason } : {}),

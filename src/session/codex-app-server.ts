@@ -1,3 +1,4 @@
+import { TurnMessages, type MessageSource } from './message-activity.js';
 import { CODEX_RESUME_PROVIDER_ERROR, CODEX_RESUME_RETRY } from '../harness/codex-app-server-proxy.js';
 import { codexConfirmation, confirmationResponse } from './codex-confirmation.js';
 import { privateTranscriptBlocked } from '../assistant-chat/binding.js';
@@ -328,6 +329,7 @@ export class CodexAppServerSession implements AgentSession {
       readiness: this.readiness,
       sessionId: this.threadId,
       // A shared turn is a human console turn if any member is: inbox traffic must not cut it short.
+      ...this.messages.snapshot(this.activeTurn?.promptIds),
       ...(this.activeTurn?.origin ? { activePromptSource: this.activeTurn.console
         ? 'owner-admin-console' as const : this.activeTurn.origin.kind } : {}),
       lastError: this.lastError,
@@ -586,6 +588,10 @@ export class CodexAppServerSession implements AgentSession {
 
   personalLedger(){return this.conversation.personalLedger()}
   personalProgress(key:string){return this.conversation.personalProgress(key)}
+  private readonly messages = new TurnMessages(() => this.events.emit('message_activity'));
+  observeMessages(turn: readonly string[], source: MessageSource) {
+    if (turn === this.activeTurn?.promptIds && this.isAlive()) this.messages.accept(turn,source);
+  }
   personalPromptIds(){return this.activeTurn?.promptIds??[]}
   private captureObservation(): Omit<ConversationObservationState, 'stateRevision'> {
     const snapshot = this.snapshot();

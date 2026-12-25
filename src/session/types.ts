@@ -253,6 +253,7 @@ export interface SessionSnapshot {
   readiness: SessionReadiness;
   /** Typed source of the active prompt; excludes prompt bodies and command IDs. */
   activePromptSource?: PromptOrigin['kind'];
+  messageSource?: import('./message-activity.js').MessageSource;
   sessionId?: string;
   lastError?: string;
   pendingPermissionId?: string;
@@ -335,6 +336,7 @@ export type SessionEventKind =
   | 'permission'
   | 'stall_recovery'
   | 'monitor_delivery'
+  | 'message_activity'
   | 'turn_stop'
   | 'error';
 
@@ -420,6 +422,7 @@ export interface AgentSession {
   personalLedger?(): { id:string; seq:number } | undefined;
   personalProgress?(key:string):{promptId:string;delivery:string;turnId?:string}|undefined;
   personalPromptIds?():readonly string[];
+  observeMessages?(turn:readonly string[],source:import('./message-activity.js').MessageSource):void;
   /** Side-effect-free current-generation durability eligibility; does not certify a historical range. */
   conversationReplayAvailable?(expectedGeneration: string): boolean;
   replayConversation?(request: import('./conversation-replay.js').ConversationReplayRequest): AsyncIterable<import('./conversation-replay.js').ConversationReplayPage>;

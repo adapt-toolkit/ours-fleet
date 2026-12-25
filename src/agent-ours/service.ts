@@ -36,7 +36,7 @@ export interface ManagedAgentService {
   descriptor: string;
   readFileReference?: FileReferenceHandler;
   privatePaths: string[];
-  setPersonalPrompt?(current:()=>readonly string[]):void;
+  setPersonalPrompt?(current:()=>readonly string[], observe?:AgentSession['observeMessages']):void;
   setFileDelivery?(sender: AgentSession['sendFileToChat']): void;
   /** Bind (or unbind) this agent's self-reminders behind its own MCP tools. */
   setReminders?(backend: ReminderToolBackend | undefined): void;
@@ -202,6 +202,7 @@ export async function prepareManagedAgent(
     instance,
   );
   let closeClient: (() => Promise<void>) | undefined;
+  let observeMessages:AgentSession['observeMessages'];
   let currentPrompt:(()=>readonly string[])|undefined;
   let fileSender: AgentSession['sendFileToChat'];
   let reminders: ReminderToolBackend | undefined;
@@ -351,6 +352,8 @@ export async function prepareManagedAgent(
       : chatMember&&!temporary ? verifiedAgentBinding(personalRuntime()) : undefined;
     const ordinary = currentChatFileHandler({ role, cwd, store: new ArtifactStore(stateDir), sender: () => fileSender, privateState });
     const endpoint = await startMcpEndpoint({
+      currentTurn: () => currentPrompt?.(),
+      messages: (turn,source) => observeMessages?.(turn,source),
       teamInputs: role.name === 'Assistant' ? async () => (await import('../application/team-launch.js')).launchInputs(configPath) : undefined,
       teamStart: async (taskId, assertCurrent, expectedAssistantSeal) => {
         await (await import('../application/team-launch.js')).preflightTeam(taskId, configPath);
@@ -419,7 +422,7 @@ export async function prepareManagedAgent(
       descriptor,
       readFileReference: endpoint.readFileReference,
       privatePaths: [root, ...privateState],
-      setPersonalPrompt: current=>{currentPrompt=current},
+      setPersonalPrompt: (current,observe)=>{currentPrompt=current;observeMessages=observe},
       setFileDelivery: sender => { fileSender = sender; },
       setReminders: backend => { reminders = backend; },
       close: async (terminal) => {
