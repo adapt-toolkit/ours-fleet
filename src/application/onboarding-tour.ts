@@ -1,8 +1,8 @@
-import { mkdirSync, readFileSync } from 'node:fs';
-import { join } from 'node:path';
+import { mkdirSync } from 'node:fs';
 import { atomicPrivateWrite } from '../agent-ours/state.js';
 import { stateRoot } from '../paths.js';
-import { readWorkspaceBinding } from '../workspace-enrollment.js';
+import { FLOW, path, readAll, readOnboardingTour, tourWorkspace, type TourFile } from './tour-record.js';
+export { readOnboardingTour, tourWorkspace };
 import { FleetError } from './errors.js';
 
 /**
@@ -30,8 +30,6 @@ import { FleetError } from './errors.js';
  */
 export const TOUR_STEPS = ['language', 'brain', 'kickoff', 'feed', 'missions', 'sessions', 'colleagues', 'telegram'] as const;
 export type TourCheckpoint = 'none' | typeof TOUR_STEPS[number];
-/** The flow a record's checkpoint belongs to: absent on records written before rev 4 (their step names differ). */
-const FLOW = 2;
 export interface OnboardingTour {
   state: 'active' | 'completed' | 'skipped';
   checkpoint: TourCheckpoint;
@@ -88,24 +86,7 @@ export interface TourTransition {
   at: string;
 }
 
-/**
- * A record from the earlier (rev 3) tour, read in this flow: its state, language and dates are kept exactly (a
- * completed or skipped tour stays ended). An active tour keeps its progress as far as the new flow has it: past the
- * language step it resumes after the language (the brain panel), since rev 3 had no brain or Assistant-led topics.
- */
-function current(row: OnboardingTour): OnboardingTour {
-  if (row.flow === FLOW) return row;
-  const checkpoint: TourCheckpoint = row.checkpoint === 'none' ? 'none' : 'language';
-  return { ...row, checkpoint, flow: FLOW };
-}
-
-const path = () => join(stateRoot(), 'onboarding-tour.json');
 const LANGUAGE = /^[\p{L}\p{M} ()-]{1,40}$/u;
-
-/** The account workspace this host is bound to now. */
-export function tourWorkspace(): string {
-  return readWorkspaceBinding()?.workspaceId ?? 'local';
-}
 
 export function setupTourLanguage(value: unknown): string | undefined {
   if (value === undefined) return undefined;
@@ -113,35 +94,8 @@ export function setupTourLanguage(value: unknown): string | undefined {
   return value.trim();
 }
 
-type TourFile = { version: 2; records: Record<string, OnboardingTour> };
 /** At most this many workspaces' records are kept (the oldest by update time go first). */
 const MAX_WORKSPACES = 50;
-const validRow = (row: OnboardingTour | undefined): row is OnboardingTour =>
-  !!row && ['active', 'completed', 'skipped'].includes(row.state) && typeof row.workspace === 'string' && row.workspace.length > 0;
-
-function readAll(): Record<string, OnboardingTour> {
-  let raw: string;
-  try { raw = readFileSync(path(), 'utf8'); } catch (error) {
-    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return {};
-    throw error;
-  }
-  const value = JSON.parse(raw) as TourFile | OnboardingTour;
-  // The earlier one-record file: that workspace's record.
-  if (value && 'state' in value) {
-    if (!validRow(value)) throw new Error('Unreadable onboarding record');
-    return { [value.workspace]: current(value) };
-  }
-  if (!value || value.version !== 2 || !value.records || typeof value.records !== 'object') throw new Error('Unreadable onboarding record');
-  for (const [workspace, row] of Object.entries(value.records))
-    if (!validRow(row) || row.workspace !== workspace) throw new Error('Unreadable onboarding record');
-  return Object.fromEntries(Object.entries(value.records).map(([workspace, row]) => [workspace, current(row)]));
-}
-
-/** This account workspace's record (another workspace's records are kept, never returned). */
-export function readOnboardingTour(workspace = tourWorkspace()): OnboardingTour | undefined {
-  return readAll()[workspace];
-}
-
 function write(row: OnboardingTour): OnboardingTour {
   const records = { ...readAll(), [row.workspace]: row };
   const kept = Object.values(records).sort((a, b) => b.updatedAt.localeCompare(a.updatedAt)).slice(0, MAX_WORKSPACES);

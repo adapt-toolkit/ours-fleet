@@ -3,7 +3,7 @@ import type { DatabaseSync } from 'node:sqlite';
 import { closeSync, openSync } from 'node:fs';
 import { join } from 'node:path';
 import { currentRecipient } from '../notifications/personal-recipient.js';
-import { readOnboardingTour } from '../application/onboarding-tour.js';
+import { readOnboardingTour } from '../application/tour-record.js';
 import { canonicalJson } from '../canonical-json.js';
 import { openDatabase } from './schema.js';
 import type { Command, Delta, Entry, Job, JobKind, Page, PageQuery, Receipt, Scope } from './types.js';
