@@ -30,6 +30,7 @@ type Origin = Pick<TaskRecord, 'task_id' | 'idempotency_key'>;
 export interface TeamPlan {
   request: Request;
   seats: Array<{ key: string; purpose: TeamPurpose; version: string; grant: string }>;
+  defaultsHash: string;
   seal: string;
 }
 const fail = (reason = 'invalid'): never => {
@@ -200,10 +201,12 @@ export function compileTeam(task: Origin, raw: unknown, { cfg, limit, choice }: 
     version: versions.get(purpose)!.version,
     grant: hash(versions.get(purpose)!),
   }));
+  const defaultsHash = hash(cfg.defaults ?? {});
   const plan: TeamPlan = {
     request,
     seats: pinned,
-    seal: sealTeam(task, request, pinned, templates, source, cfg),
+    defaultsHash,
+    seal: sealTeam(task, request, pinned, templates, source, defaultsHash),
   };
   return { plan, source, templates };
 }
@@ -213,7 +216,7 @@ function sealTeam(
   seats: TeamPlan['seats'],
   templates: Record<string, AgentTemplateDefinition>,
   source: ReturnType<typeof teamLayout>['source'],
-  cfg: FleetConfig,
+  defaultsHash: string,
 ) {
   return hash({
     id: task.task_id,
@@ -222,7 +225,7 @@ function sealTeam(
     seats,
     templates,
     source,
-    defaults: cfg.defaults ?? {},
+    defaultsHash,
   });
 }
 /** Reuse the exact saved definitions. Only the returning member needs a live grant.
@@ -239,7 +242,9 @@ export function verifyReturningSeat(
   const { source } = teamLayout(plan.request, plan.seats.length);
   const templates = structuredClone(snapshot);
   for (const template of Object.values(templates)) delete template.cwd;
-  if (sealTeam(task, plan.request, plan.seats, templates, source, input.cfg) !== plan.seal)
+  // The returning role's effective runtime fields are rechecked against its
+  // retained launch. Other changes to current defaults only govern new seats.
+  if (sealTeam(task, plan.request, plan.seats, templates, source, plan.defaultsHash) !== plan.seal)
     return fail('changed');
   const grant = input.choice(seat.purpose);
   if (!grant.accountRef || hash(grant) !== seat.grant)

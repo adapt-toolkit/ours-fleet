@@ -4,6 +4,7 @@ import {
   teamLayout,
   compileTeam,
   verifyTeam,
+  verifyReturningSeat,
   type TeamInput,
 } from '../src/application/team-plan.js';
 import type { FleetConfig } from '../src/config.js';
@@ -110,4 +111,12 @@ it('persists a positive integer task cap from the Fleet manifest', () => {
   expect(validateTasksConfig({ team_limit: 5 }, 'fixture').team_limit).toBe(5);
   for (const team_limit of [0, 1.5, -1, '4', null])
     expect(() => validateTasksConfig({ team_limit }, 'fixture')).toThrow();
+});
+
+it('retains the original team during recovery when unrelated defaults change', () => {
+  const input = fixture();
+  const { plan, templates } = compileTeam(task, { kind: 'single' }, input);
+  input.cfg.defaults = { worklog: { max_bytes: 2048 } };
+  expect(() => verifyTeam(task, plan, input)).toThrow('team_plan_changed');
+  expect(verifyReturningSeat(task, plan, input, 'developer', templates).plan.seal).toBe(plan.seal);
 });
