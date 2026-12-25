@@ -213,3 +213,12 @@ it('returns a quota refusal before queuing the worker', async () => {
   );
   expect(probe).toHaveBeenCalledTimes(1);
 });
+
+it('denies a Telegram team after the primary route disappears', async () => {
+  updateTaskContribution(taskId, (t) => {
+    t.assistant_telegram_route = 'a'.repeat(64);
+    return { value: undefined, changed: true };
+  });
+  await expect(guard()(state, 'spawn:developer')).rejects.toThrow('team_launch_telegram_route');
+  expect(probe).not.toHaveBeenCalled();
+});

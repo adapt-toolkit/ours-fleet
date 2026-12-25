@@ -240,6 +240,7 @@ export interface TaskRecord {
   /** Multi-room task: rooms and participants come from a Room Layout run. */
   layout?: TaskLayoutLink;
   assistant_intent?: true;
+  assistant_telegram_route?: string;
   assistant_team?: import('../application/team-plan.js').TeamPlan;
   /** Set when the room plan (layout or one-room template) was changed after creation, before start. */
   room_plan_changed_at?: string;

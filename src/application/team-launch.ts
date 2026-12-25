@@ -1,3 +1,5 @@
+import { digest } from '../assistant-chat/store.js';
+import { ownerTelegramChannel } from '../web/telegram-routes.js';
 import { layoutSupervisorId } from '../rooms-tasks/layout-control.js';
 import { recordedMemberName } from '../rooms-tasks/task-state.js';
 import { RoomLayoutService } from '../rooms-tasks/layout-service.js';
@@ -56,6 +58,11 @@ function checkCredentials(role: ResolvedRole, profileId: string) {
     return deny('credentials');
 }
 export function assistantLayout(task: TaskRecord, configPath?: string) {
+  if (task.assistant_telegram_route !== undefined) {
+    const current = ownerTelegramChannel();
+    if (!current?.revision || digest(current) !== task.assistant_telegram_route)
+      return deny('telegram_route');
+  }
   const link = task.layout;
   if (
     !link ||

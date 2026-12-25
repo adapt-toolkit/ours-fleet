@@ -224,7 +224,10 @@ it.each([true, false])(
   },
 );
 import { registerIntentTool } from '../src/assistant-chat/intent-tool.js';
-function tool(resolve?: (wireId: string, cid: string) => Promise<TelegramDelivery | undefined>) {
+function tool(
+  resolve?: (wireId: string, cid: string) => Promise<TelegramDelivery | undefined>,
+  enable = false,
+) {
   const released = vi.fn();
   const start = vi.fn(async (_taskId: string) => 'in_progress');
   let call!: (input: unknown) => Promise<{ isError?: boolean; content: Array<{ text: string }> }>;
@@ -240,6 +243,7 @@ function tool(resolve?: (wireId: string, cid: string) => Promise<TelegramDeliver
     () => teamInput,
     start,
     resolve ? { resolve } : undefined,
+    enable,
   );
   const invoke = async (request: unknown, telegramWireId?: string) => {
     const result = await call({ request, telegramWireId });
@@ -435,7 +439,7 @@ it('records only the get_messages result on a bridge activated after endpoint cr
     expect(accepted).not.toHaveBeenCalled();
     const response = await client.callTool({ name: 'get_messages', arguments: {} });
     expect(response.isError).toBe(false);
-    expect(accepted).toHaveBeenCalledWith(expect.objectContaining(batch), binding.cid);
+    expect(accepted).toHaveBeenCalledWith(expect.objectContaining(batch), binding.cid, active);
     expect(accepted).toHaveBeenCalledTimes(1);
   } finally {
     accepted.mockRestore();
@@ -443,3 +447,39 @@ it('records only the get_messages result on a bridge activated after endpoint cr
     await endpoint.close();
   }
 }, 20000);
+
+it('allows a Telegram launch only within the turn that received the delivery', async () => {
+  const wire = 'c'.repeat(64),
+    nextWire = 'd'.repeat(64);
+  const first = message(),
+    turn = active;
+  const { receipt, id } = telegram(10);
+  const second = telegram(11, false, {
+    id: 'tg1_' + '1'.repeat(64),
+    sourceId: 'tg1_' + '1'.repeat(64),
+  });
+  const { start, invoke } = tool(
+    async (w) =>
+      w === wire
+        ? { ...receipt, inTurn: (ids) => ids === turn }
+        : w === nextWire
+          ? { ...second.receipt, inTurn: (ids) => ids === active }
+          : undefined,
+    true,
+  );
+  const [row] = await invoke({ action: 'create', id, drafts: [draft] }, wire);
+  const request = { action: 'start', id, ...row, team: { kind: 'single' } };
+  active = [first];
+  await expect(invoke(request, wire)).rejects.toThrow('team_launch_telegram_turn');
+  expect(getTask(row.taskId).assistant_team).toBeUndefined();
+  expect(start).not.toHaveBeenCalled();
+  active = turn;
+  await invoke(request, wire);
+  expect(getTask(row.taskId).assistant_telegram_route).toBe(receipt.routeVersion);
+  active = [first];
+  await expect(invoke({ ...request, action: 'continue' }, wire)).rejects.toThrow(
+    'team_launch_telegram_turn',
+  );
+  await invoke({ ...request, action: 'continue', id: second.id }, nextWire);
+  expect(start).toHaveBeenCalledTimes(2);
+});

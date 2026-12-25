@@ -41,8 +41,9 @@ export function registerIntentTool(
   bind: () => ChatBinding | undefined,
   admit: () => Promise<() => void>,
   inputs: () => Promise<TeamInput> | TeamInput,
-  start: (taskId: string) => Promise<string>,
+  start: (taskId: string, assertCurrent: () => void) => Promise<string>,
   deliveries?: Pick<TelegramDeliveries, 'resolve'>,
+  telegramLaunch = false,
 ) {
   server.registerTool(
     'fleet_assistant_task',
@@ -86,13 +87,16 @@ export function registerIntentTool(
               return intents.clarify(r.id, r.taskId, r.text);
             case 'start':
             case 'continue': {
-              if (receipt) throw Error('team_launch_telegram_disabled');
+              if (receipt && !telegramLaunch) throw Error('team_launch_telegram_disabled');
+              const assertCurrent = () => intents.assertLaunch(r.id);
+              assertCurrent();
               const args = [r.id, r.taskId, r.version, r.team, await inputs()] as const;
               const plan =
                 r.action === 'continue'
                   ? await intents.continuePlan(...args)
                   : intents.plan(...args);
-              const status = await start(plan.taskId);
+              assertCurrent();
+              const status = await start(plan.taskId, assertCurrent);
               return { ...plan, status };
             }
           }

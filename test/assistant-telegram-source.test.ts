@@ -141,3 +141,16 @@ it('keeps message identity stable for a later edit and never treats the edit as 
   expect(two?.id).not.toBe(one?.id);
   expect(two?.edited).toBe(true);
 });
+
+it('binds launch to the original live turn even when prompt strings repeat', async () => {
+  const tracker = new TelegramDeliveries(
+    () => channel,
+    async () => receipt,
+  );
+  const turn = ['same'];
+  tracker.accept({ messages: [payload] }, incoming.recipient, turn);
+  const proof = await tracker.resolve(incoming.wireId, incoming.recipient);
+  expect(proof?.inTurn?.(turn)).toBe(true);
+  expect(proof?.inTurn?.([...turn])).toBe(false);
+  expect(proof?.inTurn?.(undefined)).toBe(false);
+});

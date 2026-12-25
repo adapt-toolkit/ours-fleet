@@ -4,6 +4,7 @@ import { ownerTelegramChannel } from '../web/telegram-routes.js';
 import { telegramOwnerSource } from './assistant-telegram-source.js';
 
 interface Inbound {
+  turn?: WeakRef<readonly string[]>;
   sender: string;
   recipient: string;
   wireId: string;
@@ -16,6 +17,7 @@ export interface TelegramDelivery {
   updateId: number;
   routeVersion: string;
   current: () => boolean;
+  inTurn?: (turn: readonly string[] | undefined) => boolean;
 }
 /** Host-only receipts for this authenticated Assistant generation. Retain neither bodies nor files. */
 export class TelegramDeliveries {
@@ -24,7 +26,7 @@ export class TelegramDeliveries {
     private readonly selected: typeof ownerTelegramChannel = ownerTelegramChannel,
     private readonly lookup?: Parameters<typeof telegramOwnerSource>[2],
   ) {}
-  accept(result: unknown, recipient: string) {
+  accept(result: unknown, recipient: string, turn?: readonly string[]) {
     const owner = this.selected();
     if (!owner?.revision || !/^Assistant@[a-fA-F0-9]{64}$/.test(recipient)) return;
     const rows = (result as { messages?: unknown[] })?.messages;
@@ -46,6 +48,9 @@ export class TelegramDeliveries {
       )
         continue;
       this.received.set(m.wire_id, {
+        // ACP and Codex allocate one promptIds array per active turn. Compare object
+        // identity, never user-controlled prompt strings or elapsed wall time.
+        turn: turn?.length ? new WeakRef(turn) : undefined,
         sender: m.from.address,
         recipient,
         wireId: m.wire_id,
@@ -72,6 +77,7 @@ export class TelegramDeliveries {
       updateId: proof.updateId,
       routeVersion: row.routeVersion,
       current,
+      inTurn: (turn) => !!turn?.length && row.turn?.deref() === turn && current(),
     };
   }
 }

@@ -133,18 +133,19 @@ export async function startMcpEndpoint(
     let authenticated = false;
     let inFlight = 0;
     const ids = new Set<string | number>();
-    const inbox = new Set<string | number>();
+    const inbox = new Map<string | number, readonly string[] | undefined>();
     const deadline = setTimeout(() => wire.close(), 5000);
     deadline.unref();
     const transport: Transport = {
       start: async () => {},
       send: async (message: JSONRPCMessage) => {
-        let received = false;
+        let received = false, turn: readonly string[] | undefined;
         if (
           'id' in message &&
           message.id !== undefined &&
           ('result' in message || 'error' in message)
         ) {
+          turn = inbox.get(message.id);
           received = inbox.delete(message.id);
           ids.delete(message.id);
         }
@@ -152,8 +153,9 @@ export async function startMcpEndpoint(
         // Only a successful, correlated host response can attest to delivery.
         if (received && 'result' in message && !message.result.isError) {
           try {
-            const recipient = options.personal?.()?.cid;
-            if (recipient) deliveries?.accept(message.result.structuredContent, recipient);
+            const bound = options.personal?.();
+            if (bound) deliveries?.accept(message.result.structuredContent, bound.cid,
+              turn === bound.runtime.promptIds?.() ? turn : undefined);
           } catch { /* fail closed without losing the delivered inbox */ }
         }
       },
@@ -227,7 +229,7 @@ export async function startMcpEndpoint(
         if (ids.has(message.id) || ids.size >= 64) throw Error('MCP_REQUEST_LIMIT');
         ids.add(message.id);
         if (deliveries && message.method === 'tools/call' && message.params?.name === 'get_messages')
-          inbox.add(message.id);
+          inbox.set(message.id, options.personal?.()?.runtime.promptIds?.());
       }
       transport.onmessage?.(message);
     };

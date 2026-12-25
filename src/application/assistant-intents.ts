@@ -243,6 +243,19 @@ export class AssistantIntents {
       return { taskId, entry: entry.id };
     });
   }
+  assertLaunch(id: string) {
+    const receipt = this.telegram;
+    if (receipt) {
+      if (
+        receipt.edited ||
+        receipt.id !== id ||
+        !receipt.current() ||
+        !receipt.inTurn?.(this.binding.runtime.promptIds?.())
+      )
+        throw Error('team_launch_telegram_turn');
+      fenced(this.binding, () => {});
+    } else if (!this.sources().includes(id)) throw Error('forbidden');
+  }
   async continuePlan(
     id: string,
     taskId: string,
@@ -266,7 +279,11 @@ export class AssistantIntents {
     const resume = !!discard;
     return this.mutate(id, (j, save) => {
       this.verifyTarget(j, taskId);
-      if (this.telegram?.edited) return fail();
+      if (
+        this.telegram &&
+        (this.telegram.edited || !this.telegram.inTurn?.(this.binding.runtime.promptIds?.()))
+      )
+        throw Error('team_launch_telegram_turn');
       const prior = j.followups?.[id];
       const edited = j.edits[id];
       if (
@@ -322,6 +339,7 @@ export class AssistantIntents {
           if (!discard) return fail('grant_changed');
           discard(task);
         } else if (task.layout || task.state !== 'backlog') return fail('manual_change');
+        if (this.telegram) task.assistant_telegram_route = this.telegram.routeVersion;
         task.assistant_team = plan;
         task.layout = link;
         task.room_plan_changed_at = new Date().toISOString();

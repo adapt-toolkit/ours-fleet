@@ -348,9 +348,10 @@ export async function prepareManagedAgent(
     const ordinary = currentChatFileHandler({ role, cwd, store: new ArtifactStore(stateDir), sender: () => fileSender, privateState });
     const endpoint = await startMcpEndpoint({
       teamInputs: role.name === 'Assistant' ? async () => (await import('../application/team-launch.js')).launchInputs(configPath) : undefined,
-      teamStart: async taskId => {
+      teamStart: async (taskId, assertCurrent) => {
         await (await import('../application/team-launch.js')).preflightTeam(taskId, configPath);
         const { TaskRoomApplicationService } = await import('../application/task-room-service.js');
+        assertCurrent();
         const result = await new TaskRoomApplicationService(configPath).ensureTaskWork({
           actor: { kind: 'internal_worker', surface: 'cli' }, taskId, deferLayoutStart: true,
         });
