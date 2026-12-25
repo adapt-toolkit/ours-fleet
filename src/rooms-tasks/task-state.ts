@@ -800,13 +800,18 @@ export function findByIdempotencyKey(key: string): TaskRecord | undefined {
   return listTasks().find(t => t.idempotency_key === key);
 }
 
-export function startTask(id: string): TaskRecord {
+export function startTask(id: string, expectedTeam?: string): TaskRecord {
   return withTaskLock(id, () => {
   const t = readTask(id);
   assertNoPendingDeletion(t);
   assertNoPendingTerminalIntent(t);
   if (t.assistant_intent && (!t.assistant_team || !t.layout || t.no_room || t.template || t.execution_plan || t.room_id))
     throw new TaskStateError('Assistant task requires a sealed team');
+  if (expectedTeam !== undefined) {
+    if (!t.assistant_intent || t.assistant_team?.seal !== expectedTeam)
+      throw new TaskStateError('Assistant team changed before launch');
+    if (['provisioning', 'active', 'review'].includes(t.state)) return t;
+  }
   assertTransition(t.state, 'provisioning');
   t.state = 'provisioning';
   t.started_at = new Date().toISOString();

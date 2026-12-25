@@ -161,3 +161,90 @@ it('authors a layout and preserves manual room recovery for a retained pre-autos
     expect(JSON.stringify(view)).not.toMatch(/agent_templates|fingerprint|launch-|"session"/);
   } finally { await server.close(); rmSync(dir, { recursive: true, force: true }); }
 });
+
+import '../src/harness/codex.js';
+import { vi } from 'vitest';
+import { writeFileSync } from 'node:fs';
+import { parse, stringify } from 'yaml';
+import { generateSetup, publishSetup } from '../src/init-wizard.js';
+import { FleetConfigService } from '../src/web/fleet-config-service.js';
+import { WorkspaceDeviceStore } from '../src/web/workspace-devices.js';
+import { TeamConsent, teamInputs } from '../src/application/team-consent.js';
+import { launchInputs, teamGuard } from '../src/application/team-launch.js';
+import { allocateLayoutMemberName } from '../src/rooms-tasks/layout-member-retirement.js';
+import { getTask } from '../src/rooms-tasks/task-state.js';
+import { agentDir } from '../src/paths.js';
+import { activateChat, verifiedChatBinding } from '../src/assistant-chat/binding.js';
+import { openChat } from '../src/assistant-chat/store.js';
+import { AssistantIntents } from '../src/application/assistant-intents.js';
+import { setTaskReviewMarkdown, getTaskReview } from '../src/rooms-tasks/task-review.js';
+
+it('recovers the same request across an Assistant restart and two concurrent launches, up to one review', async () => {
+  vi.stubEnv('OURS_FLEET_ASSISTANT_CHAT','1');
+  for(const key of ['OPENAI_API_KEY','CODEX_API_KEY','CODEX_HOME']) vi.stubEnv(key,undefined);
+  try {
+    const config=join(root,'fleet.yaml');
+    const chosen={harness:'codex',session:'acp',model:'gpt-6.1-sol',effort:'medium'} as const;
+    await publishSetup(config,generateSetup({subscriptions:['codex'],assignmentStrategy:'one-model',models:{development:chosen,review:chosen,coordination:chosen}}));
+    const doc=parse(readFileSync(config,'utf8'));
+    doc.rooms={owner:{expected_cid:'owner@'+'0'.repeat(64)},defaults:{attach_owner:false}};
+    writeFileSync(config,stringify(doc));
+    const devices=new WorkspaceDeviceStore(),workspaceId=devices.workspaceId;
+    devices.close();
+    const configuration=new FleetConfigService({configPath:config});
+    const consent=new TeamConsent(()=>teamInputs(workspaceId,configuration));
+    const {revision,configurationRevision,brains}=consent.read();
+    const selected=brains.find(c=>c.brain==='critic')!;
+    await consent.changeChecked({revision,configurationRevision,action:'confirm',
+      choices:['development','critic'].map(purpose=>({purpose,brain:selected.brain,version:selected.version}))},
+    async()=>({email:'proof@example.invalid'}));
+    const dir=agentDir('Assistant'),cid='Assistant@'+'a'.repeat(64);
+    mkdirSync(join(dir,'.ours-bridge'),{recursive:true});
+    function connect(generation:number){
+      const runtime={dir,cid,task:false,role:'Assistant',generation,capability:'local',promptIds:()=>['prompt']};
+      writeFileSync(join(dir,'.ours-bridge','descriptor.json'),JSON.stringify(runtime));
+      activateChat(runtime);
+      return verifiedChatBinding(runtime)!;
+    }
+    const binding=connect(1);
+    const s=openChat(stateRoot());
+    const {message_id:id}=s.commit(binding.scope,{side:'owner',key:'prompt',text:'Build',files:[]});
+    s.db.prepare("UPDATE entries SET promptId='prompt',delivery='working' WHERE id=?").run(id);
+    s.close();
+    const drafts=[{title:'Build',brief:'Build and review'}];
+    const original=new AssistantIntents(binding);
+    const [{taskId}]=await original.create(id,drafts);
+    const replay=new AssistantIntents(connect(2));
+    await expect(original.create(id,drafts)).rejects.toThrow();
+    expect((await replay.create(id,drafts))[0].taskId).toBe(taskId);
+    replay.plan(id,taskId,1,{kind:'pair'},launchInputs(config));
+    const f=fakes(),spawn=f.supervisor.spawn;
+    f.supervisor.spawn=async(key,template,...rest)=>{
+      allocateLayoutMemberName('task-'+taskId,key,[{label:template,source:'template_ref'}]);
+      return spawn(key,template,...rest);
+    };
+    const check=vi.fn(async()=>({reason:'ready',checkedAt:Date.now()}));
+    class Bound extends RoomLayoutService {
+      override open(runId:string) {
+        f.setRunId(runId);
+        return new RoomLayout(layoutRunPath(runId),f.cowork,f.supervisor,undefined,undefined,teamGuard(runId,config,{check}));
+      }
+    }
+    const workers:string[]=[];
+    const layouts=new TaskLayouts(config,{service:new Bound(config),launch:async args=>{workers.push(args.at(-1)!)}});
+    const app=new TaskRoomApplicationService(config,{taskLayouts:layouts});
+    const actor={kind:'internal_worker',surface:'cli'} as const;
+    const run=()=>app.ensureTaskWork({taskId,actor,deferLayoutStart:true});
+    await Promise.all([run(),run()]);
+    expect(workers).toHaveLength(1);
+    await app.runTaskLayoutOperation({taskId,actor,operation:'start',operationId:workers[0]});
+    expect((await run()).status).toBe('already_active');
+    expect(f.rooms.size).toBe(1);
+    expect(f.running.size).toBe(2);
+    expect(f.events.filter(e=>e.startsWith('assign '))).toHaveLength(2);
+    expect(check).toHaveBeenCalledTimes(3);
+    setTaskReviewMarkdown(taskId,{markdown:'Verified',expectedMarkdown:'',author:{kind:'agent',role:'Developer',surface:'mcp'}});
+    expect(getTaskReview(taskId)?.revision).toBe(1);
+    expect(getTask(taskId).state).toBe('active');
+  } finally { vi.unstubAllEnvs(); }
+}, 45000);

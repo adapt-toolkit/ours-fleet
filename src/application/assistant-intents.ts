@@ -1,5 +1,6 @@
 import { compileTeam, type TeamInput } from './team-plan.js';
 import { layoutDefinitionHash } from '../rooms-tasks/layout-config.js';
+import { appendTaskProgress } from '../rooms-tasks/task-review.js';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { replaceFileAtomically, withSynchronousFileLock } from '../atomic-file.js';
@@ -33,6 +34,7 @@ interface Edit {
   done: boolean;
 }
 interface Journal {
+  followups?: Record<string, { kind: 'clarify' | 'continue'; taskId: string; text?: string }>;
   requests: Record<string, Intent>;
   answers: Record<string, string>;
   edits: Record<string, Edit>;
@@ -89,7 +91,7 @@ export class AssistantIntents {
   }
   reserve(id: string) {
     return this.mutate(id, (j, save) => {
-      if (j.edits[id] || j.answers[id]) return fail();
+      if (j.edits[id] || j.answers[id] || j.followups?.[id]) return fail();
       j.requests[id] ??= { original: id, slots: [] };
       save();
       return { original: id };
@@ -112,7 +114,12 @@ export class AssistantIntents {
     return withTaskListsLock(() =>
       this.mutate(id, (j, save, scope) => {
         const source = original ?? j.answers[id] ?? id;
-        if (!valid(source) || j.edits[id] || (j.answers[id] && j.answers[id] !== source))
+        if (
+          !valid(source) ||
+          j.edits[id] ||
+          j.followups?.[id] ||
+          (j.answers[id] && j.answers[id] !== source)
+        )
           return fail();
         if (source !== id) {
           if (
@@ -154,11 +161,83 @@ export class AssistantIntents {
       }),
     );
   }
-  plan(id: string, taskId: string, expected: number, request: unknown, input: TeamInput) {
-    return this.mutate(id, (j) => {
-      const intent = j.requests[j.answers[id] ?? id];
+  clarify(id: string, taskId: string, text: string) {
+    return this.mutate(id, (j, save) => {
+      const previous = j.followups?.[id];
+      if (
+        j.edits[id] ||
+        j.requests[id] ||
+        j.answers[id] ||
+        !text.trim() ||
+        [...text].length > 400 ||
+        (previous &&
+          (previous.kind !== 'clarify' || previous.taskId !== taskId || previous.text !== text))
+      )
+        return fail();
+      const slot = Object.values(j.requests)
+        .flatMap((r) => r.slots)
+        .find((s) => s.taskId === taskId);
+      if (!slot) return fail();
+      const task = getTask(taskId);
+      if (
+        !task.assistant_intent ||
+        task.idempotency_key !== slot.key ||
+        !['provisioning', 'active', 'review'].includes(task.state) ||
+        task.deletion ||
+        task.terminal_intent
+      )
+        return fail();
+      (j.followups ??= {})[id] = { kind: 'clarify', taskId, text };
+      save();
+      const { entry } = appendTaskProgress(taskId, {
+        author: {
+          kind: 'agent',
+          role: this.binding.runtime.role,
+          identity_cid: this.binding.cid,
+          surface: 'mcp',
+        },
+        requestKey: 'clarify-' + id,
+        text,
+      });
+      return { taskId, entry: entry.id };
+    });
+  }
+  plan(
+    id: string,
+    taskId: string,
+    expected: number,
+    request: unknown,
+    input: TeamInput,
+    resume = false,
+  ) {
+    return this.mutate(id, (j, save) => {
+      const prior = j.followups?.[id];
+      const edited = j.edits[id];
+      if (
+        resume &&
+        (j.requests[id] ||
+          j.answers[id] ||
+          edited ||
+          (prior && (prior.kind !== 'continue' || prior.taskId !== taskId)))
+      )
+        return fail();
+      const intent =
+        resume || edited
+          ? Object.values(j.requests).find((r) => r.slots.some((s) => s.taskId === taskId))
+          : j.requests[j.answers[id] ?? id];
       const slot = intent?.slots.find((s) => s.taskId === taskId);
-      if (!slot || slot.version !== expected || intent.confirmedBy !== id) return fail();
+      if (
+        !slot ||
+        slot.version !== expected ||
+        (!resume &&
+          intent?.confirmedBy !== id &&
+          !(edited?.done && edited.taskId === taskId && edited.expected + 1 === expected))
+      )
+        return fail();
+      if (resume && !prior) {
+        (j.followups ??= {})[id] = { kind: 'continue', taskId };
+        save();
+      }
       return updateTaskContribution(taskId, (task) => {
         if (
           !task.assistant_intent ||
@@ -196,7 +275,13 @@ export class AssistantIntents {
   }
   edit(id: string, taskId: string, expected: number, brief: string) {
     return this.mutate(id, (j, save) => {
-      if (j.requests[id] || j.answers[id] || typeof brief !== 'string' || !brief.trim())
+      if (
+        j.requests[id] ||
+        j.answers[id] ||
+        j.followups?.[id] ||
+        typeof brief !== 'string' ||
+        !brief.trim()
+      )
         return fail();
       const slot = Object.values(j.requests)
         .flatMap((r) => r.slots)

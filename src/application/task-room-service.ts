@@ -252,7 +252,8 @@ export class TaskRoomApplicationService {
       if (task.assistant_intent) (await import('./team-launch.js')).assistantLayout(task, this.configurationPath);
       else if (!this.layouts().runExists(task.layout!) && this.layouts().resolve(task.layout!.name).definition_hash !== task.layout!.definition_hash)
         throw new FleetError('conflict', `room layout ${task.layout!.name} changed after it was chosen for this task; choose it again on the task page to use the edited version`);
-      task = transitionTask(task.task_id);
+      task = transitionTask(task.task_id, task.assistant_team?.seal);
+      if (task.state === 'active' || task.state === 'review') return { task, status: 'already_active' };
     }
     try {
       await this.layouts().ensureRun(task);

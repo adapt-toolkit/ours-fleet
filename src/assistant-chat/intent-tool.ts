@@ -1,0 +1,108 @@
+import type { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
+import { z } from 'zod';
+import { fenced, type ChatBinding } from './binding.js';
+import type { TeamInput } from '../application/team-plan.js';
+
+const id = z.string().regex(/^ap1_[a-f0-9]{32}$/);
+const taskId = z.string().regex(/^[0-9a-z]{9}[0-9a-f]{8}$/);
+const version = z.number().int().positive();
+const brief = z.string().min(1).max(100000);
+const seat = z
+  .object({
+    key: z.string(),
+    purpose: z.enum(['development', 'critic', 'coordination']),
+    work: z.string(),
+    after: z.array(z.string()),
+  })
+  .strict();
+const team = z.union([
+  z.object({ kind: z.enum(['single', 'pair', 'team']) }).strict(),
+  z.object({ kind: z.literal('custom'), seats: z.array(seat) }).strict(),
+]);
+const request = z.discriminatedUnion('action', [
+  z.object({ action: z.literal('sources') }).strict(),
+  z.object({ action: z.literal('reserve'), id }).strict(),
+  z
+    .object({
+      action: z.literal('create'),
+      id,
+      original: id.optional(),
+      drafts: z.array(z.object({ title: z.string().min(1), brief }).strict()).min(1),
+    })
+    .strict(),
+  z.object({ action: z.literal('edit'), id, taskId, version, brief }).strict(),
+  z.object({ action: z.literal('clarify'), id, taskId, text: z.string().min(1).max(400) }).strict(),
+  z.object({ action: z.literal('start'), id, taskId, version, team }).strict(),
+  z.object({ action: z.literal('continue'), id, taskId, version, team }).strict(),
+]);
+export function registerIntentTool(
+  server: McpServer,
+  bind: () => ChatBinding | undefined,
+  admit: () => Promise<() => void>,
+  inputs: () => Promise<TeamInput> | TeamInput,
+  start: (taskId: string) => Promise<string>,
+) {
+  server.registerTool(
+    'fleet_assistant_task',
+    {
+      description:
+        'Use only for explicit owner work in personal chat. First acknowledge the request. sources lists eligible owner message IDs. reserve before asking for clarification. create records ALL distinct outcomes in order, without launching. For a reply, set original to the reserved ID. edit a backlog brief with its version. start with the minimum team and the returned taskId and version. continue resumes a saved request after a new owner reply. clarify records a post-start clarification once in task progress without restarting. Never substitute models or publish without authority.',
+      inputSchema: { request },
+    },
+    async (input) => {
+      let release: (() => void) | undefined;
+      try {
+        release = await admit();
+        const b = bind();
+        if (!b) throw Error('forbidden');
+        fenced(b, () => {});
+        const r = request.parse(input.request);
+        const { AssistantIntents } = await import('../application/assistant-intents.js');
+        const intents = new AssistantIntents(b);
+        const execute = async () => {
+          switch (r.action) {
+            case 'sources':
+              return intents.sources();
+            case 'reserve':
+              return intents.reserve(r.id);
+            case 'create':
+              return intents.create(r.id, r.drafts, r.original);
+            case 'edit':
+              return intents.edit(r.id, r.taskId, r.version, r.brief);
+            case 'clarify':
+              return intents.clarify(r.id, r.taskId, r.text);
+            case 'start':
+            case 'continue': {
+              const plan = intents.plan(
+                r.id,
+                r.taskId,
+                r.version,
+                r.team,
+                await inputs(),
+                r.action === 'continue',
+              );
+              const status = await start(plan.taskId);
+              return { ...plan, status };
+            }
+          }
+        };
+        const result = await execute();
+        return fenced(b, () => ({
+          content: [{ type: 'text' as const, text: JSON.stringify(result) }],
+        }));
+      } catch (e) {
+        const message = e instanceof Error ? e.message : '';
+        const reason = /^(?:forbidden|intent_conflict|team_(?:plan|launch)_[a-z_:]{1,60})$/.test(
+          message,
+        )
+          ? message
+          : e instanceof z.ZodError
+            ? 'invalid_request'
+            : 'task_unavailable';
+        return { isError: true, content: [{ type: 'text' as const, text: reason }] };
+      } finally {
+        release?.();
+      }
+    },
+  );
+}

@@ -347,6 +347,14 @@ export async function prepareManagedAgent(
     const personal = () => verifiedChatBinding(personalRuntime());
     const ordinary = currentChatFileHandler({ role, cwd, store: new ArtifactStore(stateDir), sender: () => fileSender, privateState });
     const endpoint = await startMcpEndpoint({
+      teamInputs: async () => (await import('../application/team-launch.js')).launchInputs(configPath),
+      teamStart: async taskId => {
+        const { TaskRoomApplicationService } = await import('../application/task-room-service.js');
+        const result = await new TaskRoomApplicationService(configPath).ensureTaskWork({
+          actor: { kind: 'internal_worker', surface: 'cli' }, taskId, deferLayoutStart: true,
+        });
+        return result.status;
+      },
       teamReadiness: async () => (await import('../application/team-probes.js')).readTeamReadiness(configPath),
       socket,
       capability,

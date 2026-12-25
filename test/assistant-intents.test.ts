@@ -221,3 +221,82 @@ it.each([true, false])(
     expect(JSON.parse(readFileSync(file, 'utf8')).edits[edit].done).toBe(true);
   },
 );
+import { registerIntentTool } from '../src/assistant-chat/intent-tool.js';
+function tool() {
+  const released = vi.fn();
+  const start = vi.fn(async (_taskId: string) => 'in_progress');
+  let call!: (input: unknown) => Promise<{ isError?: boolean; content: Array<{ text: string }> }>;
+  registerIntentTool(
+    {
+      registerTool(name: string, _def: unknown, f: typeof call) {
+        expect(name).toBe('fleet_assistant_task');
+        call = f;
+      },
+    } as never,
+    () => binding,
+    async () => released,
+    () => teamInput,
+    start,
+  );
+  const invoke = async (request: unknown) => {
+    const result = await call({ request });
+    if (result.isError) throw Error(result.content[0].text);
+    return JSON.parse(result.content[0].text);
+  };
+  return { start, invoke, released };
+}
+it('exposes owner sources, reservation, creation and launch only while the prompt remains active', async () => {
+  const { invoke, released, start } = tool();
+  const id = message();
+  expect(await invoke({ action: 'sources' })).toEqual([id]);
+  await invoke({ action: 'reserve', id });
+  const answer = message();
+  const [{ taskId, version }] = await invoke({
+    action: 'create',
+    id: answer,
+    original: id,
+    drafts: [draft],
+  });
+  expect(getTask(taskId).state).toBe('backlog');
+  const request = { action: 'start', id: answer, taskId, version, team: { kind: 'single' } };
+  await expect(invoke({ ...request, model: 'other' })).rejects.toThrow();
+  await expect(invoke({ ...request, id: message() })).rejects.toThrow();
+  expect(start).not.toHaveBeenCalled();
+  expect(await invoke(request)).toMatchObject({
+    taskId,
+    status: 'in_progress',
+    seats: ['developer'],
+  });
+  active = [];
+  await expect(invoke(request)).rejects.toThrow();
+  expect(start).toHaveBeenCalledTimes(1);
+  expect(released).toHaveBeenCalledTimes(7);
+});
+it('supports a second owner turn to resume an unchanged task after choosing a Brain, but not a second creation', async () => {
+  const [{ taskId, version }] = await intents.create(message(), [draft]);
+  const id = message();
+  active = active.slice(-1);
+  const { invoke, start } = tool();
+  await invoke({ action: 'continue', id, taskId, version, team: { kind: 'single' } });
+  expect(start).toHaveBeenCalledTimes(1);
+  await expect(intents.create(id, [draft])).rejects.toThrow();
+  expect(listTasks()).toHaveLength(1);
+});
+it('records a post-start clarification once and leaves the sealed team and task brief intact', async () => {
+  const id = message();
+  const [{ taskId }] = await intents.create(id, [draft]);
+  intents.plan(id, taskId, 1, { kind: 'single' }, teamInput);
+  const started = startTask(taskId);
+  const note = message();
+  const { invoke, start } = tool();
+  const request = { action: 'clarify', id: note, taskId, text: 'Include mobile.' };
+  await invoke(request);
+  await invoke(request);
+  await expect(invoke({ ...request, text: 'Changed.' })).rejects.toThrow();
+  await expect(intents.create(note, [draft])).rejects.toThrow();
+  const task = getTask(taskId);
+  expect(task.progress?.map((p) => p.text)).toEqual(['Include mobile.']);
+  expect(task.brief).toBe(draft.brief);
+  expect(task.assistant_team).toEqual(started.assistant_team);
+  expect(start).not.toHaveBeenCalled();
+});

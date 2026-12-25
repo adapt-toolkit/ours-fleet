@@ -18,6 +18,7 @@ import { registerTaskTools, type TaskToolBinding } from '../rooms-tasks/task-too
 import { registerStatusTools, type StatusToolBinding } from '../statuses/status-tools.js';
 
 import type { ChatBinding } from '../assistant-chat/binding.js';
+import { registerIntentTool } from '../assistant-chat/intent-tool.js';
 import { registerTeamTools } from '../assistant-chat/team-tools.js';
 import { registerChatTools } from '../assistant-chat/tools.js';
 
@@ -39,6 +40,8 @@ export interface EndpointOptions {
   status?: () => StatusToolBinding | undefined;
   personal?: () => ChatBinding | undefined;
   teamReadiness?: () => Promise<unknown>;
+  teamInputs?: Parameters<typeof registerIntentTool>[3];
+  teamStart?: Parameters<typeof registerIntentTool>[4];
   stage?: EndpointOptions['currentChatFile'];
 }
 const ORPHAN_PROBE_TIMEOUT_MS = 1_000;
@@ -168,6 +171,8 @@ export async function startMcpEndpoint(
     if (options.task) registerTaskTools(mcp, options.task, admit);
     if (options.personal?.() && options.teamReadiness)
       registerTeamTools(mcp, options.personal, admit, options.teamReadiness);
+    if (options.personal?.() && options.teamInputs && options.teamStart)
+      registerIntentTool(mcp, options.personal, admit, options.teamInputs, options.teamStart);
     if (options.personal?.() && options.stage)
       registerChatTools(mcp, options.personal, admit, (input, extra) => options.stage!(input, extra, files));
     if (options.status) registerStatusTools(mcp, options.status, admit, {personal:!!options.personal?.()});
