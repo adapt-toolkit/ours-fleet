@@ -22,7 +22,7 @@ export function openDatabase(dir:string) {
     CREATE TABLE IF NOT EXISTS entries(
      id TEXT PRIMARY KEY,scope TEXT NOT NULL,seq INTEGER NOT NULL UNIQUE,side TEXT NOT NULL,
      text TEXT NOT NULL,files TEXT NOT NULL,at INTEGER NOT NULL,seen INTEGER NOT NULL,
-     statusId TEXT UNIQUE,version TEXT,delivery TEXT,promptId TEXT, UNIQUE(scope,seq));
+     createdCursor INTEGER,statusId TEXT UNIQUE,version TEXT,delivery TEXT,promptId TEXT, UNIQUE(scope,seq));
     CREATE INDEX IF NOT EXISTS active_delivery ON entries(scope,delivery);
     CREATE INDEX IF NOT EXISTS prompt ON entries(scope,promptId);
     CREATE INDEX IF NOT EXISTS unread ON entries(scope,seen,seq);
@@ -30,6 +30,7 @@ export function openDatabase(dir:string) {
     CREATE TABLE IF NOT EXISTS jobs(id TEXT PRIMARY KEY REFERENCES entries(id),scope TEXT,kind TEXT,payload TEXT,
       due INTEGER NOT NULL DEFAULT 0,attempts INTEGER NOT NULL DEFAULT 0,error TEXT);
     CREATE INDEX IF NOT EXISTS pending ON jobs(scope,kind,due);
+    CREATE TABLE IF NOT EXISTS trimmed(scope TEXT PRIMARY KEY);
     CREATE TABLE IF NOT EXISTS changes(cursor INTEGER PRIMARY KEY AUTOINCREMENT,scope TEXT,id TEXT,at INTEGER);
     CREATE INDEX IF NOT EXISTS delta ON changes(scope,cursor);
     CREATE INDEX IF NOT EXISTS expiration ON changes(at);

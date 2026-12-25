@@ -1156,8 +1156,9 @@ export async function runOnce(
       }, () => deps.log(`[${name}] configured task turn failed`));
     } else if (started.succeeded && initialPending && !configuredWork) saveRecovery({ initial: 'completed' });
     if(sessionStartupComplete&&dir===agentDir('Assistant')){
-      const stop=startOwnerDelivery(dir,agentSession,deps.log);
-      if(stop){const previous=unsubscribeRecovery;unsubscribeRecovery=()=>{stop();previous?.()}}
+      let stop:(()=>void)|undefined;
+      try{stop=startOwnerDelivery(dir,agentSession,deps.log)}catch{deps.log('Personal chat unavailable. Check storage before sending.');}
+      if(stop){const previous=unsubscribeRecovery;unsubscribeRecovery=()=>{stop?.();previous?.()}}
     }
     reloadLoopConfig = async (): Promise<{ changed: boolean; loops: number }> => {
       const nextRole = findRole(loadConfig(configPath), name);

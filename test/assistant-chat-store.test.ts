@@ -19,7 +19,7 @@ it('recovers the same receipt and frozen push across connections and restart',()
  expect(db.commit(scope,msg)).toEqual(first);
  expect(db.page(scope,{}).items.map(x=>x.text)).toEqual(['Hi']);
  expect(db.page('scope2',{}).items).toHaveLength(0);
- expect(db.pending(scope,'push')).toMatchObject([{id:first.message_id,payload:{eventId:'assistant:'+first.message_id,delivery:'push-only',body:'Новое сообщение'}}]);
+ expect(db.pending(scope,'push')).toMatchObject([{id:first.message_id,payload:{eventId:'assistant:'+first.message_id,delivery:'push-only',body:'New message'}}]);
  expect(()=>db.commit(scope,{...msg,text:'oops'})).toThrow(/conflict/);
  expect(()=>db.commit(scope,{...msg,files:[{id:'a',sha256:'changed',size:4,name:'a',mime:'text/plain'}]})).toThrow(/conflict/);
  expect(statSync(db.path).mode&0o777).toBe(0o600);

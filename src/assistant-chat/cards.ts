@@ -2,7 +2,7 @@ import { createHash } from 'node:crypto';
 import { stateRoot } from '../paths.js';
 import type { StatusRecord } from '../statuses/status-store.js';
 import { staged, linkFiles } from './files.js';
-import { openChat, digest } from './store.js';
+import { openChat, digest, pushLabel } from './store.js';
 import type { ChatBinding } from './binding.js';
 
 export interface PersonalCard {
@@ -25,7 +25,20 @@ export function prepareCard(b:ChatBinding,record:StatusRecord){
    }
    linkFiles(s,b.scope,files,id);
    return {id,scope:b.scope,seq:s.reserve(),original:cardDigest(record),edits:[],
-    push:{title:'Assistant',body:record.kind==='question'?'Вопрос':'Обновление'}};
+    push:{title:'Assistant',body:pushLabel(record.kind==='question'?'question':'update')}};
+  });
+ }finally{s.close()}
+}
+
+/** Persist the previous receipt before replacing the one crash-safe receipt in the status file. */
+export function priorEdit(record:StatusRecord,key:string){
+ const p=record.personal!,s=openChat(stateRoot());
+ try{
+  return s.transaction(()=>{
+   for(const e of p.edits)s.db.prepare('INSERT OR IGNORE INTO requests VALUES(?,?,?,?,?)')
+     .run(p.scope,record.status_id,e.key,e.digest,String(e.revision));
+   const previous=s.db.prepare('SELECT digest,result FROM requests WHERE scope=? AND side=? AND key=?').get(p.scope,record.status_id,key);
+   return previous?{digest:previous.digest,revision:Number(previous.result)}:undefined;
   });
  }finally{s.close()}
 }
@@ -36,6 +49,11 @@ export function indexCard(record:StatusRecord){
  const s=openChat(stateRoot());
  try{
   s.transaction(()=>{
+   // A restored chat backup can be older than a durable status file.
+   if(Number(s.db.prepare("SELECT seq FROM sqlite_sequence WHERE name='counter'").get()?.seq??0)<p.seq){
+    s.db.prepare('INSERT INTO counter(seq) VALUES(?)').run(p.seq);
+    s.db.prepare('DELETE FROM counter WHERE seq=?').run(p.seq);
+   }
    const version=digest([record.revision,record.state,record.seen_revision??0,record.answer??null]);
    const result=s.db.prepare(`INSERT INTO entries(scope,id,seq,side,text,files,at,seen,statusId,version)
      VALUES(?,?,?,'assistant','','[]',?,1,?,?) ON CONFLICT(id) DO UPDATE SET version=excluded.version

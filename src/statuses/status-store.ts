@@ -14,7 +14,7 @@ import { writeFileSync, existsSync, readdirSync, readFileSync, rmSync } from 'no
 import { isAbsolute, join } from 'node:path';
 
 import { replaceFileAtomically, withSynchronousFileLock } from '../atomic-file.js';
-import { prepareCard, cardDigest, indexCard, type PersonalCard } from '../assistant-chat/cards.js';
+import { priorEdit, prepareCard, cardDigest, indexCard, type PersonalCard } from '../assistant-chat/cards.js';
 import { fenced, type ChatBinding } from '../assistant-chat/binding.js';
 import { digest } from '../assistant-chat/store.js';
 import { canonicalJson } from '../canonical-json.js';
@@ -302,7 +302,8 @@ function readStatus(path: string): StatusRecord {
 }
 function writeStatus(record: StatusRecord): void {
   replaceFileAtomically(statusPath(record.author.identity_cid, record.status_id), JSON.stringify(record, null, 2) + '\n', 0o600, {}, { durable: true });
-  if(record.personal)indexCard(record);
+  // The committed file is authoritative. Index failure must never prevent answer delivery.
+  if(record.personal)try{indexCard(record)}catch{/* repaired by the runner */}
 }
 
 function recoverReplacement(cid:string){
@@ -335,7 +336,7 @@ export function editLinked(b:ChatBinding,input:EditInput,now=new Date()){
   if(!existsSync(path))throw new StatusError('not_found','unknown status');
   const current=readStatus(path),p=current.personal;
   if(!p||p.scope!==b.scope||!['update','alert'].includes(current.kind))throw new StatusError('forbidden','not an editable card');
-  const hash=digest(input),prior=p.edits.find(e=>e.key===input.request_key);
+  const hash=digest(input),prior=priorEdit(current,input.request_key);
   const receipt=(revision:number)=>({message_id:p.id,seq:p.seq,status_id:current.status_id,revision});
   if(prior){
    if(prior.digest!==hash)throw new StatusError('idempotency_conflict','request_key conflict');
@@ -346,7 +347,7 @@ export function editLinked(b:ChatBinding,input:EditInput,now=new Date()){
   const changed=title!==current.title||body!==current.body;
   if(changed&&p.editedAt!==undefined&&now.getTime()-p.editedAt<5000)throw new StatusError('limit_exceeded','rate_limited: retry after 5 seconds');
   const revision=current.revision+Number(changed);
-  const edits=[...p.edits,{key:input.request_key,digest:hash,revision}];
+  const edits=[{key:input.request_key,digest:hash,revision}];
   writeStatus({...current,title,body,revision,updated_at:changed?now.toISOString():current.updated_at,
     ...(current.seen_revision===current.revision?{seen_revision:revision,seen_notified:revision}:{}),
     personal:{...p,edits,...(changed?{editedAt:now.getTime()}:{})}});
@@ -471,7 +472,7 @@ export function closeStatus(bindingInput: StatusAuthorBinding, statusId: string,
     const at = now.toISOString();
     const card=current.personal && ['update','alert'].includes(current.kind);
     const closed: StatusRecord = withEvents({ ...current, state: 'closed', closed: { reason, at }, updated_at: at,
-      ...(card?{seen_revision:current.revision,seen_notified:current.revision}:{}) },
+      ...(card?{seen_notified:current.revision}:{}) },
       card?seenEvents(current,current.revision):resolveEvents(current));
     writeStatus(closed);
     return { status: closed, changed: true };

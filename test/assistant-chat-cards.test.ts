@@ -30,7 +30,7 @@ it('freezes the first push and original retry digest, preserves seen and rejects
  const author=enable();
  const first=publishStatus(author,update).status,id=first.status_id;
  const send=statusRequest(first,first.notification_events![0]);
- expect(send.body.body).toBe('Обновление');
+ expect(send.body.body).toBe('Update');
  const edit={status_id:id,request_key:'change',title:'New',body:'changed',expected_revision:1};
  expect(editLinked(author.personal,edit).revision).toBe(2);
  expect(editLinked(author.personal,edit).revision).toBe(2);

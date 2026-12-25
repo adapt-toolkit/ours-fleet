@@ -2,10 +2,18 @@ import { createHash, randomBytes } from 'node:crypto';
 import type { DatabaseSync } from 'node:sqlite';
 import { closeSync, openSync } from 'node:fs';
 import { join } from 'node:path';
+import { readOnboardingTour } from '../application/onboarding-tour.js';
 import { canonicalJson } from '../canonical-json.js';
 import { openDatabase } from './schema.js';
 import type { Command, Delta, Entry, Job, JobKind, Page, PageQuery, Receipt, Scope } from './types.js';
 
+export function pushLabel(kind:'message'|'question'|'update'){
+ let language='';
+ try{language=readOnboardingTour()?.language?.trim().toLowerCase()??''}catch{/* optional preference */}
+ const labels=/^(ru(-|$)|русск|russian)/.test(language)?{message:'Новое сообщение',question:'Вопрос',update:'Обновление'}:
+  {message:'New message',question:'Question',update:'Update'};
+ return labels[kind];
+}
 export function openChat(root:string){return new ChatStore(join(root,'assistant-chat'))}
 const opaque=()=> 'ap1_'+randomBytes(16).toString('hex');
 export const digest=(input:unknown)=>createHash('sha256').update(canonicalJson(input)).digest('hex');
@@ -34,9 +42,11 @@ export class ChatStore {
  }
  changed(scope:Scope,id:string){
   const at=Date.now();
-  this.db.prepare('INSERT INTO changes(scope,id,at) VALUES (?,?,?)').run(scope,id,at);
-  this.db.prepare('DELETE FROM changes WHERE at<? AND cursor < (SELECT max(cursor) FROM changes WHERE scope=?) AND scope=?')
+  const cursor=this.db.prepare('INSERT INTO changes(scope,id,at) VALUES (?,?,?)').run(scope,id,at).lastInsertRowid;
+  this.db.prepare('UPDATE entries SET createdCursor=? WHERE id=? AND createdCursor IS NULL').run(cursor,id);
+  const trimmed=this.db.prepare('DELETE FROM changes WHERE at<? AND cursor < (SELECT max(cursor) FROM changes WHERE scope=?) AND scope=?')
    .run(at-7*86400000,scope,scope);
+  if(trimmed.changes)this.db.prepare('INSERT OR IGNORE INTO trimmed VALUES(?)').run(scope);
  }
  commit(scope:Scope,input:Command,attach?:(id:string)=>void,prompt?:string):Receipt{
   const {key,side,text,files=[]}=input;
@@ -54,7 +64,7 @@ export class ChatStore {
     .run(id,scope,seq,side,text,JSON.stringify(files),Date.now(),+owner,owner?'saved':null,input.promptId??null);
    attach?.(id);
    const payload=owner?{commandId:'assistant:'+id,text:prompt??text}:{
-    eventId:'assistant:'+id,delivery:'push-only',title:'Assistant',body:'Новое сообщение',
+    eventId:'assistant:'+id,delivery:'push-only',title:'Assistant',body:pushLabel('message'),
     target:{kind:'agent',agentId:'Assistant'},anchor:{kind:'fleet-message',messageId:id}
    };
    this.db.prepare('INSERT INTO jobs(id,scope,kind,payload) VALUES(?,?,?,?)').run(id,scope,owner?'owner':'push',JSON.stringify(payload));
@@ -101,7 +111,7 @@ export class ChatStore {
   if(!/^\d+$/.test(after)||!Number.isSafeInteger(+after))throw Error('invalid_request');
   return this.transaction(()=>{
    const summary=this.summary(scope);
-   const known=after==='0'||this.db.prepare('SELECT 1 FROM changes WHERE scope=? AND cursor=?').get(scope,+after);
+   const known=after==='0'?!this.db.prepare('SELECT 1 FROM trimmed WHERE scope=?').get(scope):this.db.prepare('SELECT 1 FROM changes WHERE scope=? AND cursor=?').get(scope,+after);
    if(!known)return {...summary,items:[],reset:true};
    const rows=this.db.prepare(`SELECT entries.*,changes.cursor FROM changes JOIN entries USING(scope,id)
     WHERE changes.scope=? AND cursor>? ORDER BY cursor LIMIT 100`).all(scope,+after);
@@ -113,8 +123,7 @@ export class ChatStore {
   this.transaction(()=>{
    if(through!==undefined){
     if(!Number.isSafeInteger(through)||through<0||through>+this.summary(scope).cursor)throw Error('invalid_request');
-    ids=this.db.prepare(`SELECT id FROM entries WHERE scope=? AND seen=0 AND id IN
-     (SELECT id FROM changes WHERE scope=? AND cursor<=?)`).all(scope,scope,through).map(r=>String(r.id));
+    ids=this.db.prepare(`SELECT id FROM entries WHERE scope=? AND seen=0 AND createdCursor<=?`).all(scope,through).map(r=>String(r.id));
    }
    const mark=this.db.prepare('UPDATE entries SET seen=1 WHERE scope=? AND id=? AND seen=0');
    for(const id of ids)if(mark.run(scope,id).changes)this.changed(scope,id);

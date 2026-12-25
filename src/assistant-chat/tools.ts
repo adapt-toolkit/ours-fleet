@@ -28,7 +28,7 @@ export function registerChatTools(server:McpServer,bind:()=>ChatBinding|undefine
    const result=await work(binding);
    return {content:[{type:'text' as const,text:JSON.stringify(result)}]};
   }catch(error){
-   const reason=error instanceof Error && /^[a-zA-Z_]{1,80}$/.test(error.message)?error.message:'publication_unavailable';
+   const reason=error instanceof Error && /^(?:[a-zA-Z_]{1,80}|current revision [0-9]+|rate_limited: retry after 5 seconds|request_key conflict)$/.test(error.message)?error.message:'publication_unavailable';
    return {isError:true,content:[{type:'text' as const,text:reason}]};
   }finally{release?.()}
  };

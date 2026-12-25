@@ -52,6 +52,7 @@ export function registerChatRoutes(app:FastifyInstance,services:WebServices,auth
   auth.authenticate(request);
   if(!chatConfig())return {mode:'legacy'};
   const b=current(request);
+  try{chatSummary()}catch{return {mode:'read_only',canSend:false,canUpload:false,reason:'storage_unavailable'}}
   let online=false;
   try{
    const control=await services.session('Assistant');

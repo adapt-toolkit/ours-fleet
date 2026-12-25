@@ -10,7 +10,7 @@ export interface ManagedRuntime {
  role:string; dir:string; cid:string; generation:number; capability:string; task:boolean;
  promptId?:()=>string|undefined;
 }
-export interface ChatConfig {scope:string;cid:string;since:number}
+export interface ChatConfig {scope:string;cid:string;since:number;archives?:Array<{scope:string;cid:string;since:number}>}
 export interface ChatBinding extends ChatConfig { runtime:ManagedRuntime }
 const configPath=()=>join(agentDir('Assistant'),'.personal-chat.json');
 export const chatEnabled=()=>process.env.OURS_FLEET_ASSISTANT_CHAT==='1';
@@ -18,7 +18,7 @@ export function chatConfig():ChatConfig|undefined{
  if(!existsSync(configPath()))return;
  const c=JSON.parse(readFileSync(configPath(),'utf8'));
  if(!c||!OURS_ADDRESS.test(c.cid)||!/^ap_[0-9a-f-]{36}$/.test(c.scope)||!Number.isSafeInteger(c.since))throw Error('chat_config_invalid');
- return {scope:c.scope,cid:c.cid,since:c.since};
+ return {scope:c.scope,cid:c.cid,since:c.since,archives:c.archives??[]};
 }
 function live(r:ManagedRuntime){
  if(r.role!=='Assistant'||r.task||r.dir!==agentDir('Assistant')||!OURS_ADDRESS.test(r.cid)||!r.capability)return false;
@@ -31,9 +31,10 @@ export function activateChat(runtime:ManagedRuntime):ChatConfig{
  return withSynchronousFileLock(configPath()+'.lock',()=>{
   if(!live(runtime))throw Error('forbidden');
   const current=chatConfig(),cid=canonicalAddress(runtime.cid);
-  openChat(stateRoot()).close();
   if(current?.cid===cid)return current;
-  const config={scope:'ap_'+randomUUID(),cid,since:Date.now()};
+  openChat(stateRoot()).close();
+  const archives=current?[...(current.archives??[]),{scope:current.scope,cid:current.cid,since:current.since}]:[];
+  const config={scope:'ap_'+randomUUID(),cid,since:Date.now(),archives};
   replaceFileAtomically(configPath(),JSON.stringify(config),0o600,{}, {durable:true});
   return config;
  });
