@@ -4,10 +4,10 @@ import { stateRoot } from '../paths.js';
 import type { StatusRecord } from '../statuses/status-store.js';
 import { staged, linkFiles } from './files.js';
 import { openChat, digest, pushLabel } from './store.js';
-import type { ChatBinding } from './binding.js';
+import { activePrompts, type ChatBinding } from './binding.js';
 
 export interface PersonalCard {
- blocked?:number; recipient?:string|null; scope:string; seq:number; id:string; original:string; push:{title:string;body:string};
+ promptIds?:string[]; blocked?:number; recipient?:string|null; scope:string; seq:number; id:string; original:string; push:{title:string;body:string};
  editedAt?:number; edits:Array<{key:string;digest:string;revision:number}>;
 }
 export const cardDigest=(r:StatusRecord)=>digest([r.kind,r.title,r.body,r.interaction??null,r.supersedes??null,
@@ -25,7 +25,7 @@ export function prepareCard(b:ChatBinding,record:StatusRecord){
     if(f.name!==a.name||f.mime!==a.media_type||f.size!==a.size||f.sha256!==a.sha256)throw Error('invalid_file');
    }
    linkFiles(s,b.scope,files,id);
-   return {id,recipient:currentRecipient(),scope:b.scope,seq:s.reserve(),original:cardDigest(record),edits:[],
+   return {id,promptIds:activePrompts(b.runtime),recipient:currentRecipient(),scope:b.scope,seq:s.reserve(),original:cardDigest(record),edits:[],
     push:{title:'Assistant',body:pushLabel(record.kind==='question'?'question':'update')}};
   });
  }finally{s.close()}
@@ -56,10 +56,10 @@ export function indexCard(record:StatusRecord){
     s.db.prepare('DELETE FROM counter WHERE seq=?').run(p.seq);
    }
    const version=digest([record.revision,record.state,record.seen_revision??0,record.answer??null]);
-   const result=s.db.prepare(`INSERT INTO entries(scope,id,seq,side,text,files,at,seen,statusId,version)
-     VALUES(?,?,?,'assistant','','[]',?,1,?,?) ON CONFLICT(id) DO UPDATE SET version=excluded.version
-     WHERE entries.version<>excluded.version`).run(p.scope,p.id,p.seq,Date.parse(record.created_at),record.status_id,version);
-   if(result.changes)s.changed(p.scope,p.id);
+   const result=s.db.prepare(`INSERT INTO entries(scope,id,seq,side,text,files,at,seen,statusId,version,promptId)
+     VALUES(?,?,?,'assistant','','[]',?,1,?,?,?) ON CONFLICT(id) DO UPDATE SET version=excluded.version
+     WHERE entries.version<>excluded.version`).run(p.scope,p.id,p.seq,Date.parse(record.created_at),record.status_id,version,p.promptIds?.length===1?p.promptIds[0]:null);
+   if(result.changes){s.linkShared(p.scope,p.id,p.promptIds??[]);s.changed(p.scope,p.id)}
   });
  }finally{s.close()}
 }

@@ -9,6 +9,13 @@ import { openChat } from './store.js';
 export interface ManagedRuntime {
  role:string; dir:string; cid:string; generation:number; capability:string; task:boolean;
  promptId?:()=>string|undefined;
+ promptIds?:()=>readonly string[];
+}
+export function activePrompts(runtime:ManagedRuntime){
+ const ids=runtime.promptIds?.();
+ if(ids)return [...ids];
+ const single=runtime.promptId?.();
+ return single?[single]:[];
 }
 export interface ChatConfig {scope:string;cid:string;since:number;archives?:Array<{scope:string;cid:string;since:number}>}
 export interface ChatBinding extends ChatConfig { runtime:ManagedRuntime }

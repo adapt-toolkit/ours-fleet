@@ -12,10 +12,10 @@ export function openDatabase(dir:string) {
  if(existing && !existsSync(path)) throw Error('chat history missing');
  const db=new DatabaseSync(path);
  try {
-  chmodSync(path,0o600);
+  if(!existing)chmodSync(path,0o600);
   db.exec('PRAGMA busy_timeout=1000; PRAGMA foreign_keys=ON; PRAGMA synchronous=FULL;');
   const version=db.prepare('PRAGMA user_version').get()!.user_version;
-  if(version!==1 && (existing || version!==0))throw Error('unsupported chat version');
+  if(version!==2 && version!==1 && (existing || version!==0))throw Error('unsupported chat version');
   if(version===0){
    db.exec(`PRAGMA journal_mode=WAL; BEGIN IMMEDIATE;
     CREATE TABLE IF NOT EXISTS counter(seq INTEGER PRIMARY KEY AUTOINCREMENT);
@@ -40,6 +40,10 @@ export function openDatabase(dir:string) {
     CREATE INDEX IF NOT EXISTS staged ON files(scope,ref);
     PRAGMA user_version=1; COMMIT;`);
   }
+  if(version!==2)db.exec(`BEGIN IMMEDIATE;
+    CREATE TABLE IF NOT EXISTS shared_replies(
+      scope TEXT, promptId TEXT, id TEXT REFERENCES entries(id), PRIMARY KEY(scope,promptId,id));
+    PRAGMA user_version=2; COMMIT;`);
   if(!existing)replaceFileAtomically(marker,'1',0o600,{}, {durable:true});
   return {db,path};
  } catch(error){db.close();throw error}

@@ -3,7 +3,7 @@ import type { FileDeliveryInput, DeliveredFile } from '../file-delivery/types.js
 import type { ToolRequestExtra } from '@ours.network/mcp/dist/types/mcp/tool.js';
 import { z } from 'zod';
 import { stateRoot } from '../paths.js';
-import { fenced, type ChatBinding } from './binding.js';
+import { activePrompts, fenced, type ChatBinding } from './binding.js';
 import { staged, linkFiles } from './files.js';
 import { editLinked } from '../statuses/status-store.js';
 import { openChat } from './store.js';
@@ -14,8 +14,9 @@ export function publish(b:ChatBinding,input:PublishInput){
   const s=openChat(stateRoot());
   try{
    const files=staged(s,b.scope,'assistant',input.attachment_ids??[]);
-   return s.commit(b.scope,{side:'assistant',key:input.request_key,text:input.text??'',files,promptId:b.runtime.promptId?.()},
-    id=>linkFiles(s,b.scope,files,id));
+   const prompts=activePrompts(b.runtime);
+   return s.commit(b.scope,{side:'assistant',key:input.request_key,text:input.text??'',files,promptId:prompts.length===1?prompts[0]:undefined},
+    id=>{linkFiles(s,b.scope,files,id);s.linkShared(b.scope,id,prompts)});
   }finally{s.close()}
  });
 }

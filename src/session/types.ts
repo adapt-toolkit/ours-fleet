@@ -418,7 +418,7 @@ export interface AgentSession {
   conversationSnapshot?(): ConversationSnapshot;
   personalLedger?(): { id:string; seq:number } | undefined;
   personalProgress?(key:string):{promptId:string;delivery:string;turnId?:string}|undefined;
-  personalPromptId?():string|undefined;
+  personalPromptIds?():readonly string[];
   /** Side-effect-free current-generation durability eligibility; does not certify a historical range. */
   conversationReplayAvailable?(expectedGeneration: string): boolean;
   replayConversation?(request: import('./conversation-replay.js').ConversationReplayRequest): AsyncIterable<import('./conversation-replay.js').ConversationReplayPage>;

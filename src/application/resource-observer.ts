@@ -95,7 +95,11 @@ export function observeFleetResources(scope: FleetResourceScope, onCommitted: (s
   }
   const resourceIdentity = (path: string) => identity(path, trustedPaths.has(path));
   const locks = resolve(stateRoot(), 'locks');
-  const ignored = (path: string) => within(path, locks) || path.split(sep).some(name => lockArtifact(name) || name.endsWith('.tmp'));
+  // A read opens WAL/SHM and can checkpoint on close. Only the post-commit
+  // marker signals a chat change. Directory replacement remains observable.
+  const chatDb = resolve(stateRoot(), 'assistant-chat', 'chat.db');
+  const sqliteFiles = new Set([chatDb, chatDb+'-wal', chatDb+'-shm', chatDb+'-journal']);
+  const ignored = (path: string) => (path !== config && sqliteFiles.has(path)) || within(path, locks) || path.split(sep).some(name => lockArtifact(name) || name.endsWith('.tmp'));
   let state: FleetResourceState = { protocolVersion: 1, producerGeneration: randomUUID(), position: 0, health: 'healthy' };
   let disposed = signal.aborted, queued = false, discoveredAt = -Infinity;
   let recovery: ReturnType<typeof setTimeout> | undefined, discovery: ReturnType<typeof setTimeout> | undefined;

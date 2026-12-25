@@ -27,7 +27,7 @@ interface DeliveryPort {
 }
 function apply(s:ChatStore,scope:string,id:string,p:Progress){
  const delivery=p.delivery==='completed'?
-   (s.db.prepare("SELECT 1 FROM entries WHERE scope=? AND side='assistant' AND promptId=?").get(scope,p.promptId)?'completed':'silent'):p.delivery;
+   (s.replied(scope,p.promptId)?'completed':'silent'):p.delivery;
  s.transaction(()=>{
   s.db.prepare("DELETE FROM jobs WHERE scope=? AND id=? AND kind='owner'").run(scope,id);
   const updated=s.db.prepare('UPDATE entries SET delivery=?,promptId=? WHERE scope=? AND id=? AND delivery<>?')
@@ -100,7 +100,7 @@ export function startOwnerDelivery(dir:string,session:AgentSession,log:(s:string
   if(event.kind==='prompt.started'||event.kind==='turn.completed')schedule();
  });
  let watcher:ReturnType<typeof watch>|undefined;
- try{watcher=watch(dirname(s.path),schedule);watcher.on('error',()=>watcher?.close())}catch{/* timer fallback */}
+ try{watcher=watch(dirname(s.path),(_,name)=>{if(!name||name==='changed')schedule()});watcher.on('error',()=>watcher?.close())}catch{/* timer fallback */}
  const timer=setInterval(schedule,3000);timer.unref();
  const repair=()=>{try{recoverPersonalCards(b.cid);sweepFiles(s)}catch{log('Personal card index recovery delayed')}};
  repair();const maintenance=setInterval(repair,60000);maintenance.unref();schedule();

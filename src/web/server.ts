@@ -222,6 +222,7 @@ export async function buildWebServer(
 
   app.addHook('preHandler',async request=>{
     if ((request.params as {id?:string})?.id!=='Assistant'||!/^\/api\/v1\/roles\/:id\/(?:conversation(?:-stream)?|input|output|logs|attachments|live-presence)(?:\/|$)/.test(request.routeOptions.url??''))return;
+    auth.authenticate(request,request.method!=='GET'&&request.method!=='HEAD');
     if(chatConfig())throw new FleetError('forbidden','Use the personal Assistant conversation');
   });
   registerChatRoutes(app,services,auth);

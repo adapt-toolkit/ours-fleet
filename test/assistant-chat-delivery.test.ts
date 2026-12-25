@@ -138,3 +138,29 @@ it('loads the newer side after opening an old anchor',()=>{
   expect(s.page(b.scope,{after:first.nextAfter,limit:4}).items.map(x=>x.seq)).toEqual([4,5,6,7]);
  }finally{s.close()}
 });
+
+import { publishStatus } from '../src/statuses/status-store.js';
+it.each(['card','merged'])('counts %s publications without assigning ambiguous speech',async kind=>{
+ const ids=kind==='card'?['p1']:['p1','p2'];
+ runtime.promptId=()=>ids.length===1?ids[0]:undefined;
+ runtime.promptIds=()=>ids;
+ const b=enable(),s=openChat(stateRoot());
+ const progress=new Map<string,{promptId:string;delivery:string}>();
+ const port={generation:()=> 'first',lookup:(key:string)=>progress.get(key),
+  submit:async({commandId}:any)=>{
+   const p={promptId:ids[progress.size],delivery:'working'};
+   progress.set(commandId,p);return p;
+  }};
+ try{
+  for(const key of ids)queueOwner(s,b,{key,text:key});
+  await drainOwner(s,b,port);
+  if(kind==='card')publishStatus({identityCid:cid,role:'Assistant',personal:b},
+    {kind:'question',title:'Which?',body:'',interaction:{mode:'text'},request_key:'q'});
+  else publish(b,{request_key:'reply',text:'done'});
+  for(const p of progress.values())p.delivery='completed';
+  await drainOwner(s,b,port);
+  const items=s.page(b.scope,{}).items;
+  expect(items.slice(0,-1).map(x=>x.delivery)).toEqual(ids.map(()=> 'completed'));
+  expect(items.at(-1)?.promptId).toBe(kind==='card'?'p1':undefined);
+ }finally{s.close()}
+});

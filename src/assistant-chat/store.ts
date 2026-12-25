@@ -1,7 +1,7 @@
 import { createHash, randomBytes } from 'node:crypto';
 import type { DatabaseSync } from 'node:sqlite';
-import { closeSync, openSync } from 'node:fs';
-import { join } from 'node:path';
+import { closeSync, openSync, writeFileSync } from 'node:fs';
+import { dirname, join } from 'node:path';
 import { currentRecipient } from '../notifications/personal-recipient.js';
 import { readOnboardingTour } from '../application/tour-record.js';
 import { canonicalJson } from '../canonical-json.js';
@@ -25,6 +25,7 @@ export class ChatStore {
  readonly db:DatabaseSync;
  readonly path:string;
  private closed=false;
+ private dirty=false;
  constructor(dir:string){const {db,path}=openDatabase(dir);this.db=db;this.path=path}
  backup(path:string){
   closeSync(openSync(path,'wx',0o600));
@@ -33,15 +34,35 @@ export class ChatStore {
  close(){if(!this.closed){this.db.close();this.closed=true}}
  transaction<T>(work:()=>T,write=true):T{
   this.db.exec(write?'BEGIN IMMEDIATE':'BEGIN');
-  try{const result=work();this.db.exec('COMMIT');return result}
+  this.dirty=false;
+  try{
+   const result=work();
+   this.db.exec('COMMIT');
+   if(this.dirty)this.signalChange();
+   return result;
+  }
   catch(error){if(this.db.isTransaction)this.db.exec('ROLLBACK');throw error}
+ }
+ // Shared replies count for every merged input but have no unique voice attribution.
+ linkShared(scope:string,id:string,prompts:readonly string[]){
+  if(prompts.length<2)return;
+  const link=this.db.prepare('INSERT OR IGNORE INTO shared_replies VALUES(?,?,?)');
+  for(const prompt of prompts)link.run(scope,prompt,id);
+ }
+ replied(scope:string,prompt:string){
+  return !!this.db.prepare("SELECT 1 FROM entries WHERE scope=? AND side='assistant' AND promptId=? UNION ALL SELECT 1 FROM shared_replies WHERE scope=? AND promptId=? LIMIT 1").get(scope,prompt,scope,prompt);
  }
  reserve(){
   const seq=Number(this.db.prepare('INSERT INTO counter DEFAULT VALUES').run().lastInsertRowid);
   this.db.prepare('DELETE FROM counter WHERE seq=?').run(seq);
   return seq;
  }
+ signalChange(){
+  // Cross-process wake only. Failure cannot revoke a durable commit.
+  try{writeFileSync(join(dirname(this.path),'changed'),'1',{mode:0o600})}catch{/* recovered by the next snapshot */}
+ }
  changed(scope:Scope,id:string){
+  this.dirty=true;
   const at=Date.now();
   const cursor=this.db.prepare('INSERT INTO changes(scope,id,at) VALUES (?,?,?)').run(scope,id,at).lastInsertRowid;
   this.db.prepare('UPDATE entries SET createdCursor=? WHERE id=? AND createdCursor IS NULL').run(cursor,id);

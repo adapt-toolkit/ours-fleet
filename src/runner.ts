@@ -879,7 +879,7 @@ export async function runOnce(
       cwd: runCwd, stateDir: dir, mode, requireResume, deferRecoveredPrompts: true, permissions: perms,
       permissionMode: effectivePermissionMode(role), log: deps.log,
     }));
-    managedService.setPersonalPrompt?.(agentSession.personalPromptId?.bind(agentSession)??(()=>undefined));
+    managedService.setPersonalPrompt?.(agentSession.personalPromptIds?.bind(agentSession)??(()=>[]));
     managedService.setFileDelivery?.(agentSession.sendFileToChat?.bind(agentSession));
     startupTelemetry.mark('harness_ready');
     saveRecovery({ session: 'established' });
