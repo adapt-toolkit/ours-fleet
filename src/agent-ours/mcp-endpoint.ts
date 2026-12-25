@@ -166,7 +166,7 @@ export async function startMcpEndpoint(
     if (options.task) registerTaskTools(mcp, options.task, admit);
     if (options.personal?.() && options.stage)
       registerChatTools(mcp, options.personal, admit, (input, extra) => options.stage!(input, extra, files));
-    if (options.status) registerStatusTools(mcp, options.status, admit);
+    if (options.status) registerStatusTools(mcp, options.status, admit, {personal:!!options.personal?.()});
     wire.onClose = () => {
       clearTimeout(deadline);
       sockets.delete(wire);

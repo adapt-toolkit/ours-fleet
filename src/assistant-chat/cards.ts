@@ -1,0 +1,46 @@
+import { createHash } from 'node:crypto';
+import { stateRoot } from '../paths.js';
+import type { StatusRecord } from '../statuses/status-store.js';
+import { staged, linkFiles } from './files.js';
+import { openChat, digest } from './store.js';
+import type { ChatBinding } from './binding.js';
+
+export interface PersonalCard {
+ scope:string; seq:number; id:string; original:string; push:{title:string;body:string};
+ editedAt?:number; edits:Array<{key:string;digest:string;revision:number}>;
+}
+export const cardDigest=(r:StatusRecord)=>digest([r.kind,r.title,r.body,r.interaction??null,r.supersedes??null,
+ r.attachments.map(({name,media_type,size,sha256})=>[name,media_type,size,sha256])]);
+
+/** Caller holds the author lock. File references are durable before the status can become visible. */
+export function prepareCard(b:ChatBinding,record:StatusRecord){
+ const s=openChat(stateRoot());
+ try{
+  return s.transaction(()=>{
+   const id='ap1_'+createHash('sha256').update(b.scope+':'+record.status_id).digest('hex').slice(0,32);
+   const files=staged(s,b.scope,'assistant',record.attachments.map(a=>a.id));
+   for(const [i,f] of files.entries()){
+    const a=record.attachments[i];
+    if(f.name!==a.name||f.mime!==a.media_type||f.size!==a.size||f.sha256!==a.sha256)throw Error('invalid_file');
+   }
+   linkFiles(s,b.scope,files,id);
+   return {id,scope:b.scope,seq:s.reserve(),original:cardDigest(record),edits:[],
+    push:{title:'Assistant',body:record.kind==='question'?'Вопрос':'Обновление'}};
+  });
+ }finally{s.close()}
+}
+
+/** A derived pointer only. The status file remains the sole copy of the card and its pending push. */
+export function indexCard(record:StatusRecord){
+ const p=record.personal;if(!p)return;
+ const s=openChat(stateRoot());
+ try{
+  s.transaction(()=>{
+   const version=digest([record.revision,record.state,record.seen_revision??0,record.answer??null]);
+   const result=s.db.prepare(`INSERT INTO entries(scope,id,seq,side,text,files,at,seen,statusId,version)
+     VALUES(?,?,?,'assistant','','[]',?,1,?,?) ON CONFLICT(id) DO UPDATE SET version=excluded.version
+     WHERE entries.version<>excluded.version`).run(p.scope,p.id,p.seq,Date.parse(record.created_at),record.status_id,version);
+   if(result.changes)s.changed(p.scope,p.id);
+  });
+ }finally{s.close()}
+}

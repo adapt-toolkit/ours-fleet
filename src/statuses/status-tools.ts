@@ -13,6 +13,7 @@ import {
 
 /** The calling agent, from its supervisor and runtime; never from tool arguments. */
 export interface StatusToolBinding {
+  personal?: import('../assistant-chat/binding.js').ChatBinding;
   role: string;
   identityCid?: string;
   displayName?: string;
@@ -46,20 +47,20 @@ const failure = (code: string, message: string) => ({ content: [{ type: 'text' a
 function author(bound: StatusToolBinding): StatusAuthorBinding {
   if (!bound.identityCid) throw new StatusError('forbidden', 'this agent has no verified identity CID yet; nothing was published');
   if (bound.task) verifiedTaskAuthor(bound.task);
-  return { identityCid: bound.identityCid, role: bound.role, ...(bound.displayName ? { displayName: bound.displayName } : {}),
+  return { ...(bound.personal?{personal:bound.personal}:{}), identityCid: bound.identityCid, role: bound.role, ...(bound.displayName ? { displayName: bound.displayName } : {}),
     ...(bound.task ? { taskId: bound.task.taskId } : {}) };
 }
 /** What the agent sees of its status: the stored envelope. */
 const publicStatus = (status: StatusRecord) => {
-  const { version: _version, request_key: _key, seen_revision: _seen, seen_notified: _notified, notification_events: _events, ...visible } = status;
-  return visible;
+  const { personal: _personal, version: _version, request_key: _key, seen_revision: _seen, seen_notified: _notified, notification_events: _events, ...visible } = status;
+  return {...visible,...(_personal?{personalMessageId:_personal.id}:{})};
 };
 
 /**
  * Status tools on the agent's own managed MCP endpoint. Every agent can publish, with or without a mission; the
  * author is the agent's identity and the mission comes only from its supervisor's task binding.
  */
-export function registerStatusTools(server: McpServer, binding: StatusBindingResolver, admit: () => Promise<() => void>, options: { native?: boolean } = {}): void {
+export function registerStatusTools(server: McpServer, binding: StatusBindingResolver, admit: () => Promise<() => void>, options: { native?: boolean; personal?: boolean } = {}): void {
   /** `storeFailure` describes what an unexpected store error may have left behind for this operation. */
   const run = async (extra: StatusToolExtra, operation: (bound: StatusToolBinding) => unknown, storeFailure: string) => {
     let release: () => void;
@@ -102,7 +103,7 @@ export function registerStatusTools(server: McpServer, binding: StatusBindingRes
       title: z.string().describe(`One line, at most ${STATUS_TITLE_MAX} characters; the card heading and push title.`),
       body: z.string().describe(`Markdown body, at most ${STATUS_BODY_MAX_BYTES / 1024} KiB. Longer content is refused, not cut.`),
       secret_path: z.string().optional().describe('Required for kind secret. Absolute path of a new file in an existing directory on the Fleet host. Only a receipt is delivered. Never read or echo the secret.'),
-      attachment_ids: z.array(z.string()).optional().describe(`Up to ${STATUS_ATTACHMENTS_MAX} IDs of files you already sent in this conversation with send_file (send each file first; up to 20 MiB). The Owner sees photos (PNG, JPEG, GIF, WebP) inline, previews Markdown and HTML, and can download any file.`),
+      attachment_ids: z.array(z.string()).optional().describe(options.personal ? "Use IDs from fleet_assistant_stage_file. Supply a stable request_key for the card." : `Up to ${STATUS_ATTACHMENTS_MAX} IDs of files you already sent in this conversation with send_file (send each file first; up to 20 MiB). The Owner sees photos (PNG, JPEG, GIF, WebP) inline, previews Markdown and HTML, and can download any file.`),
       interaction: z.object({
         mode: z.enum(['text', 'single', 'multi']),
         options: z.array(z.object({ id: z.string(), label: z.string(), description: z.string().optional(), recommended: z.boolean().optional() })).optional(),
@@ -148,6 +149,7 @@ export function registerStatusTools(server: McpServer, binding: StatusBindingRes
     const who = author({ ...bound, task: undefined });
     const status = findStatus(args.status_id);
     if (!status) throw new StatusError('not_found', `status ${args.status_id} not found`);
+    if(status.personal && status.personal.scope!==who.personal?.scope)throw new StatusError('forbidden','different conversation');
     if (status.author.identity_cid !== canonicalAddress(who.identityCid)) throw new StatusError('forbidden', 'an agent can read only its own statuses');
     return { status: publicStatus(status) };
   }, 'the status store could not be read; nothing was changed.'));

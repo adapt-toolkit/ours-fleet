@@ -7,6 +7,10 @@ import { FleetError } from '../application/errors.js';
 import type { AuditSink } from '../web/audit.js';
 import type { WebAuth } from '../web/auth.js';
 import type { WebServices } from '../web/server.js';
+import { chatConfig } from '../assistant-chat/binding.js';
+import { openChat } from '../assistant-chat/store.js';
+import { loadFile } from '../assistant-chat/files.js';
+import { stateRoot } from '../paths.js';
 import { sessionIdentityCid } from './status-ledger.js';
 export { sessionIdentityCid };
 import { StatusAnswerService, type AnswerDeliveryPort } from './status-answers.js';
@@ -49,13 +53,14 @@ export function statusFleetError(error: unknown): unknown {
 /** The stored envelope plus the derived Owner state the cards render. */
 export const publicStatus = (status: StatusRecord) => {
   // Legacy clients interpret telegram_only as an item absent from the feed.
-  const { telegram_only: _telegram, version: _version, request_key: _key, seen_revision: _seen, seen_notified: _notified, notification_events: _events, attachment_stores: _stores, ...visible } = status;
+  const { personal: _personal, telegram_only: _telegram, version: _version, request_key: _key, seen_revision: _seen, seen_notified: _notified, notification_events: _events, attachment_stores: _stores, ...visible } = status;
+  const link=_personal?{personalMessageId:_personal.id}:{};
   const answer = visible.answer;
   if (answer) {
     const { feed_reply: _feedReply, ...publicAnswer } = answer;
-    return { ...visible, answer: publicAnswer, seen: statusSeen(status), awaits_owner: statusAwaitsOwner(status) };
+    return { ...link, ...visible, answer: publicAnswer, seen: statusSeen(status), awaits_owner: statusAwaitsOwner(status) };
   }
-  return { ...visible, seen: statusSeen(status), awaits_owner: statusAwaitsOwner(status) };
+  return { ...link, ...visible, seen: statusSeen(status), awaits_owner: statusAwaitsOwner(status) };
 };
 
 /** Owner answer and Try again routes for Fleet agents' questions. Both require an authenticated, CSRF-checked browser. */
@@ -142,6 +147,16 @@ export function registerStatusAnswerRoutes(app: FastifyInstance, services: WebSe
     auth.authenticate(request);
     const status = findStatus(request.params.statusId);
     const attachment = status?.attachments?.find(a => a.id === request.params.attachmentId);
+    if (status?.personal && attachment && chatConfig()?.scope===status.personal.scope) {
+      const s=openChat(stateRoot());
+      try{
+        const file=loadFile(s,status.personal.scope,status.personal.id,attachment.id);
+        reply.header('Cache-Control','private, no-store').header('X-Content-Type-Options','nosniff')
+          .header('Content-Security-Policy',"default-src 'none'; sandbox")
+          .header('Content-Disposition',"attachment; filename*=UTF-8''"+encodeURIComponent(file.name).replace(/'/g,'%27'));
+        return reply.type('application/octet-stream').send(file.bytes);
+      }catch{throw new FleetError('resource_not_found','status file unavailable')}finally{s.close()}
+    }
     const store = attachment && status?.attachment_stores?.[attachment.id];
     if (!attachment || !store) throw new FleetError('resource_not_found', 'status file not found');
     let found: Awaited<ReturnType<typeof findDeliveredFile>>;

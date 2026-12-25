@@ -16,7 +16,7 @@ export function sessionIdentityCid(stateDir: string): string | undefined {
 
 /** The status as an agent's conversation shows it: what any surface shows, without Owner-private or internal fields. */
 export function ledgerStatus(status: StatusRecord): Record<string, unknown> {
-  const { version: _version, request_key: _key, seen_revision: _seen, seen_notified: _notified, notification_events: _events, ...visible } = status;
+  const { personal: _personal, version: _version, request_key: _key, seen_revision: _seen, seen_notified: _notified, notification_events: _events, ...visible } = status;
   if (!visible.answer) return visible;
   const { feed_reply: _feedReply, ...answer } = visible.answer;
   return { ...visible, answer };
@@ -29,7 +29,7 @@ export function ledgerStatus(status: StatusRecord): Record<string, unknown> {
  */
 export function statusLedgerEntries(status: StatusRecord): StatusLedgerEntry[] {
   // A permission request is already in the conversation as the harness's own permission records.
-  if (status.kind === 'permission') return [];
+  if (status.personal || status.kind === 'permission') return [];
   const id = status.status_id, snapshot = ledgerStatus(status);
   const entry = (kind: StatusLedgerEntry['kind'], key: string): StatusLedgerEntry =>
     ({ kind, notice: { key: `${id}:${key}`, statusId: id, revision: status.revision, status: snapshot } });

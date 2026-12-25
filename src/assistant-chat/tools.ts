@@ -5,6 +5,7 @@ import { z } from 'zod';
 import { stateRoot } from '../paths.js';
 import { fenced, type ChatBinding } from './binding.js';
 import { staged, linkFiles } from './files.js';
+import { editLinked } from '../statuses/status-store.js';
 import { openChat } from './store.js';
 
 interface PublishInput {request_key:string;text?:string;attachment_ids?:string[]}
@@ -35,6 +36,10 @@ export function registerChatTools(server:McpServer,bind:()=>ChatBinding|undefine
   description:'Publish one personal message to the Owner, also proactively. Each new message notifies. Reuse the same request_key on retries. Final responses are private.',
   inputSchema:{request_key:z.string(),text:z.string().optional(),attachment_ids:z.array(z.string()).optional()}
  },input=>run(b=>publish(b,input)));
+ server.registerTool('fleet_assistant_edit_card',{
+  description:'Update your own active update or alert in place without notifying again. Use the current revision and a new stable edit request key.',
+  inputSchema:{request_key:z.string(),status_id:z.string(),expected_revision:z.number().int().positive(),title:z.string(),body:z.string()}
+ },input=>run(b=>editLinked(b,input)));
  server.registerTool('fleet_assistant_stage_file',{
   description:'Prepare a file for the Owner after file permission. Then pass its id in attachment_ids to fleet_assistant_publish or fleet_status_publish.',
   inputSchema:{path:z.string(),filename:z.string().optional(),mime:z.string().optional()}

@@ -29,7 +29,7 @@ export function statusPush(status: StatusRecord): { title: string; body: string 
 export function statusRequest(status: StatusRecord, event: StatusNotificationEvent): { path: string; body: Record<string, unknown> } {
   if (event.op === 'resolve') return { path: '/api/v1/resolve', body: { eventId: event.eventId } };
   return { path: '/api/v1/send', body: {
-    eventId: event.eventId, ...statusPush(status),
+    eventId: event.eventId, ...(status.personal?.push ?? statusPush(status)),
     target: { kind: 'status', author: status.author.identity_cid, statusId: status.status_id },
     ...(status.task_id ? { taskId: status.task_id } : {}), delivery: event.delivery,
   } };

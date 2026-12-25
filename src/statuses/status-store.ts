@@ -14,6 +14,9 @@ import { writeFileSync, existsSync, readdirSync, readFileSync, rmSync } from 'no
 import { isAbsolute, join } from 'node:path';
 
 import { replaceFileAtomically, withSynchronousFileLock } from '../atomic-file.js';
+import { prepareCard, cardDigest, indexCard, type PersonalCard } from '../assistant-chat/cards.js';
+import { fenced, type ChatBinding } from '../assistant-chat/binding.js';
+import { digest } from '../assistant-chat/store.js';
 import { canonicalJson } from '../canonical-json.js';
 import { stateRoot } from '../paths.js';
 import { PUBLISHABLE_STATUS_KINDS, statusKind } from './status-kinds.js';
@@ -31,6 +34,7 @@ export class StatusError extends Error {
 }
 
 export interface StatusAuthorBinding {
+  personal?:ChatBinding;
   /** Durable identity CID of the authenticated agent. */
   identityCid: string;
   role: string;
@@ -72,6 +76,7 @@ export interface PermissionResolutionInput {
 }
 
 export interface StatusRecord {
+  personal?: PersonalCard;
   telegram_only?: true;
   version: 1;
   status_id: string;
@@ -148,6 +153,7 @@ const resolveEvents = (status: StatusRecord): StatusNotificationEvent[] =>
  */
 const seenEvents = (status: StatusRecord, revision: number): StatusNotificationEvent[] =>
   (status.kind === 'question' || status.kind === 'secret') || status.kind === 'permission' ? []
+    : status.personal ? (status.seen_notified ? [] : [{op:'resolve',eventId:`status:${status.status_id}:1`}])
     : Array.from({ length: Math.max(0, revision - (status.seen_notified ?? 0)) }, (_, index) =>
       ({ op: 'resolve', eventId: `status:${status.status_id}:${(status.seen_notified ?? 0) + index + 1}` }));
 const withEvents = (status: StatusRecord, events: StatusNotificationEvent[]): StatusRecord =>
@@ -296,6 +302,56 @@ function readStatus(path: string): StatusRecord {
 }
 function writeStatus(record: StatusRecord): void {
   replaceFileAtomically(statusPath(record.author.identity_cid, record.status_id), JSON.stringify(record, null, 2) + '\n', 0o600, {}, { durable: true });
+  if(record.personal)indexCard(record);
+}
+
+function recoverReplacement(cid:string){
+ const marker=join(authorDir(cid),'.replacement');
+ if(!existsSync(marker))return;
+ const [previous,next]=JSON.parse(readFileSync(marker,'utf8'));
+ if(!STATUS_ID.test(previous)||!STATUS_ID.test(next))throw Error('invalid_replacement');
+ if(existsSync(statusPath(cid,next))){
+  const replacement=readStatus(statusPath(cid,next)),old=readStatus(statusPath(cid,previous));
+  if(!replacement.personal||replacement.supersedes!==previous||old.personal?.scope!==replacement.personal.scope)throw Error('invalid_replacement');
+  if(old.state==='active'&&!old.answer){
+   const at=replacement.created_at;
+   writeStatus(withEvents({...old,state:'closed',closed:{reason:'superseded',at,superseded_by:next},updated_at:at},resolveEvents(old)));
+  }
+ }
+ rmSync(marker,{force:true});
+}
+export function recoverPersonalCards(cid:string){
+ const author=canonicalCid(cid);
+ withSynchronousFileLock(authorLock(author),()=>{
+  recoverReplacement(author);
+  for(const path of authorStatusFiles(author))indexCard(readStatus(path));
+ });
+}
+export interface EditInput {status_id:string;request_key:string;expected_revision:number;title:string;body:string}
+export function editLinked(b:ChatBinding,input:EditInput,now=new Date()){
+ return fenced(b,()=>withSynchronousFileLock(authorLock(b.cid),()=>{
+  if(!STATUS_ID.test(input.status_id)||!REQUEST_KEY.test(input.request_key))invalid('invalid id or key');
+  const path=statusPath(b.cid,input.status_id);
+  if(!existsSync(path))throw new StatusError('not_found','unknown status');
+  const current=readStatus(path),p=current.personal;
+  if(!p||p.scope!==b.scope||!['update','alert'].includes(current.kind))throw new StatusError('forbidden','not an editable card');
+  const hash=digest(input),prior=p.edits.find(e=>e.key===input.request_key);
+  const receipt=(revision:number)=>({message_id:p.id,seq:p.seq,status_id:current.status_id,revision});
+  if(prior){
+   if(prior.digest!==hash)throw new StatusError('idempotency_conflict','request_key conflict');
+   return receipt(prior.revision);
+  }
+  if(current.state!=='active'||input.expected_revision!==current.revision)throw new StatusError('conflict','current revision '+current.revision);
+  const {title,body}=validatePublish({kind:current.kind,title:input.title,body:input.body});
+  const changed=title!==current.title||body!==current.body;
+  if(changed&&p.editedAt!==undefined&&now.getTime()-p.editedAt<5000)throw new StatusError('limit_exceeded','rate_limited: retry after 5 seconds');
+  const revision=current.revision+Number(changed);
+  const edits=[...p.edits,{key:input.request_key,digest:hash,revision}];
+  writeStatus({...current,title,body,revision,updated_at:changed?now.toISOString():current.updated_at,
+    ...(current.seen_revision===current.revision?{seen_revision:revision,seen_notified:revision}:{}),
+    personal:{...p,edits,...(changed?{editedAt:now.getTime()}:{})}});
+  return receipt(revision);
+ }));
 }
 /** The author's status files: published statuses and permission requests. */
 function authorStatusFiles(cid: string): string[] {
@@ -323,7 +379,10 @@ export function publishStatus(bindingInput: StatusAuthorBinding, raw: unknown, n
   const input = validatePublish(raw);
   const binding = validBinding(bindingInput);
   const cid = binding.identityCid;
-  return withSynchronousFileLock(authorLock(cid), () => {
+  const personal = input.kind==='secret'?undefined:binding.personal;
+  if(personal && (!input.request_key||binding.role!=='Assistant'||personal.cid!==cid||binding.taskId))invalid('personal publications require a request_key and the Assistant binding');
+  const publish=()=>withSynchronousFileLock(authorLock(cid), () => {
+    recoverReplacement(cid);
     const id = newStatusId(cid, input.request_key);
     const at = now.toISOString();
     const record: StatusRecord = {
@@ -350,6 +409,8 @@ export function publishStatus(bindingInput: StatusAuthorBinding, raw: unknown, n
         throw new StatusError('not_found', `status ${input.supersedes} not found`);
       }
       const old = readStatus(path);
+      if(old.personal?.scope!==personal?.scope)throw new StatusError('forbidden','different conversation');
+      if(personal && (old.state!=='active'||old.answer))throw new StatusError('conflict','question not active');
       if (old.kind !== 'question') throw new StatusError('conflict', 'only a question can be superseded');
       // An answered question keeps its answer; only a still-open question is closed by its replacement.
       return old.state === 'active' && !old.answer
@@ -357,6 +418,12 @@ export function publishStatus(bindingInput: StatusAuthorBinding, raw: unknown, n
     };
     if (existsSync(statusPath(cid, id))) {
       const existing = readStatus(statusPath(cid, id));
+      if(existing.personal){
+        if(existing.personal.scope!==personal?.scope)throw new StatusError('forbidden','different conversation');
+        if(existing.personal.original!==cardDigest(record))throw new StatusError('idempotency_conflict','request_key conflict');
+        indexCard(existing);
+        return {status:existing,replayed:true};
+      }
       if (content(existing) !== content(record)) throw new StatusError('idempotency_conflict', 'request_key was already used for a different status');
       // A crash between the two writes left the older question open: the retried publish completes the supersede,
       // once. Later replays find it closed and report no new close.
@@ -368,13 +435,19 @@ export function publishStatus(bindingInput: StatusAuthorBinding, raw: unknown, n
     // The new question is stored first: a crash between the two writes leaves both open, never a closed question
     // whose replacement does not exist. A retried publish (same request_key) then completes the supersede.
     const channel = statusChannel();
-    if (channel) record.telegram_only = true;
+    if(personal){
+      record.personal=prepareCard(personal,record);
+      if(superseded)replaceFileAtomically(join(authorDir(cid),'.replacement'),JSON.stringify([superseded.status_id,id]),0o600,{}, {durable:true});
+    }
+    if (channel && !personal) record.telegram_only = true;
     else record.notification_events = [sendEvent(record)];
     writeStatus(record);
     if (channel) void sendTelegram(channel, statusMessage(record, channel));
     if (superseded) writeStatus(superseded);
+    if(personal&&superseded)rmSync(join(authorDir(cid),'.replacement'),{force:true});
     return { status: record, replayed: false, ...(superseded ? { superseded } : {}) };
   });
+  return personal?fenced(personal,publish):publish();
 }
 
 /** Close the author's own status with a reason. Closing another agent's status is refused and changes nothing. */
@@ -383,20 +456,27 @@ export function closeStatus(bindingInput: StatusAuthorBinding, statusId: string,
   const reason = line(reasonInput, 'reason', STATUS_CLOSE_REASON_MAX);
   if (typeof statusId !== 'string' || !STATUS_ID.test(statusId)) invalid('status_id must be a status ID');
   const cid = binding.identityCid;
-  return withSynchronousFileLock(authorLock(cid), () => {
+  const close=()=>withSynchronousFileLock(authorLock(cid), () => {
+    recoverReplacement(cid);
     const path = statusPath(cid, statusId);
     if (!existsSync(path)) {
       if (findStatus(statusId)) throw new StatusError('forbidden', 'an agent can close only its own status');
       throw new StatusError('not_found', `status ${statusId} not found`);
     }
     const current = readStatus(path);
+    if(current.personal && (current.personal.scope!==binding.personal?.scope || binding.personal.cid!==cid))
+      throw new StatusError('forbidden','different conversation');
     if (current.state === 'closed') return { status: current, changed: false };
     if (current.answer) throw new StatusError('conflict', 'this question was already answered and cannot be closed');
     const at = now.toISOString();
-    const closed: StatusRecord = withEvents({ ...current, state: 'closed', closed: { reason, at }, updated_at: at }, resolveEvents(current));
+    const card=current.personal && ['update','alert'].includes(current.kind);
+    const closed: StatusRecord = withEvents({ ...current, state: 'closed', closed: { reason, at }, updated_at: at,
+      ...(card?{seen_revision:current.revision,seen_notified:current.revision}:{}) },
+      card?seenEvents(current,current.revision):resolveEvents(current));
     writeStatus(closed);
     return { status: closed, changed: true };
   });
+  return binding.personal?fenced(binding.personal,close):close();
 }
 
 /** The fixed prompt the originating agent receives. */
@@ -446,6 +526,7 @@ export function recordAnswer(statusId: string, input: AnswerInput, now = new Dat
   if (!found) throw new StatusError('not_found', `status ${statusId} not found`);
   const cid = found.author.identity_cid;
   return withSynchronousFileLock(authorLock(cid), () => {
+    recoverReplacement(cid);
     const path = statusPath(cid, statusId);
     if (!existsSync(path)) throw new StatusError('not_found', `status ${statusId} not found`);
     const current = readStatus(path);

@@ -26,7 +26,8 @@ import type { TaskToolBinding } from '../rooms-tasks/task-tools.js';
 import type { StatusToolBinding } from '../statuses/status-tools.js';
 
 import { activateChat, chatEnabled, verifiedChatBinding } from '../assistant-chat/binding.js';
-import { stageFromBridge } from '../assistant-chat/files.js';
+import { openChat } from '../assistant-chat/store.js';
+import { staged, stageFromBridge } from '../assistant-chat/files.js';
 
 export const privateRuntimeRoot = () => join(stateRoot(), 'private-ours');
 export interface ManagedAgentService {
@@ -353,7 +354,17 @@ export async function prepareManagedAgent(
       privateState,
       reminders: () => reminders,
       task: () => taskToolBinding(role, stateDir, runtime.snapshot.cid),
-      status: () => statusToolBinding(role, stateDir, runtime.snapshot.cid),
+      status: () => {
+        const base=statusToolBinding(role,stateDir,runtime.snapshot.cid),bound=personal();
+        if(!bound)return base;
+        return {...base,personal:bound,attachment:async id=>{
+          const s=openChat(stateRoot());
+          try{
+            const [file]=staged(s,bound.scope,'assistant',[id]);
+            return {id,name:file.name,media_type:file.mime,size:file.size,sha256:file.sha256};
+          }finally{s.close()}
+        }};
+      },
       personal,
       currentChatFile: async (input, extra, files) => {
         if (personal()) throw Error('Use fleet_assistant_stage_file and fleet_assistant_publish for the personal conversation');
