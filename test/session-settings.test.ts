@@ -96,7 +96,7 @@ it('never returns raw adapter failures or confirms a refused change', async () =
       },
     ],
     async () => {
-      throw Error('private data');
+      throw Object.assign(Error('private data'), { code: -32602 });
     },
   );
   const { generation, revision } = settingsSnapshot('g', adapter);

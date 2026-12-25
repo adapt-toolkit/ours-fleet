@@ -15,6 +15,7 @@ export type Settings = {
   generation: string;
   revision: string;
   fields: Setting[];
+  warning?: 'saved_unavailable' | 'saved_unconfirmed';
   error?: 'busy' | 'stale' | 'unsupported' | 'rejected' | 'offline' | 'unconfirmed';
 };
 export type Adapter = { fields: Setting[]; apply: (k: Kind, v: string) => Promise<Adapter> };
@@ -37,6 +38,19 @@ export function checkChoice(state: Settings, change: Change, busy: boolean): Set
   )
     return 'unsupported';
 }
+export async function boundedSetting<T>(operation: Promise<T>): Promise<T> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    return await Promise.race([
+      operation,
+      new Promise<never>((_, reject) => {
+        timer = setTimeout(() => reject(Error('Setting response timed out')), 3000);
+      }),
+    ]);
+  } finally {
+    clearTimeout(timer);
+  }
+}
 export async function changeSettings(
   generation: string,
   adapter: Adapter,
@@ -51,8 +65,11 @@ export async function changeSettings(
     if (next.fields.find((f) => f.kind === change.kind)?.value !== change.value)
       next.error = 'rejected';
     return next;
-  } catch {
-    return { ...state, error: 'rejected' };
+  } catch (e) {
+    return {
+      ...state,
+      error: typeof (e as { code?: unknown })?.code === 'number' ? 'rejected' : 'unconfirmed',
+    };
   }
 }
 function safe(s: unknown): s is string {

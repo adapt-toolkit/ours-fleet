@@ -1,5 +1,5 @@
 import {selectedModel} from './selected-model.js';
-import {settingsSnapshot,changeSettings,type Change,type Settings,appServerSettings,type CodexModel} from './model-settings.js';
+import {boundedSetting,settingsSnapshot,changeSettings,type Change,type Settings,appServerSettings,type CodexModel} from './model-settings.js';
 import { TurnMessages, type MessageSource } from './message-activity.js';
 import { CODEX_RESUME_PROVIDER_ERROR, CODEX_RESUME_RETRY } from '../harness/codex-app-server-proxy.js';
 import { codexConfirmation, confirmationResponse } from './codex-confirmation.js';
@@ -246,6 +246,10 @@ export class CodexAppServerSession implements AgentSession {
   private transport: CodexAppServerConnection;
   private threadId?: string;
   private readiness: SessionSnapshot['readiness'] = 'starting';
+  private modelWarning?:Settings['warning'];
+  private modelStorage(thread:string){
+    return selectedModel(this.options.stateDir,'codex-app-server',thread,[this.options.model,this.options.effort]);
+  }
   private override?:import('./model-settings.js').Values;
   private async offeredSettings(){
     const rows:CodexModel[]=[];
@@ -262,15 +266,21 @@ export class CodexAppServerSession implements AgentSession {
   async configureModel(change?:Change):Promise<Settings>{
     const thread=this.threadId;
     if(!thread||!this.isAlive())throw Error('Session offline');
-    const models=await this.offeredSettings();
+    let models:CodexModel[];
+    try{models=await boundedSetting(this.offeredSettings());}
+    catch{
+      const current=appServerSettings([],{model:this.runtimeModel?.value,effort:this.reasoningEffort?.value},()=>{});
+      return {...settingsSnapshot(this.sessionGeneration,current),warning:this.modelWarning,error:'offline'};
+    }
     const adapter=appServerSettings(models,{model:this.runtimeModel?.value,effort:this.reasoningEffort?.value},next=>{
       if(this.threadId!==thread||!this.isAlive())throw Error('Session changed');
-      selectedModel(this.options.stateDir,'codex-app-server',thread).write(next);
+      this.modelStorage(thread).write(next);
+      this.modelWarning=undefined;
       this.override=next;
       this.runtimeModel=next.model?{value:next.model}:undefined;
       this.reasoningEffort=next.effort?{value:next.effort}:undefined;
     });
-    return change?changeSettings(this.sessionGeneration,adapter,change,this.readiness!=='idle'):settingsSnapshot(this.sessionGeneration,adapter);
+    return change?changeSettings(this.sessionGeneration,adapter,change,this.readiness!=='idle'):{...settingsSnapshot(this.sessionGeneration,adapter),warning:this.modelWarning};
   }
   private runtimeModel?: RuntimeSelectorMetadata;
   private reasoningEffort?: RuntimeSelectorMetadata;
@@ -741,11 +751,14 @@ export class CodexAppServerSession implements AgentSession {
     if (this.options.requireResume && this.threadId !== persisted) throw new Error('TASK_CONTEXT_RESUME_MISMATCH');
     writeFileSync(this.threadFile, this.threadId + '\n', { mode: 0o600 });
     if (persisted && this.threadId===persisted) {
-      this.override=selectedModel(this.options.stateDir,'codex-app-server',persisted).read();
-      if(this.override){
-        const fields=appServerSettings(await this.offeredSettings(),this.override,()=>{}).fields;
-        if(fields.some(f=>f.value&&!f.options.some(o=>o.value===f.value)))throw Error('Saved session setting unavailable');
-      }
+      try{
+        const saved=this.modelStorage(persisted).read();
+        if(saved){
+          const fields=appServerSettings(await boundedSetting(this.offeredSettings()),saved,()=>{}).fields;
+          if(fields.some(f=>f.value&&!f.options.some(o=>o.value===f.value)))this.modelWarning='saved_unavailable';
+          else this.override=saved;
+        }
+      }catch{this.modelWarning='saved_unconfirmed';}
     }
     const model = this.override?.model ?? this.options.model ?? string(response.model);
     if (model) this.runtimeModel = { value: model };

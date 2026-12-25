@@ -1,5 +1,5 @@
 import {selectedModel} from './selected-model.js';
-import {settingsSnapshot,changeSettings,type Change,type Settings,acpSettings} from './model-settings.js';
+import {boundedSetting,settingsSnapshot,changeSettings,type Change,type Settings,acpSettings} from './model-settings.js';
 import { TurnMessages, type MessageSource } from './message-activity.js';
 import { privateTranscriptBlocked } from '../assistant-chat/binding.js';
 import { agentDir as primaryAgentDir } from '../paths.js';
@@ -222,6 +222,7 @@ export interface AcpSessionOptions {
     initialized: acp.InitializeResponse, created: AcpStartupSessionResponse,
   ) => void | Promise<void>;
   /** Ordered explicit Brain choices that must be applied before readiness. */
+  roleModel?:string;
   configSelections?: Array<{ configId: string; value: string }>;
   /** Adapter-resolved live permission policy; separate from ACP agent-specific session modes. */
   permissionMode?: NonNullable<SessionSnapshot['permissionMode']>;
@@ -313,20 +314,25 @@ export class AcpSession implements AgentSession {
   private steeringSupported = false;
   private agentCapabilities?: acp.AgentCapabilities;
   private configOptions: acp.SessionConfigOption[]=[];
+  private modelWarning?:Settings['warning'];
+  private modelStorage(id:string){
+    return selectedModel(this.options.stateDir,'acp:'+this.options.harness,id,[this.options.roleModel,this.options.configSelections??[]]);
+  }
   async configureModel(change?:Change):Promise<Settings>{
     const sessionId=this.sessionId;
     if(!sessionId||!this.isAlive())throw Error('Session offline');
     const adapter=acpSettings(this.configOptions,async(configId,value)=>{
-      const result=await this.connection.agent.request(acp.methods.agent.session.setConfigOption,{sessionId,configId,value}) as {configOptions: acp.SessionConfigOption[]};
+      const result=await boundedSetting(this.connection.agent.request(acp.methods.agent.session.setConfigOption,{sessionId,configId,value})) as {configOptions: acp.SessionConfigOption[]};
       if(this.sessionId!==sessionId||!Array.isArray(result.configOptions))throw Error('Session changed');
       this.captureRuntimeMetadata(result.configOptions);
       return result.configOptions;
     });
-    if(!change)return settingsSnapshot(this.sessionGeneration,adapter);
+    if(!change)return {...settingsSnapshot(this.sessionGeneration,adapter),warning:this.modelWarning};
     const next=await changeSettings(this.sessionGeneration,adapter,change,this.snapshot().readiness!=='idle');
     if(!next.error){
       try{
-        selectedModel(this.options.stateDir,'acp:'+this.options.harness,sessionId).write({model:this.runtimeModel?.value,effort:runtimeSelector(this.configOptions,'thought_level')?.value});
+        this.modelWarning=undefined;
+        this.modelStorage(sessionId).write({model:this.runtimeModel?.value,effort:runtimeSelector(this.configOptions,'thought_level')?.value});
       }catch{next.error='unconfirmed';}
     }
     return next;
@@ -1453,16 +1459,41 @@ export class AcpSession implements AgentSession {
       advertisedModelId = created.models?.currentModelId;
       this.captureRuntimeMetadata(advertisedConfigOptions, advertisedModelId);
     }
-    const saved=persisted && this.sessionId===persisted
-      ? selectedModel(this.options.stateDir,'acp:'+this.options.harness,persisted).read() : undefined;
-    const selections = saved ? (['model','effort'] as const).flatMap(kind => {
-      const value=saved[kind];
-      if (!value) return [];
-      const field=advertisedConfigOptions?.find(o=>o.category===(kind==='model'?'model':'thought_level'));
-      if (!field) throw Error('Saved session setting unavailable');
-      return [{configId:field.id,value}];
-    }) : this.options.configSelections ?? [];
-    for (const selection of selections) {
+    let restored=false;
+    if(persisted && this.sessionId===persisted){
+      const initialModel=this.runtimeModel?.value;
+      const initialEffort=runtimeSelector(this.configOptions,'thought_level')?.value;
+      const set=async(kind:'model'|'effort',value:string)=>{
+        // Switching models can replace the effort option, its id and its values.
+        const category=kind==='model'?'model':'thought_level';
+        const option=this.configOptions.find(o=>o.category===category);
+        if(!option)throw Error('unavailable');
+        if(option.currentValue===value)return;
+        if(!acpSettings(this.configOptions,async()=>[]).fields.find(f=>f.kind===kind)?.options.some(o=>o.value===value))
+          throw Error('unavailable');
+        const result=await boundedSetting(this.connection.agent.request(acp.methods.agent.session.setConfigOption,
+          {sessionId:persisted,configId:option.id,value})) as {configOptions: acp.SessionConfigOption[]};
+        this.captureRuntimeMetadata(result.configOptions);
+        const applied=this.configOptions.find(o=>o.category===category);
+        if(applied?.currentValue!==value)throw Error('unavailable');
+      };
+      try{
+        const saved=this.modelStorage(persisted).read();
+        if(saved){
+          if(saved.model)await set('model',saved.model);
+          if(saved.effort)await set('effort',saved.effort);
+          restored=true;
+        }
+      }catch(error){
+        this.modelWarning=(error as Error).message==='unavailable'?'saved_unavailable':'saved_unconfirmed';
+        try{
+          if(initialModel)await set('model',initialModel);
+          if(initialEffort)await set('effort',initialEffort);
+        }catch{this.modelWarning='saved_unconfirmed';}
+      }
+      advertisedConfigOptions=this.configOptions;
+    }
+    for (const selection of restored?[]:this.options.configSelections ?? []) {
       if (!advertisedConfigOptions?.some(option => option.id === selection.configId)) {
         if (selection.configId === 'reasoning_effort'
             && reasoningFromModelId(advertisedModelId)?.value === selection.value) continue;

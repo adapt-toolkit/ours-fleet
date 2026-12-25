@@ -951,8 +951,10 @@ describe('native resume provider selection', () => {
 
 it('retains model selection across native app-server resume on the same thread',async()=>{
   const dir=mkdtempSync(join(tmpdir(),'native-choices-'));
+  let unavailable=false;
   class SettingsServer extends FakeAppServer {
     override async request<T=unknown>(method:string,params:Record<string,unknown>={}):Promise<T>{
+      if(method==='model/list'&&unavailable)throw Error('offline');
       if(method==='model/list')return {data:['gpt-fixture','other'].map(id=>({id,supportedReasoningEfforts:[{reasoningEffort:'medium'}]}))} as T;
       return super.request<T>(method,params);
     }
@@ -968,5 +970,11 @@ it('retains model selection across native app-server resume on the same thread',
     const second=await start(dir,'resume','allow',transport);
     try{expect(second.snapshot().runtimeModel?.value).toBe('other');}
     finally{await second.close();}
+    unavailable=true;
+    const fallback=await start(dir,'resume','allow',transport);
+    try{
+      expect(fallback.snapshot().runtimeModel?.value).toBe('gpt-fixture');
+      expect(await fallback.configureModel()).toMatchObject({warning:'saved_unconfirmed',error:'offline'});
+    }finally{await fallback.close();}
   }finally{rmSync(dir,{recursive:true,force:true});}
 });

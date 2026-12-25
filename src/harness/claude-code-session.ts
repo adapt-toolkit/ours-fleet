@@ -50,6 +50,7 @@ export class ClaudeCodeAgentSessionAdapter implements AgentSessionAdapter {
       mcpServers: options.managedOurs ? [...(this.strategy.mcpServers(role) ?? []).filter(s => s.name !== 'ours'), options.managedOurs.server] : this.strategy.mcpServers(role),
       inheritEnvironment: options.managedOurs ? false : undefined,
       sessionMeta: options.managedOurs ? managedClaudeMeta(this.strategy.sessionMeta(role, prep)) : this.strategy.sessionMeta(role, prep),
+      roleModel:role.model??undefined,
       configSelections: this.strategy.sessionConfigSelections(role),
       permissionMode: options.permissionMode,
       permissionMetadataSource: acpAdapterState(launch.adapterState).permissionMetadataSource,
