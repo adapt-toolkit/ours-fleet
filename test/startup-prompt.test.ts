@@ -118,6 +118,7 @@ describe('managed readiness and deferred work', () => {
         expect(text).toContain('fleet_assistant_task');
         expect(text).toContain('fleet_assistant_team_readiness');
         expect(text).toContain('same task');
+        expect(text).toContain('expectedBrief');
         expect(text).toContain('never ask for a room template');
         expect(text).toContain('current turn');
         expect(text).toContain('Settings → Brains');

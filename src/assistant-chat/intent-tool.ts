@@ -34,21 +34,34 @@ const request = z.discriminatedUnion('action', [
   z.object({ action: z.literal('edit'), id, taskId, version, brief }).strict(),
   z.object({ action: z.literal('clarify'), id, taskId, text: z.string().min(1).max(400) }).strict(),
   z.object({ action: z.literal('start'), id, taskId, version, team }).strict(),
-  z.object({ action: z.literal('continue'), id, taskId, version, team }).strict(),
+  z
+    .object({
+      action: z.literal('continue'),
+      id,
+      taskId,
+      version,
+      team,
+      expectedBrief: z.string().max(100000).optional(),
+    })
+    .strict(),
 ]);
 export function registerIntentTool(
   server: McpServer,
   bind: () => ChatBinding | undefined,
   admit: () => Promise<() => void>,
   inputs: () => Promise<TeamInput> | TeamInput,
-  start: (taskId: string, assertCurrent: () => void) => Promise<string>,
+  start: (
+    taskId: string,
+    assertCurrent: () => void,
+    expectedAssistantSeal: string,
+  ) => Promise<string>,
   deliveries?: Pick<TelegramDeliveries, 'resolve'>,
 ) {
   server.registerTool(
     'fleet_assistant_task',
     {
       description:
-        'Use only for explicit owner work in personal chat or verified Telegram inbound text. For Telegram pass telegramWireId from get_messages on every call. Launch only from original verified private Telegram text delivered in the current turn. An edit never authorizes launch. Ask for a new direct message after restart. Never move a task across App and Telegram. First acknowledge the request. sources lists eligible owner message IDs. reserve before asking for clarification. create records ALL distinct outcomes in order, without launching. For a reply, set original to the reserved ID. edit a backlog brief with its version. start with the minimum team and the returned taskId and version. continue resumes a saved request after a new owner reply. clarify records a post-start clarification once in task progress without restarting. Never substitute models or publish without authority.',
+        'Use only for explicit owner work in personal chat or verified Telegram inbound text. For Telegram pass telegramWireId from get_messages on every call. Launch only from original verified private Telegram text delivered in the current turn. An edit never authorizes launch. Ask for a new direct message after restart. Never move a task across App and Telegram. First acknowledge the request. sources lists eligible owner message IDs. reserve before asking for clarification. create records ALL distinct outcomes in order, without launching. For a reply, set original to the reserved ID. edit a backlog brief with its version. start with the minimum team and the returned taskId and version. continue resumes a saved request after a new owner reply. After an App edit read the saved brief, include it exactly as expectedBrief on continue, and retain the new version. clarify records a post-start clarification once in task progress without restarting. Never substitute models or publish without authority.',
       inputSchema: {
         request,
         telegramWireId: z
@@ -91,11 +104,12 @@ export function registerIntentTool(
               const args = [r.id, r.taskId, r.version, r.team, await inputs()] as const;
               const plan =
                 r.action === 'continue'
-                  ? await intents.continuePlan(...args)
+                  ? await intents.continuePlan(...args, r.expectedBrief)
                   : intents.plan(...args);
               assertCurrent();
-              const status = await start(plan.taskId, assertCurrent);
-              return { ...plan, status };
+              const { seal, ...publicPlan } = plan;
+              const status = await start(plan.taskId, assertCurrent, seal);
+              return { ...publicPlan, status };
             }
           }
         };

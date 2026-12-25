@@ -743,13 +743,24 @@ export function migrateMissionKeysLocked(configuredDefault?: string): void {
 
 export function getTask(id: string): TaskRecord { return withTaskLock(id, () => readTask(id)); }
 
+// Only an explicit manual selection can take over an unstarted Assistant task.
+// Keep the creation key so a lost Assistant reply cannot duplicate the task.
+function useManualPlan(task: TaskRecord, manual: boolean) {
+  if (!task.assistant_intent) return;
+  if (!manual || task.state !== 'backlog' || task.room_id || task.member_roles.length || task.terminal_intent)
+    throw new TaskStateError('Assistant task requires a sealed team');
+  delete task.assistant_intent;
+  delete task.assistant_team;
+  delete task.assistant_telegram_route;
+}
+
 export function updateTaskExecutionPlan(
-  id: string, executionPlan: NonNullable<TaskRecord['execution_plan']>,
+  id: string, executionPlan: NonNullable<TaskRecord['execution_plan']>, manual = false,
 ): TaskRecord {
   return withTaskLock(id, () => {
     const task = readTask(id);
     assertNoPendingDeletion(task);
-    if (task.assistant_intent) throw new TaskStateError('Assistant task requires a sealed team');
+    useManualPlan(task, manual && !task.layout);
     if (task.execution_plan) {
       if (task.execution_plan.plan_hash !== executionPlan.plan_hash)
         throw new TaskStateError(`task ${id} execution plan mismatch`);
@@ -1574,7 +1585,7 @@ export function beginTaskArchiveCleanup(id: string): void {
  * template plan; the caller releases the returned launch snapshot hash.
  */
 export function updateTaskLayout(
-  id: string, expected: string | null, next: { name: string; definition_hash: string } | null,
+  id: string, expected: string | null, next: { name: string; definition_hash: string } | null, manual = false,
 ): { task: TaskRecord; releasedSnapshot?: string } {
   return withTaskLock(id, () => {
     const task = readTask(id);
@@ -1582,7 +1593,7 @@ export function updateTaskLayout(
     assertNoPendingTerminalIntent(task);
     if (task.state !== 'backlog' || task.room_id)
       throw new TaskStateError(`task ${id} has started; its room layout is fixed (state '${task.state}')`);
-    if (task.assistant_intent) throw new TaskStateError('Assistant task requires a sealed team');
+    useManualPlan(task, manual);
     const current = task.layout?.name ?? null;
     // A replay of the same choice is idempotent (and refreshes the pinned source hash).
     if (current !== expected && current !== (next?.name ?? null))
@@ -1622,8 +1633,13 @@ export function updateTaskBrief(id: string, brief: string, expectedBrief: string
     assertNoPendingTerminalIntent(task);
     if ((task.brief ?? '') !== expectedBrief && task.brief !== brief)
       throw new TaskStateError('Description changed elsewhere. Reload the task before saving.');
+    if (task.assistant_intent && task.state === 'backlog' && task.brief !== brief) {
+      // A stale preflight must not start a team on a different description.
+      delete task.assistant_team;
+      delete task.layout;
+    }
     task.brief = brief;
-    writeTask(task);
+    writeTask(task, { durable: task.assistant_intent === true });
     return task;
   });
 }

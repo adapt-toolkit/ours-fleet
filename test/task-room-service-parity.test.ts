@@ -1134,6 +1134,21 @@ describe('task create/start surface parity', () => {
     expect(second.room.state).toBe('closing');
   });
 
+  it('lets the Owner start an Assistant backlog task with a room template, but never delegates that to a worker',async()=>{
+    const h=cowork(), app=service(h.adapter);
+    const task=createTask({title:'Manual',origin:{type:'web'},start:false,assistant_intent:true,idempotency_key:'assistant-'+'1'.repeat(64)});
+    const request={taskId:task.task_id,template:'empty-team'};
+    const actor={kind:'local_control',surface:'web'} as const;
+    await expect(app.startTask({...request,actor:{kind:'internal_worker',surface:'cli'}})).rejects.toThrow();
+    await expect(app.startTask({...request,actor,template:'wrong'})).rejects.toThrow();
+    expect(getTask(task.task_id).assistant_intent).toBe(true);
+    const result=await app.startTask({...request,actor});
+    expect(result.state).toBe('active');
+    expect(result.assistant_intent).toBeUndefined();
+    expect(result.idempotency_key).toBe(task.idempotency_key);
+    expect(h.createRoom).toHaveBeenCalledTimes(1);
+  });
+
   it('runs the extracted complete provision flow for start', async () => {
     const template = snapshotTemplate(definition, config().agentTemplates);
     const task = createTask({

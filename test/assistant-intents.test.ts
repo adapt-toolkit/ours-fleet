@@ -477,3 +477,34 @@ it('allows a Telegram launch only within the turn that received the delivery', a
   await invoke({ ...request, action: 'continue', id: second.id }, nextWire);
   expect(start).toHaveBeenCalledTimes(2);
 });
+
+it('accepts a manual backlog edit only on a fresh reply against the exact current brief', async () => {
+  const id = message();
+  const [{ taskId, version }] = await intents.create(id, [draft]);
+  intents.plan(id, taskId, version, { kind: 'single' }, teamInput);
+  updateTaskBrief(taskId, 'Manual', draft.brief);
+  expect(getTask(taskId).assistant_team).toBeUndefined();
+  expect(() => startTask(taskId)).toThrow();
+  const { invoke, start } = tool();
+  const request = {
+    action: 'continue',
+    id: message(),
+    taskId,
+    version,
+    team: { kind: 'single' },
+    expectedBrief: 'Manual',
+  };
+  await expect(invoke({ ...request, id })).rejects.toThrow();
+  await expect(invoke({ ...request, expectedBrief: 'Older' })).rejects.toThrow(
+    'intent_manual_change',
+  );
+  expect(start).not.toHaveBeenCalled();
+  expect(await invoke(request)).toMatchObject({ taskId, version: 2 });
+  expect(await invoke(request)).toMatchObject({ taskId, version: 2 });
+  expect(getTask(taskId).brief).toBe('Manual');
+  expect(listTasks()).toHaveLength(1);
+  updateTaskBrief(taskId, 'Manual again', 'Manual');
+  await expect(invoke({ ...request, expectedBrief: 'Manual again' })).rejects.toThrow();
+  expect(getTask(taskId).assistant_team).toBeUndefined();
+  expect(getTask(taskId).brief).toBe('Manual again');
+});

@@ -9,7 +9,7 @@ import { RoomLayoutDefinitions, ABSENT_REVISION } from '../src/application/room-
 import { TaskLayouts, layoutDefinitionHash, taskBriefPath, taskScopedDefinition } from '../src/application/task-layouts.js';
 import { TaskRoomApplicationService } from '../src/application/task-room-service.js';
 import { RoomLayoutService, layoutRunPath } from '../src/rooms-tasks/layout-service.js';
-import { getTask } from '../src/rooms-tasks/task-state.js';
+import { createTask,getTask } from '../src/rooms-tasks/task-state.js';
 
 let root: string, config: string, layoutsDir: string, previous: string | undefined, previousUmask: number;
 const LAYOUT = { version: 1, description: 'Two rooms', participants: { dev: { agent_template: 'Agent' }, qa: { agent_template: 'Agent' } },
@@ -370,6 +370,22 @@ describe('choosing a Backlog task\'s room layout', () => {
     writeLayout('work'); writeLayout('other', { ...LAYOUT, description: 'Other' });
   });
   const app = () => new TaskRoomApplicationService(config, { taskLayouts: new SnapshotLayouts(config, { launch: async () => {} }) });
+
+  it('allows the Owner alone to adopt an Assistant backlog task with a manual layout',async()=>{
+    const a=app();
+    const task=createTask({title:'Later',origin:{type:'web'},start:false,assistant_intent:true,idempotency_key:'assistant-'+'0'.repeat(64)});
+    const request={taskId:task.task_id,layout:'work',expectedLayout:null};
+    await expect(a.setTaskLayout({...request,actor:{kind:'internal_worker',surface:'cli'}})).rejects.toThrow();
+    await expect(a.setTaskLayout({...request,expectedLayout:'elsewhere',actor})).rejects.toThrow();
+    expect(getTask(task.task_id).assistant_intent).toBe(true);
+    const changed=await a.setTaskLayout({...request,actor});
+    expect(changed.assistant_intent).toBeUndefined();
+    expect(changed.idempotency_key).toBe(task.idempotency_key);
+    await expect(a.ensureTaskWork({actor:{kind:'internal_worker',surface:'cli'},taskId:task.task_id,
+      expectedAssistantSeal:'stale'})).rejects.toThrow('intent_manual_change');
+    expect(getTask(task.task_id).state).toBe('backlog');
+    expect(await a.startTask({actor,taskId:task.task_id})).toMatchObject({state:'active',layout:{name:'work'}});
+  });
 
   it('replaces a sealed one-room plan with a layout, releases its snapshot, and starts with the chosen layout', async () => {
     const a = app();

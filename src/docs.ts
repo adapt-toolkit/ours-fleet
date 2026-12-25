@@ -497,7 +497,7 @@ For the Assistant, use \`fleet_assistant_task\` with these steps.
 | Result | Next step |
 | --- | --- |
 | intent_stale_version | Check the current version before retrying. |
-| intent_manual_change | Preserve the manual changes. Ask the Owner to reconcile the brief in the App. |
+| intent_manual_change | Keep the App edit. On a new request to proceed, pass the exact saved brief as expectedBrief on continue and retain the new version. If the Owner chose a manual team, leave that launch with the Owner. |
 | intent_grant_changed | Check the current approval and use a new Owner reply to continue. |
 | intent_team_locked | Inspect the existing operation, members and room. Keep the pinned team. |
 | team_launch_telegram_turn | Ask for a fresh direct message in the original chat. |

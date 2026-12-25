@@ -38,7 +38,13 @@ interface Journal {
   cursors?: Record<string, { updateId: number; routeVersion: string; id: string }>;
   followups?: Record<
     string,
-    { kind: 'clarify' | 'continue'; taskId: string; text?: string; seal?: string }
+    {
+      kind: 'clarify' | 'continue';
+      taskId: string;
+      text?: string;
+      seal?: string;
+      adoptedFrom?: number;
+    }
   >;
   requests: Record<string, Intent>;
   answers: Record<string, string>;
@@ -262,10 +268,11 @@ export class AssistantIntents {
     expected: number,
     request: unknown,
     input: TeamInput,
+    expectedBrief?: string,
   ) {
     const { TaskLayouts } = await import('./task-layouts.js');
     return new TaskLayouts().withTeamRevision(taskId, (discard) =>
-      this.plan(id, taskId, expected, request, input, discard),
+      this.plan(id, taskId, expected, request, input, discard, expectedBrief),
     );
   }
   plan(
@@ -275,6 +282,7 @@ export class AssistantIntents {
     request: unknown,
     input: TeamInput,
     discard?: (task: TaskRecord) => void,
+    expectedBrief?: string,
   ) {
     const resume = !!discard;
     return this.mutate(id, (j, save) => {
@@ -299,7 +307,9 @@ export class AssistantIntents {
           ? Object.values(j.requests).find((r) => r.slots.some((s) => s.taskId === taskId))
           : j.requests[j.answers[id] ?? id];
       const slot = intent?.slots.find((s) => s.taskId === taskId);
-      if (slot && slot.version !== expected) return fail('stale_version');
+      const replayAdoption =
+        resume && prior?.adoptedFrom === expected && slot?.version === expected + 1;
+      if (slot && slot.version !== expected && !replayAdoption) return fail('stale_version');
       if (
         !slot ||
         (!resume &&
@@ -311,12 +321,25 @@ export class AssistantIntents {
         if (
           !task.assistant_intent ||
           task.idempotency_key !== slot.key ||
-          task.brief !== slot.current ||
           task.title !== slot.title ||
           task.room_id ||
           task.template ||
           task.no_room ||
           task.execution_plan
+        )
+          return fail('manual_change');
+        const adopt = task.brief !== slot.current;
+        if (expectedBrief !== undefined && task.brief !== expectedBrief)
+          return fail('manual_change');
+        if (
+          adopt &&
+          (!resume ||
+            prior ||
+            expectedBrief === undefined ||
+            task.state !== 'backlog' ||
+            task.assistant_team ||
+            task.layout ||
+            Object.values(j.edits).some((edit) => edit.taskId === taskId && !edit.done))
         )
           return fail('manual_change');
         const { plan, source } = compileTeam(task, request, input);
@@ -325,12 +348,26 @@ export class AssistantIntents {
           definition_hash: layoutDefinitionHash(source),
           run_id: 'task-' + taskId,
         };
-        const value = { taskId, version: expected, seats: plan.seats.map((s) => s.key) };
         if (prior && prior.seal !== plan.seal) return fail('grant_changed');
         if (resume && !prior) {
-          (j.followups ??= {})[id] = { kind: 'continue', taskId, seal: plan.seal };
+          if (adopt) {
+            slot.current = expectedBrief!;
+            slot.version++;
+          }
+          (j.followups ??= {})[id] = {
+            kind: 'continue',
+            taskId,
+            seal: plan.seal,
+            ...(adopt ? { adoptedFrom: expected } : {}),
+          };
           save();
         }
+        const value = {
+          taskId,
+          seal: plan.seal,
+          version: slot.version,
+          seats: plan.seats.map((s) => s.key),
+        };
         if (task.assistant_team) {
           if (task.assistant_team.seal === plan.seal) {
             if (task.layout?.definition_hash !== link.definition_hash) return fail('manual_change');

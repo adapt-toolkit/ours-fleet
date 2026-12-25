@@ -292,7 +292,9 @@ export class TaskRoomApplicationService {
     if (current.layout && this.layouts().runExists(current.layout))
       throw new FleetError('conflict', 'this task already has a layout run; its room layout is fixed');
     let result: ReturnType<typeof updateTaskLayout>;
-    try { result = updateTaskLayout(input.taskId, input.expectedLayout, next); }
+    const manual = !!current.assistant_intent && input.actor.kind === 'local_control';
+    if (manual) requireManualLaunch();
+    try { result = updateTaskLayout(input.taskId, input.expectedLayout, next, manual); }
     catch (error) {
       if (error instanceof TaskStateError && !/task not found/.test(error.message)) throw new FleetError('conflict', error.message);
       throw error;
@@ -1113,12 +1115,17 @@ export class TaskRoomApplicationService {
   }
 
   async ensureTaskWork(input: {
+    expectedAssistantSeal?: string;
     actor: TaskRoomActor; taskId: string; template?: string; members?: MemberOverrides; anonymous?: boolean; deferLayoutStart?: boolean;
   }): Promise<{ task: TaskRecord; status: 'ready' | 'already_active' | 'in_progress' }> {
     requireManualLaunch();
     const cfg = (this.deps.loadConfiguration ?? loadConfig)(this.configurationPath);
     let task = readTask(input.taskId);
-    if (task.assistant_intent && !task.layout) throw new FleetError('conflict', 'Assistant task requires an approved team.');
+    if (input.expectedAssistantSeal !== undefined &&
+        (!task.assistant_intent || task.assistant_team?.seal !== input.expectedAssistantSeal))
+      throw Error('intent_manual_change');
+    const manual = !!task.assistant_intent && input.actor.kind === 'local_control' && task.state === 'backlog' && !task.layout;
+    if (task.assistant_intent && !task.layout && !manual) throw new FleetError('conflict', 'Assistant task requires an approved team.');
     if (task.layout) {
       if (input.template || input.members || input.anonymous !== undefined)
         throw new FleetError('invalid_request', 'a layout task cannot take a room template or member overrides');
@@ -1228,7 +1235,7 @@ export class TaskRoomApplicationService {
         task = updateTaskExecutionPlan(task.task_id, { schema_version: 1, snapshot: sealed,
           room_policy: roomPolicy,
           overrides: preparedPlan.overrides, overrides_hash: preparedPlan.overridesHash,
-          plan_hash: preparedPlan.planHash });
+          plan_hash: preparedPlan.planHash }, manual);
         snapshot = sealed;
       } catch (error) {
         unlock();
