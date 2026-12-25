@@ -275,7 +275,8 @@ async function scenario(
       e.message,
     );
     assert.equal(e.code, type === 'acp' ? -32603 : -32600);
-    if (type !== 'direct') assert.match(e.message, /Switch back to the original provider/);
+    if (label.endsWith('conflict')) assert.match(e.message, /retry/);
+    else if (type !== 'direct') assert.match(e.message, /Switch back to the original provider/);
   } finally {
     await c.stop();
   }
@@ -287,6 +288,27 @@ async function scenario(
 try {
   await scenario('seed', { type: 'direct', fresh: true });
   await scenario('control', { type: 'direct', provider: b, reject: true });
+  const absent = '00000000-0000-4000-8000-000000000001';
+  records = [];
+  let original;
+  for (const type of ['direct', 'proxy']) {
+    const missing = client(type, a);
+    try {
+      await missing.init();
+      const request = type === 'direct'
+        ? missing.rpc('thread/read', { threadId: absent, includeTurns: false })
+        : missing.rpc('thread/resume', { threadId: absent, modelProvider: a, cwd });
+      await assert.rejects(request, (error) => {
+        const detail = error.message.slice(error.method.length + 2);
+        assert.equal(error.code, -32600);
+        if (type === 'direct') original = detail;
+        else assert.equal(detail, original);
+        return true;
+      });
+      assert.equal(records.length, 0);
+    } finally { await missing.stop(); }
+  }
+  console.log('Missing thread error preserved');
   for (const type of ['proxy', 'acp']) {
     const check = (label, params) => scenario(type + ' ' + label, { type, ...params });
     await check('different', { provider: b, reject: true });

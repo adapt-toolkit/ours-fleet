@@ -7,7 +7,7 @@ import { fileURLToPath } from 'node:url';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import {
-  CodexTerminalRecovery, rewriteCodexAppServerRequest,
+  CodexTerminalRecovery, rewriteCodexAppServerRequest, ResumeProviderCheck,
 } from '../src/harness/codex-app-server-proxy.js';
 
 const dirs: string[] = [];
@@ -504,4 +504,46 @@ it('forwards startup overrides and checks the saved provider before resuming ove
     child.stdin.end();
     child.kill();
   }
+});
+
+describe('resume metadata failures', () => {
+  function pending() {
+    vi.useFakeTimers();
+    const sent: string[] = [], replies: string[] = [], forwarded: string[] = [];
+    const check = new ResumeProviderCheck(line => sent.push(line), line => replies.push(line),
+      line => forwarded.push(line), () => {});
+    check.handle(JSON.stringify({ id: 8, method: 'thread/resume', params: { threadId: 'T', modelProvider: 'A' } }));
+    const answer = (body: object) => check.consume(JSON.stringify({ id: JSON.parse(sent[0]).id, ...body }));
+    return { answer, replies, forwarded, check };
+  }
+
+  it('passes through the app-server read error, preserving ACP missing rollout handling', () => {
+    const { answer, replies, forwarded } = pending();
+    const error = { code: -32600, message: 'no rollout found for thread id T', data: { kind: 'missing' } };
+    expect(answer({ error })).toBe(true);
+    expect(replies.map(line => JSON.parse(line))).toEqual([{ id: 8, error }]);
+    expect(forwarded).toEqual([]);
+  });
+
+  it('gives a busy server 30 seconds, then asks to retry and ignores a late answer', () => {
+    const { answer, replies, forwarded, check } = pending();
+    vi.advanceTimersByTime(29999);
+    expect(replies).toEqual([]);
+    vi.advanceTimersByTime(1);
+    expect(JSON.parse(replies[0]).error.message).toMatch(/retry/i);
+    expect(replies[0]).not.toMatch(/switch back/i);
+    expect(check.busy).toBe(false);
+    expect(answer({ result: { thread: { id: 'T', modelProvider: 'A' } } })).toBe(true);
+    expect(replies).toHaveLength(1);
+    expect(forwarded).toEqual([]);
+  });
+
+  it('only advises switching providers for a verified mismatch', () => {
+    for (const modelProvider of [undefined, '', 'B']) {
+      const { answer, replies, forwarded } = pending();
+      answer({ result: { thread: { id: 'T', modelProvider } } });
+      expect(/switch back/i.test(JSON.parse(replies[0]).error.message)).toBe(modelProvider === 'B');
+      expect(forwarded).toEqual([]);
+    }
+  });
 });

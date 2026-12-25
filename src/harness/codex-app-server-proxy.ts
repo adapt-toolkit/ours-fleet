@@ -402,18 +402,20 @@ function requiredChoice(name: string, allowed: Set<string>): string {
 }
 
 export const CODEX_RESUME_PROVIDER_ERROR =
-  'Cannot verify that the selected provider matches this chat. '
-  + 'Switch back to the original provider or start a new chat.';
+  'This chat uses a different provider. Switch back to the original provider or start a new chat.';
+export const CODEX_RESUME_RETRY =
+  'Could not verify this chat’s provider. Check the configuration and retry.';
+type ReadResult = (result?: JsonObject, error?: JsonObject) => void;
 
 // ACP supplies the provider even when resuming with no model selection.
 // Only a redundant override can safely be omitted to retain the saved model
 // and effort. Keep the metadata queries private to this proxy instance.
-class ResumeProviderCheck {
+export class ResumeProviderCheck {
   private readonly prefix = 'fleet-resume-' + randomUUID() + '-';
   private sequence = 0;
   private readonly pending = new Map<string, {
     timer: NodeJS.Timeout;
-    complete: (result?: JsonObject) => void;
+    complete: ReadResult;
   }>();
 
   constructor(
@@ -425,19 +427,19 @@ class ResumeProviderCheck {
 
   get busy(): boolean { return this.pending.size !== 0; }
 
-  private read(method: string, params: JsonObject, complete: (result?: JsonObject) => void): void {
+  private read(method: string, params: JsonObject, complete: ReadResult): void {
     const id = this.prefix + ++this.sequence;
-    const timer = setTimeout(() => this.resolve(id), 5000);
+    const timer = setTimeout(() => this.resolve(id), 30_000);
     this.pending.set(id, { timer, complete });
     this.send(JSON.stringify({ id, method, params }));
   }
 
-  private resolve(id: string, result?: JsonObject): void {
+  private resolve(id: string, result?: JsonObject, error?: JsonObject): void {
     const request = this.pending.get(id);
     if (!request) return;
     this.pending.delete(id);
     clearTimeout(request.timer);
-    request.complete(result);
+    request.complete(result, error);
     if (!this.busy) this.onIdle();
   }
 
@@ -447,7 +449,8 @@ class ResumeProviderCheck {
     try { message = JSON.parse(line); } catch { return false; }
     if (!isObject(message) || typeof message.id !== 'string'
         || !message.id.startsWith(this.prefix) || 'method' in message) return false;
-    this.resolve(message.id, !message.error && isObject(message.result) ? message.result : undefined);
+    this.resolve(message.id, !message.error && isObject(message.result) ? message.result : undefined,
+      isObject(message.error) ? message.error : undefined);
     return true; // Also suppress replies that arrive after timeout.
   }
 
@@ -464,16 +467,18 @@ class ResumeProviderCheck {
     const { params, id } = request;
     const config = isObject(params.config) ? params.config : {};
     const threadId = stringField(params, 'threadId');
-    const reject = () => this.reply(JSON.stringify({
-      id, error: { code: -32600, message: CODEX_RESUME_PROVIDER_ERROR },
-    }));
+    const reject = (error: JsonObject = { code: -32600, message: CODEX_RESUME_RETRY }) =>
+      this.reply(JSON.stringify({ id, error }));
     if (!threadId || params.path != null || params.history != null || jsonRpcId(id) == null)
       return reject();
     const verify = (provider: unknown) => {
       if (typeof provider !== 'string' || !provider.trim()) return reject();
-      this.read('thread/read', { threadId, includeTurns: false }, result => {
-        if (stringField(result?.thread, 'id') !== threadId
-            || stringField(result?.thread, 'modelProvider') !== provider) return reject();
+      this.read('thread/read', { threadId, includeTurns: false }, (result, error) => {
+        // Preserve the server's missing-rollout error for ACP's live-thread fallback.
+        if (error) return reject(error);
+        const saved = stringField(result?.thread, 'modelProvider');
+        if (stringField(result?.thread, 'id') !== threadId || !saved?.trim()) return reject();
+        if (saved !== provider) return reject({ code: -32600, message: CODEX_RESUME_PROVIDER_ERROR });
         if (params.model != null || config.model != null || config.model_reasoning_effort != null
             || params.reasoningEffort != null || params.effort != null) return this.forward(line);
         delete params.modelProvider;
@@ -487,7 +492,8 @@ class ResumeProviderCheck {
     if (selected != null) return verify(selected);
     // A raw caller may rely entirely on -c or config.toml. Let Codex resolve
     // startup precedence instead of parsing TOML or command-line syntax here.
-    this.read('config/read', { includeLayers: false }, result => {
+    this.read('config/read', { includeLayers: false }, (result, error) => {
+      if (error) return reject(error);
       if (!isObject(result?.config)) return reject();
       const provider = result.config.model_provider;
       if (provider == null) return this.forward(line);

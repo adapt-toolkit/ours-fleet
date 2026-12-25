@@ -14,7 +14,7 @@ import { Readable, Writable } from 'node:stream';
 import * as acp from '@agentclientprotocol/sdk';
 
 import type { CommonPermissions } from '../config.js';
-import { CODEX_RESUME_PROVIDER_ERROR } from '../harness/codex-app-server-proxy.js';
+import { CODEX_RESUME_PROVIDER_ERROR, CODEX_RESUME_RETRY } from '../harness/codex-app-server-proxy.js';
 import type { AcpMcpServer } from '../harness/types.js';
 import { normalizeSessionUpdate } from './conversation-normalizer.js';
 import { ConversationEventStore, IdempotencyConflictError } from './conversation-store.js';
@@ -481,10 +481,11 @@ export class AcpSession implements AgentSession {
     } catch (error) {
       // codex-acp wraps the proxy refusal as "Internal error". Only expose
       // our own fixed guidance, never arbitrary adapter diagnostics.
-      const failure = options.permissionMetadataSource === 'codex-acp' && options.mode === 'resume'
+      const hint = options.permissionMetadataSource === 'codex-acp' && options.mode === 'resume'
         && error instanceof acp.RequestError && error.code === -32603
-        && (error.data as { details?: unknown } | null)?.details === CODEX_RESUME_PROVIDER_ERROR
-        ? new Error(CODEX_RESUME_PROVIDER_ERROR) : error;
+        ? (error.data as { details?: unknown } | null)?.details : undefined;
+      const failure = hint === CODEX_RESUME_PROVIDER_ERROR || hint === CODEX_RESUME_RETRY
+        ? new Error(hint) : error;
       instance.fail(failure);
       await instance.close();
       throw failure;
