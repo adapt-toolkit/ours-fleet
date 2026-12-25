@@ -26,6 +26,7 @@ import { Command } from 'commander';
 import { VERSION } from './version.js';
 import { INIT_COMPLETION_GUIDANCE } from './init-guidance.js';
 import { migrateLegacyStarterPresets, migratePackagedRoleDefaults } from './preset-migration.js';
+import { initializePersonalChat } from './assistant-chat/mode.js';
 import { ASSISTANT_AGENT, AssistantMigrationError, PREVIOUS_AGENT, migrateToAssistant } from './assistant-migration.js';
 import { enterExternalWorker, ExternalWorkerFencedError, FLEET_EXTERNAL_WORKER_ENV, fleetAdmissionFence } from './external-worker-fence.js';
 import {
@@ -1370,7 +1371,7 @@ cOpt(program.command('init').description('add missing Fleet defaults while prese
           for (const d of [agentsRoot(), tmpRoot(), logsRoot()]) mkdirSync(d, { recursive: true });
           for (const message of await pickBackend().init(binPath)) console.log(message);
         },
-        publish: publishSetup,
+        publish: (path: string, setup: Parameters<typeof publishSetup>[1]) => publishSetup(path, setup, { onFirstProfile: initializePersonalChat }),
       };
       const result = opts.settings
         ? await executeInitAnswers(readInitSettings(opts.settings), configuration, initDeps)

@@ -541,6 +541,7 @@ function inode(path: string): string {
 export async function publishSetup(
   configuration: string, setup: GeneratedSetup,
   hooks: {
+    onFirstProfile?(): void;
     beforeArtifact?(entry: 'stage' | 'recovery'): void;
     beforePublish?(entry: 'root' | 'manifest'): void;
   } = {},
@@ -555,6 +556,13 @@ export async function publishSetup(
   return withFileLock(join(parent, `.${stem}.init.lock`), async () => {
     const locked = preflightInitPaths(configuration);
     const { manifestExisted, rootExisted } = locked;
+    // A tunnel creates only a minimal manifest and an empty agents directory.
+    // Reinitializing any other retained setup must preserve its chat behavior.
+    const firstProfile = hooks.onFirstProfile && ((!manifestExisted && !rootExisted)
+      || (manifestExisted && rootExisted
+        && readFileSync(configPath,'utf8') === 'api_version: ours.network/fleet/v2\n'
+        && readdirSync(splitRoot).join() === 'agents'
+        && readdirSync(join(splitRoot,'agents')).length === 0));
     canonicalSetup = preserveExistingSetup(configPath, canonicalSetup);
 
     const nonce = `${new Date().toISOString().replace(/[^0-9]/g, '')}-${process.pid}-${randomUUID()}`;
@@ -600,6 +608,7 @@ export async function publishSetup(
       validateStaged(configPath);
       rmSync(stagePath, { recursive: true });
       fsyncPath(parent);
+      if (firstProfile) hooks.onFirstProfile?.();
       return {
         configPath, splitRoot, recoveryPath,
         replacedExisting: manifestExisted || rootExisted,

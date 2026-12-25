@@ -2047,7 +2047,9 @@ With a manually configured `OURS_NOTIFICATIONS_ORIGIN` and `OURS_NOTIFICATIONS_P
 
 ### Switch the managed Assistant conversation
 
-Update the App and Fleet together. Run the installer from a terminal outside Fleet after agents finish current work. Updating a running manager interrupts all its agents. Wait for services to resume on the new version and check `ours-fleet service check`. The following commands run as the user who owns Fleet, with the same Fleet home as the services.
+New CLI setups and first-time setup from an App that advertises personal chat enable it before the first managed Assistant start. Use a matching App with personal chat support. Older App setup requests and existing workspaces without a saved choice keep their previous behavior. Setup never replaces an existing Assistant state, a saved mode or an environment override.
+
+To enable personal chat on an existing installation, update the App and Fleet together. Run the installer from a terminal outside Fleet after agents finish current work. Updating a running manager interrupts all its agents. Wait for services to resume on the new version and check `ours-fleet service check`. The following commands run as the user who owns Fleet, with the same Fleet home as the services.
 
 ```sh
 ours-fleet assistant-chat on

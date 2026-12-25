@@ -1,3 +1,5 @@
+import { initializePersonalChat } from '../../src/assistant-chat/mode.js';
+import { chatPreference } from '../../src/assistant-chat/mode.js';
 import { welcomeFeed } from '../../src/statuses/welcome-feed.js';
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -45,8 +47,8 @@ describe('first-time setup through the API', () => {
     let hostSetups = 0;
     const server = await buildWebServer({
       audit: new AuditSink(join(dir, 'audit')), configuration,
-      onboardingSetup: async (answers: Parameters<typeof executeInitAnswers>[0]) => {
-        await executeInitAnswers(answers, configPath, { async hostSetup() { hostSetups++; }, publish: publishSetup });
+      onboardingSetup: async (answers: Parameters<typeof executeInitAnswers>[0], personalChat: boolean) => {
+        await executeInitAnswers(answers, configPath, { async hostSetup() { hostSetups++; }, publish: (path, setup) => publishSetup(path, setup, { onFirstProfile: personalChat ? initializePersonalChat : undefined }) });
       },
     } as any, boundary, { auth });
     try {
@@ -54,7 +56,7 @@ describe('first-time setup through the API', () => {
       const cookie = ([] as string[]).concat(exchange.headers['set-cookie'] ?? []).map(v => v.split(';')[0]).join('; ');
       const session = { ...headers, cookie, 'x-csrf-token': exchange.json().csrfToken as string };
       const setup = (models: unknown, extra: Record<string, string> = session, tourLanguage?: string) =>
-        server.app.inject({ method: 'POST', url: '/api/v1/onboarding/setup', headers: { ...extra, 'content-type': 'application/json' }, payload: { models, tourLanguage } });
+        server.app.inject({ method: 'POST', url: '/api/v1/onboarding/setup', headers: { ...extra, 'content-type': 'application/json' }, payload: { models, tourLanguage, personalChat:true } });
 
       expect((await server.app.inject({ method: 'GET', url: '/api/v1/onboarding', headers: session })).json().configured).toBe(false);
       expect((await setup({ coordination: sol, development: sol, review: sol }, headers)).statusCode).toBe(401);
@@ -74,10 +76,12 @@ describe('first-time setup through the API', () => {
 
       expect((await setup({ coordination: sol, development: sol, review: sol }, session, 'bad!')).statusCode).toBe(400);
       expect(hostSetups).toBe(0);
+      expect(chatPreference().mode).toBe('default');
       const done = await setup({ coordination: { ...sol, effort: 'low' }, development: { ...sol, effort: 'ultra' }, review: { harness: 'codex', model: 'gpt-6-astra', effort: 'xhigh' } }, session, 'Deutsch');
       expect(done.json()).toEqual({ configured: true });
       expect(done.statusCode).toBe(200);
       expect(hostSetups).toBe(1);
+      expect(chatPreference()).toEqual({mode:'on',source:'file'});
       // A fresh account: the guided tour starts when setup completes, kept on the host; only forward, CSRF-bound.
       const tour = (payload?: object, extra: Record<string, string> = session) => payload
         ? server.app.inject({ method: 'POST', url: '/api/v1/onboarding/tour', headers: { ...extra, 'content-type': 'application/json' }, payload })
@@ -149,8 +153,8 @@ describe('first-time setup through the API', () => {
     const configuration = new FleetConfigService({ configPath });
     const server = await buildWebServer({
       audit: new AuditSink(join(dir, 'audit')), configuration,
-      onboardingSetup: async (answers: Parameters<typeof executeInitAnswers>[0]) => {
-        await executeInitAnswers(answers, configPath, { async hostSetup() { await new Promise(resolve => setTimeout(resolve, 50)); }, publish: publishSetup });
+      onboardingSetup: async (answers: Parameters<typeof executeInitAnswers>[0], personalChat: boolean) => {
+        await executeInitAnswers(answers, configPath, { async hostSetup() { await new Promise(resolve => setTimeout(resolve, 50)); }, publish: (path, setup) => publishSetup(path, setup, { onFirstProfile: personalChat ? initializePersonalChat : undefined }) });
       },
     } as any, boundary, { auth });
     try {
@@ -167,6 +171,7 @@ describe('first-time setup through the API', () => {
         server.app.inject({ method: 'POST', url: '/api/v1/onboarding/setup', headers: session, payload: { welcomeFeed: true, assistantPermissions, models: { coordination: model, development: model, review: model } } })));
       expect([first.statusCode, second.statusCode].sort()).toEqual([200, 409]);
       expect(welcomeFeed()).toHaveLength(2);
+      expect(chatPreference().mode).toBe('default'); // older clients do not advertise personal chat
       const winner = first.statusCode === 200 ? 'gpt-6.1-sol' : 'gpt-6-astra';
       const published = configuration.read(true).model;
       expect(published.agents.Assistant.permissions).toEqual(assistantPermissions);

@@ -1,6 +1,7 @@
-import { readFileSync } from 'node:fs';
+import { existsSync, linkSync, mkdirSync, readFileSync, rmSync } from 'node:fs';
+import { randomUUID } from 'node:crypto';
 import { join } from 'node:path';
-import { stateRoot } from '../paths.js';
+import { agentDir, stateRoot } from '../paths.js';
 import { replaceFileAtomically } from '../atomic-file.js';
 
 type Mode = 'on' | 'pause' | 'legacy';
@@ -32,4 +33,19 @@ export function setChatPreference(mode: string, confirmPrivateTranscript = false
   if (mode === 'legacy' && !confirmPrivateTranscript)
     throw Error('Legacy exposes the private session transcript. To allow this use --confirm-private-transcript.');
   replaceFileAtomically(path(), JSON.stringify({ version: 1, mode }) + '\n', 0o600, {}, { durable: true });
+}
+
+// Called under the setup lock only when publishing the first managed profile.
+// A concurrent explicit setting always wins, including a malformed preference.
+export function initializePersonalChat(): void {
+  if (process.env.OURS_FLEET_ASSISTANT_CHAT !== undefined || existsSync(path())
+      || existsSync(agentDir('Assistant')) || existsSync(join(stateRoot(),'assistant-chat'))) return;
+  mkdirSync(stateRoot(), { recursive:true, mode:0o700 });
+  const pending = path()+'.'+randomUUID();
+  replaceFileAtomically(pending, JSON.stringify({ version:1, mode:'on' })+'\n', 0o600, {}, { durable:true });
+  try {
+    linkSync(pending,path());
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error;
+  } finally { rmSync(pending,{force:true}); }
 }

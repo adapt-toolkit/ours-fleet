@@ -1,3 +1,4 @@
+import { initializePersonalChat } from '../assistant-chat/mode.js';
 import { telegramTargetResolver } from './telegram-target.js';
 import { NativeConversations } from '../application/native-conversations.js';
 import { SupervisorOursTools, type SupervisorToolRequest } from '../application/supervisor-ours-tools.js';
@@ -318,13 +319,13 @@ export async function startWebConsole(options: StartWebOptions): Promise<Running
     presetProvenance: new PresetProvenance(options.configPath),
     topology: readTopology, topologyDrafts, topologyPromote,
     // Same boundary as `ours-fleet init --settings`: existing files are preserved, missing defaults are added.
-    onboardingSetup: async answers => {
+    onboardingSetup: async (answers, personalChat) => {
       await executeInitAnswers(answers, configuration.path, {
         async hostSetup() {
           for (const directory of [agentsRoot(), tmpRoot(), logsRoot()]) mkdirSync(directory, { recursive: true });
           await pickBackend().init(options.binPath);
         },
-        publish: publishSetup,
+        publish: (path, setup) => publishSetup(path, setup, { onFirstProfile: personalChat ? initializePersonalChat : undefined }),
       });
     },
     codexModels: createCodexModelDiscovery(),

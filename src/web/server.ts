@@ -122,7 +122,7 @@ export interface WebServices {
   telegram?: TelegramRoutes;
   subscriptions?: SubscriptionService;
   /** First-time setup from the packaged presets; the account App supplies only the model choices. */
-  onboardingSetup?(answers: InitAnswers): Promise<void>;
+  onboardingSetup?(answers: InitAnswers, personalChat: boolean): Promise<void>;
   /** The Codex models the runtime that sessions will use offers the active account. Absent: this server cannot tell, and filters nothing. */
   codexModels?(): Promise<OfferedModels>;
   /** The models the installed Claude Code offers the active account. Absent: only the maintained list is known. */
@@ -424,7 +424,7 @@ export async function buildWebServer(
       if(onboardingConfigured())throw new FleetError('conflict','Fleet is already set up; change its models in the configuration');
       // Recoverable enrollment: this account is fresh before setup runs, so an interrupted setup never reads as existing.
       beginOnboardingSetup();
-      try{await setup({subscriptions,assignmentStrategy:oneModel?'one-model':'per-job',models,...(assistantPermissions ? {assistantPermissions} : {})});}
+      try{await setup({subscriptions,assignmentStrategy:oneModel?'one-model':'per-job',models,...(assistantPermissions ? {assistantPermissions} : {})}, (request.body as {personalChat?:unknown}).personalChat === true);}
       catch(error){
         if(error instanceof PurposeBrainConflictError)throw new FleetError('conflict',error.message);
         throw new FleetError('backend_failure',`Fleet setup did not complete: ${(error as Error).message}`);
