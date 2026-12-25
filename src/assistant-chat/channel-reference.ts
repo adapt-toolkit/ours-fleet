@@ -111,11 +111,29 @@ export function validated(data: unknown, context: Context) {
   // never move a peer across a wire page boundary during enumeration.
   return { items: result.sort((a, b) => cmp(a.peer, b.peer)), incomplete };
 }
-export type HistoryQuery = { revision: string; peer: string; cursor?: string; preview?: string };
+export type HistoryQuery = {
+  revision: string;
+  peer: string;
+  cursor?: string;
+  preview?: string;
+  seq?: string;
+};
 export function thread(query: HistoryQuery) {
   const peer = address(query.peer);
   const preview = query.preview === 'true';
   if ((query.preview !== undefined && !preview) || (preview && query.cursor !== undefined))
+    throw changed();
+  const exact = query.seq === undefined ? undefined : Number(query.seq);
+  if (
+    query.seq !== undefined &&
+    (!exact ||
+      !Number.isSafeInteger(exact) ||
+      !Number.isSafeInteger(exact + 1) ||
+      exact < 1 ||
+      String(exact) !== query.seq ||
+      preview ||
+      query.cursor !== undefined)
+  )
     throw changed();
   const token = (seq: number) => seq + '.' + digest(JSON.stringify([query.revision, peer, seq]));
   const before = query.cursor ? Number(query.cursor.split('.')[0]) : undefined;
@@ -128,10 +146,11 @@ export function thread(query: HistoryQuery) {
   const request = {
     peer_cid: peer.slice(at + 1),
     peer_identity: peer.slice(0, at),
-    limit: preview ? 1 : pageSize,
+    limit: preview || exact ? 1 : pageSize,
+    ...(exact ? { before_seq: exact + 1 } : {}),
     ...(before ? { before_seq: before } : {}),
   };
-  return { peer, preview, token, request };
+  return { peer, preview, token, request, exact };
 }
 
 export function projectHistory(raw: unknown, c: Context, selection: ReturnType<typeof thread>) {
@@ -203,6 +222,16 @@ export function projectHistory(raw: unknown, c: Context, selection: ReturnType<t
   });
   if (next_cursor !== null && (items.length !== request.limit || next_cursor !== previous))
     throw changed();
+  // The daemon may return the preceding row if the original disappeared.
+  // Never expose that neighbour as a replacement for the selected message.
+  if (selection.exact !== undefined)
+    return {
+      source: source(c),
+      peer,
+      filesIncluded: false,
+      items: verified.filter((item) => item.seq === selection.exact),
+      nextCursor: null,
+    };
   let bytes = 0;
   const visible = [];
   for (const item of verified) {

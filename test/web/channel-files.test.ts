@@ -175,3 +175,37 @@ it('batches twenty latest previews between two directory proofs, prioritizing an
     await server.close();
   }
 });
+
+it('rechecks a discussion from an old page without opening unrelated history', async () => {
+  const { s, a, read, server } = await fixture();
+  try {
+    const reply = await read(s, peer, '&seq=4');
+    expect(reply.statusCode).toBe(200);
+    expect(reply.json().items.map((item: any) => item.seq)).toEqual([4]);
+    expect(a.agentHistory).toHaveBeenLastCalledWith(
+      { peer_cid: cid, peer_identity: remote, limit: 1, before_seq: 5 },
+      expect.any(AbortSignal),
+    );
+    for (const suffix of [
+      '4&preview=true',
+      '4&cursor=1',
+      '0',
+      '1e3',
+      '1.0000000000000002',
+      '4&seq=2',
+      '9007199254740991',
+    ]) {
+      expect((await read(s, peer, '&seq=' + suffix)).statusCode).toBe(409);
+    }
+    a.agentHistory.mockResolvedValueOnce({
+      identity: a.identity,
+      items: [row(3)],
+      next_cursor: null,
+    });
+    expect((await read(s, peer, '&seq=4')).json().items).toEqual([]);
+    a.channelContacts.mockResolvedValueOnce({ identity: a.identity, contacts: [] });
+    expect((await read(s, peer, '&seq=4')).statusCode).toBe(409);
+  } finally {
+    await server.close();
+  }
+});
