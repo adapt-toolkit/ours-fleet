@@ -965,7 +965,7 @@ export async function runOnce(
       });
       control = deps.createControlServer(dir, arbiter, deps.log);
       if (managedService.readFileReference) control.setFileReferenceReader?.(managedService.readFileReference);
-      control.setCorrespondence?.({contacts:()=>managedService.runtime.readContacts(),history:query=>managedService.runtime.readHistory(query)});
+      control.setCorrespondence?.({channelContacts:()=>managedService.runtime.readChannelContacts(),contacts:()=>managedService.runtime.readContacts(),history:query=>managedService.runtime.readHistory(query)});
       control.setFleetAuditor(ownerChannel ? {
         begin: (requestId, argv) => ownerChannel!.beginFleetCommandAudit!(requestId, argv),
         finish: input => ownerChannel!.finishFleetCommandAudit!(input),

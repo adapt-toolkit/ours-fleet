@@ -64,6 +64,7 @@ export interface RoleSessionControl {
   /** Standalone owner for role-only observation; dispose with that connection. */
   observeRole?: ObserveConversationRole;
   agentContacts?():Promise<unknown>;
+  channelContacts?():Promise<unknown>;
   agentHistory?(request:AgentHistoryQuery):Promise<unknown>;
   describe(roleObservation?: ConversationRoleObservation): Promise<SessionDescriptor>;
   snapshot(): Promise<SessionSnapshot>;
@@ -147,6 +148,12 @@ export class RoleSessionControlAdapter implements RoleSessionControl {
     return result;
   }
 
+  async channelContacts():Promise<unknown> {
+    const { features } = await this.describe();
+    if (!features.includes('agent_correspondence') || !features.includes('channel_contacts'))
+      throw new FleetError('prerequisite_unavailable', 'Channel directory requires a current supervisor.');
+    return this.call('channel_contacts');
+  }
   async agentContacts():Promise<unknown> {await this.requireCorrespondence();return this.call('agent_contacts');}
   async agentHistory(request:AgentHistoryQuery):Promise<unknown> {await this.requireCorrespondence();return this.call('agent_history',{agentHistory:request});}
   private async requireCorrespondence(){if(!(await this.describe()).features.includes('agent_correspondence'))throw new FleetError('capability_unavailable','This session needs an updated supervisor to show contacts and history.');}

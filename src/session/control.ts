@@ -37,7 +37,7 @@ export interface ControlRequest {
   command: 'status' | 'snapshot' | 'submit_prompt' | 'respond_permission' | 'interrupt' | 'follow' | 'events_since' | 'owner_channel_manage'
     | 'loop_status' | 'loop_run_now' | 'loop_disable' | 'loop_enable' | 'reload_config'
     | 'conversation_page' | 'conversation_follow' | 'submit_prompt_v2' | 'submit_voice_prompt' | 'interrupt_v2' | 'interrupt_voice_v2'
-    | 'layout_control' | 'agent_contacts' | 'agent_history' | 'respond_permission_v2' | 'fleet_spawn' | 'fleet_audit_begin' | 'fleet_audit_present' | 'fleet_audit_finish' | 'file_read'
+    | 'layout_control' | 'channel_contacts' | 'agent_contacts' | 'agent_history' | 'respond_permission_v2' | 'fleet_spawn' | 'fleet_audit_begin' | 'fleet_audit_present' | 'fleet_audit_finish' | 'file_read'
     | 'fleet_notice';
   fileReference?: FileReferenceRequest;
   layout?: LayoutControlRequest;
@@ -425,6 +425,7 @@ export class RoleControlServer {
                 'events_since', 'observer_follow', 'retained_range',
                 ...(this.fileReferenceReader ? ['file_references_v1'] : []),
                 ...(this.correspondence ? ['agent_correspondence'] : []),
+              ...(this.correspondence?.channelContacts ? ['channel_contacts'] : []),
                 ...(this.session.conversationPage ? ['conversation_v3'] : []),
                 ...this.observationFeatures(),
                 ...(this.session.submitPromptBrowser ? ['generation_bound_prompts', 'identity_bound_prompts', 'feed_reply_origin_v1'] : []),
@@ -565,6 +566,15 @@ export class RoleControlServer {
           catch { throw new SessionControlError('rejected', 'valid Fleet lifecycle presentations are required'); }
           await this.fleetAuditor.present(request.audit.presentations);
           this.write(socket, { version: 1, id: request.id, ok: true, result: { delivered: true } });
+          return;
+        }
+        case 'channel_contacts': {
+          if (!this.correspondence?.channelContacts)
+            throw new SessionControlError('rejected', 'Channel directory unavailable.');
+          let result: unknown;
+          try { result = await this.correspondence.channelContacts(); }
+          catch { throw new SessionControlError('rejected', 'Channel directory read failed.'); }
+          this.write(socket, {version:1,id:request.id,ok:true,result});
           return;
         }
         case 'agent_contacts':

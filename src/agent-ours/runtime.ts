@@ -1,4 +1,4 @@
-import { canonicalAddress, samePrincipal } from '../ours-address.js';
+import { canonicalAddress, samePrincipal, OURS_ADDRESS } from '../ours-address.js';
 import type { AgentHistoryQuery } from './correspondence.js';
 import type { OursClient } from '@ours.network/sdk/client';
 import { RuntimeJournal, type RuntimeState, type Phase } from './state.js';
@@ -263,6 +263,41 @@ export class AgentOursRuntime {
     const release=await this.admit();
     try { const data=await this.deps.client.listContacts(); await this.verify(); return {identity:{name:this.state.name,address:this.state.cid,generation:this.state.generation},...data}; }
     finally {release();}
+  }
+  /** Project only remote humans and agents. Never publish the daemon identity list. */
+  async readChannelContacts() {
+    const release = await this.admit();
+    try {
+      const client = this.deps.client;
+      // The SDK snapshot has no message bodies. An empty date is a verified
+      // empty history, distinct from a missing or unavailable timestamp.
+      const snapshot = await client.getContactActivity().catch(() => undefined);
+      const identities = await client.listIdentities();
+      const local = new Set(identities.map(({ name, principalCid }) => {
+        const address = name + '@' + principalCid;
+        if (!OURS_ADDRESS.test(address)) throw Error('INVALID_LOCAL_IDENTITY');
+        return canonicalAddress(address);
+      }));
+      if (!this.state.cid || !local.has(canonicalAddress(this.state.cid))) throw Error('IDENTITY_CHANGED');
+      const { contacts } = await client.listContacts();
+      await this.verify();
+      const remote = contacts.filter(row => {
+        if (!['agent', 'human'].includes(row.type)) return false;
+        if (!OURS_ADDRESS.test(row.address) ||
+            canonicalAddress(row.address) !== canonicalAddress(row.remote + '@' + row.principalCid))
+          throw Error('INVALID_CHANNEL_CONTACT');
+        return !local.has(canonicalAddress(row.address));
+      });
+      return {
+        identity: { name: this.state.name, address: this.state.cid, generation: this.state.generation,
+          instance: this.state.instance },
+        contacts: remote.map(({ address, name, principalCid, remote, type }) => {
+          const value = snapshot?.activity[address];
+          const at = value && 'at' in value ? value.at : null;
+          return { name, principalCid, remote, type, address, at };
+        }),
+      };
+    } finally { release(); }
   }
   async readHistory(request: AgentHistoryQuery):Promise<unknown> {
     const release=await this.admit();

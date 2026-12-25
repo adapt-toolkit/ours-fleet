@@ -144,6 +144,19 @@ describe('role-control conversation v3', () => {
     expect(session.conversationPage({limit:100}).events.filter(e => e.kind === 'prompt.admitted')).toHaveLength(1);
   });
 
+  it('requires channel discovery in addition to the existing supervisor correspondence capability',async()=>{
+    const { RoleSessionControlAdapter } = await import('../src/application/session-control.js');
+    const {stateDir,server}=await startServer();
+    const adapter=new RoleSessionControlAdapter(stateDir);
+    const base={contacts:vi.fn(),history:vi.fn()};
+    server.setCorrespondence(base);
+    await expect(adapter.channelContacts()).rejects.toMatchObject({code:'prerequisite_unavailable'});
+    server.setCorrespondence({...base,channelContacts:async()=>({contacts:[]})});
+    await expect(adapter.channelContacts()).resolves.toEqual({contacts:[]});
+    expect(base.history).not.toHaveBeenCalled();
+    expect(base.contacts).not.toHaveBeenCalled();
+  });
+
   it('serves typed read-only correspondence from the selected supervisor',async()=>{
     const {stateDir,server}=await startServer();const queries:unknown[]=[];
     server.setCorrespondence({contacts:async()=>({identity:{name:'A'},contacts:[{name:'Peer',container_id:'B'.repeat(64)}]}),history:async query=>{queries.push(query);return {items:[{seq:2,direction:'out',text:'hello'}],next_cursor:2};}});

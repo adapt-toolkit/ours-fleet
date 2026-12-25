@@ -111,7 +111,7 @@ function permanent(roleId: string, cache?: ConfigCache) {
     !['acp', 'codex-app-server'].includes(role.session)
   )
     return deny();
-  return { member, role };
+  return { member, role, ownerAddress: config.rooms?.owner.expected_cid };
 }
 function evidence({ member, role }: ReturnType<typeof permanent>) {
   const profile = readClientProfile({ ...managedMemberEnvironment(member), ...role.env });
@@ -163,13 +163,13 @@ function evidence({ member, role }: ReturnType<typeof permanent>) {
   return { instance: journal.instance, cid, generation, credential, action:journal.action };
 }
 
-export function profileContext(roleId:string){
-  const current=permanent(roleId);
+export function profileContext(roleId:string, cache?:ConfigCache){
+  const current=permanent(roleId,cache);
   const proof=evidence(current);
   if(!proof.action || typeof proof.action!=='string') return deny();
   const {member,role}=current;
   const owner={role:roleId,lifetime:'permanent' as const,instance:proof.instance,action:proof.action,cid:proof.cid};
-  return {member,role,owner,online:!!proof.credential&&member.desired==='running',
+  return {member,role,owner,ownerAddress:current.ownerAddress,online:!!proof.credential&&member.desired==='running',
     generation:proof.generation, revision:digest(JSON.stringify([member.incarnation,proof.instance,proof.action,proof.cid,proof.generation,member.generation,member.desired]))};
 
 }
