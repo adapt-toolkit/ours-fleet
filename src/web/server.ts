@@ -223,7 +223,11 @@ export async function buildWebServer(
   app.addHook('preHandler',async request=>{
     if ((request.params as {id?:string})?.id!=='Assistant'||!/^\/api\/v1\/roles\/:id\/(?:conversation(?:-stream)?|input|output|logs|attachments|live-presence)(?:\/|$)/.test(request.routeOptions.url??''))return;
     auth.authenticate(request,request.method!=='GET'&&request.method!=='HEAD');
-    if(chatConfig())throw new FleetError('forbidden','Use the personal Assistant conversation');
+    const binding=chatConfig();
+    if(!binding)return;
+    // Presence sends only readiness and heartbeat frames, never transcript events.
+    if(request.routeOptions.url?.endsWith('/live-presence') && (request.body as {scopeToken?:string})?.scopeToken===binding.scope)return;
+    throw new FleetError('forbidden','Use the personal Assistant conversation');
   });
   registerChatRoutes(app,services,auth);
   registerConversationStream(app, services, auth);
@@ -1337,8 +1341,14 @@ export async function buildWebServer(
 
   app.get<{ Params: { id: string } }>('/api/v1/roles/:id/voice-capabilities', async request => {
     auth.authenticate(request);
-    const descriptor = await (await services.session(request.params.id)).describe();
-    return { supported: ['generation_bound_prompts', 'idle_bound_prompts', 'targeted_voice_interrupt'].every(f => descriptor.features.includes(f)) };
+    const control=await services.session(request.params.id);
+    const descriptor = await control.describe();
+    const supported=['generation_bound_prompts', 'idle_bound_prompts', 'targeted_voice_interrupt'].every(f => descriptor.features.includes(f));
+    const binding=request.params.id==='Assistant'?chatConfig():undefined;
+    if(!binding||!supported)return {supported};
+    const page=await control.conversationPage?.({limit:1});
+    if(!page?.snapshot.sessionGeneration)return {supported:false};
+    return {supported,scopeToken:binding.scope,sessionGeneration:page.snapshot.sessionGeneration};
   });
 
   app.get<{ Params: { id: string } }>('/api/v1/roles/:id/removal-preview', async request => {
