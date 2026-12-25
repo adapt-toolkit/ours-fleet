@@ -391,8 +391,19 @@ export class ConversationEventStore {
     });
   }
 
+  private readonly personal = new Map<string,{promptId:string;delivery:string;turnId?:string}>();
+  personalProgress(commandId:string){return this.personal.get(commandId)}
   private trackPromptState(event: ConversationEventV1): void {
     if (!event.promptId) return;
+    if (event.kind==='prompt.admitted'||event.kind==='prompt.started'||event.kind==='turn.completed') {
+      const key=event.commandId??this.promptStates.get(event.promptId)?.commandId;
+      if(key?.startsWith('assistant:ap1_')){
+        const outcome=(event.payload as {outcome?:string})?.outcome;
+        const delivery=event.kind==='prompt.admitted'?'accepted':event.kind==='prompt.started'?'working':
+          outcome==='unknown_after_restart'?'unknown':outcome==='completed'?'completed':'failed';
+        this.personal.set(key,{promptId:event.promptId,delivery,turnId:event.turnId});
+      }
+    }
     switch (event.kind) {
       case 'prompt.admitted': {
         const payload = event.payload as { text?: { text?: string } };

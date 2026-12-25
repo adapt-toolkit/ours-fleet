@@ -38,7 +38,7 @@ export class ChatStore {
   this.db.prepare('DELETE FROM changes WHERE at<? AND cursor < (SELECT max(cursor) FROM changes WHERE scope=?) AND scope=?')
    .run(at-7*86400000,scope,scope);
  }
- commit(scope:Scope,input:Command,attach?:(id:string)=>void):Receipt{
+ commit(scope:Scope,input:Command,attach?:(id:string)=>void,prompt?:string):Receipt{
   const {key,side,text,files=[]}=input;
   if(!scope||!/^[a-zA-Z0-9._:-]{1,128}$/.test(key)||typeof text!=='string'||(!text.trim()&&!files.length)
     ||Buffer.byteLength(text)>65536||files.length>10)throw Error('invalid_request');
@@ -53,7 +53,7 @@ export class ChatStore {
    this.db.prepare('INSERT INTO entries(id,scope,seq,side,text,files,at,seen,delivery,promptId) VALUES (?,?,?,?,?,?,?,?,?,?)')
     .run(id,scope,seq,side,text,JSON.stringify(files),Date.now(),+owner,owner?'saved':null,input.promptId??null);
    attach?.(id);
-   const payload=owner?{commandId:'assistant:'+id,text}:{
+   const payload=owner?{commandId:'assistant:'+id,text:prompt??text}:{
     eventId:'assistant:'+id,delivery:'push-only',title:'Assistant',body:'Новое сообщение',
     target:{kind:'agent',agentId:'Assistant'},anchor:{kind:'fleet-message',messageId:id}
    };
@@ -85,10 +85,16 @@ export class ChatStore {
      .get(scope,row.seq,Math.ceil(limit/2));
     before=Number(end?.seq??Number.MAX_SAFE_INTEGER);
    }
-   const rows=this.db.prepare('SELECT * FROM entries WHERE scope=? AND seq<? '+(query.unread?'AND seen=0 ':'')+'ORDER BY seq DESC LIMIT ?')
-    .all(scope,before,limit+1);
-   const items=rows.slice(0,limit).reverse().map(entry);
-   return {...this.summary(scope),items,...(rows.length>limit?{nextBefore:items[0].seq}:{})};
+   const forward=query.after!==undefined;
+   if(forward&&(!Number.isSafeInteger(query.after)||query.after!<0||query.before!==undefined||query.around))throw Error('invalid_request');
+   const filter=query.unread?'AND seen=0 ':'';
+   const rows=this.db.prepare('SELECT * FROM entries WHERE scope=? AND seq'+(forward?'>? ':'<? ')+filter+'ORDER BY seq '+(forward?'ASC':'DESC')+' LIMIT ?')
+    .all(scope,query.after??before,limit);
+   const items=(forward?rows:rows.reverse()).map(entry);
+   const first=items[0]?.seq,last=items.at(-1)?.seq;
+   const older=first&&this.db.prepare('SELECT 1 FROM entries WHERE scope=? AND seq<? '+filter+'LIMIT 1').get(scope,first);
+   const newer=last&&this.db.prepare('SELECT 1 FROM entries WHERE scope=? AND seq>? '+filter+'LIMIT 1').get(scope,last);
+   return {...this.summary(scope),items,...(older?{nextBefore:first}:{}),...(newer?{nextAfter:last}:{})};
   },false);
  }
  changes(scope:Scope,after:string):Delta{

@@ -1,0 +1,116 @@
+import { afterEach, beforeEach, expect, it, vi } from 'vitest';
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { agentDir, stateRoot } from '../src/paths.js';
+import { openChat } from '../src/assistant-chat/store.js';
+import { activateChat, verifiedChatBinding, type ManagedRuntime } from '../src/assistant-chat/binding.js';
+
+let home:string,runtime:ManagedRuntime;
+const cid='Assistant@'+'a'.repeat(64);
+beforeEach(()=>{
+ home=mkdtempSync(join(tmpdir(),'chat-tools-'));vi.stubEnv('OURS_FLEET_HOME',home);
+ const dir=agentDir('Assistant');mkdirSync(join(dir,'.ours-bridge'),{recursive:true});
+ writeFileSync(join(dir,'.ours-bridge','descriptor.json'),JSON.stringify({cid,generation:2,capability:'test'}));
+ runtime={role:'Assistant',dir,cid,generation:2,capability:'test',task:false};
+});
+afterEach(()=>{vi.unstubAllEnvs();rmSync(home,{recursive:true,force:true})});
+function enable(){activateChat(runtime);return verifiedChatBinding(runtime)!}
+import { buildWebServer } from '../src/web/server.js';
+import { WebAuth } from '../src/web/auth.js';
+import { TrustedDeviceStore } from '../src/web/device-store.js';
+import { drainOwner, queueOwner } from '../src/assistant-chat/delivery.js';
+import { ConversationEventStore } from '../src/session/conversation-store.js';
+import { publish } from '../src/assistant-chat/tools.js';
+
+it('persists authenticated input before admission, isolates scope and denies raw output',async()=>{
+ const b=enable();
+ const services={repository:{list:async()=>[{id:'Assistant'}],get:async()=>({id:'Assistant'}),stateDir:()=>runtime.dir},
+  session:async()=>({conversationPage:async()=>({events:[{text:'PRIVATE-TRACE'}]})})} as any;
+ const boundary={origin:'http://127.0.0.1:49273',host:'127.0.0.1:49273'};
+ const dir=join(home,'auth');mkdirSync(dir);
+ const server=await buildWebServer(services,boundary,{auth:new WebAuth(boundary.origin,boundary.host,Date.now,new TrustedDeviceStore(dir))});
+ try {
+  const app=server.app;
+  const exchange=await app.inject({method:'POST',url:'/api/v1/auth/exchange',headers:{host:boundary.host,origin:boundary.origin,authorization:'Bootstrap '+server.auth.bootstrapSecret}});
+  const cookie=([].concat(exchange.headers['set-cookie'] as never)).map((v:string)=>v.split(';')[0]).join('; ');
+  const headers={host:boundary.host,origin:boundary.origin,cookie,'x-csrf-token':exchange.json().csrfToken};
+  const url='/api/v1/assistant-chat/messages',payload={scopeToken:b.scope,key:'test',text:'Hi'};
+  const get=(url:string)=>app.inject({method:'GET',url,headers});
+  expect((await app.inject({url,headers:{host:boundary.host,authorization:'Bearer expired'}})).statusCode).toBe(401);
+  expect((await app.inject({method:'POST',url,headers:{...headers,'x-csrf-token':'bad'},payload})).statusCode).toBe(403);
+  expect((await app.inject({method:'POST',url,headers,payload:{...payload,scopeToken:'other'}})).statusCode).toBe(409);
+  expect((await app.inject({method:'POST',url,headers,payload})).statusCode).toBe(200);
+  expect((await app.inject({method:'POST',url,headers,payload})).statusCode).toBe(200);
+  expect((await get(url)).json().items).toMatchObject([{text:'Hi',delivery:'saved'}]);
+  expect((await get('/api/v1/roles/Assistant/conversation')).statusCode).toBe(403);
+  expect((await get('/api/v1/previews?ids=Assistant')).body).not.toContain('PRIVATE-TRACE');
+  expect((await get(url)).body).not.toContain('PRIVATE-TRACE');
+ }finally{await server.app.close()}
+});
+it.each(['acp','codex-app-server'])('%s reconciles an admission whose reply was lost and a started turn after restart',async backend=>{
+ const b=enable(),s=openChat(stateRoot()),dir=join(runtime.dir,'.conversation');
+ let ledger=new ConversationEventStore(dir,{roleId:'Assistant'}),generation='g1';
+ const order:string[]=[];
+ const port={generation:()=>generation,lookup:(key:string)=>ledger.personalProgress(key),
+  submit:async({commandId,text,expectedIdentityCid,expectedSessionGeneration}:any)=>{
+   expect(expectedIdentityCid).toBe(cid);expect(expectedSessionGeneration).toBe(generation);
+   order.push(text);
+   ledger.append({kind:'prompt.admitted',sessionGeneration:generation,commandId,promptId:'p'+text,payload:{text:{text}}} as any);
+   throw Error('lost ACK');
+  }};
+ try{
+  queueOwner(s,b,{key:'1',text:'one'});queueOwner(s,b,{key:'2',text:'two'});
+  await drainOwner(s,b,port);
+  expect(order).toEqual(['one','two']);
+  for(const id of ['pone','ptwo'])ledger.append({kind:'prompt.started',sessionGeneration:generation,promptId:id,turnId:'pone',payload:{}} as any);
+  ledger.close();generation='g2';
+  ledger=new ConversationEventStore(dir,{roleId:'Assistant'});
+  for(const id of ['pone','ptwo'])ledger.append({kind:'turn.completed',sessionGeneration:generation,promptId:id,turnId:'pone',payload:{outcome:'unknown_after_restart'}} as any);
+  await drainOwner(s,b,port);
+  expect(order).toHaveLength(2);
+  expect(s.page(b.scope,{}).items.map(x=>x.delivery)).toEqual(['unknown','unknown']);
+ }finally{ledger.close();s.close()}
+});
+it('does not silently replay across ledger loss and continues after the ambiguous message',async()=>{
+ const b=enable(),s=openChat(stateRoot());
+ try{
+  queueOwner(s,b,{key:'1',text:'one'});
+  const send=vi.fn().mockRejectedValueOnce(Error('connection lost')).mockResolvedValue({promptId:'two'});
+  const port={generation:()=> 'first',lookup:()=>undefined,submit:send};
+  await drainOwner(s,b,port);
+  queueOwner(s,b,{key:'2',text:'two'});
+  await drainOwner(s,b,{...port,generation:()=> 'second'});
+  expect(send).toHaveBeenCalledTimes(2);
+  expect(s.page(b.scope,{}).items.map(x=>x.delivery)).toEqual(['unknown','accepted']);
+ }finally{s.close()}
+});
+import { AcpSession } from '../src/session/acp.js';
+import { CodexAppServerSession } from '../src/session/codex-app-server.js';
+import { FakeAppServer } from './fixtures/codex-app-server.js';
+import { resolve } from 'node:path';
+it.each(['acp','codex-app-server'])('%s completing privately leaves no public text or second prompt',async backend=>{
+ const b=enable(),s=openChat(stateRoot());
+ const options={name:'Assistant',cwd:runtime.dir,env:{},stateDir:runtime.dir,mode:'fresh' as const,permissions:{approval:'allow',filesystem:'workspace'} as const,log:()=>{}};
+ const session=backend==='acp'?await AcpSession.start({...options,argv:[process.execPath,resolve('test/fixtures/acp-agent.mjs')]}):
+  await CodexAppServerSession.start({...options,argv:['codex','app-server'],model:'gpt-fixture',effort:'medium',approvalPolicy:'never',sandbox:'workspace-write'},async o=>new FakeAppServer(o));
+ try{
+  const owner=queueOwner(s,b,{key:'job',text:'hello'});
+  const port={generation:()=>session.conversationSnapshot().sessionGeneration,lookup:(key:string)=>session.personalProgress(key),
+   submit:(cmd:any)=>session.submitPromptBrowser(cmd)};
+  await drainOwner(s,b,port);
+  await vi.waitFor(()=>expect(port.lookup('assistant:'+owner.message_id)?.delivery).toBe('completed'));
+  await drainOwner(s,b,port);
+  expect(s.page(b.scope,{}).items).toMatchObject([{delivery:'silent',text:'hello'}]);
+  expect(s.pending(b.scope,'push')).toHaveLength(0);
+ }finally{await session.close();s.close()}
+});
+it('loads the newer side after opening an old anchor',()=>{
+ const b=enable(),s=openChat(stateRoot());
+ try{
+  const ids=Array.from({length:10},(_,i)=>publish(b,{request_key:'k'+i,text:'hello'}));
+  const first=s.page(b.scope,{around:ids[1].message_id,limit:4});
+  expect(first.nextAfter).toBe(3);
+  expect(s.page(b.scope,{after:first.nextAfter,limit:4}).items.map(x=>x.seq)).toEqual([4,5,6,7]);
+ }finally{s.close()}
+});

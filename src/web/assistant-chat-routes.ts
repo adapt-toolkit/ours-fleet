@@ -1,0 +1,102 @@
+import type { FastifyInstance, FastifyRequest } from 'fastify';
+import { agentDir, stateRoot } from '../paths.js';
+import { chatConfig, type ChatConfig } from '../assistant-chat/binding.js';
+import { openChat, type ChatStore } from '../assistant-chat/store.js';
+import { loadFile, removeFile, stageBytes } from '../assistant-chat/files.js';
+import { queueOwner } from '../assistant-chat/delivery.js';
+import { findStatus } from '../statuses/status-store.js';
+import { sessionIdentityCid } from '../statuses/status-ledger.js';
+import { publicStatus } from '../statuses/status-routes.js';
+import { FleetError } from '../application/errors.js';
+import type { WebAuth } from './auth.js';
+import type { WebServices } from './server.js';
+import { MAX_ATTACHMENT_BODY } from './agent-attachments.js';
+
+const base='/api/v1/assistant-chat';
+function project<T>(b:ChatConfig,work:(s:ChatStore,b:ChatConfig)=>T):T{
+ const s=openChat(stateRoot());
+ try{return work(s,b)}catch(e){
+  if(e instanceof FleetError)throw e;
+  const code=(e as Error).message;
+  if(['not_found','file_not_found'].includes(code))throw new FleetError('resource_not_found','Message or file unavailable');
+  if(['delivery_pending','file_unavailable','idempotency_conflict'].includes(code))throw new FleetError('conflict',code);
+  if(['invalid_request','invalid_file','invalid_files','file_quota_exceeded','invalid_file_size','prompt_too_large'].includes(code))
+   throw new FleetError('invalid_request',code);
+  throw new FleetError('capability_unavailable','Personal conversation storage unavailable');
+ }finally{s.close()}
+}
+export function chatSummary(){
+ const b=chatConfig();
+ return b?project(b,s=>({...s.summary(b.scope),scopeToken:b.scope})):{unread:0,cursor:'0'};
+}
+export function chatPreview(){
+ const b=chatConfig();
+ return b&&project(b,s=>{
+  const last=s.page(b.scope,{limit:1}).items[0];
+  return {text:last?(last.statusId?'Assistant':last.text.slice(0,160)||'Attachment'):'',at:last?new Date(last.at).toISOString():''};
+ });
+}
+export function registerChatRoutes(app:FastifyInstance,services:WebServices,auth:WebAuth){
+ function current(request:FastifyRequest,write=false){
+  auth.authenticate(request,write);
+  const b=chatConfig();
+  if(!b)throw new FleetError('capability_unavailable','Personal conversation unavailable');
+  const body=request.body as {scopeToken?:string}|undefined;
+  const expected=write?body?.scopeToken:(request.query as {scopeToken?:string}).scopeToken;
+  if((write||expected!==undefined)&&expected!==b.scope)throw new FleetError('conflict','Conversation changed');
+  const cid=sessionIdentityCid(agentDir('Assistant'));
+  if(cid&&cid!==b.cid)throw new FleetError('forbidden','Assistant identity changed');
+  return b;
+ }
+ app.get(base+'/capabilities',async request=>{
+  auth.authenticate(request);
+  if(!chatConfig())return {mode:'legacy'};
+  const b=current(request);
+  let online=false;
+  try{
+   const control=await services.session('Assistant');
+   online=!!control.submitPromptV2&&(await control.describe()).features.includes('identity_bound_prompts');
+  }catch{/* Stopped sessions keep their durable queue. */}
+  return {mode:'personal',scopeToken:b.scope,canSend:true,canUpload:true,online};
+ });
+ app.get(base+'/summary',async req=>{current(req);return chatSummary()});
+ for(const endpoint of ['messages','changes'])app.get(base+'/'+endpoint,async request=>{
+  const q=request.query as Record<string,string>;
+  return project(current(request),(s,b)=>{
+   const page=endpoint==='messages'?s.page(b.scope,{after:q.after===undefined?undefined:Number(q.after),before:q.before===undefined?undefined:Number(q.before),around:q.around,
+    limit:q.limit===undefined?undefined:Number(q.limit),unread:q.unread==='true'}):s.changes(b.scope,q.after);
+   return {...page,scopeToken:b.scope,items:page.items.map(row=>{
+    if(!row.statusId)return row;
+    const card=findStatus(row.statusId);
+    return {...row,...(card?.personal?.scope===b.scope&&card.personal.id===row.id?{card:publicStatus(card)}:{unavailable:true})};
+   })};
+  });
+ });
+ app.post(base+'/messages',async req=>project(current(req,true),(s,b)=>{
+  const body=req.body as Parameters<typeof queueOwner>[2];
+  return queueOwner(s,b,{key:body.key,text:body.text??'',attachment_ids:body.attachment_ids});
+ }));
+ app.post(base+'/seen',async req=>project(current(req,true),(s,b)=>{
+  const body=req.body as {ids?:string[];throughCursor?:string};
+  if(body.ids!==undefined&&!Array.isArray(body.ids))throw Error('invalid_request');
+  s.seen(b.scope,body.ids??[],body.throughCursor===undefined?undefined:Number(body.throughCursor));
+  return s.summary(b.scope);
+ }));
+ app.post(base+'/uploads',{bodyLimit:MAX_ATTACHMENT_BODY},async req=>project(current(req,true),(s,b)=>{
+  const body=req.body as {name:string;mime:string;data:string};
+  if(typeof body.name!=='string'||typeof body.mime!=='string'||typeof body.data!=='string')throw Error('invalid_file');
+  const bytes=Buffer.from(body.data,'base64');
+  if(bytes.toString('base64')!==body.data)throw Error('invalid_file');
+  return stageBytes(s,b.scope,'owner',body.name,body.mime||'application/octet-stream',bytes);
+ }));
+ const route=base+'/messages/:id/files/:fileId';
+ type Params={id:string;fileId:string};
+ app.get<{Params:Params}>(route,async(req,reply)=>{
+  const f=project(current(req),(s,b)=>loadFile(s,b.scope,req.params.id,req.params.fileId));
+  reply.header('Content-Disposition',"attachment; filename*=UTF-8''"+encodeURIComponent(f.name).replace(/'/g,'%27'));
+  return reply.type('application/octet-stream').send(f.bytes);
+ });
+ app.delete<{Params:Params}>(route,async req=>project(current(req,true),(s,b)=>{
+  removeFile(s,b.scope,req.params.id,req.params.fileId);return {removed:true};
+ }));
+}

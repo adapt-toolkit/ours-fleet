@@ -35,6 +35,7 @@ export interface ManagedAgentService {
   descriptor: string;
   readFileReference?: FileReferenceHandler;
   privatePaths: string[];
+  setPersonalPrompt?(current:()=>string|undefined):void;
   setFileDelivery?(sender: AgentSession['sendFileToChat']): void;
   /** Bind (or unbind) this agent's self-reminders behind its own MCP tools. */
   setReminders?(backend: ReminderToolBackend | undefined): void;
@@ -199,6 +200,7 @@ export async function prepareManagedAgent(
     instance,
   );
   let closeClient: (() => Promise<void>) | undefined;
+  let currentPrompt:(()=>string|undefined)|undefined;
   let fileSender: AgentSession['sendFileToChat'];
   let reminders: ReminderToolBackend | undefined;
   let partialEndpoint: { close(): Promise<void> } | undefined;
@@ -339,7 +341,7 @@ export async function prepareManagedAgent(
     const privateState = [privateRuntimeRoot(), join(stateRoot(), 'private-file-delivery'), join(stateRoot(), 'assistant-chat'), profile.configPath, profile.credentialPath];
     const personalRuntime = () => ({
       role: role.name, dir: stateDir, cid: runtime.snapshot.cid ?? '', generation, capability,
-      task: !!taskToolBinding(role, stateDir, runtime.snapshot.cid),
+      task: !!taskToolBinding(role, stateDir, runtime.snapshot.cid), promptId:()=>currentPrompt?.(),
     });
     const personal = () => verifiedChatBinding(personalRuntime());
     const ordinary = currentChatFileHandler({ role, cwd, store: new ArtifactStore(stateDir), sender: () => fileSender, privateState });
@@ -392,6 +394,7 @@ export async function prepareManagedAgent(
       descriptor,
       readFileReference: endpoint.readFileReference,
       privatePaths: [root, ...privateState],
+      setPersonalPrompt: current=>{currentPrompt=current},
       setFileDelivery: sender => { fileSender = sender; },
       setReminders: backend => { reminders = backend; },
       close: async (terminal) => {

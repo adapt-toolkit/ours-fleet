@@ -1,0 +1,104 @@
+import { watch } from 'node:fs';
+import { dirname } from 'node:path';
+import { stateRoot } from '../paths.js';
+import { RoleSessionControlAdapter, type RoleSessionControl } from '../application/session-control.js';
+import { chatConfig, type ChatConfig } from './binding.js';
+import { staged, linkFiles, filePath, sweepFiles } from './files.js';
+import { openChat, type ChatStore } from './store.js';
+import type { AgentSession } from '../session/types.js';
+import { recoverPersonalCards } from '../statuses/status-store.js';
+import { sessionIdentityCid } from '../statuses/status-ledger.js';
+
+interface OwnerInput {key:string;text:string;attachment_ids?:string[]}
+export function queueOwner(s:ChatStore,b:ChatConfig,input:OwnerInput){
+ const files=staged(s,b.scope,'owner',input.attachment_ids??[]);
+ if(typeof input.text!=='string'||typeof input.key!=='string')throw Error('invalid_request');
+ const text=input.text+files.map(f=>'\nOwner attachment '+JSON.stringify(f.name)+' at '+filePath(s,f.id)).join('');
+ // The receiver checks the full prompt, including references. Never accept undeliverable input.
+ if(Buffer.byteLength(text)>32768)throw Error('prompt_too_large');
+ return s.commit(b.scope,{side:'owner',key:input.key,text:input.text,files},id=>linkFiles(s,b.scope,files,id),text);
+}
+interface Progress {promptId:string;delivery:string;turnId?:string}
+interface DeliveryPort {
+ generation():string|undefined;
+ lookup(key:string):Progress|undefined;
+ submit(input:Parameters<NonNullable<RoleSessionControl['submitPromptV2']>>[0]):Promise<{promptId:string}>;
+}
+function apply(s:ChatStore,scope:string,id:string,p:Progress){
+ const delivery=p.delivery==='completed'?
+   (s.db.prepare("SELECT 1 FROM entries WHERE scope=? AND side='assistant' AND promptId=?").get(scope,p.promptId)?'completed':'silent'):p.delivery;
+ s.transaction(()=>{
+  s.db.prepare("DELETE FROM jobs WHERE scope=? AND id=? AND kind='owner'").run(scope,id);
+  const updated=s.db.prepare('UPDATE entries SET delivery=?,promptId=? WHERE scope=? AND id=? AND delivery<>?')
+   .run(delivery,p.promptId||null,scope,id,delivery);
+  if(updated.changes)s.changed(scope,id);
+ });
+}
+
+/** Only the bound runner drains its queue. Admission is durable even if the socket reply is lost. */
+export async function drainOwner(s:ChatStore,b:ChatConfig,port:DeliveryPort){
+ const {scope}=b;
+ if(chatConfig()?.scope!==scope)return;
+ for(const row of s.db.prepare("SELECT id FROM entries WHERE scope=? AND delivery IN ('working','accepted')").all(scope)){
+  const id=String(row.id),progress=port.lookup('assistant:'+id);
+  if(progress)apply(s,scope,id,progress);
+  else apply(s,scope,id,{promptId:'',delivery:'unknown'});
+ }
+ for(let count=0;count<32;count++){
+  const generation=port.generation();
+  if(!generation||chatConfig()?.scope!==scope)return;
+  const row=s.db.prepare("SELECT * FROM jobs WHERE scope=? AND kind='owner' ORDER BY rowid LIMIT 1").get(scope);
+  if(!row)return;
+  const id=String(row.id),key='assistant:'+id,payload=JSON.parse(String(row.payload));
+  const previous=port.lookup(key);
+  if(previous){apply(s,scope,id,previous);continue}
+  if(payload.generation && payload.generation!==generation){
+   apply(s,scope,id,{promptId:'',delivery:'unknown'});continue;
+  }
+  if(Number(row.due)>Date.now())return;
+  const attempts=Number(row.attempts);
+  const lease=s.db.prepare('UPDATE jobs SET attempts=attempts+1,due=?,payload=? WHERE id=? AND scope=? AND attempts=?')
+   .run(Date.now()+60000,JSON.stringify({...payload,generation}),id,scope,attempts);
+  if(!lease.changes)return;
+  try{
+   const receipt=await port.submit({commandId:key,text:payload.text,expectedIdentityCid:b.cid,expectedSessionGeneration:generation,
+    actorBrowserSession:'personal-chat',source:'owner_admin_console'});
+   apply(s,scope,id,port.lookup(key)??{promptId:receipt.promptId,delivery:'accepted'});
+  }catch(error){
+   const progress=port.lookup(key);
+   if(progress){apply(s,scope,id,progress);continue}
+   if(['invalid_request','forbidden','conflict'].includes(String((error as {code?:string})?.code))){
+    apply(s,scope,id,{promptId:'',delivery:'failed'});continue;
+   }
+   s.db.prepare('UPDATE jobs SET due=? WHERE id=? AND attempts=?').run(Date.now()+Math.min(60000,1000*2**Math.min(6,attempts)),id,attempts+1);
+   return;
+  }
+ }
+}
+export function startOwnerDelivery(dir:string,session:AgentSession,log:(s:string)=>void){
+ const b=chatConfig();
+ if(!b||sessionIdentityCid(dir)!==b.cid||!session.personalProgress)return;
+ const s=openChat(stateRoot()),control=new RoleSessionControlAdapter(dir);
+ const port:DeliveryPort={
+  generation:()=>session.isAlive()&&sessionIdentityCid(dir)===b.cid?session.conversationSnapshot?.().sessionGeneration:undefined,
+  lookup:key=>session.personalProgress!(key),
+  submit:input=>control.submitPromptV2(input)
+ };
+ let stopped=false,running=false,scheduled:ReturnType<typeof setTimeout>|undefined;
+ const drain=async()=>{
+  if(stopped||running)return;
+  running=true;
+  try{await drainOwner(s,b,port)}catch{log('Personal message delivery delayed')}
+  finally{running=false;if(stopped)s.close()}
+ };
+ const schedule=()=>{if(!scheduled&&!stopped)scheduled=setTimeout(()=>{scheduled=undefined;void drain()},50)};
+ const listener=session.subscribeConversation?.(event=>{
+  if(event.kind==='prompt.started'||event.kind==='turn.completed')schedule();
+ });
+ let watcher:ReturnType<typeof watch>|undefined;
+ try{watcher=watch(dirname(s.path),schedule);watcher.on('error',()=>watcher?.close())}catch{/* timer fallback */}
+ const timer=setInterval(schedule,3000);timer.unref();
+ const repair=()=>{try{recoverPersonalCards(b.cid);sweepFiles(s)}catch{log('Personal card index recovery delayed')}};
+ repair();const maintenance=setInterval(repair,60000);maintenance.unref();schedule();
+ return ()=>{stopped=true;listener?.();watcher?.close();clearInterval(timer);clearInterval(maintenance);clearTimeout(scheduled);if(!running)s.close()};
+}

@@ -174,7 +174,7 @@ export class ResourceOutput {
 
 export interface ResourceDescriptor {
   viewId: string;
-  resource: 'runtime-activity' | 'directory' | 'roles' | 'tasks' | 'task-lists' | 'configuration' | 'previews' | 'task-layout' | 'creation-action' | 'action' | 'member-addition' | 'login' | 'onboarding-health' | 'subscriptions' | 'statuses';
+  resource: 'runtime-activity' | 'directory' | 'roles' | 'tasks' | 'task-lists' | 'configuration' | 'previews' | 'task-layout' | 'creation-action' | 'action' | 'member-addition' | 'login' | 'onboarding-health' | 'subscriptions' | 'statuses' | 'assistant-chat';
   entityId?: string;
   receiptId?: string;
   provider?: 'claude' | 'codex';
@@ -193,7 +193,7 @@ export interface ResourceDescriptor {
 export function canonicalResourceDescriptor(input: unknown): ResourceDescriptor {
   if (!input || typeof input !== 'object' || Array.isArray(input)) throw Error('invalid resource descriptor');
   const value = input as ResourceDescriptor;
-  if (!/^[A-Za-z0-9_-]{1,128}$/.test(value.viewId) || !['runtime-activity','directory','roles','tasks','task-lists','configuration','previews','task-layout','creation-action','action','member-addition','login','onboarding-health','subscriptions','statuses'].includes(value.resource)
+  if (!/^[A-Za-z0-9_-]{1,128}$/.test(value.viewId) || !['runtime-activity','directory','roles','tasks','task-lists','configuration','previews','task-layout','creation-action','action','member-addition','login','onboarding-health','subscriptions','statuses','assistant-chat'].includes(value.resource)
     || Object.keys(value).some(key => !['viewId','resource','includeTemporary','includeDefinitions','ids','state','list','groupByList','includeDeleting','entityId','receiptId','provider','activityOnly','scope'].includes(key))) throw Error('invalid resource descriptor');
   if (value.scope !== undefined && value.resource !== 'statuses') throw Error('invalid resource descriptor');
   if (value.resource === 'statuses' && ((value.scope ?? 'global') === 'global' ? value.entityId !== undefined : !['agent','mission'].includes(value.scope!) || !value.entityId)) throw Error('invalid statuses scope');

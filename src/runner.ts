@@ -1,4 +1,5 @@
 import { readProvenance } from './creation.js';
+import { startOwnerDelivery } from './assistant-chat/delivery.js';
 import { sessionIdentityCid, startStatusLedger } from './statuses/status-ledger.js';
 import { firstManagedSessionMayStart, managedRecoveryPath, readManagedRecovery, writeManagedRecovery, type ManagedRecovery } from './managed-recovery.js';
 import { StartupTelemetry } from './startup-telemetry.js';
@@ -878,6 +879,7 @@ export async function runOnce(
       cwd: runCwd, stateDir: dir, mode, requireResume, deferRecoveredPrompts: true, permissions: perms,
       permissionMode: effectivePermissionMode(role), log: deps.log,
     }));
+    managedService.setPersonalPrompt?.(agentSession.personalPromptId?.bind(agentSession)??(()=>undefined));
     managedService.setFileDelivery?.(agentSession.sendFileToChat?.bind(agentSession));
     startupTelemetry.mark('harness_ready');
     saveRecovery({ session: 'established' });
@@ -1153,6 +1155,10 @@ export async function runOnce(
         deps.log(`[${name}] configured task turn ${result.outcome}`);
       }, () => deps.log(`[${name}] configured task turn failed`));
     } else if (started.succeeded && initialPending && !configuredWork) saveRecovery({ initial: 'completed' });
+    if(sessionStartupComplete&&dir===agentDir('Assistant')){
+      const stop=startOwnerDelivery(dir,agentSession,deps.log);
+      if(stop){const previous=unsubscribeRecovery;unsubscribeRecovery=()=>{stop();previous?.()}}
+    }
     reloadLoopConfig = async (): Promise<{ changed: boolean; loops: number }> => {
       const nextRole = findRole(loadConfig(configPath), name);
       const definitions = nextRole.loops ?? [];

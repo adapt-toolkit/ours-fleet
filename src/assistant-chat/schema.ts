@@ -23,6 +23,8 @@ export function openDatabase(dir:string) {
      id TEXT PRIMARY KEY,scope TEXT NOT NULL,seq INTEGER NOT NULL UNIQUE,side TEXT NOT NULL,
      text TEXT NOT NULL,files TEXT NOT NULL,at INTEGER NOT NULL,seen INTEGER NOT NULL,
      statusId TEXT UNIQUE,version TEXT,delivery TEXT,promptId TEXT, UNIQUE(scope,seq));
+    CREATE INDEX IF NOT EXISTS active_delivery ON entries(scope,delivery);
+    CREATE INDEX IF NOT EXISTS prompt ON entries(scope,promptId);
     CREATE INDEX IF NOT EXISTS unread ON entries(scope,seen,seq);
     CREATE TABLE IF NOT EXISTS requests(scope TEXT,side TEXT,key TEXT,digest TEXT,result TEXT,PRIMARY KEY(scope,side,key));
     CREATE TABLE IF NOT EXISTS jobs(id TEXT PRIMARY KEY REFERENCES entries(id),scope TEXT,kind TEXT,payload TEXT,

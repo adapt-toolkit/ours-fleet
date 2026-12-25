@@ -14,6 +14,8 @@ import { stateRoot, defaultConfigPath } from '../paths.js';
 import { EMPTY_TASK_LAYOUT } from '../rooms-tasks/empty-layout.js';
 import type { FleetResourceScope } from '../application/resource-observer.js';
 import { conversationActivity, conversationPreview } from '../application/conversation-history.js';
+import { chatConfig } from '../assistant-chat/binding.js';
+import { chatSummary, chatPreview, registerChatRoutes } from './assistant-chat-routes.js';
 import { registerConversationStream } from './conversation-stream.js';
 import type { ConversationRoleObservation, ConversationRoleState } from '../application/conversation-role-observer.js';
 import { conversationHasAttachment } from '../application/conversation-history.js';
@@ -218,6 +220,11 @@ export async function buildWebServer(
     reply.code(statusFor(fleetError.code)).send({ error: fleetError.toJSON() });
   });
 
+  app.addHook('preHandler',async request=>{
+    if ((request.params as {id?:string})?.id!=='Assistant'||!/^\/api\/v1\/roles\/:id\/(?:conversation(?:-stream)?|input|output|logs|attachments|live-presence)(?:\/|$)/.test(request.routeOptions.url??''))return;
+    if(chatConfig())throw new FleetError('forbidden','Use the personal Assistant conversation');
+  });
+  registerChatRoutes(app,services,auth);
   registerConversationStream(app, services, auth);
   if (services.nativeClaude) registerNativeClaudeRoutes(app, auth, services.nativeClaude);
   if (services.nativeCodex) registerNativeCodexRoutes(app, auth, services.nativeCodex);
@@ -663,6 +670,7 @@ export async function buildWebServer(
       case 'tasks': return projectTasks({state:descriptor.state,list:descriptor.list,groupByList:String(descriptor.groupByList??false),includeDeleting:String(descriptor.includeDeleting??false)});
       case 'task-lists': return {lists:requireTaskRooms().listTaskLists()};
       // The first feed page of one scope; every committed status, Progress or review change re-projects it.
+      case 'assistant-chat':return chatSummary();
       case 'statuses': try {
         const scope=descriptor.scope??'global';
         return listFeed(feedScope({scope,...(scope==='agent'?{agent:descriptor.entityId}:scope==='mission'?{task:descriptor.entityId}:{})}));
@@ -683,6 +691,11 @@ export async function buildWebServer(
           signal.throwIfAborted(); const role=selected.get(id),dir=role && services.repository.stateDir(role);
           if(!role)continue;
           try {
+            if(id==='Assistant'&&chatConfig()){
+              const preview=chatPreview();
+              previews[id]=descriptor.activityOnly?{at:preview?.at??''}:preview;
+              continue;
+            }
             previews[id]=descriptor.activityOnly ? (dir ? await conversationActivity(dir,signal) : {at:''})
               : dir ? await conversationPreview(dir,signal) : {text:'No recent agent output',at:''};
           } catch {
@@ -737,6 +750,7 @@ export async function buildWebServer(
     return reply.send(baseline.payload);
   });
   for(const resource of ['task-layout','creation-action','action','member-addition','login','onboarding-health'] as const) app.get('/api/v1/'+resource,async()=>{throw new ResourceBindingError(409,'resource binding required');});
+  app.get('/api/v1/assistant-chat',async request=>{auth.authenticate(request);return chatSummary()});
   app.get('/api/v1/runtime-activity',async request=>{auth.authenticate(request);return project({viewId:'read',resource:'runtime-activity'},new AbortController().signal);});
   app.get('/api/v1/directory',async request=>{auth.authenticate(request);return project({viewId:'read',resource:'directory'},new AbortController().signal);});
   app.get('/api/v1/previews',async request=>{auth.authenticate(request);const query=request.query as any,ids=String(query.ids??'').split(',').filter(Boolean);return project(canonicalResourceDescriptor({viewId:'read',resource:'previews',ids,...(query.activityOnly==='true'?{activityOnly:true}:{})}),new AbortController().signal);});

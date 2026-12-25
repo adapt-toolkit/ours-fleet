@@ -581,6 +581,8 @@ export class CodexAppServerSession implements AgentSession {
     return this.observation.observe(listener);
   }
 
+  personalProgress(key:string){return this.conversation.personalProgress(key)}
+  personalPromptId(){return this.activeTurn?.promptIds.length===1 ? this.activeTurn.promptIds[0] : undefined}
   private captureObservation(): Omit<ConversationObservationState, 'stateRevision'> {
     const snapshot = this.snapshot();
     return {
