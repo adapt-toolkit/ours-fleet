@@ -334,3 +334,56 @@ it('quarantines damaged proofs only on an explicit versioned Owner recovery',asy
  expect(resolve().binding!.scope).not.toEqual(original.scope);
  expect(readdirSync(dir).some(f=>f.includes('quarantine'))).toBe(true);
 });
+
+it.each(['pin','profile','yaml','mode','proof'])('keeps explicit versioned Owner recovery accessible without %s',async broken=>{
+ const {agentChatSettings,changeChatSettings}=await import('../src/assistant-chat/agent-scope.js');
+ const {privateTranscriptBlocked}=await import('../src/assistant-chat/binding.js');
+ const {agentProofPath}=await import('../src/assistant-chat/agent-policy.js');
+ add();
+ const first=await ready();
+ activateAgentChat(first.runtime,first.member);
+ const proof=agentProofPath(first.member);
+ const paths={pin:join(first.vault,'identity-pin.json'),profile:join(home,'profile'),yaml:join(home,'fleet','agents',name+'.yaml'),mode:proof+'.mode',proof};
+ const file=paths[broken as keyof typeof paths];
+ writeFileSync(file,'{broken');
+ const original=agentChatSettings(name);
+ expect(privateTranscriptBlocked(name)).toBe(true);
+ expect(()=>changeChatSettings(name,{...original,action:'legacy'})).toThrow();
+ if(broken==='mode'){
+  writeFileSync(file,'{modified');
+  expect(()=>changeChatSettings(name,{...original,action:'legacy',confirmPrivateTranscript:true})).toThrow();
+ }
+ const request={...agentChatSettings(name),action:'legacy',confirmPrivateTranscript:true};
+ const after=changeChatSettings(name,request);
+ expect(after.mode).toBe('legacy');
+ expect(privateTranscriptBlocked(name)).toBe(false);
+ expect(()=>changeChatSettings(name,request)).toThrow();
+ expect(()=>changeChatSettings(name,{...after,action:'enable',acknowledgeRestart:true})).not.toThrow();
+ expect(privateTranscriptBlocked(name)).toBe(true);
+});
+it('does not silently expose the log of a previously opted-in role after re-registration',async()=>{
+ const {agentChatSettings,changeChatSettings}=await import('../src/assistant-chat/agent-scope.js');
+ const {privateTranscriptBlocked}=await import('../src/assistant-chat/binding.js');
+ captureChatPopulation();
+ const id='Existing',first=await register(id);
+ changeChatSettings(id,{...agentChatSettings(id),action:'enable'});
+ await unregisterMember(first.key);
+ const next=await register(id);
+ expect(next.incarnation).not.toBe(first.incarnation);
+ expect(privateTranscriptBlocked(id)).toBe(true);
+});
+
+it('loads each configuration once per directory projection and rechecks on the next projection',async()=>{
+ const config=await import('../src/config.js');
+ const {withChatModes}=await import('../src/web/agent-chat-privacy.js');
+ captureChatPopulation();configure('Analyst','Writer');
+ await register('Analyst');await register('Writer');
+ const spy=vi.spyOn(config,'loadConfig');
+ try{
+  const rows=['Analyst','Writer'].map(id=>({role:{id}}));
+  expect(withChatModes(rows)).toMatchObject([{agentChat:{mode:'pending'}},{agentChat:{mode:'pending'}}]);
+  expect(spy).toHaveBeenCalledOnce();
+  withChatModes(rows);
+  expect(spy).toHaveBeenCalledTimes(2);
+ }finally{spy.mockRestore()}
+});

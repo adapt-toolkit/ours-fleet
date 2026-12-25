@@ -18,10 +18,11 @@ import type { WebAuth } from './auth.js';
 // The same directory update that removes legacy access must also retire any
 // mounted transcript in an already-open App. Do not send CIDs or raw worker IDs.
 export function withChatModes<T extends { role: { id: string } }>(rows: T[]) {
+  const cache: Parameters<typeof resolveAgentChat>[2] = new Map();
   return rows.map((row) => {
     const id = row.role?.id;
     if (!id || id === 'Assistant' || !privateTranscriptBlocked(id)) return row;
-    const chat = publicAgentChat(resolveAgentChat(id));
+    const chat = publicAgentChat(resolveAgentChat(id, false, cache));
     return { ...row, agentChat: chat.mode === 'legacy' ? { mode: 'unavailable' } : chat };
   });
 }
@@ -32,7 +33,7 @@ export function livePersonalScope(roleId: string) {
 }
 
 const legacy =
-  /^\/api\/v1\/roles\/:id\/(?:conversation(?:-stream)?|input|output|logs|attachments|artifacts|live-presence|native-commands)(?:\/|$)/;
+  /^\/api\/v1\/roles\/:id\/(?:conversation(?:-stream)?|input|output|logs|files|attachments|artifacts|live-presence|native-commands)(?:\/|$)/;
 function hidden(request: FastifyRequest) {
   const route = request.routeOptions.url;
   if (!route || !legacy.test(route)) return false;

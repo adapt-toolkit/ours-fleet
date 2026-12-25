@@ -3,7 +3,7 @@ import { randomUUID, createHash } from 'node:crypto';
 import { existsSync, readFileSync, renameSync } from 'node:fs';
 import { join } from 'node:path';
 import { replaceFileAtomically, withSynchronousFileLock } from '../atomic-file.js';
-import { agentDir, resolveConfigPath, stateRoot } from '../paths.js';
+import { agentDir, defaultConfigPath, resolveConfigPath, stateRoot } from '../paths.js';
 import {
   managedMemberEnvironment,
   memberKey,
@@ -16,6 +16,7 @@ import { binderKey, type RuntimeState } from '../agent-ours/state.js';
 import { canonicalAddress, OURS_ADDRESS } from '../ours-address.js';
 import { activateChat, chatConfig, type ManagedRuntime } from './binding.js';
 import { agentPolicy, agentProofPath as pathFor, modeToken } from './agent-policy.js';
+import { retireChatExemption } from './population.js';
 import { verifiedFleetCaller } from '../fleet-caller.js';
 import { publishFleetResourceCommit } from '../application/resource-observer.js';
 import { FleetError } from '../application/errors.js';
@@ -67,7 +68,7 @@ function previous(member: FleetMember): Proof | undefined {
     deny();
   return value;
 }
-function permanent(roleId: string) {
+function catalogMember(roleId: string) {
   if (!ROLE_NAME_RE.test(roleId)) return deny();
   const member = readMember(memberKey(roleId, 'permanent'));
   if (
@@ -80,7 +81,24 @@ function permanent(roleId: string) {
     member.dir !== agentDir(roleId)
   )
     return deny();
-  const config = loadConfig(resolveConfigPath(member.dir, member.configPath));
+  return member;
+}
+
+type ConfigCache = Map<string, ReturnType<typeof loadConfig> | null>;
+function permanent(roleId: string, cache?: ConfigCache) {
+  const member = catalogMember(roleId);
+  const path = resolveConfigPath(member.dir, member.configPath) ?? defaultConfigPath();
+  let config = cache?.get(path);
+  if (config === undefined) {
+    try {
+      config = loadConfig(path);
+    } catch (error) {
+      cache?.set(path, null);
+      throw error;
+    }
+    cache?.set(path, config);
+  }
+  if (!config) return deny();
   const role = config.roles.find((r) => r.name === roleId);
   if (
     !Object.hasOwn(config.agentDefinitions ?? {}, roleId) ||
@@ -204,9 +222,13 @@ export function activateAgentChat(runtime: ManagedRuntime, launch: FleetMember) 
   });
 }
 
-export function resolveAgentChat(roleId: string): AgentChatState {
+export function resolveAgentChat(
+  roleId: string,
+  requireLive = false,
+  cache?: ConfigCache,
+): AgentChatState {
   try {
-    const current = permanent(roleId),
+    const current = permanent(roleId, cache),
       { member } = current;
     const policy = agentPolicy(member);
     if (member.chatEnrollmentUnknown && policy.revision === 'initial') return { mode: 'pending' };
@@ -230,6 +252,8 @@ export function resolveAgentChat(roleId: string): AgentChatState {
     if (mode === 'legacy') return { mode };
     if (!proof) return { mode: 'pending' };
     const { instance, cid, generation, credential } = evidence(current);
+    if (requireLive && (!credential || member.desired !== 'running'))
+      return { mode: 'unavailable' };
     if (
       instance !== proof.instance ||
       cid !== proof.cid ||
@@ -255,28 +279,22 @@ export function publicAgentChat(state: AgentChatState) {
   };
 }
 
+// Only the catalog authorizes a mode decision. Broken runtime evidence keeps
+// chat content closed but must not prevent the Owner from diagnosing a failure.
 function modeTarget(roleId: string) {
   try {
     if (roleId === 'Assistant') return deny();
-    const current = permanent(roleId);
-    const { member } = current;
-    let proof: Proof | undefined;
+    const member = catalogMember(roleId);
+    let damaged = false;
     try {
-      proof = previous(member);
+      previous(member);
     } catch {
-      const raw = readFileSync(pathFor(member), 'utf8');
-      return {
-        member,
-        instance: modeToken(member, JSON.stringify([current.role.identity, digest(raw)])),
-        damaged: true,
-      };
+      damaged = true;
     }
-    if (proof) {
-      const verified = evidence(current);
-      if (verified.instance !== proof.instance || verified.cid !== proof.cid) return deny();
-    }
-    const identity = proof ? [proof.instance, proof.cid] : [current.role.identity];
-    return { member, instance: modeToken(member, JSON.stringify(identity)) };
+    const path = pathFor(member);
+    const proof = existsSync(path) ? digest(readFileSync(path, 'utf8')) : null;
+    const instance = modeToken(member, JSON.stringify([member.dir, member.generation, proof]));
+    return { member, instance, damaged };
   } catch {
     throw new FleetError(
       'capability_unavailable',
@@ -285,18 +303,35 @@ function modeTarget(roleId: string) {
   }
 }
 
+function selectablePolicy(member: FleetMember) {
+  try {
+    return { policy: agentPolicy(member), broken: false };
+  } catch {
+    const raw = readFileSync(pathFor(member) + '.mode', 'utf8');
+    return {
+      policy: { mode: 'personal', revision: modeToken(member, 'damaged:' + raw) } as ReturnType<
+        typeof agentPolicy
+      >,
+      broken: true,
+    };
+  }
+}
 export function agentChatSettings(roleId: string) {
   const { member, instance, damaged } = modeTarget(roleId);
-  const policy = agentPolicy(member);
-  const unknown = !!member.chatEnrollmentUnknown && policy.revision === 'initial';
+  const { policy, broken } = selectablePolicy(member);
+  const unknown = broken || (!!member.chatEnrollmentUnknown && policy.revision === 'initial');
   const state = resolveAgentChat(roleId);
   return {
-    ...publicAgentChat(state),
+    ...(!unknown && policy.mode === 'legacy'
+      ? { mode: 'legacy' as const }
+      : publicAgentChat(state)),
     instance,
     revision: policy.revision,
     ...(damaged ? { recoveryAvailable: true } : {}),
     selected: unknown ? 'unconfirmed' : policy.mode,
-    restartRequired: !!member.generation && (policy.mode === 'legacy' || state.mode === 'pending'),
+    restartRequired:
+      !!member.generation &&
+      (unknown || damaged || policy.mode === 'legacy' || state.mode === 'pending'),
   };
 }
 export function changeChatSettings(roleId: string, input: unknown) {
@@ -317,7 +352,7 @@ function changeAgentPolicy(
   return withSynchronousFileLock(pathFor(initial.member) + '.lock', () => {
     const { member, instance, damaged } = inspect();
     const request = expected as Record<string, unknown> | null;
-    const old = agentPolicy(member);
+    const { policy: old, broken } = selectablePolicy(member);
     if (
       roleId === 'Assistant' ||
       member.name !== roleId ||
@@ -327,7 +362,8 @@ function changeAgentPolicy(
       request.revision !== old.revision
     )
       throw conflict();
-    if (damaged && request.action !== 'recover') throw conflict();
+    if ((damaged || broken) && !['recover', 'enable', 'legacy'].includes(String(request.action)))
+      throw conflict();
     const next: ReturnType<typeof agentPolicy> = { ...old, revision: randomUUID() };
     switch (request.action) {
       case 'recover':
@@ -342,7 +378,10 @@ function changeAgentPolicy(
         next.recoveryScope = 'ap_' + randomUUID();
         break;
       case 'enable':
-        if (old.mode !== 'legacy' || (member.generation && request.acknowledgeRestart !== true))
+        if (
+          (!broken && old.mode !== 'legacy') ||
+          (member.generation && request.acknowledgeRestart !== true)
+        )
           throw conflict();
         next.mode = 'personal';
         next.afterWorker = member.generation;
@@ -368,6 +407,18 @@ function changeAgentPolicy(
       default:
         throw new FleetError('invalid_request', 'Unknown chat action');
     }
+    if (request.action === 'enable' || request.action === 'recover')
+      retireChatExemption(roleId, resolveConfigPath(member.dir, member.configPath));
+    if (broken) {
+      const file = pathFor(member) + '.mode';
+      replaceFileAtomically(
+        file + '.quarantine-' + next.revision,
+        readFileSync(file, 'utf8'),
+        0o600,
+        {},
+        { durable: true },
+      );
+    }
     replaceFileAtomically(
       pathFor(member) + '.mode',
       JSON.stringify({ ...next, incarnation: member.incarnation }),
@@ -376,7 +427,7 @@ function changeAgentPolicy(
       { durable: true },
     );
     publishFleetResourceCommit(pathFor(member) + '.mode');
-    if (damaged) {
+    if (damaged && request.action === 'recover') {
       const file = pathFor(member);
       renameSync(file, file + '.quarantine-' + next.revision);
     }
