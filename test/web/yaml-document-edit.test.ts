@@ -440,3 +440,14 @@ describe('formatting detection', () => {
     expect(detectFormatting(`a:\n${' '.repeat(20)}b: 1\n`).indent).toBe(2);
   });
 });
+
+it.each(['effort: low, model: one', 'model: one, effort: low'])(
+  'removes a nested flow key while editing a sibling in %s', entries => {
+    const source = `# saved settings\nbrain: { inline: { ${entries} } }  # agent only\nkeep: true\n`;
+    const model = { brain: { inline: { model: 'two' } }, keep: true };
+    const result = renderModelOntoSource(source, model);
+    expect(parse(result)).toEqual(model);
+    expect(result).toContain('# saved settings');
+    expect(result).toContain('# agent only');
+  },
+);

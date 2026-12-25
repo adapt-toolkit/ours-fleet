@@ -101,3 +101,18 @@ it('rejects unsafe permissions, unavailable choices, stale scope and disconnecte
     expect((await post({revision:result.json().revision,...brain})).statusCode).toBeGreaterThanOrEqual(400);
   }
 });
+
+it('can reset a saved inline Assistant effort to the harness default and set it again',async()=>{
+  const {configuration,post,revision}=await fixture();
+  const first=await post({revision,...other});
+  expect(first.statusCode,first.body).toBe(200);
+  const reset=await post({revision:first.json().revision,...other,effort:null});
+  expect(reset.statusCode,reset.body).toBe(200);
+  expect(reset.json().saved.effort).toBeNull();
+  expect(configuration.read(true).model.agents.Assistant.brain).toEqual({
+    inline:{harness:other.harness,model:other.model,session:'acp'},
+  });
+  const again=await post({revision:reset.json().revision,...other});
+  expect(again.statusCode,again.body).toBe(200);
+  expect(again.json().saved.effort).toBe('high');
+});
