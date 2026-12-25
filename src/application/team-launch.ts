@@ -23,7 +23,7 @@ import {
 import { profileHome } from '../subscriptions/store.js';
 import { FleetConfigService } from '../web/fleet-config-service.js';
 import { TaskLayouts, taskScopedDefinition } from './task-layouts.js';
-import { verifyTeam, type TeamInput } from './team-plan.js';
+import { verifyReturningSeat, verifyTeam, type TeamInput } from './team-plan.js';
 import { createTeamReadiness, teamSelection } from './team-probes.js';
 import { requireManualLaunch } from './team-authority.js';
 import type { TeamPurpose } from './team-consent.js';
@@ -58,7 +58,14 @@ function checkCredentials(role: ResolvedRole, profileId: string) {
     return deny('credentials');
 }
 export function assistantLayout(task: TaskRecord, configPath?: string) {
-  if (task.assistant_telegram_route !== undefined) {
+  return validateLayout(task, configPath);
+}
+function validateLayout(
+  task: TaskRecord,
+  configPath?: string,
+  returning?: { key: string; templates: Record<string, AgentTemplateDefinition> },
+) {
+  if (!returning && task.assistant_telegram_route !== undefined) {
     const current = ownerTelegramChannel();
     if (!current?.revision || digest(current) !== task.assistant_telegram_route)
       return deny('telegram_route');
@@ -83,7 +90,9 @@ export function assistantLayout(task: TaskRecord, configPath?: string) {
     return deny('task');
   assertWorkspacePresent(task.workspace, 'task', task.task_id);
   const input = launchInputs(configPath);
-  const { source, templates, plan } = verifyTeam(task, task.assistant_team, input);
+  const { source, templates, plan } = returning
+    ? verifyReturningSeat(task, task.assistant_team, input, returning.key, returning.templates)
+    : verifyTeam(task, task.assistant_team, input);
   if (
     link.name !== 'assistant-' + plan.request.kind ||
     layoutDefinitionHash(source) !== link.definition_hash
@@ -93,6 +102,7 @@ export function assistantLayout(task: TaskRecord, configPath?: string) {
   const configuration = new FleetConfigService({ configPath });
   for (const [name, template] of Object.entries(templates)) {
     template.cwd = task.workspace.path;
+    if (returning && source.participants[returning.key].agent_template !== name) continue;
     const role = input.cfg.resolveAgentDefinition?.('TeamCheck_' + name, template);
     if (!role) return deny('permissions');
     const analysis = analyzeRolePermissions(role);
@@ -134,11 +144,15 @@ interface Probe {
     seat: { version: string; permitted: () => boolean; space: () => boolean },
   ): Promise<{ reason: string; checkedAt: number }>;
 }
-function inspect(id: string, state: RoomLayoutState, configPath?: string) {
+function inspect(id: string, state: RoomLayoutState, configPath?: string, returningKey?: string) {
   const task = getTask(id);
   if (!task.assistant_intent || task.state === 'backlog' || state.closed || state.closing)
     return deny('task');
-  const compiled = assistantLayout(task, configPath);
+  const returning =
+    returningKey && state.participants[returningKey]?.instance && state.agent_templates
+      ? { key: returningKey, templates: state.agent_templates }
+      : undefined;
+  const compiled = validateLayout(task, configPath, returning);
   const expected = taskScopedDefinition(compiled.source, task);
   if (
     !same(expected, state.definition) ||
@@ -300,7 +314,7 @@ export async function checkTeamSession(
     return deny('binding');
   const read = () => {
     const state = new RoomLayoutService(configPath).open(runId, true).snapshot();
-    const { task, templates, plan, source } = inspect(id, state, configPath);
+    const { task, templates, plan, source } = inspect(id, state, configPath, key);
     const seat = plan.seats.find((s) => s.key === key);
     if (!seat) return deny('seat');
     const template = templates[source.participants[key].agent_template!];

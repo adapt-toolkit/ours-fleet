@@ -29,7 +29,7 @@ export interface TeamInput {
 type Origin = Pick<TaskRecord, 'task_id' | 'idempotency_key'>;
 export interface TeamPlan {
   request: Request;
-  seats: Array<{ key: string; purpose: TeamPurpose; version: string }>;
+  seats: Array<{ key: string; purpose: TeamPurpose; version: string; grant: string }>;
   seal: string;
 }
 const fail = (reason = 'invalid'): never => {
@@ -194,24 +194,56 @@ export function compileTeam(task: Origin, raw: unknown, { cfg, limit, choice }: 
       name,
     );
   }
-  const seal = hash({
+  const pinned = seats.map(({ key, purpose }) => ({
+    key,
+    purpose,
+    version: versions.get(purpose)!.version,
+    grant: hash(versions.get(purpose)!),
+  }));
+  const plan: TeamPlan = {
+    request,
+    seats: pinned,
+    seal: sealTeam(task, request, pinned, templates, source, cfg),
+  };
+  return { plan, source, templates };
+}
+function sealTeam(
+  task: Origin,
+  request: Request,
+  seats: TeamPlan['seats'],
+  templates: Record<string, AgentTemplateDefinition>,
+  source: ReturnType<typeof teamLayout>['source'],
+  cfg: FleetConfig,
+) {
+  return hash({
     id: task.task_id,
     origin: task.idempotency_key,
     request,
+    seats,
     templates,
     source,
     defaults: cfg.defaults ?? {},
-    grants: [...versions],
   });
-  const plan: TeamPlan = {
-    request,
-    seats: seats.map(({ key, purpose }) => ({
-      key,
-      purpose,
-      version: versions.get(purpose)!.version,
-    })),
-    seal,
-  };
+}
+/** Reuse the exact saved definitions. Only the returning member needs a live grant.
+ * The account itself never leaves the private consent store. */
+export function verifyReturningSeat(
+  task: Origin,
+  plan: TeamPlan,
+  input: TeamInput,
+  key: string,
+  snapshot: Record<string, AgentTemplateDefinition>,
+) {
+  const seat = plan.seats.find((s) => s.key === key);
+  if (!seat) return fail('seat');
+  const { source } = teamLayout(plan.request, plan.seats.length);
+  const templates = structuredClone(snapshot);
+  for (const template of Object.values(templates)) delete template.cwd;
+  if (sealTeam(task, plan.request, plan.seats, templates, source, input.cfg) !== plan.seal)
+    return fail('changed');
+  const grant = input.choice(seat.purpose);
+  if (!grant.accountRef || hash(grant) !== seat.grant)
+    throw Error('team_launch_' + seat.purpose + ':changed');
   return { plan, source, templates };
 }
 export function verifyTeam(task: Origin, plan: TeamPlan, input: TeamInput) {

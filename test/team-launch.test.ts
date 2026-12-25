@@ -19,7 +19,7 @@ import {
   startTask,
   beginTaskDeletionIntent,
 } from '../src/rooms-tasks/task-state.js';
-import { RoomLayoutService } from '../src/rooms-tasks/layout-service.js';
+import { RoomLayoutService, layoutRunPath } from '../src/rooms-tasks/layout-service.js';
 import type { RoomLayoutState } from '../src/rooms-tasks/layout.js';
 let root: string, config: string, taskId: string, state: RoomLayoutState, consent: TeamConsent;
 const account = { email: 'test@example.invalid' };
@@ -182,6 +182,54 @@ it('checks actual role, provider pin and quota on each process start including r
   await expect(check({ ...role, env: { OPENAI_API_KEY: 'other' } })).rejects.toThrow();
   probe.mockResolvedValueOnce({ reason: 'quota', checkedAt: Date.now() });
   await expect(check()).rejects.toThrow('development:quota');
+  const revoke = (purpose: 'development' | 'critic') => {
+    const { revision, configurationRevision } = consent.read();
+    consent.change({ revision, configurationRevision, action: 'revoke', choices: [{ purpose }] });
+  };
+  revoke('critic');
+  await expect(check()).rejects.toThrow('critic:missing');
+  state.participants.developer.instance = {
+    agent: name,
+    temporary: true,
+    supervisor: state.controller,
+    cid: 'cid',
+    launch: 'launch',
+    session: 'session',
+  };
+  const save = () => writeFileSync(layoutRunPath(runId), JSON.stringify(state));
+  save();
+  await check();
+  const doc = parse(readFileSync(config, 'utf8'));
+  doc.tasks = { ...doc.tasks, team_limit: 1 };
+  writeFileSync(config, stringify(doc));
+  updateTaskContribution(taskId, (t) => {
+    t.assistant_telegram_route = 'b'.repeat(64);
+    return { value: undefined, changed: true };
+  });
+  await check();
+  await expect(guard()(state, 'spawn:critic')).rejects.toThrow();
+  revoke('development');
+  await expect(check()).rejects.toThrow('development:missing');
+  const approve = async (email: string) => {
+    const { revision, configurationRevision, brains } = consent.read();
+    const selected = brains.find((c) => c.brain === 'critic')!;
+    await consent.changeChecked(
+      {
+        revision,
+        configurationRevision,
+        action: 'confirm',
+        choices: [{ purpose: 'development', brain: selected.brain, version: selected.version }],
+      },
+      async () => ({ email }),
+    );
+  };
+  await approve('changed@example.invalid');
+  await expect(check()).rejects.toThrow();
+  await approve(account.email);
+  await check();
+  state.agent_templates!.Developer.permissions = { approval: 'ask' };
+  save();
+  await expect(check()).rejects.toThrow();
 });
 it('refuses a result if earlier probes aged past 15s before an initial launch', async () => {
   probe.mockResolvedValueOnce({ reason: 'ready', checkedAt: Date.now() - 16000 });
