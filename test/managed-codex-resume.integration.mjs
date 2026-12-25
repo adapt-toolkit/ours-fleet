@@ -335,6 +335,40 @@ try {
   });
   await scenario('load', { type: 'acp', load: true, provider: b, reject: true });
   await scenario('load original', { type: 'acp', load: true, provider: a });
+  // The direct Fleet transport is independent of CODEX_PATH and ACP.
+  const { CodexAppServerSession } = await import('../dist/session/codex-app-server.js');
+  for (const [provider, nested] of [[a], [b], [a, a], [a, b]]) {
+    rmSync(ch, { force: true, recursive: true });
+    cpSync(snapshot, ch, { recursive: true });
+    configure(provider, false);
+    const stateDir = mkdtempSync(join(home, 'native-'));
+    const idFile = join(stateDir, '.session-id');
+    writeFileSync(idFile, threadId + '\n');
+    records = [];
+    const start = () => CodexAppServerSession.start({
+      name: 'NativeFixture', argv: [codex, 'app-server'], cwd,
+      env: { ...env, FLEET_OURS_MANAGED: '1' }, stateDir, mode: 'resume', requireResume: true,
+      permissions: { approval: 'deny', filesystem: 'workspace' },
+      permissionMode: { fleetMode: 'deny', nativeMode: 'never' },
+      config: nested ? { model_provider: nested } : {},
+      approvalPolicy: 'never', sandbox: 'read-only', log: () => {},
+    });
+    if ((nested ?? provider) === b) {
+      await assert.rejects(start(), /Switch back to the original provider/);
+      assert.equal(records.length, 0);
+    } else {
+      const session = await start();
+      try {
+        assert.equal((await session.submitPrompt('Fixture test')).succeeded, true);
+        assert.deepEqual(records.map(r => [r.provider, r.model, r.effort]), [[a, ...saved]]);
+      } finally { await session.close(); }
+    }
+    assert.equal(readFileSync(idFile, 'utf8').trim(), threadId);
+    console.log('native', provider, nested, records.length);
+  }
+  rmSync(ch, { force: true, recursive: true });
+  cpSync(snapshot, ch, { recursive: true });
+  configure(a, false);
   const { AcpSession } = await import('../dist/session/acp.js');
   const stateDir = join(home, 'agent');
   mkdirSync(stateDir);

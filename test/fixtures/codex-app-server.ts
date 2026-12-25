@@ -58,6 +58,7 @@ export class FakeAppServer implements CodexAppServerConnection {
     params: Record<string, unknown> = {},
   ): Promise<T> {
     this.requests.push({ method, params });
+    if (method === "config/read") return { config: {} } as T;
     if (method === "initialize") return { userAgent: "fixture" } as T;
     if (method === "thread/start" || method === "thread/resume")
       return {

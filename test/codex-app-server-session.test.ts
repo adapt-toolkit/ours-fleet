@@ -899,3 +899,52 @@ it('restores saved model and applies the explicit effort only on the next turn',
     expect(server.requests.find(r => r.method === 'turn/start')!.params).toMatchObject({ model: null, effort: 'high' });
   } finally { await session.close(); rmSync(dir, {recursive:true,force:true}); }
 });
+
+describe('native resume provider selection', () => {
+  it.each([
+    ['different startup provider', 'B', undefined, 'A', /different provider/i],
+    ['different nested provider', 'A', 'B', 'A', /different provider/i],
+    ['unknown saved provider', 'A', undefined, undefined, /retry/i],
+    ['metadata read error', 'A', undefined, 'error', /thread not loaded/],
+    ['same provider', 'A', undefined, 'A', null],
+    ['redundant nested provider', 'A', 'A', 'A', null],
+    ['no provider supplied', undefined, undefined, undefined, null],
+  ] as const)('%s', async (_title, provider, nested, saved, error) => {
+    const dir = mkdtempSync(join(tmpdir(), 'native-provider-'));
+    const id = join(dir, '.session-id');
+    writeFileSync(id, 'original');
+    const seen: string[] = [];
+    let server!: FakeAppServer;
+    const transport: CodexAppServerTransportFactory = async options => {
+      server = new FakeAppServer(options);
+      const request = server.request.bind(server);
+      server.request = async <T>(method: string, params: Record<string, unknown> = {}) => {
+        seen.push(method);
+        if (method === 'config/read') return { config: { model_provider: provider } } as T;
+        if (method === 'thread/read') {
+          if (saved === 'error') throw Error('thread not loaded');
+          return { thread: { id: params.threadId, modelProvider: saved } } as T;
+        }
+        return request<T>(method, params);
+      };
+      return server;
+    };
+    try {
+      const session = start(dir, 'resume', 'allow', transport, {
+        requireResume: true, config: { ...(nested ? { model_provider: nested } : {}), mcp_servers: {} },
+      });
+      if (error) {
+        await expect(session).rejects.toThrow(error);
+        expect(seen).not.toContain('thread/resume');
+        expect(seen).not.toContain('turn/start');
+        expect(readFileSync(id,'utf8')).toBe('original');
+      } else {
+        const ready = await session;
+        try {
+          expect(server.requests.find(r => r.method === 'thread/resume')!.params.config).toEqual({mcp_servers:{}});
+          expect(ready.snapshot().sessionId).toBe('original');
+        } finally { await ready.close(); }
+      }
+    } finally { rmSync(dir, {recursive:true,force:true}); }
+  });
+});

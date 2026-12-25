@@ -1,3 +1,4 @@
+import { CODEX_RESUME_PROVIDER_ERROR, CODEX_RESUME_RETRY } from '../harness/codex-app-server-proxy.js';
 import { codexConfirmation, confirmationResponse } from './codex-confirmation.js';
 import { chatConfig } from '../assistant-chat/binding.js';
 import { agentDir as primaryAgentDir } from '../paths.js';
@@ -669,6 +670,26 @@ export class CodexAppServerSession implements AgentSession {
     // default. Restore the pair first, then apply role pins at turn/start.
     if (persisted) {
       const config = { ...this.options.config };
+      // Unlike ACP this transport does not pass through the Fleet proxy.
+      // Newer Codex can silently keep the old provider after config.toml changes.
+      let provider: unknown = config.model_provider;
+      if (provider == null) {
+        const response = await this.transport.request<JsonObject>('config/read', {
+          includeLayers: false, cwd: this.options.cwd,
+        });
+        if (!isObject(response.config)) throw new Error(CODEX_RESUME_RETRY);
+        provider = response.config.model_provider;
+      }
+      if (provider != null) {
+        if (!string(provider)?.trim()) throw new Error(CODEX_RESUME_RETRY);
+        const { thread } = await this.transport.request<JsonObject>('thread/read', {
+          threadId: persisted, includeTurns: false,
+        });
+        if (!isObject(thread) || thread.id !== persisted || !string(thread.modelProvider)?.trim())
+          throw new Error(CODEX_RESUME_RETRY);
+        if (thread.modelProvider !== provider) throw new Error(CODEX_RESUME_PROVIDER_ERROR);
+        delete config.model_provider;
+      }
       delete config.model_reasoning_effort;
       common.config = config;
       common.model = null;
