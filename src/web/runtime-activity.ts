@@ -46,10 +46,10 @@ function messageField(state: RoleActivityState, source: RoleActivity['source']) 
     ? { source } : {};
 }
 
-// Runtime diagnostics remain local to the observer. They can contain private paths and tool output.
-export function publicActivity(row: RoleActivity): RoleActivity {
+// Diagnostic details can include tool output. Only expose them to the permitted journal.
+export function publicActivity(row: RoleActivity, journal = false): RoleActivity {
   const {state, observedAt, boundary, discovery} = row;
-  return {state, observedAt, ...messageField(state,row.source),
+  return {state, observedAt, ...(journal && row.detail ? {detail:row.detail} : {}), ...messageField(state,row.source),
     ...(boundary ? {boundary} : {}), ...(discovery ? {discovery} : {})};
 }
 

@@ -60,3 +60,9 @@ it('does not label a monitor hint, another turn, approval, cancellation or disco
     publicActivity({ ...snapshot('running'), source: 'private' as any }).source,
   ).toBeUndefined();
 });
+
+it('retains journal diagnostics exclusively when transcript access remains authorized',()=>{
+ const row={state:'failed' as const,detail:'adapter stopped',observedAt:'now'};
+ expect(publicActivity(row,true).detail).toBe('adapter stopped');
+ expect(publicActivity(row,false).detail).toBeUndefined();
+});

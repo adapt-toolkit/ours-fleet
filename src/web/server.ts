@@ -10,7 +10,7 @@ import { registerNativeClaudeRoutes, type NativeClaudeRoutes } from './native-cl
 import { registerNativeCodexRoutes, type NativeCodexRoutes } from './native-codex-routes.js';
 import { registerAgentProfile } from './agent-profile.js';
 import { RuntimeActivity, publicActivity } from './runtime-activity.js';
-import { FleetResourceViews, ResourceBindingError, guardResourcePayload, canonicalResourceDescriptor, type ResourceDescriptor } from './resource-views.js';
+import { FleetResourceViews, ResourceBindingError, guardResourcePayload, currentResourcePayload, canonicalResourceDescriptor, type ResourceDescriptor } from './resource-views.js';
 import { publishFleetResourceCommit } from '../application/resource-observer.js';
 import { stateRoot, defaultConfigPath } from '../paths.js';
 import { EMPTY_TASK_LAYOUT } from '../rooms-tasks/empty-layout.js';
@@ -670,7 +670,15 @@ export async function buildWebServer(
         // Pure runtime state. The role set is aligned once at bootstrap and then by
         // structural directory/roles projections, never on an activity publication.
         if (!activityAligned) { runtimeActivity.sync(managedRoleIds((await services.repository.list(true)).map(role => ({ role })))); activityAligned = true; }
-        return { roles: Object.fromEntries(Object.entries(runtimeActivity.snapshot()).map(([id,row])=>[id,publicActivity(row)])) };
+        const checks: Array<()=>boolean> = [];
+        const roles = Object.fromEntries(Object.entries(runtimeActivity.snapshot()).map(([id,row])=>{
+          if (!row.detail) return [id, publicActivity(row)];
+          const allowed = transcriptAccess(id);
+          if (!allowed()) return [id, publicActivity(row)];
+          checks.push(allowed);
+          return [id, publicActivity(row,true)];
+        }));
+        return guardResourcePayload({roles},()=>checks.every(allowed=>allowed()));
       }
       case 'roles': {
         const roles = await services.query.list(descriptor.includeTemporary ?? false, true);
@@ -767,11 +775,12 @@ export async function buildWebServer(
     if(request.url.split('?')[0]!==expected)throw new ResourceBindingError(409,'resource route mismatch');
     for(const name of ['Connection','View','Epoch','Baseline'])reply.header('X-Resource-'+name,String(headers['x-resource-'+name.toLowerCase()]));
     reply.header('X-Resource-Producer',baseline.producerGeneration).header('X-Resource-Revision',baseline.revision).header('X-Resource-Source-Generation',baseline.source.producerGeneration).header('X-Resource-Source-Position',baseline.source.position);
+    if(!currentResourcePayload(baseline.payload))throw new ResourceBindingError(409,'resource access changed');
     return reply.send(baseline.payload);
   });
   for(const resource of ['task-layout','creation-action','action','member-addition','login','onboarding-health'] as const) app.get('/api/v1/'+resource,async()=>{throw new ResourceBindingError(409,'resource binding required');});
   app.get('/api/v1/assistant-chat',async request=>{auth.authenticate(request);return chatSummary()});
-  app.get('/api/v1/runtime-activity',async request=>{auth.authenticate(request);return project({viewId:'read',resource:'runtime-activity'},new AbortController().signal);});
+  app.get('/api/v1/runtime-activity',async request=>{auth.authenticate(request);const value=await project({viewId:'read',resource:'runtime-activity'},new AbortController().signal);if(!currentResourcePayload(value))throw new ResourceBindingError(409,'resource access changed');return value;});
   app.get('/api/v1/directory',async request=>{auth.authenticate(request);return project({viewId:'read',resource:'directory'},new AbortController().signal);});
   app.get('/api/v1/previews',async request=>{auth.authenticate(request);const query=request.query as any,ids=String(query.ids??'').split(',').filter(Boolean);return project(canonicalResourceDescriptor({viewId:'read',resource:'previews',ids,...(query.activityOnly==='true'?{activityOnly:true}:{})}),new AbortController().signal);});
   app.get('/api/v1/task-lists', async request => {
