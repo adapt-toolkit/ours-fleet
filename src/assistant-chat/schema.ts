@@ -1,0 +1,39 @@
+import { createRequire } from 'node:module';
+import { chmodSync, existsSync, mkdirSync } from 'node:fs';
+import { join } from 'node:path';
+import { replaceFileAtomically } from '../atomic-file.js';
+
+// Keep node:sqlite optional for hosts that have not enabled the personal conversation.
+export function openDatabase(dir:string) {
+ const { DatabaseSync } = createRequire(import.meta.url)('node:sqlite') as typeof import('node:sqlite');
+ mkdirSync(dir,{recursive:true,mode:0o700});
+ const path=join(dir,'chat.db'), marker=join(dir,'initialized');
+ const existing=existsSync(marker);
+ if(existing && !existsSync(path)) throw Error('chat history missing');
+ const db=new DatabaseSync(path);
+ try {
+  chmodSync(path,0o600);
+  db.exec('PRAGMA busy_timeout=1000; PRAGMA foreign_keys=ON; PRAGMA synchronous=FULL;');
+  const version=db.prepare('PRAGMA user_version').get()!.user_version;
+  if(version!==1 && (existing || version!==0))throw Error('unsupported chat version');
+  if(version===0){
+   db.exec(`PRAGMA journal_mode=WAL; BEGIN IMMEDIATE;
+    CREATE TABLE IF NOT EXISTS counter(seq INTEGER PRIMARY KEY AUTOINCREMENT);
+    CREATE TABLE IF NOT EXISTS entries(
+     id TEXT PRIMARY KEY,scope TEXT NOT NULL,seq INTEGER NOT NULL UNIQUE,side TEXT NOT NULL,
+     text TEXT NOT NULL,files TEXT NOT NULL,at INTEGER NOT NULL,seen INTEGER NOT NULL,
+     statusId TEXT UNIQUE,version TEXT,delivery TEXT,promptId TEXT, UNIQUE(scope,seq));
+    CREATE INDEX IF NOT EXISTS unread ON entries(scope,seen,seq);
+    CREATE TABLE IF NOT EXISTS requests(scope TEXT,side TEXT,key TEXT,digest TEXT,result TEXT,PRIMARY KEY(scope,side,key));
+    CREATE TABLE IF NOT EXISTS jobs(id TEXT PRIMARY KEY REFERENCES entries(id),scope TEXT,kind TEXT,payload TEXT,
+      due INTEGER NOT NULL DEFAULT 0,attempts INTEGER NOT NULL DEFAULT 0,error TEXT);
+    CREATE INDEX IF NOT EXISTS pending ON jobs(scope,kind,due);
+    CREATE TABLE IF NOT EXISTS changes(cursor INTEGER PRIMARY KEY AUTOINCREMENT,scope TEXT,id TEXT,at INTEGER);
+    CREATE INDEX IF NOT EXISTS delta ON changes(scope,cursor);
+    CREATE INDEX IF NOT EXISTS expiration ON changes(at);
+    PRAGMA user_version=1; COMMIT;`);
+  }
+  if(!existing)replaceFileAtomically(marker,'1',0o600,{}, {durable:true});
+  return {db,path};
+ } catch(error){db.close();throw error}
+}

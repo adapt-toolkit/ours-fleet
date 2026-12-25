@@ -1,0 +1,117 @@
+import { createHash, randomBytes } from 'node:crypto';
+import type { DatabaseSync } from 'node:sqlite';
+import { closeSync, openSync } from 'node:fs';
+import { join } from 'node:path';
+import { canonicalJson } from '../canonical-json.js';
+import { openDatabase } from './schema.js';
+import type { Command, Delta, Entry, Job, JobKind, Page, PageQuery, Receipt, Scope } from './types.js';
+
+export function openChat(root:string){return new ChatStore(join(root,'assistant-chat'))}
+const opaque=()=> 'ap1_'+randomBytes(16).toString('hex');
+export const digest=(input:unknown)=>createHash('sha256').update(canonicalJson(input)).digest('hex');
+const entry=(r:any):Entry=>({id:r.id,seq:r.seq,side:r.side,text:r.text,files:JSON.parse(r.files),at:r.at,seen:!!r.seen,
+ ...(r.statusId?{statusId:r.statusId}:{}),...(r.delivery?{delivery:r.delivery}:{}),...(r.promptId?{promptId:r.promptId}:{})});
+
+export class ChatStore {
+ readonly db:DatabaseSync;
+ readonly path:string;
+ private closed=false;
+ constructor(dir:string){const {db,path}=openDatabase(dir);this.db=db;this.path=path}
+ backup(path:string){
+  closeSync(openSync(path,'wx',0o600));
+  this.db.prepare('VACUUM INTO ?').run(path);
+ }
+ close(){if(!this.closed){this.db.close();this.closed=true}}
+ transaction<T>(work:()=>T,write=true):T{
+  this.db.exec(write?'BEGIN IMMEDIATE':'BEGIN');
+  try{const result=work();this.db.exec('COMMIT');return result}
+  catch(error){if(this.db.isTransaction)this.db.exec('ROLLBACK');throw error}
+ }
+ reserve(){
+  const seq=Number(this.db.prepare('INSERT INTO counter DEFAULT VALUES').run().lastInsertRowid);
+  this.db.prepare('DELETE FROM counter WHERE seq=?').run(seq);
+  return seq;
+ }
+ changed(scope:Scope,id:string){
+  const at=Date.now();
+  this.db.prepare('INSERT INTO changes(scope,id,at) VALUES (?,?,?)').run(scope,id,at);
+  this.db.prepare('DELETE FROM changes WHERE at<? AND cursor < (SELECT max(cursor) FROM changes WHERE scope=?) AND scope=?')
+   .run(at-7*86400000,scope,scope);
+ }
+ commit(scope:Scope,input:Command,attach?:(id:string)=>void):Receipt{
+  const {key,side,text,files=[]}=input;
+  if(!scope||!/^[a-zA-Z0-9._:-]{1,128}$/.test(key)||typeof text!=='string'||(!text.trim()&&!files.length)
+    ||Buffer.byteLength(text)>65536||files.length>10)throw Error('invalid_request');
+  const hash=digest({text,files:files.map(({name,mime,sha256,size})=>({name,mime,sha256,size}))});
+  return this.transaction(()=>{
+   const prior=this.db.prepare('SELECT digest,result FROM requests WHERE scope=? AND side=? AND key=?').get(scope,side,key);
+   if(prior){
+    if(prior.digest!==hash)throw Error('idempotency_conflict');
+    return JSON.parse(String(prior.result)) as Receipt;
+   }
+   const id=opaque(), seq=this.reserve(), receipt={message_id:id,seq}, owner=side==='owner';
+   this.db.prepare('INSERT INTO entries(id,scope,seq,side,text,files,at,seen,delivery,promptId) VALUES (?,?,?,?,?,?,?,?,?,?)')
+    .run(id,scope,seq,side,text,JSON.stringify(files),Date.now(),+owner,owner?'saved':null,input.promptId??null);
+   attach?.(id);
+   const payload=owner?{commandId:'assistant:'+id,text}:{
+    eventId:'assistant:'+id,delivery:'push-only',title:'Assistant',body:'Новое сообщение',
+    target:{kind:'agent',agentId:'Assistant'},anchor:{kind:'fleet-message',messageId:id}
+   };
+   this.db.prepare('INSERT INTO jobs(id,scope,kind,payload) VALUES(?,?,?,?)').run(id,scope,owner?'owner':'push',JSON.stringify(payload));
+   this.db.prepare('INSERT INTO requests VALUES(?,?,?,?,?)').run(scope,side,key,hash,JSON.stringify(receipt));
+   this.changed(scope,id);
+   return receipt;
+  });
+ }
+ pending(scope:Scope,kind:JobKind):Job[]{
+  return this.db.prepare('SELECT id,payload,due,attempts FROM jobs WHERE scope=? AND kind=? AND due<=? ORDER BY due,rowid LIMIT 50')
+   .all(scope,kind,Date.now()).map(r=>({id:String(r.id),payload:JSON.parse(String(r.payload)),due:Number(r.due),attempts:Number(r.attempts)}));
+ }
+ summary(scope:Scope){
+  const s=this.db.prepare(`SELECT max(cursor) AS cursor FROM changes WHERE scope=?`).get(scope)!;
+  const n=this.db.prepare('SELECT count(*) AS n FROM entries WHERE scope=? AND seen=0').get(scope)!;
+  return {cursor:String(s.cursor??0), unread:Number(n.n)};
+ }
+ page(scope:Scope,query:PageQuery):Page{
+  return this.transaction(()=>{
+   const limit=query.limit??50;
+   if(!Number.isSafeInteger(limit)||limit<1||limit>100)throw Error('invalid_request');
+   let before=query.before??Number.MAX_SAFE_INTEGER;
+   if(!Number.isSafeInteger(before)||before<1)throw Error('invalid_request');
+   if(query.around){
+    const row=this.db.prepare('SELECT seq FROM entries WHERE scope=? AND (id=? OR statusId=?)').get(scope,query.around,query.around);
+    if(!row)throw Error('not_found');
+    const end=this.db.prepare('SELECT seq FROM entries WHERE scope=? AND seq>=? ORDER BY seq LIMIT 1 OFFSET ?')
+     .get(scope,row.seq,Math.ceil(limit/2));
+    before=Number(end?.seq??Number.MAX_SAFE_INTEGER);
+   }
+   const rows=this.db.prepare('SELECT * FROM entries WHERE scope=? AND seq<? '+(query.unread?'AND seen=0 ':'')+'ORDER BY seq DESC LIMIT ?')
+    .all(scope,before,limit+1);
+   const items=rows.slice(0,limit).reverse().map(entry);
+   return {...this.summary(scope),items,...(rows.length>limit?{nextBefore:items[0].seq}:{})};
+  },false);
+ }
+ changes(scope:Scope,after:string):Delta{
+  if(!/^\d+$/.test(after)||!Number.isSafeInteger(+after))throw Error('invalid_request');
+  return this.transaction(()=>{
+   const summary=this.summary(scope);
+   const known=after==='0'||this.db.prepare('SELECT 1 FROM changes WHERE scope=? AND cursor=?').get(scope,+after);
+   if(!known)return {...summary,items:[],reset:true};
+   const rows=this.db.prepare(`SELECT entries.*,changes.cursor FROM changes JOIN entries USING(scope,id)
+    WHERE changes.scope=? AND cursor>? ORDER BY cursor LIMIT 100`).all(scope,+after);
+   return {...summary,cursor:String(rows.at(-1)?.cursor??summary.cursor),items:[...new Map(rows.map(r=>[r.id,entry(r)])).values()]};
+  },false);
+ }
+ seen(scope:Scope,ids:string[],through?:number){
+  if(ids.length>100||ids.some(id=>typeof id!=='string'))throw Error('invalid_request');
+  this.transaction(()=>{
+   if(through!==undefined){
+    if(!Number.isSafeInteger(through)||through<0||through>+this.summary(scope).cursor)throw Error('invalid_request');
+    ids=this.db.prepare(`SELECT id FROM entries WHERE scope=? AND seen=0 AND id IN
+     (SELECT id FROM changes WHERE scope=? AND cursor<=?)`).all(scope,scope,through).map(r=>String(r.id));
+   }
+   const mark=this.db.prepare('UPDATE entries SET seen=1 WHERE scope=? AND id=? AND seen=0');
+   for(const id of ids)if(mark.run(scope,id).changes)this.changed(scope,id);
+  });
+ }
+}
