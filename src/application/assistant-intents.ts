@@ -202,37 +202,47 @@ export class AssistantIntents {
         .flatMap((r) => r.slots)
         .find((s) => s.taskId === taskId);
       if (!slot || !slot.taskId) return fail();
-      let change = j.edits[id];
-      if (change) {
-        if (change.taskId !== taskId || change.expected !== expected || change.after !== brief)
+      const prior = j.edits[id];
+      if (prior) {
+        if (prior.taskId !== taskId || prior.expected !== expected || prior.after !== brief)
           return fail();
-        if (change.done) return { taskId, version: expected + 1 };
+        if (prior.done) return { taskId, version: expected + 1 };
       }
+      // A prior turn can die on either side of the task write. The original
+      // delivery need not still be active to finish its recorded CAS.
+      const pending = Object.values(j.edits).filter((e) => e.taskId === taskId && !e.done);
+      if (pending.length > 1) return fail();
+      if (pending.length) this.finishEdit(slot, pending[0], save);
+      if (prior) return preview(slot);
       if (slot.version !== expected) return fail();
-      updateTaskContribution(taskId, (task) => {
-        if (task.state !== 'backlog' || task.room_id || task.idempotency_key !== slot.key)
-          return fail();
-        if (task.brief !== slot.current && !(change && task.brief === change.after)) return fail();
-        if (!change) {
-          change = j.edits[id] = {
-            taskId,
-            expected,
-            before: slot.current,
-            after: brief,
-            done: false,
-          };
-          save();
-        }
-        delete task.assistant_team;
-        delete task.layout;
-        task.brief = brief;
-        return { value: undefined, changed: true };
+      const change = { taskId, expected, before: slot.current, after: brief, done: false };
+      this.finishEdit(slot, change, save, () => {
+        j.edits[id] = change;
+        save();
       });
-      slot.version++;
-      slot.current = brief;
-      change.done = true;
-      save();
       return preview(slot);
     });
+  }
+  private finishEdit(slot: Slot, change: Edit, save: () => void, prepare?: () => void) {
+    if (slot.version !== change.expected || slot.current !== change.before) return fail();
+    updateTaskContribution(change.taskId, (task) => {
+      if (
+        !task.assistant_intent ||
+        task.state !== 'backlog' ||
+        task.room_id ||
+        task.idempotency_key !== slot.key
+      )
+        return fail();
+      if (task.brief !== change.before && (prepare || task.brief !== change.after)) return fail();
+      prepare?.();
+      delete task.assistant_team;
+      delete task.layout;
+      task.brief = change.after;
+      return { value: undefined, changed: true };
+    });
+    slot.version++;
+    slot.current = change.after;
+    change.done = true;
+    save();
   }
 }

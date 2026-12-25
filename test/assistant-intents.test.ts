@@ -191,3 +191,33 @@ it('refuses to seal an obsolete brief after a concurrent owner edit', async () =
   expect(() => intents.plan(id, taskId, 1, { kind: 'single' }, teamInput)).toThrow();
   expect(getTask(taskId).layout).toBeUndefined();
 });
+import { readFileSync, readdirSync } from 'node:fs';
+it.each([true, false])(
+  'completes interrupted edit before a subsequent CAS with the original prompt expired (written=%s)',
+  async (written) => {
+    const [{ taskId }] = await intents.create(message(), [draft]);
+    const edit = message();
+    intents.edit(edit, taskId, 1, 'first change');
+    const dir = join(stateRoot(), 'assistant-chat', 'intents');
+    const file = join(
+      dir,
+      readdirSync(dir).find((x) => x.endsWith('.json'))!,
+    );
+    const journal = JSON.parse(readFileSync(file, 'utf8'));
+    journal.edits[edit].done = false;
+    Object.assign(journal.requests[Object.keys(journal.requests)[0]].slots[0], {
+      version: 1,
+      current: draft.brief,
+    });
+    writeFileSync(file, JSON.stringify(journal));
+    if (!written) updateTaskBrief(taskId, draft.brief, 'first change');
+    const next = message();
+    active = active.slice(-1);
+    expect(new AssistantIntents(binding).edit(next, taskId, 2, 'second change')).toEqual({
+      taskId,
+      version: 3,
+    });
+    expect(getTask(taskId).brief).toBe('second change');
+    expect(JSON.parse(readFileSync(file, 'utf8')).edits[edit].done).toBe(true);
+  },
+);

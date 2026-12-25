@@ -184,3 +184,53 @@ it('refuses another account within the same active profile, including when a pre
   Object.assign(state, { accountRef: null });
   expect((await plan.check('development', launch)).reason).toBe('account_changed');
 });
+it('rechecks once after credential rotation, never after changed profile or approval', async () => {
+  const { plan, state, offers, health } = fixture();
+  offers.mockImplementationOnce(async () => {
+    state.stamp = 'auth2';
+    return [{ id: 'sol', efforts: ['high'] }];
+  });
+  expect((await plan.check('development', launch)).reason).toBe('ready');
+  expect(health).toHaveBeenCalledTimes(2);
+  expect((await plan.check('critic', launch)).reason).toBe('ready');
+  expect(health).toHaveBeenCalledTimes(2);
+  plan.invalidate();
+  offers.mockImplementation(async () => {
+    state.stamp += 'x';
+    return [{ id: 'sol', efforts: ['high'] }];
+  });
+  expect((await plan.check('critic', launch)).reason).toBe('changed');
+  expect(health).toHaveBeenCalledTimes(4);
+});
+it('does not reapprove a different account during a file refresh', async () => {
+  const { plan, state, offers, health } = fixture();
+  const { subscriptionAccountRef } = await import('../src/application/team-account.js');
+  Object.assign(state, {
+    accountRef: subscriptionAccountRef('private-id', { email: 'sensitive@example.org' }),
+  });
+  offers.mockImplementationOnce(async () => {
+    state.stamp = 'new';
+    health.mockResolvedValue({
+      health: { state: 'ok', detail: '' },
+      account: { email: 'other@example.org' },
+    });
+    return [{ id: 'sol', efforts: ['high'] }];
+  });
+  expect((await plan.check('critic', launch)).reason).toBe('account_changed');
+});
+it('reuses an unavailable provider only in the same display request and account context', async () => {
+  const { plan, offers, deps, state } = fixture();
+  offers.mockRejectedValue(Error('unavailable'));
+  const pending = plan.check('development');
+  await vi.advanceTimersByTimeAsync(2000);
+  expect((await pending).reason).toBe('offers');
+  const next = plan.check('critic');
+  await vi.advanceTimersByTimeAsync(2000);
+  expect((await next).reason).toBe('offers');
+  expect(offers).toHaveBeenCalledTimes(2);
+  offers.mockResolvedValue([{ id: 'sol', efforts: ['high'] }]);
+  expect((await new TeamReadiness(deps).check('critic')).reason).toBe('ready');
+  expect((await plan.check('development', launch)).reason).toBe('ready');
+  state.stamp = 'new';
+  expect((await plan.check('coordination')).reason).toBe('ready');
+});
