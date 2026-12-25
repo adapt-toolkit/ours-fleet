@@ -1,5 +1,10 @@
 import { subscriptionAccountRef } from './team-account.js';
-import { fingerprint, type TeamPurpose, type TeamBrain } from './team-models.js';
+import {
+  fingerprint,
+  type RetainedModel,
+  type TeamPurpose,
+  type TeamBrain,
+} from './team-models.js';
 import { validateBrainChoice, type HarnessCapabilitiesReport } from './harness-capabilities.js';
 import type { SubscriptionService } from '../subscriptions/service.js';
 import type { SubscriptionProvider } from '../subscriptions/store.js';
@@ -28,6 +33,7 @@ export interface ReadinessDeps {
   offers(selection: Selection): Promise<Array<{ id: string; efforts: string[] }>>;
 }
 interface Seat {
+  retained?: RetainedModel;
   selection?: TeamBrain | null;
   grant?: string;
   version: string;

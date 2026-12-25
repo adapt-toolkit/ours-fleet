@@ -174,6 +174,26 @@ it('checks actual role, provider pin and quota on each process start including r
   const save = () => writeFileSync(layoutRunPath(runId), JSON.stringify(state));
   save();
   await check();
+  // Template changes affect future seats. This running member keeps the
+  // original model and still has to pass live quota and account checks.
+  const template = join(root, 'fleet/agent_templates/Developer.yaml');
+  const preset = join(root, 'fleet/brains/development.yaml');
+  const previous = readFileSync(template, 'utf8');
+  writeFileSync(
+    template,
+    previous.replace(
+      /brain:.*/,
+      'brain: { inline: { harness: codex, session: acp, model: gpt-6.1-sol, effort: low } }',
+    ),
+  );
+  await check();
+  writeFileSync(template, previous);
+  const oldPreset = readFileSync(preset, 'utf8');
+  expect(oldPreset).toContain('medium');
+  writeFileSync(preset, oldPreset.replace('medium', 'low'));
+  await check();
+  probe.mockResolvedValueOnce({ reason: 'quota', checkedAt: Date.now() });
+  await expect(check()).rejects.toThrow('development:quota');
   const doc = parse(readFileSync(config, 'utf8'));
   doc.tasks = { ...doc.tasks, team_limit: 1 };
   writeFileSync(config, stringify(doc));

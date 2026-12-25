@@ -183,7 +183,7 @@ const TEMPLATE_QUESTION_ROLE: Readonly<Record<string, readonly string[]>> = {
   'roles/Coordinator.yaml': [
     'e4324d4cf5dd45793fc4e9d9e92ef9504ae7a822d0fd2c589ab831f3853d13ae',
     // Previous stock charter required a separate team permissions screen.
-    '5bcdc44334a4d7c1c7385c9ab3c425fa020aac9b0db2686244b119ca5f0136a2',
+    '0a09ce4ee778d772cbf8a6b52d7391a8eb67563f15b0b78eee6f119a631704e6',
   ],
 };
 

@@ -13,6 +13,7 @@ import { harnessCapabilities } from './harness-capabilities.js';
 import {
   resolveTeamModel,
   TEAM_PURPOSES,
+  type RetainedModel,
   type TeamPurpose,
   type TeamBrain,
   type TeamBrains,
@@ -27,6 +28,7 @@ export function teamSelection(
   selection?: TeamBrain | null,
   legacyVersion?: string,
   discovery?: 'codex' | 'claude-code',
+  retained?: RetainedModel,
 ) {
   const devices = new WorkspaceDeviceStore();
   const workspaceId = devices.workspaceId;
@@ -47,6 +49,7 @@ export function teamSelection(
     selection,
     legacyVersion,
     discovery,
+    retained,
   );
   if (!chosen) return { reason: 'changed' as const };
   const { provider, profileId, brain, version, value } = chosen;
@@ -107,6 +110,7 @@ export function createTeamReadiness(
         seat ? seat.selection : brains?.[purpose],
         seat?.selection === undefined ? seat?.version : undefined,
         discovery,
+        seat?.retained,
       ),
     installation: ({ choice }) => harnessCapabilities({ harnesses: [choice.harness] }),
     account: (provider, profileId) =>

@@ -26,7 +26,7 @@ import { TaskLayouts, taskScopedDefinition } from './task-layouts.js';
 import { verifyReturningSeat, verifyTeam, type TeamInput } from './team-plan.js';
 import { createTeamReadiness, teamSelection } from './team-probes.js';
 import { requireManualLaunch } from './team-authority.js';
-import { type TeamPurpose, type TeamBrains } from './team-models.js';
+import { type TeamPurpose, type TeamBrains, type RetainedModel } from './team-models.js';
 import { teamLayout, type TeamPlan } from './team-plan.js';
 import { activeTeamAccount, subscriptionAccountRef } from './team-account.js';
 
@@ -46,7 +46,7 @@ export function launchInputs(
   return {
     cfg,
     limit: cfg.tasks?.team_limit ?? 4,
-    choice(purpose) {
+    choice(purpose, retained) {
       const seat = plan?.seats.find((s) => s.purpose === purpose);
       const explicit = brains[purpose];
       const selection = explicit ?? (seat ? seat.selection : null);
@@ -55,6 +55,8 @@ export function launchInputs(
         purpose,
         selection,
         selection === undefined ? seat?.version : undefined,
+        undefined,
+        retained,
       );
       if (
         'reason' in s ||
@@ -156,9 +158,9 @@ function validateLayout(
     return deny('task');
   assertWorkspacePresent(task.workspace, 'task', task.task_id);
   const input = launchInputs(configPath, task.assistant_team);
-  const { source, templates, plan } = returning
+  const { source, templates, plan, retained } = returning
     ? verifyReturningSeat(task, task.assistant_team, input, returning.key, returning.templates)
-    : verifyTeam(task, task.assistant_team, input);
+    : { ...verifyTeam(task, task.assistant_team, input), retained: undefined };
   if (
     link.name !== 'assistant-' + plan.request.kind ||
     layoutDefinitionHash(source) !== link.definition_hash
@@ -184,12 +186,14 @@ function validateLayout(
       seat.purpose,
       seat.selection,
       seat.selection === undefined ? seat.version : undefined,
+      undefined,
+      retained,
     );
     if ('reason' in selected || selected.choice.version !== seat.version) return deny('changed');
     checkCredentials(role, selected.profileId);
     resolved.set(name, role);
   }
-  return { source, templates, plan, resolved };
+  return { source, templates, plan, resolved, retained };
 }
 export function seatTemplate(
   task: TaskRecord,
@@ -216,6 +220,7 @@ interface Probe {
       version: string;
       grant?: string;
       selection?: import('./team-models.js').TeamBrain | null;
+      retained?: RetainedModel;
       permitted: () => boolean;
       space: () => boolean;
     },
@@ -392,7 +397,7 @@ export async function checkTeamSession(
     return deny('binding');
   const read = () => {
     const state = new RoomLayoutService(configPath).open(runId, true).snapshot();
-    const { task, templates, plan, source } = inspect(id, state, configPath, key);
+    const { task, templates, plan, source, retained } = inspect(id, state, configPath, key);
     const seat = plan.seats.find((s) => s.key === key);
     if (!seat) return deny('seat');
     const template = templates[source.participants[key].agent_template!];
@@ -404,6 +409,8 @@ export async function checkTeamSession(
       seat.purpose,
       seat.selection,
       seat.selection === undefined ? seat.version : undefined,
+      undefined,
+      retained,
     );
     if (
       'reason' in choice ||
@@ -412,13 +419,14 @@ export async function checkTeamSession(
       providerForHarness(role.harness) !== pin.provider
     )
       return deny('profile');
-    return { seat, seal: plan.seal };
+    return { seat, seal: plan.seal, retained };
   };
-  const { seat, seal } = read();
+  const { seat, seal, retained } = read();
   const result = await (probe ?? createTeamReadiness(configPath)).check(seat.purpose, {
     version: seat.version,
     grant: seat.grant,
     selection: seat.selection,
+    retained,
     permitted: () => !getTask(id).terminal_intent,
     space: () => !!getTask(id).assistant_team,
   });

@@ -27,7 +27,7 @@ export function personalChatGuidance(stateDir: string): string {
   if(!assistant)return common+'Keep other conversations separate. Do not copy private logs or tool results into this chat.';
   return common + 'For explicit Owner work, use fleet_assistant_task after acknowledgement. '
     + 'Use sources for this turn, reserve before a necessary clarification, then create all distinct outcomes once. '
-    + 'Use the smallest approved team and never ask for a room template. Check fleet_assistant_team_readiness. '
+    + 'Use the smallest sufficient team and never ask for a room template. Check fleet_assistant_team_readiness. '
     + 'Respect prior agreement and spending limits. For missing or changed choices, propose an economical model and effort from the active subscriptions and ask the Owner in chat. Never choose a costly option, raise effort or substitute providers on your own. Pass agreed choices in brains to readiness and start. '
     + 'For sign_in, ask to sign in. For quota, advise waiting for renewal or explicitly approving another available Brain. '
     + 'Use start on the saved version. in_progress means queued. Confirm status before announcing work. '

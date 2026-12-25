@@ -38,3 +38,20 @@ it('can reconstruct old named plans by exact version, not by the new template', 
     ),
   ).toBeUndefined();
 });
+it('restores sealed model definitions with the same profile even when presets change', () => {
+  const prior = resolveTeamModel(config, 'critic', 'critic')!;
+  const retained = { version: prior.version, value: prior.value };
+  const changed = { ...config, brains: { critic: inline } };
+  const recover = (state: Parameters<typeof resolveTeamModel>[0], sourceBrain?: string) =>
+    resolveTeamModel(state, 'critic', undefined, prior.version, undefined, {
+      ...retained,
+      sourceBrain,
+    });
+  // Older plans contain the version but not the original preset name.
+  expect(recover(changed)).toEqual(prior);
+  expect(recover({ ...changed, brains: {} }, prior.brain)).toEqual(prior);
+  expect(
+    recover({ ...changed, profiles: { ...config.profiles, codex: 'other' } }, prior.brain),
+  ).toBeUndefined();
+  expect(recover({ ...changed, workspaceId: 'other' }, prior.brain)).toBeUndefined();
+});

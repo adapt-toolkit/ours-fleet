@@ -13,6 +13,11 @@ export const roles = {
   critic: 'Critic',
   coordination: 'LocalCoordinator',
 } as const;
+export type RetainedModel = {
+  sourceBrain?: string;
+  version: string;
+  value: Record<string, unknown>;
+};
 type Config = {
   workspaceId: string;
   profiles: Record<SubscriptionProvider, string>;
@@ -27,6 +32,7 @@ export function resolveTeamModel(
   selected?: TeamBrain | null,
   legacyVersion?: string,
   discovery?: 'codex' | 'claude-code',
+  retained?: RetainedModel,
 ) {
   const { brains, workspaceId, profiles, templates } = config;
   function resolve(brain: string, value: Record<string, unknown> | undefined) {
@@ -47,6 +53,16 @@ export function resolveTeamModel(
   }
   const named = (name: string) =>
     Object.hasOwn(brains, name) ? resolve(name, brains[name]) : undefined;
+  if (retained) {
+    // The sealed layout keeps the exact model definition. Resolve only the
+    // profile against live state. Pre-update plans kept a digest without a name.
+    const names = retained.sourceBrain ? [retained.sourceBrain] : Object.keys(brains);
+    for (const name of names) {
+      const match = resolve(name, retained.value);
+      if (match?.version === retained.version) return match;
+    }
+    return;
+  }
   // Pre-update plans retained a preset version instead of a selection. Match exactly.
   if (discovery) return resolve('@discovery', { harness: discovery, session: 'acp', model: null });
   if (legacyVersion !== undefined) {

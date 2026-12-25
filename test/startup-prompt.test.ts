@@ -122,7 +122,9 @@ describe('managed readiness and deferred work', () => {
         expect(text).toContain('never ask for a room template');
         expect(text).not.toContain('choosing a room template');
         expect(text).toContain('current turn');
-        expect(text).toContain('Settings → Brains');
+        expect(text).not.toContain('Settings → Brains');
+        expect(text).toContain('smallest sufficient team');
+        expect(text).toContain('Pass agreed choices in brains to readiness and start');
         expect(text).toContain('in_progress');
         expect(text).toContain('restart');
         expect(text).not.toContain('Silent turns are allowed.');

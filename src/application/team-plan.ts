@@ -7,7 +7,7 @@ import {
 } from '../config.js';
 import { validLayoutKey, validateRoomLayout } from '../rooms-tasks/layout-config.js';
 import type { TaskRecord } from '../rooms-tasks/types.js';
-import { roles, type TeamPurpose, type TeamBrain } from './team-models.js';
+import { roles, type RetainedModel, type TeamPurpose, type TeamBrain } from './team-models.js';
 interface Seat {
   key: string;
   purpose: TeamPurpose;
@@ -18,7 +18,10 @@ type Request = { kind: 'single' | 'pair' | 'team' } | { kind: 'custom'; seats: S
 export interface TeamInput {
   cfg: FleetConfig;
   limit: number;
-  choice(purpose: TeamPurpose): {
+  choice(
+    purpose: TeamPurpose,
+    retained?: RetainedModel,
+  ): {
     version: string;
     brain: string;
     accountRef?: string | null;
@@ -35,6 +38,7 @@ export interface TeamPlan {
     purpose: TeamPurpose;
     version: string;
     grant: string;
+    sourceBrain?: string;
     selection?: TeamBrain | null;
   }>;
   defaultsHash: string;
@@ -174,7 +178,7 @@ function pinChoice({
 }: ReturnType<TeamInput['choice']>) {
   return {
     grant: pinnedGrant ?? hash({ brain, accountRef, version }),
-    ...(selection !== undefined ? { selection } : {}),
+    ...(selection !== undefined ? { selection, sourceBrain: brain } : {}),
   };
 }
 export function compileTeam(task: Origin, raw: unknown, { cfg, limit, choice }: TeamInput) {
@@ -253,7 +257,7 @@ function sealTeam(
   });
 }
 /** Reuse the exact saved definitions. Only the returning member needs a live grant.
- * The account itself never leaves the private consent store. */
+ * Account identity is checked live against the digest sealed in the plan. */
 export function verifyReturningSeat(
   task: Origin,
   plan: TeamPlan,
@@ -270,14 +274,17 @@ export function verifyReturningSeat(
   // retained launch. Other changes to current defaults only govern new seats.
   if (sealTeam(task, plan.request, plan.seats, templates, source, plan.defaultsHash) !== plan.seal)
     return fail('changed');
-  const grant = input.choice(seat.purpose);
+  const brain = templates[roles[seat.purpose]]?.brain;
+  if (!brain || !('inline' in brain)) return fail('changed');
+  const retained = { sourceBrain: seat.sourceBrain, value: brain.inline, version: seat.version };
+  const grant = input.choice(seat.purpose, retained);
   if (
     (!grant.accountRef && !grant.pinnedGrant) ||
     grant.version !== seat.version ||
     pinChoice(grant).grant !== seat.grant
   )
     throw Error('team_launch_' + seat.purpose + ':changed');
-  return { plan, source, templates };
+  return { plan, source, templates, retained };
 }
 export function verifyTeam(task: Origin, plan: TeamPlan, input: TeamInput) {
   const compiled = compileTeam(task, plan.request, input);

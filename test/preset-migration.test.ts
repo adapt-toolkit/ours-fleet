@@ -689,3 +689,20 @@ it('upgrades the stock coordinator from revision 16 and reports customized instr
   expect(migratePackagedRoleDefaults(config).conflicts).toEqual([]);
   expect(preview('1')).not.toContain('Preserve customized ' + role);
 });
+
+it('upgrades the stock Assistant role from .42 and preserves edits', () => {
+  const config = join(dir, 'assistant-upgrade.yaml');
+  bootstrapPresets(config);
+  const role = join(splitRootFor(config), 'roles', 'Coordinator.yaml');
+  const current = readFileSync(role, 'utf8');
+  const old = readFileSync(new URL('./fixtures/presets/Coordinator.0.42.yaml', import.meta.url), 'utf8');
+  expect(old).not.toEqual(current);
+  writeFileSync(role, old);
+  migratePackagedRoleDefaults(config, { write: true });
+  expect(readFileSync(role, 'utf8')).toEqual(current);
+  const customized = old.replace('fleet_assistant_task', 'custom tool');
+  expect(customized).not.toEqual(old);
+  writeFileSync(role, customized);
+  migratePackagedRoleDefaults(config, { write: true });
+  expect(readFileSync(role, 'utf8')).toEqual(customized);
+});
