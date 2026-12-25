@@ -34,26 +34,32 @@ it('checks the live target for every operation and never resolves a file from an
   });
   try {
     const app = server.app;
-    const exchange = await app.inject({
-      method: 'POST',
-      url: '/api/v1/auth/exchange',
-      headers: {
+    const signIn = async () => {
+      const exchange = await app.inject({
+        method: 'POST',
+        url: '/api/v1/auth/exchange',
+        headers: {
+          host: boundary.host,
+          origin: boundary.origin,
+          authorization: 'Bootstrap ' + server.auth.bootstrapSecret,
+        },
+      });
+      const cookie = []
+        .concat(exchange.headers['set-cookie'] as never)
+        .map((v: string) => v.split(';')[0])
+        .join('; ');
+      expect(exchange.statusCode).toBe(200);
+      return {
         host: boundary.host,
         origin: boundary.origin,
-        authorization: 'Bootstrap ' + server.auth.bootstrapSecret,
-      },
-    });
-    const cookie = []
-      .concat(exchange.headers['set-cookie'] as never)
-      .map((v: string) => v.split(';')[0])
-      .join('; ');
-    const headers = {
-      host: boundary.host,
-      origin: boundary.origin,
-      cookie,
-      'x-csrf-token': exchange.json().csrfToken,
+        cookie,
+        'x-csrf-token': exchange.json().csrfToken,
+      };
     };
-
+    const headers = await signIn();
+    server.auth.mintBootstrap();
+    const otherDevice = await signIn();
+    expect(otherDevice.cookie).not.toEqual(headers.cookie);
     const path = (role: string) => '/api/v1/agents/' + role + '/personal';
     const a = path('Analyst'),
       b = path('Reader');
@@ -155,9 +161,31 @@ it('checks the live target for every operation and never resolves a file from an
     expect(page.firstUnreadId).toBe(message.message_id);
     expect(page.count).toBe(2);
     expect((await post(a + '/seen', { ...one, throughCursor: page.cursor })).statusCode).toBe(409);
-    publish(binding, { text: 'New message', request_key: 'late' });
+    const opened = await app.inject({
+      method: 'GET',
+      url: a + '/messages' + query(current) + '&around=' + message.message_id,
+      headers: otherDevice,
+    });
+    expect(
+      opened.json().items.some((entry: { id: string }) => entry.id === message.message_id),
+    ).toBe(true);
+    const seen = await app.inject({
+      method: 'POST',
+      url: a + '/seen',
+      headers: otherDevice,
+      payload: { ...current, ids: [message.message_id] },
+    });
+    expect(seen.json().count).toBe(1);
+    expect((await get(a + '/summary' + query(current))).json().count).toBe(1);
+    const latest = publish(binding, { text: 'New message', request_key: 'late' });
     const receipt = await post(a + '/seen', { ...current, throughCursor: page.cursor });
     expect(receipt.json().count).toBe(1);
+    const after = await app.inject({
+      method: 'GET',
+      url: a + '/summary' + query(current),
+      headers: otherDevice,
+    });
+    expect(after.json()).toMatchObject({ count: 1, firstUnreadId: latest.message_id });
     expect(findStatus(card.status_id)?.seen_revision).toBe(card.revision);
     const { statusesDir } = await import('../../src/statuses/status-store.js');
     const cards = Array.from(
