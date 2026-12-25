@@ -6,6 +6,7 @@ import {
 } from 'node:fs';
 import { join } from 'node:path';
 import { randomUUID, createHash } from 'node:crypto';
+import { retireChatExemption } from './assistant-chat/population.js';
 import { agentDir, watchdogsRoot } from './paths.js';
 import type { FleetConfig, ResolvedRole } from './config.js';
 import { findRole } from './config.js';
@@ -341,6 +342,7 @@ export async function rmRole(cfg: FleetConfig, name: string, deps: OpsDeps): Pro
   rmSync(agentDir(name), { recursive: true, force: true });
   if (generatedSource && existsSync(role.sourceFile)) {
     unlinkSync(role.sourceFile);
+    retireChatExemption(name, cfg.files[0]);
     await retireNotificationTarget({kind: 'agent', agentId: name}).catch(()=>{});
     deps.log(`removed ${role.sourceFile}`);
   }

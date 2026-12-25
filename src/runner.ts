@@ -1,3 +1,5 @@
+import { resolveConfigPath } from './paths.js';
+export { resolveConfigPath } from './paths.js';
 import { bindAssistantSession, needsFreshSession } from './assistant-chat/session-binding.js';
 import { readProvenance } from './creation.js';
 import { startOwnerDelivery } from './assistant-chat/delivery.js';
@@ -565,22 +567,6 @@ export function loadTempRole(name: string): ResolvedRole {
   if (role.monitor) role.monitor = resolveSnapshotMonitor(role.monitor);
   (role as ResolvedRole & { __temp?: boolean }).__temp = true;
   return role;
-}
-
-/**
- * Fall back to the config path applyRole() recorded at the last up/restart/spawn
- * for this role. systemd's shared unit template (`ours-fleet-agent@.service`)
- * execs `_run <name>` with no -c on every restart, so a role brought up from a
- * non-default config (`ours-fleet up -c custom.yaml`) would otherwise silently
- * resolve against the default ~/fleet.yaml on its very first restart and fail
- * with "no such role". An empty/missing marker means "use the default", same as
- * no -c was ever given.
- */
-export function resolveConfigPath(dir: string, explicit?: string): string | undefined {
-  if (explicit) return explicit;
-  const marker = join(dir, '.config-path');
-  if (!existsSync(marker)) return undefined;
-  return readFileSync(marker, 'utf8').trim() || undefined;
 }
 
 /** What one child session did, so the supervising loop can decide what follows. */

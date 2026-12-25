@@ -3,7 +3,7 @@ import { randomUUID, createHash } from 'node:crypto';
 import { existsSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { replaceFileAtomically, withSynchronousFileLock } from '../atomic-file.js';
-import { agentDir, stateRoot } from '../paths.js';
+import { agentDir, resolveConfigPath, stateRoot } from '../paths.js';
 import {
   managedMemberEnvironment,
   memberKey,
@@ -78,12 +78,11 @@ function permanent(roleId: string) {
     member.dir !== agentDir(roleId)
   )
     return deny();
-  const config = loadConfig(member.configPath);
+  const config = loadConfig(resolveConfigPath(member.dir, member.configPath));
   const role = config.roles.find((r) => r.name === roleId);
   if (
     !Object.hasOwn(config.agentDefinitions ?? {}, roleId) ||
     !role ||
-    role.agentTemplate ||
     role.roomMemberStartup ||
     !['acp', 'codex-app-server'].includes(role.session)
   )
@@ -207,6 +206,8 @@ export function resolveAgentChat(roleId: string): AgentChatState {
   try {
     const current = permanent(roleId),
       { member } = current;
+    if (member.chatEnrollmentUnknown) return { mode: 'pending' };
+    if (roleId !== 'Assistant' && !member.personalScope) return { mode: 'legacy' };
     const proof = previous(member);
     let mode: Proof['mode'] = proof?.mode ?? (member.personalScope ? 'personal' : 'legacy');
     if (roleId === 'Assistant') {

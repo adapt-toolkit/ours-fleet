@@ -28,12 +28,8 @@ function save(path: string, roles: string[]) {
 export function captureChatPopulation(config = defaultConfigPath()) {
   const path = baseline(config);
   withSynchronousFileLock(path + '.lock', () => {
-    if (existsSync(path)) {
-      read(path);
-      return;
-    }
+    if (existsSync(path)) return;
     const root = join(splitRootFor(config), 'agents');
-    if (!existsSync(root) && existsSync(config)) return;
     const names = existsSync(root)
       ? readdirSync(root)
           .filter((n) => /\.ya?ml$/.test(n))
@@ -49,13 +45,18 @@ export function newPersonalAgent(name: string, config = defaultConfigPath()) {
   return existsSync(path) && !read(path).includes(name);
 }
 
-// A removed member's exemption belongs to that incarnation only. Retirement
-// is already durable and serialized under the member lock at this point.
+// An uninstall can also be the rollback of a failed startup. Remove an
+// exemption only after deletion of the configured Agent itself.
 export function retireChatExemption(name: string, config = defaultConfigPath()) {
   const path = baseline(config);
   if (!existsSync(path)) return;
   withSynchronousFileLock(path + '.lock', () => {
-    const names = read(path);
+    let names: string[];
+    try {
+      names = read(path);
+    } catch {
+      return;
+    } // A corrupted baseline can never authorize automatic enrollment.
     if (names.includes(name))
       save(
         path,

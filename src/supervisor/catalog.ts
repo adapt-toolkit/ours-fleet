@@ -2,12 +2,12 @@ import { mkdirSync, lstatSync, readFileSync, readdirSync, rmSync } from 'node:fs
 import { join, resolve } from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { replaceFileAtomically, withFileLock } from '../atomic-file.js';
-import { agentDir, stateRoot, watchdogsRoot } from '../paths.js';
+import { agentDir, resolveConfigPath, stateRoot, watchdogsRoot } from '../paths.js';
 import { realExec, type Exec } from '../exec.js';
 import type { TaskSupervisorOwner } from '../temp-lifecycle.js';
 import { assertSafeAncestors } from '../rooms-tasks/workspace.js';
 import type { Liveness } from './types.js';
-import { newPersonalAgent, retireChatExemption } from '../assistant-chat/population.js';
+import { newPersonalAgent } from '../assistant-chat/population.js';
 import { assertFleetAdmission } from '../external-worker-fence.js';
 
 export interface FleetMember {
@@ -21,6 +21,7 @@ export interface FleetMember {
   incarnation: string;
   /** A reservation published atomically with the member, never supplied by a caller. */
   personalScope?: string;
+  chatEnrollmentUnknown?: true;
   taskOwner?: TaskSupervisorOwner;
   launchId?: string;
   configPath?: string;
@@ -127,8 +128,15 @@ export async function registerMember(input: MemberRegistration, options: { initi
       : { ...input, version: 1, key, desired, incarnation: randomUUID() };
     if (!previous) {
       delete member.personalScope;
-      if (member.kind === 'permanent' && newPersonalAgent(member.name,member.configPath))
-        member.personalScope = 'ap_' + randomUUID();
+      delete member.chatEnrollmentUnknown;
+      if (member.kind === 'permanent') {
+        try {
+          if (newPersonalAgent(member.name, resolveConfigPath(member.dir, member.configPath))) member.personalScope = 'ap_' + randomUUID();
+        } catch {
+          member.chatEnrollmentUnknown = true;
+          console.warn('Personal chat awaiting confirmation because the original agent list cannot be read.');
+        }
+      }
     }
     writeMember(member);
     return { created: !previous, member };
@@ -213,7 +221,6 @@ export async function unregisterMember(key: string, deps: CatalogDeps = {}): Pro
     if (current.incarnation !== original.incarnation || current.desired !== 'stopped')
       throw Error('FLEET_MEMBER_RETIREMENT_CONFLICT');
     if ((await memberProcess(current, deps.exec)).state !== 'stopped') throw Error('FLEET_MEMBER_STOP_UNPROVEN');
-    if (current.kind === 'permanent') retireChatExemption(current.name,current.configPath);
     rmSync(memberPath(key));
     return true;
   });

@@ -2,7 +2,7 @@ import '../src/harness/codex.js';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { randomUUID } from 'node:crypto';
 import { join } from 'node:path';
-import { mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { readdirSync, mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { writeV2Fixture } from './v2-fixture.js';
 import { agentDir, defaultConfigPath, stateRoot } from '../src/paths.js';
@@ -248,4 +248,34 @@ it('never gives a same-CID replacement Assistant a retired personal scope', asyn
   activateAgentChat(next.runtime, next.member);
   const replacement = resolveAgentChat('Assistant').binding!;
   expect(replacement.scope).not.toBe(initial.scope);
+});
+
+it('keeps the existing choice across registration rollback', async () => {
+  captureChatPopulation();
+  const first = await register('Existing');
+  await unregisterMember(first.key);
+  expect((await register('Existing')).personalScope).toBeUndefined();
+  expect(resolveAgentChat('Existing').mode).toBe('legacy');
+});
+it('recognizes the first agent added to a manifest without an agents directory', async () => {
+  rmSync(join(home, 'fleet', 'agents'), { recursive: true });
+  captureChatPopulation();
+  configure(name);
+  captureChatPopulation();
+  expect((await register()).personalScope).toMatch(/^ap_/);
+});
+it('survives a broken population snapshot without enabling any newly discovered role', async () => {
+  captureChatPopulation();
+  const dir = join(stateRoot(), 'supervisor', 'chat-population');
+  const file = join(
+    dir,
+    readdirSync(dir).find((n) => n.endsWith('.json'))!,
+  );
+  writeFileSync(file, '{');
+  expect(() => captureChatPopulation()).not.toThrow();
+  configure('Existing', name);
+  const discovered = await register();
+  expect(discovered.personalScope).toBeUndefined();
+  expect(discovered.chatEnrollmentUnknown).toBe(true);
+  expect(resolve().mode).toBe('pending');
 });

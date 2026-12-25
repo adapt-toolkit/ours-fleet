@@ -402,7 +402,13 @@ export async function prepareManagedAgent(
     const { managedChatMember, activateAgentChat } = await import('../assistant-chat/agent-scope.js');
     const chatMember = managedChatMember.getStore();
     if (chatMember && !temporary && !role.roomMemberStartup && ['acp','codex-app-server'].includes(role.session)) {
-      activateAgentChat(personalRuntime(), chatMember);
+      try {
+        activateAgentChat(personalRuntime(), chatMember);
+      } catch (error) {
+        // Keep the supervised agent available. Never log the proof, raw JSON or credentials.
+        const reason = error instanceof SyntaxError ? 'invalid chat record' : 'binding could not be verified';
+        console.warn(`Personal chat unavailable for ${role.name}: ${reason}.`);
+      }
     } else if (chatEnabled() && role.name === 'Assistant' && stateDir === join(stateRoot(),'agents','Assistant')
         && !personalRuntime().task && ['acp','codex-app-server'].includes(role.session)) activateChat(personalRuntime());
     return {

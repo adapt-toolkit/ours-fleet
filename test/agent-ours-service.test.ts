@@ -147,7 +147,7 @@ afterEach(() => {
   delete process.env.OURS_FLEET_HOME;
   rmSync(root, { recursive: true, force: true });
 });
-it('binds a registered permanent member through the service and keeps its scope after a supervised restart', async () => {
+it.each(['ordinary','template','custom path','corrupt proof'])('starts a registered permanent member with %s and isolates chat failures', async variant => {
   await import('../src/harness/codex.js');
   const { writeV2Fixture } = await import('./v2-fixture.js');
   const { registerMember, writeMember } = await import('../src/supervisor/catalog.js');
@@ -157,10 +157,18 @@ it('binds a registered permanent member through the service and keeps its scope 
   const { findRole,loadConfig } = await import('../src/config.js');
   const { randomUUID } = await import('node:crypto');
   captureChatPopulation();
-  writeV2Fixture(defaultConfigPath(),{roles:{Agent:{harness:'codex',session:'acp'}}});
-  role=findRole(loadConfig(),'Agent');
+  const config=variant==='custom path'?join(root,'custom.yaml'):defaultConfigPath();
+  if (variant==='custom path') captureChatPopulation(config);
+  writeV2Fixture(config,{roles:{Agent:{harness:'codex',session:'acp'}}});
+  if(variant==='template'){
+    const file=join(root,'fleet','agents','Agent.yaml');
+    writeFileSync(join(root,'fleet','agent_templates','Base.yaml'),readFileSync(file));
+    writeFileSync(file,'template: Base\n');
+  }
+  role=findRole(loadConfig(config),'Agent');
   stateDir=agentDir('Agent');
   mkdirSync(stateDir,{recursive:true});
+  if (variant==='custom path') writeFileSync(join(stateDir,'.config-path'),config+'\n');
   const registered=await registerMember({name:'Agent',kind:'permanent',dir:stateDir,
     environment:{OURS_CONFIG:join(root,'profile.json')}});
   const launch = async () => {
@@ -177,9 +185,11 @@ it('binds a registered permanent member through the service and keeps its scope 
     expect(resolveAgentChat('Agent').binding).toEqual(original);
   } finally { await first.close(false); }
   expect(resolveAgentChat('Agent').binding).toEqual(original);
+  if(variant==='corrupt proof')writeFileSync(join(root,'.ours-fleet','assistant-chat','agents',registered.member.incarnation+'.json'),'{');
   const resumed=await launch();
   try {
-    expect(resolveAgentChat('Agent').binding).toEqual({...original,generation:resumed.runtime.snapshot.generation});
+    if(variant==='corrupt proof')expect(resolveAgentChat('Agent').mode).toBe('unavailable');
+    else expect(resolveAgentChat('Agent').binding).toEqual({...original,generation:resumed.runtime.snapshot.generation});
   } finally { await resumed.close(true); }
   expect(resolveAgentChat('Agent').binding).toBeUndefined();
 });
