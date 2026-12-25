@@ -354,7 +354,7 @@ export async function prepareManagedAgent(
     const endpoint = await startMcpEndpoint({
       currentTurn: () => currentPrompt?.(),
       messages: (turn,source) => observeMessages?.(turn,source),
-      teamInputs: role.name === 'Assistant' ? async () => (await import('../application/team-launch.js')).launchInputs(configPath) : undefined,
+      teamInputs: role.name === 'Assistant' ? async (id,team,brains) => (await import('../application/team-launch.js')).taskTeamInputs(configPath,id,team,brains) : undefined,
       teamStart: async (taskId, assertCurrent, expectedAssistantSeal) => {
         await (await import('../application/team-launch.js')).preflightTeam(taskId, configPath);
         const { TaskRoomApplicationService } = await import('../application/task-room-service.js');
@@ -364,7 +364,7 @@ export async function prepareManagedAgent(
         });
         return result.status;
       },
-      teamReadiness: role.name==='Assistant' ? async () => (await import('../application/team-probes.js')).readTeamReadiness(configPath) : undefined,
+      teamReadiness: role.name==='Assistant' ? async (brains) => (await import('../application/team-probes.js')).readTeamReadiness(configPath,brains) : undefined,
       socket,
       capability,
       generation,

@@ -1,0 +1,22 @@
+import { z } from 'zod';
+export const token = z.string().regex(/^[a-zA-Z0-9._\[\]-]{1,128}$/);
+export const selection = z.union([
+  token,
+  z
+    .object({
+      harness: z.enum(['codex', 'claude-code']),
+      session: z.enum(['acp', 'codex-app-server']),
+      model: token,
+      effort: token.nullable(),
+    })
+    .strict(),
+]);
+export const teamBrains = z
+  .object({
+    development: selection.optional(),
+    critic: selection.optional(),
+    coordination: selection.optional(),
+  })
+  .strict();
+export type TeamBrain = z.infer<typeof selection>;
+export type TeamBrains = z.infer<typeof teamBrains>;

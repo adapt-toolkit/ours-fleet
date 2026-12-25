@@ -6,11 +6,13 @@ import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { parse, stringify } from 'yaml';
 import { generateSetup, publishSetup } from '../src/init-wizard.js';
-import { FleetConfigService } from '../src/web/fleet-config-service.js';
-import { WorkspaceDeviceStore } from '../src/web/workspace-devices.js';
-import { TeamConsent, teamInputs, TEAM_PURPOSES } from '../src/application/team-consent.js';
 import { compileTeam } from '../src/application/team-plan.js';
-import { launchInputs, teamGuard, preflightTeam } from '../src/application/team-launch.js';
+import {
+  prepareTeamInputs,
+  launchInputs,
+  teamGuard,
+  preflightTeam,
+} from '../src/application/team-launch.js';
 import { TaskLayouts, layoutDefinitionHash } from '../src/application/task-layouts.js';
 import {
   createTask,
@@ -21,7 +23,7 @@ import {
 } from '../src/rooms-tasks/task-state.js';
 import { RoomLayoutService, layoutRunPath } from '../src/rooms-tasks/layout-service.js';
 import type { RoomLayoutState } from '../src/rooms-tasks/layout.js';
-let root: string, config: string, taskId: string, state: RoomLayoutState, consent: TeamConsent;
+let root: string, config: string, taskId: string, state: RoomLayoutState;
 const account = { email: 'test@example.invalid' };
 const probe = vi.fn(async () => ({ reason: 'ready', checkedAt: Date.now() }));
 beforeEach(async () => {
@@ -49,26 +51,7 @@ beforeEach(async () => {
     defaults: { attach_owner: false },
   };
   writeFileSync(config, stringify(doc));
-  const devices = new WorkspaceDeviceStore(),
-    workspaceId = devices.workspaceId;
-  devices.close();
-  const configuration = new FleetConfigService({ configPath: config });
-  consent = new TeamConsent(() => teamInputs(workspaceId, configuration));
-  const { revision, configurationRevision, brains } = consent.read();
-  const chosenBrain = brains.find((c) => c.brain === 'critic')!;
-  await consent.changeChecked(
-    {
-      revision,
-      configurationRevision,
-      action: 'confirm',
-      choices: TEAM_PURPOSES.map((purpose) => ({
-        purpose,
-        brain: chosenBrain.brain,
-        version: chosenBrain.version,
-      })),
-    },
-    async () => account,
-  );
+  writeFileSync(join(root, 'team-consent.json'), '{old damaged grants');
   const task = createTask({
     title: 'Build',
     origin: { type: 'web' },
@@ -77,7 +60,11 @@ beforeEach(async () => {
     idempotency_key: 'assistant-' + '0'.repeat(64),
   });
   taskId = task.task_id;
-  const { plan, source } = compileTeam(task, { kind: 'team' }, launchInputs(config));
+  const { plan, source } = compileTeam(
+    task,
+    { kind: 'team' },
+    await prepareTeamInputs(config, { kind: 'team' }, {}, undefined, async () => account),
+  );
   updateTaskContribution(taskId, (t) => {
     t.assistant_team = plan;
     t.layout = {
@@ -131,15 +118,9 @@ it.each([
   await expect(guard()(state, 'spawn:developer')).rejects.toThrow();
   expect(probe).not.toHaveBeenCalled();
 });
-it('rechecks consent while the account probe is pending', async () => {
+it('rechecks cancellation while the account probe is pending', async () => {
   probe.mockImplementationOnce(async () => {
-    const { revision, configurationRevision } = consent.read();
-    consent.change({
-      revision,
-      configurationRevision,
-      action: 'revoke',
-      choices: [{ purpose: 'critic' }],
-    });
+    beginTaskDeletionIntent(taskId, { kind: 'local_control', surface: 'cli' });
     return { reason: 'ready', checkedAt: Date.now() };
   });
   await expect(guard()(state, 'spawn:developer')).rejects.toThrow();
@@ -182,12 +163,6 @@ it('checks actual role, provider pin and quota on each process start including r
   await expect(check({ ...role, env: { OPENAI_API_KEY: 'other' } })).rejects.toThrow();
   probe.mockResolvedValueOnce({ reason: 'quota', checkedAt: Date.now() });
   await expect(check()).rejects.toThrow('development:quota');
-  const revoke = (purpose: 'development' | 'critic') => {
-    const { revision, configurationRevision } = consent.read();
-    consent.change({ revision, configurationRevision, action: 'revoke', choices: [{ purpose }] });
-  };
-  revoke('critic');
-  await expect(check()).rejects.toThrow('critic:missing');
   state.participants.developer.instance = {
     agent: name,
     temporary: true,
@@ -208,24 +183,8 @@ it('checks actual role, provider pin and quota on each process start including r
   });
   await check();
   await expect(guard()(state, 'spawn:critic')).rejects.toThrow();
-  revoke('development');
-  await expect(check()).rejects.toThrow('development:missing');
-  const approve = async (email: string) => {
-    const { revision, configurationRevision, brains } = consent.read();
-    const selected = brains.find((c) => c.brain === 'critic')!;
-    await consent.changeChecked(
-      {
-        revision,
-        configurationRevision,
-        action: 'confirm',
-        choices: [{ purpose: 'development', brain: selected.brain, version: selected.version }],
-      },
-      async () => ({ email }),
-    );
-  };
-  await approve('changed@example.invalid');
-  await expect(check()).rejects.toThrow();
-  await approve(account.email);
+  probe.mockResolvedValueOnce({ reason: 'account_changed', checkedAt: Date.now() });
+  await expect(check()).rejects.toThrow('development:account_changed');
   await check();
   state.agent_templates!.Developer.permissions = { approval: 'ask' };
   save();
@@ -269,4 +228,54 @@ it('denies a Telegram team after the primary route disappears', async () => {
   });
   await expect(guard()(state, 'spawn:developer')).rejects.toThrow('team_launch_telegram_route');
   expect(probe).not.toHaveBeenCalled();
+});
+
+it('pins an explicit conversation choice through validation and continue without touching the old file', async () => {
+  const request = { kind: 'single' };
+  const choice = { harness: 'codex', session: 'acp', model: 'gpt-6.1-sol', effort: 'low' } as const;
+  const prepare = (plan?: import('../src/application/team-plan.js').TeamPlan) =>
+    prepareTeamInputs(
+      config,
+      request,
+      plan ? {} : { development: choice },
+      plan,
+      async () => account,
+    );
+  const task = getTask(taskId);
+  const selected = compileTeam(task, request, await prepare());
+  expect(selected.plan.seats[0].selection).toEqual(choice);
+  expect(selected.templates.Developer.brain).toEqual({ inline: choice });
+  expect(compileTeam(task, request, await prepare(selected.plan)).plan).toEqual(selected.plan);
+  expect(compileTeam(task, request, launchInputs(config, selected.plan)).plan).toEqual(
+    selected.plan,
+  );
+  expect(JSON.stringify(selected.plan)).not.toContain(account.email);
+  expect(readFileSync(join(root, 'team-consent.json'), 'utf8')).toBe('{old damaged grants');
+});
+it('verifies a legacy plan by exact preset and account digest without the approval file', async () => {
+  const request = { kind: 'single' };
+  const task = getTask(taskId);
+  const input = await prepareTeamInputs(
+    config,
+    request,
+    { development: 'critic' },
+    undefined,
+    async () => account,
+  );
+  const { brain, version, accountRef } = input.choice('development');
+  const old = compileTeam(task, request, {
+    ...input,
+    choice: () => ({ brain, version, accountRef }),
+  });
+  const next = compileTeam(task, request, launchInputs(config, old.plan));
+  expect(next.plan).toEqual(old.plan);
+  expect(next.templates).toEqual(old.templates);
+});
+
+it('does not silently accept template drift on continue', async () => {
+  const existing = structuredClone(getTask(taskId).assistant_team!);
+  existing.seats.find((s) => s.purpose === 'development')!.version = 'obsolete-template';
+  const request = { kind: 'team' };
+  const input = await prepareTeamInputs(config, request, {}, existing, async () => account);
+  expect(() => compileTeam(getTask(taskId), request, input)).toThrow('development:changed');
 });

@@ -2,7 +2,6 @@ vi.mock('../src/application/team-account.js',async importOriginal=>({
   ...await importOriginal<typeof import('../src/application/team-account.js')>(),
   activeTeamAccount:async()=>({email:'test@example.invalid'}),
 }));
-import { offerTeamConsent } from '../src/application/init-team-consent.js';
 import * as caller from '../src/fleet-command-audit.js';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
@@ -1064,65 +1063,4 @@ it('preserves literal inline brain data and existing custom Engineer files on mi
   writeFileSync(engineer, custom);
   expect(migratePackagedRoleDefaults(config, { write: true }).preserved).toContain(engineer);
   expect(readFileSync(engineer, 'utf8')).toBe(custom);
-});
-
-describe('optional team selection after interactive setup', () => {
-  const questionnaire = [true, [0], 0, 0, 1, 1, 1, true];
-  const deps = { hostSetup: async () => {}, publish: publishSetup, offerTeamConsent };
-  const path = () => join(root, 'fleet.yaml');
-  const receipt = () => join(root, '.ours-fleet', 'team-consent.json');
-  beforeEach(() => vi.stubEnv('OURS_FLEET_HOME', root));
-  afterEach(() => { vi.unstubAllEnvs(); vi.restoreAllMocks(); });
-  it('only confirms the exact choices after successful publication and skips a repeat', async () => {
-    const prompt = new ScriptedPrompter([...questionnaire, true]);
-    await executeInitWizard(prompt, path(), deps);
-    const question = prompt.calls.filter(c => c.kind === 'confirm').at(-1)!;
-    expect(question.message).toMatch(/Assistant.*team/);
-    const before = readFileSync(receipt(), 'utf8');
-    expect(Object.keys(JSON.parse(before).grants)).toEqual(['development', 'critic', 'coordination']);
-    for (const role of ['Developer', 'Engineer', 'Critic', 'LocalCoordinator'])
-      expect(question.detail).toContain(role);
-    expect(question.detail).toContain(loadConfig(path()).brainPresets!.critic.model);
-    const repeat = new ScriptedPrompter([...questionnaire, true]);
-    await executeInitWizard(repeat, path(), deps);
-    expect(repeat.calls.filter(c => c.kind === 'confirm')).toHaveLength(2);
-    expect(readFileSync(receipt(), 'utf8')).toBe(before);
-  });
-  it('does not grant imported choices or a declined offer', async () => {
-    const chosen = await askInitQuestions(new ScriptedPrompter([...questionnaire]), path());
-    await executeInitAnswers(chosen!, path(), deps);
-    expect(existsSync(receipt())).toBe(false);
-    await executeInitWizard(new ScriptedPrompter([...questionnaire, false]), path(), deps);
-    expect(existsSync(receipt())).toBe(false);
-  });
-  it('never offers consent to a verified agent', async () => {
-    vi.spyOn(caller, 'verifiedFleetCaller').mockReturnValue({caller:'Assistant',stateDir:root});
-    const prompt = new ScriptedPrompter([...questionnaire, true]);
-    await executeInitWizard(prompt, path(), deps);
-    expect(prompt.calls.filter(c => c.kind === 'confirm')).toHaveLength(2);
-    expect(existsSync(receipt())).toBe(false);
-  });
-  it('skips an existing Brain with unreviewed options', async () => {
-    const chosen = await askInitQuestions(new ScriptedPrompter([...questionnaire]), path());
-    const result = await executeInitAnswers(chosen!, path(), deps);
-    const brain = join(result.splitRoot, 'brains', 'critic.yaml');
-    writeFileSync(brain, readFileSync(brain, 'utf8') + 'harness_options: {}\n');
-    await executeInitWizard(new ScriptedPrompter([...questionnaire, true]), path(), deps);
-    expect(Object.keys(JSON.parse(readFileSync(receipt(), 'utf8')).grants)).toEqual(['development','coordination']);
-  });
-  it('refuses a config edit between question and confirmation without undoing setup', async () => {
-    const prompt = new ScriptedPrompter([...questionnaire, true]);
-    const confirm = prompt.confirm.bind(prompt);
-    prompt.confirm = async (message, detail) => {
-      if (/Assistant.*team/.test(message)) {
-        const brain = join(splitRootFor(path()), 'brains', 'critic.yaml');
-        writeFileSync(brain, readFileSync(brain, 'utf8') + '# edited\n');
-      }
-      return confirm(message, detail);
-    };
-    await executeInitWizard(prompt, path(), deps);
-    expect(existsSync(path())).toBe(true);
-    expect(existsSync(receipt())).toBe(false);
-    expect(prompt.calls.at(-1)?.message).toContain('Settings > Brains');
-  });
 });

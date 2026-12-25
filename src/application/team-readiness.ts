@@ -1,5 +1,5 @@
 import { subscriptionAccountRef } from './team-account.js';
-import type { TeamPurpose } from './team-consent.js';
+import { fingerprint, type TeamPurpose, type TeamBrain } from './team-models.js';
 import { validateBrainChoice, type HarnessCapabilitiesReport } from './harness-capabilities.js';
 import type { SubscriptionService } from '../subscriptions/service.js';
 import type { SubscriptionProvider } from '../subscriptions/store.js';
@@ -19,7 +19,7 @@ export interface Selection {
   };
 }
 export interface ReadinessDeps {
-  snapshot(purpose: TeamPurpose): Selection | { reason: 'changed' | 'missing' };
+  snapshot(purpose: TeamPurpose, seat?: Seat): Selection | { reason: 'changed' | 'missing' };
   installation(selection: Selection): Promise<HarnessCapabilitiesReport>;
   account(
     provider: SubscriptionProvider,
@@ -28,6 +28,8 @@ export interface ReadinessDeps {
   offers(selection: Selection): Promise<Array<{ id: string; efforts: string[] }>>;
 }
 interface Seat {
+  selection?: TeamBrain | null;
+  grant?: string;
   version: string;
   permitted(): boolean;
   space(): boolean;
@@ -103,7 +105,7 @@ export class TeamReadiness {
   async check(purpose: TeamPurpose, seat?: Seat) {
     const basic = { purpose, checkedAt: Date.now() };
     try {
-      let before = structuredClone(this.deps.snapshot(purpose));
+      let before = structuredClone(this.deps.snapshot(purpose, seat));
       if ('reason' in before) {
         this.invalidate();
         return { ...basic, reason: before.reason };
@@ -120,7 +122,8 @@ export class TeamReadiness {
         const details = {
           ...basic,
           harness: c.harness,
-          model: c.model,
+          session: c.session,
+          model: c.model === 'default' ? null : c.model,
           effort: c.effort,
           lastSuccess: this.good.get(key) ?? null,
         };
@@ -140,7 +143,7 @@ export class TeamReadiness {
             return fail(e instanceof Unavailable ? e.source : 'settings');
           }
         }
-        const current = this.deps.snapshot(purpose);
+        const current = this.deps.snapshot(purpose, seat);
         if (
           epoch !== this.revision ||
           'reason' in current ||
@@ -189,7 +192,15 @@ export class TeamReadiness {
           (!before.accountRef || account.accountRef !== before.accountRef)
         )
           return fail('account_changed');
+        if (
+          seat?.grant &&
+          (!account.accountRef ||
+            fingerprint({ brain: c.brain, accountRef: account.accountRef, version: c.version }) !==
+              seat.grant)
+        )
+          return fail('account_changed');
         if (account.exhausted) return fail('quota');
+        if (c.model === 'default') return { ...fail('model'), available };
         const offered = offers.find((m) => m.id === c.model);
         if (!offered) return { ...fail('model'), available };
         if (c.effort && !offered.efforts.includes(c.effort))

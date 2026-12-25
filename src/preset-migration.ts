@@ -180,7 +180,11 @@ const REPEATED_INTRO_ROLE: Readonly<Record<string, readonly string[]>> = {
 
 // Revision 16 required a template question and agent CLI launch on every task.
 const TEMPLATE_QUESTION_ROLE: Readonly<Record<string, readonly string[]>> = {
-  'roles/Coordinator.yaml': ['e4324d4cf5dd45793fc4e9d9e92ef9504ae7a822d0fd2c589ab831f3853d13ae'],
+  'roles/Coordinator.yaml': [
+    'e4324d4cf5dd45793fc4e9d9e92ef9504ae7a822d0fd2c589ab831f3853d13ae',
+    // Previous stock charter required a separate team permissions screen.
+    '5bcdc44334a4d7c1c7385c9ab3c425fa020aac9b0db2686244b119ca5f0136a2',
+  ],
 };
 
 const CURRENT_ROLE_DEFAULTS = new Set([

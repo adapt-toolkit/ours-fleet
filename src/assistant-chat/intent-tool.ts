@@ -1,6 +1,7 @@
 import type { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { z } from 'zod';
 import { fenced, type ChatBinding } from './binding.js';
+import { teamBrains, type TeamBrains } from '../application/team-model-schema.js';
 import type { TeamInput } from '../application/team-plan.js';
 
 import type { TelegramDeliveries } from '../application/telegram-deliveries.js';
@@ -33,7 +34,16 @@ const request = z.discriminatedUnion('action', [
     .strict(),
   z.object({ action: z.literal('edit'), id, taskId, version, brief }).strict(),
   z.object({ action: z.literal('clarify'), id, taskId, text: z.string().min(1).max(400) }).strict(),
-  z.object({ action: z.literal('start'), id, taskId, version, team }).strict(),
+  z
+    .object({
+      action: z.literal('start'),
+      id,
+      taskId,
+      version,
+      team,
+      brains: teamBrains.optional(),
+    })
+    .strict(),
   z
     .object({
       action: z.literal('continue'),
@@ -41,6 +51,7 @@ const request = z.discriminatedUnion('action', [
       taskId,
       version,
       team,
+      brains: teamBrains.optional(),
       expectedBrief: z.string().max(100000).optional(),
     })
     .strict(),
@@ -49,7 +60,7 @@ export function registerIntentTool(
   server: McpServer,
   bind: () => ChatBinding | undefined,
   admit: () => Promise<() => void>,
-  inputs: () => Promise<TeamInput> | TeamInput,
+  inputs: (id: string, team: unknown, brains?: TeamBrains) => Promise<TeamInput> | TeamInput,
   start: (
     taskId: string,
     assertCurrent: () => void,
@@ -61,7 +72,7 @@ export function registerIntentTool(
     'fleet_assistant_task',
     {
       description:
-        'Use only for explicit owner work in personal chat or verified Telegram inbound text. For Telegram pass telegramWireId from get_messages on every call. Launch only from original verified private Telegram text delivered in the current turn. An edit never authorizes launch. Ask for a new direct message after restart. Never move a task across App and Telegram. First acknowledge the request. sources lists eligible owner message IDs. reserve before asking for clarification. create records ALL distinct outcomes in order, without launching. For a reply, set original to the reserved ID. edit a backlog brief with its version. start with the minimum team and the returned taskId and version. continue resumes a saved request after a new owner reply. After an App edit read the saved brief, include it exactly as expectedBrief on continue, and retain the new version. clarify records a post-start clarification once in task progress without restarting. Never substitute models or publish without authority.',
+        'Use only for explicit owner work in personal chat or verified Telegram inbound text. For Telegram pass telegramWireId from get_messages on every call. Launch only from original verified private Telegram text delivered in the current turn. An edit never authorizes launch. Ask for a new direct message after restart. Never move a task across App and Telegram. First acknowledge the request. sources lists eligible owner message IDs. reserve before asking for clarification. create records ALL distinct outcomes in order, without launching. For a reply, set original to the reserved ID. edit a backlog brief with its version. start with the minimum team and the returned taskId and version. continue resumes a saved request after a new owner reply. After an App edit read the saved brief, include it exactly as expectedBrief on continue, and retain the new version. clarify records a post-start clarification once in task progress without restarting. For start and continue, brains optionally maps development, critic and coordination to a named preset or a confirmed harness/session/model/effort choice. Keep the saved choice on continue. Confirm any new or expensive choice with the Owner in chat. Never substitute models or publish without authority.',
       inputSchema: {
         request,
         telegramWireId: z
@@ -101,7 +112,13 @@ export function registerIntentTool(
             case 'continue': {
               const assertCurrent = () => intents.assertLaunch(r.id);
               assertCurrent();
-              const args = [r.id, r.taskId, r.version, r.team, await inputs()] as const;
+              const args = [
+                r.id,
+                r.taskId,
+                r.version,
+                r.team,
+                await inputs(r.taskId, r.team, r.brains),
+              ] as const;
               const plan =
                 r.action === 'continue'
                   ? await intents.continuePlan(...args, r.expectedBrief)

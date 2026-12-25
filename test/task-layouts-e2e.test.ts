@@ -180,10 +180,7 @@ import { vi } from 'vitest';
 import { writeFileSync } from 'node:fs';
 import { parse, stringify } from 'yaml';
 import { generateSetup, publishSetup } from '../src/init-wizard.js';
-import { FleetConfigService } from '../src/web/fleet-config-service.js';
-import { WorkspaceDeviceStore } from '../src/web/workspace-devices.js';
-import { TeamConsent, teamInputs } from '../src/application/team-consent.js';
-import { launchInputs, teamGuard } from '../src/application/team-launch.js';
+import { prepareTeamInputs, teamGuard } from '../src/application/team-launch.js';
 import { allocateLayoutMemberName } from '../src/rooms-tasks/layout-member-retirement.js';
 import { getTask } from '../src/rooms-tasks/task-state.js';
 import { agentDir } from '../src/paths.js';
@@ -202,15 +199,8 @@ it('recovers the same request across an Assistant restart and two concurrent lau
     const doc=parse(readFileSync(config,'utf8'));
     doc.rooms={owner:{expected_cid:'owner@'+'0'.repeat(64)},defaults:{attach_owner:false}};
     writeFileSync(config,stringify(doc));
-    const devices=new WorkspaceDeviceStore(),workspaceId=devices.workspaceId;
-    devices.close();
-    const configuration=new FleetConfigService({configPath:config});
-    const consent=new TeamConsent(()=>teamInputs(workspaceId,configuration));
-    const {revision,configurationRevision,brains}=consent.read();
-    const selected=brains.find(c=>c.brain==='critic')!;
-    await consent.changeChecked({revision,configurationRevision,action:'confirm',
-      choices:['development','critic'].map(purpose=>({purpose,brain:selected.brain,version:selected.version}))},
-    async()=>({email:'proof@example.invalid'}));
+    let email='proof@example.invalid';
+    const inputs=()=>prepareTeamInputs(config,{kind:'pair'}, {},undefined,async()=>({email}));
     const dir=agentDir('Assistant'),cid='Assistant@'+'a'.repeat(64);
     mkdirSync(join(dir,'.ours-bridge'),{recursive:true});
     function connect(generation:number){
@@ -230,7 +220,7 @@ it('recovers the same request across an Assistant restart and two concurrent lau
     const replay=new AssistantIntents(connect(2));
     await expect(original.create(id,drafts)).rejects.toThrow();
     expect((await replay.create(id,drafts))[0].taskId).toBe(taskId);
-    replay.plan(id,taskId,1,{kind:'pair'},launchInputs(config));
+    replay.plan(id,taskId,1,{kind:'pair'},await inputs());
     const f=fakes(),spawn=f.supervisor.spawn;
     f.supervisor.spawn=async(key,template,...rest)=>{
       allocateLayoutMemberName('task-'+taskId,key,[{label:template,source:'template_ref'}]);
@@ -255,19 +245,13 @@ it('recovers the same request across an Assistant restart and two concurrent lau
       store.close();
       return next;
     };
-    const reapprove=async(email:string)=>{
-      const {revision,configurationRevision}=consent.read();
-      await consent.changeChecked({revision,configurationRevision,action:'confirm',
-        choices:['development','critic'].map(purpose=>({purpose,brain:selected.brain,version:selected.version}))},
-      async()=>({email}));
-    };
     await run();
     check.mockResolvedValueOnce({reason:'quota',checkedAt:Date.now()});
     await expect(app.runTaskLayoutOperation({taskId,actor,operation:'start',operationId:workers.shift()!})).rejects.toThrow(/quota/);
     expect(f.running.size).toBe(0);
     expect(getTask(taskId).state).toBe('provisioning');
-    await reapprove('second@example.invalid');
-    const resume=()=>replay.continuePlan(reply(),taskId,1,{kind:'pair'},launchInputs(config));
+    email='second@example.invalid';
+    const resume=async()=>replay.continuePlan(reply(),taskId,1,{kind:'pair'},await inputs());
     const file=layoutRunPath('task-'+taskId),raw=readFileSync(file,'utf8');
     for(const delta of [{uncertain:'spawn:developer'},{participants:{developer:{owned:true,instance:{agent:'dev'}}}},{rooms:{task:{native:{id:'room'}}}}]){
       writeFileSync(file,JSON.stringify({...JSON.parse(raw),...delta}));
@@ -283,7 +267,7 @@ it('recovers the same request across an Assistant restart and two concurrent lau
     expect((await run()).status).toBe('already_active');
     expect(f.rooms.size).toBe(1);
     expect(f.running.size).toBe(2);
-    await reapprove('third@example.invalid');
+    email='third@example.invalid';
     await expect(resume()).rejects.toThrow('intent_team_locked');
     expect(f.events.filter(e=>e.startsWith('assign '))).toHaveLength(2);
     expect(check).toHaveBeenCalledTimes(3);

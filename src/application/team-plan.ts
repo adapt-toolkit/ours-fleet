@@ -7,13 +7,7 @@ import {
 } from '../config.js';
 import { validLayoutKey, validateRoomLayout } from '../rooms-tasks/layout-config.js';
 import type { TaskRecord } from '../rooms-tasks/types.js';
-import type { TeamPurpose } from './team-consent.js';
-
-const roles = {
-  development: 'Developer',
-  critic: 'Critic',
-  coordination: 'LocalCoordinator',
-} as const;
+import { roles, type TeamPurpose, type TeamBrain } from './team-models.js';
 interface Seat {
   key: string;
   purpose: TeamPurpose;
@@ -24,12 +18,25 @@ type Request = { kind: 'single' | 'pair' | 'team' } | { kind: 'custom'; seats: S
 export interface TeamInput {
   cfg: FleetConfig;
   limit: number;
-  choice(purpose: TeamPurpose): { version: string; brain: string; accountRef?: string | null };
+  choice(purpose: TeamPurpose): {
+    version: string;
+    brain: string;
+    accountRef?: string | null;
+    value?: Record<string, unknown>;
+    selection?: TeamBrain | null;
+    pinnedGrant?: string;
+  };
 }
 type Origin = Pick<TaskRecord, 'task_id' | 'idempotency_key'>;
 export interface TeamPlan {
   request: Request;
-  seats: Array<{ key: string; purpose: TeamPurpose; version: string; grant: string }>;
+  seats: Array<{
+    key: string;
+    purpose: TeamPurpose;
+    version: string;
+    grant: string;
+    selection?: TeamBrain | null;
+  }>;
   defaultsHash: string;
   seal: string;
 }
@@ -158,6 +165,18 @@ export function teamLayout(raw: unknown, limit = 4) {
   });
   return { seats, source, request };
 }
+function pinChoice({
+  brain,
+  version,
+  accountRef,
+  selection,
+  pinnedGrant,
+}: ReturnType<TeamInput['choice']>) {
+  return {
+    grant: pinnedGrant ?? hash({ brain, accountRef, version }),
+    ...(selection !== undefined ? { selection } : {}),
+  };
+}
 export function compileTeam(task: Origin, raw: unknown, { cfg, limit, choice }: TeamInput) {
   if (!/^assistant-[a-f0-9]{64}$/.test(task.idempotency_key ?? '')) return fail('origin');
   const { request, source, seats } = teamLayout(raw, limit);
@@ -186,8 +205,13 @@ export function compileTeam(task: Origin, raw: unknown, { cfg, limit, choice }: 
     )
       return fail('permissions');
     const grant = choice(purpose);
-    const brain = cfg.brainPresets?.[grant.brain];
-    if (!grant.version || !grant.accountRef || !brain || brain.model_chain != null)
+    const brain = grant.value ?? cfg.brainPresets?.[grant.brain];
+    if (
+      !grant.version ||
+      (!grant.accountRef && !grant.pinnedGrant) ||
+      !brain ||
+      brain.model_chain != null
+    )
       return fail(purpose);
     versions.set(purpose, grant);
     templates[name] = validateEffectiveAgentTemplate(
@@ -199,7 +223,7 @@ export function compileTeam(task: Origin, raw: unknown, { cfg, limit, choice }: 
     key,
     purpose,
     version: versions.get(purpose)!.version,
-    grant: hash(versions.get(purpose)!),
+    ...pinChoice(versions.get(purpose)!),
   }));
   const defaultsHash = hash(cfg.defaults ?? {});
   const plan: TeamPlan = {
@@ -247,7 +271,11 @@ export function verifyReturningSeat(
   if (sealTeam(task, plan.request, plan.seats, templates, source, plan.defaultsHash) !== plan.seal)
     return fail('changed');
   const grant = input.choice(seat.purpose);
-  if (!grant.accountRef || hash(grant) !== seat.grant)
+  if (
+    (!grant.accountRef && !grant.pinnedGrant) ||
+    grant.version !== seat.version ||
+    pinChoice(grant).grant !== seat.grant
+  )
     throw Error('team_launch_' + seat.purpose + ':changed');
   return { plan, source, templates };
 }

@@ -463,17 +463,13 @@ handles staged handoffs. Custom teams have separate work areas and review covera
 The initial limit is four seats per task, including coordination. The Owner can
 change the positive integer \`tasks.team_limit\` in the Fleet configuration.
 
-In Settings → Brains → Assistant team permissions choose a Brain for each role
-and select Approve, or use Approve all listed roles for a shared choice. During
-interactive CLI setup the Owner can explicitly approve team choices too. An
-import, a preset, or choosing a personal Assistant alone grants no permission.
-Revoke removes permission for future starts, including recovery. It does not
-terminate a running session. After changing a model, effort, subscription profile
-or signed-in account, approve the affected roles again. A damaged permissions
-record requires an explicit reset before choosing again.
-
-Use \`fleet_assistant_team_readiness\` to identify a missing approval, sign-in,
-quota, model or effort. Report only the relevant recovery step. Never switch
+Use fleet_assistant_team_readiness to check sign-in, quota, installation, model
+and effort for the active subscriptions. Respect choices agreed in chat. For
+missing or changed choices, propose an economical option and ask the Owner.
+Never choose a more expensive model or raise effort without explicit agreement.
+The optional brains map on readiness and start accepts a preset name or a
+harness, session, model and effort for development, critic and coordination.
+Continue keeps the saved selection. A role template may provide its model inline. Report only the relevant recovery step. Never switch
 providers or models automatically. A reachability failure is inconclusive.
 
 For the Assistant, use \`fleet_assistant_task\` with these steps.
@@ -512,9 +508,7 @@ remove the \`OURS_FLEET_ASSISTANT_CHAT\` override before changing the saved sett
 
 To opt in, the Owner runs \`ours-fleet assistant-chat on\`. When current work
 finishes, run \`ours-fleet restart Assistant\` and reload the App. Keep the name
-\`Assistant\` in the command so only that agent restarts. Confirm the required roles
-under **Settings → Brains → Assistant team permissions**, then send a new request
-in the original chat. Enabling personal chat alone grants no team permissions.
+\`Assistant\` in the command so only that agent restarts. Agree on model choices in the original chat before starting work.
 
 An update preserves a customized Coordinator. Merge the packaged instructions for
 acknowledging requests, reporting progress and using \`fleet_assistant_task\` into

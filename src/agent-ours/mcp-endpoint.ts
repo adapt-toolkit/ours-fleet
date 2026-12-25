@@ -43,7 +43,7 @@ export interface EndpointOptions {
   currentTurn?: () => readonly string[] | undefined;
   messages?: (turn: readonly string[], source: MessageSource) => void;
   chatTools?: () => boolean;
-  teamReadiness?: () => Promise<unknown>;
+  teamReadiness?: Parameters<typeof registerTeamTools>[3];
   teamInputs?: Parameters<typeof registerIntentTool>[3];
   teamStart?: Parameters<typeof registerIntentTool>[4];
   stage?: EndpointOptions['currentChatFile'];

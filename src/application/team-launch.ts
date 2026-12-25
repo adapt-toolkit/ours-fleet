@@ -26,13 +26,20 @@ import { TaskLayouts, taskScopedDefinition } from './task-layouts.js';
 import { verifyReturningSeat, verifyTeam, type TeamInput } from './team-plan.js';
 import { createTeamReadiness, teamSelection } from './team-probes.js';
 import { requireManualLaunch } from './team-authority.js';
-import type { TeamPurpose } from './team-consent.js';
+import { type TeamPurpose, type TeamBrains } from './team-models.js';
+import { teamLayout, type TeamPlan } from './team-plan.js';
+import { activeTeamAccount, subscriptionAccountRef } from './team-account.js';
 
 function deny(reason: string): never {
   throw Error('team_launch_' + reason);
 }
 const same = (a: unknown, b: unknown) => canonicalJson(a) === canonicalJson(b);
-export function launchInputs(configPath?: string): TeamInput {
+export function launchInputs(
+  configPath?: string,
+  plan?: TeamPlan,
+  brains: TeamBrains = {},
+  accounts?: Map<string, string>,
+): TeamInput {
   const configuration = new FleetConfigService({ configPath });
   const revision = configuration.read().revision;
   const cfg = loadConfig(configuration.path);
@@ -40,12 +47,71 @@ export function launchInputs(configPath?: string): TeamInput {
     cfg,
     limit: cfg.tasks?.team_limit ?? 4,
     choice(purpose) {
-      const s = teamSelection(configuration, purpose);
-      if ('reason' in s) return deny(purpose + ':' + s.reason);
-      if (configuration.read().revision !== revision) return deny('changed');
-      return { brain: s.choice.brain, accountRef: s.accountRef, version: s.choice.version };
+      const seat = plan?.seats.find((s) => s.purpose === purpose);
+      const explicit = brains[purpose];
+      const selection = explicit ?? (seat ? seat.selection : null);
+      const s = teamSelection(
+        configuration,
+        purpose,
+        selection,
+        selection === undefined ? seat?.version : undefined,
+      );
+      if (
+        'reason' in s ||
+        configuration.read().revision !== revision ||
+        ((!accounts || explicit === undefined) && seat && seat.version !== s.choice.version)
+      )
+        return deny(purpose + ':changed');
+      if (s.choice.model === 'default') return deny(purpose + ':model');
+      const { brain, version } = s.choice;
+      const base = { brain, version, value: s.value, selection };
+      // Verification reuses only the sealed digest. Live account identity is checked again by every readiness probe.
+      if (!accounts && seat) return { ...base, pinnedGrant: seat.grant };
+      const accountRef = accounts?.get(s.provider + '/' + s.profileId);
+      if (!accountRef) return deny(purpose + ':account_unknown');
+      return { ...base, accountRef };
     },
   };
+}
+export async function prepareTeamInputs(
+  configPath: string | undefined,
+  request: unknown,
+  brains: TeamBrains = {},
+  plan?: TeamPlan,
+  account = activeTeamAccount,
+) {
+  const accounts = new Map<string, string>();
+  const input = launchInputs(configPath, plan, brains, accounts);
+  const { seats } = teamLayout(request, input.limit);
+  const configuration = new FleetConfigService({ configPath });
+  for (const purpose of new Set(seats.map((s) => s.purpose))) {
+    const prior = plan?.seats.find((s) => s.purpose === purpose);
+    const selection = brains[purpose] ?? (prior ? prior.selection : null);
+    const s = teamSelection(
+      configuration,
+      purpose,
+      selection,
+      selection === undefined ? prior?.version : undefined,
+    );
+    if ('reason' in s) return deny(purpose + ':changed');
+    if (s.choice.model === 'default') return deny(purpose + ':model');
+    const key = s.provider + '/' + s.profileId;
+    if (accounts.has(key)) continue;
+    const identity = await account(s.provider, s.profileId);
+    if (!identity) return deny(purpose + ':sign_in');
+    const ref = subscriptionAccountRef(s.profileId, identity);
+    if (!ref) return deny(purpose + ':account_unknown');
+    accounts.set(key, ref);
+  }
+  return input;
+}
+export function taskTeamInputs(
+  configPath: string | undefined,
+  taskId: string,
+  request: unknown,
+  brains?: TeamBrains,
+) {
+  return prepareTeamInputs(configPath, request, brains, getTask(taskId).assistant_team);
 }
 function checkCredentials(role: ResolvedRole, profileId: string) {
   const provider = providerForHarness(role.harness);
@@ -89,7 +155,7 @@ function validateLayout(
   )
     return deny('task');
   assertWorkspacePresent(task.workspace, 'task', task.task_id);
-  const input = launchInputs(configPath);
+  const input = launchInputs(configPath, task.assistant_team);
   const { source, templates, plan } = returning
     ? verifyReturningSeat(task, task.assistant_team, input, returning.key, returning.templates)
     : verifyTeam(task, task.assistant_team, input);
@@ -113,7 +179,12 @@ function validateLayout(
     )
       return deny('permissions');
     const seat = plan.seats.find((s) => source.participants[s.key].agent_template === name)!;
-    const selected = teamSelection(configuration, seat.purpose);
+    const selected = teamSelection(
+      configuration,
+      seat.purpose,
+      seat.selection,
+      seat.selection === undefined ? seat.version : undefined,
+    );
     if ('reason' in selected || selected.choice.version !== seat.version) return deny('changed');
     checkCredentials(role, selected.profileId);
     resolved.set(name, role);
@@ -141,7 +212,13 @@ export function seatTemplate(
 interface Probe {
   check(
     purpose: TeamPurpose,
-    seat: { version: string; permitted: () => boolean; space: () => boolean },
+    seat: {
+      version: string;
+      grant?: string;
+      selection?: import('./team-models.js').TeamBrain | null;
+      permitted: () => boolean;
+      space: () => boolean;
+    },
   ): Promise<{ reason: string; checkedAt: number }>;
 }
 function inspect(id: string, state: RoomLayoutState, configPath?: string, returningKey?: string) {
@@ -193,6 +270,8 @@ async function checkPending(
   for (const seat of pending) {
     const result = await probe.check(seat.purpose, {
       version: seat.version,
+      grant: seat.grant,
+      selection: seat.selection,
       permitted: () => {
         const latest = getTask(id);
         return (
@@ -320,7 +399,12 @@ export async function checkTeamSession(
     const actual = seatTemplate(task, key, template);
     const expected = loadConfig(configPath).resolveAgentDefinition?.(role.name, actual);
     if (!expected || !same(runtimeFields(expected), runtimeFields(role))) return deny('role');
-    const choice = teamSelection(new FleetConfigService({ configPath }), seat.purpose);
+    const choice = teamSelection(
+      new FleetConfigService({ configPath }),
+      seat.purpose,
+      seat.selection,
+      seat.selection === undefined ? seat.version : undefined,
+    );
     if (
       'reason' in choice ||
       choice.choice.version !== seat.version ||
@@ -333,6 +417,8 @@ export async function checkTeamSession(
   const { seat, seal } = read();
   const result = await (probe ?? createTeamReadiness(configPath)).check(seat.purpose, {
     version: seat.version,
+    grant: seat.grant,
+    selection: seat.selection,
     permitted: () => !getTask(id).terminal_intent,
     space: () => !!getTask(id).assistant_team,
   });

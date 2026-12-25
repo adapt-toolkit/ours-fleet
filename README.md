@@ -579,9 +579,7 @@ remove the `OURS_FLEET_ASSISTANT_CHAT` override before changing the saved settin
 
 To opt in, the Owner runs `ours-fleet assistant-chat on`. When current work
 finishes, run `ours-fleet restart Assistant` and reload the App. Keep the name
-`Assistant` in the command so only that agent restarts. Confirm the required roles
-under **Settings → Brains → Assistant team permissions**, then send a new request
-in the original chat. Enabling personal chat alone grants no team permissions.
+`Assistant` in the command so only that agent restarts. Agree on model choices in the original chat before starting work.
 
 An update preserves a customized Coordinator. Merge the packaged instructions for
 acknowledging requests, reporting progress and using `fleet_assistant_task` into
@@ -593,11 +591,10 @@ Assistant acknowledges the task, says what it will do first and sends progress
 updates. It selects a Developer, adds a Critic for independent review and uses
 a LocalCoordinator for staged work. The default `tasks.team_limit` is four seats.
 
-Choose **Settings → Brains → Assistant team permissions** to approve a Brain for
-each role. Use **Approve all listed roles** to share one choice or **Revoke**
-to stop future launches for a role. Interactive CLI setup also offers explicit
-approval. After a change of account, profile, model or effort, review the affected
-roles again. An unavailable subscription stops the launch. Once the issue is
+Agree on model and effort choices with Assistant in the original chat. Assistant
+checks the active subscriptions and proposes an economical option if needed.
+It must ask before changing a choice or using a more expensive model. An
+unavailable subscription stops the launch. Once the issue is
 resolved, reply in the original conversation to continue the existing task.
 
 **Upgrading an existing Assistant**  Preview `ours-fleet migrate-role-defaults`.

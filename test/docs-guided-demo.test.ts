@@ -20,7 +20,7 @@ describe('ours-fleet docs: app help and guided demo task', () => {
 
   it('separates autonomous teams from the Owner-operated classic demo',()=>{
     const team=section('Assistant teams');
-    for(const word of ['fleet_assistant_task','Assistant team permissions','Revoke','intent_stale_version','intent_manual_change','intent_grant_changed','intent_team_locked','current turn','migrate-role-defaults','restart'])
+    for(const word of ['fleet_assistant_task','fleet_assistant_team_readiness','agreed in chat','brains map','intent_stale_version','intent_manual_change','intent_grant_changed','intent_team_locked','current turn','migrate-role-defaults','restart'])
       expect(team).toContain(word);
     expect(demo()).toContain('Only the Owner runs');
   });

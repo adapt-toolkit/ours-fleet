@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { TeamReadiness, type ReadinessDeps } from '../src/application/team-readiness.js';
-import type { TeamPurpose } from '../src/application/team-consent.js';
+import type { TeamPurpose } from '../src/application/team-models.js';
 
 const purposes: TeamPurpose[] = ['development', 'critic', 'coordination'];
 const choice = {
@@ -233,4 +233,47 @@ it('reuses an unavailable provider only in the same display request and account 
   expect((await plan.check('development', launch)).reason).toBe('ready');
   state.stamp = 'new';
   expect((await plan.check('coordination')).reason).toBe('ready');
+});
+
+it('reports actual choices when no model was selected and rejects drift from a sealed account', async () => {
+  const { plan, state } = fixture();
+  state.choice.model = 'default';
+  expect(await plan.check('critic')).toMatchObject({
+    reason: 'model',
+    available: [{ model: 'sol', efforts: ['high'] }],
+  });
+  state.choice.model = 'sol';
+  const { fingerprint } = await import('../src/application/team-models.js');
+  const { subscriptionAccountRef } = await import('../src/application/team-account.js');
+  const grant = fingerprint({
+    version: 'v',
+    brain: 'work',
+    accountRef: subscriptionAccountRef('private-id', { email: 'sensitive@example.org' }),
+  });
+  expect((await plan.check('critic', { ...launch, grant })).reason).toBe('ready');
+  expect((await plan.check('critic', { ...launch, grant: 'different' })).reason).toBe(
+    'account_changed',
+  );
+});
+
+it('offers the other subscription without replacing a signed-out template', async () => {
+  const { listTeamChoices } = await import('../src/application/team-probes.js');
+  const rows = await listTeamChoices((harness) => {
+    const { deps, state, plan } = fixture();
+    if (!harness) {
+      state.choice.harness = 'claude-code';
+      deps.account = async () => ({ health: { state: 'signed_out' } });
+      deps.installation = async () => ({
+        harnesses: capabilities.harnesses.map((h) => ({ ...h, harness: 'claude-code' })),
+      });
+    } else state.choice.model = 'default';
+    return plan;
+  });
+  expect(rows.slice(0, 3).map((r) => r.reason)).toEqual(['sign_in', 'sign_in', 'sign_in']);
+  expect(rows[3]).toMatchObject({
+    purpose: 'discovery',
+    reason: 'available',
+    harness: 'codex',
+    available: [{ model: 'sol', efforts: ['high'] }],
+  });
 });
