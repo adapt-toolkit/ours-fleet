@@ -1,3 +1,4 @@
+import { canonicalAddress } from '../ours-address.js';
 import { digest } from '../assistant-chat/store.js';
 import {
   connectorEndpoint,
@@ -34,8 +35,8 @@ export async function telegramOwnerSource(
     const owner = selected();
     if (
       !owner?.revision ||
-      owner.address !== incoming.sender ||
-      !/^Assistant@[a-f0-9]{64}$/i.test(incoming.recipient) ||
+      canonicalAddress(owner.address) !== canonicalAddress(incoming.sender) ||
+      !/^Assistant@[a-fA-F0-9]{64}$/.test(incoming.recipient) ||
       !/^[a-f0-9]{64}$/i.test(incoming.wireId)
     )
       return;
@@ -51,7 +52,8 @@ export async function telegramOwnerSource(
       proof.chatId !== owner.chatId ||
       proof.revision !== owner.revision ||
       proof.bot !== owner.bot ||
-      proof.peer !== incoming.recipient ||
+      typeof proof.peer !== 'string' ||
+      canonicalAddress(proof.peer) !== canonicalAddress(incoming.recipient) ||
       typeof proof.edited !== 'boolean' ||
       typeof proof.messageId !== 'number' ||
       !Number.isSafeInteger(proof.messageId) ||

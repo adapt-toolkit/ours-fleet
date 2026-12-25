@@ -116,6 +116,8 @@ export async function startMcpEndpoint(
   // Every managed Agent offers current-chat delivery, so a package without the contract is a broken install, not a quiet downgrade.
   if (options.currentChatFile && (managedMcp as typeof managedMcp & { MANAGED_FILE_DELIVERY_VERSION?: number }).MANAGED_FILE_DELIVERY_VERSION !== 1)
     throw Error('INCOMPATIBLE_MANAGED_FILE_DELIVERY: installed @ours.network/mcp lacks MANAGED_FILE_DELIVERY_VERSION 1; reinstall Fleet with its pinned @ours.network/mcp');
+  const deliveries = options.personal?.() && options.teamInputs && options.teamStart
+    ? new (await import('../application/telegram-deliveries.js')).TelegramDeliveries() : undefined;
   const sockets = new Set<Wire>();
   const readers = new Map<Wire, FileCallbacks>();
   let ownerReadBusy = false;
@@ -130,18 +132,29 @@ export async function startMcpEndpoint(
     let authenticated = false;
     let inFlight = 0;
     const ids = new Set<string | number>();
+    const inbox = new Set<string | number>();
     const deadline = setTimeout(() => wire.close(), 5000);
     deadline.unref();
     const transport: Transport = {
       start: async () => {},
       send: async (message: JSONRPCMessage) => {
+        let received = false;
         if (
           'id' in message &&
           message.id !== undefined &&
           ('result' in message || 'error' in message)
-        )
+        ) {
+          received = inbox.delete(message.id);
           ids.delete(message.id);
+        }
         await wire.send({ kind: 'mcp', value: message });
+        // Only a successful, correlated host response can attest to delivery.
+        if (received && 'result' in message && !message.result.isError) {
+          try {
+            const recipient = options.personal?.()?.cid;
+            if (recipient) deliveries?.accept(message.result.structuredContent, recipient);
+          } catch { /* fail closed without losing the delivered inbox */ }
+        }
       },
       close: async () => wire.close(),
     };
@@ -172,7 +185,7 @@ export async function startMcpEndpoint(
     if (options.personal?.() && options.teamReadiness)
       registerTeamTools(mcp, options.personal, admit, options.teamReadiness);
     if (options.personal?.() && options.teamInputs && options.teamStart)
-      registerIntentTool(mcp, options.personal, admit, options.teamInputs, options.teamStart);
+      registerIntentTool(mcp, options.personal, admit, options.teamInputs, options.teamStart, deliveries);
     if (options.personal?.() && options.stage)
       registerChatTools(mcp, options.personal, admit, (input, extra) => options.stage!(input, extra, files));
     if (options.status) registerStatusTools(mcp, options.status, admit, {personal:!!options.personal?.()});
@@ -212,6 +225,8 @@ export async function startMcpEndpoint(
       if ('method' in message && 'id' in message) {
         if (ids.has(message.id) || ids.size >= 64) throw Error('MCP_REQUEST_LIMIT');
         ids.add(message.id);
+        if (deliveries && message.method === 'tools/call' && message.params?.name === 'get_messages')
+          inbox.add(message.id);
       }
       transport.onmessage?.(message);
     };

@@ -3,7 +3,8 @@ import { z } from 'zod';
 import { fenced, type ChatBinding } from './binding.js';
 import type { TeamInput } from '../application/team-plan.js';
 
-const id = z.string().regex(/^ap1_[a-f0-9]{32}$/);
+import type { TelegramDeliveries } from '../application/telegram-deliveries.js';
+const id = z.string().regex(/^(?:ap1_[a-f0-9]{32}|tg1_[a-f0-9]{64})$/);
 const taskId = z.string().regex(/^[0-9a-z]{9}[0-9a-f]{8}$/);
 const version = z.number().int().positive();
 const brief = z.string().min(1).max(100000);
@@ -41,13 +42,20 @@ export function registerIntentTool(
   admit: () => Promise<() => void>,
   inputs: () => Promise<TeamInput> | TeamInput,
   start: (taskId: string) => Promise<string>,
+  deliveries?: Pick<TelegramDeliveries, 'resolve'>,
 ) {
   server.registerTool(
     'fleet_assistant_task',
     {
       description:
-        'Use only for explicit owner work in personal chat. First acknowledge the request. sources lists eligible owner message IDs. reserve before asking for clarification. create records ALL distinct outcomes in order, without launching. For a reply, set original to the reserved ID. edit a backlog brief with its version. start with the minimum team and the returned taskId and version. continue resumes a saved request after a new owner reply. clarify records a post-start clarification once in task progress without restarting. Never substitute models or publish without authority.',
-      inputSchema: { request },
+        'Use only for explicit owner work in personal chat or verified Telegram inbound text. For Telegram pass telegramWireId from get_messages on every call. Telegram launch is disabled pending verification. First acknowledge the request. sources lists eligible owner message IDs. reserve before asking for clarification. create records ALL distinct outcomes in order, without launching. For a reply, set original to the reserved ID. edit a backlog brief with its version. start with the minimum team and the returned taskId and version. continue resumes a saved request after a new owner reply. clarify records a post-start clarification once in task progress without restarting. Never substitute models or publish without authority.',
+      inputSchema: {
+        request,
+        telegramWireId: z
+          .string()
+          .regex(/^[A-Fa-f0-9]{64}$/)
+          .optional(),
+      },
     },
     async (input) => {
       let release: (() => void) | undefined;
@@ -58,11 +66,16 @@ export function registerIntentTool(
         fenced(b, () => {});
         const r = request.parse(input.request);
         const { AssistantIntents } = await import('../application/assistant-intents.js');
-        const intents = new AssistantIntents(b);
+        const wire = input.telegramWireId;
+        const receipt = wire === undefined ? undefined : await deliveries?.resolve(wire, b.cid);
+        if (wire !== undefined && !receipt?.current()) throw Error('forbidden');
+        const intents = new AssistantIntents(b, undefined, receipt);
         const execute = async () => {
           switch (r.action) {
             case 'sources':
-              return intents.sources();
+              return receipt
+                ? { id: receipt.id, sourceId: receipt.sourceId, edited: receipt.edited }
+                : intents.sources();
             case 'reserve':
               return intents.reserve(r.id);
             case 'create':
@@ -73,6 +86,7 @@ export function registerIntentTool(
               return intents.clarify(r.id, r.taskId, r.text);
             case 'start':
             case 'continue': {
+              if (receipt) throw Error('team_launch_telegram_disabled');
               const plan = intents.plan(
                 r.id,
                 r.taskId,

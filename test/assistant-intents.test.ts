@@ -222,7 +222,7 @@ it.each([true, false])(
   },
 );
 import { registerIntentTool } from '../src/assistant-chat/intent-tool.js';
-function tool() {
+function tool(resolve?: (wireId: string, cid: string) => Promise<TelegramDelivery | undefined>) {
   const released = vi.fn();
   const start = vi.fn(async (_taskId: string) => 'in_progress');
   let call!: (input: unknown) => Promise<{ isError?: boolean; content: Array<{ text: string }> }>;
@@ -237,9 +237,10 @@ function tool() {
     async () => released,
     () => teamInput,
     start,
+    resolve ? { resolve } : undefined,
   );
-  const invoke = async (request: unknown) => {
-    const result = await call({ request });
+  const invoke = async (request: unknown, telegramWireId?: string) => {
+    const result = await call({ request, telegramWireId });
     if (result.isError) throw Error(result.content[0].text);
     return JSON.parse(result.content[0].text);
   };
@@ -298,5 +299,65 @@ it('records a post-start clarification once and leaves the sealed team and task 
   expect(task.progress?.map((p) => p.text)).toEqual(['Include mobile.']);
   expect(task.brief).toBe(draft.brief);
   expect(task.assistant_team).toEqual(started.assistant_team);
+  expect(start).not.toHaveBeenCalled();
+});
+import type { TelegramDelivery } from '../src/application/telegram-deliveries.js';
+function telegram(updateId: number, edited = false, override: Partial<TelegramDelivery> = {}) {
+  const sourceId = 'tg1_' + '0'.repeat(64);
+  const receipt = {
+    sourceId,
+    id: edited ? 'tg1_' + String(updateId).padStart(64, '0') : sourceId,
+    updateId,
+    edited,
+    current: () => true,
+    routeVersion: 'a'.repeat(64),
+    ...override,
+  };
+  return { receipt, id: receipt.id, client: new AssistantIntents(binding, undefined, receipt) };
+}
+it('pins the Telegram original to one task, rejects out of order updates and a different route', async () => {
+  const first = telegram(10);
+  const [{ taskId }] = await first.client.create(first.id, [draft]);
+  expect((await first.client.create(first.id, [draft]))[0].taskId).toBe(taskId);
+  const newest = telegram(12, true);
+  await expect(newest.client.create(newest.id, [draft])).rejects.toThrow();
+  expect(newest.client.edit(newest.id, taskId, 1, 'revised')).toEqual({ taskId, version: 2 });
+  expect(newest.client.edit(newest.id, taskId, 1, 'revised').version).toBe(2);
+  const stale = telegram(11, true);
+  expect(() => stale.client.edit(stale.id, taskId, 2, 'stale')).toThrow();
+  const other = telegram(13, true, { routeVersion: 'b'.repeat(64) });
+  expect(() => other.client.edit(other.id, taskId, 2, 'rerouted')).toThrow();
+  expect(getTask(taskId).brief).toBe('revised');
+  expect(listTasks()).toHaveLength(1);
+  await expect(intents.create(first.id, [draft])).rejects.toThrow();
+});
+it('does not trust a stale turn or let an edit address a different Telegram original', async () => {
+  const first = telegram(10);
+  const [{ taskId }] = await first.client.create(first.id, [draft]);
+  for (const bad of [{ current: () => false }, { sourceId: 'tg1_' + 'b'.repeat(64) }]) {
+    const next = telegram(11, true, bad);
+    expect(() => next.client.edit(next.id, taskId, 1, 'other')).toThrow();
+  }
+  expect(getTask(taskId).brief).toBe(draft.brief);
+});
+
+it('accepts only authenticated Telegram deliveries for the bound Assistant and keeps launch disabled', async () => {
+  const wire = 'a'.repeat(64),
+    { receipt, id } = telegram(10);
+  const { invoke, start } = tool(async (w, cid) =>
+    w === wire && cid === binding.cid ? receipt : undefined,
+  );
+  const personal = message();
+  await expect(invoke({ action: 'sources' }, 'b'.repeat(64))).rejects.toThrow('forbidden');
+  expect(await invoke({ action: 'sources' }, wire)).toEqual({ id, sourceId: id, edited: false });
+  await expect(invoke({ action: 'reserve', id: personal }, wire)).rejects.toThrow('forbidden');
+  await expect(invoke({ action: 'reserve', id })).rejects.toThrow('forbidden');
+  const [row] = await invoke({ action: 'create', id, drafts: [draft] }, wire);
+  for (const action of ['start', 'continue']) {
+    await expect(invoke({ action, id, ...row, team: { kind: 'single' } }, wire)).rejects.toThrow(
+      'team_launch_telegram_disabled',
+    );
+  }
+  expect(getTask(row.taskId).assistant_team).toBeUndefined();
   expect(start).not.toHaveBeenCalled();
 });

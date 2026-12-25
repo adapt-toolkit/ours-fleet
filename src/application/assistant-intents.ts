@@ -34,6 +34,7 @@ interface Edit {
   done: boolean;
 }
 interface Journal {
+  cursors?: Record<string, { updateId: number; routeVersion: string; id: string }>;
   followups?: Record<string, { kind: 'clarify' | 'continue'; taskId: string; text?: string }>;
   requests: Record<string, Intent>;
   answers: Record<string, string>;
@@ -42,7 +43,7 @@ interface Journal {
 const fail = (): never => {
   throw Error('intent_conflict');
 };
-const valid = (s: string) => /^ap1_[a-f0-9]{32}$/.test(s);
+const valid = (s: string) => /^(?:ap1_[a-f0-9]{32}|tg1_[a-f0-9]{64})$/.test(s);
 const preview = ({ taskId, version }: Slot) => ({ taskId: taskId!, version });
 function sourcesFor(binding: ChatBinding) {
   const current = new Set(activePrompts(binding.runtime));
@@ -59,20 +60,29 @@ function sourcesFor(binding: ChatBinding) {
     chat.close();
   }
 }
-/** Owner chat is the only supported source. No network route or message text can stand in for delivery evidence. */
+import type { TelegramDelivery } from './telegram-deliveries.js';
+/** A Telegram receipt is supplied by the host, never accepted in an MCP request. */
 export class AssistantIntents {
   constructor(
     private readonly binding: ChatBinding,
     private readonly persist: typeof createTask = createTask,
+    private readonly telegram?: TelegramDelivery,
   ) {}
   sources() {
     return fenced(this.binding, () => sourcesFor(this.binding));
   }
   private mutate<T>(id: string, work: (journal: Journal, save: () => void, scope: string) => T) {
     return fenced(this.binding, () => {
-      if (!valid(id) || !sourcesFor(this.binding).includes(id)) throw Error('forbidden');
+      const tg = this.telegram;
+      if (
+        !valid(id) ||
+        (tg ? tg.id !== id || !tg.current() : !sourcesFor(this.binding).includes(id))
+      )
+        throw Error('forbidden');
       const devices = new WorkspaceDeviceStore();
-      const scope = digest(['personal', devices.workspaceId, this.binding.scope, this.binding.cid]);
+      const scope = tg
+        ? digest(['telegram', devices.workspaceId, this.binding.cid])
+        : digest(['personal', devices.workspaceId, this.binding.scope, this.binding.cid]);
       devices.close();
       const path = join(stateRoot(), 'assistant-chat', 'intents', scope + '.json');
       return withSynchronousFileLock(path + '.lock', () => {
@@ -83,13 +93,36 @@ export class AssistantIntents {
           if ((e as NodeJS.ErrnoException).code !== 'ENOENT') throw e;
           journal = { requests: {}, answers: {}, edits: {} };
         }
+        if (tg) {
+          const { sourceId, routeVersion, updateId } = tg;
+          const current = journal.cursors?.[sourceId];
+          if (
+            current &&
+            (current.routeVersion !== routeVersion ||
+              current.updateId > updateId ||
+              (current.updateId === updateId && current.id !== id))
+          )
+            return fail();
+          if (tg.edited && !current) return fail();
+          (journal.cursors ??= {})[sourceId] = { routeVersion, updateId, id };
+        }
         const save = () =>
           replaceFileAtomically(path, JSON.stringify(journal) + '\n', 0o600, {}, { durable: true });
         return work(journal, save, scope);
       });
     });
   }
+  private verifyTarget(j: Journal, taskId: string) {
+    const tg = this.telegram;
+    if (!tg) return;
+    const source = Object.keys(j.requests).find((key) =>
+      j.requests[key].slots.some((s) => s.taskId === taskId),
+    );
+    if (!source || j.cursors?.[source]?.routeVersion !== tg.routeVersion) return fail();
+    if (tg.edited && source !== (j.answers[tg.sourceId] ?? tg.sourceId)) return fail();
+  }
   reserve(id: string) {
+    if (this.telegram?.edited) return fail();
     return this.mutate(id, (j, save) => {
       if (j.edits[id] || j.answers[id] || j.followups?.[id]) return fail();
       j.requests[id] ??= { original: id, slots: [] };
@@ -98,6 +131,7 @@ export class AssistantIntents {
     });
   }
   async create(id: string, drafts: Draft[], original?: string) {
+    if (this.telegram?.edited) return fail();
     if (
       !Array.isArray(drafts) ||
       !drafts.length ||
@@ -114,6 +148,8 @@ export class AssistantIntents {
     return withTaskListsLock(() =>
       this.mutate(id, (j, save, scope) => {
         const source = original ?? j.answers[id] ?? id;
+        if (this.telegram && j.cursors?.[source]?.routeVersion !== this.telegram.routeVersion)
+          return fail();
         if (
           !valid(source) ||
           j.edits[id] ||
@@ -163,6 +199,7 @@ export class AssistantIntents {
   }
   clarify(id: string, taskId: string, text: string) {
     return this.mutate(id, (j, save) => {
+      this.verifyTarget(j, taskId);
       const previous = j.followups?.[id];
       if (
         j.edits[id] ||
@@ -211,6 +248,8 @@ export class AssistantIntents {
     resume = false,
   ) {
     return this.mutate(id, (j, save) => {
+      this.verifyTarget(j, taskId);
+      if (this.telegram?.edited) return fail();
       const prior = j.followups?.[id];
       const edited = j.edits[id];
       if (
@@ -275,6 +314,7 @@ export class AssistantIntents {
   }
   edit(id: string, taskId: string, expected: number, brief: string) {
     return this.mutate(id, (j, save) => {
+      this.verifyTarget(j, taskId);
       if (
         j.requests[id] ||
         j.answers[id] ||

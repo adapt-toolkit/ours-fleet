@@ -91,3 +91,53 @@ it('does not trust an unavailable connector or a primary switched during lookup'
     ),
   ).toBeUndefined();
 });
+import { TelegramDeliveries } from '../src/application/telegram-deliveries.js';
+const payload = {
+  direction: 'in',
+  message_kind: 'text',
+  wire_id: incoming.wireId,
+  from: { address: channel.address },
+  text: 'untrusted',
+};
+it('requires a message delivered by the bound mailbox and rechecks the primary before each operation', async () => {
+  let selected = true;
+  const lookup = vi.fn(async () => receipt);
+  const tracker = new TelegramDeliveries(() => (selected ? channel : undefined), lookup);
+  const id = () => tracker.resolve(incoming.wireId, incoming.recipient);
+  expect(await id()).toBeUndefined();
+  tracker.accept(
+    {
+      messages: [
+        { ...payload, direction: 'out' },
+        { ...payload, message_kind: 'command' },
+        { ...payload, from: { address: 'other' } },
+      ],
+    },
+    incoming.recipient,
+  );
+  expect(await id()).toBeUndefined();
+  expect(lookup).not.toHaveBeenCalled();
+  tracker.accept({ messages: [payload] }, incoming.recipient);
+  expect(await tracker.resolve(incoming.wireId, 'Assistant@' + 'F'.repeat(64))).toBeUndefined();
+  const result = await id();
+  expect(result?.sourceId).toBe(result?.id);
+  expect(result?.sourceId).toMatch(/^tg1_[a-f0-9]{64}$/);
+  expect(JSON.stringify(result)).not.toContain('untrusted');
+  expect(result?.current()).toBe(true);
+  selected = false;
+  expect(result?.current()).toBe(false);
+  expect(await id()).toBeUndefined();
+});
+it('keeps message identity stable for a later edit and never treats the edit as a fresh source', async () => {
+  const edited = 'D'.repeat(64);
+  const tracker = new TelegramDeliveries(
+    () => channel,
+    async (_route, wire) => (wire === edited ? { ...receipt, edited: true, updateId: 9 } : receipt),
+  );
+  tracker.accept({ messages: [payload, { ...payload, wire_id: edited }] }, incoming.recipient);
+  const one = await tracker.resolve(incoming.wireId, incoming.recipient);
+  const two = await tracker.resolve(edited, incoming.recipient);
+  expect(two?.sourceId).toBe(one?.sourceId);
+  expect(two?.id).not.toBe(one?.id);
+  expect(two?.edited).toBe(true);
+});
