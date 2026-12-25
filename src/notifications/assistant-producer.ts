@@ -1,6 +1,6 @@
 import type { ProducerConfig } from './outbox.js';
 import { recipient } from './personal-recipient.js';
-import { chatConfig } from '../assistant-chat/binding.js';
+import { chatEnabled, chatConfig } from '../assistant-chat/binding.js';
 import { openChat, type ChatStore } from '../assistant-chat/store.js';
 import { stateRoot } from '../paths.js';
 
@@ -9,7 +9,7 @@ export function capacityWarning(s:ChatStore,scope:string,warning:boolean){
  if(result.changes)s.signalChange();
 }
 export async function drainChatPush(s:ChatStore,config:ProducerConfig,post:typeof fetch=fetch,signal?:AbortSignal){
- const b=chatConfig();if(!b)return;
+ const b=chatConfig();if(!b||!chatEnabled())return;
  const key=recipient(config);
  const updateDelay=(change:()=>unknown)=>{
   const wasDelayed=s.delayed(b.scope);
@@ -66,7 +66,7 @@ export class AssistantProducer {
  private drain(){
   if(this.active||this.stop.signal.aborted)return;
   this.active=(async()=>{
-   if(!chatConfig())return;
+   if(!chatEnabled()||!chatConfig())return;
    if(!this.store){
     this.store=openChat(stateRoot());
     this.store.db.prepare("UPDATE jobs SET due=0 WHERE kind='push' AND recipient=? AND error IN ('HTTP_400','HTTP_409')").run(recipient(this.config));

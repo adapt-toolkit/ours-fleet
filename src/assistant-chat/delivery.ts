@@ -2,7 +2,7 @@ import { watch } from 'node:fs';
 import { dirname } from 'node:path';
 import { stateRoot } from '../paths.js';
 import { RoleSessionControlAdapter, type RoleSessionControl } from '../application/session-control.js';
-import { chatConfig, type ChatConfig } from './binding.js';
+import { chatEnabled, chatConfig, type ChatConfig } from './binding.js';
 import { staged, linkFiles, filePath, sweepFiles } from './files.js';
 import { openChat, type ChatStore } from './store.js';
 import type { AgentSession } from '../session/types.js';
@@ -39,7 +39,7 @@ function apply(s:ChatStore,scope:string,id:string,p:Progress){
 /** Only the bound runner drains its queue. Admission is durable even if the socket reply is lost. */
 export async function drainOwner(s:ChatStore,b:ChatConfig,port:DeliveryPort){
  const {scope}=b;
- if(chatConfig()?.scope!==scope)return;
+ if(!chatEnabled()||chatConfig()?.scope!==scope)return;
  for(const row of s.db.prepare("SELECT id FROM entries WHERE scope=? AND delivery IN ('working','accepted')").all(scope)){
   const id=String(row.id),progress=port.lookup('assistant:'+id);
   if(progress)apply(s,scope,id,progress);
@@ -80,7 +80,7 @@ export async function drainOwner(s:ChatStore,b:ChatConfig,port:DeliveryPort){
 }
 export function startOwnerDelivery(dir:string,session:AgentSession,log:(s:string)=>void){
  const b=chatConfig();
- if(!b||sessionIdentityCid(dir)!==b.cid||!session.personalProgress)return;
+ if(!chatEnabled()||!b||sessionIdentityCid(dir)!==b.cid||!session.personalProgress)return;
  const s=openChat(stateRoot()),control=new RoleSessionControlAdapter(dir);
  const port:DeliveryPort={
   generation:()=>session.isAlive()&&sessionIdentityCid(dir)===b.cid?session.conversationSnapshot?.().sessionGeneration:undefined,

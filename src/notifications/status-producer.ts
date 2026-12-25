@@ -1,4 +1,4 @@
-import { chatConfig } from '../assistant-chat/binding.js';
+import { chatEnabled, chatConfig } from '../assistant-chat/binding.js';
 import { recipient } from './personal-recipient.js';
 import { observeFleetResources } from '../application/resource-observer.js';
 import { statusKind } from '../statuses/status-kinds.js';
@@ -100,7 +100,7 @@ export class StatusNotificationProducer {
     const all = pendingStatusNotifications().filter(row=>{
       const p=row.personal;
       if(!p)return true;
-      if(p.scope!==chatConfig()?.scope)return false;
+      if(!chatEnabled()||p.scope!==chatConfig()?.scope)return false;
       if(p.blocked)return this.firstPass && bindPersonalEvent(row,key,null);
       return p.recipient?p.recipient===key:bindPersonalEvent(row,key);
     });

@@ -10,7 +10,7 @@ import { publish } from '../src/assistant-chat/tools.js';
 let home:string,runtime:ManagedRuntime;
 const cid='Assistant@'+'a'.repeat(64);
 beforeEach(()=>{
- home=mkdtempSync(join(tmpdir(),'chat-tools-'));vi.stubEnv('OURS_FLEET_HOME',home);
+ home=mkdtempSync(join(tmpdir(),'chat-tools-'));vi.stubEnv('OURS_FLEET_ASSISTANT_CHAT','1');vi.stubEnv('OURS_FLEET_HOME',home);
  const dir=agentDir('Assistant');mkdirSync(join(dir,'.ours-bridge'),{recursive:true});
  writeFileSync(join(dir,'.ours-bridge','descriptor.json'),JSON.stringify({cid,generation:2,capability:'test'}));
  runtime={role:'Assistant',dir,cid,generation:2,capability:'test',task:false};

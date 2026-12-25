@@ -9,7 +9,7 @@ import { activateChat, verifiedChatBinding, type ManagedRuntime } from '../src/a
 let home:string,runtime:ManagedRuntime;
 const cid='Assistant@'+'a'.repeat(64);
 beforeEach(()=>{
- home=mkdtempSync(join(tmpdir(),'chat-tools-'));vi.stubEnv('OURS_FLEET_HOME',home);
+ home=mkdtempSync(join(tmpdir(),'chat-tools-'));vi.stubEnv('OURS_FLEET_ASSISTANT_CHAT','1');vi.stubEnv('OURS_FLEET_HOME',home);
  const dir=agentDir('Assistant');mkdirSync(join(dir,'.ours-bridge'),{recursive:true});
  writeFileSync(join(dir,'.ours-bridge','descriptor.json'),JSON.stringify({cid,generation:2,capability:'test'}));
  runtime={role:'Assistant',dir,cid,generation:2,capability:'test',task:false};
@@ -48,6 +48,17 @@ it('persists authenticated input before admission, isolates scope and denies raw
   expect((await app.inject({method:'POST',url:'/api/v1/roles/Assistant/live-presence',headers,payload:{expectedSessionGeneration:'g1'}})).statusCode).toBe(403);
   expect((await get('/api/v1/previews?ids=Assistant')).body).not.toContain('PRIVATE-TRACE');
   expect((await get(url)).body).not.toContain('PRIVATE-TRACE');
+  vi.stubEnv('OURS_FLEET_ASSISTANT_CHAT',undefined);
+  expect(verifiedChatBinding(runtime)).toBeUndefined();
+  expect((await get('/api/v1/assistant-chat/capabilities')).json()).toMatchObject({mode:'read_only',scopeToken:b.scope,canSend:false});
+  expect((await get(url)).json().items).toHaveLength(1);
+  expect((await get('/api/v1/roles/Assistant/conversation')).statusCode).toBe(403);
+  expect((await app.inject({method:'POST',url,headers,payload})).statusCode).toBe(403);
+  vi.stubEnv('OURS_FLEET_ASSISTANT_CHAT','legacy');
+  expect((await get('/api/v1/assistant-chat/capabilities')).json().mode).toBe('legacy');
+  vi.stubEnv('OURS_FLEET_ASSISTANT_CHAT','1');
+  expect(enable().scope).toBe(b.scope);
+  expect((await get(url)).json().items).toHaveLength(1);
  }finally{await server.app.close()}
 });
 it.each(['acp','codex-app-server'])('%s reconciles an admission whose reply was lost and a started turn after restart',async backend=>{

@@ -22,6 +22,10 @@ export interface ChatBinding extends ChatConfig { runtime:ManagedRuntime }
 const configPath=()=>join(agentDir('Assistant'),'.personal-chat.json');
 export const chatEnabled=()=>process.env.OURS_FLEET_ASSISTANT_CHAT==='1';
 export function chatConfig():ChatConfig|undefined{
+ if(process.env.OURS_FLEET_ASSISTANT_CHAT==='legacy')return;
+ return storedConfig();
+}
+function storedConfig():ChatConfig|undefined{
  if(!existsSync(configPath()))return;
  const c=JSON.parse(readFileSync(configPath(),'utf8'));
  if(!c||!OURS_ADDRESS.test(c.cid)||!/^ap_[0-9a-f-]{36}$/.test(c.scope)||!Number.isSafeInteger(c.since))throw Error('chat_config_invalid');
@@ -37,7 +41,7 @@ function live(r:ManagedRuntime){
 export function activateChat(runtime:ManagedRuntime):ChatConfig{
  return withSynchronousFileLock(configPath()+'.lock',()=>{
   if(!live(runtime))throw Error('forbidden');
-  const current=chatConfig(),cid=canonicalAddress(runtime.cid);
+  const current=storedConfig(),cid=canonicalAddress(runtime.cid);
   if(current?.cid===cid)return current;
   openChat(stateRoot()).close();
   const archives=current?[...(current.archives??[]),{scope:current.scope,cid:current.cid,since:current.since}]:[];
@@ -47,7 +51,7 @@ export function activateChat(runtime:ManagedRuntime):ChatConfig{
  });
 }
 export function verifiedChatBinding(runtime:ManagedRuntime):ChatBinding|undefined{
- if(!live(runtime))return;
+ if(!chatEnabled()||!live(runtime))return;
  const c=chatConfig();
  if(c?.cid===canonicalAddress(runtime.cid))return {...c,runtime};
 }

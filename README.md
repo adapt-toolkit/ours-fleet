@@ -2044,3 +2044,11 @@ containers) yourself.
 The installer binds a provisioned notification producer to its server URL and expected instance ID. A new token for the same installation can deliver pending Assistant messages and resolve earlier notifications. The Fleet manager picks up credential changes at startup.
 
 With a manually configured `OURS_NOTIFICATIONS_ORIGIN` and `OURS_NOTIFICATIONS_PRODUCER_TOKEN`, Fleet has no installation ID to verify the recipient. Changing either value leaves earlier sends and resolutions queued for their original credentials. Restore the original binding to drain them before rotating a manually supplied token. HTTP 400 and 409 pause the affected event until the next manager start. Other messages can still go out.
+
+### Switch the managed Assistant conversation
+
+Apply the same environment setting to Fleet web, the manager and the managed Assistant. Restart those processes with the chosen setting. Do not remove the marker or database.
+
+* `export OURS_FLEET_ASSISTANT_CHAT=1` starts personal delivery for the managed Assistant. Use a matching App and new Assistant instructions.
+* `unset OURS_FLEET_ASSISTANT_CHAT` keeps the original experience before activation. After activation it pauses the personal queue and keeps personal history readable without exposing the private transcript.
+* **Warning**: `export OURS_FLEET_ASSISTANT_CHAT=legacy` explicitly restores access to the original session transcript, including private activity. Use only if that exposure is acceptable. The personal database and scope marker stay on disk. Set the value to `1` again to resume the same personal conversation for the same identity.

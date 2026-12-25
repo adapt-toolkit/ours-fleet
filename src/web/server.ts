@@ -14,7 +14,7 @@ import { stateRoot, defaultConfigPath } from '../paths.js';
 import { EMPTY_TASK_LAYOUT } from '../rooms-tasks/empty-layout.js';
 import type { FleetResourceScope } from '../application/resource-observer.js';
 import { conversationActivity, conversationPreview } from '../application/conversation-history.js';
-import { chatConfig } from '../assistant-chat/binding.js';
+import { chatConfig, chatEnabled } from '../assistant-chat/binding.js';
 import { chatSummary, chatPreview, registerChatRoutes } from './assistant-chat-routes.js';
 import { registerConversationStream } from './conversation-stream.js';
 import type { ConversationRoleObservation, ConversationRoleState } from '../application/conversation-role-observer.js';
@@ -222,11 +222,11 @@ export async function buildWebServer(
 
   app.addHook('preHandler',async request=>{
     if ((request.params as {id?:string})?.id!=='Assistant'||!/^\/api\/v1\/roles\/:id\/(?:conversation(?:-stream)?|input|output|logs|attachments|live-presence)(?:\/|$)/.test(request.routeOptions.url??''))return;
-    auth.authenticate(request,request.method!=='GET'&&request.method!=='HEAD');
     const binding=chatConfig();
     if(!binding)return;
     // Presence sends only readiness and heartbeat frames, never transcript events.
-    if(request.routeOptions.url?.endsWith('/live-presence') && (request.body as {scopeToken?:string})?.scopeToken===binding.scope)return;
+    if(chatEnabled()&&request.routeOptions.url?.endsWith('/live-presence') && (request.body as {scopeToken?:string})?.scopeToken===binding.scope)return;
+    auth.authenticate(request,request.method!=='GET'&&request.method!=='HEAD');
     throw new FleetError('forbidden','Use the personal Assistant conversation');
   });
   registerChatRoutes(app,services,auth);

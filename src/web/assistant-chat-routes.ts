@@ -1,6 +1,6 @@
 import type { FastifyInstance, FastifyRequest } from 'fastify';
 import { agentDir, stateRoot } from '../paths.js';
-import { chatConfig, type ChatConfig } from '../assistant-chat/binding.js';
+import { chatEnabled, chatConfig, type ChatConfig } from '../assistant-chat/binding.js';
 import { openChat, type ChatStore } from '../assistant-chat/store.js';
 import { loadFile, removeFile, stageBytes } from '../assistant-chat/files.js';
 import { queueOwner } from '../assistant-chat/delivery.js';
@@ -41,6 +41,7 @@ export function registerChatRoutes(app:FastifyInstance,services:WebServices,auth
   auth.authenticate(request,write);
   const b=chatConfig();
   if(!b)throw new FleetError('capability_unavailable','Personal conversation unavailable');
+  if(write&&!chatEnabled())throw new FleetError('forbidden','Personal conversation is read only');
   const body=request.body as {scopeToken?:string}|undefined;
   const expected=write?body?.scopeToken:(request.query as {scopeToken?:string}).scopeToken;
   if((write||expected!==undefined)&&expected!==b.scope)throw new FleetError('conflict','Conversation changed');
@@ -53,6 +54,7 @@ export function registerChatRoutes(app:FastifyInstance,services:WebServices,auth
   if(!chatConfig())return {mode:'legacy'};
   const b=current(request);
   try{chatSummary()}catch{return {mode:'read_only',canSend:false,canUpload:false,reason:'storage_unavailable'}}
+  if(!chatEnabled())return {mode:'read_only',scopeToken:b.scope,canSend:false,canUpload:false,online:false};
   let online=false;
   try{
    const control=await services.session('Assistant');

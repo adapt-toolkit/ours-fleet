@@ -10,7 +10,7 @@ import { FleetResourceViews } from '../src/web/resource-views.js';
 import { chatSummary, chatPreview } from '../src/web/assistant-chat-routes.js';
 afterEach(() => vi.unstubAllEnvs());
 it.each(['assistant-chat','previews'] as const)('keeps idle %s quiet and signals real commits', async res => {
-  const home = mkdtempSync('/tmp/zzpc-'); vi.stubEnv('OURS_FLEET_HOME', home); vi.stubEnv('HOME', home); const cid = 'Assistant@' + 'a'.repeat(64), dir = agentDir('Assistant');
+  const home = mkdtempSync('/tmp/zzpc-'); vi.stubEnv('OURS_FLEET_ASSISTANT_CHAT','1');vi.stubEnv('OURS_FLEET_HOME', home); vi.stubEnv('HOME', home); const cid = 'Assistant@' + 'a'.repeat(64), dir = agentDir('Assistant');
   mkdirSync(join(dir, '.ours-bridge'), { recursive: true }); mkdirSync(tmpRoot(), { recursive: true }); writeFileSync(join(home, 'fleet.yaml'), 'roles: {}\n');
   writeFileSync(join(dir, '.ours-bridge', 'descriptor.json'), JSON.stringify({ cid, generation: 2, capability: 'test' }));
   const rt = { role: 'Assistant', dir, cid, generation: 2, capability: 'test', task: false }; activateChat(rt); const b = verifiedChatBinding(rt)!; publish(b, { request_key: 'r', text: 'x' });
