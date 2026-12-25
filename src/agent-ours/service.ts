@@ -342,7 +342,16 @@ export async function prepareManagedAgent(
       socket = privateSocketPath(join(bridgeDir, `g${generation}.sock`));
     const cwd = role.cwd && existsSync(role.cwd) ? resolve(role.cwd) : resolve(stateDir);
     const privateState = [privateRuntimeRoot(), join(stateRoot(), 'private-file-delivery'), join(stateRoot(), 'assistant-chat'), profile.configPath, profile.credentialPath];
+    const { displayName } = await import('../assistant-chat/display-name.js');
     const personalRuntime = () => ({
+      displayName:()=>{
+        if(role.name!=='Assistant'||!chatMember||temporary)return;
+        try {
+          const {instance,cid}=runtime.snapshot;
+          const name=cid&&displayName({member:chatMember,owner:{cid,instance}}).name;
+          return name ? name+' · Assistant' : undefined;
+        }catch{return;}
+      },
       role: role.name, dir: stateDir, cid: runtime.snapshot.cid ?? '', generation, capability,
       task: !!taskToolBinding(role, stateDir, runtime.snapshot.cid), promptIds:()=>currentPrompt?.()??[],
     });

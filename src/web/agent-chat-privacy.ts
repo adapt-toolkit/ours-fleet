@@ -1,6 +1,7 @@
 import type { FastifyInstance, FastifyRequest } from 'fastify';
 import { FleetError } from '../application/errors.js';
 import {
+  profileContext,
   agentChatSettings,
   changeChatSettings,
   resolveAgentChat,
@@ -13,6 +14,7 @@ import {
   transcriptAccess,
 } from '../assistant-chat/binding.js';
 import { currentResourcePayload } from './resource-views.js';
+import {displayName} from '../assistant-chat/display-name.js';
 import type { WebAuth } from './auth.js';
 
 // The same directory update that removes legacy access must also retire any
@@ -21,7 +23,13 @@ export function withChatModes<T extends { role: { id: string } }>(rows: T[]) {
   const cache: Parameters<typeof resolveAgentChat>[2] = new Map();
   return rows.map((row) => {
     const id = row.role?.id;
-    if (!id || id === 'Assistant' || !privateTranscriptBlocked(id)) return row;
+    if (id === 'Assistant') {
+      try {
+        const name = displayName(profileContext(id)).name;
+        return name ? {...row, displayName:name} : row;
+      } catch { return row; }
+    }
+    if (!id || !privateTranscriptBlocked(id)) return row;
     const chat = publicAgentChat(resolveAgentChat(id, false, cache));
     return { ...row, agentChat: chat.mode === 'legacy' ? { mode: 'unavailable' } : chat };
   });

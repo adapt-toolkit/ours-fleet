@@ -19,6 +19,23 @@ beforeEach(()=>{
 });
 afterEach(()=>{vi.unstubAllEnvs();rmSync(home,{recursive:true,force:true})});
 function enable(){activateChat(runtime);return verifiedChatBinding(runtime)!}
+it('freezes the display name for each new notification without changing destination or idempotency',()=>{
+ let name='Ori · Assistant';
+ runtime.displayName=()=>name;
+ const bound=enable();
+ const input={request_key:'first',text:'Hi'};
+ const first=publish(bound,input);
+ name='Other · Assistant';
+ expect(publish(bound,input)).toEqual(first);
+ publish(bound,{...input,request_key:'second'});
+ const chat=openChat(stateRoot());
+ try{
+  expect(chat.pending(bound.scope,'push').map(job=>job.payload)).toMatchObject([
+    {title:'Ori · Assistant',target:{agentId:'Assistant'}},
+    {title:'Other · Assistant',target:{agentId:'Assistant'}}
+  ]);
+ }finally{chat.close()}
+});
 it('requires explicit activation and checks the live bridge generation on every publication',()=>{
  expect(verifiedChatBinding(runtime)).toBeUndefined();
  const binding=enable();

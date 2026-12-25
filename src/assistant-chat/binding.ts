@@ -12,6 +12,7 @@ export interface ManagedRuntime {
  role:string; dir:string; cid:string; generation:number; capability:string; task:boolean;
  promptId?:()=>string|undefined;
  promptIds?:()=>readonly string[];
+ displayName?:()=>string|undefined;
 }
 export function activePrompts(runtime:ManagedRuntime){
  const ids=runtime.promptIds?.();
