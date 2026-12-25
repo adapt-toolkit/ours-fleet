@@ -1,4 +1,5 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
+import { agentDir } from '../src/paths.js';
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -97,6 +98,29 @@ describe('managed readiness and deferred work', () => {
       writeFileSync(join(dir, 'WORKLOG.md'), '- opened the PR\n');
       expect(worklogRecordsPriorWork(dir)).toBe(true);
     } finally { rmSync(dir, { recursive: true, force: true }); }
+  });
+
+  it('requires visible acceptance and progress only for the active personal Assistant, including resume', () => {
+    const dir = agentDir('Assistant');
+    const briefing = () => generateBriefing({ ...role, name: 'Assistant', session: 'acp' },
+      makeCodexAdapter().vocabulary, { ...opts, stateDir: dir });
+    try {
+      vi.stubEnv('OURS_FLEET_ASSISTANT_CHAT', '1');
+      for (const text of [managedStartupPrompt(dir, 'fresh'), managedStartupPrompt(dir, 'resume', true), briefing()]) {
+        expect(text).toContain('after readiness');
+        expect(text).toMatch(/immediately.*fleet_assistant_publish.*first step/i);
+        expect(text).toMatch(/about a minute.*fleet_status_publish.*update/);
+        expect(text).toContain('answer immediately');
+        expect(text).toContain('request_key');
+        expect(text).not.toContain('Silent turns are allowed.');
+      }
+      expect(managedStartupPrompt(agentDir('Assistant', true), 'fresh')).not.toContain('fleet_assistant_publish');
+      for (const mode of ['pause', 'legacy']) {
+        vi.stubEnv('OURS_FLEET_ASSISTANT_CHAT', mode);
+        expect(managedStartupPrompt(dir, 'resume')).not.toContain('fleet_assistant_publish');
+        expect(briefing()).not.toContain('fleet_assistant_publish');
+      }
+    } finally { vi.unstubAllEnvs(); }
   });
 
   it.each([makeCodexAdapter(), makeClaudeCodeAdapter()])('preserves role content, routing and recovery for $id', adapter => {

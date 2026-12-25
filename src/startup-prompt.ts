@@ -1,6 +1,5 @@
 import { existsSync, readFileSync } from 'node:fs';
-import { agentDir } from './paths.js';
-import { chatEnabled } from './assistant-chat/binding.js';
+import { personalChatGuidance } from './assistant-chat/guidance.js';
 import { join } from 'node:path';
 
 /**
@@ -28,6 +27,7 @@ export function managedStartupPrompt(
 ): string {
   const briefing = join(stateDir, 'briefing.md');
   const worklog = join(stateDir, 'WORKLOG.md');
+  const chat = personalChatGuidance(stateDir);
   const context = mode === 'resume'
     ? `This restored conversation already holds ${briefing}; do not read it again unless its content is `
       + 'genuinely missing from your context. '
@@ -42,7 +42,7 @@ export function managedStartupPrompt(
     + 'Do not read briefing, routines, worklog, inbox, history, help or config during this readiness turn; '
     + 'do not perform identity/profile setup or broad tool discovery. Do not claim task work has been done. '
     + 'The supervisor delivers configured work separately; otherwise wait for a concrete task or supervisor wake. '
-    + (chatEnabled() && stateDir === agentDir('Assistant') ? 'Personal chat: after readiness publish every intended Owner chat reply through fleet_assistant_publish or fleet_status_publish with a stable request_key. Private turn output is never sent. ' : '')
+    + (chat ? chat + ' ' : '')
     + context
     + 'Read routines only for concrete work; an idle launch needs no detail reads. '
     + 'The supervisor delivers initial unread mail and later arrivals as wakes; do not poll the inbox at startup.';
