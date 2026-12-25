@@ -1,7 +1,7 @@
 import { it, expect, vi } from 'vitest';
 import { fixture, peer, contacts, row } from './channel-fixture.js';
 import { openChat } from '../../src/assistant-chat/store.js';
-import { drainOwner } from '../../src/assistant-chat/delivery.js';
+import { drainOwner, queueOwner } from '../../src/assistant-chat/delivery.js';
 import { resolveAgentChat } from '../../src/assistant-chat/agent-scope.js';
 import { stateRoot } from '../../src/paths.js';
 import { writeMember } from '../../src/supervisor/catalog.js';
@@ -243,6 +243,29 @@ it('retains a private reference after delivery and resolves it only for the same
     expect(revoked.statusCode).toBe(409);
     expect(revoked.body).not.toContain(peer);
   } finally {
+    await server.close();
+  }
+});
+
+it('allows ordinary messages past a delayed channel check without submitting the discussion twice', async () => {
+  const { server, send, binding, port, a } = await setup();
+  const db = openChat(stateRoot());
+  const now = vi.spyOn(Date, 'now').mockReturnValue(Date.now());
+  try {
+    expect((await send()).statusCode).toBe(200);
+    a.channelContacts.mockRejectedValueOnce(new DOMException('timeout', 'TimeoutError'));
+    await drainOwner(db, binding, port);
+    queueOwner(db, binding, { key: 'next-normal', text: 'urgent' });
+    await drainOwner(db, binding, port);
+    expect(port.submit.mock.calls.map(([p]) => p.text)).toEqual(['urgent']);
+    now.mockReturnValue(Date.now() + 1100);
+    await drainOwner(db, binding, port);
+    await drainOwner(db, binding, port);
+    expect(port.submit).toHaveBeenCalledTimes(2);
+    expect(port.submit.mock.calls[1][0].text).toContain('Check privately');
+  } finally {
+    now.mockRestore();
+    db.close();
     await server.close();
   }
 });

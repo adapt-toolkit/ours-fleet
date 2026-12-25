@@ -70,7 +70,10 @@ export async function drainOwner(s:ChatStore,b:ChatConfig|AgentScope,port:Delive
  for(let count=0;count<32;count++){
   const generation=port.generation();
   if(!generation||!allowed())return;
-  const row=s.db.prepare("SELECT * FROM jobs WHERE scope=? AND kind IN ('owner','channel_owner') ORDER BY rowid LIMIT 1").get(scope);
+  // Yield only a pre-submit verification delay. In-flight leases and
+  // uncertain submissions keep their original ordering and ledger checks.
+  const row=s.db.prepare(`SELECT * FROM jobs WHERE scope=? AND kind IN ('owner','channel_owner')
+   AND (kind='owner' OR due<=? OR error IS NOT 'channel_recheck') ORDER BY rowid LIMIT 1`).get(scope,Date.now());
   if(!row)return;
   const id=String(row.id),key='assistant:'+id,payload=JSON.parse(String(row.payload));
   const previous=port.lookup(key);
@@ -83,7 +86,7 @@ export async function drainOwner(s:ChatStore,b:ChatConfig|AgentScope,port:Delive
   if(!restarted && Number(row.due)>Date.now())return;
   const attempts=Number(row.attempts);
   const lease=s.transaction(()=>{
-   const result=s.db.prepare('UPDATE jobs SET attempts=attempts+1,due=?,payload=? WHERE id=? AND scope=? AND attempts=?')
+   const result=s.db.prepare('UPDATE jobs SET attempts=attempts+1,due=?,payload=?,error=NULL WHERE id=? AND scope=? AND attempts=?')
     .run(Date.now()+60000,JSON.stringify({...payload,generation,ledger}),id,scope,attempts);
    if(result.changes && 'roleId' in b)
     s.db.prepare('INSERT OR REPLACE INTO chat_admissions VALUES (?,?)').run(id,agentModeRevision(b.roleId));
@@ -109,9 +112,10 @@ export async function drainOwner(s:ChatStore,b:ChatConfig|AgentScope,port:Delive
     if(transient&&now<retryUntil){
      // No submission occurred. Preserve an earlier uncertain submission's
      // ledger if present, but do not manufacture one on a lookup timeout.
-     s.db.prepare('UPDATE jobs SET due=?,payload=? WHERE id=? AND scope=? AND attempts=?')
-      .run(Math.min(retryUntil,now+Math.min(60000,1000*2**Math.min(6,attempts))),JSON.stringify({...payload,retryUntil}),id,scope,attempts+1);
-     return;
+     s.db.prepare('UPDATE jobs SET due=?,payload=?,error=? WHERE id=? AND scope=? AND attempts=?')
+      .run(Math.min(retryUntil,now+Math.min(60000,1000*2**Math.min(6,attempts))),JSON.stringify({...payload,retryUntil}),payload.generation?null:'channel_recheck',id,scope,attempts+1);
+     if(payload.generation)return;
+     continue;
     }
     apply(s,b,id,{promptId:'',delivery:'failed'});continue;
    }
