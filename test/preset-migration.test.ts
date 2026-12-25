@@ -216,7 +216,7 @@ describe('packaged role-default adoption', () => {
     bootstrapPresets(config);
     const path = join(splitRootFor(config), 'roles', 'Coordinator.yaml');
     const current = readFileSync(path, 'utf8');
-    const old = current.replace(/  The App handles[^]*?(?=  Out of scope:)/, "  Each time your session starts, before anything else, introduce yourself in your first reply in\n  this conversation, in two or three plain sentences: you are the Assistant, you have\n  started and are ready, and the owner can ask you anything about the fleet: how the app works, and\n  how to set up new agents, tasks and rooms. Do this once per start; it is not a permission request\n  and needs no reply. The owner reads this conversation: do not send the introduction, or any other\n  notice, to a separate contact or channel, and never report a missing contact or channel as a blocker.\n\n");
+    const old = readFileSync(new URL('./fixtures/presets/Coordinator.revision-16.yaml',import.meta.url),'utf8').replace(/  The App handles[^]*?(?=  Out of scope:)/, "  Each time your session starts, before anything else, introduce yourself in your first reply in\n  this conversation, in two or three plain sentences: you are the Assistant, you have\n  started and are ready, and the owner can ask you anything about the fleet: how the app works, and\n  how to set up new agents, tasks and rooms. Do this once per start; it is not a permission request\n  and needs no reply. The owner reads this conversation: do not send the introduction, or any other\n  notice, to a separate contact or channel, and never report a missing contact or channel as a blocker.\n\n");
     expect(old).toContain('introduce yourself in your first reply');
     writeFileSync(path, old.replace('You are the Assistant', 'You are my Assistant'));
     expect(migratePackagedRoleDefaults(config).replacements).not.toContain(path);
@@ -331,7 +331,7 @@ describe('packaged role-default adoption', () => {
     expect(migratePackagedRoleDefaults(config).replacements).toEqual([path]);
     migratePackagedRoleDefaults(config, { write: true }, { nonce: 'status-first-14' });
     expect(readFileSync(path, 'utf8')).toBe(readFileSync(join(packagedPresetRoot(), 'fleet', 'roles', 'Coordinator.yaml'), 'utf8'));
-    expect(readFileSync(path, 'utf8')).toContain('`question` status with `fleet_status_publish`');
+    expect(readFileSync(path, 'utf8')).toContain('fleet_assistant_task');
     // An edited copy stays byte-for-byte.
     const edited = previous.replace('Keep fleet development moving', 'Keep our fleet development moving');
     writeFileSync(path, edited, { mode: 0o600 });
@@ -649,4 +649,26 @@ it('packaged role migration accepts linked shared-mode config and role files', (
   expect(readFileSync(role, 'utf8')).toBe(readFileSync(join(packagedPresetRoot(), 'fleet/roles/Coordinator.yaml'), 'utf8'));
   expect(readFileSync(alias, 'utf8')).toBe(previous);
   expect(statSync(alias).mode & 0o777).toBe(0o664);
+});
+
+it('upgrades the stock coordinator from revision 16 and reports customized instructions without rewriting them',()=>{
+  const config=join(dir,'team-upgrade.yaml');
+  bootstrapPresets(config);
+  const role=join(splitRootFor(config),'roles','Coordinator.yaml');
+  const packaged=readFileSync(role,'utf8');
+  expect(packaged).toContain('fleet_assistant_task');
+  expect(packaged).toContain('about a minute');
+  expect(packaged).not.toContain('Ask the owner which room template');
+  const old=readFileSync(new URL('./fixtures/presets/Coordinator.revision-16.yaml',import.meta.url),'utf8');
+  const custom=old.replace('Keep fleet development moving','Coordinate my projects');
+  writeFileSync(role,custom);
+  const result=migratePackagedRoleDefaults(config,{write:true});
+  expect(result.conflicts).toContain(role);
+  expect(readFileSync(role,'utf8')).toBe(custom);
+  writeFileSync(role,old);
+  expect(migratePackagedRoleDefaults(config).replacements).toContain(role);
+  expect(readFileSync(role,'utf8')).toBe(old);
+  migratePackagedRoleDefaults(config,{write:true});
+  expect(readFileSync(role,'utf8')).toBe(packaged);
+  expect(migratePackagedRoleDefaults(config).conflicts).toEqual([]);
 });

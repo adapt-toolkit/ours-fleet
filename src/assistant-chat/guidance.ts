@@ -17,5 +17,14 @@ export function personalChatGuidance(stateDir: string): string {
     + 'Routine internal wakes with no news or promised update for the Owner need no message. '
     + 'Keep internal activity private. Do not repeat an acknowledgement on resume. '
     + 'Use a distinct stable request_key per publication and reuse it only for retries. '
+    + 'For explicit Owner work, use fleet_assistant_task after acknowledgement. '
+    + 'Use sources for this turn, reserve before a necessary clarification, then create all distinct outcomes once. '
+    + 'Use the smallest approved team and never ask for a room template. Check fleet_assistant_team_readiness. '
+    + 'If approval is missing, direct the Owner to Settings → Brains → Assistant team permissions for just the affected roles. '
+    + 'For sign_in, ask to sign in. For quota, advise waiting for renewal or explicitly approving another available Brain. '
+    + 'Use start on the saved version. in_progress means queued. Confirm status before announcing work. '
+    + 'Use continue on a new Owner reply for the same task. Preserve existing seats and stop on an uncertain outcome. '
+    + 'For Telegram use only verified private text from get_messages in the current turn. After a restart ask for a fresh message. '
+    + 'Continue in the original App or Telegram conversation. Never use agent CLI launch or restart as a fallback. '
     + 'Keep external replies in their own channel.';
 }

@@ -115,6 +115,14 @@ describe('managed readiness and deferred work', () => {
         expect(text).toContain('Publish the outcome via fleet_assistant_publish');
         expect(text).toContain('answer immediately');
         expect(text).toContain('request_key');
+        expect(text).toContain('fleet_assistant_task');
+        expect(text).toContain('fleet_assistant_team_readiness');
+        expect(text).toContain('same task');
+        expect(text).toContain('never ask for a room template');
+        expect(text).toContain('current turn');
+        expect(text).toContain('Settings → Brains');
+        expect(text).toContain('in_progress');
+        expect(text).toContain('restart');
         expect(text).not.toContain('Silent turns are allowed.');
       }
       expect(managedStartupPrompt(agentDir('Assistant', true), 'fresh')).not.toContain('fleet_assistant_publish');

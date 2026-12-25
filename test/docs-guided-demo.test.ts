@@ -18,6 +18,13 @@ describe('ours-fleet docs: app help and guided demo task', () => {
     expect(help).toMatch(/`restart` resumes\s+context/);
   });
 
+  it('separates autonomous teams from the Owner-operated classic demo',()=>{
+    const team=section('Assistant teams');
+    for(const word of ['fleet_assistant_task','Assistant team permissions','Revoke','intent_stale_version','intent_manual_change','intent_grant_changed','intent_team_locked','current turn','migrate-role-defaults','restart'])
+      expect(team).toContain(word);
+    expect(demo()).toContain('Only the Owner runs');
+  });
+
   it('starts the demo from the shipped team room template after checking it, never a layout', () => {
     const text = demo();
     expect(text).toContain('ours-fleet task create --title "Guided demo: getting started with ours" --brief-file FILE --backlog --no-room');

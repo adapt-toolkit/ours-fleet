@@ -178,6 +178,11 @@ const REPEATED_INTRO_ROLE: Readonly<Record<string, readonly string[]>> = {
   'roles/Coordinator.yaml': ['f306bf44d65f04a63113ae8a3430a2a2c170283fef130be4681670574b592327'],
 };
 
+// Revision 16 required a template question and agent CLI launch on every task.
+const TEMPLATE_QUESTION_ROLE: Readonly<Record<string, readonly string[]>> = {
+  'roles/Coordinator.yaml': ['e4324d4cf5dd45793fc4e9d9e92ef9504ae7a822d0fd2c589ab831f3853d13ae'],
+};
+
 const CURRENT_ROLE_DEFAULTS = new Set([
   'roles/Coordinator.yaml', 'roles/LocalCoordinator.yaml', 'roles/Developer.yaml', 'roles/Critic.yaml',
   'roles/Engineer.yaml',
@@ -212,6 +217,7 @@ export interface RoleDefaultMigrationResult {
   replacements: string[];
   additions: string[];
   preserved: string[];
+  conflicts: string[];
 }
 
 interface MigrationHooks {
@@ -342,6 +348,7 @@ export function migratePackagedRoleDefaults(
     throw new Error(`${ASSISTANT_MIGRATION_PENDING}: run 'ours-fleet migrate-assistant' first; role defaults were not changed`);
   const classify = () => {
     const removals: string[] = []; const replacements: string[] = []; const preserved: string[] = [];
+    const conflicts: string[] = [];
     const known = new Set([
       ...Object.keys(V3_ROLE_DEFAULT_FINGERPRINTS),
       ...Object.keys(V4_ROLE_DEFAULT_FINGERPRINTS),
@@ -354,6 +361,7 @@ export function migratePackagedRoleDefaults(
       ...Object.keys(UNATTENDED_RETIREMENT_FINGERPRINTS),
       ...Object.keys(STATUS_FIRST_FINGERPRINTS),
       ...Object.keys(REPEATED_INTRO_ROLE),
+      ...Object.keys(TEMPLATE_QUESTION_ROLE),
       ...Object.keys(ASSISTANT_NAMING_ROLE_DEFAULTS),
     ]);
     for (const relative of known) {
@@ -377,11 +385,15 @@ export function migratePackagedRoleDefaults(
         ...(UNATTENDED_RETIREMENT_FINGERPRINTS[relative] ?? []),
         ...(STATUS_FIRST_FINGERPRINTS[relative] ?? []),
         ...(REPEATED_INTRO_ROLE[relative] ?? []),
+        ...(TEMPLATE_QUESTION_ROLE[relative] ?? []),
         ...(ASSISTANT_NAMING_ROLE_DEFAULTS[relative] ?? []),
       ].some(expected => expected !== undefined && actual.includes(expected));
       if (recognized)
         (CURRENT_ROLE_DEFAULTS.has(relative) ? replacements : removals).push(path);
-      else preserved.push(path);
+      else {
+        preserved.push(path);
+        if (relative === 'roles/Coordinator.yaml') conflicts.push(path);
+      }
     }
     const additions: string[] = [];
     for (const relative of CURRENT_ROLE_DEFAULTS) {
@@ -390,7 +402,7 @@ export function migratePackagedRoleDefaults(
       else if (!replacements.includes(path) && !preserved.includes(path)) preserved.push(path);
     }
     return { removals: removals.sort(), replacements: replacements.sort(),
-      additions: additions.sort(), preserved: preserved.sort() };
+      additions: additions.sort(), preserved: preserved.sort(), conflicts };
   };
   const classified = classify();
   const nonce = hooks.nonce ?? `${new Date().toISOString().replace(/[^0-9]/g, '')}-${process.pid}`;

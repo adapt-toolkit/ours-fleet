@@ -296,8 +296,9 @@ and task-room agents need no separate step.
 
 \`task-workflow\` prepares: \`task create|start|finish|block|unblock|review\`,
 \`task list|show\`, \`room show|members\`, \`template list|show|validate\`,
-\`config\`, \`docs\` and \`--help\`. \`task start\` and \`task finish\`
-provision and retire rooms and agents: this is real authority. Not prepared, and
+\`config\`, \`docs\` and \`--help\`. A prepared command still requires
+authorization. Agents cannot launch a team with \`task start\`. Finishing a task
+retires members and requires the Owner's explicit authority. Not prepared, and
 still sandboxed: \`spawn\`, \`ours tools|call\`, \`status|peek|send\`, room
 create/delete/close, task cancel/delete and service administration.
 
@@ -452,6 +453,64 @@ the shared daemon only through an explicit operator or installer/setup flow.
 
 ## Rooms and tasks
 
+### Assistant teams
+
+Ask the personal Assistant for an outcome. It acknowledges the request right away
+and reports meaningful progress during longer work. Questions and updates to an
+existing task do not create new tasks. The Assistant picks the smallest team that
+fits the request, including an independent Critic when needed. A LocalCoordinator
+handles staged handoffs. Custom teams have separate work areas and review coverage.
+The initial limit is four seats per task, including coordination. The Owner can
+change the positive integer \`tasks.team_limit\` in the Fleet configuration.
+
+In Settings → Brains → Assistant team permissions choose a Brain for each role
+and select Approve, or use Approve all listed roles for a shared choice. During
+interactive CLI setup the Owner can explicitly approve team choices too. An
+import, a preset, or choosing a personal Assistant alone grants no permission.
+Revoke removes permission for future starts, including recovery. It does not
+terminate a running session. After changing a model, effort, subscription profile
+or signed-in account, approve the affected roles again. A damaged permissions
+record requires an explicit reset before choosing again.
+
+Use \`fleet_assistant_team_readiness\` to identify a missing approval, sign-in,
+quota, model or effort. Report only the relevant recovery step. Never switch
+providers or models automatically. A reachability failure is inconclusive.
+
+For the Assistant, use \`fleet_assistant_task\` with these steps.
+
+1. Call sources for the current turn. For Telegram include telegramWireId from
+   get_messages on every call. Only verified private text from the chosen
+   primary channel qualifies. After a restart, ask for a new direct message.
+   Continue in the original conversation. App and Telegram tasks have separate
+   records. An edit cannot authorize a launch.
+2. Reserve only when a necessary question remains. Create with the reply ID and
+   the reserved original ID. Otherwise create directly. Pass all separate outcomes
+   as ordered drafts. Keep the task IDs and versions. Reuse them after a lost reply.
+3. Edit a backlog brief with its expected version. After startup use clarify to
+   append the change to Progress. Never create a duplicate task.
+4. Use start with single, pair, team or custom. An in_progress result means the
+   launch is queued. Check task state before reporting that work has begun.
+   After resolving a blocker use continue on a new direct Owner reply. The same
+   task can take a newly approved Brain only before any external action.
+   Preserve existing assignments and reconcile uncertain results first.
+
+| Result | Next step |
+| --- | --- |
+| intent_stale_version | Check the current version before retrying. |
+| intent_manual_change | Preserve the manual changes. Ask the Owner to reconcile the brief in the App. |
+| intent_grant_changed | Check the current approval and use a new Owner reply to continue. |
+| intent_team_locked | Inspect the existing operation, members and room. Keep the pinned team. |
+| team_launch_telegram_turn | Ask for a fresh direct message in the original chat. |
+
+**Upgrade.** Run \`ours-fleet migrate-role-defaults\` to preview changes. Review
+custom Coordinator conflicts manually. Use \`--write\` to adopt recognized defaults.
+The owner can still launch and restart agents manually in the App or CLI. Agent
+CLI calls to launch or restart agents are restricted, including through a task.
+The Assistant cannot use them to bypass a missing approval or a blocked launch.
+A launch provides no new permission to publish, deploy, finish or delete a task.
+
+### Owner-operated room templates
+
 \`init\` materializes editable \`single\`, \`pair\`, and \`team\` Room templates plus
 their exact-cased Agent, Role, and Brain presets. The command prints the packaged
 preset revision and source directory. Inspect provenance and content before use:
@@ -482,8 +541,7 @@ and prompt SHA-256 instead of prompt text.
 
 An alternate manifest \`-c /path/custom.yaml\` uses \`/path/custom/\` as its split
 root. Repeated init only fills missing files and never adopts a newer default.
-Exact known revision-3 through revision-5 packaged-bootstrap and generated role defaults have an exact-semantic,
-fail-closed migration (dry-run by default):
+Recognized packaged and generated defaults can be migrated after an exact semantic match. Preview first.
 
 \`ours-fleet migrate-role-defaults [-c FILE]\`
 \`ours-fleet migrate-role-defaults [-c FILE] --write\`
@@ -804,7 +862,8 @@ context, so tell an existing agent once to reread the changed section (or choose
 
 ### Guided demo task
 
-An Assistant procedure that shows a user how a team task works while
+A walkthrough for a classic room. Only the Owner runs the two task commands below.
+Assistant explains each step and waits for the task ID. This shows how a team works while
 producing something useful: a personalized getting-started guide and a one-page
 quick reference built from the public user guide. It needs no external accounts
 and changes nothing outside the task.
@@ -822,8 +881,8 @@ step to the user and waits for their clicks.
    Navigate menu → "Tasks" (Active column) and in Chats with the Tasks filter. It
    takes about 30 minutes, the user will click a few controls, and its files live in
    the task folder on this host.
-2. Optionally ask how the user wants to use ours (no secrets). Write the brief
-   below, with placeholders filled, to a file outside any task folder, then:
+2. Ask how the user wants to use ours if needed. Avoid secrets. Give the Owner the
+   filled brief below to save outside any task folder. The Owner can then run
 
    \`\`\`sh
    ours-fleet task create --title "Guided demo: getting started with ours" --brief-file FILE --backlog --no-room

@@ -1412,7 +1412,7 @@ cOpt(program.command('migrate-agent-templates')
   });
 
 cOpt(program.command('migrate-role-defaults')
-  .description('dry-run adoption of exact revision-3 role defaults; add --write to apply atomically')
+  .description('preview adoption of recognized packaged role defaults; add --write to apply atomically')
   .option('--write', 'apply the reviewed migration and retain a private recovery backup'))
   .action((opts: { configuration?: string; write?: boolean }) => {
     try {
@@ -1421,7 +1421,8 @@ cOpt(program.command('migrate-role-defaults')
       for (const path of result.removals) console.log(`Remove ${path}`);
       for (const path of result.replacements) console.log(`Replace ${path}`);
       for (const path of result.additions) console.log(`Add ${path}`);
-      for (const path of result.preserved) console.log(`Preserve customized ${path}`);
+      for (const path of result.preserved) console.log(`Preserve ${path}`);
+      for (const path of result.conflicts) console.log(`Customized Coordinator kept at ${path}. Review Assistant team instructions before relying on automatic launch.`);
       console.log(`Staging path: ${result.stagingPath}`);
       console.log(`Recovery backup: ${result.backupPath}`);
       if (!result.write) console.log('Re-run with --write to adopt only these exact recognized defaults.');

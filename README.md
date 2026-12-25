@@ -324,7 +324,9 @@ The opt-in is an explicit Agent key and changes no permission. Setup starts no
 session or model, is repeated at every agent start, and `ours-install` runs it
 for you. It prepares `task create|start|finish|block|unblock|review|list|show`,
 `room show|members` and template/plan/help inspection for one pinned
-configuration, and nothing else; `task start`/`task finish` are real authority.
+configuration. Preparing a command does not grant launch authority. Managed agents
+cannot use `task start` to launch a team. Finishing a task retires members and
+requires explicit Owner authority.
 Qualified end to end on Linux with Codex (native and ACP) and Claude ACP; macOS
 is prepared the same way but not yet qualified. Scope, boundaries, unsupported
 combinations and the evidence are in
@@ -564,6 +566,26 @@ export OURS_CONFIG=/absolute/private/ours/client.json
 ours-fleet doctor
 ours-fleet up
 ```
+
+### Assistant teams
+
+Ask Assistant for the outcome in your personal chat. For work that takes time,
+Assistant acknowledges the task, says what it will do first and sends progress
+updates. It selects a Developer, adds a Critic for independent review and uses
+a LocalCoordinator for staged work. The default `tasks.team_limit` is four seats.
+
+Choose **Settings → Brains → Assistant team permissions** to approve a Brain for
+each role. Use **Approve all listed roles** to share one choice or **Revoke**
+to stop future launches for a role. Interactive CLI setup also offers explicit
+approval. After a change of account, profile, model or effort, review the affected
+roles again. An unavailable subscription stops the launch. Once the issue is
+resolved, reply in the original conversation to continue the existing task.
+
+**Upgrading an existing Assistant**  Preview `ours-fleet migrate-role-defaults`.
+Use `--write` to adopt recognized defaults after review. Merge customized
+Coordinator instructions manually. Agent CLI launch and restart calls are
+restricted. The Owner can still manage existing agents through the App or CLI.
+See the Assistant teams section of `ours-fleet docs` for recovery steps.
 
 ### Rooms and tasks
 
