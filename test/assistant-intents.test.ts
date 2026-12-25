@@ -1,0 +1,145 @@
+import { afterEach, beforeEach, it, expect, vi } from 'vitest';
+import { mkdtempSync, mkdirSync, writeFileSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { agentDir, stateRoot } from '../src/paths.js';
+import {
+  activateChat,
+  verifiedChatBinding,
+  type ChatBinding,
+} from '../src/assistant-chat/binding.js';
+import { openChat } from '../src/assistant-chat/store.js';
+import {
+  createTask,
+  getTask,
+  listTasks,
+  startTask,
+  updateTaskBrief,
+} from '../src/rooms-tasks/task-state.js';
+import { AssistantIntents } from '../src/application/assistant-intents.js';
+
+let home: string, binding: ChatBinding, active: string[], intents: AssistantIntents;
+const draft = { title: 'Export', brief: 'Export the report' };
+beforeEach(() => {
+  home = mkdtempSync(join(tmpdir(), 'intent-'));
+  vi.stubEnv('OURS_FLEET_ASSISTANT_CHAT', '1');
+  vi.stubEnv('OURS_FLEET_HOME', home);
+  const dir = agentDir('Assistant'),
+    cid = 'Assistant@' + 'a'.repeat(64);
+  mkdirSync(join(dir, '.ours-bridge'), { recursive: true });
+  writeFileSync(
+    join(dir, '.ours-bridge', 'descriptor.json'),
+    JSON.stringify({ cid, generation: 2, capability: 'test' }),
+  );
+  active = [];
+  const runtime = {
+    role: 'Assistant',
+    dir,
+    cid,
+    generation: 2,
+    capability: 'test',
+    task: false,
+    promptIds: () => active,
+  };
+  activateChat(runtime);
+  binding = verifiedChatBinding(runtime)!;
+  intents = new AssistantIntents(binding);
+});
+afterEach(() => {
+  vi.unstubAllEnvs();
+  rmSync(home, { recursive: true, force: true });
+});
+function message(
+  side: 'owner' | 'assistant' = 'owner',
+  scope = binding.scope,
+  delivery = 'working',
+) {
+  const s = openChat(stateRoot());
+  try {
+    const key = 'p' + (active.length + 1);
+    const { message_id } = s.commit(scope, { side, key, text: 'same request', files: [] });
+    s.db
+      .prepare('UPDATE entries SET promptId=?,delivery=? WHERE id=?')
+      .run(key, delivery, message_id);
+    active.push(key);
+    return message_id;
+  } finally {
+    s.close();
+  }
+}
+it('accepts only current owner messages in this chat and generation', async () => {
+  const ids = [
+    message('assistant'),
+    message('owner', 'other'),
+    message('owner', binding.scope, 'failed'),
+    message('owner', binding.scope, 'saved'),
+  ];
+  const id = message();
+  expect(intents.sources()).toEqual([id]);
+  for (const bad of [...ids, 'telegram:42', '../private'])
+    await expect(intents.create(bad, [draft])).rejects.toThrow();
+  active = [];
+  await expect(intents.create(id, [draft])).rejects.toThrow();
+  active = ['p5'];
+  writeFileSync(join(binding.runtime.dir, '.ours-bridge', 'descriptor.json'), '{}');
+  await expect(intents.create(id, [draft])).rejects.toThrow();
+  expect(listTasks()).toHaveLength(0);
+});
+it('pins all ordinals before creation, resumes after a lost response and keeps one task per result', async () => {
+  const id = message();
+  const first = new AssistantIntents(binding, (input) => {
+    createTask(input);
+    throw Error('lost');
+  });
+  await expect(first.create(id, [draft, { title: 'Check', brief: 'Review' }])).rejects.toThrow(
+    'lost',
+  );
+  const [saved] = listTasks();
+  expect(saved.state).toBe('backlog');
+  await expect(intents.create(id, [draft])).rejects.toThrow();
+  const rows = await intents.create(id, [draft, { title: 'Check', brief: 'Review' }]);
+  expect(rows[0].taskId).toBe(saved.task_id);
+  expect(rows[0].taskId).not.toBe(rows[1].taskId);
+  expect(listTasks()).toHaveLength(2);
+  expect(rows.every((x) => x.version === 1)).toBe(true);
+});
+it('keeps distinct requests with identical words separate and handles racing callers', async () => {
+  const id = message(),
+    other = message();
+  const [a, b] = await Promise.all(
+    [intents, new AssistantIntents(binding)].map(async (client) => client.create(id, [draft])),
+  );
+  expect(a).toEqual(b);
+  expect((await intents.create(other, [draft]))[0].taskId).not.toBe(a[0].taskId);
+  expect(listTasks()).toHaveLength(2);
+});
+it('reserves an original request without a task, binds the clarification, edits with CAS and refuses after start', async () => {
+  const id = message();
+  intents.reserve(id);
+  expect(listTasks()).toHaveLength(0);
+  active.push('spacer');
+  const clarification = message();
+  active = active.slice(-1);
+  const [row] = await intents.create(clarification, [draft], id);
+  expect((await intents.create(clarification, [draft]))[0].taskId).toBe(row.taskId);
+  const update = message();
+  const edited = intents.edit(update, row.taskId, 1, 'New details');
+  expect(edited.version).toBe(2);
+  expect(getTask(row.taskId).brief).toBe('New details');
+  expect(intents.edit(update, row.taskId, 1, 'New details')).toEqual(edited);
+  expect(() => intents.edit(message(), row.taskId, 1, 'Stale')).toThrow();
+  await expect(intents.create(update, [draft])).rejects.toThrow();
+  startTask(row.taskId);
+  expect(() => intents.edit(message(), row.taskId, 2, 'Changed after start')).toThrow();
+  expect(getTask(row.taskId).brief).toBe('New details');
+  expect(listTasks()).toHaveLength(1);
+});
+it('refuses to overwrite a manual edit and never treats a question as work', async () => {
+  const id = message();
+  await expect(intents.create(id, [])).rejects.toThrow();
+  expect(listTasks()).toHaveLength(0);
+  const [row] = await intents.create(id, [draft]);
+  updateTaskBrief(row.taskId, 'Manual', draft.brief);
+  expect(() => intents.edit(message(), row.taskId, 1, 'New')).toThrow();
+  expect(getTask(row.taskId).brief).toBe('Manual');
+});
