@@ -11,7 +11,15 @@ export function capacityWarning(s:ChatStore,scope:string,warning:boolean){
 export async function drainChatPush(s:ChatStore,config:ProducerConfig,post:typeof fetch=fetch,signal?:AbortSignal){
  const b=chatConfig();if(!b)return;
  const key=recipient(config);
- for(const job of s.pending(b.scope,'push')){
+ const updateDelay=(change:()=>unknown)=>{
+  const wasDelayed=s.delayed(b.scope);
+  change();
+  if(wasDelayed!==s.delayed(b.scope))s.signalChange();
+ };
+ if(s.db.prepare("SELECT 1 FROM jobs WHERE scope=? AND kind='push' AND recipient<>? AND error IS NULL LIMIT 1").get(b.scope,key)){
+  updateDelay(()=>s.db.prepare("UPDATE jobs SET error='recipient_changed' WHERE scope=? AND kind='push' AND recipient<>? AND error IS NULL").run(b.scope,key));
+ }
+ for(const job of s.pending(b.scope,'push',key)){
   if(signal?.aborted||chatConfig()?.scope!==b.scope)return;
   // A replaced credential cannot inherit a pending queue. Keep blocked jobs for recovery.
   const leased=s.db.prepare(`UPDATE jobs SET due=?, attempts=attempts+1,recipient=?
@@ -29,7 +37,7 @@ export async function drainChatPush(s:ChatStore,config:ProducerConfig,post:typeo
     const ack=await response.json() as {id?:string;capacityWarning?:string};
     if(!ack.id)throw Error('missing_receipt');
     capacityWarning(s,b.scope,ack.capacityWarning==='receipts');
-    done();continue;
+    updateDelay(done);continue;
    }
    await response.body?.cancel();
    error='HTTP_'+response.status;
@@ -40,8 +48,8 @@ export async function drainChatPush(s:ChatStore,config:ProducerConfig,post:typeo
     if(header)delay=Math.max(delay,Number.isFinite(Number(header))?Number(header)*1000:Date.parse(header)-Date.now()||0);
    }
   }catch{/* Never log response bodies or credentials. */}
-  s.db.prepare('UPDATE jobs SET due=?,error=? WHERE id=? AND attempts=?')
-   .run(Date.now()+delay,error,job.id,job.attempts+1);
+  updateDelay(()=>s.db.prepare('UPDATE jobs SET due=?,error=? WHERE id=? AND attempts=?')
+   .run(Date.now()+delay,error,job.id,job.attempts+1));
  }
 }
 

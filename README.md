@@ -2038,3 +2038,9 @@ verification, rotate credentials or restart services. A process that is
 already running keeps the binaries it started with: update Node.js and
 cloudflared, then restart the affected services (and rebuild or recreate
 containers) yourself.
+
+### Personal Assistant notification delivery
+
+The installer binds a provisioned notification producer to its server URL and expected instance ID. A new token for the same installation can deliver pending Assistant messages and resolve earlier notifications. The Fleet manager picks up credential changes at startup.
+
+With a manually configured `OURS_NOTIFICATIONS_ORIGIN` and `OURS_NOTIFICATIONS_PRODUCER_TOKEN`, Fleet has no installation ID to verify the recipient. Changing either value leaves earlier sends and resolutions queued for their original credentials. Restore the original binding to drain them before rotating a manually supplied token. HTTP 400 and 409 pause the affected event until the next manager start. Other messages can still go out.

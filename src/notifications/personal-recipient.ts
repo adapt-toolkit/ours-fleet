@@ -18,11 +18,8 @@ export function bindRecipient(c:ProducerConfig){
  if(currentRecipient()!==key)replaceFileAtomically(marker(),key,0o600,{}, {durable:true});
 }
 export function currentRecipient(){
- let key:string;
- try{key=readFileSync(marker(),'utf8')}catch(e){
-  if((e as NodeJS.ErrnoException).code==='ENOENT')return null;
-  throw e;
- }
- if(!/^[a-f0-9]{64}$/.test(key))throw Error('invalid_recipient');
- return key;
+ try{
+  const key=readFileSync(marker(),'utf8');
+  return /^[a-f0-9]{64}$/.test(key)?key:null;
+ }catch{return null}
 }

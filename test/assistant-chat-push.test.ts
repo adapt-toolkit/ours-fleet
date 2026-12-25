@@ -133,3 +133,35 @@ it('rotates a provisioned credential for a single instance without redirecting s
   expect(post).toHaveBeenCalledTimes(3);
  }finally{s.close()}
 });
+
+import { bindRecipient,currentRecipient,recipient } from '../src/notifications/personal-recipient.js';
+it.each(['','garbage','a'.repeat(64)+'\n'])('repairs invalid recipient markers without blocking messages (%s)',bad=>{
+ const b=enable(),s=openChat(stateRoot());
+ try{
+  writeFileSync(join(stateRoot(),'assistant-notification-recipient'),bad);
+  publish(b,{request_key:'first',text:'Hi'});
+  expect(s.db.prepare('SELECT recipient FROM jobs').get()?.recipient).toBeNull();
+  bindRecipient(config);
+  expect(currentRecipient()).toBe(recipient(config));
+ }finally{s.close()}
+});
+it('signals only changes in delayed state, including a recipient mismatch',async()=>{
+ const b=enable(),s=openChat(stateRoot());
+ bindRecipient(config);
+ try{
+  publish(b,{request_key:'first',text:'Hi'});
+  const wake=vi.spyOn(s,'signalChange');
+  const moved={...config,token:'b'.repeat(40)};
+  const post=vi.fn(async()=>new Response('',{status:503}));
+  await drainChatPush(s,moved,post);await drainChatPush(s,moved,post);
+  expect(post).not.toHaveBeenCalled();
+  expect(s.summary(b.scope).delayed).toBe(true);
+  expect(wake).toHaveBeenCalledTimes(1);
+  await drainChatPush(s,config,post);
+  expect(wake).toHaveBeenCalledTimes(1);
+  s.db.exec('UPDATE jobs SET due=0');
+  await drainChatPush(s,config,async()=>Response.json({id:'recovered'}));
+  expect(wake).toHaveBeenCalledTimes(2);
+  expect(s.summary(b.scope).delayed).toBe(false);
+ }finally{s.close()}
+});

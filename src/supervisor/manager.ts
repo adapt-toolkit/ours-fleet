@@ -153,7 +153,7 @@ export async function runFleetManager(entrypoint: string, deps: ManagerDeps = {}
     try {
       const config = producerConfig(process.env, undefined, log);
       if (config) {
-        bindRecipient(config);
+        try { bindRecipient(config); } catch { log('[fleet] Assistant notification binding unavailable'); }
         statusNotifications = new StatusNotificationProducer(config, log);
         assistantNotifications = new AssistantProducer(config,log);
       }

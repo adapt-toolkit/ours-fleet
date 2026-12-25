@@ -95,16 +95,19 @@ export class ChatStore {
    return receipt;
   });
  }
- pending(scope:Scope,kind:JobKind):Job[]{
-  return this.db.prepare('SELECT id,payload,due,attempts FROM jobs WHERE scope=? AND kind=? AND due<=? ORDER BY due,rowid LIMIT 50')
-   .all(scope,kind,Date.now()).map(r=>({id:String(r.id),payload:JSON.parse(String(r.payload)),due:Number(r.due),attempts:Number(r.attempts)}));
+ pending(scope:Scope,kind:JobKind,key?:string):Job[]{
+  return this.db.prepare('SELECT id,payload,due,attempts FROM jobs WHERE scope=? AND kind=? AND due<=? AND (? IS NULL OR recipient IS NULL OR recipient=?) ORDER BY due,rowid LIMIT 50')
+   .all(scope,kind,Date.now(),key??null,key??null).map(r=>({id:String(r.id),payload:JSON.parse(String(r.payload)),due:Number(r.due),attempts:Number(r.attempts)}));
+ }
+ delayed(scope:Scope){
+  return !!this.db.prepare("SELECT 1 FROM jobs WHERE scope=? AND kind='push' AND error IS NOT NULL LIMIT 1").get(scope);
  }
  summary(scope:Scope){
   const s=this.db.prepare(`SELECT max(cursor) AS cursor FROM changes WHERE scope=?`).get(scope)!;
   const n=this.db.prepare('SELECT count(*) AS n FROM entries WHERE scope=? AND seen=0').get(scope)!;
   return {cursor:String(s.cursor??0), unread:Number(n.n),
    capacityWarning:!!this.db.prepare('SELECT 1 FROM capacity WHERE scope=?').get(scope),
-   delayed:!!this.db.prepare("SELECT 1 FROM jobs WHERE scope=? AND kind='push' AND error IS NOT NULL LIMIT 1").get(scope)};
+   delayed:this.delayed(scope)};
  }
  page(scope:Scope,query:PageQuery):Page{
   return this.transaction(()=>{
