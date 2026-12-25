@@ -1,0 +1,87 @@
+import { afterEach, beforeEach, expect, it, vi } from 'vitest';
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { agentDir, stateRoot } from '../src/paths.js';
+import { openChat } from '../src/assistant-chat/store.js';
+import { activateChat, verifiedChatBinding, type ManagedRuntime } from '../src/assistant-chat/binding.js';
+import { publish } from '../src/assistant-chat/tools.js';
+
+let home:string,runtime:ManagedRuntime;
+const cid='Assistant@'+'a'.repeat(64);
+beforeEach(()=>{
+ home=mkdtempSync(join(tmpdir(),'chat-tools-'));vi.stubEnv('OURS_FLEET_HOME',home);
+ const dir=agentDir('Assistant');mkdirSync(join(dir,'.ours-bridge'),{recursive:true});
+ writeFileSync(join(dir,'.ours-bridge','descriptor.json'),JSON.stringify({cid,generation:2,capability:'test'}));
+ runtime={role:'Assistant',dir,cid,generation:2,capability:'test',task:false};
+});
+afterEach(()=>{vi.unstubAllEnvs();rmSync(home,{recursive:true,force:true})});
+function enable(){activateChat(runtime);return verifiedChatBinding(runtime)!}
+import { drainChatPush } from '../src/notifications/assistant-producer.js';
+import { statusRequest } from '../src/notifications/status-producer.js';
+import { publishStatus, editLinked } from '../src/statuses/status-store.js';
+const config={origin:'https://example.invalid',token:'a'.repeat(40)};
+it('retains the exact committed event across lost ACK, retry, and reopen without a second event',async()=>{
+ const b=enable();let s=openChat(stateRoot());
+ const ids=['a','b'].map(key=>publish(b,{request_key:key,text:'private'}).message_id);
+ const sent:string[]=[];
+ const post=async(_url:unknown,init:any)=>{
+  sent.push(init.body);
+  if(sent.length===1)throw Error('lost ACK');
+  return Response.json({id:'id',duplicate:true});
+ };
+ try{
+  await drainChatPush(s,config,post);
+  expect(sent.map(x=>JSON.parse(x).anchor.messageId)).toEqual(ids);
+  expect(sent.join('')).not.toContain('private');
+  s.close();s=openChat(stateRoot());
+  s.db.exec('UPDATE jobs SET due=0');
+  await drainChatPush(s,config,post);
+  expect(sent[2]).toBe(sent[0]);
+  await drainChatPush(s,config,post);
+  expect(sent).toHaveLength(3);
+  expect(s.pending(b.scope,'push')).toHaveLength(0);
+ }finally{s.close()}
+});
+it.each([400,401,403,409,429,503])('retains a failed %i without starving other events',async code=>{
+ const b=enable(),s=openChat(stateRoot());
+ try{
+  for(const key of ['a','b'])publish(b,{request_key:key,text:'private'});
+  let calls=0;
+  await drainChatPush(s,config,async()=>++calls===1?new Response('',{status:code}):Response.json({id:'ok',capacityWarning:'receipts'}));
+  expect(calls).toBe(2);
+  const rows=s.db.prepare('select * from jobs').all();
+  expect(rows).toHaveLength(1);
+  expect(rows[0].due).toBeGreaterThan(Date.now());
+  expect(s.summary(b.scope).capacityWarning).toBe(true);
+ }finally{s.close()}
+});
+it('does not forward old messages to a replacement credential',async()=>{
+ const b=enable(),s=openChat(stateRoot());
+ try{
+  publish(b,{request_key:'a',text:'Hi'});
+  await drainChatPush(s,config,async()=>new Response('',{status:503}));
+  s.db.exec('UPDATE jobs SET due=0');
+  const different=vi.fn();
+  await drainChatPush(s,{...config,token:'b'.repeat(40)},different);
+  expect(different).not.toHaveBeenCalled();
+ }finally{s.close()}
+});
+it('has only one status event even when changed before confirmation',()=>{
+ const b=enable(),author={role:'Assistant',identityCid:cid,personal:b};
+ const first=publishStatus(author,{kind:'alert',title:'Private',body:'private',request_key:'r'}).status;
+ const event=statusRequest(first,first.notification_events![0]);
+ editLinked(b,{status_id:first.status_id,title:'Second',body:'Changed',request_key:'x',expected_revision:1});
+ const r=publishStatus(author,{kind:'alert',title:'Private',body:'private',request_key:'r'}).status;
+ expect(r.notification_events).toHaveLength(1);
+ expect(statusRequest(r,r.notification_events![0])).toEqual(event);
+});
+import { StatusNotificationProducer } from '../src/notifications/status-producer.js';
+it('isolates a conflicting status receipt across retries without losing the event',async()=>{
+ const b=enable(),author={role:'Assistant',identityCid:cid,personal:b};
+ publishStatus(author,{kind:'alert',title:'Private',body:'private',request_key:'r'});
+ const request=vi.fn(async()=>new Response('event id reused',{status:409}));
+ const service=new StatusNotificationProducer(config,()=>{},request,false);
+ try{await service.drain();await service.drain();expect(request).toHaveBeenCalledTimes(1)}
+ finally{await service.close()}
+});

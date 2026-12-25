@@ -1,3 +1,4 @@
+import { currentRecipient } from '../notifications/personal-recipient.js';
 import { createHash } from 'node:crypto';
 import { stateRoot } from '../paths.js';
 import type { StatusRecord } from '../statuses/status-store.js';
@@ -6,7 +7,7 @@ import { openChat, digest, pushLabel } from './store.js';
 import type { ChatBinding } from './binding.js';
 
 export interface PersonalCard {
- scope:string; seq:number; id:string; original:string; push:{title:string;body:string};
+ blocked?:number; recipient?:string|null; scope:string; seq:number; id:string; original:string; push:{title:string;body:string};
  editedAt?:number; edits:Array<{key:string;digest:string;revision:number}>;
 }
 export const cardDigest=(r:StatusRecord)=>digest([r.kind,r.title,r.body,r.interaction??null,r.supersedes??null,
@@ -24,7 +25,7 @@ export function prepareCard(b:ChatBinding,record:StatusRecord){
     if(f.name!==a.name||f.mime!==a.media_type||f.size!==a.size||f.sha256!==a.sha256)throw Error('invalid_file');
    }
    linkFiles(s,b.scope,files,id);
-   return {id,scope:b.scope,seq:s.reserve(),original:cardDigest(record),edits:[],
+   return {id,recipient:currentRecipient(),scope:b.scope,seq:s.reserve(),original:cardDigest(record),edits:[],
     push:{title:'Assistant',body:pushLabel(record.kind==='question'?'question':'update')}};
   });
  }finally{s.close()}

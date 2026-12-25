@@ -1,7 +1,9 @@
+import { chatConfig } from '../assistant-chat/binding.js';
+import { recipient } from './personal-recipient.js';
 import { observeFleetResources } from '../application/resource-observer.js';
 import { statusKind } from '../statuses/status-kinds.js';
 import {
-  acknowledgeResolves, acknowledgeStatusNotification, pendingStatusNotifications, resolveSeenNotifications, statusesDir,
+  bindPersonalEvent, acknowledgeResolves, acknowledgeStatusNotification, pendingStatusNotifications, resolveSeenNotifications, statusesDir,
   type StatusNotificationEvent, type StatusRecord,
 } from '../statuses/status-store.js';
 import type { ProducerConfig } from './outbox.js';
@@ -18,6 +20,8 @@ const clip = (text: string, max: number) => {
 
 /** Push text from the kind's template: the agent's name and the status title; the body's first line as a preview. */
 export function statusPush(status: StatusRecord): { title: string; body: string } {
+  if(status.author.role==='Assistant' && status.kind==='permission' && chatConfig()?.cid===status.author.identity_cid)
+    return {title:'Assistant',body:'Permission requested'};
   const agent = status.author.display_name ?? status.author.role;
   const template = statusKind(status.kind)?.push ?? '<Agent>: <title>';
   const title = clip(template.replace('<Agent>', agent).replace('<title>', status.title).replace('<Mission>', status.task_id ?? ''), PUSH_TITLE_MAX);
@@ -91,7 +95,13 @@ export class StatusNotificationProducer {
   }
 
   private async drainOnce(): Promise<void> {
-    const all = pendingStatusNotifications();
+    const key=recipient(this.config);
+    const all = pendingStatusNotifications().filter(row=>{
+      const p=row.personal;
+      if(!p)return true;
+      if(p.scope!==chatConfig()?.scope||p.blocked)return false;
+      return p.recipient?p.recipient===key:bindPersonalEvent(row,key);
+    });
     // Pending statuses come oldest first; continue after the last attempted one, wrapping around.
     const cursor = this.cursor, after = (status: StatusRecord) => !!cursor
       && (status.created_at.localeCompare(cursor.created_at) || status.status_id.localeCompare(cursor.status_id)) > 0;
@@ -124,6 +134,7 @@ export class StatusNotificationProducer {
       if (this.stopped) return;
       this.cursor = { created_at: status.created_at, status_id: status.status_id };
       if (handled.has(status)) continue;
+      if(status.personal && status.personal.scope!==chatConfig()?.scope)continue;
       for (const event of status.notification_events!) {
         if (this.stopped) return;
         const { path, body } = statusRequest(status, event);
@@ -132,6 +143,11 @@ export class StatusNotificationProducer {
           // A resolve for an event the service never admitted (dropped or deleted) has nothing left to end.
           const nothingToResolve = event.op === 'resolve' && response.status === 404 && /event not found/.test(text);
           if (!response.ok && !nothingToResolve) {
+            if(status.personal && (response.status===409 || response.status===400)){
+              bindPersonalEvent(status,key,response.status);
+              this.warn('Personal status rejected by notification service. Event held for repair.');
+              break;
+            }
             this.warn(response.status === 400 || (response.status === 404 && event.op === 'resolve')
               ? 'Notification service does not support status events yet; committed status events retained'
               : `Status notification delivery pending (HTTP ${response.status}); committed event retained`);

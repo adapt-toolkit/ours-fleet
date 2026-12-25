@@ -1,0 +1,66 @@
+import type { ProducerConfig } from './outbox.js';
+import { recipient } from './personal-recipient.js';
+import { chatConfig } from '../assistant-chat/binding.js';
+import { openChat, type ChatStore } from '../assistant-chat/store.js';
+import { stateRoot } from '../paths.js';
+
+export function capacityWarning(s:ChatStore,scope:string){
+ s.db.prepare('INSERT OR IGNORE INTO capacity VALUES (?)').run(scope);
+}
+export async function drainChatPush(s:ChatStore,config:ProducerConfig,post:typeof fetch=fetch,signal?:AbortSignal){
+ const b=chatConfig();if(!b)return;
+ const key=recipient(config);
+ for(const job of s.pending(b.scope,'push')){
+  if(signal?.aborted||chatConfig()?.scope!==b.scope)return;
+  // A replaced credential cannot inherit a pending queue. Keep blocked jobs for recovery.
+  const leased=s.db.prepare(`UPDATE jobs SET due=?, attempts=attempts+1,recipient=?
+   WHERE scope=? AND id=? AND attempts=? AND due<=? AND (recipient IS NULL OR recipient=?)`)
+   .run(Date.now()+30000,key,b.scope,job.id,job.attempts,Date.now(),key);
+  if(!leased.changes)continue;
+  const done=()=>s.db.prepare('DELETE FROM jobs WHERE id=? AND attempts=?').run(job.id,job.attempts+1);
+  let error='offline',delay=Math.min(300000,Math.floor((1000+Math.random()*500)*2**Math.min(job.attempts,9)));
+  try{
+   const timeout=AbortSignal.timeout(10000);
+   const response=await post(config.origin+'/api/v1/send',{method:'POST',redirect:'error',signal:signal?AbortSignal.any([signal,timeout]):timeout,
+    headers:{...(config.gatewayCredential?{'X-Ours-Api-Token':config.gatewayCredential,'X-Ours-Notifications-Producer':config.token}:
+     {Authorization:'Bearer '+config.token}),'Content-Type':'application/json'},body:JSON.stringify(job.payload)});
+   if(response.ok){
+    const ack=await response.json() as {id?:string;capacityWarning?:string};
+    if(!ack.id)throw Error('missing_receipt');
+    if(ack.capacityWarning==='receipts')capacityWarning(s,b.scope);
+    done();continue;
+   }
+   await response.body?.cancel();
+   error='HTTP_'+response.status;
+   if([400,409].includes(response.status))delay=Number.MAX_SAFE_INTEGER-Date.now()-10000;
+   else if([401,403].includes(response.status))delay=300000;
+   else if(response.status===429){
+    const header=response.headers.get('retry-after');
+    if(header)delay=Math.max(delay,Number.isFinite(Number(header))?Number(header)*1000:Date.parse(header)-Date.now()||0);
+   }
+  }catch{/* Never log response bodies or credentials. */}
+  s.db.prepare('UPDATE jobs SET due=?,error=? WHERE id=? AND attempts=?')
+   .run(Date.now()+delay,error,job.id,job.attempts+1);
+ }
+}
+
+/** Lifetime belongs to the Fleet manager even when no web client is running. */
+export class AssistantProducer {
+ private readonly stop=new AbortController();
+ private readonly timer:ReturnType<typeof setInterval>;
+ private active?:Promise<void>;
+ private store?:ChatStore;
+ constructor(private config:ProducerConfig,private warn:(message:string)=>void){
+  this.timer=setInterval(()=>this.drain(),1000);
+  this.timer.unref();this.drain();
+ }
+ private drain(){
+  if(this.active||this.stop.signal.aborted)return;
+  this.active=(async()=>{
+   if(!chatConfig())return;
+   this.store??=openChat(stateRoot());
+   await drainChatPush(this.store,this.config,fetch,this.stop.signal);
+  })().catch(()=>this.warn('Personal notifications pending; check conversation storage')).finally(()=>{this.active=undefined});
+ }
+ async close(){clearInterval(this.timer);this.stop.abort();await this.active;this.store?.close()}
+}

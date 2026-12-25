@@ -301,6 +301,7 @@ export type ConversationPayload =
 export interface FeedReplyOrigin { statusId: string }
 
 export interface ConversationEventV1 {
+  personalChat?:true;
   schemaVersion: 1;
   roleId: string;
   /** Opaque, durable, unique. Browser dedupe key across replay/reconnect. */

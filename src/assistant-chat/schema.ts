@@ -27,9 +27,10 @@ export function openDatabase(dir:string) {
     CREATE INDEX IF NOT EXISTS prompt ON entries(scope,promptId);
     CREATE INDEX IF NOT EXISTS unread ON entries(scope,seen,seq);
     CREATE TABLE IF NOT EXISTS requests(scope TEXT,side TEXT,key TEXT,digest TEXT,result TEXT,PRIMARY KEY(scope,side,key));
-    CREATE TABLE IF NOT EXISTS jobs(id TEXT PRIMARY KEY REFERENCES entries(id),scope TEXT,kind TEXT,payload TEXT,
+    CREATE TABLE IF NOT EXISTS jobs(id TEXT PRIMARY KEY REFERENCES entries(id),scope TEXT,kind TEXT,payload TEXT,recipient TEXT,
       due INTEGER NOT NULL DEFAULT 0,attempts INTEGER NOT NULL DEFAULT 0,error TEXT);
     CREATE INDEX IF NOT EXISTS pending ON jobs(scope,kind,due);
+    CREATE TABLE IF NOT EXISTS capacity(scope TEXT PRIMARY KEY);
     CREATE TABLE IF NOT EXISTS trimmed(scope TEXT PRIMARY KEY);
     CREATE TABLE IF NOT EXISTS changes(cursor INTEGER PRIMARY KEY AUTOINCREMENT,scope TEXT,id TEXT,at INTEGER);
     CREATE INDEX IF NOT EXISTS delta ON changes(scope,cursor);

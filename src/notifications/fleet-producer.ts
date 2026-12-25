@@ -228,7 +228,7 @@ export class FleetNotificationProducer {
           if (event.schemaVersion !== 1 || event.roleId !== roleId) throw new Error('invalid ledger event');
           const prompt = `${event.sessionGeneration}:${event.promptId}`;
           if (event.kind === 'session.ownership') bind(current.bindings, event);
-          if (event.kind === 'prompt.admitted' && event.promptId && ['browser', 'owner_admin_console', 'owner_channel'].includes(event.source ?? '')
+          if (event.kind === 'prompt.admitted' && !event.personalChat && event.promptId && ['browser', 'owner_admin_console', 'owner_channel'].includes(event.source ?? '')
             && !event.feedReply && !STATUS_ANSWER_COMMAND.test(event.commandId ?? '')) {
             if (!current.prompts.includes(prompt)) { current.prompts.push(prompt); current.admitted[prompt] = event.at; }
           }

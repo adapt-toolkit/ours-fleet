@@ -96,10 +96,12 @@ it.each(['acp','codex-app-server'])('%s completing privately leaves no public te
   await CodexAppServerSession.start({...options,argv:['codex','app-server'],model:'gpt-fixture',effort:'medium',approvalPolicy:'never',sandbox:'workspace-write'},async o=>new FakeAppServer(o));
  try{
   const owner=queueOwner(s,b,{key:'job',text:'hello'});
+  const source=session.conversationPage.bind(session);
   const port={generation:()=>session.conversationSnapshot().sessionGeneration,lookup:(key:string)=>session.personalProgress(key),
    submit:(cmd:any)=>session.submitPromptBrowser(cmd)};
   await drainOwner(s,b,port);
   await vi.waitFor(()=>expect(port.lookup('assistant:'+owner.message_id)?.delivery).toBe('completed'));
+  expect(source({limit:100}).events.find(e=>e.commandId==='assistant:'+owner.message_id)?.personalChat).toBe(true);
   await drainOwner(s,b,port);
   expect(s.page(b.scope,{}).items).toMatchObject([{delivery:'silent',text:'hello'}]);
   expect(s.pending(b.scope,'push')).toHaveLength(0);

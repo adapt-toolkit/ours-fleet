@@ -2,6 +2,7 @@ import { createHash, randomBytes } from 'node:crypto';
 import type { DatabaseSync } from 'node:sqlite';
 import { closeSync, openSync } from 'node:fs';
 import { join } from 'node:path';
+import { currentRecipient } from '../notifications/personal-recipient.js';
 import { readOnboardingTour } from '../application/onboarding-tour.js';
 import { canonicalJson } from '../canonical-json.js';
 import { openDatabase } from './schema.js';
@@ -67,7 +68,7 @@ export class ChatStore {
     eventId:'assistant:'+id,delivery:'push-only',title:'Assistant',body:pushLabel('message'),
     target:{kind:'agent',agentId:'Assistant'},anchor:{kind:'fleet-message',messageId:id}
    };
-   this.db.prepare('INSERT INTO jobs(id,scope,kind,payload) VALUES(?,?,?,?)').run(id,scope,owner?'owner':'push',JSON.stringify(payload));
+   this.db.prepare('INSERT INTO jobs(id,scope,kind,payload,recipient) VALUES(?,?,?,?,?)').run(id,scope,owner?'owner':'push',JSON.stringify(payload),owner?null:currentRecipient());
    this.db.prepare('INSERT INTO requests VALUES(?,?,?,?,?)').run(scope,side,key,hash,JSON.stringify(receipt));
    this.changed(scope,id);
    return receipt;
@@ -80,7 +81,9 @@ export class ChatStore {
  summary(scope:Scope){
   const s=this.db.prepare(`SELECT max(cursor) AS cursor FROM changes WHERE scope=?`).get(scope)!;
   const n=this.db.prepare('SELECT count(*) AS n FROM entries WHERE scope=? AND seen=0').get(scope)!;
-  return {cursor:String(s.cursor??0), unread:Number(n.n)};
+  return {cursor:String(s.cursor??0), unread:Number(n.n),
+   capacityWarning:!!this.db.prepare('SELECT 1 FROM capacity WHERE scope=?').get(scope),
+   delayed:!!this.db.prepare("SELECT 1 FROM jobs WHERE scope=? AND kind='push' AND (error IS NOT NULL OR recipient IS NULL) LIMIT 1").get(scope)};
  }
  page(scope:Scope,query:PageQuery):Page{
   return this.transaction(()=>{
