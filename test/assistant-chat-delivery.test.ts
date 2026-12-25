@@ -72,6 +72,28 @@ it.each(['acp','codex-app-server'])('%s reconciles an admission whose reply was 
   expect(s.page(b.scope,{}).items.map(x=>x.delivery)).toEqual(['unknown','unknown']);
  }finally{ledger.close();s.close()}
 });
+it.each(['intact', 'replaced', 'corrupt', 'truncated'])('retries a missed admission only with an intact ledger (%s)', async mode => {
+ const b=enable(),s=openChat(stateRoot()),dir=join(runtime.dir,'.conversation');
+ let ledger=new ConversationEventStore(dir,{roleId:'Assistant'}),generation='g1';
+ try {
+  ledger.append({kind:'prompt.admitted',sessionGeneration:generation,promptId:'other',payload:{}} as any);
+  queueOwner(s,b,{key:'missed',text:'hello'});
+  const send=vi.fn().mockRejectedValueOnce(Error('connection lost')).mockResolvedValue({promptId:'admitted'});
+  const port={generation:()=>generation,lookup:(key:string)=>ledger.personalProgress(key),
+   ledger:()=>ledger.personalLedger(),submit:send};
+  await drainOwner(s,b,port);
+  expect(send).toHaveBeenCalledTimes(1);
+  ledger.close();
+  if(mode==='replaced')rmSync(dir,{recursive:true});
+  if(mode==='corrupt'||mode==='truncated')writeFileSync(join(dir,'events-000001.jsonl'),mode==='corrupt'?'broken':'');
+  generation='g2';
+  ledger=new ConversationEventStore(dir,{roleId:'Assistant'});
+  await drainOwner(s,b,port);
+  expect(send).toHaveBeenCalledTimes(mode==='intact'?2:1);
+  expect(s.page(b.scope,{}).items[0].delivery).toBe(mode==='intact'?'accepted':'unknown');
+  if(mode==='intact')expect(send.mock.calls[1][0]).toMatchObject({...send.mock.calls[0][0],expectedSessionGeneration:'g2'});
+ }finally{ledger.close();s.close()}
+});
 it('does not silently replay across ledger loss and continues after the ambiguous message',async()=>{
  const b=enable(),s=openChat(stateRoot());
  try{

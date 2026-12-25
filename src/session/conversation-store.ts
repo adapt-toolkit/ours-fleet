@@ -1,4 +1,4 @@
-import { createHash } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import {
   closeSync, existsSync, fsyncSync, mkdirSync, openSync, readFileSync, readdirSync,
   renameSync, statSync, writeFileSync, writeSync,
@@ -28,6 +28,7 @@ const DEFAULT_SEGMENT_BYTES = 4 * 1024 * 1024;
 const TAIL_EVENTS = 1_000;
 
 interface Manifest {
+  ledgerId?: string;
   schemaVersion: 1;
   nextSeq: number;
   segments: string[];
@@ -79,6 +80,8 @@ type EventDraft = Omit<ConversationEventV1, 'schemaVersion' | 'roleId' | 'eventI
 
 export class ConversationEventStore {
   private nextSeq = 1;
+  private ledgerId: string = randomUUID();
+  private contiguous = true;
   private lastDurableSeq = 0;
   private readonly segmentRanges = new Map<string, { first?: number; last?: number; damaged: boolean }>();
   private readonly generationFloors = new Map<string, number>();
@@ -292,6 +295,7 @@ export class ConversationEventStore {
 
   private recover(): void {
     const manifest = this.readManifest();
+    if (typeof manifest?.ledgerId === 'string' && manifest.ledgerId) this.ledgerId = manifest.ledgerId;
     for (const generation of manifest?.failedGenerations ?? []) this.failedGenerations.add(generation);
     // Preserve missing manifest entries: filtering them would erase proof of a gap on reopen.
     this.segments = [...new Set([...(manifest?.segments ?? []), ...this.discoverSegments()])].sort();
@@ -299,6 +303,7 @@ export class ConversationEventStore {
     for (const segment of this.segments) {
       for (const event of this.readSegment(segment)) {
         this.firstAvailableSeq ??= event.seq;
+        if (event.seq !== maxSeq + 1) this.contiguous = false;
         if (event.seq <= maxSeq) {
           // Pre-fix or corrupt ledgers may already contain colliding identities.
           // A cached generation floor must never certify the later duplicate.
@@ -315,6 +320,7 @@ export class ConversationEventStore {
     }
     this.nextSeq = Math.max(maxSeq + 1, manifest?.nextSeq ?? 1);
     this.lastDurableSeq = maxSeq;
+    if (this.nextSeq > maxSeq + 1 || [...this.segmentRanges.values()].some(range => range.damaged)) this.contiguous = false;
     if (this.segments.length) {
       const active = join(this.dir, this.segments.at(-1)!);
       this.activeBytes = existsSync(active) ? statSync(active).size : 0;
@@ -392,6 +398,11 @@ export class ConversationEventStore {
   }
 
   private readonly personal = new Map<string,{promptId:string;delivery:string;turnId?:string}>();
+  /** A missing admission proves non-delivery only in this same, gap-free ledger. */
+  personalLedger() {
+    if (this.degraded || this.failedGenerations.size || !this.contiguous) return;
+    return { id: this.ledgerId, seq: this.lastDurableSeq };
+  }
   personalProgress(commandId:string){return this.personal.get(commandId)}
   private trackPromptState(event: ConversationEventV1): void {
     if (!event.promptId) return;
@@ -456,7 +467,7 @@ export class ConversationEventStore {
 
   private writeManifest(): void {
     const manifest: Manifest = {
-      schemaVersion: 1, nextSeq: this.nextSeq, segments: this.segments,
+      schemaVersion: 1, ledgerId: this.ledgerId, nextSeq: this.nextSeq, segments: this.segments,
       ...(this.failedGenerations.size ? { failedGenerations: [...this.failedGenerations] } : {}),
     };
     const tmp = join(this.dir, MANIFEST + '.tmp');

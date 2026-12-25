@@ -21,6 +21,7 @@ export function queueOwner(s:ChatStore,b:ChatConfig,input:OwnerInput){
 interface Progress {promptId:string;delivery:string;turnId?:string}
 interface DeliveryPort {
  generation():string|undefined;
+ ledger?():{id:string;seq:number}|undefined;
  lookup(key:string):Progress|undefined;
  submit(input:Parameters<NonNullable<RoleSessionControl['submitPromptV2']>>[0]):Promise<{promptId:string}>;
 }
@@ -52,13 +53,15 @@ export async function drainOwner(s:ChatStore,b:ChatConfig,port:DeliveryPort){
   const id=String(row.id),key='assistant:'+id,payload=JSON.parse(String(row.payload));
   const previous=port.lookup(key);
   if(previous){apply(s,scope,id,previous);continue}
-  if(payload.generation && payload.generation!==generation){
+  const ledger=port.ledger?.();
+  const restarted=payload.generation && payload.generation!==generation;
+  if(restarted && (!ledger || ledger.id!==payload.ledger?.id || !(ledger.seq>=payload.ledger.seq))){
    apply(s,scope,id,{promptId:'',delivery:'unknown'});continue;
   }
-  if(Number(row.due)>Date.now())return;
+  if(!restarted && Number(row.due)>Date.now())return;
   const attempts=Number(row.attempts);
   const lease=s.db.prepare('UPDATE jobs SET attempts=attempts+1,due=?,payload=? WHERE id=? AND scope=? AND attempts=?')
-   .run(Date.now()+60000,JSON.stringify({...payload,generation}),id,scope,attempts);
+   .run(Date.now()+60000,JSON.stringify({...payload,generation,ledger}),id,scope,attempts);
   if(!lease.changes)return;
   try{
    const receipt=await port.submit({commandId:key,text:payload.text,expectedIdentityCid:b.cid,expectedSessionGeneration:generation,
@@ -82,6 +85,7 @@ export function startOwnerDelivery(dir:string,session:AgentSession,log:(s:string
  const port:DeliveryPort={
   generation:()=>session.isAlive()&&sessionIdentityCid(dir)===b.cid?session.conversationSnapshot?.().sessionGeneration:undefined,
   lookup:key=>session.personalProgress!(key),
+  ledger:()=>session.personalLedger?.(),
   submit:input=>control.submitPromptV2(input)
  };
  let stopped=false,running=false,scheduled:ReturnType<typeof setTimeout>|undefined;

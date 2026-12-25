@@ -2045,6 +2045,7 @@ export class AcpSession implements AgentSession {
     return this.observation.observe(listener);
   }
 
+  personalLedger(){return this.conversation.personalLedger()}
   personalProgress(key:string){return this.conversation.personalProgress(key)}
   personalPromptId(){return this.activeTurn?.promptIds.length===1 ? this.activeTurn.promptIds[0] : undefined}
   private captureObservation(): Omit<ConversationObservationState, 'stateRevision'> {
