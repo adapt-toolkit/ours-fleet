@@ -43,13 +43,12 @@ export function registerIntentTool(
   inputs: () => Promise<TeamInput> | TeamInput,
   start: (taskId: string, assertCurrent: () => void) => Promise<string>,
   deliveries?: Pick<TelegramDeliveries, 'resolve'>,
-  telegramLaunch = false,
 ) {
   server.registerTool(
     'fleet_assistant_task',
     {
       description:
-        'Use only for explicit owner work in personal chat or verified Telegram inbound text. For Telegram pass telegramWireId from get_messages on every call. Telegram launch is disabled pending verification. First acknowledge the request. sources lists eligible owner message IDs. reserve before asking for clarification. create records ALL distinct outcomes in order, without launching. For a reply, set original to the reserved ID. edit a backlog brief with its version. start with the minimum team and the returned taskId and version. continue resumes a saved request after a new owner reply. clarify records a post-start clarification once in task progress without restarting. Never substitute models or publish without authority.',
+        'Use only for explicit owner work in personal chat or verified Telegram inbound text. For Telegram pass telegramWireId from get_messages on every call. Launch only from original verified private Telegram text delivered in the current turn. An edit never authorizes launch. Ask for a new direct message after restart. Never move a task across App and Telegram. First acknowledge the request. sources lists eligible owner message IDs. reserve before asking for clarification. create records ALL distinct outcomes in order, without launching. For a reply, set original to the reserved ID. edit a backlog brief with its version. start with the minimum team and the returned taskId and version. continue resumes a saved request after a new owner reply. clarify records a post-start clarification once in task progress without restarting. Never substitute models or publish without authority.',
       inputSchema: {
         request,
         telegramWireId: z
@@ -87,7 +86,6 @@ export function registerIntentTool(
               return intents.clarify(r.id, r.taskId, r.text);
             case 'start':
             case 'continue': {
-              if (receipt && !telegramLaunch) throw Error('team_launch_telegram_disabled');
               const assertCurrent = () => intents.assertLaunch(r.id);
               assertCurrent();
               const args = [r.id, r.taskId, r.version, r.team, await inputs()] as const;

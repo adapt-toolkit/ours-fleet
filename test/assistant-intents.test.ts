@@ -224,10 +224,7 @@ it.each([true, false])(
   },
 );
 import { registerIntentTool } from '../src/assistant-chat/intent-tool.js';
-function tool(
-  resolve?: (wireId: string, cid: string) => Promise<TelegramDelivery | undefined>,
-  enable = false,
-) {
+function tool(resolve?: (wireId: string, cid: string) => Promise<TelegramDelivery | undefined>) {
   const released = vi.fn();
   const start = vi.fn(async (_taskId: string) => 'in_progress');
   let call!: (input: unknown) => Promise<{ isError?: boolean; content: Array<{ text: string }> }>;
@@ -243,7 +240,6 @@ function tool(
     () => teamInput,
     start,
     resolve ? { resolve } : undefined,
-    enable,
   );
   const invoke = async (request: unknown, telegramWireId?: string) => {
     const result = await call({ request, telegramWireId });
@@ -347,7 +343,7 @@ it('does not trust a stale turn or let an edit address a different Telegram orig
   expect(getTask(taskId).brief).toBe(draft.brief);
 });
 
-it('accepts only authenticated Telegram deliveries for the bound Assistant and keeps launch disabled', async () => {
+it('accepts only authenticated Telegram deliveries for the bound Assistant and refuses launches without a live turn', async () => {
   const wire = 'a'.repeat(64),
     { receipt, id } = telegram(10);
   const { invoke, start } = tool(async (w, cid) =>
@@ -361,7 +357,7 @@ it('accepts only authenticated Telegram deliveries for the bound Assistant and k
   const [row] = await invoke({ action: 'create', id, drafts: [draft] }, wire);
   for (const action of ['start', 'continue']) {
     await expect(invoke({ action, id, ...row, team: { kind: 'single' } }, wire)).rejects.toThrow(
-      'team_launch_telegram_disabled',
+      'team_launch_telegram_turn',
     );
   }
   expect(getTask(row.taskId).assistant_team).toBeUndefined();
@@ -458,14 +454,12 @@ it('allows a Telegram launch only within the turn that received the delivery', a
     id: 'tg1_' + '1'.repeat(64),
     sourceId: 'tg1_' + '1'.repeat(64),
   });
-  const { start, invoke } = tool(
-    async (w) =>
-      w === wire
-        ? { ...receipt, inTurn: (ids) => ids === turn }
-        : w === nextWire
-          ? { ...second.receipt, inTurn: (ids) => ids === active }
-          : undefined,
-    true,
+  const { start, invoke } = tool(async (w) =>
+    w === wire
+      ? { ...receipt, inTurn: (ids) => ids === turn }
+      : w === nextWire
+        ? { ...second.receipt, inTurn: (ids) => ids === active }
+        : undefined,
   );
   const [row] = await invoke({ action: 'create', id, drafts: [draft] }, wire);
   const request = { action: 'start', id, ...row, team: { kind: 'single' } };
