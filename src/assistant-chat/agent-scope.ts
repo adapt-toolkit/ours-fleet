@@ -10,7 +10,7 @@ import {
   readMember,
   type FleetMember,
 } from '../supervisor/catalog.js';
-import { loadConfig, ROLE_NAME_RE } from '../config.js';
+import { FleetDocumentCache, loadConfig, ROLE_NAME_RE } from '../config.js';
 import { readClientProfile } from '../client-profile.js';
 import { binderKey, type RuntimeState } from '../agent-ours/state.js';
 import { canonicalAddress, OURS_ADDRESS } from '../ours-address.js';
@@ -84,14 +84,18 @@ function catalogMember(roleId: string) {
   return member;
 }
 
+const documentCache = new FleetDocumentCache();
 type ConfigCache = Map<string, ReturnType<typeof loadConfig> | null>;
+export function agentModeRevision(roleId: string) {
+  return agentPolicy(catalogMember(roleId)).revision;
+}
 function permanent(roleId: string, cache?: ConfigCache) {
   const member = catalogMember(roleId);
   const path = resolveConfigPath(member.dir, member.configPath) ?? defaultConfigPath();
   let config = cache?.get(path);
   if (config === undefined) {
     try {
-      config = loadConfig(path);
+      config = loadConfig(path, { documentCache });
     } catch (error) {
       cache?.set(path, null);
       throw error;

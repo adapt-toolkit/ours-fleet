@@ -194,3 +194,53 @@ it('keeps the stopped agent history readable and queued without admitting to its
     store.close();
   }
 });
+
+it('distinguishes a reply interrupted by a mode change from a genuinely silent turn', async () => {
+  const { first } = await provision();
+  const role = first.runtime.role;
+  const initial = resolveAgentChat(role).binding!;
+  const s = openChat(stateRoot());
+  try {
+    queueOwner(s, initial, { key: 'ask', text: 'Hello' });
+    let progress: { promptId: string; delivery: string } | undefined;
+    const port = {
+      generation: () => 'active',
+      lookup: () => progress,
+      submit: async () => (progress = { promptId: 'turn', delivery: 'working' }),
+    };
+    await drainOwner(s, initial, port);
+    const paused = changeChatSettings(role, { ...agentChatSettings(role), action: 'pause' });
+    progress = { promptId: 'turn', delivery: 'completed' };
+    await drainOwner(s, initial, port);
+    changeChatSettings(role, { ...paused, action: 'resume' });
+    await drainOwner(s, initial, port);
+    expect(s.page(initial.scope, {}).items).toMatchObject([{ delivery: 'chat_closed' }]);
+  } finally {
+    s.close();
+  }
+});
+
+import * as yaml from '../src/config-yaml.js';
+import { defaultConfigPath } from '../src/paths.js';
+import { writeFileSync, readFileSync } from 'node:fs';
+it('reuses unchanged YAML for profile checks, still rejecting a changed or malformed file', async () => {
+  const { first } = await provision();
+  const parse = vi.spyOn(yaml, 'parseFleetDocument');
+  try {
+    const role = first.runtime.role;
+    expect(resolveAgentChat(role).mode).toBe('personal');
+    parse.mockClear();
+    const start = performance.now();
+    for (let i = 0; i < 20; i++) expect(resolveAgentChat(role).mode).toBe('personal');
+    console.log('20 binding checks in ms', performance.now() - start);
+    expect(parse).not.toHaveBeenCalled();
+    const path = defaultConfigPath();
+    const original = readFileSync(path, 'utf8');
+    writeFileSync(path, '['.repeat(original.length));
+    expect(resolveAgentChat(role).mode).toBe('unavailable');
+    writeFileSync(path, original);
+    expect(resolveAgentChat(role).mode).toBe('personal');
+  } finally {
+    parse.mockRestore();
+  }
+});

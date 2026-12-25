@@ -1,4 +1,4 @@
-import { resolveAgentChat, type AgentScope } from './agent-scope.js';
+import { agentModeRevision, resolveAgentChat, type AgentScope } from './agent-scope.js';
 import { watch } from 'node:fs';
 import { dirname } from 'node:path';
 import { stateRoot } from '../paths.js';
@@ -26,10 +26,19 @@ interface DeliveryPort {
  lookup(key:string):Progress|undefined;
  submit(input:Parameters<NonNullable<RoleSessionControl['submitPromptV2']>>[0]):Promise<{promptId:string}>;
 }
-function apply(s:ChatStore,scope:string,id:string,p:Progress){
- const delivery=p.delivery==='completed'?
-   (s.replied(scope,p.promptId)?'completed':'silent'):p.delivery;
+function apply(s:ChatStore,b:ChatConfig|AgentScope,id:string,p:Progress){
+ const {scope}=b;
  s.transaction(()=>{
+  let delivery=p.delivery;
+  if(delivery==='completed'){
+   delivery=s.replied(scope,p.promptId)?'completed':'silent';
+   if(delivery==='silent' && 'roleId' in b){
+    const row=s.db.prepare('SELECT revision FROM chat_admissions WHERE id=?').get(id);
+    if(row && row.revision!==agentModeRevision(b.roleId))delivery='chat_closed';
+   }
+  }
+  if('roleId' in b && delivery!=='accepted' && delivery!=='working')
+   s.db.prepare('DELETE FROM chat_admissions WHERE id=?').run(id);
   s.db.prepare("DELETE FROM jobs WHERE scope=? AND id=? AND kind='owner'").run(scope,id);
   const updated=s.db.prepare('UPDATE entries SET delivery=?,promptId=? WHERE scope=? AND id=? AND delivery<>?')
    .run(delivery,p.promptId||null,scope,id,delivery);
@@ -48,10 +57,13 @@ export async function drainOwner(s:ChatStore,b:ChatConfig|AgentScope,port:Delive
  const {scope}=b;
  if(!s.db.prepare("SELECT 1 FROM entries WHERE scope=? AND delivery IN ('working','accepted','saved') LIMIT 1").get(scope))return;
  if(!allowed())return;
+ // A mode change can prevent a reply even after the runner accepted the prompt.
+ // Track the mode at admission across lost acknowledgements and runner restarts.
+ if('roleId' in b)s.db.exec('CREATE TABLE IF NOT EXISTS chat_admissions(id TEXT PRIMARY KEY REFERENCES entries(id) ON DELETE CASCADE,revision TEXT NOT NULL)');
  for(const row of s.db.prepare("SELECT id FROM entries WHERE scope=? AND delivery IN ('working','accepted')").all(scope)){
   const id=String(row.id),progress=port.lookup('assistant:'+id);
-  if(progress)apply(s,scope,id,progress);
-  else apply(s,scope,id,{promptId:'',delivery:'unknown'});
+  if(progress)apply(s,b,id,progress);
+  else apply(s,b,id,{promptId:'',delivery:'unknown'});
  }
  for(let count=0;count<32;count++){
   const generation=port.generation();
@@ -60,26 +72,31 @@ export async function drainOwner(s:ChatStore,b:ChatConfig|AgentScope,port:Delive
   if(!row)return;
   const id=String(row.id),key='assistant:'+id,payload=JSON.parse(String(row.payload));
   const previous=port.lookup(key);
-  if(previous){apply(s,scope,id,previous);continue}
+  if(previous){apply(s,b,id,previous);continue}
   const ledger=port.ledger?.();
   const restarted=payload.generation && payload.generation!==generation;
   if(restarted && (!ledger || ledger.id!==payload.ledger?.id || !(ledger.seq>=payload.ledger.seq))){
-   apply(s,scope,id,{promptId:'',delivery:'unknown'});continue;
+   apply(s,b,id,{promptId:'',delivery:'unknown'});continue;
   }
   if(!restarted && Number(row.due)>Date.now())return;
   const attempts=Number(row.attempts);
-  const lease=s.db.prepare('UPDATE jobs SET attempts=attempts+1,due=?,payload=? WHERE id=? AND scope=? AND attempts=?')
-   .run(Date.now()+60000,JSON.stringify({...payload,generation,ledger}),id,scope,attempts);
+  const lease=s.transaction(()=>{
+   const result=s.db.prepare('UPDATE jobs SET attempts=attempts+1,due=?,payload=? WHERE id=? AND scope=? AND attempts=?')
+    .run(Date.now()+60000,JSON.stringify({...payload,generation,ledger}),id,scope,attempts);
+   if(result.changes && 'roleId' in b)
+    s.db.prepare('INSERT OR REPLACE INTO chat_admissions VALUES (?,?)').run(id,agentModeRevision(b.roleId));
+   return result;
+  });
   if(!lease.changes)return;
   try{
    const receipt=await port.submit({commandId:key,text:payload.text,expectedIdentityCid:b.cid,expectedSessionGeneration:generation,
     actorBrowserSession:'personal-chat',source:'owner_admin_console'});
-   apply(s,scope,id,port.lookup(key)??{promptId:receipt.promptId,delivery:'accepted'});
+   apply(s,b,id,port.lookup(key)??{promptId:receipt.promptId,delivery:'accepted'});
   }catch(error){
    const progress=port.lookup(key);
-   if(progress){apply(s,scope,id,progress);continue}
+   if(progress){apply(s,b,id,progress);continue}
    if(['invalid_request','forbidden','conflict'].includes(String((error as {code?:string})?.code))){
-    apply(s,scope,id,{promptId:'',delivery:'failed'});continue;
+    apply(s,b,id,{promptId:'',delivery:'failed'});continue;
    }
    s.db.prepare('UPDATE jobs SET due=? WHERE id=? AND attempts=?').run(Date.now()+Math.min(60000,1000*2**Math.min(6,attempts)),id,attempts+1);
    return;

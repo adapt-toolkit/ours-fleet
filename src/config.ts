@@ -623,9 +623,30 @@ export function splitRootFor(base: string): string {
   return extension === '.yaml' || extension === '.yml' ? base.slice(0, -extension.length) : `${base}.d`;
 }
 
+// Keep filesystem validation, directory enumeration and environment resolution live.
+// Only parsed YAML is reusable, and only for exactly the same bytes and parser mode.
+export class FleetDocumentCache {
+  private readonly rows = new Map<string, { text: string; mode: YamlMode; parsed: ReturnType<typeof parseFleetDocument> }>();
+  parse(file: string, text: string, mode: YamlMode = 'compat') {
+    const row = this.rows.get(file);
+    if (row && row.text === text && row.mode === mode) return structuredClone(row.parsed);
+    this.rows.delete(file);
+    const parsed = parseFleetDocument(file, text, mode);
+    if (text.length <= 64 * 1024) {
+      if (this.rows.size >= 256) this.rows.delete(this.rows.keys().next().value!);
+      this.rows.set(file, { text, mode, parsed: structuredClone(parsed) });
+    }
+    return parsed;
+  }
+}
+function readDocument(file: string, mode?: YamlMode, cache?: FleetDocumentCache) {
+  const text = readFileSync(file, 'utf8');
+  return cache ? cache.parse(file, text, mode) : parseFleetDocument(file, text, mode);
+}
+
 function readKindDirectory(
   root: string, kind: 'agent' | 'agent template' | 'role' | 'brain', required: boolean, yamlMode: YamlMode,
-  diagnostics: ConfigDiagnostic[], files: string[],
+  diagnostics: ConfigDiagnostic[], files: string[], cache?: FleetDocumentCache,
 ): Map<string, { file: string; value: BarePreset }> {
   if (!existsSync(root)) {
     if (required) throw new ConfigError(`E_ROOT_MISSING: required ${kind} root not found: ${root}`);
@@ -642,7 +663,7 @@ function readKindDirectory(
       throw new ConfigError(`${file}: invalid ${kind} id '${id}' (allowed: [A-Za-z0-9_-])`);
     const previous = result.get(id);
     if (previous) throw new ConfigError(`E_DUPLICATE_ID: ${kind} '${id}' defined by both ${previous.file} and ${file}`);
-    const parsed = parseFleetDocument(file, readFileSync(file, 'utf8'), yamlMode);
+    const parsed = readDocument(file, yamlMode, cache);
     diagnostics.push(...parsed.diagnostics);
     files.push(file);
     result.set(id, { file, value: parsed.value });
@@ -651,7 +672,7 @@ function readKindDirectory(
 }
 
 function readRoomTemplateDirectory(
-  root: string, yamlMode: YamlMode, diagnostics: ConfigDiagnostic[], files: string[],
+  root: string, yamlMode: YamlMode, diagnostics: ConfigDiagnostic[], files: string[], cache?: FleetDocumentCache,
 ): RoomTemplatesConfig {
   if (!existsSync(root)) return {};
   assertTrustedPath(root, 'directory');
@@ -666,7 +687,7 @@ function readRoomTemplateDirectory(
     const previous = sources.get(id);
     if (previous)
       throw new ConfigError(`E_DUPLICATE_ID: room template '${id}' defined by both ${previous} and ${file}`);
-    const parsed = parseFleetDocument(file, readFileSync(file, 'utf8'), yamlMode);
+    const parsed = readDocument(file, yamlMode, cache);
     diagnostics.push(...parsed.diagnostics);
     if (parsed.value.override_builtin === true) diagnostics.push({
       severity: 'warning', kind: 'deprecated-field', file, line: 1, column: 1,
@@ -749,6 +770,7 @@ function composeSplitRoles(
   roleSink: Record<string, Record<string, unknown>> = {},
   brainSink: Record<string, Record<string, unknown>> = {},
   roleRefSink: Record<string, string> = {},
+  cache?: FleetDocumentCache,
 ): { file: string; doc: Record<string, unknown>; provenance?: Record<string, FieldProvenance>; agentSelections?: Pick<AgentDefinition, 'role' | 'brain'>; agentDefinition?: AgentDefinition; agentTemplate?: { id: string; sourceFile: string; contentHash: string } }[] {
   if (baseDoc.api_version !== V2_API_VERSION)
     throw new ConfigError(`${base}: legacy fleet configuration is unsupported; run 'ours-fleet doctor' and rewrite it as ${V2_API_VERSION}`);
@@ -757,11 +779,11 @@ function composeSplitRoles(
   const root = splitRootFor(base);
   if (!existsSync(root)) throw new ConfigError(`E_ROOT_MISSING: required configuration root not found: ${root}`);
   assertTrustedPath(root, 'directory');
-  const brains = readKindDirectory(join(root, 'brains'), 'brain', false, yamlMode, diagnostics, files);
-  const roles = readKindDirectory(join(root, 'roles'), 'role', false, yamlMode, diagnostics, files);
+  const brains = readKindDirectory(join(root, 'brains'), 'brain', false, yamlMode, diagnostics, files, cache);
+  const roles = readKindDirectory(join(root, 'roles'), 'role', false, yamlMode, diagnostics, files, cache);
   const agentTemplates = readKindDirectory(
-    join(root, 'agent_templates'), 'agent template', false, yamlMode, diagnostics, files);
-  const agents = readKindDirectory(join(root, 'agents'), 'agent', true, yamlMode, diagnostics, files);
+    join(root, 'agent_templates'), 'agent template', false, yamlMode, diagnostics, files, cache);
+  const agents = readKindDirectory(join(root, 'agents'), 'agent', true, yamlMode, diagnostics, files, cache);
   if (additionalAgent) {
     if (agents.has(additionalAgent.id))
       throw new ConfigError(`agent '${additionalAgent.id}' already exists`);
@@ -946,7 +968,7 @@ export function loadConfig(
   configPath?: string,
   options: { yamlMode?: YamlMode; additionalAgent?: { id: string; definition: AgentDefinition; temporary?: boolean }; skipWatchdogs?: boolean;
     /** The one Owner invitation file that tunnel setup writes itself and that may therefore still be absent. */
-    deferredOwnerInviteFile?: string } = {},
+    deferredOwnerInviteFile?: string; documentCache?: FleetDocumentCache } = {},
 ): FleetConfig {
   const base = configPath ?? defaultConfigPath();
   const files: string[] = [];
@@ -959,7 +981,7 @@ export function loadConfig(
   let manifestDoc: Record<string, unknown> = {};
   if (existsSync(base)) {
     assertTrustedPath(base, 'file');
-    const parsed = parseFleetDocument(base, readFileSync(base, 'utf8'), options.yamlMode);
+    const parsed = readDocument(base, options.yamlMode, options.documentCache);
     manifestDoc = parsed.value;
     diagnostics.push(...parsed.diagnostics);
     files.push(base);
@@ -973,7 +995,7 @@ export function loadConfig(
     throw new ConfigError(`${dd}: legacy fleet.d configuration is unsupported; run 'ours-fleet doctor' and move agents to ${splitRootFor(base)}/agents/`);
   docs = [{ file: base, doc: manifestDoc }, ...composeSplitRoles(
     base, manifestDoc, options.yamlMode ?? 'compat', diagnostics, files, options.additionalAgent,
-    agentTemplates, rolePresets, brainPresets, agentTemplateRoleRefs,
+    agentTemplates, rolePresets, brainPresets, agentTemplateRoleRefs, options.documentCache,
   )];
   const baseDoc = manifestDoc;
   const vars = (baseDoc.vars ?? {}) as Record<string, string>;
@@ -1135,7 +1157,7 @@ export function loadConfig(
   let tasks: TasksConfig | undefined;
 
   const fileTemplates = readRoomTemplateDirectory(
-    join(splitRootFor(base), 'room_templates'), options.yamlMode ?? 'compat', diagnostics, files,
+    join(splitRootFor(base), 'room_templates'), options.yamlMode ?? 'compat', diagnostics, files, options.documentCache,
   );
   if (Object.keys(fileTemplates).length) roomTemplates = fileTemplates;
 
