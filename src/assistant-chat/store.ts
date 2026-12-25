@@ -103,11 +103,17 @@ export class ChatStore {
   return !!this.db.prepare("SELECT 1 FROM jobs WHERE scope=? AND kind='push' AND error IS NOT NULL LIMIT 1").get(scope);
  }
  summary(scope:Scope){
-  const s=this.db.prepare(`SELECT max(cursor) AS cursor FROM changes WHERE scope=?`).get(scope)!;
-  const n=this.db.prepare('SELECT count(*) AS n FROM entries WHERE scope=? AND seen=0').get(scope)!;
-  return {cursor:String(s.cursor??0), unread:Number(n.n),
-   capacityWarning:!!this.db.prepare('SELECT 1 FROM capacity WHERE scope=?').get(scope),
-   delayed:this.delayed(scope)};
+  const row=this.db.prepare(`SELECT
+    (SELECT max(cursor) FROM changes WHERE scope=t.scope) AS cursor,
+    u.count, u.revision, e.id AS firstUnreadId,
+    EXISTS(SELECT 1 FROM capacity WHERE scope=t.scope) AS capacityWarning,
+    EXISTS(SELECT 1 FROM jobs WHERE scope=t.scope AND kind='push' AND error IS NOT NULL) AS delayed
+    FROM (SELECT ? AS scope) t LEFT JOIN unread_summary u USING(scope)
+    LEFT JOIN entries e ON e.scope=t.scope AND e.seq=u.firstSeq`).get(scope)!;
+  const count=Number(row.count??0);
+  return {scopeToken:scope,cursor:String(row.cursor??0), unread:count,count,
+   revision:Number(row.revision??0),firstUnreadId:row.firstUnreadId===null?null:String(row.firstUnreadId),
+   capacityWarning:!!row.capacityWarning,delayed:!!row.delayed};
  }
  page(scope:Scope,query:PageQuery):Page{
   return this.transaction(()=>{
@@ -115,15 +121,17 @@ export class ChatStore {
    if(!Number.isSafeInteger(limit)||limit<1||limit>100)throw Error('invalid_request');
    let before=query.before??Number.MAX_SAFE_INTEGER;
    if(!Number.isSafeInteger(before)||before<1)throw Error('invalid_request');
-   if(query.around){
-    const row=this.db.prepare('SELECT seq FROM entries WHERE scope=? AND (id=? OR statusId=?)').get(scope,query.around,query.around);
+   const summary=this.summary(scope);
+   const around=query.around??(query.firstUnread?summary.firstUnreadId:null);
+   if(around){
+    const row=this.db.prepare('SELECT seq FROM entries WHERE scope=? AND (id=? OR statusId=?)').get(scope,around,around);
     if(!row)throw Error('not_found');
     const end=this.db.prepare('SELECT seq FROM entries WHERE scope=? AND seq>=? ORDER BY seq LIMIT 1 OFFSET ?')
      .get(scope,row.seq,Math.ceil(limit/2));
     before=Number(end?.seq??Number.MAX_SAFE_INTEGER);
    }
    const forward=query.after!==undefined;
-   if(forward&&(!Number.isSafeInteger(query.after)||query.after!<0||query.before!==undefined||query.around))throw Error('invalid_request');
+   if(forward&&(!Number.isSafeInteger(query.after)||query.after!<0||query.before!==undefined||around))throw Error('invalid_request');
    const filter=query.unread?'AND seen=0 ':'';
    const rows=this.db.prepare('SELECT * FROM entries WHERE scope=? AND seq'+(forward?'>? ':'<? ')+filter+'ORDER BY seq '+(forward?'ASC':'DESC')+' LIMIT ?')
     .all(scope,query.after??before,limit);
@@ -131,7 +139,7 @@ export class ChatStore {
    const first=items[0]?.seq,last=items.at(-1)?.seq;
    const older=first&&this.db.prepare('SELECT 1 FROM entries WHERE scope=? AND seq<? '+filter+'LIMIT 1').get(scope,first);
    const newer=last&&this.db.prepare('SELECT 1 FROM entries WHERE scope=? AND seq>? '+filter+'LIMIT 1').get(scope,last);
-   return {...this.summary(scope),items,...(older?{nextBefore:first}:{}),...(newer?{nextAfter:last}:{})};
+   return {...summary,items,...(older?{nextBefore:first}:{}),...(newer?{nextAfter:last}:{})};
   },false);
  }
  changes(scope:Scope,after:string):Delta{
@@ -145,14 +153,31 @@ export class ChatStore {
    return {...summary,cursor:String(rows.at(-1)?.cursor??summary.cursor),items:[...new Map(rows.map(r=>[r.id,entry(r)])).values()]};
   },false);
  }
- seen(scope:Scope,ids:string[],through?:number){
+ seen(scope:Scope,ids:string[],through?:number,readCard?:(statusId:string)=>void){
   if(ids.length>100||ids.some(id=>typeof id!=='string'))throw Error('invalid_request');
+  if(through!==undefined){
+   if(ids.length||!Number.isSafeInteger(through)||through<0||through>+this.summary(scope).cursor)throw Error('invalid_request');
+  }
+  // The status file owns the marker. Never take its author lock inside SQLite.
+  if(readCard){
+   const cards=this.db.prepare(`SELECT statusId FROM entries WHERE scope=? AND statusId IS NOT NULL AND seen=0
+     AND ${through===undefined?'id IN (SELECT value FROM json_each(?))':'createdCursor<=?'}`).all(scope,through??JSON.stringify(ids));
+   for(const card of cards)readCard(String(card.statusId));
+  }
   this.transaction(()=>{
    if(through!==undefined){
-    if(!Number.isSafeInteger(through)||through<0||through>+this.summary(scope).cursor)throw Error('invalid_request');
-    ids=this.db.prepare(`SELECT id FROM entries WHERE scope=? AND seen=0 AND createdCursor<=?`).all(scope,through).map(r=>String(r.id));
+    ids=this.db.prepare(`SELECT id FROM entries WHERE scope=? AND seen=0 AND statusId IS NULL AND createdCursor<=? LIMIT 101`).all(scope,through).map(r=>String(r.id));
+    if(ids.length>100){
+     // A bulk read changes more rows than a delta page. Invalidate older cursors
+     // once instead of writing one change record per historical message.
+     this.db.prepare('UPDATE entries SET seen=1 WHERE scope=? AND seen=0 AND statusId IS NULL AND createdCursor<=?').run(scope,through);
+     this.db.prepare('DELETE FROM changes WHERE scope=?').run(scope);
+     this.db.prepare('INSERT OR IGNORE INTO trimmed VALUES(?)').run(scope);
+     this.changed(scope,ids[0]);
+     return;
+    }
    }
-   const mark=this.db.prepare('UPDATE entries SET seen=1 WHERE scope=? AND id=? AND seen=0');
+   const mark=this.db.prepare('UPDATE entries SET seen=1 WHERE scope=? AND id=? AND seen=0 AND statusId IS NULL');
    for(const id of ids)if(mark.run(scope,id).changes)this.changed(scope,id);
   });
  }

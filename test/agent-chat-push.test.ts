@@ -252,3 +252,22 @@ it('emits one notification for one published reply, none for retries, journal co
     vi.unstubAllGlobals();
   }
 });
+import * as notifications from '../src/assistant-chat/notification-binding.js';
+it('checks a paused destination once per batch, even for 50 queued events', async () => {
+  const { first } = await provision();
+  const b = verifiedAgentBinding(first.runtime)!;
+  const s = openChat(stateRoot());
+  const check = vi.spyOn(notifications, 'notificationBinding');
+  try {
+    for (let i = 0; i < 50; i++)
+      s.commit(b.scope, { side: 'assistant', agentId: 'Analyst', key: String(i), text: 'queued' });
+    changeChatSettings('Analyst', { ...agentChatSettings('Analyst'), action: 'pause' });
+    const post = vi.fn();
+    await drainChatPush(s, config, post);
+    expect(post).not.toHaveBeenCalled();
+    expect(check).toHaveBeenCalledOnce();
+  } finally {
+    check.mockRestore();
+    s.close();
+  }
+});

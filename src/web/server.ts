@@ -16,7 +16,7 @@ import { EMPTY_TASK_LAYOUT } from '../rooms-tasks/empty-layout.js';
 import type { FleetResourceScope } from '../application/resource-observer.js';
 import { conversationActivity, conversationPreview } from '../application/conversation-history.js';
 import { chatConfig, transcriptAccess, privateTranscriptBlocked } from '../assistant-chat/binding.js';
-import { chatSummary, chatPreview, registerChatRoutes } from './assistant-chat-routes.js';
+import { agentChatSummaries, chatSummary, chatPreview, registerChatRoutes } from './assistant-chat-routes.js';
 import { TeamConsent, teamInputs } from '../application/team-consent.js';
 import { registerTeamConsentRoutes } from './team-consent-routes.js';
 import { registerConversationStream } from './conversation-stream.js';
@@ -679,6 +679,7 @@ export async function buildWebServer(
       case 'task-lists': return {lists:requireTaskRooms().listTaskLists()};
       // The first feed page of one scope; every committed status, Progress or review change re-projects it.
       case 'assistant-chat':return chatSummary();
+      case 'agent-chats':return agentChatSummaries();
       case 'statuses': try {
         const scope=descriptor.scope??'global';
         return listFeed(feedScope({scope,...(scope==='agent'?{agent:descriptor.entityId}:scope==='mission'?{task:descriptor.entityId}:{})}));

@@ -27,12 +27,14 @@ async function drainScope(s:ChatStore,b:{scope:string},config:ProducerConfig,pos
  if(s.db.prepare("SELECT 1 FROM jobs WHERE scope=? AND kind='push' AND recipient<>? AND error IS NULL LIMIT 1").get(b.scope,key)){
   updateDelay(()=>s.db.prepare("UPDATE jobs SET error='recipient_changed' WHERE scope=? AND kind='push' AND recipient<>? AND error IS NULL").run(b.scope,key));
  }
+ const inactive=new Set<string>();
  for(const job of s.pending(b.scope,'push',key)){
   if(signal?.aborted)return;
   const target=job.payload.target as {kind?:string;agentId?:string}|undefined;
   const anchor=job.payload.anchor as {kind?:string;messageId?:string}|undefined;
   if(target?.kind!=='agent'||!target.agentId||anchor?.kind!=='fleet-message'||anchor.messageId!==job.id||
-   job.payload.eventId!=='assistant:'+job.id||notificationBinding(target.agentId)?.scope!==b.scope)continue;
+   job.payload.eventId!=='assistant:'+job.id||inactive.has(target.agentId))continue;
+  if(notificationBinding(target.agentId)?.scope!==b.scope){inactive.add(target.agentId);continue}
   // A replaced credential cannot inherit a pending queue. Keep blocked jobs for recovery.
   const leased=s.db.prepare(`UPDATE jobs SET due=?, attempts=attempts+1,recipient=?
    WHERE scope=? AND id=? AND attempts=? AND due<=? AND (recipient IS NULL OR recipient=?)`)

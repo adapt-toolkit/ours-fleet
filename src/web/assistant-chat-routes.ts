@@ -1,4 +1,6 @@
 import {publicAgentChat,resolveAgentChat,withAgentConversation,type AgentChatState} from '../assistant-chat/agent-scope.js';
+import {listMemberKeys,readMember} from '../supervisor/catalog.js';
+import {guardResourcePayload,currentResourcePayload} from './resource-views.js';
 import { registerAssistantSettings } from './assistant-settings.js';
 import type { FastifyInstance, FastifyRequest } from 'fastify';
 import { agentDir, stateRoot } from '../paths.js';
@@ -6,7 +8,7 @@ import { chatEnabled, chatConfig, type ChatConfig } from '../assistant-chat/bind
 import { openChat, type ChatStore } from '../assistant-chat/store.js';
 import { loadFile, removeFile, stageBytes } from '../assistant-chat/files.js';
 import { queueOwner } from '../assistant-chat/delivery.js';
-import { findStatus } from '../statuses/status-store.js';
+import { findStatus, markStatusSeen } from '../statuses/status-store.js';
 import { sessionIdentityCid } from '../statuses/status-ledger.js';
 import { publicStatus } from '../statuses/status-routes.js';
 import { FleetError } from '../application/errors.js';
@@ -30,6 +32,37 @@ function project<T>(b:ChatConfig,work:(s:ChatStore,b:ChatConfig)=>T):T{
 export function chatSummary(){
  const b=chatConfig();
  return b?project(b,s=>({...s.summary(b.scope),scopeToken:b.scope})):{unread:0,cursor:'0'};
+}
+// Snapshot only the scopes the current owner can read. A queued SSE frame is
+// checked again immediately before it is sent, including after a mode change.
+export function agentChatSummaries(){
+ const targets:{roleId:string;scope:string;mode:'personal'|'paused'}[]=[];
+ const assistant=chatConfig();
+ if(assistant)targets.push({roleId:'Assistant',scope:assistant.scope,mode:chatEnabled()?'personal':'paused'});
+ const cache=new Map();
+ for(const key of listMemberKeys()){
+  try{
+   const member=readMember(key);
+   if(!member||member.kind!=='permanent'||member.name==='Assistant')continue;
+   const state=resolveAgentChat(member.name,false,cache);
+   if(state.binding)targets.push({roleId:member.name,scope:state.binding.scope,mode:state.mode});
+  }catch{/* An invalid member must not grant access or break the remaining chats. */}
+ }
+ if(!targets.length)return {chats:[]};
+ const s=openChat(stateRoot());
+ try{
+  const chats=s.transaction(()=>targets.map(({roleId,scope,mode})=>({roleId,mode,...s.summary(scope)})),false);
+  return guardResourcePayload({chats},()=>{
+   const fresh=new Map();
+   return targets.every(({roleId,scope,mode})=>{
+    if(roleId==='Assistant'){
+     try{return chatConfig()?.scope===scope&&chatEnabled()===(mode==='personal')}catch{return false}
+    }
+    const now=resolveAgentChat(roleId,false,fresh);
+    return now.mode===mode&&now.binding?.scope===scope;
+   });
+  });
+ }finally{s.close()}
 }
 export function chatPreview(){
  const b=chatConfig();
@@ -84,6 +117,12 @@ export function registerChatRoutes(app:FastifyInstance,services:WebServices,auth
     throw new FleetError('conflict','Conversation changed');
   return b;
  }
+ app.get('/api/v1/agent-chats/summary',async req=>{
+  auth.authenticate(req);
+  const snapshot=agentChatSummaries();
+  guarded.set(req,()=>currentResourcePayload(snapshot));
+  return snapshot;
+ });
  const personal='/api/v1/agents/:roleId/personal';
  const role=(req:FastifyRequest)=>(req.params as {roleId:string}).roleId;
  app.get(personal+'/capabilities',async req=>{
@@ -111,19 +150,20 @@ export function registerChatRoutes(app:FastifyInstance,services:WebServices,auth
   if(routeBase===base)return project(current(req,write),work);
   auth.authenticate(req,write);
   const id=role(req);
-  return withAgentConversation(id,state=>{
+  const execute=(state:AgentChatState)=>{
     const b=checkTarget(req,state,write);
     guarded.set(req,()=>{
       try{checkTarget(req,resolveAgentChat(id),write);return true}catch{return false}
     });
     return project({...b,since:0},work);
-  });
+  };
+  return write?withAgentConversation(id,execute):execute(resolveAgentChat(id));
  };
  app.get(routeBase+'/summary',async req=>read(req,false,(s,b)=>({...s.summary(b.scope),scopeToken:b.scope})));
  for(const endpoint of ['messages','changes'])app.get(routeBase+'/'+endpoint,async request=>{
   const q=request.query as Record<string,string>;
   return read(request,false,(s,b)=>{
-   const page=endpoint==='messages'?s.page(b.scope,{after:q.after===undefined?undefined:Number(q.after),before:q.before===undefined?undefined:Number(q.before),around:q.around,
+   const page=endpoint==='messages'?s.page(b.scope,{after:q.after===undefined?undefined:Number(q.after),before:q.before===undefined?undefined:Number(q.before),around:q.around,firstUnread:q.firstUnread==='true',
     limit:q.limit===undefined?undefined:Number(q.limit),unread:q.unread==='true'}):s.changes(b.scope,q.after);
    return {...page,scopeToken:b.scope,items:page.items.map(row=>{
     if(!row.statusId)return row;
@@ -139,7 +179,12 @@ export function registerChatRoutes(app:FastifyInstance,services:WebServices,auth
  app.post(routeBase+'/seen',async req=>read(req,true,(s,b)=>{
   const body=req.body as {ids?:string[];throughCursor?:string};
   if(body.ids!==undefined&&!Array.isArray(body.ids))throw Error('invalid_request');
-  s.seen(b.scope,body.ids??[],body.throughCursor===undefined?undefined:Number(body.throughCursor));
+  if(body.throughCursor!==undefined && (typeof body.throughCursor!=='string'||!/^\d+$/.test(body.throughCursor)))throw Error('invalid_request');
+  s.seen(b.scope,body.ids??[],body.throughCursor===undefined?undefined:Number(body.throughCursor),statusId=>{
+    const card=findStatus(statusId);
+    if(card?.personal?.scope!==b.scope)throw Error('not_found');
+    markStatusSeen(statusId,card.revision);
+  });
   return s.summary(b.scope);
  }));
  app.post(routeBase+'/uploads',{bodyLimit:MAX_ATTACHMENT_BODY},async req=>read(req,true,(s,b)=>{

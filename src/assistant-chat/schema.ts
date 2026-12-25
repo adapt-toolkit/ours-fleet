@@ -15,7 +15,7 @@ export function openDatabase(dir:string) {
   if(!existing)chmodSync(path,0o600);
   db.exec('PRAGMA busy_timeout=1000; PRAGMA foreign_keys=ON; PRAGMA synchronous=FULL;');
   const version=db.prepare('PRAGMA user_version').get()!.user_version;
-  if(version!==2 && version!==1 && (existing || version!==0))throw Error('unsupported chat version');
+  if(version!==3 && version!==2 && version!==1 && (existing || version!==0))throw Error('unsupported chat version');
   if(version===0){
    db.exec(`PRAGMA journal_mode=WAL; BEGIN IMMEDIATE;
     CREATE TABLE IF NOT EXISTS counter(seq INTEGER PRIMARY KEY AUTOINCREMENT);
@@ -40,10 +40,34 @@ export function openDatabase(dir:string) {
     CREATE INDEX IF NOT EXISTS staged ON files(scope,ref);
     PRAGMA user_version=1; COMMIT;`);
   }
-  if(version!==2)db.exec(`BEGIN IMMEDIATE;
+  if(version===1 || version===0)db.exec(`BEGIN IMMEDIATE;
     CREATE TABLE IF NOT EXISTS shared_replies(
       scope TEXT, promptId TEXT, id TEXT REFERENCES entries(id), PRIMARY KEY(scope,promptId,id));
     PRAGMA user_version=2; COMMIT;`);
+  if(version!==3){
+   db.exec('BEGIN IMMEDIATE');
+   // A concurrent first open can finish the migration while this connection waits.
+   if(db.prepare('PRAGMA user_version').get()!.user_version!==3){
+    db.exec(`CREATE INDEX IF NOT EXISTS delayed_push ON jobs(scope) WHERE kind='push' AND error IS NOT NULL;
+     CREATE TABLE unread_summary(
+      scope TEXT PRIMARY KEY, count INTEGER NOT NULL CHECK(count>=0),
+      firstSeq INTEGER, revision INTEGER NOT NULL CHECK(revision>=0));
+     INSERT INTO unread_summary SELECT scope,count(*),min(seq),count(*) FROM entries WHERE seen=0 GROUP BY scope;`);
+    const add=`INSERT INTO unread_summary VALUES(NEW.scope,1,NEW.seq,1)
+      ON CONFLICT(scope) DO UPDATE SET count=count+1,revision=revision+1,
+      firstSeq=CASE WHEN firstSeq IS NULL OR firstSeq>NEW.seq THEN NEW.seq ELSE firstSeq END;`;
+    const remove=`UPDATE unread_summary SET count=count-1,revision=revision+1,
+      firstSeq=CASE WHEN firstSeq=OLD.seq THEN
+        (SELECT seq FROM entries WHERE scope=OLD.scope AND seen=0 ORDER BY seq LIMIT 1)
+        ELSE firstSeq END WHERE scope=OLD.scope;`;
+    db.exec(`CREATE TRIGGER unread_add AFTER INSERT ON entries WHEN NEW.seen=0 BEGIN ${add} END;
+     CREATE TRIGGER unread_delete AFTER DELETE ON entries WHEN OLD.seen=0 BEGIN ${remove} END;
+     CREATE TRIGGER unread_change AFTER UPDATE OF seen ON entries WHEN NEW.seen=1 AND OLD.seen=0 BEGIN ${remove} END;
+     CREATE TRIGGER unread_restore AFTER UPDATE OF seen ON entries WHEN NEW.seen=0 AND OLD.seen=1 BEGIN ${add} END;
+     PRAGMA user_version=3;`);
+   }
+   db.exec('COMMIT');
+  }
   if(!existing)replaceFileAtomically(marker,'1',0o600,{}, {durable:true});
   return {db,path};
  } catch(error){db.close();throw error}

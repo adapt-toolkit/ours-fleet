@@ -55,10 +55,11 @@ export function indexCard(record:StatusRecord){
     s.db.prepare('INSERT INTO counter(seq) VALUES(?)').run(p.seq);
     s.db.prepare('DELETE FROM counter WHERE seq=?').run(p.seq);
    }
-   const version=digest([record.revision,record.state,record.seen_revision??0,record.answer??null]);
+   const seen=!!record.answer || !!record.seen_revision;
+   const version=digest(['shared-seen',record.revision,record.state,record.seen_revision??0,record.answer??null]);
    const result=s.db.prepare(`INSERT INTO entries(scope,id,seq,side,text,files,at,seen,statusId,version,promptId)
-     VALUES(?,?,?,'assistant','','[]',?,1,?,?,?) ON CONFLICT(id) DO UPDATE SET version=excluded.version
-     WHERE entries.version<>excluded.version`).run(p.scope,p.id,p.seq,Date.parse(record.created_at),record.status_id,version,p.promptIds?.length===1?p.promptIds[0]:null);
+     VALUES(?,?,?,'assistant','','[]',?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET version=excluded.version,seen=excluded.seen
+     WHERE entries.version<>excluded.version`).run(p.scope,p.id,p.seq,Date.parse(record.created_at),+seen,record.status_id,version,p.promptIds?.length===1?p.promptIds[0]:null);
    if(result.changes){s.linkShared(p.scope,p.id,p.promptIds??[]);s.changed(p.scope,p.id)}
   });
  }finally{s.close()}

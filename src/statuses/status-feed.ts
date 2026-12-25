@@ -171,19 +171,20 @@ export function listFeed(scope: FeedScope, options: { after?: string; limit?: nu
     from = scoped.findIndex(item => item.status_id === options.after) + 1;
     if (!from) throw new StatusError('invalid_request', 'after must be a status ID in this scope');
   }
-  const listed = scoped.map((item, position) => ({ item, position })).filter(({ item }) => !options.eligible || !item.seen);
+  const listed = scoped.map((item, position) => ({ item, position })).filter(({ item }) => !options.eligible || !item.seen || item.awaits_owner);
   const all = listed.map(({ item }) => item);
   // The first listed item at or after the position following `after` in the whole scope.
   const start = listed.findIndex(({ position }) => position >= from);
   const page = start < 0 ? [] : all.slice(start, start + limit);
   const unseen = all.filter(item => !item.seen);
+  const pending = all.find(item => !item.seen || item.awaits_owner);
   return {
     items: page, next_after: start >= 0 && start + page.length < all.length ? page.at(-1)!.status_id : null,
     total: all.length, unseen: unseen.length,
     open_questions: all.filter(item => item.awaits_owner).map(item => item.status_id),
-    opens_at: unseen[0]?.status_id ?? all.at(-1)?.status_id ?? null,
+    opens_at: pending?.status_id ?? all.at(-1)?.status_id ?? null,
     // Never "caught up" while mission content could not be loaded.
-    caught_up: unseen.length === 0 && projected.unavailable === 0,
+    caught_up: !pending && projected.unavailable === 0,
     unavailable_tasks: projected.unavailable,
     scope_version: createHash('sha256').update(JSON.stringify(all)).digest('hex').slice(0, 32),
     ...(options.eligible ? { eligible: true as const } : {}),

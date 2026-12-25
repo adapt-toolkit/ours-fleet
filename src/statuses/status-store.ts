@@ -594,6 +594,8 @@ export function statusSeen(status: StatusRecord): boolean {
   // Routing changes the notification channel. Historical Telegram items use
   // the same rule as new ones, without rewriting private status records.
   if (status.telegram_only) return !statusAwaitsOwner(status);
+  // A personal card has one display marker. A viewed question still requires an answer.
+  if (status.personal) return !!status.answer || !!status.seen_revision;
   if ((status.kind === 'question' || status.kind === 'secret') && status.state === 'active') return !!status.answer;
   // A permission is pending until the harness resolves it; the Owner's own decision is seeing it.
   if (status.kind === 'permission' && status.state === 'active') return false;
@@ -622,7 +624,7 @@ export function markStatusSeen(statusId: string, revision: number): { status: St
 }
 
 function markLocked(current: StatusRecord, revision: number) {
-  if (current.telegram_only || statusAwaitsOwner(current) || revision !== current.revision || (current.seen_revision ?? 0) >= revision)
+  if (current.telegram_only || (!current.personal && statusAwaitsOwner(current)) || revision !== current.revision || (current.seen_revision ?? 0) >= revision)
     return { status: current, seen: statusSeen(current), changed: false };
   // Seeing an update or alert in the feed or its session reads its notification too (the service's own row for
   // this status, by its event ID), so the Notifications screen and unread totals follow. Questions and requests are

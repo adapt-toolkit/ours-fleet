@@ -1,4 +1,5 @@
-import { expect, it } from 'vitest';
+import * as scopeModule from '../../src/assistant-chat/agent-scope.js';
+import { expect, it, vi } from 'vitest';
 import { join } from 'node:path';
 import { mkdirSync } from 'node:fs';
 import { provision } from '../agent-chat-fixture.js';
@@ -88,6 +89,17 @@ it('checks the live target for every operation and never resolves a file from an
     expect((await post(a + '/messages', payload)).json()).toEqual(sent.json());
     expect((await post(a + '/messages', { ...payload, text: 'Changed' })).statusCode).toBe(409);
     expect((await post(b + '/messages', { ...payload, ...two })).statusCode).toBe(404);
+    const lock = vi.spyOn(scopeModule, 'withAgentConversation');
+    try {
+      expect((await get(a + '/messages' + query(one))).statusCode).toBe(200);
+      expect((await get(a + '/summary' + query(one))).statusCode).toBe(200);
+      expect((await get(a + '/changes' + query(one) + '&after=0')).statusCode).toBe(200);
+      expect(lock).not.toHaveBeenCalled();
+      await post(a + '/seen', { ...one, ids: [] });
+      expect(lock).toHaveBeenCalledOnce();
+    } finally {
+      lock.mockRestore();
+    }
     const url = '/messages/' + sent.json().message_id + '/files/' + id;
     expect((await get(a + url + query(one))).body).toBe('PRIVATE_FILE');
     expect((await get(b + url + query(two))).statusCode).toBe(404);
@@ -107,6 +119,46 @@ it('checks the live target for every operation and never resolves a file from an
     expect(
       (await get(a + '/messages' + query({ ...one, generation: 2 }))).json().items,
     ).toHaveLength(1);
+    const { publish } = await import('../../src/assistant-chat/tools.js');
+    const { verifiedAgentBinding } = await import('../../src/assistant-chat/agent-scope.js');
+    const { publishStatus, findStatus } = await import('../../src/statuses/status-store.js');
+    const binding = verifiedAgentBinding(next.runtime)!;
+    const message = publish(binding, { text: 'Private note', request_key: 'notice' });
+    const summary = await get('/api/v1/agent-chats/summary');
+    expect(summary.statusCode).toBe(200);
+    expect(summary.body).not.toContain('Private note');
+    expect(summary.json().chats).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          roleId: 'Analyst',
+          scopeToken: one.scopeToken,
+          count: 1,
+          firstUnreadId: message.message_id,
+        }),
+        expect.objectContaining({
+          roleId: 'Reader',
+          scopeToken: two.scopeToken,
+          count: 0,
+          firstUnreadId: null,
+        }),
+      ]),
+    );
+    expect(
+      (await get(b + '/messages' + query(two) + '&around=' + message.message_id)).statusCode,
+    ).toBe(404);
+    const card = publishStatus(
+      { personal: binding, role: 'Analyst', identityCid: binding.cid },
+      { kind: 'alert', title: 'Private', body: 'Alert', request_key: 'activity' },
+    ).status;
+    const current = { ...one, generation: 2 };
+    const page = (await get(a + '/messages' + query(current) + '&firstUnread=true')).json();
+    expect(page.firstUnreadId).toBe(message.message_id);
+    expect(page.count).toBe(2);
+    expect((await post(a + '/seen', { ...one, throughCursor: page.cursor })).statusCode).toBe(409);
+    publish(binding, { text: 'New message', request_key: 'late' });
+    const receipt = await post(a + '/seen', { ...current, throughCursor: page.cursor });
+    expect(receipt.json().count).toBe(1);
+    expect(findStatus(card.status_id)?.seen_revision).toBe(card.revision);
   } finally {
     await server.close();
   }
