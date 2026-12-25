@@ -20,7 +20,7 @@ import {
 } from '../subscriptions/launch.js';
 import { profileHome } from '../subscriptions/store.js';
 import { FleetConfigService } from '../web/fleet-config-service.js';
-import { taskScopedDefinition } from './task-layouts.js';
+import { TaskLayouts, taskScopedDefinition } from './task-layouts.js';
 import { verifyTeam, type TeamInput } from './team-plan.js';
 import { createTeamReadiness, teamSelection } from './team-probes.js';
 import { requireManualLaunch } from './team-authority.js';
@@ -159,6 +159,64 @@ function inspect(id: string, state: RoomLayoutState, configPath?: string) {
     return deny('snapshot');
   return { task, ...compiled };
 }
+type Plan = NonNullable<TaskRecord['assistant_team']>;
+async function checkPending(
+  id: string,
+  plan: Plan,
+  pending: Plan['seats'],
+  probe: Probe,
+  configPath: string | undefined,
+  verify: () => Plan,
+) {
+  let oldest = Date.now();
+  for (const seat of pending) {
+    const result = await probe.check(seat.purpose, {
+      version: seat.version,
+      permitted: () => {
+        const latest = getTask(id);
+        return (
+          !latest.terminal_intent && !latest.deletion && latest.assistant_team?.seal === plan.seal
+        );
+      },
+      space: () => plan.seats.length <= (loadConfig(configPath).tasks?.team_limit ?? 4),
+    });
+    if (result.reason !== 'ready') return deny(seat.purpose + ':' + result.reason);
+    if (verify().seal !== plan.seal) return deny('changed');
+    oldest = Math.min(oldest, result.checkedAt);
+    if (!Number.isFinite(oldest) || Date.now() - oldest >= 15000 || Date.now() < result.checkedAt)
+      return deny('expired');
+  }
+}
+/** Give the Assistant an actionable refusal before it can announce a launch.
+ * This never substitutes for the worker and supervisor checks. */
+export async function preflightTeam(id: string, configPath?: string, probe?: Probe) {
+  const task = getTask(id);
+  if (!task.assistant_intent) return deny('task');
+  if (task.state === 'active' || task.state === 'review') return;
+  const { plan } = assistantLayout(task, configPath);
+  const runId = 'task-' + id;
+  const current = () => {
+    const latest = getTask(id);
+    if (!latest.layout || !new TaskLayouts(configPath).runExists(latest.layout))
+      return { ...assistantLayout(latest, configPath), state: undefined };
+    const state = new RoomLayoutService(configPath).open(runId, true).snapshot();
+    if (state.uncertain) return deny('uncertain');
+    return { ...inspect(id, state, configPath), state };
+  };
+  const { state, plan: latest } = current();
+  if (latest.seal !== plan.seal) return deny('changed');
+  const pending = plan.seats.filter((s) => !state?.participants[s.key].instance);
+  if (pending.length)
+    await checkPending(
+      id,
+      plan,
+      pending,
+      probe ?? createTeamReadiness(configPath),
+      configPath,
+      () => current().plan,
+    );
+}
+
 // A guard belongs to a single engine instance. Its probe cache cannot cross plans.
 export function teamGuard(runId: string, configPath?: string, probe?: Probe) {
   return async (state: RoomLayoutState, effect: string) => {
@@ -175,25 +233,14 @@ export function teamGuard(runId: string, configPath?: string, probe?: Probe) {
     probe ??= createTeamReadiness(configPath);
     const pending = plan.seats.filter((s) => !state.participants[s.key].instance);
     pending.sort((a, b) => Number(a.key === key) - Number(b.key === key));
-    let oldest = Date.now();
-    for (const seat of pending) {
-      const result = await probe.check(seat.purpose, {
-        version: seat.version,
-        permitted: () => {
-          const latest = getTask(id);
-          return (
-            !latest.terminal_intent && !latest.deletion && latest.assistant_team?.seal === plan.seal
-          );
-        },
-        space: () =>
-          Object.keys(state.participants).length <= (loadConfig(configPath).tasks?.team_limit ?? 4),
-      });
-      if (result.reason !== 'ready') return deny(seat.purpose + ':' + result.reason);
-      if (inspect(id, state, configPath).plan.seal !== plan.seal) return deny('changed');
-      oldest = Math.min(oldest, result.checkedAt);
-      if (!Number.isFinite(oldest) || Date.now() - oldest >= 15000 || Date.now() < result.checkedAt)
-        return deny('expired');
-    }
+    await checkPending(
+      id,
+      plan,
+      pending,
+      probe,
+      configPath,
+      () => inspect(id, state, configPath).plan,
+    );
   };
 }
 function runtimeFields(role: ResolvedRole) {

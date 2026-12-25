@@ -10,7 +10,7 @@ import { FleetConfigService } from '../src/web/fleet-config-service.js';
 import { WorkspaceDeviceStore } from '../src/web/workspace-devices.js';
 import { TeamConsent, teamInputs, TEAM_PURPOSES } from '../src/application/team-consent.js';
 import { compileTeam } from '../src/application/team-plan.js';
-import { launchInputs, teamGuard } from '../src/application/team-launch.js';
+import { launchInputs, teamGuard, preflightTeam } from '../src/application/team-launch.js';
 import { TaskLayouts, layoutDefinitionHash } from '../src/application/task-layouts.js';
 import {
   createTask,
@@ -204,4 +204,12 @@ it('counts occupied seats, rejects foreign instances and never accepts a changed
     spec: { ...state.definition.rooms.task, goal: 'changed' },
   };
   await expect(guard()(state, 'create:task')).rejects.toThrow();
+});
+
+it('returns a quota refusal before queuing the worker', async () => {
+  probe.mockResolvedValueOnce({ reason: 'quota', checkedAt: Date.now() });
+  await expect(preflightTeam(taskId, config, { check: probe })).rejects.toThrow(
+    /team_launch_.*:quota/,
+  );
+  expect(probe).toHaveBeenCalledTimes(1);
 });

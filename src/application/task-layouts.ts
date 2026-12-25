@@ -99,6 +99,34 @@ export class TaskLayouts {
     return withFileLock(layoutRunPath(runId).replace(/\.json$/, '.task.lock'), fn);
   }
 
+  /** Lock in the same order as startup and cleanup. Discard only a private,
+   * unused snapshot after the caller has verified the new owner reply and task.
+   * If interrupted before the task write, ensureRun rebuilds the old snapshot. */
+  async withTeamRevision<T>(taskId: string, change: (discard: (task: TaskRecord) => void) => T): Promise<T> {
+    const runId = 'task-' + taskId, path = layoutRunPath(runId);
+    return this.withTaskLock(runId, () => withFileLock(this.operationPath(runId) + '.lock', () =>
+      withFileLock(path + '.lock', () => change(task => {
+        const locked = () => { throw Error('intent_team_locked'); };
+        if (task.task_id !== taskId || !task.assistant_intent || !task.assistant_team ||
+            task.layout?.run_id !== runId || task.member_roles.length || task.room_id ||
+            task.workspace_removal || !['backlog', 'provisioning'].includes(task.state)) return locked();
+        const op = this.readOperation(runId);
+        if (op && (op.operation !== 'start' || op.status !== 'failed')) return locked();
+        if (!existsSync(path)) return;
+        this.verifyProvenance(task);
+        const state = this.service().open(runId, true).snapshot();
+        if (state.controller !== layoutSupervisorId() || state.closed || state.closing || state.uncertain ||
+            state.order.length || Object.keys(state.additional_members ?? {}).length ||
+            Object.values(state.rooms).some(r => r.native || r.deleted || r.ready.length || r.owner_ready || r.state !== 'provisioning') ||
+            Object.keys(state.participants).length !== task.assistant_team.seats.length ||
+            task.assistant_team.seats.some(({key}) => {
+              const seat = state.participants[key];
+              return !seat?.owned || seat.instance || seat.retired;
+            })) return locked();
+        rmSync(path);
+      }))));
+  }
+
   /** Resolve a layout for task creation: it must exist, parse and reference known Agent Templates. */
   resolve(name: string): { name: string; definition_hash: string } {
     return { name, definition_hash: layoutDefinitionHash(this.service().definition(name)) };

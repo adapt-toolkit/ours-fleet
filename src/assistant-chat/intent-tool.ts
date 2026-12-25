@@ -87,14 +87,11 @@ export function registerIntentTool(
             case 'start':
             case 'continue': {
               if (receipt) throw Error('team_launch_telegram_disabled');
-              const plan = intents.plan(
-                r.id,
-                r.taskId,
-                r.version,
-                r.team,
-                await inputs(),
-                r.action === 'continue',
-              );
+              const args = [r.id, r.taskId, r.version, r.team, await inputs()] as const;
+              const plan =
+                r.action === 'continue'
+                  ? await intents.continuePlan(...args)
+                  : intents.plan(...args);
               const status = await start(plan.taskId);
               return { ...plan, status };
             }
@@ -106,13 +103,14 @@ export function registerIntentTool(
         }));
       } catch (e) {
         const message = e instanceof Error ? e.message : '';
-        const reason = /^(?:forbidden|intent_conflict|team_(?:plan|launch)_[a-z_:]{1,60})$/.test(
-          message,
-        )
-          ? message
-          : e instanceof z.ZodError
-            ? 'invalid_request'
-            : 'task_unavailable';
+        const reason =
+          /^(?:forbidden|intent_(?:conflict|stale_version|manual_change|grant_changed|team_locked)|team_(?:plan|launch)_[a-z_:]{1,60})$/.test(
+            message,
+          )
+            ? message
+            : e instanceof z.ZodError
+              ? 'invalid_request'
+              : 'task_unavailable';
         return { isError: true, content: [{ type: 'text' as const, text: reason }] };
       } finally {
         release?.();

@@ -116,7 +116,8 @@ export async function startMcpEndpoint(
   // Every managed Agent offers current-chat delivery, so a package without the contract is a broken install, not a quiet downgrade.
   if (options.currentChatFile && (managedMcp as typeof managedMcp & { MANAGED_FILE_DELIVERY_VERSION?: number }).MANAGED_FILE_DELIVERY_VERSION !== 1)
     throw Error('INCOMPATIBLE_MANAGED_FILE_DELIVERY: installed @ours.network/mcp lacks MANAGED_FILE_DELIVERY_VERSION 1; reinstall Fleet with its pinned @ours.network/mcp');
-  const deliveries = options.personal?.() && options.teamInputs && options.teamStart
+  // The descriptor is published after listen. Verify the live binding per connection and response.
+  const deliveries = options.personal && options.teamInputs && options.teamStart
     ? new (await import('../application/telegram-deliveries.js')).TelegramDeliveries() : undefined;
   const sockets = new Set<Wire>();
   const readers = new Map<Wire, FileCallbacks>();

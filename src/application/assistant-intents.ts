@@ -1,3 +1,4 @@
+import type { TaskRecord } from '../rooms-tasks/types.js';
 import { compileTeam, type TeamInput } from './team-plan.js';
 import { layoutDefinitionHash } from '../rooms-tasks/layout-config.js';
 import { appendTaskProgress } from '../rooms-tasks/task-review.js';
@@ -35,13 +36,16 @@ interface Edit {
 }
 interface Journal {
   cursors?: Record<string, { updateId: number; routeVersion: string; id: string }>;
-  followups?: Record<string, { kind: 'clarify' | 'continue'; taskId: string; text?: string }>;
+  followups?: Record<
+    string,
+    { kind: 'clarify' | 'continue'; taskId: string; text?: string; seal?: string }
+  >;
   requests: Record<string, Intent>;
   answers: Record<string, string>;
   edits: Record<string, Edit>;
 }
-const fail = (): never => {
-  throw Error('intent_conflict');
+const fail = (reason = 'conflict'): never => {
+  throw Error('intent_' + reason);
 };
 const valid = (s: string) => /^(?:ap1_[a-f0-9]{32}|tg1_[a-f0-9]{64})$/.test(s);
 const preview = ({ taskId, version }: Slot) => ({ taskId: taskId!, version });
@@ -239,14 +243,27 @@ export class AssistantIntents {
       return { taskId, entry: entry.id };
     });
   }
+  async continuePlan(
+    id: string,
+    taskId: string,
+    expected: number,
+    request: unknown,
+    input: TeamInput,
+  ) {
+    const { TaskLayouts } = await import('./task-layouts.js');
+    return new TaskLayouts().withTeamRevision(taskId, (discard) =>
+      this.plan(id, taskId, expected, request, input, discard),
+    );
+  }
   plan(
     id: string,
     taskId: string,
     expected: number,
     request: unknown,
     input: TeamInput,
-    resume = false,
+    discard?: (task: TaskRecord) => void,
   ) {
+    const resume = !!discard;
     return this.mutate(id, (j, save) => {
       this.verifyTarget(j, taskId);
       if (this.telegram?.edited) return fail();
@@ -265,18 +282,14 @@ export class AssistantIntents {
           ? Object.values(j.requests).find((r) => r.slots.some((s) => s.taskId === taskId))
           : j.requests[j.answers[id] ?? id];
       const slot = intent?.slots.find((s) => s.taskId === taskId);
+      if (slot && slot.version !== expected) return fail('stale_version');
       if (
         !slot ||
-        slot.version !== expected ||
         (!resume &&
           intent?.confirmedBy !== id &&
           !(edited?.done && edited.taskId === taskId && edited.expected + 1 === expected))
       )
         return fail();
-      if (resume && !prior) {
-        (j.followups ??= {})[id] = { kind: 'continue', taskId };
-        save();
-      }
       return updateTaskContribution(taskId, (task) => {
         if (
           !task.assistant_intent ||
@@ -288,7 +301,7 @@ export class AssistantIntents {
           task.no_room ||
           task.execution_plan
         )
-          return fail();
+          return fail('manual_change');
         const { plan, source } = compileTeam(task, request, input);
         const link = {
           name: 'assistant-' + plan.request.kind,
@@ -296,15 +309,19 @@ export class AssistantIntents {
           run_id: 'task-' + taskId,
         };
         const value = { taskId, version: expected, seats: plan.seats.map((s) => s.key) };
-        if (task.assistant_team) {
-          if (
-            task.assistant_team.seal !== plan.seal ||
-            task.layout?.definition_hash !== link.definition_hash
-          )
-            return fail();
-          return { value, changed: false };
+        if (prior && prior.seal !== plan.seal) return fail('grant_changed');
+        if (resume && !prior) {
+          (j.followups ??= {})[id] = { kind: 'continue', taskId, seal: plan.seal };
+          save();
         }
-        if (task.layout || task.state !== 'backlog') return fail();
+        if (task.assistant_team) {
+          if (task.assistant_team.seal === plan.seal) {
+            if (task.layout?.definition_hash !== link.definition_hash) return fail('manual_change');
+            return { value, changed: false };
+          }
+          if (!discard) return fail('grant_changed');
+          discard(task);
+        } else if (task.layout || task.state !== 'backlog') return fail('manual_change');
         task.assistant_team = plan;
         task.layout = link;
         task.room_plan_changed_at = new Date().toISOString();
@@ -339,7 +356,7 @@ export class AssistantIntents {
       if (pending.length > 1) return fail();
       if (pending.length) this.finishEdit(slot, pending[0], save);
       if (prior) return preview(slot);
-      if (slot.version !== expected) return fail();
+      if (slot.version !== expected) return fail('stale_version');
       const change = { taskId, expected, before: slot.current, after: brief, done: false };
       this.finishEdit(slot, change, save, () => {
         j.edits[id] = change;
@@ -358,7 +375,8 @@ export class AssistantIntents {
         task.idempotency_key !== slot.key
       )
         return fail();
-      if (task.brief !== change.before && (prepare || task.brief !== change.after)) return fail();
+      if (task.brief !== change.before && (prepare || task.brief !== change.after))
+        return fail('manual_change');
       prepare?.();
       delete task.assistant_team;
       delete task.layout;

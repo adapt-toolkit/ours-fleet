@@ -235,12 +235,43 @@ it('recovers the same request across an Assistant restart and two concurrent lau
     const app=new TaskRoomApplicationService(config,{taskLayouts:layouts});
     const actor={kind:'internal_worker',surface:'cli'} as const;
     const run=()=>app.ensureTaskWork({taskId,actor,deferLayoutStart:true});
+    const reply=()=>{
+      const store=openChat(stateRoot());
+      const {message_id:next}=store.commit(binding.scope,{side:'owner',key:crypto.randomUUID(),text:'Try again',files:[]});
+      store.db.prepare("UPDATE entries SET promptId='prompt',delivery='working' WHERE id=?").run(next);
+      store.close();
+      return next;
+    };
+    const reapprove=async(email:string)=>{
+      const {revision,configurationRevision}=consent.read();
+      await consent.changeChecked({revision,configurationRevision,action:'confirm',
+        choices:['development','critic'].map(purpose=>({purpose,brain:selected.brain,version:selected.version}))},
+      async()=>({email}));
+    };
+    await run();
+    check.mockResolvedValueOnce({reason:'quota',checkedAt:Date.now()});
+    await expect(app.runTaskLayoutOperation({taskId,actor,operation:'start',operationId:workers.shift()!})).rejects.toThrow(/quota/);
+    expect(f.running.size).toBe(0);
+    expect(getTask(taskId).state).toBe('provisioning');
+    await reapprove('second@example.invalid');
+    const resume=()=>replay.continuePlan(reply(),taskId,1,{kind:'pair'},launchInputs(config));
+    const file=layoutRunPath('task-'+taskId),raw=readFileSync(file,'utf8');
+    for(const delta of [{uncertain:'spawn:developer'},{participants:{developer:{owned:true,instance:{agent:'dev'}}}},{rooms:{task:{native:{id:'room'}}}}]){
+      writeFileSync(file,JSON.stringify({...JSON.parse(raw),...delta}));
+      await expect(resume()).rejects.toThrow('intent_team_locked');
+      expect(existsSync(file)).toBe(true);
+    }
+    writeFileSync(file,raw);
+    await resume();
+    check.mockClear();
     await Promise.all([run(),run()]);
     expect(workers).toHaveLength(1);
     await app.runTaskLayoutOperation({taskId,actor,operation:'start',operationId:workers[0]});
     expect((await run()).status).toBe('already_active');
     expect(f.rooms.size).toBe(1);
     expect(f.running.size).toBe(2);
+    await reapprove('third@example.invalid');
+    await expect(resume()).rejects.toThrow('intent_team_locked');
     expect(f.events.filter(e=>e.startsWith('assign '))).toHaveLength(2);
     expect(check).toHaveBeenCalledTimes(3);
     setTaskReviewMarkdown(taskId,{markdown:'Verified',expectedMarkdown:'',author:{kind:'agent',role:'Developer',surface:'mcp'}});
