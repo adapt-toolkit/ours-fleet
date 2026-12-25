@@ -4,6 +4,7 @@ const { DatabaseSync } = createRequire(import.meta.url)('node:sqlite');
 import { mkdtempSync, rmSync, statSync, unlinkSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { staged, stageBytes } from '../src/assistant-chat/files.js';
 import { openChat, type ChatStore } from '../src/assistant-chat/store.js';
 
 let root:string, db:ChatStore;
@@ -61,4 +62,19 @@ it('does not bootstrap over a future version or lost history',()=>{
  expect(()=>openChat(root)).toThrow(/version/);
  unlinkSync(path);
  expect(()=>openChat(root)).toThrow(/missing/);
+});
+
+it('persists a bounded image header ratio on both sides without reopening files on history reads',()=>{
+ for(const [side,hex,expected] of [
+  ['owner','89504e470d0a1a0a0000000d494844520000040000000200',2],
+  ['assistant','ffd8ffe0000400aaffc0000b080100030001011100',3],
+  ['owner','ffd8ffe0ffff00aaffc0000b080100030001011100',undefined],
+  ['assistant','89504e470d0a1a0a0000000d494844520000000100000000',undefined],
+ ] as const){
+  const f=stageBytes(db,scope,side,'photo.png','application/octet-stream',Buffer.from(hex,'hex'));
+  const files=staged(db,scope,side,[f.id]);
+  expect(files[0].aspectRatio).toBe(expected);
+  db.commit(scope,{...msg,side,files,key:f.id});
+  expect(db.page(scope,{}).items.at(-1)?.files[0].aspectRatio).toBe(expected);
+ }
 });

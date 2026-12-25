@@ -177,3 +177,16 @@ it.each(['card','merged'])('counts %s publications without assigning ambiguous s
   expect(items.at(-1)?.promptId).toBe(kind==='card'?'p1':undefined);
  }finally{s.close()}
 });
+
+it('separates interruption of an admitted turn from a delivery failure',()=>{
+ enable();
+ const ledger=new ConversationEventStore(join(runtime.dir,'.conversation'),{roleId:'Assistant'});
+ const commandId='assistant:ap1_'+'1'.repeat(32);
+ const common={sessionGeneration:'g1',promptId:'admitted',turnId:'one'};
+ try{
+  ledger.append({...common,kind:'prompt.admitted',commandId,payload:{text:{text:'hello'}}} as any);
+  ledger.append({...common,kind:'prompt.started',payload:{}} as any);
+  ledger.append({...common,kind:'turn.completed',payload:{outcome:'cancelled',cancellationSource:'shutdown'}} as any);
+  expect(ledger.personalProgress(commandId)?.delivery).toBe('interrupted');
+ }finally{ledger.close()}
+});

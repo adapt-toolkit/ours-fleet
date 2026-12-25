@@ -1,6 +1,6 @@
 import { createHash, randomUUID } from 'node:crypto';
 import { basename, dirname, join, resolve } from 'node:path';
-import { mkdirSync, readFileSync, rmSync, writeFileSync, openSync, fsyncSync, closeSync, constants } from 'node:fs';
+import { mkdirSync, readFileSync, readSync, fstatSync, rmSync, writeFileSync, openSync, fsyncSync, closeSync, constants } from 'node:fs';
 import { stateRoot } from '../paths.js';
 import type { FileDeliveryInput } from '../file-delivery/types.js';
 import { MAX_FILE_BYTES } from '../file-delivery/reader.js';
@@ -42,13 +42,48 @@ export function stageBytes(s:ChatStore,scope:string,side:Command['side'],name:st
   rmSync(path,{force:true});s.db.prepare('DELETE FROM files WHERE id=?').run(id);throw error;
  }
 }
+// Record a layout hint once when attaching the staged file. Never decode images
+// or walk historical files during pagination. The hint does not authorize preview.
+function imageRatio(s:ChatStore, file:ChatFile):number | undefined {
+ if(!file.mime.startsWith('image/')&&!/\.(png|jpe?g|gif)$/i.test(file.name))return;
+ let fd:number|undefined;
+ try {
+  fd=openSync(filePath(s,file.id),constants.O_RDONLY|constants.O_NOFOLLOW|constants.O_NONBLOCK);
+  const stat=fstatSync(fd);
+  if(!stat.isFile()||stat.size!==file.size)return;
+  const buf=Buffer.alloc(Math.min(file.size,32768));
+  const b=buf.subarray(0,readSync(fd,buf,0,buf.length,0));
+  const ratio=(w:number,h:number)=> w>0&&h>0&&w<=100000&&h<=100000?w/h:undefined;
+  if(b.length>=24 && b.toString('hex',0,16)==='89504e470d0a1a0a0000000d49484452')
+   return ratio(b.readUInt32BE(16),b.readUInt32BE(20));
+  if(b.length>=10 && /^GIF8[79]a$/.test(b.toString('latin1',0,6)))
+   return ratio(b.readUInt16LE(6),b.readUInt16LE(8));
+  if(b[0]!==0xff||b[1]!==0xd8)return;
+  // JPEG segments up to the first frame header. Stop before compressed data.
+  for(let i=2;i+4<=b.length;){
+   if(b[i++]!==0xff)return;
+   while(b[i]===0xff)i++;
+   const marker=b[i++];
+   if(i+2>b.length||marker===0xda||marker===0xd9)return;
+   const length=b.readUInt16BE(i);
+   if(length<2||i+length>b.length)return;
+   if([0xc0,0xc1,0xc2].includes(marker)&&length>=8)
+    return ratio(b.readUInt16BE(i+5),b.readUInt16BE(i+3));
+   i+=length;
+  }
+ }catch{/* Unavailable dimensions leave a stable fallback frame. */}
+ finally{if(fd!==undefined)closeSync(fd)}
+}
+
 export function staged(s:ChatStore,scope:string,side:Command['side'],ids:string[]):ChatFile[]{
  if(!Array.isArray(ids)||ids.length>10||new Set(ids).size!==ids.length)throw Error('invalid_files');
  return ids.map(id=>{
   if(typeof id!=='string')throw Error('invalid_file');
   const f=s.db.prepare('SELECT id,name,mime,size,sha256 FROM files WHERE scope=? AND side=? AND id=? AND ready=1').get(scope,side,id);
   if(!f)throw Error('file_not_found');
-  return f as unknown as ChatFile;
+  const file=f as unknown as ChatFile;
+  const aspectRatio=imageRatio(s,file);
+  return aspectRatio ? {...file,aspectRatio} : file;
  });
 }
 export function linkFiles(s:ChatStore,scope:string,files:ChatFile[],ref:string){

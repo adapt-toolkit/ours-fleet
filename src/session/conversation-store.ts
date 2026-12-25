@@ -411,7 +411,8 @@ export class ConversationEventStore {
       if(key?.startsWith('assistant:ap1_')){
         const outcome=(event.payload as {outcome?:string})?.outcome;
         const delivery=event.kind==='prompt.admitted'?'accepted':event.kind==='prompt.started'?'working':
-          outcome==='unknown_after_restart'?'unknown':outcome==='completed'?'completed':'failed';
+          outcome==='unknown_after_restart'?'unknown':outcome==='completed'?'completed':
+          outcome==='cancelled'?'interrupted':'failed';
         this.personal.set(key,{promptId:event.promptId,delivery,turnId:event.turnId});
       }
     }
