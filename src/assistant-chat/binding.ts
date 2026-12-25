@@ -4,6 +4,7 @@ import { randomUUID } from 'node:crypto';
 import { agentDir, stateRoot } from '../paths.js';
 import { canonicalAddress, OURS_ADDRESS } from '../ours-address.js';
 import { replaceFileAtomically, withSynchronousFileLock } from '../atomic-file.js';
+import { chatPreference } from './mode.js';
 import { openChat } from './store.js';
 
 export interface ManagedRuntime {
@@ -20,10 +21,15 @@ export function activePrompts(runtime:ManagedRuntime){
 export interface ChatConfig {scope:string;cid:string;since:number;archives?:Array<{scope:string;cid:string;since:number}>}
 export interface ChatBinding extends ChatConfig { runtime:ManagedRuntime }
 const configPath=()=>join(agentDir('Assistant'),'.personal-chat.json');
-export const chatEnabled=()=>process.env.OURS_FLEET_ASSISTANT_CHAT==='1';
+export const chatEnabled=()=>chatPreference().mode==='on';
 export function chatConfig():ChatConfig|undefined{
- if(process.env.OURS_FLEET_ASSISTANT_CHAT==='legacy')return;
+ if(chatPreference().mode==='legacy')return;
  return storedConfig();
+}
+// Existing legacy streams can outlive a change of mode or Assistant restart.
+export function privateTranscriptBlocked(role: string) {
+ if(role!=='Assistant')return false;
+ try{return !!chatConfig()}catch{return true}
 }
 function storedConfig():ChatConfig|undefined{
  if(!existsSync(configPath()))return;

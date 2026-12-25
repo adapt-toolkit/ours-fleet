@@ -128,7 +128,27 @@ it('keeps one observer across missing roles and closes all owners on auth revoca
   } finally {abort.abort();f.web.app.server.closeAllConnections();await f.web.close();}
 });
 
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+it('closes an existing legacy Assistant stream when personal history becomes active', async()=>{
+  const home=mkdtempSync(join(tmpdir(),'sse-personal-'));
+  vi.stubEnv('OURS_FLEET_HOME',home);
+  vi.stubEnv('OURS_FLEET_ASSISTANT_CHAT','1');
+  const f=await streamFixture(), abort=new AbortController();
+  try {
+    const response=await fetch(f.origin+'/api/v1/roles/Assistant/conversation/events?expectedGeneration=g',{headers:{cookie:`ofs_session=${f.session.id}`},signal:abort.signal});
+    await readRecord(response.body!.getReader());
+    await expect.poll(()=>f.follow?.controller).toBe(false);
+    const dir=join(home,'.ours-fleet','agents','Assistant');
+    mkdirSync(dir,{recursive:true});
+    writeFileSync(join(dir,'.personal-chat.json'),JSON.stringify({scope:'ap_'+'a'.repeat(36),cid:'Assistant@'+'a'.repeat(64),since:1}));
+    f.follow!.onState({sessionGeneration:'g',stateRevision:2,ledgerBarrier:1} as any);
+    expect(f.closed).toBe(1);
+  } finally {
+    abort.abort(); f.web.app.server.closeAllConnections(); await f.web.close();
+    vi.unstubAllEnvs(); rmSync(home,{recursive:true,force:true});
+  }
+});
+
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createServer as netServer, type Socket } from 'node:net';

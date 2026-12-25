@@ -162,6 +162,23 @@ program.hook('preAction', (_program, action) => {
 
 const collect = (value: string, previous: string[]) => [...previous, value];
 
+program.command('assistant-chat <mode>')
+  .description('personal Assistant conversation: on, pause, legacy or status')
+  .option('--confirm-private-transcript', 'allow legacy access to internal session activity')
+  .action(async (mode: string, opts: { confirmPrivateTranscript?: boolean }) => {
+    try {
+      const { chatPreference, setChatPreference } = await import('./assistant-chat/mode.js');
+      if (mode !== 'status') setChatPreference(mode, opts.confirmPrivateTranscript);
+      const preference = chatPreference();
+      console.log(`Assistant chat setting: ${preference.mode} (source: ${preference.source}).`);
+      if (preference.source === 'invalid') console.warn('Cannot read the saved preference. Personal delivery is paused.');
+      if (preference.mode === 'legacy') console.warn('Warning: legacy exposes the private session transcript.');
+      if (mode === 'on' || mode === 'legacy')
+        console.log('After current work finishes, run ours-fleet restart Assistant and reload the App.');
+      if (mode === 'pause') console.log('Personal delivery paused. Previously activated history stays readable. In-flight work may finish.');
+    } catch (error) { die(error); }
+  });
+
 program.command('docs')
   .alias('man')
   .description('print the complete AI-friendly command and configuration reference')

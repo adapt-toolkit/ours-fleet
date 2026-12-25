@@ -2047,8 +2047,16 @@ With a manually configured `OURS_NOTIFICATIONS_ORIGIN` and `OURS_NOTIFICATIONS_P
 
 ### Switch the managed Assistant conversation
 
-Apply the same environment setting to Fleet web, the manager and the managed Assistant. Restart those processes with the chosen setting. Do not remove the marker or database.
+Update the App and Fleet together. Run the installer from a terminal outside Fleet after agents finish current work. Updating a running manager interrupts all its agents. Wait for services to resume on the new version and check `ours-fleet service check`. The following commands run as the user who owns Fleet, with the same Fleet home as the services.
 
-* `export OURS_FLEET_ASSISTANT_CHAT=1` starts personal delivery for the managed Assistant. Use a matching App and new Assistant instructions.
-* `unset OURS_FLEET_ASSISTANT_CHAT` keeps the original experience before activation. After activation it pauses the personal queue and keeps personal history readable without exposing the private transcript.
-* **Warning**: `export OURS_FLEET_ASSISTANT_CHAT=legacy` explicitly restores access to the original session transcript, including private activity. Use only if that exposure is acceptable. The personal database and scope marker stay on disk. Set the value to `1` again to resume the same personal conversation for the same identity.
+```sh
+ours-fleet assistant-chat on
+ours-fleet restart Assistant
+ours-fleet assistant-chat status
+```
+
+The setting persists in `~/.ours-fleet/assistant-chat-mode.json` under the Fleet home. The web service and manager read it directly. Restarting just Assistant resumes its context, loads publication tools and supplies the new instructions. Reload the App after Assistant is ready. The status command reports the setting and its source. Verify delivery in the App. Before first activation the original chat remains available. Do not remove the identity marker or personal database.
+
+* `ours-fleet assistant-chat pause` pauses personal delivery. In-flight work may finish. After activation personal history stays readable. Use `on` and restart Assistant to resume the same conversation for the same identity.
+* **Privacy warning.** `ours-fleet assistant-chat legacy --confirm-private-transcript` exposes internal session activity. Use only if that exposure is acceptable, then restart Assistant and reload the App. This preserves personal history.
+* For deployments with an explicit `OURS_FLEET_ASSISTANT_CHAT` environment override, `1` enables personal delivery and `legacy` exposes internal activity. All other values pause delivery. The override takes precedence over the saved setting and must be consistent across processes. Remove it from all processes before using the commands to change modes.

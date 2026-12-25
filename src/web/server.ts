@@ -14,7 +14,7 @@ import { stateRoot, defaultConfigPath } from '../paths.js';
 import { EMPTY_TASK_LAYOUT } from '../rooms-tasks/empty-layout.js';
 import type { FleetResourceScope } from '../application/resource-observer.js';
 import { conversationActivity, conversationPreview } from '../application/conversation-history.js';
-import { chatConfig, chatEnabled } from '../assistant-chat/binding.js';
+import { chatConfig, chatEnabled, privateTranscriptBlocked } from '../assistant-chat/binding.js';
 import { chatSummary, chatPreview, registerChatRoutes } from './assistant-chat-routes.js';
 import { registerConversationStream } from './conversation-stream.js';
 import type { ConversationRoleObservation, ConversationRoleState } from '../application/conversation-role-observer.js';
@@ -1889,6 +1889,10 @@ export async function buildWebServer(
         let resyncSent = false;
         const guardedSend = (payload: unknown): void => {
           if (socket.readyState !== socket.OPEN) return;
+          if (privateTranscriptBlocked(request.params.id)) {
+            socket.close(4403, 'Assistant conversation changed');
+            return;
+          }
           if (socket.bufferedAmount > 4 * 1024 * 1024) {
             socket.close(4408, 'slow consumer');
             return;

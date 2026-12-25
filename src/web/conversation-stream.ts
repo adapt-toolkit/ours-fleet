@@ -1,3 +1,4 @@
+import { privateTranscriptBlocked } from '../assistant-chat/binding.js';
 import type { Writable } from 'node:stream';
 import { encodeConversationRecord, MAX_PENDING_BYTES, type ConversationRecordType } from './conversation-stream-codec.js';
 
@@ -95,7 +96,9 @@ export function registerConversationStream(app: FastifyInstance, services: WebSe
     };
     const writer=new ConversationStreamWriter(reply.raw,close);
     const resync=(reason:string,retry=true)=>writer.send('resync',{reason,retry,capability:'degraded'});
-    const valid=()=>{if(auth.sessionValid(browser))return true;writer.send('resync',{reason:'auth-expired',retry:browser.rotating?'authenticate':'reauthenticate',capability:'auth-expired'});close();return false;};
+    const valid=()=>{
+      if(privateTranscriptBlocked(request.params.id)){close();return false;}
+      if(auth.sessionValid(browser))return true;writer.send('resync',{reason:'auth-expired',retry:browser.rotating?'authenticate':'reauthenticate',capability:'auth-expired'});close();return false;};
     const stopFollow=()=>{epoch++;abort.abort();abort=new AbortController();follow?.close();follow=undefined;};
     const open=async()=>{
       const current=++epoch, signal=abort.signal;

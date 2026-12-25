@@ -47,7 +47,7 @@ export async function drainOwner(s:ChatStore,b:ChatConfig,port:DeliveryPort){
  }
  for(let count=0;count<32;count++){
   const generation=port.generation();
-  if(!generation||chatConfig()?.scope!==scope)return;
+  if(!generation||!chatEnabled()||chatConfig()?.scope!==scope)return;
   const row=s.db.prepare("SELECT * FROM jobs WHERE scope=? AND kind='owner' ORDER BY rowid LIMIT 1").get(scope);
   if(!row)return;
   const id=String(row.id),key='assistant:'+id,payload=JSON.parse(String(row.payload));

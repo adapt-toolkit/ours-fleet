@@ -20,7 +20,7 @@ export async function drainChatPush(s:ChatStore,config:ProducerConfig,post:typeo
   updateDelay(()=>s.db.prepare("UPDATE jobs SET error='recipient_changed' WHERE scope=? AND kind='push' AND recipient<>? AND error IS NULL").run(b.scope,key));
  }
  for(const job of s.pending(b.scope,'push',key)){
-  if(signal?.aborted||chatConfig()?.scope!==b.scope)return;
+  if(signal?.aborted||!chatEnabled()||chatConfig()?.scope!==b.scope)return;
   // A replaced credential cannot inherit a pending queue. Keep blocked jobs for recovery.
   const leased=s.db.prepare(`UPDATE jobs SET due=?, attempts=attempts+1,recipient=?
    WHERE scope=? AND id=? AND attempts=? AND due<=? AND (recipient IS NULL OR recipient=?)`)

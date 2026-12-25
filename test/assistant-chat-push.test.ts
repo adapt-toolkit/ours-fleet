@@ -43,6 +43,17 @@ it('retains the exact committed event across lost ACK, retry, and reopen without
   expect(s.pending(b.scope,'push')).toHaveLength(0);
  }finally{s.close()}
 });
+it('pauses between deliveries if the operator switches mode during a send',async()=>{
+ const b=enable(),s=openChat(stateRoot());
+ try {
+  for(const key of ['a','b'])publish(b,{request_key:key,text:'private'});
+  await drainChatPush(s,config,async()=>{
+   vi.stubEnv('OURS_FLEET_ASSISTANT_CHAT',undefined);
+   return Response.json({id:'ok'});
+  });
+  expect(s.pending(b.scope,'push')).toHaveLength(1);
+ }finally{s.close()}
+});
 it.each([400,401,403,409,429,503])('retains a failed %i without starving other events',async code=>{
  const b=enable(),s=openChat(stateRoot());
  try{

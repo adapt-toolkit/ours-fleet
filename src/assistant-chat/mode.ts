@@ -1,0 +1,35 @@
+import { readFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { stateRoot } from '../paths.js';
+import { replaceFileAtomically } from '../atomic-file.js';
+
+type Mode = 'on' | 'pause' | 'legacy';
+type Preference = { mode: Mode | 'default'; source: 'environment' | 'file' | 'default' | 'invalid' };
+const path = () => join(stateRoot(), 'assistant-chat-mode.json');
+
+// Read at use time so a single atomic rename applies to the web process,
+// manager and runner. A missing or unreadable preference never opts into legacy.
+export function chatPreference(): Preference {
+  const env = process.env.OURS_FLEET_ASSISTANT_CHAT;
+  if (env !== undefined)
+    return { mode: env === '1' ? 'on' : env === 'legacy' ? 'legacy' : 'pause', source: 'environment' };
+  try {
+    const value = JSON.parse(readFileSync(path(), 'utf8'));
+    if (value?.version === 1 && ['on', 'pause', 'legacy'].includes(value.mode))
+      return { mode: value.mode, source: 'file' };
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT')
+      return { mode: 'default', source: 'default' };
+  }
+  return { mode: 'pause', source: 'invalid' };
+}
+
+export function setChatPreference(mode: string, confirmPrivateTranscript = false): void {
+  if (mode !== 'on' && mode !== 'pause' && mode !== 'legacy')
+    throw Error('Expected on, pause, legacy or status');
+  if (process.env.OURS_FLEET_ASSISTANT_CHAT !== undefined)
+    throw Error('OURS_FLEET_ASSISTANT_CHAT overrides the saved mode. Remove the override first.');
+  if (mode === 'legacy' && !confirmPrivateTranscript)
+    throw Error('Legacy exposes the private session transcript. To allow this use --confirm-private-transcript.');
+  replaceFileAtomically(path(), JSON.stringify({ version: 1, mode }) + '\n', 0o600, {}, { durable: true });
+}
