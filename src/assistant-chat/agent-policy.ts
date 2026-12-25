@@ -1,0 +1,56 @@
+import { createHash } from 'node:crypto';
+import { existsSync, readFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { stateRoot } from '../paths.js';
+import { memberKey, readMember, type FleetMember } from '../supervisor/catalog.js';
+
+type Selection = {
+  mode: 'personal' | 'paused' | 'legacy';
+  revision: string;
+  afterWorker?: string;
+  recoveryScope?: string;
+};
+export const agentProofPath = (member: FleetMember) =>
+  join(stateRoot(), 'assistant-chat', 'agents', member.incarnation + '.json');
+const policyPath = (member: FleetMember) => agentProofPath(member) + '.mode';
+export function agentPolicy(member: FleetMember): Selection {
+  const path = policyPath(member);
+  if (!existsSync(path))
+    return { mode: member.personalScope ? 'personal' : 'legacy', revision: 'initial' };
+  const value = JSON.parse(readFileSync(path, 'utf8'));
+  if (
+    value.incarnation !== member.incarnation ||
+    !['legacy', 'personal', 'paused'].includes(value.mode) ||
+    typeof value.revision !== 'string' ||
+    !value.revision ||
+    (value.recoveryScope !== undefined && !/^ap_[0-9a-f-]{36}$/.test(value.recoveryScope)) ||
+    (value.afterWorker !== undefined && typeof value.afterWorker !== 'string')
+  )
+    throw Error('Unable to confirm chat selection');
+  return value;
+}
+
+// A cheap, synchronous policy check at each frame and at the HTTP response
+// boundary. Never reopen the journal because the live proof was lost.
+export function legacyRevision(roleId: string): string | undefined {
+  if (!/^[A-Za-z0-9_-]{1,160}$/.test(roleId)) return 'unmanaged';
+  try {
+    const member = readMember(memberKey(roleId, 'permanent'));
+    if (!member) return 'unmanaged';
+    const policy = agentPolicy(member);
+    if (
+      member.retiring ||
+      (member.chatEnrollmentUnknown === true && policy.revision === 'initial') ||
+      policy.mode !== 'legacy'
+    )
+      return;
+    return modeToken(member, policy.revision);
+  } catch {
+    return;
+  }
+}
+export function modeToken(member: FleetMember, identity: string) {
+  return createHash('sha256')
+    .update(JSON.stringify([member.incarnation, identity]))
+    .digest('hex');
+}

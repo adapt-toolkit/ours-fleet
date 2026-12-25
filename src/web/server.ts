@@ -1,3 +1,4 @@
+import { registerAgentPrivacy, livePersonalScope, withChatModes } from './agent-chat-privacy.js';
 import { gzip } from 'node:zlib';
 import { promisify } from 'node:util';
 import type { RoleRecord } from '../application/types.js';
@@ -8,13 +9,13 @@ import { registerFileReferenceRoutes } from './file-references.js';
 import { registerNativeClaudeRoutes, type NativeClaudeRoutes } from './native-claude-routes.js';
 import { registerNativeCodexRoutes, type NativeCodexRoutes } from './native-codex-routes.js';
 import { RuntimeActivity } from './runtime-activity.js';
-import { FleetResourceViews, ResourceBindingError, canonicalResourceDescriptor, type ResourceDescriptor } from './resource-views.js';
+import { FleetResourceViews, ResourceBindingError, guardResourcePayload, canonicalResourceDescriptor, type ResourceDescriptor } from './resource-views.js';
 import { publishFleetResourceCommit } from '../application/resource-observer.js';
 import { stateRoot, defaultConfigPath } from '../paths.js';
 import { EMPTY_TASK_LAYOUT } from '../rooms-tasks/empty-layout.js';
 import type { FleetResourceScope } from '../application/resource-observer.js';
 import { conversationActivity, conversationPreview } from '../application/conversation-history.js';
-import { chatConfig, chatEnabled, privateTranscriptBlocked } from '../assistant-chat/binding.js';
+import { chatConfig, transcriptAccess, privateTranscriptBlocked } from '../assistant-chat/binding.js';
 import { chatSummary, chatPreview, registerChatRoutes } from './assistant-chat-routes.js';
 import { TeamConsent, teamInputs } from '../application/team-consent.js';
 import { registerTeamConsentRoutes } from './team-consent-routes.js';
@@ -222,15 +223,7 @@ export async function buildWebServer(
     reply.code(statusFor(fleetError.code)).send({ error: fleetError.toJSON() });
   });
 
-  app.addHook('preHandler',async request=>{
-    if ((request.params as {id?:string})?.id!=='Assistant'||!/^\/api\/v1\/roles\/:id\/(?:conversation(?:-stream)?|input|output|logs|attachments|live-presence)(?:\/|$)/.test(request.routeOptions.url??''))return;
-    const binding=chatConfig();
-    if(!binding)return;
-    // Presence sends only readiness and heartbeat frames, never transcript events.
-    if(chatEnabled()&&request.routeOptions.url?.endsWith('/live-presence') && (request.body as {scopeToken?:string})?.scopeToken===binding.scope)return;
-    auth.authenticate(request,request.method!=='GET'&&request.method!=='HEAD');
-    throw new FleetError('forbidden','Use the personal Assistant conversation');
-  });
+  registerAgentPrivacy(app,auth);
   registerChatRoutes(app,services,auth);
   const configurationForTeams = services.configuration;
   if (configurationForTeams) {
@@ -556,7 +549,7 @@ export async function buildWebServer(
     // Unbound REST retains the existing problem-bearing inventory. Bound reads
     // are handled by the strict resource preHandler before this route.
     services.invalidateResourceCaches?.();
-    return { roles: await services.query.list(query.includeTemporary === 'true') };
+    return { roles: withChatModes(await services.query.list(query.includeTemporary === 'true')) };
   });
 
   const taskApi = async <T>(fn: () => T | Promise<T>): Promise<T> => {
@@ -680,7 +673,7 @@ export async function buildWebServer(
       case 'roles': {
         const roles = await services.query.list(descriptor.includeTemporary ?? false, true);
         if (descriptor.includeTemporary && runtimeActivity) { runtimeActivity.sync(managedRoleIds(roles)); activityAligned = true; }
-        return {roles};
+        return {roles:withChatModes(roles)};
       }
       case 'tasks': return projectTasks({state:descriptor.state,list:descriptor.list,groupByList:String(descriptor.groupByList??false),includeDeleting:String(descriptor.includeDeleting??false)});
       case 'task-lists': return {lists:requireTaskRooms().listTaskLists()};
@@ -697,20 +690,29 @@ export async function buildWebServer(
         const [roles,tasks]=await Promise.all([services.query.list(true,true),projectTasks({})]);
         if (runtimeActivity) { runtimeActivity.sync(managedRoleIds(roles)); activityAligned = true; }
         const {tasks:rows,contribution_unread_total}=tasks as {tasks:unknown[];contribution_unread_total:number};
-        return {roles,tasks:rows,contribution_unread_total,lists:requireTaskRooms().listTaskLists()};
+        return {roles:withChatModes(roles),tasks:rows,contribution_unread_total,lists:requireTaskRooms().listTaskLists()};
       }
       case 'previews': {
         const roles=await services.repository.list(true),selected=new Map(roles.map(role=>[role.id,role]));
         const previews:Record<string,unknown>={};
+        const checks:Array<()=>boolean>=[];
         for(const id of descriptor.ids??[]) {
           signal.throwIfAborted(); const role=selected.get(id),dir=role && services.repository.stateDir(role);
           if(!role)continue;
           try {
-            if(id==='Assistant'&&chatConfig()){
+            const personal=id==='Assistant'?chatConfig():undefined;
+            if(personal){
+              checks.push(()=>{try{return chatConfig()?.scope===personal.scope;}catch{return false;}});
               const preview=chatPreview();
               previews[id]=descriptor.activityOnly?{at:preview?.at??''}:preview;
               continue;
             }
+            const allowed=transcriptAccess(id);
+            if(!allowed()) {
+              previews[id]=descriptor.activityOnly?{at:''}:{text:'',at:''};
+              continue;
+            }
+            checks.push(allowed);
             previews[id]=descriptor.activityOnly ? (dir ? await conversationActivity(dir,signal) : {at:''})
               : dir ? await conversationPreview(dir,signal) : {text:'No recent agent output',at:''};
           } catch {
@@ -721,7 +723,7 @@ export async function buildWebServer(
             previews[id]=descriptor.activityOnly ? {at:'',unavailable:true} : {text:'Preview unavailable',at:'',unavailable:true};
           }
         }
-        return {previews};
+        return guardResourcePayload({previews},()=>checks.every(check=>check()));
       }
     }
   };
@@ -1354,10 +1356,10 @@ export async function buildWebServer(
     const control=await services.session(request.params.id);
     const descriptor = await control.describe();
     const supported=['generation_bound_prompts', 'idle_bound_prompts', 'targeted_voice_interrupt'].every(f => descriptor.features.includes(f));
-    const binding=request.params.id==='Assistant'?chatConfig():undefined;
-    if(!binding||!supported)return {supported};
+    const binding=livePersonalScope(request.params.id);
+    if(!binding||!supported)return {supported:supported && !privateTranscriptBlocked(request.params.id)};
     const page=await control.conversationPage?.({limit:1});
-    if(!page?.snapshot.sessionGeneration)return {supported:false};
+    if(!page?.snapshot.sessionGeneration||livePersonalScope(request.params.id)?.scope!==binding.scope)return {supported:false};
     return {supported,scopeToken:binding.scope,sessionGeneration:page.snapshot.sessionGeneration};
   });
 
@@ -1806,6 +1808,10 @@ export async function buildWebServer(
   // ordinary requests, and owns one ACP controller until its browser disconnects.
   app.post<{ Params: { id: string } }>('/api/v1/roles/:id/live-presence', async (request, reply) => {
     const browser = auth.authenticate(request, true);
+    const scope=(request.body as {scopeToken?:unknown})?.scopeToken;
+    const allowed=scope===undefined ? transcriptAccess(request.params.id)
+      : ()=>typeof scope==='string' && livePersonalScope(request.params.id)?.scope===scope;
+    if(!allowed()) throw new FleetError('forbidden','Conversation changed');
     const generation = (request.body as { expectedSessionGeneration?: unknown })?.expectedSessionGeneration;
     if (typeof generation !== 'string' || !generation.trim()) throw new FleetError('invalid_request', 'expectedSessionGeneration is required');
     const control = await services.session(request.params.id);
@@ -1814,6 +1820,7 @@ export async function buildWebServer(
     if (page.snapshot.sessionGeneration !== generation) throw new FleetError('stale_state', 'Agent session changed. Start live voice again.');
     // Session/page discovery can await I/O; recheck revocation before attaching.
     auth.authenticate(request, true);
+    if(!allowed()) throw new FleetError('forbidden','Conversation changed');
     if (reply.raw.destroyed) return;
     reply.hijack();
     for (const [name, value] of Object.entries(reply.getHeaders())) if (value !== undefined) reply.raw.setHeader(name, Array.isArray(value) ? value : String(value));
@@ -1823,7 +1830,7 @@ export async function buildWebServer(
     let heartbeat: ReturnType<typeof setInterval> | undefined;
     let unbind: (() => void) | undefined;
     const close = () => { if (ended) return; ended = true; unbind?.(); if (heartbeat) clearInterval(heartbeat); follow?.close(); reply.raw.end(); };
-    const write = (value: unknown) => { if (!ended && !reply.raw.write(JSON.stringify(value) + '\n')) close(); };
+    const write = (value: unknown) => { if (!ended && (!allowed() || !reply.raw.write(JSON.stringify(value) + '\n'))) close(); };
     reply.raw.once('close', close);
     // A voice session outlives one access credential; its page renews this stream by name.
     const renewal = browser.rotating ? randomBytes(32).toString('base64url') : undefined;
@@ -1898,6 +1905,8 @@ export async function buildWebServer(
         const session = auth.consumeTicket(
           request, String(hello.ticket ?? ''), 'conversation', request.params.id);
         auth.bindSocket(session, socket);
+        const allowed=transcriptAccess(request.params.id);
+        if(!allowed())return socket.close(4403,'Conversation changed');
         const control = await services.session(request.params.id);
         if (!control.followConversation)
           throw new FleetError('capability_unavailable', 'this role has no conversation ledger');
@@ -1909,8 +1918,8 @@ export async function buildWebServer(
         let resyncSent = false;
         const guardedSend = (payload: unknown): void => {
           if (socket.readyState !== socket.OPEN) return;
-          if (privateTranscriptBlocked(request.params.id)) {
-            socket.close(4403, 'Assistant conversation changed');
+          if (!allowed()) {
+            socket.close(4403, 'Conversation changed');
             return;
           }
           if (socket.bufferedAmount > 4 * 1024 * 1024) {
@@ -1930,6 +1939,7 @@ export async function buildWebServer(
         const role = await services.repository.get(request.params.id);
         const stateDir = role ? services.repository.stateDir(role) : undefined;
         const present = (event: any) => presentAttachmentEvent(stateDir, request.params.id, event);
+        if(!allowed())return socket.close(4403,'Conversation changed');
         const follow = await control.followConversation({
           after,
           onPage: page => {
@@ -1949,8 +1959,10 @@ export async function buildWebServer(
           },
         });
         const heartbeat = setInterval(() => {
-          if (socket.readyState === socket.OPEN) socket.ping();
+          if (!allowed())socket.close(4403,'Conversation changed');
+          else if (socket.readyState === socket.OPEN) socket.ping();
         }, 30_000);
+        if(socket.readyState!==socket.OPEN){clearInterval(heartbeat); follow.close();return;}
         socket.on('close', () => { clearInterval(heartbeat); follow.close(); });
       });
     });

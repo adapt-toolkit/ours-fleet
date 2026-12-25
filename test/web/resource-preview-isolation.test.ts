@@ -1,4 +1,4 @@
-import { expect, it } from 'vitest';
+import { expect, it, vi } from 'vitest';
 import { EventEmitter } from 'node:events';
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -43,5 +43,16 @@ it.each(['malformed complete', 'older partial'])('isolates a %s preview and deli
     expect(frames().filter(frame=>frame.kind==='snapshot').at(-1).payload).toEqual({previews:{A:{text:'A updated',at:'2'},B:{text:'B repaired',at:'3'}}});
     expect(frames().filter(frame=>['resync','delete'].includes(frame.kind))).toEqual([]);
     expect(frames().every(frame=>frame.subscriptionEpoch===1)).toBe(true);
-  } finally {abort.abort();await reader?.cancel().catch(()=>{});await web.close();rmSync(root,{recursive:true,force:true});}
+    // The original baseline is retained even after a later snapshot was sent.
+    // Switching A must invalidate it before a browser can request the old text.
+    vi.stubEnv('OURS_FLEET_HOME',root);
+    const { captureChatPopulation } = await import('../../src/assistant-chat/population.js');
+    const { registerMember } = await import('../../src/supervisor/catalog.js');
+    const { agentDir } = await import('../../src/paths.js');
+    captureChatPopulation();
+    await registerMember({name:'A',kind:'permanent',dir:agentDir('A')});
+    const late=await fetch(address+'/api/v1/previews?ids=A,B',{headers:{'X-Resource-Connection':connection.connectionId,'X-Resource-View':'previews','X-Resource-Epoch':'1','X-Resource-Baseline':binding.baselineId}});
+    expect(await late.text()).not.toContain('A initial');
+    expect(late.status).toBe(409);
+  } finally {vi.unstubAllEnvs();abort.abort();await reader?.cancel().catch(()=>{});await web.close();rmSync(root,{recursive:true,force:true});}
 });

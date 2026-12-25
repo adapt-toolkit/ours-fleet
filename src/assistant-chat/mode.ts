@@ -1,6 +1,7 @@
 import { existsSync, linkSync, mkdirSync, readFileSync, rmSync } from 'node:fs';
 import { randomUUID } from 'node:crypto';
 import { join } from 'node:path';
+import { verifiedFleetCaller } from '../fleet-caller.js';
 import { agentDir, stateRoot } from '../paths.js';
 import { replaceFileAtomically } from '../atomic-file.js';
 
@@ -39,6 +40,7 @@ export function teamUpgradeNotice(): string {
 }
 
 export function setChatPreference(mode: string, confirmPrivateTranscript = false): void {
+  if (verifiedFleetCaller()) throw Error('Only the Owner may change personal chat mode.');
   if (mode !== 'on' && mode !== 'pause' && mode !== 'legacy')
     throw Error('Expected on, pause, legacy or status');
   if (process.env.OURS_FLEET_ASSISTANT_CHAT !== undefined)

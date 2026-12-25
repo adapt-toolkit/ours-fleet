@@ -2,7 +2,7 @@ import { existsSync, readdirSync, readFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { createHash } from 'node:crypto';
 import { defaultConfigPath, stateRoot } from '../paths.js';
-import { splitRootFor } from '../config.js';
+import { loadConfig, splitRootFor } from '../config.js';
 import { replaceFileAtomically, withSynchronousFileLock } from '../atomic-file.js';
 
 // Keep an immutable initial population per configuration. An existing catalog
@@ -30,6 +30,15 @@ export function captureChatPopulation(config = defaultConfigPath()) {
   withSynchronousFileLock(path + '.lock', () => {
     if (existsSync(path)) return;
     const root = join(splitRootFor(config), 'agents');
+    // Do not mistake an unreadable pre-v2 profile for an empty installation.
+    // The v2 loader validates the manifest before requiring the agents root.
+    if (existsSync(config)) {
+      try { loadConfig(config); }
+      catch (error) {
+        if (existsSync(root) || !(error instanceof Error) ||
+            !error.message.includes('E_ROOT_MISSING: required agent root not found:')) return;
+      }
+    }
     const names = existsSync(root)
       ? readdirSync(root)
           .filter((n) => /\.ya?ml$/.test(n))

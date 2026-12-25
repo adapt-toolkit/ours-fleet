@@ -143,6 +143,8 @@ export class ResourceOutput {
         const item = this.#active;
         for (const frame of ('views' in item.envelope ? [{event:'resource-coverage' as const,data:item.envelope as unknown as Record<string,unknown>}] : resourceFrames(item.envelope))) {
           if (this.#closed) break;
+          if ('payload' in item.envelope && !currentResourcePayload(item.envelope.payload))
+            throw new ResourceBindingError(409,'resource access changed');
           const writable = this.response.write(`event: ${frame.event}\ndata: ${JSON.stringify(frame.data)}\n\n`);
           if (!writable) await this.#drain();
         }
@@ -341,7 +343,8 @@ export class FleetResourceViews {
     const connection=this.get(owner,connectionId),view=connection.views.get(viewId);
     if (!view || view.epoch!==epoch || view.baselineId!==baselineId) throw new ResourceBindingError(409,'resource binding mismatch');
     const baseline=await view.initial;
-    if (!this.current(connection,view) || view.failed) throw new ResourceBindingError(409,'resource binding retired');
+    if (!this.current(connection,view) || view.failed || !currentResourcePayload(baseline.payload))
+      throw new ResourceBindingError(409,'resource binding retired');
     return baseline;
   }
   close() {for(const connection of this.connections.values())connection.close();}
@@ -402,7 +405,7 @@ export class FleetResourceViews {
     // Ancestors of an input remain wakes: replacing one replaces the input.
     if (descriptor.resource === 'directory' || descriptor.resource === 'roles') {
       const state = stateRoot();
-      const inputs = [...roots, ...['tasks', 'rooms', 'layouts', 'layout-bindings', 'member-additions', 'deletion-receipts', 'task-review-artifacts', 'watchdogs', 'native-participation'].map(name => join(state, name)), join(state, 'task-lists.json')];
+      const inputs = [...roots, join(state,'assistant-chat','agents'), join(state,'supervisor','members'), ...['tasks', 'rooms', 'layouts', 'layout-bindings', 'member-additions', 'deletion-receipts', 'task-review-artifacts', 'watchdogs', 'native-participation'].map(name => join(state, name)), join(state, 'task-lists.json')];
       if (!inputs.some(input => inside(path, input) || inside(input, path)) && !this.configurationDependency(path)) return false;
     }
     if (roleProjection && !inRoleRoot && (
@@ -523,4 +526,14 @@ export class FleetResourceViews {
       await this.emit(connection,view,'resync',{reason:'projection_unavailable'}).catch(connection.close);
     }
   }
+}
+
+// Keep access checks beside captured projections without changing their wire format.
+const accessChecks = new WeakMap<object, () => boolean>();
+export function guardResourcePayload<T extends object>(payload: T, allowed: () => boolean): T {
+  accessChecks.set(payload, allowed);
+  return payload;
+}
+export function currentResourcePayload(payload: unknown): boolean {
+  return typeof payload !== 'object' || !payload || (accessChecks.get(payload)?.() ?? true);
 }

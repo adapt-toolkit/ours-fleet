@@ -4,6 +4,7 @@ import { randomUUID } from 'node:crypto';
 import { agentDir, stateRoot } from '../paths.js';
 import { canonicalAddress, OURS_ADDRESS } from '../ours-address.js';
 import { replaceFileAtomically, withSynchronousFileLock } from '../atomic-file.js';
+import { legacyRevision } from './agent-policy.js';
 import { chatPreference } from './mode.js';
 import { openChat } from './store.js';
 
@@ -28,8 +29,15 @@ export function chatConfig():ChatConfig|undefined{
 }
 // Existing legacy streams can outlive a change of mode or Assistant restart.
 export function privateTranscriptBlocked(role: string) {
- if(role!=='Assistant')return false;
- try{return !!chatConfig()}catch{return true}
+ return !transcriptRevision(role);
+}
+export function transcriptRevision(role: string) {
+ if(role!=='Assistant')return legacyRevision(role);
+ try{return chatConfig()?undefined:'assistant-legacy'}catch{return undefined}
+}
+export function transcriptAccess(role:string) {
+ const revision=transcriptRevision(role);
+ return ()=>!!revision && revision===transcriptRevision(role);
 }
 function storedConfig():ChatConfig|undefined{
  if(!existsSync(configPath()))return;

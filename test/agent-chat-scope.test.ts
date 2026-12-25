@@ -279,3 +279,58 @@ it('survives a broken population snapshot without enabling any newly discovered 
   expect(discovered.chatEnrollmentUnknown).toBe(true);
   expect(resolve().mode).toBe('pending');
 });
+
+it('defers the migration boundary until a legacy manifest can be read',async()=>{
+ writeFileSync(defaultConfigPath(),'roles:\n  Analyst: {}\n');
+ captureChatPopulation();
+ configure(name);
+ captureChatPopulation();
+ expect((await register()).personalScope).toBeUndefined();
+ expect(resolve().mode).toBe('legacy');
+});
+it('requires a new managed worker after enabling an existing agent and keeps paused history separate', async()=>{
+ const {agentChatSettings,changeChatSettings}=await import('../src/assistant-chat/agent-scope.js');
+ const {privateTranscriptBlocked}=await import('../src/assistant-chat/binding.js');
+ captureChatPopulation();
+ const id='Existing', address=id+'@'+'a'.repeat(64);
+ const first=await ready(id,address);
+ activateAgentChat(first.runtime,first.member);
+ const initial=agentChatSettings(id);
+ expect(initial.mode).toBe('legacy');
+ expect(privateTranscriptBlocked(id)).toBe(false);
+ const start={instance:initial.instance,revision:initial.revision,action:'enable',acknowledgeRestart:true};
+ expect(changeChatSettings(id,start).mode).toBe('pending');
+ expect(()=>changeChatSettings(id,start)).toThrow();
+ expect(privateTranscriptBlocked(id)).toBe(true);
+ activateAgentChat(first.runtime,first.member);
+ expect(resolveAgentChat(id).mode).toBe('pending');
+ const resumed=await ready(id,address,2,first.state.instance);
+ activateAgentChat(resumed.runtime,resumed.member);
+ const active=agentChatSettings(id);
+ expect(active.mode).toBe('personal');
+ const paused=changeChatSettings(id,{...active,action:'pause'});
+ expect(paused.mode).toBe('paused');
+ expect(privateTranscriptBlocked(id)).toBe(true);
+ expect(changeChatSettings(id,{...paused,action:'resume'})).toMatchObject({mode:'personal',scope:active.scope});
+});
+it('quarantines damaged proofs only on an explicit versioned Owner recovery',async()=>{
+ const {agentChatSettings,changeChatSettings}=await import('../src/assistant-chat/agent-scope.js');
+ add();
+ const first=await ready();
+ activateAgentChat(first.runtime,first.member);
+ const original=resolve().binding!;
+ const dir=join(stateRoot(),'assistant-chat','agents');
+ const path=join(dir,first.member.incarnation+'.json');
+ writeFileSync(path,'{private-corruption');
+ const damaged=agentChatSettings(name);
+ expect(damaged.mode).toBe('unavailable');
+ expect(damaged.recoveryAvailable).toBe(true);
+ expect(()=>changeChatSettings(name,{...damaged,action:'recover'})).toThrow();
+ expect(readFileSync(path,'utf8')).toBe('{private-corruption');
+ const restored=changeChatSettings(name,{...damaged,action:'recover',confirmNewHistory:true,acknowledgeRestart:true});
+ expect(restored.mode).toBe('pending');
+ const second=await ready(name,cid,2,first.state.instance);
+ activateAgentChat(second.runtime,second.member);
+ expect(resolve().binding!.scope).not.toEqual(original.scope);
+ expect(readdirSync(dir).some(f=>f.includes('quarantine'))).toBe(true);
+});

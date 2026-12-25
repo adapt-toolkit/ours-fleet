@@ -1,6 +1,6 @@
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { randomUUID, createHash } from 'node:crypto';
-import { existsSync, readFileSync } from 'node:fs';
+import { existsSync, readFileSync, renameSync } from 'node:fs';
 import { join } from 'node:path';
 import { replaceFileAtomically, withSynchronousFileLock } from '../atomic-file.js';
 import { agentDir, resolveConfigPath, stateRoot } from '../paths.js';
@@ -15,6 +15,10 @@ import { readClientProfile } from '../client-profile.js';
 import { binderKey, type RuntimeState } from '../agent-ours/state.js';
 import { canonicalAddress, OURS_ADDRESS } from '../ours-address.js';
 import { activateChat, chatConfig, type ManagedRuntime } from './binding.js';
+import { agentPolicy, agentProofPath as pathFor, modeToken } from './agent-policy.js';
+import { verifiedFleetCaller } from '../fleet-caller.js';
+import { publishFleetResourceCommit } from '../application/resource-observer.js';
+import { FleetError } from '../application/errors.js';
 import { chatPreference } from './mode.js';
 
 // This context is supplied only by the owner of the supervised child. A
@@ -37,8 +41,6 @@ type Proof = AgentScope & {
   credential: string;
   mode: 'personal' | 'paused' | 'legacy';
 };
-const pathFor = (member: FleetMember) =>
-  join(stateRoot(), 'assistant-chat', 'agents', member.incarnation + '.json');
 const digest = (value: string) => createHash('sha256').update(value).digest('hex');
 const read = (path: string) => JSON.parse(readFileSync(path, 'utf8'));
 const deny = (): never => {
@@ -173,8 +175,8 @@ export function activateAgentChat(runtime: ManagedRuntime, launch: FleetMember) 
       ? old.scope
       : old
         ? 'ap_' + randomUUID()
-        : (member.personalScope ?? 'ap_' + randomUUID());
-    let mode: Proof['mode'] = old?.mode ?? (member.personalScope ? 'personal' : 'legacy');
+        : (agentPolicy(member).recoveryScope ?? member.personalScope ?? 'ap_' + randomUUID());
+    let mode: Proof['mode'] = agentPolicy(member).mode;
     if (member.name === 'Assistant') {
       const setting = chatPreference().mode;
       if (setting === 'legacy' || setting === 'default') return;
@@ -206,10 +208,16 @@ export function resolveAgentChat(roleId: string): AgentChatState {
   try {
     const current = permanent(roleId),
       { member } = current;
-    if (member.chatEnrollmentUnknown) return { mode: 'pending' };
-    if (roleId !== 'Assistant' && !member.personalScope) return { mode: 'legacy' };
+    const policy = agentPolicy(member);
+    if (member.chatEnrollmentUnknown && policy.revision === 'initial') return { mode: 'pending' };
+    if (roleId !== 'Assistant' && policy.mode === 'legacy') return { mode: 'legacy' };
     const proof = previous(member);
-    let mode: Proof['mode'] = proof?.mode ?? (member.personalScope ? 'personal' : 'legacy');
+    let mode: Proof['mode'] = policy.mode;
+    if (
+      roleId !== 'Assistant' &&
+      (proof?.mode === 'legacy' || (policy.afterWorker && proof?.worker === policy.afterWorker))
+    )
+      return { mode: 'pending' };
     if (roleId === 'Assistant') {
       const pref = chatPreference().mode;
       if (pref === 'legacy' || (pref === 'default' && !chatConfig())) return { mode: 'legacy' };
@@ -245,4 +253,132 @@ export function publicAgentChat(state: AgentChatState) {
     generation,
     instance: digest(JSON.stringify([scope, instance])),
   };
+}
+
+function modeTarget(roleId: string) {
+  try {
+    if (roleId === 'Assistant') return deny();
+    const current = permanent(roleId);
+    const { member } = current;
+    let proof: Proof | undefined;
+    try {
+      proof = previous(member);
+    } catch {
+      const raw = readFileSync(pathFor(member), 'utf8');
+      return {
+        member,
+        instance: modeToken(member, JSON.stringify([current.role.identity, digest(raw)])),
+        damaged: true,
+      };
+    }
+    if (proof) {
+      const verified = evidence(current);
+      if (verified.instance !== proof.instance || verified.cid !== proof.cid) return deny();
+    }
+    const identity = proof ? [proof.instance, proof.cid] : [current.role.identity];
+    return { member, instance: modeToken(member, JSON.stringify(identity)) };
+  } catch {
+    throw new FleetError(
+      'capability_unavailable',
+      'Chat settings cannot be verified for this agent',
+    );
+  }
+}
+
+export function agentChatSettings(roleId: string) {
+  const { member, instance, damaged } = modeTarget(roleId);
+  const policy = agentPolicy(member);
+  const unknown = !!member.chatEnrollmentUnknown && policy.revision === 'initial';
+  const state = resolveAgentChat(roleId);
+  return {
+    ...publicAgentChat(state),
+    instance,
+    revision: policy.revision,
+    ...(damaged ? { recoveryAvailable: true } : {}),
+    selected: unknown ? 'unconfirmed' : policy.mode,
+    restartRequired: !!member.generation && (policy.mode === 'legacy' || state.mode === 'pending'),
+  };
+}
+export function changeChatSettings(roleId: string, input: unknown) {
+  changeAgentPolicy(roleId, input, () => modeTarget(roleId));
+  return agentChatSettings(roleId);
+}
+
+function changeAgentPolicy(
+  roleId: string,
+  expected: unknown,
+  inspect: () => { member: FleetMember; instance: string; damaged?: boolean },
+) {
+  if (verifiedFleetCaller())
+    throw new FleetError('forbidden', 'Only the Owner may change chat mode');
+  const conflict = () =>
+    new FleetError('conflict', 'Check the agent, current chat mode and confirmation');
+  const initial = inspect();
+  return withSynchronousFileLock(pathFor(initial.member) + '.lock', () => {
+    const { member, instance, damaged } = inspect();
+    const request = expected as Record<string, unknown> | null;
+    const old = agentPolicy(member);
+    if (
+      roleId === 'Assistant' ||
+      member.name !== roleId ||
+      member.incarnation !== initial.member.incarnation ||
+      !request ||
+      request.instance !== instance ||
+      request.revision !== old.revision
+    )
+      throw conflict();
+    if (damaged && request.action !== 'recover') throw conflict();
+    const next: ReturnType<typeof agentPolicy> = { ...old, revision: randomUUID() };
+    switch (request.action) {
+      case 'recover':
+        if (
+          !damaged ||
+          request.confirmNewHistory !== true ||
+          (member.generation && request.acknowledgeRestart !== true)
+        )
+          throw conflict();
+        next.mode = 'personal';
+        next.afterWorker = member.generation;
+        next.recoveryScope = 'ap_' + randomUUID();
+        break;
+      case 'enable':
+        if (old.mode !== 'legacy' || (member.generation && request.acknowledgeRestart !== true))
+          throw conflict();
+        next.mode = 'personal';
+        next.afterWorker = member.generation;
+        break;
+      case 'pause':
+        if (old.mode !== 'personal') throw conflict();
+        next.mode = 'paused';
+        break;
+      case 'resume':
+        if (old.mode !== 'paused') throw conflict();
+        next.mode = 'personal';
+        break;
+      case 'legacy':
+        if (
+          (old.mode === 'legacy' &&
+            !(member.chatEnrollmentUnknown && old.revision === 'initial')) ||
+          request.confirmPrivateTranscript !== true
+        )
+          throw conflict();
+        next.mode = 'legacy';
+        delete next.afterWorker;
+        break;
+      default:
+        throw new FleetError('invalid_request', 'Unknown chat action');
+    }
+    replaceFileAtomically(
+      pathFor(member) + '.mode',
+      JSON.stringify({ ...next, incarnation: member.incarnation }),
+      0o600,
+      {},
+      { durable: true },
+    );
+    publishFleetResourceCommit(pathFor(member) + '.mode');
+    if (damaged) {
+      const file = pathFor(member);
+      renameSync(file, file + '.quarantine-' + next.revision);
+    }
+  });
 }
