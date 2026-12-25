@@ -41,7 +41,12 @@ async function setup(assistant = false) {
     submit: vi.fn(async (_input: any) => ({ promptId: 'accepted' })),
     channel: a,
   };
-  return { a, first, server, reference, send, binding, port };
+  const view = async (suffix: string, role = s.roleId) => {
+    const { scopeToken, generation, instance } = await capability(role);
+    const query = new URLSearchParams({ scopeToken, generation: String(generation), instance });
+    return server.app.inject({ url: path(role) + '/messages' + suffix + '?' + query, headers });
+  };
+  return { a, first, server, reference, send, binding, port, view };
 }
 it('pins a private discussion to a verified message and personal recipient, including retry and reopen', async () => {
   const { a, server, reference, send, binding, port } = await setup();
@@ -211,6 +216,33 @@ it('retries a transient source timeout with the original reference, and expires 
   } finally {
     now.mockRestore();
     db.close();
+    await server.close();
+  }
+});
+
+it('retains a private reference after delivery and resolves it only for the same authorized thread', async () => {
+  const { server, send, binding, port, a, view } = await setup();
+  try {
+    const { message_id } = (await send()).json();
+    const db = openChat(stateRoot());
+    try {
+      await drainOwner(db, binding, port);
+    } finally {
+      db.close();
+    }
+    const list = await view('');
+    expect(list.json().items[0].discussion).toBe(true);
+    expect(list.body).not.toContain(peer);
+    const suffix = '/' + message_id + '/channel';
+    const restored = await view(suffix);
+    expect(restored.statusCode).toBe(200);
+    expect(restored.json()).toEqual({ name: 'Zoë', peer, seq: 98 });
+    expect((await view(suffix, 'Reader')).statusCode).toBe(404);
+    a.channelContacts.mockResolvedValue({ identity: a.identity, contacts: [] });
+    const revoked = await view(suffix);
+    expect(revoked.statusCode).toBe(409);
+    expect(revoked.body).not.toContain(peer);
+  } finally {
     await server.close();
   }
 });

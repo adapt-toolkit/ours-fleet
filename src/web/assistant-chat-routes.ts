@@ -7,7 +7,7 @@ import { agentDir, stateRoot } from '../paths.js';
 import { chatEnabled, chatConfig, type ChatConfig } from '../assistant-chat/binding.js';
 import { openChat, type ChatStore } from '../assistant-chat/store.js';
 import { loadFile, removeFile, stageBytes } from '../assistant-chat/files.js';
-import {channelTarget,verifyChannelReference} from '../assistant-chat/channel-reference.js';
+import {channelTarget,verifyChannelReference,reopenReference} from '../assistant-chat/channel-reference.js';
 import {channelReads} from './channel-reads.js';
 import { queueOwner } from '../assistant-chat/delivery.js';
 import { findStatus, markPersonalCardsSeen } from '../statuses/status-store.js';
@@ -179,12 +179,35 @@ export function registerChatRoutes(app:FastifyInstance,services:WebServices,auth
   return read(request,false,(s,b)=>{
    const page=endpoint==='messages'?s.page(b.scope,{after:q.after===undefined?undefined:Number(q.after),before:q.before===undefined?undefined:Number(q.before),around:q.around,firstUnread:q.firstUnread==='true',
     limit:q.limit===undefined?undefined:Number(q.limit),unread:q.unread==='true'}):s.changes(b.scope,q.after);
+   const linked=s.discussions(b.scope,page.items.filter(r=>r.side==='owner').map(r=>r.id));
    return {...page,scopeToken:b.scope,items:page.items.map(row=>{
+    if(linked.has(row.id))return {...row,discussion:true};
     if(!row.statusId)return row;
     const card=findStatus(row.statusId);
     return {...row,...(card?.personal?.scope===b.scope&&card.personal.id===row.id?{card:publicStatus(card)}:{unavailable:true})};
    })};
   });
+ });
+ app.get(routeBase+'/messages/:messageId/channel',async req=>{
+  const id=routeBase===base?'Assistant':role(req);
+  const {messageId}=req.params as {messageId:string};
+  const reference=read(req,false,(s,b)=>{
+    const ref=s.discussions(b.scope,[messageId]).get(messageId);
+    if(!ref)throw Error('not_found');
+    return reopenReference(ref,id,b);
+  });
+  const result=await bounded(id,async signal=>verifyChannelReference(reference,await services.session(id),signal),true);
+  read(req,false,(_s,b)=>channelTarget(reference,id,b));
+  const previous=guarded.get(req);
+  guarded.set(req,()=>{
+   try{
+    auth.authenticate(req);
+    if(previous&&!previous())return false;
+    const binding=routeBase===base?current(req):checkTarget(req,resolveAgentChat(id),false);
+    channelTarget(reference,id,binding);return true;
+   }catch{return false}
+  });
+  return result;
  });
  // A different route prevents older servers from silently stripping the reference.
  app.post(routeBase+'/messages/channel',async req=>{

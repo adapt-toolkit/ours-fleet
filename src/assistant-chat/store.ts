@@ -84,6 +84,10 @@ export class ChatStore {
    const id=opaque(), seq=this.reserve(), receipt={message_id:id,seq}, owner=side==='owner';
    this.db.prepare('INSERT INTO entries(id,scope,seq,side,text,files,at,seen,delivery,promptId) VALUES (?,?,?,?,?,?,?,?,?,?)')
     .run(id,scope,seq,side,text,JSON.stringify(files),Date.now(),+owner,owner?'saved':null,input.promptId??null);
+   if(owner && reference){
+    this.db.exec('CREATE TABLE IF NOT EXISTS channel_references(id TEXT PRIMARY KEY REFERENCES entries(id) ON DELETE CASCADE, scope TEXT NOT NULL, reference TEXT NOT NULL)');
+    this.db.prepare('INSERT INTO channel_references(id,scope,reference) VALUES (?,?,?)').run(id,scope,JSON.stringify(reference));
+   }
    attach?.(id);
    const payload=owner?{commandId:'assistant:'+id,text:prompt??text,...(reference?{reference}:{})}:{
     eventId:'assistant:'+id,delivery:'push-only',title:input.displayName??input.agentId??'Assistant',body:pushLabel('message'),
@@ -94,6 +98,13 @@ export class ChatStore {
    this.changed(scope,id);
    return receipt;
   });
+ }
+ discussions(scope:Scope,ids:string[]){
+  const result=new Map<string,import('./channel-reference.js').ChannelReference>();
+  if(!ids.length||!this.db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='channel_references'").get())return result;
+  const rows=this.db.prepare('SELECT id,reference FROM channel_references WHERE scope=? AND id IN (SELECT value FROM json_each(?))').all(scope,JSON.stringify(ids));
+  for(const row of rows)result.set(String(row.id),JSON.parse(String(row.reference)));
+  return result;
  }
  pending(scope:Scope,kind:JobKind,key?:string):Job[]{
   return this.db.prepare('SELECT id,payload,due,attempts FROM jobs WHERE scope=? AND kind=? AND due<=? AND (? IS NULL OR recipient IS NULL OR recipient=?) ORDER BY due,rowid LIMIT 50')

@@ -185,7 +185,7 @@ export function projectHistory(raw: unknown, c: Context, selection: ReturnType<t
       return { seq, date, direction, text: Array.from(text.slice(0, 360)).slice(0, 180).join('') };
     const proof = digest([
       selection.peer,
-      c.revision,
+      source(c).instance,
       seq,
       date,
       direction,
@@ -282,10 +282,11 @@ export async function verifyChannelReference(
     const response = await control.channelContacts!(signal);
     signal.throwIfAborted();
     const context = requireSource(roleId, revision);
-    if (!validated(response, context).items.some((item) => item.peer === peer)) throw changed();
-    return context;
+    const contact = validated(response, context).items.find((item) => item.peer === peer);
+    if (!contact) throw changed();
+    return { context, contact };
   };
-  const context = await allow();
+  const { context } = await allow();
   const selection = thread({ peer, revision });
   selection.request = { ...selection.request, before_seq: seq + 1, limit: 1 };
   const raw = await control.agentHistory(selection.request, signal);
@@ -293,7 +294,23 @@ export async function verifyChannelReference(
   const message = projectHistory(raw, context, selection).items[0];
   if (!message || message.seq !== seq || !('proof' in message) || message.proof !== proof)
     throw changed();
-  await allow();
+  const { contact } = await allow();
+  return { peer, seq, name: contact.name };
+}
+// An already delivered note may outlive a worker restart. Re-open only
+// the same permanent incarnation and prove its exact message again.
+export function reopenReference(
+  ref: ChannelReference,
+  id: string,
+  b: { cid: string; scope: string },
+) {
+  let revision: string;
+  try {
+    revision = source(profileContext(id)).revision;
+  } catch {
+    throw changed();
+  }
+  return channelTarget({ ...ref, revision }, id, b);
 }
 export function discussionPrompt(text: string, ref: ChannelReference) {
   const data = JSON.stringify({ peer: ref.peer, seq: ref.seq });
