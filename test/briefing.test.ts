@@ -45,7 +45,8 @@ describe('generateBriefing', () => {
     for (const text of [managed, room]) {
       expect(text.match(/## Owner attention and decisions: statuses first/g)).toHaveLength(1);
       expect(text).toContain('`fleet_status_publish`');
-      expect(text).toMatch(/choosing a room template, team,\s+preset or option/);
+      expect(text).toContain('Ask only for a decision the Owner needs to make');
+      expect(text).not.toContain('choosing a room template');
       expect(text).toMatch(/keep routine coordination \(room messages, peer DMs and mission records\) internal/);
     }
     // An unmanaged session has no status tools, so it is not told to use them.

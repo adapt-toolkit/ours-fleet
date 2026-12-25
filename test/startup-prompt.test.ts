@@ -120,6 +120,7 @@ describe('managed readiness and deferred work', () => {
         expect(text).toContain('same task');
         expect(text).toContain('expectedBrief');
         expect(text).toContain('never ask for a room template');
+        expect(text).not.toContain('choosing a room template');
         expect(text).toContain('current turn');
         expect(text).toContain('Settings → Brains');
         expect(text).toContain('in_progress');
@@ -127,10 +128,18 @@ describe('managed readiness and deferred work', () => {
         expect(text).not.toContain('Silent turns are allowed.');
       }
       expect(managedStartupPrompt(agentDir('Assistant', true), 'fresh')).not.toContain('fleet_assistant_publish');
-      for (const mode of ['pause', 'legacy']) {
+      for (const mode of [undefined, 'pause', 'legacy']) {
         vi.stubEnv('OURS_FLEET_ASSISTANT_CHAT', mode);
         expect(managedStartupPrompt(dir, 'resume')).not.toContain('fleet_assistant_publish');
         expect(briefing()).not.toContain('fleet_assistant_publish');
+        expect(briefing()).not.toContain('fleet_assistant_stage_file');
+        for (const text of [briefing(), managedStartupPrompt(dir, 'resume'), managedStartupPrompt(dir, 'fresh')]) {
+          expect(text).toContain('Assistant team launch requires personal chat');
+          expect(text).toContain('Telegram');
+          expect(text).toContain('ours-fleet assistant-chat on');
+          expect(text).toContain('ours-fleet restart Assistant');
+          if (mode) expect(text).toContain('OURS_FLEET_ASSISTANT_CHAT');
+        }
       }
     } finally { vi.unstubAllEnvs(); }
   });

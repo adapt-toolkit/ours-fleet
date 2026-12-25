@@ -217,6 +217,7 @@ export interface RoleDefaultMigrationResult {
   replacements: string[];
   additions: string[];
   preserved: string[];
+  customized: string[];
   conflicts: string[];
 }
 
@@ -349,6 +350,7 @@ export function migratePackagedRoleDefaults(
   const classify = () => {
     const removals: string[] = []; const replacements: string[] = []; const preserved: string[] = [];
     const conflicts: string[] = [];
+    const customized: string[] = [];
     const known = new Set([
       ...Object.keys(V3_ROLE_DEFAULT_FINGERPRINTS),
       ...Object.keys(V4_ROLE_DEFAULT_FINGERPRINTS),
@@ -392,6 +394,7 @@ export function migratePackagedRoleDefaults(
         (CURRENT_ROLE_DEFAULTS.has(relative) ? replacements : removals).push(path);
       else {
         preserved.push(path);
+        customized.push(path);
         if (relative === 'roles/Coordinator.yaml') conflicts.push(path);
       }
     }
@@ -399,10 +402,14 @@ export function migratePackagedRoleDefaults(
     for (const relative of CURRENT_ROLE_DEFAULTS) {
       const path = join(root, relative);
       if (!existsSync(path)) additions.push(path);
-      else if (!replacements.includes(path) && !preserved.includes(path)) preserved.push(path);
+      else if (!replacements.includes(path) && !preserved.includes(path)) {
+        preserved.push(path);
+        const packaged = join(packagedPresetRoot(), 'fleet', relative);
+        if (!existsSync(packaged) || fingerprint(packaged) !== fingerprint(path)) customized.push(path);
+      }
     }
     return { removals: removals.sort(), replacements: replacements.sort(),
-      additions: additions.sort(), preserved: preserved.sort(), conflicts };
+      additions: additions.sort(), preserved: preserved.sort(), customized: customized.sort(), conflicts };
   };
   const classified = classify();
   const nonce = hooks.nonce ?? `${new Date().toISOString().replace(/[^0-9]/g, '')}-${process.pid}`;

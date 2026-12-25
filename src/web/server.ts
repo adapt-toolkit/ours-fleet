@@ -603,8 +603,11 @@ export async function buildWebServer(
   });
   /** Browser task payloads carry Progress/To review counts; bodies have their own routes. */
   const wireTask = <T extends TaskRecord>(task: T) => {
-    const { progress: _progress, review: _review, member_naming: _naming, ...rest } = task;
-    return { ...rest, ...taskContributionSummary(task), working_files: workingFilesSummary(task) };
+    const { progress: _progress, review: _review, member_naming: _naming,
+      assistant_telegram_route: _route, assistant_intent, assistant_team, ...rest } = task;
+    // The pinned layout belongs to this task. Its grants and delivery proof stay on the host.
+    const pinned = !!(assistant_intent && assistant_team && task.layout);
+    return { ...rest, ...(pinned ? { assistant_layout: true } : {}), ...taskContributionSummary(task), working_files: workingFilesSummary(task) };
   };
   const wireTaskResult = <T>(result: T): T => {
     const value = result as Record<string, unknown> | undefined;

@@ -55,8 +55,8 @@ function ownerAttentionGuidance(role: ResolvedRole): string[] {
     'reporting in plain text. This is the default for every Owner-directed request in this role, a mission, a',
     'persistent session or a standalone one:',
     '- `question` for any choice or input you need: `single` or `multi` with 2–12 options (mark one `recommended`',
-    '  when you have a view; `allowOther` for free text), or `text`. This includes choosing a room template, team,',
-    '  preset or option. Make it self-contained; the Owner may read only the card. The answer arrives in your',
+    '  when you have a view; `allowOther` for free text), or `text`. Ask only for a decision the Owner needs to make.',
+    '  Make it self-contained; the Owner may read only the card. The answer arrives in your',
     '  session as a message; until then, do not repeat the question in chat.',
     '- `secret` for credentials: supply secret_path for a new file in an existing directory on this host. Only the',
     '  file receipt reaches you. Configure the tool using that file. Never read or echo its contents into the session.',
@@ -297,8 +297,7 @@ export function generateBriefing(role: ResolvedRole, v: BriefingVocab, opts: Bri
   }
 
   const chat = role.name === 'Assistant' ? personalChatGuidance(opts.stateDir) : '';
-  if (chat) L.push('', '## Personal Assistant conversation', chat,
-    'Use fleet_status_publish for shared questions and cards. Stage files first with fleet_assistant_stage_file.');
+  if (chat) L.push('', '## Personal Assistant conversation', chat);
 
   // The Owner's primary channel, chosen in Ours App: a private Telegram chat routed to the Assistant. A change while
   // the Assistant runs reaches it at once as an authenticated Owner prompt from the App (see telegram-routes.ts).

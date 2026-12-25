@@ -664,6 +664,22 @@ it('upgrades the stock coordinator from revision 16 and reports customized instr
   writeFileSync(role,custom);
   const result=migratePackagedRoleDefaults(config,{write:true});
   expect(result.conflicts).toContain(role);
+  const preview = (value?: string) => {
+    const env = { ...process.env, OURS_FLEET_HOME: dir } as NodeJS.ProcessEnv;
+    if (value) env.OURS_FLEET_ASSISTANT_CHAT = value;
+    else delete env.OURS_FLEET_ASSISTANT_CHAT;
+    const run = spawnSync(process.execPath, ['dist/cli.js', 'migrate-role-defaults', '--configuration', config], { env, encoding: 'utf8' });
+    expect(run.status, run.stderr).toBe(0);
+    return run.stdout;
+  };
+  const report = preview();
+  expect(report).toContain('Preserve customized ' + role);
+  expect(report).toContain('Customized Coordinator kept at ' + role);
+  expect(report).toContain('Assistant team launch requires personal chat (default).');
+  expect(report).toContain('ours-fleet assistant-chat on');
+  expect(report).toContain('ours-fleet restart Assistant');
+  expect(preview('1')).not.toContain('requires personal chat');
+  expect(preview('legacy')).toContain('OURS_FLEET_ASSISTANT_CHAT');
   expect(readFileSync(role,'utf8')).toBe(custom);
   writeFileSync(role,old);
   expect(migratePackagedRoleDefaults(config).replacements).toContain(role);
@@ -671,4 +687,5 @@ it('upgrades the stock coordinator from revision 16 and reports customized instr
   migratePackagedRoleDefaults(config,{write:true});
   expect(readFileSync(role,'utf8')).toBe(packaged);
   expect(migratePackagedRoleDefaults(config).conflicts).toEqual([]);
+  expect(preview('1')).not.toContain('Preserve customized ' + role);
 });

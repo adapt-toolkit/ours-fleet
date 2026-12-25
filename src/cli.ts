@@ -26,7 +26,7 @@ import { Command } from 'commander';
 import { VERSION } from './version.js';
 import { INIT_COMPLETION_GUIDANCE } from './init-guidance.js';
 import { migrateLegacyStarterPresets, migratePackagedRoleDefaults } from './preset-migration.js';
-import { initializePersonalChat } from './assistant-chat/mode.js';
+import { initializePersonalChat, teamUpgradeNotice } from './assistant-chat/mode.js';
 import { ASSISTANT_AGENT, AssistantMigrationError, PREVIOUS_AGENT, migrateToAssistant } from './assistant-migration.js';
 import { enterExternalWorker, ExternalWorkerFencedError, FLEET_EXTERNAL_WORKER_ENV, fleetAdmissionFence } from './external-worker-fence.js';
 import {
@@ -1421,8 +1421,10 @@ cOpt(program.command('migrate-role-defaults')
       for (const path of result.removals) console.log(`Remove ${path}`);
       for (const path of result.replacements) console.log(`Replace ${path}`);
       for (const path of result.additions) console.log(`Add ${path}`);
-      for (const path of result.preserved) console.log(`Preserve ${path}`);
+      for (const path of result.customized) console.log(`Preserve customized ${path}`);
       for (const path of result.conflicts) console.log(`Customized Coordinator kept at ${path}. Review Assistant team instructions before relying on automatic launch.`);
+      const notice = teamUpgradeNotice();
+      if (notice) console.log(notice);
       console.log(`Staging path: ${result.stagingPath}`);
       console.log(`Recovery backup: ${result.backupPath}`);
       if (!result.write) console.log('Re-run with --write to adopt only these exact recognized defaults.');

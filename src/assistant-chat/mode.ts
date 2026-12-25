@@ -25,6 +25,19 @@ export function chatPreference(): Preference {
   return { mode: 'pause', source: 'invalid' };
 }
 
+// Shared by the migration report and the fresh and resumed Assistant prompts.
+export function teamUpgradeNotice(): string {
+  const { mode, source } = chatPreference();
+  if (mode === 'on') return '';
+  const override = source === 'environment'
+    ? ' The Owner must first remove the OURS_FLEET_ASSISTANT_CHAT override.'
+    : '';
+  return `Assistant team launch requires personal chat (${mode}).`
+    + ' This also applies to private Telegram requests.' + override
+    + ' To enable it, the Owner can run ours-fleet assistant-chat on, then, after current work finishes,'
+    + ' run ours-fleet restart Assistant and reload the App.';
+}
+
 export function setChatPreference(mode: string, confirmPrivateTranscript = false): void {
   if (mode !== 'on' && mode !== 'pause' && mode !== 'legacy')
     throw Error('Expected on, pause, legacy or status');

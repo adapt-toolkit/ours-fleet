@@ -104,6 +104,19 @@ it('authors a layout and preserves manual room recovery for a retained pre-autos
     expect(created.status).toBe(201);
     const task = created.body.task; const id = task.task_id as string;
     expect(task).toMatchObject({ state: 'backlog', layout: { name: 'delivery', run_id: `task-${id}` } });
+    expect(task).not.toHaveProperty('assistant_layout');
+    const original = app.getTask(id);
+    const projection = vi.spyOn(app, 'getTask').mockReturnValueOnce({
+      ...original,
+      task: { ...original.task, assistant_intent: true, assistant_telegram_route: 'private-route',
+        assistant_team: { seal: 'private-seal' } as any },
+    });
+    try {
+      const shown = (await call('GET', `/api/v1/tasks/${id}`)).body.task;
+      expect(shown.assistant_layout).toBe(true);
+      for (const key of ['assistant_team', 'assistant_telegram_route', 'assistant_intent'])
+        expect(shown).not.toHaveProperty(key);
+    } finally { projection.mockRestore(); }
     startTask(id); await layouts.ensureRun(app.getTask(id).task); activateTask(id);
     expect(task.room_id).toBeUndefined(); expect(created.body.provisioning).toBeUndefined();
     expect((await layoutOf(id)).rooms.map((r: any) => [r.key, r.state])).toEqual([['design', 'declared'], ['delivery', 'declared']]);
