@@ -17,6 +17,9 @@ import { registerReminderTools, type ReminderToolBackend } from '../reminders/to
 import { registerTaskTools, type TaskToolBinding } from '../rooms-tasks/task-tools.js';
 import { registerStatusTools, type StatusToolBinding } from '../statuses/status-tools.js';
 
+import type { ChatBinding } from '../assistant-chat/binding.js';
+import { registerChatTools } from '../assistant-chat/tools.js';
+
 export interface EndpointOptions {
   socket: string;
   capability: string;
@@ -33,6 +36,8 @@ export interface EndpointOptions {
   task?: () => TaskToolBinding | undefined;
   /** Status publish/close/get for this agent, with or without a task. */
   status?: () => StatusToolBinding | undefined;
+  personal?: () => ChatBinding | undefined;
+  stage?: EndpointOptions['currentChatFile'];
 }
 const ORPHAN_PROBE_TIMEOUT_MS = 1_000;
 
@@ -159,6 +164,8 @@ export async function startMcpEndpoint(
     });
     if (options.reminders) registerReminderTools(mcp, options.reminders, admit);
     if (options.task) registerTaskTools(mcp, options.task, admit);
+    if (options.personal?.() && options.stage)
+      registerChatTools(mcp, options.personal, admit, (input, extra) => options.stage!(input, extra, files));
     if (options.status) registerStatusTools(mcp, options.status, admit);
     wire.onClose = () => {
       clearTimeout(deadline);

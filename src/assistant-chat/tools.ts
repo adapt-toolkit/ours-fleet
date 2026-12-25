@@ -1,0 +1,42 @@
+import type { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
+import type { FileDeliveryInput, DeliveredFile } from '../file-delivery/types.js';
+import type { ToolRequestExtra } from '@ours.network/mcp/dist/types/mcp/tool.js';
+import { z } from 'zod';
+import { stateRoot } from '../paths.js';
+import { fenced, type ChatBinding } from './binding.js';
+import { staged, linkFiles } from './files.js';
+import { openChat } from './store.js';
+
+interface PublishInput {request_key:string;text?:string;attachment_ids?:string[]}
+export function publish(b:ChatBinding,input:PublishInput){
+ return fenced(b,()=>{
+  const s=openChat(stateRoot());
+  try{
+   const files=staged(s,b.scope,'assistant',input.attachment_ids??[]);
+   return s.commit(b.scope,{side:'assistant',key:input.request_key,text:input.text??'',files,promptId:b.runtime.promptId?.()},
+    id=>linkFiles(s,b.scope,files,id));
+  }finally{s.close()}
+ });
+}
+export function registerChatTools(server:McpServer,bind:()=>ChatBinding|undefined,admit:()=>Promise<()=>void>,
+ stage:(input:FileDeliveryInput,extra:ToolRequestExtra)=>Promise<DeliveredFile>){
+ const run=async(work:(b:ChatBinding)=>unknown)=>{
+  let release:(()=>void)|undefined;
+  try{
+   release=await admit();const binding=bind();if(!binding)throw Error('forbidden');
+   const result=await work(binding);
+   return {content:[{type:'text' as const,text:JSON.stringify(result)}]};
+  }catch(error){
+   const reason=error instanceof Error && /^[a-zA-Z_]{1,80}$/.test(error.message)?error.message:'publication_unavailable';
+   return {isError:true,content:[{type:'text' as const,text:reason}]};
+  }finally{release?.()}
+ };
+ server.registerTool('fleet_assistant_publish',{
+  description:'Publish one personal message to the Owner, also proactively. Each new message notifies. Reuse the same request_key on retries. Final responses are private.',
+  inputSchema:{request_key:z.string(),text:z.string().optional(),attachment_ids:z.array(z.string()).optional()}
+ },input=>run(b=>publish(b,input)));
+ server.registerTool('fleet_assistant_stage_file',{
+  description:'Prepare a file for the Owner after file permission. Then pass its id in attachment_ids to fleet_assistant_publish or fleet_status_publish.',
+  inputSchema:{path:z.string(),filename:z.string().optional(),mime:z.string().optional()}
+ },(input,extra)=>run(async()=>{const {id,name,size}=await stage(input,extra);return {id,name,size}}));
+}

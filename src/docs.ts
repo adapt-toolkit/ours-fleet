@@ -6,6 +6,8 @@
  */
 export const AI_DOCS = `# ours-fleet reference
 
+Personal Assistant chat is opt-in. Only enable OURS_FLEET_ASSISTANT_CHAT=1 on a compatible host with updated clients. The managed Assistant publishes explicit messages via fleet_assistant_publish and shared cards via fleet_status_publish. Use fleet_assistant_stage_file before attaching a file. Reuse the original request_key on retries. Existing personal history survives a session restart.
+
 ours-fleet runs persistent or temporary, identity-bound AI roles through a
 provider-neutral managed-session interface:
 

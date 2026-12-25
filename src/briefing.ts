@@ -1,4 +1,6 @@
 import { ownerChannelInstructions, ownerTelegramChannel } from './web/telegram-routes.js';
+import { chatEnabled } from './assistant-chat/binding.js';
+import { agentDir } from './paths.js';
 import { userInfo } from 'node:os';
 import type { ResolvedRole } from './config.js';
 import type { BriefingVocab } from './harness/types.js';
@@ -297,6 +299,10 @@ export function generateBriefing(role: ResolvedRole, v: BriefingVocab, opts: Bri
 
   // The Owner's primary channel, chosen in Ours App: a private Telegram chat routed to the Assistant. A change while
   // the Assistant runs reaches it at once as an authenticated Owner prompt from the App (see telegram-routes.ts).
+  if (chatEnabled() && opts.stateDir === agentDir('Assistant') && role.name === 'Assistant')
+    L.push('', '## Personal Assistant conversation',
+      'Only fleet_assistant_publish reaches the Owner in personal chat. Use it for every intended reply, including proactive messages. A private final response never reaches this chat. Silent turns are allowed.',
+      'Use fleet_status_publish for shared questions and cards. Give every publication a stable unique request_key, reusing it for retries only. Stage files first with fleet_assistant_stage_file. Keep external replies in their own channel.');
   const telegram = role.name === 'Assistant' ? ownerTelegramChannel() : undefined;
   if (telegram) L.push('', ...ownerChannelInstructions(telegram));
 

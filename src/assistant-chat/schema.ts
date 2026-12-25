@@ -31,6 +31,9 @@ export function openDatabase(dir:string) {
     CREATE TABLE IF NOT EXISTS changes(cursor INTEGER PRIMARY KEY AUTOINCREMENT,scope TEXT,id TEXT,at INTEGER);
     CREATE INDEX IF NOT EXISTS delta ON changes(scope,cursor);
     CREATE INDEX IF NOT EXISTS expiration ON changes(at);
+    CREATE TABLE IF NOT EXISTS files(id TEXT PRIMARY KEY,scope TEXT,side TEXT,name TEXT,mime TEXT,size INTEGER,sha256 TEXT,created INTEGER,
+     ready INTEGER DEFAULT 0,removed INTEGER DEFAULT 0,ref TEXT);
+    CREATE INDEX IF NOT EXISTS staged ON files(scope,ref);
     PRAGMA user_version=1; COMMIT;`);
   }
   if(!existing)replaceFileAtomically(marker,'1',0o600,{}, {durable:true});

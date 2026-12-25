@@ -1278,7 +1278,7 @@ export class AcpSession implements AgentSession {
   }
 
   /** One attempt, tied to the managed live turn captured before any approval/read. */
-  async sendFileToChat(input: FileDeliveryInput, signal: AbortSignal, copy: CopyChatFile, policy: CommonPermissions): Promise<DeliveredFile> {
+  async sendFileToChat(input: FileDeliveryInput, signal: AbortSignal, copy: CopyChatFile, policy: CommonPermissions, mode?: 'stage'): Promise<DeliveredFile> {
     const active = this.activeTurn, sessionId = this.sessionId;
     const check = () => {
       signal.throwIfAborted();
@@ -1303,7 +1303,7 @@ export class AcpSession implements AgentSession {
         let answer: acp.RequestPermissionResponse;
         try {
           answer = await this.requestPermission({ sessionId: sessionId!, toolCall: {
-            toolCallId, title: 'Send file to this ACP chat: ' + (input.filename ?? input.path), kind: 'read', status: 'pending',
+            toolCallId, title: (mode === 'stage' ? 'Share file with the Owner: ' : 'Send file to this ACP chat: ') + (input.filename ?? input.path), kind: 'read', status: 'pending',
             locations: [{ path: resolve(this.options.cwd, input.path) }],
           }, options: [ { optionId: 'send', name: 'Send file', kind: 'allow_once' }, { optionId: 'deny', name: 'Do not send', kind: 'reject_once' } ] });
         } finally { signal.removeEventListener('abort', onAbort); }
@@ -1315,6 +1315,7 @@ export class AcpSession implements AgentSession {
       // Synchronous check + durable append establishes order with cancellation/stop.
       // No await, pending-send journal, replay or recovery exists after this point.
       check();
+      if (mode === 'stage') return attachment;
       this.conversation.append({ kind: 'file.attached', source: 'agent', sessionGeneration: this.sessionGeneration,
         acpSessionId: sessionId, promptId: active!.id, turnId: active!.id, payload: { attachment } });
       return attachment;

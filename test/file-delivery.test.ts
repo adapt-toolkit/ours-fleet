@@ -282,3 +282,11 @@ it('full access holds the tool boundary during copy and releases it before monit
   expect(s.snapshot().activity?.activeToolCalls).toBe(0);
  } finally {release();await sending.catch(()=>{});await s.interrupt();await task;}
 });
+it('Assistant staging asks once and never emits a second file into ACP',async()=>{
+ const {s}=await live();ownerSends(s);const {task}=await running(s);
+ try {
+  const attachment=await s.sendFileToChat({path:'x'},signal(), async b=>({...b,id:'stage',name:'file',size:1,mimeType:'text/plain',sha256:'x'}),policy,'stage');
+  expect(attachment.id).toBe('stage');
+  expect(s.conversationPage({}).events.some(e=>e.kind==='file.attached')).toBe(false);
+ }finally{await s.interrupt();await task}
+});

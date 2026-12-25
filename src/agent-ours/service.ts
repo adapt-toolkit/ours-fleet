@@ -25,6 +25,9 @@ import { readTempSupervisorForScan } from '../temp-lifecycle.js';
 import type { TaskToolBinding } from '../rooms-tasks/task-tools.js';
 import type { StatusToolBinding } from '../statuses/status-tools.js';
 
+import { activateChat, chatEnabled, verifiedChatBinding } from '../assistant-chat/binding.js';
+import { stageFromBridge } from '../assistant-chat/files.js';
+
 export const privateRuntimeRoot = () => join(stateRoot(), 'private-ours');
 export interface ManagedAgentService {
   runtime: AgentOursRuntime;
@@ -332,6 +335,13 @@ export async function prepareManagedAgent(
     const capability = randomBytes(32).toString('hex'),
       socket = privateSocketPath(join(bridgeDir, `g${generation}.sock`));
     const cwd = role.cwd && existsSync(role.cwd) ? resolve(role.cwd) : resolve(stateDir);
+    const privateState = [privateRuntimeRoot(), join(stateRoot(), 'private-file-delivery'), join(stateRoot(), 'assistant-chat'), profile.configPath, profile.credentialPath];
+    const personalRuntime = () => ({
+      role: role.name, dir: stateDir, cid: runtime.snapshot.cid ?? '', generation, capability,
+      task: !!taskToolBinding(role, stateDir, runtime.snapshot.cid),
+    });
+    const personal = () => verifiedChatBinding(personalRuntime());
+    const ordinary = currentChatFileHandler({ role, cwd, store: new ArtifactStore(stateDir), sender: () => fileSender, privateState });
     const endpoint = await startMcpEndpoint({
       socket,
       capability,
@@ -340,24 +350,37 @@ export async function prepareManagedAgent(
       client,
       identities,
       remoteDaemonFiles: true,
-      privateState: [privateRuntimeRoot(), join(stateRoot(), 'private-file-delivery'), profile.configPath, profile.credentialPath],
+      privateState,
       reminders: () => reminders,
       task: () => taskToolBinding(role, stateDir, runtime.snapshot.cid),
       status: () => statusToolBinding(role, stateDir, runtime.snapshot.cid),
-      currentChatFile: currentChatFileHandler({
-        role, cwd, store: new ArtifactStore(stateDir), sender: () => fileSender,
-        privateState: [privateRuntimeRoot(), join(stateRoot(), 'private-file-delivery'), profile.configPath, profile.credentialPath],
-      }),
+      personal,
+      currentChatFile: async (input, extra, files) => {
+        if (personal()) throw Error('Use fleet_assistant_stage_file and fleet_assistant_publish for the personal conversation');
+        return ordinary(input, extra, files);
+      },
+      stage: async (input, extra, files) => {
+        const bound = personal();
+        if (!bound || !fileSender) throw Error('CURRENT_CHAT_DELIVERY_UNAVAILABLE');
+        const path = chatFilePath(cwd, input.path);
+        if (privateState.some(p => path === resolve(p) || path.startsWith(resolve(p) + '/'))) throw Error('PRIVATE_STATE_CANNOT_BE_SENT');
+        return fileSender(input, extra.signal, async ctx => {
+          const file = await stageFromBridge(bound, input, () => files.readChatFile(input.path, extra), privateState);
+          return { ...ctx, ...file, mimeType: file.mime };
+        }, role.permissions, 'stage');
+      },
     });
     partialEndpoint = endpoint;
     const descriptor = join(bridgeDir, 'descriptor.json');
     atomicPrivateWrite(descriptor, { socket, capability, generation, role: role.name, identity: role.identity, cid: runtime.snapshot.cid,
       address: runtime.snapshot.cid, principalCid: principalCidOf(runtime.snapshot.cid!) });
+    if (chatEnabled() && role.name === 'Assistant' && stateDir === join(stateRoot(),'agents','Assistant')
+        && !personalRuntime().task && ['acp','codex-app-server'].includes(role.session)) activateChat(personalRuntime());
     return {
       runtime,
       descriptor,
       readFileReference: endpoint.readFileReference,
-      privatePaths: [root, profile.configPath, profile.credentialPath, join(stateRoot(), 'private-file-delivery')],
+      privatePaths: [root, ...privateState],
       setFileDelivery: sender => { fileSender = sender; },
       setReminders: backend => { reminders = backend; },
       close: async (terminal) => {
