@@ -4,8 +4,9 @@ import { chatConfig } from '../assistant-chat/binding.js';
 import { openChat, type ChatStore } from '../assistant-chat/store.js';
 import { stateRoot } from '../paths.js';
 
-export function capacityWarning(s:ChatStore,scope:string){
- s.db.prepare('INSERT OR IGNORE INTO capacity VALUES (?)').run(scope);
+export function capacityWarning(s:ChatStore,scope:string,warning:boolean){
+ const result=s.db.prepare(warning?'INSERT OR IGNORE INTO capacity VALUES (?)':'DELETE FROM capacity WHERE scope=?').run(scope);
+ if(result.changes)s.signalChange();
 }
 export async function drainChatPush(s:ChatStore,config:ProducerConfig,post:typeof fetch=fetch,signal?:AbortSignal){
  const b=chatConfig();if(!b)return;
@@ -27,7 +28,7 @@ export async function drainChatPush(s:ChatStore,config:ProducerConfig,post:typeo
    if(response.ok){
     const ack=await response.json() as {id?:string;capacityWarning?:string};
     if(!ack.id)throw Error('missing_receipt');
-    if(ack.capacityWarning==='receipts')capacityWarning(s,b.scope);
+    capacityWarning(s,b.scope,ack.capacityWarning==='receipts');
     done();continue;
    }
    await response.body?.cancel();
@@ -58,7 +59,10 @@ export class AssistantProducer {
   if(this.active||this.stop.signal.aborted)return;
   this.active=(async()=>{
    if(!chatConfig())return;
-   this.store??=openChat(stateRoot());
+   if(!this.store){
+    this.store=openChat(stateRoot());
+    this.store.db.prepare("UPDATE jobs SET due=0 WHERE kind='push' AND recipient=? AND error IN ('HTTP_400','HTTP_409')").run(recipient(this.config));
+   }
    await drainChatPush(this.store,this.config,fetch,this.stop.signal);
   })().catch(()=>this.warn('Personal notifications pending; check conversation storage')).finally(()=>{this.active=undefined});
  }

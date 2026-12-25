@@ -104,7 +104,7 @@ export class ChatStore {
   const n=this.db.prepare('SELECT count(*) AS n FROM entries WHERE scope=? AND seen=0').get(scope)!;
   return {cursor:String(s.cursor??0), unread:Number(n.n),
    capacityWarning:!!this.db.prepare('SELECT 1 FROM capacity WHERE scope=?').get(scope),
-   delayed:!!this.db.prepare("SELECT 1 FROM jobs WHERE scope=? AND kind='push' AND (error IS NOT NULL OR recipient IS NULL) LIMIT 1").get(scope)};
+   delayed:!!this.db.prepare("SELECT 1 FROM jobs WHERE scope=? AND kind='push' AND error IS NOT NULL LIMIT 1").get(scope)};
  }
  page(scope:Scope,query:PageQuery):Page{
   return this.transaction(()=>{

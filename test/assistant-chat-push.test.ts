@@ -84,4 +84,52 @@ it('isolates a conflicting status receipt across retries without losing the even
  const service=new StatusNotificationProducer(config,()=>{},request,false);
  try{await service.drain();await service.drain();expect(request).toHaveBeenCalledTimes(1)}
  finally{await service.close()}
+ const restarted=new StatusNotificationProducer(config,()=>{},request,false);
+ try{await restarted.drain();await restarted.drain();expect(request).toHaveBeenCalledTimes(2)}
+ finally{await restarted.close()}
+});
+
+import { markStatusSeen } from '../src/statuses/status-store.js';
+import { AssistantProducer } from '../src/notifications/assistant-producer.js';
+it('recovers once per manager after a permanent refusal and clears the capacity warning',async()=>{
+ const b=enable(),s=openChat(stateRoot());
+ const post=vi.fn(async()=>Response.json({id:'recovered'}));
+ try {
+  publish(b,{request_key:'first',text:'Hi'});
+  expect(s.summary(b.scope).delayed).toBe(false);
+  await drainChatPush(s,config,async()=>Response.json({id:'first',capacityWarning:'receipts'}));
+  publish(b,{request_key:'second',text:'Hi'});
+  await drainChatPush(s,config,async()=>new Response('',{status:409}));
+  await drainChatPush(s,config,post);
+  expect(post).not.toHaveBeenCalled();
+  vi.stubGlobal('fetch',post);
+  const manager=new AssistantProducer(config,()=>{});
+  try{await vi.waitFor(()=>expect(post).toHaveBeenCalledTimes(1))}finally{await manager.close()}
+  expect(s.summary(b.scope)).toMatchObject({capacityWarning:false,delayed:false});
+ }finally{vi.unstubAllGlobals();s.close()}
+});
+it('rotates a provisioned credential for a single instance without redirecting sends or resolves',async()=>{
+ const b=enable(),s=openChat(stateRoot());
+ const installed={...config,expectedInstanceId:'i1'};
+ const rotated={...installed,token:'b'.repeat(40)};
+ const moved={...rotated,expectedInstanceId:'i2'};
+ const post=vi.fn(async()=>Response.json({id:'ok'}));
+ const author={role:'Assistant',identityCid:cid,personal:b};
+ const card=publishStatus(author,{kind:'alert',title:'Private',body:'private',request_key:'r'}).status;
+ async function drain(c:typeof installed){
+  const service=new StatusNotificationProducer(c,()=>{},post,false);
+  try{await service.drain()}finally{await service.close()}
+ }
+ try {
+  await drain(installed);
+  expect(post).toHaveBeenCalledTimes(1);
+  markStatusSeen(card.status_id,1);
+  publish(b,{request_key:'a',text:'Hi'});
+  await drainChatPush(s,installed,async()=>new Response('',{status:503}));
+  s.db.exec('UPDATE jobs SET due=0');
+  await drain(moved);await drainChatPush(s,moved,post);
+  expect(post).toHaveBeenCalledTimes(1);
+  await drain(rotated);await drainChatPush(s,rotated,post);
+  expect(post).toHaveBeenCalledTimes(3);
+ }finally{s.close()}
 });

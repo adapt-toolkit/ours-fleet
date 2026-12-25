@@ -683,14 +683,14 @@ export function pendingStatusNotifications(): StatusRecord[] {
 }
 
 /** Persist the credential fence and any permanent rejection without losing the original event. */
-export function bindPersonalEvent(row:StatusRecord,key:string,blocked?:number){
+export function bindPersonalEvent(row:StatusRecord,key:string,blocked?:number|null){
  const cid=row.author.identity_cid;
  return withSynchronousFileLock(authorLock(cid),()=>{
   const path=statusPath(cid,row.status_id);
   if(!existsSync(path))return false;
   const current=readStatus(path),p=current.personal;
-  if(!p||p.scope!==row.personal?.scope||p.blocked||p.recipient&&p.recipient!==key)return false;
-  if(!p.recipient||blocked)writeStatus({...current,personal:{...p,recipient:key,...(blocked?{blocked}:{})}});
+  if(!p||p.scope!==row.personal?.scope||(p.blocked&&blocked!==null)||p.recipient&&p.recipient!==key)return false;
+  if(!p.recipient||blocked!==undefined)writeStatus({...current,personal:{...p,recipient:key,blocked:blocked??undefined}});
   return true;
  });
 }

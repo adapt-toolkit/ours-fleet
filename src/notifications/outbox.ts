@@ -36,6 +36,7 @@ export interface ProducerConfig {
   token: string;
   /** Daemon API credential that authenticates this client to the server gateway. */
   gatewayCredential?: string;
+  expectedInstanceId?: string;
 }
 type ProfileLocation = { serverUrl: string; expectedInstanceId: string; credentialPath: string };
 function defaultProfile(): ProfileLocation | undefined {
@@ -73,7 +74,7 @@ export function producerConfig(env: NodeJS.ProcessEnv = process.env, profile: ()
     if (server.protocol !== 'https:' && !(server.protocol === 'http:' && loopback(server))) throw new Error();
     reason = 'the client credential is unreadable';
     const gatewayCredential = readPrivateFile(selected.credentialPath, 4096).toString('utf8').trim();
-    return { origin: selected.serverUrl.replace(/\/$/, '') + '/notifications', token: bound.token, gatewayCredential };
+    return { origin: selected.serverUrl.replace(/\/$/, '') + '/notifications', token: bound.token, gatewayCredential, expectedInstanceId: selected.expectedInstanceId };
   } catch {
     warn(`Notifications are not produced: ${file} is unusable (${reason}). Re-run the installer to repair it.`);
     return;

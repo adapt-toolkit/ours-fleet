@@ -50,6 +50,7 @@ export class StatusNotificationProducer {
   private dirty = false;
   private running?: Promise<void>;
   private stopped = false;
+  private firstPass = true;
   /** The last status a pass attempted; the next pass starts after it, so rejected events never starve later statuses. */
   private cursor?: { created_at: string; status_id: string };
   private readonly shutdown = new AbortController();
@@ -99,9 +100,11 @@ export class StatusNotificationProducer {
     const all = pendingStatusNotifications().filter(row=>{
       const p=row.personal;
       if(!p)return true;
-      if(p.scope!==chatConfig()?.scope||p.blocked)return false;
+      if(p.scope!==chatConfig()?.scope)return false;
+      if(p.blocked)return this.firstPass && bindPersonalEvent(row,key,null);
       return p.recipient?p.recipient===key:bindPersonalEvent(row,key);
     });
+    this.firstPass=false;
     // Pending statuses come oldest first; continue after the last attempted one, wrapping around.
     const cursor = this.cursor, after = (status: StatusRecord) => !!cursor
       && (status.created_at.localeCompare(cursor.created_at) || status.status_id.localeCompare(cursor.status_id)) > 0;

@@ -4,6 +4,7 @@ import { join } from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { producerConfig } from '../notifications/outbox.js';
 import { TaskNotificationProducer } from '../notifications/task-producer.js';
+import { bindRecipient } from '../notifications/personal-recipient.js';
 import { AssistantProducer } from '../notifications/assistant-producer.js';
 import { StatusNotificationProducer } from '../notifications/status-producer.js';
 import { acquireOwnerBinderLease } from '../owner-channel/binder.js';
@@ -152,6 +153,7 @@ export async function runFleetManager(entrypoint: string, deps: ManagerDeps = {}
     try {
       const config = producerConfig(process.env, undefined, log);
       if (config) {
+        bindRecipient(config);
         statusNotifications = new StatusNotificationProducer(config, log);
         assistantNotifications = new AssistantProducer(config,log);
       }
