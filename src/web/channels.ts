@@ -1,3 +1,4 @@
+import { channelReads } from './channel-reads.js';
 import { listMembers } from '../supervisor/catalog.js';
 import type { FastifyInstance, FastifyRequest } from 'fastify';
 import { FleetError } from '../application/errors.js';
@@ -15,6 +16,7 @@ type Source = {
   instance: string;
   revision: string;
   available: boolean;
+  stopped?: boolean;
 };
 const unavailable = () =>
   new FleetError('prerequisite_unavailable', 'Channel directory unavailable.');
@@ -39,6 +41,7 @@ function source(c: Context): Source {
     instance: digest(JSON.stringify([c.member.incarnation, c.owner.instance, addressKey])),
     revision: digest(JSON.stringify([c.revision, c.ownerAddress])),
     available: c.online,
+    ...(c.member.desired === 'stopped' ? { stopped: true } : {}),
   };
 }
 function requireSource(id: string, revision: string) {
@@ -67,22 +70,38 @@ function validated(data: unknown, context: Context) {
     throw changed();
   if (!Array.isArray(contacts) || contacts.length > 10000) throw unavailable();
   const seen = new Set<string>();
+  let incomplete = (data as { incomplete?: boolean }).incomplete === true;
   const result = [];
   for (const row of contacts) {
+    if (!row) {
+      incomplete = true;
+      continue;
+    }
     if (row.type !== 'human' && row.type !== 'agent') continue;
-    const peer = address(row.address);
+    let peer: string;
+    try {
+      peer = address(row.address);
+    } catch {
+      incomplete = true;
+      continue;
+    }
     if (
       typeof row.remote !== 'string' ||
       typeof row.principalCid !== 'string' ||
-      address(row.remote + '@' + row.principalCid) !== peer
-    )
-      throw changed();
+      canonicalAddress(row.remote + '@' + row.principalCid) !== peer
+    ) {
+      incomplete = true;
+      continue;
+    }
     if (
       peer === context.owner.cid ||
       peer === (context.ownerAddress && canonicalAddress(context.ownerAddress))
     )
       continue;
-    if (seen.has(peer)) throw changed();
+    if (seen.has(peer)) {
+      incomplete = true;
+      continue;
+    }
     seen.add(peer);
     const name = typeof row.name === 'string' && row.name.length <= 256 ? row.name : row.remote;
     const at =
@@ -93,11 +112,9 @@ function validated(data: unknown, context: Context) {
           : null;
     result.push({ peer, name, at, type: row.type });
   }
-  return result.sort(
-    (a, b) =>
-      (b.at ? Date.parse(b.at) : -Infinity) - (a.at ? Date.parse(a.at) : -Infinity) ||
-      cmp(a.peer, b.peer),
-  );
+  // The App sorts the completed source by activity. A new message must
+  // never move a peer across a wire page boundary during enumeration.
+  return { items: result.sort((a, b) => cmp(a.peer, b.peer)), incomplete };
 }
 function page<T>(items: T[], revision: string, cursor?: string) {
   const token = (offset: number) => offset + '.' + digest(JSON.stringify([revision, offset]));
@@ -113,6 +130,105 @@ function page<T>(items: T[], revision: string, cursor?: string) {
     throw changed();
   const next = offset + pageSize;
   return { items: items.slice(offset, next), nextCursor: next < items.length ? token(next) : null };
+}
+
+type HistoryQuery = { revision: string; peer: string; cursor?: string; preview?: string };
+function thread(query: HistoryQuery) {
+  const peer = address(query.peer);
+  const preview = query.preview === 'true';
+  if ((query.preview !== undefined && !preview) || (preview && query.cursor !== undefined))
+    throw changed();
+  const token = (seq: number) => seq + '.' + digest(JSON.stringify([query.revision, peer, seq]));
+  const before = query.cursor ? Number(query.cursor.split('.')[0]) : undefined;
+  if (
+    query.cursor !== undefined &&
+    (!before || !Number.isSafeInteger(before) || before < 1 || token(before) !== query.cursor)
+  )
+    throw changed();
+  const at = peer.lastIndexOf('@');
+  const request = {
+    peer_cid: peer.slice(at + 1),
+    peer_identity: peer.slice(0, at),
+    limit: preview ? 1 : pageSize,
+    ...(before ? { before_seq: before } : {}),
+  };
+  return { peer, preview, token, request };
+}
+
+function projectHistory(raw: unknown, c: Context, selection: ReturnType<typeof thread>) {
+  if (!raw) throw changed();
+  const { identity, items, next_cursor } = raw as {
+    identity?: Record<string, unknown>;
+    items?: Array<Record<string, unknown>>;
+    next_cursor?: unknown;
+  };
+  const { peer, request, preview, token } = selection;
+  if (
+    !identity ||
+    identity.name !== c.role.identity ||
+    identity.generation !== c.generation ||
+    address(identity.address) !== c.owner.cid ||
+    !Array.isArray(items) ||
+    items.length > request.limit
+  )
+    throw changed();
+  let previous = request.before_seq ?? Infinity;
+  const verified = items.map((row) => {
+    if (!row) throw changed();
+    const other = row?.peer as Record<string, unknown>;
+    const { seq, date, direction } = row;
+    if (
+      !other ||
+      other.identity !== request.peer_identity ||
+      row.peer_identity !== request.peer_identity ||
+      typeof other.id !== 'string' ||
+      other.id.toLowerCase() !== request.peer_cid ||
+      address(other.address) !== peer ||
+      typeof seq !== 'number' ||
+      !Number.isSafeInteger(seq) ||
+      seq < 1 ||
+      seq >= previous ||
+      typeof date !== 'string' ||
+      date.length > 64 ||
+      !Number.isFinite(Date.parse(date)) ||
+      (direction !== 'in' && direction !== 'out')
+    )
+      throw changed();
+    previous = seq;
+    // listHistory cannot attest a local file or grant access to its bytes.
+    if (row.message_kind === 'file' || row.message_kind === 'voice_message')
+      return { seq, date, direction, attachment: 'unavailable' };
+    if (
+      !['text', 'command', 'command_result'].includes(String(row.message_kind)) ||
+      typeof row.text !== 'string'
+    )
+      throw changed();
+    return {
+      seq,
+      date,
+      direction,
+      text: preview ? Array.from(row.text.slice(0, 360)).slice(0, 180).join('') : row.text,
+    };
+  });
+  if (next_cursor !== null && (items.length !== request.limit || next_cursor !== previous))
+    throw changed();
+  let bytes = 0;
+  const visible = [];
+  for (const item of verified) {
+    bytes += Buffer.byteLength(JSON.stringify(item)) + 1;
+    if (bytes > 120 * 1024) {
+      if (!visible.length) throw unavailable();
+      break;
+    }
+    visible.push(item);
+  }
+  const more = !preview && (visible.length < verified.length || next_cursor !== null);
+  return {
+    source: source(c),
+    peer,
+    items: visible,
+    nextCursor: more ? token(visible.at(-1)!.seq) : null,
+  };
 }
 
 export function registerChannels(app: FastifyInstance, auth: WebAuth, services: Services) {
@@ -163,7 +279,8 @@ export function registerChannels(app: FastifyInstance, auth: WebAuth, services: 
       return { sources: result.items, nextCursor: result.nextCursor, incomplete };
     },
   );
-  let inflight = 0;
+  const bounded = channelReads();
+  const directories = new Map<string, Promise<ReturnType<typeof validated>>>();
   app.get<{ Params: { id: string }; Querystring: { revision: string; cursor?: string } }>(
     '/api/v1/channels/:id/contacts',
     { onSend },
@@ -172,38 +289,59 @@ export function registerChannels(app: FastifyInstance, auth: WebAuth, services: 
       const { id } = request.params;
       const { revision, cursor } = request.query;
       const c = requireSource(id, revision);
-      if (inflight >= 3) throw unavailable();
-      let timer: ReturnType<typeof setTimeout> | undefined;
-      inflight++;
-      const read = async () => {
-        try {
+      const key = JSON.stringify([id, revision]);
+      let current = directories.get(key);
+      if (!current) {
+        current = bounded(id, async (signal) => {
           const control = await services.session(id);
+          signal.throwIfAborted();
           if (!control.channelContacts || !control.agentHistory || !control.agentContacts)
             throw unavailable();
-          return await control.channelContacts();
-        } catch {
-          throw unavailable();
-        } finally {
-          inflight--;
-        }
-      };
-      try {
-        const data = await Promise.race([
-          read(),
-          new Promise<never>((_, reject) => {
-            timer = setTimeout(() => reject(unavailable()), 3000);
-          }),
-        ]);
+          const data = await control.channelContacts(signal);
+          signal.throwIfAborted();
+          return validated(data, c);
+        }).finally(() => directories.delete(key));
+        directories.set(key, current);
+      }
+      const { items, incomplete } = await current;
+      requireSource(id, revision);
+      const snapshot = digest(JSON.stringify([revision, items.map((row) => [row.peer, row.type])]));
+      proofs.set(request, () => {
         requireSource(id, revision);
-        const items = validated(data, c);
-        const snapshot = digest(JSON.stringify([revision, items]));
+      });
+      return { source: source(c), incomplete, ...page(items, snapshot, cursor) };
+    },
+  );
+  app.get<{ Params: { id: string }; Querystring: HistoryQuery }>(
+    '/api/v1/channels/:id/history',
+    { onSend },
+    async (request) => {
+      auth.authenticate(request);
+      const { id } = request.params;
+      const { revision } = request.query;
+      const c = requireSource(id, revision);
+      const selection = thread(request.query);
+      return bounded(id, async (signal) => {
+        const control = await services.session(id);
+        if (!control.channelContacts || !control.agentHistory || !control.agentContacts)
+          throw unavailable();
+        const allow = async () => {
+          signal.throwIfAborted();
+          const snapshot = await control.channelContacts!(signal);
+          signal.throwIfAborted();
+          auth.authenticate(request);
+          requireSource(id, revision);
+          if (!validated(snapshot, c).items.some((row) => row.peer === selection.peer))
+            throw changed();
+        };
+        await allow();
+        const raw = await control.agentHistory(selection.request, signal);
+        await allow();
         proofs.set(request, () => {
           requireSource(id, revision);
         });
-        return { source: source(c), ...page(items, snapshot, cursor) };
-      } finally {
-        clearTimeout(timer);
-      }
+        return projectHistory(raw, c, selection);
+      });
     },
   );
 }

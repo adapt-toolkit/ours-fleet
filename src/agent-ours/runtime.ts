@@ -275,22 +275,25 @@ export class AgentOursRuntime {
       const identities = await client.listIdentities();
       const local = new Set(identities.map(({ name, principalCid }) => {
         const address = name + '@' + principalCid;
-        if (!OURS_ADDRESS.test(address)) throw Error('INVALID_LOCAL_IDENTITY');
+        if (!OURS_ADDRESS.test(address) || address!==address.normalize('NFC') || ['.','..'].includes(name)) throw Error('INVALID_LOCAL_IDENTITY');
         return canonicalAddress(address);
       }));
       if (!this.state.cid || !local.has(canonicalAddress(this.state.cid))) throw Error('IDENTITY_CHANGED');
       const { contacts } = await client.listContacts();
       await this.verify();
+      let incomplete=false;
       const remote = contacts.filter(row => {
+        if (!row || typeof row.address!=='string') {incomplete=true;return false;}
         if (!['agent', 'human'].includes(row.type)) return false;
         if (!OURS_ADDRESS.test(row.address) ||
             canonicalAddress(row.address) !== canonicalAddress(row.remote + '@' + row.principalCid))
-          throw Error('INVALID_CHANNEL_CONTACT');
+          {incomplete=true;return false;}
         return !local.has(canonicalAddress(row.address));
       });
       return {
         identity: { name: this.state.name, address: this.state.cid, generation: this.state.generation,
           instance: this.state.instance },
+        incomplete,
         contacts: remote.map(({ address, name, principalCid, remote, type }) => {
           const value = snapshot?.activity[address];
           const at = value && 'at' in value ? value.at : null;

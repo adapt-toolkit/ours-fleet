@@ -23,7 +23,7 @@ const stamp = '2026-01-02T03:04:05.000Z';
 it('reads external contacts and actor-specific activity only, without channel mutations or history access', async () => {
   const internal = contact('Worker', 'agent'),
     room = contact('Room', 'application');
-  const records = [one, two, internal, room];
+  const records = [one, two, internal, room, { ...contact('invalid'), address: 'not an address' }];
   const client = {
     listIdentities: async () => [
       { name: 'Analyst', principalCid: 'a'.repeat(64) },
@@ -51,6 +51,7 @@ it('reads external contacts and actor-specific activity only, without channel mu
     verify: async () => {},
   });
   const result = await runtime.readChannelContacts();
+  expect(result.incomplete).toBe(true);
   expect(result.contacts.map((c: any) => [c.address, c.at])).toEqual([
     [one.address, stamp],
     [two.address, null],
@@ -61,7 +62,7 @@ it('reads external contacts and actor-specific activity only, without channel mu
 });
 
 it('limits discovery to the active authenticated source and rechecks revisions on every page and late completion', async () => {
-  const { home, first, second } = await provision();
+  const { home, first, second, ready } = await provision();
   const boundary = { origin: 'http://127.0.0.1:49275', host: '127.0.0.1:49275' };
   const auth = new WebAuth(
     boundary.origin,
@@ -78,7 +79,7 @@ it('limits discovery to the active authenticated source and rechecks revisions o
   const contacts = [
     { ...one, at: stamp },
     two,
-    ...Array.from({ length: 52 }, (_, i) => contact('e' + i)),
+    ...Array.from({ length: 118 }, (_, i) => contact('e' + i)),
   ];
   const channelContacts = vi.fn(async () => ({ identity, contacts }));
   const control = {
@@ -87,13 +88,26 @@ it('limits discovery to the active authenticated source and rechecks revisions o
     agentHistory: vi.fn(),
     channelContacts,
   };
+  let hanging = false,
+    aborts = 0;
+  const stall = async (signal?: AbortSignal) =>
+    new Promise((_, reject) => {
+      signal?.addEventListener(
+        'abort',
+        () => {
+          aborts++;
+          reject(Error());
+        },
+        { once: true },
+      );
+    });
   const server = await buildWebServer(
     {
       repository: {
         list: async () => ['Analyst', 'Reader'].map((id) => ({ id, lifetime: 'permanent' })),
       },
       session: async (id: string) =>
-        id === 'Analyst' ? control : { ...control, channelContacts: undefined },
+        id === 'Analyst' ? control : { ...control, channelContacts: hanging ? stall : undefined },
     } as any,
     boundary,
     { auth },
@@ -124,13 +138,43 @@ it('limits discovery to the active authenticated source and rechecks revisions o
     const read = (target: any, suffix = '') =>
       get(target.roleId + '/contacts?revision=' + target.revision + suffix, headers);
     expect((await read(b)).statusCode).toBe(503);
+    await ready('Existing', 'Existing@' + 'd'.repeat(64));
+    await ready('Assistant', 'Assistant@' + 'e'.repeat(64));
+    const stuck = (await get('sources', headers))
+      .json()
+      .sources.filter((r: any) => r.roleId !== 'Analyst');
+    expect(stuck).toHaveLength(3);
+    hanging = true;
+    const pending = stuck.flatMap((s: any) => [read(s), read(s)]);
+    const healthy = await read(a);
+    expect(healthy.statusCode).toBe(200);
+    expect((await Promise.all(pending)).every((r) => r.statusCode === 503)).toBe(true);
+    expect(aborts).toBe(3);
+    hanging = false;
+    channelContacts.mockClear();
+    const parallel = await Promise.all(Array.from({ length: 6 }, () => read(a)));
+    expect(parallel.map((r) => r.statusCode)).toEqual(Array(6).fill(200));
+    expect(channelContacts).toHaveBeenCalledOnce();
     const page = await read(a);
     expect(page.statusCode).toBe(200);
     expect(page.json().items).toHaveLength(50);
     expect(page.json().items[0]).toMatchObject({ peer: one.address, at: stamp });
     const next = '&cursor=' + page.json().nextCursor;
-    expect((await read(a, next)).json().items).toHaveLength(4);
+    expect((await read(a, next)).json().items).toHaveLength(50);
     expect((await read(a, next + 'x')).statusCode).toBe(409);
+    Object.assign(contacts.at(-1)!, { at: '2026-03-01T00:00:00.000Z' });
+    const newer = await read(a, next);
+    expect(newer.statusCode).toBe(200);
+    const end = await read(a, '&cursor=' + newer.json().nextCursor);
+    expect(end.json().nextCursor).toBeNull();
+    expect(
+      new Set([...page.json().items, ...newer.json().items, ...end.json().items].map((r) => r.peer))
+        .size,
+    ).toBe(120);
+    channelContacts.mockResolvedValueOnce({ identity, contacts: [...contacts, contact('..')] });
+    const malformed = await read(a);
+    expect(malformed.statusCode).toBe(200);
+    expect(malformed.json().incomplete).toBe(true);
     contacts.pop();
     expect((await read(a, next)).statusCode).toBe(409);
     channelContacts.mockResolvedValueOnce({

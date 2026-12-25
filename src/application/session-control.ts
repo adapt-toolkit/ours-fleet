@@ -64,8 +64,8 @@ export interface RoleSessionControl {
   /** Standalone owner for role-only observation; dispose with that connection. */
   observeRole?: ObserveConversationRole;
   agentContacts?():Promise<unknown>;
-  channelContacts?():Promise<unknown>;
-  agentHistory?(request:AgentHistoryQuery):Promise<unknown>;
+  channelContacts?(signal?: AbortSignal):Promise<unknown>;
+  agentHistory?(request:AgentHistoryQuery,signal?:AbortSignal):Promise<unknown>;
   describe(roleObservation?: ConversationRoleObservation): Promise<SessionDescriptor>;
   snapshot(): Promise<SessionSnapshot>;
   recentOutput(request?: { since?: number; limit?: number }): Promise<OutputPage>;
@@ -148,22 +148,22 @@ export class RoleSessionControlAdapter implements RoleSessionControl {
     return result;
   }
 
-  async channelContacts():Promise<unknown> {
-    const { features } = await this.describe();
+  async channelContacts(signal?:AbortSignal):Promise<unknown> {
+    const { features } = await this.describe(undefined,signal);
     if (!features.includes('agent_correspondence') || !features.includes('channel_contacts'))
       throw new FleetError('prerequisite_unavailable', 'Channel directory requires a current supervisor.');
-    return this.call('channel_contacts');
+    return this.call('channel_contacts',{},signal);
   }
   async agentContacts():Promise<unknown> {await this.requireCorrespondence();return this.call('agent_contacts');}
-  async agentHistory(request:AgentHistoryQuery):Promise<unknown> {await this.requireCorrespondence();return this.call('agent_history',{agentHistory:request});}
-  private async requireCorrespondence(){if(!(await this.describe()).features.includes('agent_correspondence'))throw new FleetError('capability_unavailable','This session needs an updated supervisor to show contacts and history.');}
+  async agentHistory(request:AgentHistoryQuery,signal?:AbortSignal):Promise<unknown> {await this.requireCorrespondence(signal);return this.call('agent_history',{agentHistory:request},signal);}
+  private async requireCorrespondence(signal?:AbortSignal){if(!(await this.describe(undefined,signal)).features.includes('agent_correspondence'))throw new FleetError('capability_unavailable','This session needs an updated supervisor to show contacts and history.');}
 
-  async describe(roleObservation?: ConversationRoleObservation): Promise<SessionDescriptor> {
+  async describe(roleObservation?: ConversationRoleObservation, signal?:AbortSignal): Promise<SessionDescriptor> {
     // A describe probe owns and always disposes its temporary watcher. Follow uses
     // a separate connection-owned observer and publishes updates via onRole.
     const role = roleObservation ?? this.observeRole?.(() => {});
     try {
-      const response = await this.call('snapshot');
+      const response = await this.call('snapshot',{},signal);
       const result = response as SessionSnapshot & { protocolVersion?: number; features?: string[] };
       const features = (result.features ?? []).filter(feature => feature !== 'conversation_live_complete');
       if (this.controlHealthy && role?.snapshot().health === 'healthy' && role.snapshot().availability === 'available'
@@ -483,10 +483,11 @@ export class RoleSessionControlAdapter implements RoleSessionControl {
   private async call(
     command: Parameters<typeof controlRequest>[1]['command'],
     fields: Record<string, unknown> = {},
+    signal?: AbortSignal,
   ): Promise<unknown> {
     try {
       const response = await this.request(
-        this.stateDir, { command, ...fields } as Parameters<typeof controlRequest>[1], 5_000);
+        this.stateDir, { command, ...fields } as Parameters<typeof controlRequest>[1], 5_000,...(signal?[signal]:[]));
       if (!response.ok)
         throw new FleetError(
           response.kind === 'offline' ? 'offline'
