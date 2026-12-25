@@ -16,6 +16,8 @@ import type { FleetResourceScope } from '../application/resource-observer.js';
 import { conversationActivity, conversationPreview } from '../application/conversation-history.js';
 import { chatConfig, chatEnabled, privateTranscriptBlocked } from '../assistant-chat/binding.js';
 import { chatSummary, chatPreview, registerChatRoutes } from './assistant-chat-routes.js';
+import { TeamConsent, teamInputs } from '../application/team-consent.js';
+import { registerTeamConsentRoutes } from './team-consent-routes.js';
 import { registerConversationStream } from './conversation-stream.js';
 import type { ConversationRoleObservation, ConversationRoleState } from '../application/conversation-role-observer.js';
 import { conversationHasAttachment } from '../application/conversation-history.js';
@@ -230,6 +232,11 @@ export async function buildWebServer(
     throw new FleetError('forbidden','Use the personal Assistant conversation');
   });
   registerChatRoutes(app,services,auth);
+  const configurationForTeams = services.configuration;
+  if (configurationForTeams) {
+    const consent = new TeamConsent(() => teamInputs(auth.workspaceIdentity().workspaceId, configurationForTeams));
+    registerTeamConsentRoutes(app, consent, (request, mutation) => auth.authenticate(request, mutation));
+  }
   registerConversationStream(app, services, auth);
   if (services.nativeClaude) registerNativeClaudeRoutes(app, auth, services.nativeClaude);
   if (services.nativeCodex) registerNativeCodexRoutes(app, auth, services.nativeCodex);
