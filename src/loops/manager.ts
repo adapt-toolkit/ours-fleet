@@ -9,6 +9,7 @@ import { RoleTurnArbiter } from '../session/arbiter.js';
 import type { TurnResult } from '../session/types.js';
 
 export interface LoopManagerDeps {
+  ownerKey?:string;
   now(): number;
   setTimer(callback: () => void, ms: number): unknown;
   clearTimer(timer: unknown): void;
@@ -70,7 +71,7 @@ export class ScheduledLoopManager implements ScheduledLoopManagerHandle {
   ) {
     for (const definition of definitions) this.definitions.set(definition.name, definition);
     this.store = new ScheduledLoopStateStore(
-      stateDir, role, definitions, deps.now(), deps.log, deps.writeState);
+      stateDir, role, definitions, deps.now(), deps.log, deps.writeState,deps.ownerKey);
   }
 
   start(): void {

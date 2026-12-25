@@ -160,7 +160,18 @@ function evidence({ member, role }: ReturnType<typeof permanent>) {
       return deny();
     credential = digest(d.capability);
   }
-  return { instance: journal.instance, cid, generation, credential };
+  return { instance: journal.instance, cid, generation, credential, action:journal.action };
+}
+
+export function profileContext(roleId:string){
+  const current=permanent(roleId);
+  const proof=evidence(current);
+  if(!proof.action || typeof proof.action!=='string') return deny();
+  const {member,role}=current;
+  const owner={role:roleId,lifetime:'permanent' as const,instance:proof.instance,action:proof.action,cid:proof.cid};
+  return {member,role,owner,online:!!proof.credential&&member.desired==='running',
+    generation:proof.generation, revision:digest(JSON.stringify([member.incarnation,proof.instance,proof.action,proof.cid,proof.generation,member.generation,member.desired]))};
+
 }
 
 // A sender's display name is not proof of membership. Match the complete

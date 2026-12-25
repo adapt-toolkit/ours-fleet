@@ -273,7 +273,7 @@ export class ReminderStore {
       try {
         if (!privateFile(this.path)) throw new Error('insecure');
         const parsed = JSON.parse(readFileSync(this.path, 'utf8')) as StoreFile;
-        if (!validFile(parsed)) reason = 'corrupt';
+        if (!validReminderSnapshot(parsed)) reason = 'corrupt';
         else if (!sameOwner(parsed.owner, owner)) reason = 'foreign-owner';
         else {
           // A permanent agent's runtime is re-provisioned on every orderly
@@ -842,7 +842,7 @@ function privateFile(path: string): boolean {
     && (uid === undefined || stat.uid === uid);
 }
 
-function validFile(value: unknown): value is StoreFile {
+export function validReminderSnapshot(value: unknown): value is StoreFile {
   if (!value || typeof value !== 'object') return false;
   const file = value as StoreFile;
   const owner = file.owner;

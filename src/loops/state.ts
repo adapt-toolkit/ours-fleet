@@ -47,7 +47,13 @@ export interface LoopRuntimeState {
   lastError: { kind: string; at: string } | null;
 }
 
+export function loopOwnerKey(owner?:{cid?:string;action?:string;instance?:string;generation?:number}) {
+  if(!owner?.cid||!owner.instance||!owner.action||!owner.generation)return;
+  return createHash('sha256').update(JSON.stringify([owner.cid,owner.instance,owner.action,owner.generation])).digest('hex');
+}
+
 export interface ScheduledLoopsFile {
+  ownerKey?:string;
   version: 1;
   role: string;
   generation: string;
@@ -134,6 +140,7 @@ export class ScheduledLoopStateStore {
     stateDir: string, role: string, definitions: ResolvedRoleLoop[], now: number,
     private readonly log: (line: string) => void,
     private readonly write: StateWriter = replaceFileAtomically,
+    ownerKey?:string,
   ) {
     this.path = scheduledLoopsPath(stateDir);
     let restored: ScheduledLoopsFile | undefined;
@@ -155,6 +162,7 @@ export class ScheduledLoopStateStore {
       health: corrupt ? 'degraded' : 'healthy', anomaly: corrupt ? 'corrupt_state_recovered' : null,
       loops: {},
     };
+    this.state.ownerKey=ownerKey;
     this.reconcile(definitions, now, Boolean(restored));
     if (corrupt) this.log(`[${role}] scheduled loops recovered corrupt state; delayed cadence reinitialized`);
   }

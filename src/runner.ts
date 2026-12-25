@@ -47,6 +47,7 @@ import {
   classifyShellStatus,
 } from './session/types.js';
 import { sessionBackendCapabilities, type AgentSession, type ExitRecord, type TurnResult } from './session/types.js';
+import { loopOwnerKey } from './loops/state.js';
 import { bindRoleReminders } from './reminders/runtime.js';
 import type { ReminderManager } from './reminders/manager.js';
 import type {
@@ -1178,6 +1179,7 @@ export async function runOnce(
         return { changed: false, loops: definitions.length };
       if (!loopManager && definitions.length) {
         loopManager = deps.createLoopManager(name, definitions, dir, arbiter!, {
+          ownerKey:loopOwnerKey(managedService.runtime?.snapshot),
           now: deps.now,
           setTimer: (callback, ms) => setTimeout(callback, ms),
           clearTimer: timer => clearTimeout(timer as ReturnType<typeof setTimeout>),
@@ -1197,6 +1199,7 @@ export async function runOnce(
     if (role.loops?.length) {
       try {
         loopManager = deps.createLoopManager(name, role.loops, dir, arbiter, {
+          ownerKey:loopOwnerKey(managedService.runtime?.snapshot),
           now: deps.now,
           setTimer: (callback, ms) => setTimeout(callback, ms),
           clearTimer: timer => clearTimeout(timer as ReturnType<typeof setTimeout>),
