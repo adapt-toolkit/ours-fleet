@@ -9,7 +9,7 @@ import { buildWebServer } from '../../src/web/server.js';
 import { FleetConfigService } from '../../src/web/fleet-config-service.js';
 import { ensureMinimalSetup } from '../../src/minimal-setup.js';
 import { createCodexModelDiscovery } from '../../src/application/codex-models.js';
-import { codexOfferedModels, type OfferedModels } from '../../src/subscriptions/cli.js';
+import { codexOfferedModels, codexTeamModels, type OfferedModels } from '../../src/subscriptions/cli.js';
 import '../../src/harness/claude-code.js';
 import '../../src/harness/codex.js';
 
@@ -170,6 +170,12 @@ require('node:readline').createInterface({ input: process.stdin }).on('line', li
   it('reads every page of the runtime model list, leaving hidden models out', async () => {
     const bin = appServer({ '': { data: [{ id: 'gpt-6-sol' }, { id: 'gpt-reserve', hidden: true }], nextCursor: 'next' }, next: { data: [{ id: 'gpt-5.5', hidden: false }, { id: 7 }], nextCursor: null } });
     expect(await codexOfferedModels(bin, process.env)).toEqual({ state: 'known', models: ['gpt-6-sol', 'gpt-5.5'] });
+  });
+  it('keeps exact per-model effort evidence on each page for team checks only', async () => {
+    const row = { id: 'm1', supportedReasoningEfforts: [{reasoningEffort:'high'}, {reasoningEffort:null}] };
+    const bin = appServer({ '': {data:[row, {...row, id:'hidden',hidden:true}],nextCursor:'two'}, two:{data:[{id:'m2'}]} });
+    expect(await codexTeamModels(bin,process.env)).toEqual([{id:'m1',efforts:['high']},{id:'m2',efforts:[]}]);
+    expect(await codexOfferedModels(bin,process.env)).toEqual({state:'known',models:['m1','m2']});
   });
   it('keeps an empty list as an answer and a missing or broken answer as unknown', async () => {
     expect(await codexOfferedModels(appServer({ '': { data: [], nextCursor: null } }), process.env)).toEqual({ state: 'known', models: [] });

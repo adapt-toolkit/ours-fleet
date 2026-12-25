@@ -151,6 +151,7 @@ export async function prepareManagedAgent(
   role: ResolvedRole,
   stateDir: string,
   temporary: boolean,
+  configPath?: string,
 ): Promise<ManagedAgentService> {
   if (role.owner_channel?.identity === role.identity) throw Error('OWNER_AGENT_IDENTITY_COLLISION');
   const profile = readClientProfile({ ...process.env, ...role.env });
@@ -346,6 +347,7 @@ export async function prepareManagedAgent(
     const personal = () => verifiedChatBinding(personalRuntime());
     const ordinary = currentChatFileHandler({ role, cwd, store: new ArtifactStore(stateDir), sender: () => fileSender, privateState });
     const endpoint = await startMcpEndpoint({
+      teamReadiness: async () => (await import('../application/team-probes.js')).readTeamReadiness(configPath),
       socket,
       capability,
       generation,

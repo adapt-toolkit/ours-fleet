@@ -1,3 +1,4 @@
+import { registerTeamTools } from '../src/assistant-chat/team-tools.js';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -67,4 +68,23 @@ it('blocks missing file permission, bridge failure and a real private path behin
  }
  const source={path:join(stateRoot(),'assistant-chat','chat.db'),size:3,body:new ReadableStream(),close:async()=>{}};
  await expect(stageFromBridge(b,input,async()=>source,[join(stateRoot(),'assistant-chat')])).rejects.toThrow(/PRIVATE/);
+});
+
+it('checks the Assistant generation before and after an asynchronous readiness read', async()=>{
+ const binding=enable(),release=vi.fn();
+ const tools:Record<string,()=>Promise<{isError?:boolean;content:Array<{text:string}>}>>={};
+ let retire=false;
+ const read=vi.fn(async()=>{
+   if(retire)writeFileSync(join(runtime.dir,'.ours-bridge','descriptor.json'),'{}');
+   return [{purpose:'critic',reason:'missing'}];
+ });
+ registerTeamTools({registerTool:(n:string,_d:unknown,f:()=>Promise<any>)=>{tools[n]=f}} as any,
+   ()=>binding,async()=>release,read);
+ const call=tools.fleet_assistant_team_readiness;
+ expect(JSON.parse((await call()).content[0].text)).toEqual([{purpose:'critic',reason:'missing'}]);
+ retire=true;
+ expect((await call()).isError).toBe(true);
+ expect((await call()).isError).toBe(true);
+ expect(read).toHaveBeenCalledTimes(2);
+ expect(release).toHaveBeenCalledTimes(3);
 });

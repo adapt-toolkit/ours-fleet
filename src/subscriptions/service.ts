@@ -61,6 +61,8 @@ export interface AgentRef { roleId: string; stateDir?: string; running: boolean 
 export interface SubscriptionServiceOptions {
   agents(): Promise<AgentRef[]>;
   binaries?: SubscriptionBinaries;
+  /** Optional end-to-end budget for a single launch-readiness probe. */
+  checkBudgetMs?: number;
   now?: () => number;
   onChange?: () => void;
 }
@@ -134,7 +136,7 @@ export class SubscriptionService {
 
   private async checkClaude(profileId: string): Promise<CheckResult> {
     const home = profileHome('claude', profileId);
-    const status = await claudeAuthStatus(this.bins.claude, profileEnv(HOME_ENV.claude, profileId, home));
+    const status = await claudeAuthStatus(this.bins.claude, profileEnv(HOME_ENV.claude, profileId, home), this.options.checkBudgetMs);
     const checkedAt = new Date(this.now()).toISOString();
     const { refreshExpiresAt } = claudeLoginExpiry(home);
     const loginExpiresAt = refreshExpiresAt ? new Date(refreshExpiresAt).toISOString() : undefined;
@@ -158,11 +160,13 @@ export class SubscriptionService {
 
   private async checkCodex(profileId: string): Promise<CheckResult> {
     const home = profileHome('codex', profileId);
+    const deadline = this.options.checkBudgetMs === undefined ? undefined : Date.now() + this.options.checkBudgetMs;
+    const left = () => deadline === undefined ? undefined : Math.max(1, deadline - Date.now());
     return withCodex(this.bins.codex, profileEnv(HOME_ENV.codex, profileId, home), async server => {
       const checkedAt = new Date(this.now()).toISOString();
       // refreshToken:false — a health check must not rotate a token agents use.
       const read = await server.call<{ account: null | { type: string; email?: string | null; planType?: string } }>(
-        'account/read', { refreshToken: false });
+        'account/read', { refreshToken: false }, left());
       if (!read.account) return { health: { state: 'signed_out', checkedAt } };
       if (read.account.type !== 'chatgpt') {
         return {
@@ -172,7 +176,7 @@ export class SubscriptionService {
       }
       const account = { email: read.account.email ?? undefined, plan: read.account.planType ?? 'chatgpt' };
       try {
-        const limits = await server.call<Parameters<typeof codexUsageWindows>[0]>('account/rateLimits/read', {});
+        const limits = await server.call<Parameters<typeof codexUsageWindows>[0]>('account/rateLimits/read', {}, left());
         return {
           health: { state: 'ok', checkedAt }, account,
           usage: { windows: codexUsageWindows(limits), observedAt: checkedAt, source: 'pull' },
@@ -181,7 +185,7 @@ export class SubscriptionService {
         const expired = /401|unauthori[sz]ed|expired|sign in again|log in again/i.test(String((error as Error).message));
         return { health: { state: expired ? 'expired' : 'error', checkedAt, detail: expired ? 'login expired: sign in again' : 'usage limits unavailable' }, account };
       }
-    });
+    }, left());
   }
 
   async startLogin(provider: SubscriptionProvider, owner: string): Promise<LoginView> {

@@ -767,7 +767,7 @@ export async function runOnce(
   }
 
   startupTelemetry.mark('identity_prepare_started');
-  const managedService = await deps.prepareAgentOurs(role, dir, opts.identityLifetime ? opts.identityLifetime === 'temporary' : temp);
+  const managedService = await deps.prepareAgentOurs(role, dir, opts.identityLifetime ? opts.identityLifetime === 'temporary' : temp, configPath);
   startupTelemetry.mark('identity_ready');
   let layoutRetiring = false;
   // Self-reminders live and die with this attempt's runtime binding: every exit

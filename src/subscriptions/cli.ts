@@ -168,25 +168,41 @@ interface ModelPage { data?: unknown; nextCursor?: unknown }
  * the call the ACP adapter itself uses). Nothing is inferred when it does not answer.
  */
 export async function codexOfferedModels(bin: string, env: NodeJS.ProcessEnv, budgetMs = 30_000): Promise<OfferedModels> {
+  const result = await discoverCodexModels(bin, env, budgetMs);
+  return result.state === 'known' ? { state: 'known', models: result.models.map(row => row.id) } : result;
+}
+
+export async function codexTeamModels(bin: string, env: NodeJS.ProcessEnv, budgetMs = 5_000) {
+  const result = await discoverCodexModels(bin, env, budgetMs);
+  if (result.state !== 'known') throw Error('Model list unavailable');
+  return result.models;
+}
+
+async function discoverCodexModels(bin: string, env: NodeJS.ProcessEnv, budgetMs: number) {
   // One budget for the whole question: onboarding waits for this answer.
   const deadline = Date.now() + budgetMs;
   const left = () => Math.max(1, deadline - Date.now());
   try {
     return await withCodex(bin, env, async server => {
-      const models: string[] = [];
+      const models = new Map<string, string[]>();
       let cursor: string | null = null;
       while (Date.now() < deadline) {
         const answer: ModelPage | undefined = await server.call<ModelPage | undefined>('model/list', { cursor, limit: null }, left());
         if (!Array.isArray(answer?.data)) return { state: 'unknown', reason: 'Codex did not return a model list' } as const;
-        for (const model of answer.data as Array<{ id?: unknown; hidden?: unknown }>)
-          if (model && typeof model.id === 'string' && model.id && model.hidden !== true) models.push(model.id);
+        for (const model of answer.data as Array<{ id?: unknown; hidden?: unknown; supportedReasoningEfforts?: unknown }>) {
+          if (!model || typeof model.id !== 'string' || !model.id || model.hidden === true) continue;
+          const efforts = Array.isArray(model.supportedReasoningEfforts)
+            ? model.supportedReasoningEfforts.flatMap(e => typeof e?.reasoningEffort === 'string' ? [e.reasoningEffort] : []) : [];
+          const previous = models.get(model.id);
+          models.set(model.id, previous ? previous.filter(effort => efforts.includes(effort)) : efforts);
+        }
         cursor = typeof answer.nextCursor === 'string' && answer.nextCursor ? answer.nextCursor : null;
-        if (!cursor) return { state: 'known', models: [...new Set(models)] } as const;
+        if (!cursor) return { state: 'known', models: [...models].map(([id, efforts]) => ({ id, efforts })) } as const;
       }
       return { state: 'unknown', reason: 'Codex did not finish listing its models in time' } as const;
     }, left());
   } catch (error) {
-    return { state: 'unknown', reason: error instanceof Error ? error.message : String(error) };
+    return { state: 'unknown', reason: error instanceof Error ? error.message : String(error) } as const;
   }
 }
 
