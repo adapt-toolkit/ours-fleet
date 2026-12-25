@@ -15,7 +15,11 @@ export function channelReads() {
       waiting.splice(n, 1)[0].start();
     }
   }
-  return function run<T>(id: string, read: (signal: AbortSignal) => Promise<T>): Promise<T> {
+  return function run<T>(
+    id: string,
+    read: (signal: AbortSignal) => Promise<T>,
+    foreground = false,
+  ): Promise<T> {
     if (waiting.length >= 48) return Promise.reject(busy());
     return new Promise<T>((resolve, reject) => {
       const deadline = Date.now() + 2850;
@@ -52,7 +56,8 @@ export function channelReads() {
         if (index !== -1) waiting.splice(index, 1);
         reject(busy());
       }, 2850);
-      waiting.push(waiter);
+      if (foreground) waiting.unshift(waiter);
+      else waiting.push(waiter);
       drain();
     });
   };

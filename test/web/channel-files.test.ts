@@ -181,3 +181,79 @@ it('never exposes file paths, file ids or content through an unproven attachment
     await server.close();
   }
 });
+
+it('keeps older messages reachable after an oversize or unsupported row', async () => {
+  const { a, read, server } = await fixture();
+  try {
+    const big = '🙂'.repeat(65000);
+    a.agentHistory.mockResolvedValueOnce({
+      identity: a.identity,
+      items: [row(4), { ...row(3), text: big }, { ...row(2), message_kind: 'future' }, row(1)],
+      next_cursor: null,
+    });
+    const page = await read();
+    expect(page.statusCode).toBe(200);
+    expect(Buffer.byteLength(page.body)).toBeLessThan(128 * 1024);
+    const items = page.json().items;
+    expect(items.map((r: any) => r.seq)).toEqual([4, 3, 2, 1]);
+    expect(items[1].truncated).toBe(true);
+    expect(items[1].text.length).toBeGreaterThan(0);
+    expect(items[1].text.endsWith('🙂')).toBe(true);
+    expect(items[2].unsupported).toBe(true);
+    expect(items[2].text).toBeUndefined();
+    expect(page.json().filesIncluded).toBe(false);
+  } finally {
+    await server.close();
+  }
+});
+it('batches twenty latest previews between two directory proofs, prioritizing an open history', async () => {
+  const { a, read, s, server } = await fixture();
+  try {
+    const peers = Array.from({ length: 20 }, (_, i) => 'p' + i);
+    const records = peers.map((name) => ({
+      name,
+      remote: name,
+      address: name + '@' + cid,
+      principalCid: cid,
+      type: 'human',
+    }));
+    const calls: string[] = [];
+    a.channelContacts.mockImplementation(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 140));
+      return { identity: a.identity, contacts: [...contacts, ...records] };
+    });
+    a.agentHistory.mockImplementation(async (q) => {
+      calls.push(q.peer_identity);
+      return { identity: a.identity, items: [row(1, q.peer_identity)], next_cursor: null };
+    });
+    const batch = (subset: typeof records) =>
+      read(
+        s,
+        subset[0].address,
+        '&preview=batch' +
+          subset
+            .slice(1)
+            .map((r) => '&peer=' + encodeURIComponent(r.address))
+            .join(''),
+      );
+    const start = Date.now();
+    const list = await batch(records);
+    expect(list.statusCode).toBe(200);
+    expect(list.json().previews.map((p: any) => p.peer)).toEqual(records.map((r) => r.address));
+    expect(a.channelContacts).toHaveBeenCalledTimes(2);
+    expect(a.agentHistory).toHaveBeenCalledTimes(20);
+    expect(a.agentHistory.mock.calls.every(([q]) => q.limit === 1)).toBe(true);
+    console.log('20 previews, 140ms contact read, elapsed ms', Date.now() - start);
+    calls.length = 0;
+    const results = await Promise.all([
+      batch(records.slice(0, 2)),
+      batch(records.slice(2, 4)),
+      read(),
+    ]);
+    expect(results.every((r) => r.statusCode === 200)).toBe(true);
+    expect(calls.indexOf(remote)).toBeLessThan(calls.indexOf('p2'));
+    expect((await read(s, peer, '&preview=batch&peer=bad%40' + cid)).statusCode).toBe(409);
+  } finally {
+    await server.close();
+  }
+});

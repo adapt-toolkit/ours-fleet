@@ -198,17 +198,19 @@ function projectHistory(raw: unknown, c: Context, selection: ReturnType<typeof t
     // listHistory cannot attest a local file or grant access to its bytes.
     if (row.message_kind === 'file' || row.message_kind === 'voice_message')
       return { seq, date, direction, attachment: 'unavailable' };
-    if (
-      !['text', 'command', 'command_result'].includes(String(row.message_kind)) ||
-      typeof row.text !== 'string'
-    )
-      throw changed();
-    return {
-      seq,
-      date,
-      direction,
-      text: preview ? Array.from(row.text.slice(0, 360)).slice(0, 180).join('') : row.text,
-    };
+    if (!['text', 'command', 'command_result'].includes(String(row.message_kind)))
+      return { seq, date, direction, unsupported: true };
+    if (typeof row.text !== 'string') throw changed();
+    const text = row.text;
+    if (preview)
+      return { seq, date, direction, text: Array.from(text.slice(0, 360)).slice(0, 180).join('') };
+    if (text.length > 110 * 1024 || Buffer.byteLength(JSON.stringify(text)) > 110 * 1024) {
+      // Worst case for JSON is six bytes per UTF-16 code unit. Do not cut
+      // between the halves of an emoji or let one row block pagination.
+      const prefix = text.slice(0, 16000).replace(/[\uD800-\uDBFF]$/, '');
+      return { seq, date, direction, text: prefix, truncated: true };
+    }
+    return { seq, date, direction, text };
   });
   if (next_cursor !== null && (items.length !== request.limit || next_cursor !== previous))
     throw changed();
@@ -226,6 +228,7 @@ function projectHistory(raw: unknown, c: Context, selection: ReturnType<typeof t
   return {
     source: source(c),
     peer,
+    filesIncluded: false,
     items: visible,
     nextCursor: more ? token(visible.at(-1)!.seq) : null,
   };
@@ -320,28 +323,48 @@ export function registerChannels(app: FastifyInstance, auth: WebAuth, services: 
       const { id } = request.params;
       const { revision } = request.query;
       const c = requireSource(id, revision);
-      const selection = thread(request.query);
-      return bounded(id, async (signal) => {
-        const control = await services.session(id);
-        if (!control.channelContacts || !control.agentHistory || !control.agentContacts)
-          throw unavailable();
-        const allow = async () => {
-          signal.throwIfAborted();
-          const snapshot = await control.channelContacts!(signal);
-          signal.throwIfAborted();
-          auth.authenticate(request);
-          requireSource(id, revision);
-          if (!validated(snapshot, c).items.some((row) => row.peer === selection.peer))
-            throw changed();
-        };
-        await allow();
-        const raw = await control.agentHistory(selection.request, signal);
-        await allow();
-        proofs.set(request, () => {
-          requireSource(id, revision);
-        });
-        return projectHistory(raw, c, selection);
-      });
+      const batch = request.query.preview === 'batch';
+      const peers = [request.query.peer].flat();
+      if (!peers.length || peers.length > (batch ? 20 : 1)) throw changed();
+      const selections = peers.map((peer) =>
+        thread({ ...request.query, peer, preview: batch ? 'true' : request.query.preview }),
+      );
+      const targets = new Set(selections.map((r) => r.peer));
+      if (targets.size !== selections.length) throw changed();
+      return bounded(
+        id,
+        async (signal) => {
+          const control = await services.session(id);
+          if (!control.channelContacts || !control.agentHistory || !control.agentContacts)
+            throw unavailable();
+          const allow = async () => {
+            signal.throwIfAborted();
+            const snapshot = await control.channelContacts!(signal);
+            signal.throwIfAborted();
+            auth.authenticate(request);
+            requireSource(id, revision);
+            const permitted = new Set(validated(snapshot, c).items.map((row) => row.peer));
+            for (const peer of targets) if (!permitted.has(peer)) throw changed();
+          };
+          await allow();
+          const pages = [];
+          for (const selection of selections) {
+            signal.throwIfAborted();
+            const raw = await control.agentHistory(selection.request, signal);
+            pages.push(projectHistory(raw, c, selection));
+          }
+          await allow();
+          proofs.set(request, () => {
+            requireSource(id, revision);
+          });
+          if (!batch) return pages[0];
+          return {
+            source: source(c),
+            previews: pages.map(({ peer, items }) => ({ peer, item: items[0] ?? null })),
+          };
+        },
+        !request.query.preview,
+      );
     },
   );
 }
