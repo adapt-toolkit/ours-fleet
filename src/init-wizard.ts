@@ -603,12 +603,13 @@ export async function publishSetup(
       hooks.beforePublish?.('manifest');
       if (existsSync(configPath)) throw new Error(`refusing to overwrite unproven path during publication: ${configPath}`);
       if (inode(stageManifest) !== manifestProof) throw new Error(`staged manifest changed before publication: ${stageManifest}`);
+      // A runner can observe the profile as soon as the manifest becomes visible.
+      if (firstProfile) hooks.onFirstProfile?.();
       renameSync(stageManifest, configPath); publishedManifest = manifestProof;
       fsyncPath(parent);
       validateStaged(configPath);
       rmSync(stagePath, { recursive: true });
       fsyncPath(parent);
-      if (firstProfile) hooks.onFirstProfile?.();
       return {
         configPath, splitRoot, recoveryPath,
         replacedExisting: manifestExisted || rootExisted,

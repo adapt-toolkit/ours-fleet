@@ -68,7 +68,7 @@ it.each(['paused', 'invalid', 'override', 'existing-state'])('does not replace %
 
 it('retries a failed first publication without selecting personal mode on a retained manifest', async()=>{
   const config=join(home,'fleet.yaml'), setup=generateSetup(readInitSettings(settingsPath()));
-  const options={onFirstProfile:initializePersonalChat};
+  const options={onFirstProfile(){expect(existsSync(config)).toBe(false); initializePersonalChat();}};
   await expect(publishSetup(config,setup,{...options,beforePublish:target=>{if(target==='manifest')throw Error('interrupted');}})).rejects.toThrow(/interrupted/);
   expect(existsSync(file())).toBe(false);
   await publishSetup(config,setup,options);
