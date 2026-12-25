@@ -35,7 +35,7 @@ export interface TelegramRoutes {
 }
 
 /** The Owner's primary channel: a private Telegram chat routed to the Assistant, chosen in the App. */
-export interface OwnerTelegramChannel { route: string; bot: string; chatId: string; title: string; address: string; setAt: string }
+export interface OwnerTelegramChannel { revision?:string; route: string; bot: string; chatId: string; title: string; address: string; setAt: string }
 export const ownerTelegramChannelPath = () => join(stateRoot(), 'telegram-owner-channel.json');
 export function ownerTelegramChannel(): OwnerTelegramChannel | undefined {
   try { return JSON.parse(readFileSync(ownerTelegramChannelPath(), 'utf8')) as OwnerTelegramChannel; } catch { return undefined; }
@@ -402,7 +402,10 @@ export function registerTelegramRoutes(app: FastifyInstance, auth: WebAuth, deps
     if (chat.target?.kind !== 'agent' || chat.target.id !== 'Assistant') throw new FleetError('invalid_request', 'Connect this chat to Assistant first.');
     if (!chat.connectedBy?.verified) throw new FleetError('invalid_request', 'Connect this chat with a pairing code from Telegram first.');
     if (!connection.cid) throw new FleetError('capability_unavailable', 'The chat\'s Ours identity is not available right now.');
-    const value: OwnerTelegramChannel = { route, bot: chat.bot, chatId: String(chat.chatId), title: String(chat.title ?? ''),
+    if (chat.revision && connection.revision && chat.revision!==connection.revision)
+      throw new FleetError('conflict','The Telegram route changed. Review it again.');
+    const revision = typeof chat.revision==='string' && chat.revision===connection.revision ? chat.revision : undefined;
+    const value: OwnerTelegramChannel = { ...(revision?{revision}:{}), route, bot: chat.bot, chatId: String(chat.chatId), title: String(chat.title ?? ''),
       address: `${route}@${connection.cid}`, setAt: new Date().toISOString() };
     mkdirSync(dirname(ownerTelegramChannelPath()), { recursive: true, mode: 0o700 });
     atomicPrivateWrite(ownerTelegramChannelPath(), value);
