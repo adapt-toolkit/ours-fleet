@@ -41,7 +41,7 @@ export function makeFleetBackend(exec: Exec = realExec, platform: NodeJS.Platfor
       try { configPath = readFileSync(join(agentDir(name), '.config-path'), 'utf8').trim() || undefined; }
       catch { /* a new state directory may not carry a config marker yet */ }
       await adoptConfiguredFleet(binPath, exec, platform, configPath, name);
-      const result = await registerMember({ name, kind: 'permanent', dir: agentDir(name) });
+      const result = await registerMember({ name, kind: 'permanent', dir: agentDir(name), configPath });
       try {
         await waitMember(result.member.key, 'running', { exec });
       } catch (error) {

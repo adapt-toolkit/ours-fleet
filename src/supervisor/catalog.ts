@@ -7,6 +7,7 @@ import { realExec, type Exec } from '../exec.js';
 import type { TaskSupervisorOwner } from '../temp-lifecycle.js';
 import { assertSafeAncestors } from '../rooms-tasks/workspace.js';
 import type { Liveness } from './types.js';
+import { newPersonalAgent, retireChatExemption } from '../assistant-chat/population.js';
 import { assertFleetAdmission } from '../external-worker-fence.js';
 
 export interface FleetMember {
@@ -18,6 +19,8 @@ export interface FleetMember {
   desired: 'running' | 'stopped';
   retiring?: boolean;
   incarnation: string;
+  /** A reservation published atomically with the member, never supplied by a caller. */
+  personalScope?: string;
   taskOwner?: TaskSupervisorOwner;
   launchId?: string;
   configPath?: string;
@@ -75,6 +78,7 @@ function validateMember(record: FleetMember, key: string): void {
       || memberKey(record.name, record.kind) !== key || record.key !== key
       || !['running', 'stopped'].includes(record.desired)
       || !/^[a-f0-9-]{36}$/.test(record.incarnation)
+      || (record.personalScope !== undefined && (record.kind !== 'permanent' || !/^ap_[a-f0-9-]{36}$/.test(record.personalScope)))
       || record.dir !== resolve(record.dir) || record.dir !== expectedDir
       || (record.environment !== undefined && (typeof record.environment !== 'object' || record.environment === null
           || Object.entries(record.environment).some(([key, value]) => !MEMBER_ENV_KEYS.includes(key) || typeof value !== 'string' || value.includes('\0'))))
@@ -121,6 +125,11 @@ export async function registerMember(input: MemberRegistration, options: { initi
       ? { ...previous, desired, configPath: input.configPath ?? previous.configPath,
           environment: previous.kind === 'task' ? previous.environment : input.environment ?? previous.environment, retryAt: 0 }
       : { ...input, version: 1, key, desired, incarnation: randomUUID() };
+    if (!previous) {
+      delete member.personalScope;
+      if (member.kind === 'permanent' && newPersonalAgent(member.name,member.configPath))
+        member.personalScope = 'ap_' + randomUUID();
+    }
     writeMember(member);
     return { created: !previous, member };
   });
@@ -204,6 +213,7 @@ export async function unregisterMember(key: string, deps: CatalogDeps = {}): Pro
     if (current.incarnation !== original.incarnation || current.desired !== 'stopped')
       throw Error('FLEET_MEMBER_RETIREMENT_CONFLICT');
     if ((await memberProcess(current, deps.exec)).state !== 'stopped') throw Error('FLEET_MEMBER_STOP_UNPROVEN');
+    if (current.kind === 'permanent') retireChatExemption(current.name,current.configPath);
     rmSync(memberPath(key));
     return true;
   });

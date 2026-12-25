@@ -273,6 +273,16 @@ roles:
       const stateDir = join(
         root, '.ours-fleet', flow.lifetime === 'permanent' ? 'agents' : 'tmp', request.name,
       );
+      const { registerMember } = await import('../../src/supervisor/catalog.js');
+      const { resolveAgentChat } = await import('../../src/assistant-chat/agent-scope.js');
+      const member = (await registerMember({ name:request.name, kind:flow.lifetime, dir:stateDir })).member;
+      if (flow.lifetime === 'permanent') {
+        expect(member.personalScope).toMatch(/^ap_/);
+        expect(resolveAgentChat(request.name).mode).toBe('pending');
+      } else {
+        expect(member.personalScope).toBeUndefined();
+        expect(resolveAgentChat(request.name).mode).toBe('unavailable');
+      }
       const briefing = readFileSync(join(stateDir, 'briefing.md'), 'utf8');
       expect(briefing).toContain('owned and verified by the Fleet supervisor');
       expect(briefing).not.toMatch(/choose_identity|create_temporary_identity|create_identity/);

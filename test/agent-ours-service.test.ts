@@ -147,6 +147,43 @@ afterEach(() => {
   delete process.env.OURS_FLEET_HOME;
   rmSync(root, { recursive: true, force: true });
 });
+it('binds a registered permanent member through the service and keeps its scope after a supervised restart', async () => {
+  await import('../src/harness/codex.js');
+  const { writeV2Fixture } = await import('./v2-fixture.js');
+  const { registerMember, writeMember } = await import('../src/supervisor/catalog.js');
+  const { defaultConfigPath,agentDir } = await import('../src/paths.js');
+  const { captureChatPopulation } = await import('../src/assistant-chat/population.js');
+  const { managedChatMember,resolveAgentChat } = await import('../src/assistant-chat/agent-scope.js');
+  const { findRole,loadConfig } = await import('../src/config.js');
+  const { randomUUID } = await import('node:crypto');
+  captureChatPopulation();
+  writeV2Fixture(defaultConfigPath(),{roles:{Agent:{harness:'codex',session:'acp'}}});
+  role=findRole(loadConfig(),'Agent');
+  stateDir=agentDir('Agent');
+  mkdirSync(stateDir,{recursive:true});
+  const registered=await registerMember({name:'Agent',kind:'permanent',dir:stateDir,
+    environment:{OURS_CONFIG:join(root,'profile.json')}});
+  const launch = async () => {
+    const member={...registered.member,generation:randomUUID()};
+    writeMember(member);
+    return managedChatMember.run(member,()=>prepareManagedAgent({...role,env:{...role.env,...member.environment}},stateDir,false));
+  };
+  expect(resolveAgentChat('Agent').mode).toBe('pending');
+  const first=await launch();
+  const original=resolveAgentChat('Agent').binding;
+  try {
+    expect(original).toMatchObject({instance:first.runtime.snapshot.instance, cid:first.runtime.snapshot.cid});
+    await first.runtime.startHarness(async()=>{});
+    expect(resolveAgentChat('Agent').binding).toEqual(original);
+  } finally { await first.close(false); }
+  expect(resolveAgentChat('Agent').binding).toEqual(original);
+  const resumed=await launch();
+  try {
+    expect(resolveAgentChat('Agent').binding).toEqual({...original,generation:resumed.runtime.snapshot.generation});
+  } finally { await resumed.close(true); }
+  expect(resolveAgentChat('Agent').binding).toBeUndefined();
+});
+
 it('temporary harness reconnect retains identity; logical termination releases it once', async () => {
   storeTemporaryLaunch(role, 'launch-1');
   const first = await prepareManagedAgent(role, stateDir, true);

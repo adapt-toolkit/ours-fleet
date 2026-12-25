@@ -44,16 +44,27 @@ function live(r:ManagedRuntime){
   return d.generation===r.generation && d.capability===r.capability && canonicalAddress(d.cid)===canonicalAddress(r.cid);
  }catch{return false}
 }
-export function activateChat(runtime:ManagedRuntime):ChatConfig{
+// A pre-upgrade file lacks an owner stamp. Adopt it once in place. Subsequent
+// incarnations, even with the same CID, start on a fresh opaque scope.
+const ownerFile = () => join(stateRoot(),'assistant-chat','assistant-owner.json');
+export function activateChat(runtime:ManagedRuntime, owner?:string):ChatConfig{
  return withSynchronousFileLock(configPath()+'.lock',()=>{
   if(!live(runtime))throw Error('forbidden');
   const current=storedConfig(),cid=canonicalAddress(runtime.cid);
-  if(current?.cid===cid)return current;
+  const previous = owner && existsSync(ownerFile()) ? JSON.parse(readFileSync(ownerFile(),'utf8')) : undefined;
+  const stamp = (config:ChatConfig) => {
+   if(owner) replaceFileAtomically(ownerFile(),JSON.stringify({owner,scope:config.scope}),0o600,{}, {durable:true});
+   return config;
+  };
+  if(current?.cid===cid && (!previous || (previous.owner===owner && previous.scope===current.scope))) {
+   if(owner && !previous) openChat(stateRoot()).close();
+   return stamp(current);
+  }
   openChat(stateRoot()).close();
   const archives=current?[...(current.archives??[]),{scope:current.scope,cid:current.cid,since:current.since}]:[];
   const config={scope:'ap_'+randomUUID(),cid,since:Date.now(),archives};
   replaceFileAtomically(configPath(),JSON.stringify(config),0o600,{}, {durable:true});
-  return config;
+  return stamp(config);
  });
 }
 export function verifiedChatBinding(runtime:ManagedRuntime):ChatBinding|undefined{

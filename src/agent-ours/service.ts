@@ -399,7 +399,11 @@ export async function prepareManagedAgent(
     const descriptor = join(bridgeDir, 'descriptor.json');
     atomicPrivateWrite(descriptor, { socket, capability, generation, role: role.name, identity: role.identity, cid: runtime.snapshot.cid,
       address: runtime.snapshot.cid, principalCid: principalCidOf(runtime.snapshot.cid!) });
-    if (chatEnabled() && role.name === 'Assistant' && stateDir === join(stateRoot(),'agents','Assistant')
+    const { managedChatMember, activateAgentChat } = await import('../assistant-chat/agent-scope.js');
+    const chatMember = managedChatMember.getStore();
+    if (chatMember && !temporary && !role.roomMemberStartup && ['acp','codex-app-server'].includes(role.session)) {
+      activateAgentChat(personalRuntime(), chatMember);
+    } else if (chatEnabled() && role.name === 'Assistant' && stateDir === join(stateRoot(),'agents','Assistant')
         && !personalRuntime().task && ['acp','codex-app-server'].includes(role.session)) activateChat(personalRuntime());
     return {
       runtime,

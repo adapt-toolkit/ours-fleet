@@ -1,0 +1,251 @@
+import '../src/harness/codex.js';
+import { afterEach, beforeEach, expect, it, vi } from 'vitest';
+import { randomUUID } from 'node:crypto';
+import { join } from 'node:path';
+import { mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { writeV2Fixture } from './v2-fixture.js';
+import { agentDir, defaultConfigPath, stateRoot } from '../src/paths.js';
+import { binderKey } from '../src/agent-ours/state.js';
+import {
+  readMember,
+  registerMember,
+  unregisterMember,
+  writeMember,
+} from '../src/supervisor/catalog.js';
+import { captureChatPopulation } from '../src/assistant-chat/population.js';
+import {
+  activateAgentChat,
+  publicAgentChat,
+  resolveAgentChat,
+} from '../src/assistant-chat/agent-scope.js';
+import { verifiedChatBinding } from '../src/assistant-chat/binding.js';
+
+const daemon = '11111111-1111-1111-1111-111111111111';
+let home: string;
+const name = 'Analyst';
+const cid = name + '@' + 'a'.repeat(64);
+const record = (path: string, value: unknown) =>
+  writeFileSync(path, JSON.stringify(value), { mode: 0o600 });
+const configure = (...names: string[]) =>
+  writeV2Fixture(defaultConfigPath(), {
+    defaults: { harness: 'codex', session: 'acp' },
+    roles: Object.fromEntries(names.map((id) => [id, {}])),
+  });
+const register = async (id = name) =>
+  (await registerMember({ name: id, kind: 'permanent', dir: agentDir(id) })).member;
+beforeEach(() => {
+  home = mkdtempSync(join(tmpdir(), 'agent-chat-scope-'));
+  vi.stubEnv('OURS_FLEET_HOME', home);
+  vi.stubEnv('OURS_FLEET_ASSISTANT_CHAT', undefined);
+  vi.stubEnv('OURS_CONFIG', join(home, 'profile'));
+  record(join(home, 'profile'), {
+    serverUrl: 'http://127.0.0.1:1',
+    endpoint: 'http://127.0.0.1:1/daemon',
+    expectedInstanceId: daemon,
+    credentialPath: join(home, 'token'),
+  });
+  configure('Assistant', 'Existing');
+});
+afterEach(() => {
+  vi.unstubAllEnvs();
+  rmSync(home, { force: true, recursive: true });
+});
+
+async function ready(id = name, address = cid, generation = 1, instance: string = randomUUID()) {
+  const member = { ...(await register(id)), generation: randomUUID() };
+  writeMember(member);
+  const dir = member.dir,
+    bridge = join(dir, '.ours-bridge');
+  mkdirSync(bridge, { recursive: true });
+  const vault = join(stateRoot(), 'private-ours', binderKey(daemon, id));
+  mkdirSync(vault, { recursive: true });
+  record(join(vault, 'instance.json'), { instance, role: id, temporary: false });
+  const pin = { daemon, name: id, cid: address };
+  record(join(vault, 'identity-pin.json'), pin);
+  const state = {
+    ...pin,
+    version: 1,
+    instance,
+    generation,
+    revision: 1,
+    lifetime: 'permanent',
+    action: randomUUID(),
+    phase: 'READY',
+  };
+  record(join(vault, 'state.json'), state);
+  const runtime = {
+    role: id,
+    cid: address,
+    dir,
+    generation,
+    capability: 'f'.repeat(64),
+    task: false,
+  };
+  const descriptor = join(bridge, 'descriptor.json');
+  record(descriptor, { ...runtime, identity: id });
+  return { member, runtime, descriptor, vault, state };
+}
+const add = () => {
+  captureChatPopulation();
+  configure('Assistant', 'Existing', name);
+};
+const resolve = () => resolveAgentChat(name);
+
+it('preserves registered and configured agents during an interrupted upgrade and never reclassifies them', async () => {
+  await register('Existing');
+  captureChatPopulation();
+  add();
+  await register();
+  captureChatPopulation();
+  expect(resolveAgentChat('Existing').mode).toBe('legacy');
+  expect(resolve().mode).toBe('pending');
+  expect(await register()).toEqual(readMember('permanent-' + name));
+  const { member, runtime } = await ready();
+  activateAgentChat(runtime, member);
+  const first = resolve();
+  expect(first).toMatchObject({ mode: 'personal', binding: { roleId: name, cid, generation: 1 } });
+  expect(verifiedChatBinding(runtime)).toBeUndefined();
+  activateAgentChat(runtime, member);
+  expect(resolve()).toEqual(first);
+  const view = JSON.stringify(publicAgentChat(first));
+  expect(view).toContain('personal');
+  for (const secret of [home, cid, runtime.capability, daemon]) expect(view).not.toContain(secret);
+});
+
+it('keeps an ambiguous first registration in legacy and protects an unbound new agent', async () => {
+  await register('Existing');
+  expect(resolveAgentChat('Existing').mode).toBe('legacy');
+  add();
+  await register();
+  expect(resolve().mode).toBe('pending');
+  expect(await register()).toMatchObject({ kind: 'permanent' });
+  expect(resolve().mode).toBe('pending');
+});
+
+it('preserves the scope over a restart but fences stale runtimes, replaced identities and same-name successors', async () => {
+  add();
+  const first = await ready();
+  activateAgentChat(first.runtime, first.member);
+  const original = resolve().binding!;
+  const restart = await ready(name, cid, 2, first.state.instance);
+  activateAgentChat(restart.runtime, restart.member);
+  expect(resolve().binding).toEqual({ ...original, generation: 2 });
+  expect(() => activateAgentChat(first.runtime, first.member)).toThrow();
+  const replacement = await ready(name, name + '@' + 'b'.repeat(64), 3, first.state.instance);
+  expect(resolve().binding).toBeUndefined();
+  activateAgentChat(replacement.runtime, replacement.member);
+  const changed = resolve().binding!;
+  expect(changed.scope).not.toBe(original.scope);
+  writeMember({ ...replacement.member, generation: undefined });
+  await unregisterMember(replacement.member.key);
+  expect(resolve().binding).toBeUndefined();
+  const successor = await ready(name, replacement.runtime.cid);
+  expect(resolve().mode).toBe('pending');
+  activateAgentChat(successor.runtime, successor.member);
+  expect(resolve().binding!.scope).not.toBe(changed.scope);
+  expect(resolve().binding!.instance).not.toBe(changed.instance);
+});
+
+it.each([
+  'pin',
+  'journal',
+  'instance',
+  'capability',
+  'generation',
+  'room',
+  'retiring',
+  'temporary',
+  'task-owned',
+  'config',
+])('rejects stale %s evidence', async (issue) => {
+  add();
+  const { runtime, member, vault, descriptor, state } = await ready();
+  activateAgentChat(runtime, member);
+  expect(resolve().mode).toBe('personal');
+  if (issue === 'task-owned')
+    record(join(member.dir, '.temp-supervisor.json'), { taskOwner: { taskId: 'mission' } });
+  if (issue === 'pin') rmSync(join(vault, 'identity-pin.json'));
+  if (issue === 'journal') record(join(vault, 'state.json'), { ...state, phase: 'RELEASED' });
+  if (issue === 'instance')
+    record(join(vault, 'instance.json'), { instance: randomUUID(), role: name, temporary: false });
+  if (issue === 'capability')
+    record(descriptor, { ...runtime, identity: name, capability: 'e'.repeat(64) });
+  if (issue === 'generation') record(descriptor, { ...runtime, identity: name, generation: 99 });
+  if (issue === 'room') record(join(vault, 'state.json'), { ...state, room: { id: 'room' } });
+  if (issue === 'retiring') writeMember({ ...member, retiring: true });
+  if (issue === 'temporary') record(join(vault, 'state.json'), { ...state, lifetime: 'temporary' });
+  if (issue === 'config') rmSync(join(home, 'fleet', 'agents', name + '.yaml'));
+  expect(resolve().binding).toBeUndefined();
+  expect(resolve().mode).not.toBe('legacy');
+  expect(() => activateAgentChat(runtime, member)).toThrow();
+});
+
+it('does not enroll unmanaged names, tasks, templates or external runtimes', async () => {
+  add();
+  for (const role of ['Developer', '../Other', 'Native', name])
+    expect(resolveAgentChat(role).binding).toBeUndefined();
+  await registerMember({ name, kind: 'temporary', dir: agentDir(name, true) });
+  expect(resolve().mode).toBe('unavailable');
+  const { member, runtime } = await ready();
+  for (const delta of [
+    { task: true },
+    { role: 'Other' },
+    { dir: agentDir(name, true) },
+    { capability: 'wrong' },
+  ]) {
+    expect(() => activateAgentChat({ ...runtime, ...delta }, member)).toThrow();
+  }
+  expect(resolve().mode).toBe('pending');
+});
+
+it('retains the original Assistant scope and explicit preference without replacing the file', async () => {
+  vi.stubEnv('OURS_FLEET_ASSISTANT_CHAT', '1');
+  const assistant = 'Assistant',
+    address = assistant + '@' + 'c'.repeat(64);
+  const { runtime, member } = await ready(assistant, address);
+  const file = join(member.dir, '.personal-chat.json');
+  const scope = 'ap_' + randomUUID();
+  record(file, { scope, cid: address, since: 12 });
+  const bytes = readFileSync(file);
+  activateAgentChat(runtime, member);
+  expect(resolveAgentChat(assistant)).toMatchObject({ mode: 'personal', binding: { scope } });
+  vi.stubEnv('OURS_FLEET_ASSISTANT_CHAT', 'pause');
+  expect(resolveAgentChat(assistant).mode).toBe('paused');
+  vi.stubEnv('OURS_FLEET_ASSISTANT_CHAT', 'legacy');
+  expect(resolveAgentChat(assistant).mode).toBe('legacy');
+  expect(readFileSync(file)).toEqual(bytes);
+});
+
+it('keeps stopped history available from retained proof, with no live bridge or ability to publish', async () => {
+  add();
+  const { member, runtime, state, vault, descriptor } = await ready();
+  activateAgentChat(runtime, member);
+  const scope = resolve().binding;
+  writeMember({ ...member, desired: 'stopped', generation: undefined });
+  record(join(vault, 'state.json'), { ...state, phase: 'RECOVERING' });
+  rmSync(descriptor);
+  expect(resolve().binding).toEqual(scope);
+  expect(() => activateAgentChat(runtime, member)).toThrow();
+});
+
+it('preserves paused Assistant startup before the first activation', async () => {
+  vi.stubEnv('OURS_FLEET_ASSISTANT_CHAT', 'pause');
+  const { member, runtime } = await ready('Assistant', 'Assistant@' + 'a'.repeat(64));
+  activateAgentChat(runtime, member);
+  expect(resolveAgentChat('Assistant').binding).toBeUndefined();
+});
+
+it('never gives a same-CID replacement Assistant a retired personal scope', async () => {
+  vi.stubEnv('OURS_FLEET_ASSISTANT_CHAT', '1');
+  const address = 'Assistant@' + 'b'.repeat(64);
+  const first = await ready('Assistant', address);
+  activateAgentChat(first.runtime, first.member);
+  const initial = resolveAgentChat('Assistant').binding!;
+  writeMember({ ...first.member, generation: undefined });
+  await unregisterMember(first.member.key);
+  const next = await ready('Assistant', address);
+  activateAgentChat(next.runtime, next.member);
+  const replacement = resolveAgentChat('Assistant').binding!;
+  expect(replacement.scope).not.toBe(initial.scope);
+});

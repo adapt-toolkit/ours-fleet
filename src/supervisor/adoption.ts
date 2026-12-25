@@ -1,3 +1,4 @@
+import { captureChatPopulation } from '../assistant-chat/population.js';
 import { existsSync, lstatSync, readFileSync, readdirSync } from 'node:fs';
 import { join } from 'node:path';
 import { agentDir, defaultConfigPath, stateRoot } from '../paths.js';
@@ -12,6 +13,7 @@ export async function adoptConfiguredFleet(binPath: string, exec: Exec, platform
   const path = configPath || defaultConfigPath();
   if (existsSync(path)) {
     const config = loadConfig(path);
+    captureChatPopulation(path);
     await migrateLegacyPermanentMembers({
       roles: selectedRole ? [findRole(config, selectedRole)] : config.roles, binPath, configPath: path, exec, platform,
       prepareParent: () => ensureFleetParent(exec, platform),

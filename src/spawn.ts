@@ -2,6 +2,7 @@ import { requireManualLaunch } from './application/team-authority.js';
 import { taskSupervisorMayRun } from './task-supervision.js';
 import { currentAgentId } from './agent-renames.js';
 import { randomUUID } from 'node:crypto';
+import { captureChatPopulation } from './assistant-chat/population.js';
 import { storeRoomSecret, storeTemporaryLaunch, preparePermanentAssignment } from './agent-ours/service.js';
 import { ensureWorkspace } from './rooms-tasks/workspace.js';
 import { assertCwdNotInRemovedTaskFolder } from './rooms-tasks/workspace-removal.js';
@@ -326,6 +327,7 @@ export async function spawnPermanent(
       const assignment = await preparePermanentAssignment(prepared.role);
       const guarantee = { state: assignment, evidence: assignment === 'verified' ? 'verified' as const : 'missing' as const };
       creation.onStage?.('checking_identity', { result: guarantee.evidence, guarantee: guarantee.state });
+      captureChatPopulation(o.configPath);
       const agentRoot = join(splitRootFor(o.configPath ?? defaultConfigPath()), 'agents');
       mkdirSync(agentRoot, { recursive: true });
       creation.onStage?.('writing_role');

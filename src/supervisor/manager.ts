@@ -215,7 +215,11 @@ export async function runManagedMember(key: string, generation: string): Promise
         try { await waitForRoleDaemon(member.name, member.configPath); break; }
         catch { if (!stopping) await new Promise(resolve => setTimeout(resolve, 5000)); }
       }
-      if (!stopping) await runSupervised(member.name, { configPath: member.configPath }, { shouldStop: () => stopping });
+      if (!stopping) {
+        const { managedChatMember } = await import('../assistant-chat/agent-scope.js');
+        await managedChatMember.run(member, () =>
+          runSupervised(member.name, { configPath: member.configPath }, { shouldStop: () => stopping }));
+      }
     } else if (member.kind === 'watchdogs') {
       const { runScheduler } = await import('../watchdog/scheduler.js');
       await runScheduler(member.configPath, {

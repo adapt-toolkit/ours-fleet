@@ -1,3 +1,4 @@
+import { captureChatPopulation } from '../assistant-chat/population.js';
 import { initializePersonalChat } from '../assistant-chat/mode.js';
 import { telegramTargetResolver } from './telegram-target.js';
 import { NativeConversations } from '../application/native-conversations.js';
@@ -99,6 +100,7 @@ export interface RunningWebConsole extends WebServer {
 }
 
 export async function startWebConsole(options: StartWebOptions): Promise<RunningWebConsole> {
+  captureChatPopulation(options.configPath);
   const notificationConfig = producerConfig(process.env, undefined, options.log);
   let requestedPort = options.port ?? 49_271;
   if (!Number.isInteger(requestedPort) || requestedPort < 0 || requestedPort > 65_535)
