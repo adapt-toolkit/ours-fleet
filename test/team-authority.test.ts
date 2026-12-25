@@ -69,3 +69,30 @@ it('rejects a managed supervisor request independently of CLI context and declar
   ).rejects.toThrow('approved Assistant team');
   expect(launch).not.toHaveBeenCalled();
 });
+
+import { spawnSync } from 'node:child_process';
+it.each([
+  ['task', 'create', '--title', 'Draft', '--template', 'single'],
+  ['room', 'create', '--name', 'Draft', '--template', 'single'],
+])(
+  'reports the actual permission failure for %s create',
+  (...argv) => {
+    const code = `import {Command} from 'commander';
+ import {setVerifiedFleetCaller} from './dist/fleet-caller.js';
+ import {registerTaskCommands,registerRoomCommands} from './dist/rooms-tasks/cli.js';
+ setVerifiedFleetCaller('Assistant',process.env.OURS_FLEET_HOME);
+ const cli=new Command();
+ registerTaskCommands(cli,c=>c);registerRoomCommands(cli,c=>c);
+ await cli.parseAsync(${JSON.stringify(argv)},{from:'user'});`;
+    const r = spawnSync(process.execPath, ['--input-type=module', '-e', code], {
+      encoding: 'utf8',
+      timeout: 15000,
+    });
+    expect(r.status).toBe(1);
+    expect(r.stderr).toContain(
+      'Agent launches require an approved Assistant team. Use the Assistant task tools.',
+    );
+    expect(r.stderr).not.toContain('Retry once');
+  },
+  18000,
+);

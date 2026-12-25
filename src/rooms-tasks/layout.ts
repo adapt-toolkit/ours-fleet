@@ -1,3 +1,4 @@
+import {reconcileTeamStep, stableRoomName} from './layout-recovery.js';
 import { canonicalAddress, samePrincipal } from '../ours-address.js';
 import { publishFleetResourceCommit } from '../application/resource-observer.js';
 /** Durable local room-layout controller.
@@ -31,6 +32,8 @@ export interface LayoutAssignment {
 }
 export interface LayoutSupervisor {
   readonly taskSupervised?: boolean;
+  readonly durableAssignments?: boolean;
+  recoverSpawn?(key:string):Promise<LayoutInstance|undefined>;
   id: string;
   /** Must verify current launch, CID, live session and standalone ownership. */
   verify(instance: LayoutInstance): Promise<void>;
@@ -44,7 +47,7 @@ export interface LayoutSupervisor {
 type ParticipantState = { instance?: LayoutInstance; owned: boolean; retired?: boolean; participant?: string; room?: string; task_supervised?: boolean };
 type RoomState = {
   spec: LayoutRoom; native?: CoworkRoomCreateResult; ready: string[];
-  state: 'provisioning' | 'active' | 'closed'; owner_ready?: boolean;
+  state: 'provisioning' | 'active' | 'closed'; owner_ready?: boolean; owner_admitted?: boolean;
   deleted?: boolean;
 };
 export interface RoomLayoutState {
@@ -54,7 +57,7 @@ export interface RoomLayoutState {
   participants: Record<string, ParticipantState>; rooms: Record<string, RoomState>;
   /** Runtime additions leave the pinned source definition unchanged. */
   additional_members?: Record<string, { room: string; role: string; template: string; request_id: string; hash: string }>;
-  order: string[]; closed: boolean; closing?: boolean; uncertain?: string;
+  order: string[]; closed: boolean; closing?: boolean; uncertain?: string; durableAssignment?:string;
 }
 const own = (o: object, key: string) => Object.hasOwn(o, key);
 function need(ok: unknown, message: string): asserts ok { if (!ok) throw Error(message); }
@@ -151,11 +154,19 @@ export class RoomLayout {
     for (const room of Object.values(definition.rooms))
       need(room.members.every(member => (room.roles?.[member] ?? member) !== this.owner!.role), 'participant cannot use the owner role');
   }
-  private async operation<T>(actor: string, work: (s: RoomLayoutState) => Promise<T>, cleanup = false): Promise<T> {
+  private async operation<T>(actor: string, work: (s: RoomLayoutState) => Promise<T>, cleanup = false, recover?:string): Promise<T> {
     return withFileLock(this.file + '.lock', async () => {
       const s = this.snapshot(); need(actor === s.controller, 'controller authorization required');
       if (!cleanup) {
         need(!s.closed && !s.closing, 'layout instance closing or closed');
+        if (s.uncertain && recover && this.beforeEffect) {
+          await this.beforeEffect(s,'reconcile:'+s.uncertain);
+          await reconcileTeamStep(s,recover,this.file,this.supervisor,()=>this.cowork);
+          await this.beforeEffect(s,'reconciled:'+s.uncertain);
+          delete s.uncertain;
+          delete s.durableAssignment;
+          this.save(s);
+        }
         need(!s.uncertain, `reconciliation required: ${s.uncertain}`);
       }
       return work(s);
@@ -164,9 +175,10 @@ export class RoomLayout {
   private async mutation<T>(s: RoomLayoutState, id: string, work: () => Promise<T>, commit: (result: T) => void): Promise<void> {
     // A denied preflight has no external outcome to reconcile. Keep it retryable.
     await this.beforeEffect?.(s, id);
+    if(id.startsWith('assignment:') && this.supervisor.durableAssignments)s.durableAssignment=id;
     s.uncertain = id; this.save(s);
     // On any error keep the cursor, even if the operation may have succeeded.
-    const result = await work(); commit(result); delete s.uncertain; this.save(s);
+    const result = await work(); commit(result); delete s.uncertain; delete s.durableAssignment; this.save(s);
   }
   private async activateRoom(s: RoomLayoutState, key: string, spec: LayoutRoom): Promise<void> {
     const additions = Object.entries(s.additional_members ?? {}).filter(([, member]) => member.room === key);
@@ -199,7 +211,7 @@ export class RoomLayout {
     }
     const roleFor = (member: string) => spec.roles?.[member] ?? member;
     if (!room.native) await this.mutation(s, `create:${key}`, () => this.cowork.createRoom({
-      room_name: `${key.slice(0, 24)}-${createHash('sha256').update(this.file + '\0' + key).digest('hex').slice(0, 24)}`,
+      room_name: stableRoomName(this.file,key),
       goal: spec.goal, briefing: JSON.stringify({ goal: spec.goal, contract: spec.contract }),
       quiet_membership: spec.quiet_membership ?? true, anonymous: spec.anonymous ?? false,
       activation_requirements: !spec.members.length && s.owner ? [{ role: s.owner.role, count: 1 }]
@@ -210,9 +222,9 @@ export class RoomLayout {
       catch { console.warn('Mission room notification registration failed; continuing room admission with ordinary notifications'); }
     }
     if (s.owner && !room.owner_ready) await this.mutation(s, `owner:${key}`, async () => {
-      if (samePrincipal(room.native!.identity_cid, s.owner!.cid)) {
+      if (!room.owner_admitted && samePrincipal(room.native!.identity_cid, s.owner!.cid)) {
         await this.cowork.admitLocal(room.native!.room_id, { identity: s.owner!.cid, role: s.owner!.role });
-      } else {
+      } else if(!room.owner_admitted) {
         const invite = this.owner?.invite;
         need(invite, 'a cross-Principal Owner requires an invite');
         await this.cowork.acceptInvite(room.native!.room_id, invite, { role: s.owner!.role, expected_cid: s.owner!.cid });
@@ -248,11 +260,11 @@ export class RoomLayout {
     }
     room.state = 'active'; this.save(s);
   }
-  activate(actor: string, key: string): Promise<void> {
+  activate(actor: string, key: string, recoverTeam=false): Promise<void> {
     return this.operation(actor, async s => {
       need(own(s.definition.rooms, key), 'unknown room');
       await this.activateRoom(s, key, s.definition.rooms[key]);
-    });
+    },false,recoverTeam?key:undefined);
   }
   /** Append an explicitly requested agent to an active owner-only room, with durable retry identity. */
   addMember(actor: string, input: { key: string; room: string; role: string; requestId: string; hash: string;

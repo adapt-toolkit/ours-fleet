@@ -168,7 +168,7 @@ export class TaskLayouts {
       this.verifyProvenance(current);
       const engine = this.service().open(task.layout!.run_id);
       for (const key of Object.keys(engine.snapshot().definition.rooms))
-        await engine.activate(layoutSupervisorId(), key);
+        await engine.activate(layoutSupervisorId(), key, current.assistant_intent===true);
     });
   }
 

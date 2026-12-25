@@ -66,6 +66,7 @@ import {
   openTaskWorkspaceFile, publicProgressEntry, publicReview, setTaskReviewMarkdown, TaskReviewError,
 } from './task-review.js';
 import type { TaskContributionAuthor } from './types.js';
+import { AgentLaunchDenied } from '../application/team-authority.js';
 import { verifiedFleetCaller } from '../fleet-command-audit.js';
 import {
   beginFleetAuditCollection, consumeFleetAuditCollection, recordFleetAuditFailure,
@@ -210,7 +211,7 @@ function classifyTaskRoomFailure(e: unknown): {
 } {
   if (e instanceof TaskRoomApplicationError)
     e = taskRoomPublicError(e.code as TaskRoomPublicErrorCode, e.fields);
-  if (e instanceof TaskRoomPublicError || e instanceof TaskListError || e instanceof ConfigError)
+  if (e instanceof AgentLaunchDenied || e instanceof TaskRoomPublicError || e instanceof TaskListError || e instanceof ConfigError)
     return { class: 'validation', effect: 'not_started' };
   if (e instanceof TaskStateError) {
     const known = /^task not found: [A-Za-z0-9_-]{1,128}$/u.test(e.message)
@@ -264,6 +265,7 @@ function cliTaskRef(ref: string, json?: boolean): string {
 }
 
 function dieTaskRoom(e: unknown): never {
+  if (e instanceof AgentLaunchDenied) return die(e);
   if (e instanceof TaskRoomApplicationError)
     e = taskRoomPublicError(e.code as TaskRoomPublicErrorCode, e.fields);
   if (e instanceof TaskRoomPublicError) {

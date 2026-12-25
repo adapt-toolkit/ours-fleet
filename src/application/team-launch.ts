@@ -221,7 +221,6 @@ export async function preflightTeam(id: string, configPath?: string, probe?: Pro
     if (!latest.layout || !new TaskLayouts(configPath).runExists(latest.layout))
       return { ...assistantLayout(latest, configPath), state: undefined };
     const state = new RoomLayoutService(configPath).open(runId, true).snapshot();
-    if (state.uncertain) return deny('uncertain');
     return { ...inspect(id, state, configPath), state };
   };
   const { state, plan: latest } = current();

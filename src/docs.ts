@@ -508,6 +508,14 @@ The owner can still launch and restart agents manually in the App or CLI. Agent
 CLI calls to launch or restart agents are restricted, including through a task.
 The Assistant cannot use them to bypass a missing approval or a blocked launch.
 A launch provides no new permission to publish, deploy, finish or delete a task.
+The CLI checks managed caller identity to prevent accidental launches. It cannot
+isolate a process with unrestricted access to the same operating system account.
+
+On a startup interruption, retry the same task. Fleet checks the saved participant
+registration, the unique room name and brief, and the original seats. A previously
+accepted local assignment reuses the saved receipt. If delivery is still unknown,
+ask the named participant in the original room to confirm receipt before any
+manual follow-up. Never recreate the task or post a second assignment to test it.
 
 ### Owner-operated room templates
 

@@ -295,6 +295,18 @@ it.each(['legacy','allocated'])('uses explicit %s layout ownership and excludes 
   const path = join(layoutDir, runId + '.json');
   writeFileSync(path, JSON.stringify({ participants: { [key]: { owned: true } } }));
   expect(taskSupervisorMayRun(name)).toBe(true); // provisioning intent precedes the first instance
+  if(naming==='allocated'){
+    const {NativeLayoutSupervisor}=await import('../src/rooms-tasks/layout-service.js');
+    const supervisor=new NativeLayoutSupervisor(undefined,runId,{});
+    const instance={agent:name,temporary:true,supervisor:supervisor.id,launch:'launch',session:'session',cid:'cid'};
+    const inspect=vi.spyOn(supervisor,'inspect').mockResolvedValue(instance);
+    expect(await supervisor.recoverSpawn(key)).toEqual(instance);
+    expect(inspect).toHaveBeenCalledWith(name,true);
+    writeFileSync(join(dir,'creation.json'),JSON.stringify({role:name,creationActionId:'different'}));
+    await expect(supervisor.recoverSpawn(key)).rejects.toThrow();
+    expect(inspect).toHaveBeenCalledTimes(1);
+    writeFileSync(join(dir,'creation.json'),JSON.stringify({role:name,creationActionId:runId+':'+key}));
+  }
   writeFileSync(path, JSON.stringify({ participants: { [key]: { owned: false } } }));
   expect(() => taskSupervisorMayRun(name)).toThrow('TASK_LAYOUT_PARTICIPANT_MISMATCH');
   const resume = vi.fn(async () => {}), liveness = vi.fn(async () => 'stopped' as const);

@@ -12,7 +12,7 @@ import { assertLayoutFile, validLayoutKey, readRoomLayout, readRoomLayouts, type
 import { createCoworkAdapter } from './cowork-adapter.js';
 import { callRemoteLayoutBinding, type LayoutBindingRequest } from './layout-binding-client.js';
 import { readClientProfile } from '../client-profile.js';
-import { tempSupervisorLiveness } from '../temp-lifecycle.js';
+import { readTempSupervisor, tempArchiveForCreationAction, tempSupervisorLiveness } from '../temp-lifecycle.js';
 import {
   allocateLayoutMemberName, retireOwnedLayoutMember,
 } from './layout-member-retirement.js';
@@ -41,6 +41,26 @@ export class NativeLayoutSupervisor implements LayoutSupervisor {
     return this.request(i.agent, i.temporary, { ...request, instance: i });
   }
   async verify(i: LayoutInstance): Promise<void> { await this.call(i, { action: 'verify' }); }
+  get durableAssignments() { return this.runId.startsWith('task-'); }
+  async recoverSpawn(key: string): Promise<LayoutInstance|undefined> {
+    const taskId=this.runId.slice(5);
+    const action=this.runId+':'+key;
+    const {recordedMemberName}=await import('./task-state.js');
+    const name=recordedMemberName(taskId,'layout:'+action);
+    // Name allocation precedes any attempt to spawn. Never substitute a different name.
+    if(!name)return;
+    const dir=agentDir(name,true);
+    if(tempArchiveForCreationAction(name,action))throw Error('reconciliation required: inspect archived participant '+name);
+    if(!existsSync(dir))return;
+    const owner=readTempSupervisor(dir)?.taskOwner;
+    if(owner?.taskId!==taskId || owner.creationActionId!==action ||
+       owner.layout?.runId!==this.runId || owner.layout.participant!==key ||
+       !(await import('../task-supervision.js')).taskSupervisorMayRun(name))
+      throw Error('reconciliation required: verify the original participant '+name);
+    const result=await this.inspect(name,true);
+    if(result.agent!==name || !result.temporary || result.supervisor!==this.id)throw Error('TASK_LAYOUT_OWNER_MISMATCH');
+    return result;
+  }
   async spawn(key: string, template: string, snapshot?: AgentTemplateDefinition,
     labels: LabelCandidate[] = []): Promise<LayoutInstance> {
     const definition = snapshot ?? this.templates[template];
@@ -81,6 +101,10 @@ export class NativeLayoutSupervisor implements LayoutSupervisor {
     throw Error('room admission not observed');
   }
   async assign(i: LayoutInstance, assignment: import('./layout.js').LayoutAssignment): Promise<void> {
+    if(this.durableAssignments && i.temporary && i.agent && !i.remote && i.supervisor===this.id) {
+      await this.request(i.agent,true,{action:'assign',instance:i,assignment,once:true});
+      return;
+    }
     await this.call(i, { action: 'assign', assignment });
   }
   async retire(i: LayoutInstance): Promise<void> {
