@@ -21,7 +21,8 @@ function snapshot(
   const workspaceId = devices.workspaceId;
   devices.close();
   const inputs = teamInputs(workspaceId, configuration);
-  const view = new TeamConsent(() => inputs).read();
+  const consent = new TeamConsent(() => inputs);
+  const view = consent.read();
   const item = view.purposes.find((p) => p.purpose === purpose);
   if (!item || item.reason === 'missing') return { reason: 'missing' };
   const chosen = view.brains.find((b) => b.version === item.version && b.brain === item.brain);
@@ -47,7 +48,12 @@ function snapshot(
     if ((e as NodeJS.ErrnoException).code !== 'ENOENT') throw e;
   }
   const { brain, version, model, harness, session, effort } = chosen;
-  return { profileId, stamp, choice: { brain, version, model, harness, session, effort } };
+  return {
+    profileId,
+    stamp,
+    accountRef: consent.accountRef(purpose, version),
+    choice: { brain, version, model, harness, session, effort },
+  };
 }
 async function offers({ choice, profileId }: Selection) {
   if (choice.harness === 'claude-code') {

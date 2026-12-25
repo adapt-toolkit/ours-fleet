@@ -13,6 +13,6 @@ export function registerTeamConsentRoutes(
   });
   app.post(path, { bodyLimit: 8192 }, async (request) => {
     authorize(request, true);
-    return consent.change(request.body);
+    return consent.changeChecked(request.body);
   });
 }

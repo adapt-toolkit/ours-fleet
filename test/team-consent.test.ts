@@ -1,3 +1,7 @@
+vi.mock('../src/application/team-account.js', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('../src/application/team-account.js')>()),
+  activeTeamAccount: async () => ({ email: 'test@example.invalid' }),
+}));
 import '../src/harness/codex.js';
 import '../src/harness/claude-code.js';
 import { generateSetup, publishSetup } from '../src/init-wizard.js';
@@ -301,4 +305,15 @@ it('identifies changed profiles and extra options without exposing values', () =
   state.brains.development.effort = 'low';
   expect(consent.read().purposes[0].change).toBe('brain');
   expect(JSON.stringify(consent.read())).not.toContain('private');
+});
+
+it('binds a private account fingerprint at approval without exporting it', async () => {
+  const checked = vi.fn(async () => ({ email: 'owner@example.org', org: 'Private' }));
+  const result = await consent.changeChecked(proposal('development', 'critic'), checked);
+  expect(checked).toHaveBeenCalledTimes(1);
+  const ref = consent.accountRef('critic');
+  expect(ref).toMatch(/^[a-f0-9]{64}$/);
+  expect(JSON.stringify(result)).not.toContain(ref);
+  expect(readFileSync(file, 'utf8')).not.toContain('owner@example.org');
+  expect(readFileSync(file, 'utf8')).not.toContain('Private');
 });

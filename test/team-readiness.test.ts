@@ -169,3 +169,18 @@ it('invalidating while checking cannot let a cancelled plan regain admission', a
   };
   expect((await plan.check('development', launch)).reason).toBe('changed');
 });
+
+it('refuses another account within the same active profile, including when a previously seen profile is cached', async () => {
+  const { plan, state } = fixture();
+  const { subscriptionAccountRef } = await import('../src/application/team-account.js');
+  Object.assign(state, {
+    accountRef: subscriptionAccountRef('private-id', { email: 'sensitive@example.org' }),
+  });
+  expect((await plan.check('development', launch)).reason).toBe('ready');
+  Object.assign(state, {
+    accountRef: subscriptionAccountRef('private-id', { email: 'another@example.org' }),
+  });
+  expect((await plan.check('critic', launch)).reason).toBe('account_changed');
+  Object.assign(state, { accountRef: null });
+  expect((await plan.check('development', launch)).reason).toBe('account_changed');
+});

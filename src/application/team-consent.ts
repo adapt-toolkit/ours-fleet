@@ -8,6 +8,7 @@ import { verifiedFleetCaller } from '../fleet-command-audit.js';
 import { stateRoot } from '../paths.js';
 import { providerForHarness } from '../subscriptions/launch.js';
 import { readSubscriptionState, type SubscriptionProvider } from '../subscriptions/store.js';
+import { activeTeamAccount, subscriptionAccountRef } from './team-account.js';
 import { FleetError } from './errors.js';
 
 export const TEAM_PURPOSES = ['development', 'critic', 'coordination'] as const;
@@ -19,6 +20,7 @@ export interface TeamInputs {
   brains: Record<string, Record<string, unknown>>;
 }
 interface Grant {
+  accountRef?: string | null;
   brain: string;
   version: string;
   provider: SubscriptionProvider;
@@ -159,6 +161,7 @@ function project(inputs: TeamInputs, stored: State) {
     return {
       purpose,
       brain: saved?.brain ?? null,
+      ...(valid && saved.accountRef === null ? { accountPending: true } : {}),
       change:
         saved && !valid
           ? inputs.profiles[saved.provider] !== saved.profileId
@@ -203,7 +206,43 @@ export class TeamConsent {
     return project(inputs, readState(inputs.workspaceId));
   }
 
-  change(input: unknown) {
+  accountRef(purpose: TeamPurpose, expectedVersion?: string) {
+    const inputs = this.inputs();
+    const grant = readState(inputs.workspaceId).grants[purpose];
+    if (!grant || (expectedVersion && grant.version !== expectedVersion)) return null;
+    return grant.accountRef ?? null;
+  }
+
+  /** Resolve the account on the host. A client cannot supply an account, profile or fingerprint. */
+  async changeChecked(input: unknown, lookup: typeof activeTeamAccount = activeTeamAccount) {
+    if (verifiedFleetCaller())
+      throw new FleetError('forbidden', 'Only the owner can change team consent.');
+    if (
+      !record(input) ||
+      input.action !== 'confirm' ||
+      !Array.isArray(input.choices) ||
+      input.choices.length > TEAM_PURPOSES.length
+    )
+      return this.change(input);
+    const inputs = this.inputs(),
+      grants = new Map<SubscriptionProvider, string | null>();
+    if (
+      input.revision !== readState(inputs.workspaceId).revision ||
+      input.configurationRevision !== inputs.configurationRevision
+    )
+      throw stale();
+    for (const choice of input.choices) {
+      if (!record(choice) || !text(choice.brain) || !purpose(choice.purpose)) throw invalid();
+      const grant = resolveGrant(inputs, choice.brain);
+      if (!grant || grant.version !== choice.version) throw stale();
+      if (grants.has(grant.provider)) continue;
+      const account = await lookup(grant.provider, grant.profileId);
+      grants.set(grant.provider, subscriptionAccountRef(grant.profileId, account));
+    }
+    return this.change(input, grants);
+  }
+
+  change(input: unknown, accounts?: ReadonlyMap<SubscriptionProvider, string | null>) {
     if (verifiedFleetCaller())
       throw new FleetError('forbidden', 'Only the owner can change team consent.');
     if (record(input) && input.action === 'reset') {
@@ -263,6 +302,7 @@ export class TeamConsent {
           throw invalid();
         const grant = resolveGrant(inputs, choice.brain);
         if (!grant || grant.version !== choice.version) throw stale();
+        if (accounts) grant.accountRef = accounts.get(grant.provider) ?? null;
         state.grants[choice.purpose] = grant;
       }
       state.revision = randomUUID();

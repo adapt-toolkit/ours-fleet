@@ -1,3 +1,4 @@
+import { subscriptionAccountRef } from './team-account.js';
 import type { TeamPurpose } from './team-consent.js';
 import { validateBrainChoice, type HarnessCapabilitiesReport } from './harness-capabilities.js';
 import type { SubscriptionService } from '../subscriptions/service.js';
@@ -5,6 +6,7 @@ import type { SubscriptionProvider } from '../subscriptions/store.js';
 import { providerForHarness } from '../subscriptions/launch.js';
 
 export interface Selection {
+  accountRef?: string | null;
   profileId: string;
   stamp: string;
   choice: {
@@ -72,6 +74,7 @@ async function probe(deps: ReadinessDeps, selection: Selection, provider: Subscr
       const value = await deps.account(provider, selection.profileId);
       if (['error', 'unknown'].includes(value.health.state)) throw Error();
       return {
+        accountRef: subscriptionAccountRef(selection.profileId, value.account),
         state: value.health.state,
         expiry: value.health.loginExpiresAt,
         exhausted: value.usage?.exhausted || value.usage?.windows.some((w) => w.usedPercent >= 100),
@@ -133,6 +136,7 @@ export class TeamReadiness {
         epoch !== this.revision ||
         'reason' in current ||
         current.choice.version !== c.version ||
+        current.accountRef !== before.accountRef ||
         identity(current) !== identity(before)
       )
         return fail('changed');
@@ -163,6 +167,11 @@ export class TeamReadiness {
         (account.expiry && !(Date.parse(account.expiry) > Date.now()))
       )
         return { ...fail('sign_in'), login: account.state };
+      if (
+        before.accountRef !== undefined &&
+        (!before.accountRef || account.accountRef !== before.accountRef)
+      )
+        return fail('account_changed');
       if (account.exhausted) return fail('quota');
       const offered = offers.find((m) => m.id === c.model);
       if (!offered) return { ...fail('model'), available };

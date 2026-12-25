@@ -1,3 +1,7 @@
+vi.mock('../src/application/team-account.js',async importOriginal=>({
+  ...await importOriginal<typeof import('../src/application/team-account.js')>(),
+  activeTeamAccount:async()=>({email:'test@example.invalid'}),
+}));
 import { offerTeamConsent } from '../src/application/init-team-consent.js';
 import * as caller from '../src/fleet-command-audit.js';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';

@@ -58,12 +58,18 @@ export async function offerTeamConsent(prompter: InitPrompter, path: string, ans
       ].join('\n'),
     );
     if (!yes) return;
-    new TeamConsent(read).change({
+    const result = await new TeamConsent(read).changeChecked({
       action: 'confirm',
       choices,
       revision: view.revision,
       configurationRevision: view.configurationRevision,
     });
+    if (result.purposes.some((item) => item.accountPending)) {
+      prompter.note(
+        'Team choices saved. Sign in, then approve them again in Settings > Brains before use.',
+      );
+      return;
+    }
     prompter.note('Team choices saved. You can change or revoke them in Settings > Brains.');
   } catch {
     // Publishing already succeeded. Do not retry a write with an uncertain result.
