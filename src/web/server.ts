@@ -19,7 +19,7 @@ import type { ConversationRoleObservation, ConversationRoleState } from '../appl
 import { conversationHasAttachment } from '../application/conversation-history.js';
 import { readDeliveredFile } from '../file-delivery/store.js';
 import { WorkspaceDeviceAuthError } from './workspace-devices.js';
-import { PURPOSE_BRAINS, PurposeBrainConflictError, type InitAnswers, type PurposeChoice, type Subscription, type WorkKind } from '../init-wizard.js';
+import { PURPOSE_BRAINS, PurposeBrainConflictError, setupPermissions, type InitAnswers, type PurposeChoice, type Subscription, type WorkKind } from '../init-wizard.js';
 import { harnessCapabilities, validateBrainChoice, type OfferedClaudeModels } from '../application/harness-capabilities.js';
 import { getAdapter } from '../harness/registry.js';
 import { storeAgentAttachment, attachmentPrompt, MAX_ATTACHMENT_BODY, readAgentAttachment, prepareAttachmentPresentation, presentAttachmentEvent } from './agent-attachments.js';
@@ -397,6 +397,12 @@ export async function buildWebServer(
         throw new FleetError('invalid_request',`${label} Brain: choose an effort for ${check.model.label} (${check.model.efforts.join(', ')})`);
       models[work]={harness:harness as PurposeChoice['harness'],session:'acp',model,effort:effort as string|null};
     }
+    let assistantPermissions: InitAnswers['assistantPermissions'];
+    try {
+      assistantPermissions = setupPermissions((request.body as { assistantPermissions?: unknown }).assistantPermissions, models.coordination.harness);
+    } catch (error) {
+      throw new FleetError('invalid_request', (error as Error).message);
+    }
     const chosen=Object.values(models);
     const subscriptions=[...new Set(chosen.map(model=>model.harness==='codex'?'codex':'claude'))] as Subscription[];
     const oneModel=new Set(chosen.map(model=>`${model.harness}\0${model.model}`)).size===1;
@@ -406,7 +412,7 @@ export async function buildWebServer(
       if(onboardingConfigured())throw new FleetError('conflict','Fleet is already set up; change its models in the configuration');
       // Recoverable enrollment: this account is fresh before setup runs, so an interrupted setup never reads as existing.
       beginOnboardingSetup();
-      try{await setup({subscriptions,assignmentStrategy:oneModel?'one-model':'per-job',models});}
+      try{await setup({subscriptions,assignmentStrategy:oneModel?'one-model':'per-job',models,...(assistantPermissions ? {assistantPermissions} : {})});}
       catch(error){
         if(error instanceof PurposeBrainConflictError)throw new FleetError('conflict',error.message);
         throw new FleetError('backend_failure',`Fleet setup did not complete: ${(error as Error).message}`);
@@ -417,7 +423,12 @@ export async function buildWebServer(
       const assigned:Record<WorkKind,Record<string,unknown>|undefined>={coordination:brainOf(published.agents.Assistant),development:brainOf(published.agent_templates?.Developer),review:brainOf(published.agent_templates?.Critic)};
       for(const work of ONBOARDING_WORK)if(assigned[work]?.harness!==models[work].harness || assigned[work]?.model!==models[work].model || assigned[work]?.session!==models[work].session || (assigned[work]?.effort ?? null)!==models[work].effort)
         throw new FleetError('conflict','Fleet was set up with different models; review its configuration');
-      // The slides-only App opts into global Feed updates. Older clients still own their tour.
+      if (assistantPermissions) {
+        const actual = published.agents.Assistant.permissions as InitAnswers['assistantPermissions'];
+        if (actual?.approval !== assistantPermissions.approval || actual?.filesystem !== assistantPermissions.filesystem)
+          throw new FleetError('conflict','Review the existing Assistant permissions before starting');
+      }
+      // The App can opt into Feed updates. Older clients still own their tour.
       if ((request.body as { welcomeFeed?: boolean }).welcomeFeed === true) {
         createWelcomeFeed();
         startOnboardingTour(new Date(), undefined, true);

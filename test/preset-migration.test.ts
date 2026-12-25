@@ -211,6 +211,20 @@ describe('packaged role-default adoption', () => {
     expect(rerun.replacements).toEqual([]);
   });
 
+  it('updates the old repeated introduction only on a pristine revision-15 Coordinator', () => {
+    const config = join(dir, 'coordinator-15.yaml');
+    bootstrapPresets(config);
+    const path = join(splitRootFor(config), 'roles', 'Coordinator.yaml');
+    const current = readFileSync(path, 'utf8');
+    const old = current.replace(/  The App handles[^]*?(?=  Out of scope:)/, "  Each time your session starts, before anything else, introduce yourself in your first reply in\n  this conversation, in two or three plain sentences: you are the Assistant, you have\n  started and are ready, and the owner can ask you anything about the fleet: how the app works, and\n  how to set up new agents, tasks and rooms. Do this once per start; it is not a permission request\n  and needs no reply. The owner reads this conversation: do not send the introduction, or any other\n  notice, to a separate contact or channel, and never report a missing contact or channel as a blocker.\n\n");
+    expect(old).toContain('introduce yourself in your first reply');
+    writeFileSync(path, old.replace('You are the Assistant', 'You are my Assistant'));
+    expect(migratePackagedRoleDefaults(config).replacements).not.toContain(path);
+    writeFileSync(path, old);
+    expect(migratePackagedRoleDefaults(config, { write: true }).replacements).toContain(path);
+    expect(readFileSync(path, 'utf8')).toBe(current);
+  });
+
   it.each(['8', '9'])('adopts the untouched revision-%s Coordinator role, which addressed a named owner channel', revision => {
     const config = join(dir, `coordinator-${revision}.yaml`);
     bootstrapPresets(config);
@@ -227,7 +241,7 @@ describe('packaged role-default adoption', () => {
     expect(current).not.toMatch(/owner channel/i);
     expect(current).not.toContain('send_message` to');
     expect(current).not.toContain('If delivery fails');
-    expect(current).toContain('introduce yourself in your first reply');
+    expect(current).toContain('Do not repeat a greeting');
     expect(migratePackagedRoleDefaults(config, { write: true }, { nonce: `coordinator-${revision}-again` }).replacements).toEqual([]);
   });
 

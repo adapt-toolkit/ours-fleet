@@ -7,7 +7,7 @@ import { randomUUID } from 'node:crypto';
 import { basename, dirname, join, resolve } from 'node:path';
 import type { ReadStream, WriteStream } from 'node:tty';
 import { replaceFileAtomically, withFileLock } from './atomic-file.js';
-import { loadConfig, splitRootFor } from './config.js';
+import { loadConfig, splitRootFor, type CommonPermissions } from './config.js';
 import { packagedPresetRoot } from './preset-bootstrap.js';
 import { packagedModelCatalog, type PackagedModel } from './application/model-catalog.js';
 import { parse as parseYaml } from 'yaml';
@@ -25,7 +25,23 @@ export interface PurposeChoice {
   effort: string | null;
 }
 
+// The App offers only these four policies. Keep the existing default for clients
+// which did not request one. Never silently broaden an invalid request.
+export function setupPermissions(value: unknown, harness: string): CommonPermissions | undefined {
+  if (value === undefined) return undefined;
+  if (value && typeof value === 'object' && !Array.isArray(value) &&
+      Object.keys(value).every(key => key === 'approval' || key === 'filesystem')) {
+    const { approval, filesystem } = value as Partial<CommonPermissions>;
+    if ((approval === 'ask' && filesystem === 'workspace') ||
+        (approval === 'auto' && filesystem === 'workspace') ||
+        (approval === 'ask' && filesystem === 'read-only' && harness === 'codex') ||
+        (approval === 'allow' && filesystem === 'unrestricted')) return { approval, filesystem };
+  }
+  throw new Error('Choose a supported Assistant permission policy for this harness');
+}
+
 export interface InitAnswers {
+  assistantPermissions?: CommonPermissions;
   subscriptions: Subscription[];
   assignmentStrategy: AssignmentStrategy;
   models: Record<WorkKind, PurposeChoice>;
@@ -302,8 +318,14 @@ export function generateSetup(answers: InitAnswers): GeneratedSetup {
       '',
     ].join('\n'));
   }
-  files.set('agents/Assistant.yaml', preset('agents/Assistant.yaml')
-    .replace('brain: { ref: claude-default }', `brain: { ref: ${PURPOSE_BRAINS.coordination.id} }`));
+  const access = setupPermissions(answers.assistantPermissions, answers.models.coordination.harness);
+  let assistant = preset('agents/Assistant.yaml')
+    .replace('brain: { ref: claude-default }', `brain: { ref: ${PURPOSE_BRAINS.coordination.id} }`);
+  if (access) {
+    if (!/^permissions: .*$/m.test(assistant)) throw new Error('Missing Assistant permission preset');
+    assistant = assistant.replace(/^permissions: .*$/m, `permissions: { approval: ${access.approval}, filesystem: ${access.filesystem} }`);
+  }
+  files.set('agents/Assistant.yaml', assistant);
   for (const name of ['single', 'pair', 'team', 'engineering']) {
     files.set(`room_templates/${name}.yaml`, preset(`room_templates/${name}.yaml`));
     files.set(`room_layouts/${name}.yaml`, preset(`room_layouts/${name}.yaml`));

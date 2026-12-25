@@ -173,6 +173,11 @@ export const ASSISTANT_NAMING_FINGERPRINTS: Readonly<Record<string, readonly str
 const ASSISTANT_NAMING_ROLE_DEFAULTS: Readonly<Record<string, readonly string[]>> = Object.freeze(
   Object.fromEntries(Object.entries(ASSISTANT_NAMING_FINGERPRINTS).filter(([path]) => !path.startsWith('room_layouts/'))));
 
+// Revision 15 had the Assistant repeat its introduction on every session start.
+const REPEATED_INTRO_ROLE: Readonly<Record<string, readonly string[]>> = {
+  'roles/Coordinator.yaml': ['f306bf44d65f04a63113ae8a3430a2a2c170283fef130be4681670574b592327'],
+};
+
 const CURRENT_ROLE_DEFAULTS = new Set([
   'roles/Coordinator.yaml', 'roles/LocalCoordinator.yaml', 'roles/Developer.yaml', 'roles/Critic.yaml',
   'roles/Engineer.yaml',
@@ -348,6 +353,7 @@ export function migratePackagedRoleDefaults(
       ...Object.keys(CURRENT_REQUEST_FINGERPRINTS),
       ...Object.keys(UNATTENDED_RETIREMENT_FINGERPRINTS),
       ...Object.keys(STATUS_FIRST_FINGERPRINTS),
+      ...Object.keys(REPEATED_INTRO_ROLE),
       ...Object.keys(ASSISTANT_NAMING_ROLE_DEFAULTS),
     ]);
     for (const relative of known) {
@@ -370,6 +376,7 @@ export function migratePackagedRoleDefaults(
         ...(CURRENT_REQUEST_FINGERPRINTS[relative] ?? []),
         ...(UNATTENDED_RETIREMENT_FINGERPRINTS[relative] ?? []),
         ...(STATUS_FIRST_FINGERPRINTS[relative] ?? []),
+        ...(REPEATED_INTRO_ROLE[relative] ?? []),
         ...(ASSISTANT_NAMING_ROLE_DEFAULTS[relative] ?? []),
       ].some(expected => expected !== undefined && actual.includes(expected));
       if (recognized)
