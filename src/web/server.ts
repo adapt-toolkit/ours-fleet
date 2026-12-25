@@ -9,7 +9,7 @@ import { registerFileReferenceRoutes } from './file-references.js';
 import { registerNativeClaudeRoutes, type NativeClaudeRoutes } from './native-claude-routes.js';
 import { registerNativeCodexRoutes, type NativeCodexRoutes } from './native-codex-routes.js';
 import {channelReads} from './channel-reads.js';
-import { registerChannels } from './channels.js';
+import { registerChannels,channelAccess } from './channels.js';
 import { registerAgentProfile } from './agent-profile.js';
 import { RuntimeActivity, publicActivity } from './runtime-activity.js';
 import { FleetResourceViews, ResourceBindingError, guardResourcePayload, currentResourcePayload, canonicalResourceDescriptor, type ResourceDescriptor } from './resource-views.js';
@@ -694,6 +694,7 @@ export async function buildWebServer(
       // The first feed page of one scope; every committed status, Progress or review change re-projects it.
       case 'assistant-chat':return chatSummary();
       case 'agent-chats':return agentChatSummaries();
+      case 'channel-access':return channelAccess();
       case 'statuses': try {
         const scope=descriptor.scope??'global';
         return listFeed(feedScope({scope,...(scope==='agent'?{agent:descriptor.entityId}:scope==='mission'?{task:descriptor.entityId}:{})}));
@@ -783,6 +784,7 @@ export async function buildWebServer(
     return reply.send(baseline.payload);
   });
   for(const resource of ['task-layout','creation-action','action','member-addition','login','onboarding-health'] as const) app.get('/api/v1/'+resource,async()=>{throw new ResourceBindingError(409,'resource binding required');});
+  app.get('/api/v1/channel-access',async request=>{auth.authenticate(request);return channelAccess()});
   app.get('/api/v1/assistant-chat',async request=>{auth.authenticate(request);return chatSummary()});
   app.get('/api/v1/runtime-activity',async request=>{auth.authenticate(request);const value=await project({viewId:'read',resource:'runtime-activity'},new AbortController().signal);if(!currentResourcePayload(value))throw new ResourceBindingError(409,'resource access changed');return value;});
   app.get('/api/v1/directory',async request=>{auth.authenticate(request);return project({viewId:'read',resource:'directory'},new AbortController().signal);});

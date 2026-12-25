@@ -1,3 +1,4 @@
+import { guardResourcePayload } from './resource-views.js';
 import { channelReads } from './channel-reads.js';
 import { listMembers } from '../supervisor/catalog.js';
 import type { FastifyInstance, FastifyRequest } from 'fastify';
@@ -37,6 +38,30 @@ function page<T>(items: T[], revision: string, cursor?: string) {
   return { items: items.slice(offset, next), nextCursor: next < items.length ? token(next) : null };
 }
 
+function sourceIndex() {
+  const roles = listMembers();
+  const cache = new Map();
+  const sources: Source[] = [];
+  let incomplete = false;
+  for (const role of roles) {
+    if (role.kind !== 'permanent' || role.retiring || role.taskOwner || role.launchId) continue;
+    try {
+      sources.push(source(profileContext(role.name, cache)));
+    } catch {
+      incomplete = true;
+    }
+  }
+  sources.sort((a, b) => cmp(a.roleId, b.roleId));
+
+  return { sources, incomplete };
+}
+// Resource frames only trigger a fresh authorized HTTP read. Never stream
+// contact names, snippets, or message bodies to a background client.
+export function channelAccess() {
+  const revision = digest(sourceIndex());
+  return guardResourcePayload({ revision }, () => digest(sourceIndex()) === revision);
+}
+
 export function registerChannels(
   app: FastifyInstance,
   auth: WebAuth,
@@ -62,19 +87,7 @@ export function registerChannels(
     { onSend },
     async (request) => {
       auth.authenticate(request);
-      const roles = listMembers();
-      const cache = new Map();
-      const sources: Source[] = [];
-      let incomplete = false;
-      for (const role of roles) {
-        if (role.kind !== 'permanent' || role.retiring || role.taskOwner || role.launchId) continue;
-        try {
-          sources.push(source(profileContext(role.name, cache)));
-        } catch {
-          incomplete = true;
-        }
-      }
-      sources.sort((a, b) => cmp(a.roleId, b.roleId));
+      const { sources, incomplete } = sourceIndex();
       const result = page(sources, digest(JSON.stringify(sources)), request.query.cursor);
       proofs.set(request, () => {
         const fresh = new Map();
@@ -87,7 +100,12 @@ export function registerChannels(
           }
         }
       });
-      return { sources: result.items, nextCursor: result.nextCursor, incomplete };
+      return {
+        sources: result.items,
+        nextCursor: result.nextCursor,
+        incomplete,
+        accessRevision: digest({ sources, incomplete }),
+      };
     },
   );
 

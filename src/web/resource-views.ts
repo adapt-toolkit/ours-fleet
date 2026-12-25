@@ -176,7 +176,7 @@ export class ResourceOutput {
 
 export interface ResourceDescriptor {
   viewId: string;
-  resource: 'runtime-activity' | 'directory' | 'roles' | 'tasks' | 'task-lists' | 'configuration' | 'previews' | 'task-layout' | 'creation-action' | 'action' | 'member-addition' | 'login' | 'onboarding-health' | 'subscriptions' | 'statuses' | 'assistant-chat' | 'agent-chats';
+  resource: 'runtime-activity' | 'directory' | 'roles' | 'tasks' | 'task-lists' | 'configuration' | 'previews' | 'task-layout' | 'creation-action' | 'action' | 'member-addition' | 'login' | 'onboarding-health' | 'subscriptions' | 'statuses' | 'assistant-chat' | 'agent-chats' | 'channel-access';
   entityId?: string;
   receiptId?: string;
   provider?: 'claude' | 'codex';
@@ -195,7 +195,7 @@ export interface ResourceDescriptor {
 export function canonicalResourceDescriptor(input: unknown): ResourceDescriptor {
   if (!input || typeof input !== 'object' || Array.isArray(input)) throw Error('invalid resource descriptor');
   const value = input as ResourceDescriptor;
-  if (!/^[A-Za-z0-9_-]{1,128}$/.test(value.viewId) || !['runtime-activity','directory','roles','tasks','task-lists','configuration','previews','task-layout','creation-action','action','member-addition','login','onboarding-health','subscriptions','statuses','assistant-chat','agent-chats'].includes(value.resource)
+  if (!/^[A-Za-z0-9_-]{1,128}$/.test(value.viewId) || !['runtime-activity','directory','roles','tasks','task-lists','configuration','previews','task-layout','creation-action','action','member-addition','login','onboarding-health','subscriptions','statuses','assistant-chat','agent-chats','channel-access'].includes(value.resource)
     || Object.keys(value).some(key => !['viewId','resource','includeTemporary','includeDefinitions','ids','state','list','groupByList','includeDeleting','entityId','receiptId','provider','activityOnly','scope'].includes(key))) throw Error('invalid resource descriptor');
   if (value.scope !== undefined && value.resource !== 'statuses') throw Error('invalid resource descriptor');
   if (value.resource === 'statuses' && ((value.scope ?? 'global') === 'global' ? value.entityId !== undefined : !['agent','mission'].includes(value.scope!) || !value.entityId)) throw Error('invalid statuses scope');
@@ -399,6 +399,17 @@ export class FleetResourceViews {
     const roleProjection = ['directory', 'roles', 'previews'].includes(descriptor.resource);
     const inside = (candidate: string, parent: string) => { const local = relative(resolve(parent), resolve(candidate)); return local === '' || (local !== '..' && !local.startsWith('..' + sep)); };
     const inRoleRoot = roots.some(root => inside(path, root));
+    if(descriptor.resource==='channel-access'){
+      if(this.configurationDependency(path))return true;
+      const inputs=[join(stateRoot(),'private-ours'),join(stateRoot(),'supervisor','members')];
+      if(inputs.some(input=>inside(input,path)||inside(path,input)))return true;
+      return roots.some(root=>{
+        if(inside(root,path))return true;
+        if(!inside(path,root))return false;
+        const parts=relative(root,path).split(sep);
+        return parts.length<=1||['.ours-bridge','.temp-supervisor.json'].includes(parts[1]);
+      });
+    }
     // Directory and roles read only role roots, configuration and the task/room
     // records below. Other writes under the observed tree (subscription homes,
     // telemetry databases, web bookkeeping, workspaces) are not their inputs.
