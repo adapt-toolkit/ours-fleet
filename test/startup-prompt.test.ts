@@ -110,6 +110,9 @@ describe('managed readiness and deferred work', () => {
         expect(text).toContain('after readiness');
         expect(text).toMatch(/immediately.*fleet_assistant_publish.*first step/i);
         expect(text).toMatch(/about a minute.*fleet_status_publish.*update/);
+        expect(text).toMatch(/Before ending.*fleet_reminder_create.*promised check/);
+        expect(text).toMatch(/Routine internal wakes.*no news.*no message/);
+        expect(text).toContain('Publish the outcome via fleet_assistant_publish');
         expect(text).toContain('answer immediately');
         expect(text).toContain('request_key');
         expect(text).not.toContain('Silent turns are allowed.');
