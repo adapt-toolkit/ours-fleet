@@ -94,13 +94,25 @@ export async function drainOwner(s:ChatStore,b:ChatConfig|AgentScope,port:Delive
   // deliver a discussion as plain text without revalidating its source.
   if(row.kind==='channel_owner'){
    try{
-    if(!port.channel)throw Error('missing_reader');
+    if(!port.channel||Date.now()>=payload.retryUntil)throw Error('missing_reader');
     const role='roleId' in b?b.roleId:'Assistant';
     const reference=channelTarget(payload.reference,role,b);
     await verifyChannelReference(reference,port.channel,AbortSignal.timeout(3000));
     channelTarget(reference,role,b);
     if(!allowed()||generation!==port.generation())throw Error('target_changed');
-   }catch{
+   }catch(error){
+    const failure=error as {code?:string;name?:string;retryable?:boolean;message?:string};
+    const transient=failure?.retryable ||
+     ['timeout','control_unavailable','control-unavailable','prerequisite_unavailable','backend_failure','offline','rate_limited','ETIMEDOUT','ECONNRESET','EPIPE'].includes(failure?.code??'') ||
+     ['AbortError','TimeoutError'].includes(failure?.name??'') || /^(timeout|timed out)$/i.test(failure?.message??'');
+    const now=Date.now(),retryUntil=payload.retryUntil??now+300000;
+    if(transient&&now<retryUntil){
+     // No submission occurred. Preserve an earlier uncertain submission's
+     // ledger if present, but do not manufacture one on a lookup timeout.
+     s.db.prepare('UPDATE jobs SET due=?,payload=? WHERE id=? AND scope=? AND attempts=?')
+      .run(Math.min(retryUntil,now+Math.min(60000,1000*2**Math.min(6,attempts))),JSON.stringify({...payload,retryUntil}),id,scope,attempts+1);
+     return;
+    }
     apply(s,b,id,{promptId:'',delivery:'failed'});continue;
    }
   }

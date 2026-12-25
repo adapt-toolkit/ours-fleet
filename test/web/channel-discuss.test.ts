@@ -184,3 +184,33 @@ it('revalidates the source on delivery retries and requires a current supervisor
     await server.close();
   }
 });
+
+it('retries a transient source timeout with the original reference, and expires a prolonged outage', async () => {
+  const { server, send, binding, port, a } = await setup();
+  const db = openChat(stateRoot());
+  const now = vi.spyOn(Date, 'now');
+  try {
+    expect((await send()).statusCode).toBe(200);
+    a.channelContacts.mockRejectedValueOnce(new DOMException('timeout', 'TimeoutError'));
+    await drainOwner(db, binding, port);
+    expect(db.page(binding.scope, {}).items[0].delivery).toBe('saved');
+    expect(port.submit).not.toHaveBeenCalled();
+    const start = Date.now();
+    now.mockReturnValue(start + 3000);
+    await drainOwner(db, binding, port);
+    expect(port.submit).toHaveBeenCalledTimes(1);
+    expect((await send(undefined, undefined, 'key-two')).statusCode).toBe(200);
+    a.channelContacts.mockRejectedValue(
+      Object.assign(Error('offline'), { code: 'control_unavailable' }),
+    );
+    await drainOwner(db, binding, port);
+    now.mockReturnValue(start + 310000);
+    await drainOwner(db, binding, port);
+    expect(port.submit).toHaveBeenCalledTimes(1);
+    expect(db.page(binding.scope, {}).items.find((x) => x.delivery === 'failed')).toBeTruthy();
+  } finally {
+    now.mockRestore();
+    db.close();
+    await server.close();
+  }
+});
