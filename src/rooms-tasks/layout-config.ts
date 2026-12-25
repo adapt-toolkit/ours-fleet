@@ -1,3 +1,5 @@
+import { createHash } from 'node:crypto';
+import { canonicalJson } from '../canonical-json.js';
 import { lstatSync, readFileSync, readdirSync, existsSync } from 'node:fs';
 import { join, basename, extname } from 'node:path';
 import { parseFleetDocument } from '../config-yaml.js';
@@ -70,4 +72,10 @@ export function readRoomLayouts(root: string, files: string[]): Record<string, R
     const path = join(root, file); result[id] = readRoomLayout(path); files.push(path);
   }
   return result;
+}
+
+/** Hash of the authorable definition only (never the source file path). */
+export function layoutDefinitionHash(definition: RoomLayoutDefinition): string {
+  const { version, description, participants, rooms } = definition;
+  return createHash('sha256').update(canonicalJson({ version, description: description ?? null, participants, rooms })).digest('hex');
 }

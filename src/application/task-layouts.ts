@@ -5,10 +5,10 @@ import { publishFleetResourceCommit } from './resource-observer.js';
  * Room opening and closing reuse the #199 engine in detached workers; each
  * operation's outcome is recorded beside the run so HTTP callers can observe it.
  */
-import { createHash, randomUUID } from 'node:crypto';
+import { randomUUID } from 'node:crypto';
 import { existsSync, readFileSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
-import { canonicalJson } from '../canonical-json.js';
+import { layoutDefinitionHash } from '../rooms-tasks/layout-config.js';
 import { replaceFileAtomically, withFileLock } from '../atomic-file.js';
 import { assertLayoutFile, type RoomLayoutDefinition } from '../rooms-tasks/layout-config.js';
 import { getTask as readTask, activateTask, blockTask } from '../rooms-tasks/task-state.js';
@@ -44,11 +44,7 @@ export interface TaskLayoutView {
   operation?: TaskLayoutOperationRecord;
 }
 
-/** Hash of the authorable definition only (never the source file path). */
-export function layoutDefinitionHash(definition: RoomLayoutDefinition): string {
-  const { version, description, participants, rooms } = definition;
-  return createHash('sha256').update(canonicalJson({ version, description: description ?? null, participants, rooms })).digest('hex');
-}
+export { layoutDefinitionHash } from '../rooms-tasks/layout-config.js';
 
 /** Always-current brief for layout participants; rooms may open long after the run snapshot.
  * It lives in Fleet's private layout state, never in the agent-writable task workspace. */

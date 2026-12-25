@@ -451,3 +451,29 @@ describe('sealed Role labels for agent names', () => {
       { label: 'architect', source: 'participant_key' }]);
   });
 });
+
+it('stops before each effect without marking a denied attempt uncertain, then resumes only missing work',async()=>{
+ const {file,cowork,supervisor}=fixture();
+ const effects:string[]=[];
+ let denied='spawn:doctor';
+ const engine=new RoomLayout(file,cowork,supervisor,undefined,undefined,async (_state,effect)=>{
+  effects.push(effect);
+  if(effect===denied)throw Error('recheck');
+ });
+ await engine.create(definition(),'local');
+ await expect(engine.activate('local','product')).rejects.toThrow('recheck');
+ expect(engine.snapshot().uncertain).toBeUndefined();
+ expect(supervisor.spawn).toHaveBeenCalledTimes(1);
+ expect(cowork.createRoom).not.toHaveBeenCalled();
+ denied='assignment:product:doctor';
+ await expect(engine.activate('local','product')).rejects.toThrow('recheck');
+ expect(engine.snapshot().uncertain).toBeUndefined();
+ expect(supervisor.spawn).toHaveBeenCalledTimes(2);
+ expect(supervisor.assign).toHaveBeenCalledTimes(1);
+ denied='';
+ await Promise.all([engine.activate('local','product'),engine.activate('local','product')]);
+ expect(supervisor.spawn).toHaveBeenCalledTimes(2);
+ expect(supervisor.assign).toHaveBeenCalledTimes(2);
+ expect(cowork.createRoom).toHaveBeenCalledTimes(1);
+ expect(effects).toContain('create:product');
+});

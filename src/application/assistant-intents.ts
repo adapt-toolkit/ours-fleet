@@ -1,3 +1,5 @@
+import { compileTeam, type TeamInput } from './team-plan.js';
+import { layoutDefinitionHash } from '../rooms-tasks/layout-config.js';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { replaceFileAtomically, withSynchronousFileLock } from '../atomic-file.js';
@@ -140,9 +142,10 @@ export class AssistantIntents {
               brief: slot.brief,
               origin: { type: 'web' },
               start: false,
+              assistant_intent: true,
               idempotency_key: slot.key,
             });
-            if (task.idempotency_key !== slot.key) return fail();
+            if (!task.assistant_intent || task.idempotency_key !== slot.key) return fail();
             slot.taskId = task.task_id;
             save();
           } else if (getTask(slot.taskId).idempotency_key !== slot.key) return fail();
@@ -150,6 +153,46 @@ export class AssistantIntents {
         return intent.slots.map(preview);
       }),
     );
+  }
+  plan(id: string, taskId: string, expected: number, request: unknown, input: TeamInput) {
+    return this.mutate(id, (j) => {
+      const intent = j.requests[j.answers[id] ?? id];
+      const slot = intent?.slots.find((s) => s.taskId === taskId);
+      if (!slot || slot.version !== expected || intent.confirmedBy !== id) return fail();
+      return updateTaskContribution(taskId, (task) => {
+        if (
+          !task.assistant_intent ||
+          task.idempotency_key !== slot.key ||
+          task.brief !== slot.current ||
+          task.title !== slot.title ||
+          task.room_id ||
+          task.template ||
+          task.no_room ||
+          task.execution_plan
+        )
+          return fail();
+        const { plan, source } = compileTeam(task, request, input);
+        const link = {
+          name: 'assistant-' + plan.request.kind,
+          definition_hash: layoutDefinitionHash(source),
+          run_id: 'task-' + taskId,
+        };
+        const value = { taskId, version: expected, seats: plan.seats.map((s) => s.key) };
+        if (task.assistant_team) {
+          if (
+            task.assistant_team.seal !== plan.seal ||
+            task.layout?.definition_hash !== link.definition_hash
+          )
+            return fail();
+          return { value, changed: false };
+        }
+        if (task.layout || task.state !== 'backlog') return fail();
+        task.assistant_team = plan;
+        task.layout = link;
+        task.room_plan_changed_at = new Date().toISOString();
+        return { value, changed: true };
+      });
+    });
   }
   edit(id: string, taskId: string, expected: number, brief: string) {
     return this.mutate(id, (j, save) => {
@@ -180,6 +223,8 @@ export class AssistantIntents {
           };
           save();
         }
+        delete task.assistant_team;
+        delete task.layout;
         task.brief = brief;
         return { value: undefined, changed: true };
       });

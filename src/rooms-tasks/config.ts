@@ -150,6 +150,8 @@ export function validateTasksConfig(
   if (raw.retain_completed_for !== undefined && typeof raw.retain_completed_for !== 'string')
     throw new RoomsTasksConfigError(path, 'tasks.retain_completed_for: must be a duration string');
 
+  if (raw.team_limit !== undefined && (!Number.isSafeInteger(raw.team_limit) || Number(raw.team_limit) <= 0))
+    throw new RoomsTasksConfigError(path, 'tasks.team_limit must be a positive integer');
   let defaultPrefix: string | undefined;
   if (raw.default_prefix !== undefined) {
     try { defaultPrefix = normalizeMissionPrefix(raw.default_prefix); }
@@ -157,6 +159,7 @@ export function validateTasksConfig(
   }
 
   return {
+    ...(raw.team_limit !== undefined ? { team_limit: Number(raw.team_limit) } : {}),
     ...(defaultPrefix ? { default_prefix: defaultPrefix } : {}),
     default_room_template: raw.default_room_template as string | undefined,
     create_mode: createMode as 'start' | 'backlog' | undefined,

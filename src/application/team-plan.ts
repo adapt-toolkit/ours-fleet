@@ -1,0 +1,221 @@
+import { createHash } from 'node:crypto';
+import { canonicalJson } from '../canonical-json.js';
+import {
+  validateEffectiveAgentTemplate,
+  type AgentTemplateDefinition,
+  type FleetConfig,
+} from '../config.js';
+import { validLayoutKey, validateRoomLayout } from '../rooms-tasks/layout-config.js';
+import type { TaskRecord } from '../rooms-tasks/types.js';
+import type { TeamPurpose } from './team-consent.js';
+
+const roles = {
+  development: 'Developer',
+  critic: 'Critic',
+  coordination: 'LocalCoordinator',
+} as const;
+interface Seat {
+  key: string;
+  purpose: TeamPurpose;
+  work: string;
+  after: string[];
+}
+type Request = { kind: 'single' | 'pair' | 'team' } | { kind: 'custom'; seats: Seat[] };
+export interface TeamInput {
+  cfg: FleetConfig;
+  limit: number;
+  choice(purpose: TeamPurpose): { version: string; brain: string; accountRef?: string | null };
+}
+type Origin = Pick<TaskRecord, 'task_id' | 'idempotency_key'>;
+export interface TeamPlan {
+  request: Request;
+  seats: Array<{ key: string; purpose: TeamPurpose; version: string }>;
+  seal: string;
+}
+const fail = (reason = 'invalid'): never => {
+  throw Error('team_plan_' + reason);
+};
+const fields = (x: unknown, keys: string[]): x is Record<string, unknown> =>
+  !!x &&
+  typeof x === 'object' &&
+  !Array.isArray(x) &&
+  Object.keys(x).every((k) => keys.includes(k));
+const key = (x: unknown): x is string =>
+  typeof x === 'string' && validLayoutKey(x) && x.length <= 48;
+const hash = (x: unknown) => createHash('sha256').update(canonicalJson(x)).digest('hex');
+function customSeats(items: unknown, limit: number): Seat[] {
+  if (!Array.isArray(items) || !items.length || items.length > limit) return fail('capacity');
+  const seats: Seat[] = [];
+  const known = new Set<string>();
+  for (const item of items) {
+    if (
+      !fields(item, ['key', 'purpose', 'work', 'after']) ||
+      !key(item.key) ||
+      known.has(item.key.toLowerCase()) ||
+      typeof item.purpose !== 'string' ||
+      !Object.hasOwn(roles, item.purpose) ||
+      typeof item.work !== 'string' ||
+      !item.work.trim() ||
+      item.work.length > 2000 ||
+      !Array.isArray(item.after) ||
+      item.after.length > items.length ||
+      !item.after.every(key) ||
+      new Set(item.after).size !== item.after.length
+    )
+      return fail();
+    seats.push({
+      key: item.key,
+      purpose: item.purpose as TeamPurpose,
+      work: item.work,
+      after: item.after,
+    });
+    known.add(item.key.toLowerCase());
+  }
+  // Resolve each node only once. Unresolved nodes include both cycles and missing links.
+  const predecessors = new Map<string, Set<string>>();
+  while (predecessors.size < seats.length) {
+    const old = predecessors.size;
+    for (const seat of seats) {
+      if (predecessors.has(seat.key) || seat.after.some((k) => !predecessors.has(k))) continue;
+      const previous = new Set(seat.after);
+      for (const k of seat.after) for (const p of predecessors.get(k)!) previous.add(p);
+      predecessors.set(seat.key, previous);
+    }
+    if (predecessors.size === old) return fail('dependencies');
+  }
+  const dev = seats.filter((s) => s.purpose === 'development');
+  if (
+    !dev.length ||
+    dev.some(
+      (d) => !seats.some((c) => c.purpose === 'critic' && predecessors.get(c.key)!.has(d.key)),
+    )
+  )
+    return fail('review');
+  return seats;
+}
+export function teamLayout(raw: unknown, limit = 4) {
+  if (!Number.isSafeInteger(limit) || limit <= 0) return fail('capacity');
+  if (!fields(raw, ['kind', 'seats'])) return fail();
+  const { kind } = raw;
+  const seats: Seat[] = [];
+  let request: Request;
+  if (kind === 'custom') {
+    seats.push(...customSeats(raw.seats, limit));
+    request = { kind, seats };
+  } else {
+    if (!fields(raw, ['kind']) || (kind !== 'single' && kind !== 'pair' && kind !== 'team'))
+      return fail();
+    request = { kind };
+    seats.push({
+      key: 'developer',
+      purpose: 'development',
+      work: 'Implement and verify the requested outcome. Prepare one review package.',
+      after: [],
+    });
+    if (kind !== 'single')
+      seats.push({
+        key: 'critic',
+        purpose: 'critic',
+        work: 'Independently review evidence and report blockers before sign-off.',
+        after: ['developer'],
+      });
+    if (kind === 'team')
+      seats.push({
+        key: 'local_coordinator',
+        purpose: 'coordination',
+        work: 'Coordinate stages, dependencies and handoffs inside this room. No lifecycle authority.',
+        after: [],
+      });
+  }
+  if (seats.length > limit) return fail('capacity');
+  const source = validateRoomLayout({
+    version: 1,
+    description: 'Assistant ' + kind,
+    participants: Object.fromEntries(
+      seats.map((s) => [s.key, { agent_template: roles[s.purpose] }]),
+    ),
+    rooms: {
+      task: {
+        goal: 'Deliver the assigned task and one review package for the Owner.',
+        members: seats.map((s) => s.key),
+        roles: Object.fromEntries(seats.map((s) => [s.key, roles[s.purpose]])),
+        contract: [
+          'Keep routine reports and handoffs here. The Owner accepts the result. No new publishing or deployment authority.',
+          ...seats.map(
+            (s) =>
+              s.key +
+              ' (' +
+              roles[s.purpose] +
+              (kind === 'custom' ? ', work/' + s.key : '') +
+              (s.after.length ? ', after ' + s.after.join(', ') : '') +
+              ') ' +
+              s.work,
+          ),
+        ].join('\n'),
+      },
+    },
+  });
+  return { seats, source, request };
+}
+export function compileTeam(task: Origin, raw: unknown, { cfg, limit, choice }: TeamInput) {
+  if (!/^assistant-[a-f0-9]{64}$/.test(task.idempotency_key ?? '')) return fail('origin');
+  const { request, source, seats } = teamLayout(raw, limit);
+  const templates: Record<string, AgentTemplateDefinition> = {};
+  const versions = new Map<TeamPurpose, ReturnType<TeamInput['choice']>>();
+  for (const { purpose } of seats) {
+    const name = roles[purpose];
+    if (templates[name]) continue;
+    const template = cfg.agentTemplates?.[name];
+    if (
+      !template ||
+      cfg.agentTemplateRoleRefs?.[name] !== name ||
+      template.coordinator !== 'Assistant' ||
+      !fields(template, [
+        'role',
+        'brain',
+        'coordinator',
+        'permissions',
+        'monitor',
+        'loops',
+        'worklog',
+        'isolation',
+      ]) ||
+      cfg.defaults?.env ||
+      cfg.defaults?.auth_proxy
+    )
+      return fail('permissions');
+    const grant = choice(purpose);
+    const brain = cfg.brainPresets?.[grant.brain];
+    if (!grant.version || !grant.accountRef || !brain || brain.model_chain != null)
+      return fail(purpose);
+    versions.set(purpose, grant);
+    templates[name] = validateEffectiveAgentTemplate(
+      { ...template, brain: { inline: brain } },
+      name,
+    );
+  }
+  const seal = hash({
+    id: task.task_id,
+    origin: task.idempotency_key,
+    request,
+    templates,
+    source,
+    defaults: cfg.defaults ?? {},
+    grants: [...versions],
+  });
+  const plan: TeamPlan = {
+    request,
+    seats: seats.map(({ key, purpose }) => ({
+      key,
+      purpose,
+      version: versions.get(purpose)!.version,
+    })),
+    seal,
+  };
+  return { plan, source, templates };
+}
+export function verifyTeam(task: Origin, plan: TeamPlan, input: TeamInput) {
+  const compiled = compileTeam(task, plan.request, input);
+  if (canonicalJson(compiled.plan) !== canonicalJson(plan)) return fail('changed');
+  return compiled;
+}

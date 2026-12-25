@@ -239,6 +239,8 @@ export interface TaskRecord {
   no_room?: boolean;
   /** Multi-room task: rooms and participants come from a Room Layout run. */
   layout?: TaskLayoutLink;
+  assistant_intent?: true;
+  assistant_team?: import('../application/team-plan.js').TeamPlan;
   /** Set when the room plan (layout or one-room template) was changed after creation, before start. */
   room_plan_changed_at?: string;
   /** Fingerprint of the room plan requested at creation; idempotent retries compare against it after later plan edits. */
@@ -521,6 +523,7 @@ export interface RoomsConfig {
 }
 
 export interface TasksConfig {
+  team_limit?: number;
   default_room_template?: string;
   create_mode?: 'start' | 'backlog';
   close_room_on_done?: boolean;
@@ -537,7 +540,7 @@ export const ROOMS_KEYS = ['cowork', 'owner', 'defaults'] as const;
 export const ROOMS_OWNER_KEYS = ['provider', 'public_invite', 'public_invite_file', 'expected_cid', 'role'] as const;
 export const ROOMS_COWORK_KEYS = ['config'] as const;
 export const ROOMS_DEFAULTS_KEYS = ['template', 'attach_owner', 'close_when_task_done'] as const;
-export const TASKS_KEYS = ['default_room_template', 'create_mode', 'close_room_on_done', 'retain_completed_for', 'default_prefix'] as const;
+export const TASKS_KEYS = ['team_limit', 'default_room_template', 'create_mode', 'close_room_on_done', 'retain_completed_for', 'default_prefix'] as const;
 export const TEMPLATE_KEYS = ['version', 'description', 'room', 'contract', 'members', 'override_builtin'] as const;
 export const TEMPLATE_ROOM_KEYS = ['quiet_membership', 'anonymous'] as const;
 /** `agent` is accepted only so validation can emit its actionable migration error. */

@@ -129,6 +129,8 @@ it('reserves an original request without a task, binds the clarification, edits 
   expect(intents.edit(update, row.taskId, 1, 'New details')).toEqual(edited);
   expect(() => intents.edit(message(), row.taskId, 1, 'Stale')).toThrow();
   await expect(intents.create(update, [draft])).rejects.toThrow();
+  expect(() => startTask(row.taskId)).toThrow();
+  intents.plan(clarification, row.taskId, 2, { kind: 'single' }, teamInput);
   startTask(row.taskId);
   expect(() => intents.edit(message(), row.taskId, 2, 'Changed after start')).toThrow();
   expect(getTask(row.taskId).brief).toBe('New details');
@@ -142,4 +144,50 @@ it('refuses to overwrite a manual edit and never treats a question as work', asy
   updateTaskBrief(row.taskId, 'Manual', draft.brief);
   expect(() => intents.edit(message(), row.taskId, 1, 'New')).toThrow();
   expect(getTask(row.taskId).brief).toBe('Manual');
+});
+import '../src/harness/codex.js';
+import { updateTaskLayout } from '../src/rooms-tasks/task-state.js';
+import type { TeamInput } from '../src/application/team-plan.js';
+const teamInput: TeamInput = {
+  cfg: {
+    agentTemplates: {
+      Developer: {
+        role: { inline: { mission: 'Build' } },
+        brain: { inline: { model: 'old' } },
+        coordinator: 'Assistant',
+      },
+    },
+    agentTemplateRoleRefs: { Developer: 'Developer' },
+    brainPresets: { mine: { model: 'gpt-5.4', harness: 'codex', session: 'acp' } },
+  } as unknown as TeamInput['cfg'],
+  limit: 4,
+  choice: () => ({ brain: 'mine', version: 'v1', accountRef: 'secret-account' }),
+};
+it('fails closed until the sealed plan is saved for the correct chat intent and task version', async () => {
+  const id = message();
+  const [{ taskId }] = await intents.create(id, [draft]);
+  const plan = { kind: 'single' };
+  const attach = (source = id, expected = 1) =>
+    intents.plan(source, taskId, expected, plan, teamInput);
+  expect(() => startTask(taskId)).toThrow();
+  expect(() => attach(message())).toThrow();
+  expect(() => attach(id, 2)).toThrow();
+  expect(() => updateTaskLayout(taskId, null, { name: 'fake', definition_hash: 'fake' })).toThrow();
+  const result = attach();
+  expect(attach()).toEqual(result);
+  expect(JSON.stringify(result)).not.toContain('secret-account');
+  const saved = getTask(taskId);
+  expect(saved.layout?.run_id).toBe('task-' + taskId);
+  expect(saved.assistant_team?.seats.map((x) => x.key)).toEqual(['developer']);
+  expect(saved.layout?.name).toBe('assistant-single');
+  expect(() => updateTaskLayout(taskId, saved.layout!.name, null)).toThrow();
+  expect(() => intents.plan(id, taskId, 1, { kind: 'pair' }, teamInput)).toThrow();
+  expect(startTask(taskId).state).toBe('provisioning');
+});
+it('refuses to seal an obsolete brief after a concurrent owner edit', async () => {
+  const id = message();
+  const [{ taskId }] = await intents.create(id, [draft]);
+  updateTaskBrief(taskId, 'Manual', draft.brief);
+  expect(() => intents.plan(id, taskId, 1, { kind: 'single' }, teamInput)).toThrow();
+  expect(getTask(taskId).layout).toBeUndefined();
 });

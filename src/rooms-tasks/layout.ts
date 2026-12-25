@@ -101,7 +101,8 @@ export class RoomLayout {
   private readonly coworkFactory: () => CoworkAdapter;
   constructor(private file: string, cowork: CoworkAdapter | (() => CoworkAdapter), private supervisor: LayoutSupervisor, private owner?: LayoutOwner,
     /** Best-effort notification registration before the Owner joins each room. */
-    private beforeOwner?: (roomCid: string) => Promise<void>) {
+    private beforeOwner?: (roomCid: string) => Promise<void>,
+    private beforeEffect?: (state: RoomLayoutState, effect: string) => Promise<void>) {
     this.coworkFactory = typeof cowork === 'function' ? cowork : () => cowork;
   }
   private get cowork(): CoworkAdapter { return this.coworkAdapter ??= this.coworkFactory(); }
@@ -161,6 +162,8 @@ export class RoomLayout {
     });
   }
   private async mutation<T>(s: RoomLayoutState, id: string, work: () => Promise<T>, commit: (result: T) => void): Promise<void> {
+    // A denied preflight has no external outcome to reconcile. Keep it retryable.
+    await this.beforeEffect?.(s, id);
     s.uncertain = id; this.save(s);
     // On any error keep the cursor, even if the operation may have succeeded.
     const result = await work(); commit(result); delete s.uncertain; this.save(s);

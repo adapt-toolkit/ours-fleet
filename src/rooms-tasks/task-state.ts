@@ -450,6 +450,7 @@ export function assertNoPendingDeletion(task: TaskRecord): void {
 // ── CRUD ────────────────────────────────────────────────────────────────
 
 export interface CreateTaskInput {
+  assistant_intent?: true;
   title: string;
   brief?: string;
   brief_file?: string;
@@ -475,6 +476,7 @@ type CreateOutcome = { kind: 'existing'; taskId: string } | { kind: 'created'; t
 
 /** Original creation input retained in the receipt; a resumed create uses only this. */
 interface StoredCreationInput {
+  assistant_intent?: true;
   title: string; brief?: string; brief_file?: string; template?: TaskTemplateRef;
   execution_plan?: TaskRecord['execution_plan']; origin: TaskOrigin; start: boolean; no_room?: boolean;
   layout?: { name: string; definition_hash: string }; room_id?: string; list: string; created_at: string;
@@ -493,6 +495,7 @@ function recordFromReceipt(receipt: CreationReceipt, idempotencyKey: string): St
   const listId = readTaskLists().some(item => item.list_id === receipt.list_id) ? receipt.list_id : DEFAULT_TASK_LIST_ID;
   const state: TaskState = input.start === false ? 'backlog' : 'provisioning';
   const record: StoredTaskRecord = {
+    ...(input.assistant_intent ? { assistant_intent: true } : {}),
     task_id: receipt.task_id, key: receipt.mission_key, list_id: listId,
     title: input.title, brief: input.brief, brief_file: input.brief_file, state,
     template: input.template, execution_plan: input.execution_plan, no_room: input.no_room || undefined,
@@ -514,6 +517,8 @@ function recordFromReceipt(receipt: CreationReceipt, idempotencyKey: string): St
  */
 export function createTask(input: CreateTaskInput): TaskRecord {
   const key = input.idempotency_key ?? randomUUID();
+  if (input.assistant_intent && (input.start !== false || input.layout || input.template || input.execution_plan || input.no_room || input.room_id))
+    throw new TaskStateError('Assistant requests must first be saved without a launch plan');
   const requestedPlan = creationPlan(input.execution_plan, input.layout);
   if (input.layout && (input.execution_plan || input.no_room || input.room_id))
     throw new TaskStateError('a layout task cannot also use a room template, no-room mode or a room');
@@ -553,6 +558,7 @@ export function createTask(input: CreateTaskInput): TaskRecord {
     writeMissionKeyRegistry(registry);
     const taskId = generateTaskId();
     const stored: StoredCreationInput = {
+      assistant_intent: input.assistant_intent,
       title: input.title, brief: input.brief, brief_file: input.brief_file, template: input.template,
       execution_plan: input.execution_plan, origin: input.origin, start: input.start !== false,
       no_room: input.no_room || undefined, layout: input.layout, room_id: input.room_id,
@@ -743,6 +749,7 @@ export function updateTaskExecutionPlan(
   return withTaskLock(id, () => {
     const task = readTask(id);
     assertNoPendingDeletion(task);
+    if (task.assistant_intent) throw new TaskStateError('Assistant task requires a sealed team');
     if (task.execution_plan) {
       if (task.execution_plan.plan_hash !== executionPlan.plan_hash)
         throw new TaskStateError(`task ${id} execution plan mismatch`);
@@ -798,6 +805,8 @@ export function startTask(id: string): TaskRecord {
   const t = readTask(id);
   assertNoPendingDeletion(t);
   assertNoPendingTerminalIntent(t);
+  if (t.assistant_intent && (!t.assistant_team || !t.layout || t.no_room || t.template || t.execution_plan || t.room_id))
+    throw new TaskStateError('Assistant task requires a sealed team');
   assertTransition(t.state, 'provisioning');
   t.state = 'provisioning';
   t.started_at = new Date().toISOString();
@@ -1568,6 +1577,7 @@ export function updateTaskLayout(
     assertNoPendingTerminalIntent(task);
     if (task.state !== 'backlog' || task.room_id)
       throw new TaskStateError(`task ${id} has started; its room layout is fixed (state '${task.state}')`);
+    if (task.assistant_intent) throw new TaskStateError('Assistant task requires a sealed team');
     const current = task.layout?.name ?? null;
     // A replay of the same choice is idempotent (and refreshes the pinned source hash).
     if (current !== expected && current !== (next?.name ?? null))
@@ -1594,7 +1604,7 @@ export function updateTaskContribution<T>(id: string, change: (task: TaskRecord)
     assertNoPendingDeletion(task);
     assertNoPendingTerminalIntent(task);
     const { value, changed } = change(task);
-    if (changed) writeTask(task);
+    if (changed) writeTask(task, { durable: task.assistant_intent === true });
     return value;
   });
 }
