@@ -1,4 +1,3 @@
-import { displayName, changeDisplayName } from '../assistant-chat/display-name.js';
 import type { FastifyInstance } from 'fastify';
 import { join } from 'node:path';
 import { lstatSync, readFileSync } from 'node:fs';
@@ -131,24 +130,6 @@ function loops({ member, owner, role, online, generation }: Context) {
   return { items, observedAt: bound && file ? file.mtime.toISOString() : null };
 }
 export function registerAgentProfile(app: FastifyInstance, auth: WebAuth) {
-  const current = () => {
-    try {
-      return profileContext('Assistant');
-    } catch {
-      throw new FleetError('capability_unavailable', 'Assistant profile unavailable.');
-    }
-  };
-  const namePath = '/api/v1/agents/Assistant/profile/display-name';
-  app.get(namePath, async (req, reply) => {
-    auth.authenticate(req);
-    reply.header('Cache-Control', 'no-store');
-    return displayName(current());
-  });
-  app.post(namePath, async (req, reply) => {
-    auth.authenticate(req, true);
-    reply.header('Cache-Control', 'no-store');
-    return changeDisplayName(current, req.body as Parameters<typeof changeDisplayName>[1]);
-  });
   for (const section of ['reminders', 'loops']) {
     app.get('/api/v1/agents/:roleId/profile/' + section, async (req, reply) => {
       auth.authenticate(req);

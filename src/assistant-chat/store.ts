@@ -90,7 +90,7 @@ export class ChatStore {
    }
    attach?.(id);
    const payload=owner?{commandId:'assistant:'+id,text:prompt??text,...(reference?{reference}:{})}:{
-    eventId:'assistant:'+id,delivery:'push-only',title:input.displayName??input.agentId??'Assistant',body:pushLabel('message'),
+    eventId:'assistant:'+id,delivery:'push-only',title:input.agentId??'Assistant',body:pushLabel('message'),
     target:{kind:'agent',agentId:input.agentId??'Assistant'},anchor:{kind:'fleet-message',messageId:id}
    };
    this.db.prepare('INSERT INTO jobs(id,scope,kind,payload,recipient) VALUES(?,?,?,?,?)').run(id,scope,owner?(reference?'channel_owner':'owner'):'push',JSON.stringify(payload),owner?null:currentRecipient());

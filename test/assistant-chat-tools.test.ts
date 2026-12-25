@@ -19,9 +19,9 @@ beforeEach(()=>{
 });
 afterEach(()=>{vi.unstubAllEnvs();rmSync(home,{recursive:true,force:true})});
 function enable(){activateChat(runtime);return verifiedChatBinding(runtime)!}
-it('freezes the display name for each new notification without changing destination or idempotency',()=>{
+it('ignores an obsolete display name for Assistant notifications without changing destination or idempotency',()=>{
  let name='Ori · Assistant';
- runtime.displayName=()=>name;
+ Object.assign(runtime,{displayName:()=>name});
  const bound=enable();
  const input={request_key:'first',text:'Hi'};
  const first=publish(bound,input);
@@ -31,8 +31,8 @@ it('freezes the display name for each new notification without changing destinat
  const chat=openChat(stateRoot());
  try{
   expect(chat.pending(bound.scope,'push').map(job=>job.payload)).toMatchObject([
-    {title:'Ori · Assistant',target:{agentId:'Assistant'}},
-    {title:'Other · Assistant',target:{agentId:'Assistant'}}
+    {title:'Assistant',target:{agentId:'Assistant'}},
+    {title:'Assistant',target:{agentId:'Assistant'}}
   ]);
  }finally{chat.close()}
 });

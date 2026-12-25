@@ -1,6 +1,6 @@
 export type Scope = string;
 export interface ChatFile { id:string; name:string; size:number; mime:string; sha256:string; aspectRatio?:number; removed?:boolean }
-export interface Command { side:'owner'|'assistant'; key:string; text:string; files?:ChatFile[]; promptId?:string; agentId?:string; displayName?:string }
+export interface Command { side:'owner'|'assistant'; key:string; text:string; files?:ChatFile[]; promptId?:string; agentId?:string }
 export interface Receipt { message_id:string; seq:number; status_id?:string; revision?:number }
 export interface Entry {
  id:string; seq:number; side:Command['side']; text:string; files:ChatFile[]; at:number;
