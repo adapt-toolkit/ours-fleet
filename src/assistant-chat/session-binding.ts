@@ -4,6 +4,7 @@ import { replaceFileAtomically, withSynchronousFileLock } from '../atomic-file.j
 
 type Backend = { harness: string; session: string };
 const file = (dir: string) => join(dir, '.assistant-session-harness.json');
+export const tracksSession = (dir: string) => existsSync(file(dir));
 function identity(dir: string, backend: Backend) {
   const path = join(dir, backend.session === 'acp' ? '.acp-session-id' : '.session-id');
   return existsSync(path) ? readFileSync(path, 'utf8').trim() : null;

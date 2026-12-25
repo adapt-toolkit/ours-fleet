@@ -91,16 +91,18 @@ export class RoleCommandService {
   }
 
   async execute(input: {
-    roleId: string; action: LifecycleAction; actionId?: string; confirmation?: string;
+    roleId: string; action: LifecycleAction; actionId?: string; confirmation?: string; guard?: () => void;
   }): Promise<CommandReceipt> {
     if (input.action !== 'stop') requireManualLaunch();
     const actionId = input.actionId ?? randomUUID();
-    const prior = this.receipts.get(actionId);
-    if (prior) {
-      if (prior.roleId !== input.roleId || prior.action !== input.action)
+    const existing = () => {
+      const prior = this.receipts.get(actionId);
+      if (prior && (prior.roleId !== input.roleId || prior.action !== input.action))
         throw new FleetError('idempotency_conflict', 'action ID already belongs to another operation');
       return prior;
-    }
+    };
+    const prior = existing();
+    if (prior) return prior;
     const config = loadConfig(this.options.configPath);
     // A durable session (started in Ours) is stopped and started again with the same identity and conversation; it
     // is not a configured agent, so restarts with a fresh context do not apply.
@@ -125,6 +127,10 @@ export class RoleCommandService {
     if (!role) throw new FleetError('role_not_found', `no such role '${input.roleId}'`);
     if (role.lifetime !== 'permanent')
       throw new FleetError('capability_unavailable', 'lifecycle is unavailable for temporary/orphan roles');
+    // Another request may have completed admission during the repository read.
+    const admitted = existing();
+    if (admitted) return admitted;
+    input.guard?.();
     if (input.action === 'restart_fresh' && input.confirmation !== input.roleId)
       throw new FleetError('invalid_request', 'fresh restart requires the exact role name');
     const receipt: CommandReceipt = {
@@ -132,14 +138,14 @@ export class RoleCommandService {
       acceptedAt: new Date().toISOString(), state: 'accepted',
     };
     this.receipts.set(actionId, receipt);
-    void this.serial(input.roleId, async () => this.run(receipt));
+    void this.serial(input.roleId, async () => this.run(receipt, input.guard));
     return receipt;
   }
 
   /** A copy: progress advances the stored receipt in place. */
   get(actionId: string): CommandReceipt | undefined { return structuredClone(this.receipts.get(actionId)); }
 
-  private async run(receipt: CommandReceipt): Promise<void> {
+  private async run(receipt: CommandReceipt, guard?: () => void): Promise<void> {
     receipt.state = 'running';
     this.options.onProgress?.(structuredClone(receipt));
     try {
@@ -153,6 +159,7 @@ export class RoleCommandService {
           roleIds: [receipt.roleId],
           mode: receipt.action === 'restart_fresh' ? 'fresh' : 'keep', config,
         });
+        guard?.();
         await this.lifecycle.executeRestart(plan);
       }
       try {

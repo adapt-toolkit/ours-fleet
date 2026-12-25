@@ -125,6 +125,18 @@ export function registerChatRoutes(app:FastifyInstance,services:WebServices,auth
  });
  const personal='/api/v1/agents/:roleId/personal';
  const role=(req:FastifyRequest)=>(req.params as {roleId:string}).roleId;
+ registerAssistantSettings(app,services,(req,write=false)=>{
+  auth.authenticate(req,write);
+  const id=role(req);
+  const validate=()=>{
+    const state=resolveAgentChat(id);
+    const binding=checkTarget(req,state,write);
+    if(state.mode!=='personal')throw new FleetError('forbidden','Personal conversation is read only');
+    return {...binding,since:0};
+  };
+  guarded.set(req,()=>{try{validate();return true}catch{return false}});
+  return validate();
+ },personal+'/settings',role);
  app.get(personal+'/capabilities',async req=>{
   auth.authenticate(req);
   const id=role(req),state=resolveAgentChat(id),binding=state.binding;

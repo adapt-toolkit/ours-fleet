@@ -1,6 +1,7 @@
 import type { FastifyInstance, FastifyRequest } from 'fastify';
 import { FleetError } from '../application/errors.js';
 import { harnessCapabilities, validateBrainChoice } from '../application/harness-capabilities.js';
+import { digest } from '../assistant-chat/store.js';
 import { chatEnabled, type ChatConfig } from '../assistant-chat/binding.js';
 import { needsFreshSession, rememberAssistantSession } from '../assistant-chat/session-binding.js';
 import { findRole, loadConfig, type AgentSelection } from '../config.js';
@@ -8,37 +9,37 @@ import { setupPermissions } from '../init-wizard.js';
 import { agentDir } from '../paths.js';
 import type { WebServices } from './server.js';
 
-const route = '/api/v1/assistant-chat/settings';
+const legacyRoute = '/api/v1/assistant-chat/settings';
 const invalid = (message: string) => new FleetError('invalid_request', message);
 const stale = () => new FleetError('stale_state', 'Settings changed. Reload before continuing.');
-const unavailable = () => new FleetError('capability_unavailable', 'Assistant settings are unavailable on this host.');
+const unavailable = () => new FleetError('capability_unavailable', 'Chat settings are unavailable on this host.');
 type Input = {harness?: string; model?: string; effort?: string | null; revision?: string};
 
-function read(services: WebServices, revision?: string) {
+function read(services: WebServices, id:string, revision?: string) {
   const configuration = services.configuration;
   if (!configuration) throw unavailable();
   const current = configuration.read(true);
   if (revision !== undefined && current.revision !== revision) throw stale();
-  const agent = current.model.agents.Assistant;
+  const agent = current.model.agents[id];
   if (!agent) throw unavailable();
   const selection = agent.brain as AgentSelection;
   const brain = 'ref' in selection ? current.model.brains?.[selection.ref] : selection.inline;
   if (!brain) throw unavailable();
-  const role = findRole(loadConfig(configuration.path), 'Assistant');
+  const role = findRole(loadConfig(configuration.path), id);
   return {configuration, current, agent, brain, role};
 }
 
-async function view(services:WebServices) {
+async function view(services:WebServices,id:string) {
   // The actual session can predate a save. Whitelist live metadata, never a
   // transcript, prompt, error, identity, login or local storage path.
-  const snapshot = await services.session('Assistant').then(c=>c.describe()).then(d=>d.snapshot).catch(()=>undefined);
-  const {current,role} = read(services);
+  const snapshot = await services.session(id).then(c=>c.describe()).then(d=>d.snapshot).catch(()=>undefined);
+  const {current,role} = read(services,id);
   const running = snapshot?.alive ? {
     harness:snapshot.runningHarness, model:snapshot.runtimeModel?.value,
     effort:snapshot.reasoningEffort?.value, readiness:snapshot.readiness,
   } : null;
   const saved = {harness:role.harness,model:role.model??null,effort:role.effort??null};
-  const fresh = needsFreshSession(agentDir('Assistant'), role) ||
+  const fresh = needsFreshSession(agentDir(id), role) ||
     !!(running?.harness && running.harness!==role.harness);
   return {revision:current.revision,running,saved,fresh};
 }
@@ -68,28 +69,33 @@ async function verify(services: WebServices, input: Input) {
 }
 
 export function registerAssistantSettings(app:FastifyInstance, services:WebServices,
-  current:(r:FastifyRequest,write?:boolean)=>ChatConfig) {
+  current:(r:FastifyRequest,write?:boolean)=>ChatConfig,route=legacyRoute,
+  targetRole:(req:FastifyRequest)=>string=()=> 'Assistant') {
+  const personal=route!==legacyRoute;
+  const receiptKey=(scope:string,id:string,actionId:string)=>personal?digest([scope,id,actionId]):actionId;
   function check(req:FastifyRequest,write=false){
     const chat=current(req,write);
-    if(!chatEnabled())throw unavailable();
+    if(!personal&&!chatEnabled())throw unavailable();
     if(!write && (req.query as {scopeToken?:string}).scopeToken!==chat.scope) throw stale();
+    return chat.scope;
   }
   app.get(route,async req=>{
     check(req);
-    const data=await view(services);
+    const data=await view(services,targetRole(req));
     check(req);
     return data;
   });
   app.post(route,async req=>{
     check(req,true);
+    const id=targetRole(req);
     const input=req.body as Input;
     if(!input.revision)throw stale();
-    const {configuration,current:document,agent,role,brain}=read(services,input.revision);
+    const {configuration,current:document,agent,role,brain}=read(services,id,input.revision);
     const {harness,model,effort}=await verify(services,input);
     const changing=role.harness!==harness || role.session!=='acp';
     if(changing){
       try{setupPermissions(role.permissions,harness)}
-      catch{throw invalid('The current permissions are incompatible with this harness. Review Assistant permissions first.')}
+      catch{throw invalid('The current permissions are incompatible with this harness. Review agent permissions first.')}
     }
     const inline:Record<string,unknown>=changing?{}:{...brain};
     if(role.model!==model)delete inline.model_chain;
@@ -99,29 +105,42 @@ export function registerAssistantSettings(app:FastifyInstance, services:WebServi
     agent.brain={inline};
     check(req,true);
     if(configuration.read().revision!==input.revision)throw stale();
-    rememberAssistantSession(agentDir('Assistant'),role);
-    try { await configuration.write(input.revision,document.model); }
+    try { await configuration.write(input.revision,document.model,()=>{
+      check(req,true);
+      rememberAssistantSession(agentDir(id),role);
+    }); }
     catch(error) {
-      if(error instanceof FleetError && error.code==='stale_state')throw stale();
-      throw invalid('Could not save this choice. Check Assistant configuration and reload.');
+      if(error instanceof FleetError && ['stale_state','conflict','forbidden'].includes(error.code))throw stale();
+      throw invalid('Could not save this choice. Check agent configuration and reload.');
     }
     check(req,true);
-    return view(services);
+    return view(services,id);
   });
   app.post(route+'/restart',async(req,reply)=>{
-    check(req,true);
+    const scope=check(req,true),id=targetRole(req);
     const body=req.body as {actionId?:string;confirmation?:string;revision?:string;fresh?:boolean};
-    if(body.confirmation!=='Assistant'||typeof body.actionId!=='string'|| !/^[A-Za-z0-9_-]{8,200}$/.test(body.actionId))
-      throw invalid('Confirm the Assistant restart.');
-    const data=await view(services);
+    if(body.confirmation!==id||typeof body.actionId!=='string'|| !/^[A-Za-z0-9_-]{8,200}$/.test(body.actionId))
+      throw invalid('Confirm the agent restart.');
+    const data=await view(services,targetRole(req));
     if(data.revision!==body.revision || body.fresh!==data.fresh)throw stale();
     const {actionId,confirmation}=body;
     await verify(services,{...data.saved,model:data.saved.model??undefined});
-    check(req,true);
-    read(services,body.revision);
-    const receipt=await services.commands.execute({roleId:'Assistant',actionId,confirmation,
+    const guard=()=>{
+      if(check(req,true)!==scope)throw stale();
+      read(services,id,body.revision);
+    };
+    guard();
+    const receipt=await services.commands.execute({roleId:id,actionId:receiptKey(scope,id,actionId),confirmation,guard,
       action:data.fresh?'restart_fresh':'restart_resume'});
     reply.code(202);
-    return {actionId:receipt.actionId,state:receipt.state};
+    return {actionId,state:receipt.state};
+  });
+  if(personal)app.get(route+'/actions/:actionId',async req=>{
+    const scope=check(req),id=targetRole(req);
+    const {actionId}=req.params as {actionId:string};
+    const receipt=services.commands.get(receiptKey(scope,id,actionId));
+    if(!receipt||receipt.roleId!==id||!receipt.action.startsWith('restart_'))
+      throw new FleetError('resource_not_found','Restart not found.');
+    return {actionId,state:receipt.state};
   });
 }

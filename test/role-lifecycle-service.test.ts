@@ -91,6 +91,23 @@ describe('restart-resume adapter parity', () => {
     return { effects, lifecycle, commands };
   }
 
+  it('guards a queued personal restart again after preparation', async () => {
+    const h = harness();
+    const guard = vi.fn().mockImplementationOnce(() => undefined)
+      .mockImplementation(() => { throw new FleetError('stale_state', 'changed'); });
+    await h.commands.execute({ roleId: 'Alpha', action: 'restart_resume', actionId: 'late-agent', guard });
+    await vi.waitFor(() => expect(h.commands.get('late-agent')?.state).toBe('failed'));
+    expect(h.effects).toEqual([]);
+  });
+
+  it('admits concurrent requests for the same personal restart once', async () => {
+    const h = harness();
+    const args = { roleId: 'Alpha', action: 'restart_resume' as const, actionId: 'same-agent' };
+    const [a,b] = await Promise.all([h.commands.execute(args),h.commands.execute(args)]);
+    expect(a).toBe(b);
+    await vi.waitFor(() => expect(h.effects).toHaveLength(1));
+  });
+
   it('drives CLI, REST action, and Messenger adapters to the same target/mode/effect', async () => {
     const h = harness();
     await executeRestartBatch(h.lifecycle, { roleIds: ['Alpha'], mode: 'keep',

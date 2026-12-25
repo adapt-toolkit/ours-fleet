@@ -1,6 +1,6 @@
 import { resolveConfigPath } from './paths.js';
 export { resolveConfigPath } from './paths.js';
-import { bindAssistantSession, needsFreshSession } from './assistant-chat/session-binding.js';
+import { bindAssistantSession, needsFreshSession, tracksSession } from './assistant-chat/session-binding.js';
 import { readProvenance } from './creation.js';
 import { startOwnerDelivery } from './assistant-chat/delivery.js';
 import { sessionIdentityCid, startStatusLedger } from './statuses/status-ledger.js';
@@ -662,8 +662,8 @@ export async function runOnce(
   if (retainedManaged && existsSync(join(dir, '.booted'))
       && (!existsSync(sidFile) || !existsSync(backendSidFile)) && !firstSessionRetry)
     throw Error('TASK_CONTEXT_RESUME_UNAVAILABLE');
-  const assistant = name === 'Assistant' && !temp;
-  const changedBackend = assistant && needsFreshSession(dir, role);
+  const tracked = !temp && (name === 'Assistant' || tracksSession(dir));
+  const changedBackend = tracked && needsFreshSession(dir, role);
   if (changedBackend) bindAssistantSession(dir, role, 'starting');
   if (changedBackend || !existsSync(sidFile)) writeFileSync(sidFile, randomUUID() + '\n');
   const sessionId = readFileSync(sidFile, 'utf8').trim();
@@ -875,7 +875,7 @@ export async function runOnce(
       cwd: runCwd, stateDir: dir, mode, requireResume, deferRecoveredPrompts: true, permissions: perms,
       permissionMode: effectivePermissionMode(role), log: deps.log,
     }));
-    if (assistant) bindAssistantSession(dir, role, 'ready');
+    if (tracked) bindAssistantSession(dir, role, 'ready');
     managedService.setPersonalPrompt?.(agentSession.personalPromptIds?.bind(agentSession)??(()=>[]));
     managedService.setFileDelivery?.(agentSession.sendFileToChat?.bind(agentSession));
     startupTelemetry.mark('harness_ready');

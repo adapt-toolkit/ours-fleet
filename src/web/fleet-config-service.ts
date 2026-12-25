@@ -136,7 +136,7 @@ export class FleetConfigService {
     return result(current, currentModel, next, proposal, redacted, preflight);
   }
 
-  async write(baseRevision: string, input: unknown): Promise<ConfigWriteResult> {
+  async write(baseRevision: string, input: unknown, beforePublish?: () => void): Promise<ConfigWriteResult> {
     return withFileLock(`${splitRootFor(this.path)}.web-edit.lock`, async () => {
       const current = readSources(this.path);
       assertRevision(baseRevision, current);
@@ -154,6 +154,7 @@ export class FleetConfigService {
         throw safeError(error, [...sensitiveValues(next), ...sourceSensitiveValues(current)]);
       } finally { staged.remove(); }
       assertRevision(baseRevision, readSources(this.path));
+      beforePublish?.();
       if (!changed.length) {
         const redacted = redactModel(next);
         return { ...result(current, currentModel, next, proposal, redacted, preflight),
