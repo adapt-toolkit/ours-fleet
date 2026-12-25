@@ -7,6 +7,7 @@ import { publishFleetResourceCommit } from './resource-observer.js';
  * operation's outcome is recorded beside the run so HTTP callers can observe it.
  */
 import { randomUUID } from 'node:crypto';
+import { incarnationEnded, processIncarnation, type ProcessIncarnation } from '../process-incarnation.js';
 import { existsSync, readFileSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
 import { layoutDefinitionHash } from '../rooms-tasks/layout-config.js';
@@ -194,7 +195,20 @@ export class TaskLayouts {
 
   readOperation(runId: string): TaskLayoutOperationRecord | undefined {
     const path = this.operationPath(runId);
-    try { return existsSync(path) ? JSON.parse(readFileSync(path, 'utf8')) : undefined; } catch { return undefined; }
+    try {
+      if (!existsSync(path)) return;
+      const {worker,...record}: TaskLayoutOperationRecord & {worker?:ProcessIncarnation & {pid:number}} =
+        JSON.parse(readFileSync(path, 'utf8'));
+      // Never publish PID/boot data. A lock being free alone does not establish worker death.
+      if (record.operation === 'start' && record.status === 'running' && worker &&
+          Number.isSafeInteger(worker.pid) && worker.pid > 0) {
+        let ended = incarnationEnded(worker.pid, worker);
+        try { process.kill(worker.pid, 0); }
+        catch (e) { if ((e as NodeJS.ErrnoException).code === 'ESRCH') ended = true; }
+        if (ended) return {...record,status:'failed',error:'The startup worker exited. Retry the same task to check its saved steps.'};
+      }
+      return record;
+    } catch { return undefined; }
   }
 
   /** Update only the still-current operation; a superseded or forgotten one is never resurrected. */
@@ -207,7 +221,9 @@ export class TaskLayouts {
 
   private writeOperation(runId: string, record: Omit<TaskLayoutOperationRecord, 'updated_at'>): void {
     layoutRunPath(runId); // validates the ID and creates the private layouts directory
-    replaceFileAtomically(this.operationPath(runId), JSON.stringify({ ...record, updated_at: new Date().toISOString() }), 0o600);
+    const worker = record.operation === 'start' && record.status === 'running'
+      ? {pid:process.pid,...processIncarnation(process.pid)} : undefined;
+    replaceFileAtomically(this.operationPath(runId), JSON.stringify({ ...record, worker, updated_at: new Date().toISOString() }), 0o600);
     publishFleetResourceCommit(this.operationPath(runId));
   }
 
@@ -283,7 +299,8 @@ export class TaskLayouts {
     if (!link) throw Error(`task ${task.task_id} has no layout`);
     const record = { id: operationId ?? randomUUID(), operation, ...(room ? { room } : {}) };
     if (!operationId) await withFileLock(this.operationPath(link.run_id) + '.lock', () => this.writeOperation(link.run_id, { ...record, status: 'running' }));
-    else await this.updateOperation(link.run_id, { ...record, status: 'running' });
+    else if (!await this.updateOperation(link.run_id, { ...record, status: 'running' }) && operation === 'start')
+      throw new FleetError('conflict', 'startup worker superseded');
     try {
       await this.perform(task, operation, room);
       await this.updateOperation(link.run_id, { ...record, status: 'succeeded' });
