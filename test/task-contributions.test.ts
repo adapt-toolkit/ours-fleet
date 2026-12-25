@@ -1,6 +1,6 @@
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { afterEach, beforeEach, expect, it } from 'vitest';
+import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import {
   acknowledgeTaskProgress, acknowledgeTaskReview, beginTaskDeletionIntent, contributionUnread, createTask, getTask, tasksDir,
 } from '../src/rooms-tasks/task-state.js';
@@ -16,9 +16,17 @@ beforeEach(() => {
 });
 afterEach(() => { if (previous === undefined) delete process.env.OURS_FLEET_HOME; else process.env.OURS_FLEET_HOME = previous; });
 const create = (title = 'Mission') => createTask({ title, origin: { type: 'cli' }, start: false });
-const progress = (id: string, text: string) => appendTaskProgress(id, { text, author }).entry;
+// These fixtures assert chronological order. In the same millisecond
+// production orders by ID, and generated UUIDs do not encode creation order.
+let timestamp = Date.UTC(2026, 0, 1);
+function nextEntry<T>(write: () => T): T {
+  vi.useFakeTimers({ toFake: ['Date'], now: ++timestamp });
+  try { return write(); } finally { vi.useRealTimers(); }
+}
+const progress = (id: string, text: string) =>
+  nextEntry(() => appendTaskProgress(id, { text, author }).entry);
 const review = (id: string, markdown: string) =>
-  setTaskReviewMarkdown(id, { markdown, expectedMarkdown: getTask(id).review?.markdown ?? '', author });
+  nextEntry(() => setTaskReviewMarkdown(id, { markdown, expectedMarkdown: getTask(id).review?.markdown ?? '', author }));
 const file = (id: string) => join(tasksDir(), `${id}.json`);
 const all = (unread = false) => {
   const items = [];
