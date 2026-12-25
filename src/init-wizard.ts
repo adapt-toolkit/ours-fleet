@@ -68,6 +68,7 @@ export interface InitPublishResult {
 }
 
 export interface InitExecutionDeps {
+  offerTeamConsent?(prompter: InitPrompter, path: string, answers: InitAnswers): Promise<void>;
   hostSetup(): Promise<void>;
   publish(configuration: string, setup: GeneratedSetup): Promise<InitPublishResult>;
   generate?(answers: InitAnswers): GeneratedSetup;
@@ -364,7 +365,10 @@ export async function executeInitWizard(
 ): Promise<InitPublishResult | undefined> {
   const answers = await askInitQuestions(prompter, configuration);
   if (!answers) return undefined;
-  return executeInitAnswers(answers, configuration, deps);
+  const result = await executeInitAnswers(answers, configuration, deps);
+  // Only an interactive owner can opt in. Settings imports share the publish step, never this prompt.
+  await deps.offerTeamConsent?.(prompter, result.configPath, answers);
+  return result;
 }
 
 /** Execute already-collected answers through the same validation and mutation boundary. */
