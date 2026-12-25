@@ -78,3 +78,21 @@ it('persists a bounded image header ratio on both sides without reopening files 
   expect(db.page(scope,{}).items.at(-1)?.files[0].aspectRatio).toBe(expected);
  }
 });
+
+it.each(['II','MM'])('honours the first EXIF orientation in a %s JPEG without following invalid offsets',order=>{
+ const fixture=(orientation:number,offset=8)=>{
+  const tiff=Buffer.alloc(26);
+  const little=order==='II';
+  const short=(at:number,n:number)=>little?tiff.writeUInt16LE(n,at):tiff.writeUInt16BE(n,at);
+  const long=(at:number,n:number)=>little?tiff.writeUInt32LE(n,at):tiff.writeUInt32BE(n,at);
+  tiff.write(order);short(2,42);long(4,offset);short(8,1);
+  short(10,0x112);short(12,3);long(14,1);short(18,orientation);
+  const data=Buffer.concat([Buffer.from('ffd8ffe10022457869660000','hex'),tiff,
+   Buffer.from('ffc0000b080bb80fa001011100','hex')]);
+  const item=stageBytes(db,scope,'owner','phone.jpeg','image/jpeg',data);
+  return staged(db,scope,'owner',[item.id])[0].aspectRatio;
+ };
+ for(let i=1;i<=8;i++)expect(fixture(i)).toBe(i<5?4/3:3/4);
+ expect(fixture(6,0xfffffff0)).toBeUndefined();
+ expect(fixture(9)).toBeUndefined();
+});

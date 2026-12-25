@@ -42,6 +42,29 @@ export function stageBytes(s:ChatStore,scope:string,side:Command['side'],name:st
   rmSync(path,{force:true});s.db.prepare('DELETE FROM files WHERE id=?').run(id);throw error;
  }
 }
+// APP1's TIFF offsets are relative to its own payload. Read only the
+// primary directory's orientation, never thumbnails, nested pointers or GPS.
+function exifOrientation(tiff:Buffer):number | undefined {
+ if(tiff.length<8)return;
+ const order=tiff.toString('latin1',0,2);
+ if(order!=='II'&&order!=='MM')return;
+ const short=(at:number)=>order==='II'?tiff.readUInt16LE(at):tiff.readUInt16BE(at);
+ const long=(at:number)=>order==='II'?tiff.readUInt32LE(at):tiff.readUInt32BE(at);
+ if(short(2)!==42)return;
+ const first=long(4);
+ if(first<8||first+2>tiff.length)return;
+ const count=short(first);
+ if(first+2+count*12>tiff.length)return;
+ for(let n=0;n<count;n++){
+  const entry=first+2+n*12;
+  if(short(entry)!==0x0112)continue;
+  if(short(entry+2)!==3||long(entry+4)!==1)return;
+  const orientation=short(entry+8);
+  return orientation>=1&&orientation<=8?orientation:undefined;
+ }
+ return 1;
+}
+
 // Record a layout hint once when attaching the staged file. Never decode images
 // or walk historical files during pagination. The hint does not authorize preview.
 function imageRatio(s:ChatStore, file:ChatFile):number | undefined {
@@ -60,6 +83,7 @@ function imageRatio(s:ChatStore, file:ChatFile):number | undefined {
    return ratio(b.readUInt16LE(6),b.readUInt16LE(8));
   if(b[0]!==0xff||b[1]!==0xd8)return;
   // JPEG segments up to the first frame header. Stop before compressed data.
+  let rotate=false;
   for(let i=2;i+4<=b.length;){
    if(b[i++]!==0xff)return;
    while(b[i]===0xff)i++;
@@ -67,8 +91,15 @@ function imageRatio(s:ChatStore, file:ChatFile):number | undefined {
    if(i+2>b.length||marker===0xda||marker===0xd9)return;
    const length=b.readUInt16BE(i);
    if(length<2||i+length>b.length)return;
-   if([0xc0,0xc1,0xc2].includes(marker)&&length>=8)
-    return ratio(b.readUInt16BE(i+5),b.readUInt16BE(i+3));
+   if(marker===0xe1&&length>=8&&b.toString('hex',i+2,i+8)==='457869660000'){
+    const orientation=exifOrientation(b.subarray(i+8,i+length));
+    if(!orientation)return;
+    rotate=orientation>=5;
+   }
+   if([0xc0,0xc1,0xc2].includes(marker)&&length>=8){
+    const width=b.readUInt16BE(i+5),height=b.readUInt16BE(i+3);
+    return rotate?ratio(height,width):ratio(width,height);
+   }
    i+=length;
   }
  }catch{/* Unavailable dimensions leave a stable fallback frame. */}
