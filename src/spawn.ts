@@ -485,6 +485,8 @@ async function spawnTempInner(
     },
   });
   writeFileSync(join(dir, 'role.yaml'), stringify(role));
+  if (o.taskOwner?.layout && o.configPath)
+    writeFileSync(join(dir, '.config-path'), o.configPath, { mode: 0o600 });
   // Snapshot the fleet start-stagger so the detached temp supervisor (no config path
   // threaded through it) honors the same launch gate — a burst of temp spawns spaces
   // out; a lone temp spawn still waits zero (time-based gate).

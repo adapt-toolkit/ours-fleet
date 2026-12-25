@@ -1,0 +1,207 @@
+import '../src/harness/codex.js';
+import '../src/harness/claude-code.js';
+import { afterEach, beforeEach, it, expect, vi } from 'vitest';
+import { mkdtempSync, rmSync, readFileSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { tmpdir } from 'node:os';
+import { parse, stringify } from 'yaml';
+import { generateSetup, publishSetup } from '../src/init-wizard.js';
+import { FleetConfigService } from '../src/web/fleet-config-service.js';
+import { WorkspaceDeviceStore } from '../src/web/workspace-devices.js';
+import { TeamConsent, teamInputs, TEAM_PURPOSES } from '../src/application/team-consent.js';
+import { compileTeam } from '../src/application/team-plan.js';
+import { launchInputs, teamGuard } from '../src/application/team-launch.js';
+import { TaskLayouts, layoutDefinitionHash } from '../src/application/task-layouts.js';
+import {
+  createTask,
+  getTask,
+  updateTaskContribution,
+  startTask,
+  beginTaskDeletionIntent,
+} from '../src/rooms-tasks/task-state.js';
+import { RoomLayoutService } from '../src/rooms-tasks/layout-service.js';
+import type { RoomLayoutState } from '../src/rooms-tasks/layout.js';
+let root: string, config: string, taskId: string, state: RoomLayoutState, consent: TeamConsent;
+const account = { email: 'test@example.invalid' };
+const probe = vi.fn(async () => ({ reason: 'ready', checkedAt: Date.now() }));
+beforeEach(async () => {
+  root = mkdtempSync(join(tmpdir(), 'team-launch-'));
+  vi.stubEnv('OURS_FLEET_HOME', root);
+  for (const key of ['OPENAI_API_KEY', 'CODEX_API_KEY', 'CODEX_HOME']) vi.stubEnv(key, undefined);
+  config = join(root, 'fleet.yaml');
+  const chosen = {
+    harness: 'codex',
+    session: 'acp',
+    model: 'gpt-6.1-sol',
+    effort: 'medium',
+  } as const;
+  await publishSetup(
+    config,
+    generateSetup({
+      subscriptions: ['codex'],
+      assignmentStrategy: 'one-model',
+      models: { development: chosen, review: chosen, coordination: chosen },
+    }),
+  );
+  const doc = parse(readFileSync(config, 'utf8'));
+  doc.rooms = {
+    owner: { expected_cid: 'owner@' + '0'.repeat(64) },
+    defaults: { attach_owner: false },
+  };
+  writeFileSync(config, stringify(doc));
+  const devices = new WorkspaceDeviceStore(),
+    workspaceId = devices.workspaceId;
+  devices.close();
+  const configuration = new FleetConfigService({ configPath: config });
+  consent = new TeamConsent(() => teamInputs(workspaceId, configuration));
+  const { revision, configurationRevision, brains } = consent.read();
+  const chosenBrain = brains.find((c) => c.brain === 'critic')!;
+  await consent.changeChecked(
+    {
+      revision,
+      configurationRevision,
+      action: 'confirm',
+      choices: TEAM_PURPOSES.map((purpose) => ({
+        purpose,
+        brain: chosenBrain.brain,
+        version: chosenBrain.version,
+      })),
+    },
+    async () => account,
+  );
+  const task = createTask({
+    title: 'Build',
+    origin: { type: 'web' },
+    start: false,
+    assistant_intent: true,
+    idempotency_key: 'assistant-' + '0'.repeat(64),
+  });
+  taskId = task.task_id;
+  const { plan, source } = compileTeam(task, { kind: 'team' }, launchInputs(config));
+  updateTaskContribution(taskId, (t) => {
+    t.assistant_team = plan;
+    t.layout = {
+      name: 'assistant-team',
+      definition_hash: layoutDefinitionHash(source),
+      run_id: 'task-' + taskId,
+    };
+    return { value: undefined, changed: true };
+  });
+  const taskRecord = startTask(taskId);
+  const layouts = new TaskLayouts(config);
+  await Promise.all([layouts.ensureRun(taskRecord), layouts.ensureRun(taskRecord)]);
+  state = new RoomLayoutService(config).open('task-' + taskId, true).snapshot();
+  probe.mockClear();
+});
+afterEach(() => {
+  vi.unstubAllEnvs();
+  rmSync(root, { recursive: true, force: true });
+});
+const guard = () => teamGuard('task-' + taskId, config, { check: probe });
+it('pins only approved role definitions without a global layout and checks every seat before first effect', async () => {
+  expect(Object.keys(state.participants)).toEqual(['developer', 'critic', 'local_coordinator']);
+  await guard()(state, 'spawn:developer');
+  expect(probe.mock.calls).toHaveLength(3);
+  expect(getTask(taskId).state).toBe('provisioning');
+});
+it.each([
+  'external',
+  'additional',
+  'retired',
+  'template',
+  'contract',
+  'credential',
+  'limit',
+  'cancel',
+])('rejects %s drift before a seat launches', async (change) => {
+  if (change === 'external') state.participants.developer.owned = false;
+  if (change === 'additional') state.participants.foo = { owned: true };
+  if (change === 'retired') state.participants.critic.retired = true;
+  if (change === 'template')
+    state.agent_templates!.Developer.brain = { inline: { model: 'other' } };
+  if (change === 'contract') state.definition.rooms.task.contract = 'different';
+  if (change === 'credential') vi.stubEnv('OPENAI_API_KEY', 'untrusted');
+  if (change === 'limit') {
+    const doc = parse(readFileSync(config, 'utf8'));
+    doc.tasks = { team_limit: 2 };
+    writeFileSync(config, stringify(doc));
+  }
+  if (change === 'cancel')
+    beginTaskDeletionIntent(taskId, { kind: 'local_control', surface: 'cli' });
+  await expect(guard()(state, 'spawn:developer')).rejects.toThrow();
+  expect(probe).not.toHaveBeenCalled();
+});
+it('rechecks consent while the account probe is pending', async () => {
+  probe.mockImplementationOnce(async () => {
+    const { revision, configurationRevision } = consent.read();
+    consent.change({
+      revision,
+      configurationRevision,
+      action: 'revoke',
+      choices: [{ purpose: 'critic' }],
+    });
+    return { reason: 'ready', checkedAt: Date.now() };
+  });
+  await expect(guard()(state, 'spawn:developer')).rejects.toThrow();
+});
+it('reports a non-ready subscription without exposing account details', async () => {
+  probe.mockResolvedValueOnce({ reason: 'sign_in', checkedAt: Date.now() });
+  await expect(guard()(state, 'spawn:developer')).rejects.toThrow('critic:sign_in');
+});
+import { checkTeamSession } from '../src/application/team-launch.js';
+import { allocateLayoutMemberName } from '../src/rooms-tasks/layout-member-retirement.js';
+import { readSubscriptionState } from '../src/subscriptions/store.js';
+it('checks actual role, provider pin and quota on each process start including recovery', async () => {
+  const runId = 'task-' + taskId,
+    participant = 'developer';
+  const name = allocateLayoutMemberName(runId, participant, [
+    { label: 'Developer', source: 'template_ref' },
+  ]);
+  const role = launchInputs(config).cfg.resolveAgentDefinition!(
+    name,
+    state.agent_templates!.Developer,
+  );
+  const owner = {
+    taskId,
+    creationActionId: runId + ':' + participant,
+    layout: { runId, participant },
+  };
+  const pin = {
+    profileId: readSubscriptionState().providers.codex.activeProfileId,
+    provider: 'codex' as const,
+    pinnedAt: new Date().toISOString(),
+  };
+  const check = (r = role, p = pin) => checkTeamSession(owner, r, p, config, { check: probe });
+  await check();
+  expect(probe).toHaveBeenCalledTimes(1);
+  await expect(check({ ...role, model: 'other' })).rejects.toThrow();
+  await expect(
+    check({ ...role, permissions: { ...role.permissions, approval: 'ask' } }),
+  ).rejects.toThrow();
+  await expect(check(role, { ...pin, profileId: 'changed' })).rejects.toThrow();
+  await expect(check({ ...role, env: { OPENAI_API_KEY: 'other' } })).rejects.toThrow();
+  probe.mockResolvedValueOnce({ reason: 'quota', checkedAt: Date.now() });
+  await expect(check()).rejects.toThrow('development:quota');
+});
+it('refuses a result if earlier probes aged past 15s before an initial launch', async () => {
+  probe.mockResolvedValueOnce({ reason: 'ready', checkedAt: Date.now() - 16000 });
+  await expect(guard()(state, 'spawn:developer')).rejects.toThrow('expired');
+});
+it('counts occupied seats, rejects foreign instances and never accepts a changed room spec', async () => {
+  state.participants.critic.instance = {
+    supervisor: 'foreign',
+    agent: 'unrelated',
+    temporary: true,
+    launch: 'old',
+    cid: 'other',
+    session: 'old',
+  };
+  await expect(guard()(state, 'spawn:developer')).rejects.toThrow();
+  delete state.participants.critic.instance;
+  state.rooms.task = {
+    state: 'provisioning',
+    ready: [],
+    spec: { ...state.definition.rooms.task, goal: 'changed' },
+  };
+  await expect(guard()(state, 'create:task')).rejects.toThrow();
+});

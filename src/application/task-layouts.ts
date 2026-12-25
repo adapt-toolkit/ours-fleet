@@ -116,7 +116,9 @@ export class TaskLayouts {
       writeTaskBrief(current);
       if (this.runExists(link)) { this.verifyProvenance(current); return; }
       const service = this.service();
-      const source = service.definition(link.name);
+      const team = current.assistant_intent
+        ? (await import('./team-launch.js')).assistantLayout(current, this.configPath) : undefined;
+      const source = team?.source ?? service.definition(link.name);
       if (layoutDefinitionHash(source) !== link.definition_hash)
         throw Error(`room layout ${link.name} changed before this task's layout run was created; create a new task to use the edited layout`);
       const scoped = taskScopedDefinition(structuredClone(source), current);
@@ -124,7 +126,7 @@ export class TaskLayouts {
       const provenance: RunProvenance = { task_id: current.task_id, source_hash: link.definition_hash, scoped_hash: layoutDefinitionHash(scoped) };
       // Provenance precedes the run: a crash in between is re-derived from the same pinned source.
       replaceFileAtomically(this.provenancePath(link.run_id), JSON.stringify(provenance), 0o600);
-      await service.create(link.name, {}, link.run_id, { source: scoped, cwd: current.workspace?.path });
+      await service.create(link.name, {}, link.run_id, { source: scoped, cwd: current.workspace?.path, templates: team?.templates });
     });
   }
 

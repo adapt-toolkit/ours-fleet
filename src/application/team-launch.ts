@@ -1,0 +1,279 @@
+import { layoutSupervisorId } from '../rooms-tasks/layout-control.js';
+import { recordedMemberName } from '../rooms-tasks/task-state.js';
+import { RoomLayoutService } from '../rooms-tasks/layout-service.js';
+import type { TaskSupervisorOwner } from '../temp-lifecycle.js';
+import type { SubscriptionPin } from '../subscriptions/store.js';
+import { join } from 'node:path';
+import { mkdirSync } from 'node:fs';
+import { canonicalJson } from '../canonical-json.js';
+import { loadConfig, type AgentTemplateDefinition, type ResolvedRole } from '../config.js';
+import { analyzeRolePermissions } from '../permissions.js';
+import { getTask } from '../rooms-tasks/task-state.js';
+import { assertWorkspacePresent, assertSafeAncestors } from '../rooms-tasks/workspace.js';
+import { layoutDefinitionHash } from '../rooms-tasks/layout-config.js';
+import type { RoomLayoutState } from '../rooms-tasks/layout.js';
+import type { TaskRecord } from '../rooms-tasks/types.js';
+import {
+  CONFLICTING_AUTH_ENV,
+  providerForHarness,
+  claudeSettingsAuthSources,
+} from '../subscriptions/launch.js';
+import { profileHome } from '../subscriptions/store.js';
+import { FleetConfigService } from '../web/fleet-config-service.js';
+import { taskScopedDefinition } from './task-layouts.js';
+import { verifyTeam, type TeamInput } from './team-plan.js';
+import { createTeamReadiness, teamSelection } from './team-probes.js';
+import { requireManualLaunch } from './team-authority.js';
+import type { TeamPurpose } from './team-consent.js';
+
+function deny(reason: string): never {
+  throw Error('team_launch_' + reason);
+}
+const same = (a: unknown, b: unknown) => canonicalJson(a) === canonicalJson(b);
+export function launchInputs(configPath?: string): TeamInput {
+  const configuration = new FleetConfigService({ configPath });
+  const revision = configuration.read().revision;
+  const cfg = loadConfig(configuration.path);
+  return {
+    cfg,
+    limit: cfg.tasks?.team_limit ?? 4,
+    choice(purpose) {
+      const s = teamSelection(configuration, purpose);
+      if ('reason' in s) return deny(purpose + ':' + s.reason);
+      if (configuration.read().revision !== revision) return deny('changed');
+      return { brain: s.choice.brain, accountRef: s.accountRef, version: s.choice.version };
+    },
+  };
+}
+function checkCredentials(role: ResolvedRole, profileId: string) {
+  const provider = providerForHarness(role.harness);
+  if (
+    !provider ||
+    role.auth_proxy ||
+    CONFLICTING_AUTH_ENV[provider].some((k) => role.env?.[k] || process.env[k]) ||
+    (provider === 'claude' && claudeSettingsAuthSources(profileHome(provider, profileId)).length)
+  )
+    return deny('credentials');
+}
+export function assistantLayout(task: TaskRecord, configPath?: string) {
+  const link = task.layout;
+  if (
+    !link ||
+    !task.assistant_intent ||
+    !task.assistant_team ||
+    !task.workspace ||
+    task.deletion ||
+    task.terminal_intent ||
+    task.workspace_removal ||
+    task.room_id ||
+    task.template ||
+    task.execution_plan ||
+    task.no_room ||
+    task.member_roles.length ||
+    !['backlog', 'provisioning', 'active', 'review'].includes(task.state) ||
+    link.run_id !== 'task-' + task.task_id
+  )
+    return deny('task');
+  assertWorkspacePresent(task.workspace, 'task', task.task_id);
+  const input = launchInputs(configPath);
+  const { source, templates, plan } = verifyTeam(task, task.assistant_team, input);
+  if (
+    link.name !== 'assistant-' + plan.request.kind ||
+    layoutDefinitionHash(source) !== link.definition_hash
+  )
+    return deny('source');
+  const resolved = new Map<string, ResolvedRole>();
+  const configuration = new FleetConfigService({ configPath });
+  for (const [name, template] of Object.entries(templates)) {
+    template.cwd = task.workspace.path;
+    const role = input.cfg.resolveAgentDefinition?.('TeamCheck_' + name, template);
+    if (!role) return deny('permissions');
+    const analysis = analyzeRolePermissions(role);
+    if (
+      !analysis.supported ||
+      analysis.conflicts?.length ||
+      (analysis.floorSeverity === 'fail' && !analysis.floor?.meets)
+    )
+      return deny('permissions');
+    const seat = plan.seats.find((s) => source.participants[s.key].agent_template === name)!;
+    const selected = teamSelection(configuration, seat.purpose);
+    if ('reason' in selected || selected.choice.version !== seat.version) return deny('changed');
+    checkCredentials(role, selected.profileId);
+    resolved.set(name, role);
+  }
+  return { source, templates, plan, resolved };
+}
+export function seatTemplate(
+  task: TaskRecord,
+  key: string,
+  template: AgentTemplateDefinition,
+  create = false,
+) {
+  if (task.assistant_team?.request.kind !== 'custom') return template;
+  if (!task.workspace || !task.assistant_team.seats.some((s) => s.key === key))
+    return deny('workspace');
+  assertWorkspacePresent(task.workspace, 'task', task.task_id);
+  const cwd = join(task.workspace.path, 'work', key);
+  assertSafeAncestors(cwd);
+  if (create) {
+    mkdirSync(cwd, { recursive: true, mode: 0o700 });
+    assertSafeAncestors(cwd);
+  }
+  return { ...template, cwd };
+}
+interface Probe {
+  check(
+    purpose: TeamPurpose,
+    seat: { version: string; permitted: () => boolean; space: () => boolean },
+  ): Promise<{ reason: string; checkedAt: number }>;
+}
+function inspect(id: string, state: RoomLayoutState, configPath?: string) {
+  const task = getTask(id);
+  if (!task.assistant_intent || task.state === 'backlog' || state.closed || state.closing)
+    return deny('task');
+  const compiled = assistantLayout(task, configPath);
+  const expected = taskScopedDefinition(compiled.source, task);
+  if (
+    !same(expected, state.definition) ||
+    Object.keys(state.rooms).some(
+      (k) => k !== 'task' || !same(state.rooms[k].spec, expected.rooms.task),
+    ) ||
+    state.controller !== layoutSupervisorId() ||
+    !same(state.agent_templates, compiled.templates) ||
+    Object.keys(state.additional_members ?? {}).length ||
+    Object.keys(state.participants).length !== compiled.plan.seats.length ||
+    compiled.plan.seats.some(({ key }) => {
+      const p = state.participants[key];
+      return (
+        !p?.owned ||
+        p.retired ||
+        p.instance?.remote ||
+        (p.instance &&
+          (p.instance.temporary !== true ||
+            p.instance.supervisor !== state.controller ||
+            !p.instance.agent ||
+            p.instance.agent !== recordedMemberName(id, 'layout:task-' + id + ':' + key)))
+      );
+    })
+  )
+    return deny('snapshot');
+  return { task, ...compiled };
+}
+// A guard belongs to a single engine instance. Its probe cache cannot cross plans.
+export function teamGuard(runId: string, configPath?: string, probe?: Probe) {
+  return async (state: RoomLayoutState, effect: string) => {
+    requireManualLaunch();
+    if (!/^task-[0-9a-z]{9}[0-9a-f]{8}$/.test(runId)) return;
+    const id = runId.slice(5);
+    const task = getTask(id);
+    if (!task.assistant_intent) return;
+    const { plan } = inspect(id, state, configPath);
+    if (!effect.startsWith('spawn:')) return;
+    const key = effect.slice(6);
+    if (!plan.seats.some((s) => s.key === key) || state.participants[key].instance)
+      return deny('seat');
+    probe ??= createTeamReadiness(configPath);
+    const pending = plan.seats.filter((s) => !state.participants[s.key].instance);
+    pending.sort((a, b) => Number(a.key === key) - Number(b.key === key));
+    let oldest = Date.now();
+    for (const seat of pending) {
+      const result = await probe.check(seat.purpose, {
+        version: seat.version,
+        permitted: () => {
+          const latest = getTask(id);
+          return (
+            !latest.terminal_intent && !latest.deletion && latest.assistant_team?.seal === plan.seal
+          );
+        },
+        space: () =>
+          Object.keys(state.participants).length <= (loadConfig(configPath).tasks?.team_limit ?? 4),
+      });
+      if (result.reason !== 'ready') return deny(seat.purpose + ':' + result.reason);
+      if (inspect(id, state, configPath).plan.seal !== plan.seal) return deny('changed');
+      oldest = Math.min(oldest, result.checkedAt);
+      if (!Number.isFinite(oldest) || Date.now() - oldest >= 15000 || Date.now() < result.checkedAt)
+        return deny('expired');
+    }
+  };
+}
+function runtimeFields(role: ResolvedRole) {
+  const fields = [
+    'harness',
+    'session',
+    'session_options',
+    'model',
+    'model_chain',
+    'max_tokens',
+    'autocompact_pct',
+    'effort',
+    'permissions',
+    'harness_options',
+    'auth_proxy',
+    'env',
+    'cwd',
+    'coordinator',
+    'isolation',
+    'oversee',
+    'owner_channel',
+    'managed_cli',
+    'mission',
+    'persona',
+    'briefing_file',
+    'bio',
+  ] as const;
+  return JSON.parse(JSON.stringify(Object.fromEntries(fields.map((k) => [k, role[k]]))));
+}
+
+/** Run inside the supervisor, after launch staggering and subscription pinning.
+ * Reconstruct the seat from trusted local state for both first boot and recovery. */
+export async function checkTeamSession(
+  owner: TaskSupervisorOwner,
+  role: ResolvedRole,
+  pin: SubscriptionPin | undefined,
+  configPath?: string,
+  probe?: Probe,
+) {
+  const id = owner.taskId;
+  if (!getTask(id).assistant_intent) return;
+  if (!owner.layout || !pin || pin.unmanaged?.length) return deny('binding');
+  const { participant: key, runId } = owner.layout;
+  if (
+    runId !== 'task-' + id ||
+    owner.creationActionId !== runId + ':' + key ||
+    role.name !== role.identity ||
+    role.name !== recordedMemberName(id, 'layout:' + runId + ':' + key)
+  )
+    return deny('binding');
+  const read = () => {
+    const state = new RoomLayoutService(configPath).open(runId, true).snapshot();
+    const { task, templates, plan, source } = inspect(id, state, configPath);
+    const seat = plan.seats.find((s) => s.key === key);
+    if (!seat) return deny('seat');
+    const template = templates[source.participants[key].agent_template!];
+    const actual = seatTemplate(task, key, template);
+    const expected = loadConfig(configPath).resolveAgentDefinition?.(role.name, actual);
+    if (!expected || !same(runtimeFields(expected), runtimeFields(role))) return deny('role');
+    const choice = teamSelection(new FleetConfigService({ configPath }), seat.purpose);
+    if (
+      'reason' in choice ||
+      choice.choice.version !== seat.version ||
+      choice.profileId !== pin.profileId ||
+      providerForHarness(role.harness) !== pin.provider
+    )
+      return deny('profile');
+    return { seat, seal: plan.seal };
+  };
+  const { seat, seal } = read();
+  const result = await (probe ?? createTeamReadiness(configPath)).check(seat.purpose, {
+    version: seat.version,
+    permitted: () => !getTask(id).terminal_intent,
+    space: () => !!getTask(id).assistant_team,
+  });
+  if (result.reason !== 'ready') return deny(seat.purpose + ':' + result.reason);
+  if (
+    read().seal !== seal ||
+    Date.now() - result.checkedAt >= 15000 ||
+    Date.now() < result.checkedAt
+  )
+    return deny('expired');
+}

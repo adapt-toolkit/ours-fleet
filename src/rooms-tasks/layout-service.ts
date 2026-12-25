@@ -51,7 +51,9 @@ export class NativeLayoutSupervisor implements LayoutSupervisor {
     const taskId = this.runId.startsWith('task-') ? this.runId.slice(5) : undefined;
     const task = taskId ? (await import('./task-state.js')).getTask(taskId) : undefined;
     if (task && task.layout?.run_id !== this.runId) throw Error('TASK_LAYOUT_OWNER_MISMATCH');
-    await spawnTemp({ name, temp: true, configPath: this.configPath, agentDefinition: definition,
+    const agentDefinition = task?.assistant_intent
+      ? (await import('../application/team-launch.js')).seatTemplate(task, key, definition, true) : definition;
+    await spawnTemp({ name, temp: true, configPath: this.configPath, agentDefinition,
       ...(task ? { taskOwner: { taskId: task.task_id, layout: { runId: this.runId, participant: key },
         creationActionId: `${this.runId}:${key}` } } : {}),
       creationActionId: `${this.runId}:${key}`, surface: 'cli' }, fileURLToPath(new URL('../cli.js', import.meta.url)));
@@ -149,12 +151,17 @@ export class RoomLayoutService {
   }
   open(id: string, cleanup = false): RoomLayout {
     const initial = this.engine(id, cleanup), snapshot = initial.snapshot();
+    let guard: ReturnType<typeof import('../application/team-launch.js').teamGuard> | undefined;
     return new RoomLayout(layoutRunPath(id), () => createCoworkAdapter(),
-      this.supervisor(id, snapshot.agent_templates ?? {}), cleanup ? undefined : this.owner(), this.beforeOwner(id));
+      this.supervisor(id, snapshot.agent_templates ?? {}), cleanup ? undefined : this.owner(), this.beforeOwner(id),
+      async (state, effect) => {
+        guard ??= (await import('../application/team-launch.js')).teamGuard(id, this.configPath);
+        await guard(state, effect);
+      });
   }
   /** `scope` lets an owner (e.g. a Task) snapshot an adjusted definition and pin agent working directories. */
   async create(name: string, bindings: Record<string, LayoutInstance> = {}, id = `run-${randomUUID()}`,
-    scope: { source?: RoomLayoutDefinition; definition?: (source: RoomLayoutDefinition) => RoomLayoutDefinition; cwd?: string } = {}): Promise<{ id: string; state: RoomLayoutState }> {
+    scope: { templates?: Record<string, AgentTemplateDefinition>; source?: RoomLayoutDefinition; definition?: (source: RoomLayoutDefinition) => RoomLayoutDefinition; cwd?: string } = {}): Promise<{ id: string; state: RoomLayoutState }> {
     const cfg = loadConfig(this.configPath);
     // A caller that already verified the source passes it, so no second read can race an edit.
     const source = scope.source ?? this.definition(name);
@@ -163,7 +170,7 @@ export class RoomLayoutService {
     const roleLabels: Record<string, string> = {};
     for (const [key, participant] of Object.entries(definition.participants)) {
       if (bindings[key] || !participant.agent_template) continue;
-      const template = cfg.agentTemplates?.[participant.agent_template];
+      const template = (scope.templates ?? cfg.agentTemplates)?.[participant.agent_template];
       if (!template) throw Error(`agent template not found: ${participant.agent_template}`);
       templates[participant.agent_template] = { ...structuredClone(template), ...(scope.cwd ? { cwd: scope.cwd } : {}) };
       const roleRef = cfg.agentTemplateRoleRefs?.[participant.agent_template];

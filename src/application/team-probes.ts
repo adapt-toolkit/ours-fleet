@@ -13,7 +13,7 @@ import { harnessCapabilities } from './harness-capabilities.js';
 import { TeamConsent, teamInputs, TEAM_PURPOSES, type TeamPurpose } from './team-consent.js';
 import { TeamReadiness, type ReadinessDeps, type Selection } from './team-readiness.js';
 
-function snapshot(
+export function teamSelection(
   configuration: FleetConfigService,
   purpose: TeamPurpose,
 ): ReturnType<ReadinessDeps['snapshot']> {
@@ -77,7 +77,7 @@ async function offers({ choice, profileId }: Selection) {
 export function createTeamReadiness(configPath?: string) {
   const configuration = new FleetConfigService({ configPath });
   return new TeamReadiness({
-    snapshot: (purpose) => snapshot(configuration, purpose),
+    snapshot: (purpose) => teamSelection(configuration, purpose),
     installation: ({ choice }) => harnessCapabilities({ harnesses: [choice.harness] }),
     account: (provider, profileId) =>
       new SubscriptionService({ agents: async () => [], checkBudgetMs: 5000 }).check(

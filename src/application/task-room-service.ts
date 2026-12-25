@@ -249,7 +249,8 @@ export class TaskRoomApplicationService {
     if (task.state === 'active' || task.state === 'review') return { task, status: 'already_active' };
     if (task.state === 'backlog') {
       // Verify the pinned source before leaving Backlog, so a stale choice stays editable on the task page.
-      if (!this.layouts().runExists(task.layout!) && this.layouts().resolve(task.layout!.name).definition_hash !== task.layout!.definition_hash)
+      if (task.assistant_intent) (await import('./team-launch.js')).assistantLayout(task, this.configurationPath);
+      else if (!this.layouts().runExists(task.layout!) && this.layouts().resolve(task.layout!.name).definition_hash !== task.layout!.definition_hash)
         throw new FleetError('conflict', `room layout ${task.layout!.name} changed after it was chosen for this task; choose it again on the task page to use the edited version`);
       task = transitionTask(task.task_id);
     }
@@ -1116,6 +1117,7 @@ export class TaskRoomApplicationService {
     requireManualLaunch();
     const cfg = (this.deps.loadConfiguration ?? loadConfig)(this.configurationPath);
     let task = readTask(input.taskId);
+    if (task.assistant_intent && !task.layout) throw new FleetError('conflict', 'Assistant task requires an approved team.');
     if (task.layout) {
       if (input.template || input.members || input.anonymous !== undefined)
         throw new FleetError('invalid_request', 'a layout task cannot take a room template or member overrides');

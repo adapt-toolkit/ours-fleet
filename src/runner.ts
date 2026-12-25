@@ -875,6 +875,12 @@ export async function runOnce(
     for (const key of role.retiredPermissions ?? [])
       deps.log(`[${name}] warning: permissions.${key} is retired and ignored — every permission request `
         + `waits for the Owner's answer in the session or the feed`);
+    const owner = temp ? readTempSupervisor(dir)?.taskOwner : undefined;
+    if (owner?.layout) {
+      await (await import('./application/team-launch.js')).checkTeamSession(
+        owner, role, subscription?.pin, resolveConfigPath(dir, configPath));
+      if (!taskSupervisorMayRun(name)) throw Error('TASK_SUPERVISOR_RETIRED');
+    }
     startupTelemetry.mark('harness_starting');
     agentSession = await managedService.runtime.startHarness(() => deps.startAgentSession(adapter.agentSession, {
       managedOurs: managedHarness.ours,

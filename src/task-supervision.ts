@@ -8,7 +8,7 @@ import { readProvenance } from './creation.js';
 import type { ResolvedRole } from './config.js';
 import { getTask, recordedMemberName } from './rooms-tasks/task-state.js';
 import { getRoomRecord } from './rooms-tasks/room-state.js';
-import { assertWorkspacePresent } from './rooms-tasks/workspace.js';
+import { assertWorkspacePresent, assertSafeAncestors } from './rooms-tasks/workspace.js';
 import { privateRuntimeRoot } from './agent-ours/service.js';
 import { binderKey, RuntimeJournal } from './agent-ours/state.js';
 import { assertMemberNotPermanent } from './rooms-tasks/member-ownership.js';
@@ -63,7 +63,15 @@ export function taskSupervisorMayRun(name: string): boolean {
   if (role.name !== name || role.identity !== name || provenance?.role !== name
       || provenance.creationActionId !== owner.creationActionId) throw Error('TASK_SUPERVISOR_OWNERSHIP_MISMATCH');
   if (!task.deletion && !task.terminal_intent && ['provisioning', 'active', 'review'].includes(task.state) && task.workspace) {
-    if (role.cwd !== task.workspace.path) throw Error('TASK_WORKSPACE_MISMATCH');
+    let cwd = task.workspace.path;
+    if (task.assistant_team?.request.kind === 'custom') {
+      const key = owner.layout?.participant;
+      if (!key || !/^[a-zA-Z][a-zA-Z0-9_-]*$/.test(key) || !task.assistant_team.seats.some(s => s.key === key))
+        throw Error('TASK_WORKSPACE_MISMATCH');
+      cwd = join(cwd, 'work', key);
+      assertSafeAncestors(cwd);
+    }
+    if (role.cwd !== cwd) throw Error('TASK_WORKSPACE_MISMATCH');
     assertWorkspacePresent(task.workspace, 'task', task.task_id);
   }
   if (owner.layout) {
