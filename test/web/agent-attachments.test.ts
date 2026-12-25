@@ -2,11 +2,24 @@ import { mkdtempSync, chmodSync, statSync, rmSync, readFileSync, symlinkSync, un
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
-import { attachmentPrompt, storeAgentAttachment, MAX_ATTACHMENT_BYTES, prepareAttachmentPresentation, presentAttachmentEvent, readAgentAttachment } from '../../src/web/agent-attachments.js';
+import { attachmentPrompt, storeAgentAttachment, storeUploadedAttachment, MAX_ATTACHMENT_BYTES, prepareAttachmentPresentation, presentAttachmentEvent, readAgentAttachment } from '../../src/web/agent-attachments.js';
 const dirs:string[]=[];const temp=()=>{const dir=mkdtempSync(join(tmpdir(),'fleet-attachments-'));dirs.push(dir);return dir;};
 afterEach(()=>{for(const dir of dirs.splice(0))rmSync(dir,{recursive:true,force:true});});
 const input=(name='hello.txt',data=Buffer.from('exact file bytes'))=>({name,mimeType:'application/octet-stream',data:data.toString('base64')});
 describe('agent attachment storage',()=>{
+ it('yields during big uploads, preserving the exact on-disk contract and canonical padding',async()=>{
+  const body=input('block.dat',Buffer.alloc(4*1024*1024+1,43));
+  const root=temp();
+  let tick=false;
+  setImmediate(()=>{tick=true;});
+  const result=await storeUploadedAttachment(root,'gen',body);
+  expect(tick).toBe(true);
+  expect(result).toEqual(storeAgentAttachment(root,'gen',body));
+  expect(await storeUploadedAttachment(root,'gen',body)).toEqual(result);
+  for(const data of ['A===','AA=A','ab==','AA==AAAA',body.data.slice(0,1048574)+'=='+body.data.slice(1048576),body.data+'AAAA'])
+    await expect(storeUploadedAttachment(root,'gen',{...body,data})).rejects.toThrow(/Invalid/);
+  await expect(storeUploadedAttachment(root,'gen',input('large',Buffer.alloc(MAX_ATTACHMENT_BYTES+1)))).rejects.toThrow(/20 MiB/);
+ });
  it('preserves bytes, safely names paths, and gives identical IDs and prompts on retry',()=>{
   const dir=temp(),body=input('../../metadata.json'),a=storeAgentAttachment(dir,'gen1',body),b=storeAgentAttachment(dir,'gen1',body);expect(a).toEqual(b);
   const prompt=attachmentPrompt(dir,'gen1',[a.id],'Read this');const files=JSON.parse(prompt.slice(prompt.indexOf('[\n')));expect(readFileSync(files[0].path).toString()).toBe('exact file bytes');expect(files[0].path.startsWith(join(dir,'web-attachments',a.id)+'/')).toBe(true);expect(attachmentPrompt(dir,'gen1',[a.id],'Read this')).toBe(prompt);

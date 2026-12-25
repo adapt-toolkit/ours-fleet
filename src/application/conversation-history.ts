@@ -83,7 +83,7 @@ async function confirmSkipped(path:string,prior:SegmentStamp,before:number,signa
 }
 
 /** Newest-first lines; optional finite-before seek is only for a healthy writer. */
-async function readLinesBackward(path:string,visit:(line:string)=>boolean,signal?:AbortSignal,seek?:TailSeek):Promise<boolean> {
+async function readLinesBackward(path:string,visit:(line:string)=>boolean,signal?:AbortSignal,seek?:TailSeek,requiredToken?:Buffer):Promise<boolean> {
   signal?.throwIfAborted();
   let file:Awaited<ReturnType<typeof open>>;
   try{file=await open(path,'r');}catch(error){signal?.throwIfAborted();if(seek)throw new SeekFallback('segment disappeared');throw error;}
@@ -99,6 +99,13 @@ async function readLinesBackward(path:string,visit:(line:string)=>boolean,signal
       signal?.throwIfAborted();
       if(seek&&bytesRead!==size)throw new SeekFallback('short segment read');
       const buffer=Buffer.concat([chunk.subarray(0,bytesRead),carry]);let end=buffer.length;
+      // File authorization can skip whole blocks of unrelated messages. The
+      // leading fragment may still complete an ID or escape in the next read.
+      if(requiredToken && !buffer.includes(requiredToken) && !buffer.includes('\\u')){
+        const first=buffer.indexOf(10);
+        carry=first<0?buffer:buffer.subarray(0,first);
+        continue;
+      }
       for(let i=buffer.length-1;i>=0;i--){
         if(buffer[i]!==10)continue;
         if(end>i+1&&!visit(buffer.toString('utf8',i+1,end))){more=false;break scan;}
@@ -328,8 +335,12 @@ export async function conversationHasAttachment(stateDir: string, attachment: im
   const dir = join(stateDir, '.conversation');
   const names = (await readdir(dir)).filter(n => /^events-\d+\.jsonl$/.test(n)).sort().reverse();
   let found = false;
+  const token = Buffer.from(attachment.id);
   for (const name of names) {
     await readLinesBackward(join(dir, name), line => {
+      // Ignore unrelated payloads before parsing. Escaped JSON keys or IDs
+      // must still reach the original exact publication check below.
+      if (!line.includes(attachment.id) && !line.includes('\\u')) return true;
       try {
         const e = JSON.parse(line) as ConversationEventV1;
         const a = (e.payload as { attachment?: import('../file-delivery/types.js').DeliveredFile }).attachment;
@@ -338,7 +349,7 @@ export async function conversationHasAttachment(stateDir: string, attachment: im
             && e.turnId === attachment.turnId && JSON.stringify(a) === JSON.stringify(attachment)) found = true;
       } catch { /* unreadable lines cannot authorize a download */ }
       return !found;
-    });
+    }, undefined, undefined, token);
     if (found) break;
   }
   return found;

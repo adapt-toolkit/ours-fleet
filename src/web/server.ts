@@ -24,7 +24,7 @@ import { WorkspaceDeviceAuthError } from './workspace-devices.js';
 import { PURPOSE_BRAINS, PurposeBrainConflictError, setupPermissions, type InitAnswers, type PurposeChoice, type Subscription, type WorkKind } from '../init-wizard.js';
 import { harnessCapabilities, validateBrainChoice, type OfferedClaudeModels } from '../application/harness-capabilities.js';
 import { getAdapter } from '../harness/registry.js';
-import { storeAgentAttachment, attachmentPrompt, MAX_ATTACHMENT_BODY, readAgentAttachment, prepareAttachmentPresentation, presentAttachmentEvent } from './agent-attachments.js';
+import { storeUploadedAttachment, attachmentPrompt, MAX_ATTACHMENT_BODY, readAgentAttachment, prepareAttachmentPresentation, presentAttachmentEvent } from './agent-attachments.js';
 import { readChatIdle } from '../temp-idle.js';
 import { agentDir } from '../paths.js';
 import { SupervisorOursTools, type SupervisorToolRequest } from '../application/supervisor-ours-tools.js';
@@ -1517,7 +1517,7 @@ export async function buildWebServer(
   });
 
   app.post<{ Params: { id: string } }>('/api/v1/roles/:id/attachments', { bodyLimit: MAX_ATTACHMENT_BODY }, async (request) => {
-    auth.authenticate(request, true);
+    const browser = auth.authenticate(request, true);
     const role = await services.repository.get(request.params.id);
     if (!role) throw new FleetError('role_not_found', 'Agent not found');
     const stateDir = services.repository.stateDir(role);
@@ -1525,13 +1525,23 @@ export async function buildWebServer(
     const body = request.body as { expectedSessionGeneration?: unknown };
     if (typeof body?.expectedSessionGeneration !== 'string' || !body.expectedSessionGeneration.trim())
       throw new FleetError('invalid_request', 'expectedSessionGeneration is required for attachments');
-    const control = await services.session(request.params.id);
-    if (!control.conversationPage || !control.submitPromptV2)
-      throw new FleetError('capability_unavailable', 'Session-bound attachments are unavailable');
-    const page = await control.conversationPage({ limit: 1 });
-    if (page.snapshot.sessionGeneration !== body.expectedSessionGeneration)
-      throw new FleetError('stale_state', 'Agent session changed. Select the files again.');
-    return storeAgentAttachment(stateDir, body.expectedSessionGeneration, request.body);
+    const checkGeneration = async () => {
+      const control = await services.session(request.params.id);
+      if (!control.conversationPage || !control.submitPromptV2)
+        throw new FleetError('capability_unavailable', 'Session-bound attachments are unavailable');
+      const page = await control.conversationPage({ limit: 1 });
+      if (page.snapshot.sessionGeneration !== body.expectedSessionGeneration)
+        throw new FleetError('stale_state', 'Agent session changed. Select the files again.');
+    };
+    await checkGeneration();
+    return storeUploadedAttachment(stateDir, body.expectedSessionGeneration, request.body, async () => {
+      const current = await services.repository.get(request.params.id);
+      if (!current || services.repository.stateDir(current) !== stateDir)
+        throw new FleetError('stale_state', 'Agent changed. Select the files again.');
+      await checkGeneration();
+      // Keep the original credential's expiry and count this as one mutation.
+      if (!auth.sessionValid(browser)) throw new FleetError('unauthorized', 'browser session expired');
+    });
   });
 
   app.post<{ Params: { id: string } }>('/api/v1/roles/:id/input', async (request, reply) => {

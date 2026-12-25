@@ -290,3 +290,29 @@ it('Assistant staging asks once and never emits a second file into ACP',async()=
   expect(s.conversationPage({}).events.some(e=>e.kind==='file.attached')).toBe(false);
  }finally{await s.interrupt();await task}
 });
+
+it('downloads check exact publication without decoding unrelated message bodies',async()=>{
+ const state=temp(),dir=join(state,'.conversation');mkdirSync(dir);
+ const file=join(dir,'events-000001.jsonl');
+ const attachment={id:randomUUID(),name:'report',mimeType:'text/plain',sha256:'a'.repeat(64),size:5,...binding};
+ const event={kind:'file.attached',source:'agent',...binding,payload:{attachment}};
+ const text=JSON.stringify(event);
+ const noise=Array.from({length:5000},(_,i)=>JSON.stringify({kind:'message.chunk',seq:i+2,payload:{text:'noise '+i}})).join('\n');
+ writeFileSync(file,text+'\n'+noise+'\n');
+ let parsed=0;const parse=JSON.parse;
+ try{
+  JSON.parse=((...args:Parameters<typeof JSON.parse>)=>{if(args[0].includes('noise '))parsed++;return parse(...args);}) as typeof JSON.parse;
+  expect(await conversationHasAttachment(state,attachment)).toBe(true);
+  expect(parsed).toBe(0);
+ }finally{JSON.parse=parse;}
+ // Split the UUID across the reverse read boundary. Neither half alone
+ // contains the token; the retained leading fragment must complete it.
+ const suffix=text.length-text.indexOf(attachment.id)-12;
+ writeFileSync(file,text+'\n'+'x'.repeat(256*1024-suffix-2)+'\n');
+ expect(await conversationHasAttachment(state,attachment)).toBe(true);
+ expect(await conversationHasAttachment(state,{...attachment,name:'wrong'})).toBe(false);
+ writeFileSync(file,text.replace('file.attached','file.\\u0061ttached').replace(attachment.id,'\\u00'+attachment.id.charCodeAt(0).toString(16)+attachment.id.slice(1))+'\n');
+ expect(await conversationHasAttachment(state,attachment)).toBe(true);
+ writeFileSync(file,JSON.stringify({...event,source:'owner_admin_console'})+'\n'+JSON.stringify({...event,turnId:'wrong'})+'\n'+JSON.stringify({...event,kind:'message.chunk'})+'\n');
+ expect(await conversationHasAttachment(state,attachment)).toBe(false);
+});
