@@ -94,7 +94,8 @@ export class NotificationOutbox {
   private timer: ReturnType<typeof setInterval>;
   constructor(private readonly file: string, private readonly config: ProducerConfig,
     private readonly project: (value: unknown, id: string) => Promise<NotificationInput>,
-    private readonly warn: (message: string) => void = () => {}) {
+    private readonly warn: (message: string) => void = () => {},
+    private readonly canDeliver: () => boolean = () => true) {
     mkdirSync(dirname(file), { recursive: true, mode: 0o700 });
     const saved = existsSync(file) ? JSON.parse(readFileSync(file, 'utf8')) : { entries: [] };
     // Only the current state shape is read; anything else is refused and left unchanged on disk.
@@ -149,6 +150,11 @@ export class NotificationOutbox {
       try {
         const value = entry.payload ?? await this.project(entry.value, entry.id);
         if (!isNotificationInput(value)) continue;
+        // Repeat the privacy check even for frozen, already-attempted payloads.
+        if (!this.canDeliver()) {
+          this.persist(this.entries.filter(e => !same(entry.id)(e)));
+          continue;
+        }
         attempts++;
         // Freeze the canonical projection before any network attempt. A crash
         // after service acceptance must replay the identical dedupe payload.

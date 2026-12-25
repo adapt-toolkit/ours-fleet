@@ -1,3 +1,5 @@
+import { agentDir } from '../paths.js';
+import { privateTranscriptBlocked } from '../assistant-chat/binding.js';
 import { observeFleetResources } from '../application/resource-observer.js';
 import { cleanupDir, drainNotificationTargetCleanup, notificationAgentId, hasPendingNotificationTargetCleanup } from './target-cleanup.js';
 import { closeSync, existsSync, lstatSync, openSync, readSync, readFileSync, readdirSync, statSync } from 'node:fs';
@@ -167,6 +169,7 @@ export class FleetNotificationProducer {
   }
   private scanRole(roleDir: string, deadline: number): void {
       const roleId = basename(roleDir), dir = join(roleDir, '.conversation');
+      const journalAllowed = () => roleDir !== agentDir(roleId) || !privateTranscriptBlocked(roleId);
       try {
         if (!existsSync(dir) || lstatSync(dir).isSymbolicLink()) return;
         const segments = this.segments(dir);
@@ -176,7 +179,7 @@ export class FleetNotificationProducer {
           const key = createHash('sha256').update(roleDir).digest('hex');
           outbox = new NotificationOutbox(join(this.stateDir, key + '.json'), this.config,
             async (value, eventId) => ({ eventId, title: `${roleId}: agent completed`, body: 'Your agent finished responding. Open the chat to view the result.',
-              ...(value as object), target: { kind: 'agent', agentId: roleId } }), this.warn);
+              ...(value as object), target: { kind: 'agent', agentId: roleId } }), this.warn, journalAllowed);
           this.queues.set(roleDir, outbox);
         }
         if (!outbox.checkpoint) {
@@ -228,7 +231,7 @@ export class FleetNotificationProducer {
           if (event.schemaVersion !== 1 || event.roleId !== roleId) throw new Error('invalid ledger event');
           const prompt = `${event.sessionGeneration}:${event.promptId}`;
           if (event.kind === 'session.ownership') bind(current.bindings, event);
-          if (event.kind === 'prompt.admitted' && !event.personalChat && event.promptId && ['browser', 'owner_admin_console', 'owner_channel'].includes(event.source ?? '')
+          if (event.kind === 'prompt.admitted' && !event.personalChat && journalAllowed() && event.promptId && ['browser', 'owner_admin_console', 'owner_channel'].includes(event.source ?? '')
             && !event.feedReply && !STATUS_ANSWER_COMMAND.test(event.commandId ?? '')) {
             if (!current.prompts.includes(prompt)) { current.prompts.push(prompt); current.admitted[prompt] = event.at; }
           }
@@ -245,7 +248,7 @@ export class FleetNotificationProducer {
               if (Object.hasOwn(sidecar, event.sessionGeneration)) current.bindings[event.sessionGeneration] = sidecar[event.sessionGeneration];
             }
             const binding = Object.hasOwn(current.bindings, event.sessionGeneration) ? { taskId: current.bindings[event.sessionGeneration] } : {};
-            if (!event.feedReply && !turnAskedQuestion(roleDir, current.admitted[prompt], event.at)) {
+            if (journalAllowed() && !event.feedReply && !turnAskedQuestion(roleDir, current.admitted[prompt], event.at)) {
               if (!outbox.enqueue(`${roleId}:${event.sessionGeneration}:${event.seq}`, { ...binding, anchor: { kind: 'fleet-message', messageId: current.messages[prompt] ?? event.promptId } })) {blocked=true;break;}
               admitted = true;
             }

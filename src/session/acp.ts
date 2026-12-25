@@ -1,4 +1,4 @@
-import { chatConfig } from '../assistant-chat/binding.js';
+import { privateTranscriptBlocked } from '../assistant-chat/binding.js';
 import { agentDir as primaryAgentDir } from '../paths.js';
 import { ConversationObservation } from './conversation-observation.js';
 import { recordSessionOwnership } from './session-ownership.js';
@@ -1004,7 +1004,7 @@ export class AcpSession implements AgentSession {
       sessionGeneration: this.sessionGeneration,
       acpSessionId: this.sessionId,
       promptId, turnId: promptId, source,
-      ...(this.options.stateDir===primaryAgentDir('Assistant')&&chatConfig()?{personalChat:true as const}:{}),
+      ...(this.options.stateDir===primaryAgentDir(this.options.name)&&privateTranscriptBlocked(this.options.name)?{personalChat:true as const}:{}),
       ...feedReplyFields(options.origin),
       ...(options.origin?.kind === 'owner-admin-console' ? { commandId: options.origin.commandId } : {}),
       ...(options.actor ? { actor: options.actor } : {}),

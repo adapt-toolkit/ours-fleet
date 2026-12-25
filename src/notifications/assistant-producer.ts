@@ -1,6 +1,8 @@
 import type { ProducerConfig } from './outbox.js';
 import { recipient } from './personal-recipient.js';
-import { chatEnabled, chatConfig } from '../assistant-chat/binding.js';
+import { existsSync } from 'node:fs';
+import { join } from 'node:path';
+import { notificationBinding } from '../assistant-chat/notification-binding.js';
 import { openChat, type ChatStore } from '../assistant-chat/store.js';
 import { stateRoot } from '../paths.js';
 
@@ -9,7 +11,13 @@ export function capacityWarning(s:ChatStore,scope:string,warning:boolean){
  if(result.changes)s.signalChange();
 }
 export async function drainChatPush(s:ChatStore,config:ProducerConfig,post:typeof fetch=fetch,signal?:AbortSignal){
- const b=chatConfig();if(!b||!chatEnabled())return;
+ const scopes=s.db.prepare("SELECT DISTINCT scope FROM jobs WHERE kind='push' AND (due<=? OR (recipient<>? AND error IS NULL))").all(Date.now(),recipient(config));
+ for(const row of scopes){
+  if(signal?.aborted)return;
+  await drainScope(s,{scope:String(row.scope)},config,post,signal);
+ }
+}
+async function drainScope(s:ChatStore,b:{scope:string},config:ProducerConfig,post:typeof fetch,signal?:AbortSignal){
  const key=recipient(config);
  const updateDelay=(change:()=>unknown)=>{
   const wasDelayed=s.delayed(b.scope);
@@ -20,7 +28,11 @@ export async function drainChatPush(s:ChatStore,config:ProducerConfig,post:typeo
   updateDelay(()=>s.db.prepare("UPDATE jobs SET error='recipient_changed' WHERE scope=? AND kind='push' AND recipient<>? AND error IS NULL").run(b.scope,key));
  }
  for(const job of s.pending(b.scope,'push',key)){
-  if(signal?.aborted||!chatEnabled()||chatConfig()?.scope!==b.scope)return;
+  if(signal?.aborted)return;
+  const target=job.payload.target as {kind?:string;agentId?:string}|undefined;
+  const anchor=job.payload.anchor as {kind?:string;messageId?:string}|undefined;
+  if(target?.kind!=='agent'||!target.agentId||anchor?.kind!=='fleet-message'||anchor.messageId!==job.id||
+   job.payload.eventId!=='assistant:'+job.id||notificationBinding(target.agentId)?.scope!==b.scope)continue;
   // A replaced credential cannot inherit a pending queue. Keep blocked jobs for recovery.
   const leased=s.db.prepare(`UPDATE jobs SET due=?, attempts=attempts+1,recipient=?
    WHERE scope=? AND id=? AND attempts=? AND due<=? AND (recipient IS NULL OR recipient=?)`)
@@ -66,8 +78,8 @@ export class AssistantProducer {
  private drain(){
   if(this.active||this.stop.signal.aborted)return;
   this.active=(async()=>{
-   if(!chatEnabled()||!chatConfig())return;
    if(!this.store){
+    if(!existsSync(join(stateRoot(),'assistant-chat','chat.db')))return;
     this.store=openChat(stateRoot());
     this.store.db.prepare("UPDATE jobs SET due=0 WHERE kind='push' AND recipient=? AND error IN ('HTTP_400','HTTP_409')").run(recipient(this.config));
    }

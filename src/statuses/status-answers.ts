@@ -11,6 +11,7 @@ import { canonicalAddress } from '../ours-address.js';
  *    retry or delivery at session start: only the Owner's explicit Try again repeats the delivery step, and that
  *    repeat first hits the existing receipt, so an already admitted answer is never admitted twice.
  */
+import { matchesCard } from '../assistant-chat/notification-binding.js';
 import type { FeedReplyOrigin } from '../session/conversation-types.js';
 import { FleetError } from '../application/errors.js';
 import {
@@ -79,6 +80,8 @@ export class StatusAnswerService {
     if (!cid) return setAnswerDelivery(status.status_id, answer.submission_id, { state: 'not_delivered', command_id: commandId, at: at(), reason: 'agent removed' });
     if (canonicalAddress(cid) !== status.author.identity_cid)
       return setAnswerDelivery(status.status_id, answer.submission_id, { state: 'not_delivered', command_id: commandId, at: at(), reason: 'agent identity changed' });
+    if (status.personal && !matchesCard(status))
+      return setAnswerDelivery(status.status_id, answer.submission_id, { state: 'not_delivered', command_id: commandId, at: at(), reason: 'personal conversation unavailable' });
     try {
       const receipt = await this.port.submit(status.author.role, { commandId, text: answerPrompt(status, answer), actor, identityCid: status.author.identity_cid,
         ...(answer.feed_reply ? { feedReply: { statusId: status.status_id } } : {}) });

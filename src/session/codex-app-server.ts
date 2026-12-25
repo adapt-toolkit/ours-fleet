@@ -1,6 +1,6 @@
 import { CODEX_RESUME_PROVIDER_ERROR, CODEX_RESUME_RETRY } from '../harness/codex-app-server-proxy.js';
 import { codexConfirmation, confirmationResponse } from './codex-confirmation.js';
-import { chatConfig } from '../assistant-chat/binding.js';
+import { privateTranscriptBlocked } from '../assistant-chat/binding.js';
 import { agentDir as primaryAgentDir } from '../paths.js';
 import { ConversationObservation } from './conversation-observation.js';
 import { recordSessionOwnership } from './session-ownership.js';
@@ -764,7 +764,7 @@ export class CodexAppServerSession implements AgentSession {
     const draft = {
       kind: 'prompt.admitted' as const, sessionGeneration: this.sessionGeneration,
       promptId, turnId: promptId, source,
-      ...(this.options.stateDir===primaryAgentDir('Assistant')&&chatConfig()?{personalChat:true as const}:{}),
+      ...(this.options.stateDir===primaryAgentDir(this.options.name)&&privateTranscriptBlocked(this.options.name)?{personalChat:true as const}:{}),
       ...feedReplyFields(options.origin),
       ...(options.origin?.kind === 'owner-admin-console'
         ? { commandId: options.origin.commandId } : {}),

@@ -7,7 +7,7 @@ import { FleetError } from '../application/errors.js';
 import type { AuditSink } from '../web/audit.js';
 import type { WebAuth } from '../web/auth.js';
 import type { WebServices } from '../web/server.js';
-import { chatConfig } from '../assistant-chat/binding.js';
+import { matchesCard } from '../assistant-chat/notification-binding.js';
 import { openChat } from '../assistant-chat/store.js';
 import { loadFile } from '../assistant-chat/files.js';
 import { stateRoot } from '../paths.js';
@@ -147,7 +147,8 @@ export function registerStatusAnswerRoutes(app: FastifyInstance, services: WebSe
     auth.authenticate(request);
     const status = findStatus(request.params.statusId);
     const attachment = status?.attachments?.find(a => a.id === request.params.attachmentId);
-    if (status?.personal && attachment && chatConfig()?.scope===status.personal.scope) {
+    if (status?.personal && attachment) {
+      if(!matchesCard(status,true))throw new FleetError('resource_not_found','status file unavailable');
       const s=openChat(stateRoot());
       try{
         const file=loadFile(s,status.personal.scope,status.personal.id,attachment.id);

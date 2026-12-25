@@ -1,4 +1,4 @@
-import { chatEnabled, chatConfig } from '../assistant-chat/binding.js';
+import { matchesCard, notificationBinding } from '../assistant-chat/notification-binding.js';
 import { recipient } from './personal-recipient.js';
 import { observeFleetResources } from '../application/resource-observer.js';
 import { statusKind } from '../statuses/status-kinds.js';
@@ -20,8 +20,8 @@ const clip = (text: string, max: number) => {
 
 /** Push text from the kind's template: the agent's name and the status title; the body's first line as a preview. */
 export function statusPush(status: StatusRecord): { title: string; body: string } {
-  if(status.author.role==='Assistant' && status.kind==='permission' && chatConfig()?.cid===status.author.identity_cid)
-    return {title:'Assistant',body:'Permission requested'};
+  if(status.kind==='permission' && notificationBinding(status.author.role,true)?.cid===status.author.identity_cid)
+    return {title:status.author.role,body:'Permission requested'};
   const agent = status.author.display_name ?? status.author.role;
   const template = statusKind(status.kind)?.push ?? '<Agent>: <title>';
   const title = clip(template.replace('<Agent>', agent).replace('<title>', status.title).replace('<Mission>', status.task_id ?? ''), PUSH_TITLE_MAX);
@@ -100,7 +100,7 @@ export class StatusNotificationProducer {
     const all = pendingStatusNotifications().filter(row=>{
       const p=row.personal;
       if(!p)return true;
-      if(!chatEnabled()||p.scope!==chatConfig()?.scope)return false;
+      if(!matchesCard(row))return false;
       if(p.blocked)return this.firstPass && bindPersonalEvent(row,key,null);
       return p.recipient?p.recipient===key:bindPersonalEvent(row,key);
     });
@@ -137,9 +137,10 @@ export class StatusNotificationProducer {
       if (this.stopped) return;
       this.cursor = { created_at: status.created_at, status_id: status.status_id };
       if (handled.has(status)) continue;
-      if(status.personal && status.personal.scope!==chatConfig()?.scope)continue;
+
       for (const event of status.notification_events!) {
         if (this.stopped) return;
+        if(status.personal && !matchesCard(status))break;
         const { path, body } = statusRequest(status, event);
         try {
           const { response, text } = await this.post(path, body);
