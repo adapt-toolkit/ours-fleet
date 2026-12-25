@@ -7,6 +7,8 @@ import { agentDir, stateRoot } from '../paths.js';
 import { chatEnabled, chatConfig, type ChatConfig } from '../assistant-chat/binding.js';
 import { openChat, type ChatStore } from '../assistant-chat/store.js';
 import { loadFile, removeFile, stageBytes } from '../assistant-chat/files.js';
+import {channelTarget,verifyChannelReference} from '../assistant-chat/channel-reference.js';
+import {channelReads} from './channel-reads.js';
 import { queueOwner } from '../assistant-chat/delivery.js';
 import { findStatus, markPersonalCardsSeen } from '../statuses/status-store.js';
 import { sessionIdentityCid } from '../statuses/status-ledger.js';
@@ -71,7 +73,7 @@ export function chatPreview(){
   return {text:last?(last.statusId?'Assistant':last.text.slice(0,160)||'Attachment'):'',at:last?new Date(last.at).toISOString():''};
  });
 }
-export function registerChatRoutes(app:FastifyInstance,services:WebServices,auth:WebAuth){
+export function registerChatRoutes(app:FastifyInstance,services:WebServices,auth:WebAuth,bounded=channelReads()){
  function current(request:FastifyRequest,write=false){
   auth.authenticate(request,write);
   const b=chatConfig();
@@ -184,7 +186,22 @@ export function registerChatRoutes(app:FastifyInstance,services:WebServices,auth
    })};
   });
  });
+ // A different route prevents older servers from silently stripping the reference.
+ app.post(routeBase+'/messages/channel',async req=>{
+  const id=routeBase===base?'Assistant':role(req);
+  const target=(b:ChatConfig)=>channelTarget((req.body as {reference?:unknown})?.reference,id,b);
+  const ref=read(req,true,(_s,b)=>target(b));
+  const body=req.body as {key:string;text:string;attachment_ids?:unknown};
+  if(body.attachment_ids!==undefined||typeof body.text!=='string'||!body.text.trim()||typeof body.key!=='string')
+    throw new FleetError('invalid_request','Expected a private message without files');
+  await bounded(id,async signal=>{
+    const control=await services.session(id);
+    await verifyChannelReference(ref,control,signal);
+  },true);
+  return read(req,true,(s,b)=>queueOwner(s,b,{key:body.key,text:body.text,reference:target(b)}));
+ });
  app.post(routeBase+'/messages',async req=>read(req,true,(s,b)=>{
+  if((req.body as {reference?:unknown})?.reference!==undefined)throw new FleetError('invalid_request','Use the channel discussion endpoint');
   const body=req.body as Parameters<typeof queueOwner>[2];
   return queueOwner(s,b,{key:body.key,text:body.text??'',attachment_ids:body.attachment_ids});
  }));

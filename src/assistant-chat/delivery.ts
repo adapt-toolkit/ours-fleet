@@ -1,4 +1,5 @@
 import { agentModeRevision, resolveAgentChat, type AgentScope } from './agent-scope.js';
+import {channelTarget,discussionPrompt,verifyChannelReference,type ChannelReader,type ChannelReference} from './channel-reference.js';
 import { watch } from 'node:fs';
 import { dirname } from 'node:path';
 import { stateRoot } from '../paths.js';
@@ -10,17 +11,18 @@ import type { AgentSession } from '../session/types.js';
 import { recoverPersonalCards } from '../statuses/status-store.js';
 import { sessionIdentityCid } from '../statuses/status-ledger.js';
 
-interface OwnerInput {key:string;text:string;attachment_ids?:string[]}
+interface OwnerInput {key:string;text:string;reference?:ChannelReference;attachment_ids?:string[]}
 export function queueOwner(s:ChatStore,b:ChatConfig|AgentScope,input:OwnerInput){
  const files=staged(s,b.scope,'owner',input.attachment_ids??[]);
  if(typeof input.text!=='string'||typeof input.key!=='string')throw Error('invalid_request');
- const text=input.text+files.map(f=>'\nOwner attachment '+JSON.stringify(f.name)+' at '+filePath(s,f.id)).join('');
+ const text=input.reference?discussionPrompt(input.text,input.reference):input.text+files.map(f=>'\nOwner attachment '+JSON.stringify(f.name)+' at '+filePath(s,f.id)).join('');
  // The receiver checks the full prompt, including references. Never accept undeliverable input.
  if(Buffer.byteLength(text)>32768)throw Error('prompt_too_large');
- return s.commit(b.scope,{side:'owner',key:input.key,text:input.text,files},id=>linkFiles(s,b.scope,files,id),text);
+ return s.commit(b.scope,{side:'owner',key:input.key,text:input.text,files},id=>linkFiles(s,b.scope,files,id),text,input.reference);
 }
 interface Progress {promptId:string;delivery:string;turnId?:string}
 interface DeliveryPort {
+ channel?:ChannelReader;
  generation():string|undefined;
  ledger?():{id:string;seq:number}|undefined;
  lookup(key:string):Progress|undefined;
@@ -39,7 +41,7 @@ function apply(s:ChatStore,b:ChatConfig|AgentScope,id:string,p:Progress){
   }
   if('roleId' in b && delivery!=='accepted' && delivery!=='working')
    s.db.prepare('DELETE FROM chat_admissions WHERE id=?').run(id);
-  s.db.prepare("DELETE FROM jobs WHERE scope=? AND id=? AND kind='owner'").run(scope,id);
+  s.db.prepare("DELETE FROM jobs WHERE scope=? AND id=? AND kind IN ('owner','channel_owner')").run(scope,id);
   const updated=s.db.prepare('UPDATE entries SET delivery=?,promptId=? WHERE scope=? AND id=? AND delivery<>?')
    .run(delivery,p.promptId||null,scope,id,delivery);
   if(updated.changes)s.changed(scope,id);
@@ -68,7 +70,7 @@ export async function drainOwner(s:ChatStore,b:ChatConfig|AgentScope,port:Delive
  for(let count=0;count<32;count++){
   const generation=port.generation();
   if(!generation||!allowed())return;
-  const row=s.db.prepare("SELECT * FROM jobs WHERE scope=? AND kind='owner' ORDER BY rowid LIMIT 1").get(scope);
+  const row=s.db.prepare("SELECT * FROM jobs WHERE scope=? AND kind IN ('owner','channel_owner') ORDER BY rowid LIMIT 1").get(scope);
   if(!row)return;
   const id=String(row.id),key='assistant:'+id,payload=JSON.parse(String(row.payload));
   const previous=port.lookup(key);
@@ -88,6 +90,20 @@ export async function drainOwner(s:ChatStore,b:ChatConfig|AgentScope,port:Delive
    return result;
   });
   if(!lease.changes)return;
+  // Only new supervisors consume this kind. An older process must never
+  // deliver a discussion as plain text without revalidating its source.
+  if(row.kind==='channel_owner'){
+   try{
+    if(!port.channel)throw Error('missing_reader');
+    const role='roleId' in b?b.roleId:'Assistant';
+    const reference=channelTarget(payload.reference,role,b);
+    await verifyChannelReference(reference,port.channel,AbortSignal.timeout(3000));
+    channelTarget(reference,role,b);
+    if(!allowed()||generation!==port.generation())throw Error('target_changed');
+   }catch{
+    apply(s,b,id,{promptId:'',delivery:'failed'});continue;
+   }
+  }
   try{
    const receipt=await port.submit({commandId:key,text:payload.text,expectedIdentityCid:b.cid,expectedSessionGeneration:generation,
     actorBrowserSession:'personal-chat',source:'owner_admin_console'});
@@ -108,6 +124,7 @@ export function startOwnerDelivery(dir:string,session:AgentSession,log:(s:string
  if((!agent&&!chatEnabled())||!b||sessionIdentityCid(dir)!==b.cid||!session.personalProgress)return;
  const s=openChat(stateRoot()),control=new RoleSessionControlAdapter(dir);
  const port:DeliveryPort={
+  channel:control,
   generation:()=>session.isAlive()&&sessionIdentityCid(dir)===b.cid?session.conversationSnapshot?.().sessionGeneration:undefined,
   lookup:key=>session.personalProgress!(key),
   ledger:()=>session.personalLedger?.(),

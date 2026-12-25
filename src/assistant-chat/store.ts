@@ -70,11 +70,11 @@ export class ChatStore {
    .run(at-7*86400000,scope,scope);
   if(trimmed.changes)this.db.prepare('INSERT OR IGNORE INTO trimmed VALUES(?)').run(scope);
  }
- commit(scope:Scope,input:Command,attach?:(id:string)=>void,prompt?:string):Receipt{
+ commit(scope:Scope,input:Command,attach?:(id:string)=>void,prompt?:string,reference?:import('./channel-reference.js').ChannelReference):Receipt{
   const {key,side,text,files=[]}=input;
   if(!scope||!/^[a-zA-Z0-9._:-]{1,128}$/.test(key)||typeof text!=='string'||(!text.trim()&&!files.length)
     ||Buffer.byteLength(text)>65536||files.length>10)throw Error('invalid_request');
-  const hash=digest({text,files:files.map(({name,mime,sha256,size})=>({name,mime,sha256,size}))});
+  const hash=digest({text,...(reference?{reference}:{}),files:files.map(({name,mime,sha256,size})=>({name,mime,sha256,size}))});
   return this.transaction(()=>{
    const prior=this.db.prepare('SELECT digest,result FROM requests WHERE scope=? AND side=? AND key=?').get(scope,side,key);
    if(prior){
@@ -85,11 +85,11 @@ export class ChatStore {
    this.db.prepare('INSERT INTO entries(id,scope,seq,side,text,files,at,seen,delivery,promptId) VALUES (?,?,?,?,?,?,?,?,?,?)')
     .run(id,scope,seq,side,text,JSON.stringify(files),Date.now(),+owner,owner?'saved':null,input.promptId??null);
    attach?.(id);
-   const payload=owner?{commandId:'assistant:'+id,text:prompt??text}:{
+   const payload=owner?{commandId:'assistant:'+id,text:prompt??text,...(reference?{reference}:{})}:{
     eventId:'assistant:'+id,delivery:'push-only',title:input.displayName??input.agentId??'Assistant',body:pushLabel('message'),
     target:{kind:'agent',agentId:input.agentId??'Assistant'},anchor:{kind:'fleet-message',messageId:id}
    };
-   this.db.prepare('INSERT INTO jobs(id,scope,kind,payload,recipient) VALUES(?,?,?,?,?)').run(id,scope,owner?'owner':'push',JSON.stringify(payload),owner?null:currentRecipient());
+   this.db.prepare('INSERT INTO jobs(id,scope,kind,payload,recipient) VALUES(?,?,?,?,?)').run(id,scope,owner?(reference?'channel_owner':'owner'):'push',JSON.stringify(payload),owner?null:currentRecipient());
    this.db.prepare('INSERT INTO requests VALUES(?,?,?,?,?)').run(scope,side,key,hash,JSON.stringify(receipt));
    this.changed(scope,id);
    return receipt;

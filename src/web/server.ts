@@ -8,6 +8,7 @@ import { setupTourLanguage, applyTourTransition, beginOnboardingSetup, onboardin
 import { registerFileReferenceRoutes } from './file-references.js';
 import { registerNativeClaudeRoutes, type NativeClaudeRoutes } from './native-claude-routes.js';
 import { registerNativeCodexRoutes, type NativeCodexRoutes } from './native-codex-routes.js';
+import {channelReads} from './channel-reads.js';
 import { registerChannels } from './channels.js';
 import { registerAgentProfile } from './agent-profile.js';
 import { RuntimeActivity, publicActivity } from './runtime-activity.js';
@@ -226,9 +227,10 @@ export async function buildWebServer(
   });
 
   registerAgentPrivacy(app,auth);
-  registerChatRoutes(app,services,auth);
+  const boundedChannels=channelReads();
+  registerChatRoutes(app,services,auth,boundedChannels);
   registerAgentProfile(app,auth);
-  registerChannels(app,auth,services);
+  registerChannels(app,auth,services,boundedChannels);
   const configurationForTeams = services.configuration;
   if (configurationForTeams) {
     const consent = new TeamConsent(() => teamInputs(auth.workspaceIdentity().workspaceId, configurationForTeams));

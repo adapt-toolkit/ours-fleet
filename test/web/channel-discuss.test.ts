@@ -1,0 +1,186 @@
+import { it, expect, vi } from 'vitest';
+import { fixture, peer, contacts, row } from './channel-fixture.js';
+import { openChat } from '../../src/assistant-chat/store.js';
+import { drainOwner } from '../../src/assistant-chat/delivery.js';
+import { resolveAgentChat } from '../../src/assistant-chat/agent-scope.js';
+import { stateRoot } from '../../src/paths.js';
+import { writeMember } from '../../src/supervisor/catalog.js';
+
+async function setup(assistant = false) {
+  const { a, s, first, read, server, headers } = await fixture(assistant);
+  const path = (role: string) =>
+    role === 'Assistant' ? '/api/v1/assistant-chat' : '/api/v1/agents/' + role + '/personal';
+  const capability = async (role: string) =>
+    (await server.app.inject({ url: path(role) + '/capabilities', headers })).json();
+  const selected = (await read()).json().items[0];
+  const reference = {
+    roleId: s.roleId,
+    instance: s.instance,
+    revision: s.revision,
+    peer,
+    seq: selected.seq,
+    proof: selected.proof,
+  };
+  const send = async (ref: unknown = reference, role = s.roleId, key = 'one', extra = {}) =>
+    server.app.inject({
+      method: 'POST',
+      url: path(role) + '/messages/channel',
+      headers,
+      payload: {
+        ...(await capability(role)),
+        key,
+        text: 'Check privately',
+        reference: ref,
+        ...extra,
+      },
+    });
+  const binding = resolveAgentChat(s.roleId, true).binding!;
+  const port = {
+    generation: () => 'generation',
+    lookup: () => undefined,
+    submit: vi.fn(async (_input: any) => ({ promptId: 'accepted' })),
+    channel: a,
+  };
+  return { a, first, server, reference, send, binding, port };
+}
+it('pins a private discussion to a verified message and personal recipient, including retry and reopen', async () => {
+  const { a, server, reference, send, binding, port } = await setup();
+  try {
+    const result = await send();
+    expect(result.statusCode, result.body).toBe(200);
+    expect(reference.proof).toMatch(/^[a-f0-9]{64}$/);
+    expect((await send()).json()).toEqual(result.json());
+    const db = openChat(stateRoot());
+    try {
+      expect(db.pending(binding.scope, 'owner')).toEqual([]);
+      expect(db.page(binding.scope, {}).items.map((x) => x.text)).toEqual(['Check privately']);
+    } finally {
+      db.close();
+    }
+    const reopened = openChat(stateRoot());
+    try {
+      a.channelContacts.mockClear();
+      await drainOwner(reopened, binding, port);
+      expect(a.channelContacts).toHaveBeenCalledTimes(2);
+      expect(port.submit).toHaveBeenCalledTimes(1);
+      const request = port.submit.mock.calls[0][0];
+      expect(request.expectedIdentityCid).toBe(binding.cid);
+      expect(request.text).toContain('Check privately');
+      expect(request.text).toContain(peer);
+      expect(request.text).toContain('98');
+      expect(request.text).not.toMatch(/authorized text|private-id|private\/path/);
+      expect(reopened.db.prepare('select id from jobs where scope=?').all(binding.scope)).toEqual(
+        [],
+      );
+    } finally {
+      reopened.close();
+    }
+  } finally {
+    await server.close();
+  }
+});
+it('rejects unknown fields, wrong agent, identity twins, stale messages, bytes and a changed target before commit', async () => {
+  const { a, first, server, reference, send, binding } = await setup();
+  try {
+    expect((await send(reference, 'Reader')).statusCode).toBe(409);
+    for (const other of [
+      { peer: contacts[1].address },
+      { seq: 97 },
+      { proof: 'f'.repeat(64) },
+      { instance: 'changed' },
+      { revision: 'stale' },
+      { path: '/tmp/unknown' },
+    ]) {
+      expect([400, 409]).toContain((await send({ ...reference, ...other })).statusCode);
+    }
+    expect((await send(reference, undefined, 'bad', { attachment_ids: ['file'] })).statusCode).toBe(
+      400,
+    );
+    a.agentHistory.mockResolvedValueOnce({
+      identity: a.identity,
+      items: [{ ...row(98), text: 'new' }],
+      next_cursor: null,
+    });
+    expect((await send()).statusCode).toBe(409);
+    a.agentHistory.mockImplementationOnce(async () => {
+      writeMember({ ...first.member, desired: 'stopped' });
+      return { identity: a.identity, items: [row(98)], next_cursor: null };
+    });
+    expect((await send()).statusCode).toBe(409);
+    const db = openChat(stateRoot());
+    try {
+      expect(db.page(binding.scope, {}).items).toEqual([]);
+    } finally {
+      db.close();
+    }
+  } finally {
+    await server.close();
+  }
+});
+it('never sends after revocation while queued or during final verification', async () => {
+  const { a, server, send, binding, port } = await setup();
+  try {
+    expect((await send()).statusCode).toBe(200);
+    const db = openChat(stateRoot());
+    try {
+      a.channelContacts
+        .mockResolvedValueOnce({ identity: a.identity, contacts })
+        .mockResolvedValueOnce({ identity: a.identity, contacts: [] });
+      await drainOwner(db, binding, port);
+      expect(port.submit).not.toHaveBeenCalled();
+      expect(db.page(binding.scope, {}).items[0].delivery).toBe('failed');
+      await drainOwner(db, binding, port);
+      expect(port.submit).not.toHaveBeenCalled();
+    } finally {
+      db.close();
+    }
+  } finally {
+    await server.close();
+  }
+});
+
+it('uses the Assistant route and rejects a different message with the same idempotency key', async () => {
+  const { server, reference, send, binding, port } = await setup(true);
+  try {
+    const result = await send();
+    expect(result.statusCode, result.body).toBe(200);
+    const db = openChat(stateRoot());
+    try {
+      expect(() =>
+        db.commit(binding.scope, { side: 'owner', key: 'one', text: 'Check privately' }),
+      ).toThrow('idempotency_conflict');
+      await drainOwner(db, { scope: binding.scope, cid: binding.cid, since: 0 }, port);
+      expect(port.submit).toHaveBeenCalledTimes(1);
+      expect(port.submit.mock.calls[0][0].expectedIdentityCid).toBe(binding.cid);
+      expect(reference.roleId).toBe('Assistant');
+    } finally {
+      db.close();
+    }
+  } finally {
+    await server.close();
+  }
+});
+it('revalidates the source on delivery retries and requires a current supervisor', async () => {
+  const { server, send, binding, port, a } = await setup();
+  try {
+    expect((await send()).statusCode).toBe(200);
+    const db = openChat(stateRoot());
+    try {
+      port.submit.mockRejectedValueOnce(Error('lost receipt'));
+      await drainOwner(db, binding, port);
+      expect(port.submit).toHaveBeenCalledTimes(1);
+      db.db.prepare('UPDATE jobs SET due=0 WHERE scope=?').run(binding.scope);
+      a.agentHistory.mockResolvedValueOnce({ identity: a.identity, items: [], next_cursor: null });
+      await drainOwner(db, binding, port);
+      expect(port.submit).toHaveBeenCalledTimes(1);
+      expect((await send(undefined, undefined, 'key-two')).statusCode).toBe(200);
+      await drainOwner(db, binding, { ...port, channel: undefined });
+      expect(port.submit).toHaveBeenCalledTimes(1);
+      expect(db.page(binding.scope, {}).items.map((x) => x.delivery)).toEqual(['failed', 'failed']);
+    } finally {
+      db.close();
+    }
+  } finally {
+    await server.close();
+  }
+});
