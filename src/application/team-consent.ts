@@ -32,12 +32,15 @@ interface State {
 const path = () => join(stateRoot(), 'team-consent.json');
 const invalid = () =>
   new FleetError('invalid_request', 'Choose an exact Brain for each listed team purpose.');
-const stale = () => new FleetError('stale_state', 'Team choices changed. Reload before continuing.');
-const unavailable = () => new FleetError('capability_unavailable', 'Team settings are unavailable.');
+const stale = () =>
+  new FleetError('stale_state', 'Team choices changed. Reload before continuing.');
+const unavailable = () =>
+  new FleetError('capability_unavailable', 'Team settings are unavailable.');
 const record = (value: unknown): value is Record<string, unknown> =>
   !!value && typeof value === 'object' && !Array.isArray(value);
 const text = (value: unknown): value is string => typeof value === 'string' && !!value.trim();
-const purpose = (value: unknown): value is TeamPurpose => TEAM_PURPOSES.some((item) => item === value);
+const purpose = (value: unknown): value is TeamPurpose =>
+  TEAM_PURPOSES.some((item) => item === value);
 const keys = (value: Record<string, unknown>, allowed: string[]) =>
   Object.keys(value).every((key) => allowed.includes(key));
 
@@ -64,16 +67,37 @@ export function teamInputs(
 
 function readState(workspaceId: string): State {
   if (!text(workspaceId)) throw unavailable();
-  let stored: unknown;
+  let bytes: Buffer;
   try {
-    stored = JSON.parse(readFileSync(path(), 'utf8'));
+    bytes = readFileSync(path());
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code === 'ENOENT')
       return { workspaceId, revision: 'initial', grants: {} };
     throw unavailable();
   }
-  if (!record(stored) || !record(stored.grants) || !text(stored.workspaceId) || !text(stored.revision))
-    throw unavailable();
+  const damaged = () =>
+    new FleetError('capability_unavailable', 'Team permissions are damaged.', {
+      details: {
+        resetRevision: createHash('sha256')
+          .update(workspaceId)
+          .update('\0')
+          .update(bytes)
+          .digest('hex'),
+      },
+    });
+  let stored: unknown;
+  try {
+    stored = JSON.parse(bytes.toString('utf8'));
+  } catch {
+    throw damaged();
+  }
+  if (
+    !record(stored) ||
+    !record(stored.grants) ||
+    !text(stored.workspaceId) ||
+    !text(stored.revision)
+  )
+    throw damaged();
   for (const [key, grant] of Object.entries(stored.grants)) {
     if (
       !purpose(key) ||
@@ -83,7 +107,7 @@ function readState(workspaceId: string): State {
       (grant.provider !== 'codex' && grant.provider !== 'claude') ||
       !text(grant.version)
     )
-      throw unavailable();
+      throw damaged();
   }
   // The host may have been re-enrolled. No consent transfers across workspace IDs.
   return {
@@ -135,6 +159,12 @@ function project(inputs: TeamInputs, stored: State) {
     return {
       purpose,
       brain: saved?.brain ?? null,
+      change:
+        saved && !valid
+          ? inputs.profiles[saved.provider] !== saved.profileId
+            ? 'profile'
+            : 'brain'
+          : undefined,
       version: valid ? current.version : null,
       reason: !saved ? 'missing' : valid ? 'confirmed' : 'changed',
     };
@@ -143,9 +173,25 @@ function project(inputs: TeamInputs, stored: State) {
     const grant = resolveGrant(inputs, brain);
     if (!grant) return [];
     const { harness, session, model, effort } = inputs.brains[brain];
-    return [{ brain, version: grant.version, harness, session, model, effort: effort ?? null }];
+    const extraOptions = !keys(inputs.brains[brain], ['harness', 'session', 'model', 'effort']);
+    return [
+      {
+        brain,
+        extraOptions,
+        version: grant.version,
+        harness,
+        session,
+        model,
+        effort: effort ?? null,
+      },
+    ];
   });
-  return { revision: stored.revision, configurationRevision: inputs.configurationRevision, purposes, brains };
+  return {
+    revision: stored.revision,
+    configurationRevision: inputs.configurationRevision,
+    purposes,
+    brains,
+  };
 }
 
 /** Approval is not launch readiness. Each launch still needs a fresh account and model check. */
@@ -158,7 +204,29 @@ export class TeamConsent {
   }
 
   change(input: unknown) {
-    if (verifiedFleetCaller()) throw new FleetError('forbidden', 'Only the owner can change team consent.');
+    if (verifiedFleetCaller())
+      throw new FleetError('forbidden', 'Only the owner can change team consent.');
+    if (record(input) && input.action === 'reset') {
+      if (
+        !keys(input, ['action', 'confirm', 'resetRevision']) ||
+        input.confirm !== true ||
+        !text(input.resetRevision)
+      )
+        throw invalid();
+      return withSynchronousFileLock(path() + '.lock', () => {
+        const inputs = this.inputs();
+        try {
+          readState(inputs.workspaceId);
+        } catch (e) {
+          if (!(e instanceof FleetError) || !e.details?.resetRevision) throw e;
+          if (e.details.resetRevision !== input.resetRevision) throw stale();
+          const empty = { workspaceId: inputs.workspaceId, grants: {}, revision: randomUUID() };
+          replaceFileAtomically(path(), JSON.stringify(empty) + '\n', 0o600, {}, { durable: true });
+          return project(inputs, empty);
+        }
+        throw stale();
+      });
+    }
     if (
       !record(input) ||
       !keys(input, ['action', 'revision', 'configurationRevision', 'choices']) ||
@@ -172,25 +240,33 @@ export class TeamConsent {
     return withSynchronousFileLock(path() + '.lock', () => {
       const inputs = this.inputs();
       const state = readState(inputs.workspaceId);
-      if (state.revision !== input.revision || inputs.configurationRevision !== input.configurationRevision)
+      if (
+        state.revision !== input.revision ||
+        inputs.configurationRevision !== input.configurationRevision
+      )
         throw stale();
       const seen = new Set<TeamPurpose>();
       for (const choice of choices) {
-        if (!record(choice) || !purpose(choice.purpose) || seen.has(choice.purpose)) throw invalid();
+        if (!record(choice) || !purpose(choice.purpose) || seen.has(choice.purpose))
+          throw invalid();
         seen.add(choice.purpose);
         if (action === 'revoke') {
           if (!keys(choice, ['purpose'])) throw invalid();
           delete state.grants[choice.purpose];
           continue;
         }
-        if (!keys(choice, ['purpose', 'brain', 'version']) || !text(choice.brain) || !text(choice.version))
+        if (
+          !keys(choice, ['purpose', 'brain', 'version']) ||
+          !text(choice.brain) ||
+          !text(choice.version)
+        )
           throw invalid();
         const grant = resolveGrant(inputs, choice.brain);
         if (!grant || grant.version !== choice.version) throw stale();
         state.grants[choice.purpose] = grant;
       }
       state.revision = randomUUID();
-      replaceFileAtomically(path(), JSON.stringify(state) + '\n', 0o600);
+      replaceFileAtomically(path(), JSON.stringify(state) + '\n', 0o600, {}, { durable: true });
       return project(inputs, state);
     });
   }

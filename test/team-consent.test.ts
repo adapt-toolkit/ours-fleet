@@ -8,7 +8,15 @@ import { buildWebServer } from '../src/web/server.js';
 import { FleetConfigService } from '../src/web/fleet-config-service.js';
 import { AuditSink } from '../src/web/audit.js';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  statSync,
+  writeFileSync,
+} from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import Fastify from 'fastify';
@@ -86,7 +94,11 @@ describe('scoped model consent', () => {
     consent.change(proposal('development', 'critic'));
     Object.assign(state.brains.development, change);
     state.configurationRevision = 'c2';
-    expect(consent.read().purposes.map((p) => p.reason)).toEqual(['changed', 'confirmed', 'missing']);
+    expect(consent.read().purposes.map((p) => p.reason)).toEqual([
+      'changed',
+      'confirmed',
+      'missing',
+    ]);
   });
 
   it('checks the active profile again at approval and on later use', () => {
@@ -160,10 +172,16 @@ describe('scoped model consent', () => {
       });
       expect((await post(payload)).statusCode).toBeGreaterThanOrEqual(400);
       expect(authorize).toHaveBeenLastCalledWith(expect.anything(), true);
-      expect((await post({ ...payload, workspaceId: 'attacker' })).statusCode).toBeGreaterThanOrEqual(400);
+      expect(
+        (await post({ ...payload, workspaceId: 'attacker' })).statusCode,
+      ).toBeGreaterThanOrEqual(400);
       expect(existsSync(file)).toBe(false);
       expect((await post(payload)).statusCode).toBe(200);
-      expect(consent.read().purposes.map((p) => p.reason)).toEqual(['missing', 'missing', 'confirmed']);
+      expect(consent.read().purposes.map((p) => p.reason)).toEqual([
+        'missing',
+        'missing',
+        'confirmed',
+      ]);
     } finally {
       await app.close();
     }
@@ -172,7 +190,12 @@ describe('scoped model consent', () => {
 
 it('checks owner session and CSRF on a real host, supports custom choices and a single concurrent winner', async () => {
   const configPath = join(root, 'fleet.yaml');
-  const chosen = { harness: 'codex', session: 'acp', model: 'gpt-6.1-sol', effort: 'medium' } as const;
+  const chosen = {
+    harness: 'codex',
+    session: 'acp',
+    model: 'gpt-6.1-sol',
+    effort: 'medium',
+  } as const;
   await publishSetup(
     configPath,
     generateSetup({
@@ -242,8 +265,40 @@ it('checks owner session and CSRF on a real host, supports custom choices and a 
     });
     expect(after.body).not.toContain(devices.workspaceId);
     expect(after.body).not.toContain(root);
+    writeFileSync(file, '{broken');
+    const damaged = await get();
+    expect(damaged.statusCode).toBe(409);
+    const resetRevision = damaged.json().error.details.resetRevision;
+    expect(resetRevision).toMatch(/^[a-f0-9]{64}$/);
+    const reset = (token: string) =>
+      server.app.inject({
+        method: 'POST',
+        url,
+        headers,
+        payload: { action: 'reset', resetRevision: token, confirm: true },
+      });
+    writeFileSync(file, '{other');
+    expect((await reset(resetRevision)).statusCode).toBe(409);
+    expect(readFileSync(file, 'utf8')).toBe('{other');
+    const next = (await get()).json().error.details.resetRevision;
+    const cleared = await reset(next);
+    expect(cleared.statusCode).toBe(200);
+    expect(cleared.json().purposes.every((p: any) => p.reason === 'missing')).toBe(true);
+    expect((await reset(next)).statusCode).toBe(409);
   } finally {
     await server.app.close();
     devices.close();
   }
 }, 30000);
+
+it('identifies changed profiles and extra options without exposing values', () => {
+  state.brains.development.harness_options = { mode: 'private' };
+  expect(consent.read().brains.find((b) => b.brain === 'development')?.extraOptions).toBe(true);
+  consent.change(proposal('development'));
+  state.profiles.codex = 'other';
+  expect(consent.read().purposes[0].change).toBe('profile');
+  state.profiles.codex = 'test-profile';
+  state.brains.development.effort = 'low';
+  expect(consent.read().purposes[0].change).toBe('brain');
+  expect(JSON.stringify(consent.read())).not.toContain('private');
+});
