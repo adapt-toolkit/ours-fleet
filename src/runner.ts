@@ -1,3 +1,4 @@
+import { bindAssistantSession, needsFreshSession } from './assistant-chat/session-binding.js';
 import { readProvenance } from './creation.js';
 import { startOwnerDelivery } from './assistant-chat/delivery.js';
 import { sessionIdentityCid, startStatusLedger } from './statuses/status-ledger.js';
@@ -675,13 +676,16 @@ export async function runOnce(
   if (retainedManaged && existsSync(join(dir, '.booted'))
       && (!existsSync(sidFile) || !existsSync(backendSidFile)) && !firstSessionRetry)
     throw Error('TASK_CONTEXT_RESUME_UNAVAILABLE');
-  if (!existsSync(sidFile)) writeFileSync(sidFile, randomUUID() + '\n');
+  const assistant = name === 'Assistant' && !temp;
+  const changedBackend = assistant && needsFreshSession(dir, role);
+  if (changedBackend) bindAssistantSession(dir, role, 'starting');
+  if (changedBackend || !existsSync(sidFile)) writeFileSync(sidFile, randomUUID() + '\n');
   const sessionId = readFileSync(sidFile, 'utf8').trim();
   const bootedFile = join(dir, '.booted');
   const exitFile = join(dir, '.exit-status');
   const booted = existsSync(bootedFile);
   if (durableTask && !adapter.supportsResume) throw Error('TASK_HARNESS_RESUME_UNSUPPORTED');
-  const mode: 'fresh' | 'resume' = booted && adapter.supportsResume && !firstSessionRetry ? 'resume' : 'fresh';
+  const mode: 'fresh' | 'resume' = booted && !changedBackend && adapter.supportsResume && !firstSessionRetry ? 'resume' : 'fresh';
   const requireResume = retainedManaged && mode === 'resume';
   if (retainedManaged && !recovery) {
     // Older admitted sessions have no cursor. Continue once, without replaying
@@ -879,6 +883,7 @@ export async function runOnce(
       cwd: runCwd, stateDir: dir, mode, requireResume, deferRecoveredPrompts: true, permissions: perms,
       permissionMode: effectivePermissionMode(role), log: deps.log,
     }));
+    if (assistant) bindAssistantSession(dir, role, 'ready');
     managedService.setPersonalPrompt?.(agentSession.personalPromptIds?.bind(agentSession)??(()=>[]));
     managedService.setFileDelivery?.(agentSession.sendFileToChat?.bind(agentSession));
     startupTelemetry.mark('harness_ready');

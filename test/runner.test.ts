@@ -868,6 +868,37 @@ describe('runOnce', () => {
     expect(readFileSync(join(d, '.session-id'), 'utf8')).toBe('unchanged-runner-id');
   });
 
+  it('never resumes Assistant with a different harness after an ordinary or interrupted restart', async () => {
+    registerAdapter({ ...fakeAdapter, id: 'alternate' });
+    const name = 'Assistant', d = agentDir(name);
+    mkdirSync(d, { recursive: true });
+    const sid = join(d, '.session-id');
+    writeFileSync(sid, 'existing');
+    writeFileSync(join(d, '.acp-session-id'), 'private');
+    writeFileSync(join(d, '.booted'), 'existing');
+    const start = async (harness: string, fail = false) => {
+      writeCfg({ Assistant: { harness } });
+      const { deps, starts } = fakeWorld({ exitCode: '1', exitDelayMs: 30000, exitFile: join(d, '.exit-status') });
+      if (fail) {
+        deps.startAgentSession = async (_adapter, options) => {
+          expect(options.mode).toBe('fresh');
+          throw Error('interrupted startup');
+        };
+        await expect(runOnce(name, {}, deps)).rejects.toThrow('interrupted startup');
+        return;
+      }
+      await runOnce(name, {}, deps);
+      return starts[0].mode;
+    };
+    expect(await start('fake')).toBe('resume');
+    expect(readFileSync(sid, 'utf8')).toBe('existing');
+    await start('alternate', true);
+    expect(await start('alternate')).toBe('fresh');
+    expect(readFileSync(sid, 'utf8').trim()).not.toBe('existing');
+    expect(await start('alternate')).toBe('resume');
+    expect(await start('fake')).toBe('fresh');
+  });
+
   it('fast-failing resume self-heals to fresh', async () => {
     writeCfg({ A: { harness: 'fake' } });
     const d = agentDir('A'); mkdirSync(d, { recursive: true });

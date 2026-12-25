@@ -629,6 +629,7 @@ export class AcpSession implements AgentSession {
         ? 'owner-admin-console' as const : this.activeTurn.origin.kind } : {}),
       lastError: this.lastError,
       pendingPermissionId: this.pendingPermissions.keys().next().value as string | undefined,
+      ...(this.options.name === 'Assistant' ? { runningHarness: this.options.harness } : {}),
       runtimeModel: this.runtimeModel,
       reasoningEffort: this.reasoningEffort,
       permissionMode: this.options.permissionMode,

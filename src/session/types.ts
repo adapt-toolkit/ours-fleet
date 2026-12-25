@@ -247,6 +247,7 @@ export interface SubmitPromptOptions {
 }
 
 export interface SessionSnapshot {
+  runningHarness?: string;
   backend: SessionBackendId;
   alive: boolean;
   readiness: SessionReadiness;

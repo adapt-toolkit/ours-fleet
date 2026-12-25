@@ -1,3 +1,4 @@
+import { registerAssistantSettings } from './assistant-settings.js';
 import type { FastifyInstance, FastifyRequest } from 'fastify';
 import { agentDir, stateRoot } from '../paths.js';
 import { chatEnabled, chatConfig, type ChatConfig } from '../assistant-chat/binding.js';
@@ -49,6 +50,7 @@ export function registerChatRoutes(app:FastifyInstance,services:WebServices,auth
   if(cid&&cid!==b.cid)throw new FleetError('forbidden','Assistant identity changed');
   return b;
  }
+ registerAssistantSettings(app,services,current);
  app.get(base+'/capabilities',async request=>{
   auth.authenticate(request);
   if(!chatConfig())return {mode:'legacy'};
