@@ -1152,9 +1152,20 @@ export async function runOnce(
         deps.log(`[${name}] configured task turn ${result.outcome}`);
       }, () => deps.log(`[${name}] configured task turn failed`));
     } else if (started.succeeded && initialPending && !configuredWork) saveRecovery({ initial: 'completed' });
-    if(sessionStartupComplete&&dir===agentDir('Assistant')){
+    if(sessionStartupComplete && !temp && dir===agentDir(name)){
       let stop:(()=>void)|undefined;
-      try{stop=startOwnerDelivery(dir,agentSession,deps.log)}catch{deps.log('Personal chat unavailable. Check storage before sending.');}
+      try {
+        if(name==='Assistant')stop=startOwnerDelivery(dir,agentSession,deps.log);
+        else {
+          const { managedChatMember,resolveAgentChat }=await import('./assistant-chat/agent-scope.js');
+          const launch=managedChatMember.getStore();
+          if(launch?.name===name){
+            const b=resolveAgentChat(name).binding;
+            if(b && b.generation===managedService.runtime.snapshot.generation && b.cid===managedService.runtime.snapshot.cid)
+              stop=startOwnerDelivery(dir,agentSession,deps.log,b);
+          }
+        }
+      }catch{deps.log('Personal chat unavailable. Check storage before sending.');}
       if(stop){const previous=unsubscribeRecovery;unsubscribeRecovery=()=>{stop?.();previous?.()}}
     }
     reloadLoopConfig = async (): Promise<{ changed: boolean; loops: number }> => {

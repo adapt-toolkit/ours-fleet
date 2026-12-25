@@ -1,13 +1,16 @@
+import { basename } from 'node:path';
+import { supportsPersonalTools } from './agent-policy.js';
 import { agentDir } from '../paths.js';
 import { teamUpgradeNotice } from './mode.js';
 
 // A resumed Assistant may still have the briefing from before personal chat was enabled.
 export function personalChatGuidance(stateDir: string): string {
-  if (stateDir !== agentDir('Assistant')) return '';
-  const notice = teamUpgradeNotice();
+  const assistant = stateDir === agentDir('Assistant');
+  if (!assistant && !supportsPersonalTools(basename(stateDir), stateDir)) return '';
+  const notice = assistant && teamUpgradeNotice();
   if (notice) return 'After readiness, if asked to launch a team, promptly tell the Owner the specific reason and next steps. '
     + notice + ' Never run these commands yourself or try to launch agents via CLI. Preserve the current chat mode.';
-  return 'In personal chat after readiness, use fleet_assistant_publish for replies and proactive messages. '
+  const common = 'In personal chat after readiness, use fleet_assistant_publish for replies and proactive messages. '
     + 'Use fleet_status_publish for shared questions and cards. Stage files first with fleet_assistant_stage_file. '
     + 'Private turn output is never sent. If you can answer immediately, just send the answer. '
     + 'Otherwise, when accepting a new Owner task, immediately send one short sentence via fleet_assistant_publish '
@@ -20,8 +23,9 @@ export function personalChatGuidance(stateDir: string): string {
     + 'Publish the outcome via fleet_assistant_publish unless a shared status already delivered it. '
     + 'Routine internal wakes with no news or promised update for the Owner need no message. '
     + 'Keep internal activity private. Do not repeat an acknowledgement on resume. '
-    + 'Use a distinct stable request_key per publication and reuse it only for retries. '
-    + 'For explicit Owner work, use fleet_assistant_task after acknowledgement. '
+    + 'Use a distinct stable request_key per publication and reuse it only for retries. ';
+  if(!assistant)return common+'Keep other conversations separate. Do not copy private logs or tool results into this chat.';
+  return common + 'For explicit Owner work, use fleet_assistant_task after acknowledgement. '
     + 'Use sources for this turn, reserve before a necessary clarification, then create all distinct outcomes once. '
     + 'Use the smallest approved team and never ask for a room template. Check fleet_assistant_team_readiness. '
     + 'If approval is missing, direct the Owner to Settings → Brains → Assistant team permissions for just the affected roles. '

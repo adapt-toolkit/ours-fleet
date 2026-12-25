@@ -381,7 +381,7 @@ export function publishStatus(bindingInput: StatusAuthorBinding, raw: unknown, n
   const binding = validBinding(bindingInput);
   const cid = binding.identityCid;
   const personal = input.kind==='secret'?undefined:binding.personal;
-  if(personal && (!input.request_key||binding.role!=='Assistant'||personal.cid!==cid||binding.taskId))invalid('personal publications require a request_key and the Assistant binding');
+  if(personal && (!input.request_key||binding.role!==personal.runtime.role||personal.cid!==cid||binding.taskId))invalid('personal publications require a request_key and the matching agent binding');
   const publish=()=>withSynchronousFileLock(authorLock(cid), () => {
     recoverReplacement(cid);
     const id = newStatusId(cid, input.request_key);

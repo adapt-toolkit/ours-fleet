@@ -1,3 +1,4 @@
+import { resolveAgentChat, type AgentScope } from './agent-scope.js';
 import { watch } from 'node:fs';
 import { dirname } from 'node:path';
 import { stateRoot } from '../paths.js';
@@ -10,7 +11,7 @@ import { recoverPersonalCards } from '../statuses/status-store.js';
 import { sessionIdentityCid } from '../statuses/status-ledger.js';
 
 interface OwnerInput {key:string;text:string;attachment_ids?:string[]}
-export function queueOwner(s:ChatStore,b:ChatConfig,input:OwnerInput){
+export function queueOwner(s:ChatStore,b:ChatConfig|AgentScope,input:OwnerInput){
  const files=staged(s,b.scope,'owner',input.attachment_ids??[]);
  if(typeof input.text!=='string'||typeof input.key!=='string')throw Error('invalid_request');
  const text=input.text+files.map(f=>'\nOwner attachment '+JSON.stringify(f.name)+' at '+filePath(s,f.id)).join('');
@@ -37,9 +38,16 @@ function apply(s:ChatStore,scope:string,id:string,p:Progress){
 }
 
 /** Only the bound runner drains its queue. Admission is durable even if the socket reply is lost. */
-export async function drainOwner(s:ChatStore,b:ChatConfig,port:DeliveryPort){
+export async function drainOwner(s:ChatStore,b:ChatConfig|AgentScope,port:DeliveryPort){
+ const allowed=()=>{
+  if(!('roleId' in b))return chatEnabled()&&chatConfig()?.scope===b.scope;
+  const now=resolveAgentChat(b.roleId,true);
+  return now.mode==='personal'&&now.binding.scope===b.scope&&now.binding.cid===b.cid&&
+    now.binding.generation===b.generation&&now.binding.instance===b.instance;
+ };
  const {scope}=b;
- if(!chatEnabled()||chatConfig()?.scope!==scope)return;
+ if(!s.db.prepare("SELECT 1 FROM entries WHERE scope=? AND delivery IN ('working','accepted','saved') LIMIT 1").get(scope))return;
+ if(!allowed())return;
  for(const row of s.db.prepare("SELECT id FROM entries WHERE scope=? AND delivery IN ('working','accepted')").all(scope)){
   const id=String(row.id),progress=port.lookup('assistant:'+id);
   if(progress)apply(s,scope,id,progress);
@@ -47,7 +55,7 @@ export async function drainOwner(s:ChatStore,b:ChatConfig,port:DeliveryPort){
  }
  for(let count=0;count<32;count++){
   const generation=port.generation();
-  if(!generation||!chatEnabled()||chatConfig()?.scope!==scope)return;
+  if(!generation||!allowed())return;
   const row=s.db.prepare("SELECT * FROM jobs WHERE scope=? AND kind='owner' ORDER BY rowid LIMIT 1").get(scope);
   if(!row)return;
   const id=String(row.id),key='assistant:'+id,payload=JSON.parse(String(row.payload));
@@ -78,9 +86,9 @@ export async function drainOwner(s:ChatStore,b:ChatConfig,port:DeliveryPort){
   }
  }
 }
-export function startOwnerDelivery(dir:string,session:AgentSession,log:(s:string)=>void){
- const b=chatConfig();
- if(!chatEnabled()||!b||sessionIdentityCid(dir)!==b.cid||!session.personalProgress)return;
+export function startOwnerDelivery(dir:string,session:AgentSession,log:(s:string)=>void,agent?:AgentScope){
+ const b=agent??chatConfig();
+ if((!agent&&!chatEnabled())||!b||sessionIdentityCid(dir)!==b.cid||!session.personalProgress)return;
  const s=openChat(stateRoot()),control=new RoleSessionControlAdapter(dir);
  const port:DeliveryPort={
   generation:()=>session.isAlive()&&sessionIdentityCid(dir)===b.cid?session.conversationSnapshot?.().sessionGeneration:undefined,

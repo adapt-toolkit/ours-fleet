@@ -39,6 +39,7 @@ export interface EndpointOptions {
   /** Status publish/close/get for this agent, with or without a task. */
   status?: () => StatusToolBinding | undefined;
   personal?: () => ChatBinding | undefined;
+  chatTools?: () => boolean;
   teamReadiness?: () => Promise<unknown>;
   teamInputs?: Parameters<typeof registerIntentTool>[3];
   teamStart?: Parameters<typeof registerIntentTool>[4];
@@ -189,7 +190,7 @@ export async function startMcpEndpoint(
       registerTeamTools(mcp, options.personal, admit, options.teamReadiness);
     if (options.personal?.() && options.teamInputs && options.teamStart)
       registerIntentTool(mcp, options.personal, admit, options.teamInputs, options.teamStart, deliveries);
-    if (options.personal?.() && options.stage)
+    if (options.personal && (options.personal() || options.chatTools?.()) && options.stage)
       registerChatTools(mcp, options.personal, admit, (input, extra) => options.stage!(input, extra, files));
     if (options.status) registerStatusTools(mcp, options.status, admit, {personal:!!options.personal?.()});
     wire.onClose = () => {

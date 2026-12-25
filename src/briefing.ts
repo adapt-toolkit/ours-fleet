@@ -296,8 +296,8 @@ export function generateBriefing(role: ResolvedRole, v: BriefingVocab, opts: Bri
     if (role.mission) L.push('', '## Mission', role.mission.trim());
   }
 
-  const chat = role.name === 'Assistant' ? personalChatGuidance(opts.stateDir) : '';
-  if (chat) L.push('', '## Personal Assistant conversation', chat);
+  const chat = personalChatGuidance(opts.stateDir);
+  if (chat) L.push('', role.name==='Assistant'?'## Personal Assistant conversation':'## Personal conversation', chat);
 
   // The Owner's primary channel, chosen in Ours App: a private Telegram chat routed to the Assistant. A change while
   // the Assistant runs reaches it at once as an authenticated Owner prompt from the App (see telegram-routes.ts).

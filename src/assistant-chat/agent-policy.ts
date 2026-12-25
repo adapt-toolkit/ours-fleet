@@ -1,7 +1,7 @@
 import { createHash } from 'node:crypto';
 import { existsSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { stateRoot } from '../paths.js';
+import { agentDir, stateRoot } from '../paths.js';
 import { memberKey, readMember, type FleetMember } from '../supervisor/catalog.js';
 
 type Selection = {
@@ -53,4 +53,25 @@ export function modeToken(member: FleetMember, identity: string) {
   return createHash('sha256')
     .update(JSON.stringify([member.incarnation, identity]))
     .digest('hex');
+}
+
+// Offer publication guidance on fresh and resumed turns, including after a
+// pause. Each actual publication still needs a verified live runtime.
+export function supportsPersonalTools(id: string, dir: string) {
+  try {
+    if (id === 'Assistant' || !/^[A-Za-z0-9_-]{1,160}$/.test(id) || dir !== agentDir(id))
+      return false;
+    const member = readMember(memberKey(id, 'permanent'));
+    if (!member || member.dir !== dir || member.retiring || member.taskOwner || member.launchId)
+      return false;
+    const selected = agentPolicy(member);
+    return (
+      selected.mode !== 'legacy' &&
+      !!member.generation &&
+      selected.afterWorker !== member.generation &&
+      existsSync(agentProofPath(member))
+    );
+  } catch {
+    return false;
+  }
 }

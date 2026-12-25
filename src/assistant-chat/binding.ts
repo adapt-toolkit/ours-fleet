@@ -20,7 +20,10 @@ export function activePrompts(runtime:ManagedRuntime){
  return single?[single]:[];
 }
 export interface ChatConfig {scope:string;cid:string;since:number;archives?:Array<{scope:string;cid:string;since:number}>}
-export interface ChatBinding extends ChatConfig { runtime:ManagedRuntime }
+export interface ChatBinding extends ChatConfig {
+ runtime:ManagedRuntime;
+ agentFence?: <T>(work:()=>T)=>T;
+}
 const configPath=()=>join(agentDir('Assistant'),'.personal-chat.json');
 export const chatEnabled=()=>chatPreference().mode==='on';
 export function chatConfig():ChatConfig|undefined{
@@ -81,6 +84,7 @@ export function verifiedChatBinding(runtime:ManagedRuntime):ChatBinding|undefine
  if(c?.cid===canonicalAddress(runtime.cid))return {...c,runtime};
 }
 export function fenced<T>(binding:ChatBinding,work:()=>T){
+ if(binding.agentFence)return binding.agentFence(work);
  return withSynchronousFileLock(configPath()+'.lock',()=>{
   const current=verifiedChatBinding(binding.runtime);
   if(!current||current.scope!==binding.scope||current.cid!==binding.cid)throw Error('forbidden');

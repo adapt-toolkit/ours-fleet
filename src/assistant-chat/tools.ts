@@ -15,7 +15,7 @@ export function publish(b:ChatBinding,input:PublishInput){
   try{
    const files=staged(s,b.scope,'assistant',input.attachment_ids??[]);
    const prompts=activePrompts(b.runtime);
-   return s.commit(b.scope,{side:'assistant',key:input.request_key,text:input.text??'',files,promptId:prompts.length===1?prompts[0]:undefined},
+   return s.commit(b.scope,{side:'assistant',agentId:b.runtime.role,key:input.request_key,text:input.text??'',files,promptId:prompts.length===1?prompts[0]:undefined},
     id=>{linkFiles(s,b.scope,files,id);s.linkShared(b.scope,id,prompts)});
   }finally{s.close()}
  });

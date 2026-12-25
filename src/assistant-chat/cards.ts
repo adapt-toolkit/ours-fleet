@@ -26,7 +26,7 @@ export function prepareCard(b:ChatBinding,record:StatusRecord){
    }
    linkFiles(s,b.scope,files,id);
    return {id,promptIds:activePrompts(b.runtime),recipient:currentRecipient(),scope:b.scope,seq:s.reserve(),original:cardDigest(record),edits:[],
-    push:{title:'Assistant',body:pushLabel(record.kind==='question'?'question':'update')}};
+    push:{title:b.runtime.role,body:pushLabel(record.kind==='question'?'question':'update')}};
   });
  }finally{s.close()}
 }

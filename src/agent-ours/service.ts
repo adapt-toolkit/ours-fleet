@@ -25,6 +25,7 @@ import { readTempSupervisorForScan } from '../temp-lifecycle.js';
 import type { TaskToolBinding } from '../rooms-tasks/task-tools.js';
 import type { StatusToolBinding } from '../statuses/status-tools.js';
 
+import { supportsPersonalTools } from '../assistant-chat/agent-policy.js';
 import { activateChat, chatEnabled, verifiedChatBinding } from '../assistant-chat/binding.js';
 import { openChat } from '../assistant-chat/store.js';
 import { staged, stageFromBridge } from '../assistant-chat/files.js';
@@ -344,7 +345,10 @@ export async function prepareManagedAgent(
       role: role.name, dir: stateDir, cid: runtime.snapshot.cid ?? '', generation, capability,
       task: !!taskToolBinding(role, stateDir, runtime.snapshot.cid), promptIds:()=>currentPrompt?.()??[],
     });
-    const personal = () => verifiedChatBinding(personalRuntime());
+    const { managedChatMember, activateAgentChat, verifiedAgentBinding } = await import('../assistant-chat/agent-scope.js');
+    const chatMember = managedChatMember.getStore();
+    const personal = () => role.name==='Assistant' ? verifiedChatBinding(personalRuntime())
+      : chatMember&&!temporary ? verifiedAgentBinding(personalRuntime()) : undefined;
     const ordinary = currentChatFileHandler({ role, cwd, store: new ArtifactStore(stateDir), sender: () => fileSender, privateState });
     const endpoint = await startMcpEndpoint({
       teamInputs: role.name === 'Assistant' ? async () => (await import('../application/team-launch.js')).launchInputs(configPath) : undefined,
@@ -357,7 +361,7 @@ export async function prepareManagedAgent(
         });
         return result.status;
       },
-      teamReadiness: async () => (await import('../application/team-probes.js')).readTeamReadiness(configPath),
+      teamReadiness: role.name==='Assistant' ? async () => (await import('../application/team-probes.js')).readTeamReadiness(configPath) : undefined,
       socket,
       capability,
       generation,
@@ -380,6 +384,7 @@ export async function prepareManagedAgent(
         }};
       },
       personal,
+      chatTools:()=>!!chatMember&&!temporary&&supportsPersonalTools(role.name,stateDir),
       currentChatFile: async (input, extra, files) => {
         if (personal()) throw Error('Use fleet_assistant_stage_file and fleet_assistant_publish for the personal conversation');
         return ordinary(input, extra, files);
@@ -399,8 +404,6 @@ export async function prepareManagedAgent(
     const descriptor = join(bridgeDir, 'descriptor.json');
     atomicPrivateWrite(descriptor, { socket, capability, generation, role: role.name, identity: role.identity, cid: runtime.snapshot.cid,
       address: runtime.snapshot.cid, principalCid: principalCidOf(runtime.snapshot.cid!) });
-    const { managedChatMember, activateAgentChat } = await import('../assistant-chat/agent-scope.js');
-    const chatMember = managedChatMember.getStore();
     if (chatMember && !temporary && !role.roomMemberStartup && ['acp','codex-app-server'].includes(role.session)) {
       try {
         activateAgentChat(personalRuntime(), chatMember);

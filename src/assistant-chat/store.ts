@@ -86,8 +86,8 @@ export class ChatStore {
     .run(id,scope,seq,side,text,JSON.stringify(files),Date.now(),+owner,owner?'saved':null,input.promptId??null);
    attach?.(id);
    const payload=owner?{commandId:'assistant:'+id,text:prompt??text}:{
-    eventId:'assistant:'+id,delivery:'push-only',title:'Assistant',body:pushLabel('message'),
-    target:{kind:'agent',agentId:'Assistant'},anchor:{kind:'fleet-message',messageId:id}
+    eventId:'assistant:'+id,delivery:'push-only',title:input.agentId??'Assistant',body:pushLabel('message'),
+    target:{kind:'agent',agentId:input.agentId??'Assistant'},anchor:{kind:'fleet-message',messageId:id}
    };
    this.db.prepare('INSERT INTO jobs(id,scope,kind,payload,recipient) VALUES(?,?,?,?,?)').run(id,scope,owner?'owner':'push',JSON.stringify(payload),owner?null:currentRecipient());
    this.db.prepare('INSERT INTO requests VALUES(?,?,?,?,?)').run(scope,side,key,hash,JSON.stringify(receipt));

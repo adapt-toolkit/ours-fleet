@@ -204,7 +204,7 @@ export function activateAgentChat(runtime: ManagedRuntime, launch: FleetMember) 
   });
 }
 
-export function resolveAgentChat(roleId: string): AgentChatState {
+export function resolveAgentChat(roleId: string, requireLive = false): AgentChatState {
   try {
     const current = permanent(roleId),
       { member } = current;
@@ -230,6 +230,7 @@ export function resolveAgentChat(roleId: string): AgentChatState {
     if (mode === 'legacy') return { mode };
     if (!proof) return { mode: 'pending' };
     const { instance, cid, generation, credential } = evidence(current);
+    if(requireLive && (!credential || member.desired!=='running'))return {mode:'unavailable'};
     if (
       instance !== proof.instance ||
       cid !== proof.cid ||
@@ -381,4 +382,66 @@ function changeAgentPolicy(
       renameSync(file, file + '.quarantine-' + next.revision);
     }
   });
+}
+
+// Serialize writes with enrollment, recovery and worker activation. Re-read the
+// catalog under the lock so replacement cannot redirect an owner's request.
+export function withAgentConversation<T>(roleId: string, work: (state: AgentChatState) => T): T {
+  let member: FleetMember | undefined;
+  try {
+    member = readMember(memberKey(roleId, 'permanent'));
+  } catch {
+    /* fail closed */
+  }
+  if (!member) throw new FleetError('capability_unavailable', 'Conversation unavailable');
+  const expected = member;
+  return withSynchronousFileLock(pathFor(expected) + '.lock', () => {
+    if (readMember(expected.key)?.incarnation !== expected.incarnation)
+      throw new FleetError('conflict', 'Agent changed');
+    return work(resolveAgentChat(roleId));
+  });
+}
+
+// Runtime authorization is stronger than permission to read an existing chat.
+// RECOVERING retains the owner's history but never authorizes tools.
+export function verifiedAgentBinding(
+  runtime: ManagedRuntime,
+): import('./binding.js').ChatBinding | undefined {
+  const role = runtime.role;
+  if (role === 'Assistant' || runtime.task || !runtime.capability) return;
+  try {
+    const current = permanent(role);
+    const { member } = current;
+    const chat = resolveAgentChat(role);
+    if (chat.mode !== 'personal' || member.dir !== runtime.dir || member.desired !== 'running')
+      return;
+    const b = chat.binding;
+    if (
+      runtime.generation !== b.generation ||
+      canonicalAddress(runtime.cid) !== b.cid ||
+      evidence(current).credential !== digest(runtime.capability)
+    )
+      return;
+    const checked = { ...runtime };
+    return {
+      scope: b.scope,
+      cid: b.cid,
+      since: 0,
+      runtime: checked,
+      agentFence: <T>(work: () => T): T =>
+        withSynchronousFileLock(pathFor(member) + '.lock', () => {
+          const now = verifiedAgentBinding(checked);
+          if (
+            !now ||
+            now.scope !== b.scope ||
+            now.cid !== b.cid ||
+            readMember(member.key)?.incarnation !== member.incarnation
+          )
+            throw Error('forbidden');
+          return work();
+        }),
+    };
+  } catch {
+    return;
+  }
 }

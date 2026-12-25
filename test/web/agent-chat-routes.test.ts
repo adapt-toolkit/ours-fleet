@@ -1,0 +1,113 @@
+import { expect, it } from 'vitest';
+import { join } from 'node:path';
+import { mkdirSync } from 'node:fs';
+import { provision } from '../agent-chat-fixture.js';
+import { buildWebServer } from '../../src/web/server.js';
+import { WebAuth } from '../../src/web/auth.js';
+import { TrustedDeviceStore } from '../../src/web/device-store.js';
+import { activateAgentChat } from '../../src/assistant-chat/agent-scope.js';
+
+it('checks the live target for every operation and never resolves a file from another agent', async () => {
+  const { home, first, ready } = await provision();
+  const services = {
+    repository: {
+      list: async () => [{ id: 'Assistant' }],
+      get: async () => ({ id: 'Assistant' }),
+      stateDir: () => first.runtime.dir,
+    },
+    session: async () => ({
+      describe: async () => ({
+        features: ['generation_bound_prompts', 'idle_bound_prompts', 'targeted_voice_interrupt'],
+      }),
+      conversationPage: async () => ({
+        snapshot: { sessionGeneration: 'g1' },
+        events: [{ text: 'PRIVATE-TRACE' }],
+      }),
+    }),
+  } as any;
+  const boundary = { origin: 'http://127.0.0.1:49273', host: '127.0.0.1:49273' };
+  const dir = join(home, 'auth');
+  mkdirSync(dir);
+  const server = await buildWebServer(services, boundary, {
+    auth: new WebAuth(boundary.origin, boundary.host, Date.now, new TrustedDeviceStore(dir)),
+  });
+  try {
+    const app = server.app;
+    const exchange = await app.inject({
+      method: 'POST',
+      url: '/api/v1/auth/exchange',
+      headers: {
+        host: boundary.host,
+        origin: boundary.origin,
+        authorization: 'Bootstrap ' + server.auth.bootstrapSecret,
+      },
+    });
+    const cookie = []
+      .concat(exchange.headers['set-cookie'] as never)
+      .map((v: string) => v.split(';')[0])
+      .join('; ');
+    const headers = {
+      host: boundary.host,
+      origin: boundary.origin,
+      cookie,
+      'x-csrf-token': exchange.json().csrfToken,
+    };
+
+    const path = (role: string) => '/api/v1/agents/' + role + '/personal';
+    const a = path('Analyst'),
+      b = path('Reader');
+    const get = (url: string) => app.inject({ method: 'GET', url, headers });
+    const post = (url: string, payload: object) =>
+      app.inject({ method: 'POST', url, headers, payload });
+    const target = async (base: string) => {
+      const response = await get(base + '/capabilities');
+      expect(response.statusCode).toBe(200);
+      const { mode, instance, scopeToken, generation, canSend } = response.json();
+      expect(mode).toBe('personal');
+      expect(canSend).toBe(true);
+      expect(instance).toBeTruthy();
+      expect(scopeToken).toBeTruthy();
+      expect(generation).toBe(1);
+      return { instance, scopeToken, generation };
+    };
+    const one = await target(a),
+      two = await target(b);
+    const query = (args: typeof one) => '?' + new URLSearchParams(args).toString();
+    const file = {
+      name: 'note.txt',
+      mime: 'text/plain',
+      data: Buffer.from('PRIVATE_FILE').toString('base64'),
+    };
+    expect((await post(b + '/uploads', { ...one, ...file })).statusCode).toBe(409);
+    const upload = await post(a + '/uploads', { ...one, ...file });
+    expect(upload.statusCode).toBe(200);
+    const id = upload.json().id;
+    const payload = { ...one, key: 'ask', text: 'Question', attachment_ids: [id] };
+    const sent = await post(a + '/messages', payload);
+    expect(sent.statusCode).toBe(200);
+    expect((await post(a + '/messages', payload)).json()).toEqual(sent.json());
+    expect((await post(a + '/messages', { ...payload, text: 'Changed' })).statusCode).toBe(409);
+    expect((await post(b + '/messages', { ...payload, ...two })).statusCode).toBe(404);
+    const url = '/messages/' + sent.json().message_id + '/files/' + id;
+    expect((await get(a + url + query(one))).body).toBe('PRIVATE_FILE');
+    expect((await get(b + url + query(two))).statusCode).toBe(404);
+    expect((await get(b + '/messages' + query(one))).statusCode).toBe(409);
+    expect((await get(b + '/messages' + query(two))).json().items).toEqual([]);
+    expect((await get(a + '/messages')).statusCode).toBe(409);
+    expect((await get(a + '/messages' + query(one))).json().items).toHaveLength(1);
+    expect((await get('/api/v1/assistant-chat/messages' + query(one))).body).not.toContain(
+      'Question',
+    );
+    const next = await ready('Analyst', first.runtime.cid, 2, first.state.instance);
+    activateAgentChat(next.runtime, next.member);
+    expect((await post(a + '/uploads', { ...one, ...file })).statusCode).toBe(409);
+    expect((await post(a + '/messages', { ...one, text: 'late', key: 'late' })).statusCode).toBe(
+      409,
+    );
+    expect(
+      (await get(a + '/messages' + query({ ...one, generation: 2 }))).json().items,
+    ).toHaveLength(1);
+  } finally {
+    await server.close();
+  }
+});

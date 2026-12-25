@@ -1,3 +1,4 @@
+import {publicAgentChat,resolveAgentChat,withAgentConversation,type AgentChatState} from '../assistant-chat/agent-scope.js';
 import { registerAssistantSettings } from './assistant-settings.js';
 import type { FastifyInstance, FastifyRequest } from 'fastify';
 import { agentDir, stateRoot } from '../paths.js';
@@ -64,10 +65,64 @@ export function registerChatRoutes(app:FastifyInstance,services:WebServices,auth
   }catch{/* Stopped sessions keep their durable queue. */}
   return {mode:'personal',scopeToken:b.scope,canSend:true,canUpload:true,online};
  });
- app.get(base+'/summary',async req=>{current(req);return chatSummary()});
- for(const endpoint of ['messages','changes'])app.get(base+'/'+endpoint,async request=>{
+
+ const guarded=new WeakMap<FastifyRequest,()=>boolean>();
+ app.addHook('onSend',async(req,reply,payload)=>{
+  const allowed=guarded.get(req);
+  if(!allowed||reply.statusCode>=400||allowed())return payload;
+  reply.removeHeader('Content-Encoding').removeHeader('Content-Length').removeHeader('Content-Disposition');
+  reply.code(409).type('application/json');
+  return JSON.stringify({error:{code:'conflict',message:'Conversation changed'}});
+ });
+ function checkTarget(req:FastifyRequest,state:AgentChatState,write:boolean){
+  if(!state.binding)throw new FleetError('capability_unavailable','Personal conversation unavailable');
+  if(write&&state.mode!=='personal')throw new FleetError('forbidden','Personal conversation is read only');
+  const target=(write?req.body:req.query) as Record<string,unknown>|undefined;
+  const b=state.binding;
+  if(target?.scopeToken!==b.scope||target?.instance!==publicAgentChat(state).instance||
+     target?.generation!==(write?b.generation:String(b.generation)))
+    throw new FleetError('conflict','Conversation changed');
+  return b;
+ }
+ const personal='/api/v1/agents/:roleId/personal';
+ const role=(req:FastifyRequest)=>(req.params as {roleId:string}).roleId;
+ app.get(personal+'/capabilities',async req=>{
+  auth.authenticate(req);
+  const id=role(req),state=resolveAgentChat(id),binding=state.binding;
+  if(!binding)return {mode:state.mode,canSend:false,canUpload:false};
+  const description=publicAgentChat(state);
+  const available=()=>{
+    const now=resolveAgentChat(id);
+    return now.mode===state.mode&&now.binding?.scope===binding.scope&&now.binding.generation===binding.generation;
+  };
+  guarded.set(req,available);
+  try{project({...binding,since:0},s=>s.summary(binding.scope))}
+  catch{return {mode:'unavailable',canSend:false,canUpload:false,reason:'storage_unavailable'}}
+  let online=false;
+  try{
+    const control=await services.session(id);
+    online=!!control.submitPromptV2&&(await control.describe()).features.includes('identity_bound_prompts');
+  }catch{/* Stopped sessions keep their durable queue. */}
+  const canSend=state.mode==='personal';
+  return {roleId:id,instance:description.instance,scopeToken:binding.scope,generation:binding.generation,mode:state.mode,canSend,canUpload:canSend,online};
+ });
+ for(const routeBase of [base,personal]){
+ const read=<T>(req:FastifyRequest,write:boolean,work:(s:ChatStore,b:ChatConfig)=>T):T=>{
+  if(routeBase===base)return project(current(req,write),work);
+  auth.authenticate(req,write);
+  const id=role(req);
+  return withAgentConversation(id,state=>{
+    const b=checkTarget(req,state,write);
+    guarded.set(req,()=>{
+      try{checkTarget(req,resolveAgentChat(id),write);return true}catch{return false}
+    });
+    return project({...b,since:0},work);
+  });
+ };
+ app.get(routeBase+'/summary',async req=>read(req,false,(s,b)=>({...s.summary(b.scope),scopeToken:b.scope})));
+ for(const endpoint of ['messages','changes'])app.get(routeBase+'/'+endpoint,async request=>{
   const q=request.query as Record<string,string>;
-  return project(current(request),(s,b)=>{
+  return read(request,false,(s,b)=>{
    const page=endpoint==='messages'?s.page(b.scope,{after:q.after===undefined?undefined:Number(q.after),before:q.before===undefined?undefined:Number(q.before),around:q.around,
     limit:q.limit===undefined?undefined:Number(q.limit),unread:q.unread==='true'}):s.changes(b.scope,q.after);
    return {...page,scopeToken:b.scope,items:page.items.map(row=>{
@@ -77,31 +132,32 @@ export function registerChatRoutes(app:FastifyInstance,services:WebServices,auth
    })};
   });
  });
- app.post(base+'/messages',async req=>project(current(req,true),(s,b)=>{
+ app.post(routeBase+'/messages',async req=>read(req,true,(s,b)=>{
   const body=req.body as Parameters<typeof queueOwner>[2];
   return queueOwner(s,b,{key:body.key,text:body.text??'',attachment_ids:body.attachment_ids});
  }));
- app.post(base+'/seen',async req=>project(current(req,true),(s,b)=>{
+ app.post(routeBase+'/seen',async req=>read(req,true,(s,b)=>{
   const body=req.body as {ids?:string[];throughCursor?:string};
   if(body.ids!==undefined&&!Array.isArray(body.ids))throw Error('invalid_request');
   s.seen(b.scope,body.ids??[],body.throughCursor===undefined?undefined:Number(body.throughCursor));
   return s.summary(b.scope);
  }));
- app.post(base+'/uploads',{bodyLimit:MAX_ATTACHMENT_BODY},async req=>project(current(req,true),(s,b)=>{
+ app.post(routeBase+'/uploads',{bodyLimit:MAX_ATTACHMENT_BODY},async req=>read(req,true,(s,b)=>{
   const body=req.body as {name:string;mime:string;data:string};
   if(typeof body.name!=='string'||typeof body.mime!=='string'||typeof body.data!=='string')throw Error('invalid_file');
   const bytes=Buffer.from(body.data,'base64');
   if(bytes.toString('base64')!==body.data)throw Error('invalid_file');
   return stageBytes(s,b.scope,'owner',body.name,body.mime||'application/octet-stream',bytes);
  }));
- const route=base+'/messages/:id/files/:fileId';
+ const route=routeBase+'/messages/:id/files/:fileId';
  type Params={id:string;fileId:string};
  app.get<{Params:Params}>(route,async(req,reply)=>{
-  const f=project(current(req),(s,b)=>loadFile(s,b.scope,req.params.id,req.params.fileId));
+  const f=read(req,false,(s,b)=>loadFile(s,b.scope,req.params.id,req.params.fileId));
   reply.header('Content-Disposition',"attachment; filename*=UTF-8''"+encodeURIComponent(f.name).replace(/'/g,'%27'));
   return reply.type('application/octet-stream').send(f.bytes);
  });
- app.delete<{Params:Params}>(route,async req=>project(current(req,true),(s,b)=>{
+ app.delete<{Params:Params}>(route,async req=>read(req,true,(s,b)=>{
   removeFile(s,b.scope,req.params.id,req.params.fileId);return {removed:true};
  }));
+}
 }
