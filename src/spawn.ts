@@ -360,6 +360,7 @@ export async function spawnPermanent(
         surface: o.surface, creationActionId: o.creationActionId, callerRole: o.callerRole,
       });
       mkdirSync(agentDir(o.name), { recursive: true });
+      if(o.name!=='Assistant')provenance.greetingId=randomUUID();
       writeProvenance(agentDir(o.name), provenance);
       recordGeneratedAgentSource(
         agentDir(o.name), o.configPath ?? defaultConfigPath(), file,

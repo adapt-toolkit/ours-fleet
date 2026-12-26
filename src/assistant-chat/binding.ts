@@ -10,6 +10,7 @@ import { openChat } from './store.js';
 
 export interface ManagedRuntime {
  role:string; dir:string; cid:string; generation:number; capability:string; task:boolean;
+ greetingKey?:string;
  promptId?:()=>string|undefined;
  promptIds?:()=>readonly string[];
 }

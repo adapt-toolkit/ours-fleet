@@ -701,6 +701,20 @@ function readRoomTemplateDirectory(
   return result;
 }
 
+// A named role can be reused by an agent without giving it another
+// agent's identity. Compare the entire packaged definition so a locally
+// edited charter is never rewritten or partially interpreted.
+function coordinatorPersona(id:string,value:Record<string,unknown>){
+  const path=new URL('../presets/fleet/roles/Coordinator.yaml',import.meta.url);
+  if(!existsSync(path))return;
+  const stock=parseFleetDocument(path.pathname,readFileSync(path,'utf8'),'strict').value;
+  if(canonicalJson(value)!==canonicalJson(stock)||typeof value.persona!=='string')return;
+  const duties=value.persona.indexOf('Out of scope:');
+  if(duties<0)return;
+  value.persona='You are '+id+', a workflow coordinator. Own progress and workflow within your assignments. '
+    +'Keep your own identity and use your own personal conversation.\n\n'+value.persona.slice(duties);
+}
+
 function selection(
   raw: unknown, kind: 'role' | 'brain', agentFile: string,
   presets: Map<string, { file: string; value: BarePreset }>, allowed: string[],
@@ -893,6 +907,8 @@ function composeSplitRoles(
     }
     const roleValue = deepSubStrict({ ...role.value }, vars, role.file, role.pointer) as Record<string, unknown>;
     validateRoleValue(roleValue, role.file, role.pointer);
+    if(id!=='Assistant' && isPlainObject(a.role) && a.role.ref==='Coordinator' &&
+       !(additionalAgent?.temporary && additionalAgent.id===id))coordinatorPersona(id,roleValue);
     if (typeof roleValue.briefing_file === 'string') {
       const containmentRoot = realpathSync(dirname(role.file));
       const briefing = resolve(dirname(role.file), roleValue.briefing_file);

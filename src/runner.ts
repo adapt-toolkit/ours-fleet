@@ -1056,17 +1056,20 @@ export async function runOnce(
     // The worklog is continuity input only when it records work. It outlives `.booted`,
     // which a rotation to a fresh conversation clears, so the log itself is the evidence.
     const priorWork = worklogRecordsPriorWork(dir);
-    const firstPrompt = managedStartupPrompt(dir, mode, priorWork);
+
     // Wait for the first turn's TERMINAL result. An agent that accepts the
     // startup prompt and then refuses it has not started; logging the role as
     // up would hide a role that never completed its readiness turn.
     const retainedResume = retainedManaged && mode === 'resume' && recoveryBefore?.readiness === true;
+    const greeting=retainedResume||temp?undefined:managedService.beginGreeting?.(readProvenance(dir));
+    const firstPrompt=managedStartupPrompt(dir,mode,priorWork,greeting?{key:greeting,name}:undefined);
     if (!retainedResume) startupTelemetry.mark('startup_submitted');
     // The backend already verified the saved conversation. Resuming a managed
     // member admits new wakes/console input without replaying startup or work.
     const starting: Promise<TurnResult> = retainedResume
       ? Promise.resolve({ accepted: false, succeeded: true, outcome: 'completed', detail: 'retained backend resumed; no readiness prompt submitted' })
-      : arbiter.submitPrompt(firstPrompt, { origin: { kind: 'startup' } });
+      : arbiter.submitPrompt(firstPrompt, { origin: { kind: 'startup' } })
+          .finally(()=>{if(greeting)managedService.endGreeting?.()});
     // Keep the early cursor baseline; do not deliver wakes into the protected
     // first turn. Steering can pre-empt startup just like cancellation.
     // Owner traffic and agent replies must be observed during a long first

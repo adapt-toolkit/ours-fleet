@@ -775,6 +775,7 @@ describe('creation provenance', () => {
 
     expect(p.version).toBe(1);
     expect(p.role).toBe('Plain');
+    expect(p.greetingId).toMatch(/^[a-f0-9-]{36}$/);
     expect(p.lifetime).toBe('permanent');
     expect(p.command).toBe('ours-fleet spawn');
     expect(p.fleetVersion).toMatch(/\d+\.\d+\.\d+/);

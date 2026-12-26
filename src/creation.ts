@@ -462,6 +462,8 @@ export interface CreationProvenance {
   createdAt: string;
   lifetime: 'permanent' | 'temporary';
   role: string;
+  /** Stable one-time introduction for new permanent personal agents. */
+  greetingId?: string;
   /** Additive correlation for non-CLI creation surfaces; never contains request data. */
   surface?: 'cli' | 'web' | 'agent';
   creationActionId?: string;

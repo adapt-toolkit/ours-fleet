@@ -25,6 +25,8 @@ import { readTempSupervisorForScan } from '../temp-lifecycle.js';
 import type { TaskToolBinding } from '../rooms-tasks/task-tools.js';
 import type { StatusToolBinding } from '../statuses/status-tools.js';
 
+import {pendingGreeting} from '../assistant-chat/welcome.js';
+import type {CreationProvenance} from '../creation.js';
 import { supportsPersonalTools } from '../assistant-chat/agent-policy.js';
 import { assertChatReady, activateChat, chatEnabled, verifiedChatBinding } from '../assistant-chat/binding.js';
 import { openChat } from '../assistant-chat/store.js';
@@ -36,6 +38,8 @@ export interface ManagedAgentService {
   descriptor: string;
   readFileReference?: FileReferenceHandler;
   privatePaths: string[];
+  beginGreeting?(creation?:CreationProvenance):string|undefined;
+  endGreeting?():void;
   setPersonalPrompt?(current:()=>readonly string[], observe?:AgentSession['observeMessages']):void;
   setFileDelivery?(sender: AgentSession['sendFileToChat']): void;
   /** Bind (or unbind) this agent's self-reminders behind its own MCP tools. */
@@ -343,7 +347,9 @@ export async function prepareManagedAgent(
       socket = privateSocketPath(join(bridgeDir, `g${generation}.sock`));
     const cwd = role.cwd && existsSync(role.cwd) ? resolve(role.cwd) : resolve(stateDir);
     const privateState = [privateRuntimeRoot(), join(stateRoot(), 'private-file-delivery'), join(stateRoot(), 'assistant-chat'), profile.configPath, profile.credentialPath];
+    let greetingKey:string|undefined;
     const personalRuntime = () => ({
+      greetingKey,
       role: role.name, dir: stateDir, cid: runtime.snapshot.cid ?? '', generation, capability,
       task: !!taskToolBinding(role, stateDir, runtime.snapshot.cid), promptIds:()=>currentPrompt?.()??[],
     });
@@ -423,6 +429,12 @@ export async function prepareManagedAgent(
       descriptor,
       readFileReference: endpoint.readFileReference,
       privatePaths: [root, ...privateState],
+      beginGreeting:(creation)=>{
+        if(role.name==='Assistant'||temporary||!chatMember?.personalScope)return;
+        try{return greetingKey=pendingGreeting(personal(),creation)}
+        catch{return undefined}
+      },
+      endGreeting:()=>{greetingKey=undefined},
       setPersonalPrompt: (current,observe)=>{currentPrompt=current;observeMessages=observe},
       setFileDelivery: sender => { fileSender = sender; },
       setReminders: backend => { reminders = backend; },

@@ -1,3 +1,4 @@
+import {recordGreeting} from './welcome.js';
 import {linkRecovery} from './reply-recovery.js';
 import type { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import type { FileDeliveryInput, DeliveredFile } from '../file-delivery/types.js';
@@ -16,8 +17,11 @@ export function publish(b:ChatBinding,input:PublishInput){
   try{
    const files=staged(s,b.scope,'assistant',input.attachment_ids??[]);
    const prompts=activePrompts(b.runtime);
-   return s.commit(b.scope,{side:'assistant',agentId:b.runtime.role,key:input.request_key,text:input.text??'',files,promptId:prompts.length===1?prompts[0]:undefined},
-    id=>{if(b.agentFence)linkRecovery(s,b.scope,input.request_key,id);linkFiles(s,b.scope,files,id);s.linkShared(b.scope,id,prompts)});
+   const greeting=b.agentFence&&b.runtime.greetingKey;
+   if(!greeting && /^hello:[a-f0-9-]{36}$/.test(input.request_key))throw Error('greeting_closed');
+   if(greeting && (files.length||!input.text?.trim()||input.text.length>500))throw Error('short_text_only');
+   return s.commit(b.scope,{side:'assistant',agentId:b.runtime.role,key:greeting??input.request_key,text:input.text??'',files,promptId:prompts.length===1?prompts[0]:undefined},
+    id=>{if(greeting)recordGreeting(s,b.scope,greeting,id);else if(b.agentFence)linkRecovery(s,b.scope,input.request_key,id);linkFiles(s,b.scope,files,id);s.linkShared(b.scope,id,prompts)});
   }finally{s.close()}
  });
 }

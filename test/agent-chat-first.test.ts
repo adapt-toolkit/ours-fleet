@@ -119,3 +119,54 @@ it.each([false, true])(
     }
   },
 );
+
+import { buildProvenance } from '../src/creation.js';
+import { randomUUID } from 'node:crypto';
+import { pendingGreeting } from '../src/assistant-chat/welcome.js';
+import { publish } from '../src/assistant-chat/tools.js';
+import { managedStartupPrompt } from '../src/startup-prompt.js';
+
+it.each([false, true])(
+  'reserves one agent introduction per creation and yields to the Owner (ownerFirst=%s)',
+  async (ownerFirst) => {
+    const { first, ready } = await provision();
+    const b = verifiedAgentBinding(first.runtime)!;
+    const creation = buildProvenance({
+      role: first.runtime.role,
+      lifetime: 'permanent',
+      fleetVersion: 'test',
+      settings: {},
+    });
+    expect(pendingGreeting(b, creation)).toBeUndefined();
+    creation.greetingId = randomUUID();
+    expect(pendingGreeting(b, { ...creation, lifetime: 'temporary' })).toBeUndefined();
+    expect(pendingGreeting(b, { ...creation, role: 'Assistant' })).toBeUndefined();
+    const key = pendingGreeting(b, creation)!;
+    expect(key).toBe('hello:' + creation.greetingId);
+    expect(
+      managedStartupPrompt(first.runtime.dir, 'fresh', false, { name: first.runtime.role, key }),
+    ).toContain(key);
+    expect(managedStartupPrompt(first.runtime.dir, 'resume')).not.toContain(key);
+    const bound = { ...b, runtime: { ...b.runtime, greetingKey: key } };
+    const s = openChat(stateRoot());
+    try {
+      const send = () => publish(bound, { request_key: 'model-choice', text: 'Hi, I am Analyst.' });
+      if (ownerFirst) {
+        queueOwner(s, b, { key: 'ask', text: 'Hi' });
+        expect(send).toThrow('conversation_started');
+        expect(s.pending(b.scope, 'push')).toHaveLength(0);
+      } else {
+        expect(send()).toEqual(send());
+        expect(s.pending(b.scope, 'push')).toHaveLength(1);
+      }
+      expect(s.page(b.scope, {}).items).toHaveLength(1);
+      expect(pendingGreeting(b, creation)).toBeUndefined();
+      const next = await ready('Analyst', first.runtime.cid, 2, first.state.instance);
+      const { activateAgentChat } = await import('../src/assistant-chat/agent-scope.js');
+      activateAgentChat(next.runtime, next.member);
+      expect(pendingGreeting(verifiedAgentBinding(next.runtime)!, creation)).toBeUndefined();
+    } finally {
+      s.close();
+    }
+  },
+);

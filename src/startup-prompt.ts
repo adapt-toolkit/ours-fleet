@@ -23,7 +23,7 @@ export function worklogRecordsPriorWork(stateDir: string): boolean {
  * worklog records earlier work — the only case where it is continuity input.
  */
 export function managedStartupPrompt(
-  stateDir: string, mode: 'fresh' | 'resume', hasPriorWork = false,
+  stateDir: string, mode: 'fresh' | 'resume', hasPriorWork = false, greeting?:{key:string;name:string},
 ): string {
   const briefing = join(stateDir, 'briefing.md');
   const worklog = join(stateDir, 'WORKLOG.md');
@@ -37,8 +37,14 @@ export function managedStartupPrompt(
       + 'task and mail wake without reading it again. '
       + (hasPriorWork ? `In that same first turn, read ${worklog} once for continuity. ` : '');
   return 'Fleet readiness check. The supervisor has verified your assigned identity, configured Role profile, '
-    + 'and any required room admission. Reply with a short final console acknowledgement that you are ready, '
-    + 'then end this turn. Announce readiness before any tool calls or file reads. '
+    + 'and any required room admission. '
+    + (greeting
+      ? 'This is your one-time creation introduction. You are '+greeting.name+'. Before the final console acknowledgement, '
+        + 'use fleet_assistant_publish once with request_key '+greeting.key+' and one short greeting in your own name in your personal chat. '
+        + 'Do not claim extra duties, describe setup or send anything elsewhere. If the Owner already wrote, skip the greeting and answer in the Owner turn. '
+        + 'No other tools. End with a short private readiness acknowledgement. '
+      : 'Reply with a short final console acknowledgement that you are ready, '
+        + 'then end this turn. Announce readiness before any tool calls or file reads. ')
     + 'Do not read briefing, routines, worklog, inbox, history, help or config during this readiness turn; '
     + 'do not perform identity/profile setup or broad tool discovery. Do not claim task work has been done. '
     + 'The supervisor delivers configured work separately; otherwise wait for a concrete task or supervisor wake. '
