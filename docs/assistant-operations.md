@@ -65,7 +65,7 @@ Implement and verify agents, session choices, missions, team, moves and transiti
 | Send file with message to an agent | `session.send` text only, attachment handling pending | file delivery store and prompt control | O | Match published file, sender and generation, no host path |
 | Owner reply or comment on a card | `card.answer` for text questions, comments pending | shared replies and status card routes | D | No simulated Owner gesture |
 | Contacts, invitations, messages and profile under Owner's own identity | gap for client-held identity, secure handoff required | Owner Ours client | D, P for identity material | Never use another identity |
-| Layout membership grant and revoke | `binding.control` | LayoutBindingGrants.control | D | Current instance and grant |
+| Internal Fleet-to-Fleet verify, join or assign | `binding.control` | LayoutBindingGrants.control | Machine credential only | Loopback, current instance and grant. No App caller. Issuing or revoking a grant is CLI-only. |
 | Initiate and check login, cancel login | `login.start`, `login.status`, `login.cancel` | SubscriptionService | O then P | Input code and authorization link only on protected screen |
 | Begin or cancel bot setup, pairing or device linking | `setup.begin`, `setup.status`, `setup.cancel` | Telegram connector and workspace enrollment | O then P | Show exact next step, credentials never returned to Assistant |
 | Sign out, revoke paired device or disconnect route | `device.logout`, `device.revoke`, `route.delete` | WebAuth, WorkspaceDeviceStore and Telegram routes | D, P if client credential required | Exact target, preserve unrelated devices |

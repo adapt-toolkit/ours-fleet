@@ -55,6 +55,58 @@ async function authenticated() {
 }
 
 describe('subscription routes', () => {
+  it('binds the private setup button and its single confirmation to the issuing browser', async () => {
+    vi.stubEnv('OURS_FLEET_ASSISTANT_CHAT', '1');
+    const { server, subscriptions, cookie, csrf } = await authenticated();
+    const dir = agentDir('Assistant'), cid = 'Assistant@' + 'a'.repeat(64);
+    try {
+      mkdirSync(join(dir, '.ours-bridge'), { recursive: true });
+      writeFileSync(join(dir, '.ours-bridge', 'descriptor.json'), JSON.stringify({ cid, generation: 2, capability: 'test' }));
+      const {scope} = activateChat({role:'Assistant',dir,cid,generation:2,capability:'test',task:false});
+      const original = {...headers,cookie,'x-csrf-token':csrf};
+      const exchange = await server.app.inject({method:'POST',url:'/api/v1/auth/exchange',
+        headers:{...headers,authorization:'Bootstrap ' + server.auth.mintBootstrap()}});
+      const other = {...headers, cookie: ([] as string[]).concat(exchange.headers['set-cookie'] ?? []).map(v=>v.split(';')[0]).join('; '),
+        'x-csrf-token': exchange.json().csrfToken as string};
+      async function post(h:typeof original, key:string) {
+        const res = await server.app.inject({method:'POST',url:'/api/v1/assistant-chat/messages',headers:h,
+          payload:{key,scopeToken:scope,text:key + ' device'}});
+        expect(res.statusCode,res.body).toBe(200);
+        return res.json().message_id as string;
+      }
+      const source = await post(original,'setup.begin');
+      expect(await post(other,'setup.begin')).toBe(source);
+      const result = await executeOwner({subscriptions} as WebServices, {
+        input:{source,target:'device',params:{confirmation:'device',kind:'device'},action:'setup.begin'},
+        scope,cid,generation:2,owner:'9'.repeat(64),words:directWords('setup.begin device')
+      },server.auth);
+      expect(result.state).toBe('accepted');
+      const path='/api/v1/assistant-chat/';
+      const page = async (h:typeof original, suffix='messages') => {
+        const res=await server.app.inject({url:path+suffix,headers:h});
+        expect(res.statusCode,res.body).toBe(200);
+        return res.json().deviceAction;
+      };
+      expect(await page(other)).toBeUndefined();
+      expect(await page(original)).toMatchObject({kind:'device',revision:result.revision});
+      expect(await page(original, 'changes?after=0')).toMatchObject({kind:'device',revision:result.revision});
+      const confirm=async(h:Record<string,string>,scopeToken=scope) =>
+        server.app.inject({method:'POST',url:path+'device-action',headers:h,
+          payload:{scopeToken,revision:result.revision}});
+      for(const res of [await confirm({...headers,cookie}),await confirm(other),await confirm(original,'changed')])
+        expect(res.statusCode).toBeGreaterThanOrEqual(400);
+      const ok=await confirm(original);
+      expect(ok.statusCode,ok.body).toBe(200);
+      expect(ok.json()).toEqual({state:'opened'});
+      expect(ok.headers['cache-control']).toContain('no-store');
+      expect(await page(original)).toBeUndefined();
+      expect((await confirm(original)).statusCode).toBeGreaterThanOrEqual(400);
+    } finally {
+      vi.unstubAllEnvs();
+      await server.close();
+    }
+  });
+
   it('delivers delegated sign-in only to the browser inserting the original Assistant request', async () => {
     vi.stubEnv('OURS_FLEET_ASSISTANT_CHAT', '1');
     const { server, subscriptions, cookie, csrf } = await authenticated();

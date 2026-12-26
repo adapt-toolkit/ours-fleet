@@ -2,7 +2,7 @@
 
 The [App inventory](assistant-operations.md) names 103 distinct actions. The table counts a name once even if two screens use it. It excludes the separate help and receipt utilities, existing chat and task tools, and flows without an action name.
 
-The integration registers 89 actions. The other 14 need implementation or a consent decision. Each registered action has a handler and parameter help. The registration check does not exercise the handler. Direct evidence comes from the relevant `test/owner-*.test.ts` suites and `test/web/subscription-routes.test.ts`. Handler checks use service doubles to check arguments and errors. A dash means no dedicated evidence recorded for that layer. The transport test for restart uses a stub command. A full end-to-end pass requires a real request from the client through the Assistant tool to a verified domain result. The isolated mission test starts at a stored Owner chat message and calls the real MCP client, supervisor bridge, Web control server, task store and deletion worker. It excludes browser input and model interpretation. The isolated chat test starts with a stored Owner command and uses the same transport, synthetic registered roles, the real conversation store and chat policy. No row claims live validation.
+The integration registers 95 of 102 App actions. The other 7 need implementation or a consent decision. Each registered action has a handler and parameter help. The registration check does not exercise the handler. Direct evidence comes from the relevant `test/owner-*.test.ts` suites and `test/web/subscription-routes.test.ts`. Handler checks use service doubles to check arguments and errors. A dash means no dedicated evidence recorded for that layer. The transport test for restart uses a stub command. A full end-to-end pass requires a real request from the client through the Assistant tool to a verified domain result. The isolated mission test starts at a stored Owner chat message and calls the real MCP client, supervisor bridge, Web control server, task store and deletion worker. It excludes browser input and model interpretation. The isolated chat test starts with a stored Owner command and uses the same transport, synthetic registered roles, the real conversation store and chat policy. No row claims live validation.
 
 | Action | Registered | Direct test evidence | End-to-end | Live |
 |---|---|---|---|---|
@@ -18,9 +18,9 @@ The integration registers 89 actions. The other 14 need implementation or a cons
 | `agent.start` | Yes | Handler and service refusal | — | — |
 | `agent.stop` | Yes | Handler and service refusal | — | — |
 | `agents` | Yes | Handler and service refusal | — | — |
-| `binding.control` | No | — | — | — |
+| `binding.control` | Internal | Machine-only verify, join and assign over authenticated loopback. No App grant endpoint. | — | — |
 | `bot.delete` | No | — | — | — |
-| `bot.edit` | No | — | — | — |
+| `bot.edit` | Yes | Synthetic browser and service doubles | — | — |
 | `card.answer` | Yes | Stored text answer, delivery double | — | — |
 | `chat.inspect` | Yes | Synthetic private scope | Isolated MCP to chat store | — |
 | `chat.seen` | Yes | Synthetic private scope | Isolated MCP to chat store | — |
@@ -31,8 +31,8 @@ The integration registers 89 actions. The other 14 need implementation or a cons
 | `config.get` | Yes | Isolated task settings | — | — |
 | `config.preview` | Yes | Isolated task settings | — | — |
 | `config.save` | Yes | Isolated task settings | — | — |
-| `contact.accept` | No | — | — | — |
-| `contact.invite` | No | — | — | — |
+| `contact.accept` | Yes | Synthetic browser and service doubles | — | — |
+| `contact.invite` | Yes | Synthetic browser and service doubles | — | — |
 | `contact.list` | Yes | Synthetic named agent, supervisor double | — | — |
 | `contact.remove` | Yes | Synthetic named agent, supervisor double | — | — |
 | `contact.send` | Yes | Synthetic named agent, supervisor double | — | — |
@@ -82,9 +82,9 @@ The integration registers 89 actions. The other 14 need implementation or a cons
 | `session.resume` | Yes | Handler and service refusal | — | — |
 | `session.send` | Yes | Text only, service double | — | — |
 | `session.update` | Yes | Handler and service refusal | — | — |
-| `setup.begin` | No | — | — | — |
-| `setup.cancel` | No | — | — | — |
-| `setup.status` | No | — | — | — |
+| `setup.begin` | Yes | Synthetic browser and service doubles | — | — |
+| `setup.cancel` | Yes | Synthetic browser and service doubles | — | — |
+| `setup.status` | Yes | Synthetic browser and service doubles | — | — |
 | `task.block` | Yes | Handler and service refusal | Isolated MCP to task store | — |
 | `task.cancel` | Yes | Handler and service refusal | — | — |
 | `task.create` | Yes | Task service and replay | Isolated MCP to task store | — |

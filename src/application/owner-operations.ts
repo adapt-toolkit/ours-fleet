@@ -13,6 +13,7 @@ import { FleetError } from './errors.js';
 
 import { checkPrivateRequest, isPrivate, privateActions } from './owner-private.js';
 export const reads = [
+  'setup.status',
   'config.get',
   'config.preview',
   'topology.get',
@@ -102,7 +103,7 @@ export const operation = z
   .object({
     source: z.string().regex(/^(ap1_[a-f0-9]{32}|tg1_[a-f0-9]{64})$/),
     action: z.enum([...reads, ...writes]),
-    confirmedProposal: z.enum([...writes, 'privacy.get', 'login.status']).optional(),
+    confirmedProposal: z.enum([...writes, 'privacy.get', 'login.status','contact.list','setup.status']).optional(),
     target: z.string().trim().min(1).max(256),
     params: z.record(z.string(), z.unknown()),
   })
@@ -146,6 +147,7 @@ function verify(b: ChatBinding, input: Operation, telegram?: TelegramDelivery) {
       isPrivate(input.action) ||
       input.action === 'privacy.get' ||
       input.action === 'login.status' ||
+      input.action === 'setup.status' ||
       input.action === 'contact.list'
     )
       return deny();

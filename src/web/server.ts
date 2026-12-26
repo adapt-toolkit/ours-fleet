@@ -211,7 +211,7 @@ export async function buildWebServer(
 
   app.setErrorHandler(async (error, request, reply) => {
     if(error instanceof ResourceBindingError)return reply.code(error.status).send({error:{code:'resource_binding',message:error.message}});
-    const privateToolParseError = ['/api/v1/roles/:id/ours/call', '/api/v1/layout-bindings/:id/control'].includes(request.routeOptions.url ?? '')
+    const privateToolParseError = ['/api/v1/assistant-chat/device-action', '/api/v1/roles/:id/ours/call', '/api/v1/layout-bindings/:id/control'].includes(request.routeOptions.url ?? '')
       && error instanceof Error && 'code' in error
       && typeof error.code === 'string' && error.code.startsWith('FST_ERR_CTP_');
     const fleetError = normalizeError(privateToolParseError

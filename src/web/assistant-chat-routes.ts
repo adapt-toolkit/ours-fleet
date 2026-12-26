@@ -1,3 +1,4 @@
+import {pendingSetup,openSetup} from './owner-handoff.js';
 import {publicAgentChat,resolveAgentChat,withAgentConversation,type AgentChatState} from '../assistant-chat/agent-scope.js';
 import {listMemberKeys,readMember} from '../supervisor/catalog.js';
 import {guardResourcePayload,currentResourcePayload} from './resource-views.js';
@@ -89,6 +90,16 @@ export function registerChatRoutes(app:FastifyInstance,services:WebServices,auth
   return b;
  }
  registerAssistantSettings(app,services,current);
+ app.post(base+'/device-action',async(req,reply)=>{
+   const b=current(req,true);
+   const id=browser.get(req)!.id;
+   reply.header('Cache-Control','private, no-store');
+   const result=await openSetup(services,auth,id,b.scope,req.body);
+   if(chatConfig()?.scope!==b.scope||!chatEnabled()||!auth.sessionValid(browser.get(req)!))
+     throw new FleetError('forbidden','Conversation changed');
+   await services.audit?.record({requestId:req.id,browser:id,action:'assistant.device',result:result.state});
+   return result;
+ });
  app.get(base+'/capabilities',async request=>{
   auth.authenticate(request);
   if(!chatConfig())return {mode:'legacy'};
@@ -183,7 +194,8 @@ export function registerChatRoutes(app:FastifyInstance,services:WebServices,auth
    const page=endpoint==='messages'?s.page(b.scope,{after:q.after===undefined?undefined:Number(q.after),before:q.before===undefined?undefined:Number(q.before),around:q.around,firstUnread:q.firstUnread==='true',
     limit:q.limit===undefined?undefined:Number(q.limit),unread:q.unread==='true'}):s.changes(b.scope,q.after);
    const linked=s.discussions(b.scope,page.items.filter(r=>r.side==='owner').map(r=>r.id));
-   return {...page,scopeToken:b.scope,items:page.items.map(row=>{
+   const deviceAction=routeBase===base&&chatEnabled()?pendingSetup(auth,browser.get(request)!.id,b.scope):undefined;
+   return {...page,scopeToken:b.scope,deviceAction,items:page.items.map(row=>{
     if(linked.has(row.id))return {...row,discussion:true};
     if(!row.statusId)return row;
     const card=findStatus(row.statusId);
