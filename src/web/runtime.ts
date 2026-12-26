@@ -415,7 +415,7 @@ export async function startWebConsole(options: StartWebOptions): Promise<Running
     if (options.control !== false) control = await startWebControlServer({
       dir: webDir,
       async onOwnerTicket(ticket,proof,read){
-        return (await import('./owner-runner.js')).ownerTicket(services,ticket,proof,read);
+        return (await import('./owner-runner.js')).ownerTicket(services,ticket,proof,read,auth);
       },
       onLinkDevice() { return {version:1,origin:browserOrigin,...server.auth.workspaceEnrollment()}; },
       onRevokeAll() { server.auth.revokeAllTrustedDevices(); },

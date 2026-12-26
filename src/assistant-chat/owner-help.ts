@@ -1,4 +1,21 @@
 export const groups = {
+  accounts: {
+    profiles: 'Use target fleet. Lists saved subscription profiles without fetching credentials.',
+    'profile.check':
+      'Use profile ID and provider (codex or claude) to refresh health. This is separate from a paid probe.',
+    'profile.probe':
+      'Claude only. Explicitly agree a paid Haiku probe up to USD 0.05 with the Owner. Include paid:true, provider, current label and confirmation equal to profile ID.',
+    'profile.use':
+      'Target profile ID, provider, current label, confirmation equal to target. Name provider and profile. Running agents keep their pins.',
+    'profile.rename':
+      'Target profile ID, provider, current label, newLabel and confirmation. Confirm the new name.',
+    'profile.delete':
+      'Target profile ID, provider, current label and confirmation. Removes login. Active, pinned and default profiles are protected.',
+    devices:
+      'Use target fleet in the personal App chat. Returns labels, device IDs and times only.',
+    'device.revoke':
+      'Use the device ID, current label, createdAt and confirmation equal to target. Explain disconnection. For duplicate labels name the exact ID.',
+  },
   agents: {
     agents: 'Use target fleet. Returns role IDs including temporary sessions.',
     choices: 'Use target fleet. Lists saved roles, brains, templates and active harness choices.',
@@ -68,7 +85,8 @@ export const groups = {
     'task.layout': 'Use layout and expectedLayout (null if none).',
     'task.rooms': 'Inspect members and readiness.',
     'room.open': 'Use room key in room.',
-    'room.close': 'Use the exact room key in room and confirmation equal to the named mission target.',
+    'room.close':
+      'Use the exact room key in room and confirmation equal to the named mission target.',
     'room.cleanup': 'Retry layout cleanup.',
   },
   organization: {

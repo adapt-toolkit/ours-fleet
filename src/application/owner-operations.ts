@@ -12,6 +12,7 @@ import { WorkspaceDeviceStore } from '../web/workspace-devices.js';
 import { FleetError } from './errors.js';
 
 export const reads = [
+  'profiles', 'devices',
   'help',
   'receipt',
   'agents',
@@ -33,6 +34,7 @@ export const reads = [
   'layout.validate',
 ] as const;
 export const writes = [
+  'profile.check', 'profile.probe', 'profile.use', 'profile.rename', 'profile.delete', 'device.revoke',
   'agent.create',
   'agent.start',
   'agent.stop',

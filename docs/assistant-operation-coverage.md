@@ -2,7 +2,7 @@
 
 The [App inventory](assistant-operations.md) names 99 distinct actions. The table counts a name once even if two screens use it. It excludes the separate help and receipt utilities, existing chat and task tools, and flows without an action name.
 
-The first integration registers 61 actions. The other 38 need implementation or a consent decision. Each registered action has a handler and parameter help. The registration check does not exercise the handler. Direct evidence comes from `test/owner-operations.test.ts` and `test/owner-handlers.test.ts`. Handler checks use service doubles to check arguments and errors. A dash means no dedicated evidence recorded for that layer. The transport test for restart uses a stub command. A full end-to-end pass requires a real request from the client through the Assistant tool to a verified domain result. The isolated mission test starts at a stored Owner chat message and calls the real MCP client, supervisor bridge, Web control server, task store and deletion worker. It excludes browser input and model interpretation. No row claims live validation.
+The integration registers 69 actions. The other 30 need implementation or a consent decision. Each registered action has a handler and parameter help. The registration check does not exercise the handler. Direct evidence comes from `test/owner-operations.test.ts`, `test/owner-handlers.test.ts` and `test/owner-accounts.test.ts`. Handler checks use service doubles to check arguments and errors. A dash means no dedicated evidence recorded for that layer. The transport test for restart uses a stub command. A full end-to-end pass requires a real request from the client through the Assistant tool to a verified domain result. The isolated mission test starts at a stored Owner chat message and calls the real MCP client, supervisor bridge, Web control server, task store and deletion worker. It excludes browser input and model interpretation. No row claims live validation.
 
 | Action | Registered | Direct test evidence | End-to-end | Live |
 |---|---|---|---|---|
@@ -33,8 +33,8 @@ The first integration registers 61 actions. The other 38 need implementation or 
 | `contact.remove` | No | — | — | — |
 | `contact.send` | No | — | — | — |
 | `device.logout` | No | — | — | — |
-| `device.revoke` | No | — | — | — |
-| `devices` | No | — | — | — |
+| `device.revoke` | Yes | Service double | — | — |
+| `devices` | Yes | Service double | — | — |
 | `layout.delete` | Yes | Handler and service refusal | — | — |
 | `layout.save` | Yes | Handler and service refusal | — | — |
 | `layout.validate` | Yes | Handler and service refusal | — | — |
@@ -53,12 +53,12 @@ The first integration registers 61 actions. The other 38 need implementation or 
 | `member.add` | Yes | Stub member service, duplicate IDs | — | — |
 | `member.get` | Yes | Handler and service refusal | — | — |
 | `privacy.change` | No | — | — | — |
-| `profile.check` | No | — | — | — |
-| `profile.delete` | No | — | — | — |
-| `profile.probe` | No | — | — | — |
-| `profile.rename` | No | — | — | — |
-| `profile.use` | No | — | — | — |
-| `profiles` | No | — | — | — |
+| `profile.check` | Yes | Service double | — | — |
+| `profile.delete` | Yes | Service double | — | — |
+| `profile.probe` | Yes | Service double | — | — |
+| `profile.rename` | Yes | Service double | — | — |
+| `profile.use` | Yes | Service double | — | — |
+| `profiles` | Yes | Service double | — | — |
 | `room.cleanup` | Yes | Handler and service refusal | — | — |
 | `room.close` | Yes | Handler and service refusal | — | — |
 | `room.open` | Yes | Handler and service refusal | — | — |

@@ -12,11 +12,13 @@ import {
 import { stateRoot } from '../paths.js';
 import { publishFleetResourceCommit } from '../application/resource-observer.js';
 import type { WebServices } from './server.js';
+import { accounts } from './owner-accounts.js';
+import type { WebAuth } from './auth.js';
 import { agentAction } from './owner-agents.js';
 import { missionAction } from './owner-missions.js';
 import { redeem } from './owner-bridge.js';
 
-export async function executeOwner(s: WebServices, a: Admission): Promise<Outcome> {
+export async function executeOwner(s: WebServices, a: Admission, auth?: WebAuth): Promise<Outcome> {
   const { action, target } = a.input;
   if (action === 'help') return { state: 'succeeded', ...ownerHelp(target) };
   if (action === 'receipt') {
@@ -39,6 +41,13 @@ export async function executeOwner(s: WebServices, a: Admission): Promise<Outcom
     }
   }
   const perform = async (key: string, markChanged = () => {}) => {
+    if (
+      action === 'profiles' ||
+      action.startsWith('profile.') ||
+      action === 'devices' ||
+      action === 'device.revoke'
+    )
+      return accounts(s, a, auth);
     if (/^(agent|live\.|choices$|session\.(?!attach$|detach$|linkStatus$))/.test(action))
       return agentAction(s, a, key, markChanged);
     return missionAction(s, a, key, markChanged);
@@ -61,11 +70,17 @@ export async function executeOwner(s: WebServices, a: Admission): Promise<Outcom
   if (s.configuration) publishFleetResourceCommit(s.configuration.path);
   return result;
 }
-export async function ownerTicket(s: WebServices, ticket: string, proof: string, read = false) {
+export async function ownerTicket(
+  s: WebServices,
+  ticket: string,
+  proof: string,
+  read = false,
+  auth?: WebAuth,
+) {
   const claim = await redeem(ticket, proof);
   if (read !== (reads as readonly string[]).includes(claim.input.action)) throw Error('forbidden');
   try {
-    return await executeOwner(s, claim);
+    return await executeOwner(s, claim, auth);
   } catch (error) {
     return ownerFailure(error, (reads as readonly string[]).includes(claim.input.action));
   }
