@@ -51,7 +51,14 @@ type Grid = {
 export type Cursor =
   | { kind: 'once'; dueAt: number }
   | { kind: 'interval'; grid: Grid; slot: number; dueAt: number }
-  | { kind: 'calendar'; rule: Calendar; day: number; dueAt: number; skippedDates: number };
+  | {
+      kind: 'calendar';
+      rule: Calendar;
+      day: number;
+      dueAt: number;
+      skippedDates: number;
+      issued?: Issued;
+    };
 
 function interval(grid: Grid, slot: number): Cursor {
   const nominal = grid.anchor + slot * grid.step;
@@ -79,10 +86,20 @@ function calendarInstant(day: number, rule: Calendar): number | undefined {
   return wallAt(hi, rule.time_zone) < day + DAY ? hi : undefined;
 }
 
-function calendar(rule: Calendar, day: number, after: number): Cursor {
-  let skippedDates = 0;
+function calendar(rule: Calendar, day: number, after: number, issued?: Issued): Cursor {
+  let skippedDates = 0,
+    range = 0;
   // Even February 29 across a non-leap century recurs within eight years.
   for (let tries = 0; tries <= 8 * 366; tries++, day += DAY) {
+    // Restart the search horizon beyond dates already released, e.g.
+    // February 29 followed by a non-leap century.
+    while (issued && range < issued.length && issued[range]![0] <= day / DAY) {
+      const end = issued[range++]![1];
+      if (end >= day / DAY) {
+        day = (end + 1) * DAY;
+        tries = 0;
+      }
+    }
     const d = new Date(day);
     if (rule.months && !rule.months.includes(d.getUTCMonth() + 1)) continue;
     if (rule.weekdays && !rule.weekdays.includes(d.getUTCDay() || 7)) continue;
@@ -95,7 +112,8 @@ function calendar(rule: Calendar, day: number, after: number): Cursor {
       skippedDates++;
       continue;
     }
-    if (instant > after) return { kind: 'calendar', rule, day, dueAt: instant, skippedDates };
+    if (instant > after)
+      return { kind: 'calendar', rule, day, dueAt: instant, skippedDates, issued };
   }
   throw new ReminderScheduleError('invalid_calendar', 'No possible date for these filters');
 }
@@ -153,19 +171,22 @@ export function collectSlots(cursor: Cursor, now: number, released = false): Slo
       count,
       first,
       last: interval(grid, end).dueAt,
-      next: interval(released ? remember(grid, end) : grid, next),
+      next: interval(released ? remember(grid, end, next) : grid, next),
     };
   }
   let next: Cursor = cursor,
     count = 0,
     last = first,
+    lastDay = cursor.day / DAY,
     skippedDates = 0;
   while (next.kind === 'calendar' && next.dueAt <= now) {
     count++;
     last = next.dueAt;
-    next = calendar(next.rule, next.day + DAY, last);
+    lastDay = next.day / DAY;
+    next = calendar(next.rule, next.day + DAY, last, next.issued);
     if (next.kind === 'calendar') skippedDates += next.skippedDates;
   }
+  if (released && next.kind === 'calendar') next = remember(next, lastDay, next.day / DAY);
   return { count, first, last, skippedDates, next };
 }
 
@@ -175,6 +196,7 @@ export function validCursor(
   cursor: Cursor,
   role: string,
   name: string,
+  historical = false,
 ): boolean {
   try {
     const rule = ruleSchema.parse(input);
@@ -195,19 +217,24 @@ export function validCursor(
       );
     }
     if (rule.kind === 'calendar' && cursor.kind === 'calendar') {
-      rule.time_zone = canonicalTimeZone(rule.time_zone);
+      // Preserve historical zone aliases even if the current IANA table
+      // now canonicalizes them differently or no longer knows them.
+      rule.time_zone = historical ? cursor.rule.time_zone : canonicalTimeZone(rule.time_zone);
+      if (typeof rule.time_zone !== 'string') return false;
       if (
         !Number.isSafeInteger(cursor.day) ||
         cursor.day % DAY !== 0 ||
+        !validIssued({ issued: cursor.issued, anchor: 0, step: DAY }, cursor.day / DAY) ||
         JSON.stringify(rule) !== JSON.stringify(cursor.rule) ||
         !Number.isSafeInteger(cursor.skippedDates) ||
         cursor.skippedDates < 0
       )
         return false;
+      if (historical) return true;
       const check = calendar(rule, cursor.day, cursor.dueAt - 1);
       return check.kind === 'calendar' && check.day === cursor.day && check.dueAt === cursor.dueAt;
     }
-    return rule.kind === 'once' && planRule(rule, 0).dueAt === cursor.dueAt;
+    return rule.kind === 'once' && (historical || planRule(rule, 0).dueAt === cursor.dueAt);
   } catch {
     return false;
   }
@@ -217,7 +244,9 @@ export function validCursor(
 // its final slot. Earlier slots are missed, so a corrected wall clock can still
 // run those slots normally. Consecutive releases occupy a single range.
 type Issued = [number, number][];
-function remember(grid: Grid, slot: number): Grid {
+const MAX_RANGES = 200;
+type History = { issued?: Issued };
+function remember<T extends History>(grid: T, slot: number, nextSlot: number): T {
   const issued: Issued = [];
   for (const [a, b] of [...(grid.issued ?? []), [slot, slot] as [number, number]].sort(
     (a, b) => a[0] - b[0],
@@ -226,13 +255,19 @@ function remember(grid: Grid, slot: number): Grid {
     if (tail && a <= tail[1] + 1) tail[1] = Math.max(tail[1], b);
     else issued.push([a, b]);
   }
+  // Compact the oldest gaps conservatively. Never cover the next slot
+  // on the corrected clock, and never forget a previously issued slot.
+  while (issued.length > MAX_RANGES) {
+    const i = issued[0]![1] < nextSlot && nextSlot < issued[1]![0] ? 1 : 0;
+    issued.splice(i, 2, [issued[i]![0], issued[i + 1]![1]]);
+  }
   return { ...grid, issued };
 }
-function firstUnused(grid: Grid, n: number) {
+function firstUnused(grid: History, n: number) {
   for (const [a, b] of grid.issued ?? []) if (n >= a && n <= b) n = b + 1;
   return n;
 }
-function validIssued(grid: Grid, slot: number) {
+function validIssued(grid: Pick<Grid, 'issued' | 'anchor' | 'step'>, slot: number) {
   if (!grid.issued) return grid.issued === undefined;
   let previous = -1;
   return (
@@ -255,6 +290,14 @@ function validIssued(grid: Grid, slot: number) {
   );
 }
 export function afterClockCorrection(cursor: Cursor, now: number) {
+  if (cursor.kind === 'calendar' && cursor.dueAt > now && cursor.issued?.length) {
+    const last = cursor.issued.at(-1)![1];
+    if (last < Math.floor(now / DAY) - 1) return;
+    const today = Math.floor(wallAt(now, cursor.rule.time_zone) / DAY);
+    if (today > last) return;
+    const next = calendar(cursor.rule, today * DAY, now, cursor.issued);
+    if (next.dueAt < cursor.dueAt) return next;
+  }
   if (cursor.kind !== 'interval' || cursor.slot === 0) return;
   const { grid, slot } = cursor;
   if (cursor.dueAt - now <= grid.step || interval(grid, slot - 1).dueAt <= now) return;
@@ -282,7 +325,7 @@ export function revisedWallSlot(input: ScheduleRule, cursor: Cursor): Cursor | u
     rule.time_zone = canonicalTimeZone(rule.time_zone);
     prior.time_zone = canonicalTimeZone(prior.time_zone);
     if (JSON.stringify(prior) !== JSON.stringify(rule)) return;
-    const current = calendar(rule, cursor.day, -Infinity);
+    const current = calendar(rule, cursor.day, -Infinity, cursor.issued);
     if (current.kind === 'calendar') current.skippedDates += cursor.skippedDates;
     return current;
   }

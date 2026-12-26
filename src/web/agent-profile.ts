@@ -69,7 +69,12 @@ function reminders({ member, owner, online }: Context, filter: string) {
         title.length > 400
       )
         return unavailable();
-      new Intl.DateTimeFormat('en', { timeZone });
+      try {
+        new Intl.DateTimeFormat('en', { timeZone });
+      } catch {
+        if (state === 'active' || state === 'delivered') return unavailable();
+        timeZone = 'UTC';
+      }
       const last = Object.values(data.events)
         .filter((e) => e.reminderId === id)
         .at(-1);

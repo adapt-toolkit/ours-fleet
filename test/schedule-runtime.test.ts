@@ -301,3 +301,113 @@ it('recovers the original cadence after a large forward and backward jump and sk
   await manager.poll();
   expect(wakes).toHaveLength(5);
 });
+
+it.each(['failed', 'cancelled', 'interrupted'])(
+  'retries a %s turn once, then respects completion',
+  async (outcome) => {
+    const { store, run, open, start, wakes, tick, hooks } = setup();
+    hooks.crash = true;
+    const { id } = store.create('one', {
+      title: 'Once',
+      local_time: '2027-01-01T00:01',
+      time_zone: 'UTC',
+    }).reminder;
+    store.create('again', { title: 'Repeat', rule: interval });
+    tick(60000);
+    await run.poll();
+    run.stop();
+    const rows = store.list().reminders;
+    const event = rows.find((r) => r.id === id)!.event!.id;
+    store.recordOutcome(
+      rows.map((r) => r.event!.id),
+      outcome,
+    );
+    hooks.crash = false;
+    const restored = open(),
+      next = start(restored);
+    await next.poll();
+    expect(wakes[1]).toContain(event);
+    expect(wakes[1]).toMatch(/uncertain/);
+    next.stop();
+    const last = open();
+    expect(last.inspect(event).event).toMatchObject({
+      previous_turn_outcome: outcome,
+      turn_outcome: 'completed',
+    });
+    const resumed = start(last);
+    await resumed.poll();
+    expect(wakes).toHaveLength(2);
+    tick(60000);
+    await resumed.poll();
+    expect(wakes[2]).toMatch(/uncertain/);
+    expect(wakes[2]).not.toContain(event);
+  },
+);
+it('isolates a wall time that becomes a gap without changing closed history', () => {
+  const { store, open } = setup();
+  const once = { title: 'Gap', local_time: '2027-03-28T01:30', time_zone: 'UTC' };
+  const live = store.create('live', once).reminder;
+  const closed = store.create('closed', once).reminder;
+  store.cancel(closed.id, 1);
+  store.create('other', { title: 'OK', rule: interval });
+  const file = JSON.parse(readFileSync(store.path, 'utf8'));
+  for (const id of [live.id, closed.id]) {
+    const row = file.reminders[id];
+    row.rule.time_zone = row.timeZone = 'Europe/London';
+  }
+  writeFileSync(store.path, JSON.stringify(file));
+  expect(open().list().reminders).toMatchObject([{ title: 'OK' }]);
+  expect(
+    open()
+      .list({ state: 'closed' })
+      .reminders.find((r) => r.id === live.id),
+  ).toMatchObject({ revision: 2, closed_reason: 'zone_rules_unresolvable' });
+  expect(JSON.parse(readFileSync(store.path, 'utf8')).reminders[closed.id]).toEqual(
+    file.reminders[closed.id],
+  );
+});
+it('restores daily wall slots after clock rollback without replay of the future date', async () => {
+  const { store, run, open, start, tick, wakes } = setup();
+  store.create('calendar', {
+    title: 'Daily',
+    rule: { kind: 'calendar', time: '15:00', time_zone: 'UTC' },
+  });
+  const hour = 3600000,
+    year = 365 * 24 * hour;
+  tick(year + 15 * hour);
+  await run.poll();
+  run.stop();
+  tick(-year - 15 * hour);
+  const restored = open(),
+    manager = start(restored);
+  await manager.poll();
+  expect(restored.list().reminders[0]).toMatchObject({
+    local_time: '15:00',
+    due_at: '2027-01-01T15:00:00.000Z',
+  });
+  for (let h = 0; h < 50; h++) {
+    tick(hour);
+    await manager.poll();
+  }
+  expect(wakes).toHaveLength(3);
+  tick(year - 50 * hour - 9 * hour);
+  await manager.poll();
+  expect(wakes).toHaveLength(4);
+  tick(24 * hour);
+  await manager.poll();
+  expect(wakes).toHaveLength(4);
+  tick(24 * hour);
+  await manager.poll();
+  expect(wakes).toHaveLength(5);
+});
+it('preserves a closed calendar with an aliased zone when reopening the store', () => {
+  const { store, open } = setup();
+  const row = store.create('calendar', {
+    title: 'Closed',
+    rule: { kind: 'calendar', time: '15:00', time_zone: 'US/Eastern' },
+  }).reminder;
+  store.cancel(row.id, 1);
+  expect(open().list({ state: 'closed' }).reminders).toMatchObject([
+    { id: row.id, state: 'cancelled' },
+  ]);
+});

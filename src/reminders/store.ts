@@ -176,6 +176,7 @@ export interface ReminderEvent {
   deferredReason?: string;
   deferredAt?: string;
   turnOutcome?: string;
+  previousTurnOutcome?: string;
   attempts: number;
   retryAt?: string;
   promptId?: string;
@@ -386,13 +387,31 @@ export class ReminderStore {
     const at = iso(this.now());
     for (const row of Object.values(file.reminders)) {
       if (
+        (row.state !== 'active' && row.state !== 'delivered') ||
         row.rule.kind === 'interval' ||
         row.rule.kind !== row.cursor.kind ||
         validCursor(row.rule, row.cursor, this.owner.role, row.requestKey)
       )
         continue;
       if (row.cursor.dueAt !== Date.parse(row.dueAt)) continue;
-      const cursor = revisedWallSlot(row.rule, row.cursor);
+      let cursor: Cursor | undefined;
+      try {
+        cursor = revisedWallSlot(row.rule, row.cursor);
+      } catch (error) {
+        if (
+          !(error instanceof ReminderScheduleError) ||
+          !['nonexistent_local_time', 'invalid_time_zone', 'ambiguous_local_time'].includes(
+            error.code,
+          )
+        )
+          throw error;
+        this.supersedeEvents(file, row.id, 'zone_rules_unresolvable', at);
+        row.revision++;
+        row.state = 'cancelled';
+        row.closedReason = 'zone_rules_unresolvable';
+        row.updatedAt = at;
+        continue;
+      }
       if (!cursor) continue;
       // Preserve the history of earlier revisions, only pending events use the new date.
       if (row.state === 'active') {
@@ -426,7 +445,7 @@ export class ReminderStore {
         event.state = 'pending';
         delete event.promptId;
         delete event.retryAt;
-      } else if (event.state === 'dispatched' && !event.turnOutcome) {
+      } else if (event.state === 'dispatched' && event.turnOutcome !== 'completed') {
         const owner = this.state.reminders[event.reminderId];
         event.reason = 'restarted_after_dispatch';
         if (
@@ -437,6 +456,8 @@ export class ReminderStore {
         ) {
           owner.state = 'active';
           event.redelivery = true;
+          event.previousTurnOutcome = event.turnOutcome;
+          delete event.turnOutcome;
           event.state = 'pending';
           delete event.promptId;
           delete event.retryAt;
@@ -987,7 +1008,8 @@ export class ReminderStore {
           at: iso(now),
         };
         record.cursor = corrected;
-        record.localTime = record.dueAt = iso(corrected.dueAt);
+        record.dueAt = iso(corrected.dueAt);
+        if (corrected.kind === 'interval') record.localTime = record.dueAt;
         record.updatedAt = iso(now);
         if (open) {
           open.firstDue = open.lastDue = record.dueAt;
@@ -1445,6 +1467,7 @@ export class ReminderStore {
       uncertain_previous: event.uncertainPrevious,
       redelivery: event.redelivery,
       turn_outcome: event.turnOutcome,
+      previous_turn_outcome: event.previousTurnOutcome,
       ...(event.dispatchedAt ? { dispatched_at: event.dispatchedAt } : {}),
       ...(event.closedAt ? { closed_at: event.closedAt } : {}),
       ...(event.reason ? { reason: event.reason } : {}),
@@ -1550,7 +1573,13 @@ export function validReminderSnapshot(value: unknown): value is StoreFile {
             typeof item.template.overridden === 'boolean' &&
             item.template.hash === item.requestDigest &&
             (item.template.removed === undefined || typeof item.template.removed === 'boolean'))) &&
-        validCursor(item.rule, item.cursor, owner.role, item.template?.key ?? item.requestKey) &&
+        validCursor(
+          item.rule,
+          item.cursor,
+          owner.role,
+          item.template?.key ?? item.requestKey,
+          item.state !== 'active' && item.state !== 'delivered',
+        ) &&
         Number.isFinite(item.cursor.dueAt) &&
         item.cursor.dueAt === Date.parse(item.dueAt) &&
         (!item.expiresAt || Number.isFinite(Date.parse(item.expiresAt))) &&

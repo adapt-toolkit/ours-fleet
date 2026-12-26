@@ -1,5 +1,10 @@
 import { describe, expect, it } from 'vitest';
-import { collectSlots, planRule, type ScheduleRule } from '../src/reminders/planner.js';
+import {
+  afterClockCorrection,
+  collectSlots,
+  planRule,
+  type ScheduleRule,
+} from '../src/reminders/planner.js';
 const at = Date.parse;
 const daily = { kind: 'calendar', time: '02:30', time_zone: 'America/New_York' } as const;
 
@@ -69,4 +74,22 @@ describe('single scheduling grid', () => {
     expect(() => planRule({ ...daily, weekdays: [] }, start)).toThrow();
     expect(() => planRule({ ...daily, time: '25:00' }, start)).toThrow();
   });
+});
+
+it('bounds sparse dispatch history even after thousands of busy windows', () => {
+  let cursor = planRule({ kind: 'interval', interval_ms: 60000 }, 0);
+  for (let i = 1; i <= 2000; i++) cursor = collectSlots(cursor, i * 120000, true).next!;
+  if (cursor.kind !== 'interval') throw Error('wrong grid');
+  expect(cursor.grid.issued!.length).toBeLessThanOrEqual(200);
+  expect(cursor.grid.issued!.at(-1)).toEqual([3999, 3999]);
+});
+it('skips an issued leap day across a non-leap century after rollback', () => {
+  const first = planRule(
+    { ...daily, time_zone: 'UTC', months: [2], month_day: 29 },
+    at('2091-02-01T00:00Z'),
+  );
+  const jumped = collectSlots(first, at('2096-03-01T00:00Z'), true).next!;
+  const back = afterClockCorrection(jumped, at('2091-02-01T00:00Z'))!;
+  expect(back.dueAt).toBe(first.dueAt);
+  expect(collectSlots(back, back.dueAt, true).next!.dueAt).toBe(at('2104-02-29T02:30Z'));
 });

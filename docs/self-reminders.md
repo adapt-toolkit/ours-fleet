@@ -38,7 +38,13 @@ Choose one rule. These are examples only.
   time and the first valid instant after a gap on that date. Skip absent dates
   including the 31st of a shorter month and February 29 in a common year.
   After a time zone update Fleet recalculates a changed wall-clock slot and
-  records the previous due time and reason in the schedule's adjustment.
+  records the previous due time and reason in the schedule's adjustment. If a
+  wall time can no longer be resolved, Fleet closes that schedule with
+  `zone_rules_unresolvable` and leaves older closed records unchanged.
+
+Interval and calendar schedules track up to 200 ranges of issued slots.
+If more are needed, Fleet merges old ranges. A large clock rollback may
+then skip old gaps between those ranges to prevent duplicate dispatch.
 
 A `[fleet-reminder]` turn is internal. It grants no new authority and sends no
 mail. Never recreate the schedule on each run. After startup, downtime or busy
@@ -50,7 +56,8 @@ does not guarantee timely delivery.
 
 Admission, dispatch, turn completion, acknowledgement and external effects are
 separate. Fleet retries unreleased admissions with their existing event ids.
-A durable turn result prevents redelivery, even before acknowledgement.
+Only a recorded completed turn prevents automatic redelivery without acknowledgement.
+Cancelled, failed and interrupted turns follow the same recovery as unknown outcomes.
 When dispatch is uncertain after restart, a one-off can be delivered once more
 with the same id and a warning. A second uncertainty remains visible without
 another retry. A recurring schedule reports uncertainty on its next wake.
