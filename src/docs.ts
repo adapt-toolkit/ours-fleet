@@ -1174,11 +1174,18 @@ still start with an unqualified \`up\`.
 These modes apply different rules. Existing native allow rules can authorize
 actions without a prompt even in \`default\`. The \`plan\` mode allows planning
 and reading. For declared \`deny\` or \`ask\` with \`plan\`, Fleet sends
-\`useAutoModeDuringPlan=false\` to the bundled Claude adapter on startup,
-resume and load. A custom ACP command controls its own settings. The mode
-confirmation verifies \`plan\` only. Fleet cannot verify whether an adapter or
-account policy honored this additional setting. Any permission request that
-reaches Fleet waits for the Owner, including under legacy \`deny\`.
+\`useAutoModeDuringPlan=false\` and \`disableAutoMode=disable\` to the bundled
+Claude adapter on startup, resume and load. Mode confirmation verifies
+\`plan\` only. Fleet cannot verify whether the adapter or account policy
+honored these additional settings. Fleet blocks custom ACP commands for
+declared \`deny\` (including its implicit \`plan\`) or declared \`ask\` with
+\`plan\` before launch. A custom command with \`ask\` and \`default\` still has
+to confirm its mode. Any permission request that reaches Fleet waits
+for the Owner, including under legacy \`deny\`.
+
+When a child inherits \`deny\` from Claude in \`plan\`, a Claude child keeps
+\`deny\`. Other adapters, including both Codex backends, inherit \`ask\` unless
+they explicitly support the inherited planning restriction.
 
 In \`auto\`, Claude evaluates actions and may prompt. Explicit \`acceptEdits\`
 permits file edits without model review or an Owner prompt. An unrequested

@@ -94,6 +94,31 @@ it('preserves the deny policy when a managed child inherits planning mode',()=>{
   expect(child.permissions.approval).toBe('deny');
   expect(effectivePermissionMode(child).nativeMode).toBe('plan');
 });
+it.each(['acp','codex-app-server'])('keeps strict approval when a planning parent spawns Codex %s',session=>{
+  const parent=config({approval:'deny'},undefined,'plan').roles[0];
+  const {options}=inheritCallerSpawnDefaults(parent,{name:'Child',temp:true,
+    brain:{inline:{harness:'codex',session}},role:{inline:{}}},path);
+  const {resolvedRole:child,roleDocument}=spawnDryRun(options);
+  expect(options.approval).toBe('deny');
+  expect(roleDocument.permissions).toMatchObject({approval:'ask'});
+  expect(child.approvalSource).toBe('inherited');
+  expect(child.permissions.approval).toBe('ask');
+  expect(analyzeRolePermissions(child)).toMatchObject({supported:true,native:{approval:'untrusted'}});
+  expect(effectivePermissionMode(child).fleetMode).toBe('ask');
+});
+it.each(['explicit','inherited'] as const)('rejects custom ACP when %s plan restrictions cannot be enforced',source=>{
+  for(const [approval,mode] of [['deny',undefined],['deny','plan'],['ask','plan'],['ask','default']] as const){
+    const [role]=source==='explicit'?config({approval},undefined,mode).roles:config(undefined,{approval},mode).roles;
+    if(!mode)role.harness_options={};
+    role.session_options={acp:{command:['custom-acp']}} as never;
+    if(mode==='default'){
+      expect(effectivePermissionMode(role).nativeMode).toBe('default');
+      continue;
+    }
+    expect(()=>effectivePermissionMode(role)).toThrow(/custom ACP.*plan/i);
+    expect(analyzeRolePermissions(role).supported).toBe(false);
+  }
+});
 it('renders dontAsk as a refusal policy, preserving the original native mode',async()=>{
   const {describePermissionMode}=await import('../src/permissions.js');
   const role=config({approval:'auto'},undefined,'dontAsk').roles[0];
@@ -127,6 +152,7 @@ it.each(['ask','deny','auto'] as const)('sends plan constraints with the plugin 
   const prep=await adapter.prepareSession(role,{stateDir:root,runCwd:root});
   const settings=JSON.parse(readFileSync(prep.settingsOverlay!,'utf8'));
   expect(settings.enabledPlugins['test@fixture']).toBe(true);
+  expect(settings.disableAutoMode).toBe(approval==='auto'?undefined:'disable');
   expect(settings.useAutoModeDuringPlan).toBe(approval==='auto'?undefined:false);
 });
 it('keeps the existing read-only planning mode for legacy deny without overrides',()=>{

@@ -155,6 +155,8 @@ export interface HarnessAdapter {
    * explicitly declare that it cannot. Enforced at registration.
    */
   translatePermissions(permissions: CommonPermissions): PermissionTranslation;
+  /** Opt in only when the child preserves the legacy planning restriction. */
+  supportsInheritedDeny?: boolean;
   /** Configuration-only compatibility advice. No account or native process probes. */
   permissionConflict?(role: ResolvedRole): string | undefined;
   permissionCompatibility?(role: ResolvedRole): string | undefined;

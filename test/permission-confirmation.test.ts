@@ -99,6 +99,7 @@ it.each([{}, {resumed:'auto'}, {resumed:'auto',load:true}])('carries the plan re
   const session=await start({...opts,approval:'deny'});
   try {
     expect(trace()).toContain('useAutoModeDuringPlan=false');
+    expect(trace()).toContain('disableAutoMode=disable');
     expect(session.snapshot().permissionMode?.nativeMode).toBe('plan');
   } finally {await session.close()}
 });
