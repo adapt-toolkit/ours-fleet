@@ -1344,9 +1344,13 @@ export async function buildWebServer(
     const session = auth.authenticate(request, true);
     if (!ROLE_NAME_RE.test(request.params.id)) throw new FleetError('invalid_request', 'invalid role name');
     if (!services.sessionRemoval) throw new FleetError('capability_unavailable', 'reversible session removal is unavailable');
-    const requestedId = (request.body as { actionId?: unknown } | undefined)?.actionId;
-    const actionId = typeof requestedId === 'string' && /^[A-Za-z0-9_-]{8,200}$/.test(requestedId) ? requestedId : undefined;
-    const hidden = await services.sessionRemoval.removeRole(request.params.id, actionId,()=>{if(!auth.sessionValid(session))throw new FleetError('unauthorized','Session has expired.')});
+    const { actionId, expectedNative } = (request.body ?? {}) as { actionId?: unknown; expectedNative?: unknown };
+    if (actionId !== undefined && (typeof actionId !== 'string' || !/^[A-Za-z0-9_-]{8,200}$/.test(actionId))) {
+      throw new FleetError('invalid_request', 'Invalid removal action ID.');
+    }
+    const hidden = await services.sessionRemoval.removeRole(request.params.id, actionId, () => {
+      if (!auth.sessionValid(session)) throw new FleetError('unauthorized', 'Session has expired.');
+    }, expectedNative);
     if (!hidden) throw new FleetError('capability_unavailable', 'This role is not a removable session.');
     publishFleetResourceCommit(stateRoot());
     events.publish('role.removed', { role: request.params.id }, request.params.id);

@@ -48,6 +48,10 @@ export async function continueRemoval<T>(input:Omit<Record,'phase'>,guard:(()=>v
   return withFileLock(file+'.lock',async()=>{
     guard?.();
     const previous=previousRemoval(input.roleId,input.actionId);
+    if (previous && (previous.harness !== input.harness || previous.nativeId !== input.nativeId ||
+        previous.cid !== input.cid || previous.generation !== input.generation)) {
+      throw new FleetError('idempotency_conflict', 'This request refers to another session.');
+    }
     const record:Record=previous??{...input,phase:'requested'};
     if(record.phase==='hidden')return completed(record);
     if(!previous)atomicPrivateWrite(file,record);

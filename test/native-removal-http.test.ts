@@ -43,8 +43,21 @@ it.each(['lag','replaced','retry'] as const)('native remove over HTTP with a %s 
   };
   let web=await build();
   try{
-    const remove=()=>web.app.inject({method:'POST',url:'/api/v1/sessions/roles/N/remove',payload:{actionId:'remove-registration'}});
+    const remove=()=>web.app.inject({method:'POST',url:'/api/v1/sessions/roles/N/remove',payload:{confirmed:true,actionId:'remove-registration',expectedNative:{harness,nativeId,generation:'old'}}});
+    const wrong=await web.app.inject({method:'POST',url:'/api/v1/sessions/roles/N/remove',
+      payload:{confirmed:true,actionId:'remove-previous',expectedNative:{harness,nativeId,generation:'other'}}});
+    expect(wrong.json().error?.code).toBe('stale_state');
+    for (const [expectedNative,code] of [[null,'stale_state'],[{harness,nativeId},'stale_state'],
+      [{harness},'invalid_request'],[{harness,nativeId,generation:7},'invalid_request']] as const) {
+      const bad=await web.app.inject({method:'POST',url:'/api/v1/sessions/roles/N/remove',
+        payload:{confirmed:true,actionId:'remove-previous',expectedNative}});
+      expect(bad.json().error?.code).toBe(code);
+    }
+    expect(finish).not.toHaveBeenCalled();
     const first=await remove();
+    const reused=await web.app.inject({method:'POST',url:'/api/v1/sessions/roles/N/remove',
+      payload:{confirmed:true,actionId:'remove-registration',expectedNative:{harness,nativeId,generation:'new'}}});
+    expect(reused.json().error?.code).toBe('stale_state');
     if(mode==='replaced'){
       expect(first.json().error.code).toBe('stale_state');
       expect(forgetNative).not.toHaveBeenCalled();

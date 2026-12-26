@@ -7,6 +7,24 @@ import { FleetError } from './errors.js';
 import { listAssociations, readAssociation, type AssociationReceipt, type SessionAssociation } from './session-missions.js';
 import type { RoleRecord, RoleStatus } from './types.js';
 
+// Older callers omit the expectation. New clients pin the selected native
+// activation or explicitly request a managed session with null.
+function checkRemovalTarget(expected: unknown, actual?: RoleRecord['nativeParticipation']) {
+  if (expected === undefined) return;
+  if (expected === null && !actual) return;
+  if (expected !== null) {
+    const target = expected as Partial<NativeRemovalTarget>;
+    if (typeof expected !== 'object' || (target.harness !== 'claude' && target.harness !== 'codex') ||
+        typeof target.nativeId !== 'string' || !target.nativeId.trim() ||
+        (target.generation !== undefined && (typeof target.generation !== 'string' || !target.generation.trim()))) {
+      throw new FleetError('invalid_request', 'Invalid removal target.');
+    }
+    if (actual && actual.harness === target.harness && actual.nativeId === target.nativeId &&
+        actual.generation === target.generation) return;
+  }
+  throw new FleetError('stale_state', 'The session changed before removal. Refresh and try again.');
+}
+
 type Outcome = { state: 'succeeded' | 'failed' | 'uncertain'; reason?: string };
 export interface RemovedSessionView { key: string; name: string; harness: string; removedAt: string; restorable: boolean; origin: 'ours' | 'native' }
 
@@ -41,15 +59,19 @@ const NATIVE_ID: Record<'claude' | 'codex', RegExp> = {
 export class SessionRemovalService {
   constructor(private readonly deps: SessionRemovalDeps) {}
 
-  async removeRole(roleId: string, actionId: string = randomUUID(),guard?:()=>void): Promise<{ removed: true; key: string; restorable: true } | undefined> {
+  async removeRole(roleId: string, actionId: string = randomUUID(),guard?:()=>void, expectedNative?: unknown): Promise<{ removed: true; key: string; restorable: true } | undefined> {
     guard?.();
     const previous=previousRemoval(roleId,actionId);
-    if(previous)return this.removeRegistered(previous,guard);
+    if (previous) {
+      checkRemovalTarget(expectedNative, previous);
+      return this.removeRegistered(previous, guard);
+    }
     const row = (await this.deps.rows()).find(item => item.role.id === roleId);
     if (!row) return undefined;
     const { role, status } = row;
     const name = role.config?.name?.trim() || role.id;
     const native = role.nativeParticipation;
+    checkRemovalTarget(expectedNative, native);
     if (native) {
       if (!native.nativeId) throw new FleetError('capability_unavailable', `${name} can't be removed from Ours yet.`);
       return this.removeRegistered({...native,nativeId:native.nativeId,name,roleId,actionId},guard);
