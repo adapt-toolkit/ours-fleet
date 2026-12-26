@@ -243,3 +243,25 @@ it('keeps a legacy missed gap visible at the next due slot', () => {
     }),
   );
 });
+
+it('requires the permanent FleetCoordinator rename before planning conversion', () => {
+  const f = fixture();
+  const previous = {...owner, role:'FleetCoordinator', cid:'FleetCoordinator@'+'a'.repeat(64), lifetime:'permanent' as const};
+  rmSync(f.loops);
+  f.old.owner = previous;
+  f.write(f.reminders, f.old);
+  const original = readFileSync(f.reminders);
+  const source = {...f.source, owner:previous, definitions:[]};
+  expect(() => planConversion(source)).toThrow(/rename.*Assistant/);
+  expect(readFileSync(f.reminders)).toEqual(original);
+  expect(existsSync(source.backup)).toBe(false);
+  expect(existsSync(f.output)).toBe(false);
+  const renamed = {...previous, role:'Assistant', cid:'Assistant@'+'a'.repeat(64)};
+  f.old.owner = renamed;
+  f.write(f.reminders, f.old);
+  const ready = {...source, owner:renamed};
+  const {seal} = planConversion(ready);
+  changeSchedules(ready, seal, 'apply');
+  const current = new ReminderStore(f.dir, renamed, now);
+  expect(current.create('same-key', input)).toMatchObject({created:false, reminder:{id:f.id}});
+});
