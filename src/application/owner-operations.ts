@@ -224,7 +224,7 @@ function read(key: string, owner: string) {
   try {
     const row = JSON.parse(readFileSync(file(key), 'utf8'));
     if (row.owner !== owner || !row.result?.state) deny();
-    return row as { hash: string; result: Outcome; viewHash?: string };
+    return row as { hash: string; result: Outcome; viewHash?: string; effect?: string };
   } catch (e) {
     if ((e as NodeJS.ErrnoException).code !== 'ENOENT') throw e;
   }
@@ -274,17 +274,30 @@ export async function runOnce(
     },
   });
 
+  // A definite refusal allows a generation correction. Keep the scope,
+  // card revision and full payload fixed.
+  const effect = scoped
+    ? digest({
+        ...input,
+        params: {
+          ...input.params,
+          ...(input.action === 'session.send' ? { generation: null } : {}),
+        },
+      })
+    : undefined;
   const write = (result: Outcome, viewHash?: string) =>
     replaceFileAtomically(
       file(key),
-      JSON.stringify({ owner, hash, result, viewHash }),
+      JSON.stringify({ owner, hash, result, viewHash, effect }),
       0o600,
       {},
       { durable: true },
     );
   const prior = withSynchronousFileLock(file(key) + '.lock', () => {
     const existing = read(key, owner);
-    if (existing && (scoped || existing.result.state !== 'rejected')) {
+    if (existing && scoped && existing.result.state === 'rejected' && existing.effect !== effect)
+      throw new FleetError('idempotency_conflict', 'conflict');
+    if (existing && existing.result.state !== 'rejected') {
       if (existing.hash !== hash) throw new FleetError('idempotency_conflict', 'conflict');
       return existing;
     }

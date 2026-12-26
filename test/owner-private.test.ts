@@ -228,3 +228,130 @@ it('keeps private MCP data out of normalized ACP and native Codex tool traces', 
     codexToolFields({ type: 'mcpToolCall', tool: 'other', arguments: { ok: true } }),
   ).toHaveProperty('rawInput');
 });
+it('protects Codex ACP 2.7.0 and Claude ACP 0.103.0 inputs, including title-less followups', async () => {
+  const { normalizeSessionUpdate } = await import('../src/session/conversation-normalizer.js');
+  const request = { source, action: 'card.answer', params: { text: 'SENSITIVE' } };
+  const options = { privateCalls: new Set<string>() };
+  const codex = { server: 'ours', tool: 'fleet_owner', arguments: { request } };
+  for (const raw of [
+    {
+      sessionUpdate: 'tool_call_update',
+      toolCallId: 'complete',
+      rawInput: codex,
+      status: 'completed',
+    },
+    {
+      sessionUpdate: 'tool_call',
+      toolCallId: 'code',
+      title: 'mcp.ours.fleet_owner',
+      rawInput: codex,
+    },
+    { sessionUpdate: 'tool_call_update', toolCallId: 'code', rawOutput: { result: 'SENSITIVE' } },
+    {
+      sessionUpdate: 'tool_call',
+      toolCallId: 'claude',
+      title: 'mcp__ours__fleet_owner',
+      rawInput: { request },
+    },
+    {
+      sessionUpdate: 'tool_call_update',
+      toolCallId: 'claude',
+      rawOutput: 'SENSITIVE',
+      _meta: { nested: 'SENSITIVE' },
+    },
+  ]) {
+    const event = normalizeSessionUpdate(raw as never, options);
+    expect(JSON.stringify(event)).not.toContain('SENSITIVE');
+    expect(event.payload).toMatchObject({ title: 'Assistant action' });
+  }
+});
+it('supports quoted entire payloads, numbered bounds with dates and disclosed restart effects', () => {
+  const p = { generation: 'g1', text: 'Текст.' };
+  for (const suffix of ['«Текст.»', '«Текст.».', '"Текст."', '“Текст.”'])
+    expect(() => claim('session.send', p, 'Отправь Lyra: ' + suffix)).not.toThrow();
+  for (const suffix of ['«Текст.»', '«Текст.».'])
+    expect(() =>
+      claim('session.send', { ...p, text: suffix }, 'Отправь Lyra: ' + suffix),
+    ).toThrow();
+  expect(() =>
+    claim(
+      'chat.inspect',
+      { scope, from: 1, through: 3 },
+      'Lyra 3 сообщения за 3 часа, от #1 до #3',
+    ),
+  ).not.toThrow();
+  expect(() =>
+    claim('privacy.change', { action: 'enable', acknowledgeRestart: true }, 'enable Lyra'),
+  ).toThrow();
+  expect(() =>
+    claim(
+      'privacy.change',
+      { action: 'enable', acknowledgeRestart: true },
+      'enable Lyra acknowledgeRestart',
+    ),
+  ).not.toThrow();
+});
+it('discloses only metadata for a named chat and active questions', async () => {
+  const chat = openChat(stateRoot());
+  try {
+    settings.read.mockReturnValue({
+      mode: 'personal',
+      selected: 'personal',
+      revision: 'r1',
+      instance: 'i1',
+    });
+    const a = claim('privacy.get', {}, 'Какие вопросы у Lyra?');
+    expect(() => claim('privacy.get', {}, 'Покажи все вопросы')).toThrow();
+    const first = chat.commit(scope, {
+      side: 'assistant',
+      key: 'one',
+      text: 'SENSITIVE 1',
+      files: [],
+    });
+    const last = chat.commit(scope, {
+      side: 'assistant',
+      key: 'two',
+      text: 'SENSITIVE 2',
+      files: [],
+    });
+    const question = publishStatus(
+      { identityCid: cid, role: 'Lyra' },
+      {
+        kind: 'question',
+        title: 'SENSITIVE title',
+        body: 'SENSITIVE 3',
+        interaction: { mode: 'text' },
+      },
+    ).status;
+    const view = await privateAction({} as WebServices, a, 'k', () => {});
+    expect(JSON.stringify(view)).not.toContain('SENSITIVE');
+    expect(view).toMatchObject({
+      firstUnread: { seq: first.seq, at: expect.any(Number) },
+      latest: { seq: last.seq, at: expect.any(Number) },
+      unread: 2,
+      questions: [
+        { card: question.status_id, revision: question.revision, at: question.created_at },
+      ],
+    });
+    expect(chat.page(scope, { limit: 2 }).items.every((row) => !row.seen)).toBe(true);
+  } finally {
+    chat.close();
+  }
+});
+it('allows a safe parameter correction after definite rejection only for the same private effect', async () => {
+  const a = claim(
+    'session.send',
+    { generation: 'old', text: 'Original.' },
+    'Send to Lyra: Original.',
+  );
+  const refused = await guard(a, { session: async () => ({}) } as WebServices);
+  expect(refused.state).toBe('rejected');
+  const params = { ...a.input.params, generation: 'new' };
+  const submitPromptV2 = vi.fn(async () => ({ state: 'queued' }));
+  const s = { session: async () => ({ submitPromptV2 }) } as unknown as WebServices;
+  const amend = (p: Record<string, unknown>) =>
+    guard({ ...a, input: { ...a.input, params: p } }, s);
+  await expect(amend({ ...params, text: 'Changed.' })).rejects.toThrow();
+  expect((await amend(params)).state).toBe('accepted');
+  expect(submitPromptV2).toHaveBeenCalledOnce();
+});

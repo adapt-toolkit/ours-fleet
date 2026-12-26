@@ -35,6 +35,8 @@ export const MAX_RAW_JSON_BYTES = 64 * 1024;
 export const MAX_UNSUPPORTED_PREVIEW_CHARS = 2_048;
 
 export interface NormalizeOptions {
+  /** Session-local correlation for ACP progress events without tool or input. */
+  privateCalls?: Set<string>;
   /**
    * Replace every text payload with this placeholder, keeping byte count and
    * digest. Used for scheduled-loop turns whose output must not be retained.
@@ -434,10 +436,18 @@ export function normalizeSessionUpdate(
   const sessionUpdate = raw.sessionUpdate;
   // ACP updates may carry the result without the original tool name. Match the
   // explicit marker in both the structured output and textual MCP envelope.
+  const id = asString(raw.toolCallId);
+  const input = isRecord(raw.rawInput) ? raw.rawInput : undefined;
+  const args = isRecord(input?.arguments) ? input.arguments : input;
+  const identified = input?.tool === 'fleet_owner' ||
+    (typeof raw.title === 'string' && raw.title.includes('fleet_owner')) ||
+    (isRecord(args?.request) && typeof args.request.source === 'string');
   if ((sessionUpdate === 'tool_call' || sessionUpdate === 'tool_call_update') &&
-      (String(raw.title).includes('fleet_owner') ||
+      (identified || (id && options.privateCalls?.has(id)) ||
        containsPrivateResult(raw) ||
-       (isRecord(raw.rawInput) && isRecord(raw.rawInput.request) && typeof raw.rawInput.request.source === 'string'))) {
+       (options.privateCalls?.size ?? 0) >= 4096)) {
+    // At saturation protect subsequent events, including late completions.
+    if (id && options.privateCalls && options.privateCalls.size < 4096) options.privateCalls.add(id);
     const toolCallId = options.redactToolCallId ?? asString(raw.toolCallId) ?? '';
     return { kind: 'tool.upsert', toolCallId, payload: {
       toolCallId, snapshot: sessionUpdate === 'tool_call', title: 'Assistant action', status: asString(raw.status),

@@ -10,7 +10,7 @@ import {
   agentChatSettings,
 } from '../assistant-chat/agent-scope.js';
 import { openChat } from '../assistant-chat/store.js';
-import { findStatus, markPersonalCardsSeen } from '../statuses/status-store.js';
+import { findStatus, listAuthorStatuses, markPersonalCardsSeen } from '../statuses/status-store.js';
 import { StatusAnswerService } from '../statuses/status-answers.js';
 import { deliveryPort } from '../statuses/status-routes.js';
 import type { WebServices } from './server.js';
@@ -25,6 +25,45 @@ const deny = (): never => {
 const label = z.string().min(1).max(256);
 const body = z.string().refine((v) => !!v.trim() && Buffer.byteLength(v) <= 32768);
 const seq = z.int().positive();
+
+// Metadata for a proposal never loads message bodies or advances seen cursors.
+function proposalMetadata(scope: string, cid: string, role: string) {
+  const chat = openChat(stateRoot());
+  try {
+    const recent = chat.db
+      .prepare('select seq, at from entries where scope=? order by seq desc limit 50')
+      .all(scope);
+    const firstUnread = chat.db
+      .prepare('select seq, at from entries where scope=? and seen=0 order by seq limit 1')
+      .get(scope);
+    const questions = listAuthorStatuses(cid)
+      .filter(
+        (card) =>
+          card.author.role === role &&
+          card.kind === 'question' &&
+          card.interaction?.mode === 'text' &&
+          !card.answer &&
+          card.state === 'active' &&
+          !card.telegram_only &&
+          (!card.personal || card.personal.scope === scope),
+      )
+      .slice(-50)
+      .map(({ status_id, revision, created_at }) => ({
+        card: status_id,
+        revision,
+        at: created_at,
+      }));
+    return {
+      recent,
+      latest: recent[0],
+      firstUnread,
+      unread: chat.summary(scope).unread,
+      questions,
+    };
+  } finally {
+    chat.close();
+  }
+}
 
 export async function privateAction(
   s: WebServices,
@@ -44,6 +83,9 @@ export async function privateAction(
       selected,
       restartRequired,
       scope: state.binding?.scope,
+      ...(state.binding?.roleId === target
+        ? proposalMetadata(state.binding.scope, state.binding.cid, target)
+        : {}),
     }));
   }
   requireTarget(a);

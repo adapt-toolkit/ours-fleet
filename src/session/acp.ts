@@ -387,6 +387,7 @@ export class AcpSession implements AgentSession {
   private readonly terminated: Promise<never>;
   private terminate!: (error: Error) => void;
   /** ACP-authenticated in-flight calls, including independently reserved permissions. */
+  private readonly privateCalls = new Set<string>();
   private readonly activeToolCalls = new Map<string, ActiveToolCall>();
   private stallWatchdog?: StallWatchdog;
   private stallToolHistory?: StallToolHistory;
@@ -2084,9 +2085,10 @@ export class AcpSession implements AgentSession {
   private recordConversationUpdate(update: acp.SessionUpdate, scheduled: boolean): void {
     const normalized = normalizeSessionUpdate(update,
       scheduled ? {
+        privateCalls: this.privateCalls,
         redactText: SCHEDULED_LOOP_REDACTION,
         redactToolCallId: 'scheduled-loop-tool',
-      } : {});
+      } : { privateCalls: this.privateCalls });
     if (normalized.kind === 'capabilities.updated' && 'commands' in normalized.payload)
       this.presentedCommands = normalized.payload.commands ?? [];
     this.conversation.appendSafe({

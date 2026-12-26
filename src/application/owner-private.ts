@@ -20,6 +20,16 @@ function refuse(): never {
 // proposal. Never send that source, or its other private contents, over control.
 export function checkPrivateRequest(input: Operation, raw: unknown) {
   const { target, action, params: p } = input;
+  if (action === 'privacy.get') {
+    if (
+      !input.source.startsWith('ap1_') ||
+      typeof raw !== 'string' ||
+      !raw.includes(target) ||
+      !mentions(directWords(raw), target)
+    )
+      refuse();
+    return;
+  }
   if (!isPrivate(action)) return;
   if (!input.source.startsWith('ap1_') || typeof raw !== 'string' || p.confirmation !== target)
     refuse();
@@ -33,7 +43,12 @@ export function checkPrivateRequest(input: Operation, raw: unknown) {
     if (!boundary) refuse();
     const [opening] = boundary;
     const closing = opening === '«' ? '»' : opening === '“' ? '”' : opening === '"' ? '"' : '';
-    if (directive.slice(boundary.index + opening.length) !== text + closing) refuse();
+    const rest = directive.slice(boundary.index + opening.length);
+    const quoted = closing ? opening + rest : rest;
+    const pair = quoted[0] === '«' ? '»' : quoted[0] === '“' ? '”' : quoted[0] === '"' ? '"' : '';
+    if (pair && (quoted.endsWith(pair) || quoted.endsWith(pair + '.'))) {
+      if (quoted.slice(1, quoted.endsWith('.') ? -2 : -1) !== text) refuse();
+    } else if (closing || rest !== text) refuse();
     directive = directive.slice(0, boundary.index);
   }
   const words = directWords(directive);
@@ -53,8 +68,10 @@ export function checkPrivateRequest(input: Operation, raw: unknown) {
     needs(p.revision);
   }
   if (action === 'chat.inspect' || action === 'chat.seen') {
-    const limits =
-      directive.replace(target, ' ').match(/(?<![\p{L}\p{N}_])\d+(?![\p{L}\p{N}_])/gu) ?? [];
+    const explicit = Array.from(directive.matchAll(/(?:^|[\s(])#(\d+)\b/gu), (m) => m[1]);
+    const limits = explicit.length
+      ? explicit
+      : (directive.replace(target, ' ').match(/(?<![\p{L}\p{N}_])\d+(?![\p{L}\p{N}_])/gu) ?? []);
     const expected = action === 'chat.inspect' ? [p.from, p.through] : [p.through];
     if (limits.length !== expected.length) refuse();
     expected.forEach((value, i) => {
@@ -64,6 +81,7 @@ export function checkPrivateRequest(input: Operation, raw: unknown) {
   }
   if (action === 'privacy.change') {
     needs(p.action);
+    if (p.acknowledgeRestart === true) needs('acknowledgeRestart');
     if (p.action === 'legacy') needs('confirmPrivateTranscript');
     if (p.action === 'recover') needs('confirmNewHistory');
   }
