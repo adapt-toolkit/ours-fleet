@@ -2655,6 +2655,7 @@ describe('restart-loop containment', () => {
     await runSupervised('A', {}, w.deps, w.attempt);
     const ledger = readRestartLedger(d);
     expect(ledger.circuit).toBe('open');
+    expect(ledger.startupFailure).toBe('adapter');
     expect(ledger.lastReason).toContain('could not start the session');
   });
 

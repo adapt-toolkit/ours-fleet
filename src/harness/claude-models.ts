@@ -1,3 +1,4 @@
+import type { ResolvedRole } from '../config.js';
 import { realpathSync, statSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
@@ -42,14 +43,15 @@ export function offeredClaudeModels(rows: ClaudeOfferedModel[]): { id: string; l
 }
 
 /** The models the installed Claude Code offers the active account, asked without a model turn. */
-export function createClaudeModelDiscovery(overrides: Partial<ClaudeModelDiscoveryDeps> = {}): () => Promise<OfferedClaudeModels> {
+export function createClaudeModelDiscovery(overrides: Partial<ClaudeModelDiscoveryDeps> = {}) {
   const claude = new InstalledNativeClaude();
   const deps: ClaudeModelDiscoveryDeps = {
     runtime: activeRuntime, ask: (executable, env) => claude.offeredModels(executable, env), now: Date.now, ...overrides,
   };
   let cached: { stamp: string; until: number; value: OfferedClaudeModels } | undefined;
   let pending: { stamp: string; answer: Promise<OfferedClaudeModels> } | undefined;
-  return async () => {
+  let evidence: {stamp:string; rows:ClaudeOfferedModel[]} | undefined;
+  const discover=async ():Promise<OfferedClaudeModels> => {
     let runtime: ReturnType<ClaudeModelDiscoveryDeps['runtime']>;
     try { runtime = deps.runtime(); }
     catch (error) { return { state: 'unknown', reason: error instanceof Error ? error.message : String(error) }; }
@@ -57,6 +59,7 @@ export function createClaudeModelDiscovery(overrides: Partial<ClaudeModelDiscove
     if (cached?.stamp === stamp && cached.until > deps.now()) return cached.value;
     if (pending?.stamp === stamp) return pending.answer;
     const answer = deps.ask(runtime.executable, runtime.env).then((rows): OfferedClaudeModels => {
+      evidence={stamp, rows};
       const models = offeredClaudeModels(rows);
       return models.length ? { state: 'known', models } : { state: 'unknown', reason: 'Claude Code did not return a model list' };
     }, (error): OfferedClaudeModels => ({ state: 'unknown', reason: error instanceof Error ? error.message : String(error) }))
@@ -67,4 +70,24 @@ export function createClaudeModelDiscovery(overrides: Partial<ClaudeModelDiscove
     pending = { stamp, answer };
     return answer;
   };
+  // Only an already observed, current executable and account can explain an alias.
+  // Receipt observation never spawns a CLI or makes another discovery request.
+  function matches(requested:string,observed:string) {
+    if(!cached || cached.value.state!=='known' || !evidence || evidence.stamp!==cached.stamp ||
+        cached.until<=deps.now() || requested==='default' || observed==='default')return false;
+    try { if(deps.runtime().stamp!==cached.stamp)return false; }
+    catch {return false}
+    const resolve=(id:string)=>{
+      if(id.startsWith('claude-'))return id;
+      const ids=new Set(evidence!.rows.filter(row=>row.value===id).map(row=>row.resolvedModel));
+      const [exact]=ids;
+      return ids.size===1 && exact?.startsWith('claude-') ? exact:undefined;
+    };
+    const exact=resolve(requested);
+    return !!exact && exact===resolve(observed);
+  }
+  function matchesRole(role:ResolvedRole,observed:string) {
+    return !!role.model && !role.session_options?.acp?.command && matches(role.model,observed);
+  }
+  return Object.assign(discover,{matches,matchesRole});
 }

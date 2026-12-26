@@ -87,7 +87,7 @@ describe('restart-resume adapter parity', () => {
     const repository = { get: vi.fn(async () => missing ? undefined
       : { id: 'Alpha', lifetime: 'permanent' }) } as unknown as RoleRepository;
     const commands = new RoleCommandService({ repository,
-      ops: { backend: {} } as unknown as OpsDeps, status: vi.fn(), lifecycle, configPath });
+      ops: { backend: {} } as unknown as OpsDeps, status: vi.fn(), lifecycle, restartTimeoutMs:25, configPath });
     return { effects, lifecycle, commands };
   }
 

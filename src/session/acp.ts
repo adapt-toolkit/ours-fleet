@@ -36,7 +36,7 @@ import { recordClaudeRateLimit } from '../subscriptions/observed.js';
 import { DEFAULT_STALL_TIMEOUT_MS, STALL_RECOVERY_PROMPT, StallWatchdog, StallToolHistory, hasStallRecoveryClaim,
   type StallObservation, type StallStatus } from './stall-watchdog.js';
 import {
-  ACP_CANCEL_DEADLINE_EXCEEDED, SessionControlError, classifyChildExit,
+  ACP_CANCEL_DEADLINE_EXCEEDED, PermissionStartupError, SessionControlError, classifyChildExit,
   sessionBackendCapabilities, turnResult,
 } from './types.js';
 import type {
@@ -1603,7 +1603,10 @@ export class AcpSession implements AgentSession {
       writeFileSync(this.sessionFile, this.sessionId + '\n', { mode: 0o600 });
     // Legacy transports without a config option still use set_mode.
     if (this.options.confirmPermissionMode) {
-      await this.confirmMode(advertisedModes);
+      try { await this.confirmMode(advertisedModes); }
+      catch (error) {
+        throw new PermissionStartupError(error instanceof Error ? error.message : 'Permission mode was not confirmed.', {cause:error});
+      }
       if (createdNew) {
         this.options.evidence?.created(this.sessionId);
         replaceFileAtomically(this.sessionFile, this.sessionId + '\n', 0o600, {}, { durable: true });

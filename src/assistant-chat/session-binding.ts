@@ -69,6 +69,15 @@ export function sessionOrigin(dir:string,backend:Backend):'first'|'resume'|'unkn
     return saved.state==='ready' && !!id && saved.id===id ? 'resume' : 'unknown';
   }catch { return 'unknown'; }
 }
+export function replacementConfirmed(dir:string,role:Backend,token:string,id:string) {
+  const saved=read(dir);
+  return !!saved && saved.replacement===token && matches(saved,role) && saved.id===id &&
+    identity(dir,role)===id && !readRequest(dir);
+}
+export function savedConversationId(dir:string,backend:Backend) {
+  const saved=read(dir);
+  return sessionOrigin(dir,backend)==='resume' && saved?.id ? saved.id : identity(dir,backend);
+}
 export function needsFreshSession(dir:string,backend:Backend) {
   return sessionOrigin(dir,backend)==='unknown';
 }

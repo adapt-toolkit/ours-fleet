@@ -13,7 +13,7 @@ import { findRole } from './config.js';
 import type { ResolvedWatchdog } from './watchdog/config.js';
 import { getAdapter } from './harness/registry.js';
 import { continuation, ContinuationError, launchBriefing } from './application/continuation.js';
-import { requestFreshSession, instructionsPending } from './assistant-chat/session-binding.js';
+import { requestFreshSession, instructionsPending, pendingReplacement } from './assistant-chat/session-binding.js';
 import { resetRestartLedger, loadTempRole } from './runner.js';
 import type { InstallOutcome as BackendInstallOutcome, SupervisorBackend } from './supervisor/types.js';
 import {
@@ -30,6 +30,7 @@ import { provesGeneratedAgentSource } from './generated-agent-source.js';
 export interface InstallOutcome extends BackendInstallOutcome { role: string }
 
 export interface OpsDeps {
+  onReplacement?(token:string):void;
   backend: SupervisorBackend;
   binPath: string;
   log(line: string): void;
@@ -74,7 +75,7 @@ export interface OpsDeps {
 export function applyRole(
   role: ResolvedRole,
   opts: {
-    fresh?: boolean; temp?: boolean; configPath?: string;
+    fresh?: boolean; temp?: boolean; configPath?: string; onReplacement?: OpsDeps["onReplacement"];
     identityGuarantee?: 'verified' | 'created' | 'unverified';
   } = {},
 ): string {
@@ -86,7 +87,7 @@ export function applyRole(
 function applyRoleUnfenced(
   role: ResolvedRole,
   opts: {
-    fresh?: boolean; temp?: boolean; configPath?: string;
+    fresh?: boolean; temp?: boolean; configPath?: string; onReplacement?: OpsDeps["onReplacement"];
     identityGuarantee?: 'verified' | 'created' | 'unverified';
   } = {},
 ): string {
@@ -112,7 +113,8 @@ function applyRoleUnfenced(
   if (opts.fresh) {
     // A replacement may fail while negotiating permissions. Keep the existing
     // backend ID until a new conversation is confirmed.
-    requestFreshSession(dir,role);
+    const token=requestFreshSession(dir,role);
+    opts.onReplacement?.(token);
     for (const f of ['.booted', '.exit-status']) rmSync(join(dir,f),{force:true});
   }
   return dir;
@@ -283,20 +285,24 @@ export async function restartRoles(
   cfg: FleetConfig, names: string[], deps: OpsDeps, mode: 'keep' | 'fresh', configPath?: string,
 ): Promise<void> {
   requireManualLaunch();
-  if (mode==='keep') for(const role of selectRoles(cfg,names)) continuation(role);
+  if (mode==='keep') for(const role of selectRoles(cfg,names)) {
+    if(pendingReplacement(agentDir(role.name)))
+      throw Error('A new conversation is pending. Cancel the request in App session settings before resuming.');
+    continuation(role);
+  }
   for (const role of selectRoles(cfg, names)) {
     const guarantee = await reconcilePermanentRoleIdentities(
       role, deps.identityProvisioner ?? daemonIdentityProvisioner(), deps.log);
     const dir = applyRole(role, {
-      fresh: mode === 'fresh', configPath, identityGuarantee: guarantee,
+      fresh: mode === 'fresh', configPath, identityGuarantee: guarantee, onReplacement:deps.onReplacement,
     });
     resetRestartLedger(dir);                    // explicit restart closes the circuit
     await deps.backend.restart(role.name);
     deps.log(mode === 'fresh'
-      ? `↻ ${role.name} — force-restarted (FRESH — context cleared, briefing reloaded)`
+      ? `↻ ${role.name} — new conversation requested. Check readiness before continuing.`
       : instructionsPending(dir,role)
-        ? `↻ ${role.name} — restarted. Instructions are still pending.`
-        : `↻ ${role.name} — restarted with resume requested.`);
+        ? `↻ ${role.name} — restart requested. Instructions are still pending.`
+        : `↻ ${role.name} — restart with resume requested.`);
   }
 }
 

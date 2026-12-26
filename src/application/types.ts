@@ -105,6 +105,8 @@ export interface RoleStatus {
     };
   };
   restart: {
+    startupFailure?: 'permissions' | 'adapter';
+    updatedAt?: string;
     circuit: 'closed' | 'open';
     consecutiveImmediateFailures: number;
     nextDelayMs: number;

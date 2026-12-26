@@ -88,6 +88,12 @@ it('cancels a scoped pending replacement using only the opaque request token',as
   expect(execute).toHaveBeenCalledWith(expect.objectContaining({roleId:'Assistant',action:'cancel_fresh',
     expectedRequest,confirmation:'Assistant',guard:expect.any(Function)}));
 });
+it.each(['permissions','adapter','circuit','private'])('limits restart failure diagnostics to verified categories (%s)',async startupFailure=>{
+  const {post,execute,revision}=await fixture();
+  execute.mockResolvedValueOnce({actionId:'restart-test',state:'failed',startupFailure,error:{message:'private'}} as never);
+  const result=await post({confirmation:'Assistant',revision,actionId:'restart-test',fresh:false},'/restart');
+  expect(result.json()).toEqual({actionId:'restart-test',state:'failed',...(startupFailure==='private'?{}:{startupFailure})});
+});
 it('leaves instructions pending while accepting a compatible restart',async()=>{
   const {get,post,execute,revision}=await fixture();
   const marker=join(agentDir('Assistant'),'.assistant-session-harness.json');

@@ -192,6 +192,9 @@ export async function saveAgentSettings(services:WebServices,id:string,input:Inp
 function restartSummary(actionId:string|undefined,receipt:CommandReceipt){
   return {
     actionId,state:receipt.state,
+    ...(receipt.state==='failed' && receipt.startupFailure &&
+        ['permissions','adapter','circuit'].includes(receipt.startupFailure)
+      ? {startupFailure:receipt.startupFailure}:{}),
     ...(receipt.action==='cancel_fresh'?{action:'cancel_fresh'}:{}),
     ...(receipt.replacementPending===true?{replacementPending:true}:{}),
     ...(receipt.instructionsPending===true ? {instructionsPending:true} : {}),

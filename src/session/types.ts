@@ -92,6 +92,8 @@ export const ACP_CANCEL_DEADLINE_EXCEEDED = 'ACP_CANCEL_DEADLINE_EXCEEDED';
 export const CODEX_APP_SERVER_CANCEL_DEADLINE_EXCEEDED =
   'CODEX_APP_SERVER_CANCEL_DEADLINE_EXCEEDED';
 
+export class PermissionStartupError extends Error {}
+
 export class SessionControlError extends Error {
   constructor(
     readonly kind: ControlFailureKind,

@@ -255,7 +255,9 @@ export async function startWebConsole(options: StartWebOptions): Promise<Running
     configPath: options.configPath, ops,
     currentControlRole: process.env.OURS_FLEET_PROXY_CALLER,
   });
+  const claudeModels=createClaudeModelDiscovery();
   const commands = new RoleCommandService({
+    modelMatchers:{'claude-code':claudeModels.matchesRole},
     repository, ops, configPath: options.configPath,
     status: async roleId => (await query.detail(roleId)).status,
     onProgress: receipt => {
@@ -353,7 +355,7 @@ export async function startWebConsole(options: StartWebOptions): Promise<Running
       });
     },
     codexModels: createCodexModelDiscovery(),
-    claudeModels: createClaudeModelDiscovery(),
+    claudeModels,
     harnessMissing: async harness => (await harnessCapabilities({ harnesses: [harness] })).unavailable?.[0]?.reason,
     subscriptions: new SubscriptionService({
       agents: async () => (await query.list(true)).filter(({role}) => !role.nativeParticipation).map(({ role, status }) => ({

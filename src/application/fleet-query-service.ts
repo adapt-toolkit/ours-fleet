@@ -195,6 +195,8 @@ export class FleetQueryService {
       supervisor, session,
       restart: {
         circuit: restart.circuit,
+        ...('startupFailure' in restart && restart.startupFailure ?
+          {startupFailure:restart.startupFailure, updatedAt:restart.updatedAt}:{}),
         consecutiveImmediateFailures: restart.consecutiveImmediateFailures,
         nextDelayMs: restart.nextDelayMs,
         lastReason: restart.lastReason || undefined,

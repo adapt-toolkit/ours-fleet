@@ -17,6 +17,29 @@ const rows = [
 ];
 
 describe('Claude model discovery', () => {
+  it('uses only unambiguous resolved aliases from a current account, without querying on restart',async()=>{
+    let stamp='a', now=1;
+    const ask=vi.fn(async()=>rows);
+    const catalog=createClaudeModelDiscovery({runtime:()=>({stamp,executable:'claude',env:{}}),ask,now:()=>now});
+    const same=()=>catalog.matches('opus','claude-opus-5-6');
+    expect(same()).toBe(false);
+    await catalog();
+    expect(same()).toBe(true);
+    expect(catalog.matchesRole({model:'opus'} as never,'claude-opus-5-6')).toBe(true);
+    expect(catalog.matchesRole({model:'opus',session_options:{acp:{command:['other']}}} as never,'claude-opus-5-6')).toBe(false);
+    expect(catalog.matches('claude-opus-5-6','opus')).toBe(true);
+    expect(catalog.matches('opus','claude-opus-4-6')).toBe(false);
+    expect(catalog.matches('default','claude-opus-5-6')).toBe(false);
+    now+=310000;
+    expect(same()).toBe(false);
+    await catalog();
+    stamp='b';
+    expect(same()).toBe(false);
+    ask.mockResolvedValueOnce([...rows,{...rows[1],resolvedModel:'claude-opus-4-6'}]);
+    await catalog();
+    expect(same()).toBe(false);
+    expect(ask).toHaveBeenCalledTimes(3);
+  });
   it('keeps exact IDs once, with the efforts Claude reports', () => {
     expect(offeredClaudeModels(rows)).toEqual([
       { id: 'claude-opus-5-6', label: 'Claude Opus 5.6', efforts },

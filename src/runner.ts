@@ -47,7 +47,7 @@ import {
   ACP_CANCEL_DEADLINE_EXCEEDED, CODEX_APP_SERVER_CANCEL_DEADLINE_EXCEEDED,
   classifyShellStatus,
 } from './session/types.js';
-import { sessionBackendCapabilities, type AgentSession, type ExitRecord, type TurnResult } from './session/types.js';
+import { PermissionStartupError, sessionBackendCapabilities, type AgentSession, type ExitRecord, type TurnResult } from './session/types.js';
 import { bindRoleReminders } from './reminders/runtime.js';
 import type { ReminderManager } from './reminders/manager.js';
 import type {
@@ -356,6 +356,7 @@ export interface TerminationRecord {
 }
 
 export interface RestartLedger {
+  startupFailure?: 'permissions' | 'adapter';
   version: 1;
   consecutiveImmediateFailures: number;
   lastReason: string;
@@ -564,6 +565,7 @@ export function loadTempRole(name: string): ResolvedRole {
 
 /** What one child session did, so the supervising loop can decide what follows. */
 export interface AttemptResult {
+  startupFailure?: RestartLedger['startupFailure'];
   elapsedSecs: number;
   exit: ExitRecord;
   /** Whether this attempt threw away resume state to start fresh. */
@@ -1547,6 +1549,7 @@ export async function runSupervised(
       // other; it must count, or an unstartable role loops forever.
       result = {
         elapsedSecs: 0,
+        startupFailure: e instanceof PermissionStartupError ? 'permissions' : 'adapter',
         exit: { version: 1, class: 'unknown', detail: e instanceof Error ? e.message : String(e) },
         rotated: false,
         mode: 'fresh',
@@ -1598,6 +1601,7 @@ export async function runSupervised(
       ...carriedForward(ledger),
       consecutiveImmediateFailures: failures,
       lastReason: reason,
+      startupFailure: result.startupFailure,
       nextDelayMs: backoffFor(failures),
       resumeDiscarded: ledger.resumeDiscarded || result.rotated,
       circuit: failures >= RESTART_FAIL_THRESHOLD ? 'open' : 'closed',

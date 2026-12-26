@@ -22,11 +22,14 @@ let root:string, configPath:string;
 const restart=vi.fn(async()=>{});
 const stop=vi.fn(async()=>{});
 const running=async()=>({overall:'online',observedAt:'now',supervisor:{liveness:'running'}} as const);
-function service(status=running){
+let generation=0;
+const live=async()=>({...await running(),session:{backend:'acp',evidence:'authoritative',reachability:'online',
+  readiness:'idle',generation:'gen-'+(++generation),runningHarness:'codex',sessionId:'same',confirmed:[]}});
+function service(status:typeof running=live, deadline=70){
   return new RoleCommandService({
     configPath,repository:{get:async(id:string)=>({id,lifetime:'permanent'})} as never,
     ops:{backend:{stop},binPath:'local-only',log:()=>{}} as never,
-    status:status as never,restart,
+    status:status as never,restart,restartTimeoutMs:deadline,restartPollMs:10,
   });
 }
 beforeEach(()=>{
@@ -98,8 +101,122 @@ describe('lifecycle-guard-replay-reset',()=>{
     await s.execute(request);
     await vi.waitFor(()=>expect(s.get(actionId)?.completedAt).toBeTruthy());
     expect(restart).toHaveBeenCalledOnce();
-    expect(s.get(actionId)).toMatchObject({instructionsPending:true,applied:mode==='different'?['model']:[]});
+    expect(s.get(actionId)).toMatchObject({instructionsPending:true,applied:mode==='different'?['model']:[],
+      state:mode==='offline'||mode==='same'?'uncertain':'succeeded'});
     expect(JSON.stringify(s.get(actionId))).not.toContain('retained');
+  });
+  it.each(['ready','permission','breaker','never','offline','stale'] as const)('waits for new readiness and persists the real restart outcome (%s)',async mode=>{
+    let n=0;
+    const s=service(async()=>{
+      const session=(await live()).session;
+      const before=++n===1;
+      const replacement=!before && mode!=='stale';
+      return {...await running(),
+        session:{...session,generation:replacement?'new':'old',
+          readiness:before||mode==='stale'||(mode==='ready'&&n>=4)?'idle':mode==='permission'?'failed':'starting',
+          lastError:'sensitive adapter details',confirmed:['model'],runtimeModel:{value:'m'}},
+        restart:{circuit:!before&&mode==='breaker'?'open':'closed',consecutiveImmediateFailures:0},
+        ...(mode==='offline'&&!before?{session:undefined}:{}),
+      };
+    },220);
+    await s.execute(request);
+    await vi.waitFor(()=>expect(s.get(actionId)?.completedAt).toBeTruthy());
+    const receipt=service().get(actionId);
+    expect(receipt?.state).toBe(mode==='ready'?'succeeded':['permission','breaker'].includes(mode)?'failed':'uncertain');
+    if(mode==='ready')expect(receipt?.applied).toEqual(['model']);
+    if(receipt?.state==='failed')expect(receipt?.error?.message).toMatch(/startup|session|restart/i);
+    expect(JSON.stringify(receipt)).not.toContain('sensitive');
+    await service().execute(request);
+    expect(restart).toHaveBeenCalledOnce();
+  });
+  it('waits beyond process startup for a delayed fresh adapter',async()=>{
+    let first=true;
+    const began=Date.now();
+    const s=service(async()=>{
+      const session=(await live()).session;
+      const before=first;
+      first=false;
+      return {...await running(),session:{...session,sessionId:before?'old':'new',
+        readiness:before||Date.now()-began>=710?'idle':'starting'}};
+    },1600);
+    await s.execute({...request,action:'restart_fresh',confirmation:'Perm'});
+    await vi.waitFor(()=>expect(s.get(actionId)?.state).toBe('succeeded'),{timeout:2200});
+    expect(Date.now()-began).toBeGreaterThanOrEqual(710);
+    expect(restart).toHaveBeenCalledOnce();
+  });
+  it('keeps duplicate observers running while the ready snapshot is pending',async()=>{
+    let release!:()=>void;
+    const wait=new Promise<void>(resolve=>{release=resolve});
+    let reads=0;
+    const s=service(async()=>{
+      if(++reads===2)await wait;
+      return live();
+    },900);
+    const first=await s.execute(request);
+    try {
+      await vi.waitFor(()=>expect(reads).toBe(2));
+      expect((await s.execute(request)).state).toBe('running');
+      expect(first.state).toBe('running');
+    } finally {release();await vi.waitFor(()=>expect(s.get(actionId)?.state).toBe('succeeded'))}
+    expect(restart).toHaveBeenCalledOnce();
+  });
+  it('bounds a stuck status read after restart',async()=>{
+    let first=true;
+    const s=service(async()=>{
+      if(!first)return new Promise<never>(()=>{});
+      first=false;
+      return live();
+    });
+    await s.execute(request);
+    await vi.waitFor(()=>expect(s.get(actionId)?.state).toBe('uncertain'));
+    expect(restart).toHaveBeenCalledOnce();
+  });
+  it('recognizes a new permission refusal before the socket exists and preserves the pending request',async()=>{
+    const {pendingReplacement,requestFreshSession}=await import('../src/assistant-chat/session-binding.js');
+    const dir=agentDir('Perm');
+    restart.mockImplementationOnce(async()=>{requestFreshSession(dir,{harness:'codex',session:'acp'})});
+    const s=service(async()=>({...await running(),restart:{circuit:'closed',startupFailure:'permissions',
+      updatedAt:pendingReplacement(dir)?'now':'earlier',lastReason:'sensitive adapter details'}}));
+    await s.execute({...request,action:'restart_fresh',confirmation:'Perm'});
+    await vi.waitFor(()=>expect(s.get(actionId)?.state).toBe('failed'));
+    expect(service().get(actionId)).toMatchObject({replacementPending:true,error:{message:expect.stringMatching(/permission/i)}});
+    expect(pendingReplacement(dir)).toBeTruthy();
+    expect(JSON.stringify(s.get(actionId))).not.toContain('sensitive');
+  });
+  it.each(['same-token','other-token','no-binding'])('checks the exact replacement for a stopped agent (%s)',async mode=>{
+    const {requestFreshSession}=await import('../src/assistant-chat/session-binding.js');
+    const dir=agentDir('Perm');
+    const role={harness:'codex',session:'acp'};
+    writeFileSync(join(dir,'.acp-session-id'),'retained');
+    bindAssistantSession(dir,role,'ready');
+    let after=false;
+    restart.mockImplementationOnce((async (_:unknown,__:unknown,ops:{onReplacement(token:string):void})=>{
+      const token=requestFreshSession(dir,role);
+      ops.onReplacement(mode==='other-token'?'wrong-token':token);
+      if(mode!=='no-binding'){
+        writeFileSync(join(dir,'.acp-session-id'),'new-id');
+        bindAssistantSession(dir,role,'ready',token);
+      }
+      after=true;
+    }) as never);
+    const s=service(async()=>after?{...await running(),session:{...(await live()).session,sessionId:'new-id'}}:
+      {...await running(),session:{reachability:'offline',evidence:'authoritative'}});
+    await s.execute({...request,action:'restart_fresh',confirmation:'Perm'});
+    await vi.waitFor(()=>expect(s.get(actionId)?.state).toBe(mode==='same-token'?'succeeded':'uncertain'));
+    expect(restart).toHaveBeenCalledOnce();
+  });
+  it('a final journal write failure after readiness cannot repeat the restart',async()=>{
+    const update=LifecycleJournal.prototype.update;
+    const spy=vi.spyOn(LifecycleJournal.prototype,'update').mockImplementation(function(this:LifecycleJournal,row){
+      if(row.state==='succeeded')throw new Error('injected write failure');
+      update.call(this,row);
+    });
+    try {
+      await service().execute(request);
+      await vi.waitFor(()=>expect(service().get(actionId)?.state).toBe('uncertain'));
+      await service().execute(request);
+      expect(restart).toHaveBeenCalledOnce();
+    } finally {spy.mockRestore()}
   });
   it('cancels only the named pending replacement, deduplicates replay and never invokes the supervisor', async()=>{
     const {pendingReplacement,requestFreshSession}=await import('../src/assistant-chat/session-binding.js');

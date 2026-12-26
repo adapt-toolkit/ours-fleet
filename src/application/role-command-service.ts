@@ -3,7 +3,7 @@ import { LifecycleJournal } from './lifecycle-journal.js';
 import { continuation } from './continuation.js';
 import { randomUUID } from 'node:crypto';
 import { loadConfig, type ResolvedRole } from '../config.js';
-import { instructionsPending, pendingReplacement, cancelFreshSession } from '../assistant-chat/session-binding.js';
+import { instructionsPending, pendingReplacement, cancelFreshSession, savedConversationId, replacementConfirmed } from '../assistant-chat/session-binding.js';
 import { effectivePermissionMode } from '../permissions.js';
 import type { ConfirmedSetting } from '../session/types.js';
 import { up, restartRoles, type OpsDeps } from '../ops.js';
@@ -16,7 +16,7 @@ import type { RoleStatus } from './types.js';
 function requireContinuation(config: ReturnType<typeof loadConfig>, id:string) {
   const role = config.roles.find(r=>r.name===id);
   if (role && pendingReplacement(agentDir(id)))
-    throw new FleetError('conflict','A new conversation is pending. Cancel that request before resuming the old conversation.');
+    throw new FleetError('conflict','A new conversation is pending. Cancel that request in App session settings before resuming the old conversation.');
   if (role) continuation(role);
 }
 
@@ -54,12 +54,12 @@ export class RoleLifecycleService {
     });
   }
 
-  async executeRestart(plan: RestartBatchPlan): Promise<void> {
+  async executeRestart(plan: RestartBatchPlan,onReplacement?:OpsDeps["onReplacement"]): Promise<void> {
     if(plan.mode==='keep')
       for(const id of plan.roleIds.length ? plan.roleIds : plan.config.roles.map(role=>role.name))
         requireContinuation(plan.config,id);
     await (this.options.restart ?? restartRoles)(
-      plan.config, [...plan.roleIds], this.options.ops, plan.mode, plan.configPath,
+      plan.config, [...plan.roleIds], onReplacement ? {...this.options.ops,onReplacement} : this.options.ops, plan.mode, plan.configPath,
     );
   }
 
@@ -86,29 +86,17 @@ export interface CommandReceipt {
   instructionsPending?:boolean;
   expectedRequest?:string;
   replacementPending?:boolean;
+  startupFailure?:'permissions'|'adapter'|'circuit';
   completedAt?: string;
   state: 'accepted' | 'running' | 'succeeded' | 'failed' | 'uncertain';
   error?: ReturnType<FleetError['toJSON']>;
   postcondition?: Pick<RoleStatus, 'overall' | 'observedAt'>;
 }
 
-function confirmedReplacement(
-  role:ResolvedRole,before:RoleStatus['session']|undefined,after:RoleStatus['session']|undefined,
-){
-  return !!before?.generation && before.evidence==='authoritative' && !!after?.generation &&
-    after.evidence==='authoritative' && after.generation!==before.generation &&
-    after.reachability==='online' && (after.readiness==='idle'||after.readiness==='running') &&
-    after.runningHarness===role.harness && after.backend===role.session &&
-    !!after.sessionId && !!before.sessionId;
-}
-
-function appliedSettings(
-  role:ResolvedRole, before:RoleStatus['session']|undefined, after:RoleStatus['session']|undefined, fresh:boolean,
-):ConfirmedSetting[] {
-  if(!after || !before || !confirmedReplacement(role,before,after) ||
-      (before.sessionId===after.sessionId)===fresh) return [];
+function appliedSettings(role:ResolvedRole,after:RoleStatus['session'],matches?:ModelMatcher):ConfirmedSetting[] {
   const result:ConfirmedSetting[]=[];
-  if(role.model && after.confirmed?.includes('model') && role.model===after.runtimeModel?.value)
+  if(role.model && after.confirmed?.includes('model') && after.runtimeModel?.value &&
+    (role.model===after.runtimeModel.value || matches?.(role,after.runtimeModel.value)))
     result.push('model');
   if(role.effort && after.confirmed?.includes('effort') && role.effort===after.reasoningEffort?.value)
     result.push('effort');
@@ -120,13 +108,17 @@ function appliedSettings(
   return result;
 }
 
+type ModelMatcher=(role:ResolvedRole,observed:string)=>boolean;
 export interface RoleCommandOptions {
+  modelMatchers?:Readonly<Record<string,ModelMatcher>>;
   repository: RoleRepository;
   ops: OpsDeps;
   configPath?: string;
   status(roleId: string): Promise<RoleStatus>;
   onProgress?: (receipt: CommandReceipt) => void;
   restart?: typeof restartRoles;
+  restartTimeoutMs?:number;
+  restartPollMs?:number;
   lifecycle?: RoleLifecycleService;
 }
 
@@ -209,6 +201,7 @@ export class RoleCommandService {
       .catch(()=>{
         // A failed lock or final journal write cannot establish the outcome.
         receipt.state='uncertain';
+        if(receipt.applied)receipt.applied=[];
         receipt.completedAt=new Date().toISOString();
         try { this.publish(receipt); } catch { /* Leave the prior disk claim in place. */ }
       })
@@ -224,6 +217,69 @@ export class RoleCommandService {
     try { this.options.onProgress?.(structuredClone(receipt)); }
     catch { /* A disconnected observer cannot cancel or repeat a command. */ }
   }
+  // A backend restart acknowledges a process. Only the new adapter can prove readiness.
+  private async sample(id:string,ms:number) {
+    let timer:ReturnType<typeof setTimeout>|undefined;
+    try {
+      return await Promise.race([
+        this.options.status(id),
+        new Promise<undefined>(resolve=>{timer=setTimeout(()=>resolve(undefined),ms)}),
+      ]);
+    }catch { return undefined; }
+    finally { clearTimeout(timer); }
+  }
+
+  private async observeRestart(receipt:CommandReceipt,role:ResolvedRole,before:RoleStatus|undefined,
+    saved:string|null,token?:string) {
+    const dir=agentDir(receipt.roleId);
+    const fresh=receipt.action==='restart_fresh';
+    const old=before?.session;
+    const deadline=performance.now()+(this.options.restartTimeoutMs??35_000);
+    do {
+      const status=await this.sample(receipt.roleId,Math.max(1,deadline-performance.now()));
+      if(fresh)receipt.replacementPending=!!pendingReplacement(dir);
+      if(status && performance.now()<=deadline) {
+        receipt.postcondition={overall:status.overall,observedAt:status.observedAt};
+        const {session:next,restart}=status;
+        const changed=next?.evidence==='authoritative' && !!next.generation && next.generation!==old?.generation;
+        const circuit=restart?.circuit==='open' && (before?.restart?.circuit!=='open' ||
+          restart.openedAt!==before.restart.openedAt);
+        const denial=restart?.startupFailure && restart.updatedAt!==before?.restart?.updatedAt
+          ? restart.startupFailure : undefined;
+        if(circuit || denial || (changed && next.readiness==='failed')) {
+          receipt.startupFailure=denial ?? (circuit?'circuit':'adapter');
+          receipt.error=new FleetError('backend_failure',receipt.startupFailure==='permissions'
+            ? 'Session startup failed. The adapter did not confirm the permission mode.'
+            : circuit?'The supervisor stopped retrying after repeated startup failures.'
+            : 'Session startup failed. Check the adapter and the saved settings.').toJSON();
+          receipt.state='failed';
+          return;
+        }
+        if(changed && status.supervisor.liveness==='running' && next.reachability==='online' &&
+          ['idle','running','awaiting_permission'].includes(next.readiness) &&
+          next.runningHarness===role.harness && next.backend===role.session && next.sessionId &&
+          !pendingReplacement(dir)) {
+          const prior=saved??old?.sessionId;
+          const previousKnown=old?.evidence==='authoritative' && !!old.generation && !!old.sessionId;
+          const match=fresh
+            ? next.sessionId!==prior && next.sessionId!==old?.sessionId &&
+              (token ? replacementConfirmed(dir,role,token,next.sessionId) : previousKnown)
+            : (previousKnown || (old?.reachability==='offline' && !!saved)) &&
+              next.sessionId===prior && (!old?.sessionId || old.sessionId===prior);
+          if(match) {
+            receipt.applied=appliedSettings(role,next,this.options.modelMatchers?.[role.harness]);
+            receipt.instructionsPending=instructionsPending(dir,role);
+            receipt.state='succeeded';
+            return;
+          }
+        }
+      }
+      const remaining=deadline-performance.now();
+      if(remaining<=0)break;
+      await new Promise(resolve=>setTimeout(resolve,Math.min(remaining,this.options.restartPollMs??350)));
+    }while(performance.now()<deadline);
+    receipt.state='uncertain';
+  }
   private async run(receipt:CommandReceipt,target:Target,guard?:()=>void) {
     receipt.state='running';
     this.publish(receipt);
@@ -236,10 +292,12 @@ export class RoleCommandService {
         ? await this.lifecycle.prepareRestart({roleIds:[roleId],mode:action==='restart_fresh'?'fresh':'keep',config})
         : undefined;
       const role=plan?.config.roles.find(item=>item.name===roleId);
-      let before:RoleStatus['session']|undefined;
+      let before:RoleStatus|undefined;
+      let saved:string|null=null;
+      let token:string|undefined;
       if(role) {
-        try { before=(await this.options.status(roleId))?.session; }
-        catch { /* Missing evidence prevents field confirmation, not recovery. */ }
+        before=await this.sample(roleId,Math.min(this.options.restartTimeoutMs??3500,3500));
+        saved=savedConversationId(agentDir(roleId),role);
         receipt.applied=[];
         receipt.instructionsPending=instructionsPending(agentDir(roleId),role);
       }
@@ -249,31 +307,27 @@ export class RoleCommandService {
         catch { throw new FleetError('stale_state','The pending replacement could not be cancelled. Check its current status.'); }
         receipt.state='succeeded';
       }
-      else if (plan) await this.lifecycle.executeRestart(plan);
+      else if (plan) {
+        await this.lifecycle.executeRestart(plan,action==='restart_fresh'?value=>{token=value}:undefined);
+        if(role)await this.observeRestart(receipt,role,before,saved,token);
+        else receipt.state='uncertain';
+      }
       else if (target==='durable') {
         if (action==='start') await resumeDurableSession(roleId,this.options.ops.binPath);
         else await stopTempSupervisor(roleId);
       } else if (action==='start') await up(config,[roleId],this.options.ops,this.options.configPath);
       else await this.options.ops.backend.stop(roleId);
 
-      if(action!=='cancel_fresh')try {
+      if(!plan && action!=='cancel_fresh')try {
         const status=await this.options.status(roleId);
         receipt.postcondition={overall:status.overall,observedAt:status.observedAt};
-        if(role && status.supervisor.liveness==='running'){
-          receipt.applied=appliedSettings(role,before,status.session,action==='restart_fresh');
-          receipt.instructionsPending=instructionsPending(agentDir(roleId),role);
-        }
         receipt.state=status.supervisor.liveness===(action==='stop'?'stopped':'running') ? 'succeeded' : 'uncertain';
-        if(action==='restart_fresh'){
-          receipt.replacementPending=!!pendingReplacement(agentDir(roleId));
-          if(receipt.replacementPending || !role || !confirmedReplacement(role,before,status.session) ||
-              before?.sessionId===status.session?.sessionId){
-            receipt.state='uncertain';
-            receipt.applied=[];
-          }
-        }
       } catch { receipt.state='uncertain'; }
     } catch (error) {
+      if(action==='restart_fresh') {
+        try { receipt.replacementPending=!!pendingReplacement(agentDir(roleId)); }
+        catch { receipt.replacementPending=true; }
+      }
       receipt.error=normalizeError(error).toJSON();
       receipt.state='failed';
     }
