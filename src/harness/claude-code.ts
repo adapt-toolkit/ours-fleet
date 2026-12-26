@@ -302,6 +302,7 @@ export function makeClaudeCodeAdapter(
     }, transport),
     supportsResume: true,
     modelSettings: {
+      onboarding: { order: 1 },
       profile: {
         provider: 'claude', effect: 'restart',
         choices(live, available) {
@@ -315,7 +316,7 @@ export function makeClaudeCodeAdapter(
         },
       },
       async discover(deps, models, probe) {
-        if (!deps.claudeModels) return {models};
+        if (deps.onboarding || !deps.claudeModels) return {models};
         const result = await probe(deps.claudeModels, 9_000, 'Claude Code model discovery');
         const offered = typeof result === 'string' ? { state: 'unknown' as const, reason: result } : result;
         const discovery = offered.state === 'known' ? { state: 'known' as const } : { state: 'unknown' as const, reason: offered.reason };

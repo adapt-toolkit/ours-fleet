@@ -2,6 +2,7 @@ import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, utimesSync, wr
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { updateSubscriptionState } from '../../src/subscriptions/store.js';
 import { WebAuth } from '../../src/web/auth.js';
 import { AuditSink } from '../../src/web/audit.js';
 import { TrustedDeviceStore } from '../../src/web/device-store.js';
@@ -42,14 +43,31 @@ async function webConsole(answer?: () => OfferedModels) {
   const exchange = await server.app.inject({ method: 'POST', url: '/api/v1/auth/exchange', headers: { ...headers, authorization: `Bootstrap ${server.auth.bootstrapSecret}` } });
   const cookie = ([] as string[]).concat(exchange.headers['set-cookie'] ?? []).map(v => v.split(';')[0]).join('; ');
   const session = { ...headers, cookie, 'x-csrf-token': exchange.json().csrfToken as string };
-  const report = async () => (await server.app.inject({ method: 'GET', url: '/api/v1/onboarding', headers: session })).json() as { catalog: Array<{ harness: string; model: string }>; codexModels?: { state: string; reason?: string; models?: unknown } };
+  const report = async () => (await server.app.inject({ method: 'GET', url: '/api/v1/onboarding', headers: session })).json() as { selectionRevision?: string; catalog: Array<{ harness: string; model: string }>; codexModels?: { state: string; reason?: string; models?: unknown } };
   const codex = async () => (await report()).catalog.filter(model => model.harness === 'codex').map(model => model.model).sort();
-  const setup = (model: string) => server.app.inject({ method: 'POST', url: '/api/v1/onboarding/setup', headers: { ...session, 'content-type': 'application/json' },
-    payload: { models: Object.fromEntries(['coordination', 'development', 'review'].map(work => [work, { harness: 'codex', model, effort: 'medium' }])) } });
+  const setup = (model: string, selectionRevision?: string) => server.app.inject({ method: 'POST', url: '/api/v1/onboarding/setup', headers: { ...session, 'content-type': 'application/json' },
+    payload: { selectionRevision, models: Object.fromEntries(['coordination', 'development', 'review'].map(work => [work, { harness: 'codex', model, effort: 'medium' }])) } });
   return { server, report, codex, setup, setups: () => setups };
 }
 
 describe('Codex models offered during onboarding', () => {
+  it('account-change-race refuses setup on a different active profile even if the chosen model is still offered', async () => {
+    const web = await webConsole(() => ({ state: 'known', models: ['gpt-6-sol'] }));
+    try {
+      const first = await web.report();
+      expect(first.selectionRevision).toMatch(/^[a-f0-9]{64}$/);
+      await updateSubscriptionState(s => {
+        s.providers.codex.profiles.push({ id: 'new', label: 'New', createdAt: '' });
+        s.providers.codex.activeProfileId = 'new';
+      });
+      expect((await web.setup('gpt-6-sol', first.selectionRevision)).statusCode).toBe(409);
+      expect(web.setups()).toBe(0);
+      const refreshed = await web.report();
+      expect(refreshed.selectionRevision).not.toBe(first.selectionRevision);
+      await web.setup('gpt-6-sol', refreshed.selectionRevision);
+      expect(web.setups()).toBe(1);
+    } finally { await web.server.app.close(); }
+  });
   it('offers exactly the models the runtime listed for the account and refuses setup with any other', async () => {
     const web = await webConsole(() => ({ state: 'known', models: ['gpt-6-sol', 'gpt-5.5', 'not-in-the-catalog'] }));
     try {

@@ -403,6 +403,7 @@ export function makeCodexAdapter(
     }, transport, nativeTransport),
     supportsResume: true,
     modelSettings: {
+      onboarding: { order: 0, discoveryField: 'codexModels' },
       profile: {
         provider: 'codex', effect: 'restart',
       },

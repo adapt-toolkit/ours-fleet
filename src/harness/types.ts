@@ -134,6 +134,8 @@ export interface HarnessModelCapabilities {
 }
 
 export interface HarnessModelPolicy {
+  /** Packaged ACP presets supported by the first-time setup wizard. */
+  onboarding?: { order: number; discoveryField?: string };
   /** A profile edit configures the next ACP launch. It never writes to the active turn. */
   profile: {
     provider: import('../subscriptions/store.js').SubscriptionProvider;

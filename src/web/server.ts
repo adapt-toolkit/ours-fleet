@@ -17,7 +17,7 @@ import { RuntimeActivity, publicActivity } from './runtime-activity.js';
 import { FleetResourceViews, ResourceBindingError, guardResourcePayload, currentResourcePayload, canonicalResourceDescriptor, type ResourceDescriptor } from './resource-views.js';
 import { publishFleetResourceCommit } from '../application/resource-observer.js';
 import { stateRoot, defaultConfigPath } from '../paths.js';
-import { SessionCatalog } from '../application/session-catalog.js';
+import { SessionCatalog, ONBOARDING_WORK } from '../application/session-catalog.js';
 import {createMission,transitionTask} from './owner-shared.js';
 import type { FleetResourceScope } from '../application/resource-observer.js';
 import { conversationActivity, conversationPreview } from '../application/conversation-history.js';
@@ -28,9 +28,8 @@ import type { ConversationRoleObservation, ConversationRoleState } from '../appl
 import { conversationHasAttachment } from '../application/conversation-history.js';
 import { readDeliveredFile } from '../file-delivery/store.js';
 import { WorkspaceDeviceAuthError } from './workspace-devices.js';
-import { PURPOSE_BRAINS, PurposeBrainConflictError, setupPermissions, type InitAnswers, type PurposeChoice, type Subscription, type WorkKind } from '../init-wizard.js';
-import { harnessCapabilities, validateBrainChoice, type OfferedClaudeModels } from '../application/harness-capabilities.js';
-import { getAdapter } from '../harness/registry.js';
+import { PurposeBrainConflictError, setupPermissions, type InitAnswers, type WorkKind } from '../init-wizard.js';
+import type { OfferedClaudeModels } from '../application/harness-capabilities.js';
 import { storeUploadedAttachment, attachmentPrompt, MAX_ATTACHMENT_BODY, readAgentAttachment, prepareAttachmentPresentation, presentAttachmentEvent } from './agent-attachments.js';
 import { readChatIdle } from '../temp-idle.js';
 import { agentDir } from '../paths.js';
@@ -85,7 +84,6 @@ import type { LayoutBindingGrants } from '../rooms-tasks/layout-binding-grants.j
 import { registerStatusAnswerRoutes, statusFleetError } from '../statuses/status-routes.js';
 import { feedScope, listFeed } from '../statuses/status-feed.js';
 
-const ONBOARDING_WORK = ['coordination', 'development', 'review'] as const;
 
 const gzipPage = promisify(gzip);
 
@@ -124,7 +122,7 @@ export interface WebServices {
   telegram?: TelegramRoutes;
   subscriptions?: SubscriptionService;
   /** First-time setup from the packaged presets; the account App supplies only the model choices. */
-  onboardingSetup?(answers: InitAnswers, personalChat: boolean): Promise<void>;
+  onboardingSetup?(answers: InitAnswers, personalChat: boolean, assertCurrent:()=>void): Promise<void>;
   /** The Codex models the runtime that sessions will use offers the active account. Absent: this server cannot tell, and filters nothing. */
   codexModels?(): Promise<OfferedModels>;
   /** The models the installed Claude Code offers the active account. Absent: only the maintained list is known. */
@@ -383,6 +381,7 @@ export async function buildWebServer(
     };
   });
 
+  const catalog=new SessionCatalog(services);
   let onboardingObserved: { owner: string; revision: unknown; payload: Record<string, unknown> } | undefined;
   app.get<{ Querystring: { view?: string } }>('/api/v1/onboarding',async request=>{
     const browser=auth.authenticate(request);
@@ -390,15 +389,9 @@ export async function buildWebServer(
     // Opening an existing workspace needs configuration state, not CLI/account discovery.
     // Keep the full report for the setup screens and older App clients.
     if(request.query.view==='state')return {configured:onboardingConfigured()};
-    const harnesses=await Promise.all((['codex','claude-code'] as const).map(async harness=>{
-      try{return {harness,...await getAdapter(harness).checkPrereqs()};}catch{return {harness,ok:false,checks:[{name:'availability',ok:false,detail:'Harness checks unavailable'}]};}
-    }));
-    // The catalog is each adapter's maintained models, narrowed to what the active Codex account offers.
-    const capabilities=await harnessCapabilities({harnesses:['codex','claude-code'],codexModels:services.codexModels,checkReadiness:false});
-    const codex=capabilities.harnesses.find(item=>item.harness==='codex');
-    const catalog=capabilities.harnesses.flatMap(item=>item.models.filter(model=>model.available && model.efforts!==null)
-      .map(model=>({harness:item.harness,session:'acp',model:model.id,label:model.label,efforts:model.efforts})));
-    const payload = {harnesses,catalog,...(codex?.discovery?{codexModels:codex.discovery}:{}),providers:services.subscriptions ? await services.subscriptions.list() : [],coordinator:'Assistant',configured:onboardingConfigured()};
+    const payload={...await catalog.setupReport(()=>{
+      if(!auth.sessionValid(browser))throw new FleetError('unauthorized','Session has expired.');
+    }),coordinator:'Assistant',configured:onboardingConfigured()};
     if(revision===services.configuration?.read().revision) { onboardingObserved={owner:browser.id,revision,payload}; events.publish('onboarding.changed',{}); }
     return payload;
   });
@@ -412,45 +405,30 @@ export async function buildWebServer(
   let onboardingSetupQueue:Promise<unknown>=Promise.resolve();
 
   app.post('/api/v1/onboarding/setup',async request=>{
-    auth.authenticate(request,true);
+    const browser=auth.authenticate(request,true);
     if(!services.configuration || !services.onboardingSetup)throw new FleetError('capability_unavailable','first-time Fleet setup is unavailable');
     const tourLanguage = setupTourLanguage((request.body as { tourLanguage?: unknown } | undefined)?.tourLanguage);
-    const requested=(request.body as {models?:Record<string,{harness?:unknown;model?:unknown;effort?:unknown}>}|undefined)?.models;
-    const capabilities=await harnessCapabilities({harnesses:['codex','claude-code'],codexModels:services.codexModels,checkReadiness:false});
-    const models={} as Record<WorkKind,PurposeChoice>;
-    for(const work of ONBOARDING_WORK){
-      const choice=requested?.[work];
-      const label=PURPOSE_BRAINS[work].label;
-      if(!choice || typeof choice!=='object' || !('effort' in choice))
-        throw new FleetError('invalid_request',`choose a harness, model and effort for the ${label} Brain`);
-      const {harness,model,effort}=choice as {harness?:unknown;model?:unknown;effort?:unknown};
-      if(typeof harness!=='string' || typeof model!=='string' || (effort!==null && typeof effort!=='string'))
-        throw new FleetError('invalid_request',`choose a harness, model and effort for the ${label} Brain`);
-      const check=validateBrainChoice(capabilities,{harness,session:'acp',model,effort});
-      // Setup offers the adapters' maintained models only, each with an explicit effort when it has one.
-      if(!check.ok)throw new FleetError('invalid_request',`${label} Brain: ${check.message}`);
-      if(!check.model || check.model.source!=='adapter')throw new FleetError('invalid_request',`${label} Brain: choose a supported model`);
-      if(check.model.efforts?.length && effort===null)
-        throw new FleetError('invalid_request',`${label} Brain: choose an effort for ${check.model.label} (${check.model.efforts.join(', ')})`);
-      models[work]={harness:harness as PurposeChoice['harness'],session:'acp',model,effort:effort as string|null};
-    }
+    const {answers,assertCurrent}=await catalog.setupChoices(request.body,()=>{
+      if(!auth.sessionValid(browser))throw new FleetError('unauthorized','Session has expired.');
+    });
+    const {models}=answers;
     let assistantPermissions: InitAnswers['assistantPermissions'];
     try {
       assistantPermissions = setupPermissions((request.body as { assistantPermissions?: unknown }).assistantPermissions, models.coordination.harness);
     } catch (error) {
       throw new FleetError('invalid_request', (error as Error).message);
     }
-    const chosen=Object.values(models);
-    const subscriptions=[...new Set(chosen.map(model=>model.harness==='codex'?'codex':'claude'))] as Subscription[];
-    const oneModel=new Set(chosen.map(model=>`${model.harness}\0${model.model}`)).size===1;
     const configuration=services.configuration,setup=services.onboardingSetup;
     // One setup at a time: the first-time check and the publication it guards must not interleave.
     const run=onboardingSetupQueue.then(async()=>{
       if(onboardingConfigured())throw new FleetError('conflict','Fleet is already set up; change its models in the configuration');
       // Recoverable enrollment: this account is fresh before setup runs, so an interrupted setup never reads as existing.
+      assertCurrent();
       beginOnboardingSetup();
-      try{await setup({subscriptions,assignmentStrategy:oneModel?'one-model':'per-job',models,...(assistantPermissions ? {assistantPermissions} : {})}, (request.body as {personalChat?:unknown}).personalChat === true);}
+      try{await setup({...answers,...(assistantPermissions ? {assistantPermissions} : {})}, (request.body as {personalChat?:unknown}).personalChat === true,assertCurrent);}
       catch(error){
+        if(error instanceof FleetError)throw error;
+        if(error instanceof Error && error.cause instanceof FleetError)throw error.cause;
         if(error instanceof PurposeBrainConflictError)throw new FleetError('conflict',error.message);
         throw new FleetError('backend_failure',`Fleet setup did not complete: ${(error as Error).message}`);
       }
@@ -534,7 +512,6 @@ export async function buildWebServer(
     return services.creation.capabilities();
   });
 
-  const catalog=new SessionCatalog(services);
   const checkInlineBrain=catalog.creation;
   app.post('/api/v1/roles/preview', async request => {
     auth.authenticate(request, true);
@@ -670,10 +647,11 @@ export async function buildWebServer(
         catch(error){if((error as any)?.code==='resource_not_found')return {deleted:true,id:descriptor.entityId};throw error;}
       case 'subscriptions': return {providers:await subscriptions().list(true)};
       case 'onboarding-health': {
+        const providers=services.subscriptions?await services.subscriptions.list(true):[];
         const revision=services.configuration?.read().revision;
-        if(onboardingObserved && onboardingObserved.revision!==revision)onboardingObserved=undefined;
+        if(onboardingObserved && (onboardingObserved.revision!==revision || !catalog.setupCurrent(onboardingObserved.payload.selectionRevision)))onboardingObserved=undefined;
         const observed=onboardingObserved?.owner===owner ? onboardingObserved : undefined;
-        return {...observed?.payload,observationCurrent:!!observed,configured:onboardingConfigured(),providers:services.subscriptions?await services.subscriptions.list(true):[]};
+        return {...observed?.payload,observationCurrent:!!observed,configured:onboardingConfigured(),providers};
       }
 
       case 'runtime-activity': {

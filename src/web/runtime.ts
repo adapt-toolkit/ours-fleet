@@ -308,13 +308,13 @@ export async function startWebConsole(options: StartWebOptions): Promise<Running
     presetProvenance: new PresetProvenance(options.configPath),
     topology: readTopology, topologyDrafts, topologyPromote,
     // Same boundary as `ours-fleet init --settings`: existing files are preserved, missing defaults are added.
-    onboardingSetup: async (answers, personalChat) => {
+    onboardingSetup: async (answers, personalChat, assertCurrent) => {
       await executeInitAnswers(answers, configuration.path, {
         async hostSetup() {
           for (const directory of [agentsRoot(), tmpRoot(), logsRoot()]) mkdirSync(directory, { recursive: true });
           await pickBackend().init(options.binPath);
         },
-        publish: (path, setup) => publishSetup(path, setup, { onFirstProfile: personalChat ? initializePersonalChat : undefined }),
+        publish: (path, setup) => publishSetup(path, setup, { beforeStage: assertCurrent, beforePublish: assertCurrent, onFirstProfile: personalChat ? initializePersonalChat : undefined }),
       });
     },
     codexModels: createCodexModelDiscovery(),

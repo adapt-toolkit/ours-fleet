@@ -543,6 +543,7 @@ function inode(path: string): string {
 export async function publishSetup(
   configuration: string, setup: GeneratedSetup,
   hooks: {
+    beforeStage?(): void;
     onFirstProfile?(): void;
     beforeArtifact?(entry: 'stage' | 'recovery'): void;
     beforePublish?(entry: 'root' | 'manifest'): void;
@@ -556,6 +557,7 @@ export async function publishSetup(
   const { configPath, splitRoot, parent } = initial;
   const stem = basename(splitRoot);
   return withFileLock(join(parent, `.${stem}.init.lock`), async () => {
+    hooks.beforeStage?.();
     const locked = preflightInitPaths(configuration);
     const { manifestExisted, rootExisted } = locked;
     // A tunnel creates only a minimal manifest and an empty agents directory.

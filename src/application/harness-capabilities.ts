@@ -37,6 +37,7 @@ export type OfferedClaudeModels = { state: 'known'; models: { id: string; label:
 
 export interface HarnessCapabilityDeps {
   harnesses?: string[];
+  onboarding?: boolean;
   codexModels?: () => Promise<OfferedModels>;
   /** The models the installed Claude Code offers the active account. */
   claudeModels?: () => Promise<OfferedClaudeModels>;
@@ -57,6 +58,10 @@ async function probe<T>(read: () => Promise<T>, ms: number, label: string): Prom
   finally { clearTimeout(timer); }
 }
 
+export async function installation(id: string) {
+  return probe(() => getAdapter(id).checkPrereqs(), 6_000, id + ' installation check');
+}
+
 /**
  * Harnesses installed on this host with their models: each adapter's maintained list combined with what the
  * installed runtime offers the active account. Without readiness checks nothing is known about installation.
@@ -71,7 +76,7 @@ export async function harnessCapabilities(deps: HarnessCapabilityDeps = {}): Pro
     if (!capabilities) return undefined;
     let ready = true, checks: PrereqCheck[] = [];
     if (deps.checkReadiness !== false) {
-      const report = await probe(() => adapter.checkPrereqs(), 6_000, id + ' installation check');
+      const report = await installation(id);
       if (typeof report === 'string') {
         unavailable.set(id, { harness: id, reason: report, checks: [{ name: 'availability', ok: false, detail: report }] });
         return undefined;

@@ -5,6 +5,7 @@ import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'nod
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { updateSubscriptionState } from '../../src/subscriptions/store.js';
 import { WebAuth } from '../../src/web/auth.js';
 import { AuditSink } from '../../src/web/audit.js';
 import { TrustedDeviceStore } from '../../src/web/device-store.js';
@@ -142,6 +143,45 @@ describe('first-time setup through the API', () => {
       expect(done.json().configured).toBeUndefined();
       expect(hostSetups).toBe(0);
       expect(readFileSync(kept, 'utf8')).toBe(customized);
+    } finally { await server.close(); }
+  });
+
+  it('checks the selected profile under the publication lock after async host preparation', async () => {
+    const configPath = join(mkdtempSync(join(root, 'config-')), 'fleet.yaml');
+    await ensureMinimalSetup(configPath);
+    const dir = mkdtempSync(join(root, 'web-'));
+    const auth = new WebAuth(boundary.origin, boundary.host, Date.now, new TrustedDeviceStore(dir));
+    const configuration = new FleetConfigService({ configPath });
+    const original = readFileSync(configPath);
+    let prepared = 0;
+    const server = await buildWebServer({
+      audit: new AuditSink(join(dir, 'audit')), configuration,
+      onboardingSetup: async (answers: Parameters<typeof executeInitAnswers>[0], _personal: boolean, assertCurrent: () => void) => {
+        await executeInitAnswers(answers, configPath, {
+          async hostSetup() {
+            prepared++;
+            await updateSubscriptionState(s => {
+              s.providers.codex.profiles.push({ id: 'new', label: 'New', createdAt: '' });
+              s.providers.codex.activeProfileId = 'new';
+            });
+          },
+          publish: (path, setup) => publishSetup(path, setup, { beforeStage: assertCurrent, beforePublish: assertCurrent }),
+        });
+      },
+    } as any, boundary, { auth });
+    try {
+      const exchange = await server.app.inject({ method: 'POST', url: '/api/v1/auth/exchange', headers: { ...headers, authorization: `Bootstrap ${server.auth.bootstrapSecret}` } });
+      const cookie = ([] as string[]).concat(exchange.headers['set-cookie'] ?? []).map(v => v.split(';')[0]).join('; ');
+      const session = { ...headers, cookie, 'x-csrf-token': exchange.json().csrfToken as string, 'content-type': 'application/json' };
+      const response = await server.app.inject({ method: 'POST', url: '/api/v1/onboarding/setup', headers: session,
+        payload: { welcomeFeed: true, models: { coordination: sol, development: sol, review: sol } } });
+      expect(prepared).toBe(1);
+      expect(response.statusCode).toBe(409);
+      expect(response.json().error.code).toBe('stale_state');
+      expect(readFileSync(configPath)).toEqual(original);
+      expect(configuration.read(true).model.agents.Assistant).toBeUndefined();
+      expect(chatPreference().mode).toBe('default');
+      expect(welcomeFeed()).toHaveLength(0);
     } finally { await server.close(); }
   });
 
