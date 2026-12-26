@@ -449,6 +449,8 @@ export interface ConversationObservationState extends ConversationSnapshot, Obse
   nativeSettingsChange?: {
     commandId: string; fields: { model?: string; effort?: string; approvals?: string; sandbox?: string; profile?: string };
     state: 'applying' | 'applied' | 'kept' | 'failed' | 'unconfirmed'; reason?: string;
+    /** Waiting has ended. The previous request must not be sent automatically. */
+    canChoose?: true;
   };
   /** How many of the native session's listed commands were left out of `commands` because their entry was malformed. */
   nativeCommandsOmitted?: number;
@@ -476,6 +478,7 @@ export interface NativeSettingSwitch {
 }
 
 export interface NativeSessionSetting {
+  unconfirmed?: true;
   value: string;
   editable?: true;
   options?: Array<{ value: string; label?: string }>;

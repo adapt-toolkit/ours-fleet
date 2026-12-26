@@ -1695,6 +1695,14 @@ export async function buildWebServer(
     return reply.code(202).send(update);
   });
 
+  app.get<{ Params: { id: string } }>('/api/v1/roles/:id/native-settings', async (request, reply) => {
+    const session = auth.authenticate(request, false);
+    const live = liveSession(request.params.id, session);
+    const status = await live.service.nativeStatus(request.query as Record<string,unknown>);
+    reply.header('Cache-Control', 'no-store');
+    return status;
+  });
+
   // A native session's own model or effort, changed for this session only through its own settings path (Codex
   // `thread/settings/update`); applied only once the session reports it (`nativeSettingsChange`).
   app.post<{ Params: { id: string } }>('/api/v1/roles/:id/native-settings', async (request, reply) => {

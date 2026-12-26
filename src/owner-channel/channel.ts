@@ -1493,12 +1493,23 @@ export class OwnerChannel implements OwnerChannelHandle {
     const sessionCommand = /^\/(?:clear|compact|model)(?:\s|$)/i.test(text);
     if (sessionCommand) {
       if (this.inFlight.has(wireId) || this.state.has(wireId)) return;
-      const previous = delivery.previous();
+      let previous: ReturnType<CommandDelivery['previous']>;
+      try {
+        previous = delivery.previous();
+      } catch (error) {
+        // Leave the original receipt in place as a replay fence. JSON parser
+        // messages can contain file contents and must not reach the log.
+        const reason = error instanceof SyntaxError ? 'malformed' :
+          (error as NodeJS.ErrnoException)?.code ?? 'invalid binding or receipt';
+        this.options.log(`[${this.options.role}] isolated Owner command receipt ${this.requestId(wireId).slice(0,12)} (${reason})`);
+        previous = 'inconclusive';
+      }
       if (previous) {
         if (this.stopping) return;
         if (previous !== 'revoked' && this.isEffectiveOwner(sender.id)) {
           const label = text.split(/\s+/, 1)[0].toLowerCase();
-          await this.send(sender.id, ownerNotices.commandOutcome(label, previous), wireId);
+          await this.send(sender.id, ownerNotices.commandOutcome(label, previous), wireId)
+            .catch(error => this.logError('Owner command receipt notice failed', error));
         }
         this.state.remember(wireId);
         return;

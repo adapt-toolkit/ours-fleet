@@ -13,7 +13,10 @@ type Dependencies = Pick<HarnessCapabilityDeps, 'claudeModels' | 'codexModels'> 
   session(
     id: string,
   ): Promise<
-    Pick<RoleSessionControl, 'configureModel' | 'changeNativeSettings' | 'runNativeCommand'>
+    Pick<
+      RoleSessionControl,
+      'configureModel' | 'changeNativeSettings' | 'runNativeCommand' | 'nativeSettingsStatus'
+    >
   >;
 };
 type Input = Record<string, unknown>;
@@ -99,6 +102,15 @@ export class LiveSessionService {
     const { codexModels, claudeModels } = this.deps;
     const result = await control.configureModel(change, { codexModels, claudeModels }, this.guard);
     if (!change) this.guard();
+    return result;
+  }
+  async nativeStatus(input: Input) {
+    const commandId = token(input?.commandId, 200);
+    const control = await this.resolve();
+    if (!control.nativeSettingsStatus)
+      throw new FleetError('capability_unavailable', 'Session settings are unavailable.');
+    const result = await control.nativeSettingsStatus(commandId);
+    this.guard();
     return result;
   }
   async native(input: Input) {

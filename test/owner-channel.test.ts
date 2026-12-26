@@ -176,6 +176,7 @@ function setup(messages: unknown[], result = {
   configureModel?: import('../src/session/model-settings.js').Configure;
   localCommands?:readonly ('compact'|'clear')[];
   generation?:string;
+  log?: (line:string)=>void;
 } = {}) {
   const dir = options.stateDir ?? mkdtempSync(join(tmpdir(), 'ours-owner-channel-'));
   if (!options.stateDir) dirs.push(dir);
@@ -198,7 +199,7 @@ function setup(messages: unknown[], result = {
       identity: 'Coordinator-owner', owners: [OWNER_CID],
       interrupt: options.interrupt ?? false,
     },
-    session, localCommands:options.localCommands??['clear','compact'], stateDir: dir, client, log: () => undefined,
+    session, localCommands:options.localCommands??['clear','compact'], stateDir: dir, client, log: options.log ?? (() => undefined),
     startupPending: options.startupPending,
     ...(options.configPath ? { configPath: options.configPath } : {}),
     prepareRestart: options.prepareRestart ?? (async () => undefined),
@@ -1290,6 +1291,30 @@ describe('OwnerChannel deterministic command dispatch', () => {
       expect(sent).not.toContain('/owner-channel');
       expect(sent).not.toContain('/owner authorize');
     }
+  });
+
+  it.each(['malformed','mismatch','unreadable'])('isolates a %s dispatch receipt from later Owner messages', async mode=>{
+    const log=vi.fn();
+    const wire='wire-damaged';
+    const current=setup([ownerMessage(52,wire,'/clear'),ownerMessage(53,'wire-good','next message')],undefined,{log});
+    const receipts=join(current.dir,'.owner-command-receipts');
+    mkdirSync(receipts);
+    const path=join(receipts,createHash('sha256').update(wire).digest('hex')+'.json');
+    if(mode==='unreadable')mkdirSync(path);
+    else writeFileSync(path,mode==='malformed'?'private malformed content':JSON.stringify({
+      version:1,binding:'wrong-owner',phase:'completed',generation:'first',
+    }));
+    await current.channel.drain();
+    expect(current.queuePrompt).toHaveBeenCalledOnce();
+    expect(current.queuePrompt.mock.calls[0][0]).toContain('next message');
+    const replies=current.client.calls.filter(c=>c.name==='sendMessage' && c.args?.replyToWireId===wire);
+    expect(replies).toHaveLength(1);
+    expect(replies[0].args?.text).toContain('without a confirmed completion');
+    expect(log.mock.calls.flat().join(' ')).toContain('receipt');
+    expect(JSON.stringify(log.mock.calls)).not.toContain('private malformed content');
+    expect(existsSync(path)).toBe(true);
+    expect(readFileSync(join(current.dir,'.owner-channel-state.json'),'utf8')).toContain(wire);
+    await current.channel.close();
   });
 
   for (const command of ['clear','compact'] as const) {

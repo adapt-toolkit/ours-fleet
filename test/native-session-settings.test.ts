@@ -263,11 +263,66 @@ it('ignores a report received during discovery and accepts a matching report aft
     expect(change.state).toBe('unconfirmed');
     await expect(c.changeNativeSettings({commandId:'other',sessionGeneration,effort:'high'})).rejects.toMatchObject({code:'conflict'});
     expect(calls).toHaveBeenCalledOnce();
-    report={...report,settingsAt:Date.now()+2,settings:{model:'other',effort:'high'}};
+    report={...report,settingsAt:Date.now()+2,settings:{effort:'high'}};
     await c.sync();
     expect(c.conversationSnapshot().nativeSettingsChange?.state).toBe('unconfirmed');
     report={...report,settingsAt:Date.now()+3,settings:{model:'gpt-5.5-codex',effort:'high'}};
     await c.sync();
     expect(c.conversationSnapshot().nativeSettingsChange?.state).toBe('applied');
+  }finally{c.close()}
+});
+it('expires only the waiting period and ignores an old report after a new command', async()=>{
+  const base = Date.now();
+  vi.useFakeTimers({now:base,toFake:['Date']});
+  let report:Partial<NativeTranscript>={settings:{model:'gpt-5.5-codex',effort:'low'},settingsAt:base-100,settingsOptions:OPTIONS};
+  const calls=vi.fn();
+  const c=codex(()=>report,async(id,_fields,guard)=>{guard?.();calls(id);if(id==='first')return 'unconfirmed' as const});
+  try {
+    const {sessionGeneration}=(await c.conversationPage({limit:10})).snapshot;
+    const first={sessionGeneration,commandId:'first',effort:'high'};
+    const second={sessionGeneration,commandId:'second',effort:'low'};
+    expect((await c.changeNativeSettings(first)).state).toBe('unconfirmed');
+    await expect(c.changeNativeSettings(second)).rejects.toMatchObject({code:'conflict'});
+    vi.setSystemTime(base+NATIVE_SETTINGS_CONFIRM_MS+10);
+    expect(c.conversationSnapshot().nativeSettingsChange).toMatchObject({state:'unconfirmed',canChoose:true});
+    expect((await c.changeNativeSettings(second)).state).toBe('applying');
+    report={...report,settingsAt:Date.now()+1,settings:{model:'gpt-5.5-codex',effort:'high'}};
+    await c.sync();
+    expect(c.conversationSnapshot().nativeSettingsChange).toMatchObject({commandId:'second',state:'applying'});
+    expect((await c.changeNativeSettings(first)).state).toBe('unconfirmed');
+    expect(calls.mock.calls).toEqual([['first'],['second']]);
+    report={...report,settingsAt:Date.now()+2,settings:{model:'gpt-5.5-codex',effort:'low'}};
+    await c.sync();
+    expect(c.conversationSnapshot().nativeSettingsChange).toMatchObject({commandId:'second',state:'applied'});
+  }finally{c.close()}
+});
+it('does not send an already confirmed fresh value, and retains the lock while the transport is still sending',async()=>{
+  const base=Date.now();
+  vi.useFakeTimers({now:base,toFake:['Date']});
+  const calls=vi.fn();
+  let resolve!:()=>void;
+  const wait=new Promise<void>(r=>{resolve=r});
+  const c=codex(()=>({settings:{model:'gpt-5.5-codex',effort:'low'},settingsAt:base-100,settingsOptions:OPTIONS}),
+    async(id,_fields,guard)=>{guard?.();calls(id);if(id==='sending')await wait});
+  try {
+    const {sessionGeneration}=(await c.conversationPage({limit:10})).snapshot;
+    expect((await c.changeNativeSettings({sessionGeneration,commandId:'same',effort:'low'})).state).toBe('applied');
+    expect(calls).not.toHaveBeenCalled();
+    const inFlight=c.changeNativeSettings({sessionGeneration,commandId:'sending',effort:'high'});
+    vi.setSystemTime(base+3_600_000);
+    await expect(c.changeNativeSettings({sessionGeneration,commandId:'next',effort:'high'})).rejects.toMatchObject({code:'conflict'});
+    resolve();await inFlight;
+    expect(calls).toHaveBeenCalledOnce();
+  }finally{resolve();c.close()}
+});
+it('stops waiting for effort on an old model when the terminal switches models', async()=>{
+  let model='gpt-5.5-codex',at=1;
+  const c=codex(()=>({settings:{model,effort:'low'},settingsAt:at,settingsOptions:OPTIONS}),async()=> 'unconfirmed' as const);
+  try{
+    const {sessionGeneration}=(await c.conversationPage({limit:10})).snapshot;
+    await c.changeNativeSettings({sessionGeneration,commandId:'old',effort:'high'});
+    model='gpt-5.5-mini';at=Date.now()+2;await c.sync();
+    expect(c.conversationSnapshot().nativeSettingsChange).toMatchObject({state:'unconfirmed',canChoose:true});
+    await expect(c.changeNativeSettings({sessionGeneration,commandId:'next',model:'gpt-5.5-codex'})).resolves.toMatchObject({state:'unconfirmed'});
   }finally{c.close()}
 });

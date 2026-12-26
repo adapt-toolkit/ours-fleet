@@ -87,6 +87,9 @@ export interface NativeConversationTransport {read():Promise<NativeTranscript>;s
  updateSettings?(commandId:string,change:NativeSettingsFields,guard?:()=>void):Promise<void | 'unconfirmed'>}
 /** The settings an App change can name (Codex: model, effort, approval policy, sandbox). */
 export type NativeSettingsFields={model?:string;effort?:string;approvals?:string;sandbox?:string;profile?:string};
+type SettingReceipt = NonNullable<ConversationObservationState['nativeSettingsChange']>;
+type SettingField = keyof NativeSettingsFields;
+const settingGroup = (field:SettingField) => field === 'profile' ? 'sandbox' : field;
 const SETTING_FIELDS=['model','effort','approvals','sandbox','profile'] as const;
 type NativeRequest={commandId:string;sessionGeneration:string;command:string;args?:string};
 interface Options {readOnly?:boolean;id:string;cid:string;harness:'claude'|'codex';directory:string;activationGeneration?:string;connected():boolean;native:NativeConversationTransport;correspondence?:(request?:AgentHistoryQuery)=>Promise<unknown>;
@@ -440,6 +443,10 @@ export class NativeConversation implements RoleSessionControl {
         const alternate=other&&options.length?choices(other):[];
         return value?{...all,[field]:{value,...(options.length?{editable:true as const,options}:{}),...(other&&alternate.length?{switchTo:{field:other,options:alternate}}:{})}}:all;},{})};
     const change=this.settleSettingsChange();
+    for (const field of SETTING_FIELDS) {
+      const shown = (nativeSettings as ConversationObservationState['nativeSettings'])?.[field];
+      if (shown && this.unresolved.has(settingGroup(field))) shown.unconfirmed = true;
+    }
     return {commands:this.options.native.runCommand&&!this.options.readOnly?(commands??[]).map(c=>({name:c.name,description:textBlock(c.description),native:true as const,source:c.source,
       ...(c.scope?{scope:c.scope,inputHint:c.name==='model'?'<model>':'<level>'}:{})})):[],
       ...(Object.keys(nativeSettings).length?{nativeSettings}:{}),
@@ -449,28 +456,69 @@ export class NativeConversation implements RoleSessionControl {
   }
   // The change belongs to this activation only. While discovery or the RPC
   // is outstanding, a concurrent read must not settle or replace the request.
-  private settingsChange?: NonNullable<ConversationObservationState['nativeSettingsChange']> & {
+  private settingsChange?: SettingReceipt & {
     at: number; sending: boolean; effortModel?: string;
   };
+  // Only ids and final receipts from this activation. A superseded request
+  // must never start another write, even after its waiting period expired.
+  private readonly earlier = new Map<string,SettingReceipt>();
+  private readonly unresolved = new Map<SettingField, { at:number; fields:NativeSettingsFields }>();
   private pendingSetting() {
-    const state = this.settleSettingsChange()?.state;
-    return state === 'applying' || state === 'unconfirmed';
+    const current = this.settleSettingsChange();
+    return current?.state === 'applying' || (current?.state === 'unconfirmed' && !current.canChoose);
   }
-  private settleSettingsChange(){
-    const change=this.settingsChange;
-    if(!change)return undefined;
-    if(!change.sending && (change.state==='applying' || change.state==='unconfirmed')){
-      const {settings,settingsAt}=this.nativeState;
-      const field=SETTING_FIELDS.find(key=>change.fields[key]!==undefined)!;
-      const alternative=field==='sandbox'?'profile':field==='profile'?'sandbox':undefined;
-      const reported=settings?.[field]!==undefined || (alternative && settings?.[alternative]!==undefined);
-      const sameModel = field !== 'effort' || settings?.model === change.effortModel;
-      if(settingsAt!==undefined && settingsAt>change.at && reported && sameModel){
-        change.state=settings?.[field]===change.fields[field]?'applied':'kept';
-      }else if(Date.now()-change.at>NATIVE_SETTINGS_CONFIRM_MS)change.state='unconfirmed';
+  private settleSettingsChange(): SettingReceipt | undefined {
+    const change = this.settingsChange;
+    if (!change) return;
+    const {settings,settingsAt} = this.nativeState;
+    const field = SETTING_FIELDS.find(key => change.fields[key] !== undefined)!;
+    const group = settingGroup(field);
+    const fresh = settingsAt !== undefined && settingsAt > change.at;
+    const value = settings?.[field];
+    const other = field === 'sandbox' ? 'profile' : field === 'profile' ? 'sandbox' : undefined;
+    const reported = value !== undefined || (other && settings?.[other] !== undefined);
+    const prior = this.unresolved.get(group);
+    if (!change.sending && !change.canChoose && (change.state === 'applying' || change.state === 'unconfirmed')) {
+      const obsolete = field === 'effort' && fresh && settings?.model && settings.model !== change.effortModel;
+      const expired = Date.now() - change.at >= NATIVE_SETTINGS_CONFIRM_MS;
+      const matches = value === change.fields[field];
+      // A late value from a superseded request cannot prove refusal of the
+      // current one. Only the requested value can confirm a replacement.
+      if (fresh && reported && (field !== 'effort' || settings?.model === change.effortModel) &&
+          (matches || !prior)) {
+        change.state = matches ? 'applied' : 'kept';
+        this.unresolved.delete(group);
+      } else if (expired || obsolete) {
+        change.state = 'unconfirmed';
+        change.canChoose = true;
+        if (!obsolete) this.unresolved.set(group,{at:change.at, fields:change.fields});
+      }
+    }
+    // A reply after the lease may still prove the observed value, but
+    // must not take ownership back from a later request.
+    if (change.canChoose && fresh && prior?.at === change.at && value === change.fields[field] &&
+        (field !== 'effort' || settings?.model === change.effortModel)) {
+      change.state='applied';
+      delete change.canChoose;
+      this.unresolved.delete(group);
+    }
+    for (const [key, pending] of this.unresolved) {
+      if ((key !== group || change.state === 'failed') && settingsAt !== undefined && settingsAt > pending.at &&
+          SETTING_FIELDS.some(k=>pending.fields[k] !== undefined && settings?.[k] === pending.fields[k]))
+        this.unresolved.delete(key);
     }
     const {at:_at,sending:_sending,effortModel:_model,...shown}=change;
     return shown;
+  }
+  async nativeSettingsStatus(commandId:string) {
+    this.assertConnected();
+    await this.sync();
+    this.assertConnected();
+    const {nativeSettings,nativeSettingsChange} = this.nativeControls();
+    return {
+      sessionGeneration:this.generation, nativeSettings,nativeSettingsChange,
+      known:nativeSettingsChange?.commandId===commandId || this.earlier.has(commandId),
+    };
   }
   /** Change the session's own model or effort for this session only (Codex `thread/settings/update`). */
   async changeNativeSettings(request:{commandId:string;sessionGeneration:string}&NativeSettingsFields,guard?:()=>void){
@@ -486,19 +534,29 @@ export class NativeConversation implements RoleSessionControl {
     if(Object.keys(fields).length!==1)throw new FleetError('invalid_request','Choose one setting to change');
     if(!this.options.native.updateSettings || this.options.readOnly)
       throw new FleetError('capability_unavailable','Change it in the terminal.');
-    if(this.settingsChange?.commandId===request.commandId){
-      if(SETTING_FIELDS.some(k=>this.settingsChange!.fields[k]!==fields[k]))
+    const current = this.settleSettingsChange();
+    const prior = current?.commandId === request.commandId ? current : this.earlier.get(request.commandId);
+    if(prior){
+      if(SETTING_FIELDS.some(k=>prior.fields[k]!==fields[k]))
         throw new FleetError('idempotency_conflict','Command ID was already used for a different setting.');
-      return this.settleSettingsChange()!;
+      return prior;
     }
     const field=Object.keys(fields)[0] as keyof NativeSettingsFields;
     if(!nativeFieldOptions(this.nativeState,field).some(o=>o.value===fields[field]))
       throw new FleetError('invalid_request','This session does not offer that choice.');
     if(this.settingsBusy())throw new FleetError('conflict','The session is busy.');
     const model=this.nativeState.settings?.model;
+    if (current) this.earlier.set(current.commandId,current);
+    const observed = this.nativeState.settingsAt;
+    if (observed !== undefined && Math.abs(Date.now()-observed) < NATIVE_SETTINGS_CONFIRM_MS &&
+        this.nativeState.settings?.[field] === fields[field] && !this.unresolved.has(settingGroup(field))) {
+      this.settingsChange={commandId:request.commandId,fields,state:'applied',at:Date.now(),sending:false};
+      this.changed();
+      return this.settleSettingsChange()!;
+    }
     const change: NonNullable<typeof this.settingsChange> = {
       ...(field==='effort'?{effortModel:model}:{}),
-      commandId:request.commandId,fields,state:'applying',at:Date.now(),sending:true,
+      commandId:request.commandId,fields,state:'applying',at:Math.max(Date.now(),observed??0),sending:true,
     };
     this.settingsChange=change;
     this.changed();

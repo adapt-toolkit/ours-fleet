@@ -444,6 +444,22 @@ it.each([false, true])(
         expect(result.body).not.toContain('dangerFullAccess');
       } else
         expect(result.json()).toMatchObject({ state: 'unconfirmed', commandId: payload.commandId });
+      if (!revoke) {
+        const check = async (commandId: string) =>
+          (
+            await web.app.inject({
+              method: 'GET',
+              url: '/api/v1/roles/Atlas/native-settings?commandId=' + commandId,
+            })
+          ).json();
+        expect(await check(payload.commandId)).toMatchObject({
+          known: true,
+          sessionGeneration: payload.sessionGeneration,
+          nativeSettingsChange: { state: 'unconfirmed' },
+        });
+        expect(await check('absent')).toMatchObject({ known: false });
+        expect(updateSettings).toHaveBeenCalledOnce();
+      }
       report = { settingsAt: Date.now() + 1, settings: { model: 'unrelated' } };
       await session.sync();
       expect(snapshot().nativeSettingsChange?.state).toBe('unconfirmed');
