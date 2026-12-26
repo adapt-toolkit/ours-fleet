@@ -1,3 +1,5 @@
+import { resolveTaskRef } from '../rooms-tasks/task-state.js';
+import { ownerFailure } from '../application/owner-operations.js';
 import { ownerHelp } from '../assistant-chat/owner-help.js';
 import {
   type Admission,
@@ -26,12 +28,28 @@ export async function executeOwner(s: WebServices, a: Admission): Promise<Outcom
     }
     return previous;
   }
-  const perform = async (key: string) => {
+  if (/^(task\.(?!create$)|room\.|member\.|session\.(attach|detach)$)/.test(action)) {
+    try {
+      a = {
+        ...a,
+        canonicalTarget: resolveTaskRef(target, { allowDeleted: action === 'task.delete' }),
+      };
+    } catch {
+      return { state: 'rejected', code: 'task_not_found' };
+    }
+  }
+  const perform = async (key: string, markChanged = () => {}) => {
     if (/^(agent|live\.|choices$|session\.(?!attach$|detach$|linkStatus$))/.test(action))
-      return agentAction(s, a, key);
-    return missionAction(s, a, key);
+      return agentAction(s, a, key, markChanged);
+    return missionAction(s, a, key, markChanged);
   };
-  if ((reads as readonly string[]).includes(action)) return perform('');
+  if ((reads as readonly string[]).includes(action)) {
+    try {
+      return await perform('');
+    } catch (error) {
+      return ownerFailure(error, true);
+    }
+  }
   const result = await runOnce(a, perform);
   await s.audit?.record({
     requestId: String(result.receipt),
@@ -43,7 +61,12 @@ export async function executeOwner(s: WebServices, a: Admission): Promise<Outcom
   if (s.configuration) publishFleetResourceCommit(s.configuration.path);
   return result;
 }
-export async function ownerTicket(s: WebServices, ticket: string, proof: string) {
+export async function ownerTicket(s: WebServices, ticket: string, proof: string, read = false) {
   const claim = await redeem(ticket, proof);
-  return executeOwner(s, claim);
+  if (read !== (reads as readonly string[]).includes(claim.input.action)) throw Error('forbidden');
+  try {
+    return await executeOwner(s, claim);
+  } catch (error) {
+    return ownerFailure(error, (reads as readonly string[]).includes(claim.input.action));
+  }
 }

@@ -94,11 +94,21 @@ export type Admission = {
   cid: string;
   owner: string;
   words: string[];
+  canonicalTarget?: string;
 };
 const deny = (): never => {
   throw Error('forbidden');
 };
-import { directWords } from './owner-source.js';
+import { directWords, affirmative, negative, acceptsProposal } from './owner-source.js';
+function evidence(input: Operation, words: string[], proposal?: string[]) {
+  if ((reads as readonly string[]).includes(input.action) && input.action !== 'agent.preview')
+    return words;
+  if (negative(words)) throw new FleetError('forbidden', 'negative_request');
+  if (!affirmative(words)) return words;
+  if (!proposal || !acceptsProposal(input.action, proposal, input.target))
+    throw new FleetError('forbidden', 'missing_proposal');
+  return proposal;
+}
 function verify(b: ChatBinding, input: Operation, telegram?: TelegramDelivery) {
   if (
     b.agentFence ||
@@ -114,7 +124,7 @@ function verify(b: ChatBinding, input: Operation, telegram?: TelegramDelivery) {
   if (telegram) {
     if (self && !telegram.acknowledged?.()) return deny();
     if (!telegram.direct?.length) return deny();
-    return telegram.direct;
+    return evidence(input, telegram.direct, telegram.proposal);
   } else {
     const chat = openChat(stateRoot());
     try {
@@ -133,7 +143,22 @@ function verify(b: ChatBinding, input: Operation, telegram?: TelegramDelivery) {
             .get(b.scope, row.seq, row.promptId))
       )
         return deny();
-      return words;
+      const previous =
+        row && affirmative(words)
+          ? chat.db
+              .prepare(
+                'select side,text,at from entries where scope=? and seq<? order by seq desc limit 1',
+              )
+              .get(b.scope, row.seq)
+          : undefined;
+      const proposal =
+        previous?.side === 'assistant' &&
+        Date.now() - Number(previous.at) < 30 * 60_000 &&
+        typeof previous.text === 'string' &&
+        /[?？]\s*$/.test(previous.text)
+          ? directWords(previous.text)
+          : undefined;
+      return evidence(input, words, proposal);
     } finally {
       chat.close();
     }
@@ -198,26 +223,41 @@ export function lookupReceipt(key: string, owner: string) {
 // private conversation or provider data in the journal.
 export async function runOnce(
   a: Admission,
-  work: (key: string) => Promise<Outcome>,
+  work: (key: string, markChanged: () => void) => Promise<Outcome>,
 ): Promise<Outcome> {
   const { input, owner } = a;
   const family = ['agent.restart', 'agent.fresh', 'agent.apply'].includes(input.action)
     ? 'restart'
     : input.action;
   const secondary =
-    input.action === 'member.add'
-      ? input.params.slot
-      : input.action === 'live.change'
-        ? input.params.kind
-        : input.action === 'session.native'
-          ? input.params.field
-          : ['session.attach', 'session.detach'].includes(input.action)
-            ? input.params.roleId
-            : ['room.open', 'room.close'].includes(input.action)
-              ? input.params.room
-              : undefined;
-  const key = digest([owner, input.source, family, input.target.toLowerCase(), secondary ?? null]);
-  const hash = digest(input);
+    input.action === 'session.permission'
+      ? input.params.permissionId
+      : input.action === 'session.command'
+        ? [input.params.command, input.params.args ?? null]
+        : input.action === 'task.progress'
+          ? input.params.text
+          : input.action === 'member.add'
+            ? input.params.slot
+            : input.action === 'live.change'
+              ? input.params.kind
+              : input.action === 'session.native'
+                ? input.params.field
+                : ['session.attach', 'session.detach'].includes(input.action)
+                  ? input.params.roleId
+                  : ['room.open', 'room.close'].includes(input.action)
+                    ? input.params.room
+                    : undefined;
+  const target = a.canonicalTarget ?? input.target.toLowerCase();
+  const key = digest([owner, input.source, family, target, secondary ?? null]);
+  const hash = digest({
+    ...input,
+    target,
+    params: {
+      ...input.params,
+      ...(input.params.confirmation === input.target ? { confirmation: target } : {}),
+    },
+  });
+
   const write = (result: Outcome) =>
     replaceFileAtomically(
       file(key),
@@ -228,16 +268,19 @@ export async function runOnce(
     );
   const prior = withSynchronousFileLock(file(key) + '.lock', () => {
     const existing = read(key, owner);
-    if (existing) {
-      if (existing.hash !== hash) throw Error('conflict');
+    if (existing && existing.result.state !== 'rejected') {
+      if (existing.hash !== hash) throw new FleetError('idempotency_conflict', 'conflict');
       return existing.result;
     }
     write({ receipt: key, state: 'uncertain' });
   });
   if (prior) return prior;
   let result: Outcome;
+  let changed = false;
   try {
-    const value = await work(key);
+    const value = await work(key, () => {
+      changed = true;
+    });
     result = { receipt: key, state: value.state };
     for (const field of [
       'actionId',
@@ -245,6 +288,7 @@ export async function runOnce(
       'requestId',
       'version',
       'code',
+      'reason',
       'revision',
       'roleId',
       'pending',
@@ -254,26 +298,41 @@ export async function runOnce(
       if (['string', 'number', 'boolean'].includes(typeof value[field]))
         result[field] = value[field];
   } catch (e) {
-    const rejected =
-      e instanceof z.ZodError ||
-      (e instanceof FleetError &&
-        [
-          'invalid_request',
-          'forbidden',
-          'stale_state',
-          'capability_unavailable',
-          'prerequisite_unavailable',
-        ].includes(e.code));
-    result = {
-      receipt: key,
-      state: rejected ? 'rejected' : 'uncertain',
-      ...(e instanceof FleetError
-        ? { code: e.code }
-        : e instanceof z.ZodError
-          ? { code: 'invalid_request' }
-          : {}),
-    };
+    const failure = ownerFailure(changed ? undefined : e);
+    result = { receipt: key, ...failure };
   }
   write(result);
   return result;
+}
+
+// Emit only known reason codes, never a provider diagnostic, role document,
+// prompt text, login code, private pathname or transport error.
+export function ownerFailure(error: unknown, read = false): Outcome {
+  const code =
+    error instanceof FleetError
+      ? error.code
+      : error instanceof z.ZodError
+        ? 'invalid_request'
+        : 'unconfirmed';
+  const reason =
+    error instanceof FleetError &&
+    'field' in error &&
+    ['request', 'consequence', 'target', 'choice'].includes(String(error.field))
+      ? 'confirm_' + error.field
+      : code;
+  const rejected =
+    read ||
+    error instanceof z.ZodError ||
+    (error instanceof FleetError &&
+      [
+        'invalid_request',
+        'forbidden',
+        'stale_state',
+        'role_not_found',
+        'resource_not_found',
+        'conflict',
+        'capability_unavailable',
+        'prerequisite_unavailable',
+      ].includes(code));
+  return { state: rejected ? 'rejected' : 'uncertain', code, reason };
 }

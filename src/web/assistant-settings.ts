@@ -135,7 +135,7 @@ export function registerAssistantSettings(app:FastifyInstance, services:WebServi
   });
 }
 
-export async function saveAgentSettings(services:WebServices,id:string,input:Input,guard:()=>void){
+export async function saveAgentSettings(services:WebServices,id:string,input:Input,guard:()=>void,onPublishing?:()=>void){
     if(!input.revision)throw stale();
     const {configuration,current:document,agent,role,brain}=read(services,id,input.revision);
     const {harness,model,effort}=await verify(services,input);
@@ -154,6 +154,7 @@ export async function saveAgentSettings(services:WebServices,id:string,input:Inp
     if(configuration.read().revision!==input.revision)throw stale();
     try { await configuration.write(input.revision,document.model,()=>{
       guard();
+      onPublishing?.();
       rememberAssistantSession(agentDir(id),role);
     }); }
     catch(error) {

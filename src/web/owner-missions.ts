@@ -22,7 +22,12 @@ const summary = ({
   member_roles,
 }: TaskRecord) => ({ taskId, key, title, state, list, member_roles });
 
-export async function missionAction(s: WebServices, a: Admission, key: string): Promise<Outcome> {
+export async function missionAction(
+  s: WebServices,
+  a: Admission,
+  key: string,
+  markChanged: () => void,
+): Promise<Outcome> {
   const {
     input: { action, target, params: p },
   } = a;
@@ -53,12 +58,14 @@ export async function missionAction(s: WebServices, a: Admission, key: string): 
     }
     case 'layout.save': {
       const r = await s.roomLayouts!.save(target, str.parse(p.revision), p.definition);
+      markChanged();
       s.events?.publish('room_layouts.changed', { name: target, revision: r.revision });
       return { ...done, revision: r.revision };
     }
     case 'layout.delete':
       requireTarget(a);
       await s.roomLayouts!.remove(target, str.parse(p.revision));
+      markChanged();
       s.events?.publish('room_layouts.changed', { name: target });
       return done;
     case 'list.suggest':
@@ -97,7 +104,8 @@ export async function missionAction(s: WebServices, a: Admission, key: string): 
       return { roleId, taskId, state };
     }
   }
-  const taskId = resolveTaskRef(target, { allowDeleted: action === 'task.delete' });
+  const taskId =
+    a.canonicalTarget ?? resolveTaskRef(target, { allowDeleted: action === 'task.delete' });
   const input = { actor, taskId };
   const author = { kind: 'agent', role: 'Assistant', identity_cid: a.cid, surface: 'mcp' } as const;
   switch (action) {
@@ -141,6 +149,7 @@ export async function missionAction(s: WebServices, a: Admission, key: string): 
         () => {
           pending = true;
         },
+        markChanged,
       );
       return { state: pending ? 'accepted' : 'succeeded', taskId, pending };
     }
@@ -152,6 +161,7 @@ export async function missionAction(s: WebServices, a: Admission, key: string): 
       requireTarget(a);
       if ((await api.requestTaskDeletion(input)).status === 'already_absent')
         return { ...done, taskId, already_absent: true };
+      markChanged();
       const outcome = await api.launchTaskDeletionWorker({ taskId, waitMs: 5000 });
       return {
         state: outcome.deleted ? 'succeeded' : 'accepted',

@@ -5,6 +5,7 @@ import { ownerTelegramChannel } from '../web/telegram-routes.js';
 import { telegramOwnerSource } from './assistant-telegram-source.js';
 
 interface Inbound {
+  proposal?:string[];
   direct: string[];
   acknowledged?:boolean;
   turn?: WeakRef<readonly string[]>;
@@ -14,6 +15,7 @@ interface Inbound {
   routeVersion: string;
 }
 export interface TelegramDelivery {
+  proposal?:string[];
   direct?: string[];
   acknowledged?:()=>boolean;
   id: string;
@@ -26,6 +28,7 @@ export interface TelegramDelivery {
 }
 /** Host-only receipts for this authenticated Assistant generation. Retain neither bodies nor files. */
 export class TelegramDeliveries {
+  private pendingQuestion?:{at:number;words:string[];channel:string};
   private readonly received = new Map<string, Inbound>();
   constructor(
     private readonly selected: typeof ownerTelegramChannel = ownerTelegramChannel,
@@ -53,7 +56,10 @@ export class TelegramDeliveries {
         !/^[a-f0-9]{64}$/i.test(m.wire_id)
       )
         continue;
+      const question=this.pendingQuestion;
+      this.pendingQuestion=undefined;
       this.received.set(m.wire_id, {
+        proposal:question&&question.channel===digest(owner)&&Date.now()-question.at<30*60_000?question.words:undefined,
         // ACP and Codex allocate one promptIds array per active turn. Compare object
         // identity, never user-controlled prompt strings or elapsed wall time.
         turn: turn?.length ? new WeakRef(turn) : undefined,
@@ -66,9 +72,10 @@ export class TelegramDeliveries {
       if (this.received.size > 512) this.received.delete(this.received.keys().next().value!);
     }
   }
-  acknowledge(turn:readonly string[],contact:string){
+  acknowledge(turn:readonly string[],contact:string,question?:string[]){
     const channel=this.selected();
     if(!channel?.revision||canonicalAddress(channel.address)!==canonicalAddress(contact))return;
+    this.pendingQuestion=question?{at:Date.now(),words:question,channel:digest(channel)}:undefined;
     for(const entry of this.received.values())
       if(entry.turn?.deref()===turn&&entry.routeVersion===digest(channel))entry.acknowledged=true;
   }
@@ -87,6 +94,7 @@ export class TelegramDeliveries {
       id: proof.edited ? 'tg1_' + proof.deliveryKey : sourceId,
       sourceId,
       direct: row.direct,
+      proposal:row.proposal,
       acknowledged:()=>!!row.acknowledged,
       edited: proof.edited,
       updateId: proof.updateId,

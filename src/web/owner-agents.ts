@@ -7,7 +7,7 @@ import type { CreateRoleSessionRequest } from '../application/role-creation-serv
 import { ROLE_NAME_RE } from '../config.js';
 import { brainChecks } from './owner-shared.js';
 import { restartAgent, saveAgentSettings, verify, view } from './assistant-settings.js';
-import { requireChoice, requireTarget } from './owner-consent.js';
+import { requireChoice, requireTarget, matchRole } from './owner-consent.js';
 import type { WebServices } from './server.js';
 
 const token = z.string().trim().min(1).max(256);
@@ -41,7 +41,12 @@ const forbid = (): never => {
   throw new FleetError('forbidden', 'Specific Owner consent required');
 };
 
-export async function agentAction(s: WebServices, a: Admission, key: string): Promise<Outcome> {
+export async function agentAction(
+  s: WebServices,
+  a: Admission,
+  key: string,
+  markChanged: () => void,
+): Promise<Outcome> {
   const {
     input: { action, target: id, params: p },
   } = a;
@@ -177,6 +182,7 @@ export async function agentAction(s: WebServices, a: Admission, key: string): Pr
       if ('ref' in request.brain) requireChoice(a, request.brain.ref);
       else requireChoice(a, model, effort);
       if (risks.elevated || risks.identity !== 'missing') requireTarget(a);
+      if (risks.identity !== 'missing') requireChoice(a, 'reuse');
       if (risks.elevated) {
         if (permissions.approval === 'allow') requireChoice(a, 'allow');
         if (permissions.filesystem === 'unrestricted') requireChoice(a, 'unrestricted');
@@ -209,7 +215,12 @@ export async function agentAction(s: WebServices, a: Admission, key: string): Pr
       };
     }
     case 'agent.delete': {
-      requireTarget(a);
+      requireTarget(
+        matchRole(
+          a,
+          (await s.query.list(true)).map((r) => r.role.id),
+        ),
+      );
       if (id === 'Assistant') forbid();
       const result = await s.removal!.removeWeb({
         role: id,
@@ -217,6 +228,7 @@ export async function agentAction(s: WebServices, a: Admission, key: string): Pr
         confirmation: id,
         coordinatorAcknowledged: p.coordinatorAcknowledged === true,
       });
+      markChanged();
       s.events?.publish('role.removed', { role: id }, id);
       return { ...done, roleId: result.role };
     }
@@ -228,7 +240,7 @@ export async function agentAction(s: WebServices, a: Admission, key: string): Pr
       const current = await view(s, id);
       if (current.saved.harness !== choice.harness)
         requireChoice(a, choice.harness === 'claude-code' ? 'claude' : choice.harness);
-      const result = await saveAgentSettings(s, id, choice, guard);
+      const result = await saveAgentSettings(s, id, choice, guard, markChanged);
       return { ...done, revision: result.revision };
     }
     case 'agent.apply': {

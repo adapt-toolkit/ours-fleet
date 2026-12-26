@@ -1,3 +1,4 @@
+import {directWords} from '../application/owner-source.js';
 import { messageSource, type MessageSource } from '../session/message-activity.js';
 import { readFileReference, type FileReferenceHandler } from '../file-delivery/reference.js';
 import * as managedMcp from '@ours.network/mcp/server';
@@ -153,7 +154,7 @@ export async function startMcpEndpoint(
     let authenticated = false;
     let inFlight = 0;
     const ids = new Set<string | number>();
-    const outbound=new Map<string|number,{turn:readonly string[];contact:string}>();
+    const outbound=new Map<string|number,{turn:readonly string[];contact:string;question?:string[]}>();
     const inbox = new Map<string | number, readonly string[] | undefined>();
     const deadline = setTimeout(() => wire.close(), 5000);
     deadline.unref();
@@ -169,7 +170,7 @@ export async function startMcpEndpoint(
           const pending=outbound.get(message.id);
           outbound.delete(message.id);
           if(pending&&pending.turn===currentTurn()&&'result' in message&&!message.result.isError)
-            deliveries?.acknowledge(pending.turn,pending.contact);
+            deliveries?.acknowledge(pending.turn,pending.contact,pending.question);
           turn = inbox.get(message.id);
           received = inbox.delete(message.id);
           ids.delete(message.id);
@@ -269,7 +270,7 @@ export async function startMcpEndpoint(
           const args=message.params.arguments as {contact?:unknown;text?:unknown}|undefined;
           const turn=currentTurn();
           if(turn?.length&&typeof args?.contact==='string'&&typeof args.text==='string'&&args.text.trim())
-            outbound.set(message.id,{turn,contact:args.contact});
+            outbound.set(message.id,{turn,contact:args.contact,question:/[?？]\s*$/.test(args.text)?directWords(args.text):undefined});
         }
         if ((deliveries || options.messages) && message.method === 'tools/call' && message.params?.name === 'get_messages')
           inbox.set(message.id, currentTurn());

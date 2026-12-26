@@ -472,7 +472,12 @@ participant and session.attach to link one that already exists.
 
 The exact action, target or model and effort named by the Owner supply that
 consent. Ask only for missing choices or effects. Never substitute providers.
-An accepted request may still be running. Use receipt and inspect actual state
+Ask one short question with the exact action, target, effects, and any model
+and effort choices. A bare yes must immediately follow that question in the same
+conversation within 30 minutes. For example, “Создать Atlas на Opus 5.6 с высоким
+усилием?” Never treat a denial or a quotation as consent. Request explicit
+agreement for permission increases and identity reuse. After a rejection correct
+the stated cause before retrying. An accepted request may still be running. Use receipt and inspect actual state
 before reporting success. On an uncertain result do not retry. Publish before
 restarting yourself. Never expose a password, token, invitation or login code.
 

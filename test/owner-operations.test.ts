@@ -146,6 +146,7 @@ it('uses original direct choices and ignores quoted choices or a different targe
   claim.words = directWords(
     'Перезапусти Atlas с чистого листа. Sonnet 5.6 medium.\n> Opus 5.9 high',
   );
+  claim.input.action = 'agent.fresh';
   claim.input.params.confirmation = 'Atlas';
   expect(() => requireTarget(claim)).not.toThrow();
   expect(() => requireChoice(claim, 'claude-sonnet-5-6', 'medium')).not.toThrow();
@@ -266,6 +267,14 @@ it('moves one real mission with its key preserved and keeps progress under Assis
   const rows = api.listTasks();
   expect(rows).toHaveLength(1);
   const id = rows[0].task_id;
+  const add = vi
+    .spyOn(api, 'addMember')
+    .mockResolvedValue({ roleId: 'Test', state: 'running' } as never);
+  const fields = { slot: 'test', role: 'QA', agentTemplate: 'Test' };
+  const byId = await run('member.add', id, fields);
+  expect(byId.state).toBe('running');
+  expect(await run('member.add', rows[0].key!, fields)).toEqual(byId);
+  expect(add).toHaveBeenCalledOnce();
   expect((await run('task.move', id, { list: 'Archive' })).state).toBe('succeeded');
   expect(api.getTask(id).task).toMatchObject({ key: rows[0].key, list_name: 'Archive' });
   expect((await run('task.edit', id, { brief: 'New brief', expectedBrief: '' })).state).toBe(
@@ -416,6 +425,10 @@ it.each(['permanent', 'temporary'])(
       const preview = await run('agent.preview');
       expect(preview.previewHash).toBeTruthy();
       expect(create).not.toHaveBeenCalled();
+      expect(await run('agent.create', 'outdated')).toMatchObject({
+        state: 'rejected',
+        code: 'stale_state',
+      });
       const result = await run('agent.create', preview.previewHash);
       expect(result).toMatchObject({ roleId: name });
       expect(await run('agent.create', preview.previewHash)).toEqual(result);
@@ -441,4 +454,104 @@ it('provides guidance on demand for each exposed action', () => {
       .flatMap((group) => Object.keys(group))
       .sort(),
   ).toEqual([...reads, ...writes].filter((action) => action !== 'help').sort());
+});
+
+import { FleetError } from '../src/application/errors.js';
+import { matchRole } from '../src/web/owner-consent.js';
+it('binds a direct yes to the preceding stored question in this conversation', () => {
+  const claims = new OwnerTickets();
+  const chat = openChat(stateRoot());
+  try {
+    chat.commit(binding.scope, {
+      side: 'assistant',
+      key: 'proposal',
+      text: 'Создать Atlas на опус 5.6 на высоком усилии?',
+      files: [],
+    });
+  } finally {
+    chat.close();
+  }
+  const source = message();
+  function text(body: string) {
+    const c = openChat(stateRoot());
+    try {
+      c.db.prepare('UPDATE entries SET text=? WHERE id=?').run(body, source);
+    } finally {
+      c.close();
+    }
+  }
+  function claim(action: 'agent.create' | 'agent.delete' | 'agent.fresh', target = 'Atlas') {
+    return claims.take(
+      claims.offer(binding, { source, action, target, params: { confirmation: target } }),
+    )!;
+  }
+  for (const answer of ['Да', 'Да, согласен']) {
+    text(answer);
+    expect(() => requireChoice(claim('agent.create'), 'claude-opus-5-6', 'high')).not.toThrow();
+    expect(() => requireChoice(claim('agent.create'), 'claude-opus-5-6', 'medium')).toThrow();
+    expect(() => claim('agent.create', 'Other')).toThrow();
+    expect(() => requireTarget(claim('agent.delete'))).toThrow();
+  }
+  text('не удаляй MSN-8');
+  expect(() => claim('agent.delete', 'MSN-8')).toThrow();
+  text('Перезапусти «Developer» с чистого листа');
+  expect(() => requireTarget(claim('agent.fresh', 'Developer'))).not.toThrow();
+  text('Удали Иру');
+  const ira = claim('agent.delete', 'Ira');
+  expect(() => requireTarget(matchRole(ira, ['Atlas', 'Ira']))).not.toThrow();
+  expect(() => matchRole(ira, ['Iru', 'Ira'])).toThrow();
+  text('gpt-6.1-sol, средний');
+  expect(() => requireChoice(claim('agent.create'), 'gpt-6.1-sol', 'medium')).not.toThrow();
+});
+it('retries a definite refusal and separates different permission and progress records', async () => {
+  const claims = new OwnerTickets(),
+    source = message();
+  const claim = claims.take(claims.offer(binding, call(source)))!;
+  const work = vi
+    .fn()
+    .mockRejectedValueOnce(new FleetError('role_not_found', 'private'))
+    .mockResolvedValue({ state: 'accepted' });
+  expect(await runOnce(claim, work)).toMatchObject({ state: 'rejected', reason: 'role_not_found' });
+  expect(await runOnce(claim, work)).toMatchObject({ state: 'accepted' });
+  for (const id of ['one', 'two']) {
+    claim.input.action = 'session.permission';
+    claim.input.params = { permissionId: id };
+    await runOnce(claim, work);
+    claim.input.action = 'task.progress';
+    claim.input.params = { text: id };
+    await runOnce(claim, work);
+  }
+  expect(work).toHaveBeenCalledTimes(6);
+});
+it('does not starve emergency revocation with Assistant reads', async () => {
+  const revoke = vi.fn();
+  const web = await startWebControlServer({
+    onRevokeAll: revoke,
+    onOwnerTicket: async () => ({ state: 'succeeded' }),
+  });
+  try {
+    for (let i = 0; i < 35; i++)
+      await requestWebControl({
+        command: 'owner-ticket',
+        read: true,
+        ticket: 'a'.repeat(64),
+        proof: 'b'.repeat(64),
+      });
+    await requestWebControl('revoke-all');
+    expect(revoke).toHaveBeenCalledOnce();
+  } finally {
+    await web.close();
+  }
+});
+it('does not retry after an effect even if a later service reports conflict', async () => {
+  const claims = new OwnerTickets(),
+    source = message();
+  const claim = claims.take(claims.offer(binding, call(source)))!;
+  const work = vi.fn(async (_key: string, changed: () => void): Promise<never> => {
+    changed();
+    throw new FleetError('conflict', 'private');
+  });
+  expect(await runOnce(claim, work)).toMatchObject({ state: 'uncertain', code: 'unconfirmed' });
+  expect(await runOnce(claim, work)).toMatchObject({ state: 'uncertain' });
+  expect(work).toHaveBeenCalledOnce();
 });

@@ -64,6 +64,7 @@ export async function transitionTask(
   action: 'start' | 'block' | 'unblock' | 'review' | 'finish' | 'cancel',
   body: { reason?: string },
   pendingResponse: () => void,
+  markChanged?: () => void,
 ) {
   const input = { actor: { kind: 'local_control' as const, surface: 'web' as const }, taskId };
   switch (action) {
@@ -72,6 +73,7 @@ export async function transitionTask(
       if (!api.getTask(taskId).task.layout)
         throw new FleetError('conflict', 'choose a room layout for this task before starting it');
       const task = await api.startTask({ ...input, deferLayoutStart: true });
+      markChanged?.();
       const provisioning = await api.launchTaskProvisioning(taskId);
       if (provisioning.kind !== 'ready') pendingResponse();
       return { task, provisioning };
@@ -87,6 +89,7 @@ export async function transitionTask(
     case 'finish':
     case 'cancel': {
       const plan = action === 'finish' ? await api.finishTask(input) : await api.cancelTask(input);
+      markChanged?.();
       const task = plan.settlementRequired ? await api.launchTaskSettlement(taskId) : plan.task;
       const pending = task.terminal_intent?.status === 'pending';
       if (pending) pendingResponse();
