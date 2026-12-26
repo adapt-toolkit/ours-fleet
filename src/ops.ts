@@ -1,3 +1,4 @@
+import { requirePermissionPolicy } from './permissions.js';
 import { requireManualLaunch } from './application/team-authority.js';
 import { retireNotificationTarget } from './notifications/target-cleanup.js';
 import { withTaskFolderUseFence } from './rooms-tasks/workspace-removal.js';
@@ -130,7 +131,14 @@ export async function up(
 ): Promise<InstallOutcome[]> {
   requireManualLaunch();
   const outcomes: InstallOutcome[] = [];
+  const denied: string[] = [];
   for (const role of selectRoles(cfg, names)) {
+    try { requirePermissionPolicy(role); }
+    catch (error) {
+      if (names.length) throw error;
+      denied.push((error as Error).message);
+      continue;
+    }
     const guarantee = await reconcilePermanentRoleIdentities(
       role, deps.identityProvisioner ?? daemonIdentityProvisioner(), deps.log, identityGuarantee);
     const dir = applyRole(role, { configPath, identityGuarantee: guarantee });
@@ -156,6 +164,7 @@ export async function up(
     deps.log(`↑ up: ${role.name} (harness: ${role.harness}, identity: ${role.identity}${role.cwd ? `, cwd: ${role.cwd}` : ''})`);
   }
   await reconcileWatchdogScheduler(cfg, deps, configPath);
+  if (denied.length) throw Error(denied.join('\n'));
   return outcomes;
 }
 
@@ -279,6 +288,7 @@ export async function restartRoles(
   cfg: FleetConfig, names: string[], deps: OpsDeps, mode: 'keep' | 'fresh', configPath?: string,
 ): Promise<void> {
   requireManualLaunch();
+  for (const role of selectRoles(cfg, names)) requirePermissionPolicy(role);
   for (const role of selectRoles(cfg, names)) {
     const guarantee = await reconcilePermanentRoleIdentities(
       role, deps.identityProvisioner ?? daemonIdentityProvisioner(), deps.log);

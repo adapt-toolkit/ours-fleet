@@ -1,3 +1,4 @@
+import { requirePermissionPolicy } from './permissions.js';
 import { resolveConfigPath } from './paths.js';
 export { resolveConfigPath } from './paths.js';
 import { bindAssistantSession, needsFreshSession, tracksSession } from './assistant-chat/session-binding.js';
@@ -563,6 +564,7 @@ export function loadTempRole(name: string): ResolvedRole {
   const p = join(agentDir(name, true), 'role.yaml');
   if (!existsSync(p)) throw new Error(`temp role '${name}' has no snapshot at ${p}`);
   const role = parse(readFileSync(p, 'utf8')) as ResolvedRole;
+  role.approvalSource ??= 'unknown';
   // Upgrade snapshots written before monitor.mode/interrupt existed. A snapshot
   // with no monitor block keeps the historical native/no-supervisor behavior.
   if (role.monitor) role.monitor = resolveSnapshotMonitor(role.monitor);
@@ -628,6 +630,7 @@ export async function runOnce(
     role = findRole(cfg, name);
     staggerMs = cfg.startStaggerMs;
   }
+  requirePermissionPolicy(role);
   const effectiveModel = effectiveModelForRole(dir, role);
   if (effectiveModel !== role.model) {
     deps.log(`[${name}] model recovery drift: declared=${role.model ?? '(none)'} effective=${effectiveModel}`);

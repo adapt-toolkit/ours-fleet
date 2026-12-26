@@ -84,9 +84,14 @@ export interface PermissionConflict {
   warning: string;
 }
 
+export function requirePermissionPolicy(role: ResolvedRole): void {
+  const conflict = getAdapter(role.harness).permissionConflict?.(role);
+  if (conflict) throw Error(conflict);
+}
+
 export function permissionCompatibility(role: ResolvedRole): string | undefined {
   const adapter = getAdapter(role.harness);
-  return adapter.permissionCompatibility?.(role);
+  return adapter.permissionConflict?.(role) ?? adapter.permissionCompatibility?.(role);
 }
 
 /** Resolve the effective portable policy after harness-native overrides win. */

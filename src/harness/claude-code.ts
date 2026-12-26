@@ -107,8 +107,18 @@ function claudeMode(nativeMode: string) {
   return { fleetMode, nativeMode };
 }
 
+function permissionConflict(role: ResolvedRole): string | undefined {
+  if (role.permissions?.approval !== 'ask' ||
+      (role.approvalSource !== 'explicit' && role.approvalSource !== 'inherited')) return;
+  const mode = (role.harness_options as ClaudeOptions | undefined)?.permission_mode;
+  if (mode == null || mode === 'default' || mode === 'plan' || !PERMISSION_MODES.includes(mode)) return;
+  return `${role.name}: ${role.approvalSource} permissions.approval=ask conflicts with harness_options.permission_mode=${mode}. Remove the override or choose default or plan.`;
+}
+
 /** Resolve & validate the per-role permission mode, throwing on an unknown value. */
 function permissionMode(role: ResolvedRole): string | undefined {
+  const conflict = permissionConflict(role);
+  if (conflict) throw Error(conflict);
   const pm = (role.harness_options as ClaudeOptions | undefined)?.permission_mode;
   if (pm == null) return nativePermissionMode(role.permissions?.approval);
   if (!PERMISSION_MODES.includes(pm))
@@ -227,7 +237,12 @@ export function makeClaudeCodeAdapter(
       sessionConfigSelections: role => typeof role.effort === 'string'
         ? [{ configId: 'effort', value: role.effort }] : [],
       permissionModeId: role => permissionMode(role),
-      observedMode: (_role, mode) => claudeMode(mode),
+      observedMode: (role, mode) => ({
+        ...claudeMode(mode),
+        source: mode !== permissionMode(role) ? 'runtime'
+          : (role.harness_options as ClaudeOptions | undefined)?.permission_mode != null
+            ? 'native' : role.approvalSource ?? 'unknown',
+      }),
       permissionHint(role) {
         if (customAcpCommand(role)) return 'Check that your custom ACP adapter reports its active permission mode.';
         switch (permissionMode(role)) {
@@ -398,7 +413,10 @@ export function makeClaudeCodeAdapter(
       };
     },
 
-    nativePermissionOverrides(options: unknown): Record<string, unknown> {
+    nativePermissionOverrides(options: unknown, role?: ResolvedRole): Record<string, unknown> {
+      // Only a declared approval can conflict. A filesystem declaration alone
+      // does not restrict Claude's native mode.
+      if (role?.approvalSource === 'builtin' || role?.approvalSource === 'unknown') return {};
       const pm = (options as ClaudeOptions | undefined)?.permission_mode;
       return pm == null ? {} : { permission_mode: pm };
     },
@@ -418,6 +436,8 @@ export function makeClaudeCodeAdapter(
     },
 
     effectivePermissions(role) {
+      const conflict = permissionConflict(role);
+      if (conflict) return {supported:false,reason:conflict};
       const translated = this.translatePermissions(role.permissions);
       if (!translated.supported) return translated;
       const native = permissionMode(role) ?? 'default';
@@ -428,6 +448,7 @@ export function makeClaudeCodeAdapter(
       };
     },
 
+    permissionConflict,
     permissionCompatibility(role) {
       if (customAcpCommand(role)) return 'Verify your custom ACP adapter reports the applied mode via config options or mode state.';
       switch (permissionMode(role)) {

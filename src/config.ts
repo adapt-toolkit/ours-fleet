@@ -1,3 +1,4 @@
+import { generatedApprovalSource } from './generated-agent-source.js';
 import { canonicalAddress, OURS_ADDRESS } from './ours-address.js';
 export { canonicalAddress, OURS_ADDRESS } from './ours-address.js';
 import { existsSync, lstatSync, readFileSync, readdirSync, realpathSync } from 'node:fs';
@@ -59,6 +60,7 @@ export type SessionBackendId = 'acp' | 'codex-app-server';
 /** Public, harness-neutral permission policy. */
 export type FleetPermissionMode = 'ask' | 'auto' | 'allow';
 /** `deny` is a deprecated, fail-closed compatibility alias retained for old fleet files. */
+export type ApprovalSource = 'explicit' | 'inherited' | 'builtin' | 'unknown';
 export type ApprovalMode = FleetPermissionMode | 'deny';
 export type FilesystemMode = 'read-only' | 'workspace' | 'unrestricted';
 /** Monitor wake policy: preserve legacy booleans and add one explicit safe boundary. */
@@ -349,6 +351,8 @@ export interface ResolvedRole extends Omit<RoleConfig, 'model' | 'owner_channel'
    * contradict, and must not be warned at.
    */
   permissionsDeclared: boolean;
+  /** Approval only. A filesystem setting cannot turn a built-in fallback into owner intent. */
+  approvalSource?: ApprovalSource;
   /** Retired permission keys this role's configuration still contains; ignored, warned about at start. */
   retiredPermissions?: string[];
   identity: string;
@@ -771,7 +775,7 @@ function composeSplitRoles(
   brainSink: Record<string, Record<string, unknown>> = {},
   roleRefSink: Record<string, string> = {},
   cache?: FleetDocumentCache,
-): { file: string; doc: Record<string, unknown>; provenance?: Record<string, FieldProvenance>; agentSelections?: Pick<AgentDefinition, 'role' | 'brain'>; agentDefinition?: AgentDefinition; agentTemplate?: { id: string; sourceFile: string; contentHash: string } }[] {
+): { file: string; doc: Record<string, unknown>; provenance?: Record<string, FieldProvenance>; agentSelections?: Pick<AgentDefinition, 'role' | 'brain'>; agentDefinition?: AgentDefinition; templateApproval?: boolean; agentTemplate?: { id: string; sourceFile: string; contentHash: string } }[] {
   if (baseDoc.api_version !== V2_API_VERSION)
     throw new ConfigError(`${base}: legacy fleet configuration is unsupported; run 'ours-fleet doctor' and rewrite it as ${V2_API_VERSION}`);
   if ('roles' in baseDoc)
@@ -830,10 +834,11 @@ function composeSplitRoles(
       ...operational,
     } as AgentTemplateDefinition;
   }
-  const documents: { file: string; doc: Record<string, unknown>; provenance?: Record<string, FieldProvenance>; agentSelections?: Pick<AgentDefinition, 'role' | 'brain'>; agentDefinition?: AgentDefinition; agentTemplate?: { id: string; sourceFile: string; contentHash: string } }[] = [];
+  const documents: { file: string; doc: Record<string, unknown>; provenance?: Record<string, FieldProvenance>; agentSelections?: Pick<AgentDefinition, 'role' | 'brain'>; agentDefinition?: AgentDefinition; templateApproval?: boolean; agentTemplate?: { id: string; sourceFile: string; contentHash: string } }[] = [];
   for (const [id, agent] of agents) {
     let a: Record<string, unknown>;
     let agentTemplate: { id: string; sourceFile: string; contentHash: string } | undefined;
+    let templateApproval = false;
     const instanceKeys = Object.keys(agent.value);
     if (instanceKeys.includes('template')) {
       assertBareKeys(agent.value, AGENT_INSTANCE_KEYS, `${agent.file}: agent '${id}'`);
@@ -849,6 +854,7 @@ function composeSplitRoles(
         `${agent.file}: agent '${id}' overrides`,
       );
       a = mergeTemplateDefinition(template.value, overrides, agent.file, id);
+      templateApproval = (overrides.permissions as Partial<CommonPermissions> | undefined)?.approval === undefined;
       const resolvedTemplate = templateSink[agent.value.template];
       agentTemplate = {
         id: agent.value.template,
@@ -940,7 +946,7 @@ function composeSplitRoles(
     documents.push({ file: agent.file,
       doc: { roles: { [id]: { ...brainValue, ...roleValue, ...runtimeOperational } } }, provenance,
       agentSelections: structuredClone({ role: canonicalDefinition.role, brain: canonicalDefinition.brain }),
-      agentDefinition: canonicalDefinition,
+      agentDefinition: canonicalDefinition, templateApproval,
       ...(agentTemplate ? { agentTemplate } : {}) });
   }
   return documents;
@@ -977,7 +983,7 @@ export function loadConfig(
   const agentTemplateRoleRefs: Record<string, string> = {};
   const rolePresets: Record<string, Record<string, unknown>> = {};
   const brainPresets: Record<string, Record<string, unknown>> = {};
-  let docs: { file: string; doc: Record<string, unknown>; provenance?: Record<string, FieldProvenance>; agentSelections?: Pick<AgentDefinition, 'role' | 'brain'>; agentDefinition?: AgentDefinition; agentTemplate?: { id: string; sourceFile: string; contentHash: string } }[] = [];
+  let docs: { file: string; doc: Record<string, unknown>; provenance?: Record<string, FieldProvenance>; agentSelections?: Pick<AgentDefinition, 'role' | 'brain'>; agentDefinition?: AgentDefinition; templateApproval?: boolean; agentTemplate?: { id: string; sourceFile: string; contentHash: string } }[] = [];
   let manifestDoc: Record<string, unknown> = {};
   if (existsSync(base)) {
     assertTrustedPath(base, 'file');
@@ -1009,7 +1015,7 @@ export function loadConfig(
   const seen = new Map<string, string>();
   const roles: ResolvedRole[] = [];
   const agentDefinitions: Record<string, AgentDefinition> = {};
-  for (const { file, doc, provenance, agentSelections, agentDefinition, agentTemplate } of docs) {
+  for (const { file, doc, provenance, agentSelections, agentDefinition, agentTemplate, templateApproval } of docs) {
     for (const [name, raw] of Object.entries((doc.roles ?? {}) as Record<string, RoleConfig | null>)) {
       if (!ROLE_NAME_RE.test(name))
         throw new ConfigError(`${file}: invalid role name '${name}' (allowed: [A-Za-z0-9_-])`);
@@ -1030,6 +1036,12 @@ export function loadConfig(
       const permissions = resolvePermissions(defaults.permissions, r.permissions, file, name);
       const retiredPermissions = retiredPermissionKeys(defaults.permissions, r.permissions);
       const permissionsDeclared = r.permissions !== undefined || defaults.permissions !== undefined;
+      const defaultApproval = (defaults.permissions as Partial<CommonPermissions> | undefined)?.approval;
+      const approvalSource: ApprovalSource = r.permissions?.approval === undefined
+        ? defaultApproval === undefined ? 'builtin' : 'inherited'
+        : templateApproval ? 'inherited'
+        : options.additionalAgent?.id === name ? 'explicit'
+        : generatedApprovalSource(agentDir(name), base, file) ?? 'explicit';
       const defaultHarnessOptions = defaults.harness_options;
       if (defaultHarnessOptions !== undefined
           && (typeof defaultHarnessOptions !== 'object' || defaultHarnessOptions === null
@@ -1101,7 +1113,7 @@ export function loadConfig(
         session,
         session_options: sessionOptions,
         permissions,
-        permissionsDeclared,
+        permissionsDeclared, approvalSource,
         ...(retiredPermissions.length ? { retiredPermissions } : {}),
         identity: r.identity ?? name,
         model,

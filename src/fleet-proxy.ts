@@ -69,8 +69,11 @@ export function inheritCallerSpawnDefaults(
   }
   take('cwd', caller.cwd);
   take('coordinator', caller.name);
-  if (options.approval === undefined)
+  if (options.approval === undefined) {
     take('approval', inheritedPermissionMode(caller));
+    options.callerApprovalSource = caller.approvalSource === 'explicit' ? 'inherited'
+      : caller.approvalSource ?? 'unknown';
+  } else delete options.callerApprovalSource;
   take('filesystem', caller.permissions.filesystem);
   take('monitorConfig', structuredClone(caller.monitor));
 

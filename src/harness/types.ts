@@ -154,6 +154,7 @@ export interface HarnessAdapter {
    */
   translatePermissions(permissions: CommonPermissions): PermissionTranslation;
   /** Configuration-only compatibility advice. No account or native process probes. */
+  permissionConflict?(role: ResolvedRole): string | undefined;
   permissionCompatibility?(role: ResolvedRole): string | undefined;
   /** Permission result after native harness_options precedence is applied. */
   effectivePermissions?(role: ResolvedRole): PermissionTranslation;

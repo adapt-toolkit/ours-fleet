@@ -54,7 +54,7 @@ function view(role: ResolvedRole): ResolvedRoleView {
     name: role.name, harness: role.harness, session: role.session, identity: role.identity,
     mission: role.mission, coordinator: role.coordinator, model: role.model,
     cwd: role.cwd ? redactHome(role.cwd) : undefined,
-    permissions: role.permissions,
+    permissions: role.permissions, approvalSource: role.approvalSource ?? 'unknown',
     nativeRuntime: {
       ...(typeof options?.approval === 'string' ? { approval: options.approval } : {}),
       ...(typeof options?.permission_mode === 'string' ? { permissionMode: options.permission_mode } : {}),

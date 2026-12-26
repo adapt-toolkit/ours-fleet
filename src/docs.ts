@@ -1076,8 +1076,7 @@ retired \`unattended\` key is still accepted and ignored, with one startup
 warning naming the role.
 
 The backend translates this common intent. Native Codex app-server roles reject
-permission aliases in \`harness_options\`; Codex ACP and Claude retain their
-legacy native-override compatibility. Do not choose \`allow\`/\`unrestricted\`
+permission aliases in \`harness_options\`; Codex ACP retains native overrides. Claude checks for conflicting approval settings. Do not choose \`allow\`/\`unrestricted\`
 or Claude \`bypassPermissions\` without explicit authorization.
 
 ### Creation-time isolation
@@ -1158,6 +1157,20 @@ other than an explicit \`allow\` becomes non-interactive. Legacy \`deny\` keeps
 its conservative Codex \`on-request\` / Claude \`plan\` translation. \`allow\` is therefore a real grant and
 requires explicit authorization; per-role \`isolation:\` remains the outer
 boundary that a permission mode cannot cross.
+
+**Claude approval compatibility change.** An explicit \`permissions.approval: ask\`
+on an agent, its template or an inherited owner default requires \`default\`
+or the more restrictive \`plan\`. Remove a conflicting \`harness_options.permission_mode\`
+or set it to one of these values before starting the agent. Fleet blocks
+\`acceptEdits\`, \`auto\`, \`bypassPermissions\` and \`dontAsk\` in this case.
+The last mode can run previously allowed actions without asking.
+Other agents can still start with an unqualified \`up\`.
+
+A filesystem setting alone leaves approval unspecified. With only a built-in
+fallback, explicit native modes retain priority. An older snapshot without a
+source is marked unknown and keeps its native override. Use \`permission-check\`
+to review configured agents and templates before upgrading. The running
+session reports the confirmed mode and its source separately from the plan.
 
 Before upgrading, run \`ours-fleet permission-check\` with the candidate CLI.
 It lists configuration risks for agents and templates without contacting

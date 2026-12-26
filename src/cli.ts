@@ -372,7 +372,7 @@ cOpt(program.command('config').description('validate + print the merged plan (no
             + `(${r.owner_channel.owners.length} authorized sender(s), `
             + `interrupt=${r.owner_channel.interrupt})`);
         console.log(`    permissions: approval=${r.permissions.approval} `
-          + `filesystem=${r.permissions.filesystem}`);
+          + `filesystem=${r.permissions.filesystem} approval-source=${r.approvalSource ?? 'unknown'}`);
         if (perms?.supported)
           console.log(`    native:      ${formatNative(perms.native)}`
             + `${perms.exact ? '' : ' (not an exact representation)'}`);

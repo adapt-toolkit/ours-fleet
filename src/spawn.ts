@@ -1,3 +1,4 @@
+import { requirePermissionPolicy } from './permissions.js';
 import { requireManualLaunch } from './application/team-authority.js';
 import { taskSupervisorMayRun } from './task-supervision.js';
 import { currentAgentId } from './agent-renames.js';
@@ -76,6 +77,7 @@ export interface SpawnOpts {
   roomMemberStartup?: RoomMemberStartup;
   /** Internal provenance labels for values filled by the caller's supervisor. */
   inheritedFromCaller?: string[];
+  callerApprovalSource?: ResolvedRole['approvalSource'];
   /**
    * Path to a file holding exactly the existing `isolation:` mapping — the same
    * schema fleet.yaml uses, not a second policy language. The ONE new operator
@@ -131,6 +133,9 @@ function resolvedSpawn(o: SpawnOpts): { definition: AgentDefinition; role: Resol
     additionalAgent: { id: o.name, definition, temporary: o.temp === true },
   });
   const role = findRole(cfg, o.name);
+  if (o.inheritedFromCaller?.includes('approval') && o.callerApprovalSource)
+    role.approvalSource = o.callerApprovalSource;
+  requirePermissionPolicy(role);
   if (o.temp) role.temporaryLoopSource = o.loopSource
     ?? (role.temporaryLoops?.length ? 'agent-template' : 'omitted');
   if (o.noLoops === true) role.temporaryLoops = [];
@@ -363,6 +368,7 @@ export async function spawnPermanent(
       writeProvenance(agentDir(o.name), provenance);
       recordGeneratedAgentSource(
         agentDir(o.name), o.configPath ?? defaultConfigPath(), file,
+        o.inheritedFromCaller?.includes('approval') ? prepared.role.approvalSource : undefined,
       );
       creation.onStage?.('registering_supervisor');
       await up(

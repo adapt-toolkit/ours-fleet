@@ -396,7 +396,8 @@ export async function doctor(
       continue;
     }
     const p = analysis.permissions;
-    const summary = `approval=${p.approval} filesystem=${p.filesystem}`
+    const source = roles.find(role=>role.name===analysis.role)?.approvalSource ?? 'unknown';
+    const summary = `approval=${p.approval} filesystem=${p.filesystem} approval-source=${source}`
       + ` -> ${formatNative(analysis.native)}`;
     checks.push({
       name: `permissions: ${analysis.role}`, ok: true,
