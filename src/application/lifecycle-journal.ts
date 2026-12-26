@@ -7,7 +7,10 @@ import {stateRoot} from '../paths.js';
 import {FleetError} from './errors.js';
 import type {CommandReceipt} from './role-command-service.js';
 
+import type {NativeRemovalTarget} from './native-removal.js';
+
 interface Entry {
+  removal?:NativeRemovalTarget;
   version: 1;
   owner: {pid:number} & ProcessIncarnation;
   receipt: CommandReceipt;
@@ -80,7 +83,12 @@ export class LifecycleJournal {
     if (!row || !pending(row.receipt) || !ended(row.owner)) return row?.receipt;
     return this.locked(()=>this.recover(this.readEntry(id)!));
   }
-  admit(receipt:CommandReceipt, guard?:()=>void) {
+  matchesRemoval(id:string,target:NativeRemovalTarget){
+    const original=this.readEntry(id)?.removal;
+    return original?.harness===target.harness && original.nativeId===target.nativeId &&
+      original.cid===target.cid && original.generation===target.generation;
+  }
+  admit(receipt:CommandReceipt, guard?:()=>void,removal?:NativeRemovalTarget) {
     return this.locked(()=>{
       const previous=this.readEntry(receipt.actionId);
       if (previous) return this.recover(previous);
@@ -88,7 +96,7 @@ export class LifecycleJournal {
       const fence=this.fence(receipt.roleId);
       const sequence=++fence.admitted;
       this.setFence(receipt.roleId,fence);
-      this.persist({version:1,owner:{pid:process.pid,...processIncarnation(process.pid)},receipt,sequence});
+      this.persist({version:1,owner:{pid:process.pid,...processIncarnation(process.pid)},receipt,sequence,removal});
       return receipt;
     });
   }

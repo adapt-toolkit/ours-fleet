@@ -155,3 +155,39 @@ it('never hides a managed session that has resumed since the stop',async()=>{
   await expect(service.removeRole('Ours','old-receipt')).rejects.toMatchObject({code:'stale_state'});
   expect(isRoleHidden('Ours')).toBe(false);
 });
+
+const registered=(harness:'claude'|'codex',generation:string)=>{
+  const row=nativeRow('Native',harness,harness==='claude'?CLAUDE:CODEX) as any;
+  row.role.nativeParticipation.generation=generation;
+  return row;
+};
+it.each(['claude','codex'] as const)('removes %s despite a lagging registration for exactly the finished activation',async harness=>{
+  const {service,calls}=fixture([registered(harness,'one')],{finish:async()=>({state:'succeeded'})});
+  expect(await service.removeRole('Native','lagging-row')).toMatchObject({removed:true});
+  expect(calls).toHaveLength(1);
+});
+it('does not forget a new generation of the same session',async()=>{
+  const rows=[registered('codex','one')];
+  const {service,calls}=fixture(rows,{finish:async()=>{rows[0]=registered('codex','two');return {state:'succeeded'}}});
+  await expect(service.removeRole('Native','new-generation')).rejects.toMatchObject({code:'stale_state'});
+  expect(isNativeHidden('codex',CODEX)).toBe(false);
+  expect(calls).toEqual([]);
+});
+it('resumes hide after a failed detach even when the registration has disappeared and the process restarted',async()=>{
+  link('Native',{harness:'codex',nativeId:CODEX});
+  let stops=0;
+  const first=fixture([registered('codex','one')],{
+    finish:async()=>{stops++;return {state:'succeeded'}},
+    detach:async()=>{throw Error('mission unavailable')},
+  });
+  await expect(first.service.removeRole('Native','restart-hide')).rejects.toThrow('mission unavailable');
+  expect(isNativeHidden('codex',CODEX)).toBe(false);
+  const retry=fixture([]);
+  expect(await retry.service.removeRole('Native','restart-hide')).toMatchObject({removed:true});
+  expect(retry.calls).toEqual(['detach:Native:task-1','forget:codex:'+CODEX]);
+  expect(stops).toBe(1);
+  retry.service.restore(nativeSessionKey('codex',CODEX));
+  expect(await retry.service.removeRole('Native','restart-hide')).toMatchObject({removed:true});
+  expect(isNativeHidden('codex',CODEX)).toBe(false);
+  expect(retry.calls).toHaveLength(2);
+});

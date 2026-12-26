@@ -1,3 +1,4 @@
+import type {NativeRemovalTarget} from './native-removal.js';
 import {FleetError} from './errors.js';
 import type {LifecycleAction} from './role-command-service.js';
 import type {RoleRecord} from './types.js';
@@ -12,7 +13,7 @@ export const lifecycleDrivers = {
 } as const;
 
 export interface NativeStopTarget {
-  matches?(expected:{nativeId:string;cid:string}):boolean;
+  matches?(expected:NativeRemovalTarget):boolean;
   verify():void;
   finish(actionId:string,verify:()=>void):Promise<{state:'succeeded'|'failed'|'uncertain';reason?:string}>;
 }

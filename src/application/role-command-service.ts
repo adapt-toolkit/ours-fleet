@@ -1,3 +1,4 @@
+import type {NativeRemovalTarget} from './native-removal.js';
 import { requireLifecycleAction, type ManagedDriver, type NativeStopTarget } from './lifecycle-policy.js';
 import { memberKey,readMember } from '../supervisor/catalog.js';
 import { canResumeWorker } from './capabilities.js';
@@ -126,7 +127,7 @@ export interface RoleCommandOptions {
 }
 
 interface Command {
-  requireNative?:{nativeId:string;cid:string};
+  requireNative?:NativeRemovalTarget;
   requireDurable?:true;
   roleId: string;
   action: LifecycleAction;
@@ -175,7 +176,7 @@ export class RoleCommandService {
 
   private replay(input:Command, prior:CommandReceipt) {
     input.guard?.();
-    if ((input.requireNative && !prior.native) || (input.requireDurable && prior.native))
+    if ((input.requireNative && (!prior.native || !this.journal.matchesRemoval(prior.actionId,input.requireNative))) || (input.requireDurable && prior.native))
       throw new FleetError('idempotency_conflict','action ID already belongs to another operation');
     if (prior.roleId!==input.roleId || prior.action!==input.action || prior.expectedRequest!==input.expectedRequest)
       throw new FleetError('idempotency_conflict','action ID already belongs to another operation');
@@ -227,7 +228,7 @@ export class RoleCommandService {
     try {
       accepted=this.journal.admit(receipt,()=>{
         try {input.guard?.()} catch(error) {denied=true;throw error}
-      });
+      },input.requireNative);
     } catch (error) {
       // Only a new Stop can proceed without a writable journal. A refused
       // guard or a known receipt must never become a different operation.
@@ -305,7 +306,7 @@ export class RoleCommandService {
   }
 
   /** Remove never interprets admission or an unconfirmed end as permission to hide. */
-  async finishForRemoval(roleId:string,actionId:string,guard?:()=>void,native?:{nativeId:string;cid:string}):Promise<{state:'succeeded'|'failed'|'uncertain';reason?:string}>{
+  async finishForRemoval(roleId:string,actionId:string,guard?:()=>void,native?:NativeRemovalTarget):Promise<{state:'succeeded'|'failed'|'uncertain';reason?:string}>{
     let receipt=await this.execute({roleId,actionId,action:'stop',guard,
       ...(native ? {requireNative:native} : {requireDurable:true})});
     const until=Date.now()+30_000;

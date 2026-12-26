@@ -644,9 +644,11 @@ export class NativeParticipation {
    * End a session's live registration, if one is left, the way its own SessionEnd does: the registration and its
    * visibility go; the session's Ours identity and keys stay (nothing is retired). Used by Remove (hide) from Ours.
    */
-  async forget(harness: NativeHarness, session: string): Promise<void> {
+  async forget(harness: NativeHarness, session: string,expected?:{generation?:string;cid:string}): Promise<void> {
     const row = read<Session>(this.sessionPath(harness, session));
     if (!row) return;
+    if(expected && (row.generation!==expected.generation || row.cid!==expected.cid))
+      throw new Error('The native registration changed before removal.');
     await this.leave(harness, session, false, undefined, row.activation, row.generation);
   }
 

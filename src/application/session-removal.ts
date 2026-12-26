@@ -1,3 +1,4 @@
+import {previousRemoval,continueRemoval,type NativeRemovalTarget} from './native-removal.js';
 import { randomUUID } from 'node:crypto';
 import {
   hiddenSession, hideSession, listHiddenSessions, nativeSessionKey, roleSessionKey, unhideSession, type HiddenSession,
@@ -13,11 +14,11 @@ export interface SessionRemovalDeps {
   /** The current listing (`query.list(true)`); hidden sessions are already left out of it. */
   rows(): Promise<Array<{ role: RoleRecord; status: RoleStatus }>>;
   /** Stop through the same command service, bound to the selected session. */
-  finish(roleId:string,actionId:string,guard?:()=>void,native?:{nativeId:string;cid:string}):Promise<Outcome>;
+  finish(roleId:string,actionId:string,guard?:()=>void,native?:NativeRemovalTarget):Promise<Outcome>;
   /** Detach from a mission (SessionMissionService.detach); absent when rooms are not configured. */
   detach?(input: { requestId: string; roleId: string; taskId: string }): Promise<Omit<AssociationReceipt, 'hash'>>;
   /** End a live native registration if one is left, keeping the session's identity and keys. */
-  forgetNative?(harness: 'claude' | 'codex', nativeId: string): Promise<void>;
+  forgetNative?(harness: 'claude' | 'codex', nativeId: string,expected?:NativeRemovalTarget): Promise<void>;
   /** A durable Ours session whose saved state is gone can no longer be restored. */
   managedStateExists?(roleId: string): boolean;
 }
@@ -41,6 +42,9 @@ export class SessionRemovalService {
   constructor(private readonly deps: SessionRemovalDeps) {}
 
   async removeRole(roleId: string, actionId: string = randomUUID(),guard?:()=>void): Promise<{ removed: true; key: string; restorable: true } | undefined> {
+    guard?.();
+    const previous=previousRemoval(roleId,actionId);
+    if(previous)return this.removeRegistered(previous,guard);
     const row = (await this.deps.rows()).find(item => item.role.id === roleId);
     if (!row) return undefined;
     const { role, status } = row;
@@ -48,11 +52,7 @@ export class SessionRemovalService {
     const native = role.nativeParticipation;
     if (native) {
       if (!native.nativeId) throw new FleetError('capability_unavailable', `${name} can't be removed from Ours yet.`);
-      // A listed native session is live: Finish first, through its own channel.
-      guard?.();
-      this.confirmed(name, await this.deps.finish(roleId, actionId,guard,{nativeId:native.nativeId,cid:native.cid}));
-      guard?.();
-      return this.hideNative(native.harness, native.nativeId, name, native.cid, roleId,guard);
+      return this.removeRegistered({...native,nativeId:native.nativeId,name,roleId,actionId},guard);
     }
     if (!role.durableSession) return undefined;
     guard?.();
@@ -70,6 +70,16 @@ export class SessionRemovalService {
     await checkStopped();
     hideSession({ key: roleSessionKey(roleId), origin: 'ours', harness: role.config?.harness ?? role.configuredBackend ?? 'unknown', name, roleId });
     return { removed: true, key: roleSessionKey(roleId), restorable: true };
+  }
+
+  private removeRegistered(target:NativeRemovalTarget & {roleId:string;actionId:string;name:string},guard?:()=>void){
+    return continueRemoval(target,guard,
+      async ({roleId,actionId,name,harness,nativeId,cid,generation})=>{
+        const expected={harness,nativeId,cid,...(generation?{generation}:{})};
+        this.confirmed(name,await this.deps.finish(roleId,actionId,guard,expected));
+      },
+      record=>this.hideNative(record.harness,record.nativeId,record.name,record.cid,record.roleId,guard,record.generation),
+      record=>({removed:true as const,key:nativeSessionKey(record.harness,record.nativeId),restorable:true as const}));
   }
 
   /** Remove an inactive native session (no role row): the same steps, minus the Finish. */
@@ -101,13 +111,19 @@ export class SessionRemovalService {
     return true;
   }
 
-  private async hideNative(harness: 'claude' | 'codex', nativeId: string, name: string, cid?: string, roleId?: string,guard?:()=>void) {
+  private async hideNative(harness: 'claude' | 'codex', nativeId: string, name: string, cid?: string, roleId?: string,guard?:()=>void,generation?:string) {
     const checkInactive=async()=>{
       const rows=await this.deps.rows();
       guard?.();
-      if(rows.some(({role})=>(roleId && role.id===roleId) ||
-        (role.nativeParticipation?.harness===harness && role.nativeParticipation.nativeId===nativeId)))
+      for(const {role} of rows){
+        const current=role.nativeParticipation;
+        const sameSession=current?.harness===harness && current.nativeId===nativeId;
+        if(!sameSession && role.id!==roleId)continue;
+        // The native observer can lag behind a proven end. A different or
+        // unknown activation never inherits that proof.
+        if(generation && sameSession && role.id===roleId && current.cid===cid && current.generation===generation)continue;
         throw new FleetError('stale_state','The session is still active or has changed. Refresh and try again.');
+      }
     };
     const links=this.links({roleId,native:{harness,nativeId}});
     if(links.length)await checkInactive();
@@ -116,9 +132,10 @@ export class SessionRemovalService {
     const key = nativeSessionKey(harness, nativeId);
     // Hidden first, so a hook or serve-codex pass racing this removal cannot register it again.
     hideSession({ key, origin: 'native', harness, name, nativeId, ...(cid ? { cid } : {}), ...(roleId ? { roleId } : {}) });
-    try { await this.deps.forgetNative?.(harness, nativeId); }
+    try { await this.deps.forgetNative?.(harness,nativeId,cid?{harness,nativeId,cid,generation}:undefined); }
     catch (error) {
       unhideSession(key);
+      if(error instanceof FleetError)throw error;
       throw new FleetError('backend_failure', `Couldn't remove ${name} from Ours: ${error instanceof Error ? error.message : String(error)}`);
     }
     return { removed: true as const, key, restorable: true as const };

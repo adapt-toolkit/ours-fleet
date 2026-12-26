@@ -216,7 +216,10 @@ it('a session removed from Ours (hidden) is not registered again until Restore, 
   expect(await registry.start('claude',terminal,undefined,terminal)).toBe(true);
   const before=registry.list()[0];
   hideSession({key:nativeSessionKey('claude',terminal),origin:'native',harness:'claude',name:'Terminal',nativeId:terminal});
-  await registry.forget('claude',terminal);
+  await expect(registry.forget('claude',terminal,{cid:before.cid,generation:'other'}))
+    .rejects.toThrow('registration changed');
+  expect(sessionFiles()).toHaveLength(1);
+  await registry.forget('claude',terminal,{cid:before.cid,generation:before.generation});
   expect(sessionFiles()).toEqual([]);
   expect(calls).toContain('end-owner');
   // Hooks (SessionStart/Stop watch) and serve-codex all register through start(): refused while hidden.

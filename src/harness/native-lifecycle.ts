@@ -51,7 +51,7 @@ export function nativeStopResolver(native:NativeConversations,claude:Boundary['c
     if(!grant||!id||!cid)throw new FleetError('capability_unavailable','Cannot verify native session ownership.');
     const finish=adapters[harness]({id,role,native,claude,codex});
     return {
-      matches:expected=>expected.nativeId===id && expected.cid===cid,
+      matches:expected=>expected.harness===harness && expected.nativeId===id && expected.cid===cid && expected.generation===generation,
       verify(){
         const current=native.list().find(candidate=>candidate.name===role);
         if(registry.authorization()?.grant!==grant || !current || 'path' in current || current.harness!==harness || current.nativeId!==id ||

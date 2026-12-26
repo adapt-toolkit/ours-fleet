@@ -126,7 +126,7 @@ it('POST /sessions/roles/:id/remove finishes and hides a native session; GET /se
  const query=new FleetQueryService({repository:{list:async()=>[]} as any,supervisor:{} as any,
   nativeParticipants:async()=>live?[{name:'session-abc',cid,harness:'claude' as const,nativeId,lastSeen:Date.now()}]:[]});
  const sessionRemoval=new SessionRemovalService({rows:()=>query.list(true),
-  finish:async(roleId,actionId,guard,native)=>{expect(native).toEqual({nativeId,cid});guard?.();finishes.push(`${roleId}:${actionId}`);live=false;return {state:'succeeded'};},
+  finish:async(roleId,actionId,guard,native)=>{expect(native).toEqual({nativeId,cid,harness:'claude'});guard?.();finishes.push(`${roleId}:${actionId}`);live=false;return {state:'succeeded'};},
   forgetNative:async()=>{}});
  const removal={removeWeb:async()=>{throw new Error('the destructive configured-agent removal must not run for a session');}};
  const auth={shutdown(){},validateBoundary(){},authenticate(request:any){if(request.headers['x-test-auth']!=='ok')throw Object.assign(new Error('unauthenticated'),{statusCode:401});return {id:'browser'};},sessionValid(){return true;},bindTransport(){return()=>{};}};

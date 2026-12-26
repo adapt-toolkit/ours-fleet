@@ -22,6 +22,7 @@ function service(){
         verify();
         if(generation!==current)throw new FleetError('stale_state','The session changed.');
       },
+      matches:(target:{generation?:string})=>target.generation===current,
       finish:stop,
     };
   };
@@ -82,7 +83,26 @@ it('supports an authorized external finish even when the managed manifest is abs
   expect(managed).not.toHaveBeenCalled();
 });
 it('does not use a previous managed Stop as a native removal receipt',async()=>{
-  await expect(service().finishForRemoval('Perm','finish-wrong-target',undefined,{nativeId:'N',cid:'N@one'}))
+  await expect(service().finishForRemoval('Perm','finish-wrong-target',undefined,{nativeId:'N',cid:'N@one',harness:'claude'}))
     .rejects.toMatchObject({code:'stale_state'});
   expect(managed).not.toHaveBeenCalled();
+});
+
+it('does not convert an old native Stop into proof for another removal',async()=>{
+  await service().execute(input);
+  const target={harness:'claude' as const,nativeId:'N',cid:'N@one',generation:'two'};
+  await expect(service().finishForRemoval(input.roleId,input.actionId,undefined,target))
+    .rejects.toMatchObject({code:'idempotency_conflict'});
+  expect(stop).toHaveBeenCalledOnce();
+});
+
+it('allows recovery only for the original removal target without publishing its identifiers',async()=>{
+  const target={harness:'claude' as const,nativeId:'native-secret',cid:'N@one',generation:'one'};
+  const finish=(expected=target)=>service().finishForRemoval(input.roleId,input.actionId,undefined,expected);
+  expect(await finish()).toMatchObject({state:'succeeded'});
+  generation='two';
+  expect(await finish()).toMatchObject({state:'succeeded'});
+  await expect(finish({...target,generation:'two'})).rejects.toMatchObject({code:'idempotency_conflict'});
+  expect(JSON.stringify(service().get(input.actionId))).not.toContain('native-secret');
+  expect(stop).toHaveBeenCalledOnce();
 });
