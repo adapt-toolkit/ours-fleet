@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import * as sdkClient from '@ours.network/sdk/client';
 import { acquireSelectedDaemonHealth } from '../src/daemon-recovery.js';
 import { writeManagedRecovery, readManagedRecovery } from '../src/managed-recovery.js';
@@ -1560,6 +1561,15 @@ describe('runOnce ACP startup outcome', () => {
     expect(report).not.toHaveBeenCalled();
   });
 
+  function scheduleService(lifetime:'temporary'|'permanent'){
+    return async()=>({
+      descriptor:'/test/managed-descriptor.json',privatePaths:[],
+      runtime:{snapshot:{lifetime,instance:'stable',action:'a',cid:'Fixture@'+'A'.repeat(64)},
+        startHarness:async(start:()=>Promise<unknown>)=>start(),admit:async()=>()=>{}},
+      setReminders:()=>{},close:async()=>{},
+    }) as unknown as Awaited<ReturnType<RunnerDeps['prepareAgentOurs']>>;
+  }
+
   it('starts scheduled loops only after ACP startup and stops them before teardown', async () => {
     writeV2Fixture(join(dir, 'fleet.yaml'), {
       roles: { A: {
@@ -1573,12 +1583,11 @@ describe('runOnce ACP startup outcome', () => {
     const stateDir = agentDir('A');
     mkdirSync(stateDir, { recursive: true });
     const { deps, logs } = acpDeps();
-    await runOnce('A', {}, deps);
-    const state = JSON.parse(readFileSync(join(stateDir, '.scheduled-loops.json'), 'utf8'));
-    expect(state.loops.health.counts).toMatchObject({ started: 1, completed: 1 });
-    expect(state.loops.health.activeRunId).toBeNull();
-    expect(logs.some(line => line.includes('loop health started'))).toBe(true);
-    expect(JSON.stringify(state)).not.toContain('bounded health pass');
+    await runOnce('A', {}, {...deps,prepareAgentOurs:scheduleService('permanent')});
+    const state=JSON.parse(readFileSync(join(stateDir,'.schedules.json'),'utf8'));
+    expect(Object.values(state.reminders)).toMatchObject([{title:'health',state:'active'}]);
+    expect(Object.values(state.events)).toMatchObject([{state:'dispatched',count:1,turnOutcome:'completed'}]);
+    expect(logs.join()).not.toContain('bounded health pass');
   }, 20_000);
 
   it('installs sealed temporary loops without registering mutable config reload', async () => {
@@ -1598,7 +1607,7 @@ describe('runOnce ACP startup outcome', () => {
     const world = fakeWorld({ exitCode: '0', exitFile: join(stateDir, '.exit-status') });
     const installed: unknown[] = [];
     const reloaders: unknown[] = [];
-    await runOnce(name, { temp: true }, { ...world.deps, createControlServer: () => ({
+    await runOnce(name, { temp: true }, { ...world.deps,prepareAgentOurs:scheduleService('temporary'), createControlServer: () => ({
       start: async () => {}, close: async () => {}, setFleetSpawner: () => {},
       setFleetAuditor: () => {}, setOwnerChannel: () => {},
       setConfigReloader: value => { reloaders.push(value); },
@@ -1608,9 +1617,8 @@ describe('runOnce ACP startup outcome', () => {
     expect(installed[0]).toBeDefined();
     expect(installed[1]).toBeUndefined();
     expect(reloaders).toEqual([undefined]);
-    const state = JSON.parse(readFileSync(join(stateDir, '.scheduled-loops.json'), 'utf8'));
-    expect(state.loops.progress.definitionHash).toBe('b'.repeat(64));
-    expect(JSON.stringify(state)).not.toContain('sealed progress pass');
+    const state=JSON.parse(readFileSync(join(stateDir,'.schedules.json'),'utf8'));
+    expect(Object.values(state.reminders)).toMatchObject([{template:{key:'progress',hash:createHash('sha256').update(JSON.stringify(['b'.repeat(64),'a'.repeat(64)])).digest('hex')},note:'sealed progress pass'}]);
   });
 
   it('fails closed on temporary loop-manager startup while preserving persistent fallback', async () => {
@@ -1628,9 +1636,8 @@ describe('runOnce ACP startup outcome', () => {
       loops: [loop], temporaryLoopSource: 'agent-template',
     }));
     const tempWorld = fakeWorld({ exitCode: '0', exitFile: join(tempDir, '.exit-status') });
-    const failManager = () => { throw new Error('injected manager failure'); };
     await expect(runOnce(tempName, { temp: true }, {
-      ...tempWorld.deps, createLoopManager: failManager,
+      ...tempWorld.deps,
     }))
       .rejects.toThrow('configured temporary loop manager failed to start');
 
@@ -1643,7 +1650,7 @@ describe('runOnce ACP startup outcome', () => {
     const logs: string[] = [];
     const persistentWorld = fakeWorld({ exitCode: '0', exitFile: join(persistentDir, '.exit-status') });
     await expect(runOnce('PersistentLoop', {}, {
-      ...persistentWorld.deps, log: line => logs.push(line), createLoopManager: failManager,
+      ...persistentWorld.deps, log: line => logs.push(line),
     }))
       .resolves.toBeDefined();
     expect(logs.some(line => line.includes('scheduled loop manager unavailable'))).toBe(true);
@@ -2641,8 +2648,8 @@ describe('built-in self-reminders in the runner', () => {
     expect(bound.at(-1)).toBeUndefined();               // unbound before the runtime is released
     // Ordinary stop keeps the store for the same runtime instance.
     const reopened = new ReminderStore(d, { role: 'ReminderRole', ...runtime }, () => 0);
-    expect(reopened.list({ state: 'all' }).reminders.map(item => [item.id, item.state])).toEqual([[reminder.id, 'delivered']]);
-    expect(reopened.list().uncertain_events).toBe(1);   // dispatched, never acked: held after restart
+    expect(reopened.list({ state: 'all' }).reminders.map(item => [item.id, item.state])).toEqual([[reminder.id, 'active']]);
+    expect(reopened.list().reminders[0]?.event?.state).toBe('pending'); // one bounded retry
   });
 
   it('keeps a permanent agent\'s reminders across an orderly restart that re-provisions its runtime', async () => {
@@ -2654,8 +2661,8 @@ describe('built-in self-reminders in the runner', () => {
     expect(second.order.filter(item => item !== 'prompt')).toEqual(['startup', 'reminder']);
     const reopened = new ReminderStore(second.d, second.owner, () => 0);
     expect(reopened.list({ state: 'all' }).reminders.map(item => [item.id, item.state]))
-      .toEqual([[first.reminder.id, 'delivered']]);
-    expect(readdirSync(second.d).filter(name => name.includes('.self-reminders.json.'))).toEqual([]);
+      .toEqual([[first.reminder.id, 'active']]);
+    expect(readdirSync(second.d).filter(name => name.includes('.schedules.json.'))).toEqual([]);
   });
 
   it('never wakes a role whose startup turn failed', async () => {

@@ -47,7 +47,7 @@ describe('ReminderStore', () => {
     expect(first.reminder).toMatchObject({
       request_key: 'k1', revision: 1, state: 'active', title: 'Check CI', note: 'private note',
       local_time: '2027-01-20T16:00:00', time_zone: 'UTC', due_at: '2027-01-20T16:00:00.000Z',
-      late_window_seconds: 3600, expires_at: '2027-01-20T17:00:00.000Z',
+      late_window_seconds: undefined, expires_at: undefined,
     });
     const again = create(h.store);
     expect(again).toEqual({ reminder: first.reminder, created: false });
@@ -91,10 +91,11 @@ describe('ReminderStore', () => {
     expect(harness(h.dir, { ...permanent, instance: 'inst-3', cid: 'B'.repeat(64) }).store.list().reminders).toEqual([]);
   });
 
-  it('sets aside a corrupt store and keeps a readable 0644/0664 store (M1)', () => {
+  it('refuses a corrupt store and keeps a readable 0644/0664 store (M1)', () => {
     const dir = scratch();
     writeFileSync(join(dir, SELF_REMINDERS_FILE), '{not json', { mode: 0o600 });
-    expect(harness(dir).logs.join()).toMatch(/corrupt; moved aside/);
+    expect(()=>harness(dir)).toThrow(/corrupt/i);
+    expect(readFileSync(join(dir, SELF_REMINDERS_FILE),'utf8')).toBe('{not json');
     for (const mode of [0o644, 0o664]) {
       const readable = scratch();
       create(harness(readable).store);
@@ -174,7 +175,7 @@ describe('ReminderStore', () => {
     ];
     for (const [, mutate, reason, stopping] of cases) {
       const h = harness();
-      const { reminder } = create(h.store);
+      const { reminder } = create(h.store,'k',{late_window_seconds:3600});
       h.clock.now = Date.parse(reminder.due_at);
       const [event] = h.store.sweep();
       h.store.markAdmitting(event!.id);
@@ -204,11 +205,11 @@ describe('ReminderStore', () => {
     expect(late.inspect(event!.id).event.state).toBe('admitting');
     // The rename landed but its durability is unknown. Whichever version a crash
     // leaves, recovery is safe: an old `admitting` retries a wake that was never
-    // sent, and this `dispatched` is held as uncertain rather than sent again.
+    // sent. A possibly dispatched one-off gets a warning on its single retry.
     failDir = false;
     const restarted = new ReminderStore(dir, OWNER, () => Date.parse(reminder.due_at));
-    expect(restarted.inspect(event!.id).event.state).toBe('uncertain');
-    expect(restarted.sweep()).toEqual([]);
+    expect(restarted.inspect(event!.id).event).toMatchObject({state:'pending', redelivery:true});
+    expect(restarted.sweep().map(e=>e.id)).toEqual([event!.id]);
   });
 
   it('keeps the previous file when the dispatched record cannot be written at all', () => {
@@ -232,7 +233,7 @@ describe('ReminderStore', () => {
     expect(restarted.sweep().map(item => item.id)).toEqual([event!.id]);
   });
 
-  it('recovers after a crash: never-released events retry as the same event, dispatched ones are held', () => {
+  it('recovers after a crash: never-released events retry as the same event, dispatched ones retry once with a warning', () => {
     const h = harness();
     const a = create(h.store, 'a').reminder;
     const b = create(h.store, 'b', { local_time: '2027-01-20T16:05' }).reminder;
@@ -246,13 +247,14 @@ describe('ReminderStore', () => {
 
     const restarted = new ReminderStore(h.dir, OWNER, () => h.clock.now);
     expect(restarted.inspect(ea!.id).event.state).toBe('pending');
-    expect(restarted.inspect(eb!.id)).toMatchObject({ event: { state: 'uncertain', reason: 'restarted_after_dispatch' }, eligible: true });
-    // Only the never-released event is ready again — same id, no new event.
-    expect(restarted.sweep().map(event => event.id)).toEqual([ea!.id]);
-    expect(restarted.list().uncertain_events).toBe(1);
-    // The held event can still be acknowledged by the agent, but is never re-admitted.
-    expect(restarted.markAdmitting(eb!.id)).toBe(false);
-    expect(restarted.ack(eb!.id, 1)).toMatchObject({ acknowledged: true });
+    expect(restarted.inspect(eb!.id)).toMatchObject({event:{state:'pending',redelivery:true},eligible:false});
+    expect(restarted.sweep().map(event => event.id)).toEqual([ea!.id,eb!.id]);
+    expect(restarted.markAdmitting(eb!.id)).toBe(true);
+    expect(restarted.claimDispatch(eb!.id,false).dispatch).toBe(true);
+    const again=new ReminderStore(h.dir,OWNER,()=>h.clock.now);
+    expect(again.list().uncertain_events).toBe(1);
+    expect(again.markAdmitting(eb!.id)).toBe(false);
+    expect(again.ack(eb!.id, 1)).toMatchObject({ acknowledged: true });
   });
 
   it('never dispatches before the due time, even if the wall clock steps back after admission', () => {

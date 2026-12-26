@@ -302,7 +302,13 @@ describe.each(harnesses)('self-reminders over %s', (_label, start) => {
     restarted = s.restart();
     restarted.manager.start();
     for (let i = 0; i < 3; i++) { s.clock.now += 60_000; await restarted.manager.poll(); }
-    expect(s.reminderTurns()).toHaveLength(1);         // held, not re-sent
+    await until(()=>s.reminderTurns().length===2,'bounded uncertain redelivery');
+    expect(s.reminderTurns()[1]![0]).toContain(`event_id: ${event!.id}`);
+    expect(s.reminderTurns()[1]![0]).toContain('uncertain');
+    restarted=s.restart();
+    restarted.manager.start();
+    await restarted.manager.poll();
+    expect(s.reminderTurns()).toHaveLength(2);
     const listed = (await s.call('fleet_reminder_list', {})).value;
     expect(listed.uncertain_events).toBe(1);
     expect((await s.call('fleet_reminder_inspect', { event_id: event!.id })).value)

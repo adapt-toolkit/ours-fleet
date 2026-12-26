@@ -7,13 +7,6 @@ import { profileContext } from '../assistant-chat/agent-scope.js';
 import { digest } from '../assistant-chat/store.js';
 import { canonicalAddress } from '../ours-address.js';
 import { SELF_REMINDERS_FILE, validReminderSnapshot } from '../reminders/store.js';
-import {
-  loopOwnerKey,
-  readScheduledLoops,
-  scheduledLoopsPath,
-  storedLoopHealth,
-} from '../loops/state.js';
-
 type Context = ReturnType<typeof profileContext>;
 function unavailable(): never {
   throw Error('Profile snapshot unavailable');
@@ -37,6 +30,12 @@ function instant(value: string | null) {
 }
 function reminders({ member, owner, online }: Context, filter: string) {
   const path = join(member.dir, SELF_REMINDERS_FILE);
+  if (
+    ['.self-reminders.json', '.scheduled-loops.json', '.schedule-conversion.pending'].some((k) =>
+      lstatSync(join(member.dir, k), { throwIfNoEntry: false }),
+    )
+  )
+    return unavailable();
   const file = stat(path);
   if (!file) {
     if (!online) return unavailable();
@@ -61,7 +60,7 @@ function reminders({ member, owner, online }: Context, filter: string) {
         (filter === 'open') === (row.state === 'active' || row.state === 'delivered'),
     )
     .sort((a, b) => a.dueAt.localeCompare(b.dueAt) || a.id.localeCompare(b.id))
-    .map(({ id, revision, title, state, dueAt, timeZone }) => {
+    .map(({ id, revision, title, state, dueAt, timeZone, template, rule }) => {
       if (
         !/^rem_[a-f0-9-]{36}$/.test(id) ||
         typeof timeZone !== 'string' ||
@@ -71,117 +70,77 @@ function reminders({ member, owner, online }: Context, filter: string) {
       )
         return unavailable();
       new Intl.DateTimeFormat('en', { timeZone });
-      return { id, revision, title, state, dueAt: instant(dueAt), timeZone };
+      const last = Object.values(data.events)
+        .filter((e) => e.reminderId === id)
+        .at(-1);
+      const outcome = last?.turnOutcome;
+      return {
+        id,
+        revision,
+        title,
+        state,
+        dueAt: state === 'active' ? instant(dueAt) : null,
+        timeZone,
+        rule,
+        origin: template ? 'config' : 'agent',
+        overridden: !!template?.overridden,
+        lastStartedAt: instant(last?.dispatchedAt ?? null),
+        lastOutcome:
+          outcome &&
+          ['completed', 'cancelled', 'failed', 'refused', 'interrupted'].includes(outcome)
+            ? outcome
+            : null,
+        lastDelivery: last?.state ?? null,
+      };
     });
   return { items, observedAt: file.mtime.toISOString() };
 }
-const outcomes = new Set([
-  'running',
-  'completed',
-  'cancelled',
-  'failed',
-  'refused',
-  'abandoned_restart',
-  'abandoned_unsettled',
-  'operator_enabled',
-  'operator_disabled',
-  'skipped_busy',
-  'skipped_missed',
-  'skipped_unpersisted',
-  'queue_failed',
-  'unavailable',
-]);
-function loops({ member, owner, role, online, generation }: Context) {
-  const path = scheduledLoopsPath(member.dir);
-  const file = stat(path);
-  const data = file ? readScheduledLoops(member.dir) : undefined;
-  if (file && !data) return unavailable();
-  const bound =
-    data && data.role === owner.role && data.ownerKey === loopOwnerKey({ ...owner, generation })
-      ? data
-      : undefined;
-  const now = Date.now();
-  const healthy = bound && online && storedLoopHealth(bound, now).health === 'healthy';
-  const items = (role.loops ?? [])
-    .map((loop) => {
-      const state = bound?.loops[loop.name];
-      const current =
-        state?.definitionHash === loop.definitionHash && state.promptHash === loop.promptHash
-          ? state
-          : undefined;
-      const enabled = loop.enabled && !current?.operatorDisabled;
-      const result = current?.lastOutcome?.startsWith('cancelled(')
-        ? 'cancelled'
-        : current?.lastOutcome;
-      return {
-        id: loop.name,
-        intervalMs: loop.intervalMs,
-        enabled,
-        confirmed: !!current,
-        lastStartedAt: instant(current?.lastStartedAt ?? null),
-        lastOutcome: result && outcomes.has(result) ? result : null,
-        nextDueAt:
-          healthy && enabled && current?.enabled && Date.parse(current.nextDueAt) > now
-            ? instant(current.nextDueAt)
-            : null,
-      };
-    })
-    .sort((a, b) => a.id.localeCompare(b.id));
-  return { items, observedAt: bound && file ? file.mtime.toISOString() : null };
-}
 export function registerAgentProfile(app: FastifyInstance, auth: WebAuth) {
-  for (const section of ['reminders', 'loops']) {
-    app.get('/api/v1/agents/:roleId/profile/' + section, async (req, reply) => {
-      auth.authenticate(req);
-      reply.header('Cache-Control', 'no-store');
-      const { roleId } = req.params as { roleId: string };
-      const {
-        state = section === 'reminders' ? 'open' : 'all',
-        limit = '50',
-        cursor,
-      } = req.query as Record<string, string>;
+  const section = 'reminders';
+  app.get('/api/v1/agents/:roleId/profile/' + section, async (req, reply) => {
+    auth.authenticate(req);
+    reply.header('Cache-Control', 'no-store');
+    const { roleId } = req.params as { roleId: string };
+    const { state = 'open', limit = '50', cursor } = req.query as Record<string, string>;
+    if (
+      typeof limit !== 'string' ||
+      !/^([1-9][0-9]?|100)$/.test(limit) ||
+      !['open', 'closed', 'all'].includes(state) ||
+      (cursor !== undefined && typeof cursor !== 'string')
+    )
+      throw new FleetError('invalid_request', 'Invalid profile query');
+    try {
+      const context = profileContext(roleId);
+      const { items, observedAt } = reminders(context, state);
+      const revision = digest([context.revision, section, state, items]);
+      const position = (offset: number) => offset + '.' + digest([revision, offset]);
+      const start = cursor === undefined ? 0 : Number(cursor.split('.')[0]);
       if (
-        typeof limit !== 'string' ||
-        !/^([1-9][0-9]?|100)$/.test(limit) ||
-        !['open', 'closed', 'all'].includes(state) ||
-        (section === 'loops' && state !== 'all') ||
-        (cursor !== undefined && typeof cursor !== 'string')
+        cursor !== undefined &&
+        (!Number.isSafeInteger(start) ||
+          start < 1 ||
+          start >= items.length ||
+          cursor !== position(start))
       )
-        throw new FleetError('invalid_request', 'Invalid profile query');
-      try {
-        const context = profileContext(roleId);
-        const { items, observedAt } =
-          section === 'reminders' ? reminders(context, state) : loops(context);
-        const revision = digest([context.revision, section, state, items]);
-        const position = (offset: number) => offset + '.' + digest([revision, offset]);
-        const start = cursor === undefined ? 0 : Number(cursor.split('.')[0]);
-        if (
-          cursor !== undefined &&
-          (!Number.isSafeInteger(start) ||
-            start < 1 ||
-            start >= items.length ||
-            cursor !== position(start))
-        )
-          throw new FleetError('stale_state', 'Profile changed. Reload the first page.');
-        if (profileContext(roleId).revision !== context.revision) return unavailable();
-        const end = start + Number(limit);
-        return {
-          availability: context.online ? 'available' : 'snapshot',
-          observedAt,
-          revision,
-          items: items.slice(start, end),
-          nextCursor: end < items.length ? position(end) : null,
-        };
-      } catch (error) {
-        if (error instanceof FleetError && error.code === 'stale_state') throw error;
-        return {
-          availability: 'unavailable',
-          observedAt: null,
-          revision: null,
-          items: [],
-          nextCursor: null,
-        };
-      }
-    });
-  }
+        throw new FleetError('stale_state', 'Profile changed. Reload the first page.');
+      if (profileContext(roleId).revision !== context.revision) return unavailable();
+      const end = start + Number(limit);
+      return {
+        availability: context.online ? 'available' : 'snapshot',
+        observedAt,
+        revision,
+        items: items.slice(start, end),
+        nextCursor: end < items.length ? position(end) : null,
+      };
+    } catch (error) {
+      if (error instanceof FleetError && error.code === 'stale_state') throw error;
+      return {
+        availability: 'unavailable',
+        observedAt: null,
+        revision: null,
+        items: [],
+        nextCursor: null,
+      };
+    }
+  });
 }

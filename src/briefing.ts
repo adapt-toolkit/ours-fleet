@@ -33,14 +33,13 @@ function selfReminderGuidance(role: ResolvedRole): string[] {
   if (!managedSession(role)) return [];
   return [
     '', '## Self-reminders',
-    'To return to something at a later time, schedule a one-time wake for yourself with the',
-    '`fleet_reminder_create` tool: a stable `request_key`, a `title`, an optional private `note`, a',
-    '`local_time` such as `2027-01-20T16:00` and an IANA `time_zone`. It messages no one and needs',
-    'no setup. When due, a `[fleet-reminder]` turn arrives: call `fleet_reminder_inspect`, decide,',
-    'then `fleet_reminder_ack` (or `fleet_reminder_update` to postpone). Use it instead of polling,',
-    'sleeping or a recurring loop. By default a wake waits until you are idle; pass `interrupt: true`',
-    'only for a return genuinely bound to a time (it may stop interruptible busy work once, never owner',
-    'work, and is not a hard real-time alarm). Full contract: the "Self-reminders" section of `ours-fleet docs`.',
+    'Use `fleet_reminder_create` for your own once, interval or calendar wake. It messages no one and needs',
+    'no setup. Supply a stable `request_key`, `title`, optional private `note` and `rule`. Configured loops',
+    'share this schedule list. Fleet handles repetition and combines overdue events in one idle turn.',
+    'For every `[fleet-reminder]` event call `fleet_reminder_inspect` for the full instruction and eligibility.',
+    'Check prior effects on uncertain delivery. Call `fleet_reminder_ack` for each handled event.',
+    'Use `fleet_reminder_update` to change a schedule. Use `interrupt: true` only for time-bound work.',
+    'See Self-reminders in `ours-fleet docs` for examples, deadlines and time zone rules.',
   ];
 }
 

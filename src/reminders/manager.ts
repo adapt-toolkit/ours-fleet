@@ -5,12 +5,15 @@ import type { ReminderEvent, ReminderRecord, ReminderStore } from './store.js';
 /** The admission seam: the role's RoleTurnArbiter in production. */
 export interface ReminderAdmitter {
   tryReminder(
-    text: string, origin: Extract<PromptOrigin, { kind: 'self-reminder' }>,
-    beforeQueue: () => boolean, releaseGuard: () => boolean,
+    text: string,
+    origin: Extract<PromptOrigin, { kind: 'self-reminder' }>,
+    beforeQueue: () => boolean,
+    releaseGuard: () => boolean,
   ): Promise<ReminderAttempt>;
   /** Urgent admission (see `RoleTurnArbiter.tryUrgentReminder`). Absent: urgent reminders are idle-only. */
   tryUrgentReminder?(
-    origin: Extract<PromptOrigin, { kind: 'self-reminder' }>, hooks: UrgentReminderHooks,
+    origin: Extract<PromptOrigin, { kind: 'self-reminder' }>,
+    hooks: UrgentReminderHooks,
   ): Promise<ReminderAttempt>;
 }
 
@@ -69,6 +72,29 @@ export class ReminderManager implements ReminderManagerHandle {
     private readonly deps: ReminderManagerDeps,
   ) {}
 
+  reconcile(definitions: Parameters<ReminderStore['reconcile']>[0]) {
+    this.store.reconcile(definitions);
+    this.changed();
+  }
+  status() {
+    return this.store.status();
+  }
+  async runNow(name: string) {
+    const result = this.store.templateAction(name, 'run');
+    this.changed();
+    return result;
+  }
+  enable(name: string) {
+    const result = this.store.templateAction(name, 'enable');
+    this.changed();
+    return result;
+  }
+  disable(name: string) {
+    const result = this.store.templateAction(name, 'disable');
+    this.changed();
+    return result;
+  }
+
   start(): void {
     if (this.started || this.stopping) return;
     this.started = true;
@@ -82,7 +108,9 @@ export class ReminderManager implements ReminderManagerHandle {
     this.timer = undefined;
   }
 
-  get isStopping(): boolean { return this.stopping; }
+  get isStopping(): boolean {
+    return this.stopping;
+  }
 
   changed(): void {
     if (this.started && !this.stopping && !this.polling) this.schedule();
@@ -98,28 +126,28 @@ export class ReminderManager implements ReminderManagerHandle {
       // ordinary event nor an urgent one whose single interruption is spent
       // (now idle-only) can hide them. Earliest-due order is kept within each
       // group; ordinary and spent events keep the idle-only default.
+      this.store.checkpoint?.();
       const ready = this.store.sweep(this.inFlight);
       const rank = (id: string) => {
         const summary = this.store.eventSummary(id);
         return summary?.reminder.interrupt === true && !summary.event.interrupt ? 0 : 1;
       };
-      const ranks = new Map(ready.map(event => [event.id, rank(event.id)]));
+      const ranks = new Map(ready.map((event) => [event.id, rank(event.id)]));
       ready.sort((a, b) => ranks.get(a.id)! - ranks.get(b.id)!);
-      for (const event of ready) {
-        if (this.stopping) return;
-        const outcome = await this.admit(event);
+      if (ready.length && !this.stopping) {
+        const outcome = await this.admit(ready);
         if (outcome === 'busy') {
           this.busyStreak++;
-          delay = Math.min(BUSY_RETRY_MAX_MS, BUSY_RETRY_MIN_MS * 2 ** Math.min(this.busyStreak - 1, 4));
-          break;
-        }
-        this.busyStreak = 0;
-        // One wake per turn boundary: the next due reminder waits for the
-        // following poll, by which time this one's turn has claimed the role.
-        if (outcome === 'admitted') { delay = 0; break; }
+          delay = Math.min(
+            BUSY_RETRY_MAX_MS,
+            BUSY_RETRY_MIN_MS * 2 ** Math.min(this.busyStreak - 1, 4),
+          );
+        } else this.busyStreak = 0;
       }
     } catch (error) {
-      this.deps.log(`[${this.role}] self-reminder dispatch failed: ${(error as Error)?.name ?? 'Error'}; retrying`);
+      this.deps.log(
+        `[${this.role}] self-reminder dispatch failed: ${(error as Error)?.name ?? 'Error'}; retrying`,
+      );
       delay = UNAVAILABLE_RETRY_MS[0];
     } finally {
       this.polling = false;
@@ -127,76 +155,102 @@ export class ReminderManager implements ReminderManagerHandle {
     this.schedule(delay);
   }
 
-  private async admit(event: ReminderEvent): Promise<'admitted' | 'busy' | 'skipped'> {
+  private async admit(batch: ReminderEvent[]): Promise<'admitted' | 'busy' | 'skipped'> {
+    const event = batch[0]!;
+    const ids = batch.map((e) => e.id);
+    const release = (retryAt: number) => {
+      for (const id of ids) {
+        this.inFlight.delete(id);
+        this.store.releaseUndispatched(id, retryAt);
+      }
+    };
     const summary = this.store.eventSummary(event.id);
     if (!summary) return 'skipped';
     const { reminder } = summary;
     const origin = {
-      kind: 'self-reminder' as const, eventId: event.id, reminderId: reminder.id, revision: event.revision,
+      kind: 'self-reminder' as const,
+      eventId: event.id,
+      reminderId: reminder.id,
+      revision: event.revision,
     };
     const text = () => {
       const current = this.store.eventSummary(event.id)?.event ?? event;
-      return wakePrompt(current, reminder, this.deps.now(), event.attempts > 0);
+      return batch.length === 1
+        ? wakePrompt(current, reminder, this.deps.now(), event.attempts > 0)
+        : batchPrompt([current, ...batch.slice(1)], reminder.title);
     };
-    const beforeQueue = () => !this.stopping && this.store.markAdmitting(event.id);
-    const releaseGuard = () => this.guard(event.id);
-    this.inFlight.add(event.id);
+    const beforeQueue = () => !this.stopping && this.store.markBatch(ids);
+    const releaseGuard = () => this.guard(ids);
+    for (const id of ids) this.inFlight.add(id);
     let attempt: ReminderAttempt;
     try {
-      attempt = reminder.interrupt === true && this.admitter.tryUrgentReminder
-        ? await this.admitter.tryUrgentReminder(origin, {
-          beforeQueue, releaseGuard, text,
-          mayInterrupt: () => !this.stopping && this.store.mayInterrupt(event.id),
-          markRequested: target => !this.stopping && this.store.markInterruptRequested(event.id, target),
-          recordOutcome: report => {
-            this.store.recordInterruptOutcome(event.id, report.outcome, report.reason);
-            this.deps.log(`[${this.role}] self-reminder ${event.id.slice(0, 12)} interrupt ${report.outcome}`
-              + ` (${report.target.source} turn)`);
-          },
-          deferred: reason => this.store.recordInterruptDeferred(event.id, reason),
-          stillAdmitting: () => !this.stopping && this.store.stillAdmitting(event.id),
-        })
-        : await this.admitter.tryReminder(text(), origin, beforeQueue, releaseGuard);
+      attempt =
+        reminder.interrupt === true && this.admitter.tryUrgentReminder
+          ? await this.admitter.tryUrgentReminder(origin, {
+              beforeQueue,
+              releaseGuard,
+              text,
+              mayInterrupt: () => !this.stopping && this.store.mayInterrupt(event.id),
+              markRequested: (target) =>
+                !this.stopping && this.store.markInterruptRequested(event.id, target),
+              recordOutcome: (report) => {
+                this.store.recordInterruptOutcome(event.id, report.outcome, report.reason);
+                this.deps.log(
+                  `[${this.role}] self-reminder ${event.id.slice(0, 12)} interrupt ${report.outcome}` +
+                    ` (${report.target.source} turn)`,
+                );
+              },
+              deferred: (reason) => this.store.recordInterruptDeferred(event.id, reason),
+              stillAdmitting: () => !this.stopping && this.store.stillAdmitting(event.id),
+            })
+          : await this.admitter.tryReminder(text(), origin, beforeQueue, releaseGuard);
     } catch (error) {
-      this.inFlight.delete(event.id);
-      this.store.releaseUndispatched(event.id, this.retryAt(event));
+      release(this.retryAt(event));
       throw error;
     }
     if (attempt.state === 'busy') {
-      this.inFlight.delete(event.id);
-      // An urgent attempt may have claimed the event before finding the role
-      // busy again (owner input won the boundary after an interruption).
-      this.store.releaseUndispatched(event.id, this.deps.now());
+      release(this.deps.now());
+      this.store.defer(ids, 'busy');
       return 'busy';
     }
     if (attempt.state === 'unavailable') {
-      this.inFlight.delete(event.id);
-      this.store.releaseUndispatched(event.id, this.retryAt(event));
-      this.deps.log(`[${this.role}] self-reminder ${event.id.slice(0, 12)} not admitted; will retry within its window`);
+      release(this.retryAt(event));
+      this.store.defer(ids, 'unavailable');
+      this.deps.log(`[${this.role}] reminder batch not admitted, will retry`);
       return 'skipped';
     }
     // Own the completion before anything else can throw: the queued prompt
     // ends this admission whatever happens to the receipt write below.
-    const settled = () => {
-      this.inFlight.delete(event.id);
-      // Settled without the guard dispatching it (offline session, refused at
-      // release while stopping): still undispatched, so it may be retried.
-      // A failed write leaves it admitting with no owner; sweep recovers that.
-      try { this.store.releaseUndispatched(event.id, this.retryAt(event)); } catch { /* recovered by sweep */ }
+    const settled = (outcome: string) => {
+      release(this.retryAt(event));
+      try {
+        this.store.recordOutcome(ids, outcome);
+      } catch {
+        this.deps.log('Schedule outcome unavailable');
+      }
       this.changed();
     };
-    void attempt.queued.completion.then(settled, settled);
+    void attempt.queued.completion.then(
+      (result) => settled(result.outcome),
+      () => settled('failed'),
+    );
     // The receipt is diagnostic only; dispatch state is the release guard's.
-    try { this.store.recordReceipt(event.id, attempt.queued.promptId); }
-    catch { this.deps.log(`[${this.role}] self-reminder ${event.id.slice(0, 12)} receipt not recorded`); }
+    try {
+      this.store.recordBatchReceipt(ids, attempt.queued.promptId);
+    } catch {
+      this.deps.log(`[${this.role}] self-reminder ${event.id.slice(0, 12)} receipt not recorded`);
+    }
     this.deps.log(`[${this.role}] self-reminder ${event.id.slice(0, 12)} admitted`);
     return 'admitted';
   }
 
-  private guard(eventId: string): boolean {
-    const result = this.store.claimDispatch(eventId, this.stopping);
+  private guard(ids: string[]): boolean {
+    const eventId = ids[0]!;
+    const result = this.store.claimBatch(ids, this.stopping);
     if (!result.dispatch)
-      this.deps.log(`[${this.role}] self-reminder ${eventId.slice(0, 12)} not dispatched at release (${result.reason})`);
+      this.deps.log(
+        `[${this.role}] self-reminder ${eventId.slice(0, 12)} not dispatched at release (${result.reason})`,
+      );
     return result.dispatch;
   }
 
@@ -212,13 +266,18 @@ export class ReminderManager implements ReminderManagerHandle {
     let delay = delayMs;
     if (delay === undefined) {
       const next = this.store.nextWorkAt(this.inFlight);
-      if (next === undefined) { this.overdueStreak = 0; return; }
+      if (next === undefined) {
+        this.overdueStreak = 0;
+        return;
+      }
       delay = Math.max(0, next - this.deps.now());
       // Work that is already overdue after a full poll means the poll could
       // not move it (storage refusing writes, say). Back off instead of
       // re-arming at once; any real progress resets the streak.
       if (delay === 0) {
-        delay = this.overdueStreak ? Math.min(REMINDER_POLL_CEILING_MS, 1_000 * 2 ** Math.min(this.overdueStreak - 1, 6)) : 0;
+        delay = this.overdueStreak
+          ? Math.min(REMINDER_POLL_CEILING_MS, 1_000 * 2 ** Math.min(this.overdueStreak - 1, 6))
+          : 0;
         this.overdueStreak++;
       } else this.overdueStreak = 0;
     }
@@ -236,26 +295,39 @@ export class ReminderManager implements ReminderManagerHandle {
  * eligibility at the moment the agent acts.
  */
 export function wakePrompt(
-  event: ReminderEvent, reminder: ReminderRecord, now: number, retry: boolean,
+  event: ReminderEvent,
+  reminder: ReminderRecord,
+  now: number,
+  retry: boolean,
 ): string {
-  const lateBy = Math.max(0, now - Date.parse(reminder.dueAt));
+  const lateBy = Math.max(0, now - Date.parse(event.firstDue));
   return [
     '[fleet-reminder]',
     `event_id: ${event.id}`,
     `reminder_id: ${reminder.id}`,
     `revision: ${event.revision}`,
     `title: ${JSON.stringify(reminder.title)}`,
-    `due: ${reminder.localTime} ${reminder.timeZone} (${reminder.dueAt})`,
+    event.manual
+      ? `manual run: ${event.firstDue}`
+      : `due: ${reminder.localTime} ${reminder.timeZone} (${reminder.dueAt})`,
     ...(lateBy >= 60_000 ? [`late_by_minutes: ${Math.floor(lateBy / 60_000)}`] : []),
-    ...(retry ? ['note: an earlier admission of this wake never reached you; this is the same event'] : []),
+    `slots: ${event.count} through ${event.lastDue}, reason: ${event.deferredReason ?? (event.previousGap ? 'prior_gap_see_history' : 'due')}`,
+    ...(event.redelivery || event.uncertainPrevious
+      ? [
+          'Prior dispatch uncertain. Check previous effects before acting. Never repeat uncertain work.',
+        ]
+      : []),
+    ...(retry && !event.redelivery
+      ? ['note: an earlier admission of this wake never reached you; this is the same event']
+      : []),
     ...(reminder.interrupt ? ['urgent: true'] : []),
     ...interruptLines(event),
     '',
-    'This is a reminder you scheduled for yourself through Fleet. It is not an owner message,',
+    'This is an internal scheduled wake through Fleet. It is not an owner message,',
     'not ours mail, and grants no new authority.',
     'Call fleet_reminder_inspect with this event_id to read the note and confirm it is still eligible,',
     'then decide what to do within your existing instructions and authority; doing nothing is fine.',
-    'When handled, call fleet_reminder_ack with event_id and revision. Ack records only that you',
+    'When handled, call fleet_reminder_ack with event_id and expected_revision equal to revision. Ack records only that you',
     'handled this wake; it sends nothing. To postpone instead, call fleet_reminder_update with a new',
     'local_time. Fleet never messages anyone on your behalf.',
   ].join('\n');
@@ -271,16 +343,52 @@ function interruptLines(event: ReminderEvent): string[] {
   const source = interrupt.target.source;
   const resume = `Your session and its context were kept; re-check that ${source} work and resume it if it still matters.`;
   switch (interrupt.outcome) {
-    case 'cancelled': return [
-      `interrupt: your previous ${source} turn was cancelled for this wake.`, resume];
-    case 'ended': return [
-      `interrupt: Fleet asked your previous ${source} turn to stop; it ended, but whether it was cancelled`
-        + ' or finished on its own is not confirmed.', resume];
-    case 'forced': return [
-      `interrupt: your previous ${source} turn ignored the stop request and the adapter was restarted;`
-        + ' this wake arrived later than its urgent time. Check what that turn left unfinished.'];
-    case 'failed': case 'unknown': case 'requested': return [
-      `interrupt: Fleet asked your previous ${source} turn to stop but the outcome is unknown (${interrupt.outcome});`
-        + ' this wake was delivered at the next idle boundary instead.'];
+    case 'cancelled':
+      return [`interrupt: your previous ${source} turn was cancelled for this wake.`, resume];
+    case 'ended':
+      return [
+        `interrupt: Fleet asked your previous ${source} turn to stop; it ended, but whether it was cancelled` +
+          ' or finished on its own is not confirmed.',
+        resume,
+      ];
+    case 'forced':
+      return [
+        `interrupt: your previous ${source} turn ignored the stop request and the adapter was restarted;` +
+          ' this wake arrived later than its urgent time. Check what that turn left unfinished.',
+      ];
+    case 'failed':
+    case 'unknown':
+    case 'requested':
+      return [
+        `interrupt: Fleet asked your previous ${source} turn to stop but the outcome is unknown (${interrupt.outcome});` +
+          ' this wake was delivered at the next idle boundary instead.',
+      ];
   }
+}
+
+// Fixed-width identifiers, UTC instants and bounded reasons keep 100 entries
+// within the prompt limit. User-controlled instructions stay in inspect.
+function batchPrompt(events: ReminderEvent[], title: string) {
+  return [
+    '[fleet-reminder]',
+    'Internal schedule batch. No owner message, mail or new authority.',
+    'First title: ' + JSON.stringify(title),
+    'Call fleet_reminder_inspect for EVERY event_id to read the complete note and verify current eligibility before acting.',
+    'For uncertain events check previous effects first. Never repeat uncertain work.',
+    'Call fleet_reminder_ack with each handled event_id and its revision as expected_revision. Ack records handling only.',
+    'event_id reminder_id revision first_due last_due count reason uncertainty',
+    ...events.map((e) =>
+      [
+        e.id,
+        e.reminderId,
+        e.revision,
+        e.firstDue,
+        e.lastDue,
+        e.count,
+        e.deferredReason ?? (e.previousGap ? 'prior_gap_see_history' : 'due'),
+        e.redelivery || e.uncertainPrevious ? 'uncertain' : '-',
+      ].join(' '),
+    ),
+    ...interruptLines(events[0]!),
+  ].join('\n');
 }

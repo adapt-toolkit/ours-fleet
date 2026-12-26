@@ -253,7 +253,7 @@ describe('AcpSession conversation ledger', () => {
   it('redacts scheduled-loop content in the durable ledger', async () => {
     const { session } = await start();
     await session.submitPrompt('loop wake', {
-      origin: { kind: 'scheduled-loop', loop: 'l1', runId: 'r1' },
+      origin: { kind: 'self-reminder', revision: 1, reminderId: 'l1', eventId: 'r1' },
     });
     const all = events(session);
     const admitted = all.find(event => event.kind === 'prompt.admitted')!;
@@ -278,7 +278,7 @@ describe('AcpSession conversation ledger', () => {
     expect(text.some(content => (content as { redacted?: boolean }).redacted)).toBe(false);
     expect(JSON.stringify(events(session))).not.toContain('commentary redacted');
     // A scheduled wake stays private even when the agent comments on it.
-    await session.submitPrompt('phased wake', { origin: { kind: 'scheduled-loop', loop: 'l1', runId: 'r1' } });
+    await session.submitPrompt('phased wake', { origin: { kind: 'self-reminder', revision: 1, reminderId: 'l1', eventId: 'r1' } });
     expect(JSON.stringify(events(session)).match(/Checking the implementation/g)).toHaveLength(1);
   });
 
@@ -511,7 +511,7 @@ describe('ACP passive observation', () => {
     const observer = session.observeConversation(state => states.push(state));
     expect(observer.snapshot.runtimeModel?.value).toBe('fixture-start');
     const queued = await session.queuePrompt('permission', {
-      origin: { kind: 'scheduled-loop', loop: 'observe', runId: 'scheduled-observe' },
+      origin: { kind: 'self-reminder', revision: 1, reminderId: 'observe', eventId: 'scheduled-observe' },
     });
     for (let i = 0; i < 100 && !session.conversationSnapshot().pendingPermissionIds.length; i++)
       await new Promise(resolve => setTimeout(resolve, 5));

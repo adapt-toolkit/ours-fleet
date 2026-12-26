@@ -154,3 +154,46 @@ export function collectSlots(cursor: Cursor, now: number): Slots {
   }
   return { count, first, last, skippedDates, next };
 }
+
+/** Validate a persisted grid before any arithmetic or dispatch. */
+export function validCursor(
+  input: ScheduleRule,
+  cursor: Cursor,
+  role: string,
+  name: string,
+): boolean {
+  try {
+    const rule = ruleSchema.parse(input);
+    if (!cursor || cursor.kind !== rule.kind || !Number.isSafeInteger(cursor.dueAt)) return false;
+    if (rule.kind === 'interval' && cursor.kind === 'interval') {
+      const { grid, slot } = cursor;
+      return (
+        grid.role === role &&
+        grid.name === name &&
+        Number.isSafeInteger(grid.anchor) &&
+        Number.isSafeInteger(slot) &&
+        slot >= 0 &&
+        grid.step === rule.interval_ms &&
+        grid.jitter === (rule.jitter_ms ?? 0) &&
+        grid.jitter < grid.step &&
+        interval(grid, slot).dueAt === cursor.dueAt
+      );
+    }
+    if (rule.kind === 'calendar' && cursor.kind === 'calendar') {
+      rule.time_zone = canonicalTimeZone(rule.time_zone);
+      if (
+        !Number.isSafeInteger(cursor.day) ||
+        cursor.day % DAY !== 0 ||
+        JSON.stringify(rule) !== JSON.stringify(cursor.rule) ||
+        !Number.isSafeInteger(cursor.skippedDates) ||
+        cursor.skippedDates < 0
+      )
+        return false;
+      const check = calendar(rule, cursor.day, cursor.dueAt - 1);
+      return check.kind === 'calendar' && check.day === cursor.day && check.dueAt === cursor.dueAt;
+    }
+    return rule.kind === 'once' && planRule(rule, 0).dueAt === cursor.dueAt;
+  } catch {
+    return false;
+  }
+}
