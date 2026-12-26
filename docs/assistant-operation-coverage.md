@@ -2,7 +2,7 @@
 
 The [App inventory](assistant-operations.md) names 99 distinct actions. The table counts a name once even if two screens use it. It excludes the separate help and receipt utilities, existing chat and task tools, and flows without an action name.
 
-The first integration registers 61 actions. The other 38 need implementation or a consent decision. Each registered action has a handler and parameter help. The registration check does not exercise the handler. Direct evidence comes from `test/owner-operations.test.ts` and `test/owner-handlers.test.ts`. Handler checks use service doubles to check arguments and errors. A dash means no dedicated evidence recorded for that layer. The transport test for restart uses a stub command. A full end-to-end pass requires a real request from the client through the Assistant tool to a verified domain result. No row claims live validation.
+The first integration registers 61 actions. The other 38 need implementation or a consent decision. Each registered action has a handler and parameter help. The registration check does not exercise the handler. Direct evidence comes from `test/owner-operations.test.ts` and `test/owner-handlers.test.ts`. Handler checks use service doubles to check arguments and errors. A dash means no dedicated evidence recorded for that layer. The transport test for restart uses a stub command. A full end-to-end pass requires a real request from the client through the Assistant tool to a verified domain result. The isolated mission test starts at a stored Owner chat message and calls the real MCP client, supervisor bridge, Web control server, task store and deletion worker. It excludes browser input and model interpretation. No row claims live validation.
 
 | Action | Registered | Direct test evidence | End-to-end | Live |
 |---|---|---|---|---|
@@ -39,7 +39,7 @@ The first integration registers 61 actions. The other 38 need implementation or 
 | `layout.save` | Yes | Handler and service refusal | — | — |
 | `layout.validate` | Yes | Handler and service refusal | — | — |
 | `layouts` | Yes | Handler and service refusal | — | — |
-| `list.create` | Yes | Task service | — | — |
+| `list.create` | Yes | Task service | Isolated MCP to task store | — |
 | `list.delete` | Yes | Handler and service refusal | — | — |
 | `list.prefix` | Yes | Handler and service refusal | — | — |
 | `list.rename` | Yes | Handler and service refusal | — | — |
@@ -81,22 +81,22 @@ The first integration registers 61 actions. The other 38 need implementation or 
 | `setup.begin` | No | — | — | — |
 | `setup.cancel` | No | — | — | — |
 | `setup.status` | No | — | — | — |
-| `task.block` | Yes | Handler and service refusal | — | — |
+| `task.block` | Yes | Handler and service refusal | Isolated MCP to task store | — |
 | `task.cancel` | Yes | Handler and service refusal | — | — |
-| `task.create` | Yes | Task service and replay | — | — |
-| `task.delete` | Yes | Deletion worker and refusal | — | — |
+| `task.create` | Yes | Task service and replay | Isolated MCP to task store | — |
+| `task.delete` | Yes | Deletion worker and refusal | Isolated MCP to task store | — |
 | `task.edit` | Yes | Task service with expected brief | — | — |
 | `task.files` | Yes | Handler and service refusal | — | — |
 | `task.finish` | Yes | Handler and service refusal | — | — |
 | `task.get` | Yes | Handler and service refusal | — | — |
 | `task.layout` | Yes | Handler and service refusal | — | — |
-| `task.move` | Yes | Task service, key retained | — | — |
+| `task.move` | Yes | Task service, key retained | Isolated MCP to task store | — |
 | `task.progress` | Yes | Task service, Assistant attribution | — | — |
 | `task.report` | Yes | Handler and service refusal | — | — |
 | `task.review` | Yes | Handler and service refusal | — | — |
 | `task.rooms` | Yes | Handler and service refusal | — | — |
 | `task.start` | Yes | Handler and service refusal | — | — |
-| `task.unblock` | Yes | Handler and service refusal | — | — |
+| `task.unblock` | Yes | Handler and service refusal | Isolated MCP to task store | — |
 | `tasks` | Yes | Handler and service refusal | — | — |
 | `telegram.get` | No | — | — | — |
 | `telegram.status` | No | — | — | — |
