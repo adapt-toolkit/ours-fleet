@@ -6,7 +6,7 @@ import { mentions } from '../application/owner-source.js';
 import { WATCHDOG_DEFAULT_INTERVAL_MS } from '../watchdog/config.js';
 import { requireChoice, requireTarget } from './owner-consent.js';
 import type { WebServices } from './server.js';
-import { SessionCatalog } from '../application/session-catalog.js';
+import { SessionCatalog, pinSelection } from '../application/session-catalog.js';
 import type { DraftNode } from './topology-draft-store.js';
 
 const token = z.string().trim().min(1).max(256);
@@ -224,7 +224,13 @@ export async function management(
   }
   const service = s.topologyPromote ?? unavailable();
   const { configRevision, draftRevision, previewHash } = promotion.parse(params);
+  const entry = current.draft.drafts.nodes.find((n) => n.id === target);
+  const selection = pinSelection(entry && entry.kind !== 'loop' && typeof entry.fields.harness === 'string'
+    ? [entry.fields.harness] : []);
+  let verified: (() => void) | undefined;
   const fence = () => {
+    selection.assertSelected();
+    verified?.();
     const observed = drafts.read();
     if (observed.problem || observed.revision !== draftRevision) stale();
   };
@@ -232,8 +238,7 @@ export async function management(
   const input = { ids: [target], configRevision, draftRevision };
   const preview = await service.preview(input);
   fence();
-  const signature = digest([input, preview.normalizedModel, preview.impact]);
-  const entry = current.draft.drafts.nodes.find((n) => n.id === target);
+  const signature = digest([input, preview.normalizedModel, preview.impact, selection.revision]);
   if (
     !entry ||
     entry.id === 'agent:Assistant' ||
@@ -261,8 +266,10 @@ export async function management(
   if (entry.kind !== 'loop') {
     const harness = z.enum(['codex', 'claude-code']).parse(entry.fields.harness);
     const model = token.parse(entry.fields.model);
+    const session = token.optional().parse(entry.fields.session);
     requireChoice(a, harness, model);
-    await new SessionCatalog(s).verify({ harness, model },true,fence);
+    const choice = await new SessionCatalog(s).verify({ harness, model, session }, true, fence);
+    verified = choice.assertSelected;
   }
   fence();
   const result = await service.promote(input, fence);

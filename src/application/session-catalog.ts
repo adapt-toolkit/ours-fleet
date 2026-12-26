@@ -14,12 +14,16 @@ export type CatalogDependencies = Pick<HarnessCapabilityDeps, 'claudeModels' | '
   subscriptions?: Pick<SubscriptionService, 'list' | 'check'>;
   harnessMissing?(harness: string): Promise<string | undefined>;
 };
-type ProfileChoice = { harness?: string; model?: string; effort?: string | null };
+type ProfileChoice = { harness?: string; session?: string; model?: string; effort?: string | null };
 const invalid = (message: string) => new FleetError('invalid_request', message);
 const stale = () =>
   new FleetError('stale_state', 'The selected account changed. Reload the model choices.');
 
 export function selectionGuard(harnesses: string[]) {
+  return pinSelection(harnesses).assertSelected;
+}
+
+export function pinSelection(harnesses: string[]) {
   const providers = [
     ...new Set(
       harnesses.flatMap((harness) => {
@@ -30,10 +34,12 @@ export function selectionGuard(harnesses: string[]) {
       }),
     ),
   ];
-  if (!providers.length) return () => {};
-  const start = selectionRevision(providers);
-  return () => {
-    if (selectionRevision(providers) !== start) throw stale();
+  const revision = providers.length ? selectionRevision(providers) : undefined;
+  return {
+    revision,
+    assertSelected() {
+      if (providers.length && selectionRevision(providers) !== revision) throw stale();
+    },
   };
 }
 
@@ -253,7 +259,12 @@ export class SessionCatalog {
     const available = report.harnesses[0];
     if (!available?.ready || available.discovery?.state !== 'known')
       throw invalid('Check the installation and model list for this account, then retry.');
-    const choice = validateBrainChoice(report, { harness, session: 'acp', model, effort });
+    const choice = validateBrainChoice(report, {
+      harness,
+      session: input.session ?? 'acp',
+      model,
+      effort,
+    });
     if (!choice.ok || !choice.model)
       throw invalid('Choose a supported model and effort for this account.');
     assertSelected();

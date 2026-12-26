@@ -2,6 +2,9 @@ import { afterEach, beforeEach, it, expect, vi } from 'vitest';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import '../src/harness/codex.js';
+import { getAdapter } from '../src/harness/registry.js';
+import { updateSubscriptionState } from '../src/subscriptions/store.js';
 import { writeV2Fixture } from './v2-fixture.js';
 import { FleetConfigService } from '../src/web/fleet-config-service.js';
 import { TopologyDraftStore } from '../src/web/topology-draft-store.js';
@@ -34,6 +37,7 @@ beforeEach(() => {
   s = { configuration, topologyDrafts: drafts, topologyPromote, topology } as WebServices;
 });
 afterEach(() => {
+  vi.restoreAllMocks();
   vi.unstubAllEnvs();
   rmSync(root, { recursive: true, force: true });
 });
@@ -144,4 +148,35 @@ it('rejects unknown fields and a stale drawing before writing configuration', as
     ).state,
   ).toBe('rejected');
   expect(loadConfig(file).roles.some((r) => r.name === 'Bob')).toBe(false);
+});
+
+it.each(['preview', 'publish', 'unchanged'])('configuration-diff-admission checks the selected profile at %s', async phase => {
+  const id = 'agent:Bob';
+  const harness = 'codex', model = 'gpt-6.1-sol';
+  vi.spyOn(getAdapter(harness), 'checkPrereqs').mockResolvedValue({ ok: true, checks: [] });
+  s.subscriptions = {
+    list: async () => [{ provider: 'codex', activeProfileId: 'default' }],
+    check: async () => ({ health: { state: 'ok' } }),
+  } as any;
+  s.codexModels = async () => ({ state: 'known', models: [model] });
+  const switchProfile = () => updateSubscriptionState(state => {
+    state.providers.codex.profiles.push({ id: 'new', label: 'New', createdAt: '' });
+    state.providers.codex.activeProfileId = 'new';
+  });
+  const initial = await call('topology.get', 'fleet');
+  const draft = await call('topology.draft', id, { revision: initial.revision, fields: { mission: 'Review', harness, model } });
+  const base = { configRevision: initial.configRevision, draftRevision: draft.revision };
+  const preview = await call('topology.preview', id, base);
+  expect(preview.valid).toBe(true);
+  if (phase === 'preview') await switchProfile();
+  const publish = s.topologyPromote!.promote.bind(s.topologyPromote);
+  const spy = vi.spyOn(s.topologyPromote!, 'promote').mockImplementation(async (request, fence) => {
+    if (phase === 'publish') await switchProfile();
+    return publish(request, fence);
+  });
+  const outcome = await call('topology.promote', id, { ...base, confirmation: id, previewHash: preview.previewHash }, [id, harness, model].join(' '));
+  expect(spy).toHaveBeenCalledTimes(phase === 'preview' ? 0 : 1);
+  expect(outcome.state).toBe(phase === 'unchanged' ? 'succeeded' : 'rejected');
+  expect(loadConfig(file).roles.some(r => r.name === 'Bob')).toBe(phase === 'unchanged');
+  if (phase !== 'unchanged') expect(s.topologyDrafts!.read().revision).toBe(draft.revision);
 });

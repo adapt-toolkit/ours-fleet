@@ -1278,7 +1278,9 @@ export async function buildWebServer(
   // separate, explicit action, so adding to the fleet can never launch by surprise.
   app.post('/api/v1/topology/promote', async request => {
     const session = auth.authenticate(request, true);
-    const result = await promotion().promote(promoteRequest(request.body));
+    const result = await promotion().promote(promoteRequest(request.body),()=>{
+      if(!auth.sessionValid(session))throw new FleetError('unauthorized','Session has expired.');
+    });
     events.publish('configuration.changed', { revision: result.newRevision });
     events.publish('topology.draft.changed', { revision: result.draftRevision });
     await audit.record({
