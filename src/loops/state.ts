@@ -1,3 +1,5 @@
+import { deterministicJitter } from '../reminders/jitter.js';
+export { deterministicJitter } from '../reminders/jitter.js';
 import { createHash } from 'node:crypto';
 import { existsSync, lstatSync, readFileSync, renameSync } from 'node:fs';
 import { join } from 'node:path';
@@ -70,15 +72,6 @@ const zeroCounts = (): LoopCounts => ({
 
 export const increment = (value: number, amount = 1): number =>
   Math.min(Number.MAX_SAFE_INTEGER, value + Math.max(0, amount));
-
-export function deterministicJitter(
-  role: string, loop: string, nominalMs: number, maximumMs: number,
-): number {
-  if (maximumMs <= 0) return 0;
-  const digest = createHash('sha256').update(`${role}\0${loop}\0${nominalMs}`).digest();
-  const value = digest.readUIntBE(0, 6);
-  return value % (maximumMs + 1);
-}
 
 export function scheduledLoopsPath(stateDir: string): string {
   return join(stateDir, '.scheduled-loops.json');
