@@ -11,31 +11,37 @@ export function publishIntroduction(
   binding: ChatBinding | undefined,
   key: string,
   output?: string,
+  warn: (line: string) => void = console.warn,
 ) {
+  function invalid() {
+    warn('Приветствие не опубликовано, неверный формат.');
+    return false;
+  }
   if (
     !binding?.agentFence ||
     binding.runtime.task ||
-    binding.runtime.role === 'Assistant' ||
-    !output ||
-    output.length > 4096 ||
-    !envelope.test(output)
+    binding.runtime.role === 'Assistant'
   )
     return false;
+  if (!output || output.length > 4096) return invalid();
+  const body = /^\s*```json[ \t]*\r?\n([\s\S]*)\r?\n```\s*$/u.exec(output)?.[1] ?? output;
+  if (!envelope.test(body)) return invalid();
   try {
-    const { public_greeting: text, request_key } = JSON.parse(output);
+    const { public_greeting: text, request_key } = JSON.parse(body);
     if (
       request_key !== key ||
       !text.trim() ||
       text.length > 500 ||
       /[\p{Cc}\p{Zl}\p{Zp}]/u.test(text)
     )
-      return false;
+      return invalid();
     // A queued Owner prompt might already be active by the time the startup
     // promise settles. The greeting is never a response to that prompt.
     const runtime = { ...binding.runtime, greetingKey: key, promptIds: () => [] };
     publish({ ...binding, runtime }, { request_key: key, text });
     return true;
-  } catch {
+  } catch (error) {
+    if (error instanceof SyntaxError) return invalid();
     return false;
   }
 }

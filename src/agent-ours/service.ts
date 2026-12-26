@@ -437,7 +437,7 @@ export async function prepareManagedAgent(
       endGreeting:(output)=>{
         const key=greetingKey;
         greetingKey=undefined;
-        if(!key||!output)return;
+        if(!key||output===undefined)return;
         try{publishIntroduction(personal(),key,output)}catch{/* A closed chat never blocks startup. */}
       },
       setPersonalPrompt: (current,observe)=>{currentPrompt=current;observeMessages=observe},

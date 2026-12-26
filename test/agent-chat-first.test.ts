@@ -210,11 +210,14 @@ it('needs no MCP call for the first greeting under ask and publishes only an exp
   const body = JSON.stringify({ public_greeting: message, request_key: key });
   const s = openChat(stateRoot());
   try {
+    const warnings: string[] = [];
     for (const text of [
       'ready',
       body + '\nprivate',
       '> ' + body,
-      '```json\n' + body + '\n```',
+      'private\n' + '```json\n' + body + '\n```',
+      '```json\n' + body + '\n```' + '\nprivate',
+      '```json\n' + body + '\n```' + '\n' + '```json\n' + body + '\n```',
       body.replace('{', '{"public_greeting":"other",'),
       'private\n' + body,
       body.replace(key, 'wrong'),
@@ -222,10 +225,11 @@ it('needs no MCP call for the first greeting under ask and publishes only an exp
       JSON.stringify({ public_greeting: 'first\nprivate', request_key: key }),
       JSON.stringify({ public_greeting: 'x'.repeat(501), request_key: key }),
     ]) {
-      expect(publishIntroduction(b, key, text)).toBe(false);
+      expect(publishIntroduction(b, key, text, line=>warnings.push(line))).toBe(false);
+      expect(warnings.pop()).toBe('Приветствие не опубликовано, неверный формат.');
     }
     expect(s.page(b.scope, {}).items).toHaveLength(0);
-    expect(publishIntroduction(b, key, body)).toBe(true);
+    expect(publishIntroduction(b, key, '```json\n' + body + '\n```')).toBe(true);
     expect(publishIntroduction(b, key, body)).toBe(true);
     expect(s.page(b.scope, {}).items).toMatchObject([{ side: 'assistant', text: message }]);
     expect(s.pending(b.scope, 'push')).toHaveLength(1);
