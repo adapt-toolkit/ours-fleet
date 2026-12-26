@@ -16,6 +16,7 @@ import { privateAction } from './owner-private.js';
 import { isPrivate } from '../application/owner-private.js';
 import { management } from './owner-management.js';
 import { browserAction } from './owner-browser.js';
+import { contacts } from './owner-contacts.js';
 import { accounts } from './owner-accounts.js';
 import type { WebAuth } from './auth.js';
 import { agentAction } from './owner-agents.js';
@@ -48,6 +49,7 @@ export async function executeOwner(s: WebServices, a: Admission, auth?: WebAuth)
     if (action.startsWith('config.') || action.startsWith('topology.'))
       return management(s, a, markChanged);
     if(action.startsWith('login.')||action==='device.logout')return browserAction(s,a,auth,markChanged);
+    if (action.startsWith('contact.')) return contacts(s, a, markChanged);
     if (isPrivate(action) || action === 'privacy.get') return privateAction(s, a, key, markChanged);
     if (
       action === 'profiles' ||

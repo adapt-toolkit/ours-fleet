@@ -6,6 +6,8 @@ export const privateActions = [
   'login.start',
   'login.cancel',
   'device.logout',
+  'contact.remove',
+  'contact.send',
   'chat.inspect',
   'chat.seen',
   'card.answer',
@@ -23,7 +25,7 @@ function refuse(): never {
 // proposal. Never send that source, or its other private contents, over control.
 export function checkPrivateRequest(input: Operation, raw: unknown) {
   const { target, action, params: p } = input;
-  if (action === 'privacy.get' || action === 'login.status') {
+  if (action === 'privacy.get' || action === 'login.status' || action === 'contact.list') {
     if (
       !input.source.startsWith('ap1_') ||
       typeof raw !== 'string' ||
@@ -37,7 +39,7 @@ export function checkPrivateRequest(input: Operation, raw: unknown) {
   if (!input.source.startsWith('ap1_') || typeof raw !== 'string' || p.confirmation !== target)
     refuse();
   let directive = raw;
-  if (action === 'session.send' || action === 'card.answer') {
+  if (action === 'session.send' || action === 'card.answer' || action === 'contact.send') {
     if (typeof p.text !== 'string' || !p.text.trim()) refuse();
     // Only a whole, immutable payload is a match. Substring and token checks
     // could silently change casing, punctuation or a sentence after a newline.
@@ -67,6 +69,10 @@ export function checkPrivateRequest(input: Operation, raw: unknown) {
   for (const other of privateActions) if (other !== action && mentions(words, other)) refuse();
   const cards = directive.match(/\bst_[a-z0-9]{8,64}\b/g) ?? [];
   if (action !== 'card.answer' && cards.length) refuse();
+  if (action === 'contact.send' || action === 'contact.remove') {
+    if (typeof p.peer !== 'string' || p.peer === target || !directive.includes(p.peer)) refuse();
+    needs(p.peer);
+  }
   if (action === 'card.answer') {
     if (cards.length !== 1 || cards[0] !== p.card) refuse();
     needs(p.card);

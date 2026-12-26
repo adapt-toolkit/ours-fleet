@@ -99,12 +99,14 @@ export class SupervisorOursTools {
     }));
   }
 
-  call(role: string, request: SupervisorToolRequest) {
+  call(role: string, request: SupervisorToolRequest, expected?: {address:string;generation:number}) {
     if (request?.tool === 'fleet_owner') throw new FleetError('forbidden', 'only the personal Assistant may request Owner actions');
     if (!request || typeof request.tool !== 'string'
         || (request.arguments !== undefined && (!request.arguments || typeof request.arguments !== 'object' || Array.isArray(request.arguments))))
       throw new FleetError('invalid_request', 'tool and object arguments are required');
     return this.withClient(role, async (client, identity, verify) => {
+      if(expected && (expected.generation!==identity.generation || expected.address!==identity.address))
+        throw new FleetError('stale_state','Agent identity changed');
       const { tools } = await client.listTools();
       if (!tools.some(tool => tool.name === request.tool))
         throw new FleetError('forbidden', 'tool is not exposed by the fixed-identity supervisor');

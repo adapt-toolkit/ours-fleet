@@ -18,6 +18,7 @@ export const reads = [
   'topology.get',
   'topology.preview',
   'login.status',
+  'contact.list',
   'privacy.get',
   'profiles',
   'devices',
@@ -144,7 +145,8 @@ function verify(b: ChatBinding, input: Operation, telegram?: TelegramDelivery) {
     if (
       isPrivate(input.action) ||
       input.action === 'privacy.get' ||
-      input.action === 'login.status'
+      input.action === 'login.status' ||
+      input.action === 'contact.list'
     )
       return deny();
     if (self && !telegram.acknowledged?.()) return deny();

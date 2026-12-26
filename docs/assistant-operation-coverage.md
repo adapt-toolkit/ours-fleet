@@ -2,7 +2,7 @@
 
 The [App inventory](assistant-operations.md) names 103 distinct actions. The table counts a name once even if two screens use it. It excludes the separate help and receipt utilities, existing chat and task tools, and flows without an action name.
 
-The integration registers 86 actions. The other 17 need implementation or a consent decision. Each registered action has a handler and parameter help. The registration check does not exercise the handler. Direct evidence comes from the relevant `test/owner-*.test.ts` suites and `test/web/subscription-routes.test.ts`. Handler checks use service doubles to check arguments and errors. A dash means no dedicated evidence recorded for that layer. The transport test for restart uses a stub command. A full end-to-end pass requires a real request from the client through the Assistant tool to a verified domain result. The isolated mission test starts at a stored Owner chat message and calls the real MCP client, supervisor bridge, Web control server, task store and deletion worker. It excludes browser input and model interpretation. The isolated chat test starts with a stored Owner command and uses the same transport, synthetic registered roles, the real conversation store and chat policy. No row claims live validation.
+The integration registers 89 actions. The other 14 need implementation or a consent decision. Each registered action has a handler and parameter help. The registration check does not exercise the handler. Direct evidence comes from the relevant `test/owner-*.test.ts` suites and `test/web/subscription-routes.test.ts`. Handler checks use service doubles to check arguments and errors. A dash means no dedicated evidence recorded for that layer. The transport test for restart uses a stub command. A full end-to-end pass requires a real request from the client through the Assistant tool to a verified domain result. The isolated mission test starts at a stored Owner chat message and calls the real MCP client, supervisor bridge, Web control server, task store and deletion worker. It excludes browser input and model interpretation. The isolated chat test starts with a stored Owner command and uses the same transport, synthetic registered roles, the real conversation store and chat policy. No row claims live validation.
 
 | Action | Registered | Direct test evidence | End-to-end | Live |
 |---|---|---|---|---|
@@ -33,9 +33,9 @@ The integration registers 86 actions. The other 17 need implementation or a cons
 | `config.save` | Yes | Isolated task settings | — | — |
 | `contact.accept` | No | — | — | — |
 | `contact.invite` | No | — | — | — |
-| `contact.list` | No | — | — | — |
-| `contact.remove` | No | — | — | — |
-| `contact.send` | No | — | — | — |
+| `contact.list` | Yes | Synthetic named agent, supervisor double | — | — |
+| `contact.remove` | Yes | Synthetic named agent, supervisor double | — | — |
+| `contact.send` | Yes | Synthetic named agent, supervisor double | — | — |
 | `device.logout` | Yes | Synthetic bound browser and service double | — | — |
 | `device.revoke` | Yes | Service double | — | — |
 | `devices` | Yes | Service double | — | — |
