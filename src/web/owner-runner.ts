@@ -12,6 +12,8 @@ import {
 import { stateRoot } from '../paths.js';
 import { publishFleetResourceCommit } from '../application/resource-observer.js';
 import type { WebServices } from './server.js';
+import { privateAction } from './owner-private.js';
+import { isPrivate } from '../application/owner-private.js';
 import { accounts } from './owner-accounts.js';
 import type { WebAuth } from './auth.js';
 import { agentAction } from './owner-agents.js';
@@ -41,6 +43,7 @@ export async function executeOwner(s: WebServices, a: Admission, auth?: WebAuth)
     }
   }
   const perform = async (key: string, markChanged = () => {}) => {
+    if (isPrivate(action) || action === 'privacy.get') return privateAction(s, a, key, markChanged);
     if (
       action === 'profiles' ||
       action.startsWith('profile.') ||

@@ -750,3 +750,35 @@ it('accounts for every action in the inventory separately from verification dept
       .sort(),
   ).toEqual([...reads, ...writes].filter((a) => !['help', 'receipt'].includes(a)).sort());
 });
+it('pins a private proposal to the preceding Assistant entry and live owner turn at redemption', () => {
+  const claims = new OwnerTickets();
+  const proposal = message(
+    'assistant',
+    binding.scope,
+    'delivered',
+    'Отправить Atlas «Точный текст.»',
+  );
+  const source = message('owner', binding.scope, 'working', 'Да, отправь');
+  const input = {
+    source,
+    action: 'session.send' as const,
+    confirmedProposal: 'session.send' as const,
+    target: 'Atlas',
+    params: { confirmation: 'Atlas', generation: 'g', text: 'Точный текст.' },
+  };
+  expect(() => claims.offer(binding, { ...input, confirmedProposal: undefined })).toThrow();
+  expect(() =>
+    claims.offer(binding, { ...input, params: { ...input.params, text: 'Точный текст' } }),
+  ).toThrow();
+  expect(claims.take(claims.offer(binding, input))?.input).toEqual(input);
+  const ticket = claims.offer(binding, input);
+  const db = openChat(stateRoot());
+  try {
+    db.db.prepare('UPDATE entries SET at=? WHERE id=?').run(Date.now() - 31 * 60000, proposal);
+  } finally {
+    db.close();
+  }
+  expect(() => claims.take(ticket)).toThrow();
+  const unrelated = message('owner', binding.scope, 'working', 'Да');
+  expect(() => claims.offer(binding, { ...input, source: unrelated })).toThrow();
+});

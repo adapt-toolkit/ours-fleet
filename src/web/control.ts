@@ -100,7 +100,8 @@ export async function requestWebControl(
       if (error) reject(error); else resolve(result);
     };
     socket.once('connect', () => socket.write(JSON.stringify(typeof command==='string'?{command}:command) + '\n'));
-    socket.on('data', chunk => { response += chunk.toString('utf8'); });
+    socket.setEncoding('utf8');
+    socket.on('data', chunk => { response += chunk; });
     socket.once('error', error => finish(new FleetError(
       'control_unavailable', `running web console control is unavailable: ${safeLine(error.message)}`,
     )));

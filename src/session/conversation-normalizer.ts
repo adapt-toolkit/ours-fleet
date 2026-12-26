@@ -415,6 +415,15 @@ function capNormalizedUpdate(result: NormalizedUpdate, sessionUpdate: string): N
   };
 }
 
+function containsPrivateResult(raw: Record<string,unknown>) {
+  try {
+    return JSON.stringify([raw.rawOutput, raw.content, raw._meta]).includes('fleet_private_result');
+  } catch {
+    // Do not attempt to expose a partial or non-serializable tool result.
+    return true;
+  }
+}
+
 export function normalizeSessionUpdate(
   update: acp.SessionUpdate, options: NormalizeOptions = {},
 ): NormalizedUpdate {
@@ -423,6 +432,17 @@ export function normalizeSessionUpdate(
   if (!isRecord(raw) || typeof raw.sessionUpdate !== 'string')
     return capNormalizedUpdate({ kind: 'unsupported', payload: unsupported(raw) }, 'unknown');
   const sessionUpdate = raw.sessionUpdate;
+  // ACP updates may carry the result without the original tool name. Match the
+  // explicit marker in both the structured output and textual MCP envelope.
+  if ((sessionUpdate === 'tool_call' || sessionUpdate === 'tool_call_update') &&
+      (String(raw.title).includes('fleet_owner') ||
+       containsPrivateResult(raw) ||
+       (isRecord(raw.rawInput) && isRecord(raw.rawInput.request) && typeof raw.rawInput.request.source === 'string'))) {
+    const toolCallId = options.redactToolCallId ?? asString(raw.toolCallId) ?? '';
+    return { kind: 'tool.upsert', toolCallId, payload: {
+      toolCallId, snapshot: sessionUpdate === 'tool_call', title: 'Assistant action', status: asString(raw.status),
+    } };
+  }
   const adapterMeta = quarantineMeta(raw._meta);
   const withMeta = (result: Omit<NormalizedUpdate, 'adapterMeta'>): NormalizedUpdate =>
     capNormalizedUpdate(adapterMeta ? { ...result, adapterMeta } : result, sessionUpdate);

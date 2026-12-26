@@ -114,6 +114,7 @@ export type AnswerDelivery =
   | { state: 'delivered'; command_id: string; at: string; prompt_id: string }
   | { state: 'not_delivered'; command_id: string; at: string; reason: string };
 export interface StatusAnswer {
+  viaAssistant?:true;
   submission_id: string;
   /** Chosen option IDs for single/multi questions. */
   selection?: string[];
@@ -126,7 +127,7 @@ export interface StatusAnswer {
   feed_reply?: true;
   delivery: AnswerDelivery;
 }
-export interface AnswerInput { secret?: string; expectedRevision: number; submissionId: string; selection?: string[]; text?: string; surface?: 'feed' | 'session' }
+export interface AnswerInput { viaAssistant?:true; secret?: string; expectedRevision: number; submissionId: string; selection?: string[]; text?: string; surface?: 'feed' | 'session' }
 export const STATUS_ANSWER_TEXT_MAX = 8_000;
 /** The existing session admission refuses prompts over 32 KiB (RoleSessionControlAdapter.submitPromptV2). */
 export const ANSWER_PROMPT_MAX_BYTES = 32 * 1024;
@@ -481,11 +482,11 @@ export function closeStatus(bindingInput: StatusAuthorBinding, statusId: string,
 }
 
 /** The fixed prompt the originating agent receives. */
-export function answerPrompt(status: StatusRecord, answer: Pick<StatusAnswer, 'selection' | 'text'>): string {
+export function answerPrompt(status: StatusRecord, answer: Pick<StatusAnswer, 'selection' | 'text' | 'viaAssistant'>): string {
   if (status.kind === 'secret') return `Secret submitted for ${status.status_id}. Saved to ${status.secret_path}.`;
   const labels = (answer.selection ?? []).map(id => status.interaction?.options?.find(option => option.id === id)?.label ?? id);
   const parts = [...labels, ...(answer.text === undefined ? [] : [labels.length ? `Other: ${answer.text}` : answer.text])];
-  return `Owner answered your question ${status.status_id} "${status.title}": ${parts.join('; ')}`;
+  return `Owner answered${answer.viaAssistant?' via Assistant':''} your question ${status.status_id} "${status.title}": ${parts.join('; ')}`;
 }
 
 /** The command ID that delivers one answer; a repeated delivery is deduplicated by the session's admission receipt. */
@@ -544,7 +545,7 @@ export function recordAnswer(statusId: string, input: AnswerInput, now = new Dat
     if (current.state === 'closed') throw new StatusError('conflict', `closed: the question was closed (${current.closed?.reason ?? 'no reason'}) and can no longer be answered`);
     if (current.revision !== input.expectedRevision) throw new StatusError('conflict', 'stale_revision: the question changed; reload it');
     const at = now.toISOString();
-    const chosen = secret ? {} : validAnswer(current, input);
+    const chosen = secret ? {} : {...validAnswer(current,input),...(input.viaAssistant?{viaAssistant:true as const}:{})};
     // An answer is accepted only if it can be delivered: refused while the question stays open, never truncated.
     const bytes = Buffer.byteLength(answerPrompt(current, chosen), 'utf8');
     if (bytes > ANSWER_PROMPT_MAX_BYTES)

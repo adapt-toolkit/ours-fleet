@@ -11,8 +11,11 @@ import type { TelegramDelivery } from './telegram-deliveries.js';
 import { WorkspaceDeviceStore } from '../web/workspace-devices.js';
 import { FleetError } from './errors.js';
 
+import { checkPrivateRequest, isPrivate, privateActions } from './owner-private.js';
 export const reads = [
-  'profiles', 'devices',
+  'privacy.get',
+  'profiles',
+  'devices',
   'help',
   'receipt',
   'agents',
@@ -34,7 +37,13 @@ export const reads = [
   'layout.validate',
 ] as const;
 export const writes = [
-  'profile.check', 'profile.probe', 'profile.use', 'profile.rename', 'profile.delete', 'device.revoke',
+  ...privateActions,
+  'profile.check',
+  'profile.probe',
+  'profile.use',
+  'profile.rename',
+  'profile.delete',
+  'device.revoke',
   'agent.create',
   'agent.start',
   'agent.stop',
@@ -124,6 +133,7 @@ function verify(b: ChatBinding, input: Operation, telegram?: TelegramDelivery) {
     input.target === 'Assistant' &&
     ['agent.stop', 'agent.restart', 'agent.fresh', 'agent.apply'].includes(input.action);
   if (telegram) {
+    if (isPrivate(input.action) || input.action === 'privacy.get') return deny();
     if (self && !telegram.acknowledged?.()) return deny();
     if (!telegram.direct?.length) return deny();
     return evidence(input, telegram.direct, telegram.proposal);
@@ -159,7 +169,9 @@ function verify(b: ChatBinding, input: Operation, telegram?: TelegramDelivery) {
         typeof previous.text === 'string'
           ? directWords(previous.text)
           : undefined;
-      return evidence(input, words, proposal);
+      const granted = evidence(input, words, proposal);
+      checkPrivateRequest(input, input.confirmedProposal ? previous?.text : row?.text);
+      return granted;
     } finally {
       chat.close();
     }
@@ -212,7 +224,7 @@ function read(key: string, owner: string) {
   try {
     const row = JSON.parse(readFileSync(file(key), 'utf8'));
     if (row.owner !== owner || !row.result?.state) deny();
-    return row as { hash: string; result: Outcome };
+    return row as { hash: string; result: Outcome; viewHash?: string };
   } catch (e) {
     if ((e as NodeJS.ErrnoException).code !== 'ENOENT') throw e;
   }
@@ -248,8 +260,11 @@ export async function runOnce(
                   : ['room.open', 'room.close'].includes(input.action)
                     ? input.params.room
                     : undefined;
-  const target = a.canonicalTarget ?? input.target.toLowerCase();
-  const key = digest([owner, input.source, family, target, secondary ?? null]);
+  const scoped = isPrivate(input.action);
+  const target = scoped ? input.target : (a.canonicalTarget ?? input.target.toLowerCase());
+  const key = scoped
+    ? digest([owner, input.source, 'private-operation'])
+    : digest([owner, input.source, family, target, secondary ?? null]);
   const hash = digest({
     ...input,
     target,
@@ -259,30 +274,40 @@ export async function runOnce(
     },
   });
 
-  const write = (result: Outcome) =>
+  const write = (result: Outcome, viewHash?: string) =>
     replaceFileAtomically(
       file(key),
-      JSON.stringify({ owner, hash, result }),
+      JSON.stringify({ owner, hash, result, viewHash }),
       0o600,
       {},
       { durable: true },
     );
   const prior = withSynchronousFileLock(file(key) + '.lock', () => {
     const existing = read(key, owner);
-    if (existing && existing.result.state !== 'rejected') {
+    if (existing && (scoped || existing.result.state !== 'rejected')) {
       if (existing.hash !== hash) throw new FleetError('idempotency_conflict', 'conflict');
-      return existing.result;
+      return existing;
     }
     write({ receipt: key, state: 'uncertain' });
   });
-  if (prior) return prior;
+  if (prior) {
+    // Revalidate the live scope on replay. A prior receipt can never be
+    // used to read changed content or to repeat a mutation.
+    if (input.action !== 'chat.inspect' || !prior.viewHash) return prior.result;
+    const current = await work(key, deny);
+    if (digest(current) !== prior.viewHash)
+      throw new FleetError('stale_state', 'The inspected range has changed');
+    return { ...prior.result, ...current };
+  }
   let result: Outcome;
   let changed = false;
+  let privateView: Outcome | undefined;
   try {
     const value = await work(key, () => {
       changed = true;
     });
     result = { receipt: key, state: value.state };
+    if (input.action === 'chat.inspect') privateView = value;
     for (const field of [
       'actionId',
       'taskId',
@@ -302,8 +327,8 @@ export async function runOnce(
     const failure = ownerFailure(changed ? undefined : e);
     result = { receipt: key, ...failure };
   }
-  write(result);
-  return result;
+  write(result, privateView && digest(privateView));
+  return privateView ? { ...result, ...privateView } : result;
 }
 
 // Emit only known reason codes, never a provider diagnostic, role document,

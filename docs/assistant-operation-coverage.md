@@ -1,8 +1,8 @@
 # Assistant operation coverage
 
-The [App inventory](assistant-operations.md) names 99 distinct actions. The table counts a name once even if two screens use it. It excludes the separate help and receipt utilities, existing chat and task tools, and flows without an action name.
+The [App inventory](assistant-operations.md) names 103 distinct actions. The table counts a name once even if two screens use it. It excludes the separate help and receipt utilities, existing chat and task tools, and flows without an action name.
 
-The integration registers 69 actions. The other 30 need implementation or a consent decision. Each registered action has a handler and parameter help. The registration check does not exercise the handler. Direct evidence comes from `test/owner-operations.test.ts`, `test/owner-handlers.test.ts` and `test/owner-accounts.test.ts`. Handler checks use service doubles to check arguments and errors. A dash means no dedicated evidence recorded for that layer. The transport test for restart uses a stub command. A full end-to-end pass requires a real request from the client through the Assistant tool to a verified domain result. The isolated mission test starts at a stored Owner chat message and calls the real MCP client, supervisor bridge, Web control server, task store and deletion worker. It excludes browser input and model interpretation. No row claims live validation.
+The integration registers 75 actions. The other 28 need implementation or a consent decision. Each registered action has a handler and parameter help. The registration check does not exercise the handler. Direct evidence comes from `test/owner-operations.test.ts`, `test/owner-handlers.test.ts`, `test/owner-accounts.test.ts`, `test/owner-private.test.ts` and `test/owner-private-bridge.test.ts`. Handler checks use service doubles to check arguments and errors. A dash means no dedicated evidence recorded for that layer. The transport test for restart uses a stub command. A full end-to-end pass requires a real request from the client through the Assistant tool to a verified domain result. The isolated mission test starts at a stored Owner chat message and calls the real MCP client, supervisor bridge, Web control server, task store and deletion worker. It excludes browser input and model interpretation. The isolated chat test starts with a stored Owner command and uses the same transport, synthetic registered roles, the real conversation store and chat policy. No row claims live validation.
 
 | Action | Registered | Direct test evidence | End-to-end | Live |
 |---|---|---|---|---|
@@ -21,6 +21,10 @@ The integration registers 69 actions. The other 30 need implementation or a cons
 | `binding.control` | No | — | — | — |
 | `bot.delete` | No | — | — | — |
 | `bot.edit` | No | — | — | — |
+| `card.answer` | Yes | Stored text answer, delivery double | — | — |
+| `chat.inspect` | Yes | Synthetic private scope | Isolated MCP to chat store | — |
+| `chat.seen` | Yes | Synthetic private scope | Isolated MCP to chat store | — |
+| `privacy.get` | Yes | Synthetic private scope | Isolated MCP to chat store | — |
 | `channel.clear` | No | — | — | — |
 | `channel.set` | No | — | — | — |
 | `choices` | Yes | Handler and service refusal | — | — |
@@ -52,7 +56,7 @@ The integration registers 69 actions. The other 30 need implementation or a cons
 | `login.status` | No | — | — | — |
 | `member.add` | Yes | Stub member service, duplicate IDs | — | — |
 | `member.get` | Yes | Handler and service refusal | — | — |
-| `privacy.change` | No | — | — | — |
+| `privacy.change` | Yes | Mode service double | Isolated MCP to pause policy | — |
 | `profile.check` | Yes | Service double | — | — |
 | `profile.delete` | Yes | Service double | — | — |
 | `profile.probe` | Yes | Service double | — | — |
@@ -76,7 +80,7 @@ The integration registers 69 actions. The other 30 need implementation or a cons
 | `session.removed` | Yes | Handler and service refusal | — | — |
 | `session.restore` | Yes | Handler and service refusal | — | — |
 | `session.resume` | Yes | Handler and service refusal | — | — |
-| `session.send` | No | — | — | — |
+| `session.send` | Yes | Text only, service double | — | — |
 | `session.update` | Yes | Handler and service refusal | — | — |
 | `setup.begin` | No | — | — | — |
 | `setup.cancel` | No | — | — | — |

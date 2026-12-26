@@ -219,6 +219,7 @@ export function toolItem(item: JsonObject): { title: string; status?: string } |
 
 /** A Codex tool item's bounded input and output, as its tool row shows them (shared by managed and native sessions). */
 export function codexToolFields(item: JsonObject): { rawInput?: BoundedJson; rawOutput?: BoundedJson } {
+  if (item.tool === 'fleet_owner') return {};
   return {
     ...(item.arguments !== undefined ? { rawInput: boundedJson(item.arguments) } : {}),
     ...(item.type === 'commandExecution' ? { rawInput: boundedJson({command:item.command,cwd:item.cwd}), ...(item.aggregatedOutput !== undefined ? { rawOutput: boundedJson({output:item.aggregatedOutput,exitCode:item.exitCode}) } : {}) } : {}),

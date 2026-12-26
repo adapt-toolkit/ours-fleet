@@ -1,0 +1,70 @@
+import type { Operation } from './owner-operations.js';
+import { directWords, mentions } from './owner-source.js';
+import { FleetError } from './errors.js';
+
+export const privateActions = [
+  'chat.inspect',
+  'chat.seen',
+  'card.answer',
+  'session.send',
+  'privacy.change',
+] as const;
+export function isPrivate(action: string) {
+  return (privateActions as readonly string[]).includes(action);
+}
+function refuse(): never {
+  throw new FleetError('forbidden', 'A precise private App request is required');
+}
+
+// Only the supervisor can read the original message or immediately preceding
+// proposal. Never send that source, or its other private contents, over control.
+export function checkPrivateRequest(input: Operation, raw: unknown) {
+  const { target, action, params: p } = input;
+  if (!isPrivate(action)) return;
+  if (!input.source.startsWith('ap1_') || typeof raw !== 'string' || p.confirmation !== target)
+    refuse();
+  let directive = raw;
+  if (action === 'session.send' || action === 'card.answer') {
+    if (typeof p.text !== 'string' || !p.text.trim()) refuse();
+    // Only a whole, immutable payload is a match. Substring and token checks
+    // could silently change casing, punctuation or a sentence after a newline.
+    const text = p.text;
+    const boundary = /: |:\n|\n|«|“|"/u.exec(directive);
+    if (!boundary) refuse();
+    const [opening] = boundary;
+    const closing = opening === '«' ? '»' : opening === '“' ? '”' : opening === '"' ? '"' : '';
+    if (directive.slice(boundary.index + opening.length) !== text + closing) refuse();
+    directive = directive.slice(0, boundary.index);
+  }
+  const words = directWords(directive);
+  if (!mentions(words, target) || !directive.includes(target)) refuse();
+  const needs = (v: unknown) => {
+    if ((typeof v !== 'string' && typeof v !== 'number') || !mentions(words, String(v))) refuse();
+  };
+  // Bind the type of the operation to the actual shape of the request.
+  // Never reuse a card reply as a console prompt, or an inspection range
+  // as permission to advance a read cursor.
+  for (const other of privateActions) if (other !== action && mentions(words, other)) refuse();
+  const cards = directive.match(/\bst_[a-z0-9]{8,64}\b/g) ?? [];
+  if (action !== 'card.answer' && cards.length) refuse();
+  if (action === 'card.answer') {
+    if (cards.length !== 1 || cards[0] !== p.card) refuse();
+    needs(p.card);
+    needs(p.revision);
+  }
+  if (action === 'chat.inspect' || action === 'chat.seen') {
+    const limits =
+      directive.replace(target, ' ').match(/(?<![\p{L}\p{N}_])\d+(?![\p{L}\p{N}_])/gu) ?? [];
+    const expected = action === 'chat.inspect' ? [p.from, p.through] : [p.through];
+    if (limits.length !== expected.length) refuse();
+    expected.forEach((value, i) => {
+      needs(value);
+      if (limits[i] !== String(value)) refuse();
+    });
+  }
+  if (action === 'privacy.change') {
+    needs(p.action);
+    if (p.action === 'legacy') needs('confirmPrivateTranscript');
+    if (p.action === 'recover') needs('confirmNewHistory');
+  }
+}
