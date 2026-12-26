@@ -451,6 +451,8 @@ export interface ConversationObservationState extends ConversationSnapshot, Obse
     state: 'applying' | 'applied' | 'kept' | 'failed' | 'unconfirmed'; reason?: string;
     /** Waiting has ended. The previous request must not be sent automatically. */
     canChoose?: true;
+    /** A later report describes this field, independently of the old request's outcome. */
+    currentObserved?: true;
   };
   /** How many of the native session's listed commands were left out of `commands` because their entry was malformed. */
   nativeCommandsOmitted?: number;

@@ -462,7 +462,7 @@ export class NativeConversation implements RoleSessionControl {
   // Only ids and final receipts from this activation. A superseded request
   // must never start another write, even after its waiting period expired.
   private readonly earlier = new Map<string,SettingReceipt>();
-  private readonly unresolved = new Map<SettingField, { at:number; fields:NativeSettingsFields }>();
+  private readonly unresolved = new Map<SettingField, number>();
   private pendingSetting() {
     const current = this.settleSettingsChange();
     return current?.state === 'applying' || (current?.state === 'unconfirmed' && !current.canChoose);
@@ -484,30 +484,28 @@ export class NativeConversation implements RoleSessionControl {
       const matches = value === change.fields[field];
       // A late value from a superseded request cannot prove refusal of the
       // current one. Only the requested value can confirm a replacement.
-      if (fresh && reported && (field !== 'effort' || settings?.model === change.effortModel) &&
-          (matches || !prior)) {
+      if (!expired && fresh && reported && (field !== 'effort' || settings?.model === change.effortModel) &&
+          (matches || prior === undefined)) {
         change.state = matches ? 'applied' : 'kept';
         this.unresolved.delete(group);
       } else if (expired || obsolete) {
         change.state = 'unconfirmed';
         change.canChoose = true;
-        if (!obsolete) this.unresolved.set(group,{at:change.at, fields:change.fields});
+        this.unresolved.set(group,change.at);
       }
     }
-    // A reply after the lease may still prove the observed value, but
-    // must not take ownership back from a later request.
-    if (change.canChoose && fresh && prior?.at === change.at && value === change.fields[field] &&
-        (field !== 'effort' || settings?.model === change.effortModel)) {
-      change.state='applied';
-      delete change.canChoose;
-      this.unresolved.delete(group);
-    }
-    for (const [key, pending] of this.unresolved) {
-      if ((key !== group || change.state === 'failed') && settingsAt !== undefined && settingsAt > pending.at &&
-          SETTING_FIELDS.some(k=>pending.fields[k] !== undefined && settings?.[k] === pending.fields[k]))
+    // A terminal report after expiry describes the current field, not
+    // who changed it. Even an exact match cannot settle an expired request.
+    const observed = (key:SettingField, since:number) =>
+      settingsAt !== undefined && settingsAt > since &&
+      (key !== 'effort' || !!settings?.model) &&
+      SETTING_FIELDS.some(k=>settingGroup(k)===key && settings?.[k] !== undefined);
+    for (const [key, since] of this.unresolved) {
+      if ((key !== group || change.canChoose || change.state === 'failed') && observed(key,since))
         this.unresolved.delete(key);
     }
     const {at:_at,sending:_sending,effortModel:_model,...shown}=change;
+    if (change.canChoose && observed(group,change.at)) shown.currentObserved=true;
     return shown;
   }
   async nativeSettingsStatus(commandId:string) {

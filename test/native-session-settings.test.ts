@@ -322,7 +322,26 @@ it('stops waiting for effort on an old model when the terminal switches models',
     const {sessionGeneration}=(await c.conversationPage({limit:10})).snapshot;
     await c.changeNativeSettings({sessionGeneration,commandId:'old',effort:'high'});
     model='gpt-5.5-mini';at=Date.now()+2;await c.sync();
+    expect(c.conversationSnapshot().nativeSettingsChange?.currentObserved).toBe(true);
     expect(c.conversationSnapshot().nativeSettingsChange).toMatchObject({state:'unconfirmed',canChoose:true});
     await expect(c.changeNativeSettings({sessionGeneration,commandId:'next',model:'gpt-5.5-codex'})).resolves.toMatchObject({state:'unconfirmed'});
+  }finally{c.close()}
+});
+it.each(['readOnly','workspaceWrite','dangerFullAccess'])('reports observed sandbox %s independently of an expired change', async sandbox=>{
+  const base=Date.now();
+  vi.useFakeTimers({now:base,toFake:['Date']});
+  let at=base-500, value='workspaceWrite';
+  const options=['readOnly','workspaceWrite','dangerFullAccess'].map(value=>({value}));
+  const c=codex(()=>({settings:{sandbox:value},settingsAt:at,settingsOptions:{sandbox:options}}),async()=> 'unconfirmed' as const);
+  try{
+    const {sessionGeneration}=(await c.conversationPage({limit:10})).snapshot;
+    await c.changeNativeSettings({sessionGeneration,commandId:'old',sandbox:'readOnly'});
+    vi.setSystemTime(base+21_000);
+    expect(c.conversationSnapshot().nativeSettings?.sandbox?.unconfirmed).toBe(true);
+    value=sandbox;at=Date.now();await c.sync();
+    const snapshot=c.conversationSnapshot();
+    expect(snapshot.nativeSettingsChange).toMatchObject({state:'unconfirmed',canChoose:true,currentObserved:true});
+    expect(snapshot.nativeSettings?.sandbox?.unconfirmed).toBeUndefined();
+    expect(snapshot.nativeSettings?.sandbox?.value).toBe(sandbox);
   }finally{c.close()}
 });
