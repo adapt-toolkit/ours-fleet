@@ -1,5 +1,17 @@
 # ours-fleet
 
+**Before upgrading Fleet, check each agent’s schedule files.** If the agent’s
+state directory contains `.self-reminders.json`, `.scheduled-loops.json` or
+`.schedule-conversion.pending`, this version will not run that agent’s
+reminders or recurring tasks. The Installer neither checks for these files
+nor converts them.
+
+Stop Fleet and all other schedule writers before converting any affected
+state. Complete or resume the separate offline conversion **before upgrading**.
+Follow [Offline replacement of Fleet v1 state](docs/self-reminders.md#offline-replacement-of-fleet-v1-state).
+Keep the verified backup. Once new writes begin, restoring the old files
+could erase later changes.
+
 **Run a fleet of persistent, securely isolated, identity-bound AI agents — across different agent
 harnesses — from one declarative file.**
 

@@ -1,5 +1,17 @@
 # Unreleased · Session recovery
 
+**Before upgrading Fleet, check each agent’s schedule files.** If the agent’s
+state directory contains `.self-reminders.json`, `.scheduled-loops.json` or
+`.schedule-conversion.pending`, this version will not run that agent’s
+reminders or recurring tasks. The Installer neither checks for these files
+nor converts them.
+
+Stop Fleet and all other schedule writers before converting any affected
+state. Complete or resume the separate offline conversion **before upgrading**.
+Follow [Offline replacement of Fleet v1 state](self-reminders.md#offline-replacement-of-fleet-v1-state).
+Keep the verified backup. Once new writes begin, restoring the old files
+could erase later changes.
+
 Use the new CLI's `ours-fleet continuation-check` before updating. Review
 roles marked `unverified` for missing, incompatible or incomplete session
 records. Fleet preserves the existing conversation when it cannot verify
