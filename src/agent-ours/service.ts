@@ -209,18 +209,14 @@ export async function prepareManagedAgent(
   let reminders: ReminderToolBackend | undefined;
   let partialEndpoint: { close(): Promise<void> } | undefined;
   try {
+    // The instance may have changed between the optimistic read and the lease.
+    if (JSON.parse(readFileSync(instancePath, 'utf8')).instance !== instance)
+      throw Error('RUNTIME_INSTANCE_MISMATCH');
     let prior = controller.journal.read();
-    if (prior?.phase === 'RELEASED') {
-      if (temporary && launch.action === prior.action)
+    if (prior?.phase === 'RELEASED' || controller.hasPendingSuccessor()) {
+      if (temporary && launch.action === prior?.action)
         throw Error('TERMINAL_TEMP_REQUIRES_NEW_LAUNCH');
       instance = controller.successor();
-      atomicPrivateWrite(instancePath, {
-        instance, role: role.name, temporary,
-        ...(!temporary && prior.lifetime === 'permanent' && !prior.room
-          ? { predecessor: prior.instance } : {}),
-      });
-      if (temporary && existsSync(join(dir, 'identity-pin.json')))
-        unlinkSync(join(dir, 'identity-pin.json'));
       prior = undefined;
     }
     const generation = prior ? controller.resumeGeneration() : 1;
