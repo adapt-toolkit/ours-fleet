@@ -2,28 +2,28 @@
 
 The [App inventory](assistant-operations.md) names 99 distinct actions. The table counts a name once even if two screens use it. It excludes the separate help and receipt utilities, existing chat and task tools, and flows without an action name.
 
-The first integration registers 61 actions. The other 38 need implementation or a consent decision. Each registered action has a handler and parameter help. The registration check does not exercise the handler. Direct evidence below refers to `test/owner-operations.test.ts`. A dash means no dedicated evidence recorded for that layer. The transport test for restart uses a stub command. A full end-to-end pass requires a real request from the client through the Assistant tool to a verified domain result. No row claims live validation.
+The first integration registers 61 actions. The other 38 need implementation or a consent decision. Each registered action has a handler and parameter help. The registration check does not exercise the handler. Direct evidence comes from `test/owner-operations.test.ts` and `test/owner-handlers.test.ts`. Handler checks use service doubles to check arguments and errors. A dash means no dedicated evidence recorded for that layer. The transport test for restart uses a stub command. A full end-to-end pass requires a real request from the client through the Assistant tool to a verified domain result. No row claims live validation.
 
 | Action | Registered | Direct test evidence | End-to-end | Live |
 |---|---|---|---|---|
-| `agent.apply` | Yes | — | — | — |
+| `agent.apply` | Yes | Handler and service refusal | — | — |
 | `agent.create` | Yes | Creation service, local stubs, both lifetimes | — | — |
-| `agent.delete` | Yes | Consent only | — | — |
-| `agent.fresh` | Yes | — | — | — |
+| `agent.delete` | Yes | Handler, refusal and consent | — | — |
+| `agent.fresh` | Yes | Handler and service refusal | — | — |
 | `agent.preview` | Yes | Creation service, both lifetimes | — | — |
-| `agent.removal` | Yes | — | — | — |
+| `agent.removal` | Yes | Handler and service refusal | — | — |
 | `agent.restart` | Yes | MCP to stub command, retry and acknowledgement | — | — |
-| `agent.save` | Yes | — | — | — |
-| `agent.settings` | Yes | — | — | — |
-| `agent.start` | Yes | — | — | — |
-| `agent.stop` | Yes | — | — | — |
-| `agents` | Yes | — | — | — |
+| `agent.save` | Yes | Handler and service refusal | — | — |
+| `agent.settings` | Yes | Handler and service refusal | — | — |
+| `agent.start` | Yes | Handler and service refusal | — | — |
+| `agent.stop` | Yes | Handler and service refusal | — | — |
+| `agents` | Yes | Handler and service refusal | — | — |
 | `binding.control` | No | — | — | — |
 | `bot.delete` | No | — | — | — |
 | `bot.edit` | No | — | — | — |
 | `channel.clear` | No | — | — | — |
 | `channel.set` | No | — | — | — |
-| `choices` | Yes | — | — | — |
+| `choices` | Yes | Handler and service refusal | — | — |
 | `config.get` | No | — | — | — |
 | `config.preview` | No | — | — | — |
 | `config.save` | No | — | — | — |
@@ -35,23 +35,23 @@ The first integration registers 61 actions. The other 38 need implementation or 
 | `device.logout` | No | — | — | — |
 | `device.revoke` | No | — | — | — |
 | `devices` | No | — | — | — |
-| `layout.delete` | Yes | — | — | — |
-| `layout.save` | Yes | — | — | — |
-| `layout.validate` | Yes | — | — | — |
-| `layouts` | Yes | — | — | — |
+| `layout.delete` | Yes | Handler and service refusal | — | — |
+| `layout.save` | Yes | Handler and service refusal | — | — |
+| `layout.validate` | Yes | Handler and service refusal | — | — |
+| `layouts` | Yes | Handler and service refusal | — | — |
 | `list.create` | Yes | Task service | — | — |
-| `list.delete` | Yes | — | — | — |
-| `list.prefix` | Yes | — | — | — |
-| `list.rename` | Yes | — | — | — |
-| `list.suggest` | Yes | — | — | — |
-| `lists` | Yes | — | — | — |
-| `live.change` | Yes | — | — | — |
-| `live.settings` | Yes | — | — | — |
+| `list.delete` | Yes | Handler and service refusal | — | — |
+| `list.prefix` | Yes | Handler and service refusal | — | — |
+| `list.rename` | Yes | Handler and service refusal | — | — |
+| `list.suggest` | Yes | Handler and service refusal | — | — |
+| `lists` | Yes | Handler and service refusal | — | — |
+| `live.change` | Yes | Handler and service refusal | — | — |
+| `live.settings` | Yes | Handler and service refusal | — | — |
 | `login.cancel` | No | — | — | — |
 | `login.start` | No | — | — | — |
 | `login.status` | No | — | — | — |
 | `member.add` | Yes | Stub member service, duplicate IDs | — | — |
-| `member.get` | Yes | — | — | — |
+| `member.get` | Yes | Handler and service refusal | — | — |
 | `privacy.change` | No | — | — | — |
 | `profile.check` | No | — | — | — |
 | `profile.delete` | No | — | — | — |
@@ -59,48 +59,48 @@ The first integration registers 61 actions. The other 38 need implementation or 
 | `profile.rename` | No | — | — | — |
 | `profile.use` | No | — | — | — |
 | `profiles` | No | — | — | — |
-| `room.cleanup` | Yes | — | — | — |
-| `room.close` | Yes | — | — | — |
-| `room.open` | Yes | — | — | — |
+| `room.cleanup` | Yes | Handler and service refusal | — | — |
+| `room.close` | Yes | Handler and service refusal | — | — |
+| `room.open` | Yes | Handler and service refusal | — | — |
 | `route.delete` | No | — | — | — |
 | `route.edit` | No | — | — | — |
-| `session.attach` | Yes | — | — | — |
-| `session.command` | Yes | — | — | — |
-| `session.detach` | Yes | — | — | — |
-| `session.hide` | Yes | — | — | — |
-| `session.hideNative` | Yes | — | — | — |
-| `session.interrupt` | Yes | — | — | — |
-| `session.linkStatus` | Yes | — | — | — |
-| `session.native` | Yes | — | — | — |
-| `session.permission` | Yes | Receipt separation only | — | — |
-| `session.removed` | Yes | — | — | — |
-| `session.restore` | Yes | — | — | — |
-| `session.resume` | Yes | — | — | — |
+| `session.attach` | Yes | Handler and service refusal | — | — |
+| `session.command` | Yes | Handler and service refusal | — | — |
+| `session.detach` | Yes | Handler and service refusal | — | — |
+| `session.hide` | Yes | Handler and service refusal | — | — |
+| `session.hideNative` | Yes | Handler and service refusal | — | — |
+| `session.interrupt` | Yes | Handler and service refusal | — | — |
+| `session.linkStatus` | Yes | Handler and service refusal | — | — |
+| `session.native` | Yes | Handler and service refusal | — | — |
+| `session.permission` | Yes | Handler, refusal and receipt separation | — | — |
+| `session.removed` | Yes | Handler and service refusal | — | — |
+| `session.restore` | Yes | Handler and service refusal | — | — |
+| `session.resume` | Yes | Handler and service refusal | — | — |
 | `session.send` | No | — | — | — |
-| `session.update` | Yes | — | — | — |
+| `session.update` | Yes | Handler and service refusal | — | — |
 | `setup.begin` | No | — | — | — |
 | `setup.cancel` | No | — | — | — |
 | `setup.status` | No | — | — | — |
-| `task.block` | Yes | — | — | — |
-| `task.cancel` | Yes | — | — | — |
+| `task.block` | Yes | Handler and service refusal | — | — |
+| `task.cancel` | Yes | Handler and service refusal | — | — |
 | `task.create` | Yes | Task service and replay | — | — |
-| `task.delete` | Yes | Refusal only | — | — |
+| `task.delete` | Yes | Deletion worker and refusal | — | — |
 | `task.edit` | Yes | Task service with expected brief | — | — |
-| `task.files` | Yes | — | — | — |
-| `task.finish` | Yes | — | — | — |
-| `task.get` | Yes | — | — | — |
-| `task.layout` | Yes | — | — | — |
+| `task.files` | Yes | Handler and service refusal | — | — |
+| `task.finish` | Yes | Handler and service refusal | — | — |
+| `task.get` | Yes | Handler and service refusal | — | — |
+| `task.layout` | Yes | Handler and service refusal | — | — |
 | `task.move` | Yes | Task service, key retained | — | — |
 | `task.progress` | Yes | Task service, Assistant attribution | — | — |
-| `task.report` | Yes | — | — | — |
-| `task.review` | Yes | — | — | — |
-| `task.rooms` | Yes | — | — | — |
-| `task.start` | Yes | — | — | — |
-| `task.unblock` | Yes | — | — | — |
-| `tasks` | Yes | — | — | — |
+| `task.report` | Yes | Handler and service refusal | — | — |
+| `task.review` | Yes | Handler and service refusal | — | — |
+| `task.rooms` | Yes | Handler and service refusal | — | — |
+| `task.start` | Yes | Handler and service refusal | — | — |
+| `task.unblock` | Yes | Handler and service refusal | — | — |
+| `tasks` | Yes | Handler and service refusal | — | — |
 | `telegram.get` | No | — | — | — |
 | `telegram.status` | No | — | — | — |
-| `templates` | Yes | — | — | — |
+| `templates` | Yes | Handler and service refusal | — | — |
 | `topology.draft` | No | — | — | — |
 | `topology.get` | No | — | — | — |
 | `topology.preview` | No | — | — | — |

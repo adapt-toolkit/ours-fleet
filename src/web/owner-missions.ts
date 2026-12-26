@@ -8,7 +8,7 @@ import type { AddMemberRequest } from '../rooms-tasks/add-member.js';
 import type { Admission, Outcome } from '../application/owner-operations.js';
 import type { WebServices } from './server.js';
 import { brainChecks, createMission, transitionTask } from './owner-shared.js';
-import { requireTarget } from './owner-consent.js';
+import { requireChoice, requireTarget } from './owner-consent.js';
 
 const actor = { kind: 'local_control', surface: 'web' } as const;
 const str = z.string().trim().min(1).max(256);
@@ -139,9 +139,9 @@ export async function missionAction(
     case 'task.review':
     case 'task.finish':
     case 'task.cancel': {
-      if (action === 'task.cancel') requireTarget(a);
+      if (action === 'task.cancel' || action === 'task.finish') requireTarget(a);
       let pending = false;
-      await transitionTask(
+      const transition = await transitionTask(
         api,
         taskId,
         action.slice(5) as Parameters<typeof transitionTask>[2],
@@ -151,6 +151,8 @@ export async function missionAction(
         },
         markChanged,
       );
+      if ('provisioning' in transition && transition.provisioning?.kind === 'failed')
+        return { state: 'failed', taskId, code: 'provisioning_failed' };
       return { state: pending ? 'accepted' : 'succeeded', taskId, pending };
     }
     case 'task.files':
@@ -195,6 +197,10 @@ export async function missionAction(
     }
     case 'room.open':
     case 'room.close':
+      if (action === 'room.close') {
+        requireTarget(a);
+        requireChoice(a, str.parse(p.room));
+      }
       await api.launchTaskLayoutOperation({
         ...input,
         operation: action === 'room.open' ? 'open' : 'close-room',
