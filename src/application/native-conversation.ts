@@ -478,15 +478,18 @@ export class NativeConversation implements RoleSessionControl {
     const other = field === 'sandbox' ? 'profile' : field === 'profile' ? 'sandbox' : undefined;
     const reported = value !== undefined || (other && settings?.[other] !== undefined);
     const prior = this.unresolved.get(group);
-    if (!change.sending && !change.canChoose && (change.state === 'applying' || change.state === 'unconfirmed')) {
+    // Observation time, not the first UI read, defines the confirmation window.
+    const timely = fresh && settingsAt - change.at < NATIVE_SETTINGS_CONFIRM_MS;
+    if (!change.sending && (!change.canChoose || timely) && (change.state === 'applying' || change.state === 'unconfirmed')) {
       const obsolete = field === 'effort' && fresh && settings?.model && settings.model !== change.effortModel;
       const expired = Date.now() - change.at >= NATIVE_SETTINGS_CONFIRM_MS;
       const matches = value === change.fields[field];
       // A late value from a superseded request cannot prove refusal of the
       // current one. Only the requested value can confirm a replacement.
-      if (!expired && fresh && reported && (field !== 'effort' || settings?.model === change.effortModel) &&
+      if (timely && reported && (field !== 'effort' || settings?.model === change.effortModel) &&
           (matches || prior === undefined)) {
         change.state = matches ? 'applied' : 'kept';
+        delete change.canChoose;
         this.unresolved.delete(group);
       } else if (expired || obsolete) {
         change.state = 'unconfirmed';

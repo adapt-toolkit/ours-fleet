@@ -345,3 +345,19 @@ it.each(['readOnly','workspaceWrite','dangerFullAccess'])('reports observed sand
     expect(snapshot.nativeSettings?.sandbox?.value).toBe(sandbox);
   }finally{c.close()}
 });
+it.each([[5000,'applied'],[20000,'unconfirmed'],[21000,'unconfirmed']] as const)(
+  'settles a delayed first read by the report timestamp at %i ms',async(offset,state)=>{
+    const base=Date.now();
+    vi.useFakeTimers({now:base,toFake:['Date']});
+    let report:Partial<NativeTranscript>={settings:{model:'gpt-5.5-codex',effort:'low'},settingsAt:base-100,settingsOptions:OPTIONS};
+    const c=codex(()=>report,async()=> 'unconfirmed' as const);
+    try{
+      const {sessionGeneration}=(await c.conversationPage({limit:10})).snapshot;
+      await c.changeNativeSettings({sessionGeneration,commandId:'timed',effort:'high'});
+      report={...report,settingsAt:base+offset,settings:{model:'gpt-5.5-codex',effort:'high'}};
+      vi.setSystemTime(base+21_000);
+      await c.sync();
+      expect(c.conversationSnapshot().nativeSettingsChange?.state).toBe(state);
+    }finally{c.close()}
+  },
+);
