@@ -2,7 +2,7 @@
 
 The [App inventory](assistant-operations.md) names 103 distinct actions. The table counts a name once even if two screens use it. It excludes the separate help and receipt utilities, existing chat and task tools, and flows without an action name.
 
-The integration registers 75 actions. The other 28 need implementation or a consent decision. Each registered action has a handler and parameter help. The registration check does not exercise the handler. Direct evidence comes from `test/owner-operations.test.ts`, `test/owner-handlers.test.ts`, `test/owner-accounts.test.ts`, `test/owner-private.test.ts` and `test/owner-private-bridge.test.ts`. Handler checks use service doubles to check arguments and errors. A dash means no dedicated evidence recorded for that layer. The transport test for restart uses a stub command. A full end-to-end pass requires a real request from the client through the Assistant tool to a verified domain result. The isolated mission test starts at a stored Owner chat message and calls the real MCP client, supervisor bridge, Web control server, task store and deletion worker. It excludes browser input and model interpretation. The isolated chat test starts with a stored Owner command and uses the same transport, synthetic registered roles, the real conversation store and chat policy. No row claims live validation.
+The integration registers 82 actions. The other 21 need implementation or a consent decision. Each registered action has a handler and parameter help. The registration check does not exercise the handler. Direct evidence comes from `test/owner-operations.test.ts`, `test/owner-handlers.test.ts`, `test/owner-accounts.test.ts`, `test/owner-private.test.ts` and `test/owner-private-bridge.test.ts` and `test/owner-management.test.ts`. Handler checks use service doubles to check arguments and errors. A dash means no dedicated evidence recorded for that layer. The transport test for restart uses a stub command. A full end-to-end pass requires a real request from the client through the Assistant tool to a verified domain result. The isolated mission test starts at a stored Owner chat message and calls the real MCP client, supervisor bridge, Web control server, task store and deletion worker. It excludes browser input and model interpretation. The isolated chat test starts with a stored Owner command and uses the same transport, synthetic registered roles, the real conversation store and chat policy. No row claims live validation.
 
 | Action | Registered | Direct test evidence | End-to-end | Live |
 |---|---|---|---|---|
@@ -28,9 +28,9 @@ The integration registers 75 actions. The other 28 need implementation or a cons
 | `channel.clear` | No | — | — | — |
 | `channel.set` | No | — | — | — |
 | `choices` | Yes | Handler and service refusal | — | — |
-| `config.get` | No | — | — | — |
-| `config.preview` | No | — | — | — |
-| `config.save` | No | — | — | — |
+| `config.get` | Yes | Isolated task settings | — | — |
+| `config.preview` | Yes | Isolated task settings | — | — |
+| `config.save` | Yes | Isolated task settings | — | — |
 | `contact.accept` | No | — | — | — |
 | `contact.invite` | No | — | — | — |
 | `contact.list` | No | — | — | — |
@@ -105,10 +105,10 @@ The integration registers 75 actions. The other 28 need implementation or a cons
 | `telegram.get` | No | — | — | — |
 | `telegram.status` | No | — | — | — |
 | `templates` | Yes | Handler and service refusal | — | — |
-| `topology.draft` | No | — | — | — |
-| `topology.get` | No | — | — | — |
-| `topology.preview` | No | — | — | — |
-| `topology.promote` | No | — | — | — |
+| `topology.draft` | Yes | Isolated loop sketch | — | — |
+| `topology.get` | Yes | Isolated loop sketch | — | — |
+| `topology.preview` | Yes | Isolated loop sketch | — | — |
+| `topology.promote` | Yes | Isolated loop sketch | — | — |
 
 ## Actions that need an Owner gesture
 

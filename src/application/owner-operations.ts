@@ -13,6 +13,10 @@ import { FleetError } from './errors.js';
 
 import { checkPrivateRequest, isPrivate, privateActions } from './owner-private.js';
 export const reads = [
+  'config.get',
+  'config.preview',
+  'topology.get',
+  'topology.preview',
   'privacy.get',
   'profiles',
   'devices',
@@ -37,6 +41,9 @@ export const reads = [
   'layout.validate',
 ] as const;
 export const writes = [
+  'config.save',
+  'topology.draft',
+  'topology.promote',
   ...privateActions,
   'profile.check',
   'profile.probe',

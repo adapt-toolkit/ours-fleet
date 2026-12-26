@@ -63,9 +63,9 @@ export class TopologyPromoteService {
     return { ...preview, promoted };
   }
 
-  async promote(request: PromoteRequest): Promise<PromoteResult> {
+  async promote(request: PromoteRequest, beforePublish?: () => void): Promise<PromoteResult> {
     const { model, promoted } = await this.build(request);
-    const written = await this.options.configuration.write(request.configRevision, model);
+    const written = await this.options.configuration.write(request.configRevision, model, beforePublish);
 
     // The configuration is real now. Clearing the sketches is best effort: if the
     // sidecar moved under us the drafts simply resurface as shadowed-by-config,

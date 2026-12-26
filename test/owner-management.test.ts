@@ -1,0 +1,132 @@
+import { afterEach, beforeEach, it, expect, vi } from 'vitest';
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { writeV2Fixture } from './v2-fixture.js';
+import { FleetConfigService } from '../src/web/fleet-config-service.js';
+import { TopologyDraftStore } from '../src/web/topology-draft-store.js';
+import { TopologyPromoteService } from '../src/web/topology-promote.js';
+import { mergeTopology } from '../src/web/topology-model.js';
+import { loadConfig } from '../src/config.js';
+import { executeOwner } from '../src/web/owner-runner.js';
+import type { WebServices } from '../src/web/server.js';
+import { directWords } from '../src/application/owner-source.js';
+import { operation } from '../src/application/owner-operations.js';
+
+let root: string,
+  file: string,
+  s: WebServices,
+  seq = 0;
+beforeEach(() => {
+  root = mkdtempSync(join(tmpdir(), 'owner-management-'));
+  vi.stubEnv('OURS_FLEET_HOME', root);
+  file = join(root, 'fleet.yaml');
+  writeV2Fixture(file, 'roles:\n  Alice:\n    mission: PRIVATE-MARKER\n');
+  const configuration = new FleetConfigService({ configPath: file });
+  const drafts = new TopologyDraftStore({ dir: root });
+  const topology = async () =>
+    mergeTopology(
+      loadConfig(file),
+      [{ role: { id: 'Alice', lifetime: 'permanent' }, status: { overall: 'ready' } }] as never,
+      drafts.read(),
+    );
+  const topologyPromote = new TopologyPromoteService({ configuration, drafts, topology });
+  s = { configuration, topologyDrafts: drafts, topologyPromote, topology } as WebServices;
+});
+afterEach(() => {
+  vi.unstubAllEnvs();
+  rmSync(root, { recursive: true, force: true });
+});
+async function call(
+  action: string,
+  target: string,
+  params: Record<string, unknown> = {},
+  words = target,
+) {
+  const input = operation.parse({
+    source: 'ap1_' + String(++seq).padStart(32, '0'),
+    action,
+    target,
+    params,
+  });
+  const result = await executeOwner(s, {
+    input,
+    owner: '9'.repeat(64),
+    generation: 1,
+    cid: 'Assistant@' + 'a'.repeat(64),
+    scope: 'owner',
+    words: directWords(words),
+  });
+  expect(JSON.stringify(result)).not.toContain('PRIVATE-MARKER');
+  return result;
+}
+it('pins config changes to exact allowed values, target and preview without exposing source documents', async () => {
+  const { revision, agents } = await call('config.get', 'fleet');
+  expect(agents).toContain('Alice');
+  const edit = { revision, changes: { team_limit: 7 } };
+  const preview = await call('config.preview', 'tasks', edit);
+  expect(preview).toMatchObject({ state: 'succeeded', valid: true });
+  const params = { ...edit, previewHash: preview.previewHash, confirmation: 'tasks' };
+  for (const patch of [
+    { previewHash: 'bad' },
+    { changes: { team_limit: 8 } },
+    { changes: { env: { KEY: 'bad' } } },
+  ]) {
+    expect((await call('config.save', 'tasks', { ...params, ...patch }, 'tasks 7 8')).state).toBe(
+      'rejected',
+    );
+  }
+  expect((await call('config.save', 'tasks', params)).state).toBe('rejected');
+  expect((await call('config.save', 'tasks', params, 'tasks 7')).state).toBe('succeeded');
+  expect(loadConfig(file).tasks?.team_limit).toBe(7);
+  expect((await call('config.save', 'tasks', params, 'tasks 7')).state).toBe('rejected');
+});
+it('patches just one topology sketch, binds the revision and promotes only the reviewed target', async () => {
+  const id = 'loop:morning';
+  const initial = await call('topology.get', 'fleet');
+  const params = {
+    revision: initial.revision,
+    fields: { interval: '1h', prompt: 'PRIVATE-MARKER' },
+    edges: [{ kind: 'targets', to: 'agent:Alice' }],
+    position: { x: 1, y: 2 },
+  };
+  expect((await call('topology.draft', id, params)).state).toBe('succeeded');
+  expect((await call('topology.draft', id, params)).state).toBe('rejected');
+  const next = await call('topology.get', 'fleet');
+  const base = { configRevision: next.configRevision, draftRevision: next.revision };
+  const review = await call('topology.preview', id, base);
+  expect(review).toMatchObject({ valid: true, preflight: true });
+  const apply = { ...base, confirmation: id, previewHash: review.previewHash };
+  expect((await call('topology.promote', id, { ...apply, previewHash: 'bad' })).state).toBe(
+    'rejected',
+  );
+  expect((await call('topology.promote', id, apply, 'different')).state).toBe('rejected');
+  expect((await call('topology.promote', id, apply)).state).toBe('succeeded');
+  expect(loadConfig(file).roles.find((r) => r.name === 'Alice')?.loops?.[0]?.name).toBe('morning');
+  expect(s.topologyDrafts?.read().draft.drafts.nodes).toEqual([]);
+});
+it('rejects unknown fields and a stale drawing before writing configuration', async () => {
+  const id = 'agent:Bob';
+  const { revision } = await call('topology.get', 'fleet');
+  expect((await call('topology.draft', id, { revision, fields: { env: 'bad' } })).state).toEqual(
+    'rejected',
+  );
+  const draft = await call('topology.draft', id, { revision, fields: { mission: 'Review' } });
+  const base = { configRevision: s.configuration!.read().revision, draftRevision: draft.revision };
+  const preview = await call('topology.preview', id, base);
+  expect(preview.valid).toBe(true);
+  expect(
+    (await call('topology.draft', id, { revision: draft.revision, fields: { mission: 'New' } }))
+      .state,
+  ).toBe('succeeded');
+  expect(
+    (
+      await call('topology.promote', id, {
+        ...base,
+        previewHash: preview.previewHash,
+        confirmation: id,
+      })
+    ).state,
+  ).toBe('rejected');
+  expect(loadConfig(file).roles.some((r) => r.name === 'Bob')).toBe(false);
+});

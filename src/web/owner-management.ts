@@ -1,0 +1,229 @@
+import { z } from 'zod';
+import { type Admission, type Outcome } from '../application/owner-operations.js';
+import { FleetError } from '../application/errors.js';
+import { digest } from '../assistant-chat/store.js';
+import { requireChoice, requireTarget } from './owner-consent.js';
+import type { WebServices } from './server.js';
+import { verify } from './assistant-settings.js';
+import type { DraftNode } from './topology-draft-store.js';
+
+const token = z.string().trim().min(1).max(256);
+const done = { state: 'succeeded' };
+const stale = (): never => {
+  throw new FleetError('stale_state', 'Check the latest revision');
+};
+const deny = (): never => {
+  throw new FleetError('forbidden', 'Explicit authority required');
+};
+const unavailable = (): never => {
+  throw new FleetError('capability_unavailable', 'Feature unavailable');
+};
+const safeTasks = z.object({
+  team_limit: z.int().positive().optional(),
+  default_room_template: token.optional(),
+});
+const permissions = z.strictObject({
+  approval: z.enum(['allow', 'ask', 'deny', 'auto']),
+  filesystem: z.enum(['read-only', 'workspace', 'unrestricted']),
+});
+const agentSettings = z.strictObject({
+  coordinator: token.optional(),
+  permissions: permissions.optional(),
+});
+const edit = z.strictObject({
+  revision: token,
+  changes: z.record(z.string(), z.unknown()),
+  confirmation: token.optional(),
+  previewHash: token.optional(),
+});
+
+// Apply changes to the current document on the server. No manifest, prompt,
+// environment, secret, configuration pathname or raw diff crosses the bridge.
+async function configuration(s: WebServices, a: Admission, changed: () => void): Promise<Outcome> {
+  const { action, target, params } = a.input;
+  const service = s.configuration ?? unavailable();
+  const current = service.read(true);
+  const model = structuredClone(current.model);
+  const { revision } = current;
+  if (action === 'config.get')
+    return {
+      ...done,
+      revision,
+      tasks: safeTasks.parse(model.manifest.tasks ?? {}),
+      agents: Object.keys(model.agents),
+      roles: Object.keys(model.roles ?? {}),
+      brains: Object.keys(model.brains ?? {}),
+      agentTemplates: Object.keys(model.agent_templates),
+      roomTemplates: Object.keys(model.room_templates ?? {}),
+    };
+  const p = edit.parse(params);
+  if (p.revision !== revision) stale();
+  const saving = action === 'config.save';
+  if (saving) requireTarget(a);
+  if (!Object.keys(p.changes).length) deny();
+  if (target === 'tasks') {
+    const changes = safeTasks.strict().parse(p.changes);
+    if (saving) for (const value of Object.values(changes)) requireChoice(a, String(value));
+    model.manifest.tasks = { ...(model.manifest.tasks ?? {}), ...changes };
+  } else {
+    if (!Object.hasOwn(model.agents, target)) return unavailable();
+    const changes = agentSettings.parse(p.changes);
+    if (saving && changes.coordinator) requireChoice(a, changes.coordinator);
+    if (changes.permissions) {
+      if (target === 'Assistant') deny();
+      if (saving) requireChoice(a, changes.permissions.approval, changes.permissions.filesystem);
+    }
+    Object.assign(model.agents[target]!, changes);
+  }
+  const preview = await service.preview(revision, model);
+  const previewHash = digest([target, revision, p.changes, preview.impact]);
+  if (!saving)
+    return {
+      ...done,
+      previewHash,
+      revision,
+      valid: preview.valid,
+      preflight: preview.preflight.ok,
+      restart: preview.impact.required,
+      roles: preview.impact.roles,
+    };
+  if (p.previewHash !== previewHash || !preview.preflight.ok) return stale();
+  const result = await service.write(revision, model);
+  changed();
+  s.events?.publish('configuration.changed', { revision: result.newRevision });
+  return { ...done, revision: result.newRevision };
+}
+
+const nodeId = z.string().regex(/^(agent|watchdog|loop):[A-Za-z0-9_-]{1,64}$/);
+const field = z.enum([
+  'mission',
+  'bio',
+  'persona',
+  'coordinator',
+  'prompt',
+  'interval',
+  'initial_delay',
+  'jitter',
+  'enabled',
+  'harness',
+  'session',
+  'model',
+]);
+const sketch = z.strictObject({
+  revision: token,
+  position: z.strictObject({ x: z.number(), y: z.number() }).optional(),
+  fields: z
+    .partialRecord(field, z.union([z.string().max(16384), z.boolean(), z.number()]))
+    .optional(),
+  edges: z
+    .array(z.strictObject({ kind: z.enum(['targets', 'watches', 'oversees']), to: nodeId }))
+    .max(500)
+    .optional(),
+});
+const promotion = z.strictObject({
+  configRevision: token,
+  draftRevision: token,
+  confirmation: token.optional(),
+  previewHash: token.optional(),
+});
+export async function management(
+  s: WebServices,
+  a: Admission,
+  changed: () => void,
+): Promise<Outcome> {
+  const { action, target, params } = a.input;
+  if (action.startsWith('config.')) return configuration(s, a, changed);
+  const drafts = s.topologyDrafts ?? unavailable();
+  const current = drafts.read();
+  if (current.problem) return stale();
+  if (action === 'topology.get') {
+    const { nodes, edges } = await (s.topology ?? unavailable())();
+    if (drafts.read().revision !== current.revision) return stale();
+    return {
+      ...done,
+      configRevision: s.configuration?.read().revision,
+      revision: current.revision,
+      writable: current.writable,
+      positions: current.draft.positions,
+      nodes: nodes.map(({ id, kind, origin, valid, complete }) => ({
+        id,
+        kind,
+        origin,
+        valid,
+        complete,
+      })),
+      edges: edges.map(({ kind, from, to }) => ({ kind, from, to })),
+    };
+  }
+  nodeId.parse(target);
+  if (!current.writable) return deny();
+  if (action === 'topology.draft') {
+    const p = sketch.parse(params);
+    if (p.revision !== current.revision) return stale();
+    if (!p.position && !p.fields && !p.edges) return deny();
+    const draft = structuredClone(current.draft);
+    if (p.position) draft.positions[target] = p.position;
+    if (p.fields || p.edges) {
+      const kind = target.split(':')[0] as DraftNode['kind'];
+      let row = draft.drafts.nodes.find((n) => n.id === target);
+      if (!row) {
+        row = { id: target, kind, fields: {} };
+        draft.drafts.nodes.push(row);
+      }
+      if (p.fields) Object.assign(row.fields, p.fields);
+      if (p.edges)
+        draft.drafts.edges = [
+          ...draft.drafts.edges.filter((edge) => edge.from !== target),
+          ...p.edges.map((e) => ({ ...e, from: target })),
+        ];
+    }
+    const result = await drafts.write(p.revision, draft);
+    changed();
+    s.events?.publish('topology.draft.changed', { revision: result.revision });
+    return { ...done, revision: result.revision };
+  }
+  const service = s.topologyPromote ?? unavailable();
+  const { configRevision, draftRevision, previewHash } = promotion.parse(params);
+  const fence = () => {
+    const observed = drafts.read();
+    if (observed.problem || observed.revision !== draftRevision) stale();
+  };
+  fence();
+  const input = { ids: [target], configRevision, draftRevision };
+  const preview = await service.preview(input);
+  fence();
+  const signature = digest([input, preview.normalizedModel, preview.impact]);
+  const entry = current.draft.drafts.nodes.find((n) => n.id === target);
+  if (
+    !entry ||
+    entry.id === 'agent:Assistant' ||
+    entry.fields.cwd !== undefined ||
+    entry.fields.identity !== undefined
+  )
+    return deny();
+  if (action === 'topology.preview')
+    return {
+      ...done,
+      previewHash: signature,
+      valid: preview.valid,
+      preflight: preview.preflight.ok,
+      restart: preview.impact.required,
+      affected: preview.impact.roles,
+      links: current.draft.drafts.edges.filter((e) => e.from === target).map((e) => e.to),
+    };
+  if (action !== 'topology.promote' || previewHash !== signature || !preview.preflight.ok)
+    return stale();
+  requireTarget(a);
+  if (entry.kind !== 'loop') {
+    const harness = z.enum(['codex', 'claude-code']).parse(entry.fields.harness);
+    const model = token.parse(entry.fields.model);
+    requireChoice(a, harness, model);
+    await verify(s, { harness, model });
+  }
+  fence();
+  const result = await service.promote(input, fence);
+  changed();
+  s.events?.publish('configuration.changed', { revision: result.newRevision });
+  s.events?.publish('topology.draft.changed', { revision: result.draftRevision });
+  return { ...done, revision: result.newRevision, pending: !result.draftsCleared };
+}

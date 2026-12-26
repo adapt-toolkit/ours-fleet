@@ -1,4 +1,20 @@
 export const groups = {
+  configuration: {
+    'config.get':
+      'Use fleet. Returns the revision, task settings and definition names without documents.',
+    'config.preview':
+      'Use revision and changes. Target tasks for team_limit and default_room_template or one agent for coordinator and permissions (approval, filesystem).',
+    'config.save':
+      'Use the unchanged revision, changes and previewHash with confirmation equal to the exact target. All new choices must be explicit. Never grant permissions to Assistant. Does not restart.',
+    'topology.get':
+      'Use fleet. Returns positions, node IDs, link endpoints, revision and configRevision without prompt or path values.',
+    'topology.draft':
+      'Use one node ID (agent, watchdog or loop followed by colon and name). Provide revision and optional position {x,y}, fields or outgoing edges [{kind,to}]. Patches just this node. Supplying edges replaces its outgoing links.',
+    'topology.preview':
+      'Use one draft ID with configRevision and draftRevision. Explain affected links, restart needs and any model choice before applying.',
+    'topology.promote':
+      'Use the reviewed ID as target and confirmation, with configRevision, draftRevision and previewHash. A model requires an explicit harness and model. This saves only, it never launches.',
+  },
   private: {
     'privacy.get':
       'In the App only, use the exact agent name. Returns mode, revision, instance, scope, restart requirement, up to 50 recent message numbers and times, first unread, unread count and up to 50 active text questions with ID, revision and time. No message bodies. Use these to propose a concrete range or question. Describe the count and times, mark the two boundaries as #numbers or a single #number for read receipts.',
