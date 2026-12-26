@@ -154,3 +154,25 @@ it('binds launch to the original live turn even when prompt strings repeat', asy
   expect(proof?.inTurn?.([...turn])).toBe(false);
   expect(proof?.inTurn?.(undefined)).toBe(false);
 });
+it('accepts proposal evidence only for a later Telegram message with known send time', async () => {
+  const now = Date.now();
+  const time = vi.spyOn(Date, 'now').mockReturnValue(now);
+  try {
+    for (const stamp of [undefined, now - 60000, now + 1, now]) {
+      const tracker = new TelegramDeliveries(
+        () => channel,
+        async () => receipt,
+      );
+      tracker.acknowledge(['turn'], channel.address, ['proposal']);
+      tracker.accept({ messages: [{ ...payload, occurred_at_ms: stamp }] }, incoming.recipient);
+      const msg = await tracker.resolve(incoming.wireId, incoming.recipient);
+      expect(msg).toBeDefined();
+      expect(msg?.proposal).toEqual(stamp === now ? ['proposal'] : undefined);
+      time.mockReturnValue(now + 30 * 60_000);
+      expect(msg?.proposal).toBeUndefined();
+      time.mockReturnValue(now);
+    }
+  } finally {
+    time.mockRestore();
+  }
+});

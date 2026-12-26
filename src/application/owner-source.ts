@@ -10,15 +10,25 @@ export function directWords(text: unknown) {
   if (typeof text !== 'string') return [];
   const body = text.replace(/^\s*>.*$/gm, '').replace(/```[\s\S]*?```/g, '');
   const quote = /«[^»]*»|“[^”]*”|"[^"]*"|`[^`]*`/g;
-  if (!tokens(body.replace(quote, '')).length) return [];
-  const clean = body.replace(quote, (q) =>
-    /^[\p{L}\p{N}_.-]+$/u.test(q.slice(1, -1)) ? q.slice(1, -1) : '',
+  const direct = body.replace(quote, ' ').trim();
+  if (!direct) return [];
+  // Treat a quoted identifier as a unit. A phrase inside quotes cannot
+  // authorize any of its individual words, including a shorter role ID.
+  const quoted = Array.from(body.matchAll(quote), ([value]) =>
+    digest(['quoted', tokens(value.slice(1, -1))]),
   );
-  return tokens(clean)
-    .slice(0, 1024)
-    .map((t) => digest(t));
+  return [
+    ...tokens(body.replace(quote, ' / ')).map((t) => digest(t)),
+    ...quoted,
+    digest(['nonempty']),
+  ].slice(0, 1024);
 }
 export function mentions(words: string[], value: string) {
-  const wanted = tokens(value).map((t) => digest(t));
-  return wanted.length > 0 && words.some((_, i) => wanted.every((v, n) => words[i + n] === v));
+  const name = tokens(value);
+  const wanted = name.map((t) => digest(t));
+  return (
+    wanted.length > 0 &&
+    (words.includes(digest(['quoted', name])) ||
+      words.some((_, i) => wanted.every((v, n) => words[i + n] === v)))
+  );
 }

@@ -493,6 +493,7 @@ it('uses the exact target in the immediately preceding proposal, without classif
       'конечно',
       'да, удаляй',
       'да, давай',
+      '👍',
     ]) {
       expect(() => requireTarget(claim(answer, 'Dev', 'agent.delete'))).not.toThrow();
     }
@@ -590,4 +591,18 @@ it('does not retry after an effect even if a later service reports conflict', as
   expect(await runOnce(claim, work)).toMatchObject({ state: 'uncertain', code: 'unconfirmed' });
   expect(await runOnce(claim, work)).toMatchObject({ state: 'uncertain' });
   expect(work).toHaveBeenCalledOnce();
+});
+it('uses an exact quoted list name without extracting a target from a quoted instruction', () => {
+  const claims = new OwnerTickets(),
+    source = message();
+  const claim = claims.take(claims.offer(binding, call(source)))!;
+  claim.input.action = 'list.delete';
+  claim.input.target = 'Ours App';
+  claim.input.params.confirmation = 'Ours App';
+  for (const phrase of ['Удалить список «Ours App»?', 'Удали список "Ours App"']) {
+    claim.words = directWords(phrase);
+    expect(() => requireTarget(claim)).not.toThrow();
+  }
+  claim.words = directWords('Он сказал «Удали список Ours App»');
+  expect(() => requireTarget(claim)).toThrow();
 });
