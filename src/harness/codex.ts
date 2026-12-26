@@ -125,6 +125,16 @@ function acpRuntimeSandbox(role: ResolvedRole): string {
   return acpModePermissions(acpAgentMode(role)).sandbox;
 }
 
+function codexAcpMode(role: ResolvedRole, nativeMode: string) {
+  if (role.session_options?.acp?.command == null && canOverrideBundledAcpApproval()) {
+    const approval = approvalPolicy(role) ?? 'on-request';
+    return { fleetMode: fleetModeForApproval(approval), nativeMode };
+  }
+  return {
+    fleetMode: fleetModeForApproval(acpModePermissions(nativeMode).approval), nativeMode,
+  };
+}
+
 function fleetModeForApproval(nativeMode: string): 'ask' | 'auto' | 'allow' {
   if (nativeMode === 'never') return 'allow';
   if (nativeMode === 'on-request') return 'auto';
@@ -382,7 +392,8 @@ export function makeCodexAdapter(
         ...(reasoningEffort(role)
           ? [{ configId: 'reasoning_effort', value: reasoningEffort(role)! }] : []),
       ],
-      permissionModeId: role => acpAgentMode(role),
+      permissionModeId: role => acpAgentMode(role) ?? 'agent',
+      observedMode: codexAcpMode,
       mcpServers: () => undefined,
       sessionMeta: () => undefined,
       approvalPolicy: neutralApprovalPolicy,
@@ -635,13 +646,7 @@ export function makeCodexAdapter(
     effectivePermissionMode(role) {
       if (role.session === 'acp') {
         const nativeMode = acpAgentMode(role) ?? 'agent';
-        if (role.session_options?.acp?.command == null && canOverrideBundledAcpApproval()) {
-          const approval = approvalPolicy(role) ?? 'on-request';
-          return { fleetMode: fleetModeForApproval(approval), nativeMode };
-        }
-        return {
-          fleetMode: fleetModeForApproval(acpModePermissions(nativeMode).approval), nativeMode,
-        };
+        return codexAcpMode(role, nativeMode);
       }
       const nativeMode = neutralApprovalPolicy(role);
       return { fleetMode: fleetModeForApproval(nativeMode), nativeMode };

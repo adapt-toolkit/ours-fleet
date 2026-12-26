@@ -16,6 +16,7 @@ export interface ClaudeCodeSessionStrategy {
   prepareLaunch(role: ResolvedRole, prep: SessionPrep): PreparedAgentSessionLaunch;
   sessionConfigSelections(role: ResolvedRole): ReturnType<AgentSessionAdapter['sessionConfigSelections']>;
   permissionModeId(role: ResolvedRole): string | undefined;
+  observedMode(role: ResolvedRole, mode: string): AgentSessionStartOptions['permissionMode'];
   mcpServers(role: ResolvedRole): AcpMcpServer[] | undefined;
   sessionMeta(role: ResolvedRole, prep: SessionPrep): Record<string, unknown> | undefined;
 }
@@ -47,6 +48,7 @@ export class ClaudeCodeAgentSessionAdapter implements AgentSessionAdapter {
       argv: launch.argv, cwd: options.cwd, env: launch.env,
       stateDir: options.stateDir, mode: options.mode, requireResume: options.requireResume, deferRecoveredPrompts: options.deferRecoveredPrompts, permissions: options.permissions,
       modeId: this.strategy.permissionModeId(role),
+      confirmPermissionMode: mode => this.strategy.observedMode(role, mode),
       mcpServers: options.managedOurs ? [...(this.strategy.mcpServers(role) ?? []).filter(s => s.name !== 'ours'), options.managedOurs.server] : this.strategy.mcpServers(role),
       inheritEnvironment: options.managedOurs ? false : undefined,
       sessionMeta: options.managedOurs ? managedClaudeMeta(this.strategy.sessionMeta(role, prep), options.managedOurs.personalText) : this.strategy.sessionMeta(role, prep),

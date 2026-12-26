@@ -211,6 +211,8 @@ export interface AcpSessionOptions {
   modeId?: string;
   /** Require modeId to be advertised and session/set_mode to succeed before readiness. */
   requireMode?: boolean;
+  /** Require a readback from the mode config option, then follow live mode updates. */
+  confirmPermissionMode?: (mode: string) => SessionSnapshot['permissionMode'];
   /**
    * Validate initialize and session/new reports before persistence or readiness.
    * Throw/reject to fail startup. Not called for session/load or session/resume.
@@ -357,6 +359,8 @@ export class AcpSession implements AgentSession {
       return { ...settingsSnapshot(this.sessionGeneration, adapter), error: 'unconfirmed' };
     }
   }
+  private observedMode?: SessionSnapshot['permissionMode'];
+  private modeChange?: string;
   private runtimeModel?: RuntimeSelectorMetadata;
   private reasoningEffort?: RuntimeSelectorMetadata;
   private closing = false;
@@ -508,7 +512,8 @@ export class AcpSession implements AgentSession {
           instance.recordUpdate(params.update);
       })
       .onRequest(acp.methods.client.session.requestPermission, ({ params }) => {
-        if (!instance) return { outcome: { outcome: 'cancelled' as const } };
+        if (!instance || (options.confirmPermissionMode && instance.readiness === 'starting'))
+          return { outcome: { outcome: 'cancelled' as const } };
         return instance.requestPermission(params);
       });
     const stream = acp.ndJsonStream(
@@ -691,7 +696,7 @@ export class AcpSession implements AgentSession {
       launchModel: this.options.roleModel,
       runtimeModel: this.runtimeModel,
       reasoningEffort: this.reasoningEffort,
-      permissionMode: this.options.permissionMode,
+      permissionMode: this.currentPermissionMode(),
       activity: {
         activeToolCalls: this.activeToolCalls.size,
         ...(this.lastUpdateAt ? { lastUpdateAt: this.lastUpdateAt } : {}),
@@ -1359,7 +1364,7 @@ export class AcpSession implements AgentSession {
       // This is Fleet's own extra request, not one raised by the native harness.
       // Adapter-resolved allow already authorizes ordinary current-chat delivery;
       // unknown/restricted modes retain the existing explicit Owner decision.
-      if (this.options.permissionMode?.fleetMode !== 'allow') {
+      if (this.currentPermissionMode()?.fleetMode !== 'allow') {
         const onAbort = () => { for (const [id, pending] of this.pendingPermissions) if (pending.toolCallId === toolCallId)
           this.settlePendingAutomatically(id, pending, 'File send cancelled'); };
         signal.addEventListener('abort', onAbort, { once: true });
@@ -1558,13 +1563,14 @@ export class AcpSession implements AgentSession {
       if (!advertisedModes?.availableModes.some(mode => mode.id === this.options.modeId))
         throw new Error(`ACP agent did not advertise required session mode '${this.options.modeId}'`);
     }
-    // Preserve existing persistence timing for optional permission modes.
+    // Retain the ID even if confirmation fails. A failed mode application
+    // must not rotate a conversation or replay work before it is safe.
     if (!this.options.requireMode)
       writeFileSync(this.sessionFile, this.sessionId + '\n', { mode: 0o600 });
-    // Deliver the configured permission mode whichever way the session came up
-    // (new, resume or load) — the launch flag never reaches an ACP agent. A
-    // refusal is fatal only when the adapter explicitly requires this mode.
-    if (this.options.modeId) {
+    // Legacy transports without a config option still use set_mode.
+    if (this.options.confirmPermissionMode) {
+      await this.confirmMode();
+    } else if (this.options.modeId) {
       try {
         await this.connection.agent.request(acp.methods.agent.session.setMode, {
           sessionId: this.sessionId,
@@ -1591,10 +1597,50 @@ export class AcpSession implements AgentSession {
     this.observation.publish();
   }
 
+  private currentPermissionMode() {
+    return this.options.confirmPermissionMode ? this.observedMode : this.options.permissionMode;
+  }
+
+  private observeMode(mode: string) {
+    if (!this.options.confirmPermissionMode || this.replaying) return;
+    this.modeChange = mode;
+    try { this.observedMode = this.options.confirmPermissionMode(mode); }
+    catch { this.observedMode = undefined; }
+  }
+
+  // set_mode returns an empty object, including when a provider chose a fallback.
+  // Both bundled providers expose the applied value through set_config_option.
+  private async confirmMode(): Promise<void> {
+    const expected = this.options.modeId;
+    const sessionId = this.sessionId;
+    if (!expected || !sessionId || !this.configOptions.some(o => o.id === 'mode' && o.type === 'select'))
+      throw Error('ACP permission mode confirmation is unavailable');
+    this.modeChange = undefined;
+    let result: { configOptions: acp.SessionConfigOption[] };
+    try {
+      result = await boundedSetting(this.connection.agent.request(
+        acp.methods.agent.session.setConfigOption, { sessionId, configId: 'mode', value: expected },
+      )) as typeof result;
+    } catch (error) {
+      const why = error instanceof Error && error.message === 'Setting response timed out' ? 'timed out' : 'refused';
+      throw Error(`ACP permission mode '${expected}' ${why}`);
+    }
+    const modes = result.configOptions?.filter(o => o.id === 'mode');
+    const actual = modes?.length === 1 ? modes[0].currentValue : undefined;
+    if (this.closing || !this.isAlive() || sessionId !== this.sessionId || actual !== expected
+        || (this.modeChange !== undefined && this.modeChange !== expected))
+      throw Error(`ACP permission mode '${expected}' was not confirmed by the adapter`);
+    this.captureRuntimeMetadata(result.configOptions);
+    if (this.observedMode?.nativeMode !== expected)
+      throw Error('ACP permission mode is unknown');
+  }
+
   private captureRuntimeMetadata(
     options: acp.SessionConfigOption[] | null | undefined, modelId?: string,
   ): void {
     this.configOptions=options??[];
+    const mode = this.configOptions.find(option => option.id === 'mode');
+    if (typeof mode?.currentValue === 'string') this.observeMode(mode.currentValue);
     this.runtimeModel = runtimeSelector(options, 'model');
     this.reasoningEffort = runtimeSelector(options, 'thought_level') ?? reasoningFromModelId(modelId);
   }
@@ -1993,6 +2039,8 @@ export class AcpSession implements AgentSession {
       ? this.codexMessagePhase(update) : undefined;
     // Install live capability state before the durable append can synchronously
     // notify a subscriber that reenters observation at the new ledger barrier.
+    if (update.sessionUpdate === 'current_mode_update')
+      this.observeMode(update.currentModeId);
     if (update.sessionUpdate === 'config_option_update')
       this.captureRuntimeMetadata(update.configOptions);
     if (update.sessionUpdate === 'available_commands_update')
