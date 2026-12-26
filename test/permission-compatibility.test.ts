@@ -16,7 +16,10 @@ function role(approval: string, harness = 'claude-code', extra = {}) {
 it('identifies risks without revealing user commands or claiming runtime checks', () => {
   expect(permissionCompatibility(role('allow'))).toMatch(/root.*full access/i);
   expect(permissionCompatibility(role('auto'))).toMatch(/acceptEdits/);
-  expect(permissionCompatibility(role('ask'))).toBeUndefined();
+  expect(permissionCompatibility(role('ask'))).toMatch(/default.*ask/i);
+  expect(
+    permissionCompatibility(role('ask', 'claude-code', { harness_options: { permission_mode: 'plan' } })),
+  ).toBeUndefined();
   for (const harness of ['codex', 'claude-code']) {
     const custom = role('ask', harness, { session_options: { acp: { command: ['private-argument'] } } });
     const message = permissionCompatibility(custom);

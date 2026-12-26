@@ -75,7 +75,7 @@ for await (const line of createInterface({ input: process.stdin })) {
     if (method === 'initialize')
       result = {
         protocolVersion: 1,
-        agentCapabilities: { loadSession: true, sessionCapabilities: fixture.load ? {} : { resume: {} } },
+        agentCapabilities: fixture.newOnly ? {} : { loadSession: true, sessionCapabilities: fixture.load ? {} : { resume: {} } },
       };
     if (['session/new', 'session/resume', 'session/load'].includes(method)) {
       log('initial ' + current());

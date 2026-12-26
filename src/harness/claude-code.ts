@@ -463,6 +463,9 @@ export function makeClaudeCodeAdapter(
           return 'Verify Claude policy and runtime user. Running as root outside a sandbox or disabled full access can block startup.';
         case 'auto':
           return 'Verify model support for auto. Fleet stops if Claude falls back to acceptEdits.';
+        case 'default':
+          if ((role.harness_options as ClaudeOptions | undefined)?.permission_mode == null)
+            return 'Claude now confirms default for ask. Review unattended work that previously used auto or full access.';
       }
     },
     effectivePermissionMode(role) {
