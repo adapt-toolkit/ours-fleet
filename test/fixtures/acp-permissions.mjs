@@ -8,7 +8,7 @@ import { pathToFileURL } from 'node:url';
 const require = createRequire(import.meta.url);
 const fixture = JSON.parse(process.env.FIXTURE_MODE);
 const log = (message) => appendFileSync('observed', message + '\n');
-const sessionId = 'original';
+const sessionId = fixture.sessionId ?? 'original';
 const send = (message) => process.stdout.write(JSON.stringify({ jsonrpc: '2.0', ...message }) + '\n');
 const update = (params) => send({ method: 'session/update', params });
 const root = dirname(require.resolve('@agentclientprotocol/' + fixture.adapter + '-acp/package.json'));

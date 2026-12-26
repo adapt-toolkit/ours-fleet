@@ -16,6 +16,7 @@ Every mutation needs a durable receipt before its first effect. Use deterministi
 | Inspect agents, status and available presets | `agents`, `choices` | FleetQueryService, harnessCapabilities, creation capabilities | O | Temporary included, no private paths, missing account |
 | Preview permanent or temporary agent | `agent.preview` | RoleCreationService.preview, validateBrainChoice | O | Hash, permissions, identity warnings, no launch |
 | Create permanent or temporary agent | `agent.create` | RoleCreationService.create/get | M, D for identity reuse or elevated permissions | Stale preview, wrong acknowledgement, duplicate, cold restart |
+| Cancel a pending new conversation | `agent.cancelFresh` | RoleCommandService.execute/get | O, D | Match the current replacement ID under lock, leave the running process alone |
 | Start, stop, resume restart, clean restart | `agent.start`, `agent.stop`, `agent.restart`, `agent.fresh` | RoleCommandService.execute/get, nativeLifecycle.stop | O, D for fresh or self | Confirm exact name, busy or stale, one restart after lost reply |
 | Preview and delete configured role | `agent.removal`, `agent.delete` | RoleRemovalService.previewWeb/removeWeb | D | Reject changed identity and protected role |
 | Hide managed session or native Claude/Codex history | `session.hide`, `session.hideNative` | SessionRemovalService.removeRole/removeNative | O | Running and inactive, configured role stays |

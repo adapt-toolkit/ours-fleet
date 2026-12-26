@@ -1,7 +1,7 @@
 import {bindAssistantSession} from '../src/assistant-chat/session-binding.js';
 import {applyRole} from '../src/ops.js';
 import {loadConfig} from '../src/config.js';
-import { createHash } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import * as sdkClient from '@ours.network/sdk/client';
 import { acquireSelectedDaemonHealth } from '../src/daemon-recovery.js';
 import { writeManagedRecovery, readManagedRecovery } from '../src/managed-recovery.js';
@@ -160,7 +160,7 @@ function fakeWorld(opts: { exitCode?: string; lifeChecks?: number; exitDelayMs?:
     startAgentSession: async (_adapter: unknown, options: { mode: 'fresh' | 'resume'; launch: { argv: string[]; env: Record<string, string> } }) => {
       sessionCreated = true;
       const state=(options as {stateDir?:string}).stateDir;
-      if(state && options.mode==='fresh')writeFileSync(join(state,'.acp-session-id'),'created-acp-session');
+      if(state && options.mode==='fresh')writeFileSync(join(state,'.acp-session-id'),randomUUID());
       paneCommands.push(options.launch.argv.join(' '));
       starts.push({ mode: options.mode, argv: options.launch.argv, env: options.launch.env });
       let closed = false;
@@ -1845,9 +1845,11 @@ describe('runOnce monitor integration', () => {
 
     // Only an explicit fresh action replaces the previous conversation.
     expect(existsSync(join(d,'.booted'))).toBe(true);
+    const prior=readFileSync(join(d,'.acp-session-id'),'utf8');
     applyRole(loadConfig().roles[0],{fresh:true});
     expect(existsSync(join(d, '.booted'))).toBe(false);
     const rotated = await session([wake(5)]);
+    expect(readFileSync(join(d,'.acp-session-id'),'utf8')).not.toBe(prior);
     expect(rotated.mode).toBe('fresh');
     expect(rotated.prompts).toHaveLength(4);
     expect(rotated.prompts[0]).toContain(`read ${join(d, 'WORKLOG.md')} once for continuity`);

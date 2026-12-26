@@ -86,17 +86,33 @@ it('recovers the verified created ID after a crash between binding and writing t
   expect(()=>continuation(role)).toThrow(/fresh/);
 });
 
-it('retains the original binding when an explicit replacement fails before confirmation',async()=>{
+it.each([true,false])('keeps an explicit replacement pending until confirmation or cancellation (cancel=%s)',async(cancel)=>{
   const ready=await start();
   bindAssistantSession(dir,role,'ready');
   await ready.close();
   const prior=marker();
-  const {requestFreshSession}=await import('../src/assistant-chat/session-binding.js');
-  requestFreshSession(dir,role);
+  const {requestFreshSession,cancelFreshSession,pendingReplacement}=await import('../src/assistant-chat/session-binding.js');
+  const expected=requestFreshSession(dir,role);
   expect(continuation(role)).toBe('first');
   markFirstAttempt(dir,role);
   await expect(start({refuse:true})).rejects.toThrow(/permission mode/);
-  expect(continuation(role)).toBe('resume');
+  expect(continuation(role)).toBe('first');
   expect(marker()).toEqual(prior);
   expect(readFileSync(join(dir,'.acp-session-id'),'utf8').trim()).toBe('original');
+  expect(pendingReplacement(dir)).toBe(expected);
+  if(cancel) {
+    const competing=launchEvidence(dir,role);
+    expect(()=>cancelFreshSession(dir,'different')).toThrow();
+    cancelFreshSession(dir,expected);
+    expect(()=>competing.created('late-replacement')).toThrow();
+    expect(()=>launchEvidence(dir,role,'first')).toThrow();
+    expect(continuation(role)).toBe('resume');
+  }
+  const retry=await start({sessionId:cancel?'original':'replacement'});
+  try{
+    expect(pendingReplacement(dir)).toBeUndefined();
+    expect(()=>cancelFreshSession(dir,expected)).toThrow();
+    expect(readFileSync(join(dir,'.acp-session-id'),'utf8').trim()).toBe(cancel?'original':'replacement');
+    expect(readFileSync(join(dir,'observed'),'utf8').includes('session/resume')).toBe(cancel);
+  }finally{await retry.close()}
 });

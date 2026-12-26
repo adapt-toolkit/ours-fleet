@@ -1,4 +1,4 @@
-import {createHash} from 'node:crypto';
+import {createHash,randomUUID} from 'node:crypto';
 import {existsSync, readFileSync, rmSync} from 'node:fs';
 import {join} from 'node:path';
 import type {ResolvedRole} from '../config.js';
@@ -8,6 +8,7 @@ type Backend = {harness:string;session:string};
 type Binding = Backend & {
   state:'starting'|'ready'|'initial'|'created';
   previousId?:string|null;
+  replacement?:string;
   prompted?:boolean;
   id:string|null;
   instructions?:string;
@@ -78,7 +79,7 @@ export function markFirstAttempt(dir:string,role:ResolvedRole) {
     write(dir,{state:'initial',harness:role.harness,session:role.session,id:identity(dir,role)});
   });
 }
-export function bindAssistantSession(dir:string,backend:Backend,state:'starting'|'ready') {
+export function bindAssistantSession(dir:string,backend:Backend,state:'starting'|'ready',expected?:string) {
   withSynchronousFileLock(file(dir)+'.lock',()=>{
     const {harness,session}=backend;
     const id=state==='ready'?identity(dir,backend):null;
@@ -89,8 +90,14 @@ export function bindAssistantSession(dir:string,backend:Backend,state:'starting'
       try { fingerprint=instructions(backend as ResolvedRole); }
       catch { fingerprint='unavailable'; }
     }
-    if(state==='ready')rmSync(requestFile(dir),{force:true});
-    write(dir,{state,harness,session,id,instructions:fingerprint,prompted:same ? previous.prompted:undefined});
+    const pending=readRequest(dir);
+    if(pending && (state!=='ready' || !validId(id) || id===pending.id || !matches(pending,backend) || pending.token!==expected))
+      throw Error('New conversation not confirmed. Replacement is still pending.');
+    if(expected && !pending && previous?.replacement!==expected)
+      throw Error('Replacement changed before startup completed.');
+    write(dir,{state,harness,session,id,instructions:fingerprint,prompted:same ? previous.prompted:undefined,
+      replacement:pending?.token ?? (same ? previous.replacement:undefined)});
+    if(pending)rmSync(requestFile(dir),{force:true});
   });
 }
 
@@ -102,10 +109,18 @@ function matches(value:Backend,role:Backend) {
 function validId(id:unknown):id is string {
   return typeof id==='string' && !!id && id.trim()===id && !/[\r\n\0]/.test(id);
 }
-function readRequest(dir:string): (Backend & {id:string|null})|undefined {
+function readRequest(dir:string): (Backend & {id:string|null;token:string})|undefined {
   try {
     const value=JSON.parse(readFileSync(requestFile(dir),'utf8'));
-    if(!value || typeof value!=='object') throw Error('Invalid replacement request');
+    if(validId(value?.cancelled) && Object.keys(value).length===1) return;
+    if(!value || typeof value!=='object' || !validId(value.token) ||
+      !validId(value.harness) || !validId(value.session) || (value.id!==null && !validId(value.id)))
+      throw Error('Invalid replacement request');
+    // A crash between publishing the confirmed binding and removing the
+    // request must never create a second replacement.
+    let previous:Binding|undefined;
+    try{previous=read(dir)}catch{/* explicit request may supersede an unreadable old binding */}
+    if(previous?.replacement===value.token) return;
     return value;
   }catch(e){if((e as NodeJS.ErrnoException).code!=='ENOENT') throw e;}
 }
@@ -113,28 +128,38 @@ function readRequest(dir:string): (Backend & {id:string|null})|undefined {
 /** Explicit replacement is scoped to the requested harness and prior ID. The previous binding
  * remains usable if creation or permission confirmation fails. */
 export function requestFreshSession(dir:string,role:Backend) {
-  withSynchronousFileLock(file(dir)+'.lock',()=>{
+  return withSynchronousFileLock(file(dir)+'.lock',()=>{
     const {harness,session}=role;
-    replaceFileAtomically(requestFile(dir),JSON.stringify({harness,session,id:identity(dir,role)}),0o600,{}, {durable:true});
+    const token=randomUUID();
+    replaceFileAtomically(requestFile(dir),JSON.stringify({harness,session,id:identity(dir,role),token}),0o600,{}, {durable:true});
+    return token;
+  });
+}
+export function pendingReplacement(dir:string) {
+  return readRequest(dir)?.token;
+}
+export function cancelFreshSession(dir:string,expected:string) {
+  withSynchronousFileLock(file(dir)+'.lock',()=>{
+    const pending=readRequest(dir);
+    if(!pending || pending.token!==expected || pending.id!==identity(dir,pending))
+      throw Error('Replacement has changed. Check the current conversation.');
+    // A durable tombstone prevents the original request reappearing after a crash.
+    replaceFileAtomically(requestFile(dir),JSON.stringify({cancelled:expected}),0o600,{}, {durable:true});
+    rmSync(requestFile(dir),{force:true});
   });
 }
 
 /** Only a launching runner may repair a confirmed transport ID after a crash.
  * Read-only inventory never mutates either file. */
-export function launchEvidence(dir:string,role:ResolvedRole):import('../session/types.js').LaunchEvidence {
+export function launchEvidence(dir:string,role:ResolvedRole,expectedOrigin?:'first'|'resume'):import('../session/types.js').LaunchEvidence {
   const {harness,session}=role;
   const lock=file(dir)+'.lock';
-  const original=withSynchronousFileLock(lock,()=>{
+  const {original,replacement}=withSynchronousFileLock(lock,()=>{
+    if(expectedOrigin && sessionOrigin(dir,role)!==expectedOrigin)
+      throw Error('Conversation changed before launch');
     const request=readRequest(dir);
     if(request){
       if(!matches(request,role)||request.id!==identity(dir,role)) throw Error('Replacement target changed');
-      // A refused replacement can return to a verified same-backend session.
-      // For a switch, keep explicit consent scoped to the unchanged target
-      // until the new backend has confirmed a conversation.
-      let prior:Binding|undefined;
-      try{prior=read(dir)}catch{/* a separate explicit replacement is authorized */}
-      if(prior && matches(prior,role) && prior.state==='ready' && prior.id===request.id)
-        rmSync(requestFile(dir));
     }else{
       const current=read(dir);
       if(!current || !matches(current,role) || sessionOrigin(dir,role)==='unknown')
@@ -142,16 +167,18 @@ export function launchEvidence(dir:string,role:ResolvedRole):import('../session/
       if(current.state==='created' && validId(current.id) && current.id!==identity(dir,role))
         replaceFileAtomically(identityPath(dir,role),current.id+'\n',0o600,{}, {durable:true});
     }
-    return identity(dir,role);
+    return {original:identity(dir,role),replacement:request?.token};
   });
   let dispatched=false;
   return {
+    replacement,
     created(id) {
       withSynchronousFileLock(lock,()=>{
         if(!validId(id) || id===original || original!==identity(dir,role))
           throw Error('Cannot confirm a new conversation');
-        rmSync(requestFile(dir),{force:true});
-        write(dir,{state:'created',harness,session,id,previousId:original,prompted:false,instructions:instructions(role)});
+        if(pendingReplacement(dir)!==replacement) throw Error('Replacement was changed or cancelled.');
+        write(dir,{state:'created',harness,session,id,previousId:original,prompted:false,instructions:instructions(role),replacement});
+        if(replacement)rmSync(requestFile(dir),{force:true});
       });
     },
     beforePrompt(id) {

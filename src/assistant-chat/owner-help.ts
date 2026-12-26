@@ -86,6 +86,8 @@ export const groups = {
       'Restart with context. For Assistant acknowledge first and include confirmation.',
     'agent.fresh':
       'Discards context. Require explicit clean restart and confirmation equal to target.',
+    'agent.cancelFresh':
+      'Only on explicit cancellation. Use expectedRequest from agent.settings pendingFresh and confirmation equal to target. Leaves the process alone.',
     'agent.removal': 'Preview impact on other agents and coordinator protection.',
     'agent.delete':
       'After removal preview. Include exact confirmation. Only acknowledge coordinator impact when agreed.',

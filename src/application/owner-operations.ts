@@ -60,6 +60,7 @@ export const writes = [
   'agent.stop',
   'agent.restart',
   'agent.fresh',
+  'agent.cancelFresh',
   'agent.delete',
   'agent.save',
   'agent.apply',

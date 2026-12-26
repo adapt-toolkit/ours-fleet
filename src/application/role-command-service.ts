@@ -3,7 +3,7 @@ import { LifecycleJournal } from './lifecycle-journal.js';
 import { continuation } from './continuation.js';
 import { randomUUID } from 'node:crypto';
 import { loadConfig, type ResolvedRole } from '../config.js';
-import { instructionsPending } from '../assistant-chat/session-binding.js';
+import { instructionsPending, pendingReplacement, cancelFreshSession } from '../assistant-chat/session-binding.js';
 import { effectivePermissionMode } from '../permissions.js';
 import type { ConfirmedSetting } from '../session/types.js';
 import { up, restartRoles, type OpsDeps } from '../ops.js';
@@ -15,6 +15,8 @@ import type { RoleStatus } from './types.js';
 
 function requireContinuation(config: ReturnType<typeof loadConfig>, id:string) {
   const role = config.roles.find(r=>r.name===id);
+  if (role && pendingReplacement(agentDir(id)))
+    throw new FleetError('conflict','A new conversation is pending. Cancel that request before resuming the old conversation.');
   if (role) continuation(role);
 }
 
@@ -74,7 +76,7 @@ export async function executeRestartBatch(
   return plan;
 }
 
-export type LifecycleAction = 'start' | 'stop' | 'restart_resume' | 'restart_fresh';
+export type LifecycleAction = 'start' | 'stop' | 'restart_resume' | 'restart_fresh' | 'cancel_fresh';
 export interface CommandReceipt {
   actionId: string;
   roleId: string;
@@ -82,20 +84,29 @@ export interface CommandReceipt {
   acceptedAt: string;
   applied?:ConfirmedSetting[];
   instructionsPending?:boolean;
+  expectedRequest?:string;
+  replacementPending?:boolean;
   completedAt?: string;
   state: 'accepted' | 'running' | 'succeeded' | 'failed' | 'uncertain';
   error?: ReturnType<FleetError['toJSON']>;
   postcondition?: Pick<RoleStatus, 'overall' | 'observedAt'>;
 }
 
+function confirmedReplacement(
+  role:ResolvedRole,before:RoleStatus['session']|undefined,after:RoleStatus['session']|undefined,
+){
+  return !!before?.generation && before.evidence==='authoritative' && !!after?.generation &&
+    after.evidence==='authoritative' && after.generation!==before.generation &&
+    after.reachability==='online' && (after.readiness==='idle'||after.readiness==='running') &&
+    after.runningHarness===role.harness && after.backend===role.session &&
+    !!after.sessionId && !!before.sessionId;
+}
+
 function appliedSettings(
   role:ResolvedRole, before:RoleStatus['session']|undefined, after:RoleStatus['session']|undefined, fresh:boolean,
 ):ConfirmedSetting[] {
-  if(!before?.generation || before.evidence!=='authoritative' || !after?.generation ||
-    after.evidence!=='authoritative' || after.generation===before.generation ||
-    after.reachability!=='online' || (after.readiness!=='idle' && after.readiness!=='running') ||
-    after.runningHarness!==role.harness || after.backend!==role.session ||
-    !after.sessionId || !before.sessionId || (before.sessionId===after.sessionId)===fresh) return [];
+  if(!after || !before || !confirmedReplacement(role,before,after) ||
+      (before.sessionId===after.sessionId)===fresh) return [];
   const result:ConfirmedSetting[]=[];
   if(role.model && after.confirmed?.includes('model') && role.model===after.runtimeModel?.value)
     result.push('model');
@@ -124,6 +135,7 @@ interface Command {
   action: LifecycleAction;
   actionId?: string;
   confirmation?: string;
+  expectedRequest?:string;
   guard?: () => void;
 }
 
@@ -158,7 +170,7 @@ export class RoleCommandService {
 
   private replay(input:Command, prior:CommandReceipt) {
     input.guard?.();
-    if (prior.roleId!==input.roleId || prior.action!==input.action)
+    if (prior.roleId!==input.roleId || prior.action!==input.action || prior.expectedRequest!==input.expectedRequest)
       throw new FleetError('idempotency_conflict','action ID already belongs to another operation');
     return this.active.get(prior.actionId) ?? prior;
   }
@@ -168,6 +180,10 @@ export class RoleCommandService {
     const actionId=input.actionId ?? randomUUID();
     if (typeof actionId!=='string' || !actionId || actionId.length>256)
       throw new FleetError('invalid_request','Invalid action ID.');
+    if (input.action==='cancel_fresh') {
+      if(input.confirmation!==input.roleId || typeof input.expectedRequest!=='string' || !input.expectedRequest)
+        throw new FleetError('invalid_request','Confirm the exact pending replacement and role.');
+    } else if(input.expectedRequest!==undefined) throw new FleetError('invalid_request','Unexpected replacement ID.');
     const prior=this.get(actionId);
     if (prior) return this.replay(input,prior);
     const config=loadConfig(this.options.configPath);
@@ -180,7 +196,10 @@ export class RoleCommandService {
     }
     if (input.action==='restart_fresh' && input.confirmation!==input.roleId)
       throw new FleetError('invalid_request','fresh restart requires the exact role name');
+    if(input.action==='cancel_fresh' && pendingReplacement(agentDir(input.roleId))!==input.expectedRequest)
+      throw new FleetError('stale_state','The replacement request has changed.');
     const receipt:CommandReceipt={
+      ...(input.action==='cancel_fresh'?{expectedRequest:input.expectedRequest}:{}),
       actionId,roleId:input.roleId,action:input.action,acceptedAt:new Date().toISOString(),state:'accepted',
     };
     const accepted=this.journal.admit(receipt,input.guard);
@@ -225,14 +244,19 @@ export class RoleCommandService {
         receipt.instructionsPending=instructionsPending(agentDir(roleId),role);
       }
       guard?.();
-      if (plan) await this.lifecycle.executeRestart(plan);
+      if(action==='cancel_fresh'){
+        try { cancelFreshSession(agentDir(roleId),receipt.expectedRequest!); }
+        catch { throw new FleetError('stale_state','The pending replacement could not be cancelled. Check its current status.'); }
+        receipt.state='succeeded';
+      }
+      else if (plan) await this.lifecycle.executeRestart(plan);
       else if (target==='durable') {
         if (action==='start') await resumeDurableSession(roleId,this.options.ops.binPath);
         else await stopTempSupervisor(roleId);
       } else if (action==='start') await up(config,[roleId],this.options.ops,this.options.configPath);
       else await this.options.ops.backend.stop(roleId);
 
-      try {
+      if(action!=='cancel_fresh')try {
         const status=await this.options.status(roleId);
         receipt.postcondition={overall:status.overall,observedAt:status.observedAt};
         if(role && status.supervisor.liveness==='running'){
@@ -240,6 +264,14 @@ export class RoleCommandService {
           receipt.instructionsPending=instructionsPending(agentDir(roleId),role);
         }
         receipt.state=status.supervisor.liveness===(action==='stop'?'stopped':'running') ? 'succeeded' : 'uncertain';
+        if(action==='restart_fresh'){
+          receipt.replacementPending=!!pendingReplacement(agentDir(roleId));
+          if(receipt.replacementPending || !role || !confirmedReplacement(role,before,status.session) ||
+              before?.sessionId===status.session?.sessionId){
+            receipt.state='uncertain';
+            receipt.applied=[];
+          }
+        }
       } catch { receipt.state='uncertain'; }
     } catch (error) {
       receipt.error=normalizeError(error).toJSON();

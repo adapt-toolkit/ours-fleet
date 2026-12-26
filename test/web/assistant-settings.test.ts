@@ -76,6 +76,18 @@ async function fixture(readOnly=false){
   const revision=configuration.read(true).revision;
   return {configuration,get,post,revision,execute,check,brain,split:splitRootFor(configPath),live,adapter,configureModel,codexModels,claudeModels};
 }
+it('cancels a scoped pending replacement using only the opaque request token',async()=>{
+  const {requestFreshSession}=await import('../../src/assistant-chat/session-binding.js');
+  const {get,post,execute,brain}=await fixture();
+  const expectedRequest=requestFreshSession(agentDir('Assistant'),brain);
+  const state=await get();
+  expect(state.json()).toMatchObject({pendingFresh:expectedRequest,fresh:true});
+  const result=await post({confirmation:'Assistant',expectedRequest,actionId:'cancel-test'},'/cancel-fresh');
+  expect(result.statusCode,result.body).toBe(202);
+  expect(result.body).not.toContain('private');
+  expect(execute).toHaveBeenCalledWith(expect.objectContaining({roleId:'Assistant',action:'cancel_fresh',
+    expectedRequest,confirmation:'Assistant',guard:expect.any(Function)}));
+});
 it('leaves instructions pending while accepting a compatible restart',async()=>{
   const {get,post,execute,revision}=await fixture();
   const marker=join(agentDir('Assistant'),'.assistant-session-harness.json');

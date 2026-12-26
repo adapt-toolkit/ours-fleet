@@ -48,6 +48,9 @@ const role = { roleId: target },
   anyFunction = expect.any(Function);
 const task = { task_id: taskId, layout: { name: 'team' } };
 const agentCases: TestCase[] = [
+  ['agent.cancelFresh','commands.execute',
+    [{roleId:target,action:'cancel_fresh',expectedRequest:'pending-id',actionId:key,confirmation,guard:anyFunction}],
+    {confirmation,expectedRequest:'pending-id'},receipt,true],
   ...(['start', 'stop', 'restart', 'fresh'] as const).map((name): TestCase => [
     ('agent.' + name) as Operation['action'],
     'commands.execute',

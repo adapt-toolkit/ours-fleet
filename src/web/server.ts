@@ -1735,8 +1735,8 @@ export async function buildWebServer(
     const guard = () => {
       if (!auth.sessionValid(session)) throw new FleetError('unauthorized','Session has expired.');
     };
-    const body = request.body as { action?: LifecycleAction; actionId?: string; confirmation?: string };
-    if (!body.action || !['start', 'stop', 'restart_resume', 'restart_fresh'].includes(body.action))
+    const body = request.body as { action?: LifecycleAction; actionId?: string; confirmation?: string; expectedRequest?:string };
+    if (!body.action || !['start', 'stop', 'restart_resume', 'restart_fresh','cancel_fresh'].includes(body.action))
       throw new FleetError('invalid_request', 'invalid lifecycle action');
     // A native session: Finish through its own channel (the managed command service does not own it).
     if (services.nativeLifecycle && (body.action === 'stop' || body.action === 'start')) {
@@ -1754,6 +1754,7 @@ export async function buildWebServer(
       receipt = await services.commands.execute({
         roleId: request.params.id, action: body.action!,
         actionId: body.actionId, confirmation: body.confirmation, guard,
+        ...(body.expectedRequest!==undefined?{expectedRequest:body.expectedRequest}:{}),
       });
     } catch (error) {
       // An existing receipt always wins: a conflicting/repeated action is not a

@@ -101,12 +101,53 @@ describe('lifecycle-guard-replay-reset',()=>{
     expect(s.get(actionId)).toMatchObject({instructionsPending:true,applied:mode==='different'?['model']:[]});
     expect(JSON.stringify(s.get(actionId))).not.toContain('retained');
   });
+  it('cancels only the named pending replacement, deduplicates replay and never invokes the supervisor', async()=>{
+    const {pendingReplacement,requestFreshSession}=await import('../src/assistant-chat/session-binding.js');
+    const dir=agentDir('Perm');
+    const role={harness:'codex',session:'acp'};
+    const expectedRequest=requestFreshSession(dir,role);
+    const s=service();
+    const cancel={roleId:'Perm',action:'cancel_fresh' as const,expectedRequest,confirmation:'Perm',actionId};
+    await expect(s.execute({...cancel,confirmation:'Other'})).rejects.toMatchObject({code:'invalid_request'});
+    await expect(s.execute({...cancel,guard:deny})).rejects.toMatchObject({code:'forbidden'});
+    await expect(s.execute({...cancel,expectedRequest:'stale'})).rejects.toMatchObject({code:'stale_state'});
+    expect(pendingReplacement(dir)).toBe(expectedRequest);
+    await expect(s.execute({...request,actionId:'keep'})).rejects.toMatchObject({code:'conflict'});
+    const guard=vi.fn(deny).mockImplementationOnce(()=>undefined as never);
+    await s.execute({...cancel,actionId:'expired',guard});
+    await vi.waitFor(()=>expect(s.get('expired')?.state).toBe('failed'));
+    expect(pendingReplacement(dir)).toBe(expectedRequest);
+    await s.execute(cancel);
+    await vi.waitFor(()=>expect(s.get(actionId)?.state).toBe('succeeded'));
+    expect(pendingReplacement(dir)).toBeUndefined();
+    const other=requestFreshSession(dir,role);
+    await service().execute(cancel);
+    expect(pendingReplacement(dir)).toBe(other);
+    await expect(service().execute({...cancel,expectedRequest:other})).rejects.toMatchObject({code:'idempotency_conflict'});
+    expect(restart).not.toHaveBeenCalled();
+    expect(stop).not.toHaveBeenCalled();
+    expect(up).not.toHaveBeenCalled();
+  });
+  it.each(['same','new','unconfirmed','offline','old-generation'])('requires proof of a new conversation for force restart (%s)',async mode=>{
+    let n=0;
+    const s=service(async()=>{
+      const before=++n===1;
+      return {...await running(),session:{
+        backend:'acp',evidence:mode==='unconfirmed'?'inferred':'authoritative',
+        reachability:mode==='offline'?'offline':'online',readiness:'idle',runningHarness:'codex',
+        generation:before||mode==='old-generation'?'old':'new',sessionId:before||mode==='same'?'old-id':'new-id',
+      }};
+    });
+    await s.execute({...request,action:'restart_fresh',confirmation:'Perm'});
+    await vi.waitFor(()=>expect(s.get(actionId)?.completedAt).toBeTruthy());
+    expect(s.get(actionId)?.state).toBe(mode==='new'?'succeeded':'uncertain');
+  });
   it('permits a confirmed fresh restart after a backend switch',async()=>{
     changeBackend();
     const s=service();
     await expect(s.execute({...request,action:'restart_fresh'})).rejects.toMatchObject({code:'invalid_request'});
     await s.execute({...request,action:'restart_fresh',confirmation:'Perm'});
-    await vi.waitFor(()=>expect(s.get(actionId)?.state).toBe('succeeded'));
+    await vi.waitFor(()=>expect(s.get(actionId)?.state).toBe('uncertain'));
     expect(restart).toHaveBeenCalledTimes(1);
     expect(restart.mock.calls[0][3]).toBe('fresh');
   });

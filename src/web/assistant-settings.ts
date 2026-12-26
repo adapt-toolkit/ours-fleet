@@ -7,7 +7,7 @@ import { FleetError } from '../application/errors.js';
 import { harnessCapabilities, validateBrainChoice } from '../application/harness-capabilities.js';
 import { digest } from '../assistant-chat/store.js';
 import { chatEnabled, type ChatConfig } from '../assistant-chat/binding.js';
-import {instructionsPending} from '../assistant-chat/session-binding.js';
+import {instructionsPending,pendingReplacement} from '../assistant-chat/session-binding.js';
 import {agentDir} from '../paths.js';
 import type {CommandReceipt} from '../application/role-command-service.js';
 import { continuation, ContinuationError } from '../application/continuation.js';
@@ -46,13 +46,14 @@ export async function view(services:WebServices,id:string) {
     effort:snapshot.reasoningEffort?.value, readiness:snapshot.readiness,
   } : null;
   const saved = {harness:role.harness,model:role.model??null,effort:role.effort??null};
-  let fresh = !!(running?.harness && running.harness!==role.harness);
+  const pendingFresh=pendingReplacement(agentDir(id));
+  let fresh = !!pendingFresh || !!(running?.harness && running.harness!==role.harness);
   try { continuation(role); }
   catch (error) {
     if (!(error instanceof ContinuationError)) throw error;
     fresh=true;
   }
-  return {revision:current.revision,running,saved,fresh,instructionsPending:instructionsPending(agentDir(id),role)};
+  return {revision:current.revision,running,saved,fresh,pendingFresh,instructionsPending:instructionsPending(agentDir(id),role)};
 }
 
 export async function verify(services: WebServices, input: Input, checkReadiness: boolean | 'existing' = true) {
@@ -133,11 +134,21 @@ export function registerAssistantSettings(app:FastifyInstance, services:WebServi
     reply.code(202);
     return restartSummary(actionId,receipt);
   });
+  app.post(route+'/cancel-fresh',async(req,reply)=>{
+    const scope=check(req,true),id=targetRole(req);
+    const {actionId,confirmation,expectedRequest}=req.body as {actionId?:string;confirmation?:string;expectedRequest?:string};
+    if(typeof actionId!=='string'|| !/^[A-Za-z0-9_-]{8,200}$/.test(actionId)) throw invalid('Invalid action ID.');
+    const guard=()=>{if(check(req,true)!==scope)throw stale()};
+    const result=await services.commands.execute({roleId:id,action:'cancel_fresh',actionId:receiptKey(scope,id,actionId),
+      confirmation,expectedRequest,guard});
+    reply.code(202);
+    return restartSummary(actionId,result);
+  });
   if(personal)app.get(route+'/actions/:actionId',async req=>{
     const scope=check(req),id=targetRole(req);
     const {actionId}=req.params as {actionId:string};
     const receipt=services.commands.get(receiptKey(scope,id,actionId));
-    if(!receipt||receipt.roleId!==id||!receipt.action.startsWith('restart_'))
+    if(!receipt||receipt.roleId!==id||(!receipt.action.startsWith('restart_') && receipt.action!=='cancel_fresh'))
       throw new FleetError('resource_not_found','Restart not found.');
     return restartSummary(actionId,receipt);
   });
@@ -181,6 +192,8 @@ export async function saveAgentSettings(services:WebServices,id:string,input:Inp
 function restartSummary(actionId:string|undefined,receipt:CommandReceipt){
   return {
     actionId,state:receipt.state,
+    ...(receipt.action==='cancel_fresh'?{action:'cancel_fresh'}:{}),
+    ...(receipt.replacementPending===true?{replacementPending:true}:{}),
     ...(receipt.instructionsPending===true ? {instructionsPending:true} : {}),
     ...(receipt.state==='succeeded' && Array.isArray(receipt.applied)
       ? {applied:(['model','effort','permissions'] as const).filter(field=>receipt.applied!.includes(field))} : {}),
@@ -191,7 +204,7 @@ export async function restartAgent(services:WebServices,id:string,body:Restart,c
     if(body.confirmation!==id||typeof body.actionId!=='string'|| !/^[A-Za-z0-9_-]{8,200}$/.test(body.actionId))
       throw invalid('Confirm the agent restart.');
     const data=await view(services,id);
-    if(data.revision!==body.revision || body.fresh!==data.fresh)throw stale();
+    if(data.pendingFresh || data.revision!==body.revision || body.fresh!==data.fresh)throw stale();
     const {actionId,confirmation}=body;
     await verify(services,{...data.saved,model:data.saved.model??undefined},
       data.fresh ? true : data.running?.harness===data.saved.harness ? false : 'existing');

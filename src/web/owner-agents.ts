@@ -243,6 +243,13 @@ export async function agentAction(
       );
       return { state: result.state, actionId: key, roleId: id };
     }
+    case 'agent.cancelFresh': {
+      requireTarget(a);
+      const receipt=await s.commands.execute({
+        roleId:id,action:'cancel_fresh',actionId:key,confirmation:id,expectedRequest:token.parse(p.expectedRequest),guard,
+      });
+      return {state:receipt.state,roleId:id,actionId:receipt.actionId};
+    }
     case 'agent.start':
     case 'agent.stop':
     case 'agent.restart':

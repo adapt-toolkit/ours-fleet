@@ -658,7 +658,7 @@ export async function runOnce(
   const permanentMode=temp ? undefined : continuation(role);
   if (!existsSync(sidFile)) writeFileSync(sidFile, randomUUID() + '\n');
   if (permanentMode==='first') markFirstAttempt(dir,role);
-  const evidence=temp ? undefined : launchEvidence(dir,role);
+  const evidence=temp ? undefined : launchEvidence(dir,role,permanentMode);
   const sessionId = readFileSync(sidFile, 'utf8').trim();
   const bootedFile = join(dir, '.booted');
   const exitFile = join(dir, '.exit-status');
@@ -869,7 +869,7 @@ export async function runOnce(
       cwd: runCwd, stateDir: dir, mode, requireResume, evidence, deferRecoveredPrompts: true, permissions: perms,
       permissionMode: effectivePermissionMode(role), log: deps.log,
     }));
-    if (!temp) bindAssistantSession(dir, role, 'ready');
+    if (!temp) bindAssistantSession(dir, role, 'ready', evidence?.replacement);
     managedService.setPersonalPrompt?.(agentSession.personalPromptIds?.bind(agentSession)??(()=>[]), agentSession.observeMessages?.bind(agentSession));
     managedService.setFileDelivery?.(agentSession.sendFileToChat?.bind(agentSession));
     startupTelemetry.mark('harness_ready');

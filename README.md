@@ -322,6 +322,13 @@ before choosing a fresh start in the App or using `ours-fleet force-restart Name
 That explicit choice starts a new conversation and applies the new briefing.
 A clean exit or a failed resume never grants this permission.
 
+If an explicit replacement fails before confirmation, Fleet keeps the prior
+conversation and retries the requested replacement. The owner can cancel
+that exact pending request in session settings. Cancellation does not start
+or stop a process. A running supervisor without evidence of a different
+conversation leaves the replacement unconfirmed. An empty native Codex
+thread may still require an explicit fresh start after a crash.
+
 Before upgrading, run the candidate CLI's `ours-fleet continuation-check`
 against your configuration. It lists each role as `first`, `resume`,
 `instructions_pending` or `unverified` without starting agents. Review
