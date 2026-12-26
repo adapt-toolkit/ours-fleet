@@ -138,7 +138,8 @@ it('adds an agent later through the existing receipt API, preserves provenance, 
   try {
     const created = await f.call('POST', '/api/v1/tasks', { title: 'Manual agents' });
     const task = created.body.task, id = task.task_id;
-    const request = { requestId: 'manual-request-123', configurationRevision: new FleetConfigService({configPath:f.config}).read().revision, slot: 'Reviewer', role: 'Reviewer', brain: 'test', agentTemplate: 'Agent' };
+    const choice = { configurationRevision: new FleetConfigService({configPath:f.config}).read().revision, slot: 'Reviewer', role: 'Reviewer', brain: 'test', agentTemplate: 'Agent' };
+    const request = { ...choice, requestId: 'manual-request-123', previewHash: (await f.app.previewMember(id, choice)).previewHash };
     const add = await f.call('POST', `/api/v1/tasks/${id}/members`, request);
     expect(add.status, JSON.stringify(add.body)).toBe(202);
     await expect.poll(async () => (await f.app.memberAddition(id, request.requestId)).state).toBe('succeeded');
@@ -187,7 +188,8 @@ it('does not replay a later agent launch with an unknown outcome', async () => {
     const created = await f.call('POST', '/api/v1/tasks', { title: 'Uncertain addition' });
     const id = created.body.task.task_id;
     vi.mocked(f.supervisor.spawn).mockRejectedValueOnce(Error('spawn response lost'));
-    const request = { requestId: 'unknown-launch-123', configurationRevision: new FleetConfigService({configPath:f.config}).read().revision, slot: 'Reviewer', role: 'Reviewer', brain: 'test', agentTemplate: 'Agent' };
+    const choice = { configurationRevision: new FleetConfigService({configPath:f.config}).read().revision, slot: 'Reviewer', role: 'Reviewer', brain: 'test', agentTemplate: 'Agent' };
+    const request = { ...choice, requestId: 'unknown-launch-123', previewHash: (await f.app.previewMember(id, choice)).previewHash };
     expect((await f.call('POST', `/api/v1/tasks/${id}/members`, request)).status).toBe(202);
     await expect.poll(async () => (await f.app.memberAddition(id, request.requestId)).state).toBe('attention');
     await f.call('POST', `/api/v1/tasks/${id}/members`, request);
@@ -249,6 +251,7 @@ it('binds a new mission member to the configuration shown and replays the origin
       'harness: claude-code\nmodel: ' + model + '\n', {mode:0o600});
     const missing = await f.call('POST', url, { ...request, configurationRevision: undefined });
     expect(missing.status).toBe(409);
+    expect(missing.body.error.message).toMatch(/update the app/i);
     expect(missing.body).toMatchObject({ accepted: false, error: { code: 'member_not_accepted' } });
     change('second');
     const stale = await f.call('POST', url, request);
@@ -268,7 +271,8 @@ it('binds a new mission member to the configuration shown and replays the origin
       .rejects.toThrow(/review/i);
     await expect(f.app.memberAddition(id, interrupted.requestId)).rejects.toThrow('not found');
     expect(f.supervisor.spawn).not.toHaveBeenCalled();
-    const reviewed = { ...request, requestId: 'reviewed-123', configurationRevision: config.read().revision };
+    const current = { ...request, requestId: 'reviewed-123', configurationRevision: config.read().revision };
+    const reviewed = { ...current, previewHash:(await f.app.previewMember(id, current)).previewHash };
     expect((await f.call('POST', url, reviewed)).status).toBe(202);
     await expect.poll(async () => (await f.app.memberAddition(id, reviewed.requestId)).state).toBe('succeeded');
     change('third');
@@ -290,3 +294,182 @@ it('binds a new mission member to the configuration shown and replays the origin
     expect(f.supervisor.spawn).toHaveBeenCalledOnce();
   } finally { await f.server.close(); }
 });
+
+it('previews the effective member Brain without allocating a name and refuses a different seat or account', async () => {
+  const f = await fixture();
+  try {
+    const { readSubscriptionState, updateSubscriptionState } =
+      await import('../src/subscriptions/store.js');
+    const config = new FleetConfigService({ configPath: f.config });
+    const created = await f.call('POST', '/api/v1/tasks', { title: 'Choose a member' });
+    const id = created.body.task.task_id;
+    const url = `/api/v1/tasks/${id}/members`;
+    writeFileSync(
+      join(root, 'fleet', 'brains', 'test.yaml'),
+      'harness: codex\nsession: acp\nmodel_chain: [primary, second]\neffort: high\n',
+      { mode: 0o600 },
+    );
+    const choice = {
+      slot: 'Reviewer',
+      role: 'Reviewer',
+      brain: 'test',
+      agentTemplate: 'Agent',
+      configurationRevision: config.read().revision,
+    };
+    const invalid = await f.call('POST', url + '/preview', {
+      ...choice,
+      configurationRevision: undefined,
+    });
+    expect(invalid.status).toBeGreaterThanOrEqual(400);
+    expect(invalid.body).not.toHaveProperty('previewHash');
+    const plan = await f.call('POST', url + '/preview', choice);
+    expect(plan.status, JSON.stringify(plan.body)).toBe(200);
+    expect(plan.body).toMatchObject({
+      harness: 'codex',
+      session: 'acp',
+      model: 'primary',
+      fallbacks: ['second'],
+      effort: 'high',
+    });
+    expect(Object.keys(plan.body).sort()).toEqual([
+      'effort',
+      'fallbacks',
+      'harness',
+      'model',
+      'previewHash',
+      'session',
+    ]);
+    expect(f.app.getTask(id).task.member_naming?.counters ?? {}).toEqual({});
+    expect(f.supervisor.spawn).not.toHaveBeenCalled();
+    const request = { ...choice, requestId: 'selection-123', previewHash: plan.body.previewHash };
+    expect((await f.call('POST', url, { ...request, slot: 'Other' })).status).toBe(409);
+    expect((await f.call('POST', url, { ...request, previewHash: undefined })).status).toBe(409);
+    const original = readSubscriptionState().providers.codex.activeProfileId;
+    await updateSubscriptionState((s) => {
+      s.providers.codex.profiles.push({ id: 'another', label: 'Another', createdAt: '' });
+      s.providers.codex.activeProfileId = 'another';
+    });
+    await updateSubscriptionState((s) => {
+      s.providers.codex.activeProfileId = original;
+    });
+    expect((await f.call('POST', url, request)).status).toBe(409);
+    expect(f.supervisor.spawn).not.toHaveBeenCalled();
+    await expect(f.app.memberAddition(id, request.requestId)).rejects.toThrow('not found');
+  } finally {
+    await f.server.close();
+  }
+});
+
+it.each([false, true])(
+  'lets the same Owner source correct only a definite refusal (lost launch reply=%s)',
+  async (lostReply) => {
+    const f = await fixture();
+    try {
+      const { activateChat } = await import('../src/assistant-chat/binding.js');
+      const { executeOwner } = await import('../src/web/owner-runner.js');
+      const { directWords } = await import('../src/application/owner-source.js');
+      const { agentDir } = await import('../src/paths.js');
+      vi.stubEnv('OURS_FLEET_ASSISTANT_CHAT', '1');
+      const dir = agentDir('Assistant'),
+        cid = 'Assistant@' + 'a'.repeat(64);
+      mkdirSync(join(dir, '.ours-bridge'), { recursive: true });
+      writeFileSync(
+        join(dir, '.ours-bridge', 'descriptor.json'),
+        JSON.stringify({ cid, generation: 2, capability: 'test' }),
+      );
+      const binding = activateChat({
+        role: 'Assistant',
+        dir,
+        cid,
+        generation: 2,
+        capability: 'test',
+        task: false,
+        promptIds: () => [],
+      });
+      const created = await f.call('POST', '/api/v1/tasks', { title: 'Confirmed member' });
+      const id = created.body.task.task_id;
+      const run = (
+        action: 'member.preview' | 'member.add',
+        params: Record<string, unknown>,
+        source = 'ap1_123456789012345678901234',
+        effort = 'low',
+      ) =>
+        executeOwner({ taskRooms: f.app } as any, {
+          scope: binding.scope,
+          cid: binding.cid,
+          generation: 2,
+          owner: 'test-owner',
+          words: directWords(`Add Reviewer to ${id} Agent test codex acp primary → second → third ${effort}`),
+          input: { action, target: id, source, params },
+        });
+      const config = new FleetConfigService({ configPath: f.config });
+      const change = (effort: string, fallbacks = 'second, third') =>
+        writeFileSync(
+          join(root, 'fleet', 'brains', 'test.yaml'),
+          'harness: codex\nsession: acp\nmodel_chain: [primary, ' + fallbacks + ']\neffort: ' + effort + '\n',
+          { mode: 0o600 },
+        );
+      change('low');
+      const selection = {
+        slot: 'Reviewer',
+        role: 'Reviewer',
+        agentTemplate: 'Agent',
+        brain: 'test',
+      };
+      const preview = async () => {
+        const current = { ...selection, configurationRevision: config.read().revision };
+        const response = await run('member.preview', current);
+        expect(response).toMatchObject({ state: 'succeeded', model: 'primary', brainSummary: expect.stringContaining('codex · acp · primary →') });
+        return { ...current, previewHash: response.previewHash };
+      };
+      expect(await run('member.add', selection)).toMatchObject({
+        state: 'rejected',
+        code: 'stale_state',
+      });
+      const old = await preview();
+      change('high');
+      expect(await run('member.add', old)).toMatchObject({
+        state: 'rejected',
+        code: 'stale_state',
+      });
+      const changed = await preview();
+      expect(await run('member.add', changed)).toMatchObject({
+        state: 'rejected',
+        reason: 'confirm_choice',
+      });
+      expect(f.supervisor.spawn).not.toHaveBeenCalled();
+      change('low', 'third, second');
+      expect(await run('member.add', await preview())).toMatchObject({
+        state: 'rejected',
+        reason: 'confirm_choice',
+      });
+      change('low', 'second');
+      expect(await run('member.add', await preview())).toMatchObject({
+        state: 'rejected',
+        reason: 'confirm_choice',
+      });
+      expect(f.supervisor.spawn).not.toHaveBeenCalled();
+      change('low');
+      const corrected = await preview();
+      if (lostReply) {
+        const add = f.app.addMember.bind(f.app);
+        vi.spyOn(f.app, 'addMember').mockImplementationOnce(async (...args) => {
+          await add(...args);
+          throw Error('Transport lost after acceptance');
+        });
+      }
+      const accepted = await run('member.add', corrected);
+      expect(accepted.state).toBe(lostReply ? 'uncertain' : 'running');
+      await expect
+        .poll(async () => (await f.app.memberAddition(id, String(accepted.receipt))).state)
+        .toBe('succeeded');
+      change('high');
+      expect(await run('member.add', corrected)).toEqual(accepted);
+      await expect(run('member.add', changed)).rejects.toThrow('conflict');
+      expect(f.supervisor.spawn).toHaveBeenCalledOnce();
+    } finally {
+      vi.unstubAllEnvs();
+      await f.server.close();
+    }
+  },
+);

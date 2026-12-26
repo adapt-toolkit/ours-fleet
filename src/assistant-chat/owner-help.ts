@@ -138,8 +138,10 @@ export const groups = {
     'task.files': 'Use explicit confirmation. Remove working directory of a Done mission.',
     'task.progress': 'One milestone in text.',
     'task.report': 'Use markdown and expectedMarkdown.',
+    'member.preview':
+      'Use mission key as target. Use configurationRevision from config.get, slot, role, agentTemplate and optional brain. Show the exact selection and include the returned brainSummary as one phrase, preserving fallback order.',
     'member.add':
-      'Review the selected Role, Agent Template and Brain. Use configurationRevision from config.get, slot, role and agentTemplate. Optional brain is a preset string or {inline:{harness,session,model,effort}}.',
+      'Use the same selection as member.preview plus previewHash. Require the exact mission, slot, role, template, saved Brain if selected and complete ordered brainSummary in the Owner command or confirmed proposal. Preview again after stale_state. A change to the selection needs fresh approval.',
     'member.get': 'Use requestId to inspect the addition.',
     'task.layout': 'Use layout and expectedLayout (null if none).',
     'task.rooms': 'Inspect members and readiness.',

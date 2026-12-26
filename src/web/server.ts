@@ -968,6 +968,11 @@ export async function buildWebServer(
     reply.header('Content-Disposition', `attachment; filename*=UTF-8''${encodeURIComponent(artifact.name).replace(/'/g, '%27')}`);
     return reply.type('application/octet-stream').send(bytes);
   });
+  app.post('/api/v1/tasks/:id/members/preview', async request => {
+    const { guard } = creationAccess(auth.authenticate(request, true));
+    return taskApi(() => requireTaskRooms().previewMember(taskRef(request),
+      request.body as import('../rooms-tasks/add-member.js').AddMemberRequest, guard));
+  });
   app.post('/api/v1/tasks/:id/members', async (request, reply) => {
     const { guard } = creationAccess(auth.authenticate(request, true));
     const body=request.body as import('../rooms-tasks/add-member.js').AddMemberRequest;

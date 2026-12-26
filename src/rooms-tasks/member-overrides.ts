@@ -129,6 +129,7 @@ export interface PreparedExecutionPlan {
 
 export function prepareExecutionPlan(
   template: TemplateDefinition, cfg: FleetConfig, overrides: MemberOverrides = {},
+  onResolved?: (role: import('../config.js').ResolvedRole) => void,
 ): PreparedExecutionPlan {
   for (const [slot, value] of Object.entries(overrides))
     validateMemberOverride(value, `member '${slot}'`);
@@ -172,6 +173,7 @@ export function prepareExecutionPlan(
         definition.loops = canonicalAgentLoops(resolveAgentLoops(
           definition.loops, role, `(member '${member.slot}' resolved loops)`,
         ));
+      onResolved?.(role);
       const analysis = analyzeRolePermissions(role);
       if (analysis.conflicts?.length) throw new Error(
         `member '${member.slot}' has native permission conflicts: ${analysis.conflicts.map(item => item.warning).join('; ')}`);

@@ -38,6 +38,7 @@ export const reads = [
   'task.get',
   'lists',
   'member.get',
+  'member.preview',
   'session.linkStatus',
   'task.rooms',
   'list.suggest',

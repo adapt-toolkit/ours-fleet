@@ -759,7 +759,7 @@ it('accounts for every action in the inventory separately from verification dept
   );
   const rows = Array.from(coverage.matchAll(/^\| `([.\w]+)` \| (Yes|No|Internal) \|/gm));
   expect(rows.filter(m=>m[2]==='Internal').map(m=>m[1])).toEqual(['binding.control']);
-  expect(rows.filter(m=>m[2]==='Yes')).toHaveLength(103);
+  expect(rows.filter(m=>m[2]==='Yes')).toHaveLength(104);
   expect(rows.filter(m=>m[2]==='No')).toHaveLength(0);
   expect(rows.map((m) => m[1]).sort()).toEqual([...names].sort());
   expect(

@@ -22,13 +22,33 @@ Saving with `backlog: true` creates no native room or agents until Start. Unknow
 native mutation outcomes retain the existing reconciliation marker and are not
 blindly replayed. Repeated requests with the same idempotency key reuse the task.
 
-An active built-in empty mission accepts agents later through
-`POST /api/v1/tasks/:id/members` and the existing durable member-addition receipt
-API. These explicit additions retain their own launch snapshots alongside the
+An active built-in empty mission accepts agents later. To add one from the App:
+
+1. Read `revision` from `GET /api/v1/configuration?includeDefinitions=true`.
+2. Send `configurationRevision` with that value, `slot`, `role`, `agentTemplate`
+   and optional `brain` to `POST /api/v1/tasks/:id/members/preview`. A Brain can be
+   a saved name or an inline selection. Omit it to use the template default.
+   Show the returned harness, session, model, ordered fallbacks and effort.
+3. On explicit confirmation, send the same fields plus the returned `previewHash`
+   and a unique `requestId` to `POST /api/v1/tasks/:id/members`. A preview does
+   not reserve a seat or launch an agent.
+
+A definite refusal (`409`, `member_not_accepted`, `accepted: false`) allows a
+fresh preview and explicit retry. The Assistant uses `config.get`, `member.preview`
+and `member.add`. After a definite refusal it may correct the revision for the
+same approved choices. Changed choices need fresh Owner approval. If acceptance
+is unknown, inspect the original receipt. Never change an accepted or uncertain
+request or start a second launch.
+
+Older Apps without these fields must update before adding a new member to this
+Fleet. Existing receipts remain readable. A newer App can still use an older
+Fleet when it reports the preview route missing. The App warns that such a host
+cannot verify whether the model choices changed.
+
+These explicit additions retain their own launch snapshots alongside the
 original empty definition. They use the mission workspace and existing agent
-ownership, admission, assignment and retirement checks. A repeated request ID
-observes the original receipt; an uncertain launch requires inspection, not a
-second automatic launch. The retained room-opening endpoint remains available for recovery of older
+ownership, admission, assignment and retirement checks. The retained room-opening
+endpoint remains available for recovery of older
 active tasks whose rooms were declared but never initialized. New missions do not
 require a separate room-opening action.
 

@@ -4,7 +4,7 @@ import { FleetError } from '../application/errors.js';
 import { sessionLookupFrom } from '../application/session-missions.js';
 import { resolveTaskRef } from '../rooms-tasks/task-state.js';
 import type { TaskRecord } from '../rooms-tasks/types.js';
-import type { AddMemberRequest } from '../rooms-tasks/add-member.js';
+import { MemberAdditionRejected, type AddMemberRequest, type MemberPreview } from '../rooms-tasks/add-member.js';
 import type { Admission, Outcome } from '../application/owner-operations.js';
 import type { WebServices } from './server.js';
 import { SessionCatalog } from '../application/session-catalog.js';
@@ -14,6 +14,13 @@ import { requireChoice, requireTarget } from './owner-consent.js';
 
 const actor = { kind: 'local_control', surface: 'web' } as const;
 const str = z.string().trim().min(1).max(256);
+// A list of individual mentions cannot distinguish a reordered or shortened model chain.
+// Keep the effective settings together in the same order as the proposal shown to the Owner.
+function brainSummary(choice: MemberPreview) {
+  const models = [choice.model ?? 'default model', ...choice.fallbacks].join(' → ');
+  return [choice.harness, choice.session, models, choice.effort ?? 'default effort'].join(' · ');
+}
+
 const done = { state: 'succeeded' };
 const summary = ({
   task_id: taskId,
@@ -217,20 +224,53 @@ export async function missionAction(
       requireBoundOwner(a);
       return { requestId, roleId, state, taskId };
     }
+    case 'member.preview':
     case 'member.add': {
       const request = {
         requestId: key,
+        ...(p.previewHash === undefined ? {} : { previewHash: str.parse(p.previewHash) }),
         slot: str.parse(p.slot),
         role: str.parse(p.role),
         agentTemplate: str.parse(p.agentTemplate),
-        ...(p.configurationRevision === undefined ? {} : { configurationRevision: str.parse(p.configurationRevision) }),
+        ...(p.configurationRevision === undefined
+          ? {}
+          : { configurationRevision: str.parse(p.configurationRevision) }),
         brain: p.brain as AddMemberRequest['brain'],
       };
-      const { state, roleId } = await api.addMember(taskId, request, async (member) => {
-        if (typeof member.brain === 'object')
-          await new SessionCatalog(s).inline(member.brain.inline);
-      }, () => requireBoundOwner(a));
-      return { state, taskId, roleId, requestId: key };
+      const guard = () => requireBoundOwner(a);
+      try {
+        if (action === 'member.preview') {
+          const preview = await api.previewMember(taskId, request, guard);
+          guard();
+          return { ...done, taskId, ...preview, brainSummary: brainSummary(preview) };
+        }
+        const { state, roleId } = await api.addMember(
+          taskId,
+          request,
+          async (member) => {
+            if (typeof member.brain === 'object')
+              await new SessionCatalog(s).inline(member.brain.inline);
+          },
+          guard,
+          (choice) => {
+            requireChoice(
+              a,
+              target,
+              request.slot,
+              request.role,
+              request.agentTemplate,
+              ...(typeof request.brain === 'string' ? [request.brain] : []),
+              brainSummary(choice),
+            );
+          },
+        );
+        return { state, taskId, roleId, requestId: key };
+      } catch (error) {
+        // Only a definitive refusal before receipt publication permits correction.
+        if (error instanceof MemberAdditionRejected)
+          throw new FleetError(error.reason, 'Review the current member choices.');
+        throw error;
+      }
     }
     case 'session.attach':
     case 'session.detach': {

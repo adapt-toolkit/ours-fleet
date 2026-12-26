@@ -46,7 +46,7 @@ async function memberOutcome(s: WebServices, a: Admission, result: Outcome): Pro
 export async function executeOwner(s: WebServices, a: Admission, auth?: WebAuth): Promise<Outcome> {
   const { action, target } = a.input;
   // A replay can return from runOnce without entering the member service.
-  if ((action === 'member.add' || action === 'member.get') && !boundOwner(a))
+  if ((action === 'member.add' || action === 'member.get' || action === 'member.preview') && !boundOwner(a))
     return { state: 'rejected', code: 'forbidden' };
   if (action === 'help') return { state: 'succeeded', ...ownerHelp(target) };
   if (action === 'receipt') {

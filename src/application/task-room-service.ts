@@ -1,7 +1,7 @@
 import { requireManualLaunch } from './team-authority.js';
 import { canonicalAddress, samePrincipal } from '../ours-address.js';
 import { FleetConfigService } from '../web/fleet-config-service.js';
-import type { AddMemberRequest } from '../rooms-tasks/add-member.js';
+import type { AddMemberRequest, MemberPreview } from '../rooms-tasks/add-member.js';
 import { TaskLayouts, assertLayoutOpenable, writeTaskBrief } from './task-layouts.js';
 import { EMPTY_TASK_LAYOUT, EMPTY_TASK_ROOM } from '../rooms-tasks/empty-layout.js';
 import { SessionMissionService, type SessionMissionDeps } from './session-missions.js';
@@ -187,26 +187,95 @@ export class TaskRoomApplicationService {
     private readonly deps: TaskRoomServiceDeps = {},
   ) {}
 
-  async addMember(taskId: string, request: AddMemberRequest, checkNewRequest?: (request: AddMemberRequest) => Promise<void>, guard?: () => void) {
+  async previewMember(
+    taskId: string,
+    request: Omit<AddMemberRequest, 'requestId' | 'previewHash'>,
+    guard?: () => void,
+  ): Promise<MemberPreview> {
     requireManualLaunch();
     guard?.();
-    const { requestMemberAddition, MemberAdditionRejected } = await import('../rooms-tasks/add-member.js');
+    const { planMember, MemberAdditionRejected } = await import('../rooms-tasks/add-member.js');
+    guard?.();
+    const configuration = new FleetConfigService({ configPath: this.configurationPath });
+    const revision = configuration.read().revision;
+    if (!request?.configurationRevision || request.configurationRevision !== revision)
+      throw new MemberAdditionRejected(
+        'Review the current Agent Template, Role and Brain before adding this member.',
+        'stale_state',
+      );
+    const cfg = (this.deps.loadConfiguration ?? loadConfig)(this.configurationPath);
+    const { preview, assertSelected } = planMember(
+      taskId,
+      { ...request, configurationRevision: revision },
+      cfg,
+      this.layouts(),
+    );
+    guard?.();
+    assertSelected();
+    if (configuration.read().revision !== revision)
+      throw new MemberAdditionRejected('Member selection changed.', 'stale_state');
+    return preview;
+  }
+
+  async addMember(
+    taskId: string,
+    request: AddMemberRequest,
+    checkNewRequest?: (request: AddMemberRequest) => Promise<void>,
+    guard?: () => void,
+    authorize?: (preview: MemberPreview) => void,
+  ) {
+    requireManualLaunch();
+    guard?.();
+    const { requestMemberAddition, MemberAdditionRejected } =
+      await import('../rooms-tasks/add-member.js');
     return requestMemberAddition({
-      taskId, request: structuredClone(request), configPath: this.configurationPath,
-      binPath: (this.deps.binPath ?? getBinPath)(), provision: this.deps.provisionMembers,
-      layouts: this.layouts(), guard,
-      prepare: async member => {
+      taskId,
+      request: structuredClone(request),
+      configPath: this.configurationPath,
+      binPath: (this.deps.binPath ?? getBinPath)(),
+      provision: this.deps.provisionMembers,
+      layouts: this.layouts(),
+      guard,
+      prepare: async (member) => {
         const configuration = new FleetConfigService({ configPath: this.configurationPath });
         const assertReviewed = () => {
-          if (!member.configurationRevision || configuration.read().revision !== member.configurationRevision)
-            throw new MemberAdditionRejected('Review the current Agent Template, Role and Brain before adding this member.');
+          if (!member.configurationRevision)
+            throw new MemberAdditionRejected(
+              'Update the App and review the current member choices.',
+              'stale_state',
+            );
+          if (configuration.read().revision !== member.configurationRevision)
+            throw new MemberAdditionRejected(
+              'Review the current Agent Template, Role and Brain before adding this member.',
+              'stale_state',
+            );
         };
         assertReviewed();
         await checkNewRequest?.(structuredClone(member));
         guard?.();
         const cfg = (this.deps.loadConfiguration ?? loadConfig)(this.configurationPath);
         assertReviewed();
-        return { cfg, cowork: readTask(taskId).layout ? undefined : (this.deps.cowork ?? createCoworkAdapter)(cfg) };
+        return {
+          cfg,
+          cowork: readTask(taskId).layout
+            ? undefined
+            : (this.deps.cowork ?? createCoworkAdapter)(cfg),
+          approve: (preview) => {
+            guard?.();
+            assertReviewed();
+            if (!member.previewHash)
+              throw new MemberAdditionRejected(
+                'Update the App and preview the current member choices.',
+                'stale_state',
+              );
+            if (member.previewHash !== preview.previewHash)
+              throw new MemberAdditionRejected(
+                'Review the current model and effort before adding this member.',
+                'stale_state',
+              );
+            authorize?.(preview);
+          },
+        };
       },
     });
   }

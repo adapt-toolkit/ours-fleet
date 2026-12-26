@@ -5,7 +5,8 @@ import { existsSync, mkdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { replaceFileAtomically, withFileLock } from '../atomic-file.js';
 import { canonicalJson } from '../canonical-json.js';
-import type { FleetConfig } from '../config.js';
+import { pinSelection } from '../application/session-catalog.js';
+import type { FleetConfig, ResolvedRole } from '../config.js';
 import { stateRoot } from '../paths.js';
 import { allocateTaskMemberNames, getTask, TaskStateError } from './task-state.js';
 import { getRoomRecord } from './room-state.js';
@@ -18,11 +19,19 @@ import { EMPTY_TASK_LAYOUT, EMPTY_TASK_ROOM } from './empty-layout.js';
 import { allocateLayoutMemberName } from './layout-member-retirement.js';
 import { validLayoutKey } from './layout-config.js';
 
-export class MemberAdditionRejected extends TaskStateError { readonly accepted=false; }
+export class MemberAdditionRejected extends TaskStateError {
+  readonly accepted = false;
+  constructor(
+    message: string,
+    readonly reason: 'stale_state' | 'invalid_request' = 'invalid_request',
+  ) {
+    super(message);
+  }
+}
 /** A one-off harness/model/effort for this member only; no Brain is saved. Omitted model/effort keep the harness default. */
 export interface ManualBrain { harness: string; session?: string; model?: string; effort?: string }
 /** `brain` omitted: the member uses its Agent Template's own Brain, unchanged. */
-export interface AddMemberRequest { configurationRevision?: string; requestId: string; slot: string; role: string; brain?: string | { inline: ManualBrain }; agentTemplate: string }
+export interface AddMemberRequest { previewHash?: string; configurationRevision?: string; requestId: string; slot: string; role: string; brain?: string | { inline: ManualBrain }; agentTemplate: string }
 const MANUAL_KEYS = ['harness', 'session', 'model', 'effort'];
 const text = (v: unknown, max = 128): v is string => typeof v === 'string' && v.length > 0 && v.length <= max;
 /** No Brain, a saved Brain name, or exactly one manual harness/model/effort. */
@@ -75,17 +84,117 @@ export function memberAddition(taskId:string,requestId:string, layouts?: TaskLay
     throw new TaskStateError('Request ID was already used with different settings');
   return receipt.state==='running'&&!running.has(path) ? {...view,state:'attention',error:'The server stopped observing this launch. Inspect the existing agent before any recovery.'} : view;
 }
-interface MemberInputs { cfg: FleetConfig; cowork?: CoworkAdapter }
+type Selection = Omit<AddMemberRequest, 'requestId' | 'previewHash'>;
+export interface MemberPreview {
+  harness: string;
+  session: string;
+  model: string | null;
+  effort: string | null;
+  fallbacks: string[];
+  previewHash: string;
+}
+
+function validSelection(r: Selection): boolean {
+  return (
+    !!r &&
+    typeof r.slot === 'string' &&
+    /^[A-Za-z][A-Za-z0-9_-]{0,31}$/.test(r.slot) &&
+    [r.role, r.agentTemplate].every((v) => text(v)) &&
+    validMemberBrain(r.brain)
+  );
+}
+
+// Project only model choices. The resolved role (including env, instructions
+// and private launch options) never becomes part of the preview response.
+export function planMember(taskId: string, r: Selection, cfg: FleetConfig, layouts?: TaskLayouts) {
+  if (!validSelection(r))
+    throw new MemberAdditionRejected('Check the member name, Role, Agent Template and Brain.');
+  const task = getTask(taskId);
+  const target = memberTarget(task, layouts);
+  const room = !task.layout && task.room_id ? getRoomRecord(task.room_id) : undefined;
+  const layout = task.layout?.name === EMPTY_TASK_LAYOUT;
+  let resolved: ResolvedRole | undefined;
+  try {
+    const plan = prepareExecutionPlan(
+      {
+        name: 'additional-member',
+        version: 1,
+        description: 'Additional task participant',
+        ...(room ? { contract: room.template_snapshot?.contract } : {}),
+        members: [
+          {
+            slot: r.slot,
+            role: layout ? r.slot : r.role,
+            count: 1,
+            agent_template: r.agentTemplate,
+          },
+        ],
+      },
+      cfg,
+      {
+        [r.slot]: {
+          role: r.role,
+          ...brainOverride(r.brain),
+          ...(layout && task.workspace ? { cwd: task.workspace.path } : {}),
+        },
+      },
+      (role) => {
+        resolved = role;
+      },
+    );
+    if (!resolved) throw Error('missing role');
+    const { harness, session, model, effort, model_chain } = resolved;
+    const choice = {
+      harness,
+      session,
+      model: model_chain?.[0] ?? model ?? null,
+      fallbacks: model_chain?.slice(1) ?? [],
+      effort: effort ?? null,
+    };
+    const account = pinSelection([harness]);
+    const previewHash = createHash('sha256')
+      .update(
+        canonicalJson({
+          target,
+          slot: r.slot,
+          role: r.role,
+          template: r.agentTemplate,
+          brain: r.brain ?? null,
+          choice,
+          definition: plan.planHash,
+          configuration: r.configurationRevision ?? null,
+          subscription: account.revision ?? null,
+        }),
+      )
+      .digest('hex');
+    return {
+      plan,
+      target,
+      preview: { ...choice, previewHash },
+      assertSelected: account.assertSelected,
+    };
+  } catch {
+    throw new MemberAdditionRejected('The selected member configuration could not be resolved.');
+  }
+}
+interface MemberInputs {
+  cfg: FleetConfig;
+  cowork?: CoworkAdapter;
+  approve?: (preview: MemberPreview) => void;
+}
 export async function requestMemberAddition(input: {
-  taskId: string; request: AddMemberRequest; configPath?: string; binPath: string;
-  provision?: typeof provisionMembers; layouts?: TaskLayouts;
+  taskId: string;
+  request: AddMemberRequest;
+  configPath?: string;
+  binPath: string;
+  provision?: typeof provisionMembers;
+  layouts?: TaskLayouts;
   guard?: () => void;
   prepare: (request: AddMemberRequest) => Promise<MemberInputs>;
 }) {
-  const {request:r,taskId}=input;
+  const { request: r, taskId } = input;
   requireManualLaunch();
-  if(!r || typeof r.slot!=='string' || !/^[A-Za-z][A-Za-z0-9_-]{0,31}$/.test(r.slot)
-      || ![r.role,r.agentTemplate].every(v=>text(v)) || !validMemberBrain(r.brain))
+  if(!validSelection(r))
     // No receipt lookup has happened yet: this request ID may already be accepted.
     throw new TaskStateError('Slot, Role and Agent Template are required; Brain must be a saved Brain or a harness, model and effort');
   const path=pathFor(taskId,r.requestId);
@@ -96,7 +205,10 @@ export async function requestMemberAddition(input: {
     if (existsSync(path)) return memberAddition(taskId, r.requestId, input.layouts, hash);
     // Never re-run an admission check, rebuild the Cowork client or read a
     // possibly edited manifest to discover an already accepted receipt.
-    const { cfg, cowork } = await input.prepare(r);
+    const { cfg, cowork, approve } = await input.prepare(r);
+    const { plan, preview, target, assertSelected } = planMember(taskId, r, cfg, input.layouts);
+    approve?.(preview);
+    assertSelected();
     input.guard?.();
     const task=getTask(taskId);const room=task.room_id&&getRoomRecord(task.room_id);
     if (task.layout?.name === EMPTY_TASK_LAYOUT && input.layouts) {
@@ -107,15 +219,8 @@ export async function requestMemberAddition(input: {
         throw new MemberAdditionRejected('Adding an agent requires an active task room');
       if (view.participants.some(p => p.key === r.slot)) throw new MemberAdditionRejected('This member slot already exists');
       if (r.slot === (cfg.rooms?.owner.role ?? 'Owner')) throw new MemberAdditionRejected('A member cannot use the Owner role');
-      const definition = (() => {
-        try {
-          const plan = prepareExecutionPlan({ name: 'additional-member', version: 1, description: 'Additional task participant',
-            members: [{ slot: r.slot, role: r.slot, count: 1, agent_template: r.agentTemplate }] }, cfg,
-          { [r.slot]: { role: r.role, ...brainOverride(r.brain), ...(task.workspace ? { cwd: task.workspace.path } : {}) } });
-          return Object.values(plan.launchDefinitions)[0];
-        } catch (error) { throw new MemberAdditionRejected(error instanceof Error ? error.message : 'Invalid member configuration'); }
-      })();
-      const receipt: Receipt = { taskId, requestId: r.requestId, target: memberTarget(task, input.layouts),
+      const definition = Object.values(plan.launchDefinitions)[0];
+      const receipt: Receipt = { taskId, requestId: r.requestId, target,
         roleId: allocateLayoutMemberName(task.layout.run_id, r.slot, [
           { label: r.role, source: 'role_override' },
           { label: cfg.agentTemplateRoleRefs?.[r.agentTemplate], source: 'template_ref' },
@@ -139,11 +244,8 @@ export async function requestMemberAddition(input: {
       {label:r.role,source:'room_role'},{label:r.slot,source:'slot'}]}],assertMemberNameAvailable)?.[0]
       ??`${taskId.slice(0,8)}-${r.slot}-1`;
     if(room.member_seats.some(s=>s.role_name===roleId))throw new MemberAdditionRejected('This member slot already exists');
-    const plan=(()=>{try{return prepareExecutionPlan({name:'additional-member',version:1,description:'Additional task participant',
-      contract:room.template_snapshot?.contract,members:[{slot:r.slot,role:r.role,count:1,agent_template:r.agentTemplate}]},cfg,
-      {[r.slot]:{role:r.role,...brainOverride(r.brain)}});}catch(error){throw new MemberAdditionRejected(error instanceof Error?error.message:'Invalid member configuration');}})();
     const template=sealTemplateSnapshot(plan.snapshot,cfg.agentTemplates??{},plan.launchDefinitions);
-    const receipt:Receipt={taskId,requestId:r.requestId,roleId,hash,target:memberTarget(task),state:'running'};
+    const receipt:Receipt={taskId,requestId:r.requestId,roleId,hash,target,state:'running'};
     const save=()=>{replaceFileAtomically(path,JSON.stringify(receipt)+'\n',0o600);publishFleetResourceCommit(path);};
     save();running.add(path);
     void (input.provision??provisionMembers)({cfg,cowork:cowork!,configPath:input.configPath,binPath:input.binPath,
