@@ -7,7 +7,7 @@ import {RoleCommandService} from '../src/application/role-command-service.js';
 import {LifecycleJournal} from '../src/application/lifecycle-journal.js';
 import {FleetError} from '../src/application/errors.js';
 import {agentDir,stateRoot} from '../src/paths.js';
-import {rememberAssistantSession} from '../src/assistant-chat/session-binding.js';
+import {bindAssistantSession} from '../src/assistant-chat/session-binding.js';
 import {markDurableSession,stopTempSupervisor,resumeDurableSession} from '../src/temp-lifecycle.js';
 import {up} from '../src/ops.js';
 
@@ -46,7 +46,7 @@ afterEach(()=>{
 const changeBackend=()=>{
   const dir=agentDir('Perm');
   writeFileSync(join(dir,'.acp-session-id'),'previous');
-  rememberAssistantSession(dir,{harness:'claude-code',session:'acp'});
+  bindAssistantSession(dir,{harness:'claude-code',session:'acp'},'ready');
 };
 const actionId='same-action-1';
 const request={roleId:'Perm',action:'restart_resume' as const,actionId};

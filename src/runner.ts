@@ -1,6 +1,6 @@
 import { resolveConfigPath } from './paths.js';
 export { resolveConfigPath } from './paths.js';
-import { bindAssistantSession } from './assistant-chat/session-binding.js';
+import { bindAssistantSession, markFirstAttempt } from './assistant-chat/session-binding.js';
 import { continuation } from './application/continuation.js';
 import { readProvenance } from './creation.js';
 import { startOwnerDelivery } from './assistant-chat/delivery.js';
@@ -655,8 +655,9 @@ export async function runOnce(
   if (retainedManaged && existsSync(join(dir, '.booted'))
       && (!existsSync(sidFile) || !existsSync(backendSidFile)) && !firstSessionRetry)
     throw Error('TASK_CONTEXT_RESUME_UNAVAILABLE');
-  const permanentMode=temp ? undefined : continuation(role,configPath);
+  const permanentMode=temp ? undefined : continuation(role);
   if (!existsSync(sidFile)) writeFileSync(sidFile, randomUUID() + '\n');
+  if (permanentMode==='first') markFirstAttempt(dir,role);
   const sessionId = readFileSync(sidFile, 'utf8').trim();
   const bootedFile = join(dir, '.booted');
   const exitFile = join(dir, '.exit-status');

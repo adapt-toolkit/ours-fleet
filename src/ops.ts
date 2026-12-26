@@ -95,8 +95,8 @@ function applyRoleUnfenced(
   if (errs.length)
     throw new Error(`role '${role.name}': ` + errs.map(e => `${e.path}: ${e.message}`).join('; '));
   const dir = agentDir(role.name, opts.temp === true);
-  const briefing=launchBriefing(role,dir,opts);
-  if (!opts.temp && !opts.fresh) continuation(role,opts.configPath,briefing);
+  const resume=!opts.temp && !opts.fresh && continuation(role)==='resume';
+  const briefing=resume ? undefined : launchBriefing(role,dir,opts);
   mkdirSync(dir, { recursive: true });
   // systemd's shared unit template invokes `_run <name>` on every restart with no
   // -c (see supervisor/systemd.ts) — record which config this permanent role was
@@ -108,7 +108,7 @@ function applyRoleUnfenced(
   if (role.cwd) writeFileSync(join(dir, '.cwd'), role.cwd + '\n');
   if (!existsSync(join(dir, '.session-id'))) writeFileSync(join(dir, '.session-id'), randomUUID() + '\n');
   if (!existsSync(join(dir, 'WORKLOG.md'))) writeFileSync(join(dir, 'WORKLOG.md'), '');
-  writeFileSync(join(dir, 'briefing.md'), briefing);
+  if (briefing!==undefined) writeFileSync(join(dir, 'briefing.md'), briefing);
   if (opts.fresh) {
     for (const f of ['.booted', '.session-id', '.acp-session-id', '.exit-status']) rmSync(join(dir, f), { force: true });
     clearSessionBinding(dir);
@@ -129,7 +129,7 @@ export async function up(
   const outcomes: InstallOutcome[] = [];
   const refused:string[]=[];
   for (const role of selectRoles(cfg, names)) {
-    try { continuation(role,configPath); }
+    try { continuation(role); }
     catch (error) {
       if (names.length || !(error instanceof ContinuationError)) throw error;
       refused.push(error.message);
@@ -281,7 +281,7 @@ export async function restartRoles(
   cfg: FleetConfig, names: string[], deps: OpsDeps, mode: 'keep' | 'fresh', configPath?: string,
 ): Promise<void> {
   requireManualLaunch();
-  if (mode==='keep') for(const role of selectRoles(cfg,names)) continuation(role,configPath);
+  if (mode==='keep') for(const role of selectRoles(cfg,names)) continuation(role,'apply');
   for (const role of selectRoles(cfg, names)) {
     const guarantee = await reconcilePermanentRoleIdentities(
       role, deps.identityProvisioner ?? daemonIdentityProvisioner(), deps.log);

@@ -1,3 +1,4 @@
+import {instructionsPending} from '../assistant-chat/session-binding.js';
 import { DURABLE_SESSION_FILE } from '../temp-lifecycle.js';
 import { getAdapter } from '../harness/registry.js';
 
@@ -10,7 +11,7 @@ import {
   type ResolvedRole, type RoleConfig,
   type SessionBackendId,
 } from '../config.js';
-import { agentsRoot, tmpRoot } from '../paths.js';
+import { agentsRoot, tmpRoot, agentDir } from '../paths.js';
 import type { RoleRecord, ResolvedRoleView, Problem } from './types.js';
 import { readSpawnLineage } from '../web/topology.js';
 
@@ -159,6 +160,9 @@ export class RoleRepository {
     const inPermanent = scan.permanent.has(name);
     const inTemporary = scan.temporary.has(name);
     const problems: Problem[] = configProblem ? [configProblem] : [];
+    if (config && inPermanent && instructionsPending(agentDir(name),config)) problems.push({
+      code:'instructions_pending',severity:'warning',detail:'Changed instructions have not been applied to this conversation.',
+    });
     let tempRole: ResolvedRole | undefined;
     let stateHealth: RoleRecord['stateHealth'] = inPermanent || inTemporary ? 'present' : 'missing';
     if (inTemporary) {

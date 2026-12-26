@@ -407,6 +407,15 @@ cOpt(program.command('config').description('validate + print the merged plan (no
     } catch (e) { die(e); }
   });
 
+cOpt(program.command('continuation-check').description('list configured conversation recovery states without starting agents'))
+  .action(async opts => {
+    try {
+      const {continuationReport} = await import('./application/continuation.js');
+      for (const {name,state} of continuationReport(loadConfig(opts.configuration).roles))
+        console.log(name, state);
+    } catch (error) { die(error); }
+  });
+
 cOpt(program.command('up [names...]').description('create/start every role (or just the named ones)'))
   .action(async (names, opts) => {
     try { await up(loadConfig(opts.configuration), names, deps(), opts.configuration); } catch (e) { die(e); }

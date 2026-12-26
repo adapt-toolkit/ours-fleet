@@ -44,7 +44,7 @@ export async function view(services:WebServices,id:string) {
   } : null;
   const saved = {harness:role.harness,model:role.model??null,effort:role.effort??null};
   let fresh = !!(running?.harness && running.harness!==role.harness);
-  try { continuation(role,services.configuration?.path); }
+  try { continuation(role,'apply'); }
   catch (error) {
     if (!(error instanceof ContinuationError)) throw error;
     fresh=true;
@@ -183,7 +183,7 @@ export async function restartAgent(services:WebServices,id:string,body:Restart,c
     if(data.revision!==body.revision || body.fresh!==data.fresh)throw stale();
     const {actionId,confirmation}=body;
     await verify(services,{...data.saved,model:data.saved.model??undefined},
-      !data.fresh && data.running?.harness===data.saved.harness ? false : 'existing');
+      data.fresh ? true : data.running?.harness===data.saved.harness ? false : 'existing');
     const guard=()=>{
       checkScope();
       read(services,id,body.revision);

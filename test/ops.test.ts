@@ -563,7 +563,8 @@ describe('up liveness — a stop preserves session context', () => {
     writeFileSync(second, 'SECOND BRIEFING BODY');
     chmodSync(second, 0o600);
     const { d: d2 } = deps(systemdSaying('inactive', 'dead'));
-    await expect(up(loadConfig(), [], d2)).rejects.toThrow(/instructions changed.*fresh/i);
+    await up(loadConfig(), [], d2);
+    await expect(restartRoles(loadConfig(),['A'],d2,'keep')).rejects.toThrow(/instructions changed.*fresh/i);
     expect(existsSync(join(stateDir, '.booted'))).toBe(true);
     expect(readFileSync(join(stateDir,'briefing.md'),'utf8')).toContain('FIRST BRIEFING BODY');
     const {d}=deps(fakeBackend().backend);

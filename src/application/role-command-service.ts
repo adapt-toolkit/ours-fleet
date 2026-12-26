@@ -10,9 +10,9 @@ import { agentDir } from '../paths.js';
 import { isDurableSession, readTempSupervisor, resumeDurableSession, stopTempSupervisor } from '../temp-lifecycle.js';
 import type { RoleStatus } from './types.js';
 
-function requireContinuation(config: ReturnType<typeof loadConfig>, id:string, configPath?:string) {
+function requireContinuation(config: ReturnType<typeof loadConfig>, id:string) {
   const role = config.roles.find(r=>r.name===id);
-  if (role) continuation(role,configPath);
+  if (role) continuation(role,'apply');
 }
 
 export interface RestartBatchPlan {
@@ -42,7 +42,7 @@ export class RoleLifecycleService {
       if (role.lifetime !== 'permanent')
         throw new FleetError('capability_unavailable', 'lifecycle is unavailable for temporary/orphan roles');
     }
-    if (input.mode==='keep') for(const id of selected) requireContinuation(config,id,this.options.configPath);
+    if (input.mode==='keep') for(const id of selected) requireContinuation(config,id);
     return Object.freeze({
       roleIds: Object.freeze([...input.roleIds]), mode: input.mode, config,
       ...(this.options.configPath ? { configPath: this.options.configPath } : {}),
@@ -52,7 +52,7 @@ export class RoleLifecycleService {
   async executeRestart(plan: RestartBatchPlan): Promise<void> {
     if(plan.mode==='keep')
       for(const id of plan.roleIds.length ? plan.roleIds : plan.config.roles.map(role=>role.name))
-        requireContinuation(plan.config,id,plan.configPath);
+        requireContinuation(plan.config,id);
     await (this.options.restart ?? restartRoles)(
       plan.config, [...plan.roleIds], this.options.ops, plan.mode, plan.configPath,
     );
@@ -114,7 +114,8 @@ export class RoleCommandService {
 
   private target(config: ReturnType<typeof loadConfig>, id:string, action:LifecycleAction): Target {
     if (config.roles.some(role=>role.name===id)) {
-      if (action==='start' || action==='restart_resume') requireContinuation(config,id,this.options.configPath);
+      if (action==='start') continuation(config.roles.find(role=>role.name===id)!);
+      if (action==='restart_resume') requireContinuation(config,id);
       return 'permanent';
     }
     if (/^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$/.test(id) && isDurableSession(agentDir(id,true))) {

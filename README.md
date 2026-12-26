@@ -65,7 +65,7 @@ The state dir contract:
 
 | File | Owner | Lifecycle |
 |---|---|---|
-| `briefing.md` | generated | rewritten on every `up`/`restart`; never hand-edit; the agent reads it once per model session, not per turn or wake |
+| `briefing.md` | generated | created for a new conversation and retained on resume; never hand-edit; the agent reads it once per model session, not per turn or wake |
 | `WORKLOG.md` | the agent | seeded empty, agent-appended; survives restarts; read back once only when a new conversation starts after a restart and it records previous work |
 | `ROUTINES.md` | operator / agent | **optional** recurring-work instructions; read once per session for concrete work, hot-editable **without a restart** — tell the agent it changed so it rereads; absence means "no routines" |
 | `.identity`, `.cwd`, `.session-id`, `.booted`, `.exit-status`, `.config-path` | supervisor | dot-marker state — session resume and boot bookkeeping |
@@ -312,11 +312,22 @@ ours-fleet init
 
 A first start creates a conversation. Stop followed by Start and `restart`
 preserve a verified conversation. Fleet checks the previous harness, session
-backend, saved conversation ID and instructions. If Fleet cannot prove a
-safe continuation, it leaves the conversation in place. Review the reason
+backend and saved conversation ID. A change to generated Fleet text does
+not interrupt recovery. Changes to owner instructions remain pending during
+recovery and Start. Current access policy applies at launch. When Restart
+cannot apply new instructions to the same conversation, it reports that
+limitation and leaves the conversation in place. Review the reason
 before choosing a fresh start in the App or using `ours-fleet force-restart Name`.
 That explicit choice starts a new conversation and applies the new briefing.
 A clean exit or a failed resume never grants this permission.
+
+Before upgrading, run the candidate CLI's `ours-fleet continuation-check`
+against your configuration. It lists each role as `first`, `resume`,
+`instructions_pending` or `unverified` without starting agents. Review
+unverified sessions before proceeding. A failed initial attempt without a
+conversation can be retried. A new ID without a completed binding requires
+review. A verified older binding can resume and records the initial owner
+instruction fingerprint on the first successful launch.
 
 With no names, `up` continues to the other agents after a refused continuation
 and reports the affected names. A saved action ID identifies the same operation

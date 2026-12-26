@@ -904,10 +904,51 @@ describe('runOnce', () => {
       throw Error('interrupted startup');
     };
     await expect(runOnce(name,{},interrupted.deps)).rejects.toThrow('interrupted startup');
-    await expect(runOnce(name,{},attempt().deps)).rejects.toThrow(/fresh/);
-    applyRole(loadConfig().roles[0],{fresh:true});
     expect((await runOnce(name,{},attempt().deps)).mode).toBe('fresh');
     expect((await runOnce(name,{},attempt().deps)).mode).toBe('resume');
+  });
+
+  it.each([false,true])('retries an interrupted first start only before conversation creation (created=%s)',async created=>{
+    writeCfg({ A:{harness:'fake',session:'acp'} });
+    const first=fakeWorld(),next=fakeWorld(),d=agentDir('A');
+    first.deps.startAgentSession=async()=>{
+      if(created)writeFileSync(join(d,'.acp-session-id'),'established');
+      throw Error('network down');
+    };
+    await expect(runOnce('A',{},first.deps)).rejects.toThrow('network down');
+    if(created) {
+      await expect(runOnce('A',{},next.deps)).rejects.toThrow(/fresh/i);
+      expect(next.starts).toHaveLength(0);
+      expect(readFileSync(join(d,'.acp-session-id'),'utf8')).toBe('established');
+    } else {
+      expect((await runOnce('A',{},next.deps)).mode).toBe('fresh');
+    }
+  });
+  it('continues a pre-upgrade binding despite changed Fleet wording, and retains the original instructions on recovery',async()=>{
+    writeCfg({A:{harness:'fake',session:'acp',persona:'Original role'}});
+    const d=agentDir('A');
+    mkdirSync(d,{recursive:true});
+    writeFileSync(join(d,'.booted'),'previous');
+    writeFileSync(join(d,'.acp-session-id'),'original-session');
+    writeFileSync(join(d,'.assistant-session-harness.json'),JSON.stringify({
+      harness:'fake',session:'acp',state:'ready',id:'original-session',
+    }));
+    const previous='Previous Fleet boilerplate with Original role';
+    writeFileSync(join(d,'briefing.md'),previous);
+    expect((await runOnce('A',{},fakeWorld().deps)).mode).toBe('resume');
+    writeCfg({A:{harness:'fake',session:'acp',persona:'Revised role',
+      permissions:{approval:'ask',filesystem:'read-only'}}});
+    const world=fakeWorld(),start=world.deps.startAgentSession;
+    world.deps.startAgentSession=async(adapter,opts)=>{
+      expect(opts.permissions).toMatchObject({approval:'ask',filesystem:'read-only'});
+      expect(opts.requireResume).toBe(true);
+      return start(adapter,opts);
+    };
+    expect((await runOnce('A',{},world.deps)).mode).toBe('resume');
+    expect(readFileSync(join(d,'briefing.md'),'utf8')).toBe(previous);
+    const {RoleRepository}=await import('../src/application/role-repository.js');
+    const record=await new RoleRepository({}).get('A',{probeBackend:false});
+    expect(record?.problems).toContainEqual(expect.objectContaining({code:'instructions_pending'}));
   });
 
   it('fast-failing resume retains the conversation through recovery', async () => {

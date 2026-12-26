@@ -34,6 +34,20 @@ function seed(){
   return dir;
 }
 describe('verified Stop → Start',()=>{
+  it('lists unverified agents before upgrade without exposing conversation IDs or modifying files',async()=>{
+    const dir=seed();
+    const {continuationReport}=await import('../src/application/continuation.js');
+    const marker=join(dir,'.assistant-session-harness.json');
+    rmSync(marker);
+    expect(continuationReport(loadConfig().roles)).toEqual([
+      {name:'A',state:'unverified'},{name:'B',state:'first'},
+    ]);
+    expect(existsSync(marker)).toBe(false);
+    writeFileSync(marker,'null');
+    expect(continuationReport(loadConfig().roles)[0].state).toBe('unverified');
+    expect(readFileSync(join(dir,'.acp-session-id'),'utf8')).toBe('existing');
+  });
+
   it('resumes a stopped permanent role without deleting the boot marker',async()=>{
     const dir=seed();
     await up(loadConfig(),['A'],ops);
@@ -58,7 +72,11 @@ describe('verified Stop → Start',()=>{
     if(kind==='unresumable')registerAdapter({...fakeAdapter,supportsResume:false});
     if(kind==='changed briefing')config.roles[0].persona='changed instructions';
     const original=readFileSync(join(dir,'briefing.md'),'utf8');
-    await expect(up(config,['A'],ops)).rejects.toThrow(/fresh/i);
+    if(kind==='changed briefing') {
+      await up(config,['A'],ops);
+      expect(install).toHaveBeenCalledOnce();
+      install.mockClear();
+    } else await expect(up(config,['A'],ops)).rejects.toThrow(/fresh/i);
     await expect(restartRoles(config,['A'],ops,'keep')).rejects.toThrow(/fresh/i);
     expect(install).not.toHaveBeenCalled();
     expect(restart).not.toHaveBeenCalled();

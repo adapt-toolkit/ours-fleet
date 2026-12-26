@@ -2,7 +2,7 @@ import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { it, expect } from 'vitest';
-import { bindAssistantSession, needsFreshSession, rememberAssistantSession } from '../src/assistant-chat/session-binding.js';
+import { bindAssistantSession, needsFreshSession } from '../src/assistant-chat/session-binding.js';
 
 it('protects prior ACP IDs on first switch, interrupted startup, retry and switching back',()=>{
   const dir=mkdtempSync(join(tmpdir(),'session-binding-'));
@@ -11,8 +11,7 @@ it('protects prior ACP IDs on first switch, interrupted startup, retry and switc
     expect(needsFreshSession(dir,codex)).toBe(false);
     writeFileSync(join(dir,'.acp-session-id'),'codexID');
     expect(needsFreshSession(dir,codex)).toBe(true);
-    rememberAssistantSession(dir,codex);
-    rememberAssistantSession(dir,claude);
+    bindAssistantSession(dir,codex,'ready');
     expect(needsFreshSession(dir,codex)).toBe(false);
     expect(needsFreshSession(dir,claude)).toBe(true);
     bindAssistantSession(dir,claude,'starting');
