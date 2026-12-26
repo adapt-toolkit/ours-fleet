@@ -68,6 +68,17 @@ function fixture() {
   };
   return { ask, cancel, startLogin, logoutSession, sessionValid };
 }
+it('recognizes product spelling and confirmed provider clarification, without accepting another provider', () => {
+  for (const target of ['codex', 'claude']) {
+    const name=target==='codex'?'Codex':'Claude';
+    for (const action of ['login.start','login.cancel','login.status']) {
+      const input=operation.parse({source:'ap1_'+'b'.repeat(32),action,target,params:action==='login.status'?{}:{confirmation:target},confirmedProposal:action});
+      expect(()=>checkPrivateRequest(input,'Вы про '+name+'?')).not.toThrow();
+      expect(()=>checkPrivateRequest(input,'Войди в '+name)).not.toThrow();
+      expect(()=>checkPrivateRequest(input,'Войди в '+(target==='codex'?'Claude':'Codex'))).toThrow();
+    }
+  }
+});
 it('pins sign-in to the issuing browser and returns no code, session, URL or login id to Assistant', async () => {
   const { ask, cancel, startLogin, sessionValid } = fixture();
   const p = { confirmation: 'codex' };

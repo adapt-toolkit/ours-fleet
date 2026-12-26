@@ -125,10 +125,11 @@ it('rejects unknown fields and a stale drawing before writing configuration', as
   expect((await call('topology.draft', id, { revision, fields: { env: 'bad' } })).state).toEqual(
     'rejected',
   );
-  const draft = await call('topology.draft', id, { revision, fields: { mission: 'Review' } });
+  const draft = await call('topology.draft', id, { revision, fields: { mission: 'Review', bio:'Bio', persona:'Persona', coordinator:'Alice' } });
   const base = { configRevision: s.configuration!.read().revision, draftRevision: draft.revision };
   const preview = await call('topology.preview', id, base);
   expect(preview.valid).toBe(true);
+  expect(preview.agent).toMatchObject({mission:'Review',bio:'Bio',persona:'Persona',coordinator:'Alice',harness:'claude-code'});
   expect(
     (await call('topology.draft', id, { revision: draft.revision, fields: { mission: 'New' } }))
       .state,

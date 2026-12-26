@@ -26,11 +26,14 @@ function refuse(): never {
 // proposal. Never send that source, or its other private contents, over control.
 export function checkPrivateRequest(input: Operation, raw: unknown) {
   const { target, action, params: p } = input;
+  const includesTarget = (text: string) => action.startsWith('login.')
+    ? text.toLowerCase().includes(target)
+    : text.includes(target);
   if (action === 'setup.status' || action === 'privacy.get' || action === 'login.status' || action === 'contact.list') {
     if (
       !input.source.startsWith('ap1_') ||
       typeof raw !== 'string' ||
-      !raw.includes(target) ||
+      !includesTarget(raw) ||
       !mentions(directWords(raw), target)
     )
       refuse();
@@ -67,7 +70,7 @@ export function checkPrivateRequest(input: Operation, raw: unknown) {
     directive = directive.slice(0, boundary.index);
   }
   const words = directWords(directive);
-  if (!mentions(words, target) || !directive.includes(target)) refuse();
+  if (!mentions(words, target) || !includesTarget(directive)) refuse();
   const needs = (v: unknown) => {
     if ((typeof v !== 'string' && typeof v !== 'number') || !mentions(words, String(v))) refuse();
   };

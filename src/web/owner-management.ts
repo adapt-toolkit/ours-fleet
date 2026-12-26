@@ -150,6 +150,16 @@ function requireSchedule(a: Admission, value: NonNullable<ReturnType<typeof sche
   if (!value.enabled && !['disabled','отключён','выключен'].some(t => mentions(a.words,t))) deny();
   if (value.instruction !== null && !a.words.includes(digest(['instruction', value.instruction]))) deny();
 }
+function agentEffect(node: DraftNode, model: import('./fleet-config-service.js').EditableFleetModel) {
+  if (node.kind !== 'agent') return;
+  const text = z.string().optional();
+  const entry = z.object({
+    role: z.object({inline: z.object({mission: text, bio: text, persona: text})}),
+    brain: z.object({inline: z.object({harness: text, model: text, session: text})}),
+    coordinator: text,
+  }).parse(model.agents[node.id.slice('agent:'.length)]);
+  return {...entry.role.inline, ...entry.brain.inline, coordinator: entry.coordinator};
+}
 const promotion = z.strictObject({
   configRevision: token,
   draftRevision: token,
@@ -241,6 +251,7 @@ export async function management(
       restart: preview.impact.required,
       affected: [...new Set([...preview.impact.roles, ...(schedule?.agents ?? [])])],
       schedule,
+      agent: agentEffect(entry, preview.normalizedModel),
       links: current.draft.drafts.edges.filter((e) => e.from === target).map((e) => e.to),
     };
   if (action !== 'topology.promote' || previewHash !== signature || !preview.preflight.ok)
