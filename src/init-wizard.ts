@@ -335,6 +335,8 @@ export function generateSetup(answers: InitAnswers): GeneratedSetup {
 
 /** Setup stopped because an existing purpose Brain holds other settings than the chosen ones. */
 export class PurposeBrainConflictError extends Error {}
+/** Only emitted after both original paths have been restored and verified. */
+export class SetupRestoredError extends Error {}
 
 /**
  * Setup preserves existing files. A purpose Brain that already exists with a different
@@ -560,6 +562,8 @@ export async function publishSetup(
     hooks.beforeStage?.();
     const locked = preflightInitPaths(configuration);
     const { manifestExisted, rootExisted } = locked;
+    const originalRoot = rootExisted ? inode(splitRoot) : undefined;
+    const originalManifest = manifestExisted ? inode(configPath) : undefined;
     // A tunnel creates only a minimal manifest and an empty agents directory.
     // Reinitializing any other retained setup must preserve its chat behavior.
     const firstProfile = hooks.onFirstProfile && ((!manifestExisted && !rootExisted)
@@ -642,10 +646,13 @@ export async function publishSetup(
           renameSync(join(recoveryPath, 'fleet.yaml'), configPath);
         }
         fsyncPath(parent);
+        if ((existsSync(configPath) ? inode(configPath) : undefined) !== originalManifest ||
+            (existsSync(splitRoot) ? inode(splitRoot) : undefined) !== originalRoot)
+          throw new Error('could not verify the restored configuration paths');
       } catch (rollback) { rollbackError = rollback; }
       if (rollbackError)
         throw new Error(`init publication and rollback failed; recovery evidence retained at ${recoveryPath}; staging retained at ${stagePath}: ${(rollbackError as Error).message}`, { cause: error });
-      throw new Error(`init publication failed; original configuration restored; recovery evidence retained at ${recoveryPath}; staging retained at ${stagePath}: ${(error as Error).message}`, { cause: error });
+      throw new SetupRestoredError(`init publication failed; original configuration restored; recovery evidence retained at ${recoveryPath}; staging retained at ${stagePath}: ${(error as Error).message}`, { cause: error });
     }
   });
 }

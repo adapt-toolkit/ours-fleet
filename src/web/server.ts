@@ -28,7 +28,7 @@ import type { ConversationRoleObservation, ConversationRoleState } from '../appl
 import { conversationHasAttachment } from '../application/conversation-history.js';
 import { readDeliveredFile } from '../file-delivery/store.js';
 import { WorkspaceDeviceAuthError } from './workspace-devices.js';
-import { PurposeBrainConflictError, setupPermissions, type InitAnswers, type WorkKind } from '../init-wizard.js';
+import { SetupRestoredError, PurposeBrainConflictError, setupPermissions, type InitAnswers, type WorkKind } from '../init-wizard.js';
 import type { OfferedClaudeModels } from '../application/harness-capabilities.js';
 import { storeUploadedAttachment, attachmentPrompt, MAX_ATTACHMENT_BODY, readAgentAttachment, prepareAttachmentPresentation, presentAttachmentEvent } from './agent-attachments.js';
 import { readChatIdle } from '../temp-idle.js';
@@ -429,6 +429,8 @@ export async function buildWebServer(
       catch(error){
         if(error instanceof FleetError)throw error;
         if(error instanceof Error && error.cause instanceof FleetError)throw error.cause;
+        if(error instanceof Error && error.cause instanceof SetupRestoredError &&
+            error.cause.cause instanceof FleetError) throw error.cause.cause;
         if(error instanceof PurposeBrainConflictError)throw new FleetError('conflict',error.message);
         throw new FleetError('backend_failure',`Fleet setup did not complete: ${(error as Error).message}`);
       }

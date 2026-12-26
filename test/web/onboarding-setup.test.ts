@@ -146,7 +146,7 @@ describe('first-time setup through the API', () => {
     } finally { await server.close(); }
   });
 
-  it('checks the selected profile under the publication lock after async host preparation', async () => {
+  it.each(['prepared', 'restored', 'rollback-failed'])('checks the selected profile during setup (%s)', async phase => {
     const configPath = join(mkdtempSync(join(root, 'config-')), 'fleet.yaml');
     await ensureMinimalSetup(configPath);
     const dir = mkdtempSync(join(root, 'web-'));
@@ -160,12 +160,21 @@ describe('first-time setup through the API', () => {
         await executeInitAnswers(answers, configPath, {
           async hostSetup() {
             prepared++;
+            if(phase!=='prepared')return;
             await updateSubscriptionState(s => {
               s.providers.codex.profiles.push({ id: 'new', label: 'New', createdAt: '' });
               s.providers.codex.activeProfileId = 'new';
             });
           },
-          publish: (path, setup) => publishSetup(path, setup, { beforeStage: assertCurrent, beforePublish: assertCurrent }),
+          publish: (path, setup) => publishSetup(path, setup, {
+            beforeStage: assertCurrent,
+            beforePublish(entry) {
+              assertCurrent();
+              if(entry!=='manifest') return;
+              if(phase==='rollback-failed')writeFileSync(configPath,'unexpected writer');
+              throw new FleetError('stale_state','Active profile changed.');
+            },
+          }),
         });
       },
     } as any, boundary, { auth });
@@ -176,6 +185,12 @@ describe('first-time setup through the API', () => {
       const response = await server.app.inject({ method: 'POST', url: '/api/v1/onboarding/setup', headers: session,
         payload: { welcomeFeed: true, models: { coordination: sol, development: sol, review: sol } } });
       expect(prepared).toBe(1);
+      if(phase==='rollback-failed'){
+        expect(response.statusCode).toBe(500);
+        expect(response.json().error.code).toBe('backend_failure');
+        expect(readFileSync(configPath,'utf8')).toBe('unexpected writer');
+        return;
+      }
       expect(response.statusCode).toBe(409);
       expect(response.json().error.code).toBe('stale_state');
       expect(readFileSync(configPath)).toEqual(original);
