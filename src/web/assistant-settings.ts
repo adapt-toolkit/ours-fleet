@@ -39,11 +39,8 @@ async function view(services:WebServices,id:string) {
   const snapshot = await services.session(id).then(c=>c.describe()).then(d=>d.snapshot).catch(()=>undefined);
   const {current,role} = read(services,id);
   const reported=snapshot?.runtimeModel?.value;
-  const launched=snapshot?.launchModel;
-  const matches = snapshot?.runningHarness===role.harness && reported && launched
-    && getAdapter(role.harness).modelSettings?.profile.matchesLaunch?.(reported, launched);
   const running = snapshot?.alive ? {
-    harness:snapshot.runningHarness, model:matches ? launched : reported,
+    harness:snapshot.runningHarness, model:reported, launchModel:snapshot.launchModel,
     effort:snapshot.reasoningEffort?.value, readiness:snapshot.readiness,
   } : null;
   const saved = {harness:role.harness,model:role.model??null,effort:role.effort??null};
@@ -144,7 +141,8 @@ export function registerAssistantSettings(app:FastifyInstance, services:WebServi
     const selected=(kind:Change['kind'])=>before.fields.find(f=>f.kind===kind)?.value;
     const model=change.kind==='model'?change.value:selected('model');
     if(!model)return {...before,error:'unsupported'};
-    const effort=change.kind==='effort'?change.value:selected('effort');
+    const reset = before.fields.find(field=>field.kind==='model')?.options.find(option=>option.value===model)?.resetEffort;
+    const effort=change.kind==='effort'?change.value:reset?undefined:selected('effort');
     const next=await save(req,{harness,revision:current.revision,model,effort},before);
     const after=read(services,id,next.revision);
     const response=await personalModelSettings(services,id,scope,next.revision,after.role);

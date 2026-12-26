@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
-import { createClaudeModelDiscovery, offeredClaudeModels } from '../src/application/claude-models.js';
+import { createClaudeModelDiscovery, offeredClaudeModels } from '../src/harness/claude-models.js';
 import { harnessCapabilities, validateBrainChoice } from '../src/application/harness-capabilities.js';
 import { registerAdapter } from '../src/harness/registry.js';
 import { makeClaudeCodeAdapter } from '../src/harness/claude-code.js';

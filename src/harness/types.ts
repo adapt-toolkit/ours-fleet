@@ -130,8 +130,9 @@ export interface HarnessModelPolicy {
   profile: {
     provider: import('../subscriptions/store.js').SubscriptionProvider;
     effect: 'restart';
-    normalize?(fields: import('../session/model-settings.js').Setting[], saved: {model?:string|null; effort?:string|null}): import('../session/model-settings.js').Setting[];
-    matchesLaunch?(reported: string, launched: string): boolean;
+    /** Some live transports expose family aliases. Only the account catalogue resolves exact launch IDs. */
+    choices?(live: import('../session/model-settings.js').Choice[],
+      available: import('../application/harness-capabilities.js').CapabilityModel[]): import('../session/model-settings.js').Choice[];
   };
   discover(deps: import('../application/harness-capabilities.js').HarnessCapabilityDeps,
     models: import('../application/harness-capabilities.js').CapabilityModel[],

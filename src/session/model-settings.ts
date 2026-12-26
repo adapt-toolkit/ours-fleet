@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto';
 export type Kind = 'model' | 'effort';
-export type Choice = { value: string; label?: string; scope?: Setting['scope'] };
+export type Choice = { value: string; label?: string; scope?: Setting['scope']; resetEffort?: boolean };
 export type Values = Partial<Record<Kind, string>>;
 export type Change = { generation: string; revision: string; kind: Kind; value: string };
 export type Setting = {
@@ -15,8 +15,9 @@ export type Settings = {
   generation: string;
   revision: string;
   fields: Setting[];
-  warning?: 'saved_unavailable' | 'saved_unconfirmed';
-  error?: 'busy' | 'stale' | 'unsupported' | 'rejected' | 'offline' | 'unconfirmed' | 'restart_required' | 'discovery_failed';
+  profileState?: 'offline' | 'restart_required';
+  warning?: 'saved_unavailable' | 'saved_unconfirmed' | 'choose_model';
+  error?: 'busy' | 'stale' | 'unsupported' | 'rejected' | 'offline' | 'unconfirmed' | 'restart_required' | 'discovery_failed' | 'account_unavailable';
 };
 export type Adapter = { fields: Setting[]; apply: (k: Kind, v: string) => Promise<Adapter> };
 export type Configure = (change?: Change) => Promise<Settings>;

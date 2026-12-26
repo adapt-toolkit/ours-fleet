@@ -234,19 +234,15 @@ export function makeClaudeCodeAdapter(
     modelSettings: {
       profile: {
         provider: 'claude', effect: 'restart',
-      // An ACP family alias is a display choice, not a replacement for a pinned launch ID.
-      matchesLaunch: (reported, launched) =>
-        ['sonnet','opus','haiku','fable'].includes(reported) && launched.startsWith('claude-'+reported+'-'),
-      normalize(fields, saved) {
-        return fields.map(field=>{
-          if(field.kind==='effort')return {...field,options:field.options.filter(o=>o.value!=='default')};
-          // Default and unresolved aliases cannot specify the exact version for the next launch.
-          const options=field.options.filter(o=>o.value.startsWith('claude-'));
-          if(saved.model && !options.some(o=>o.value===saved.model))
-            options.unshift({value:saved.model});
-          return {...field,options};
-        });
-      },
+        choices(live, available) {
+          // ACP can return only an alias for the latest version. The SDK catalogue
+          // resolves these via resolvedModel. Never infer a version from a family name.
+          const exact = new Map(available.map(model => [model.id, model.label]));
+          for (const option of live)
+            if (option.value.startsWith('claude-') && exact.has(option.value) && option.label)
+              exact.set(option.value, option.label);
+          return Array.from(exact, ([value, label]) => ({value, label}));
+        },
       },
       async discover(deps, models, probe) {
         if (!deps.claudeModels) return {models};

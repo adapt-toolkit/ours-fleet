@@ -7,55 +7,68 @@ import type { WebServices } from './server.js';
 
 type Saved = {harness: string; session: string; model?: string | null; effort?: string | null};
 
-/** Personal edits are staged for restart. Never pass a change to the live adapter. */
+/** A profile edit configures the next launch. Never send a change to the running session. */
 export async function personalModelSettings(
   services: WebServices, id: string, scope: string, revision: string, saved: Saved,
 ): Promise<Settings> {
   const identity = [scope, id, revision];
-  const profile=getAdapter(saved.harness).modelSettings?.profile;
+  const profile = getAdapter(saved.harness).modelSettings?.profile;
   const unavailable = (error: NonNullable<Settings['error']>): Settings => ({
     ...settingsSnapshot(digest(identity), {fields: []}), error,
   });
+  if (!profile) return unavailable('unsupported');
   const control = await services.session(id).catch(() => undefined);
   const snapshot = await control?.describe().then(d => d.snapshot).catch(() => undefined);
-  if (!control || !snapshot?.alive) return unavailable('offline');
-  if (snapshot.runningHarness && snapshot.runningHarness !== saved.harness)
-    return unavailable('restart_required');
-  if (!profile || !control.configureModel) return unavailable('unsupported');
-  let live: Settings;
-  try {
-    live = await control.configureModel();
-  } catch (e) {
-    return unavailable(e instanceof FleetError && e.code === 'capability_unavailable'
-      ? 'unsupported' : 'discovery_failed');
+  const profileState = !snapshot?.alive ? 'offline'
+    : snapshot.runningHarness && snapshot.runningHarness !== saved.harness ? 'restart_required'
+    : undefined;
+  let live: Settings | undefined;
+  if (!profileState) {
+    if (!control?.configureModel) return unavailable('unsupported');
+    try {
+      live = await control.configureModel();
+    } catch (e) {
+      return unavailable(e instanceof FleetError && e.code === 'capability_unavailable'
+        ? 'unsupported' : 'discovery_failed');
+    }
+    if (live.error) return unavailable(live.error);
+    if (!live.fields.some(field => field.options.length)) return unavailable('discovery_failed');
   }
-  if (live.error) return unavailable(live.error);
-  if (!live.fields.some(field => field.options.length)) return unavailable('discovery_failed');
-  const source = profile.normalize?.(live.fields,saved) ?? live.fields;
-  if (!source.some(field => field.options.length)) return unavailable('discovery_failed');
-  const currentModel = source.find(field => field.kind === 'model')?.value;
-  const target = saved.model ?? currentModel;
-  const pending = target && currentModel && target !== currentModel && !profile.matchesLaunch?.(currentModel,target);
-  const fields = source.map(({kind, value, options}) => ({
-    kind,
-    value: saved[kind] ?? (kind === 'effort' && pending ? undefined : value),
-    options: options.map(({value, label}) => ({value, ...(label ? {label} : {})})),
-    scope: 'agent' as const,
-    effect: profile.effect,
+
+  // Account choices apply to the next start even if the current session is
+  // stopped or running another harness. Installation checks belong to launch.
+  const report = await harnessCapabilities({
+    harnesses:[saved.harness], checkReadiness:false,
+    codexModels:services.codexModels, claudeModels:services.claudeModels,
+  });
+  const account = report.harnesses[0];
+  const known = account?.discovery?.state === 'known' && account.models.some(model => model.available);
+  const available = known ? account.models.filter(model => model.available) : [];
+  const byId = new Map(available.map(model => [model.id, model]));
+  const model = saved.model ?? undefined;
+  const effort = saved.effort ?? undefined;
+  const active = live?.fields.find(field => field.kind === 'model');
+  const choices = active ? (known && profile.choices ? profile.choices(active.options, available) : active.options)
+    : available.map(({id, label}) => ({value:id, label}));
+  const options = choices.filter(option => !known || byId.has(option.value)).map(({value, label}) => ({
+    value, ...(label ? {label} : {}),
+    ...(known && value !== model && effort && !byId.get(value)?.efforts?.includes(effort) ? {resetEffort:true} : {}),
   }));
-  const effort = fields.find(f => f.kind === 'effort');
-  if (pending && effort) {
-    // The adapter's effort list describes the running model only.
-    const catalog = await harnessCapabilities({
-      harnesses:[saved.harness], checkReadiness:false,
-      codexModels:services.codexModels, claudeModels:services.claudeModels,
-    });
-    const harness = catalog.harnesses.find(h => h.harness === saved.harness && h.discovery?.state === 'known');
-    const levels = harness?.models.find(m => m.id === target && m.available)?.efforts;
-    effort.options = (levels ?? []).map(value => ({value}));
-  }
+  const levels = model ? byId.get(model)?.efforts : undefined;
+  const current = active?.value === model && model ? live?.fields.find(field => field.kind === 'effort') : undefined;
+  const efforts = current
+    ? current.options.filter(option => !known || levels?.includes(option.value)).map(({value})=>({value}))
+    : (levels ?? []).map(value=>({value}));
+  const common = {scope:'agent' as const, effect:profile.effect};
   return {
-    ...settingsSnapshot(digest([...identity,live.generation,live.revision]), {fields}),
-    warning:live.warning,
+    ...settingsSnapshot(digest([...identity,profileState,snapshot?.runningHarness,live?.generation,live?.revision]), {
+      fields: [
+        {...common,kind:'model',value:model,options},
+        {...common,kind:'effort',value:effort,options:efforts},
+      ],
+    }),
+    profileState,
+    warning: !model ? 'choose_model' : known && !byId.has(model) ? 'saved_unavailable' : live?.warning,
+    ...(!known ? {error:'account_unavailable' as const} : {}),
   };
 }
