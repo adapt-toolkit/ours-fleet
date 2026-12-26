@@ -679,7 +679,12 @@ export class AcpSession implements AgentSession {
   }
 
   snapshot(): SessionSnapshot {
+    const confirmed:NonNullable<SessionSnapshot['confirmed']>=[];
+    if(this.runtimeModel) confirmed.push('model');
+    if(this.reasoningEffort) confirmed.push('effort');
+    if(this.observedMode) confirmed.push('permissions');
     return {
+      generation:this.sessionGeneration,confirmed,
       backend: 'acp',
       alive: this.isAlive(),
       // A steering-started turn is real work with no prompt id. Reporting the

@@ -284,6 +284,7 @@ export class CodexAppServerSession implements AgentSession {
     });
     return change?changeSettings(this.sessionGeneration,adapter,change,this.readiness!=='idle'):{...settingsSnapshot(this.sessionGeneration,adapter),warning:this.modelWarning};
   }
+  private acknowledged:{model?:string;effort?:string}={};
   private runtimeModel?: RuntimeSelectorMetadata;
   private reasoningEffort?: RuntimeSelectorMetadata;
   private lastUpdateAt?: string;
@@ -363,7 +364,13 @@ export class CodexAppServerSession implements AgentSession {
   isAlive(): boolean { return !this.closing && this.transport.isAlive(); }
 
   snapshot(): SessionSnapshot {
+    // Configured pins are requests for turn/start. The native session can
+    // acknowledge different defaults or omit them entirely.
+    const confirmed:NonNullable<SessionSnapshot['confirmed']>=[];
+    if(this.runtimeModel && this.acknowledged.model===this.runtimeModel.value) confirmed.push('model');
+    if(this.reasoningEffort && this.acknowledged.effort===this.reasoningEffort.value) confirmed.push('effort');
     return {
+      generation:this.sessionGeneration,confirmed,runningHarness:'codex',
       backend: this.backend,
       alive: this.isAlive(),
       readiness: this.readiness,
@@ -764,6 +771,7 @@ export class CodexAppServerSession implements AgentSession {
         }
       }catch{this.modelWarning='saved_unconfirmed';}
     }
+    this.acknowledged={model:string(response.model),effort:string(response.reasoningEffort)};
     const model = this.override?.model ?? this.options.model ?? string(response.model);
     if (model) this.runtimeModel = { value: model };
     const effort = this.override?this.override.effort:this.options.effort ?? string(response.reasoningEffort);

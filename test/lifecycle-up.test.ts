@@ -64,7 +64,7 @@ describe('verified Stop → Start',()=>{
     expect(install.mock.calls.map(args=>args[0])).toEqual(['B']);
     expect(readFileSync(join(dir,'.booted'),'utf8')).toBe('previous');
   });
-  it.each(['missing','wrong','interrupted','unresumable','changed briefing'] as const)('rejects %s continuation during up and keep restart',async kind=>{
+  it.each(['missing','wrong','interrupted','unresumable','changed briefing'] as const)('checks %s during up and keep restart',async kind=>{
     const dir=seed(), config=loadConfig();
     if(kind==='missing')rmSync(join(dir,'.acp-session-id'));
     if(kind==='wrong')writeFileSync(join(dir,'.acp-session-id'),'different');
@@ -75,7 +75,12 @@ describe('verified Stop → Start',()=>{
     if(kind==='changed briefing') {
       await up(config,['A'],ops);
       expect(install).toHaveBeenCalledOnce();
-      install.mockClear();
+      await restartRoles(config,['A'],ops,'keep');
+      expect(restart).toHaveBeenCalledOnce();
+      expect(readFileSync(join(dir,'briefing.md'),'utf8')).toBe(original);
+      const {continuation}=await import('../src/application/continuation.js');
+      expect(()=>continuation(config.roles[0],'apply')).toThrow(/instructions changed/i);
+      return;
     } else await expect(up(config,['A'],ops)).rejects.toThrow(/fresh/i);
     await expect(restartRoles(config,['A'],ops,'keep')).rejects.toThrow(/fresh/i);
     expect(install).not.toHaveBeenCalled();

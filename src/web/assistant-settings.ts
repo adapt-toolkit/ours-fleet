@@ -7,6 +7,9 @@ import { FleetError } from '../application/errors.js';
 import { harnessCapabilities, validateBrainChoice } from '../application/harness-capabilities.js';
 import { digest } from '../assistant-chat/store.js';
 import { chatEnabled, type ChatConfig } from '../assistant-chat/binding.js';
+import {instructionsPending} from '../assistant-chat/session-binding.js';
+import {agentDir} from '../paths.js';
+import type {CommandReceipt} from '../application/role-command-service.js';
 import { continuation, ContinuationError } from '../application/continuation.js';
 import { findRole, loadConfig, type AgentSelection } from '../config.js';
 import { setupPermissions } from '../init-wizard.js';
@@ -44,12 +47,12 @@ export async function view(services:WebServices,id:string) {
   } : null;
   const saved = {harness:role.harness,model:role.model??null,effort:role.effort??null};
   let fresh = !!(running?.harness && running.harness!==role.harness);
-  try { continuation(role,'apply'); }
+  try { continuation(role); }
   catch (error) {
     if (!(error instanceof ContinuationError)) throw error;
     fresh=true;
   }
-  return {revision:current.revision,running,saved,fresh};
+  return {revision:current.revision,running,saved,fresh,instructionsPending:instructionsPending(agentDir(id),role)};
 }
 
 export async function verify(services: WebServices, input: Input, checkReadiness: boolean | 'existing' = true) {
@@ -128,7 +131,7 @@ export function registerAssistantSettings(app:FastifyInstance, services:WebServi
     const receipt=await restartAgent(services,id,req.body as Restart,()=>{if(check(req,true)!==scope)throw stale()},key=>receiptKey(scope,id,key));
     const actionId=(req.body as Restart).actionId;
     reply.code(202);
-    return {actionId,state:receipt.state};
+    return restartSummary(actionId,receipt);
   });
   if(personal)app.get(route+'/actions/:actionId',async req=>{
     const scope=check(req),id=targetRole(req);
@@ -136,7 +139,7 @@ export function registerAssistantSettings(app:FastifyInstance, services:WebServi
     const receipt=services.commands.get(receiptKey(scope,id,actionId));
     if(!receipt||receipt.roleId!==id||!receipt.action.startsWith('restart_'))
       throw new FleetError('resource_not_found','Restart not found.');
-    return {actionId,state:receipt.state};
+    return restartSummary(actionId,receipt);
   });
 }
 
@@ -175,6 +178,14 @@ export async function saveAgentSettings(services:WebServices,id:string,input:Inp
     return view(services,id);
   }
 
+function restartSummary(actionId:string|undefined,receipt:CommandReceipt){
+  return {
+    actionId,state:receipt.state,
+    ...(receipt.instructionsPending===true ? {instructionsPending:true} : {}),
+    ...(receipt.state==='succeeded' && Array.isArray(receipt.applied)
+      ? {applied:(['model','effort','permissions'] as const).filter(field=>receipt.applied!.includes(field))} : {}),
+  };
+}
 type Restart={actionId?:string;confirmation?:string;revision?:string;fresh?:boolean};
 export async function restartAgent(services:WebServices,id:string,body:Restart,checkScope:()=>void,key:(s:string)=>string){
     if(body.confirmation!==id||typeof body.actionId!=='string'|| !/^[A-Za-z0-9_-]{8,200}$/.test(body.actionId))

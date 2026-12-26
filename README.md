@@ -314,9 +314,10 @@ A first start creates a conversation. Stop followed by Start and `restart`
 preserve a verified conversation. Fleet checks the previous harness, session
 backend and saved conversation ID. A change to generated Fleet text does
 not interrupt recovery. Changes to owner instructions remain pending during
-recovery and Start. Current access policy applies at launch. When Restart
-cannot apply new instructions to the same conversation, it reports that
-limitation and leaves the conversation in place. Review the reason
+recovery, Start and compatible Restart. Current access policy applies at
+launch. A restart receipt lists only the model, effort or permissions that
+a replacement session explicitly confirmed. A running supervisor by itself
+does not confirm any settings. Review pending instructions
 before choosing a fresh start in the App or using `ours-fleet force-restart Name`.
 That explicit choice starts a new conversation and applies the new briefing.
 A clean exit or a failed resume never grants this permission.
@@ -327,7 +328,11 @@ against your configuration. It lists each role as `first`, `resume`,
 unverified sessions before proceeding. A failed initial attempt without a
 conversation can be retried. A new ID without a completed binding requires
 review. A verified older binding can resume and records the initial owner
-instruction fingerprint on the first successful launch.
+instruction fingerprint on the first successful launch. This baseline does
+not prove whether edits made before the upgrade reached that conversation.
+A confirmed creation can be recovered before the first prompt. Only a
+specific missing-session response for a conversation known to be empty
+allows a new attempt. A connection error never authorizes replacement.
 
 With no names, `up` continues to the other agents after a refused continuation
 and reports the affected names. A saved action ID identifies the same operation

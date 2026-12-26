@@ -86,6 +86,9 @@ export interface RoleStatus {
     pendingPermissionId?: string;
     protocolVersion?: number;
     features?: string[];
+    generation?:string;
+    confirmed?:SessionSnapshot['confirmed'];
+    runningHarness?:string;
     runtimeModel?: SessionSnapshot['runtimeModel'];
     reasoningEffort?: SessionSnapshot['reasoningEffort'];
     permissionMode?: SessionSnapshot['permissionMode'];

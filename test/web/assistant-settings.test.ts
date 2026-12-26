@@ -76,6 +76,17 @@ async function fixture(readOnly=false){
   const revision=configuration.read(true).revision;
   return {configuration,get,post,revision,execute,check,brain,split:splitRootFor(configPath),live,adapter,configureModel,codexModels,claudeModels};
 }
+it('leaves instructions pending while accepting a compatible restart',async()=>{
+  const {get,post,execute,revision}=await fixture();
+  const marker=join(agentDir('Assistant'),'.assistant-session-harness.json');
+  writeFileSync(marker,JSON.stringify({...JSON.parse(readFileSync(marker,'utf8')),instructions:'previous'}));
+  expect((await get()).json()).toMatchObject({fresh:false,instructionsPending:true});
+  execute.mockResolvedValueOnce({actionId:'restart-test',state:'succeeded',applied:['model','private'],instructionsPending:true,detail:'private'} as never);
+  const result=await post({confirmation:'Assistant',revision,actionId:'restart-test',fresh:false},'/restart');
+  expect(result.statusCode,result.body).toBe(202);
+  expect(result.json()).toEqual({actionId:'restart-test',state:'succeeded',applied:['model'],instructionsPending:true});
+  expect(execute).toHaveBeenCalledWith(expect.objectContaining({action:'restart_resume'}));
+});
 const other={harness:'claude-code',model:'claude-test',effort:'high'};
 it('saves an isolated Assistant choice, reports actual runtime and confirms fresh restart separately',async()=>{
   const {configuration,get,post,revision,execute,split}=await fixture();

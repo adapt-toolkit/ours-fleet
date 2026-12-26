@@ -2,7 +2,10 @@ import { requireManualLaunch } from './team-authority.js';
 import { LifecycleJournal } from './lifecycle-journal.js';
 import { continuation } from './continuation.js';
 import { randomUUID } from 'node:crypto';
-import { loadConfig } from '../config.js';
+import { loadConfig, type ResolvedRole } from '../config.js';
+import { instructionsPending } from '../assistant-chat/session-binding.js';
+import { effectivePermissionMode } from '../permissions.js';
+import type { ConfirmedSetting } from '../session/types.js';
 import { up, restartRoles, type OpsDeps } from '../ops.js';
 import { FleetError, normalizeError } from './errors.js';
 import { RoleRepository } from './role-repository.js';
@@ -12,7 +15,7 @@ import type { RoleStatus } from './types.js';
 
 function requireContinuation(config: ReturnType<typeof loadConfig>, id:string) {
   const role = config.roles.find(r=>r.name===id);
-  if (role) continuation(role,'apply');
+  if (role) continuation(role);
 }
 
 export interface RestartBatchPlan {
@@ -77,10 +80,33 @@ export interface CommandReceipt {
   roleId: string;
   action: LifecycleAction;
   acceptedAt: string;
+  applied?:ConfirmedSetting[];
+  instructionsPending?:boolean;
   completedAt?: string;
   state: 'accepted' | 'running' | 'succeeded' | 'failed' | 'uncertain';
   error?: ReturnType<FleetError['toJSON']>;
   postcondition?: Pick<RoleStatus, 'overall' | 'observedAt'>;
+}
+
+function appliedSettings(
+  role:ResolvedRole, before:RoleStatus['session']|undefined, after:RoleStatus['session']|undefined, fresh:boolean,
+):ConfirmedSetting[] {
+  if(!before?.generation || before.evidence!=='authoritative' || !after?.generation ||
+    after.evidence!=='authoritative' || after.generation===before.generation ||
+    after.reachability!=='online' || (after.readiness!=='idle' && after.readiness!=='running') ||
+    after.runningHarness!==role.harness || after.backend!==role.session ||
+    !after.sessionId || !before.sessionId || (before.sessionId===after.sessionId)===fresh) return [];
+  const result:ConfirmedSetting[]=[];
+  if(role.model && after.confirmed?.includes('model') && role.model===after.runtimeModel?.value)
+    result.push('model');
+  if(role.effort && after.confirmed?.includes('effort') && role.effort===after.reasoningEffort?.value)
+    result.push('effort');
+  if(after.confirmed?.includes('permissions') && after.permissionMode) {
+    const expected=effectivePermissionMode(role);
+    if(expected.fleetMode===after.permissionMode.fleetMode && expected.nativeMode===after.permissionMode.nativeMode)
+      result.push('permissions');
+  }
+  return result;
 }
 
 export interface RoleCommandOptions {
@@ -190,6 +216,14 @@ export class RoleCommandService {
       const plan=target==='permanent' && (action==='restart_fresh'||action==='restart_resume')
         ? await this.lifecycle.prepareRestart({roleIds:[roleId],mode:action==='restart_fresh'?'fresh':'keep',config})
         : undefined;
+      const role=plan?.config.roles.find(item=>item.name===roleId);
+      let before:RoleStatus['session']|undefined;
+      if(role) {
+        try { before=(await this.options.status(roleId))?.session; }
+        catch { /* Missing evidence prevents field confirmation, not recovery. */ }
+        receipt.applied=[];
+        receipt.instructionsPending=instructionsPending(agentDir(roleId),role);
+      }
       guard?.();
       if (plan) await this.lifecycle.executeRestart(plan);
       else if (target==='durable') {
@@ -201,6 +235,10 @@ export class RoleCommandService {
       try {
         const status=await this.options.status(roleId);
         receipt.postcondition={overall:status.overall,observedAt:status.observedAt};
+        if(role && status.supervisor.liveness==='running'){
+          receipt.applied=appliedSettings(role,before,status.session,action==='restart_fresh');
+          receipt.instructionsPending=instructionsPending(agentDir(roleId),role);
+        }
         receipt.state=status.supervisor.liveness===(action==='stop'?'stopped':'running') ? 'succeeded' : 'uncertain';
       } catch { receipt.state='uncertain'; }
     } catch (error) {

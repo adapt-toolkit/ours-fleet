@@ -13,7 +13,7 @@ import { findRole } from './config.js';
 import type { ResolvedWatchdog } from './watchdog/config.js';
 import { getAdapter } from './harness/registry.js';
 import { continuation, ContinuationError, launchBriefing } from './application/continuation.js';
-import { requestFreshSession } from './assistant-chat/session-binding.js';
+import { requestFreshSession, instructionsPending } from './assistant-chat/session-binding.js';
 import { resetRestartLedger, loadTempRole } from './runner.js';
 import type { InstallOutcome as BackendInstallOutcome, SupervisorBackend } from './supervisor/types.js';
 import {
@@ -283,7 +283,7 @@ export async function restartRoles(
   cfg: FleetConfig, names: string[], deps: OpsDeps, mode: 'keep' | 'fresh', configPath?: string,
 ): Promise<void> {
   requireManualLaunch();
-  if (mode==='keep') for(const role of selectRoles(cfg,names)) continuation(role,'apply');
+  if (mode==='keep') for(const role of selectRoles(cfg,names)) continuation(role);
   for (const role of selectRoles(cfg, names)) {
     const guarantee = await reconcilePermanentRoleIdentities(
       role, deps.identityProvisioner ?? daemonIdentityProvisioner(), deps.log);
@@ -294,7 +294,9 @@ export async function restartRoles(
     await deps.backend.restart(role.name);
     deps.log(mode === 'fresh'
       ? `↻ ${role.name} — force-restarted (FRESH — context cleared, briefing reloaded)`
-      : `↻ ${role.name} — restarted (resumes; briefing re-synced)`);
+      : instructionsPending(dir,role)
+        ? `↻ ${role.name} — restarted. Instructions are still pending.`
+        : `↻ ${role.name} — restarted with resume requested.`);
   }
 }
 

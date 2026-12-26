@@ -22,11 +22,11 @@ let root:string, configPath:string;
 const restart=vi.fn(async()=>{});
 const stop=vi.fn(async()=>{});
 const running=async()=>({overall:'online',observedAt:'now',supervisor:{liveness:'running'}} as const);
-function service(){
+function service(status=running){
   return new RoleCommandService({
     configPath,repository:{get:async(id:string)=>({id,lifetime:'permanent'})} as never,
     ops:{backend:{stop},binPath:'local-only',log:()=>{}} as never,
-    status:running as never,restart,
+    status:status as never,restart,
   });
 }
 beforeEach(()=>{
@@ -83,6 +83,23 @@ describe('lifecycle-guard-replay-reset',()=>{
     writeFileSync(join(agentDir('Perm'),'.booted'),'previous');
     await expect(service().execute(request)).rejects.toMatchObject({code:'conflict'});
     expect(restart).not.toHaveBeenCalled();
+  });
+  it.each(['same','different','unconfirmed','offline','changed-model'])('reports only confirmed changes on a compatible restart (%s)',async mode=>{
+    const dir=agentDir('Perm');
+    writeFileSync(join(dir,'.acp-session-id'),'retained');
+    bindAssistantSession(dir,{name:'Perm',harness:'codex',session:'acp',persona:'previous'} as never,'ready');
+    let n=0;
+    const s=service(async()=>({...await running(),session:{
+      backend:'acp',reachability:mode==='offline'?'offline':'online',evidence:'authoritative',readiness:'idle',
+      generation:++n===1||mode==='same'?'old':'new',sessionId:'retained',runningHarness:'codex',
+      confirmed:mode==='unconfirmed'?[]:['model','effort'],
+      runtimeModel:{value:mode==='changed-model'?'other':'m'},reasoningEffort:{value:'not-configured'},
+    }}));
+    await s.execute(request);
+    await vi.waitFor(()=>expect(s.get(actionId)?.completedAt).toBeTruthy());
+    expect(restart).toHaveBeenCalledOnce();
+    expect(s.get(actionId)).toMatchObject({instructionsPending:true,applied:mode==='different'?['model']:[]});
+    expect(JSON.stringify(s.get(actionId))).not.toContain('retained');
   });
   it('permits a confirmed fresh restart after a backend switch',async()=>{
     changeBackend();

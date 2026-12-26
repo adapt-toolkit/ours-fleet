@@ -245,7 +245,11 @@ export interface SubmitPromptOptions {
   releaseGuard?: () => boolean;
 }
 
+export type ConfirmedSetting='model'|'effort'|'permissions';
 export interface SessionSnapshot {
+  /** Identity of the running transport, independent of the retained conversation. */
+  generation?:string;
+  confirmed?:ConfirmedSetting[];
   runningHarness?: string;
   launchModel?: string;
   backend: SessionBackendId;

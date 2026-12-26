@@ -227,6 +227,7 @@ export class FleetQueryService {
           sessionId: snapshot.sessionId, lastError: snapshot.lastError,
           pendingPermissionId: snapshot.pendingPermissionId,
           protocolVersion: snapshot.protocolVersion, features: snapshot.features,
+          generation:snapshot.generation,confirmed:snapshot.confirmed,runningHarness:snapshot.runningHarness,
           runtimeModel: snapshot.runtimeModel, reasoningEffort: snapshot.reasoningEffort,
           permissionMode: snapshot.permissionMode,
           activity: classifyActivity(snapshot.activity),
