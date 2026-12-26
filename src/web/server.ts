@@ -1,3 +1,4 @@
+import { LiveSessionService } from '../application/live-session-service.js';
 import {registerModelSettings} from './model-settings.js';
 import { registerAgentPrivacy, livePersonalScope, withChatModes } from './agent-chat-privacy.js';
 import { gzip } from 'node:zlib';
@@ -220,17 +221,22 @@ export async function buildWebServer(
   });
 
   registerAgentPrivacy(app,auth);
+  function liveSession(id: string, session: ReturnType<typeof auth.authenticate>) {
+    const allowed = transcriptAccess(id);
+    return new LiveSessionService(services, id, () => {
+      if (!auth.sessionValid(session)) throw new FleetError('unauthorized', 'Session has expired.');
+      if (!allowed()) throw new FleetError('forbidden', 'Use the personal conversation');
+    });
+  }
   registerModelSettings(app,'/api/v1/roles/:id/model-settings',async(req,change)=>{
     const session=auth.authenticate(req,!!change);
     const id=(req.params as {id:string}).id;
-    const control=await services.session(id);
-    if (!control.configureModel) throw new FleetError('capability_unavailable','Model settings are not supported.');
     try{
-      const data=await control.configureModel(change,{codexModels:services.codexModels,claudeModels:services.claudeModels});
+      const data=await liveSession(id, session).model(change);
       if(change)await audit.record({requestId:req.id,browser:session.id,roleId:id,action:'session.model_settings',result:data.error??'applied'});
       return data;
     }catch(error){
-      if(error instanceof FleetError&&error.code==='capability_unavailable')throw error;
+      if(error instanceof FleetError)throw error;
       throw new FleetError('offline','Could not confirm session settings.');
     }
   });
@@ -1677,19 +1683,7 @@ export async function buildWebServer(
   // `thread/settings/update`); applied only once the session reports it (`nativeSettingsChange`).
   app.post<{ Params: { id: string } }>('/api/v1/roles/:id/native-settings', async (request, reply) => {
     const session = auth.authenticate(request, true);
-    const body = request.body as { commandId?: unknown; sessionGeneration?: unknown; model?: unknown; effort?: unknown; approvals?: unknown; sandbox?: unknown; profile?: unknown };
-    const commandId = typeof body?.commandId === 'string' ? body.commandId.trim() : '';
-    const sessionGeneration = typeof body?.sessionGeneration === 'string' ? body.sessionGeneration.trim() : '';
-    const value = (v: unknown, max: number) => v === undefined ? undefined : typeof v === 'string' && v.trim() && v.length <= max ? v.trim() : null;
-    const model = value(body?.model, 200), effort = value(body?.effort, 32), approvals = value(body?.approvals, 64), sandbox = value(body?.sandbox, 64), profile = value(body?.profile, 200);
-    const chosen = [model, effort, approvals, sandbox, profile];
-    if (!commandId || commandId.length > 200 || !sessionGeneration || chosen.includes(null) || chosen.filter(v => v !== undefined).length !== 1)
-      throw new FleetError('invalid_request', 'commandId, sessionGeneration and one setting are required');
-    const control = await services.session(request.params.id);
-    if (!control.changeNativeSettings)
-      throw new FleetError('capability_unavailable', 'Change it in the terminal.');
-    const change = await control.changeNativeSettings({ commandId, sessionGeneration, ...(model ? { model } : {}), ...(effort ? { effort } : {}),
-      ...(approvals ? { approvals } : {}), ...(sandbox ? { sandbox } : {}), ...(profile ? { profile } : {}) });
+    const change = await liveSession(request.params.id, session).native(request.body as Record<string, unknown>);
     await audit.record({
       requestId: request.id, browser: session.id, roleId: request.params.id,
       action: 'session.native_settings', result: change.state,
@@ -1702,17 +1696,7 @@ export async function buildWebServer(
   // conversation state's `nativeCommandRuns`. Arguments are never logged.
   app.post<{ Params: { id: string } }>('/api/v1/roles/:id/native-commands', async (request, reply) => {
     const session = auth.authenticate(request, true);
-    const body = request.body as { commandId?: unknown; sessionGeneration?: unknown; command?: unknown; args?: unknown };
-    const commandId = typeof body?.commandId === 'string' ? body.commandId.trim() : '';
-    const sessionGeneration = typeof body?.sessionGeneration === 'string' ? body.sessionGeneration.trim() : '';
-    const command = typeof body?.command === 'string' ? body.command.trim().replace(/^\//, '') : '';
-    const args = body?.args === undefined ? '' : typeof body.args === 'string' ? body.args : null;
-    if (!commandId || commandId.length > 200 || !sessionGeneration || !command || args === null || args.length > 2000)
-      throw new FleetError('invalid_request', 'commandId, sessionGeneration and command are required');
-    const control = await services.session(request.params.id);
-    if (!control.runNativeCommand)
-      throw new FleetError('capability_unavailable', `/${command} works only in the terminal.`);
-    const run = await control.runNativeCommand({ commandId, sessionGeneration, command, args });
+    const run = await liveSession(request.params.id, session).command(request.body as Record<string, unknown>);
     await audit.record({
       requestId: request.id, browser: session.id, roleId: request.params.id,
       action: 'session.native_command', result: run.state,

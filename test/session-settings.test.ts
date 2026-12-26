@@ -1,7 +1,7 @@
 import { it, expect, vi } from 'vitest';
+import { acpSettings } from '../src/harness/acp-settings.js';
+import { appServerSettings } from '../src/harness/codex-app-server-settings.js';
 import {
-  acpSettings,
-  appServerSettings,
   changeSettings,
   settingsSnapshot,
 } from '../src/session/model-settings.js';
@@ -136,7 +136,7 @@ it('app server lists only offered models, no silent replacement when effort chan
 });
 
 it('offers native session settings through the same contract with separate scopes and no speculative acknowledgement', async () => {
-  const { nativeModelSettings } = await import('../src/application/native-model-settings.js');
+  const { nativeModelSettings } = await import('../src/harness/native-model-settings.js');
   const command = vi.fn(),
     write = vi.fn();
   const target = {

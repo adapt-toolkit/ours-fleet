@@ -1,8 +1,9 @@
+import { LiveSessionService, modelChange } from '../application/live-session-service.js';
 import { z } from 'zod';
 import { FleetError } from '../application/errors.js';
 import type { Admission, Outcome } from '../application/owner-operations.js';
 import { harnessCapabilities } from '../application/harness-capabilities.js';
-import { chatConfig, privateTranscriptBlocked } from '../assistant-chat/binding.js';
+import { chatConfig, transcriptAccess } from '../assistant-chat/binding.js';
 import type { CreateRoleSessionRequest } from '../application/role-creation-service.js';
 import { ROLE_NAME_RE } from '../config.js';
 import { brainChecks } from './owner-shared.js';
@@ -278,30 +279,50 @@ export async function agentAction(
       return { ...done, roleId: id };
     }
   }
-  const control = await s.session(id);
+  const live = () => {
+    const allowed = transcriptAccess(id);
+    return new LiveSessionService(s, id, () => {
+      guard();
+      if (!allowed()) forbid();
+    });
+  };
   switch (action) {
     case 'live.settings':
     case 'live.change': {
-      const change =
-        action === 'live.change'
-          ? z
-              .object({
-                kind: z.enum(['model', 'effort']),
-                value: token,
-                generation: token,
-                revision: token,
-              })
-              .strict()
-              .parse(p)
-          : undefined;
-      if (!control.configureModel) return fail();
-      const settings = await control.configureModel(change, {
-        codexModels: s.codexModels,
-        claudeModels: s.claudeModels,
-      });
+      const settings = await live().model(action === 'live.change' ? modelChange(p) : undefined);
       if (settings.error) return { state: 'rejected', code: settings.error };
       return { ...done, ...settings };
     }
+    case 'session.native': {
+      const field = z.enum(['model', 'effort', 'approvals', 'sandbox', 'profile']).parse(p.field);
+      const value = token.parse(p.value);
+      if (field === 'approvals' || field === 'sandbox' || field === 'profile') {
+        requireTarget(a);
+        requireChoice(a,value);
+        if (id === 'Assistant') forbid();
+      }
+      const { state } = await live().native({
+        commandId,
+        sessionGeneration: token.parse(p.generation),
+        [field]: value,
+      });
+      return { state };
+    }
+    case 'session.command': {
+      const command = token.parse(p.command);
+      requireChoice(a, command);
+      const { state } = await live().command({
+        commandId,
+        sessionGeneration: token.parse(p.generation),
+        command,
+        args: p.args,
+      });
+      return { state };
+    }
+  }
+  const control = await s.session(id);
+  guard();
+  switch (action) {
     case 'session.interrupt':
       if (!control.interruptV2) return fail();
       await control.interruptV2(key);
@@ -324,33 +345,6 @@ export async function agentAction(
         optionId: token.parse(p.optionId),
       });
       return { state: 'accepted' };
-    case 'session.native': {
-      if (!control.changeNativeSettings) return fail();
-      const field = z.enum(['model', 'effort', 'approvals', 'sandbox', 'profile']).parse(p.field);
-      const value = token.parse(p.value);
-      if (field === 'approvals' || field === 'sandbox') {
-        requireTarget(a);
-        if (id === 'Assistant') forbid();
-      }
-      const { state } = await control.changeNativeSettings({
-        commandId,
-        sessionGeneration: token.parse(p.generation),
-        [field]: value,
-      });
-      return { state };
-    }
-    case 'session.command': {
-      if (!control.runNativeCommand || privateTranscriptBlocked(id)) return fail();
-      const command = token.parse(p.command);
-      requireChoice(a, command);
-      const { state } = await control.runNativeCommand({
-        commandId,
-        sessionGeneration: token.parse(p.generation),
-        command,
-        args: z.string().max(4096).optional().parse(p.args),
-      });
-      return { state };
-    }
     default:
       return fail();
   }

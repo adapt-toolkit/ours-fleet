@@ -110,6 +110,9 @@ it('blocks all legacy sources while a newly created personal agent is pending', 
     expect(reply.body).not.toContain(marker);
   }
   expect((await request('/roles/A/files/read', 'POST', {})).statusCode).toBe(403);
+  for (const route of ['model-settings','native-settings','native-commands']) {
+    expect((await request('/roles/A/'+route, 'POST', {})).statusCode).toBe(403);
+  }
   expect(read).not.toHaveBeenCalled();
   const previews = await request('/previews?ids=A');
   expect(previews.statusCode).toBe(200);

@@ -1,3 +1,6 @@
+import {nativeModelSettings,nativeFieldOptions,nativeTraits} from '../harness/native-model-settings.js';
+import type {HarnessCapabilityDeps} from './harness-capabilities.js';
+import type {Change} from '../session/model-settings.js';
 import { canonicalAddress } from '../ours-address.js';
 import type { AgentHistoryQuery } from '../agent-ours/correspondence.js';
 import {createHash,randomUUID} from 'node:crypto';
@@ -78,12 +81,13 @@ export interface NativeConversationTransport {read():Promise<NativeTranscript>;s
  /** The session's reported failure for that Finish, `expired` when it was never handed over; undefined while pending. */
  finishOutcome?(requestId:string):{failure?:string;expired?:true;ended?:true}|undefined;
  /** Run one listed slash command through the session's own command path; idempotent per runId. */
- runCommand?(runId:string,command:string,args?:string):Promise<import('./native-claude-conversation.js').NativeCommandRun>;
+ runCommand?(runId:string,command:string,args?:string,guard?:()=>void):Promise<import('./native-claude-conversation.js').NativeCommandRun>;
  /** Change the session's own model or effort for this session only; applied only once the session reports it. */
- updateSettings?(commandId:string,change:NativeSettingsFields):Promise<void>}
+ updateSettings?(commandId:string,change:NativeSettingsFields,guard?:()=>void):Promise<void>}
 /** The settings an App change can name (Codex: model, effort, approval policy, sandbox). */
 export type NativeSettingsFields={model?:string;effort?:string;approvals?:string;sandbox?:string;profile?:string};
 const SETTING_FIELDS=['model','effort','approvals','sandbox','profile'] as const;
+type NativeRequest={commandId:string;sessionGeneration:string;command:string;args?:string};
 interface Options {readOnly?:boolean;id:string;cid:string;harness:'claude'|'codex';directory:string;activationGeneration?:string;connected():boolean;native:NativeConversationTransport;correspondence?:(request?:AgentHistoryQuery)=>Promise<unknown>;
  /**
   * Identity-bound admission: verifies the session's live Ours binding is `expectedCid` and holds that binding while
@@ -222,20 +226,34 @@ export function endEarlierNativePermissions(cid:string,liveGeneration:string,liv
 /** Native Human conversation implementation of Fleet's existing conversation contract. It never controls the native terminal. */
 export class NativeConversation implements RoleSessionControl {
   private changingModel=false;
-  async configureModel(change?:import('../session/model-settings.js').Change,deps:import('./harness-capabilities.js').HarnessCapabilityDeps={}){
-    const {nativeModelSettings}=await import('./native-model-settings.js');
-    this.assertConnected();
+  private settingsBusy(){
+    return this.options.readOnly===true || this.state().readiness!=='idle' ||
+      this.settleSettingsChange()?.state==='applying' ||
+      !!this.nativeState.commandRuns?.some(c=>c.state==='waiting'||c.state==='running');
+  }
+
+  private modelTarget(guard?:()=>void) {
     const generation=this.generation;
+    return {
+      generation,read:()=>this.nativeState,
+      write:this.options.native.updateSettings && !this.options.readOnly ? (c:Change)=>this.writeSetting(
+        {commandId:randomUUID(),sessionGeneration:generation,[c.kind]:c.value},guard) : undefined,
+      run:this.options.native.runCommand && !this.options.readOnly ? (c:Change)=>this.dispatchCommand(
+        {commandId:randomUUID(),sessionGeneration:generation,command:c.kind,args:c.value},guard) : undefined,
+    };
+  }
+
+  async configureModel(change?:Change,deps:HarnessCapabilityDeps={},guard?:()=>void){
+    this.assertConnected();
+    guard?.();
     const alreadyChanging=this.changingModel;
     if(change&&!alreadyChanging)this.changingModel=true;
     try{
-      return await nativeModelSettings(this.options.harness,{
-        generation,read:()=>this.nativeState,
-        busy:()=>alreadyChanging||this.options.readOnly===true||this.state().readiness!=='idle'||
-          this.settleSettingsChange()?.state==='applying'||!!this.nativeState.commandRuns?.some(c=>c.state==='waiting'||c.state==='running'),
-        write:this.options.native.updateSettings?c=>this.changeNativeSettings({commandId:randomUUID(),sessionGeneration:generation,[c.kind]:c.value}):undefined,
-        run:this.options.native.runCommand?c=>this.runNativeCommand({commandId:randomUUID(),sessionGeneration:generation,command:c.kind,args:c.value}):undefined,
+      const result=await nativeModelSettings(this.options.harness,{
+        ...this.modelTarget(guard),busy:()=>alreadyChanging||this.settingsBusy(),
       },deps,change);
+      guard?.();
+      return result;
     }finally{if(change&&!alreadyChanging)this.changingModel=false;}
   }
   private store:ConversationEventStore;
@@ -406,22 +424,22 @@ export class NativeConversation implements RoleSessionControl {
   }
   /** The session's reported settings (read-only) and its App-runnable commands with the App's runs. */
   private nativeControls():Pick<ConversationObservationState,'nativeSettings'|'nativeCommandRuns'|'nativeSettingsChange'|'nativeCommandsOmitted'>&{commands:ConversationObservationState['commands']}{
-    const {settings,commands,commandRuns,settingsOptions}=this.nativeState;
+    const {settings,commands,commandRuns}=this.nativeState;
     // Editable only where the transport can change it and the session lists the values it accepts.
-    const editable=!!this.options.native.updateSettings;
-    const models=editable?settingsOptions?.model??[]:[];
-    const efforts=editable&&settings?.model?settingsOptions?.effort?.[settings.model]??[]:[];
+    const editable=!!this.options.native.updateSettings && !this.options.readOnly;
+    const choices=(field:keyof NativeSettingsFields)=>editable?nativeFieldOptions(this.nativeState,field):[];
+    const models=choices('model'), efforts=choices('effort');
     const nativeSettings={...(settings?.model?{model:{value:settings.model,...(models.length?{editable:true as const,options:models}:{})}}:{}),
-      ...(settings?.effort?{effort:{value:settings.effort,...(this.options.harness==='claude'?{observed:true as const}:{}),...(efforts.length?{editable:true as const,options:efforts}:{})}}:{}),
+      ...(settings?.effort?{effort:{value:settings.effort,...(nativeTraits[this.options.harness].observedEffort?{observed:true as const}:{}),...(efforts.length?{editable:true as const,options:efforts}:{})}}:{}),
       ...(settings?.mode?{mode:{value:settings.mode}}:{}),
       ...(['approvals','sandbox','profile'] as const).reduce((all,field)=>{
-        const value=settings?.[field],options=editable?settingsOptions?.[field]??[]:[];
+        const value=settings?.[field],options=choices(field);
         // Sandbox and profile are one choice: the active one offers the other when the session lists both.
         const other=field==='sandbox'?'profile':field==='profile'?'sandbox':undefined;
-        const alternate=other&&editable&&options.length?settingsOptions?.[other]??[]:[];
+        const alternate=other&&options.length?choices(other):[];
         return value?{...all,[field]:{value,...(options.length?{editable:true as const,options}:{}),...(other&&alternate.length?{switchTo:{field:other,options:alternate}}:{})}}:all;},{})};
     const change=this.settleSettingsChange();
-    return {commands:this.options.native.runCommand?(commands??[]).map(c=>({name:c.name,description:textBlock(c.description),native:true as const,source:c.source,
+    return {commands:this.options.native.runCommand&&!this.options.readOnly?(commands??[]).map(c=>({name:c.name,description:textBlock(c.description),native:true as const,source:c.source,
       ...(c.scope?{scope:c.scope,inputHint:c.name==='model'?'<model>':'<level>'}:{})})):[],
       ...(Object.keys(nativeSettings).length?{nativeSettings}:{}),
       ...(commandRuns?.length?{nativeCommandRuns:commandRuns.slice(-20)}:{}),
@@ -445,16 +463,40 @@ export class NativeConversation implements RoleSessionControl {
     return shown;
   }
   /** Change the session's own model or effort for this session only (Codex `thread/settings/update`). */
-  async changeNativeSettings(request:{commandId:string;sessionGeneration:string}&NativeSettingsFields){
+  async changeNativeSettings(request:{commandId:string;sessionGeneration:string}&NativeSettingsFields,guard?:()=>void){
+    if (this.changingModel) throw new FleetError('conflict','Another setting is being changed.');
+    return this.writeSetting(request,guard);
+  }
+  private async writeSetting(request:{commandId:string;sessionGeneration:string}&NativeSettingsFields,guard?:()=>void){
     this.assertConnected();
+    guard?.();
     if(typeof request.commandId!=='string'||!request.commandId.trim())throw new FleetError('invalid_request','commandId is required');
     if(request.sessionGeneration!==this.generation)throw new FleetError('stale_state','Agent session changed. Reopen it to change its settings.');
     const fields:NativeSettingsFields=Object.fromEntries(SETTING_FIELDS.flatMap(field=>request[field]!==undefined?[[field,request[field]]]:[]));
     if(Object.keys(fields).length!==1)throw new FleetError('invalid_request','Choose one setting to change');
-    if(!this.options.native.updateSettings)throw new FleetError('capability_unavailable',`Change it in the ${this.options.harness==='codex'?'Codex':'Claude'} terminal.`);
-    if(this.settingsChange?.commandId===request.commandId)return this.settleSettingsChange()!;
+    if(!this.options.native.updateSettings || this.options.readOnly)
+      throw new FleetError('capability_unavailable','Change it in the terminal.');
+    if(this.settingsChange?.commandId===request.commandId){
+      if(SETTING_FIELDS.some(k=>this.settingsChange!.fields[k]!==fields[k]))
+        throw new FleetError('idempotency_conflict','Command ID was already used for a different setting.');
+      return this.settleSettingsChange()!;
+    }
+    const field=Object.keys(fields)[0] as keyof NativeSettingsFields;
+    if(!nativeFieldOptions(this.nativeState,field).some(o=>o.value===fields[field]))
+      throw new FleetError('invalid_request','This session does not offer that choice.');
+    if(this.settingsBusy())throw new FleetError('conflict','The session is busy.');
     this.settingsChange={commandId:request.commandId,fields,state:'applying',at:Date.now()};this.changed();
-    try{await this.options.native.updateSettings(request.commandId,fields);}
+    const model=this.nativeState.settings?.model;
+    try{
+      await this.options.native.updateSettings(request.commandId,fields,()=>{
+        this.assertConnected();
+        guard?.();
+        if(this.settingsChange?.commandId!==request.commandId || this.state().readiness!=='idle' ||
+            (field==='effort' && model!==this.nativeState.settings?.model) ||
+            !nativeFieldOptions(this.nativeState,field).some(o=>o.value===fields[field]))
+          throw new FleetError('stale_state','The session changed before the setting could be applied.');
+      });
+    }
     catch(error){
       if(this.settingsChange?.commandId===request.commandId){this.settingsChange={...this.settingsChange,state:'failed',reason:(error as Error).message.slice(0,300)};this.changed();}
       throw error;
@@ -462,11 +504,47 @@ export class NativeConversation implements RoleSessionControl {
     return this.settleSettingsChange()!;
   }
   /** Run one of the session's App-runnable slash commands through its own command path (Claude's `$.command.run`). */
-  async runNativeCommand(request:{commandId:string;sessionGeneration:string;command:string;args?:string}){
+  async runNativeCommand(request:NativeRequest,guard?:()=>void,deps:HarnessCapabilityDeps={}){
+    this.checkCommand(request,guard);
+    const previous=this.nativeState.commandRuns?.find(r=>r.runId===request.commandId);
+    if(previous){
+      if(previous.command!==request.command || (previous.args??'')!==(request.args??''))
+        throw new FleetError('idempotency_conflict','Command ID was already used for a different command.');
+      return previous;
+    }
+    const command=this.nativeState.commands?.find(c=>c.name===request.command);
+    if (!command) throw new FleetError('capability_unavailable','This command is not offered.');
+    if (!command.scope) return this.dispatchCommand(request,guard);
+    if(this.changingModel)throw new FleetError('conflict','Another setting is being changed.');
+    this.changingModel=true;
+    try {
+      const current=await nativeModelSettings(this.options.harness,{...this.modelTarget(guard),busy:()=>this.settingsBusy()},deps);
+      this.checkCommand(request,guard);
+      if(!current.fields.find(f=>f.kind===request.command)?.options.some(o=>o.value===request.args))
+        throw new FleetError('invalid_request','This session does not offer that choice.');
+      if(this.settingsBusy())throw new FleetError('conflict','The session is busy.');
+      return await this.dispatchCommand(request,guard);
+    }finally{this.changingModel=false;}
+  }
+
+  private checkCommand(request:NativeRequest,guard?:()=>void){
     this.assertConnected();
+    guard?.();
     if(request.sessionGeneration!==this.generation)throw new FleetError('stale_state','Agent session changed. Reopen it to run the command.');
-    if(!this.options.native.runCommand)throw new FleetError('capability_unavailable',`/${request.command} works only in the terminal.`);
-    const run=await this.options.native.runCommand(request.commandId,request.command,request.args??'');
+    if(!this.options.native.runCommand||this.options.readOnly)throw new FleetError('capability_unavailable',`/${request.command} works only in the terminal.`);
+  }
+
+  private async dispatchCommand(request:NativeRequest,guard?:()=>void){
+    this.checkCommand(request,guard);
+    const offered=this.nativeState.commands?.find(c=>c.name===request.command);
+    const model=this.nativeState.settings?.model;
+    const run=await this.options.native.runCommand!(request.commandId,request.command,request.args??'',()=>{
+      this.checkCommand(request,guard);
+      const current=this.nativeState.commands?.find(c=>c.name===request.command);
+      if(!current || current.source!==offered?.source || current.scope!==offered.scope ||
+          (current.scope && (model!==this.nativeState.settings?.model || this.settingsBusy())))
+        throw new FleetError('stale_state','The command or session changed.');
+    });
     const runs=(this.nativeState.commandRuns??[]).filter(r=>r.runId!==run.runId);
     this.nativeState={...this.nativeState,commandRuns:[...runs,run]};this.changed();
     return run;
@@ -484,7 +562,7 @@ export class NativeConversation implements RoleSessionControl {
     return event;
   }
   private changed(){this.revision++;for(const listener of this.listeners)listener(this.state());}
-  async describe(){return {backend:this.options.harness==='codex'?'codex-app-server' as const:'acp' as const,protocolVersion:3,features:['conversation_v3','conversation_live_complete',...(this.options.identityFence?['identity_bound_prompts']:[]),...(this.options.correspondence?['agent_correspondence']:[]),...(this.options.permissionsHosted?.()||this.nativeState.permissions?.answers?['permissions']:[])],snapshot:await this.snapshot()};}
+  async describe(){return {backend:nativeTraits[this.options.harness].backend,protocolVersion:3,features:['conversation_v3','conversation_live_complete',...(this.options.identityFence?['identity_bound_prompts']:[]),...(this.options.correspondence?['agent_correspondence']:[]),...(this.options.permissionsHosted?.()||this.nativeState.permissions?.answers?['permissions']:[])],snapshot:await this.snapshot()};}
   /**
    * Put one tool approval of the Fleet-hosted runtime to the App: journaled (a feed card), answered once by the App, or
    * ended when the runtime aborts it or this conversation closes. Nothing else answers it, and it never outlives them.

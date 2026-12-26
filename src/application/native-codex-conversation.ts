@@ -88,7 +88,7 @@ export class NativeCodexConversation implements NativeConversationTransport {
   * person's defaults). Only values the running Codex lists. Its empty reply only acknowledges the request; the change is
   * applied when Codex reports it (thread/settings/updated, recorded by Fleet's worker).
   */
- async updateSettings(_commandId:string,change:{model?:string;effort?:string;approvals?:string;sandbox?:string;profile?:string}){
+ async updateSettings(_commandId:string,change:{model?:string;effort?:string;approvals?:string;sandbox?:string;profile?:string},guard?:()=>void){
   this.guard();
   if(!this.approvals||!readCodexApprovals(this.approvals).answers)
    throw new FleetError('capability_unavailable','Ours isn\'t connected to this Codex session\'s settings right now. Change it in the Codex terminal.');
@@ -106,6 +106,7 @@ export class NativeCodexConversation implements NativeConversationTransport {
    if(change.profile!==undefined&&!(await this.allowedProfiles(request)).some(p=>p.id===change.profile))
     throw new FleetError('invalid_request','Codex didn\'t allow this profile.');
    this.guard();
+   guard?.();
    // A sandbox mode is sent with its fields explicit (the protocol's own defaults: no extra writable roots, no network).
    // Only a change of the sandbox itself sends it: a model, effort, approval or profile change never touches it.
    await request('thread/settings/update',{threadId:this.threadId,...(change.model!==undefined?{model:change.model}:{}),...(change.effort!==undefined?{effort:change.effort}:{}),

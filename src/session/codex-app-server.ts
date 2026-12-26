@@ -1,6 +1,7 @@
 import {currentPermission} from '../permission-status.js';
 import {selectedModel} from './selected-model.js';
-import {boundedSetting,settingsSnapshot,changeSettings,type Change,type Settings,appServerSettings,type CodexModel} from './model-settings.js';
+import {boundedSetting,settingsSnapshot,changeSettings,type Change,type Settings} from './model-settings.js';
+import {appServerSettings,type CodexModel} from '../harness/codex-app-server-settings.js';
 import { TurnMessages, type MessageSource } from './message-activity.js';
 import { CODEX_RESUME_PROVIDER_ERROR, CODEX_RESUME_RETRY } from '../harness/codex-app-server-proxy.js';
 import { codexConfirmation, confirmationResponse } from './codex-confirmation.js';

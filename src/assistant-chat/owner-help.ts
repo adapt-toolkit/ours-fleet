@@ -114,9 +114,9 @@ export const groups = {
     'session.permission':
       'Use confirmation, generation, permissionId and optionId for an explicit answer.',
     'session.native':
-      'Use generation, field and value. Require explicit approval of the chosen value.',
+      'Use generation, field and value. Require explicit approval of the chosen value. For approvals, sandbox or profile, the Owner must name the target and value. Set confirmation to the target.',
     'session.command':
-      'Only a supported native command named by Owner. Use generation, command and optional args.',
+      'Only a supported native command named by Owner. Use generation, command and optional args (up to 2000 characters). For model or effort use the advertised choices.',
     'session.attach': 'Mission key and roleId. Add an existing session without restarting it.',
     'session.detach': 'Mission key and roleId. Keep the session running.',
     'session.linkStatus': 'Use requestId as target.',

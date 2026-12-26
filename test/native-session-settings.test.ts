@@ -77,7 +77,7 @@ it('a refused change is failed with its reason; no report in time is unconfirmed
     async () => { if (refuse) throw new Error('That effort isn\'t available for this model.'); });
   try {
     const generation = (await c.conversationPage({ limit: 10 })).snapshot.sessionGeneration;
-    await expect(c.changeNativeSettings({ commandId: 'set-4', sessionGeneration: generation, effort: 'max' })).rejects.toThrow();
+    await expect(c.changeNativeSettings({ commandId: 'set-4', sessionGeneration: generation, effort: 'high' })).rejects.toThrow();
     expect(c.conversationSnapshot().nativeSettingsChange).toMatchObject({ state: 'failed', reason: 'That effort isn\'t available for this model.' });
     refuse = false;
     await c.changeNativeSettings({ commandId: 'set-5', sessionGeneration: generation, effort: 'high' });
@@ -176,4 +176,68 @@ it('Codex lists both sandbox modes and allowed profiles whichever is active, onl
   expect(read.settings).toEqual({ profile: 'org-locked' });
   expect(read.settingsOptions?.sandbox).toBeUndefined();
   expect(read.settingsOptions?.profile).toBeUndefined();
+});
+
+it('native-field-parity rejects unoffered and concurrent choices, and binds retries to one value', async () => {
+  const update=vi.fn(async()=>{});
+  const c=codex(()=>({settings:{model:'gpt-5.5-mini',effort:'low'},settingsOptions:OPTIONS}),update);
+  try{
+    const {sessionGeneration}=(await c.conversationPage({limit:10})).snapshot;
+    const base={commandId:'command-one',sessionGeneration};
+    await expect(c.changeNativeSettings({...base,effort:'high'})).rejects.toMatchObject({code:'invalid_request'});
+    await expect(c.changeNativeSettings({...base,profile:'unlisted'})).rejects.toMatchObject({code:'invalid_request'});
+    expect(update).not.toHaveBeenCalled();
+    const change={...base,model:'gpt-5.5-codex'};
+    const receipt=await c.changeNativeSettings(change);
+    expect(await c.changeNativeSettings(change)).toEqual(receipt);
+    await expect(c.changeNativeSettings({...base,effort:'low'})).rejects.toMatchObject({code:'idempotency_conflict'});
+    await expect(c.changeNativeSettings({...base,commandId:'command-two',effort:'low'})).rejects.toMatchObject({code:'conflict'});
+    expect(update).toHaveBeenCalledOnce();
+  }finally{c.close()}
+});
+
+it('native-field-parity verifies a builtin choice and rechecks access after discovery',async()=>{
+  const {FleetError}=await import('../src/application/errors.js');
+  const runCommand=vi.fn(async(runId:string,command:string,args?:string)=>({runId,command,args,state:'waiting' as const,at:1}));
+  const c=new NativeConversation({id:'Claude',cid:'Claude@'+'a'.repeat(64),directory:root,harness:'claude',connected:()=>true,
+    native:{submit:async()=>{},runCommand,read:async()=>({status:'idle',messages:[],queued:[],finished:[],
+      commands:[{name:'effort',source:'builtin',description:'level',scope:'session_and_default'}],settings:{model:'sample',effort:'low'}})}});
+  let valid=true;
+  const guard=()=>{if(!valid)throw new FleetError('forbidden','revoked')};
+  const deps={claudeModels:async()=>({state:'known' as const,models:[{id:'sample',label:'Sample',efforts:['high']}]})};
+  try{
+    const {sessionGeneration}=(await c.conversationPage({limit:10})).snapshot;
+    const base={commandId:'command-01',sessionGeneration,command:'effort'};
+    await expect(c.runNativeCommand({...base,args:'not-offered'},guard,deps)).rejects.toMatchObject({code:'invalid_request'});
+    const current=await c.configureModel(undefined,deps,guard);
+    const change={kind:'effort' as const,value:'high',generation:current.generation,revision:current.revision};
+    const revoked={claudeModels:async()=>{valid=false;return deps.claudeModels()}};
+    await expect(c.configureModel(change,revoked,guard)).rejects.toMatchObject({code:'forbidden'});
+    valid=true;
+    await expect(c.runNativeCommand({...base,args:'high'},guard,revoked)).rejects.toMatchObject({code:'forbidden'});
+    expect(runCommand).not.toHaveBeenCalled();
+    valid=true;
+    await c.runNativeCommand({...base,args:'high'},guard,deps);
+    expect(runCommand).toHaveBeenCalledOnce();
+  }finally{c.close()}
+});
+
+it('does not apply an effort after the model changes during transport discovery',async()=>{
+  let model='gpt-5.5-codex';
+  let sent=false;
+  const c=new NativeConversation({id:'Codex',cid:'Codex@'+'a'.repeat(64),directory:root,harness:'codex',connected:()=>true,
+    native:{submit:async()=>{},read:async()=>({status:'idle',messages:[],queued:[],finished:[],
+      settings:{model,effort:'low'},settingsOptions:OPTIONS}),
+      updateSettings:async(_id,_fields,guard)=>{
+        model='gpt-5.5-mini';
+        await c.sync();
+        guard?.();
+        sent=true;
+      }}});
+  try{
+    const {sessionGeneration}=(await c.conversationPage({limit:10})).snapshot;
+    await expect(c.changeNativeSettings({commandId:'command-raced',sessionGeneration,effort:'high'}))
+      .rejects.toMatchObject({code:'stale_state'});
+    expect(sent).toBe(false);
+  }finally{c.close()}
 });

@@ -8,7 +8,11 @@ import { WebSocketServer } from 'ws';
 import {NativeCodexConversation} from '../src/application/native-codex-conversation.js';
 import { verifyCodexBinding, cancelCodexWakes, listLoadedCodexThreads, wakeCodexThread } from '../src/native-codex-wake.js';
 
+import {CodexApprovalHolder} from '../src/native-codex-approvals.js';
+import {FleetError} from '../src/application/errors.js';
 let binding: string;
+let modelListed=false;
+let writes:unknown[]=[];
 let root: string, socket: string;
 let server: ReturnType<typeof createServer>, websocket: WebSocketServer;
 let loseAck: boolean, dispatched: boolean, additions: number;
@@ -20,6 +24,7 @@ let items: Array<{ item: { type: string; clientId?: string;id?:string;content?:u
 beforeEach(async () => {
   root = mkdtempSync(join(process.platform === 'darwin' ? '/private/tmp' : tmpdir(), 'ours-codex-queue-'));
   vi.stubEnv('OURS_FLEET_HOME', root);
+  modelListed=false;writes=[];
   socket = root + '/app.sock';
   loseAck = false; dispatched = false; additions = 0; queue = []; items = [];
   binding='Bound to "name" (cid, type test)';
@@ -33,6 +38,8 @@ beforeEach(async () => {
     let result: unknown = {};
     switch (method) {
       case 'initialize': expect(params.capabilities.experimentalApi).toBe(true); break;
+      case 'model/list': modelListed=true;result={data:[{model:'fixture-model'}]};break;
+      case 'thread/settings/update': writes.push(params);break;
       case 'thread/loaded/list': result = { data: ['eligible', 'unrelated'], nextCursor: null }; break;
       case 'thread/read': result = { thread: { id: params.threadId, source: 'vscode',
         name:'Research',cwd:'/work/ours',status: { type: turn.status==='inProgress'?'active':'idle',activeFlags:flags }, turns: [{ id: turn.id, status: turn.status, items:items.map(entry=>entry.item) }] } }; break;
@@ -200,4 +207,16 @@ it('matches only the exact session name and principal, ignoring hex case in the 
  await expect(native.submit('refuse','another')).rejects.toThrow('identity changed');
  expect(steered).toHaveLength(0);
  expect(additions).toBe(0);
+});
+
+it('rechecks authority after Codex discovery and before the thread update',async()=>{
+  const holder = new CodexApprovalHolder(join(root,'fixture-approvals'));
+  holder.connected();
+  const c = new NativeCodexConversation(socket,'eligible','cid','name',()=>{},holder.directory);
+  const guard = ()=>{if(modelListed)throw new FleetError('unauthorized','expired')};
+  await expect(c.updateSettings('change-model-1',{model:'fixture-model'},guard)).rejects.toMatchObject({code:'unauthorized'});
+  expect(modelListed).toBe(true);
+  expect(writes).toEqual([]);
+  await c.updateSettings('change-model-2',{model:'fixture-model'},()=>{});
+  expect(writes).toEqual([{threadId:'eligible',model:'fixture-model'}]);
 });

@@ -1,5 +1,7 @@
-import type { NativeTranscript } from './native-conversation.js';
-import type { HarnessCapabilityDeps } from './harness-capabilities.js';
+import { FleetError } from '../application/errors.js';
+import type { NativeSettingsFields } from '../application/native-conversation.js';
+import type { NativeTranscript } from '../application/native-conversation.js';
+import type { HarnessCapabilityDeps } from '../application/harness-capabilities.js';
 import {
   settingsSnapshot,
   checkChoice,
@@ -7,6 +9,22 @@ import {
   type Change,
   type Setting,
 } from '../session/model-settings.js';
+
+/** The same choices drive the terminal controls, raw writes and live model picker. */
+export function nativeFieldOptions(state: NativeTranscript, field: keyof NativeSettingsFields) {
+  const { settings, settingsOptions: options } = state;
+  if (field === 'effort') return settings?.model ? (options?.effort?.[settings.model] ?? []) : [];
+  if (field === 'model') return options?.model ?? [];
+  if (!settings?.[field]) {
+    const other = field === 'sandbox' ? 'profile' : field === 'profile' ? 'sandbox' : undefined;
+    if (!other || !settings?.[other] || !options?.[other]?.length) return [];
+  }
+  return options?.[field] ?? [];
+}
+export const nativeTraits = {
+  claude: { observedEffort: true, backend: 'acp' },
+  codex: { observedEffort: false, backend: 'codex-app-server' },
+} as const;
 
 interface Target {
   generation: string;
@@ -18,19 +36,20 @@ interface Target {
 async function codex(target: Target) {
   return {
     fields: (): Setting[] => {
-      const { settings, settingsOptions: options } = target.read();
+      const state = target.read();
+      const { settings } = state;
       return [
         {
           kind: 'model',
           value: settings?.model,
-          options: target.write ? (options?.model ?? []) : [],
+          options: target.write ? nativeFieldOptions(state, 'model') : [],
           effect: 'next_turn',
           scope: 'session',
         },
         {
           kind: 'effort',
           value: settings?.effort,
-          options: target.write && settings?.model ? (options?.effort?.[settings.model] ?? []) : [],
+          options: target.write ? nativeFieldOptions(state, 'effort') : [],
           effect: 'next_turn',
           scope: 'session',
         },
@@ -97,7 +116,12 @@ export async function nativeModelSettings(
     const field = after.fields.find((f) => f.kind === change.kind);
     if (field?.observed || field?.value !== change.value) after.error = 'unconfirmed';
     return after;
-  } catch {
+  } catch (error) {
+    if (
+      error instanceof FleetError &&
+      ['forbidden', 'unauthorized', 'stale_state'].includes(error.code)
+    )
+      throw error;
     return { ...snapshot(), error: 'rejected' };
   }
 }

@@ -16,7 +16,8 @@ import { AuditSink } from '../../src/web/audit.js';
 import { TrustedDeviceStore } from '../../src/web/device-store.js';
 import { buildWebServer } from '../../src/web/server.js';
 import { FleetConfigService } from '../../src/web/fleet-config-service.js';
-import { acpSettings, settingsSnapshot } from '../../src/session/model-settings.js';
+import { acpSettings } from '../../src/harness/acp-settings.js';
+import { settingsSnapshot } from '../../src/session/model-settings.js';
 
 const boundary = { origin: 'http://127.0.0.1:49271', host: '127.0.0.1:49271' };
 let home:string, close:()=>Promise<void>;

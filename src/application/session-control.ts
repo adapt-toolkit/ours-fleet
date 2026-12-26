@@ -60,7 +60,7 @@ export interface InterruptReceipt {
 }
 
 export interface RoleSessionControl {
-  configureModel?(change?:import('../session/model-settings.js').Change,deps?:import('./harness-capabilities.js').HarnessCapabilityDeps):Promise<import('../session/model-settings.js').Settings>;
+  configureModel?(change?:import('../session/model-settings.js').Change,deps?:import('./harness-capabilities.js').HarnessCapabilityDeps,guard?:()=>void):Promise<import('../session/model-settings.js').Settings>;
   readFileReference?(request: FileReferenceRequest, signal?: AbortSignal): Promise<FileReferenceBytes>;
   /** Standalone owner for role-only observation; dispose with that connection. */
   observeRole?: ObserveConversationRole;
@@ -104,8 +104,8 @@ export interface RoleSessionControl {
    * Native sessions only: change the session's own model or effort for this session (Codex `thread/settings/update`),
    * settled only by the session's reported settings (`nativeSettingsChange`).
    */
-  changeNativeSettings?(request: { commandId: string; sessionGeneration: string; model?: string; effort?: string; approvals?: string; sandbox?: string; profile?: string }): Promise<NonNullable<ConversationObservationState['nativeSettingsChange']>>;
-  runNativeCommand?(request: { commandId: string; sessionGeneration: string; command: string; args?: string }): Promise<NonNullable<ConversationObservationState['nativeCommandRuns']>[number]>;
+  changeNativeSettings?(request: { commandId: string; sessionGeneration: string; model?: string; effort?: string; approvals?: string; sandbox?: string; profile?: string }, guard?:()=>void): Promise<NonNullable<ConversationObservationState['nativeSettingsChange']>>;
+  runNativeCommand?(request: { commandId: string; sessionGeneration: string; command: string; args?: string }, guard?:()=>void, deps?:import('./harness-capabilities.js').HarnessCapabilityDeps): Promise<NonNullable<ConversationObservationState['nativeCommandRuns']>[number]>;
   /**
    * Open a live follow on the role's ledger. `onPage` receives the initial
    * replay page; `onEvent` every subsequent durable event; `onClose` fires
@@ -173,9 +173,10 @@ export class RoleSessionControlAdapter implements RoleSessionControl {
     } finally { if (!roleObservation) role?.dispose(); }
   }
 
-  async configureModel(change?:import('../session/model-settings.js').Change){
+  async configureModel(change?:import('../session/model-settings.js').Change,_deps?:import('./harness-capabilities.js').HarnessCapabilityDeps,guard?:()=>void){
     if(!(await this.describe()).features.includes('model_settings_v1'))
       throw new FleetError('capability_unavailable','This session does not provide model settings.');
+    guard?.();
     return await this.call('model_settings',{change}) as import('../session/model-settings.js').Settings;
   }
 

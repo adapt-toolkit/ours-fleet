@@ -1,6 +1,7 @@
 import {currentPermission} from '../permission-status.js';
 import {selectedModel} from './selected-model.js';
-import {boundedSetting,settingsSnapshot,changeSettings,type Change,type Settings,acpSettings} from './model-settings.js';
+import {boundedSetting,settingsSnapshot,changeSettings,type Change,type Settings} from './model-settings.js';
+import {acpSettings} from '../harness/acp-settings.js';
 import { TurnMessages, type MessageSource } from './message-activity.js';
 import { privateTranscriptBlocked } from '../assistant-chat/binding.js';
 import { agentDir as primaryAgentDir } from '../paths.js';

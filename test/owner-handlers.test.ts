@@ -13,6 +13,8 @@ const settings = vi.hoisted(() => ({
 vi.mock('../src/web/assistant-settings.js', () => settings);
 vi.mock('../src/assistant-chat/binding.js', async (original) => ({
   ...(await original<typeof import('../src/assistant-chat/binding.js')>()),
+  chatConfig: () => ({cid:'cid'}),
+  transcriptAccess: () => ()=>true,
   privateTranscriptBlocked: () => false,
 }));
 const catalog = vi.hoisted(() => vi.fn());
@@ -103,14 +105,14 @@ const agentCases: TestCase[] = [
   [
     'live.change',
     'control.configureModel',
-    [live, { codexModels: undefined, claudeModels: undefined }],
+    [live, { codexModels: undefined, claudeModels: undefined }, expect.any(Function)],
     live,
     {},
   ],
   [
     'live.settings',
     'control.configureModel',
-    [undefined, { codexModels: undefined, claudeModels: undefined }],
+    [undefined, { codexModels: undefined, claudeModels: undefined }, expect.any(Function)],
     {},
     {},
   ],
@@ -127,7 +129,7 @@ const agentCases: TestCase[] = [
   [
     'session.native',
     'control.changeNativeSettings',
-    [{ ...command, sandbox: 'workspace-write' }],
+    [{ ...command, sandbox: 'workspace-write' }, expect.any(Function)],
     { generation: 'g', confirmation, field: 'sandbox', value: 'workspace-write' },
     receipt,
     true,
@@ -135,7 +137,7 @@ const agentCases: TestCase[] = [
   [
     'session.command',
     'control.runNativeCommand',
-    [{ ...command, command: 'status', args: 'arg' }],
+    [{ ...command, command: 'status', args: 'arg' }, expect.any(Function), {codexModels:undefined,claudeModels:undefined}],
     { generation: 'g', command: 'status', args: 'arg' },
     receipt,
   ],
@@ -319,7 +321,7 @@ for (const [cases, handler] of [
             key,
             vi.fn(),
           );
-        const request = 'Atlas status hub';
+        const request = action==='session.native'?'Atlas status hub workspace-write':'Atlas status hub';
         if (protectedTarget) {
           await expect(execute('SomeoneElse status hub')).rejects.toMatchObject({
             code: 'forbidden',

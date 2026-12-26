@@ -161,3 +161,12 @@ it('the conversation shows the reported settings read-only and the runnable comm
     if (previous === undefined) delete process.env.OURS_FLEET_HOME; else process.env.OURS_FLEET_HOME = previous;
   }
 });
+
+it('checks authority inside the command lock before writing a Claude request',async()=>{
+  const {FleetError}=await import('../src/application/errors.js');
+  report();
+  const guard=()=>{throw new FleetError('forbidden','revoked')};
+  await expect(bridge().runCommand('run-compact-1','compact','',guard)).rejects.toMatchObject({code:'forbidden'});
+  expect((await bridge().read()).commandRuns).toEqual([]);
+  expect((await bridge().pulse(state() as any) as any).run).toBeUndefined();
+});

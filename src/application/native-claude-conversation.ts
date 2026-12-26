@@ -459,21 +459,22 @@ export class NativeClaudeConversation implements NativeConversationTransport{
   * Only commands the session lists and the App may run remotely (claudeRemoteCommands). Idempotent per runId; the
   * outcome is the plugin's report (commandRuns), never this acceptance.
   */
- async runCommand(runId:string,command:string,args=''):Promise<NativeCommandRun>{
+ async runCommand(runId:string,command:string,args='',guard?:()=>void):Promise<NativeCommandRun>{
   if(typeof runId!=='string'||!RUN_ID.test(runId))throw new FleetError('invalid_request','commandId is required');
   if(typeof command!=='string'||!COMMAND_NAME.test(command)||typeof args!=='string'||args.length>2000)throw new FleetError('invalid_request','Invalid command');
   args=args.trim();
-  const state=this.snapshot();
-  if(!this.fresh(state))throw new FleetError('capability_unavailable','The ours-fleet-native plugin is not running in this Claude session.');
-  const report=claudeCommandReport(state);
-  if(!report.runs)
-   throw new FleetError('capability_unavailable','This Claude session\'s Ours plugin cannot run commands yet. It can once the plugin is updated.');
-  const listed=claudeRemoteCommands(report.commands).find(c=>c.name===command);
-  if(!listed)throw new FleetError('capability_unavailable',`/${command} works only in the terminal.`);
-  if(listed.scope&&!args)throw new FleetError('invalid_request',`Add a value to /${command} here. Its picker works only in the terminal.`);
   this.guard();
   return withFileLock(join(this.directory,'run.lock'),async()=>{
    this.guard();
+   guard?.();
+   const state=this.snapshot();
+   if(!this.fresh(state))throw new FleetError('capability_unavailable','The ours-fleet-native plugin is not running in this Claude session.');
+   const report=claudeCommandReport(state);
+   if(!report.runs)
+    throw new FleetError('capability_unavailable','This Claude session\'s Ours plugin cannot run commands yet. It can once the plugin is updated.');
+   const listed=claudeRemoteCommands(report.commands).find(c=>c.name===command);
+   if(!listed)throw new FleetError('capability_unavailable',`/${command} works only in the terminal.`);
+   if(listed.scope&&!args)throw new FleetError('invalid_request',`Add a value to /${command} here. Its picker works only in the terminal.`);
    const requests=this.runRequests();
    const prior=requests.find(r=>r.runId===runId);
    if(prior){
