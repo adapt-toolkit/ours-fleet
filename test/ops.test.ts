@@ -126,14 +126,15 @@ describe('applyRole', () => {
     expect(existsSync(join(d1, 'ROUTINES.md'))).toBe(false);   // absence is meaningful
   });
 
-  it('fresh clears resume markers', () => {
+  it('fresh records a single replacement request and keeps prior IDs pending confirmation', () => {
     writeCfg({ A: { harness: 'fake' } });
     const role = loadConfig().roles[0];
     const d1 = applyRole(role);
     writeFileSync(join(d1, '.booted'), '');
     applyRole(role, { fresh: true });
     expect(existsSync(join(d1, '.booted'))).toBe(false);
-    expect(existsSync(join(d1, '.session-id'))).toBe(false);
+    expect(existsSync(join(d1, '.session-id'))).toBe(true);
+    expect(existsSync(join(d1, '.fresh-request.json'))).toBe(true);
   });
 
   it('embeds briefing_file content', () => {

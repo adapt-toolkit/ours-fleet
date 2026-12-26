@@ -1,6 +1,6 @@
 import { resolveConfigPath } from './paths.js';
 export { resolveConfigPath } from './paths.js';
-import { bindAssistantSession, markFirstAttempt } from './assistant-chat/session-binding.js';
+import { bindAssistantSession, markFirstAttempt, launchEvidence } from './assistant-chat/session-binding.js';
 import { continuation } from './application/continuation.js';
 import { readProvenance } from './creation.js';
 import { startOwnerDelivery } from './assistant-chat/delivery.js';
@@ -652,12 +652,13 @@ export async function runOnce(
   const firstSessionRetry = retainedManaged && existsSync(join(dir, '.booted'))
     && (!existsSync(backendSidFile) || (role.session === 'codex-app-server' && recovery?.session === 'pending'))
     && firstManagedSessionMayStart(dir);
-  if (retainedManaged && existsSync(join(dir, '.booted'))
+  if (temp && retainedManaged && existsSync(join(dir, '.booted'))
       && (!existsSync(sidFile) || !existsSync(backendSidFile)) && !firstSessionRetry)
     throw Error('TASK_CONTEXT_RESUME_UNAVAILABLE');
   const permanentMode=temp ? undefined : continuation(role);
   if (!existsSync(sidFile)) writeFileSync(sidFile, randomUUID() + '\n');
   if (permanentMode==='first') markFirstAttempt(dir,role);
+  const evidence=temp ? undefined : launchEvidence(dir,role);
   const sessionId = readFileSync(sidFile, 'utf8').trim();
   const bootedFile = join(dir, '.booted');
   const exitFile = join(dir, '.exit-status');
@@ -865,7 +866,7 @@ export async function runOnce(
       managedOurs: managedHarness.ours,
       role, prep,
       launch: { ...launch, argv: wrappedArgv, env: managedHarness.env },
-      cwd: runCwd, stateDir: dir, mode, requireResume, deferRecoveredPrompts: true, permissions: perms,
+      cwd: runCwd, stateDir: dir, mode, requireResume, evidence, deferRecoveredPrompts: true, permissions: perms,
       permissionMode: effectivePermissionMode(role), log: deps.log,
     }));
     if (!temp) bindAssistantSession(dir, role, 'ready');

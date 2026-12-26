@@ -13,7 +13,7 @@ import { findRole } from './config.js';
 import type { ResolvedWatchdog } from './watchdog/config.js';
 import { getAdapter } from './harness/registry.js';
 import { continuation, ContinuationError, launchBriefing } from './application/continuation.js';
-import { clearSessionBinding } from './assistant-chat/session-binding.js';
+import { requestFreshSession } from './assistant-chat/session-binding.js';
 import { resetRestartLedger, loadTempRole } from './runner.js';
 import type { InstallOutcome as BackendInstallOutcome, SupervisorBackend } from './supervisor/types.js';
 import {
@@ -110,8 +110,10 @@ function applyRoleUnfenced(
   if (!existsSync(join(dir, 'WORKLOG.md'))) writeFileSync(join(dir, 'WORKLOG.md'), '');
   if (briefing!==undefined) writeFileSync(join(dir, 'briefing.md'), briefing);
   if (opts.fresh) {
-    for (const f of ['.booted', '.session-id', '.acp-session-id', '.exit-status']) rmSync(join(dir, f), { force: true });
-    clearSessionBinding(dir);
+    // A replacement may fail while negotiating permissions. Keep the existing
+    // backend ID until a new conversation is confirmed.
+    requestFreshSession(dir,role);
+    for (const f of ['.booted', '.exit-status']) rmSync(join(dir,f),{force:true});
   }
   return dir;
 }

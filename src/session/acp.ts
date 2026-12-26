@@ -202,6 +202,7 @@ export interface AcpSessionOptions {
   stateDir: string;
   mode: 'fresh' | 'resume';
   requireResume?: boolean;
+  evidence?: import('../session/types.js').LaunchEvidence;
   /**
    * Hold never-started prompts recovered from a prior generation until the
    * caller's control plane is listening; see activateRecoveredPrompts().
@@ -1447,6 +1448,14 @@ export class AcpSession implements AgentSession {
       : '';
     if (this.options.requireResume && (!persisted || !(this.agentCapabilities?.sessionCapabilities?.resume != null || this.agentCapabilities?.loadSession)))
       throw new Error('TASK_CONTEXT_RESUME_UNAVAILABLE');
+    const resumeFailed=(error:unknown):never=>{
+      // A transport failure, login error or missing unrelated resource is
+      // not evidence that the conversation itself is gone.
+      const detail=error as {code?:unknown;data?:{sessionId?:unknown}};
+      if(persisted && detail?.code===-32002 && detail.data?.sessionId===persisted)
+        this.options.evidence?.missing(persisted);
+      throw error;
+    };
     let createdNew = false;
     const pendingFile = join(this.options.stateDir, '.acp-pending-session.json');
     let advertisedConfigOptions: acp.SessionConfigOption[] | null | undefined;
@@ -1457,7 +1466,7 @@ export class AcpSession implements AgentSession {
         sessionId: persisted,
         cwd: this.options.cwd,
         mcpServers: this.declaredMcpServers(),
-      });
+      }).catch(resumeFailed);
       advertisedConfigOptions = resumed.configOptions;
       advertisedModes = resumed.modes;
       advertisedModelId = (resumed as { models?: { currentModelId?: string } }).models?.currentModelId;
@@ -1472,7 +1481,7 @@ export class AcpSession implements AgentSession {
           sessionId: persisted,
           cwd: this.options.cwd,
           mcpServers: this.declaredMcpServers(),
-        });
+        }).catch(resumeFailed);
         advertisedConfigOptions = loaded.configOptions;
         advertisedModes = loaded.modes;
         advertisedModelId = (loaded as { models?: { currentModelId?: string } }).models?.currentModelId;
@@ -1591,6 +1600,7 @@ export class AcpSession implements AgentSession {
     if (this.options.confirmPermissionMode) {
       await this.confirmMode(advertisedModes);
       if (createdNew) {
+        this.options.evidence?.created(this.sessionId);
         replaceFileAtomically(this.sessionFile, this.sessionId + '\n', 0o600, {}, { durable: true });
         rmSync(pendingFile, { force: true });
       }
@@ -1879,6 +1889,7 @@ export class AcpSession implements AgentSession {
       payload: members.length > 1 ? { batch: { turnId, index, size: members.length } } : {},
     }));
     try {
+      this.options.evidence?.beforePrompt(this.sessionId);
       const response = await Promise.race([
         this.connection.agent.request(acp.methods.agent.session.prompt, {
           sessionId: this.sessionId,
@@ -1946,6 +1957,7 @@ export class AcpSession implements AgentSession {
       return turnResult(false, 'failed', this.lastError ?? 'ACP session is offline');
     this.steeringRequests++;
     try {
+      this.options.evidence?.beforePrompt(this.sessionId);
       const response = await Promise.race([
         this.connection.agent.request<SteeringResponse, {
           sessionId: string;

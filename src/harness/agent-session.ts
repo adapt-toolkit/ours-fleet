@@ -34,6 +34,7 @@ export interface AgentSessionStartOptions {
   mode: 'fresh' | 'resume';
   /** Durable task context must never silently fall back to a fresh session. */
   requireResume?: boolean;
+  evidence?: import('../session/types.js').LaunchEvidence;
   /** Hold recovered never-started prompts until AgentSession.activateRecoveredPrompts(). */
   deferRecoveredPrompts?: boolean;
   permissions: CommonPermissions;

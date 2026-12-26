@@ -908,6 +908,19 @@ describe('runOnce', () => {
     expect((await runOnce(name,{},attempt().deps)).mode).toBe('resume');
   });
 
+  it('repairs confirmed transport proof before managed recovery even if the ID file was not yet written',async()=>{
+    writeCfg({ A:{harness:'fake',session:'acp'} });
+    const first=fakeWorld(),next=fakeWorld(),d=agentDir('A');
+    first.deps.startAgentSession=async(_adapter,opts)=>{
+      opts.evidence!.created('verified-before-exit');
+      throw Error('interrupted after confirmation');
+    };
+    await expect(runOnce('A',{},{...first.deps,suspendOnStop:true})).rejects.toThrow('interrupted after confirmation');
+    expect(existsSync(join(d,'.acp-session-id'))).toBe(false);
+    expect((await runOnce('A',{},{...next.deps,suspendOnStop:true})).mode).toBe('resume');
+    expect(readFileSync(join(d,'.acp-session-id'),'utf8').trim()).toBe('verified-before-exit');
+  });
+
   it.each([false,true])('retries an interrupted first start only before conversation creation (created=%s)',async created=>{
     writeCfg({ A:{harness:'fake',session:'acp'} });
     const first=fakeWorld(),next=fakeWorld(),d=agentDir('A');

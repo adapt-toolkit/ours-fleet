@@ -978,3 +978,23 @@ it('retains model selection across native app-server resume on the same thread',
     }finally{await fallback.close();}
   }finally{rmSync(dir,{recursive:true,force:true});}
 });
+
+it('records a confirmed thread before publishing its ID and marks the first dispatch before transport', async()=>{
+  const dir=mkdtempSync(join(tmpdir(),'thread-evidence-'));
+  const path=join(dir,'.session-id');
+  writeFileSync(path,'runner');
+  const calls:string[]=[];
+  try {
+    const session=await start(dir,'fresh','ask',fakeTransport,{evidence:{
+      created(id){expect(readFileSync(path,'utf8')).toBe('runner');calls.push('created '+id)},
+      beforePrompt(id){calls.push('prompt '+id)},
+      missing(){throw Error('unexpected missing')},
+    }});
+    try{
+      const id=readFileSync(path,'utf8').trim();
+      expect(calls).toEqual(['created '+id]);
+      await session.submitPrompt('hello');
+      expect(calls[1]).toBe('prompt '+id);
+    }finally{await session.close()}
+  }finally{rmSync(dir,{recursive:true,force:true})}
+});

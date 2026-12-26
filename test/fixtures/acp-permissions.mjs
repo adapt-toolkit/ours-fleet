@@ -72,6 +72,13 @@ for await (const line of createInterface({ input: process.stdin })) {
   log(method);
   try {
     let result = {};
+    if (method==='session/new' && fixture.lostNew) process.exit(1);
+    if (method==='session/prompt' && fixture.dropPrompt) process.exit(1);
+    if (method==='session/resume' && fixture.fault) {
+      send({id,error:{code:fixture.fault==='network'?-32603:-32002,message:'unavailable',
+        data:{sessionId:fixture.fault==='wrong'?'another':sessionId}}});
+      continue;
+    }
     if (method === 'initialize')
       result = {
         protocolVersion: 1,

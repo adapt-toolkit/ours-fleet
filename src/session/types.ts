@@ -475,3 +475,10 @@ export interface AgentSession {
 
 /** @deprecated Public compatibility name; use AgentSession. */
 export type SessionHandle = AgentSession;
+
+/** Persistent launch proof. Implementations throw before any unrecorded dispatch. */
+export interface LaunchEvidence {
+  created(id:string):void;
+  beforePrompt(id:string):void;
+  missing(id:string):void;
+}

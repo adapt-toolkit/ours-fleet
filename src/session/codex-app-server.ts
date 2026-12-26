@@ -10,7 +10,8 @@ import { recordSessionOwnership } from './session-ownership.js';
 import {appendTaskCreated,type TaskNoticeBinding,type TaskCreatedNotice} from './task-notice.js';
 import {appendStatusNotices,type StatusLedgerEntry} from './status-notice.js';
 import { createHash, randomUUID } from 'node:crypto';
-import { existsSync, readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, readFileSync } from 'node:fs';
+import { replaceFileAtomically } from '../atomic-file.js';
 import { isAbsolute, join, resolve } from 'node:path';
 
 import type { CommonPermissions } from '../config.js';
@@ -61,6 +62,7 @@ export interface CodexAppServerSessionOptions {
   stateDir: string;
   mode: 'fresh' | 'resume';
   requireResume?: boolean;
+  evidence?: import('../session/types.js').LaunchEvidence;
   /** Hold recovered never-started prompts until activateRecoveredPrompts(). */
   deferRecoveredPrompts?: boolean;
   permissions: CommonPermissions;
@@ -749,7 +751,9 @@ export class CodexAppServerSession implements AgentSession {
     this.threadId = string(thread?.id);
     if (!this.threadId) throw new Error('Codex app-server did not return a thread id');
     if (this.options.requireResume && this.threadId !== persisted) throw new Error('TASK_CONTEXT_RESUME_MISMATCH');
-    writeFileSync(this.threadFile, this.threadId + '\n', { mode: 0o600 });
+    if (!persisted) this.options.evidence?.created(this.threadId);
+    if (persisted!==this.threadId)
+      replaceFileAtomically(this.threadFile, this.threadId + '\n', 0o600, {}, { durable: true });
     if (persisted && this.threadId===persisted) {
       try{
         const saved=this.modelStorage(persisted).read();
@@ -863,6 +867,7 @@ export class CodexAppServerSession implements AgentSession {
       payload: members.length > 1 ? { batch: { turnId: promptId, index, size: members.length } } : {},
     }));
     try {
+      this.options.evidence?.beforePrompt(this.threadId);
       if (text.trim() === '/compact') {
         // The acknowledgement is not completion. Standard turn notifications
         // settle the same queued prompt and durable browser receipt.
@@ -896,6 +901,7 @@ export class CodexAppServerSession implements AgentSession {
   ): Promise<TurnResult> {
     if (!this.threadId) return turnResult(false, 'failed', 'Codex thread is unavailable');
     try {
+      this.options.evidence?.beforePrompt(this.threadId);
       await this.transport.request('turn/steer', {
         threadId: this.threadId, expectedTurnId,
         input: [{ type: 'text', text, text_elements: [] }],
