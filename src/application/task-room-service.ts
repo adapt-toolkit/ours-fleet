@@ -1,5 +1,6 @@
 import { requireManualLaunch } from './team-authority.js';
 import { canonicalAddress, samePrincipal } from '../ours-address.js';
+import { FleetConfigService } from '../web/fleet-config-service.js';
 import type { AddMemberRequest } from '../rooms-tasks/add-member.js';
 import { TaskLayouts, assertLayoutOpenable, writeTaskBrief } from './task-layouts.js';
 import { EMPTY_TASK_LAYOUT, EMPTY_TASK_ROOM } from '../rooms-tasks/empty-layout.js';
@@ -186,14 +187,30 @@ export class TaskRoomApplicationService {
     private readonly deps: TaskRoomServiceDeps = {},
   ) {}
 
-  async addMember(taskId: string, request: AddMemberRequest, checkNewRequest?: (request: AddMemberRequest) => Promise<void>) {
+  async addMember(taskId: string, request: AddMemberRequest, checkNewRequest?: (request: AddMemberRequest) => Promise<void>, guard?: () => void) {
     requireManualLaunch();
-    const {requestMemberAddition}=await import('../rooms-tasks/add-member.js');
-    const cfg = (this.deps.loadConfiguration ?? loadConfig)(this.configurationPath);
-    return requestMemberAddition({taskId,request,cfg,configPath:this.configurationPath,
-      cowork:readTask(taskId).layout ? undefined : (this.deps.cowork ?? createCoworkAdapter)(cfg),binPath:(this.deps.binPath ?? getBinPath)(),provision:this.deps.provisionMembers,layouts:this.layouts(),checkNewRequest});
+    guard?.();
+    const { requestMemberAddition, MemberAdditionRejected } = await import('../rooms-tasks/add-member.js');
+    return requestMemberAddition({
+      taskId, request: structuredClone(request), configPath: this.configurationPath,
+      binPath: (this.deps.binPath ?? getBinPath)(), provision: this.deps.provisionMembers,
+      layouts: this.layouts(), guard,
+      prepare: async member => {
+        const configuration = new FleetConfigService({ configPath: this.configurationPath });
+        const assertReviewed = () => {
+          if (!member.configurationRevision || configuration.read().revision !== member.configurationRevision)
+            throw new MemberAdditionRejected('Review the current Agent Template, Role and Brain before adding this member.');
+        };
+        assertReviewed();
+        await checkNewRequest?.(structuredClone(member));
+        guard?.();
+        const cfg = (this.deps.loadConfiguration ?? loadConfig)(this.configurationPath);
+        assertReviewed();
+        return { cfg, cowork: readTask(taskId).layout ? undefined : (this.deps.cowork ?? createCoworkAdapter)(cfg) };
+      },
+    });
   }
-  async memberAddition(taskId:string,requestId:string) { const {memberAddition}=await import('../rooms-tasks/add-member.js');return memberAddition(taskId,requestId); }
+  async memberAddition(taskId:string,requestId:string) { const {memberAddition}=await import('../rooms-tasks/add-member.js');return memberAddition(taskId,requestId,this.layouts()); }
 
   /**
    * Attach/detach of an existing session or agent: the mission room is the task's room, or its layout's mission room.

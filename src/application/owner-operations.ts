@@ -245,10 +245,14 @@ function read(key: string, owner: string) {
   try {
     const row = JSON.parse(readFileSync(file(key), 'utf8'));
     if (row.owner !== owner || !row.result?.state) deny();
-    return row as { hash: string; result: Outcome; viewHash?: string; effect?: string };
+    return row as { hash: string; memberAddition?: boolean; result: Outcome; viewHash?: string; effect?: string };
   } catch (e) {
     if ((e as NodeJS.ErrnoException).code !== 'ENOENT') throw e;
   }
+}
+export function lookupStoredOperation(key: string, owner: string) {
+  const row = read(key, owner);
+  return row && { result: row.result, memberAddition: row.memberAddition === true };
 }
 export function lookupReceipt(key: string, owner: string) {
   return read(key, owner)?.result;
@@ -321,7 +325,7 @@ export async function runOnce(
   const write = (result: Outcome, viewHash?: string) =>
     replaceFileAtomically(
       file(key),
-      JSON.stringify({ owner, hash, result, viewHash, effect }),
+      JSON.stringify({ owner, hash, result, viewHash, effect, memberAddition: input.action === 'member.add' || undefined }),
       0o600,
       {},
       { durable: true },

@@ -292,7 +292,7 @@ describe('simple Cowork room member startup', () => {
     blockTask(task.task_id,'external dependency unavailable');
     const blocker=getTask(task.task_id).blocked;
     const configuration=cfg({rolePresets:{Critic:{mission:'Review'}},brainPresets:{test:{harness:'codex'}},resolveAgentDefinition:()=>caller});
-    const input={taskId:task.task_id,request:{requestId:'test-request-123',slot:'Review',role:'Critic',brain:'test',agentTemplate:'Critic'},cfg:configuration,cowork:h.cowork,binPath:'/fleet'};
+    const input={taskId:task.task_id,request:{requestId:'test-request-123',slot:'Review',role:'Critic',brain:'test',agentTemplate:'Critic'},prepare:async()=>({cfg:configuration,cowork:h.cowork}),binPath:'/fleet'};
     const results=await Promise.allSettled([requestMemberAddition(input),requestMemberAddition({...input,request:{...input.request,requestId:'second-request-123'}})]);
     expect(results[0].status).toBe('fulfilled');
     await requestMemberAddition(input);
@@ -337,7 +337,7 @@ describe('simple Cowork room member startup', () => {
     const names:string[]=[];
     for(const [i,role] of [...roles,'Constructor'].entries()){
       const requestId=`proto-request-${i}00`;
-      const accepted=await requestMemberAddition({taskId:task.task_id,request:{requestId,slot:`Slot${i}`,role,brain:'test',agentTemplate:'Critic'},cfg:configuration,cowork:h.cowork,binPath:'/fleet'});
+      const accepted=await requestMemberAddition({taskId:task.task_id,request:{requestId,slot:`Slot${i}`,role,brain:'test',agentTemplate:'Critic'},prepare:async()=>({cfg:configuration,cowork:h.cowork}),binPath:'/fleet'});
       await expect.poll(()=>memberAddition(task.task_id,requestId).state).toBe('succeeded');
       names.push(accepted.roleId);
     }
@@ -354,25 +354,25 @@ describe('simple Cowork room member startup', () => {
     const configuration=cfg({rolePresets:{Critic:{mission:'Review'}},resolveAgentDefinition:()=>caller});
     const request={requestId:'manual-request-123',slot:'Review',role:'Critic',brain:{inline:{harness:'codex',model:'gpt-6-luna',effort:'xhigh'}},agentTemplate:'Critic'};
     const checked:unknown[]=[];
-    const accept=async(value:unknown)=>{checked.push(value);};
+    const accept=async(value:unknown)=>{checked.push(value);return {cfg:configuration,cowork:h.cowork};};
     const refuse=async()=>{throw new Error('Brain: The active Codex account does not offer this model.');};
-    const input={taskId:task.task_id,request,cfg:configuration,cowork:h.cowork,binPath:'/fleet'};
-    await requestMemberAddition({...input,checkNewRequest:accept});
+    const input={taskId:task.task_id,request,binPath:'/fleet'};
+    await requestMemberAddition({...input,prepare:accept});
     expect(checked).toEqual([request]);
     await expect.poll(()=>memberAddition(task.task_id,request.requestId).state).toBe('succeeded');
     const launches=mocks.spawnTemp.mock.calls.length;
     // The account's models changed after acceptance: the identical retry still returns its receipt.
-    expect((await requestMemberAddition({...input,checkNewRequest:refuse})).state).toBe('succeeded');
-    await expect(requestMemberAddition({...input,request:{...request,brain:{inline:{...request.brain.inline,effort:'low'}}},checkNewRequest:refuse}))
+    expect((await requestMemberAddition({...input,prepare:refuse})).state).toBe('succeeded');
+    await expect(requestMemberAddition({...input,request:{...request,brain:{inline:{...request.brain.inline,effort:'low'}}},prepare:refuse}))
       .rejects.toThrow('different settings');
     // A new request with a choice that is no longer offered is refused before any receipt or launch.
-    await expect(requestMemberAddition({...input,request:{...request,requestId:'manual-request-456',slot:'Second'},checkNewRequest:refuse}))
+    await expect(requestMemberAddition({...input,request:{...request,requestId:'manual-request-456',slot:'Second'},prepare:refuse}))
       .rejects.toThrow('does not offer this model');
     expect(existsSync(join(stateRoot(),'member-additions',task.task_id,'manual-request-456.json'))).toBe(false);
     expect(mocks.spawnTemp.mock.calls.length).toBe(launches);
     // No Brain in the request: the member keeps its Agent Template's own Brain.
     const {brain:_omitted,...templateDefault}=request;
-    await requestMemberAddition({...input,request:{...templateDefault,requestId:'template-brain-789',slot:'Third'},checkNewRequest:accept});
+    await requestMemberAddition({...input,request:{...templateDefault,requestId:'template-brain-789',slot:'Third'},prepare:accept});
     await expect.poll(()=>memberAddition(task.task_id,'template-brain-789').state).toBe('succeeded');
     expect(mocks.spawnTemp.mock.calls.length).toBe(launches+1);
   });

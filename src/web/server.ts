@@ -969,14 +969,15 @@ export async function buildWebServer(
     return reply.type('application/octet-stream').send(bytes);
   });
   app.post('/api/v1/tasks/:id/members', async (request, reply) => {
-    auth.authenticate(request, true);
+    const { guard } = creationAccess(auth.authenticate(request, true));
     const body=request.body as import('../rooms-tasks/add-member.js').AddMemberRequest;
     try {
       // A new manual harness/model/effort must be one the adapter supports; nothing is substituted.
       // A retry of an accepted request returns its receipt even if the account's models changed since.
       const result=await taskApi(()=>requireTaskRooms().addMember(taskRef(request),body,async member=>{
         if(typeof member.brain==='object')await catalog.inline(member.brain.inline);
-      }));
+      }, guard));
+      guard();
       reply.code(result.state==='running'?202:200);return result;
     } catch(error) {
       if(error instanceof Error && 'memberNotAccepted' in error) return reply.code(409).send({error:{code:'member_not_accepted',message:error.message},accepted:false});
@@ -984,9 +985,11 @@ export async function buildWebServer(
     }
   });
   app.get('/api/v1/tasks/:id/member-additions/:requestId', async request => {
-    auth.authenticate(request);
+    const { guard } = creationAccess(auth.authenticate(request));
     const {requestId}=request.params as {id:string;requestId:string};const id=taskRef(request);
-    return taskApi(()=>requireTaskRooms().memberAddition(id,requestId));
+    const receipt = await taskApi(()=>requireTaskRooms().memberAddition(id,requestId));
+    guard();
+    return receipt;
   });
   // Attach/detach an existing session or agent to a mission, whatever started it. The same identity takes or leaves
   // the mission room's seat; nothing is recreated or restarted. A failed room operation answers with its error and

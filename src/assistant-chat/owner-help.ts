@@ -139,7 +139,7 @@ export const groups = {
     'task.progress': 'One milestone in text.',
     'task.report': 'Use markdown and expectedMarkdown.',
     'member.add':
-      'Use slot, role and agentTemplate. Optional brain is a preset string or {inline:{harness,session,model,effort}}.',
+      'Review the selected Role, Agent Template and Brain. Use configurationRevision from config.get, slot, role and agentTemplate. Optional brain is a preset string or {inline:{harness,session,model,effort}}.',
     'member.get': 'Use requestId to inspect the addition.',
     'task.layout': 'Use layout and expectedLayout (null if none).',
     'task.rooms': 'Inspect members and readiness.',

@@ -347,10 +347,26 @@ it('moves one real mission with its key preserved and keeps progress under Assis
   const add = vi
     .spyOn(api, 'addMember')
     .mockResolvedValue({ roleId: 'Test', state: 'running' } as never);
-  const fields = { slot: 'test', role: 'QA', agentTemplate: 'Test' };
+  const stored = vi.spyOn(api, 'memberAddition').mockImplementation(async (taskId, requestId) => ({
+    taskId, requestId, roleId: 'Test', state: 'running' as const,
+  }));
+  const fields = { slot: 'test', role: 'QA', agentTemplate: 'Test', configurationRevision: 'reviewed' };
   const byId = await run('member.add', id, fields);
   expect(byId.state).toBe('running');
   expect(await run('member.add', rows[0].key!, fields)).toEqual(byId);
+  expect(add).toHaveBeenCalledOnce();
+  expect(add.mock.calls[0][1]).toMatchObject(fields);
+  const revoked = await executeOwner(services, { ...grant, scope: 'different',
+    input: { source, action: 'member.add', target: id, params: fields } });
+  expect(revoked.state).toBe('rejected');
+  expect(revoked).not.toHaveProperty('roleId');
+  stored.mockRejectedValue(Error('room changed'));
+  const replay = await run('member.add', id, fields);
+  expect(replay.state).toBe('uncertain');
+  expect(replay).not.toHaveProperty('roleId');
+  const staleReceipt = await run('receipt', String(byId.receipt));
+  expect(staleReceipt).not.toHaveProperty('roleId');
+  expect(staleReceipt.state).toBe('uncertain');
   expect(add).toHaveBeenCalledOnce();
   expect((await run('task.move', id, { list: 'Archive' })).state).toBe('succeeded');
   expect(api.getTask(id).task).toMatchObject({ key: rows[0].key, list_name: 'Archive' });

@@ -1,9 +1,10 @@
 /** Real HTTP/task/layout persistence; only Cowork transport and agent runtime are faked. */
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
-import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, mkdirSync, rmSync, writeFileSync, readFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { writeV2Fixture } from './v2-fixture.js';
+import { FleetConfigService } from '../src/web/fleet-config-service.js';
 import { WebAuth } from '../src/web/auth.js';
 import { TrustedDeviceStore } from '../src/web/device-store.js';
 import { AuditSink } from '../src/web/audit.js';
@@ -137,7 +138,7 @@ it('adds an agent later through the existing receipt API, preserves provenance, 
   try {
     const created = await f.call('POST', '/api/v1/tasks', { title: 'Manual agents' });
     const task = created.body.task, id = task.task_id;
-    const request = { requestId: 'manual-request-123', slot: 'Reviewer', role: 'Reviewer', brain: 'test', agentTemplate: 'Agent' };
+    const request = { requestId: 'manual-request-123', configurationRevision: new FleetConfigService({configPath:f.config}).read().revision, slot: 'Reviewer', role: 'Reviewer', brain: 'test', agentTemplate: 'Agent' };
     const add = await f.call('POST', `/api/v1/tasks/${id}/members`, request);
     expect(add.status, JSON.stringify(add.body)).toBe(202);
     await expect.poll(async () => (await f.app.memberAddition(id, request.requestId)).state).toBe('succeeded');
@@ -186,7 +187,7 @@ it('does not replay a later agent launch with an unknown outcome', async () => {
     const created = await f.call('POST', '/api/v1/tasks', { title: 'Uncertain addition' });
     const id = created.body.task.task_id;
     vi.mocked(f.supervisor.spawn).mockRejectedValueOnce(Error('spawn response lost'));
-    const request = { requestId: 'unknown-launch-123', slot: 'Reviewer', role: 'Reviewer', brain: 'test', agentTemplate: 'Agent' };
+    const request = { requestId: 'unknown-launch-123', configurationRevision: new FleetConfigService({configPath:f.config}).read().revision, slot: 'Reviewer', role: 'Reviewer', brain: 'test', agentTemplate: 'Agent' };
     expect((await f.call('POST', `/api/v1/tasks/${id}/members`, request)).status).toBe(202);
     await expect.poll(async () => (await f.app.memberAddition(id, request.requestId)).state).toBe('attention');
     await f.call('POST', `/api/v1/tasks/${id}/members`, request);
@@ -232,5 +233,60 @@ it('accepts startup without waiting for a worker, deduplicates it, and cancellat
     await f.settle();
     expect(f.app.getTask(id).task.state).toBe('cancelled');
     expect(f.cowork.createRoom).not.toHaveBeenCalled(); expect(f.supervisor.spawn).not.toHaveBeenCalled();
+  } finally { await f.server.close(); }
+});
+
+it('binds a new mission member to the configuration shown and replays the original receipt after edits', async () => {
+  const f = await fixture();
+  try {
+    const config = new FleetConfigService({ configPath: f.config });
+    const created = await f.call('POST', '/api/v1/tasks', { title: 'Reviewed model' });
+    const id = created.body.task.task_id;
+    const url = `/api/v1/tasks/${id}/members`;
+    const request = { requestId: 'original-123', slot: 'Reviewer', role: 'Reviewer', brain: 'test',
+      agentTemplate: 'Agent', configurationRevision: config.read().revision };
+    const change = (model: string) => writeFileSync(join(root, 'fleet', 'brains', 'test.yaml'),
+      'harness: claude-code\nmodel: ' + model + '\n', {mode:0o600});
+    const missing = await f.call('POST', url, { ...request, configurationRevision: undefined });
+    expect(missing.status).toBe(409);
+    expect(missing.body).toMatchObject({ accepted: false, error: { code: 'member_not_accepted' } });
+    change('second');
+    const stale = await f.call('POST', url, request);
+    expect(stale.status).toBe(409);
+    expect(stale.body).toMatchObject({ accepted: false, error: { code: 'member_not_accepted' } });
+    expect(f.supervisor.spawn).not.toHaveBeenCalled();
+    await expect(f.app.memberAddition(id, request.requestId)).rejects.toThrow('not found');
+    let allowed = true;
+    const guard = () => { if (!allowed) throw Error('revoked'); };
+    const revoked = { ...request, requestId: 'revoked-123', configurationRevision: config.read().revision };
+    await expect(f.app.addMember(id, revoked, async () => { allowed = false; }, guard))
+      .rejects.toThrow('revoked');
+    await expect(f.app.memberAddition(id, revoked.requestId)).rejects.toThrow('not found');
+    expect(f.supervisor.spawn).not.toHaveBeenCalled();
+    const interrupted = { ...request, requestId: 'interrupted-123', configurationRevision: config.read().revision };
+    await expect(f.app.addMember(id, interrupted, async () => { change('newer'); }))
+      .rejects.toThrow(/review/i);
+    await expect(f.app.memberAddition(id, interrupted.requestId)).rejects.toThrow('not found');
+    expect(f.supervisor.spawn).not.toHaveBeenCalled();
+    const reviewed = { ...request, requestId: 'reviewed-123', configurationRevision: config.read().revision };
+    expect((await f.call('POST', url, reviewed)).status).toBe(202);
+    await expect.poll(async () => (await f.app.memberAddition(id, reviewed.requestId)).state).toBe('succeeded');
+    change('third');
+    await expect(f.app.addMember(id, reviewed, undefined, guard)).rejects.toThrow('revoked');
+    expect((await f.call('POST', url, reviewed)).body.state).toBe('succeeded');
+    await expect(f.app.addMember(id, { ...reviewed, slot: 'SomeoneElse' })).rejects.toThrow('different settings');
+    const receipt = join(stateRoot(), 'member-additions', id, reviewed.requestId + '.json');
+    const proof = readFileSync(receipt, 'utf8');
+    writeFileSync(receipt, JSON.stringify({ ...JSON.parse(proof), taskId: 'other' }));
+    await expect(f.app.memberAddition(id, reviewed.requestId)).rejects.toThrow(/target/i);
+    await expect(f.app.addMember(id, reviewed)).rejects.toThrow(/target/i);
+    writeFileSync(receipt, proof);
+    const path = layoutRunPath('task-' + id);
+    const state = JSON.parse(readFileSync(path, 'utf8'));
+    state.rooms.mission.native.identity_cid = 'replacement';
+    writeFileSync(path, JSON.stringify(state));
+    await expect(f.app.memberAddition(id, reviewed.requestId)).rejects.toThrow(/target/i);
+    await expect(f.app.addMember(id, reviewed)).rejects.toThrow(/target/i);
+    expect(f.supervisor.spawn).toHaveBeenCalledOnce();
   } finally { await f.server.close(); }
 });

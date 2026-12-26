@@ -46,6 +46,10 @@ export function boundOwner(a: Admission) {
   return !!current && current.scope === a.scope && current.cid === a.cid;
 }
 
+export function requireBoundOwner(a: Admission): void {
+  if (!boundOwner(a)) throw new FleetError('forbidden', 'The Owner chat changed.');
+}
+
 export async function agentAction(
   s: WebServices,
   a: Admission,
@@ -55,9 +59,7 @@ export async function agentAction(
   const {
     input: { action, target: id, params: p },
   } = a;
-  const guard = () => {
-    if (!boundOwner(a)) throw new FleetError('forbidden', 'The Owner chat changed.');
-  };
+  const guard = () => requireBoundOwner(a);
   const commandId = key;
   const session = new SessionManagement(s,id,guard);
   const catalog=new SessionCatalog(s);

@@ -9,6 +9,7 @@ import type { Admission, Outcome } from '../application/owner-operations.js';
 import type { WebServices } from './server.js';
 import { SessionCatalog } from '../application/session-catalog.js';
 import { createMission, transitionTask } from './owner-shared.js';
+import { requireBoundOwner } from './owner-agents.js';
 import { requireChoice, requireTarget } from './owner-consent.js';
 
 const actor = { kind: 'local_control', surface: 'web' } as const;
@@ -213,6 +214,7 @@ export async function missionAction(
       return { state: 'accepted', taskId };
     case 'member.get': {
       const { requestId, roleId, state } = await api.memberAddition(taskId, str.parse(p.requestId));
+      requireBoundOwner(a);
       return { requestId, roleId, state, taskId };
     }
     case 'member.add': {
@@ -221,12 +223,13 @@ export async function missionAction(
         slot: str.parse(p.slot),
         role: str.parse(p.role),
         agentTemplate: str.parse(p.agentTemplate),
+        ...(p.configurationRevision === undefined ? {} : { configurationRevision: str.parse(p.configurationRevision) }),
         brain: p.brain as AddMemberRequest['brain'],
       };
       const { state, roleId } = await api.addMember(taskId, request, async (member) => {
         if (typeof member.brain === 'object')
           await new SessionCatalog(s).inline(member.brain.inline);
-      });
+      }, () => requireBoundOwner(a));
       return { state, taskId, roleId, requestId: key };
     }
     case 'session.attach':

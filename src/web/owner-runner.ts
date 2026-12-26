@@ -6,7 +6,7 @@ import {
   type Outcome,
   reads,
   runOnce,
-  lookupReceipt,
+  lookupStoredOperation,
 } from '../application/owner-operations.js';
 
 import { stateRoot } from '../paths.js';
@@ -26,11 +26,33 @@ import { agentAction, boundOwner } from './owner-agents.js';
 import { missionAction } from './owner-missions.js';
 import { redeem } from './owner-bridge.js';
 
+// The generic journal is not proof of access to the member's original room.
+// A revoked or replaced binding must not disclose its stored role or retry it.
+async function memberOutcome(s: WebServices, a: Admission, result: Outcome): Promise<Outcome> {
+  const unknown = { state: 'uncertain', code: 'unconfirmed' };
+  if (!boundOwner(a)) return unknown;
+  if (result.state === 'rejected' || result.requestId === undefined) return result;
+  if (!s.taskRooms || typeof result.taskId !== 'string' || typeof result.requestId !== 'string'
+      || result.requestId !== result.receipt) return unknown;
+  try {
+    const member = await s.taskRooms.memberAddition(result.taskId, result.requestId);
+    if (!boundOwner(a) || member.roleId !== result.roleId) return unknown;
+    return result;
+  } catch {
+    return unknown;
+  }
+}
+
 export async function executeOwner(s: WebServices, a: Admission, auth?: WebAuth): Promise<Outcome> {
   const { action, target } = a.input;
+  // A replay can return from runOnce without entering the member service.
+  if ((action === 'member.add' || action === 'member.get') && !boundOwner(a))
+    return { state: 'rejected', code: 'forbidden' };
   if (action === 'help') return { state: 'succeeded', ...ownerHelp(target) };
   if (action === 'receipt') {
-    const previous = lookupReceipt(target, a.owner);
+    const stored = lookupStoredOperation(target, a.owner);
+    if (stored?.memberAddition) return memberOutcome(s, a, stored.result);
+    const previous = stored?.result;
     if (!previous) return { state: 'unknown' };
     if (typeof previous.actionId === 'string') {
       const command=s.commands.get(previous.actionId);
@@ -87,6 +109,7 @@ export async function executeOwner(s: WebServices, a: Admission, auth?: WebAuth)
   if (s.configuration) publishFleetResourceCommit(s.configuration.path);
   // The receipt outlives this chat binding. Expose no revision or receipt
   // to a revoked chat, and never turn a dispatched action into a refusal.
+  if (action === 'member.add') return memberOutcome(s, a, result);
   if (['live.change', 'session.command', 'session.native'].includes(action) &&
       result.state !== 'rejected' && !boundOwner(a))
     return { state: 'uncertain', code: 'unconfirmed' };
