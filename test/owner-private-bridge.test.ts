@@ -65,7 +65,7 @@ it('inspects an isolated conversation over MCP, marks only the requested prefix 
       }),
     );
     const target = 'Analyst';
-    function request(text: string, action: string, params: Record<string, unknown> = {}) {
+    function request(text: string, action: string, params: Record<string, unknown> = {}, confirmedProposal?: string) {
       const key = 'p' + (active.length + 1);
       const { message_id: source } = db.commit(binding.scope, {
         side: 'owner',
@@ -78,7 +78,7 @@ it('inspects an isolated conversation over MCP, marks only the requested prefix 
       return async () => {
         const result = await client.callTool({
           name: 'fleet_owner',
-          arguments: { request: { source, action, target, params } },
+          arguments: { request: { source, action, target, params, confirmedProposal } },
         });
         expect(result.isError, action).not.toBe(true);
         return JSON.parse((result.content as Array<{ text: string }>)[0].text);
@@ -86,6 +86,8 @@ it('inspects an isolated conversation over MCP, marks only the requested prefix 
     }
     const { scope, revision, instance } = await request('Settings Analyst', 'privacy.get')();
     expect(scope).toBeTruthy();
+    db.commit(binding.scope, { side: 'assistant', key: 'clarify', text: 'Вы про Analyst?', files: [] });
+    expect(await request('Да', 'privacy.get', {}, 'privacy.get')()).toMatchObject({ scope, revision, instance });
     const content = 'Тест🧪'.repeat(400);
     const one = db.commit(scope, { side: 'assistant', key: 'one', text: content, files: [] });
     db.commit(scope, { side: 'assistant', key: 'two', text: 'after', files: [] });

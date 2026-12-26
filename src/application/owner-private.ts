@@ -47,7 +47,9 @@ export function checkPrivateRequest(input: Operation, raw: unknown) {
     const quoted = closing ? opening + rest : rest;
     const pair = quoted[0] === '«' ? '»' : quoted[0] === '“' ? '”' : quoted[0] === '"' ? '"' : '';
     if (pair && (quoted.endsWith(pair) || quoted.endsWith(pair + '.'))) {
-      if (quoted.slice(1, quoted.endsWith('.') ? -2 : -1) !== text) refuse();
+      const inner = quoted.slice(1, quoted.endsWith('.') ? -2 : -1);
+      const multiple = inner.includes(quoted[0]!) || inner.includes(pair);
+      if ((multiple ? quoted : inner) !== text) refuse();
     } else if (closing || rest !== text) refuse();
     directive = directive.slice(0, boundary.index);
   }

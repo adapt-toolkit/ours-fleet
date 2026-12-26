@@ -93,7 +93,7 @@ export const operation = z
   .object({
     source: z.string().regex(/^(ap1_[a-f0-9]{32}|tg1_[a-f0-9]{64})$/),
     action: z.enum([...reads, ...writes]),
-    confirmedProposal: z.enum(writes).optional(),
+    confirmedProposal: z.enum([...writes, 'privacy.get']).optional(),
     target: z.string().trim().min(1).max(256),
     params: z.record(z.string(), z.unknown()),
   })

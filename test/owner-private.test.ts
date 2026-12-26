@@ -266,6 +266,11 @@ it('protects Codex ACP 2.7.0 and Claude ACP 0.103.0 inputs, including title-less
   }
 });
 it('supports quoted entire payloads, numbered bounds with dates and disclosed restart effects', () => {
+  for (const text of ['«A» и «B»', '"A" и "B"', '“A” и “B”']) {
+    const raw = 'Отправь Lyra: ' + text;
+    expect(() => claim('session.send', {generation: 'g1', text}, raw)).not.toThrow();
+    expect(() => claim('session.send', {generation: 'g1', text: text.slice(1,-1)}, raw)).toThrow();
+  }
   const p = { generation: 'g1', text: 'Текст.' };
   for (const suffix of ['«Текст.»', '«Текст.».', '"Текст."', '“Текст.”'])
     expect(() => claim('session.send', p, 'Отправь Lyra: ' + suffix)).not.toThrow();
