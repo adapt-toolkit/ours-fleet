@@ -66,6 +66,8 @@ export interface CreationDeps {
   identityProvisioner?: IdentityProvisioner;
   /** Descriptive progress around the existing transaction; never a second workflow. */
   guard?(): void;
+  /** Report a definite veto before launcher entry to the originating operation. */
+  refuseBeforeLaunch?(cause: Error): never;
   onStage?(stage: CreationCoreStage, evidence?: Record<string, string | boolean>): void;
 }
 

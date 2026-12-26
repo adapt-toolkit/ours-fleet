@@ -442,3 +442,134 @@ it.each([1, 2, 3, 4, 5, 'replacement', 'expiry'] as const)(
   },
   30000,
 );
+
+it.each(['before', 'starting_temp'] as const)(
+  'refuses a first supervisor launch if task deletion starts %s',
+  async (at) => {
+    const runId = 'task-' + taskId;
+    const participant = 'developer';
+    const name = allocateLayoutMemberName(runId, participant, [
+      { label: 'Developer', source: 'template_ref' },
+    ]);
+    const creationActionId = runId + ':' + participant;
+    const remove = () => beginTaskDeletionIntent(taskId, { kind: 'local_control', surface: 'cli' });
+    if (at === 'before') remove();
+    const launch = vi.fn(async () => {});
+    await expect(
+      spawn.spawnTemp(
+        {
+          name,
+          temp: true,
+          configPath: config,
+          surface: 'cli',
+          agentDefinition: state.agent_templates!.Developer,
+          taskOwner: { taskId, layout: { runId, participant }, creationActionId },
+          creationActionId,
+        },
+        '/invalid',
+        launch,
+        {
+          onStage: (stage) => {
+            if (stage === at) remove();
+          },
+        },
+      ),
+    ).rejects.toThrow('TASK_SUPERVISOR_RETIRED');
+    expect(launch).not.toHaveBeenCalled();
+    expect(existsSync(agentDir(name, true))).toBe(false);
+  },
+);
+
+const resumeLauncher = vi.hoisted(() => vi.fn(async () => {}));
+vi.mock('../src/temp-lifecycle.js', async (original) => ({
+  ...(await original<typeof import('../src/temp-lifecycle.js')>()),
+  makeTempSupervisorLauncher: () => resumeLauncher,
+}));
+
+it('resumes only a still active task supervisor', async () => {
+  const runId = 'task-' + taskId;
+  const participant = 'developer';
+  const name = allocateLayoutMemberName(runId, participant, [
+    { label: 'Developer', source: 'template_ref' },
+  ]);
+  const creationActionId = runId + ':' + participant;
+  await spawn.spawnTemp(
+    {
+      name,
+      temp: true,
+      configPath: config,
+      surface: 'cli',
+      agentDefinition: state.agent_templates!.Developer,
+      taskOwner: { taskId, layout: { runId, participant }, creationActionId },
+      creationActionId,
+    },
+    '/invalid',
+    async () => {},
+  );
+  resumeLauncher.mockClear();
+  await spawn.resumeTaskSupervisor(name, '/invalid');
+  expect(resumeLauncher).toHaveBeenCalledWith(
+    '/invalid',
+    ['_run-temp', name],
+    agentDir(name, true),
+  );
+  beginTaskDeletionIntent(taskId, { kind: 'local_control', surface: 'cli' });
+  await expect(spawn.resumeTaskSupervisor(name, '/invalid')).rejects.toThrow(
+    'TASK_SUPERVISOR_RETIRED',
+  );
+  expect(resumeLauncher).toHaveBeenCalledOnce();
+});
+
+it.each(['before', 'starting_temp', 'after-guard'] as const)(
+  'rolls back a layout spawn without uncertainty on deletion at %s',
+  async (at) => {
+    const real = spawn.spawnTemp;
+    const launch = vi.fn(async () => {
+      throw Error('launcher entered');
+    });
+    const run = 'task-' + taskId;
+    const layouts = new TaskLayouts(config);
+    let name = '';
+    let starting = false,
+      removed = false;
+    const remove = () => {
+      beginTaskDeletionIntent(taskId, { kind: 'local_control', surface: 'cli' });
+      removed = true;
+    };
+    const effect = vi
+      .spyOn(spawn, 'spawnTemp')
+      .mockImplementation((opts, bin, _launch, creation) => {
+        name = opts.name;
+        if (at === 'before') remove();
+        return real(opts, bin, launch, {
+          ...creation,
+          onStage(stage) {
+            if (stage === 'starting_temp') {
+              starting = true;
+              if (at === 'starting_temp') remove();
+            }
+          },
+          guard() {
+            creation!.guard!();
+            if (starting && at === 'after-guard') remove();
+          },
+        });
+      });
+    try {
+      await expect(layouts.initializeRooms(getTask(taskId))).rejects.toThrow();
+      expect(removed).toBe(true);
+      expect(launch).not.toHaveBeenCalled();
+      expect(existsSync(agentDir(name, true))).toBe(false);
+      expect(
+        existsSync(join(privateRuntimeRoot(), 'launches', binderKey('temporary', name) + '.json')),
+      ).toBe(false);
+      expect(tempArchiveForCreationAction(name, run + ':developer')).toBeUndefined();
+      const saved = new RoomLayoutService(config).open(run, true).snapshot();
+      expect(saved.uncertain).toBeUndefined();
+      expect(saved.participants.developer.instance).toBeUndefined();
+    } finally {
+      effect.mockRestore();
+    }
+  },
+  30000,
+);

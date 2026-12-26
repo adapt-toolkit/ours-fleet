@@ -476,7 +476,7 @@ export async function spawnTemp(
 
 async function spawnTempInner(
   o: SpawnOpts, preparedRole: ResolvedRole, binPath: string, launch: SupervisorLauncher, tx: CreationTransaction,
-  {onStage,guard}: CreationDeps,
+  {onStage,guard,refuseBeforeLaunch}: CreationDeps,
 ): Promise<string> {
   const cfg = loadConfig(o.configPath);
   const { temporaryLoops, ...launchRole } = preparedRole;
@@ -557,22 +557,29 @@ async function spawnTempInner(
     roomIdentityCid: o.roomMemberStartup.room_identity_cid,
     creationActionId: o.creationActionId!,
   } : undefined));
-  if (o.taskOwner || o.roomMemberStartup?.task_id) taskSupervisorMayRun(o.name);
   // Run the supervisor independently. On a service-managed host the temp
   // runner gets its own transient unit/job, so stopping the coordinator's unit
   // cannot kill a live worker in the coordinator's cgroup.
   onStage?.('starting_temp');
   guard?.();
+  if (o.taskOwner || o.roomMemberStartup?.task_id) requireActiveTaskSupervisor(o.name, refuseBeforeLaunch);
   if (o.taskOwner?.layout) storeTemporaryLaunch(role, o.taskOwner.creationActionId);
   enteredLauncher = true;
   await launch(binPath, ['_run-temp', o.name], dir);
   return dir;
 }
 
+function requireActiveTaskSupervisor(name: string, refuse?: CreationDeps['refuseBeforeLaunch']): void {
+  if (taskSupervisorMayRun(name)) return;
+  const error = Error('TASK_SUPERVISOR_RETIRED');
+  refuse?.(error);
+  throw error;
+}
+
 /** Resume the exact durable task launch; no creation, invite issuance or state rotation. */
 export async function resumeTaskSupervisor(name: string, binPath: string): Promise<void> {
   requireManualLaunch();
-  if (!taskSupervisorMayRun(name)) throw Error('TASK_SUPERVISOR_RETIRED');
+  requireActiveTaskSupervisor(name);
   const dir = agentDir(name, true);
   if (requestedTempStopReason(dir)) throw Error('TASK_SUPERVISOR_STOP_REQUESTED');
   const launcher = readTempSupervisor(dir)?.kind === 'detached'

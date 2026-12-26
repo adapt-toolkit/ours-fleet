@@ -39,7 +39,8 @@ export interface LayoutSupervisor {
   /** Must verify current launch, CID, live session and standalone ownership. */
   verify(instance: LayoutInstance): Promise<void>;
   spawn(key: string, template: string, definition?: import('../config.js').AgentTemplateDefinition,
-    labels?: import('./member-naming.js').LabelCandidate[], recheck?: () => void): Promise<LayoutInstance>;
+    labels?: import('./member-naming.js').LabelCandidate[], recheck?: () => void,
+    refuseBeforeLaunch?: (cause: Error) => never): Promise<LayoutInstance>;
   join(instance: LayoutInstance, invite: string, roomCid: string, membership?: { roomId: string; role: string }): Promise<void>;
   assign(instance: LayoutInstance, assignment: LayoutAssignment): Promise<void>;
   /** Retire the exact instance, or confirm it is already stopped; never stop a replacement. */
@@ -173,22 +174,23 @@ export class RoomLayout {
       return work(s);
     });
   }
-  private async mutation<T>(s: RoomLayoutState, id: string, work: (recheck?: () => void) => Promise<T>, commit: (result: T) => void): Promise<void> {
+  private async mutation<T>(s: RoomLayoutState, id: string, work: (recheck?: () => void, refuseBeforeLaunch?: (cause: Error) => never) => Promise<T>, commit: (result: T) => void): Promise<void> {
     // A denied preflight has no external outcome to reconcile. Keep it retryable.
     const recheck = await this.beforeEffect?.(s, id);
     if(id.startsWith('assignment:') && this.supervisor.durableAssignments)s.durableAssignment=id;
     s.uncertain = id; this.save(s);
     let result: T;
     let refusal: PreLaunchRefusal | undefined;
+    const refuseBeforeLaunch = (cause: unknown): never => {
+      refusal = new PreLaunchRefusal(cause);
+      throw refusal;
+    };
     const check = recheck && (() => {
       try { recheck(); }
-      catch (cause) {
-        refusal = new PreLaunchRefusal(cause);
-        throw refusal;
-      }
+      catch (cause) { refuseBeforeLaunch(cause); }
     });
     try {
-      result = await work(check || undefined);
+      result = await work(check || undefined, refuseBeforeLaunch);
     } catch (error) {
       // A transport failure or incomplete rollback still needs reconciliation.
       if (id.startsWith('spawn:') && refusal && error === refusal) {
@@ -226,8 +228,8 @@ export class RoomLayout {
         // Pass exactly the template from the locked run, including ordinary
         // participants. The engine may have been opened before this revision.
         const definition = s.agent_templates?.[template];
-        await this.mutation(s, `spawn:${resolvedKey}`, recheck =>
-          this.supervisor.spawn(resolvedKey, template, definition, labels, recheck), i => { p.instance = i; });
+        await this.mutation(s, `spawn:${resolvedKey}`, (recheck, refuse) =>
+          this.supervisor.spawn(resolvedKey, template, definition, labels, recheck, refuse), i => { p.instance = i; });
         await this.verify(p.instance!);
       }
     }

@@ -62,7 +62,8 @@ export class NativeLayoutSupervisor implements LayoutSupervisor {
     return result;
   }
   async spawn(key: string, template: string, snapshot?: AgentTemplateDefinition,
-    labels: LabelCandidate[] = [], recheck?: () => void): Promise<LayoutInstance> {
+    labels: LabelCandidate[] = [], recheck?: () => void,
+    refuseBeforeLaunch?: (cause: Error) => never): Promise<LayoutInstance> {
     recheck?.();
     const definition = snapshot ?? this.templates[template];
     if (!definition) throw Error(`agent template not found in run snapshot: ${template}`);
@@ -83,7 +84,7 @@ export class NativeLayoutSupervisor implements LayoutSupervisor {
       ...(task ? { taskOwner: { taskId: task.task_id, layout: { runId: this.runId, participant: key },
         creationActionId: `${this.runId}:${key}` } } : {}),
       creationActionId: `${this.runId}:${key}`, surface: 'cli' }, fileURLToPath(new URL('../cli.js', import.meta.url)),
-      undefined, { guard: recheck });
+      undefined, { guard: recheck, refuseBeforeLaunch });
     const deadline = Date.now() + 120_000; let last: unknown;
     while (Date.now() < deadline) {
       try { return await this.inspect(name, true); } catch (e) { last = e; }
