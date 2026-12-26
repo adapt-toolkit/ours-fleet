@@ -188,7 +188,18 @@ export class SubscriptionService {
     }, left());
   }
 
-  async startLogin(provider: SubscriptionProvider, owner: string): Promise<LoginView> {
+  private readonly delegated = new WeakSet<LoginHandle>();
+
+  delegatedLogin(owner:string,provider?:SubscriptionProvider):LoginHandle|undefined {
+    return [...this.logins.values()].find(login=>login.owner===owner&&this.delegated.has(login)&&
+      (provider ? login.view().provider===provider : ['starting','awaiting_user','verifying'].includes(login.view().state)));
+  }
+
+  async startLogin(provider: SubscriptionProvider, owner: string, delegated=false): Promise<LoginView> {
+    if(delegated&&[...this.logins.values()].some(login=>
+      (login.owner===owner||login.view().provider===provider)&&
+      ['starting','awaiting_user','verifying'].includes(login.view().state)))
+      throw new FleetError('conflict','A sign-in is already active');
     for (const [id, login] of this.logins) {
       const view = login.view();
       if (view.provider !== provider) continue;
@@ -202,6 +213,7 @@ export class SubscriptionService {
       : new CodexDeviceLogin(owner, this.bins, home, profileId, this.options.onChange);
     const loginId = login.view().loginId;
     this.logins.set(loginId, login);
+    if(delegated)this.delegated.add(login);
     void this.completeLogin(provider, profileId, login);
     // Give the CLI a moment to print its URL so the first response is useful.
     const deadline = this.now() + 8_000;

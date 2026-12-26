@@ -14,7 +14,8 @@ import { findStatus, markPersonalCardsSeen } from '../statuses/status-store.js';
 import { sessionIdentityCid } from '../statuses/status-ledger.js';
 import { publicStatus } from '../statuses/status-routes.js';
 import { FleetError } from '../application/errors.js';
-import type { WebAuth } from './auth.js';
+import type { WebAuth, BrowserSession } from './auth.js';
+import { bindBrowserRequest } from './owner-browser.js';
 import type { WebServices } from './server.js';
 import { MAX_ATTACHMENT_BODY } from './agent-attachments.js';
 
@@ -74,8 +75,9 @@ export function chatPreview(){
  });
 }
 export function registerChatRoutes(app:FastifyInstance,services:WebServices,auth:WebAuth,bounded=channelReads()){
+ const browser=new WeakMap<FastifyRequest,BrowserSession>();
  function current(request:FastifyRequest,write=false){
-  auth.authenticate(request,write);
+  browser.set(request,auth.authenticate(request,write));
   const b=chatConfig();
   if(!b)throw new FleetError('capability_unavailable','Personal conversation unavailable');
   if(write&&!chatEnabled())throw new FleetError('forbidden','Personal conversation is read only');
@@ -227,7 +229,12 @@ export function registerChatRoutes(app:FastifyInstance,services:WebServices,auth
  app.post(routeBase+'/messages',async req=>read(req,true,(s,b)=>{
   if((req.body as {reference?:unknown})?.reference!==undefined)throw new FleetError('invalid_request','Use the channel discussion endpoint');
   const body=req.body as Parameters<typeof queueOwner>[2];
-  return queueOwner(s,b,{key:body.key,text:body.text??'',attachment_ids:body.attachment_ids});
+  const lease=browser.get(req);
+  const fresh=routeBase===base&&lease&&typeof body.key==='string'&&
+    !s.db.prepare("SELECT 1 FROM requests WHERE scope=? AND side='owner' AND key=?").get(b.scope,body.key);
+  const receipt=queueOwner(s,b,{key:body.key,text:body.text??'',attachment_ids:body.attachment_ids});
+  if(fresh&&lease)bindBrowserRequest(auth,receipt.message_id,lease);
+  return receipt;
  }));
  app.post(routeBase+'/seen',async req=>{
   const body=req.body as {ids?:string[];throughCursor?:string};

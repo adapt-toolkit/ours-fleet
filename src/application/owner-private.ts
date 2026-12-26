@@ -3,6 +3,9 @@ import { directWords, mentions } from './owner-source.js';
 import { FleetError } from './errors.js';
 
 export const privateActions = [
+  'login.start',
+  'login.cancel',
+  'device.logout',
   'chat.inspect',
   'chat.seen',
   'card.answer',
@@ -20,7 +23,7 @@ function refuse(): never {
 // proposal. Never send that source, or its other private contents, over control.
 export function checkPrivateRequest(input: Operation, raw: unknown) {
   const { target, action, params: p } = input;
-  if (action === 'privacy.get') {
+  if (action === 'privacy.get' || action === 'login.status') {
     if (
       !input.source.startsWith('ap1_') ||
       typeof raw !== 'string' ||

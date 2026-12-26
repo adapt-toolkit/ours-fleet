@@ -17,6 +17,7 @@ export const reads = [
   'config.preview',
   'topology.get',
   'topology.preview',
+  'login.status',
   'privacy.get',
   'profiles',
   'devices',
@@ -100,7 +101,7 @@ export const operation = z
   .object({
     source: z.string().regex(/^(ap1_[a-f0-9]{32}|tg1_[a-f0-9]{64})$/),
     action: z.enum([...reads, ...writes]),
-    confirmedProposal: z.enum([...writes, 'privacy.get']).optional(),
+    confirmedProposal: z.enum([...writes, 'privacy.get', 'login.status']).optional(),
     target: z.string().trim().min(1).max(256),
     params: z.record(z.string(), z.unknown()),
   })
@@ -140,7 +141,12 @@ function verify(b: ChatBinding, input: Operation, telegram?: TelegramDelivery) {
     input.target === 'Assistant' &&
     ['agent.stop', 'agent.restart', 'agent.fresh', 'agent.apply'].includes(input.action);
   if (telegram) {
-    if (isPrivate(input.action) || input.action === 'privacy.get') return deny();
+    if (
+      isPrivate(input.action) ||
+      input.action === 'privacy.get' ||
+      input.action === 'login.status'
+    )
+      return deny();
     if (self && !telegram.acknowledged?.()) return deny();
     if (!telegram.direct?.length) return deny();
     return evidence(input, telegram.direct, telegram.proposal);

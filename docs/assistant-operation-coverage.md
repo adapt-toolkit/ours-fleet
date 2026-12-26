@@ -2,7 +2,7 @@
 
 The [App inventory](assistant-operations.md) names 103 distinct actions. The table counts a name once even if two screens use it. It excludes the separate help and receipt utilities, existing chat and task tools, and flows without an action name.
 
-The integration registers 82 actions. The other 21 need implementation or a consent decision. Each registered action has a handler and parameter help. The registration check does not exercise the handler. Direct evidence comes from `test/owner-operations.test.ts`, `test/owner-handlers.test.ts`, `test/owner-accounts.test.ts`, `test/owner-private.test.ts` and `test/owner-private-bridge.test.ts` and `test/owner-management.test.ts`. Handler checks use service doubles to check arguments and errors. A dash means no dedicated evidence recorded for that layer. The transport test for restart uses a stub command. A full end-to-end pass requires a real request from the client through the Assistant tool to a verified domain result. The isolated mission test starts at a stored Owner chat message and calls the real MCP client, supervisor bridge, Web control server, task store and deletion worker. It excludes browser input and model interpretation. The isolated chat test starts with a stored Owner command and uses the same transport, synthetic registered roles, the real conversation store and chat policy. No row claims live validation.
+The integration registers 86 actions. The other 17 need implementation or a consent decision. Each registered action has a handler and parameter help. The registration check does not exercise the handler. Direct evidence comes from the relevant `test/owner-*.test.ts` suites and `test/web/subscription-routes.test.ts`. Handler checks use service doubles to check arguments and errors. A dash means no dedicated evidence recorded for that layer. The transport test for restart uses a stub command. A full end-to-end pass requires a real request from the client through the Assistant tool to a verified domain result. The isolated mission test starts at a stored Owner chat message and calls the real MCP client, supervisor bridge, Web control server, task store and deletion worker. It excludes browser input and model interpretation. The isolated chat test starts with a stored Owner command and uses the same transport, synthetic registered roles, the real conversation store and chat policy. No row claims live validation.
 
 | Action | Registered | Direct test evidence | End-to-end | Live |
 |---|---|---|---|---|
@@ -36,7 +36,7 @@ The integration registers 82 actions. The other 21 need implementation or a cons
 | `contact.list` | No | — | — | — |
 | `contact.remove` | No | — | — | — |
 | `contact.send` | No | — | — | — |
-| `device.logout` | No | — | — | — |
+| `device.logout` | Yes | Synthetic bound browser and service double | — | — |
 | `device.revoke` | Yes | Service double | — | — |
 | `devices` | Yes | Service double | — | — |
 | `layout.delete` | Yes | Handler and service refusal | — | — |
@@ -51,9 +51,9 @@ The integration registers 82 actions. The other 21 need implementation or a cons
 | `lists` | Yes | Handler and service refusal | — | — |
 | `live.change` | Yes | Handler and service refusal | — | — |
 | `live.settings` | Yes | Handler and service refusal | — | — |
-| `login.cancel` | No | — | — | — |
-| `login.start` | No | — | — | — |
-| `login.status` | No | — | — | — |
+| `login.cancel` | Yes | Bound browser and service double | HTTP messages, two sessions and fake CLI | — |
+| `login.start` | Yes | Bound browser and service double | HTTP messages, two sessions and fake CLI | — |
+| `login.status` | Yes | Bound browser and service double | HTTP messages, two sessions and fake CLI | — |
 | `member.add` | Yes | Stub member service, duplicate IDs | — | — |
 | `member.get` | Yes | Handler and service refusal | — | — |
 | `privacy.change` | Yes | Mode service double | Isolated MCP to pause policy | — |

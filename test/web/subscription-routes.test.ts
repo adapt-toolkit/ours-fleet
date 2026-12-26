@@ -1,7 +1,12 @@
 import { mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { activateChat } from '../../src/assistant-chat/binding.js';
+import { agentDir } from '../../src/paths.js';
+import { executeOwner } from '../../src/web/owner-runner.js';
+import { directWords } from '../../src/application/owner-source.js';
+import { type WebServices } from '../../src/web/server.js';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { WebAuth } from '../../src/web/auth.js';
 import { AuditSink } from '../../src/web/audit.js';
 import { TrustedDeviceStore } from '../../src/web/device-store.js';
@@ -46,10 +51,56 @@ async function authenticated() {
     headers: { ...headers, authorization: `Bootstrap ${server.auth.bootstrapSecret}` },
   });
   const cookie = ([] as string[]).concat(exchange.headers['set-cookie'] ?? []).map(v => v.split(';')[0]).join('; ');
-  return { server, cookie, csrf: exchange.json().csrfToken as string, auditDir: join(dir, 'audit') };
+  return { server, subscriptions, cookie, csrf: exchange.json().csrfToken as string, auditDir: join(dir, 'audit') };
 }
 
 describe('subscription routes', () => {
+  it('delivers delegated sign-in only to the browser inserting the original Assistant request', async () => {
+    vi.stubEnv('OURS_FLEET_ASSISTANT_CHAT', '1');
+    const { server, subscriptions, cookie, csrf } = await authenticated();
+    const dir = agentDir('Assistant'), cid = 'Assistant@' + 'a'.repeat(64);
+    try {
+      mkdirSync(join(dir, '.ours-bridge'), { recursive: true });
+      writeFileSync(join(dir, '.ours-bridge', 'descriptor.json'), JSON.stringify({ cid, generation: 2, capability: 'test' }));
+      const {scope} = activateChat({role:'Assistant',dir,cid,generation:2,capability:'test',task:false});
+      const original = {...headers,cookie,'x-csrf-token':csrf};
+      const exchange = await server.app.inject({method:'POST',url:'/api/v1/auth/exchange',
+        headers:{...headers,authorization:'Bootstrap ' + server.auth.mintBootstrap()}});
+      const other = {...headers, cookie: ([] as string[]).concat(exchange.headers['set-cookie'] ?? []).map(v=>v.split(';')[0]).join('; '),
+        'x-csrf-token': exchange.json().csrfToken as string};
+      async function post(h:typeof original, key:string) {
+        const res = await server.app.inject({method:'POST',url:'/api/v1/assistant-chat/messages',headers:h,
+          payload:{key,scopeToken:scope,text:key + ' claude'}});
+        expect(res.statusCode,res.body).toBe(200);
+        return res.json().message_id as string;
+      }
+      const source = await post(original,'login.start');
+      expect(await post(other,'login.start')).toBe(source);
+      const run = (source:string,action:'login.start'|'login.status'|'login.cancel',params:Record<string,unknown>) =>
+        executeOwner({subscriptions} as WebServices, {input:{source,target:'claude',params,action},scope,cid,
+          generation:2, owner:'9'.repeat(64),words:directWords('claude')},server.auth);
+      const accepted = await run(source,'login.start',{confirmation:'claude'});
+      expect(accepted).toMatchObject({state:'accepted',code:'awaiting_user'});
+      const url = '/api/v1/subscriptions/assistant-login';
+      expect((await server.app.inject({url,headers})).statusCode).toBe(401);
+      expect((await server.app.inject({url,headers:other})).json()).toEqual({login:null});
+      const response = await server.app.inject({url,headers:original});
+      expect(response.headers['cache-control']).toContain('no-store');
+      const login = response.json().login;
+      expect(login.url).toMatch(/^https:\/\/claude\.com\//);
+      const status = await run(await post(original,'login.status'),'login.status',{});
+      expect(status.code).toBe('awaiting_user');
+      expect(JSON.stringify([accepted,status])).not.toContain(login.url);
+      expect(JSON.stringify([accepted,status])).not.toContain(login.loginId);
+      expect((await run(await post(other,'second'),'login.start',{confirmation:'claude'})).state).toBe('rejected');
+      expect((await run(await post(original,'login.cancel'),'login.cancel',{confirmation:'claude',revision:status.revision})).state).toBe('succeeded');
+      expect((await server.app.inject({url,headers:original})).json()).toEqual({login:null});
+    } finally {
+      vi.unstubAllEnvs();
+      await server.close();
+    }
+  });
+
   it('requires a session and CSRF for mutations', async () => {
     const { server, cookie } = await authenticated();
     expect((await server.app.inject({ method: 'GET', url: '/api/v1/subscriptions', headers })).statusCode).toBe(401);

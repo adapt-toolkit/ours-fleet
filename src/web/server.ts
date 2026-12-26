@@ -1168,6 +1168,13 @@ export async function buildWebServer(
     return { providers: await subscriptions().list() };
   });
 
+  // A login URL or device code belongs only to the same authenticated browser.
+  app.get('/api/v1/subscriptions/assistant-login',async (request,reply)=>{
+    const session=auth.authenticate(request);
+    reply.header('Cache-Control','private, no-store');
+    return {login:subscriptions().delegatedLogin(session.id)?.view()??null};
+  });
+
   app.post<{ Params: { provider: string } }>('/api/v1/subscriptions/:provider/logins', async (request, reply) => {
     const session = auth.authenticate(request, true);
     const login = await subscriptions().startLogin(provider(request.params.provider), session.id);

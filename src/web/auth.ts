@@ -182,7 +182,11 @@ export class WebAuth {
   }
 
   logout(request: FastifyRequest): void {
-    const session = this.authenticate(request, true);
+    this.logoutSession(this.authenticate(request, true));
+  }
+
+  logoutSession(session: Pick<BrowserSession, 'id' | 'absoluteExpiresAt'>): void {
+    if (!this.sessionValid(session)) throw new FleetError('unauthorized','Session has expired');
     const deviceId = this.sessionDevices.get(session.id);
     if (session.id.startsWith('workspace:')) this.workspaceDevices?.revoke(session.id.slice(10));
     else if (deviceId && deviceId !== 'unprotected') this.devices.revokeId(deviceId);

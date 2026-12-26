@@ -30,6 +30,14 @@ export const groups = {
       'App only. Use exact author role, confirmation, card ID, revision and complete text, all explicit in the command or accepted proposal. Put text last after a colon and space or quote it. No secrets. The recipient sees attribution via Assistant.',
   },
   accounts: {
+    'login.start':
+      'App only. Target and confirmation equal codex or claude. Open Subscriptions on the same device to use the protected link and code. Do not collect codes or URLs. A pending sign-in blocks a new one.',
+    'login.status':
+      'App only. Use provider as target. Returns state and revision only for a sign-in initiated through this browser.',
+    'login.cancel':
+      'App only. Target and confirmation equal provider. Use the current revision from login.status.',
+    'device.logout':
+      'App only. Use device as target and confirmation for the browser that submitted this exact request. Explain that this ends its session and revokes its saved access.',
     profiles: 'Use target fleet. Lists saved subscription profiles without fetching credentials.',
     'profile.check':
       'Use profile ID and provider (codex or claude) to refresh health. This is separate from a paid probe.',
