@@ -26,12 +26,12 @@ async function enroll(){
   generation=randomUUID();
   writeMember({...member,generation});
 }
-function service(){
+function service(runningHarness='codex'){
   return new RoleCommandService({
     configPath,repository:new RoleRepository({configPath}),ops:{binPath:'isolated'} as never,
     restartTimeoutMs:120,restartPollMs:5,
     status:async()=>({overall:'online',observedAt:'now',supervisor:{liveness:'running'},
-      session:{evidence:'authoritative',generation,sessionId:conversation,runningHarness:'codex',
+      session:{evidence:'authoritative',generation,sessionId:conversation,runningHarness,
         backend:'acp',reachability:'online',readiness:'idle',confirmed:[]}} as never),
   });
 }
@@ -57,6 +57,32 @@ beforeEach(async()=>{
 afterEach(()=>{vi.unstubAllEnvs();rmSync(home,{recursive:true,force:true})});
 
 describe('durable-continue-stop-uncertain',()=>{
+  const conflict=`name: Chat
+harness: claude-code
+session: acp
+permissions: {approval: ask, filesystem: workspace}
+approvalSource: explicit
+harness_options: {permission_mode: bypassPermissions}
+`;
+  it('refuses a conflicting retained policy before stopping its worker',async()=>{
+    writeFileSync(join(dir,'role.yaml'),conflict);
+    const [result]=await service('claude-code').executeBatch(action);
+    expect(stop).not.toHaveBeenCalled();
+    expect(start).not.toHaveBeenCalled();
+    expect(result).toMatchObject({state:'failed',error:{code:'conflict'}});
+    expect(readMember(key)).toMatchObject({desired:'running',generation});
+  });
+  it('refuses a newly conflicting policy after the original worker stopped',async()=>{
+    stop.mockImplementationOnce(async()=>{
+      remove();
+      writeFileSync(join(dir,'role.yaml'),conflict);
+      return 'stopped';
+    });
+    const [result]=await service().executeBatch(action);
+    expect(stop).toHaveBeenCalledOnce();
+    expect(start).not.toHaveBeenCalled();
+    expect(result).toMatchObject({state:'failed',stoppedWithoutStart:true});
+  });
   it('cannot retire a new worker under the same name',async()=>{
     const worker=readMember(key)!;
     await expect(unregisterMember(key,{}, {incarnation:worker.incarnation,generation:randomUUID()}))

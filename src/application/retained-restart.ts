@@ -4,6 +4,7 @@ import type {ResolvedRole} from '../config.js';
 import {agentDir} from '../paths.js';
 import {memberKey,readMember} from '../supervisor/catalog.js';
 import {getAdapter} from '../harness/registry.js';
+import {requirePermissionPolicy} from '../permissions.js';
 import {readManagedRecovery} from '../managed-recovery.js';
 import {savedConversationId} from '../assistant-chat/session-binding.js';
 import {DURABLE_SESSION_FILE,readTempSupervisor,stopTempSupervisor,tempSupervisorLiveness,
@@ -35,6 +36,9 @@ export function retainedTarget(id:string,initial:ResolvedRole) {
   const runnerId=read('.session-id');
   if(!runnerId || JSON.parse(marker)?.version!==1)stale();
   function validate(role:ResolvedRole,conversation:string) {
+    // The snapshot bytes are fenced below on both sides of Stop. A policy
+    // rejected by the adapter must never take down the original worker.
+    requirePermissionPolicy(role);
     const next=readTempSupervisor(dir);
     if(hasAssociationFile(id) || !next || next.launchId!==launch!.launchId || next.role!==id || next.kind!=='fleet-managed' ||
        next.target!==key || next.taskOwner || read(DURABLE_SESSION_FILE)!==marker ||

@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { SessionControlError } from '../session/types.js';
+import { PermissionPolicyError } from '../permissions.js';
 import { CreationConflictError } from '../creation.js';
 
 export type FleetErrorCode =
@@ -64,6 +65,8 @@ export function safeLine(input: string, max = 512): string {
 
 export function normalizeError(error: unknown, requestId?: string): FleetError {
   if (error instanceof FleetError) return error;
+  if (error instanceof PermissionPolicyError)
+    return new FleetError('conflict', error.message, { requestId });
   if (error instanceof CreationConflictError)
     return new FleetError('conflict', error.message, { requestId, retryable: true });
   if (error instanceof SessionControlError) {
