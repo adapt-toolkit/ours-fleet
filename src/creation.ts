@@ -1,3 +1,4 @@
+import { PreLaunchRefusal } from './application/team-authority.js';
 import { preparePermanentAssignment } from './agent-ours/service.js';
 import { existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
@@ -185,6 +186,8 @@ export async function withCreationTransaction<T>(
     if (rollbackFailures.length) {
       log(`creation rollback incomplete: ${rollbackFailures.join('; ')}`);
       original.message += ` (rollback also failed: ${rollbackFailures.join('; ')})`;
+      // Failed cleanup leaves local state to reconcile even if no process started.
+      if (original instanceof PreLaunchRefusal) throw new Error(original.message, { cause: original });
     }
     throw original;
   }

@@ -1,5 +1,6 @@
 import {reconcileTeamStep, stableRoomName} from './layout-recovery.js';
 import { canonicalAddress, samePrincipal } from '../ours-address.js';
+import { PreLaunchRefusal } from '../application/team-authority.js';
 import { publishFleetResourceCommit } from '../application/resource-observer.js';
 /** Durable local room-layout controller.
  * Uses native Cowork operations and a supervising Fleet's exact-instance port.
@@ -177,8 +178,27 @@ export class RoomLayout {
     const recheck = await this.beforeEffect?.(s, id);
     if(id.startsWith('assignment:') && this.supervisor.durableAssignments)s.durableAssignment=id;
     s.uncertain = id; this.save(s);
-    // On any error keep the cursor, even if the operation may have succeeded.
-    const result = await work(recheck || undefined); commit(result); delete s.uncertain; delete s.durableAssignment; this.save(s);
+    let result: T;
+    let refusal: PreLaunchRefusal | undefined;
+    const check = recheck && (() => {
+      try { recheck(); }
+      catch (cause) {
+        refusal = new PreLaunchRefusal(cause);
+        throw refusal;
+      }
+    });
+    try {
+      result = await work(check || undefined);
+    } catch (error) {
+      // A transport failure or incomplete rollback still needs reconciliation.
+      if (id.startsWith('spawn:') && refusal && error === refusal) {
+        delete s.uncertain;
+        this.save(s);
+        throw refusal.cause;
+      }
+      throw error;
+    }
+    commit(result); delete s.uncertain; delete s.durableAssignment; this.save(s);
   }
   private async activateRoom(s: RoomLayoutState, key: string, spec: LayoutRoom): Promise<void> {
     const additions = Object.entries(s.additional_members ?? {}).filter(([, member]) => member.room === key);

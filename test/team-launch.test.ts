@@ -335,3 +335,96 @@ it('does not silently accept template drift on continue', async () => {
   const input = await prepareTeamInputs(config, request, {}, existing, async () => account);
   expect(() => compileTeam(getTask(taskId), request, input)).toThrow('development:changed');
 });
+
+import * as spawn from '../src/spawn.js';
+import { agentDir } from '../src/paths.js';
+import { existsSync } from 'node:fs';
+import { tempArchiveForCreationAction } from '../src/temp-lifecycle.js';
+vi.mock('../src/application/team-probes.js', async (original) => ({
+  ...(await original<typeof import('../src/application/team-probes.js')>()),
+  createTeamReadiness: () => ({ check: probe }),
+}));
+
+it.each([1, 2, 3, 4, 5, 'replacement', 'expiry'] as const)(
+  'reconciles a pre-launch refusal at creation check %s only after clean rollback',
+  async (at) => {
+    const real = spawn.spawnTemp;
+    const launch = vi.fn(() => {
+      throw Error('launcher entered');
+    });
+    const run = 'task-' + taskId;
+    const layouts = new TaskLayouts(config);
+    const snapshot = () => new RoomLayoutService(config).open(run, true).snapshot();
+    let name = '';
+    let checks = 0;
+    let changed = false;
+    const effect = vi
+      .spyOn(spawn, 'spawnTemp')
+      .mockImplementation((opts, bin, _launch, creation) => {
+        name = opts.name;
+        return real(opts, bin, launch, {
+          ...creation,
+          guard: () => {
+            if (++checks === (typeof at === 'number' ? at : 5)) {
+              if (at === 'replacement') {
+                const path = join(agentDir(name, true), '.temp-supervisor.json');
+                const current = JSON.parse(readFileSync(path, 'utf8'));
+                writeFileSync(path, JSON.stringify({ ...current, launchId: 'other' }));
+              }
+              if (at === 'expiry') {
+                const now = Date.now();
+                const clock = vi.spyOn(Date, 'now').mockReturnValue(now + 16000);
+                try {
+                  return creation!.guard!();
+                } finally {
+                  clock.mockRestore();
+                }
+              }
+              const doc = parse(readFileSync(config, 'utf8'));
+              doc.tasks = { team_limit: 2 };
+              writeFileSync(config, stringify(doc));
+              changed = true;
+            }
+            creation!.guard!();
+          },
+        });
+      });
+    const original = readFileSync(config, 'utf8');
+    try {
+      await expect(layouts.initializeRooms(getTask(taskId))).rejects.toThrow(
+        at === 'expiry' ? 'team_launch_expired' : 'team_plan_capacity',
+      );
+      if (at !== 'expiry') expect(changed).toBe(true);
+      if (at === 'replacement') {
+        expect(launch).not.toHaveBeenCalled();
+        expect(snapshot().uncertain).toBe('spawn:developer');
+        expect(
+          JSON.parse(readFileSync(join(agentDir(name, true), '.temp-supervisor.json'), 'utf8'))
+            .launchId,
+        ).toBe('other');
+        return;
+      }
+      expect(launch).not.toHaveBeenCalled();
+      expect(existsSync(agentDir(name, true))).toBe(false);
+      expect(tempArchiveForCreationAction(name, run + ':developer')).toBeUndefined();
+      expect(snapshot().uncertain).toBeUndefined();
+      if (at === 5) {
+        writeFileSync(config, original);
+        probe.mockClear();
+        await expect(layouts.initializeRooms(getTask(taskId))).rejects.toThrow('launcher entered');
+        expect(probe).toHaveBeenCalledTimes(3);
+        expect(launch).toHaveBeenCalledOnce();
+        expect(snapshot().uncertain).toBe('spawn:developer');
+        await expect(
+          layouts.withTeamRevision(taskId, (discard) => discard(getTask(taskId))),
+        ).rejects.toThrow('intent_team_locked');
+      } else {
+        await layouts.withTeamRevision(taskId, (discard) => discard(getTask(taskId)));
+        expect(existsSync(layoutRunPath(run))).toBe(false);
+      }
+    } finally {
+      effect.mockRestore();
+    }
+  },
+  30000,
+);

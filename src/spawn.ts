@@ -8,10 +8,11 @@ import { storeRoomSecret, storeTemporaryLaunch, preparePermanentAssignment } fro
 import { ensureWorkspace } from './rooms-tasks/workspace.js';
 import { assertCwdNotInRemovedTaskFolder } from './rooms-tasks/workspace-removal.js';
 import { spawn as spawnChild } from 'node:child_process';
-import { closeSync, existsSync, lstatSync, mkdirSync, openSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { closeSync, existsSync, lstatSync, mkdirSync, openSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { parse, stringify } from 'yaml';
-import { agentDir, defaultConfigPath } from './paths.js';
+import { isDeepStrictEqual } from 'node:util';
+import { agentDir, defaultConfigPath, stateRoot } from './paths.js';
 import { validateIsolationConfig } from './isolation/policy.js';
 import type { IsolationConfig } from './isolation/types.js';
 import type { AgentLoopsConfig, ResolvedRoleLoop } from './loops/config.js';
@@ -501,9 +502,24 @@ async function spawnTempInner(
   });
   writeProvenance(dir, provenance);
   lastProvenance = provenance;
+  const preparedDir = lstatSync(dir);
+  let prepared: ReturnType<typeof prepareTempSupervisor> | undefined;
+  let enteredLauncher = false;
   tx.record({
     stage: `temp state dir ${dir}`,
     undo: async () => {
+      if (!enteredLauncher && prepared) {
+        // No process was requested. Keep the staging evidence out of both the
+        // live roster and the terminated-launch index used by task recovery.
+        const current = lstatSync(dir);
+        if (!current.isDirectory() || current.dev !== preparedDir.dev || current.ino !== preparedDir.ino
+            || !isDeepStrictEqual(readTempSupervisor(dir), prepared))
+          throw Error('temporary launch preparation changed during rollback');
+        const recovery = join(stateRoot(), 'recovery', 'unlaunched');
+        mkdirSync(recovery, { recursive: true, mode: 0o700 });
+        renameSync(dir, join(recovery, prepared.launchId));
+        return;
+      }
       if (o.taskOwner || role.roomMemberStartup?.task_id) {
         await stopTempSupervisor(o.name);
         const supervisor = readTempSupervisor(dir);
@@ -527,7 +543,7 @@ async function spawnTempInner(
   // out; a lone temp spawn still waits zero (time-based gate).
   if (cfg.startStaggerMs > 0)
     writeFileSync(join(dir, START_STAGGER_FILE), String(cfg.startStaggerMs));
-  prepareTempSupervisor(dir, o.name, o.taskOwner ?? (o.roomMemberStartup?.task_id ? {
+  prepared = prepareTempSupervisor(dir, o.name, o.taskOwner ?? (o.roomMemberStartup?.task_id ? {
     taskId: o.roomMemberStartup.task_id,
     roomId: o.roomMemberStartup.room_id,
     roomIdentityCid: o.roomMemberStartup.room_identity_cid,
@@ -539,6 +555,7 @@ async function spawnTempInner(
   // cannot kill a live worker in the coordinator's cgroup.
   onStage?.('starting_temp');
   guard?.();
+  enteredLauncher = true;
   await launch(binPath, ['_run-temp', o.name], dir);
   return dir;
 }
