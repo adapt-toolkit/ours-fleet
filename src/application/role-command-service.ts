@@ -1,4 +1,5 @@
 import { requireLifecycleAction, type ManagedDriver } from './lifecycle-policy.js';
+import { memberKey,readMember } from '../supervisor/catalog.js';
 import { canResumeWorker } from './capabilities.js';
 import { retainedTarget } from './retained-restart.js';
 import { loadTempRole } from '../runner.js';
@@ -180,6 +181,7 @@ export class RoleCommandService {
     if (prior) return this.replay(input,prior);
     const config=loadConfig(this.options.configPath);
     const target=this.target(config,input.roleId,input.action);
+    const stopGuard=input.action==='stop'?this.stopGuard(config,input.roleId,target,input.guard):undefined;
     if (target==='permanent') {
       const role=await this.options.repository.get(input.roleId);
       if (!role) throw new FleetError('role_not_found',"no such role '"+input.roleId+"'");
@@ -208,7 +210,7 @@ export class RoleCommandService {
       if(denied || input.action!=='stop')throw error;
       const previous=this.get(actionId);
       if(previous)return this.replay(input,previous);
-      return this.unrecordedStop(receipt,target,input.guard);
+      return this.unrecordedStop(receipt,target,stopGuard!);
     }
     if (accepted!==receipt) return this.replay(input,accepted);
     this.active.set(actionId,receipt);
@@ -302,13 +304,36 @@ export class RoleCommandService {
     finally {clearTimeout(timer);clearInterval(check)}
   }
 
-  private async stopEffect(receipt:CommandReceipt,target:Target) {
+  private stopGuard(config:ReturnType<typeof loadConfig>,id:string,target:Target,guard?:()=>void) {
+    // Capture only logical identity. A worker generation can change without
+    // changing the registration. No identifier goes into the public receipt.
+    const key=memberKey(id,target==='durable'?'temporary':'permanent');
+    const capture=(cfg:ReturnType<typeof loadConfig>)=>({
+      identity:cfg.roles.find(role=>role.name===id)?.identity,
+      launchId:target==='durable'?readTempSupervisor(agentDir(id,true))?.launchId:undefined,
+      incarnation:readMember(key)?.incarnation,
+    });
+    const admitted=capture(config);
+    return ()=>{
+      guard?.();
+      const current=loadConfig(this.options.configPath);
+      const next=capture(current);
+      if(this.target(current,id,'stop')!==target || admitted.identity!==next.identity ||
+        admitted.launchId!==next.launchId || admitted.incarnation!==next.incarnation)
+        throw new FleetError('stale_state','The stop target changed. Refresh the session.');
+    };
+  }
+
+  private async stopEffect(receipt:CommandReceipt,target:Target,beforeStop?:()=>void) {
     const {roleId}=receipt;
     let failure:unknown;
     try {
-      if(target==='durable')await stopTempSupervisor(roleId);
-      else await this.options.ops.backend.stop(roleId);
-    }catch(error){failure=error}
+      if(target==='durable')await stopTempSupervisor(roleId,{beforeStop});
+      else await this.options.ops.backend.stop(roleId,beforeStop);
+    }catch(error){
+      if(error instanceof FleetError)throw error;
+      failure=error;
+    }
     return async()=>{
       const status=await this.sample(roleId,3500,receipt.recorded===false?undefined:receipt);
       if(status)receipt.postcondition={overall:status.overall,observedAt:status.observedAt};
@@ -320,16 +345,14 @@ export class RoleCommandService {
     };
   }
 
-  private async unrecordedStop(receipt:CommandReceipt,target:Target,guard?:()=>void) {
+  private async unrecordedStop(receipt:CommandReceipt,target:Target,guard:()=>void) {
     receipt.recorded=false;
-    guard?.();
+    guard();
     let entered=false;
     const run=()=>{
       entered=true;
-      const current=this.target(loadConfig(this.options.configPath),receipt.roleId,'stop');
-      if(current!==target)throw new FleetError('stale_state','The session was replaced.');
-      guard?.();
-      return this.stopEffect(receipt,target);
+      guard();
+      return this.stopEffect(receipt,target,guard);
     };
     const observe=await this.journal.serial(receipt.roleId,run).catch(error=>{
       if(entered || !['ENOSPC','EDQUOT','EROFS'].includes(error?.code))throw error;

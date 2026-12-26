@@ -513,7 +513,7 @@ export async function tempSupervisorLiveness(
 }
 
 export async function stopTempSupervisor(
-  role: string, deps: TempLifecycleDeps & {expected?:{incarnation:string;generation:string}} = {},
+  role: string, deps: TempLifecycleDeps & {expected?:{incarnation:string;generation:string};beforeStop?:()=>void} = {},
 ): Promise<'stopped' | 'already-stopped'> {
   const dir = join(tmpRoot(), role);
   if (!existsSync(dir)) return 'already-stopped';
@@ -547,11 +547,14 @@ export async function stopTempSupervisor(
   const markStop=()=>replaceFileAtomically(join(dir, TEMP_STOP_REQUEST_FILE), JSON.stringify({
     version: 1, role, reason: 'operator-stop', requestedAt: new Date().toISOString(),
   }) + '\n');
-  if(!deps.expected)markStop();
+  if(!deps.expected && (!deps.beforeStop || record.kind!=='fleet-managed')){
+    deps.beforeStop?.();
+    markStop();
+  }
   if (record.kind === 'fleet-managed') {
     if (record.taskOwner) await unregisterTaskMember(role, { ...record.taskOwner, launchId: record.launchId }, { exec, sleep: deps.sleep });
     else await unregisterMember(record.target ?? memberKey(role, 'temporary'), {
-      exec, sleep: deps.sleep, beforeRetire:deps.expected?markStop:undefined,
+      exec, sleep: deps.sleep, beforeRetire:deps.expected||deps.beforeStop?()=>{deps.beforeStop?.();markStop()}:undefined,
     },deps.expected);
     return 'stopped';
   }

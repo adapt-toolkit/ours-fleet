@@ -59,7 +59,7 @@ export function makeFleetBackend(exec: Exec = realExec, platform: NodeJS.Platfor
       await ensureFleetParent(exec, platform);
       await waitMember(key, 'running', { exec });
     },
-    async stop(name) { await stopMember(memberKey(name, 'permanent'), { exec }); },
+    async stop(name,beforeStop) { await stopMember(memberKey(name, 'permanent'), { exec },beforeStop); },
     async restart(name) {
       await this.stop(name);
       await this.start(name);

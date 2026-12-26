@@ -370,6 +370,28 @@ is prepared the same way but not yet qualified. Scope, boundaries, unsupported
 combinations and the evidence are in
 [docs/validation/managed-cli-permissions.md](docs/validation/managed-cli-permissions.md).
 
+### Stopping when the action journal is unavailable
+
+A new Stop targets the current named agent or standalone session. A pending
+request cannot follow a reused name to a different registration or identity.
+Fleet rechecks the target and the caller's authority before the stop. A
+known action ID keeps its original meaning. Neither Start nor Restart may
+use the emergency path.
+
+If the sequence file is corrupt or the journal cannot accept a new Stop,
+Fleet reports the outcome directly with `recorded: false`. There is no
+durable receipt to poll. Check the current session status before issuing
+another command. Fleet leaves damaged records in place and preserves the
+conversation. It attempts Stop without the role lock only for a full disk,
+an exhausted quota or a read-only filesystem. The supervisor still has
+to accept the stop. A storage I/O failure or denied directory access can
+prevent it. A confirmed stop requires evidence that the worker is down.
+
+On Linux with a shared systemd user service, an operator who needs to
+stop **the entire Fleet and all its managed workers** can use
+`systemctl --user stop ours-fleet.service`. This affects other agents too.
+Check `systemctl --user status ours-fleet.service` before recovery.
+
 ### Service definitions after an update
 
 `ours-fleet init`, `web install` and the watchdog installer write user service

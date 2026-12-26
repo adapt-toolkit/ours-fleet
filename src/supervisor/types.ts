@@ -32,7 +32,7 @@ export interface SupervisorBackend {
    */
   install(name: string, binPath: string): Promise<InstallOutcome>;
   start(name: string): Promise<void>;
-  stop(name: string): Promise<void>;
+  stop(name: string, beforeStop?:()=>void): Promise<void>;
   restart(name: string): Promise<void>;
   status(name: string): Promise<string>;
   /**

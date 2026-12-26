@@ -204,8 +204,9 @@ export async function waitMember(key: string, desired: 'running' | 'stopped', de
   } while (Date.now() < deadline);
   throw Error(desired === 'stopped' ? 'FLEET_MEMBER_STOP_UNPROVEN' : 'FLEET_MEMBER_START_UNPROVEN');
 }
-export async function stopMember(key: string, deps: CatalogDeps = {}): Promise<void> {
+export async function stopMember(key: string, deps: CatalogDeps = {},beforeStop?:()=>void): Promise<void> {
   await withMemberLock(key, () => {
+    beforeStop?.();
     const record = readMember(key);
     if (record) writeMember({ ...record, desired: 'stopped' });
   });
