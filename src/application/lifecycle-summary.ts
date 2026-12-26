@@ -4,6 +4,7 @@ import type {CommandReceipt} from './role-command-service.js';
 export function restartSummary(actionId:string|undefined,receipt:CommandReceipt){
   return {
     actionId,state:receipt.state,
+    ...(receipt.state==='succeeded' && receipt.conversation==='new'?{conversation:'new'}:{}),
     ...(receipt.recorded===false?{recorded:false}:{}),
     ...(receipt.stoppedWithoutStart===true?{stoppedWithoutStart:true}:{}),
     ...(receipt.state==='succeeded' && receipt.awaitingPermission===true?{awaitingPermission:true}:{}),

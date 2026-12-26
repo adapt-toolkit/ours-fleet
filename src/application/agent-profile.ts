@@ -1,3 +1,4 @@
+import { startsNewConversation } from '../harness/registry.js';
 import { currentPermission, savedPermission } from '../permission-status.js';
 import { SessionCatalog, type CatalogDependencies } from './session-catalog.js';
 import { checkChoice, type Change, type Settings } from '../session/model-settings.js';
@@ -85,7 +86,8 @@ export async function view(context: AgentContext) {
     access,
     fresh,
     pendingFresh,
-    instructionsPending: instructionsPending(agentDir(id), role),
+    ...(startsNewConversation(role.harness) ? {contextResume:false as const} : {}),
+    instructionsPending: !startsNewConversation(role.harness) && instructionsPending(agentDir(id), role),
   };
 }
 

@@ -4,7 +4,7 @@ import type {ResolvedRole} from '../config.js';
 import {agentDir} from '../paths.js';
 import {getAdapter} from '../harness/registry.js';
 import {personalBriefing} from '../assistant-chat/agent-policy.js';
-import {sessionOrigin,instructionsPending,pendingReplacement} from '../assistant-chat/session-binding.js';
+import {canStartNewConversation,sessionOrigin,instructionsPending,pendingReplacement} from '../assistant-chat/session-binding.js';
 import {generateBriefing} from '../briefing.js';
 import {managedCliBriefing} from '../managed-cli.js';
 import {FleetError} from './errors.js';
@@ -29,8 +29,9 @@ export class ContinuationError extends FleetError {
   }
 }
 
-export function continuation(role:ResolvedRole, purpose:'recover'|'apply'='recover'):'first'|'resume' {
+export function continuation(role:ResolvedRole, purpose:'recover'|'apply'='recover'):'first'|'resume'|'new' {
   const dir=agentDir(role.name);
+  if(canStartNewConversation(dir,role))return 'new';
   const origin=sessionOrigin(dir,role);
   if (origin==='unknown')
     throw new ContinuationError(role.name,'Cannot verify the previous conversation and its harness.');

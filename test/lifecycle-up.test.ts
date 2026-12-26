@@ -4,10 +4,12 @@ import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {fakeAdapter} from './registry.test.js';
 import {registerAdapter} from '../src/harness/registry.js';
-import {applyRole,up,restartRoles,type OpsDeps} from '../src/ops.js';
+import {applyRole,up,down,restartRoles,type OpsDeps} from '../src/ops.js';
 import {agentDir} from '../src/paths.js';
 import {loadConfig} from '../src/config.js';
-import {bindAssistantSession} from '../src/assistant-chat/session-binding.js';
+import {continuation,continuationReport} from '../src/application/continuation.js';
+import {RoleRepository} from '../src/application/role-repository.js';
+import {bindAssistantSession,launchEvidence} from '../src/assistant-chat/session-binding.js';
 import {writeV2Fixture} from './v2-fixture.js';
 let root:string;
 const install=vi.fn(async()=>({created:false,detail:'installed'}));
@@ -63,6 +65,29 @@ describe('verified Stop → Start',()=>{
     await expect(up(loadConfig(),[],ops)).rejects.toThrow(/A.*fresh/i);
     expect(install.mock.calls.map(args=>args[0])).toEqual(['B']);
     expect(readFileSync(join(dir,'.booted'),'utf8')).toBe('previous');
+  });
+  it('uses the declared new conversation policy for up, Stop/Start, restart and interrupted startup',async()=>{
+    registerAdapter({...fakeAdapter,supportsResume:false,conversationStart:'always-new'});
+    const config=loadConfig(), role=config.roles[0];
+    const dir=seed();
+    const backend={...ops.backend,stop:vi.fn(async()=>{})};
+    const deps={...ops,backend} as OpsDeps;
+    await down(config,['A'],deps);
+    expect(backend.stop).toHaveBeenCalledOnce();
+    await up(config,['A'],deps);
+    await restartRoles(config,['A'],deps,'keep');
+    expect(restart).toHaveBeenCalledOnce();
+    expect(ops.log).toHaveBeenCalledWith(expect.stringMatching(/new conversation/i));
+    expect((await new RoleRepository().get('A',{probeBackend:false}))?.contextResume).toBe(false);
+    expect(continuationReport([role])).toEqual([{name:'A',state:'new'}]);
+    const evidence=launchEvidence(dir,role,continuation(role));
+    evidence.created('interrupted');
+    // Simulate process loss before the transport persisted its ID.
+    expect(continuation(role)).toBe('new');
+    launchEvidence(dir,role,continuation(role)).created('recovered');
+    expect(readFileSync(join(dir,'.acp-session-id'),'utf8')).toBe('existing');
+    bindAssistantSession(dir,{session:'acp',harness:'different'},'ready');
+    expect(()=>continuation(role)).toThrow(/fresh/i);
   });
   it.each(['missing','wrong','interrupted','unresumable','changed briefing'] as const)('checks %s during up and keep restart',async kind=>{
     const dir=seed(), config=loadConfig();

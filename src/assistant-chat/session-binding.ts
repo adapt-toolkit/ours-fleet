@@ -1,3 +1,4 @@
+import {startsNewConversation} from '../harness/registry.js';
 import {createHash,randomUUID} from 'node:crypto';
 import {existsSync, readFileSync, rmSync} from 'node:fs';
 import {join} from 'node:path';
@@ -68,6 +69,16 @@ export function sessionOrigin(dir:string,backend:Backend):'first'|'resume'|'unkn
       (saved.id===id || saved.previousId===id)) return 'resume';
     return saved.state==='ready' && !!id && saved.id===id ? 'resume' : 'unknown';
   }catch { return 'unknown'; }
+}
+/** Older installations have no binding for ordinary roles. A known different
+ * backend, malformed evidence or a pending replacement must not be overwritten. */
+export function canStartNewConversation(dir:string,role:Backend) {
+  if(!startsNewConversation(role.harness))return false;
+  try {
+    if(readRequest(dir))return false;
+    const saved=read(dir);
+    return !saved || matches(saved,role);
+  } catch { return false; }
 }
 export function replacementConfirmed(dir:string,role:Backend,token:string,id:string) {
   const saved=read(dir);
@@ -160,10 +171,14 @@ export function cancelFreshSession(dir:string,expected:string) {
 
 /** Only a launching runner may repair a confirmed transport ID after a crash.
  * Read-only inventory never mutates either file. */
-export function launchEvidence(dir:string,role:ResolvedRole,expectedOrigin?:'first'|'resume'):import('../session/types.js').LaunchEvidence {
+export function launchEvidence(dir:string,role:ResolvedRole,expectedOrigin?:'first'|'resume'|'new'):import('../session/types.js').LaunchEvidence {
   const {harness,session}=role;
   const lock=file(dir)+'.lock';
   const {original,replacement}=withSynchronousFileLock(lock,()=>{
+    if(expectedOrigin==='new'){
+      if(!canStartNewConversation(dir,role))throw Error('Conversation changed before launch');
+      return {original:identity(dir,role),replacement:undefined};
+    }
     if(expectedOrigin && sessionOrigin(dir,role)!==expectedOrigin)
       throw Error('Conversation changed before launch');
     const request=readRequest(dir);

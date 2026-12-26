@@ -13,6 +13,7 @@ import type { FleetConfig, ResolvedRole } from './config.js';
 import { findRole } from './config.js';
 import type { ResolvedWatchdog } from './watchdog/config.js';
 import { getAdapter } from './harness/registry.js';
+import { startsNewConversation } from './harness/registry.js';
 import { continuation, ContinuationError, launchBriefing } from './application/continuation.js';
 import { requestFreshSession, instructionsPending, pendingReplacement } from './assistant-chat/session-binding.js';
 import { resetRestartLedger, loadTempRole } from './runner.js';
@@ -303,7 +304,7 @@ export async function restartRoles(
     });
     resetRestartLedger(dir);                    // explicit restart closes the circuit
     await deps.backend.restart(role.name);
-    deps.log(mode === 'fresh'
+    deps.log(mode === 'fresh' || startsNewConversation(role.harness)
       ? `↻ ${role.name} — new conversation requested. Check readiness before continuing.`
       : instructionsPending(dir,role)
         ? `↻ ${role.name} — restart requested. Instructions are still pending.`

@@ -1,3 +1,4 @@
+import { startsNewConversation } from '../harness/registry.js';
 import type {NativeRemovalTarget} from './removal-journal.js';
 import { requireLifecycleAction, type ManagedDriver, type NativeStopTarget } from './lifecycle-policy.js';
 import { memberKey,readMember } from '../supervisor/catalog.js';
@@ -9,7 +10,7 @@ import { LifecycleJournal } from './lifecycle-journal.js';
 import { continuation } from './continuation.js';
 import { randomUUID } from 'node:crypto';
 import { loadConfig, type ResolvedRole } from '../config.js';
-import { instructionsPending, pendingReplacement, cancelFreshSession, savedConversationId, replacementConfirmed } from '../assistant-chat/session-binding.js';
+import { sessionOrigin, instructionsPending, pendingReplacement, cancelFreshSession, savedConversationId, replacementConfirmed } from '../assistant-chat/session-binding.js';
 import { effectivePermissionMode, requirePermissionPolicy } from '../permissions.js';
 import type { ConfirmedSetting } from '../session/types.js';
 import { up, restartRoles, reconcileWatchdogScheduler, stopWatchdogScheduler, type OpsDeps } from '../ops.js';
@@ -79,6 +80,7 @@ export interface CommandReceipt {
   roleId: string;
   action: LifecycleAction;
   acceptedAt: string;
+  conversation?:'new';
   applied?:ConfirmedSetting[];
   instructionsPending?:boolean;
   expectedRequest?:string;
@@ -462,6 +464,7 @@ export class RoleCommandService {
   private async observeLaunch(receipt:CommandReceipt,role:ResolvedRole,before:RoleStatus|undefined,
     saved:string|null,dir:string,token?:string) {
     const fresh=receipt.action==='restart_fresh'||!!token;
+    const startsNew=startsNewConversation(role.harness);
     const old=before?.session;
     const deadline=performance.now()+(this.options.restartTimeoutMs??35_000);
     let lastFailure:CommandReceipt['startupFailure'];
@@ -501,12 +504,15 @@ export class RoleCommandService {
           const match=fresh
             ? next.sessionId!==prior && next.sessionId!==old?.sessionId &&
               (token ? replacementConfirmed(dir,role,token,next.sessionId) : previousKnown)
+            : startsNew ? next.sessionId!==prior && next.sessionId!==old?.sessionId &&
+              sessionOrigin(dir,role)==='resume' && savedConversationId(dir,role)===next.sessionId
             : first || (previousKnown || (old?.reachability==='offline' && !!saved)) &&
               next.sessionId===prior && (!old?.sessionId || old.sessionId===prior);
           if(match) {
+            if(startsNew)receipt.conversation='new';
             if(next.readiness==='awaiting_permission')receipt.awaitingPermission=true;
             receipt.applied=appliedSettings(role,next,this.options.modelMatchers?.[role.harness]);
-            receipt.instructionsPending=instructionsPending(dir,role);
+            receipt.instructionsPending=!startsNew && instructionsPending(dir,role);
             receipt.state='succeeded';
             return;
           }
@@ -549,7 +555,7 @@ export class RoleCommandService {
         before=await this.sample(roleId,Math.min(this.options.restartTimeoutMs??3500,3500));
         saved=savedConversationId(dir,role);
         receipt.applied=[];
-        receipt.instructionsPending=instructionsPending(dir,role);
+        receipt.instructionsPending=!startsNewConversation(role.harness) && instructionsPending(dir,role);
       }
       guard?.();
       if(action==='start' && role){

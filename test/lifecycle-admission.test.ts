@@ -3,6 +3,8 @@ import {mkdtempSync,mkdirSync,rmSync,writeFileSync,readFileSync,readdirSync,stat
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {writeV2Fixture} from './v2-fixture.js';
+import {getAdapter,registerAdapter} from '../src/harness/registry.js';
+import {restartSummary} from '../src/application/lifecycle-summary.js';
 import {RoleCommandService} from '../src/application/role-command-service.js';
 import {LifecycleJournal} from '../src/application/lifecycle-journal.js';
 import {FleetError} from '../src/application/errors.js';
@@ -55,6 +57,45 @@ const actionId='same-action-1';
 const request={roleId:'Perm',action:'restart_resume' as const,actionId};
 const deny=()=>{throw new FleetError('forbidden','permission changed')};
 describe('lifecycle-guard-replay-reset',()=>{
+  it.each(['start','restart_resume'] as const)('reports a proven new conversation for an opt-in adapter on %s',async action=>{
+    const harness='one-shot';
+    registerAdapter({...getAdapter('codex'),id:harness,supportsResume:false,conversationStart:'always-new'});
+    writeV2Fixture(configPath,{roles:{Perm:{harness,session:'acp',model:'m'}}});
+    const dir=agentDir('Perm');
+    const bind=(id:string)=>{
+      writeFileSync(join(dir,'.acp-session-id'),id);
+      bindAssistantSession(dir,{harness,session:'acp'},'ready');
+    };
+    bind('previous');
+    let after=false;
+    const s=service(async()=>{
+      if(!after){after=true;return {...await running(),session:{...(await live()).session,reachability:'offline',runningHarness:harness,sessionId:'previous'}};}
+      bind('next');
+      return {...await running(),session:{...(await live()).session,runningHarness:harness,sessionId:'next'}};
+    },500);
+    await s.execute({...request,action});
+    await vi.waitFor(()=>expect(s.get(actionId)?.completedAt).toBeTruthy());
+    expect(restartSummary(actionId,s.get(actionId)!)).toMatchObject({state:'succeeded',conversation:'new'});
+  });
+  it('does not claim a new conversation from a changed generation without a new bound ID',async()=>{
+    const harness='one-shot-no-proof';
+    registerAdapter({...getAdapter('codex'),id:harness,supportsResume:false,conversationStart:'always-new'});
+    writeV2Fixture(configPath,{roles:{Perm:{harness,session:'acp',model:'m'}}});
+    const dir=agentDir('Perm');
+    writeFileSync(join(dir,'.acp-session-id'),'previous');
+    bindAssistantSession(dir,{harness,session:'acp'},'ready');
+    let after=false;
+    const s=service(async()=>{
+      if(after)writeFileSync(join(dir,'.acp-session-id'),'unbound');
+      const session={...(await live()).session,runningHarness:harness,sessionId:after?'unbound':'previous'};
+      after=true;
+      return {...await running(),session};
+    },120);
+    await s.execute(request);
+    await vi.waitFor(()=>expect(s.get(actionId)?.completedAt).toBeTruthy());
+    expect(s.get(actionId)?.state).toBe('uncertain');
+    expect(s.get(actionId)?.conversation).toBeUndefined();
+  });
   it('rejects a denied temporary command before admission',async()=>{
     const s=service();
     await expect(s.execute({roleId:'Temp',action:'stop',actionId,guard:deny})).rejects.toMatchObject({code:'forbidden'});

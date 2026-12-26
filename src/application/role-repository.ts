@@ -1,7 +1,7 @@
 import {instructionsPending} from '../assistant-chat/session-binding.js';
 import {savedPermission} from '../permission-status.js';
 import { DURABLE_SESSION_FILE } from '../temp-lifecycle.js';
-import { getAdapter } from '../harness/registry.js';
+import { getAdapter, startsNewConversation } from '../harness/registry.js';
 
 const harnessResumes = (harness: string) => { try { return getAdapter(harness).supportsResume; } catch { return true; } };
 import { existsSync, lstatSync, readFileSync, readdirSync, realpathSync } from 'node:fs';
@@ -162,7 +162,7 @@ export class RoleRepository {
     const inPermanent = scan.permanent.has(name);
     const inTemporary = scan.temporary.has(name);
     const problems: Problem[] = configProblem ? [configProblem] : [];
-    if (config && inPermanent && instructionsPending(agentDir(name),config)) problems.push({
+    if (config && inPermanent && !startsNewConversation(config.harness) && instructionsPending(agentDir(name),config)) problems.push({
       code:'instructions_pending',severity:'warning',detail:'Changed instructions have not been applied to this conversation.',
     });
     let tempRole: ResolvedRole | undefined;
@@ -190,6 +190,7 @@ export class RoleRepository {
       id: name,
       lifetime: config ? 'permanent' : inTemporary ? 'temporary' : 'orphan',
       configured: Boolean(config),
+      ...(config && startsNewConversation(config.harness) ? {contextResume:false as const}:{}),
       ...(taskId ? { taskId } : {}),
       ...(!config && !taskId && tempStateDir && existsSync(join(tempStateDir, DURABLE_SESSION_FILE)) ? {
         durableSession: true as const,

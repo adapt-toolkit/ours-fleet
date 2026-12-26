@@ -44,3 +44,8 @@ const PRODUCTION_ADAPTERS = ['claude-code', 'codex', 'hermes'];
 export function productionAdapters(): string[] {
   return PRODUCTION_ADAPTERS.filter(id => adapters.has(id));
 }
+
+export function startsNewConversation(harness:string): boolean {
+  const adapter=adapters.get(harness);
+  return adapter?.conversationStart==='always-new' && adapter.supportsResume===false;
+}
