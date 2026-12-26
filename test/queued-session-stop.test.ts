@@ -24,6 +24,7 @@ it.each(['start','restart_resume'] as const)('Stop queued during %s reaches the 
   const roleId='Chat',key=memberKey(roleId,'temporary'),dir=agentDir(roleId,true);
   const configPath=join(home,'fleet.yaml');
   const workers:ChildProcess[]=[];
+  const exits:Promise<unknown[]>[]=[];
   let release!:()=>void;
   const gate=new Promise<void>(resolve=>{release=resolve});
   const launch=async()=>{
@@ -38,6 +39,7 @@ it.each(['start','restart_resume'] as const)('Stop queued during %s reaches the 
       },20);
     `,'_run-managed',key,generation,memberPath(key)],{stdio:'ignore'});
     workers.push(child);
+    exits.push(once(child,'exit'));
     await once(child,'spawn');
     writeMember({...member,generation,pid:child.pid});
   };
@@ -68,6 +70,8 @@ it.each(['start','restart_resume'] as const)('Stop queued during %s reaches the 
     await vi.waitFor(()=>expect(stop.state).toBe('succeeded'),{timeout:5000});
     await vi.waitFor(()=>expect(start.completedAt).toBeDefined());
     expect(readMember(key)).toBeUndefined();
+    // The catalog can prove the worker stopped before Node delivers exit.
+    expect(await Promise.all(exits)).toEqual(action==='start'?[[0,null]]:[[0,null],[0,null]]);
     expect(workers.map(child=>child.exitCode)).toEqual(action==='start'?[0]:[0,0]);
   }finally{
     release();
