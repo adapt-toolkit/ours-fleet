@@ -519,10 +519,10 @@ describe('ACP passive observation', () => {
     const current = states.at(-1)!;
     expect(current.pendingPermissions).toEqual([{ permissionId: requested.permissionId, ...requested.payload }]);
     expect(current.pendingPermissions[0]).toMatchObject({
-      toolCallId: 'scheduled-loop-tool', title: 'Scheduled-loop permission requested',
+      toolCallId: 'scheduled-loop-tool', title: 'Fixture edit',
     });
     expect(current.pendingPermissions[0]).not.toHaveProperty('expiresAt');
-    expect(current.pendingPermissions[0]!.options.every(option => option.name === option.kind)).toBe(true);
+    expect(current.pendingPermissions[0]!.options[0].name).toBe('Allow');
     // D6: no timeout ends it; it stays pending until a real end event.
     await new Promise(resolve => setTimeout(resolve, 300));
     expect(states.at(-1)!.pendingPermissions).toHaveLength(1);

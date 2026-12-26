@@ -29,11 +29,16 @@ Choose one rule. These are examples only.
   The range is one minute to 30 days. Optional `initial_delay_ms` defaults to
   one interval. Optional deterministic `jitter_ms` must be below the interval
   and at most one hour. Runs stay on the original UTC grid even after delays.
+  After a backward clock jump the planner returns to the nearest future slot
+  and skips slots already dispatched. A combined wake issues the final slot
+  and reports earlier missed slots. Disabled templates accrue no backlog.
 - `{"kind":"calendar","time":"15:00","time_zone":"Europe/Prague"}` runs daily.
   Optionally select ISO `weekdays` (1 Monday through 7 Sunday) or `month_day`
   and filter by `months` (1 through 12). Use the first occurrence of a repeated
   time and the first valid instant after a gap on that date. Skip absent dates
   including the 31st of a shorter month and February 29 in a common year.
+  After a time zone update Fleet recalculates a changed wall-clock slot and
+  records the previous due time and reason in the schedule's adjustment.
 
 A `[fleet-reminder]` turn is internal. It grants no new authority and sends no
 mail. Never recreate the schedule on each run. After startup, downtime or busy
@@ -45,6 +50,7 @@ does not guarantee timely delivery.
 
 Admission, dispatch, turn completion, acknowledgement and external effects are
 separate. Fleet retries unreleased admissions with their existing event ids.
+A durable turn result prevents redelivery, even before acknowledgement.
 When dispatch is uncertain after restart, a one-off can be delivered once more
 with the same id and a warning. A second uncertainty remains visible without
 another retry. A recurring schedule reports uncertainty on its next wake.

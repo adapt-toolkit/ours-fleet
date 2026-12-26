@@ -292,14 +292,18 @@ describe.each(harnesses)('self-reminders over %s', (_label, start) => {
     const [event] = s.store.sweep();
     s.store.markAdmitting(event!.id);
     let restarted = s.restart();
+    // Simulate process loss before the terminal outcome is durable, even when
+    // this adapter completes in the same event-loop turn as dispatch.
+    restarted.store.recordOutcome=()=>{throw Error('lost before terminal write')};
     restarted.manager.start();
     await restarted.manager.poll();
     await until(() => s.reminderTurns().length === 1, 'retried never-released wake');
     expect(s.reminderTurns()[0]![0]).toContain(`event_id: ${event!.id}`);
     expect(s.reminderTurns()[0]![0]).toContain('same event');
 
-    // Seam 2: the model received it, the ack was lost with the process.
+    // Seam 2: the model received it, the terminal result and ack were lost.
     restarted = s.restart();
+    restarted.store.recordOutcome=()=>{throw Error('lost before terminal write')};
     restarted.manager.start();
     for (let i = 0; i < 3; i++) { s.clock.now += 60_000; await restarted.manager.poll(); }
     await until(()=>s.reminderTurns().length===2,'bounded uncertain redelivery');

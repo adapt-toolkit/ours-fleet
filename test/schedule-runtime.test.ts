@@ -26,7 +26,7 @@ function setup() {
   const open = () => new ReminderStore(dir, owner, now);
   const store = open();
   const wakes: string[] = [];
-  const hooks: { busy?: boolean; onRelease?: () => void } = {};
+  const hooks: { busy?: boolean; crash?: boolean; onRelease?: () => void } = {};
   const admit: ReminderAdmitter = {
     async tryReminder(text, origin, beforeQueue, guard) {
       if (hooks.busy) return { state: 'busy' };
@@ -39,7 +39,9 @@ function setup() {
         queued: {
           promptId: 'id' + wakes.length,
           queuedBehind: 0,
-          completion: Promise.resolve(turnResult(true, 'completed')),
+          completion: hooks.crash
+            ? new Promise<never>(() => {})
+            : Promise.resolve(turnResult(true, 'completed')),
         },
       };
     },
@@ -116,7 +118,8 @@ it('refuses the whole unreleased batch if any revision was cancelled and rebuild
   expect(wakes[0]).not.toContain(a.id);
 });
 it('redelivers an uncertain one-off only once and warns on the next recurring event', async () => {
-  const { store, run, open, start, wakes, tick } = setup();
+  const { store, run, open, start, wakes, tick, hooks } = setup();
+  hooks.crash = true;
   store.create('one', { title: 'A', local_time: '2027-01-01T00:01', time_zone: 'UTC' });
   store.create('repeat', { title: 'B', rule: interval });
   tick(60000);
@@ -199,4 +202,102 @@ it('refuses a damaged grid or linked state without replacing it', () => {
   writeFileSync(store.path, JSON.stringify(file));
   linkSync(store.path, store.path + '.copy');
   expect(open).toThrow();
+});
+
+it('does not replay a delivered wake with a durable turn result even without ack', async () => {
+  const { store, run, tick, open, start, wakes } = setup();
+  store.create('one', { title: 'Once', local_time: '2027-01-01T00:01', time_zone: 'UTC' });
+  store.create('again', { title: 'Repeat', rule: interval });
+  tick(60000);
+  await run.poll();
+  run.stop();
+  const restored = open();
+  for (const row of restored.list().reminders) {
+    expect(restored.inspect(row.event!.id).event).toMatchObject({
+      state: 'dispatched',
+      turn_outcome: 'completed',
+    });
+  }
+  const next = start(restored);
+  await next.poll();
+  expect(wakes).toHaveLength(1);
+  tick(60000);
+  await next.poll();
+  expect(wakes).toHaveLength(2);
+  expect(wakes[1]).not.toMatch(/uncertain/);
+});
+it('resolves changed zone offsets in isolation and records the reason', () => {
+  const { store, open } = setup();
+  store.create('other', { title: 'Healthy', rule: interval });
+  const { id, due_at } = store.create('calendar', {
+    title: 'Changed',
+    rule: { kind: 'calendar', time: '13:10', time_zone: 'Europe/London' },
+  }).reminder;
+  const file = JSON.parse(readFileSync(store.path, 'utf8'));
+  const row = file.reminders[id];
+  row.cursor.dueAt += 3600000;
+  row.dueAt = new Date(row.cursor.dueAt).toISOString();
+  writeFileSync(store.path, JSON.stringify(file));
+  const recovered = open();
+  expect(recovered.list().reminders).toHaveLength(2);
+  expect(recovered.list().reminders.find((r) => r.id === id)).toMatchObject({
+    due_at,
+    adjustment: { reason: 'zone_rules_changed', previous_due_at: row.dueAt },
+  });
+  expect(
+    open()
+      .list()
+      .reminders.find((r) => r.id === id)?.due_at,
+  ).toBe(due_at);
+});
+it('does not accrue slots while a template is disabled', () => {
+  const { store, tick } = setup();
+  store.reconcile([
+    {
+      role: 'Dev',
+      name: 'Check',
+      prompt: 'Test',
+      promptBytes: 4,
+      intervalMs: 900000,
+      initialDelayMs: 0,
+      jitterMs: 0,
+      promptHash: 'a'.repeat(64),
+      definitionHash: 'b'.repeat(64),
+      enabled: true,
+      sourceFile: 'sealed',
+    },
+  ]);
+  store.templateAction('Check', 'disable');
+  tick(7 * 86400000 + 10);
+  store.templateAction('Check', 'enable');
+  expect(store.sweep()).toEqual([]);
+  tick(900000);
+  expect(store.sweep()).toMatchObject([{ count: 1 }]);
+});
+it('recovers the original cadence after a large forward and backward jump and skips dispatched slots', async () => {
+  const { store, run, open, start, tick, wakes } = setup();
+  store.create('clock', { title: 'Clock', rule: interval });
+  tick(60000);
+  await run.poll();
+  const year = 365 * 86400000;
+  tick(year);
+  await run.poll();
+  run.stop();
+  tick(-year);
+  const again = open(),
+    manager = start(again);
+  await manager.poll();
+  expect(wakes).toHaveLength(2);
+  tick(60000);
+  await manager.poll();
+  expect(wakes).toHaveLength(3);
+  tick(year - 120000);
+  await manager.poll();
+  expect(wakes).toHaveLength(4);
+  tick(60000);
+  await manager.poll();
+  expect(wakes).toHaveLength(4);
+  tick(60000);
+  await manager.poll();
+  expect(wakes).toHaveLength(5);
 });

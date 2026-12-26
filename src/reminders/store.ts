@@ -1,4 +1,4 @@
-import { validCursor } from './planner.js';
+import { validCursor, afterClockCorrection, revisedWallSlot } from './planner.js';
 import { templateStatus, type TemplateAction } from './template-control.js';
 import type { ResolvedRoleLoop } from '../loops/config.js';
 import { canonicalAddress } from '../ours-address.js';
@@ -90,6 +90,11 @@ export interface ReminderRecord {
   cursor: Cursor;
   template?: { key: string; hash: string; overridden: boolean; removed?: boolean };
   lastUncertain?: string;
+  adjustment?: {
+    reason: 'zone_rules_changed' | 'clock_reversed' | 'enabled';
+    previous_due_at: string;
+    at: string;
+  };
   previousGap?: string;
   requestKey: string;
   requestDigest: string;
@@ -301,6 +306,7 @@ export interface ReminderView {
   expires_at?: string;
   created_at: string;
   updated_at: string;
+  adjustment?: ReminderRecord['adjustment'];
   closed_reason?: string;
   /** The current revision's wake, if one exists. */
   event?: {
@@ -343,6 +349,7 @@ export class ReminderStore {
       try {
         if (!privateFile(this.path)) throw new Error('insecure');
         const parsed = JSON.parse(readFileSync(this.path, 'utf8')) as StoreFile;
+        if (parsed.version === 2 && sameOwner(parsed.owner, owner)) this.refreshWallSlots(parsed);
         if (!validReminderSnapshot(parsed)) reason = 'corrupt';
         else if (!sameOwner(parsed.owner, owner)) reason = 'foreign-owner';
         else {
@@ -375,6 +382,32 @@ export class ReminderStore {
     this.persist();
   }
 
+  private refreshWallSlots(file: StoreFile) {
+    const at = iso(this.now());
+    for (const row of Object.values(file.reminders)) {
+      if (
+        row.rule.kind === 'interval' ||
+        row.rule.kind !== row.cursor.kind ||
+        validCursor(row.rule, row.cursor, this.owner.role, row.requestKey)
+      )
+        continue;
+      if (row.cursor.dueAt !== Date.parse(row.dueAt)) continue;
+      const cursor = revisedWallSlot(row.rule, row.cursor);
+      if (!cursor) continue;
+      // Preserve the history of earlier revisions, only pending events use the new date.
+      if (row.state === 'active') {
+        this.supersedeEvents(file, row.id, 'zone_rules_changed', at);
+        row.revision++;
+      }
+      row.adjustment = { reason: 'zone_rules_changed', previous_due_at: row.dueAt, at };
+      row.cursor = cursor;
+      row.dueAt = iso(cursor.dueAt);
+      row.updatedAt = at;
+      if (cursor.kind === 'calendar') row.timeZone = cursor.rule.time_zone;
+      if (row.lateWindowSeconds) row.expiresAt = iso(cursor.dueAt + row.lateWindowSeconds * 1000);
+    }
+  }
+
   /** Release is durable. One uncertain one-off may be reissued with its original id. */
   private recover(): void {
     const at = iso(this.now());
@@ -393,7 +426,7 @@ export class ReminderStore {
         event.state = 'pending';
         delete event.promptId;
         delete event.retryAt;
-      } else if (event.state === 'dispatched') {
+      } else if (event.state === 'dispatched' && !event.turnOutcome) {
         const owner = this.state.reminders[event.reminderId];
         event.reason = 'restarted_after_dispatch';
         if (
@@ -638,6 +671,14 @@ export class ReminderStore {
     if (action === 'enable') {
       if (row.state !== 'active')
         this.commit(() => {
+          const next = collectSlots(row.cursor, this.now()).next;
+          if (!next) throw new ReminderError('not_in_future', 'Set a new future time');
+          if (this.openCount() >= MAX_OPEN_REMINDERS)
+            throw new ReminderError('limit_reached', 'Too many active schedules');
+          row.adjustment = { reason: 'enabled', previous_due_at: row.dueAt, at: iso(this.now()) };
+          row.cursor = next;
+          row.dueAt = iso(next.dueAt);
+          if (next.kind === 'interval') row.localTime = row.dueAt;
           row.state = 'active';
           row.revision++;
           row.updatedAt = iso(this.now());
@@ -938,6 +979,23 @@ export class ReminderStore {
           (event.state === 'pending' || event.state === 'admitting'),
       );
       if (open && live.has(open.id)) continue;
+      const corrected = afterClockCorrection(record.cursor, now);
+      if (corrected && !open?.manual) {
+        record.adjustment = {
+          reason: 'clock_reversed',
+          previous_due_at: record.dueAt,
+          at: iso(now),
+        };
+        record.cursor = corrected;
+        record.localTime = record.dueAt = iso(corrected.dueAt);
+        record.updatedAt = iso(now);
+        if (open) {
+          open.firstDue = open.lastDue = record.dueAt;
+          open.count = 1;
+          delete open.retryAt;
+        }
+        changed = true;
+      }
       if (open?.state === 'admitting') {
         // No queued prompt in this process owns it (a write that would have
         // returned it to pending failed). The release guard never committed
@@ -1134,7 +1192,7 @@ export class ReminderStore {
         updates.push({ event, record, next: record.cursor });
         continue;
       }
-      const range = collectSlots(record.cursor, now);
+      const range = collectSlots(record.cursor, now, true);
       if (range.count !== event.count) return { dispatch: false, reason: 'slots_changed' };
       updates.push({ event, record, next: range.next });
     }
@@ -1354,6 +1412,7 @@ export class ReminderStore {
       expires_at: record.expiresAt,
       created_at: record.createdAt,
       updated_at: record.updatedAt,
+      ...(record.adjustment ? { adjustment: { ...record.adjustment } } : {}),
       ...(record.closedReason ? { closed_reason: record.closedReason } : {}),
       ...(event
         ? {

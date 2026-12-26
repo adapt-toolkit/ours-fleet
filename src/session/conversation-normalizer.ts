@@ -362,6 +362,7 @@ function toolUpsert(
   if (asString(update.title) !== undefined) payload.title = redact ?? asString(update.title);
   if (asString(update.kind) !== undefined) payload.kind = asString(update.kind);
   if (asString(update.status) !== undefined) payload.status = asString(update.status);
+  if (redact) return payload; // Preserve lifecycle only. Tool results can contain the entire private instruction.
   const content = normalizeToolContent(update.content, redact);
   if (content) payload.content = content;
   if (Array.isArray(update.locations)) {
@@ -423,7 +424,7 @@ export function normalizeSessionUpdate(
   if (!isRecord(raw) || typeof raw.sessionUpdate !== 'string')
     return capNormalizedUpdate({ kind: 'unsupported', payload: unsupported(raw) }, 'unknown');
   const sessionUpdate = raw.sessionUpdate;
-  const adapterMeta = quarantineMeta(raw._meta);
+  const adapterMeta = redact ? undefined : quarantineMeta(raw._meta);
   const withMeta = (result: Omit<NormalizedUpdate, 'adapterMeta'>): NormalizedUpdate =>
     capNormalizedUpdate(adapterMeta ? { ...result, adapterMeta } : result, sessionUpdate);
 

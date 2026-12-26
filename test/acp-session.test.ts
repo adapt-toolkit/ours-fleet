@@ -995,7 +995,7 @@ describe('AcpSession', () => {
     const permission = session.eventsSince(0).find(event =>
       event.kind === 'permission' && event.status === 'pending')!;
     expect(permission).toMatchObject({
-      toolCallId: 'scheduled-loop-tool', title: 'Scheduled-loop permission requested',
+      toolCallId: 'scheduled-loop-tool', title: 'Fixture edit',
     });
 
     const wake = session.submitPromptAfterTool('scheduled permission wake', {

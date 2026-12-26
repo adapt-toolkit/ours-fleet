@@ -2648,8 +2648,8 @@ describe('built-in self-reminders in the runner', () => {
     expect(bound.at(-1)).toBeUndefined();               // unbound before the runtime is released
     // Ordinary stop keeps the store for the same runtime instance.
     const reopened = new ReminderStore(d, { role: 'ReminderRole', ...runtime }, () => 0);
-    expect(reopened.list({ state: 'all' }).reminders.map(item => [item.id, item.state])).toEqual([[reminder.id, 'active']]);
-    expect(reopened.list().reminders[0]?.event?.state).toBe('pending'); // one bounded retry
+    expect(reopened.list({ state: 'all' }).reminders.map(item => [item.id, item.state])).toEqual([[reminder.id, 'delivered']]);
+    expect(reopened.list().reminders[0]?.event?.state).toBe('dispatched'); // the terminal result is durable despite the missing acknowledgement
   });
 
   it('keeps a permanent agent\'s reminders across an orderly restart that re-provisions its runtime', async () => {
@@ -2661,7 +2661,7 @@ describe('built-in self-reminders in the runner', () => {
     expect(second.order.filter(item => item !== 'prompt')).toEqual(['startup', 'reminder']);
     const reopened = new ReminderStore(second.d, second.owner, () => 0);
     expect(reopened.list({ state: 'all' }).reminders.map(item => [item.id, item.state]))
-      .toEqual([[first.reminder.id, 'active']]);
+      .toEqual([[first.reminder.id, 'delivered']]);
     expect(readdirSync(second.d).filter(name => name.includes('.schedules.json.'))).toEqual([]);
   });
 

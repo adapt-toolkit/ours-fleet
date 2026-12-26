@@ -1345,7 +1345,7 @@ export class AcpSession implements AgentSession {
       signal.throwIfAborted();
       if (!active || !sessionId || this.activeTurn !== active || this.sessionId !== sessionId || active.fileDeliveryRevoked
           || active.cancellationSource || this.closing || !this.isAlive() || this.replaying || this.steeringOccupied
-          || active.origin?.kind === 'self-reminder' || policy.approval === 'deny') throw Error('CURRENT_CHAT_DELIVERY_UNAVAILABLE');
+          || policy.approval === 'deny') throw Error('CURRENT_CHAT_DELIVERY_UNAVAILABLE');
     };
     check(); if (this.fileExportBusy) throw Error('FILE_DELIVERY_BUSY');
     this.fileExportBusy = true;
@@ -1874,11 +1874,10 @@ export class AcpSession implements AgentSession {
     // session last (D6): no expiry and no automatic decision.
     const presented: PermissionRequestedPayload = {
       toolCallId: scheduledTurn(this.activeTurn) ? 'scheduled-loop-tool' : toolCallId,
-      title: scheduledTurn(this.activeTurn)
-        ? 'Scheduled-loop permission requested' : params.toolCall.title ?? 'Permission requested',
+      title: params.toolCall.title ?? 'Permission requested',
       options: params.options.map(option => ({
         optionId: option.optionId,
-        name: scheduledTurn(this.activeTurn) ? option.kind : option.name,
+        name: option.name,
         kind: option.kind,
       })),
     };

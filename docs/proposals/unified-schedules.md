@@ -77,3 +77,12 @@ backward clock jumps, long downtime, busy admission and coalescing. Inject
 failures before and after each durable transition. Cover cancellation races,
 idempotency, urgent interruption, template overrides, ownership replacement,
 temporary retirement, both adapters, tool visibility and the App projection.
+
+## Rollout boundary
+
+Ship the App and Fleet schedule changes as a pair. With writers fenced, verify
+the offline inventory, owner bindings, backup manifest, counts and rollback
+before cutover. Check that the upgraded Fleet profile response includes a rule
+for every schedule before enabling the App screen. A new App with an old Fleet
+is unsupported. Roll back both builds together and restore only an unchanged
+pre-start snapshot. Any later activity requires separate reconciliation.
