@@ -243,7 +243,7 @@ describe('lifecycle-guard-replay-reset',()=>{
     const s=service(async()=>{
       const session=(await live()).session;
       ++n;
-      return {...await running(),session:{...session,readiness:n===2?'failed':n===3?'starting':'awaiting_permission'},
+      return {...await running(),session:{...session,readiness:n===1?'starting':n===2?'failed':n===3?'starting':'awaiting_permission'},
         restart:{circuit:'closed',startupFailure:n>1?'adapter':undefined,updatedAt:n>1?'new':'old'}};
     },350);
     await s.execute({...request,action});
@@ -422,7 +422,9 @@ describe('cli-messenger-batch',()=>{
   it('resumes unrelated agents in a bare up even when another previously ran an incompatible harness',async()=>{
     changeBackend();
     writeV2Fixture(configPath,{roles:{Perm:{harness:'codex',session:'acp'},Other:{harness:'codex',session:'acp'}}} as never);
-    await expect(service().executeBatch({roleIds:[],action:'start'})).rejects.toThrow(/Perm.*fresh/);
+    const s=service(async()=>vi.mocked(up).mock.calls.length?live():
+      {...await running(),session:{reachability:'offline'},supervisor:{liveness:'stopped'}} as never);
+    await expect(s.executeBatch({roleIds:[],action:'start'})).rejects.toThrow(/Perm.*fresh/);
     expect(up).toHaveBeenCalledTimes(1);
     expect(vi.mocked(up).mock.calls[0][1]).toEqual(['Other']);
   });
@@ -431,5 +433,80 @@ describe('cli-messenger-batch',()=>{
     const [outcome]=await service().executeBatch({roleIds:['Perm'],action:'restart_resume',guard});
     expect(outcome).toMatchObject({state:'failed',error:{code:'forbidden'}});
     expect(restart).not.toHaveBeenCalled();
+  });
+});
+describe('idempotent lifecycle postconditions',()=>{
+  it('accepts a whole fleet already ready without installing or observing again',async()=>{
+    const names=['Perm','Bee','Cee','Dee'];
+    writeV2Fixture(configPath,{roles:Object.fromEntries(names.map(name=>[name,{harness:'codex',session:'acp'}]))});
+    const status=vi.fn(async()=>({...await running(),session:{...(await live()).session,generation:'unchanged'}}));
+    const results=await service(status).executeBatch({roleIds:[],action:'start'});
+    expect(results.map(r=>r.state)).toEqual(names.map(()=>'succeeded'));
+    for(const result of results)expect(result.applied??[]).toEqual([]);
+    expect(status).toHaveBeenCalledTimes(4);
+    expect(up).not.toHaveBeenCalled();
+  });
+  it.each(['stopped','unknown','running'])('checks %s evidence after a failed Stop',async liveness=>{
+    stop.mockRejectedValueOnce(Error('service unavailable'));
+    const [result]=await service(async()=>({...await running(),supervisor:{liveness}}) as never)
+      .executeBatch({roleIds:['Perm'],action:'stop'});
+    expect(result.state).toBe(liveness==='stopped'?'succeeded':'failed');
+  });
+  it('accepts a previously requested new conversation on Start only by its token',async()=>{
+    const {requestFreshSession}=await import('../src/assistant-chat/session-binding.js');
+    const dir=agentDir('Perm');
+    const role={harness:'codex',session:'acp'};
+    writeFileSync(join(dir,'.acp-session-id'),'retained');
+    bindAssistantSession(dir,role,'ready');
+    const token=requestFreshSession(dir,role);
+    let after=false;
+    vi.mocked(up).mockImplementationOnce(async()=>{
+      writeFileSync(join(dir,'.acp-session-id'),'new-id');
+      bindAssistantSession(dir,role,'ready',token);
+      after=true;
+      return [] as never;
+    });
+    const s=service(async()=>after?{...await running(),session:{...(await live()).session,sessionId:'new-id'}}:
+      {...await running(),session:{reachability:'offline',evidence:'authoritative'},supervisor:{liveness:'stopped'}} as never);
+    const [result]=await s.executeBatch({roleIds:['Perm'],action:'start'});
+    expect(result.state).toBe('succeeded');
+  });
+  it('can stop with corrupt sequence, without changing history or bypassing authority',async()=>{
+    const log=new LifecycleJournal();
+    log.admit({...request,acceptedAt:new Date().toISOString(),state:'accepted'});
+    const root=join(stateRoot(),'lifecycle-actions');
+    const head=join(root,readdirSync(root).find(x=>x.endsWith('.head'))!);
+    writeFileSync(head,'{');
+    const s=service(async()=>({...await running(),supervisor:{liveness:'stopped'}} as never));
+    const action={roleIds:['Perm'],action:'stop' as const};
+    await expect(s.executeBatch({...action,guard:deny})).rejects.toMatchObject({code:'forbidden'});
+    expect(stop).not.toHaveBeenCalled();
+    const [result]=await s.executeBatch(action);
+    expect(result).toMatchObject({state:'succeeded',recorded:false});
+    expect(stop).toHaveBeenCalledTimes(1);
+    expect(readFileSync(head,'utf8')).toBe('{');
+    await expect(s.execute({...request,actionId:'blocked'})).rejects.toThrow();
+    expect(restart).not.toHaveBeenCalled();
+  });
+  it('still checks authorization at the unrecorded Stop effect',async()=>{
+    const admission=vi.spyOn(LifecycleJournal.prototype,'admit').mockImplementationOnce(()=>{
+      throw Object.assign(Error('no space'),{code:'ENOSPC'});
+    });
+    try {
+      const guard=vi.fn(deny).mockImplementationOnce(()=>undefined as never);
+      await expect(service().executeBatch({roleIds:['Perm'],action:'stop',guard})).rejects.toMatchObject({code:'forbidden'});
+      expect(stop).not.toHaveBeenCalled();
+    } finally {admission.mockRestore()}
+  });
+  it('keeps Stop available when the journal cannot be written',async()=>{
+    const admission=vi.spyOn(LifecycleJournal.prototype,'admit').mockImplementationOnce(()=>{
+      throw Object.assign(Error('no space'),{code:'ENOSPC'});
+    });
+    try {
+      const s=service(async()=>({...await running(),supervisor:{liveness:'stopped'}} as never));
+      const [result]=await s.executeBatch({roleIds:['Perm'],action:'stop'});
+      expect(result).toMatchObject({state:'succeeded',recorded:false});
+      expect(stop).toHaveBeenCalledTimes(1);
+    }finally{admission.mockRestore()}
   });
 });

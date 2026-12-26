@@ -449,7 +449,7 @@ async function runLifecycle(names:string[],action:LifecycleAction,opts:Lifecycle
   guard?.();
   const receipts=await roleLifecycle(configuration,deps()).executeBatch({roleIds:names,action,actionId,guard,expectedRequest,
     onReceipt:receipt=>{
-      const details=[receipt.error?.message,receipt.awaitingPermission?'Waiting for your permission.':'',
+      const details=[receipt.alreadyRunning?'Already running.':'',receipt.recorded===false?'Stop result was not recorded. Check the current session.':'',receipt.error?.message,receipt.awaitingPermission?'Waiting for your permission.':'',
         receipt.supersededBy?'Superseded by '+receipt.supersededBy+'.':'',receipt.instructionsPending?'Instructions are still pending.':'',
         receipt.replacementPending?'A new conversation is pending.':'',
         receipt.applied?.length?'Confirmed '+receipt.applied.join(', ')+'.':''].filter(Boolean);

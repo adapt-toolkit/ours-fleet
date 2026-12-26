@@ -1,3 +1,4 @@
+import { canResumeWorker } from './capabilities.js';
 import { retainedTarget } from './retained-restart.js';
 import { loadTempRole } from '../runner.js';
 import { requireManualLaunch } from './team-authority.js';
@@ -81,6 +82,8 @@ export interface CommandReceipt {
   supersededBy?:LifecycleAction;
   awaitingPermission?:boolean;
   stoppedWithoutStart?:boolean;
+  recorded?:false;
+  alreadyRunning?:true;
   startupFailure?:'permissions'|'adapter'|'circuit';
   completedAt?: string;
   state: 'accepted' | 'running' | 'succeeded' | 'failed' | 'uncertain';
@@ -192,7 +195,20 @@ export class RoleCommandService {
       ...(input.action==='cancel_fresh'?{expectedRequest:input.expectedRequest}:{}),
       actionId,roleId:input.roleId,action:input.action,acceptedAt:new Date().toISOString(),state:'accepted',
     };
-    const accepted=this.journal.admit(receipt,input.guard);
+    let accepted:CommandReceipt;
+    let denied=false;
+    try {
+      accepted=this.journal.admit(receipt,()=>{
+        try {input.guard?.()} catch(error) {denied=true;throw error}
+      });
+    } catch (error) {
+      // Only a new Stop can proceed without a writable journal. A refused
+      // guard or a known receipt must never become a different operation.
+      if(denied || input.action!=='stop')throw error;
+      const previous=this.get(actionId);
+      if(previous)return this.replay(input,previous);
+      return this.unrecordedStop(receipt,target,input.guard);
+    }
     if (accepted!==receipt) return this.replay(input,accepted);
     this.active.set(actionId,receipt);
     const work=this.journal.serial(receipt.roleId,()=>this.run(receipt,target,input.guard,retained))
@@ -247,12 +263,12 @@ export class RoleCommandService {
         continue;
       }
       await this.completion.get(receipt.actionId);
-      const current=this.get(receipt.actionId)??receipt;
+      const current=receipt.recorded===false ? receipt : this.get(receipt.actionId)??receipt;
       receipts.push(current);
       input.onReceipt?.(current);
     }
     if(all && action==='stop')await stopWatchdogScheduler(this.options.ops);
-    if(all && action==='start' && !receipts.length)
+    if(all && action==='start' && receipts.every(r=>r.alreadyRunning))
       await reconcileWatchdogScheduler(config,this.options.ops,this.options.configPath);
     if(refused.length)throw new FleetError('conflict',refused.join('\n'));
     return receipts;
@@ -285,9 +301,47 @@ export class RoleCommandService {
     finally {clearTimeout(timer);clearInterval(check)}
   }
 
+  private async stopEffect(receipt:CommandReceipt,target:Target) {
+    const {roleId}=receipt;
+    let failure:unknown;
+    try {
+      if(target==='durable')await stopTempSupervisor(roleId);
+      else await this.options.ops.backend.stop(roleId);
+    }catch(error){failure=error}
+    return async()=>{
+      const status=await this.sample(roleId,3500,receipt.recorded===false?undefined:receipt);
+      if(status)receipt.postcondition={overall:status.overall,observedAt:status.observedAt};
+      if(status?.supervisor?.liveness==='stopped')receipt.state='succeeded';
+      else if(failure){
+        receipt.state='failed';
+        receipt.error=normalizeError(failure).toJSON();
+      }else receipt.state='uncertain';
+    };
+  }
+
+  private async unrecordedStop(receipt:CommandReceipt,target:Target,guard?:()=>void) {
+    receipt.recorded=false;
+    guard?.();
+    let entered=false;
+    const run=()=>{
+      entered=true;
+      const current=this.target(loadConfig(this.options.configPath),receipt.roleId,'stop');
+      if(current!==target)throw new FleetError('stale_state','The session was replaced.');
+      guard?.();
+      return this.stopEffect(receipt,target);
+    };
+    const observe=await this.journal.serial(receipt.roleId,run).catch(error=>{
+      if(entered || !['ENOSPC','EDQUOT','EROFS'].includes(error?.code))throw error;
+      return run();
+    });
+    await observe();
+    receipt.completedAt=new Date().toISOString();
+    return receipt;
+  }
+
   private async observeLaunch(receipt:CommandReceipt,role:ResolvedRole,before:RoleStatus|undefined,
     saved:string|null,dir:string,token?:string) {
-    const fresh=receipt.action==='restart_fresh';
+    const fresh=receipt.action==='restart_fresh'||!!token;
     const old=before?.session;
     const deadline=performance.now()+(this.options.restartTimeoutMs??35_000);
     let lastFailure:CommandReceipt['startupFailure'];
@@ -373,11 +427,25 @@ export class RoleCommandService {
         receipt.instructionsPending=instructionsPending(dir,role);
       }
       guard?.();
+      if(action==='start' && role){
+        token=pendingReplacement(dir);
+        const session=before?.session;
+        if(!token && session && canResumeWorker(role,before) && (!saved||saved===session.sessionId) &&
+            ['idle','running','awaiting_permission'].includes(session.readiness)){
+          receipt.state='succeeded';
+          receipt.alreadyRunning=true;
+          if(session.readiness==='awaiting_permission')receipt.awaitingPermission=true;
+          receipt.completedAt=new Date().toISOString();
+          this.publish(receipt);
+          return;
+        }
+      }
       if(!this.journal.claim(receipt)){
         receipt.completedAt=new Date().toISOString();
         this.publish(receipt);
         return;
       }
+      if(action==='stop')return this.stopEffect(receipt,target);
       if(action==='cancel_fresh'){
         try { cancelFreshSession(agentDir(roleId),receipt.expectedRequest!); }
         catch { throw new FleetError('stale_state','The pending replacement could not be cancelled. Check its current status.'); }
@@ -395,21 +463,14 @@ export class RoleCommandService {
             return;
           }
         } else if (action==='start') await resumeDurableSession(roleId,this.options.ops.binPath);
-        else await stopTempSupervisor(roleId);
       } else if (action==='start') await up(config,[roleId],this.options.ops,this.options.configPath);
-      else await this.options.ops.backend.stop(roleId);
 
       // Return the observer so the per-role effect lock is already released
       // before waiting for a socket. Publication rechecks the fence atomically.
       if(role)return ()=>this.observeLaunch(receipt,role,before,saved,dir,token);
-      if(action==='stop')return async()=>{
-        const status=await this.sample(roleId,3500,receipt);
-        if(status)receipt.postcondition={overall:status.overall,observedAt:status.observedAt};
-        receipt.state=status?.supervisor?.liveness==='stopped' ? 'succeeded' : 'uncertain';
-      };
       if(action!=='cancel_fresh')receipt.state='uncertain';
     } catch (error) {
-      if(action==='restart_fresh') {
+      if(action==='restart_fresh' || action==='start' && target==='permanent') {
         try { receipt.replacementPending=!!pendingReplacement(agentDir(roleId)); }
         catch { receipt.replacementPending=true; }
       }
