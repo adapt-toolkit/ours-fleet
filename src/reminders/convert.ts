@@ -375,8 +375,15 @@ function signedPlan(s: ConversionSource, copies: Map<string, string | null>, dat
     files: Object.fromEntries([...copies].map(([k, v]) => [k, v === null ? null : hash(v)])),
   });
 }
+// Template hashes, jitter slots and the migration seal all bind the role.
+// Updating just owner.cid after conversion would invalidate that evidence.
+function requireCurrentRole(s: ConversionSource) {
+  if (s.owner.lifetime === 'permanent' && s.owner.role === 'FleetCoordinator')
+    throw Error('Complete the permanent FleetCoordinator rename to Assistant before schedule conversion');
+}
 export function planConversion(input: ConversionSource) {
   const s = verify(input);
+  requireCurrentRole(s);
   privateDir(s.dir);
   check(realpathSync(dirname(s.backup)) === dirname(s.backup));
   check(!readPending(s.dir) && read(s.dir, target) === null);
@@ -406,6 +413,7 @@ export function changeSchedules(
 ) {
   const s = verify(input);
   check(action === 'apply' || action === 'restore');
+  if (action === 'apply') requireCurrentRole(s);
   privateDir(s.dir);
   privateDir(s.backup);
   return withSynchronousFileLock(join(s.dir, '.schedule-convert.lock'), () => {

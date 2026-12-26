@@ -1615,14 +1615,17 @@ export function validReminderSnapshot(value: unknown): value is StoreFile {
   );
 }
 
-/** Remove a retired agent's reminder store and any quarantined copies. */
+// Retirement also covers pre-conversion stores and interrupted migrations.
+// Only remove these exact files, their quarantines and atomic staging copies.
 export function removeReminderState(stateDir: string): void {
-  rmSync(join(stateDir, SELF_REMINDERS_FILE), { force: true });
-  try {
-    for (const name of readdirSync(stateDir))
-      if (name.startsWith(`${SELF_REMINDERS_FILE}.`) || name.startsWith(`.${SELF_REMINDERS_FILE}.`))
-        rmSync(join(stateDir, name), { force: true });
-  } catch {
-    /* directory already gone */
+  const files = [SELF_REMINDERS_FILE, '.self-reminders.json', '.scheduled-loops.json', '.schedule-conversion.pending'];
+  let names: string[];
+  try { names = readdirSync(stateDir); }
+  catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return;
+    throw error;
   }
+  for (const name of names)
+    if (files.some(file => name === file || name.startsWith(`${file}.`) || name.startsWith(`.${file}.`)))
+      rmSync(join(stateDir, name), { force: true });
 }
