@@ -1,4 +1,5 @@
 import { resolveModelChain, type FleetConfig, type RoleConfig } from '../config.js';
+import type { WatchdogConfig } from '../watchdog/config.js';
 import type { EditableFleetModel } from './profile-configuration.js';
 import type { BrainChoice } from './harness-capabilities.js';
 import type { SessionCatalog } from './session-catalog.js';
@@ -38,13 +39,17 @@ export async function configurationAdmission(
 ) {
   function reference(document: EditableFleetModel, target: string) {
     const [kind, name] = target.split(':');
+    const watchdogs = document.manifest.watchdogs as Record<string, WatchdogConfig> | undefined;
+    const agent = kind === 'watchdog' ? watchdogs?.[name]?.agent : undefined;
+    if (agent && 'ref' in agent) return 'agent:' + agent.ref;
     const holder =
       kind === 'agent'
         ? document.agents[name]
         : kind === 'template'
           ? document.agent_templates[name]
-          : undefined;
-    return (holder?.brain as { ref?: unknown } | undefined)?.ref;
+          : agent;
+    const ref = (holder?.brain as { ref?: unknown } | undefined)?.ref;
+    if (typeof ref === 'string') return 'brain:' + ref;
   }
   const original = choices(before);
   const proposed = choices(after);
@@ -68,7 +73,9 @@ export async function configurationAdmission(
       continue;
     }
     const ref = reference(documents, id);
-    if (typeof ref === 'string' && same('brain:' + ref)) continue;
+    // The referenced object has its own admission, including move detection.
+    // Inherited defaults may differ, so defer only an identical resolved choice.
+    if (ref && JSON.stringify(proposed.get(ref)) === JSON.stringify(next)) continue;
     const { model_chain, ...primary } = next;
     const ids = resolveModelChain(primary.model ?? undefined, model_chain) ?? [primary.model];
     for (const model of ids) {

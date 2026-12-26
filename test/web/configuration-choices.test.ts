@@ -134,36 +134,94 @@ it('configuration-diff-admission approves the same valid choice once per harness
   expect(claudeModels).not.toHaveBeenCalled();
 });
 
-it.each(['reference', 'switch', 'unavailable', 'rename'])(
-  'keeps saved choices on %s without querying providers',
-  async (mode) => {
-    const folder = join(dir, 'fleet', 'brains');
-    mkdirSync(folder, { recursive: true });
-    writeFileSync(
-      join(folder, 'Default.yaml'),
-      'harness: claude-code\nsession: acp\nmodel: null\neffort: high\n',
-    );
-    writeFileSync(
-      join(folder, 'Old.yaml'),
-      'harness: codex\nsession: acp\nmodel: gpt-5.5\neffort: medium\n',
-    );
-    const service = new FleetConfigService({ configPath, catalog });
-    const { revision, model } = service.read(true);
-    if (mode === 'switch') model.agents.Alpha.brain = { ref: 'Default' };
-    else if (mode === 'rename') {
-      model.agents.Beta = model.agents.Alpha;
-      delete model.agents.Alpha;
-    } else
-      model.agents.Beta = {
-        role: { inline: { mission: 'Review' } },
-        brain: { ref: mode === 'reference' ? 'Default' : 'Old' },
-      };
-    await service.preview(revision, model);
-    await service.write(revision, model);
-    expect(codexModels).not.toHaveBeenCalled();
-    expect(claudeModels).not.toHaveBeenCalled();
-  },
-);
+it.each([
+  'reference',
+  'switch',
+  'unavailable',
+  'rename',
+  'watchdog',
+  'watchdog-agent',
+  'rename-brain',
+])('keeps saved choices on %s without querying providers', async (mode) => {
+  const folder = join(dir, 'fleet', 'brains');
+  mkdirSync(folder, { recursive: true });
+  writeFileSync(
+    join(folder, 'Default.yaml'),
+    'harness: claude-code\nsession: acp\nmodel: null\neffort: high\n',
+  );
+  writeFileSync(
+    join(folder, 'Old.yaml'),
+    'harness: codex\nsession: acp\nmodel: gpt-5.5\neffort: medium\n',
+  );
+  const service = new FleetConfigService({ configPath, catalog });
+  if (mode === 'rename-brain') {
+    const prior = service.read(true);
+    prior.model.agents.Alpha.brain = { ref: 'Old' };
+    await service.write(prior.revision, prior.model);
+  }
+  const { revision, model } = service.read(true);
+  if (mode === 'rename-brain') {
+    model.brains!.Moved = model.brains!.Old;
+    delete model.brains!.Old;
+    model.agents.Alpha.brain = { ref: 'Moved' };
+  } else if (mode.startsWith('watchdog')) {
+    model.manifest.watchdogs = {
+      W: {
+        coordinator: 'Alpha',
+        watch: ['Alpha'],
+        agent:
+          mode === 'watchdog-agent'
+            ? { ref: 'Alpha' }
+            : { role: { inline: { mission: 'Watch' } }, brain: { ref: 'Old' } },
+      },
+    };
+  } else if (mode === 'switch') model.agents.Alpha.brain = { ref: 'Default' };
+  else if (mode === 'rename') {
+    model.agents.Beta = model.agents.Alpha;
+    delete model.agents.Alpha;
+  } else
+    model.agents.Beta = {
+      role: { inline: { mission: 'Review' } },
+      brain: { ref: mode === 'reference' ? 'Default' : 'Old' },
+    };
+  await service.preview(revision, model);
+  await service.write(revision, model);
+  expect(codexModels).not.toHaveBeenCalled();
+  expect(claudeModels).not.toHaveBeenCalled();
+});
+
+it('does not exempt a changed Brain under a new name or a watchdog that unlinks it', async () => {
+  const service = new FleetConfigService({ configPath, catalog });
+  const first = service.read(true);
+  first.model.brains!.Existing = { harness: 'codex', session: 'acp', model: offered };
+  first.model.manifest.watchdogs = {
+    W: {
+      coordinator: 'Alpha',
+      watch: ['Alpha'],
+      agent: {
+        role: { inline: { mission: 'Watch' } },
+        brain: { ref: 'Existing' },
+      },
+    },
+  };
+  await service.write(first.revision, first.model);
+  const { revision, model } = service.read(true);
+  const update = (model.manifest.watchdogs as any).W.agent;
+  update.brain = { inline: model.brains!.Existing };
+  codexModels.mockResolvedValueOnce({ state: 'known', models: [] });
+  await expect(service.preview(revision, model)).rejects.toMatchObject({
+    code: 'invalid_request',
+    message: expect.stringMatching(/watchdog:W/),
+  });
+  update.brain = { ref: 'Moved' };
+  model.brains!.Moved = { ...model.brains!.Existing, model: 'gpt-5.5' };
+  delete model.brains!.Existing;
+  await expect(service.write(revision, model)).rejects.toMatchObject({
+    code: 'invalid_request',
+    message: expect.stringMatching(/brain:Moved/),
+  });
+  expect(service.read().revision).toBe(revision);
+});
 
 it('does not authorize an explicit inline copy just because a different role uses that model', async () => {
   const service = new FleetConfigService({ configPath, catalog });
