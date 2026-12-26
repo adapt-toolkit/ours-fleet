@@ -86,7 +86,7 @@ it('patches just one topology sketch, binds the revision and promotes only the r
   const initial = await call('topology.get', 'fleet');
   const params = {
     revision: initial.revision,
-    fields: { interval: '1h', prompt: 'PRIVATE-MARKER' },
+    fields: { interval: '1h', prompt: 'Report, now!' },
     edges: [{ kind: 'targets', to: 'agent:Alice' }],
     position: { x: 1, y: 2 },
   };
@@ -95,15 +95,29 @@ it('patches just one topology sketch, binds the revision and promotes only the r
   const next = await call('topology.get', 'fleet');
   const base = { configRevision: next.configRevision, draftRevision: next.revision };
   const review = await call('topology.preview', id, base);
-  expect(review).toMatchObject({ valid: true, preflight: true });
+  expect(review).toMatchObject({ valid: true, preflight: true, affected: ['Alice'], schedule: {
+    interval: '1h', agents: ['Alice'], allIncludingFuture: false, instruction: 'Report, now!', enabled: true
+  } });
   const apply = { ...base, confirmation: id, previewHash: review.previewHash };
   expect((await call('topology.promote', id, { ...apply, previewHash: 'bad' })).state).toBe(
     'rejected',
   );
   expect((await call('topology.promote', id, apply, 'different')).state).toBe('rejected');
-  expect((await call('topology.promote', id, apply)).state).toBe('succeeded');
+  for (const directive of [id, id+' Alice 1h', id+' Alice 1h\nИнструкция: Report now!', id+' Alice 2h\nИнструкция: Report, now!', id+' Bob 1h\nИнструкция: Report, now!']) {
+    expect((await call('topology.promote', id, apply, directive)).state).toBe('rejected');
+  }
+  expect((await call('topology.promote', id, apply, id+' Alice 1h\nИнструкция: Report, now!')).state).toBe('succeeded');
   expect(loadConfig(file).roles.find((r) => r.name === 'Alice')?.loops?.[0]?.name).toBe('morning');
   expect(s.topologyDrafts?.read().draft.drafts.nodes).toEqual([]);
+});
+it('shows implicit coverage of future agents and the default watchdog interval', async () => {
+  const id = 'watchdog:health';
+  const initial = await call('topology.get', 'fleet');
+  const draft = await call('topology.draft', id, { revision: initial.revision, fields: { coordinator: 'Alice' } });
+  const result = await call('topology.preview', id, { configRevision: initial.configRevision, draftRevision: draft.revision });
+  expect(result).toMatchObject({ affected: ['Alice'], schedule: {
+    interval: '10m', allIncludingFuture: true, agents: ['Alice'], instruction: null, coordinator:'Alice'
+  } });
 });
 it('rejects unknown fields and a stale drawing before writing configuration', async () => {
   const id = 'agent:Bob';

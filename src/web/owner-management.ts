@@ -2,6 +2,8 @@ import { z } from 'zod';
 import { type Admission, type Outcome } from '../application/owner-operations.js';
 import { FleetError } from '../application/errors.js';
 import { digest } from '../assistant-chat/store.js';
+import { mentions } from '../application/owner-source.js';
+import { WATCHDOG_DEFAULT_INTERVAL_MS } from '../watchdog/config.js';
 import { requireChoice, requireTarget } from './owner-consent.js';
 import type { WebServices } from './server.js';
 import { verify } from './assistant-settings.js';
@@ -120,6 +122,34 @@ const sketch = z.strictObject({
     .max(500)
     .optional(),
 });
+// Read the actual normalized mapping, including implicit targets and defaults.
+function scheduleEffect(node: DraftNode, model: import('./fleet-config-service.js').EditableFleetModel) {
+  if (node.kind === 'agent') return;
+  const watchdog = node.kind === 'watchdog';
+  const section = z.record(z.string(), z.unknown()).parse(model.manifest[watchdog ? 'watchdogs' : 'loops']);
+  const spec = z.record(z.string(), z.unknown()).parse(section[node.id.split(':')[1]!]);
+  const allIncludingFuture = watchdog && spec.watch === undefined;
+  const agents = allIncludingFuture ? Object.keys(model.agents).sort()
+    : z.array(token).parse(watchdog ? spec.watch : spec.roles);
+  const instruction = z.string().optional().parse(spec.prompt) ?? null;
+  return {
+    allIncludingFuture, agents, instruction, hasInstruction: instruction !== null,
+    interval: token.parse(spec.interval ?? (watchdog ? String(WATCHDOG_DEFAULT_INTERVAL_MS / 60000) + 'm' : undefined)),
+    enabled: spec.enabled !== false,
+    coordinator: token.optional().parse(spec.coordinator),
+    initialDelay: token.optional().parse(spec.initial_delay),
+    jitter: token.optional().parse(spec.jitter),
+  };
+}
+function requireSchedule(a: Admission, value: NonNullable<ReturnType<typeof scheduleEffect>>) {
+  requireChoice(a, value.interval);
+  if (value.allIncludingFuture) {
+    if (!['all current and future agents','все текущие и будущие агенты','всех текущих и будущих агентов'].some(t => mentions(a.words,t))) deny();
+  } else requireChoice(a, ...value.agents);
+  for (const extra of [value.coordinator, value.initialDelay, value.jitter]) if (extra) requireChoice(a, extra);
+  if (!value.enabled && !['disabled','отключён','выключен'].some(t => mentions(a.words,t))) deny();
+  if (value.instruction !== null && !a.words.includes(digest(['instruction', value.instruction]))) deny();
+}
 const promotion = z.strictObject({
   configRevision: token,
   draftRevision: token,
@@ -201,6 +231,7 @@ export async function management(
     entry.fields.identity !== undefined
   )
     return deny();
+  const schedule = scheduleEffect(entry, preview.normalizedModel);
   if (action === 'topology.preview')
     return {
       ...done,
@@ -208,12 +239,14 @@ export async function management(
       valid: preview.valid,
       preflight: preview.preflight.ok,
       restart: preview.impact.required,
-      affected: preview.impact.roles,
+      affected: [...new Set([...preview.impact.roles, ...(schedule?.agents ?? [])])],
+      schedule,
       links: current.draft.drafts.edges.filter((e) => e.from === target).map((e) => e.to),
     };
   if (action !== 'topology.promote' || previewHash !== signature || !preview.preflight.ok)
     return stale();
   requireTarget(a);
+  if (schedule) requireSchedule(a, schedule);
   if (entry.kind !== 'loop') {
     const harness = z.enum(['codex', 'claude-code']).parse(entry.fields.harness);
     const model = token.parse(entry.fields.model);

@@ -6,8 +6,16 @@ const tokens = (text: string) =>
     .match(/[\p{L}\p{N}_-]+(?:\.[\p{L}\p{N}_-]+)*/gu) ?? [];
 // Retain only fingerprints of words, never the source text. Preserve a quoted
 // identifier in a sentence. A quotation by itself is never an instruction.
-export function directWords(text: unknown) {
+export function directWords(text: unknown): string[] {
   if (typeof text !== 'string') return [];
+  // Bind the exact trailing instruction without admitting it as target,
+  // interval or role evidence. Keep only the fingerprint on the ticket.
+  const marker = /\n(?:Инструкция|Instruction):[ \n]/iu.exec(text);
+  if (marker) {
+    const head = directWords(text.slice(0, marker.index));
+    if (head.length) head.push(digest(['instruction', text.slice(marker.index + marker[0].length)]));
+    return head;
+  }
   const body = text.replace(/^\s*>.*$/gm, '').replace(/```[\s\S]*?```/g, '');
   const quote = /«[^»]*»|“[^”]*”|"[^"]*"|`[^`]*`/g;
   const direct = body.replace(quote, ' ').trim();
