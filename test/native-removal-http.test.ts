@@ -1,0 +1,69 @@
+import {it,expect,vi} from 'vitest';
+import {mkdtempSync,rmSync} from 'node:fs';
+import {tmpdir} from 'node:os';
+import {join} from 'node:path';
+import {FleetQueryService} from '../src/application/fleet-query-service.js';
+import {RoleCommandService} from '../src/application/role-command-service.js';
+import {SessionRemovalService} from '../src/application/session-removal.js';
+import {FleetEventBus} from '../src/web/events.js';
+import {buildWebServer} from '../src/web/server.js';
+import {nativeStopResolver} from '../src/harness/native-lifecycle.js';
+import {isNativeHidden} from '../src/session-hidden.js';
+import {writeV2Fixture} from './v2-fixture.js';
+
+it.each(['lag','replaced','retry'] as const)('native remove over HTTP with a %s registration uses a single Finish',async mode=>{
+  const root=mkdtempSync(join(tmpdir(),'remove-proof-'));
+  vi.stubEnv('OURS_FLEET_HOME',root);
+  const configPath=join(root,'fleet.yaml');
+  writeV2Fixture(configPath,{roles:{Perm:{}}});
+  const nativeId='thread-registered',harness='codex' as const;
+  const row={name:'N',nativeId,cid:'N@'+'a'.repeat(64),generation:'old',harness,lastSeen:Date.now()};
+  let present=true;
+  const list=()=>present?[{...row}]:[];
+  const forgetNative=vi.fn(async()=>{
+    present=false;
+    if(mode==='retry' && forgetNative.mock.calls.length===1)throw Error('registration observer unavailable');
+  });
+  const finish=vi.fn(async()=>{
+    if(mode==='replaced')row.generation='new';
+    return {state:'succeeded' as const};
+  });
+  const resolver=nativeStopResolver({
+    async initialize(){},list,async participation(){return {authorization:()=>({grant:'test'})}},
+  } as never,{finish:async()=>{throw Error('unexpected driver')}},{finish});
+  const repository={list:async()=>[],get:async()=>undefined} as never;
+  const query=new FleetQueryService({repository,supervisor:{} as never,nativeParticipants:async()=>list()});
+  const build=async()=>{
+    const commands=new RoleCommandService({repository,configPath,ops:{} as never,resolveNative:resolver,
+      status:async()=>{throw Error('unexpected supervisor read')}});
+    const sessionRemoval=new SessionRemovalService({rows:()=>query.list(true),finish:commands.finishForRemoval.bind(commands),forgetNative});
+    return buildWebServer({query,commands,repository,sessionRemoval,events:new FleetEventBus(),
+      audit:{record:async()=>{}}} as never,{origin:'http://127.0.0.1',host:'127.0.0.1'},
+      {auth:{authenticate:()=>({id:'s'}),sessionValid:()=>true,validateBoundary(){},bindTransport:()=>()=>{},shutdown(){}} as never});
+  };
+  let web=await build();
+  try{
+    const remove=()=>web.app.inject({method:'POST',url:'/api/v1/sessions/roles/N/remove',payload:{actionId:'remove-registration'}});
+    const first=await remove();
+    if(mode==='replaced'){
+      expect(first.json().error.code).toBe('stale_state');
+      expect(forgetNative).not.toHaveBeenCalled();
+      expect(isNativeHidden(harness,nativeId)).toBe(false);
+    }else{
+      if(mode==='retry'){
+        expect(first.json().error.code).toBe('backend_failure');
+        expect(isNativeHidden(harness,nativeId)).toBe(false);
+        await web.app.close();
+        web=await build();
+      }else expect(first.statusCode).toBe(200);
+      expect((await remove()).json()).toMatchObject({removed:true});
+      expect(isNativeHidden(harness,nativeId)).toBe(true);
+      expect(forgetNative).toHaveBeenLastCalledWith(harness,nativeId,{cid:row.cid,harness,nativeId,generation:'old'});
+    }
+    expect(finish).toHaveBeenCalledOnce();
+  }finally{
+    await web.app.close();
+    vi.unstubAllEnvs();
+    rmSync(root,{recursive:true,force:true});
+  }
+});
