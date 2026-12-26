@@ -1,3 +1,4 @@
+import { mayGrantCodexReply } from './codex-reply-policy.js';
 import { canAddCodexReply, replyTool } from '../harness/codex-app-server-proxy.js';
 import { claudeReplyGrant, record } from './reply-policy.js';
 import { readFileSync } from 'node:fs';
@@ -60,7 +61,8 @@ export function prepareManagedHarness(
     if (approval_mode !== 'approve') tools[name] = value;
     else if (Object.keys(rest).length) tools[name] = { ...record(tools[name]), ...rest };
   }
-  if (role.harness === 'codex' && personalText && canAddCodexReply(previous)) {
+  if (role.harness === 'codex' && personalText && canAddCodexReply(previous)
+      && mayGrantCodexReply(child, cwd, opts.profile)) {
     tools[replyTool] = { ...record(tools[replyTool]), approval_mode: 'approve' };
   }
   const native = {

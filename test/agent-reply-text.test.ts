@@ -220,3 +220,78 @@ it('preserves explicit Codex policy and tool options at both boundaries', () => 
     ).toEqual(frame);
   }
 });
+
+import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, rmSync, symlinkSync } from 'node:fs';
+import { join } from 'node:path';
+import { tmpdir } from 'node:os';
+
+it.each(['acp', 'codex-app-server'])(
+  'respects only the selected home, active profile and workspace policies on %s',
+  (session) => {
+    const root = mkdtempSync(join(tmpdir(), 'permission-'));
+    const project = join(root, 'repo'),
+      home = join(root, '.codex'),
+      sub = join(root, 'subscription');
+    const cwd = join(project, 'child');
+    const file = join(sub, 'config.toml');
+    const restrict = '[mcp_servers."ours"]\ndefault_tools_approval_mode = "prompt"\n';
+    const check = (grant: boolean, profile?: string, useSubscription = true) => {
+      const role: any = {
+        harness: 'codex',
+        name: 'New',
+        session,
+        permissions: { approval: 'ask' },
+        harness_options: { profile },
+      };
+      const p = prepareManagedHarness(
+        role,
+        root,
+        cwd,
+        '/descriptor',
+        { HOME: root, CODEX_HOME: useSubscription ? sub : '' },
+        true,
+      );
+      const ours = (p.ours.native.mcp_servers as any).ours;
+      expect(!!ours.tools?.[name]).toBe(grant);
+      expect(!!managedCodexToolPolicy(p.env)?.[name]).toBe(grant);
+    };
+    try {
+      for (const dir of [home, sub, cwd, join(project, '.git'), join(project, '.codex')])
+        mkdirSync(dir, { recursive: true });
+      writeFileSync(join(home, 'config.toml'), restrict);
+      check(true);
+      check(false, undefined, false);
+      for (const rule of [
+        restrict,
+        '[mcp_servers.ours.tools.fleet_agent_reply_text]\napproval_mode="prompt"',
+        '[mcp_servers.ours]\ndisabled_tools=["fleet_agent_reply_text"]',
+        'mcp_servers.ours = { enabled_tools=["other"] }',
+        'mcp_servers.ours.enabled=false',
+        '[broken config',
+      ]) {
+        writeFileSync(file, rule);
+        check(false);
+        expect(readFileSync(file, 'utf8')).toBe(rule);
+      }
+      rmSync(file);
+      symlinkSync('missing', file);
+      check(false);
+      rmSync(file);
+      mkdirSync(file);
+      check(false);
+      rmSync(file, { recursive: true });
+      writeFileSync(file, '[profiles.work.mcp_servers.ours]\ndefault_tools_approval_mode="prompt"');
+      check(true);
+      check(false, 'work');
+      writeFileSync(file, 'profile="work"');
+      writeFileSync(join(sub, 'work.config.toml'), restrict);
+      check(false);
+      writeFileSync(file, '[mcp_servers.other]\nenabled=false');
+      check(true);
+      writeFileSync(join(project, '.codex', 'config.toml'), restrict);
+      check(false);
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  },
+);
