@@ -211,7 +211,10 @@ export interface AcpSessionOptions {
   modeId?: string;
   /** Require modeId to be advertised and session/set_mode to succeed before readiness. */
   requireMode?: boolean;
-  /** Require a readback from the mode config option, then follow live mode updates. */
+  /** Startup is separate from the shorter interactive settings timeout. */
+  permissionTimeoutMs?: number;
+  permissionHint?: string;
+  /** Require a mode readback before readiness, then follow live mode updates. */
   confirmPermissionMode?: (mode: string) => SessionSnapshot['permissionMode'];
   /**
    * Validate initialize and session/new reports before persistence or readiness.
@@ -360,7 +363,7 @@ export class AcpSession implements AgentSession {
     }
   }
   private observedMode?: SessionSnapshot['permissionMode'];
-  private modeChange?: string;
+  private modeListener?: (mode: string) => void;
   private runtimeModel?: RuntimeSelectorMetadata;
   private reasoningEffort?: RuntimeSelectorMetadata;
   private closing = false;
@@ -1569,7 +1572,7 @@ export class AcpSession implements AgentSession {
       writeFileSync(this.sessionFile, this.sessionId + '\n', { mode: 0o600 });
     // Legacy transports without a config option still use set_mode.
     if (this.options.confirmPermissionMode) {
-      await this.confirmMode();
+      await this.confirmMode(advertisedModes);
     } else if (this.options.modeId) {
       try {
         await this.connection.agent.request(acp.methods.agent.session.setMode, {
@@ -1603,34 +1606,73 @@ export class AcpSession implements AgentSession {
 
   private observeMode(mode: string) {
     if (!this.options.confirmPermissionMode || this.replaying) return;
-    this.modeChange = mode;
+    this.modeListener?.(mode);
     try { this.observedMode = this.options.confirmPermissionMode(mode); }
     catch { this.observedMode = undefined; }
   }
 
-  // set_mode returns an empty object, including when a provider chose a fallback.
-  // Both bundled providers expose the applied value through set_config_option.
-  private async confirmMode(): Promise<void> {
+  private modeOption(options: readonly acp.SessionConfigOption[]) {
+    const named = options.filter(o => o.id === 'mode');
+    const choices = named.length ? named : options.filter(o => o.category === 'mode');
+    return choices.length === 1 && choices[0].type === 'select' ? choices[0] : undefined;
+  }
+
+  // Empty set_mode responses alone are not acknowledgements of the actual value.
+  // Subscribe only for this launch and session. A rejected or ambiguous write
+  // must never trigger a second attempt through a different protocol method.
+  private async confirmMode(advertised?: acp.SessionModeState | null): Promise<void> {
     const expected = this.options.modeId;
     const sessionId = this.sessionId;
-    if (!expected || !sessionId || !this.configOptions.some(o => o.id === 'mode' && o.type === 'select'))
-      throw Error('ACP permission mode confirmation is unavailable');
-    this.modeChange = undefined;
-    let result: { configOptions: acp.SessionConfigOption[] };
+    const option = this.modeOption(this.configOptions);
+    const hint = this.options.permissionHint ?? 'Check the ACP adapter and its advertised permission modes.';
+    if (!expected || !sessionId || (!option && !advertised?.availableModes.some(m => m.id === expected)))
+      throw Error(`ACP permission mode '${expected}' unavailable. ${hint}`);
+
+    const abort = new AbortController();
+    const request = { cancellationSignal: abort.signal };
+    let conflict = false;
+    const event = new Promise<string>(resolve => {
+      this.modeListener = value => {
+        if (value !== expected) conflict = true;
+        resolve(value);
+      };
+    });
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const deadline = new Promise<never>((_, reject) => {
+      timer = setTimeout(() => {
+        reject(Error('timeout'));
+        abort.abort();
+      }, this.options.permissionTimeoutMs ?? 20_000);
+    });
+    const set = async () => {
+      if (!option) {
+        await this.connection.agent.request(acp.methods.agent.session.setMode,
+          { sessionId, modeId: expected }, request);
+        if (advertised?.currentModeId === expected) return expected;
+        return event;
+      }
+      const result = await this.connection.agent.request(acp.methods.agent.session.setConfigOption,
+        { sessionId, configId: option.id, value: expected }, request) as {configOptions: acp.SessionConfigOption[]};
+      const readback = this.modeOption(result.configOptions ?? []);
+      if (readback?.id !== option.id || typeof readback.currentValue !== 'string') return;
+      if (this.sessionId === sessionId && !this.closing && !abort.signal.aborted)
+        this.captureRuntimeMetadata(result.configOptions);
+      return readback.currentValue;
+    };
+    let actual: string | undefined;
     try {
-      result = await boundedSetting(this.connection.agent.request(
-        acp.methods.agent.session.setConfigOption, { sessionId, configId: 'mode', value: expected },
-      )) as typeof result;
+      actual = await Promise.race([set(), deadline, this.terminated]);
     } catch (error) {
-      const why = error instanceof Error && error.message === 'Setting response timed out' ? 'timed out' : 'refused';
-      throw Error(`ACP permission mode '${expected}' ${why}`);
+      const why = error instanceof Error && error.message === 'timeout' ? 'timed out' :
+        !this.isAlive() ? 'interrupted' : 'refused';
+      throw Error(`ACP permission mode '${expected}' ${why}. ${hint}`);
+    } finally {
+      clearTimeout(timer);
+      this.modeListener = undefined;
     }
-    const modes = result.configOptions?.filter(o => o.id === 'mode');
-    const actual = modes?.length === 1 ? modes[0].currentValue : undefined;
-    if (this.closing || !this.isAlive() || sessionId !== this.sessionId || actual !== expected
-        || (this.modeChange !== undefined && this.modeChange !== expected))
-      throw Error(`ACP permission mode '${expected}' was not confirmed by the adapter`);
-    this.captureRuntimeMetadata(result.configOptions);
+    if (this.closing || !this.isAlive() || sessionId !== this.sessionId || conflict || actual !== expected)
+      throw Error(`ACP permission mode '${expected}' not confirmed. ${hint}`);
+    this.observeMode(actual);
     if (this.observedMode?.nativeMode !== expected)
       throw Error('ACP permission mode is unknown');
   }
@@ -1639,7 +1681,7 @@ export class AcpSession implements AgentSession {
     options: acp.SessionConfigOption[] | null | undefined, modelId?: string,
   ): void {
     this.configOptions=options??[];
-    const mode = this.configOptions.find(option => option.id === 'mode');
+    const mode = this.modeOption(this.configOptions);
     if (typeof mode?.currentValue === 'string') this.observeMode(mode.currentValue);
     this.runtimeModel = runtimeSelector(options, 'model');
     this.reasoningEffort = runtimeSelector(options, 'thought_level') ?? reasoningFromModelId(modelId);

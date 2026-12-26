@@ -964,6 +964,18 @@ Claude `plan` translation. `allow` is a real grant — give it deliberately, and
 [`isolation:`](#agent-isolation) as the outer boundary, which no permission
 mode can cross.
 
+Before upgrading, run `ours-fleet permission-check` with the candidate CLI.
+It lists configuration risks for agents and templates without contacting
+a provider. Account restrictions, effective model support and custom ACP
+behaviour can only be verified at launch. Claude `ask` now explicitly
+selects `default` unless a native override is configured. An unsupported
+`auto` that falls back to `acceptEdits`, or full access blocked by policy
+or root execution outside a sandbox, stops startup. Choose a supported
+mode or model. Review custom ACP commands for mode readback support.
+Fleet waits up to 20 seconds for startup confirmation. It checks the mode
+config option or the session mode state before sending work. This change
+covers Claude and Codex ACP. Hermes and native Codex use their existing paths.
+
 ACP exposes agent-specific session mode IDs and `session/set_mode`, but no
 portable permission-policy capability. Fleet uses that primitive where an
 adapter has a corresponding mode and otherwise translates at the adapter. The

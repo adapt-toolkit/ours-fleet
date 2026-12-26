@@ -11,7 +11,7 @@ import { realExec, type Exec } from './exec.js';
 import { isolationContextFor, loadConfig, type ResolvedRole } from './config.js';
 import type { ConfigDiagnostic, YamlMode } from './config-yaml.js';
 import { getAdapter, productionAdapters } from './harness/registry.js';
-import { analyzeFleetPermissions, formatNative } from './permissions.js';
+import { analyzeFleetPermissions, formatNative, permissionCompatibility } from './permissions.js';
 import { managedCliReport } from './managed-cli.js';
 import { resolveBundledAcpAgent } from './harness/acp-agent.js';
 import { agentDir, home, deriveXdgRuntimeDir, stateRoot } from './paths.js';
@@ -383,6 +383,10 @@ export async function doctor(
 
   // Per-role permission translation. Rendered from the same analysis the
   // `config` command prints, so the two commands cannot disagree.
+  for (const role of roles) {
+    const advice = permissionCompatibility(role);
+    if (advice) checks.push({name: 'permission compatibility: '+role.name, ok: true, detail: 'warning: '+advice});
+  }
   for (const analysis of analyzeFleetPermissions(roles)) {
     if (!analysis.supported) {
       checks.push({

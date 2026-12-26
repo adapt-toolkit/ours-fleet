@@ -643,6 +643,10 @@ export function makeCodexAdapter(
       return translated;
     },
 
+    permissionCompatibility(role) {
+      if (role.session === 'acp' && role.session_options?.acp?.command)
+        return 'Verify your custom ACP adapter reports the applied mode via config options or mode state.';
+    },
     effectivePermissionMode(role) {
       if (role.session === 'acp') {
         const nativeMode = acpAgentMode(role) ?? 'agent';
