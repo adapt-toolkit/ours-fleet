@@ -295,3 +295,24 @@ it.each(['acp', 'codex-app-server'])(
     }
   },
 );
+
+import { mayGrantCodexReply } from '../src/agent-ours/codex-reply-policy.js';
+it('defers to a system-wide MCP policy even when the selected subscription allows replies', () => {
+  const root = mkdtempSync(join(tmpdir(), 'codex-system-'));
+  const system = join(root, 'system.toml');
+  const permits = () => mayGrantCodexReply({ HOME: root, CODEX_HOME: root }, root, undefined, system);
+  try {
+    writeFileSync(join(root, 'config.toml'), '[mcp_servers.ours]\ncommand="fixture"');
+    expect(permits()).toBe(true);
+    for (const rule of ['default_tools_approval_mode="prompt"', 'disabled_tools=["fleet_agent_reply_text"]']) {
+      const body = '[mcp_servers.ours]\n' + rule;
+      writeFileSync(system, body);
+      expect(permits()).toBe(false);
+      expect(readFileSync(system, 'utf8')).toBe(body);
+    }
+    writeFileSync(system, '[broken');
+    expect(permits()).toBe(false);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});

@@ -31,12 +31,13 @@ export function mayGrantCodexReply(
   env: Record<string, string>,
   cwd: string,
   chosenProfile: unknown,
+  systemFile = '/etc/codex/config.toml',
 ) {
   try {
     if (!env.CODEX_HOME && !env.HOME) return false;
     const home = resolve(cwd, env.CODEX_HOME || join(env.HOME!, '.codex'));
     const user = layer(join(home, 'config.toml'));
-    const layers = [user];
+    const layers = [layer(systemFile), user];
     let dir = lstatSync(cwd, { throwIfNoEntry: false }) ? realpathSync(cwd) : resolve(cwd);
     for (;;) {
       const project = join(dir, '.codex');
