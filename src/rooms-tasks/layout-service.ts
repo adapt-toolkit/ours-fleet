@@ -62,7 +62,8 @@ export class NativeLayoutSupervisor implements LayoutSupervisor {
     return result;
   }
   async spawn(key: string, template: string, snapshot?: AgentTemplateDefinition,
-    labels: LabelCandidate[] = []): Promise<LayoutInstance> {
+    labels: LabelCandidate[] = [], recheck?: () => void): Promise<LayoutInstance> {
+    recheck?.();
     const definition = snapshot ?? this.templates[template];
     if (!definition) throw Error(`agent template not found in run snapshot: ${template}`);
     // The first allocation is durable on the task; recovery reuses it once its durability is confirmed.
@@ -71,12 +72,18 @@ export class NativeLayoutSupervisor implements LayoutSupervisor {
     const taskId = this.runId.startsWith('task-') ? this.runId.slice(5) : undefined;
     const task = taskId ? (await import('./task-state.js')).getTask(taskId) : undefined;
     if (task && task.layout?.run_id !== this.runId) throw Error('TASK_LAYOUT_OWNER_MISMATCH');
-    const agentDefinition = task?.assistant_intent
-      ? (await import('../application/team-launch.js')).seatTemplate(task, key, definition, true) : definition;
+    let agentDefinition=definition;
+    if(task?.assistant_intent) {
+      if(!recheck)throw Error('team_launch_missing_approval');
+      const {seatTemplate}=await import('../application/team-launch.js');
+      recheck();
+      agentDefinition=seatTemplate(task,key,definition,true);
+    }
     await spawnTemp({ name, temp: true, configPath: this.configPath, agentDefinition,
       ...(task ? { taskOwner: { taskId: task.task_id, layout: { runId: this.runId, participant: key },
         creationActionId: `${this.runId}:${key}` } } : {}),
-      creationActionId: `${this.runId}:${key}`, surface: 'cli' }, fileURLToPath(new URL('../cli.js', import.meta.url)));
+      creationActionId: `${this.runId}:${key}`, surface: 'cli' }, fileURLToPath(new URL('../cli.js', import.meta.url)),
+      undefined, { guard: recheck });
     const deadline = Date.now() + 120_000; let last: unknown;
     while (Date.now() < deadline) {
       try { return await this.inspect(name, true); } catch (e) { last = e; }
@@ -166,7 +173,12 @@ export class RoomLayoutService {
   }
   private engine(id: string, cleanup = false): RoomLayout {
     const path = layoutRunPath(id); if (existsSync(path)) assertLayoutFile(path);
-    return new RoomLayout(path, () => createCoworkAdapter(), this.supervisor(id), cleanup ? undefined : this.owner(), this.beforeOwner(id));
+    let guard: ReturnType<typeof import('../application/team-launch.js').teamGuard> | undefined;
+    return new RoomLayout(path, () => createCoworkAdapter(), this.supervisor(id),
+      cleanup ? undefined : this.owner(), this.beforeOwner(id), async (state, effect) => {
+        guard ??= (await import('../application/team-launch.js')).teamGuard(id, this.configPath);
+        return guard(state, effect);
+      });
   }
   /** A task's layout rooms attempt notification registration before Owner admission. */
   private beforeOwner(id: string): ((roomCid: string) => Promise<void>) | undefined {
@@ -174,14 +186,9 @@ export class RoomLayoutService {
     return taskId ? async roomCid => (await import('../notifications/mission-ownership.js')).associateRoomNotifications(taskId, roomCid) : undefined;
   }
   open(id: string, cleanup = false): RoomLayout {
-    const initial = this.engine(id, cleanup), snapshot = initial.snapshot();
-    let guard: ReturnType<typeof import('../application/team-launch.js').teamGuard> | undefined;
-    return new RoomLayout(layoutRunPath(id), () => createCoworkAdapter(),
-      this.supervisor(id, snapshot.agent_templates ?? {}), cleanup ? undefined : this.owner(), this.beforeOwner(id),
-      async (state, effect) => {
-        guard ??= (await import('../application/team-launch.js')).teamGuard(id, this.configPath);
-        await guard(state, effect);
-      });
+    const engine = this.engine(id, cleanup);
+    engine.snapshot(); // Check existence and JSON now. Mutations read again under lock.
+    return engine;
   }
   /** `scope` lets an owner (e.g. a Task) snapshot an adjusted definition and pin agent working directories. */
   async create(name: string, bindings: Record<string, LayoutInstance> = {}, id = `run-${randomUUID()}`,

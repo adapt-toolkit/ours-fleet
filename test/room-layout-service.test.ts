@@ -157,3 +157,14 @@ it('seals template Role labels at run creation; a later first launch ignores edi
   expect(await launch('second')).toBe(`${task.key}-Architect-2`);
   expect(new RoomLayoutService(config).open(runId, true).snapshot().role_labels).toEqual({ Agent: 'Architect' });
 });
+
+it('hands the layout recheck to the actual reservation and launch path',async()=>{
+ const supervisor=new NativeLayoutSupervisor(undefined,'review',{Agent:{brain:{inline:{harness:'codex'}},role:{inline:{}}}});
+ const recheck=vi.fn();
+ vi.mocked(spawnTemp).mockImplementationOnce(async (_o,_bin,_launch,creation)=>{
+   expect(creation?.guard).toBe(recheck);
+   throw Error('test boundary');
+ });
+ await expect(supervisor.spawn('doctor','Agent',undefined,[],recheck)).rejects.toThrow('test boundary');
+ expect(recheck).toHaveBeenCalled();
+});

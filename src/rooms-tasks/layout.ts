@@ -38,7 +38,7 @@ export interface LayoutSupervisor {
   /** Must verify current launch, CID, live session and standalone ownership. */
   verify(instance: LayoutInstance): Promise<void>;
   spawn(key: string, template: string, definition?: import('../config.js').AgentTemplateDefinition,
-    labels?: import('./member-naming.js').LabelCandidate[]): Promise<LayoutInstance>;
+    labels?: import('./member-naming.js').LabelCandidate[], recheck?: () => void): Promise<LayoutInstance>;
   join(instance: LayoutInstance, invite: string, roomCid: string, membership?: { roomId: string; role: string }): Promise<void>;
   assign(instance: LayoutInstance, assignment: LayoutAssignment): Promise<void>;
   /** Retire the exact instance, or confirm it is already stopped; never stop a replacement. */
@@ -105,7 +105,7 @@ export class RoomLayout {
   constructor(private file: string, cowork: CoworkAdapter | (() => CoworkAdapter), private supervisor: LayoutSupervisor, private owner?: LayoutOwner,
     /** Best-effort notification registration before the Owner joins each room. */
     private beforeOwner?: (roomCid: string) => Promise<void>,
-    private beforeEffect?: (state: RoomLayoutState, effect: string) => Promise<void>) {
+    private beforeEffect?: (state: RoomLayoutState, effect: string) => Promise<void | (() => void)>) {
     this.coworkFactory = typeof cowork === 'function' ? cowork : () => cowork;
   }
   private get cowork(): CoworkAdapter { return this.coworkAdapter ??= this.coworkFactory(); }
@@ -172,13 +172,13 @@ export class RoomLayout {
       return work(s);
     });
   }
-  private async mutation<T>(s: RoomLayoutState, id: string, work: () => Promise<T>, commit: (result: T) => void): Promise<void> {
+  private async mutation<T>(s: RoomLayoutState, id: string, work: (recheck?: () => void) => Promise<T>, commit: (result: T) => void): Promise<void> {
     // A denied preflight has no external outcome to reconcile. Keep it retryable.
-    await this.beforeEffect?.(s, id);
+    const recheck = await this.beforeEffect?.(s, id);
     if(id.startsWith('assignment:') && this.supervisor.durableAssignments)s.durableAssignment=id;
     s.uncertain = id; this.save(s);
     // On any error keep the cursor, even if the operation may have succeeded.
-    const result = await work(); commit(result); delete s.uncertain; delete s.durableAssignment; this.save(s);
+    const result = await work(recheck || undefined); commit(result); delete s.uncertain; delete s.durableAssignment; this.save(s);
   }
   private async activateRoom(s: RoomLayoutState, key: string, spec: LayoutRoom): Promise<void> {
     const additions = Object.entries(s.additional_members ?? {}).filter(([, member]) => member.room === key);
@@ -203,9 +203,11 @@ export class RoomLayout {
         need(template, `no factory for ${member}`);
         if (this.supervisor.taskSupervised) p.task_supervised = true;
         const labels = participantLabels(s, member, template, p.room);
-        await this.mutation(s, `spawn:${resolvedKey}`, () => s.additional_members?.[member]
-          ? this.supervisor.spawn(resolvedKey, template, s.agent_templates?.[template], labels)
-          : this.supervisor.spawn(resolvedKey, template, undefined, labels), i => { p.instance = i; });
+        // Pass exactly the template from the locked run, including ordinary
+        // participants. The engine may have been opened before this revision.
+        const definition = s.agent_templates?.[template];
+        await this.mutation(s, `spawn:${resolvedKey}`, recheck =>
+          this.supervisor.spawn(resolvedKey, template, definition, labels, recheck), i => { p.instance = i; });
         await this.verify(p.instance!);
       }
     }

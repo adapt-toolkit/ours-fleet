@@ -477,3 +477,28 @@ it('stops before each effect without marking a denied attempt uncertain, then re
  expect(cowork.createRoom).toHaveBeenCalledTimes(1);
  expect(effects).toContain('create:product');
 });
+
+it('carries the same admission from the layout mutation to the seat launcher',async()=>{
+ const {file,cowork,supervisor}=fixture();
+ const check=vi.fn(()=>{throw Error('seat changed')});
+ const engine=new RoomLayout(file,cowork,supervisor,undefined,undefined,async (_state,effect)=>{
+   if(effect.startsWith('spawn:'))return check;
+ });
+ supervisor.spawn.mockImplementationOnce(async (...args:unknown[])=>{
+   const recheck=args[4] as ()=>void;
+   recheck();
+   throw Error('missing admission');
+ });
+ await engine.create(definition(),'local');
+ await expect(engine.activate('local','product')).rejects.toThrow('seat changed');
+ expect(check).toHaveBeenCalledOnce();
+ expect(cowork.createRoom).not.toHaveBeenCalled();
+});
+
+it('launches the template checked under the room lock',async()=>{
+ const {layout,supervisor}=fixture();
+ const choice={brain:{inline:{harness:'codex',model:'chosen'}},role:{inline:{}}};
+ await layout.create(definition(),'local',{}, {architect:choice,doctor:choice});
+ await layout.activate('local','product');
+ for(const args of supervisor.spawn.mock.calls as unknown[][])expect(args[2]).toEqual(choice);
+});

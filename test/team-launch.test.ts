@@ -125,13 +125,49 @@ it('rechecks cancellation while the account probe is pending', async () => {
   });
   await expect(guard()(state, 'spawn:developer')).rejects.toThrow();
 });
+it.each(['deleted', 'expired', 'retired', 'changed'] as const)(
+  'checks the seat after a successful probe and before dispatch (%s)',
+  async (change) => {
+    const now = Date.now();
+    const clock = vi.spyOn(Date, 'now').mockReturnValue(now);
+    try {
+      const beforeLaunch = await guard()(state, 'spawn:developer');
+      expect(beforeLaunch).toBeTypeOf('function');
+      beforeLaunch!();
+      if (change === 'deleted')
+        beginTaskDeletionIntent(taskId, { kind: 'local_control', surface: 'cli' });
+      if (change === 'expired') clock.mockReturnValue(now + 15000);
+      if (change === 'retired') state.participants.developer.retired = true;
+      if (change === 'changed')
+        state.agent_templates!.Developer.brain = { inline: { model: 'different' } };
+      expect(() => beforeLaunch!()).toThrow();
+      expect(probe).toHaveBeenCalledTimes(3);
+    } finally {
+      clock.mockRestore();
+    }
+  },
+);
 it('reports a non-ready subscription without exposing account details', async () => {
   probe.mockResolvedValueOnce({ reason: 'sign_in', checkedAt: Date.now() });
   await expect(guard()(state, 'spawn:developer')).rejects.toThrow('critic:sign_in');
 });
 import { checkTeamSession } from '../src/application/team-launch.js';
 import { allocateLayoutMemberName } from '../src/rooms-tasks/layout-member-retirement.js';
-import { readSubscriptionState } from '../src/subscriptions/store.js';
+import { readSubscriptionState, updateSubscriptionState } from '../src/subscriptions/store.js';
+
+it('rejects selecting another subscription and returning to the first while queued', async () => {
+  const recheck = await guard()(state, 'spawn:developer');
+  const initial = readSubscriptionState().providers.codex.activeProfileId;
+  await updateSubscriptionState((s) => {
+    s.providers.codex.profiles.push({ id: 'other', label: 'Other', createdAt: '' });
+    s.providers.codex.activeProfileId = 'other';
+  });
+  await updateSubscriptionState((s) => {
+    s.providers.codex.activeProfileId = initial;
+  });
+  expect(() => recheck!()).toThrow();
+  expect(probe).toHaveBeenCalledTimes(3);
+});
 it('checks actual role, provider pin and quota on each process start including recovery', async () => {
   const runId = 'task-' + taskId,
     participant = 'developer';
