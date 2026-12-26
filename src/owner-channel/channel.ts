@@ -1799,7 +1799,7 @@ export class OwnerChannel implements OwnerChannelHandle {
     const command = mode === 'fresh' ? '/force-restart' : '/restart';
     await this.prepareRestart(this.options.role, mode);
     await this.send(sender.id,
-      ownerNotices.restarting(this.options.role, command, mode), wireId);
+      ownerNotices.restarting(this.options.role, command, mode, this.options.harness), wireId);
     this.state.remember(wireId);
     this.options.log(`[${this.options.role}] owner requested ${command}`);
     if(!this.isEffectiveOwner(sender.id)) throw new Error('Owner authorization changed.');

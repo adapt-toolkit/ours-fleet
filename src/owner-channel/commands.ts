@@ -359,11 +359,11 @@ export const ownerCommands: OwnerCommand[] = [
     },
   },
   {
-    name: 'restart', summary: 'restart the agent, resuming its context',
+    name: 'restart', summary: 'restart the agent using its adapter’s conversation policy',
     execute: noArgs('/restart', ctx => ctx.restart('keep')),
   },
   {
-    name: 'force-restart', summary: 'restart the agent FRESH (context wiped)',
+    name: 'force-restart', summary: 'request a restart with a new conversation',
     execute: noArgs('/force-restart', ctx => ctx.restart('fresh')),
   },
   {

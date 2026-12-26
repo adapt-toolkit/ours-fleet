@@ -1223,7 +1223,7 @@ export class AcpSession implements AgentSession {
     this.cancelRecoveryReason = ACP_CANCEL_DEADLINE_EXCEEDED;
     this.readiness = 'failed';
     this.lastError = `${ACP_CANCEL_DEADLINE_EXCEEDED}: ${reason}`;
-    this.options.log(`[${this.options.name}] ${this.lastError}; restarting adapter with resume`);
+    this.options.log(`[${this.options.name}] ${this.lastError}; requesting adapter restart`);
     this.events.emit('error', {
       turnId: active?.id, origin: active?.origin, status: ACP_CANCEL_DEADLINE_EXCEEDED,
       text: this.lastError,

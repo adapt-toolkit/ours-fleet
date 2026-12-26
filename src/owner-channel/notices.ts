@@ -1,3 +1,4 @@
+import { startsNewConversation } from '../harness/registry.js';
 import type { Settings } from '../session/model-settings.js';
 import type { SessionSnapshot, TurnOutcome } from '../session/types.js';
 import type { OwnerTaskPhase } from './tasks.js';
@@ -55,7 +56,7 @@ export const ownerNotices = {
   /** The turn IS cancelled — say how, without implying the owner must retry. */
   interruptForced: (role: string) =>
     `🛑 Interrupt enforced: ${role}'s turn ignored the cancellation, so the session `
-    + 'was stopped and is restarting. It resumes automatically.',
+    + 'was stopped. Check its status after the automatic restart.',
   interruptFailed: (role: string) => `⚠️ Could not interrupt ${role}'s active turn.`,
 
   commandStarted: (command: string) =>
@@ -88,9 +89,9 @@ export const ownerNotices = {
   commandUnsupported: (command: string, harness: string) =>
     `⚠️ ${command} is not supported on this '${harness}' session. Nothing was forwarded.`,
 
-  restarting: (role: string, command: string, mode: 'keep' | 'fresh') =>
-    `ℹ️ ${command} accepted — restarting ${role} ${mode === 'fresh'
-      ? 'FRESH (context wiped)' : '(context resumes)'}. `
+  restarting: (role: string, command: string, mode: 'keep' | 'fresh', harness: string) =>
+    `ℹ️ ${command} accepted — restarting ${role} (${mode === 'fresh' || startsNewConversation(harness)
+      ? 'new conversation requested' : 'resume requested'}). `
     + 'The channel goes quiet during the restart and resumes when the agent is back.',
 
   startupHandoffFailed: (role: string, identity: string) =>

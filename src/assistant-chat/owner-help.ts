@@ -83,7 +83,7 @@ export const groups = {
     'agent.start': 'Exact role ID.',
     'agent.stop': 'Exact role ID. For Assistant acknowledge first and include confirmation.',
     'agent.restart':
-      'Restart with context. For Assistant acknowledge first and include confirmation.',
+      'Restart using the adapter’s conversation policy. Check the conversation result before reporting continuity. For Assistant acknowledge first and include confirmation.',
     'agent.fresh':
       'Discards context. Require explicit clean restart and confirmation equal to target.',
     'agent.cancelFresh':

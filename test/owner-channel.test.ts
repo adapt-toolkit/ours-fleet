@@ -169,6 +169,7 @@ function setup(messages: unknown[], result = {
 }, options: {
   interrupt?: boolean; queuedBehind?: number; fleet?: OwnerFleetOps; events?: SessionEvent[];
   configPath?: string;
+  harness?: string;
   startupPending?: () => boolean;
   prepareRestart?: (role: string, mode: 'keep' | 'fresh') => Promise<void>;
   recoveryDeps?: OwnerChannelOptions['recoveryDeps'];
@@ -194,7 +195,7 @@ function setup(messages: unknown[], result = {
   } as unknown as SessionHandle;
   const channel = new OwnerChannel({
     role: 'Coordinator',
-    harness: 'claude-code',
+    harness: options.harness ?? 'claude-code',
     config: {
       identity: 'Coordinator-owner', owners: [OWNER_CID],
       interrupt: options.interrupt ?? false,
@@ -1827,6 +1828,20 @@ describe('OwnerChannel deterministic command dispatch', () => {
     expect(texts.some(text => text.includes('accepted and is still being settled'))).toBe(true);
     expect(texts.some(text => text.includes('worker scheduled'))).toBe(false);
     expect(texts.some(text => text.includes('→ cancelled'))).toBe(false);
+  });
+
+  it.each([
+    ['hermes', 'new conversation requested'],
+    ['claude-code', 'resume requested'],
+  ])('acknowledges /restart as intent according to the %s policy', async (harness, intent) => {
+    const fleet = fakeFleet();
+    const { channel, client } = setup(
+      [ownerMessage(60, 'wire-restart', '/restart')], undefined, { fleet, harness });
+    await channel.drain();
+    const notice = String(client.calls.find(call => call.name === 'sendMessage')?.args?.text);
+    expect(notice).toContain(intent);
+    expect(notice).not.toMatch(/context resumes|conversation (started|resumed)/i);
+    expect(fleet.restart).toHaveBeenCalledWith('keep', expect.anything());
   });
 
   it('maps /force-restart to a fresh restart', async () => {

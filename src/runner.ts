@@ -795,7 +795,7 @@ export async function runOnce(
     );
     if (action.kind === 'advance') {
       modelRecovery = 'advance';
-      deps.log(`[${name}] MODEL DOWN-SHIFT ${action.from} -> ${action.to}; restarting with resume`);
+      deps.log(`[${name}] MODEL DOWN-SHIFT ${action.from} -> ${action.to}; requesting restart`);
       void sessionHandle?.close();
       return true;
     } else if (action.kind === 'hold') {

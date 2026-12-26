@@ -121,6 +121,7 @@ export class LifecycleJournal {
     receipt.state='uncertain';
     receipt.supersededBy=action;
     receipt.applied=[];
+    delete receipt.conversation;
     delete receipt.startupFailure;
     delete receipt.error;
     delete receipt.awaitingPermission;

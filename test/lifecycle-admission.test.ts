@@ -4,7 +4,7 @@ import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {writeV2Fixture} from './v2-fixture.js';
 import {getAdapter,registerAdapter} from '../src/harness/registry.js';
-import {restartSummary} from '../src/application/lifecycle-summary.js';
+import {restartSummary,conversationNotice} from '../src/application/lifecycle-summary.js';
 import {RoleCommandService} from '../src/application/role-command-service.js';
 import {LifecycleJournal} from '../src/application/lifecycle-journal.js';
 import {FleetError} from '../src/application/errors.js';
@@ -76,6 +76,13 @@ describe('lifecycle-guard-replay-reset',()=>{
     await s.execute({...request,action});
     await vi.waitFor(()=>expect(s.get(actionId)?.completedAt).toBeTruthy());
     expect(restartSummary(actionId,s.get(actionId)!)).toMatchObject({state:'succeeded',conversation:'new'});
+    const receipt=s.get(actionId)!;
+    expect(conversationNotice(receipt)).toBe('A new conversation started.');
+    for (const state of ['running','accepted','failed','uncertain'] as const) {
+      const pending=state==='accepted'||state==='running';
+      expect(conversationNotice({...receipt,state})).toBe(pending?'':'Conversation outcome unconfirmed.');
+      expect(restartSummary(actionId,{...receipt,state}).conversation).toBe(pending?undefined:'uncertain');
+    }
   });
   it('does not claim a new conversation from a changed generation without a new bound ID',async()=>{
     const harness='one-shot-no-proof';
@@ -448,6 +455,10 @@ describe('cli-messenger-batch',()=>{
     const s=service();
     const [result]=await s.executeBatch({roleIds:['Perm'],action:'restart_resume',actionId});
     expect(result).toMatchObject({state:'succeeded',actionId});
+    expect(restartSummary(actionId,result).conversation).toBe('resumed');
+    expect(conversationNotice(result)).toBe('Conversation resumed.');
+    expect(restartSummary(actionId,{...result,alreadyRunning:true}).conversation).toBe('not_started');
+    expect(restartSummary(actionId,{...result,conversation:undefined}).conversation).toBe('uncertain');
     expect(service().get(actionId)).toEqual(result);
     await expect(service().execute(request)).resolves.toEqual(result);
     await service().executeBatch({roleIds:['Perm'],action:'restart_resume',actionId});

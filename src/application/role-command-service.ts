@@ -80,7 +80,7 @@ export interface CommandReceipt {
   roleId: string;
   action: LifecycleAction;
   acceptedAt: string;
-  conversation?:'new';
+  conversation?:'new'|'resumed';
   applied?:ConfirmedSetting[];
   instructionsPending?:boolean;
   expectedRequest?:string;
@@ -251,6 +251,7 @@ export class RoleCommandService {
       .catch(()=>{
         // A failed lock or final journal write cannot establish the outcome.
         receipt.state='uncertain';
+        delete receipt.conversation;
         if(receipt.applied)receipt.applied=[];
         receipt.completedAt=new Date().toISOString();
         try { this.publish(receipt); } catch { /* Leave the prior disk claim in place. */ }
@@ -509,7 +510,9 @@ export class RoleCommandService {
             : first || (previousKnown || (old?.reachability==='offline' && !!saved)) &&
               next.sessionId===prior && (!old?.sessionId || old.sessionId===prior);
           if(match) {
-            if(startsNew)receipt.conversation='new';
+            if(fresh || startsNew || (first && sessionOrigin(dir,role)==='resume'))
+              receipt.conversation='new';
+            else if(!first)receipt.conversation='resumed';
             if(next.readiness==='awaiting_permission')receipt.awaitingPermission=true;
             receipt.applied=appliedSettings(role,next,this.options.modelMatchers?.[role.harness]);
             receipt.instructionsPending=!startsNew && instructionsPending(dir,role);

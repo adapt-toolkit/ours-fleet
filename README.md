@@ -410,7 +410,7 @@ environment, profile, ports and drop-ins, runs `daemon-reload`, and never create
 enables, starts, stops or restarts a service. Definitions that Fleet did not
 generate, or whose `ExecStart` a drop-in overrides, are reported and left alone.
 A running supervisor still uses its old code until you restart it
-(`systemctl --user restart ours-fleet.service`); its agents resume through it.
+(`systemctl --user restart ours-fleet.service`); its agents restart through it.
 `ours-install` runs `refresh` after updating Fleet, and `doctor` shows the same
 rows as `check`.
 
@@ -1428,8 +1428,8 @@ owner-channel reply remains the command result.
 | `/clear` | clear the agent's session context |
 | `/compact` | compact the agent's session context |
 | `/model <model-id>` | switch the model the agent runs on |
-| `/restart` | restart the agent, resuming its context |
-| `/force-restart` | restart the agent FRESH (context wiped) |
+| `/restart` | restart the agent using its adapter’s conversation policy |
+| `/force-restart` | request a restart with a new conversation |
 | `/ls` | list running fleet sessions |
 | `/peek` | summarize recent session activity (event shapes only, no content) |
 | `/worklog` | tail the agent's worklog |
@@ -2172,8 +2172,8 @@ ours-fleet restart Assistant
 ours-fleet assistant-chat status
 ```
 
-The setting persists in `~/.ours-fleet/assistant-chat-mode.json` under the Fleet home. The web service and manager read it directly. Restarting just Assistant resumes its context, loads publication tools and supplies the new instructions. Reload the App after Assistant is ready. The status command reports the setting and its source. Verify delivery in the App. Before first activation the original chat remains available. Do not remove the identity marker or personal database.
+The setting persists in `~/.ours-fleet/assistant-chat-mode.json` under the Fleet home. The web service and manager read it directly. Restarting just Assistant loads publication tools and supplies the new instructions. An adapter that cannot resume may start a new conversation. Reload the App after Assistant is ready. The status command reports the setting and its source. Verify delivery in the App. Before first activation the original chat remains available. Do not remove the identity marker or personal database.
 
-* `ours-fleet assistant-chat pause` pauses personal delivery. In-flight work may finish. After activation personal history stays readable. Use `on` and restart Assistant to resume the same conversation for the same identity.
+* `ours-fleet assistant-chat pause` pauses personal delivery. In-flight work may finish. After activation personal history stays readable. Use `on` and restart Assistant to restore delivery for the same identity. The adapter determines whether the session resumes.
 * **Privacy warning.** `ours-fleet assistant-chat legacy --confirm-private-transcript` exposes internal session activity. Use only if that exposure is acceptable, then restart Assistant and reload the App. This preserves personal history.
 * For deployments with an explicit `OURS_FLEET_ASSISTANT_CHAT` environment override, `1` enables personal delivery and `legacy` exposes internal activity. All other values pause delivery. The override takes precedence over the saved setting and must be consistent across processes. Remove it from all processes before using the commands to change modes.

@@ -138,7 +138,7 @@ PATH order.
 \`\`\`sh
 ours-fleet init [-c FILE]               # interactive missing-default seed; TTY required
 ours-fleet up|down [Name...]
-ours-fleet restart [Name...]            # preserve/resume harness context
+ours-fleet restart [Name...]            # restart under the configured conversation policy
 ours-fleet force-restart [Name...]      # fresh context; briefing is reloaded
 ours-fleet ls
 ours-fleet status|peek|attach|logs Name
@@ -909,8 +909,8 @@ Questions about using the ours app are answered from the public user guide at
 \`https://app.ours.network/llms.txt\` (source: ours-app \`web/public/llms.txt\`). Every
 Fleet-generated briefing carries an "ours app help" section with that pointer; if
 the guide cannot be fetched, say so and answer only from what can be verified.
-Rewriting a briefing does not change a running conversation: \`restart\` resumes
-context, so tell an existing agent once to reread the changed section (or choose
+Rewriting a briefing does not change a running conversation: \`restart\` may
+resume context, so tell a continuing agent once to reread the changed section (or choose
 \`force-restart\` for a fresh context).
 
 ### Guided demo task

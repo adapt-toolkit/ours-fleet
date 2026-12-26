@@ -61,6 +61,7 @@ import {
   allWarnings, analyzeFleetPermissions, describePermissionMode, effectivePermissionMode, formatNative, permissionCompatibility,
 } from './permissions.js';
 import { AI_DOCS } from './docs.js';
+import { conversationNotice } from './application/lifecycle-summary.js';
 import { renderAgentConfiguration, selectionOrigin, summarizeResolvedLaunch } from './lifecycle-summary.js';
 import { classifyActivity, describeSessionState } from './session/activity.js';
 import type { SessionActivity } from './session/types.js';
@@ -449,7 +450,7 @@ async function runLifecycle(names:string[],action:LifecycleAction,opts:Lifecycle
   guard?.();
   const receipts=await roleLifecycle(configuration,deps()).executeBatch({roleIds:names,action,actionId,guard,expectedRequest,
     onReceipt:receipt=>{
-      const details=[receipt.alreadyRunning?'Already running.':'',receipt.recorded===false?'Stop result was not recorded. Check the current session.':'',receipt.error?.message,receipt.awaitingPermission?'Waiting for your permission.':'',
+      const details=[conversationNotice(receipt),receipt.alreadyRunning?'Already running.':'',receipt.recorded===false?'Stop result was not recorded. Check the current session.':'',receipt.error?.message,receipt.awaitingPermission?'Waiting for your permission.':'',
         receipt.supersededBy?'Superseded by '+receipt.supersededBy+'.':'',receipt.instructionsPending?'Instructions are still pending.':'',
         receipt.replacementPending?'A new conversation is pending.':'',
         receipt.applied?.length?'Confirmed '+receipt.applied.join(', ')+'.':''].filter(Boolean);
@@ -471,7 +472,7 @@ lifecycleCommand('cancel-fresh <role> <request>','cancel one pending replacement
     try {await runLifecycle([role],'cancel_fresh',opts,request)}catch(e){die(e)}
   });
 
-lifecycleCommand('restart [names...]','restart and resume the existing conversation')
+lifecycleCommand('restart [names...]','restart using each adapter’s conversation policy')
   .action(async(names:string[],opts:LifecycleFlags)=>{
     try{
       const {watchdogNames,roleNames}=partitionRestartNames(loadConfig(opts.configuration),names);
@@ -1387,7 +1388,7 @@ serviceCommand.command('refresh')
     printRegistrations(reports, opts.json);
     if (!opts.json && reports.some(report => report.running === 'stale'))
       console.log('A running service still uses another release. Restart it when convenient, '
-        + 'e.g. systemctl --user restart ours-fleet.service; agents resume through their supervisor.');
+        + 'e.g. systemctl --user restart ours-fleet.service; agents restart through their supervisor.');
   });
 
 cOpt(program.command('init').description('add missing Fleet defaults while preserving existing configuration')
