@@ -281,7 +281,7 @@ describe('CodexAppServerSession', () => {
         .map(event => (event.payload as { content: { text?: string; redacted?: boolean } }).content);
       expect(chunks.map(content => content.text)).toEqual(['Reading the file first.', 'native final']);
       expect(chunks.some(content => content.redacted)).toBe(false);
-      await session.submitPrompt('wake with commentary', { origin: { kind: 'scheduled-loop', loop: 'l1', runId: 'r1' } });
+      await session.submitPrompt('wake with commentary', { origin: { kind: 'self-reminder', revision: 1, reminderId: 'l1', eventId: 'r1' } });
       expect(JSON.stringify(session.conversationPage({ limit: 100 }).events).match(/Reading the file first/g)).toHaveLength(1);
       await session.close();
     } finally { rmSync(dir, { recursive: true, force: true }); }
@@ -719,7 +719,7 @@ describe('native Codex passive observation', () => {
       const states: import('../src/session/conversation-types.js').ConversationObservationState[] = [];
       const observer = session.observeConversation(state => states.push(state));
       const queued = await session.queuePrompt('permission', {
-        origin: { kind: 'scheduled-loop', loop: 'observe', runId: 'scheduled-observe' },
+        origin: { kind: 'self-reminder', revision: 1, reminderId: 'observe', eventId: 'scheduled-observe' },
       });
       await waitFor(() => session.conversationSnapshot().pendingPermissionIds.length > 0);
       expect(states.at(-1)!.pendingPermissions[0]).toMatchObject({

@@ -22,7 +22,7 @@ import {
   type FetchLike,
 } from './monitor.js';
 import { readClientProfile, type ExplicitClientProfile } from './client-profile.js';
-import { readScheduledLoops, storedLoopHealth } from './loops/state.js';
+import { readScheduledLoops, storedLoopHealth } from './reminders/template-control.js';
 import { controlSocketPath } from './session/control.js';
 import type { PrereqCheck, PrereqReport } from './harness/types.js';
 import {

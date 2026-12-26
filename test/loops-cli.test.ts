@@ -4,7 +4,8 @@ import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 
-import type { ScheduledLoopManagerHandle } from '../src/loops/manager.js';
+import type { TemplateControl } from '../src/reminders/template-control.js';
+import { ReminderStore } from '../src/reminders/store.js';
 import { RoleControlServer } from '../src/session/control.js';
 import type { SessionHandle } from '../src/session/types.js';
 import { writeV2Fixture } from './v2-fixture.js';
@@ -46,7 +47,7 @@ function state() {
       definitionHash: 'b'.repeat(64), promptHash: 'c'.repeat(64), enabled: true,
       operatorDisabled: false, nextScheduledAt: '2026-08-03T20:00:00.000Z',
       nextDueAt: '2026-08-03T20:00:00.000Z', lastScheduledAt: null,
-      lastStartedAt: null, lastFinishedAt: null, lastOutcome: 'skipped_busy',
+      lastStartedAt: null, lastFinishedAt: null, lastOutcome: 'pending',deferred:'busy',occurrences:1,
       lastCancellationSource: null, lastRunId: null, activeRunId: null,
       counts: { started: 1, completed: 1, failed: 0, cancelled: 0,
         skipped: 1, skippedBusy: 1, skippedMissed: 0 }, lastError: null,
@@ -54,7 +55,7 @@ function state() {
   };
 }
 
-async function startControl(manager: ScheduledLoopManagerHandle): Promise<void> {
+async function startControl(manager: TemplateControl): Promise<void> {
   const dir = join(homeDir, '.ours-fleet', 'agents', 'Coordinator');
   mkdirSync(dir, { recursive: true });
   const session = {
@@ -82,17 +83,17 @@ describe('scheduled loops CLI', () => {
   it('uses versioned private control for status, run-now, persistent disable, and enable', async () => {
     config();
     const calls: string[] = [];
-    const manager: ScheduledLoopManagerHandle = {
+    const manager: TemplateControl = {
       start: () => undefined, stop: async () => undefined, status: () => state(),
-      runNow: async name => { calls.push(`run:${name}`); return { state: 'started', runId: 'sl_test' }; },
+      runNow: async name => { calls.push(`run:${name}`); return { state: 'queued', runId: 'sl_test' }; },
       disable: name => { calls.push(`disable:${name}`); return { state: 'disabled' }; },
-      enable: name => { calls.push(`enable:${name}`); return { state: 'started' }; },
+      enable: name => { calls.push(`enable:${name}`); return { state: 'queued' }; },
       reconcile: () => undefined,
     };
     await startControl(manager);
     const status = await run(['loops', 'status', 'Coordinator', 'health']);
     expect(status.stdout).toContain('evidence=live');
-    expect(status.stdout).toContain('skip=1(busy=1,missed=0)');
+    expect(status.stdout).toContain('deferred=busy');
     expect((await run(['loops', 'run-now', 'Coordinator', 'health'])).code).toBe(0);
     expect((await run(['loops', 'disable', 'Coordinator', 'health'])).code).toBe(0);
     expect((await run(['loops', 'enable', 'Coordinator', 'health'])).code).toBe(0);
@@ -109,10 +110,10 @@ describe('scheduled loops CLI', () => {
     };
     await startControl({
       start: () => undefined, stop: async () => undefined, status: () => failed,
-      runNow: async () => ({ state: 'started' as const }), disable: () => ({ state: 'disabled' as const }),
-      enable: () => ({ state: 'started' as const }), reconcile: () => undefined,
+      runNow: async () => ({ state: 'queued' as const }), disable: () => ({ state: 'disabled' as const }),
+      enable: () => ({ state: 'queued' as const }), reconcile: () => undefined,
     });
-    expect(existsSync(join(homeDir, '.ours-fleet', 'agents', 'Coordinator', '.scheduled-loops.json')))
+    expect(existsSync(join(homeDir, '.ours-fleet', 'agents', 'Coordinator', '.schedules.json')))
       .toBe(false);
 
     const status = await run(['status', 'Coordinator']);
@@ -126,8 +127,8 @@ describe('scheduled loops CLI', () => {
   function storeCheckpoint(ageMs: number) {
     const dir = join(homeDir, '.ours-fleet', 'agents', 'Coordinator');
     mkdirSync(dir, { recursive: true });
-    writeFileSync(join(dir, '.scheduled-loops.json'),
-      JSON.stringify({ ...state(), clock: { lastWallMs: Date.now() - ageMs } }), { mode: 0o600 });
+    const store=new ReminderStore(dir,{role:'Coordinator',instance:'i',cid:'A'.repeat(64),action:'a',lifetime:'permanent'},()=>Date.now()-ageMs);
+    store.reconcile([{role:'Coordinator',name:'health',intervalMs:600000,initialDelayMs:0,jitterMs:0,enabled:true,prompt:'Check in',promptBytes:8,definitionHash:'a'.repeat(64),promptHash:'b'.repeat(64),sourceFile:'sealed'}]);
   }
 
   it('will not repeat a frozen checkpoint\'s health as fact', async () => {
@@ -153,10 +154,10 @@ describe('scheduled loops CLI', () => {
 
   it('classifies busy as exit 3 and unavailable control as exit 2 without retry', async () => {
     config();
-    const manager: ScheduledLoopManagerHandle = {
+    const manager: TemplateControl = {
       start: () => undefined, stop: async () => undefined, status: () => state(),
-      runNow: async () => ({ state: 'skipped_busy' }),
-      disable: () => ({ state: 'disabled' }), enable: () => ({ state: 'started' }),
+      runNow: async () => ({ state: 'unavailable' }),
+      disable: () => ({ state: 'disabled' }), enable: () => ({ state: 'queued' }),
       reconcile: () => undefined,
     };
     await startControl(manager);
@@ -178,10 +179,10 @@ describe('scheduled loops CLI', () => {
 
   it('reloads trusted config through the authenticated live control plane', async () => {
     config();
-    const manager: ScheduledLoopManagerHandle = {
+    const manager: TemplateControl = {
       start: () => undefined, stop: async () => undefined, status: () => state(),
-      runNow: async () => ({ state: 'started' }), disable: () => ({ state: 'disabled' }),
-      enable: () => ({ state: 'started' }), reconcile: () => undefined,
+      runNow: async () => ({ state: 'queued' }), disable: () => ({ state: 'disabled' }),
+      enable: () => ({ state: 'queued' }), reconcile: () => undefined,
     };
     await startControl(manager);
     control!.setConfigReloader(async () => ({ changed: true, loops: 1 }));

@@ -312,14 +312,15 @@ describe.each(harnesses)('urgent self-reminders over %s', (_label, start) => {
     // The fresh one interrupts the busy mail work and is delivered first.
     expect(await work.completion).toMatchObject({ outcome: 'cancelled', cancellationSource: 'self-reminder' });
     await until(() => s.reminderTurns().length >= 1, 'fresh urgent wake');
-    expect(s.reminderTurns()[0]![0]).toContain('title: "fresh"');
-    expect(s.eventOf(fresh.id)).toMatchObject({ interrupt_state: 'cancelled' });
-    // The spent one never asked again; it follows idle-only.
-    await until(() => s.harness.session.snapshot().readiness === 'idle', 'idle');
+    const batch=s.reminderTurns()[0]![0]!;
+    expect(batch).toContain(fresh.id);
+    expect(batch).toContain(spent.id);
+    expect(batch.indexOf(fresh.id)).toBeLessThan(batch.indexOf(spent.id));
+    expect(s.eventOf(fresh.id)).toMatchObject({interrupt_state:'cancelled'});
+    expect(s.eventOf(spent.id)).toMatchObject({interrupt_state:'unknown',state:'dispatched'});
+    await until(()=>s.harness.session.snapshot().readiness==='idle','idle');
     await restarted.manager.poll();
-    await until(() => s.reminderTurns().length === 2, 'spent wake, idle-only');
-    expect(s.reminderTurns()[1]![0]).toContain('title: "spent"');
-    expect(s.reminderTurns()[1]![0]).toContain('outcome is unknown (unknown)');
+    expect(s.reminderTurns()).toHaveLength(1);
     expect(s.harness.session.conversationPage!({ limit: 500 }).events
       .filter(item => item.kind === 'prompt.interrupt_requested')).toHaveLength(1);
   });
@@ -331,11 +332,12 @@ describe.each(harnesses)('urgent self-reminders over %s', (_label, start) => {
     await s.create('second', { interrupt: true, local_time: '2027-01-20T13:00:01' });
     await s.busy('interruptible');
     s.harness.holdReminderTurns();
-    s.clock.now = Date.parse(first.due_at) + 2_000;
+    s.clock.now = Date.parse(first.due_at) + 500;
     await s.manager.poll();
     await until(() => s.reminderTurns().length === 1, 'first wake');
     await until(() => s.harness.session.snapshot().activePromptSource === 'self-reminder', 'running reminder turn');
 
+    s.clock.now+=1500;
     // The monitor retries its cancelled wake with its interrupt policy, and the
     // second urgent reminder comes due, while the first reminder turn runs.
     const retry = s.arbiter.submitPrompt('[fleet-monitor] retried wake', {

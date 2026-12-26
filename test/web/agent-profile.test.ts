@@ -6,11 +6,6 @@ import { buildWebServer } from '../../src/web/server.js';
 import { WebAuth } from '../../src/web/auth.js';
 import { TrustedDeviceStore } from '../../src/web/device-store.js';
 import { ReminderStore, SELF_REMINDERS_FILE } from '../../src/reminders/store.js';
-import {
-  ScheduledLoopStateStore,
-  scheduledLoopsPath,
-  loopOwnerKey,
-} from '../../src/loops/state.js';
 import { defaultConfigPath } from '../../src/paths.js';
 import { loadConfig } from '../../src/config.js';
 import { writeV2Fixture } from '../v2-fixture.js';
@@ -77,7 +72,7 @@ it('reads bounded, independently verified profile snapshots without starting sch
       nextCursor: null,
     });
     expect(snapshot()).toEqual(start);
-    expect((await get('loops?limit=101')).statusCode).toBe(400);
+    expect((await get('reminders?limit=101')).statusCode).toBe(400);
     expect((await get('reminders?state=bad')).statusCode).toBe(400);
     const owner = {
       role: 'Analyst',
@@ -132,29 +127,21 @@ it('reads bounded, independently verified profile snapshots without starting sch
       loops: { check: { roles: ['Analyst'], interval: '1h', prompt: 'private loop' } },
     });
     const loops = loadConfig(defaultConfigPath()).roles.find((r) => r.name === 'Analyst')!.loops!;
-    new ScheduledLoopStateStore(
-      dirA,
-      'Analyst',
-      loops,
-      Date.now(),
-      () => {},
-      undefined,
-      loopOwnerKey(first.state),
-    );
-    const loopFile = scheduledLoopsPath(dirA);
-    const good = record(loopFile);
+    store.reconcile(loops);
     const ready = snapshot();
-    const scheduled = await get('loops');
+    const scheduled = await get('reminders');
     expect(scheduled.body).not.toContain('private');
-    expect(scheduled.json().items).toMatchObject([
-      { id: 'check', intervalMs: 3600000, enabled: true, nextDueAt: expect.any(String) },
-    ]);
+    expect(scheduled.json().items).toHaveLength(4);
+    expect(
+      scheduled.json().items.find((r: { title: string }) => r.title === 'check'),
+    ).toMatchObject({
+      origin: 'config',
+      overridden: false,
+      rule: { kind: 'interval', interval_ms: 3600000 },
+      dueAt: expect.any(String),
+    });
+    expect((await get('loops')).statusCode).toBe(404);
     expect(snapshot()).toEqual(ready);
-    write(loopFile, { ...good, ownerKey: loopOwnerKey(second.state) });
-    expect((await get('loops')).json().items[0].nextDueAt).toBeNull();
-    writeFileSync(loopFile, '{');
-    expect((await get('loops')).json().availability).toBe('unavailable');
-    expect((await get('reminders')).json().items).toHaveLength(3);
     write(join(first.vault, 'state.json'), { ...first.state, phase: 'RECOVERING' });
     expect((await get('reminders')).json()).toMatchObject({
       availability: 'snapshot',

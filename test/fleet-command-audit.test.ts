@@ -224,7 +224,7 @@ describe('fleet command audit', () => {
           unattended: 'wait', permissionMode: { fleetMode: 'auto', nativeMode: 'workspace-write' },
           monitor: { mode: 'fleet', interrupt: false },
           isolation: { requested: 'podman', network: 'deny', on_unavailable: 'strict', read_mounts: 2, write_mounts: 1 },
-          loops: { source: 'agent-template', policy: 'skip-if-busy', entries: [{ name: 'status-check', enabled: true,
+          loops: { source: 'agent-template', policy: 'coalesce-on-idle', entries: [{ name: 'status-check', enabled: true,
             intervalMs: 60_000, initialDelayMs: 5_000, jitterMs: 2_000,
             prompt: { bytes: 184, sha256: 'a1b2c3d4e5f6'.padEnd(64, '0') } }] },
         } }),
@@ -478,7 +478,7 @@ describe('human-readable launch configuration', () => {
 
   it('renders temporary loop source, fixed policy, timing, and prompt metadata only', () => {
     const config = { ...named(), loops: {
-      source: 'agent-template', policy: 'skip-if-busy', entries: [{
+      source: 'agent-template', policy: 'coalesce-on-idle', entries: [{
         name: 'progress', enabled: true, intervalMs: 60_000, initialDelayMs: 0,
         jitterMs: 30_000, prompt: { bytes: 15, sha256: 'abcdef0123456789'.padEnd(64, '0') },
         promptText: 'LOOP_PROMPT_CANARY',
@@ -488,7 +488,7 @@ describe('human-readable launch configuration', () => {
     expect(line).toContain('temporary loops progress:enabled');
     expect(line).toContain('interval=60000ms delay=0ms jitter=30000ms');
     expect(line).toContain('prompt=15B/abcdef012345');
-    expect(line).toContain('policy skip-if-busy');
+    expect(line).toContain('policy coalesce-on-idle');
     expect(line).toContain('source agent-template');
     expect(line).not.toContain('LOOP_PROMPT_CANARY');
   });
@@ -679,7 +679,7 @@ describe('human-readable launch configuration', () => {
 
   it('atomically bounds maximal loop details while reserving mandatory Agent output', () => {
     const configuration: AgentLaunchConfiguration = { ...named(), loops: {
-      source: 'agent-template', policy: 'skip-if-busy',
+      source: 'agent-template', policy: 'coalesce-on-idle',
       entries: Array.from({ length: 64 }, (_, index) => ({
         name: `loop-${String(index).padStart(2, '0')}-${'x'.repeat(48)}`,
         enabled: index % 2 === 0, intervalMs: 60_000 + index,

@@ -95,7 +95,7 @@ export const CODEX_DISABLE_INHERITED_MCP_ENV = 'OURS_FLEET_CODEX_DISABLE_INHERIT
 const SCHEDULED_LOOP_REDACTION = '[scheduled-loop content redacted]';
 
 const scheduledTurn = (turn: { origin?: PromptOrigin } | undefined): boolean =>
-  turn?.origin?.kind === 'scheduled-loop';
+  turn?.origin?.kind === 'self-reminder';
 
 /**
  * Map typed prompt provenance to the conversation ledger's source vocabulary.
@@ -112,10 +112,7 @@ function conversationSource(origin: PromptOrigin | undefined): {
     case 'startup': return { source: 'startup', persistBody: true };
     case 'owner': return { source: 'owner_channel', persistBody: false };
     case 'fleet-monitor': return { source: 'fleet_monitor', persistBody: false };
-    case 'scheduled-loop': return { source: 'scheduled_loop', persistBody: false };
-    // A supervisor wake like a monitor notice; the body is never retained, so
-    // restart recovery can never replay a reminder past its dispatch fence.
-    case 'self-reminder': return { source: 'fleet_monitor', persistBody: false };
+    case 'self-reminder': return { source: 'scheduled_loop', persistBody: false };
     case 'local-console':
     default:
       return { source: 'local_console', persistBody: true };
@@ -1348,7 +1345,7 @@ export class AcpSession implements AgentSession {
       signal.throwIfAborted();
       if (!active || !sessionId || this.activeTurn !== active || this.sessionId !== sessionId || active.fileDeliveryRevoked
           || active.cancellationSource || this.closing || !this.isAlive() || this.replaying || this.steeringOccupied
-          || active.origin?.kind === 'scheduled-loop' || policy.approval === 'deny') throw Error('CURRENT_CHAT_DELIVERY_UNAVAILABLE');
+          || policy.approval === 'deny') throw Error('CURRENT_CHAT_DELIVERY_UNAVAILABLE');
     };
     check(); if (this.fileExportBusy) throw Error('FILE_DELIVERY_BUSY');
     this.fileExportBusy = true;
@@ -1713,7 +1710,7 @@ export class AcpSession implements AgentSession {
     try {
       attempt.report('recovery_started');
       attempt.recoveryStartedAt = Date.now();
-      const recoveryOrigin: PromptOrigin = origin?.kind === 'scheduled-loop'
+      const recoveryOrigin: PromptOrigin = origin?.kind === 'self-reminder'
         ? origin : { kind: 'stall-watchdog' };
       const recovery = this.observation.checkpoint(() => {
         this.admitToLedger(attempt.recoveryId, STALL_RECOVERY_PROMPT, 0, { origin: recoveryOrigin });
@@ -1802,12 +1799,12 @@ export class AcpSession implements AgentSession {
       const detail = escalated
         ? this.lastError ?? ACP_CANCEL_DEADLINE_EXCEEDED
         : (error as Error)?.message ?? String(error);
-      this.lastError = origin?.kind === 'scheduled-loop' ? 'scheduled-loop turn failed' : detail;
+      this.lastError = origin?.kind === 'self-reminder' ? 'scheduled-loop turn failed' : detail;
       this.readiness = this.isAlive() ? 'idle' : 'failed';
       this.events.emit('error', {
         turnId, origin: this.activeTurn?.cancellationSource === 'stall-watchdog'
           ? { kind: 'stall-watchdog' } : origin,
-        text: origin?.kind === 'scheduled-loop' ? 'scheduled-loop turn failed' : this.lastError,
+        text: origin?.kind === 'self-reminder' ? 'scheduled-loop turn failed' : this.lastError,
       });
       if (this.isAlive()) this.events.emit('state', { status: 'idle' });
       completionPayload = { outcome: 'failed', stopReason: this.lastError };
@@ -1877,11 +1874,10 @@ export class AcpSession implements AgentSession {
     // session last (D6): no expiry and no automatic decision.
     const presented: PermissionRequestedPayload = {
       toolCallId: scheduledTurn(this.activeTurn) ? 'scheduled-loop-tool' : toolCallId,
-      title: scheduledTurn(this.activeTurn)
-        ? 'Scheduled-loop permission requested' : params.toolCall.title ?? 'Permission requested',
+      title: params.toolCall.title ?? 'Permission requested',
       options: params.options.map(option => ({
         optionId: option.optionId,
-        name: scheduledTurn(this.activeTurn) ? option.kind : option.name,
+        name: option.name,
         kind: option.kind,
       })),
     };
@@ -1990,7 +1986,7 @@ export class AcpSession implements AgentSession {
         }
       }
     }
-    const scheduled = this.activeTurn?.origin?.kind === 'scheduled-loop';
+    const scheduled = this.activeTurn?.origin?.kind === 'self-reminder';
     const messagePhase = update.sessionUpdate === 'agent_message_chunk'
       ? this.codexMessagePhase(update) : undefined;
     // Install live capability state before the durable append can synchronously

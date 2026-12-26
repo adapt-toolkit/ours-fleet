@@ -130,12 +130,12 @@ describe('AcpSession', () => {
     const session = await start();
     const secret = 'CANARY_SCHEDULED_PROMPT_SECRET';
     const result = await session.submitPrompt(secret, {
-      origin: { kind: 'scheduled-loop', loop: 'health', runId: 'sl_fixture' },
+      origin: { kind: 'self-reminder', revision: 1, reminderId: 'health', eventId: 'sl_fixture' },
     });
     expect(result.output).toContain(secret); // available in memory to the direct caller only
-    const events = session.eventsSince(0).filter(event => event.origin?.kind === 'scheduled-loop');
+    const events = session.eventsSince(0).filter(event => event.origin?.kind === 'self-reminder');
     expect(events.length).toBeGreaterThan(0);
-    expect(events.every(event => event.origin?.kind === 'scheduled-loop')).toBe(true);
+    expect(events.every(event => event.origin?.kind === 'self-reminder')).toBe(true);
     const persisted = readFileSync(join(dirs.at(-1)!, '.session-events.jsonl'), 'utf8');
     expect(persisted).not.toContain(secret);
     expect(persisted).toContain('sl_fixture');
@@ -988,14 +988,14 @@ describe('AcpSession', () => {
     session.setControllerAttached(true);
     let activeCompleted = false;
     const active = session.submitPrompt('permission linger 150', {
-      origin: { kind: 'scheduled-loop', loop: 'health', runId: 'scheduled_permission' },
+      origin: { kind: 'self-reminder', revision: 1, reminderId: 'health', eventId: 'scheduled_permission' },
     }).then(result => { activeCompleted = true; return result; });
     for (let i = 0; i < 50 && session.snapshot().readiness !== 'awaiting_permission'; i++)
       await new Promise(resolve => setTimeout(resolve, 5));
     const permission = session.eventsSince(0).find(event =>
       event.kind === 'permission' && event.status === 'pending')!;
     expect(permission).toMatchObject({
-      toolCallId: 'scheduled-loop-tool', title: 'Scheduled-loop permission requested',
+      toolCallId: 'scheduled-loop-tool', title: 'Fixture edit',
     });
 
     const wake = session.submitPromptAfterTool('scheduled permission wake', {
@@ -1022,7 +1022,7 @@ describe('AcpSession', () => {
   it('redacts real scheduled-loop lifecycle IDs from events and the durable conversation', async () => {
     const session = await start();
     await session.submitPrompt('rich scheduled lifecycle', {
-      origin: { kind: 'scheduled-loop', loop: 'health', runId: 'scheduled_rich' },
+      origin: { kind: 'self-reminder', revision: 1, reminderId: 'health', eventId: 'scheduled_rich' },
     });
 
     const rawSessionEvents = readFileSync(join(dirs.at(-1)!, '.session-events.jsonl'), 'utf8');

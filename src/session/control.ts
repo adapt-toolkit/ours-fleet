@@ -15,7 +15,7 @@ import type { AgentSession, ControlFailureKind, SessionEvent, SessionSnapshot } 
 import type {
   OwnerChannelHandle, OwnerChannelManagementRequest,
 } from '../owner-channel/channel.js';
-import type { ScheduledLoopManagerHandle } from '../loops/manager.js';
+import type { TemplateControl } from '../reminders/template-control.js';
 import type { SpawnOpts } from '../spawn.js';
 import type { ManagedFleetSpawnResult } from '../fleet-proxy.js';
 import {
@@ -253,7 +253,7 @@ export class RoleControlServer {
   private correspondence?: SupervisorCorrespondence;
   setCorrespondence(value: SupervisorCorrespondence):void { this.correspondence=value; }
   private ownerChannel?: OwnerChannelHandle;
-  private loopManager?: ScheduledLoopManagerHandle;
+  private loopManager?: TemplateControl;
   private reloadConfig?: () => Promise<unknown>;
   private layoutControl?: (request: LayoutControlRequest) => Promise<unknown>;
   setLayoutControl(handler: (request: LayoutControlRequest) => Promise<unknown>): void { this.layoutControl = handler; }
@@ -313,7 +313,7 @@ export class RoleControlServer {
     this.ownerChannel = ownerChannel;
   }
 
-  setLoopManager(loopManager: ScheduledLoopManagerHandle | undefined): void {
+  setLoopManager(loopManager: TemplateControl | undefined): void {
     this.loopManager = loopManager;
   }
 

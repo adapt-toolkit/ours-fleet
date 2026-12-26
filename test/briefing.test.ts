@@ -22,6 +22,9 @@ describe('generateBriefing', () => {
     expect(managed.match(/## Self-reminders/g)).toHaveLength(1);
     expect(managed).toContain('`fleet_reminder_create`');
     expect(managed).toContain('It messages no one and needs');
+    expect(managed).toContain('once, interval or calendar');
+    expect(managed).toContain('fleet_reminder_inspect');
+    expect(managed).toContain('fleet_reminder_ack');
     const room = generateBriefing({
       ...base, session: 'acp',
       roomMemberStartup: {

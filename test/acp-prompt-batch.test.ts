@@ -208,7 +208,7 @@ describe('AcpSession releases every waiting message at one turn boundary', () =>
     await until(() => prompts().length === 2);
     const queued = [
       await session.queuePrompt('m1', { origin: consoleOrigin('c1') }),
-      await session.queuePrompt('loop', { origin: { kind: 'scheduled-loop', loop: 'l', runId: 'r' } }),
+      await session.queuePrompt('loop', { origin: { kind: 'self-reminder', revision: 1, reminderId: 'l', eventId: 'r' } }),
       await session.queuePrompt('m2', { origin: wake }),
       // Slash-looking text the adapter does not advertise is an ordinary message.
       await session.queuePrompt('/compact is not advertised here', { origin: consoleOrigin('c2') }),

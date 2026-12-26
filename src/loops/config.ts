@@ -43,7 +43,6 @@ const MIN_INTERVAL_MS = 60_000;
 const MAX_DURATION_MS = 30 * 24 * 60 * 60 * 1_000;
 const MAX_JITTER_MS = 60 * 60 * 1_000;
 const MAX_PROMPT_BYTES = 16 * 1024;
-const MAX_PROMPT_SCALARS = 12_000;
 const MAX_AGENT_LOOPS = 64;
 
 function substitute(value: unknown, vars: Record<string, string>): unknown {
@@ -71,8 +70,8 @@ function normalizePrompt(raw: unknown, where: string): string {
   const prompt = raw.replace(/\r\n?/g, '\n').normalize('NFC');
   if (!prompt.trim()) throw new ConfigError(`${where} must be non-blank text`);
   if (prompt.includes('\0')) throw new ConfigError(`${where} must not contain NUL`);
-  if (Buffer.byteLength(prompt) > MAX_PROMPT_BYTES || Array.from(prompt).length > MAX_PROMPT_SCALARS)
-    throw new ConfigError(`${where} exceeds 16384 bytes or 12000 Unicode scalars`);
+  if (Buffer.byteLength(prompt) > MAX_PROMPT_BYTES)
+    throw new ConfigError(`${where} exceeds 16384 bytes`);
   return prompt;
 }
 

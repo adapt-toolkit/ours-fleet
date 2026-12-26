@@ -13,7 +13,7 @@ import type { PromptOrigin } from '../src/session/types.js';
 
 const sources: Record<string, PendingPrompt['source']> = {
   'owner-admin-console': 'owner_admin_console', owner: 'owner_channel',
-  'fleet-monitor': 'fleet_monitor', 'scheduled-loop': 'scheduled_loop', startup: 'startup',
+  'fleet-monitor': 'fleet_monitor', 'self-reminder': 'scheduled_loop', startup: 'startup',
 };
 let n = 0;
 const prompt = (text: string, origin?: PromptOrigin, command = false): PendingPrompt => ({
@@ -26,7 +26,7 @@ const prompt = (text: string, origin?: PromptOrigin, command = false): PendingPr
 const consoleOrigin: PromptOrigin = { kind: 'owner-admin-console', commandId: 'c' };
 const owner: PromptOrigin = { kind: 'owner', requestId: 'r', displayText: 'shown to owner' };
 const wake: PromptOrigin = { kind: 'fleet-monitor' };
-const loop: PromptOrigin = { kind: 'scheduled-loop', loop: 'l', runId: 'run' };
+const loop: PromptOrigin = { kind: 'self-reminder', revision: 1, reminderId: 'l', eventId: 'run' };
 const sha = (text: string) => createHash('sha256').update(text).digest('hex');
 const texts = (members: PendingPrompt[]) => members.map(member => member.text);
 

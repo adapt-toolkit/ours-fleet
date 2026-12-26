@@ -6,7 +6,7 @@ import type {
 
 /**
  * TURN OCCUPANCY, and nothing else: `idle` means no fleet-tracked turn is in
- * flight, which is exactly the question `arbiter.tryScheduled` asks before it
+ * flight, which is exactly the question `arbiter.tryReminder` asks before it
  * admits a prompt. It is NOT a claim that the agent is doing nothing — a wake
  * delivered through the `_session/steering` extension answers `startedNewTurn`
  * and runs a whole turn that fleet never gets a `session/prompt` response for
@@ -33,7 +33,6 @@ export type PromptOrigin =
   | { kind: 'local-console' }
   | { kind: 'owner'; requestId: string; displayText?: string }
   | { kind: 'fleet-monitor' }
-  | { kind: 'scheduled-loop'; loop: string; runId: string }
   /** A due self-reminder wake; the agent's own stored reminder, never owner input. */
   | { kind: 'self-reminder'; eventId: string; reminderId: string; revision: number }
   | { kind: 'owner-admin-console'; commandId: string; feedReply?: FeedReplyOrigin };

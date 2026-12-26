@@ -473,3 +473,14 @@ describe('normalizeSessionUpdate', () => {
     expect(JSON.stringify(raw)).not.toContain('also-secret');
   });
 });
+
+it('does not persist reminder inspect results in ACP raw tool fields or metadata',()=>{
+ const update = normalizeSessionUpdate({
+   sessionUpdate:'tool_call_update', toolCallId:'x', status:'completed',
+   content:[{type:'content',content:text('PRIVATE-NOTE')}],
+   rawInput:{note:'PRIVATE-NOTE'},rawOutput:{result:'PRIVATE-NOTE'},
+   locations:[{path:'PRIVATE-NOTE'}],_meta:{detail:'PRIVATE-NOTE'},
+ },{redactText:'[redacted]',redactToolCallId:'scheduled-loop-tool'});
+ expect(JSON.stringify(update)).not.toContain('PRIVATE-NOTE');
+ expect(update.payload).toMatchObject({status:'completed',toolCallId:'scheduled-loop-tool'});
+});
