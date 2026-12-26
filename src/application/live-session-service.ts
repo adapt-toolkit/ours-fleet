@@ -1,11 +1,20 @@
 import { commandArguments, commandName } from '../session/command-arguments.js';
-import type { Change } from '../session/model-settings.js';
+import {
+  checkChoice,
+  type Change,
+  type Configure,
+  type Settings,
+} from '../session/model-settings.js';
 import type { HarnessCapabilityDeps } from './harness-capabilities.js';
 import type { RoleSessionControl } from './session-control.js';
 import { FleetError } from './errors.js';
 
 type Dependencies = Pick<HarnessCapabilityDeps, 'claudeModels' | 'codexModels'> & {
-  session(id: string): Promise<RoleSessionControl>;
+  session(
+    id: string,
+  ): Promise<
+    Pick<RoleSessionControl, 'configureModel' | 'changeNativeSettings' | 'runNativeCommand'>
+  >;
 };
 type Input = Record<string, unknown>;
 const limits = { model: 200, effort: 32, approvals: 64, sandbox: 64, profile: 200 };
@@ -43,6 +52,40 @@ export class LiveSessionService {
     private readonly id: string,
     private readonly guard: () => void,
   ) {}
+  /** The Owner channel already holds the supervised session. Use the same
+   * settings contract without a socket or prompt fallback. */
+  static local(id: string, configure: Configure, guard: () => void) {
+    return new LiveSessionService(
+      {
+        session: async () => ({
+          configureModel: (change, _deps, verify) => configure(change, verify),
+        }),
+      },
+      id,
+      guard,
+    );
+  }
+  async selectModel(value: string): Promise<Settings> {
+    const current = await this.model();
+    if (current.error) return current;
+    const change = modelChange({
+      generation: current.generation,
+      revision: current.revision,
+      kind: 'model',
+      value,
+    });
+    const error = checkChoice(current, change, false);
+    if (error) return { ...current, error };
+    const result = await this.model(change);
+    if (
+      !result.error &&
+      (result.generation !== current.generation ||
+        result.fields.find((f) => f.kind === 'model')?.value !== value)
+    )
+      return { ...result, error: 'unconfirmed' };
+    return result;
+  }
+
   private async resolve() {
     this.guard();
     const control = await this.deps.session(this.id);

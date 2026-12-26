@@ -1442,15 +1442,14 @@ Implementation strategies differ but every command is deterministic:
   reports event *shapes* (kind, tool title, status) and never thought,
   agent-text, or tool output bodies. `/comments` changes only this running
   session; `owner_channel.comments` stays the restart baseline.
-- `/clear`, `/compact`, and `/model` deliver the raw slash text to the agent
-  harness, but only when the bundled ACP adapter for the role's harness
-  verifiably executes that command locally (pinned per harness in
-  `HARNESS_LOCAL_COMMANDS`): `claude-code` runs all three as Claude SDK
-  builtins; `codex` runs only `/compact` — `/clear` and `/model` are not
-  codex-acp builtins and would fall through to the model as an ordinary
-  prompt, so they answer with a truthful refusal instead of being forwarded.
-  When forwarded, fleet sends a `⏳` acceptance notice and reports the turn's
-  outcome on the same wire.
+- `/model <model-id>` selects an exact ID from the running session's settings.
+  A missing or unavailable choice never becomes a prompt. Fleet reports success
+  only when the same session confirms the selected value.
+- `/clear` and `/compact` require a bundled ACP adapter that executes the
+  command locally. Claude Code supports both. Codex ACP supports `/compact`.
+  Custom commands and other backends do not receive the slash text. Each
+  supported command runs alone, with an Owner check when it leaves the queue.
+  Fleet acknowledges the request and reports its outcome on the same wire.
 - `/restart` and `/force-restart` confirm to the owner and durably mark the
   message handled FIRST, then invoke the detached `ours-fleet restart` /
   `force-restart` CLI — a successful bounce kills the supervisor process, so

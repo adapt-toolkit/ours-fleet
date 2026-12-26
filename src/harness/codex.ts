@@ -234,9 +234,8 @@ function codexAgentLaunch(role: ResolvedRole, prep: SessionPrep): AcpLaunch {
     };
   }
   const configured = role.session_options?.acp?.command;
-  const resolved = configured == null
-    ? codexAcpLaunchForResolution(bundledCodexAcp())
-    : undefined;
+  const resolution = configured == null ? bundledCodexAcp() : undefined;
+  const resolved = resolution && codexAcpLaunchForResolution(resolution);
   const argv = Array.isArray(configured)
     ? [...configured]
     : typeof configured === 'string'
@@ -246,6 +245,7 @@ function codexAgentLaunch(role: ResolvedRole, prep: SessionPrep): AcpLaunch {
   return {
     argv,
     env: initialMode ? { ...prep.env, INITIAL_AGENT_MODE: initialMode } : prep.env,
+    ...(role.session === 'acp' && resolution?.bundled ? { localCommands: ['compact'] as const } : {}),
     ...(resolved?.permissionMetadataSource
       ? { permissionMetadataSource: resolved.permissionMetadataSource } : {}),
   };

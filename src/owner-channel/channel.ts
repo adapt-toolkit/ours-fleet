@@ -6,6 +6,7 @@ import { join } from 'node:path';
 import { canonicalAddress, OURS_ADDRESS, type OwnerAttachmentConfig, type OwnerChannelConfig } from '../config.js';
 import { DAEMON_RECOVERY_DEADLINE_MS } from '../daemon-recovery.js';
 import { replaceFileAtomically } from '../atomic-file.js';
+import { LiveSessionService } from '../application/live-session-service.js';
 import { TaskRoomApplicationService } from '../application/task-room-service.js';
 import { RoleLifecycleService } from '../application/role-command-service.js';
 import { RoleRepository } from '../application/role-repository.js';
@@ -79,8 +80,9 @@ interface AttachmentGroup {
 }
 
 export interface OwnerChannelOptions {
+  localCommands?: readonly ('clear' | 'compact')[];
   role: string;
-  /** Harness id of the role (e.g. 'claude-code', 'codex'); gates which slash commands may be forwarded. */
+  /** Harness id for notices. Command capabilities come from the selected launch. */
   harness: string;
   config: OwnerChannelConfig;
   session: AgentSession;
@@ -1503,7 +1505,9 @@ export class OwnerChannel implements OwnerChannelHandle {
       version: VERSION,
       snapshot: () => this.options.session.snapshot(),
       interrupt: () => interruptSession(this.options.session, 'owner'),
+      localCommands: this.options.localCommands,
       runHarnessCommand: command => this.runHarnessCommand(sender, command, wireId),
+      setLiveModel: this.options.session.configureModel ? model => this.setLiveModel(sender, model, wireId) : undefined,
       restart: mode => this.restartSelf(sender, mode, wireId),
       comments: () => this.commentsState(),
       setComments: enabled => {
@@ -1585,7 +1589,10 @@ export class OwnerChannel implements OwnerChannelHandle {
         })),
       recentEvents: limit => this.options.session.eventsSince(0).slice(-limit),
       readWorklogTail: maxChars => this.readWorklogTail(maxChars),
-      reply: async replyText => { await this.send(sender.id, replyText, wireId); },
+      reply: async replyText => {
+        if (!this.stopping && this.isEffectiveOwner(sender.id))
+          await this.send(sender.id, replyText, wireId);
+      },
       replyHtml: async (filename, html) => {
         const directory = join(this.options.stateDir, '.owner-channel-report-outbox', this.requestId(wireId));
         const path = join(directory, filename);
@@ -1683,24 +1690,46 @@ export class OwnerChannel implements OwnerChannelHandle {
     }
   }
 
+  private async setLiveModel(sender: { id: string }, model: string, wireId: string) {
+    const allowed = () => !this.stopping && this.isEffectiveOwner(sender.id);
+    const guard = () => {
+      if (!allowed()) throw Error('Owner authorization changed.');
+    };
+    const command = '/model ' + model;
+    guard();
+    await this.send(sender.id, ownerNotices.commandStarted(command), wireId);
+    const live = LiveSessionService.local(this.options.role,
+      (change, verify) => this.options.session.configureModel!(change, verify), guard);
+    // A redelivery must not change the setting of a later session.
+    this.state.remember(wireId);
+    const result = await live.selectModel(model).catch(() => ({ error: 'unconfirmed' as const }));
+    if (!allowed()) return;
+    await this.send(sender.id, ownerNotices.modelOutcome(command, result.error), wireId)
+      .catch(error => this.logError('model outcome notice failed', error));
+  }
+
   /** Queue raw slash text to the harness and report the turn's outcome. */
   private async runHarnessCommand(
-    sender: { id: string; name: string }, command: string, wireId: string,
+    sender: { id: string; name: string }, command: '/clear' | '/compact', wireId: string,
   ): Promise<void> {
+    const allowed = () => !this.stopping && this.isEffectiveOwner(sender.id);
+    if (!allowed()) throw Error('Owner authorization changed.');
     const requestId = this.requestId(wireId);
     const queued = await queueSessionPrompt(this.options.session, command, {
-      origin: { kind: 'owner', requestId },
+      origin: { kind: 'owner', requestId }, releaseGuard: allowed,
     });
     this.inFlight.add(wireId);
-    const receipt = this.send(sender.id, ownerNotices.commandStarted(command), wireId)
-      .then(() => undefined)
-      .catch(error => this.logError(`command ${command} acceptance notice failed`, error));
+    const receipt = allowed()
+      ? this.send(sender.id, ownerNotices.commandStarted(command), wireId)
+          .catch(error => this.logError('command acceptance notice failed', error))
+      : undefined;
     const task = queued.completion.then(async result => {
       await receipt;
+      this.state.remember(wireId);
+      if (!allowed()) return;
       const output = result.succeeded ? this.commandOutput(result.output) : undefined;
       await this.send(sender.id,
         ownerNotices.commandOutcome(command, result.outcome, output), wireId);
-      this.state.remember(wireId);
     }).catch(error => this.logError(`command ${command} completion failed`, error))
       .finally(() => {
         this.inFlight.delete(wireId);

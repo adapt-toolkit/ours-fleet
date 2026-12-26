@@ -191,6 +191,7 @@ export type AcpStartupSessionResponse = acp.NewSessionResponse & {
 };
 
 export interface AcpSessionOptions {
+  localCommands?: readonly ('clear' | 'compact')[];
   /** Opt-in Fleet watchdog, owned by this ACP session, never a process restart. */
   stallRecovery?: { timeoutMs?: number; tickMs?: number; cancelWaitMs?: number };
   name: string;
@@ -343,7 +344,8 @@ export class AcpSession implements AgentSession {
     this.observation.publish();
     return result.configOptions;
   }
-  async configureModel(change?: Change): Promise<Settings> {
+  async configureModel(change?: Change,guard?:()=>void): Promise<Settings> {
+    guard?.();
     const sessionId = this.sessionId;
     if (!sessionId || !this.isAlive()) throw Error('Session offline');
     let epoch: number;
@@ -914,6 +916,9 @@ export class AcpSession implements AgentSession {
    * for it is what turned a busy agent into a timeout and then into "dead".
    */
   async queuePrompt(text: string, options: SubmitPromptOptions = {}): Promise<QueuedPrompt> {
+    if (options.releaseGuard && options.origin?.kind === 'owner' &&
+        !this.options.localCommands?.some(command => text === '/' + command))
+      throw new SessionControlError('rejected', 'This launch does not support the requested local command.');
     // A guarded prompt must reach the model only through the release fence.
     if (options.releaseGuard) options = { ...options, interrupt: false, steer: false };
     if (this.stallRecoveryClaimed && options.origin?.kind === 'fleet-monitor')
@@ -984,7 +989,8 @@ export class AcpSession implements AgentSession {
   ): Promise<TurnResult> {
     const entry: PendingPrompt = {
       promptId, text, origin, ...conversationSource(origin), admittedAt: new Date().toISOString(),
-      command: this.advertisedCommands.has(commandName(text) ?? ''),
+      command: (origin?.kind === 'owner' && !!releaseGuard) ||
+        this.advertisedCommands.has(commandName(text) ?? ''),
       ...(releaseGuard ? { releaseGuard } : {}),
     };
     this.pendingPrompts.push(entry);

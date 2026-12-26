@@ -952,6 +952,7 @@ export async function runOnce(
       if (role.owner_channel) ownerChannel = deps.createOwnerChannel({
         role: name,
         harness: role.harness,
+        localCommands: launch.localCommands,
         config: role.owner_channel,
         session: arbiter,
         startupPending: () => !sessionStartupComplete,

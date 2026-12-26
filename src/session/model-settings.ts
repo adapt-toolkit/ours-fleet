@@ -20,7 +20,7 @@ export type Settings = {
   error?: 'busy' | 'stale' | 'unsupported' | 'rejected' | 'offline' | 'unconfirmed' | 'restart_required' | 'discovery_failed' | 'account_unavailable';
 };
 export type Adapter = { fields: Setting[]; apply: (k: Kind, v: string) => Promise<Adapter> };
-export type Configure = (change?: Change) => Promise<Settings>;
+export type Configure = (change?: Change, guard?:()=>void) => Promise<Settings>;
 export function settingsSnapshot(generation: string, adapter: Pick<Adapter, 'fields'>): Settings {
   const fields = adapter.fields;
   return {

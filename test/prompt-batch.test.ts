@@ -214,6 +214,16 @@ describe('refuseAtRelease', () => {
     expect(refuseAtRelease([], entry(reminder), true)).toBeUndefined();
   });
 
+  it('never sends a guarded message as part of another batch',()=>{
+    const first=prompt('first');
+    const invalid={...prompt('should not be sent'),releaseGuard:()=>true};
+    const after=prompt('after');
+    const queue=[first,invalid,after];
+    expect(takeBatch(queue,first)).toEqual([first]);
+    expect(refuseAtRelease(queue,invalid,true)?.outcome).toBe('cancelled');
+    expect(queue).toEqual([after]);
+  });
+
   it('fails closed for a guarded prompt that could be batched past the fence', () => {
     let calls = 0;
     const guarded = entry({ kind: 'fleet-monitor' }, () => { calls++; return true; });

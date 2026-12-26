@@ -173,6 +173,8 @@ function setup(messages: unknown[], result = {
   prepareRestart?: (role: string, mode: 'keep' | 'fresh') => Promise<void>;
   recoveryDeps?: OwnerChannelOptions['recoveryDeps'];
   stateDir?: string; client?: FakeClient;
+  configureModel?: import('../src/session/model-settings.js').Configure;
+  localCommands?:readonly ('compact'|'clear')[];
 } = {}) {
   const dir = options.stateDir ?? mkdtempSync(join(tmpdir(), 'ours-owner-channel-'));
   if (!options.stateDir) dirs.push(dir);
@@ -186,7 +188,7 @@ function setup(messages: unknown[], result = {
   const session = {
     backend: 'acp', pid: 1, isAlive: () => true,
     snapshot: () => ({ backend: 'acp', alive: true, readiness: 'running' }),
-    queuePrompt, interrupt, eventsSince: () => options.events ?? [],
+    queuePrompt, interrupt, configureModel:options.configureModel, eventsSince: () => options.events ?? [],
   } as unknown as SessionHandle;
   const channel = new OwnerChannel({
     role: 'Coordinator',
@@ -195,7 +197,7 @@ function setup(messages: unknown[], result = {
       identity: 'Coordinator-owner', owners: [OWNER_CID],
       interrupt: options.interrupt ?? false,
     },
-    session, stateDir: dir, client, log: () => undefined,
+    session, localCommands:options.localCommands??['clear','compact'], stateDir: dir, client, log: () => undefined,
     startupPending: options.startupPending,
     ...(options.configPath ? { configPath: options.configPath } : {}),
     prepareRestart: options.prepareRestart ?? (async () => undefined),
@@ -1309,6 +1311,22 @@ describe('OwnerChannel deterministic command dispatch', () => {
       .toContain('wire-clear'));
   });
 
+  it('rechecks the owner when releasing a queued command and suppresses late output',async()=>{
+    const {channel,client,queuePrompt}=setup([ownerMessage(55,'wire-revoked','/clear')]);
+    const {completion,resolve}=deferredTurn();
+    queuePrompt.mockResolvedValueOnce({promptId:'pending',queuedBehind:1,completion});
+    let valid=true;
+    vi.spyOn(channel as any,'isEffectiveOwner').mockImplementation(()=>valid);
+    await channel.drain();
+    const check=queuePrompt.mock.calls[0][1].releaseGuard;
+    expect(check()).toBe(true);
+    valid=false;
+    expect(check()).toBe(false);
+    resolve(done('hidden output'));
+    await vi.waitFor(()=>expect((channel as any).completionTasks.size).toBe(0));
+    expect(JSON.stringify(client.calls)).not.toContain('hidden output');
+  });
+
   it('never wraps a harness command in the owner prompt scaffolding', async () => {
     const { channel, queuePrompt } = setup([ownerMessage(54, 'wire-compact', '/compact')]);
     await channel.drain();
@@ -1330,12 +1348,40 @@ describe('OwnerChannel deterministic command dispatch', () => {
     });
   });
 
-  it('forwards a well-formed /model id and rejects malformed ones with help', async () => {
-    const good = setup([ownerMessage(56, 'wire-model', '/model claude-sonnet-5')]);
-    await good.channel.drain();
-    expect(good.queuePrompt).toHaveBeenCalledOnce();
-    expect(good.queuePrompt.mock.calls[0][0]).toBe('/model claude-sonnet-5');
+  it('refuses unverified slash forwarding, including a custom ACP process',async()=>{
+    for (const command of ['/compact','/clear','/model valid']){
+      const test=setup([ownerMessage(55,'wire-unverified',command)],undefined,{localCommands:[]});
+      await test.channel.drain();
+      expect(test.queuePrompt).not.toHaveBeenCalled();
+      expect(test.client.calls.some(call=>call.name==='sendMessage'&&String(call.args?.text).includes('not supported'))).toBe(true);
+    }
+  });
 
+  it.each(['confirmed','unoffered','busy','unconfirmed','revoked','revokedAfter'])('messenger-builtin-policy /model %s never becomes a prompt',async mode=>{
+    let allowed=true;
+    const configureModel=vi.fn(async(change?:import('../src/session/model-settings.js').Change)=>{
+      if((!change&&mode==='revoked') || (change&&mode==='revokedAfter'))allowed=false;
+      const fields=[{kind:'model' as const,value:change&&mode==='confirmed'?'new-model':'old',options:[{value:'new-model'}]}];
+      return {generation:'generation',revision:'revision',fields,...(change&&mode==='busy'?{error:'busy' as const}:{})};
+    });
+    const text=mode==='unoffered'?'/model unknown':'/model new-model';
+    const good=setup([ownerMessage(56,'wire-model',text)],undefined,{configureModel});
+    if(mode.startsWith('revoked'))vi.spyOn(good.channel as any,'isEffectiveOwner').mockImplementation(()=>allowed);
+    await good.channel.drain();
+    expect(good.queuePrompt).not.toHaveBeenCalled();
+    const changes=configureModel.mock.calls.map(c=>c[0]).filter(Boolean);
+    expect(changes).toEqual(['unoffered','revoked'].includes(mode)?[]:[
+      {kind:'model',value:'new-model',generation:'generation',revision:'revision'}]);
+    const replies=good.client.calls.filter(c=>c.name==='sendMessage').map(c=>String(c.args?.text));
+    expect(replies.some(text=>text.startsWith('✅'))).toBe(mode==='confirmed');
+    expect(replies.some(text=>text.startsWith('⏳'))).toBe(true);
+    if(mode.startsWith('revoked'))expect(replies).toHaveLength(1);
+    if(mode==='busy')expect(replies.at(-1)).toContain('busy');
+    if(mode==='unoffered')expect(replies.at(-1)).toContain('available');
+    if(mode==='unconfirmed')expect(replies.at(-1)).toContain('without a confirmed completion');
+  });
+
+  it('rejects malformed /model requests with help', async () => {
     const missing = setup([ownerMessage(57, 'wire-model-missing', '/model')]);
     await missing.channel.drain();
     expect(missing.queuePrompt).not.toHaveBeenCalled();

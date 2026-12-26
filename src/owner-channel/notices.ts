@@ -1,3 +1,4 @@
+import type { Settings } from '../session/model-settings.js';
 import type { SessionSnapshot, TurnOutcome } from '../session/types.js';
 import type { OwnerTaskPhase } from './tasks.js';
 
@@ -70,12 +71,22 @@ export const ownerNotices = {
     }
   },
 
+  modelOutcome: (command: string, error: Settings['error']): string => {
+    switch (error) {
+      case undefined: return ownerNotices.commandOutcome(command, 'completed');
+      case 'busy': return '⚠️ This session is busy. Wait for the current turn to finish.';
+      case 'stale': return '⚠️ The session changed. Check its current settings.';
+      case 'unsupported': return '⚠️ That model is not available in this session. Use an exact model ID.';
+      case 'unconfirmed': return ownerNotices.commandOutcome(command, 'inconclusive');
+      case 'rejected': return ownerNotices.commandOutcome(command, 'refused');
+      default: return '⚠️ Model settings are unavailable for this session.';
+    }
+  },
+
   commandFailed: (command: string) => `⚠️ ${command} could not be executed.`,
 
   commandUnsupported: (command: string, harness: string) =>
-    `⚠️ ${command} is not supported on the '${harness}' harness: its bundled ACP `
-    + 'adapter does not execute it locally, so forwarding it would deliver the '
-    + 'text to the model as an ordinary prompt. Nothing was forwarded.',
+    `⚠️ ${command} is not supported on this '${harness}' session. Nothing was forwarded.`,
 
   restarting: (role: string, command: string, mode: 'keep' | 'fresh') =>
     `ℹ️ ${command} accepted — restarting ${role} ${mode === 'fresh'

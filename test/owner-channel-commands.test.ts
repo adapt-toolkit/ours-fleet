@@ -52,6 +52,7 @@ function context(overrides: Partial<OwnerCommandContext> = {}): OwnerCommandCont
     }),
     role: 'Coordinator',
     harness: 'claude-code',
+    localCommands: ['clear', 'compact'],
     version: '9.9.9-test',
     snapshot: () => snapshot,
     interrupt: vi.fn(async () => undefined),
@@ -315,27 +316,27 @@ describe('owner command registry', () => {
     }
   });
 
-  it('passes /model with a valid id to the harness', async () => {
-    const ctx = context();
-    await dispatchOwnerCommand('/model claude-sonnet-5', ctx);
-    expect(ctx.runHarnessCommand).toHaveBeenCalledOnce();
-    expect(ctx.runHarnessCommand).toHaveBeenCalledWith('/model claude-sonnet-5');
+  it('passes /model only through the session settings capability', async () => {
+    const setLiveModel=vi.fn(async()=>{});
+    for(const harness of ['claude-code','codex','new-adapter']){
+      const ctx=context({harness,setLiveModel});
+      await dispatchOwnerCommand('/model example-model',ctx);
+      expect(ctx.runHarnessCommand).not.toHaveBeenCalled();
+      expect(setLiveModel).toHaveBeenCalledWith('example-model');
+    }
+    expect(setLiveModel).toHaveBeenCalledTimes(3);
   });
 
-  // codex-acp 1.1.7 executes only /compact locally; /clear and /model are not
-  // builtins and would fall through tryHandleCommand into sendPrompt, i.e.
-  // reach the model as an ordinary prompt. The registry must therefore refuse
-  // to forward them on the codex harness instead of pretending they work.
-  it('forwards only /compact on the codex harness', async () => {
-    const ctx = context({ harness: 'codex' });
+  it('uses the declared local command even for a new adapter', async () => {
+    const ctx = context({ harness: 'new-adapter', localCommands: ['compact'] });
     await dispatchOwnerCommand('/compact', ctx);
     expect(ctx.runHarnessCommand).toHaveBeenCalledOnce();
     expect(ctx.runHarnessCommand).toHaveBeenCalledWith('/compact');
   });
 
-  it('refuses /clear and /model on the codex harness with a truthful notice', async () => {
+  it('refuses undeclared /clear and missing model settings on a compact-only launch', async () => {
     for (const text of ['/clear', '/model claude-sonnet-5']) {
-      const ctx = context({ harness: 'codex' });
+      const ctx = context({ harness: 'codex', localCommands: ['compact'] });
       await dispatchOwnerCommand(text, ctx);
       expect(ctx.runHarnessCommand).not.toHaveBeenCalled();
       expect(ctx.replies).toEqual(
@@ -345,7 +346,7 @@ describe('owner command registry', () => {
 
   it('refuses all harness-forwarded commands on an unverified harness', async () => {
     for (const text of ['/clear', '/compact', '/model claude-sonnet-5']) {
-      const ctx = context({ harness: 'mystery-harness' });
+      const ctx = context({ harness: 'mystery-harness', localCommands: undefined });
       await dispatchOwnerCommand(text, ctx);
       expect(ctx.runHarnessCommand).not.toHaveBeenCalled();
       expect(ctx.replies).toHaveLength(1);

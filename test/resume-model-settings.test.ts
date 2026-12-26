@@ -70,6 +70,23 @@ it.each(['dependent', 'withdrawn', 'newer'])(
     }
   },
 );
+it('rechecks Owner authority after waiting for the model admission lock', async () => {
+  const session = await open(directory(), 'fresh', {});
+  try {
+    const queue = new RoleTurnArbiter(session);
+    const { generation, revision } = await queue.configureModel!();
+    let allowed = true;
+    const pending = queue.configureModel!(
+      { generation, revision, kind: 'effort', value: 'high' },
+      () => { if (!allowed) throw Error('revoked'); },
+    );
+    allowed = false;
+    await expect(pending).rejects.toThrow('revoked');
+    expect((await queue.configureModel!()).revision).toBe(revision);
+  } finally {
+    await session.close();
+  }
+});
 it('bounds silent adapters and releases prompt admission', async () => {
   const session = await open(directory(), 'fresh', { FIXTURE_HANG: 'yes' });
   try {

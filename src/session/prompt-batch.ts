@@ -21,7 +21,7 @@ export interface PendingPrompt {
   command?: boolean;
   /** Set when a release takes this prompt; every member of that turn shares it. */
   released?: Promise<TurnResult>;
-  /** Last-moment validity check for an internal prompt; see `refuseAtRelease`. */
+  /** Last-moment validity check for an isolated prompt; see `refuseAtRelease`. */
   releaseGuard?: () => boolean;
 }
 
@@ -77,7 +77,8 @@ export function takeBatch(pending: PendingPrompt[], head: PendingPrompt): Pendin
   else {
     for (const prompt of pending) {
       const kind = promptClass(prompt);
-      if (kind === 'command' || feedReplyFields(prompt.origin).feedReply) break;
+      if (kind === 'command' || (kind === 'message' && prompt.releaseGuard) ||
+          feedReplyFields(prompt.origin).feedReply) break;
       if (kind === 'message') members.push(prompt);
     }
     if (!members.includes(head)) members.unshift(head);
@@ -90,7 +91,7 @@ export function takeBatch(pending: PendingPrompt[], head: PendingPrompt): Pendin
 }
 
 /**
- * The release-time fence for a guarded internal prompt. A prompt can wait in
+ * The release-time fence for a guarded prompt. A prompt can wait in
  * the queue long after it was admitted; whatever it was about may have been
  * cancelled, revised or expired meanwhile, or the role may be stopping. The
  * guard answers at the one moment that matters — the prompt is about to reach
@@ -105,11 +106,11 @@ export function refuseAtRelease(
   pending: PendingPrompt[], entry: PendingPrompt, online: boolean,
 ): TurnResult | undefined {
   if (!entry.releaseGuard || !online) return undefined;
-  // Only an internal prompt is guaranteed to be its own release; any other
-  // class could be carried by another prompt's batch past this fence, so a
-  // guarded prompt of that kind is refused rather than sent unchecked.
+  // Guarded turns must have their own release. Never run a guard on
+  // behalf of an ordinary batched message.
   let allowed = false;
-  if (promptClass(entry) === 'internal')
+  const kind = promptClass(entry);
+  if (kind === 'internal' || (kind === 'command' && entry.origin?.kind === 'owner'))
     try { allowed = entry.releaseGuard() === true; } catch { allowed = false; }
   if (allowed) return undefined;
   const at = pending.indexOf(entry);

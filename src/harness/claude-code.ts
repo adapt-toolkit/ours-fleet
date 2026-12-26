@@ -11,7 +11,7 @@ import type {
 import { registerAdapter } from './registry.js';
 import { replaceFileAtomically, withFileLock, type LockDeps } from '../atomic-file.js';
 import { harnessRuntimeDir } from '../isolation/policy.js';
-import { bundledAcpAgent, resolveBundledAcpAgent } from './acp-agent.js';
+import { resolveBundledAcpAgent } from './acp-agent.js';
 import { hostClaude } from './claude-runtime.js';
 import { ClaudeCodeAgentSessionAdapter } from './claude-code-session.js';
 import type { AcpSessionTransport } from './acp-session-transport.js';
@@ -257,13 +257,14 @@ export function makeClaudeCodeAdapter(
       modelEnvironmentVariable: () => 'ANTHROPIC_MODEL',
       prepareLaunch(role, prep) {
         const configured = role.session_options?.acp?.command;
-        const argv = Array.isArray(configured)
-          ? [...configured]
-          : typeof configured === 'string'
-            ? ['sh', '-c', configured]
-            : bundledAcpAgent(
-                '@agentclientprotocol/claude-agent-acp', 'claude-agent-acp', 'claude-agent-acp');
-        return { argv, env: prep.env };
+        if (Array.isArray(configured)) return { argv: [...configured], env: prep.env };
+        if (typeof configured === 'string') return { argv: ['sh', '-c', configured], env: prep.env };
+        const { argv, bundled } = resolveBundledAcpAgent(
+          '@agentclientprotocol/claude-agent-acp', 'claude-agent-acp', 'claude-agent-acp');
+        return {
+          argv, env: prep.env,
+          ...(role.session === 'acp' && bundled ? { localCommands: ['clear', 'compact'] as const } : {}),
+        };
       },
       sessionConfigSelections: role => typeof role.effort === 'string'
         ? [{ configId: 'effort', value: role.effort }] : [],

@@ -242,7 +242,7 @@ export interface SubmitPromptOptions {
   /**
    * Checked synchronously at the turn boundary, immediately before the prompt
    * would be handed to a live model. False drops the prompt unsent. Only
-   * honoured for internal prompts, which always run alone.
+   * honoured for internal prompts and verified Owner commands, which run alone.
    */
   releaseGuard?: () => boolean;
 }

@@ -40,7 +40,12 @@ export interface SessionPrep {
  * broke (every field of the result degraded to `unknown`).
  */
 export type AcpMcpServer = McpServer;
-export interface Launch { argv: string[]; env: Record<string, string> }
+export interface Launch {
+  argv: string[];
+  env: Record<string, string>;
+  /** Only builtins guaranteed by the exact process selected for launch. */
+  localCommands?: readonly ('clear' | 'compact')[];
+}
 export interface AcpLaunch extends Launch {
   /** Metadata vocabulary authenticated by the exact ACP artifact in argv. */
   permissionMetadataSource?: 'codex-acp';

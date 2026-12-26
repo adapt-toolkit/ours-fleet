@@ -22,12 +22,12 @@ afterEach(async () => {
 });
 
 /** A session whose first turn is held by a file, so everything queued behind it waits deterministically. */
-async function start(stateDir = mkdtempSync(join(tmpdir(), 'ours-acp-batch-'))) {
+async function start(stateDir = mkdtempSync(join(tmpdir(), 'ours-acp-batch-')), localCommands: readonly ('clear'|'compact')[] = []) {
   if (!dirs.includes(stateDir)) dirs.push(stateDir);
   const hold = join(stateDir, 'hold');
   const log = join(stateDir, 'requests.jsonl');
   const session = await AcpSession.start({
-    name: 'A', argv: [process.execPath, fixture], cwd: stateDir, stateDir, mode: 'fresh',
+    name: 'A', localCommands, argv: [process.execPath, fixture], cwd: stateDir, stateDir, mode: 'fresh',
     env: { ACP_FIXTURE_PROMPT_HOLD_FILE: hold, ACP_FIXTURE_REQUEST_JSON_LOG: log },
     permissions: { approval: 'allow', filesystem: 'workspace', unattended: 'deny' },
     log: () => {}, cancelGraceMs: 2_000,
@@ -197,6 +197,33 @@ describe('AcpSession releases every waiting message at one turn boundary', () =>
     }
     expect((of(session, 'turn.completed', b.promptId)[0]!.payload as TurnCompletedPayload))
       .toMatchObject({ outcome: 'cancelled', cancellationSource: 'local-console' });
+  });
+
+  it('refuses guarded owner commands not supported by this launch before admission',async()=>{
+    const {session,prompts}=await start(undefined,['compact']);
+    for(const text of ['/clear','/compact anything','ordinary text']){
+      await expect(session.queuePrompt(text,{origin:{kind:'owner',requestId:'fixture'},releaseGuard:()=>true}))
+        .rejects.toMatchObject({kind:'rejected'});
+    }
+    expect(prompts()).toHaveLength(0);
+  });
+
+  it('isolates verified local owner commands and checks the owner again at release',async()=>{
+    const {session,prompts,holdTurns,releaseTurns}=await start(undefined,['clear','compact']);
+    holdTurns();
+    const first=await session.queuePrompt('first');
+    await until(()=>prompts().length===1);
+    const before=await session.queuePrompt('before');
+    let valid=true;
+    const owner={kind:'owner' as const,requestId:'fixture'};
+    const refused=await session.queuePrompt('/clear',{origin:owner,releaseGuard:()=>valid});
+    const selected=await session.queuePrompt('/compact',{origin:owner,releaseGuard:()=>true});
+    const after=await session.queuePrompt('after');
+    valid=false;
+    releaseTurns();
+    await Promise.all([first,before,refused,selected,after].map(p=>p.completion));
+    expect((await refused.completion).outcome).toBe('cancelled');
+    expect(prompts().map(bodies)).toEqual([['first'],['before'],['/compact'],['after']]);
   });
 
   it('runs internal turns and advertised commands alone without splitting the messages', async () => {

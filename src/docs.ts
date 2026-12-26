@@ -1513,11 +1513,12 @@ supervisor commands and never enter the model: \`/help\` (alias \`/commands\`),
 \`/compact\`, \`/model <model-id>\`, \`/restart\`, \`/force-restart\`, \`/ls\`,
 \`/peek\`, \`/worklog\`, and
 \`/version\`. Unknown or malformed commands answer with the help text instead of
-being forwarded; plain messages reach the agent unchanged. \`/clear\`,
-\`/compact\`, and \`/model\` are forwarded only when the role's bundled ACP
-adapter executes them locally (claude-code: all three; codex: \`/compact\`
-only) and are otherwise refused with a notice, so slash text never reaches the
-model as a prompt.
+being forwarded. Plain messages reach the agent unchanged. \`/model\`
+selects an exact ID through live settings and never becomes a prompt.
+The bundled Claude Code ACP adapter executes \`/clear\` and \`/compact\`
+locally. The bundled Codex ACP adapter executes only \`/compact\`.
+Other launches refuse both commands. The queue checks Owner access again
+before sending each supported command in a separate turn.
 
 The supervisor advertises the same primary registry entries as recipient-scoped
 ours typed commands. Their single arguments field is converted back to the text

@@ -267,7 +267,8 @@ export class CodexAppServerSession implements AgentSession {
     }
     throw Error('Incomplete model list');
   }
-  async configureModel(change?:Change):Promise<Settings>{
+  async configureModel(change?:Change,guard?:()=>void):Promise<Settings>{
+    guard?.();
     const thread=this.threadId;
     if(!thread||!this.isAlive())throw Error('Session offline');
     let models:CodexModel[];
@@ -276,6 +277,7 @@ export class CodexAppServerSession implements AgentSession {
       const current=appServerSettings([],{model:this.runtimeModel?.value,effort:this.reasoningEffort?.value},()=>{});
       return {...settingsSnapshot(this.sessionGeneration,current),warning:this.modelWarning,error:'offline'};
     }
+    guard?.();
     const adapter=appServerSettings(models,{model:this.runtimeModel?.value,effort:this.reasoningEffort?.value},next=>{
       if(this.threadId!==thread||!this.isAlive())throw Error('Session changed');
       this.modelStorage(thread).write(next);

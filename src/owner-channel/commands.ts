@@ -60,19 +60,15 @@ export interface OwnerFleetOps {
 export interface OwnerCommandContext {
   authenticatedCid?: string;
   role: string;
-  /** Harness id of the role (e.g. 'claude-code', 'codex'); gates forwarding. */
+  /** Harness name for session-specific notices. */
   harness: string;
   version: string;
   snapshot(): SessionSnapshot;
   interrupt(): Promise<InterruptOutcome>;
-  /**
-   * Deliver raw slash text to the agent harness. Only commands the bundled
-   * ACP adapter for `harness` verifiably executes locally may be forwarded
-   * (see HARNESS_LOCAL_COMMANDS); anything else would reach the model as an
-   * ordinary prompt. The channel sends the acceptance and outcome notices
-   * itself.
-   */
-  runHarnessCommand(command: string): Promise<void>;
+  /** Only explicit, adapter-verified local builtins may enter this route. */
+  localCommands?: readonly ('clear' | 'compact')[];
+  runHarnessCommand(command: '/clear' | '/compact'): Promise<void>;
+  setLiveModel?(model: string): Promise<void>;
   restart(mode: 'keep' | 'fresh'): Promise<void>;
   /** Effective ACP live-comment relay state of this running channel. */
   comments(): OwnerCommentsState;
@@ -283,29 +279,9 @@ const strip = (value: unknown, max: number): string =>
 const stripMultiline = (value: unknown, max: number): string =>
   String(value).replace(/[\u0000-\u0009\u000b-\u001f\u007f]/g, ' ').slice(0, max);
 
-/**
- * Commands each harness's bundled ACP adapter verifiably executes locally,
- * pinned by test/acp-adapter-commands.test.ts against the shipped adapter
- * artifacts. claude-agent-acp routes slash commands into the Claude SDK,
- * which runs its builtins (/clear, /compact, /model) without a model turn;
- * codex-acp intercepts only /compact — /clear and /model are not builtins
- * and would fall through into sendPrompt, i.e. reach the model as an
- * ordinary prompt. Unlisted harnesses forward nothing.
- */
-export const HARNESS_LOCAL_COMMANDS: Record<string, readonly string[]> = {
-  'claude-code': ['clear', 'compact', 'model'],
-  codex: ['compact'],
-};
-
-/**
- * Forward raw slash text to the harness only when the bundled adapter for
- * this role's harness verifiably executes it locally; otherwise answer with
- * a truthful refusal so the text can never reach the model as a prompt.
- */
-const forwardHarnessCommand = (ctx: OwnerCommandContext, raw: string): Promise<void> => {
-  const name = raw.slice(1).split(/\s+/, 1)[0];
-  if (!(HARNESS_LOCAL_COMMANDS[ctx.harness] ?? []).includes(name))
-    return ctx.reply(ownerNotices.commandUnsupported(`/${name}`, ctx.harness));
+const forwardHarnessCommand = (ctx: OwnerCommandContext, raw: '/clear' | '/compact'): Promise<void> => {
+  const name = raw === '/clear' ? 'clear' : 'compact';
+  if (!ctx.localCommands?.includes(name)) return ctx.reply(ownerNotices.commandUnsupported(raw,ctx.harness));
   return ctx.runHarnessCommand(raw);
 };
 
@@ -377,7 +353,8 @@ export const ownerCommands: OwnerCommand[] = [
       if (!args) throw new OwnerCommandUsageError('usage: /model <model-id>');
       if (!MODEL_ID.test(args))
         throw new OwnerCommandUsageError('model id must be alphanumeric with . _ : - only');
-      await forwardHarnessCommand(ctx, `/model ${args}`);
+      if (!ctx.setLiveModel) return ctx.reply(ownerNotices.commandUnsupported('/model', ctx.harness));
+      await ctx.setLiveModel(args);
     },
   },
   {
