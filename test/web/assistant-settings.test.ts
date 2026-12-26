@@ -12,6 +12,7 @@ import { agentDir } from '../../src/paths.js';
 import { generateSetup, publishSetup } from '../../src/init-wizard.js';
 import { splitRootFor } from '../../src/config.js';
 import { FleetError } from '../../src/application/errors.js';
+import { subscriptionsRoot,updateSubscriptionState,readSubscriptionState,type SubscriptionProvider } from '../../src/subscriptions/store.js';
 import { WebAuth } from '../../src/web/auth.js';
 import { AuditSink } from '../../src/web/audit.js';
 import { TrustedDeviceStore } from '../../src/web/device-store.js';
@@ -70,7 +71,7 @@ async function fixture(readOnly=false){
     audit:new AuditSink(join(home,'audit')), configuration,commands:{execute},
     codexModels,
     claudeModels,
-    subscriptions:{check,list:async()=>['codex','claude'].map(provider=>({provider,activeProfileId:'private'}))},
+    subscriptions:{check,list:async()=>(['codex','claude'] as const).map(provider=>({provider,activeProfileId:readSubscriptionState().providers[provider].activeProfileId}))},
     session:async()=>({configureModel,describe}),
   } as any,boundary,{auth});
   close=()=>server.app.close();
@@ -81,8 +82,10 @@ async function fixture(readOnly=false){
   const url='/api/v1/assistant-chat/settings';
   const get=(suffix='')=>server.app.inject({method:'GET',url:url+suffix+'?scopeToken='+scopeToken,headers});
   const post=(payload:object,action='')=>server.app.inject({method:'POST',url:url+action,headers,payload:{scopeToken,...payload}});
-  const revision=configuration.read(true).revision;
-  return {auth,describe,replaceBinding,configuration,get,post,revision,execute,check,brain,split:splitRootFor(configPath),live,adapter,configureModel,codexModels,claudeModels};
+  const initialConfig=configuration.read(true).revision;
+  const revision=(await get()).json().revision;
+  describe.mockClear();
+  return {auth,describe,replaceBinding,initialConfig,configuration,get,post,revision,execute,check,brain,split:splitRootFor(configPath),live,adapter,configureModel,codexModels,claudeModels};
 }
 it('cancels a scoped pending replacement using only the opaque request token',async()=>{
   const {requestFreshSession}=await import('../../src/assistant-chat/session-binding.js');
@@ -144,12 +147,12 @@ it('saves an isolated Assistant choice, reports actual runtime and confirms fres
   expect(execute).toHaveBeenCalledWith(expect.objectContaining({roleId:'Assistant',action:'restart_fresh'}));
 });
 it('rejects unsafe permissions, unavailable choices, stale scope and disconnected accounts',async()=>{
-  const {configuration,post,revision,brain,check}=await fixture(true);
+  const {configuration,post,revision,initialConfig,brain,check}=await fixture(true);
   for (const change of [other,{...brain,effort:'invalid'},{...brain,model:'other'},{...brain,scopeToken:'wrong'}])
     expect((await post({revision,...change})).statusCode).toBeGreaterThanOrEqual(400);
   check.mockResolvedValueOnce({health:{state:'signed_out'}});
   expect((await post({revision,...brain})).statusCode).toBeGreaterThanOrEqual(400);
-  expect(configuration.read().revision).toBe(revision);
+  expect(configuration.read().revision).toBe(initialConfig);
   const result=await post({revision,...brain,effort:'high'});
   expect(result.statusCode,result.body).toBe(200);
   expect(result.json().fresh).toBe(false);
@@ -209,7 +212,7 @@ it('uses the live selection contract when plugin diagnostics fail and saves only
   expect(configureModel.mock.calls.every(call=>call.at(0)===undefined)).toBe(true);
 });
 it('refuses stale revisions and unverified choices even while offline',async()=>{
-  const {get,post,revision,configuration,configureModel,adapter,live,codexModels}=await fixture();
+  const {get,post,initialConfig,configuration,configureModel,adapter,live,codexModels}=await fixture();
   const path='/model-settings';
   const report=(await get(path)).json();
   const change={generation:report.generation,revision:report.revision,kind:'model',value:'gpt-6.2-sol'};
@@ -220,7 +223,7 @@ it('refuses stale revisions and unverified choices even while offline',async()=>
   live.alive=false;
   expect((await get(path)).json()).toMatchObject({profileState:'offline',error:'account_unavailable',
     fields:[{value:'gpt-6.1-sol',options:[]},{value:'medium',options:[]}]});
-  expect(configuration.read().revision).toBe(revision);
+  expect(configuration.read().revision).toBe(initialConfig);
 });
 
 it('uses the guarded session control and its configured catalogue for a profile read',async()=>{
@@ -244,7 +247,7 @@ it.each(['describe','settings'])('stops profile discovery on a binding change du
   expect(result.statusCode).toBeGreaterThanOrEqual(400);
   if(phase==='describe') expect(f.configureModel).not.toHaveBeenCalled();
   expect(f.codexModels).not.toHaveBeenCalled();
-  expect(f.configuration.read().revision).toBe(f.revision);
+  expect(f.configuration.read().revision).toBe(f.initialConfig);
 });
 it.each(['describe','settings'])('preserves session access denial during %s instead of offering offline edits',async phase=>{
   const f=await fixture();
@@ -254,7 +257,7 @@ it.each(['describe','settings'])('preserves session access denial during %s inst
   const response=await f.get('/model-settings');
   expect(response.statusCode).toBe(403);
   expect(f.codexModels).not.toHaveBeenCalled();
-  expect(f.configuration.read().revision).toBe(f.revision);
+  expect(f.configuration.read().revision).toBe(f.initialConfig);
 });
 it('charges one mutation per profile POST while still rechecking the browser session',async()=>{
   const f=await fixture();
@@ -275,7 +278,78 @@ it('refuses to publish a profile if the browser expires while checking the accou
   });
   const result=await saveField(f,'effort','high',report);
   expect(result.statusCode).toBe(401);
-  expect(f.configuration.read().revision).toBe(f.revision);
+  expect(f.configuration.read().revision).toBe(f.initialConfig);
+});
+async function selectAccount(provider:SubscriptionProvider='codex',id='private-second'){
+  await updateSubscriptionState(state=>{
+    const accounts=state.providers[provider];
+    if(!accounts.profiles.some(p=>p.id===id))accounts.profiles.push({id,label:id,createdAt:''});
+    accounts.activeProfileId=id;
+  });
+}
+it.each(['switch','switch-back'])('account-change-race refuses old model and restart after %s with identical options',async mode=>{
+  const f=await fixture();
+  const prior=(await f.get()).json();
+  const fields=await readFields(f);
+  await selectAccount();
+  if(mode==='switch-back')await selectAccount('codex','default');
+  const current=await f.get();
+  expect(current.body).not.toContain('private-second');
+  expect((await saveField(f,'effort','high',fields)).json().error).toBe('stale');
+  expect((await f.post({...f.brain,effort:'high',revision:prior.revision})).statusCode).toBe(409);
+  expect((await f.post({confirmation:'Assistant',revision:prior.revision,actionId:'restart-test',fresh:false},'/restart')).statusCode).toBe(409);
+  expect(f.execute).not.toHaveBeenCalled();
+  expect(f.configuration.read().revision).toBe(f.initialConfig);
+  const updated=await saveField(f,'effort','high',await readFields(f));
+  expect(updated.statusCode,updated.body).toBe(200);
+});
+it('account-change-race also fences the destination account when changing harness',async()=>{
+  const f=await fixture();
+  const prior=(await f.get()).json();
+  await selectAccount('claude');
+  expect((await f.post({...other,revision:prior.revision})).statusCode).toBe(409);
+  expect(f.configuration.read().revision).toBe(f.initialConfig);
+});
+it('account-change-race rechecks inside the configuration publication guard',async()=>{
+  const f=await fixture();
+  const prior=(await f.get()).json();
+  const write=f.configuration.write.bind(f.configuration);
+  vi.spyOn(f.configuration,'write').mockImplementationOnce(async(...args)=>{
+    await selectAccount();
+    return write(...args);
+  });
+  const result=await f.post({...f.brain,revision:prior.revision,effort:'high'});
+  expect(result.statusCode).toBe(409);
+  expect(f.configuration.read().revision).toBe(f.initialConfig);
+});
+it('account-change-race rechecks within queued restart admission',async()=>{
+  const f=await fixture();
+  const prior=(await f.get()).json();
+  const request={confirmation:'Assistant',revision:prior.revision,actionId:'restart-test',fresh:false};
+  expect((await f.post(request,'/restart')).statusCode).toBe(202);
+  const [command]=f.execute.mock.calls.at(-1)! as unknown as [{guard:()=>void}];
+  await selectAccount();
+  expect(()=>command.guard()).toThrow(/Settings changed/);
+});
+it('account-change-race ignores a rename or an inactive profile added to the account list',async()=>{
+  const f=await fixture();
+  const prior=(await f.get()).json();
+  await updateSubscriptionState(state=>{
+    state.providers.codex.profiles[0].label='New label';
+    state.providers.codex.profiles.push({id:'extra',label:'extra',createdAt:''});
+  });
+  const result=await f.post({...f.brain,revision:prior.revision,effort:'high'});
+  expect(result.statusCode,result.body).toBe(200);
+  expect(result.json().saved.effort).toBe('high');
+});
+it('account-change-race rejects an unreadable selection without disclosing the store path',async()=>{
+  const f=await fixture();
+  await selectAccount();
+  writeFileSync(join(subscriptionsRoot(),'state.json'),'{');
+  const response=await f.get();
+  expect(response.statusCode).toBeGreaterThanOrEqual(400);
+  expect(response.body).not.toContain(subscriptionsRoot());
+  expect(f.configuration.read().revision).toBe(f.initialConfig);
 });
 type Fixture=Awaited<ReturnType<typeof fixture>>;
 const path='/model-settings';
@@ -370,7 +444,7 @@ it('explains unavailable account discovery without writing a new effort or hidin
   expect(before.error).toBe('account_unavailable');
   expect(JSON.stringify(before)).not.toContain('private');
   expect((await saveField(f,'effort','high',before)).json().error).toBe('account_unavailable');
-  expect(f.configuration.read().revision).toBe(f.revision);
+  expect(f.configuration.read().revision).toBe(f.initialConfig);
 });
 it('refuses an unavailable target in a populated catalogue including a forged change',async()=>{
   const f=await fixture();
@@ -378,7 +452,7 @@ it('refuses an unavailable target in a populated catalogue including a forged ch
   const before=await readFields(f);
   expect(before.fields[0].options.map((o:any)=>o.value)).toEqual([f.brain.model]);
   expect((await saveField(f,'model','gpt-6.2-sol',before)).json().error).toBe('unsupported');
-  expect(f.configuration.read().revision).toBe(f.revision);
+  expect(f.configuration.read().revision).toBe(f.initialConfig);
 });
 it('does not silently clear effort if account support changes while the form is open',async()=>{
   const f=await claudeFixture('claude-sonnet-5-6');

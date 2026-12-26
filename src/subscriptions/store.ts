@@ -29,6 +29,8 @@ export interface SubscriptionProfile {
 
 export interface ProviderState {
   activeProfileId: string;
+  /** Rotates only on account changes, including a switch back to an earlier profile. */
+  selectionId?: string;
   profiles: SubscriptionProfile[];
 }
 
@@ -116,9 +118,12 @@ export function readSubscriptionState(): SubscriptionState {
       throw unreadable();
     if (!profiles.some(x => x.id === DEFAULT_PROFILE_ID)) profiles.unshift(state.providers[provider].profiles[0]);
     if (!profiles.some(x => x.id === p.activeProfileId)) throw unreadable();
+    if (p.selectionId !== undefined && (typeof p.selectionId!=='string' || !/^[0-9a-f]{32}$/.test(p.selectionId)))
+      throw unreadable();
     const active = p.activeProfileId;
     state.providers[provider] = {
       activeProfileId: active,
+      ...(p.selectionId ? {selectionId:p.selectionId} : {}),
       profiles: profiles.map(x => ({ id: x.id, label: String(x.label ?? x.id).slice(0, 80), createdAt: String(x.createdAt ?? '') })),
     };
   }
@@ -135,7 +140,12 @@ export async function updateSubscriptionState<T>(
   mkdirSync(subscriptionsRoot(), { recursive: true, mode: 0o700 });
   return withFileLock(lockPath(), () => {
     const state = readSubscriptionState();
+    const previous = SUBSCRIPTION_PROVIDERS.map(provider => state.providers[provider].activeProfileId);
     const result = fn(state);
+    for (const [index, provider] of SUBSCRIPTION_PROVIDERS.entries()) {
+      if (state.providers[provider].activeProfileId !== previous[index])
+        state.providers[provider].selectionId = randomBytes(16).toString('hex');
+    }
     replaceFileAtomically(stateFile(), `${JSON.stringify(state, null, 2)}\n`, 0o600);
     publishFleetResourceCommit(stateFile());
     return result;

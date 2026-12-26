@@ -11,6 +11,7 @@ import { findRole, loadConfig, type AgentSelection } from '../config.js';
 import { setupPermissions } from '../init-wizard.js';
 
 import type { SessionSnapshot } from '../session/types.js';
+import { selectionRevision } from './account-selection.js';
 import type { SubscriptionService } from '../subscriptions/service.js';
 import type { RoleCommandService } from './role-command-service.js';
 import type { HarnessCapabilityDeps } from './harness-capabilities.js';
@@ -37,7 +38,11 @@ export type Input = { harness?: string; model?: string; effort?: string | null; 
 function read(services: ProfileServices, id: string, revision?: string) {
   const configuration = services.configuration;
   if (!configuration) throw unavailable();
-  const current = configuration.read(true);
+  const document = configuration.read(true);
+  // One form may also switch harnesses. Bind both the current and possible
+  // destination accounts, while keeping their identifiers out of the API.
+  const accounts = selectionRevision();
+  const current = { model: document.model, revision: digest([id, document.revision, accounts]) };
   if (revision !== undefined && current.revision !== revision) throw stale();
   const agent = current.model.agents[id];
   if (!agent) throw unavailable();
@@ -45,7 +50,7 @@ function read(services: ProfileServices, id: string, revision?: string) {
   const brain = 'ref' in selection ? current.model.brains?.[selection.ref] : selection.inline;
   if (!brain) throw unavailable();
   const role = findRole(loadConfig(configuration.path), id);
-  return { configuration, current, agent, brain, role };
+  return { configuration, current, agent, brain, role, baseRevision: document.revision, accounts };
 }
 
 export async function view(context: AgentContext) {
@@ -180,6 +185,8 @@ export async function saveAgentSettings(
   const {
     configuration,
     current: document,
+    baseRevision,
+    accounts,
     agent,
     role,
     brain,
@@ -217,10 +224,12 @@ export async function saveAgentSettings(
   else delete inline.effort;
   agent.brain = { inline };
   guard();
-  if (configuration.read().revision !== input.revision) throw stale();
+  if (configuration.read().revision !== baseRevision || selectionRevision() !== accounts)
+    throw stale();
   try {
-    await configuration.write(input.revision, document.model, () => {
+    await configuration.write(baseRevision, document.model, () => {
       guard();
+      if (selectionRevision() !== accounts) throw stale();
       onPublishing?.();
       // Only a runner that established the conversation can bind its backend.
     });

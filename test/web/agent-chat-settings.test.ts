@@ -121,7 +121,7 @@ it('isolates personal choices and restart receipts by agent and incarnation', as
     expect(read.body).not.toContain('private');
     expect((await settings(a, two)).statusCode).toBe(409);
     const submit = (props: object) =>
-      post(a + '/settings', { ...one, revision: before.revision, ...props });
+      post(a + '/settings', { ...one, revision: read.json().revision, ...props });
     const choice = { harness: 'claude-code', model: 'claude-test', effort: 'high' };
     check.mockResolvedValueOnce({ health: { state: 'signed_out' } });
     expect((await submit(choice)).statusCode).toBe(400);
@@ -141,7 +141,7 @@ it('isolates personal choices and restart receipts by agent and incarnation', as
       agents: { ...after.model.agents, Analyst: before.model.agents.Analyst },
     }).toEqual(before.model);
     expect(execute).not.toHaveBeenCalled();
-    const restart = { ...one, revision: after.revision, actionId: 'restart-test', fresh: true };
+    const restart = { ...one, revision: reset.json().revision, actionId: 'restart-test', fresh: true };
     expect(
       (await post(a + '/settings/restart', { ...restart, confirmation: 'Reader' })).statusCode,
     ).toBe(400);
