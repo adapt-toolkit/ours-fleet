@@ -1,5 +1,5 @@
 import {
-  closeSync, fsyncSync, mkdirSync, openSync, readFileSync, readdirSync, renameSync, rmSync, writeFileSync,
+  closeSync, fsyncSync, linkSync, mkdirSync, openSync, readFileSync, readdirSync, renameSync, rmSync, writeFileSync,
   writeSync,
 } from 'node:fs';
 import { basename, dirname, join } from 'node:path';
@@ -55,6 +55,8 @@ export interface WriteDeps {
 }
 
 export interface ReplaceOptions {
+  /** Publish only if the destination does not exist. Never replace a concurrent writer. */
+  exclusive?: boolean;
   /**
    * Fail closed unless the rename itself is known durable. Callers whose
    * recovery treats the previous contents as proof that something did NOT
@@ -230,7 +232,10 @@ export function replaceFileAtomically(
     throw e;
   }
   try {
-    renameSync(tmp, path);
+    if (options.exclusive) {
+      linkSync(tmp, path);
+      rmSync(tmp);
+    } else renameSync(tmp, path);
   } catch (e) {
     rmSync(tmp, { force: true });
     throw e;

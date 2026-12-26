@@ -248,6 +248,13 @@ describe('withFileLock', () => {
 });
 
 describe('replaceFileAtomically', () => {
+  it('can publish a new file without replacing a competing writer', () => {
+    const file=join(home,'role.yaml');
+    replaceFileAtomically(file,'first',0o600,{}, {exclusive:true});
+    expect(()=>replaceFileAtomically(file,'second',0o600,{}, {exclusive:true})).toThrow(/EEXIST/);
+    expect(readFileSync(file,'utf8')).toBe('first');
+    expect(readdirSync(home)).toEqual(['role.yaml']);
+  });
   it('replaces contents and leaves no temp file behind', () => {
     const target = join(home, 'f.json');
     writeFileSync(target, 'old');

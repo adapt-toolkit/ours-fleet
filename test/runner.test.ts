@@ -289,7 +289,7 @@ describe('managed fleet child environment', () => {
     expect(registered).toEqual([]);
   });
 
-  it('keeps fleet lifecycle spawning registered for a persistent Coordinator', async () => {
+  it('answers the legacy Coordinator spawn RPC with the approved team requirement', async () => {
     writeCfg({ Coordinator: { harness: 'fake', session: 'acp' } });
     const d = agentDir('Coordinator'); mkdirSync(d, { recursive: true });
     const { deps } = fakeWorld({ exitCode: '0', exitFile: join(d, '.exit-status') });
@@ -300,6 +300,8 @@ describe('managed fleet child environment', () => {
       setOwnerChannel: () => {}, setConfigReloader: () => {}, setLoopManager: () => {},
     }) });
     expect(registered).toHaveLength(1); expect(registered[0]).toBeTypeOf('function');
+    const spawn=registered[0] as (input:unknown)=>Promise<unknown>;
+    await expect(spawn({name:'Other',surface:'cli'})).rejects.toThrow('approved Assistant team');
   });
 
   it('installs a durable local auditor before control startup for a no-owner temporary watchdog role', async () => {

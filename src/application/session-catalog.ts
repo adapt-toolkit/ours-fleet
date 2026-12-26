@@ -10,7 +10,7 @@ import {
 import { selectionRevision, selectionSnapshot } from './account-selection.js';
 import type { SubscriptionService } from '../subscriptions/service.js';
 import { PURPOSE_BRAINS, type InitAnswers, type PurposeChoice } from '../init-wizard.js';
-import type { CreateRoleSessionRequest } from './role-creation-service.js';
+import { resolveModelChain } from '../config.js';
 export type CatalogDependencies = Pick<HarnessCapabilityDeps, 'claudeModels' | 'codexModels'> & {
   subscriptions?: Pick<SubscriptionService, 'list' | 'check'>;
   harnessMissing?(harness: string): Promise<string | undefined>;
@@ -66,6 +66,7 @@ export class SessionCatalog {
   async validateChanges(
     choices: (BrainChoice & { target: string })[],
     capture: ReturnType<typeof selectionSnapshot>,
+    source: 'explicit' | 'resolved' = 'resolved',
   ) {
     if (!choices.length) return () => {};
     const harnesses = [...new Set(choices.map((c) => c.harness))];
@@ -82,6 +83,8 @@ export class SessionCatalog {
         );
       const checked = validateBrainChoice(catalogue, choice);
       if (checked.ok) continue;
+      // Preserve the manual-entry diagnostic, never echo a resolved configuration value.
+      if (source === 'explicit') throw invalid(`${choice.target}: ${checked.message}`);
       // Do not echo variable expansions or private provider diagnostics.
       const reason: Record<string, string> = {
         model_unavailable: 'the selected model is unavailable for this profile.',
@@ -228,30 +231,26 @@ export class SessionCatalog {
   }
 
   // A new agent's own harness/model/effort must be one its adapter supports; saved Brains are used as they are.
-  async inline(brain: object | undefined) {
-    const services = this.deps;
+  async inline(brain: object | undefined, source: 'explicit' | 'resolved' = 'explicit') {
     if (!brain || typeof brain !== 'object') return;
-    const value = brain as Record<string, unknown>;
-    const assertSelected = selectionGuard([String(value.harness)]);
-    const check = validateBrainChoice(
-      await this.describe({
-        harnesses: [String(value.harness)],
-        checkReadiness: false,
-      }),
-      {
-        harness: String(value.harness),
-        session: value.session as string | undefined,
-        model: value.model as string | null | undefined,
-        effort: value.effort as string | undefined,
-      },
+    const value = brain as BrainChoice & { model_chain?: string[] };
+    const harness = String(value.harness);
+    const models = resolveModelChain(value.model ?? undefined, value.model_chain) ?? [value.model];
+    const assertSelected = await this.validateChanges(
+      models.map((model) => ({
+        target: 'Brain',
+        harness,
+        session: value.session,
+        effort: value.effort,
+        model,
+      })),
+      selectionSnapshot(),
+      source,
     );
-    if (!check.ok) throw new FleetError('invalid_request', `Brain: ${check.message}`);
-    const missing = await services.harnessMissing?.(String(value.harness));
+    const missing = await this.deps.harnessMissing?.(harness);
     assertSelected();
     if (missing) throw new FleetError('prerequisite_unavailable', `Brain: ${missing}`);
   }
-  readonly creation = (creation: CreateRoleSessionRequest | undefined) =>
-    this.inline((creation as { brain?: { inline?: object } } | undefined)?.brain?.inline);
 
   async verify(
     input: ProfileChoice,

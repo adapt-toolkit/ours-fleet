@@ -26,6 +26,7 @@ import {
 } from './config.js';
 import { resolveRoleModelEnv } from './model-env.js';
 import { applyRole, up, type OpsDeps } from './ops.js';
+import { withFileLock } from './atomic-file.js';
 import { START_STAGGER_FILE } from './runner.js';
 import {
   buildProvenance, daemonIdentityProvisioner,
@@ -319,6 +320,7 @@ export async function spawnPermanent(
   o: SpawnOpts, deps: OpsDeps, creation: CreationDeps = {},
 ): Promise<string> {
   requireManualLaunch(o.surface === 'agent' || !!o.callerRole);
+  creation.guard?.();
   validateSpawnOpts(o);
   if (o.isolationFile) readIsolationFile(o.isolationFile);   // fail before reserving
   // Preserve the detailed owner/source diagnostic for an existing identity.
@@ -336,15 +338,27 @@ export async function spawnPermanent(
       // Pin an existing assignment without binding; the supervisor provisions
       // a missing role identity before starting its harness.
       creation.onStage?.('checking_identity');
-      const assignment = await preparePermanentAssignment(prepared.role);
+      creation.guard?.();
+      const assignment = await preparePermanentAssignment(prepared.role,creation.guard);
       const guarantee = { state: assignment, evidence: assignment === 'verified' ? 'verified' as const : 'missing' as const };
       creation.onStage?.('checking_identity', { result: guarantee.evidence, guarantee: guarantee.state });
+      creation.guard?.();
       captureChatPopulation(o.configPath);
-      const agentRoot = join(splitRootFor(o.configPath ?? defaultConfigPath()), 'agents');
-      mkdirSync(agentRoot, { recursive: true });
+      const root=splitRootFor(o.configPath ?? defaultConfigPath());
+      const file=join(root,'agents',`${o.name}.yaml`);
+      const editLock=`${root}.web-edit.lock`;
       creation.onStage?.('writing_role');
-      const file = join(agentRoot, `${o.name}.yaml`);
-      writeRoleFile(tx, file, stringify(prepared.definition));
+      const assertFile=await withFileLock(editLock,()=>{
+        creation.guard?.();
+        assertNameFree(o);
+        return writeRoleFile(tx,file,stringify(prepared.definition),editLock);
+      });
+      const assertLaunch=()=>{
+        creation.guard?.();
+        deps.beforeInstall?.();
+        assertFile();
+      };
+      assertLaunch();
       // `up` materialises the state dir and registers the service. Journal the
       // dir before it exists so a failure leaves the name genuinely reusable
       // rather than blocked by a half-built directory.
@@ -379,10 +393,12 @@ export async function spawnPermanent(
         prepared.role.approvalSource ?? 'unknown', prepared.definition.permissions?.approval ?? null,
       );
       creation.onStage?.('registering_supervisor');
+      assertLaunch();
       await up(
         loadConfig(o.configPath), [o.name],
         {
           ...deps,
+          beforeInstall: assertLaunch,
           ...(creation.identityProvisioner
             ? { identityProvisioner: creation.identityProvisioner } : {}),
           onInstalled: outcome => registered.push(outcome.role),
@@ -423,6 +439,7 @@ export async function spawnTemp(
   creation: CreationDeps = {},
 ): Promise<string> {
   requireManualLaunch(o.surface === 'agent' || !!o.callerRole);
+  creation.guard?.();
   validateSpawnOpts(o);
   if (o.isolationFile) readIsolationFile(o.isolationFile);   // fail before reserving
   const prepared = resolvedSpawn(o);                         // canonical validation before mutation
@@ -449,7 +466,8 @@ export async function spawnTemp(
       creation.onStage?.('checking_identity', {
         result: 'unknown', guarantee: 'unverified',
       });
-      return spawnTempInner(o, prepared.role, binPath, launch, tx, creation.onStage);
+      creation.guard?.();
+      return spawnTempInner(o, prepared.role, binPath, launch, tx, creation);
     },
     creation,
   );
@@ -457,7 +475,7 @@ export async function spawnTemp(
 
 async function spawnTempInner(
   o: SpawnOpts, preparedRole: ResolvedRole, binPath: string, launch: SupervisorLauncher, tx: CreationTransaction,
-  onStage: CreationDeps['onStage'],
+  {onStage,guard}: CreationDeps,
 ): Promise<string> {
   const cfg = loadConfig(o.configPath);
   const { temporaryLoops, ...launchRole } = preparedRole;
@@ -470,10 +488,11 @@ async function spawnTempInner(
   };
   // A sealed definition may name a coordinator Agent that a migration has since renamed.
   if (role.coordinator) role.coordinator = currentAgentId(role.coordinator);
+  onStage?.('writing_role');
+  guard?.();
   storeTemporaryLaunch(role, o.creationActionId ?? randomUUID());
   storeRoomSecret(role);
   if (role.roomMemberStartup) role.roomMemberStartup = { ...role.roomMemberStartup, invite: '' };
-  onStage?.('writing_role');
   const dir = applyRole(role, { temp: true, identityGuarantee: 'unverified', configPath: o.configPath });
   const provenance = buildProvenance({
     role: o.name, lifetime: 'temporary', fleetVersion: VERSION,
@@ -519,6 +538,7 @@ async function spawnTempInner(
   // runner gets its own transient unit/job, so stopping the coordinator's unit
   // cannot kill a live worker in the coordinator's cgroup.
   onStage?.('starting_temp');
+  guard?.();
   await launch(binPath, ['_run-temp', o.name], dir);
   return dir;
 }

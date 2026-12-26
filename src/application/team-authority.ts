@@ -6,8 +6,12 @@ export class AgentLaunchDenied extends Error {
   }
 }
 
+export function denyManagedLaunch():never {
+  throw new AgentLaunchDenied();
+}
+
 /** Only the trusted team worker may turn an agent request into new sessions.
  * Neither a task label nor a CLI-supplied actor establishes owner authority. */
 export function requireManualLaunch(managed = false): void {
-  if (managed || verifiedFleetCaller()) throw new AgentLaunchDenied();
+  if (managed || verifiedFleetCaller()) denyManagedLaunch();
 }

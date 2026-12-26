@@ -1,4 +1,5 @@
-import { describePermissionMode, requirePermissionPolicy } from './permissions.js';
+import { denyManagedLaunch } from './application/team-authority.js';
+import { requirePermissionPolicy } from './permissions.js';
 import { resolveConfigPath } from './paths.js';
 export { resolveConfigPath } from './paths.js';
 import { bindAssistantSession, markFirstAttempt, launchEvidence } from './assistant-chat/session-binding.js';
@@ -16,7 +17,7 @@ import { prepareManagedAgent, releaseManagedAgent, taskToolBinding } from './age
 import { startPermissionProjection } from './statuses/permission-projection.js';
 import { prepareManagedHarness } from './agent-ours/harness.js';
 import { prepareManagedCliLaunch } from './managed-cli.js';
-import { existsSync, readFileSync, writeFileSync, rmSync, mkdirSync, realpathSync } from 'node:fs';
+import { existsSync, readFileSync, writeFileSync, rmSync, mkdirSync } from 'node:fs';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { randomUUID } from 'node:crypto';
@@ -67,9 +68,7 @@ import {
 import { RoleTurnArbiter } from './session/arbiter.js';
 import {
   FLEET_PROXY_CALLER_ENV, FLEET_PROXY_STATE_DIR_ENV,
-  type ManagedFleetSpawnResult,
 } from './fleet-proxy.js';
-import type { SpawnOpts } from './spawn.js';
 import { effectivePermissionMode } from './permissions.js';
 import { assertModelPinReachesChild, effectiveRoleModel, repinModelEnv } from './model-env.js';
 import {
@@ -240,34 +239,6 @@ export function harnessChildEnv(
   }
   assertModelPinReachesChild(role, env);
   return env;
-}
-
-/**
- * Execute a typed proxy request in the caller's supervisor. Dynamic imports
- * avoid a runner↔spawn initialization cycle (spawn imports runner constants).
- */
-async function executeManagedSpawn(
-  caller: ResolvedRole, configPath: string | undefined, requested: SpawnOpts,
-  log: (line: string) => void,
-): Promise<ManagedFleetSpawnResult> {
-  const runtimeBinPath = (() => {
-    try { return realpathSync(process.argv[1]); } catch { return process.argv[1]; }
-  })();
-  const [{ RoleCreationService }, { pickBackend }, { WatchdogServiceManager }] = await Promise.all([
-    import('./application/role-creation-service.js'), import('./supervisor/index.js'),
-    import('./watchdog/service.js'),
-  ]);
-  const service = new RoleCreationService({ configPath,
-    ops: { backend: pickBackend(), binPath: runtimeBinPath, log,
-      watchdogService: new WatchdogServiceManager() },
-    binPath: runtimeBinPath, journal: false });
-  const result = await service.createManaged(caller, requested);
-  log(`[${caller.name}] managed fleet proxy spawned ${result.lifetime} role ${result.role} `
-    + `harness=${result.harness} session=${result.session} `
-    + `model=${result.model ?? '(harness default)'} `
-    + (describePermissionMode(result.harness,result.permissionMode!) ??
-      `permission=${result.permissionMode!.fleetMode} native=${result.permissionMode!.nativeMode}`));
-  return result;
 }
 
 /**
@@ -992,19 +963,9 @@ export async function runOnce(
       unsubscribeRecovery?.();
       throw error;
     }
-    if (!role.roomMemberStartup) control.setFleetSpawner(async requested => {
-      const event = await executeManagedSpawn(role, configPath, requested, deps.log);
-      // Room-member launches are collected with their Task/Room transaction so
-      // causal delivery is Task → Room → Agents → Room active → Task active.
-      if (!requested.roomMemberStartup && role.owner_channel && ownerChannel?.notifyFleetSpawn) {
-        try { await ownerChannel.notifyFleetSpawn(event); }
-        catch (error) {
-          deps.log(`[${name}] Agent lifecycle notice delivery failed: `
-            + `${(error as Error)?.message ?? String(error)}`);
-        }
-      }
-      return event;
-    });
+    // Older clients still use this RPC. A caller-supplied spawn cannot
+    // establish the approval held by the Assistant team worker.
+    if (!role.roomMemberStartup) control.setFleetSpawner(async () => denyManagedLaunch());
     // Recovered prompts may run the managed Fleet CLI immediately. Start them
     // only now that the control socket, audit and spawn handlers are live, and
     // never for a role being stopped: they stay durable for its next start.

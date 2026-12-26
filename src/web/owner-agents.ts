@@ -147,9 +147,7 @@ export async function agentAction(
         request.unverifiedIdentityAcknowledged,
       ])
         z.boolean().optional().parse(flag);
-      const checkInlineBrain=catalog.creation;
-      await checkInlineBrain(request);
-      const preview = await s.creation.preview(request);
+      const preview = await s.creation.preview(request,{catalog,guard});
       const {
         name,
         harness,
@@ -181,18 +179,12 @@ export async function agentAction(
         throw new FleetError('stale_state', 'Preview changed');
       if (!model) forbid();
       if (risks.elevated || risks.identity !== 'missing') requireTarget(a);
-      const {assertSelected}=await catalog.verify({ harness, model, effort },true,guard);
-      guard();
       const created = await s.creation.create(
         request,
         preview.previewHash,
         key,
         a.owner,
-        async (r) => {
-          await checkInlineBrain(r);
-          assertSelected();
-          guard();
-        },
+        {catalog,guard,checkAccount:true},
       );
       return { state: created.state, actionId: created.actionId, roleId: created.roleId };
     }

@@ -1215,7 +1215,7 @@ cOpt(program.command('spawn [name]').description('spawn a new agent (permanent b
       const creation = new RoleCreationService({ configPath: opts.configuration,
         ops: creationDeps, binPath, journal: false });
       if (o.dryRun) {
-        const result = creation.previewSpawn({ origin: 'direct', options: o }).preview;
+        const result = (await creation.reviewSpawn(o)).plan.preview;
         if (o.json) {
           process.stdout.write(`${JSON.stringify({
             schemaVersion: result.schemaVersion,
