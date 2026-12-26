@@ -112,10 +112,11 @@ export class FleetQueryService {
       .filter(role => !(role.durableSession && isRoleHidden(role.id)));
     const managed = await Promise.all(roles.map(async role => {
       const status = await this.status(role);
-      return { role, status, capabilities: roleCapabilities(role, status, this.options.capabilityContext) };
+      const linked=withMission({role}).role;
+      return { role:linked, status, capabilities: roleCapabilities(linked, status, this.options.capabilityContext) };
     }));
     const native = includeTemporary ? await this.nativeRows() : [];
-    return [...managed, ...native.filter(row => !roles.some(role => role.id === row.role.id))].map(withMission);
+    return [...managed, ...native.filter(row => !roles.some(role => role.id === row.role.id)).map(withMission)];
   }
 
   private async nativeRows() {
@@ -132,7 +133,8 @@ export class FleetQueryService {
     }
     if (!role) throw new FleetError('role_not_found', `no such role '${id}'`, { provesOffline: false });
     const status = await this.status(role);
-    return withMission({ role, status, capabilities: roleCapabilities(role, status, this.options.capabilityContext) });
+    const linked=withMission({role}).role;
+    return {role:linked,status,capabilities:roleCapabilities(linked,status,this.options.capabilityContext)};
   }
 
   async status(role: RoleRecord): Promise<RoleStatus> {

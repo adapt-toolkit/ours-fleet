@@ -513,12 +513,14 @@ export async function tempSupervisorLiveness(
 }
 
 export async function stopTempSupervisor(
-  role: string, deps: TempLifecycleDeps = {},
+  role: string, deps: TempLifecycleDeps & {expected?:{incarnation:string;generation:string}} = {},
 ): Promise<'stopped' | 'already-stopped'> {
   const dir = join(tmpRoot(), role);
   if (!existsSync(dir)) return 'already-stopped';
   const exec = deps.exec ?? realExec;
   let record = readTempSupervisor(dir);
+  if(deps.expected && (record?.kind!=='fleet-managed' || record.taskOwner || record.target!==memberKey(role,'temporary')))
+    throw Error('FLEET_MEMBER_RETIREMENT_CONFLICT');
   if (!record) {
     // Upgrade seam for pre-metadata temp roles: derive an exact supervisor only
     // from the OS process table, adopt that one pid into the new fenced record,
@@ -547,7 +549,7 @@ export async function stopTempSupervisor(
   }) + '\n');
   if (record.kind === 'fleet-managed') {
     if (record.taskOwner) await unregisterTaskMember(role, { ...record.taskOwner, launchId: record.launchId }, { exec, sleep: deps.sleep });
-    else await unregisterMember(record.target ?? memberKey(role, 'temporary'), { exec, sleep: deps.sleep });
+    else await unregisterMember(record.target ?? memberKey(role, 'temporary'), { exec, sleep: deps.sleep },deps.expected);
     return 'stopped';
   }
   if (record.kind === 'systemd-transient' && record.target) {

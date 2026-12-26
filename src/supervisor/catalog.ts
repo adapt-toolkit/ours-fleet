@@ -213,12 +213,15 @@ export async function stopMember(key: string, deps: CatalogDeps = {}): Promise<v
   // Never signal an arbitrary recorded pid or erase a record on timeout.
   await waitMember(key, 'stopped', deps);
 }
-export async function unregisterMember(key: string, deps: CatalogDeps = {}): Promise<boolean> {
+export async function unregisterMember(key: string, deps: CatalogDeps = {},
+  expected?:{incarnation:string;generation:string}): Promise<boolean> {
   const original = readMember(key);
   if (!original) return false;
   await withMemberLock(key, () => {
     const current = readMember(key);
-    if (!current || current.incarnation !== original.incarnation) throw Error('FLEET_MEMBER_RETIREMENT_CONFLICT');
+    if (!current || current.incarnation !== original.incarnation ||
+        (expected && (current.incarnation!==expected.incarnation || current.generation!==expected.generation)))
+      throw Error('FLEET_MEMBER_RETIREMENT_CONFLICT');
     writeMember({ ...current, desired: 'stopped', retiring: true });
   });
   await waitMember(key, 'stopped', deps);

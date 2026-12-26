@@ -1,6 +1,13 @@
 import type { RoleRecord, RoleCapabilities, RoleStatus } from './types.js';
 import { sessionBackendCapabilities } from '../session/types.js';
 
+export function canResumeWorker(role:{harness:string;session:string},status:RoleStatus|undefined) {
+  const session=status?.session;
+  return status?.supervisor.liveness==='running' && session?.reachability==='online' &&
+    session.evidence==='authoritative' && !!session.generation && !!session.sessionId &&
+    session.backend===role.session && session.runningHarness===role.harness;
+}
+
 export interface CapabilityContext {
   controlProtocolVersion?: number;
 }
@@ -36,12 +43,15 @@ export function roleCapabilities(
       respond: online && Boolean(session?.permissions),
     },
     lifecycle: {
-      // A durable session is stopped and started again with its identity and context; restarts stay agent-only.
+      // A retained standalone session can restart only on its current conversation.
       start: role.durableSession ? status.supervisor.liveness === 'stopped'
         : role.lifetime === 'permanent' && status.supervisor.liveness !== 'running',
       stop: role.durableSession ? status.supervisor.liveness === 'running'
         : role.lifetime === 'permanent' && !inactive && status.supervisor.liveness !== 'stopped',
-      restartResume: role.lifetime === 'permanent' && !inactive,
+      restartResume: role.durableSession
+        ? !!role.config && role.contextResume!==false && !role.taskId && !role.missionAssociation &&
+          !role.nativeParticipation && canResumeWorker(role.config,status)
+        : role.lifetime === 'permanent' && !inactive,
       restartFresh: role.lifetime === 'permanent' && !inactive,
       remove: false,
     },

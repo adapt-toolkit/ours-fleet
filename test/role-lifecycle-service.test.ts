@@ -169,13 +169,19 @@ describe('durable sessions', () => {
     vi.unstubAllEnvs();
   });
 
-  it('offers start and stop for a durable session and keeps restarts agent-only', async () => {
+  it('requires evidence of a resumable conversation for a managed session restart', async () => {
     const { roleCapabilities } = await import('../src/application/capabilities.js');
     const role = { id: 'chat-1432', lifetime: 'temporary', configured: false, durableSession: true } as never;
     const stopped = roleCapabilities(role, { overall: 'offline', supervisor: { liveness: 'stopped' }, session: { reachability: 'offline' } } as never);
     expect(stopped.lifecycle).toMatchObject({ start: true, restartResume: false, restartFresh: false });
     const running = roleCapabilities(role, { overall: 'online', supervisor: { liveness: 'running' }, session: { reachability: 'online' } } as never);
-    expect(running.lifecycle).toMatchObject({ start: false, stop: true });
+    expect(running.lifecycle).toMatchObject({ start: false, stop: true, restartResume:false });
+    const online={overall:'online',supervisor:{liveness:'running'},session:{reachability:'online',
+      evidence:'authoritative',generation:'generation',sessionId:'chat',runningHarness:'codex',backend:'acp'}} as never;
+    const retained={...(role as object),config:{harness:'codex',session:'acp'}};
+    expect(roleCapabilities(retained as never,online).lifecycle).toMatchObject({restartResume:true,restartFresh:false});
+    for(const override of [{contextResume:false},{taskId:'mission'},{nativeParticipation:{}},{missionAssociation:{}}])
+      expect(roleCapabilities({...retained,...override} as never,online).lifecycle.restartResume).toBe(false);
     const plain = roleCapabilities({ ...(role as object), durableSession: undefined } as never, { overall: 'offline', supervisor: { liveness: 'stopped' }, session: { reachability: 'offline' } } as never);
     expect(plain.lifecycle.start).toBe(false);
   });

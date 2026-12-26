@@ -116,6 +116,7 @@ export class LifecycleJournal {
     delete receipt.startupFailure;
     delete receipt.error;
     delete receipt.awaitingPermission;
+    delete receipt.stoppedWithoutStart;
     delete receipt.replacementPending;
   }
   superseded(receipt:CommandReceipt) {

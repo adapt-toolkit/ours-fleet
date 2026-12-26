@@ -1,3 +1,4 @@
+import { retainedTarget } from './retained-restart.js';
 import { loadTempRole } from '../runner.js';
 import { requireManualLaunch } from './team-authority.js';
 import { LifecycleJournal } from './lifecycle-journal.js';
@@ -79,6 +80,7 @@ export interface CommandReceipt {
   replacementPending?:boolean;
   supersededBy?:LifecycleAction;
   awaitingPermission?:boolean;
+  stoppedWithoutStart?:boolean;
   startupFailure?:'permissions'|'adapter'|'circuit';
   completedAt?: string;
   state: 'accepted' | 'running' | 'succeeded' | 'failed' | 'uncertain';
@@ -145,7 +147,7 @@ export class RoleCommandService {
     if (/^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$/.test(id) && isDurableSession(agentDir(id,true))) {
       if (readTempSupervisor(agentDir(id,true))?.taskOwner)
         throw new FleetError('capability_unavailable','This session belongs to its mission.');
-      if (action!=='start' && action!=='stop')
+      if (action!=='start' && action!=='stop' && action!=='restart_resume')
         throw new FleetError('capability_unavailable','A session can be stopped and started again; fresh restart applies only to agents.');
       return 'durable';
     }
@@ -184,6 +186,8 @@ export class RoleCommandService {
       throw new FleetError('invalid_request','fresh restart requires the exact role name');
     if(input.action==='cancel_fresh' && pendingReplacement(agentDir(input.roleId))!==input.expectedRequest)
       throw new FleetError('stale_state','The replacement request has changed.');
+    const retained=target==='durable' && input.action==='restart_resume'
+      ? retainedTarget(input.roleId,loadTempRole(input.roleId)) : undefined;
     const receipt:CommandReceipt={
       ...(input.action==='cancel_fresh'?{expectedRequest:input.expectedRequest}:{}),
       actionId,roleId:input.roleId,action:input.action,acceptedAt:new Date().toISOString(),state:'accepted',
@@ -191,7 +195,7 @@ export class RoleCommandService {
     const accepted=this.journal.admit(receipt,input.guard);
     if (accepted!==receipt) return this.replay(input,accepted);
     this.active.set(actionId,receipt);
-    const work=this.journal.serial(receipt.roleId,()=>this.run(receipt,target,input.guard))
+    const work=this.journal.serial(receipt.roleId,()=>this.run(receipt,target,input.guard,retained))
       .then(async observe=>{
         if(!observe)return;
         await observe();
@@ -226,7 +230,9 @@ export class RoleCommandService {
     const config=loadConfig(this.options.configPath);
     const roles=all?config.roles.map(role=>role.name):[...new Set(input.roleIds)];
     const replay=actionId!==undefined && this.get(actionId);
-    if(!replay && (action==='restart_resume'||action==='restart_fresh'))
+    const singleRetained=!replay && action==='restart_resume' && roles.length===1 &&
+      this.target(config,roles[0],action)==='durable';
+    if(!replay && !singleRetained && (action==='restart_resume'||action==='restart_fresh'))
       await this.lifecycle.prepareRestart({roleIds:roles,mode:action==='restart_resume'?'keep':'fresh',config});
     const receipts:CommandReceipt[]=[];
     const refused:string[]=[];
@@ -342,7 +348,7 @@ export class RoleCommandService {
       receipt.error=new FleetError('backend_failure','Session startup failed. No retry became ready before the deadline.').toJSON();
     }else receipt.state='uncertain';
   }
-  private async run(receipt:CommandReceipt,target:Target,guard?:()=>void) {
+  private async run(receipt:CommandReceipt,target:Target,guard?:()=>void,retained?:ReturnType<typeof retainedTarget>) {
     receipt.state='running';
     this.publish(receipt);
     const {roleId,action}=receipt;
@@ -354,7 +360,7 @@ export class RoleCommandService {
         ? await this.lifecycle.prepareRestart({roleIds:[roleId],mode:action==='restart_fresh'?'fresh':'keep',config})
         : undefined;
       const dir=agentDir(roleId,target==='durable');
-      const launch=!!plan||action==='start';
+      const launch=!!plan||!!retained||action==='start';
       if(target==='durable' && launch)guard?.();
       const role=!launch?undefined:target==='durable'?loadTempRole(roleId):config.roles.find(item=>item.name===roleId);
       let before:RoleStatus|undefined;
@@ -382,7 +388,13 @@ export class RoleCommandService {
 
       }
       else if (target==='durable') {
-        if (action==='start') await resumeDurableSession(roleId,this.options.ops.binPath);
+        if(retained && role){
+          if(!await retained(role,before,saved,receipt,this.options.ops.binPath,()=>this.publish(receipt),guard)){
+            receipt.completedAt=new Date().toISOString();
+            this.publish(receipt);
+            return;
+          }
+        } else if (action==='start') await resumeDurableSession(roleId,this.options.ops.binPath);
         else await stopTempSupervisor(roleId);
       } else if (action==='start') await up(config,[roleId],this.options.ops,this.options.configPath);
       else await this.options.ops.backend.stop(roleId);
