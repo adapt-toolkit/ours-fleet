@@ -6,7 +6,8 @@ import { join } from 'node:path';
 import { FleetResourceViews } from '../src/web/resource-views.js';
 import { publishFleetResourceCommit } from '../src/application/resource-observer.js';
 import { RoleCreationService } from '../src/application/role-creation-service.js';
-import { RoleCommandService } from '../src/application/role-command-service.js';
+import { LifecycleJournal } from '../src/application/lifecycle-journal.js';
+import { RoleCommandService, type CommandReceipt } from '../src/application/role-command-service.js';
 
 const clean: Array<() => void> = [];
 afterEach(() => { for (const fn of clean.splice(0).reverse()) fn(); });
@@ -58,15 +59,32 @@ it('streams the session_reachable stage the App waits for before sending the fir
   expect(view.states()).toEqual(['waiting_for_session', 'session_reachable']);
 });
 
-it('hands out receipts that later progress does not change', () => {
+it('hands out receipts that later progress does not change', async () => {
+  vi.stubEnv('OURS_FLEET_HOME', directory());
+  clean.push(() => vi.unstubAllEnvs());
   const creation = new RoleCreationService({ ops: { log() {} } as any, binPath: '/bin/true', journalDir: directory() });
   const action: any = { actionId: 'receipt', state: 'launched', stages: [] };
   (creation as any).actions.set('receipt', action);
   const commands = new RoleCommandService({ repository: {}, ops: {}, status: async () => ({}) } as any);
-  const receipt: any = { actionId: 'receipt', state: 'running' };
-  (commands as any).receipts.set('receipt', receipt);
+  // A separate writer advances the receipt. The App reads it from the command service.
+  const journal = new LifecycleJournal();
+  const receipt: CommandReceipt = { actionId: 'receipt', roleId: 'chat-1', action: 'start',
+    acceptedAt: new Date().toISOString(), state: 'accepted' };
+  journal.admit(receipt);
+  const view = await subscribe('action', () => commands.get('receipt'));
+  expect(view.states()).toEqual(['accepted']);
+  expect(journal.claim(receipt)).toBe(true);
+  receipt.state = 'running';
+  journal.update(receipt);
+  await view.commit();
   const seen = [creation.get('receipt'), commands.get('receipt')];
   action.state = 'session_reachable'; receipt.state = 'succeeded';
+  journal.update(receipt);
+  await view.commit();
+  await view.commit();
+  expect(view.states()).toEqual(['accepted', 'running', 'succeeded']);
+  expect(commands.get('receipt')?.state).toBe('succeeded');
+  expect(creation.get('receipt')?.state).toBe('session_reachable');
   expect(seen.map(value => value?.state)).toEqual(['launched', 'running']);
   expect(creation.get('missing')).toBeUndefined();
   expect(commands.get('missing')).toBeUndefined();
