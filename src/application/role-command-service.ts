@@ -234,7 +234,7 @@ export class RoleCommandService {
       if(denied || input.action!=='stop')throw error;
       const previous=this.get(actionId);
       if(previous)return this.replay(input,previous);
-      return this.unrecordedStop(receipt,target,stopGuard!);
+      return this.unrecordedStop(receipt,target,()=>stopGuard!(true));
     }
     if (accepted!==receipt) return this.replay(input,accepted);
     this.active.set(actionId,receipt);
@@ -367,13 +367,22 @@ export class RoleCommandService {
       incarnation:readMember(key)?.incarnation,
     });
     const admitted=capture(config??loadConfig(this.options.configPath));
-    return ()=>{
+    let locked=false;
+    let incarnation=admitted.incarnation;
+    return (emergency=false)=>{
       guard?.();
       const current=loadConfig(this.options.configPath);
       const next=capture(current);
+      // A regular Stop can wait behind a Start (first registration) or a
+      // retained Restart (new registration, same launch). Bind that worker
+      // once under the command lock, then require it at the member lock.
+      const canBind=!locked && !emergency && (target==='durable'
+        ? !!admitted.launchId : !admitted.incarnation && !!admitted.identity);
       if(this.target(current,id,'stop')!==target || admitted.identity!==next.identity ||
-        admitted.launchId!==next.launchId || admitted.incarnation!==next.incarnation)
+        admitted.launchId!==next.launchId || (!canBind && incarnation!==next.incarnation))
         throw new FleetError('stale_state','The stop target changed. Refresh the session.');
+      locked=true;
+      incarnation=next.incarnation;
     };
   }
 

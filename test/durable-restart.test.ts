@@ -26,11 +26,13 @@ async function enroll(){
   generation=randomUUID();
   writeMember({...member,generation});
 }
-function service(runningHarness='codex'){
+function service(runningHarness='codex',useMember=false){
   return new RoleCommandService({
     configPath,repository:new RoleRepository({configPath}),ops:{binPath:'isolated'} as never,
     restartTimeoutMs:120,restartPollMs:5,
-    status:async()=>({overall:'online',observedAt:'now',supervisor:{liveness:'running'},
+    status:async()=>useMember && !readMember(key)
+      ? {overall:'offline',observedAt:'now',supervisor:{liveness:'stopped'},session:{reachability:'offline'}} as never
+      : ({overall:'online',observedAt:'now',supervisor:{liveness:'running'},
       session:{evidence:'authoritative',generation,sessionId:conversation,runningHarness,
         backend:'acp',reachability:'online',readiness:'idle',confirmed:[]}} as never),
   });
@@ -138,4 +140,26 @@ harness_options: {permission_mode: bypassPermissions}
     expect(stop).not.toHaveBeenCalled();
     expect(start).not.toHaveBeenCalled();
   });
+});
+
+it.each(['start','restart_resume'] as const)('a queued Stop follows the same retained launch after %s replaces the worker record',async operation=>{
+  const first=service('codex',true),second=service('codex',true);
+  let release!:()=>void;
+  const wait=new Promise<void>(resolve=>{release=resolve});
+  if(operation==='start'){
+    remove();
+    start.mockImplementationOnce(async()=>{await wait;await enroll()});
+  }else stop.mockImplementationOnce(async()=>{await wait;remove();return 'stopped'});
+  const running=await first.execute({roleId:id,action:operation});
+  let pending;
+  try {
+    await vi.waitFor(()=>expect(operation==='start'?start:stop).toHaveBeenCalledOnce());
+    pending=await second.execute({roleId:id,action:'stop'});
+    expect(pending.state).toBe('accepted');
+  } finally {release()}
+  await vi.waitFor(()=>expect(pending.completedAt).toBeDefined(),{timeout:3000});
+  expect(stop).toHaveBeenCalledTimes(operation==='start'?1:2);
+  expect(readMember(key)).toBeUndefined();
+  expect(pending.state).toBe('succeeded');
+  expect(running.action).toBe(operation);
 });

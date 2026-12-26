@@ -58,3 +58,39 @@ it('a recorded Stop also refuses a replaced member before the effect', async()=>
   expect(receipt).toMatchObject({state:'failed',error:{code:'stale_state'}});
   expect(stop).not.toHaveBeenCalled();
 });
+
+it('a Stop queued during first registration reaches the same permanent agent',async()=>{
+  const configPath=join(root,'fleet.yaml'),roleId='Perm';
+  writeV2Fixture(configPath,{roles:{Perm:{}}});
+  const dir=agentDir(roleId);
+  mkdirSync(dir,{recursive:true});
+  const stop=vi.fn();
+  const commands=new RoleCommandService({configPath,repository:new RoleRepository({configPath}),
+    ops:{backend:{stop}} as never,status:async()=>({supervisor:{liveness:'stopped'}} as never)});
+  const receipt=await new LifecycleJournal().serial(roleId,async()=>{
+    const result=await commands.execute({roleId,action:'stop'});
+    await registerMember({name:roleId,kind:'permanent',dir});
+    return result;
+  });
+  await vi.waitFor(()=>expect(receipt.state).toBe('succeeded'));
+  expect(stop).toHaveBeenCalledOnce();
+});
+
+it('does not follow a replacement launch while a recorded Stop waits',async()=>{
+  const configPath=join(root,'fleet.yaml'),roleId='Chat';
+  writeV2Fixture(configPath,{roles:{Perm:{}}});
+  const dir=agentDir(roleId,true);
+  mkdirSync(dir,{recursive:true});
+  markDurableSession(dir);
+  prepareTempSupervisor(dir,roleId);
+  const commands=new RoleCommandService({configPath,repository:new RoleRepository({configPath}),
+    ops:{} as never,status:async()=>({supervisor:{liveness:'stopped'}} as never)});
+  const receipt=await new LifecycleJournal().serial(roleId,async()=>{
+    const result=await commands.execute({roleId,action:'stop'});
+    prepareTempSupervisor(dir,roleId);
+    return result;
+  });
+  await vi.waitFor(()=>expect(receipt.state).toBe('failed'));
+  expect(receipt.error?.code).toBe('stale_state');
+  expect(existsSync(join(dir,TEMP_STOP_REQUEST_FILE))).toBe(false);
+});
