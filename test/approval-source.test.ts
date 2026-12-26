@@ -2,7 +2,8 @@ import {afterEach,beforeEach,it,expect,vi} from 'vitest';
 import {mkdtempSync,mkdirSync,readFileSync,rmSync,writeFileSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
-import {stringify} from 'yaml';
+import {parse,stringify} from 'yaml';
+import {makeClaudeCodeAdapter} from '../src/harness/claude-code.js';
 import {loadConfig,splitRootFor} from '../src/config.js';
 import {agentDir} from '../src/paths.js';
 import {analyzeRolePermissions,effectivePermissionMode} from '../src/permissions.js';
@@ -85,6 +86,19 @@ it('keeps template and override origin separate, including temporary mission sna
     expect(effectivePermissionMode(legacy).nativeMode).toBe('acceptEdits');
   }
 });
+it('preserves the deny policy when a managed child inherits planning mode',()=>{
+  const parent=config({approval:'deny'},undefined,'plan').roles[0];
+  const {options}=inheritCallerSpawnDefaults(parent,{name:'Child',temp:true,brain:{inline:{harness:'claude-code'}},role:{inline:{}}},path);
+  const child=spawnDryRun(options).resolvedRole;
+  expect(child.approvalSource).toBe('inherited');
+  expect(child.permissions.approval).toBe('deny');
+  expect(effectivePermissionMode(child).nativeMode).toBe('plan');
+});
+it('renders dontAsk as a refusal policy, preserving the original native mode',async()=>{
+  const {describePermissionMode}=await import('../src/permissions.js');
+  const role=config({approval:'auto'},undefined,'dontAsk').roles[0];
+  expect(describePermissionMode(role.harness,effectivePermissionMode(role))).toMatch(/dontAsk.*never prompts.*rejects/);
+});
 it.each(['explicit','builtin'] as const)('inherits %s approval from the caller without inventing an owner choice',source=>{
   const parent=config(source==='explicit'?ask:undefined).roles[1];
   if(source==='explicit'){parent.permissions.approval='ask';parent.approvalSource='explicit'}
@@ -92,16 +106,62 @@ it.each(['explicit','builtin'] as const)('inherits %s approval from the caller w
   const child=spawnDryRun(options).resolvedRole;
   expect(child.approvalSource).toBe(source==='explicit'?'inherited':'builtin');
 });
-it('attributes a generated permanent child only while its saved definition matches',()=>{
+it.each(['explicit','inherited'] as const)('checks the complete declared Claude matrix (%s)',source=>{
+  const modes=['plan','default','acceptEdits','auto','dontAsk','bypassPermissions'];
+  for(const [approval,count] of Object.entries({deny:1,ask:2,auto:5,allow:6})){
+    for(const [index,mode] of modes.entries()){
+      const [role]=source==='explicit'?config({approval},undefined,mode).roles:config(undefined,{approval},mode).roles;
+      const check=()=>effectivePermissionMode(role);
+      if(index<count)expect(check().nativeMode).toBe(mode);
+      else {
+        expect(check,approval+' '+mode).toThrow(/approval.*permission_mode/);
+        expect(analyzeRolePermissions(role).supported).toBe(false);
+      }
+    }
+  }
+});
+it.each(['ask','deny','auto'] as const)('sends plan constraints with the plugin settings for %s',async approval=>{
+  const [role]=config({approval},undefined,'plan').roles;
+  const adapter=makeClaudeCodeAdapter();
+  role.harness_options={...role.harness_options,plugins:{'test@fixture':true}};
+  const prep=await adapter.prepareSession(role,{stateDir:root,runCwd:root});
+  const settings=JSON.parse(readFileSync(prep.settingsOverlay!,'utf8'));
+  expect(settings.enabledPlugins['test@fixture']).toBe(true);
+  expect(settings.useAutoModeDuringPlan).toBe(approval==='auto'?undefined:false);
+});
+it('keeps the existing read-only planning mode for legacy deny without overrides',()=>{
+  const [role]=config({approval:'deny'}).roles;
+  role.harness_options={};
+  expect(effectivePermissionMode(role).nativeMode).toBe('plan');
+  expect(analyzeRolePermissions(role).capabilities).toEqual(['read-state']);
+});
+it('does not infer an explicit choice from a legacy generated marker',()=>{
+  const [role]=config(ask).roles;
+  const dir=agentDir('A');
+  mkdirSync(dir,{recursive:true});
+  recordGeneratedAgentSource(dir,path,role.sourceFile);
+  const old=loadConfig(path).roles[0];
+  expect(old.approvalSource).toBe('unknown');
+  expect(effectivePermissionMode(old).nativeMode).toBe('acceptEdits');
+});
+it.each(['builtin','explicit','inherited','unknown'] as const)('retains the generated source %s on unrelated revisions',source=>{
   const cfg=config(ask);
   const a=cfg.roles[0];
   const state=agentDir('A');
   mkdirSync(state,{recursive:true});
-  recordGeneratedAgentSource(state,path,a.sourceFile,'builtin');
+  recordGeneratedAgentSource(state,path,a.sourceFile,source,'ask');
   const generated=loadConfig(path).roles[0];
-  expect(generated.approvalSource).toBe('builtin');
-  expect(effectivePermissionMode(generated).nativeMode).toBe('acceptEdits');
+  expect(generated.approvalSource).toBe(source);
   writeFileSync(a.sourceFile,readFileSync(a.sourceFile,'utf8')+'\n# owner changed agent\n');
+  expect(loadConfig(path).roles[0].approvalSource).toBe(source);
+  const value=parse(readFileSync(a.sourceFile,'utf8'));
+  value.brain.inline.model='claude-opus-4-6';
+  value.brain.inline.effort='high';
+  value.role.inline.persona='Revised name and instructions';
+  writeFileSync(a.sourceFile,stringify(value));
+  expect(loadConfig(path).roles[0].approvalSource).toBe(source);
+  value.permissions.approval='deny';
+  writeFileSync(a.sourceFile,stringify(value));
   expect(loadConfig(path).roles[0].approvalSource).toBe('explicit');
 });
 vi.mock('../src/agent-ours/service.js', async importOriginal => ({

@@ -368,7 +368,7 @@ export async function spawnPermanent(
       writeProvenance(agentDir(o.name), provenance);
       recordGeneratedAgentSource(
         agentDir(o.name), o.configPath ?? defaultConfigPath(), file,
-        o.inheritedFromCaller?.includes('approval') ? prepared.role.approvalSource : undefined,
+        prepared.role.approvalSource ?? 'unknown', prepared.definition.permissions?.approval ?? null,
       );
       creation.onStage?.('registering_supervisor');
       await up(

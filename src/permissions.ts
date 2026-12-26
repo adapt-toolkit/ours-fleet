@@ -106,8 +106,13 @@ export function effectivePermissionMode(role: ResolvedRole): {
   return adapter.effectivePermissionMode(role);
 }
 
+export function describePermissionMode(harness:string,mode:{nativeMode:string}):string|undefined {
+  try {return getAdapter(harness).describePermissionMode?.(mode.nativeMode)}
+  catch {return undefined}
+}
+
 /** Preserve configured intent when a managed child inherits from its caller. */
-export function inheritedPermissionMode(role: ResolvedRole): import('./config.js').FleetPermissionMode {
+export function inheritedPermissionMode(role: ResolvedRole): import('./config.js').ApprovalMode {
   const adapter = getAdapter(role.harness);
   return adapter.inheritedPermissionMode?.(role) ?? effectivePermissionMode(role).fleetMode;
 }

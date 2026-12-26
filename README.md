@@ -929,8 +929,8 @@ console or not. It ends without an answer only when its turn or session really
 ends. The retired `unattended` key is accepted and ignored, with one startup
 warning naming the role. Fleet never decides a raised request itself:
 `approval` only selects the harness's native mode, which decides whether a
-request is raised at all, and the deprecated `deny` alias no longer refuses
-anything. Owner decisions, and requests ended with their turn or session
+request is raised at all. The deprecated `deny` policy selects Claude
+`plan` or Codex `on-request`. Fleet still waits for the Owner on raised requests. Owner decisions, and requests ended with their turn or session
 (recorded as cancelled), are written to
 `~/.ours-fleet/agents/<Name>/.session-events.jsonl` with the reason, and
 `ours-fleet peek`/`attach` render them.
@@ -976,19 +976,40 @@ Claude `plan` translation. `allow` is a real grant — give it deliberately, and
 [`isolation:`](#agent-isolation) as the outer boundary, which no permission
 mode can cross.
 
-**Claude approval compatibility change.** An explicit `permissions.approval: ask`
-on an agent, its template or an inherited owner default requires `default`
-or the more restrictive `plan`. Remove a conflicting `harness_options.permission_mode`
-or set it to one of these values before starting the agent. Fleet blocks
-`acceptEdits`, `auto`, `bypassPermissions` and `dontAsk` in this case.
-The last mode can run previously allowed actions without asking.
-Other agents can still start with an unqualified `up`.
+**Claude approval compatibility.** Fleet checks the following combinations
+when a role, template or inherited owner setting declares an approval policy.
+An incompatible override blocks that role before launch. Other roles can
+still start with an unqualified `up`.
 
-A filesystem setting alone leaves approval unspecified. With only a built-in
-fallback, explicit native modes retain priority. An older snapshot without a
-source is marked unknown and keeps its native override. Use `permission-check`
-to review configured agents and templates before upgrading. The running
-session reports the confirmed mode and its source separately from the plan.
+| Declared approval | No native override | Accepted explicit `permission_mode` |
+| --- | --- | --- |
+| `deny` (legacy) | `plan` | `plan` |
+| `ask` | `default` | `default`, `plan` |
+| `auto` | `auto` | `auto`, `acceptEdits`, `dontAsk`, `default`, `plan` |
+| `allow` | `bypassPermissions` | All six supported modes |
+
+These modes apply different rules. Existing native allow rules can authorize
+actions without a prompt even in `default`. The `plan` mode allows planning
+and reading. For declared `deny` or `ask` with `plan`, Fleet sends
+`useAutoModeDuringPlan=false` to the bundled Claude adapter on startup,
+resume and load. A custom ACP command controls its own settings. The mode
+confirmation verifies `plan` only. Fleet cannot verify whether an adapter or
+account policy honored this additional setting. Any permission request that
+reaches Fleet waits for the Owner, including under legacy `deny`.
+
+In `auto`, Claude evaluates actions and may prompt. Explicit `acceptEdits`
+permits file edits without model review or an Owner prompt. An unrequested
+fallback from `auto` to `acceptEdits` fails startup. In `dontAsk`, Claude
+never prompts and rejects actions that lack prior permission. This makes
+`dontAsk` incompatible with `ask`. The `bypassPermissions` mode requests full
+access and conflicts with declared `auto`. Codex ACP retains native overrides.
+
+A filesystem setting alone leaves approval unspecified. With the built-in
+fallback, explicit native modes retain priority. Older generated agents and
+temporary snapshots without an approval source retain their native overrides
+and report an unknown source. Editing a model, effort or unrelated field
+preserves the recorded approval source. Changing approval sets a new
+explicit policy. Check the native mode and its source when reviewing agents.
 
 Before upgrading, run `ours-fleet permission-check` with the candidate CLI.
 It lists configuration risks for agents and templates without contacting

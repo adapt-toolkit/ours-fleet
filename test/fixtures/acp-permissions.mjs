@@ -78,6 +78,11 @@ for await (const line of createInterface({ input: process.stdin })) {
         agentCapabilities: fixture.newOnly ? {} : { loadSession: true, sessionCapabilities: fixture.load ? {} : { resume: {} } },
       };
     if (['session/new', 'session/resume', 'session/load'].includes(method)) {
+      if(fixture.approval==='deny') {
+        const settings=params._meta?.claudeCode?.options?.settings;
+        const actual=typeof settings==='string'?JSON.parse(readFileSync(settings,'utf8')):settings;
+        log('useAutoModeDuringPlan='+actual?.useAutoModeDuringPlan);
+      }
       log('initial ' + current());
       result = {
         sessionId,

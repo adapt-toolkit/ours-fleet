@@ -1,4 +1,4 @@
-import { requirePermissionPolicy } from './permissions.js';
+import { describePermissionMode, requirePermissionPolicy } from './permissions.js';
 import { resolveConfigPath } from './paths.js';
 export { resolveConfigPath } from './paths.js';
 import { bindAssistantSession, needsFreshSession, tracksSession } from './assistant-chat/session-binding.js';
@@ -273,8 +273,8 @@ async function executeManagedSpawn(
   log(`[${caller.name}] managed fleet proxy spawned ${result.lifetime} role ${result.role} `
     + `harness=${result.harness} session=${result.session} `
     + `model=${result.model ?? '(harness default)'} `
-    + `permission=${result.permissionMode!.fleetMode} `
-    + `native=${result.permissionMode!.nativeMode}`);
+    + (describePermissionMode(result.harness,result.permissionMode!) ??
+      `permission=${result.permissionMode!.fleetMode} native=${result.permissionMode!.nativeMode}`));
   return result;
 }
 

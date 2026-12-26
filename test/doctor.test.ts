@@ -863,9 +863,17 @@ describe('native overrides contradicting neutral intent', () => {
       + '    harness_options:\n      permission_mode: bypassPermissions\n', null],
     ['both, conflicting', '    permissions:\n      approval: allow\n'
       + '    harness_options:\n      permission_mode: plan\n', 'permission_mode'],
-    ['both, conflicting the other way', '    permissions:\n      approval: deny\n'
-      + '    harness_options:\n      permission_mode: bypassPermissions\n', 'permission_mode'],
   ];
+
+  it('fails the permission check when a Claude override would bypass deny',async()=>{
+    writeCfg('roles:\n  R:\n    harness: claude-code\n    permissions:\n      approval: deny\n'
+      + '    harness_options:\n      permission_mode: bypassPermissions\n');
+    const report=await run();
+    expect(report.checks.find(c=>c.name==='permissions: R')).toMatchObject({
+      ok:false,detail:expect.stringMatching(/approval=deny.*permission_mode=bypassPermissions/),
+    });
+    expect(conflicts(report,'R')).toEqual([]);
+  });
 
   for (const [label, body, key] of CLAUDE) {
     it(`Claude, ${label}: ${key ? 'warns' : 'stays quiet'}`, async () => {

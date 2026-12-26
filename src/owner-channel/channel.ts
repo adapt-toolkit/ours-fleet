@@ -10,6 +10,7 @@ import { TaskRoomApplicationService } from '../application/task-room-service.js'
 import { RoleLifecycleService } from '../application/role-command-service.js';
 import { RoleRepository } from '../application/role-repository.js';
 import { FleetQueryService } from '../application/fleet-query-service.js';
+import { describePermissionMode } from '../permissions.js';
 import { interruptSession, queueSessionPrompt } from '../application/session-mutations.js';
 import { pickBackend } from '../supervisor/index.js';
 import {
@@ -452,7 +453,8 @@ export class OwnerChannel implements OwnerChannelHandle {
     return this.queueManagement(async () => {
       if (!this.ready || this.stopping) throw new Error('owner-channel MCP client is unavailable');
       const permission = event.permissionMode
-        ? `${event.permissionMode.fleetMode}/${event.permissionMode.nativeMode}` : undefined;
+        ? describePermissionMode(event.harness,event.permissionMode) ??
+          `${event.permissionMode.fleetMode}/${event.permissionMode.nativeMode}` : undefined;
       await this.sendProactiveMessage(
         renderFleetLifecycleEvent({ kind: 'agent_started', eventId: event.creationActionId,
           id: event.role, name: event.role,

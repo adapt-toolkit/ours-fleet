@@ -1041,7 +1041,7 @@ export function loadConfig(
         ? defaultApproval === undefined ? 'builtin' : 'inherited'
         : templateApproval ? 'inherited'
         : options.additionalAgent?.id === name ? 'explicit'
-        : generatedApprovalSource(agentDir(name), base, file) ?? 'explicit';
+        : generatedApprovalSource(agentDir(name), base, file, r.permissions.approval) ?? 'explicit';
       const defaultHarnessOptions = defaults.harness_options;
       if (defaultHarnessOptions !== undefined
           && (typeof defaultHarnessOptions !== 'object' || defaultHarnessOptions === null

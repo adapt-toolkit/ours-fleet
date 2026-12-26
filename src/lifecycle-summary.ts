@@ -1,3 +1,4 @@
+import { describePermissionMode } from './permissions.js';
 import { createHash } from 'node:crypto';
 import { Buffer } from 'node:buffer';
 import type {
@@ -182,7 +183,8 @@ function mandatoryComponents(configuration: AgentLaunchConfiguration): string[] 
     configuration.effort ? `effort ${markdownProse(configuration.effort)}` : undefined,
     `approval=${configuration.approval}, filesystem=${configuration.filesystem}`
       + (configuration.unattended ? `, unattended=${configuration.unattended}` : ''),
-    `mode ${configuration.permissionMode.fleetMode}/${markdownProse(configuration.permissionMode.nativeMode)}`,
+    describePermissionMode(configuration.harness,configuration.permissionMode) ??
+      `mode ${configuration.permissionMode.fleetMode}/${markdownProse(configuration.permissionMode.nativeMode)}`,
   ].filter((part): part is string => Boolean(part));
 }
 
