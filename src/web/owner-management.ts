@@ -6,7 +6,7 @@ import { mentions } from '../application/owner-source.js';
 import { WATCHDOG_DEFAULT_INTERVAL_MS } from '../watchdog/config.js';
 import { requireChoice, requireTarget } from './owner-consent.js';
 import type { WebServices } from './server.js';
-import { verify } from '../application/agent-profile.js';
+import { SessionCatalog } from '../application/session-catalog.js';
 import type { DraftNode } from './topology-draft-store.js';
 
 const token = z.string().trim().min(1).max(256);
@@ -262,7 +262,7 @@ export async function management(
     const harness = z.enum(['codex', 'claude-code']).parse(entry.fields.harness);
     const model = token.parse(entry.fields.model);
     requireChoice(a, harness, model);
-    await verify(s, { harness, model });
+    await new SessionCatalog(s).verify({ harness, model },true,fence);
   }
   fence();
   const result = await service.promote(input, fence);

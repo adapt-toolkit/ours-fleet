@@ -17,7 +17,8 @@ import { RuntimeActivity, publicActivity } from './runtime-activity.js';
 import { FleetResourceViews, ResourceBindingError, guardResourcePayload, currentResourcePayload, canonicalResourceDescriptor, type ResourceDescriptor } from './resource-views.js';
 import { publishFleetResourceCommit } from '../application/resource-observer.js';
 import { stateRoot, defaultConfigPath } from '../paths.js';
-import {brainChecks,createMission,transitionTask} from './owner-shared.js';
+import { SessionCatalog } from '../application/session-catalog.js';
+import {createMission,transitionTask} from './owner-shared.js';
 import type { FleetResourceScope } from '../application/resource-observer.js';
 import { conversationActivity, conversationPreview } from '../application/conversation-history.js';
 import { chatConfig, transcriptAccess, privateTranscriptBlocked } from '../assistant-chat/binding.js';
@@ -525,7 +526,7 @@ export async function buildWebServer(
 
   app.get('/api/v1/harness-capabilities', async request => {
     auth.authenticate(request);
-    return harnessCapabilities({codexModels:services.codexModels,claudeModels:services.claudeModels});
+    return catalog.describe();
   });
 
   app.get('/api/v1/creation-capabilities', async request => {
@@ -533,7 +534,8 @@ export async function buildWebServer(
     return services.creation.capabilities();
   });
 
-  const {checkBrainChoice,checkInlineBrain}=brainChecks(services);
+  const catalog=new SessionCatalog(services);
+  const checkInlineBrain=catalog.creation;
   app.post('/api/v1/roles/preview', async request => {
     auth.authenticate(request, true);
     await checkInlineBrain(request.body as CreateRoleSessionRequest);
@@ -992,7 +994,7 @@ export async function buildWebServer(
       // A new manual harness/model/effort must be one the adapter supports; nothing is substituted.
       // A retry of an accepted request returns its receipt even if the account's models changed since.
       const result=await taskApi(()=>requireTaskRooms().addMember(taskRef(request),body,async member=>{
-        if(typeof member.brain==='object')await checkBrainChoice(member.brain.inline);
+        if(typeof member.brain==='object')await catalog.inline(member.brain.inline);
       }));
       reply.code(result.state==='running'?202:200);return result;
     } catch(error) {

@@ -7,7 +7,8 @@ import type { TaskRecord } from '../rooms-tasks/types.js';
 import type { AddMemberRequest } from '../rooms-tasks/add-member.js';
 import type { Admission, Outcome } from '../application/owner-operations.js';
 import type { WebServices } from './server.js';
-import { brainChecks, createMission, transitionTask } from './owner-shared.js';
+import { SessionCatalog } from '../application/session-catalog.js';
+import { createMission, transitionTask } from './owner-shared.js';
 import { requireChoice, requireTarget } from './owner-consent.js';
 
 const actor = { kind: 'local_control', surface: 'web' } as const;
@@ -224,7 +225,7 @@ export async function missionAction(
       };
       const { state, roleId } = await api.addMember(taskId, request, async (member) => {
         if (typeof member.brain === 'object')
-          await brainChecks(s).checkBrainChoice(member.brain.inline);
+          await new SessionCatalog(s).inline(member.brain.inline);
       });
       return { state, taskId, roleId, requestId: key };
     }

@@ -1,8 +1,7 @@
 import { currentPermission, savedPermission } from '../permission-status.js';
-import { getAdapter, knownAdapters } from '../harness/registry.js';
+import { SessionCatalog, type CatalogDependencies } from './session-catalog.js';
 import { checkChoice, type Change, type Settings } from '../session/model-settings.js';
 import { FleetError } from './errors.js';
-import { harnessCapabilities, validateBrainChoice } from './harness-capabilities.js';
 import { digest } from '../assistant-chat/store.js';
 import { instructionsPending, pendingReplacement } from '../assistant-chat/session-binding.js';
 import { agentDir } from '../paths.js';
@@ -12,14 +11,11 @@ import { setupPermissions } from '../init-wizard.js';
 
 import type { SessionSnapshot } from '../session/types.js';
 import { selectionRevision } from './account-selection.js';
-import type { SubscriptionService } from '../subscriptions/service.js';
 import type { RoleCommandService } from './role-command-service.js';
-import type { HarnessCapabilityDeps } from './harness-capabilities.js';
 import type { ProfileConfiguration } from './profile-configuration.js';
 import { personalModelSettings } from './profile-model-settings.js';
 
-export type ProfileServices = Pick<HarnessCapabilityDeps, 'claudeModels' | 'codexModels'> & {
-  subscriptions?: Pick<SubscriptionService, 'list' | 'check'>;
+export type ProfileServices = CatalogDependencies & {
   configuration?: ProfileConfiguration;
   commands?: Pick<RoleCommandService, 'execute'>;
 };
@@ -93,54 +89,6 @@ export async function view(context: AgentContext) {
   };
 }
 
-export async function verify(
-  services: ProfileServices,
-  input: Input,
-  checkReadiness: boolean | 'existing' = true,
-  guard?: () => void,
-) {
-  guard?.();
-  const { harness, model, effort } = input;
-  if (
-    !harness ||
-    !knownAdapters().includes(harness) ||
-    typeof model !== 'string' ||
-    !model.trim() ||
-    (effort != null && typeof effort !== 'string')
-  )
-    throw invalid('Choose a supported harness, model and effort.');
-  const provider = getAdapter(harness).modelSettings?.profile.provider;
-  if (!provider) throw unavailable();
-  const subscriptions = services.subscriptions;
-  if (!subscriptions) throw unavailable();
-  const active = async () =>
-    (await subscriptions.list(true)).find((p) => p.provider === provider)?.activeProfileId;
-  const id = await active();
-  guard?.();
-  if (!id) throw invalid('Connect the selected subscription in Settings.');
-  const [account, report] = await Promise.all([
-    subscriptions.check(provider, id),
-    harnessCapabilities({
-      harnesses: [harness],
-      checkReadiness,
-      codexModels: services.codexModels,
-      claudeModels: services.claudeModels,
-    }),
-  ]);
-  guard?.();
-  if (id !== (await active())) throw stale();
-  guard?.();
-  if (!['ok', 'expiring'].includes(account.health.state))
-    throw invalid('Sign in to the selected subscription in Settings.');
-  const available = report.harnesses[0];
-  if (!available?.ready || available.discovery?.state !== 'known')
-    throw invalid('Check the installation and model list for this account, then retry.');
-  const choice = validateBrainChoice(report, { harness, session: 'acp', model, effort });
-  if (!choice.ok || !choice.model)
-    throw invalid('Choose a supported model and effort for this account.');
-  return { harness, model, effort };
-}
-
 export async function profileModel(
   context: AgentContext,
   scope: string,
@@ -193,8 +141,7 @@ export async function saveAgentSettings(
     role,
     brain,
   } = read(services, id, input.revision);
-  const { harness, model, effort } = await verify(
-    services,
+  const { harness, model, effort } = await new SessionCatalog(services).verify(
     input,
     !(live && input.harness === role.harness && role.session === 'acp'),
     guard,
@@ -283,8 +230,7 @@ export async function restartAgent(
   if (data.pendingFresh || data.revision !== body.revision || body.fresh !== data.fresh)
     throw stale();
   const { actionId, confirmation } = body;
-  await verify(
-    services,
+  await new SessionCatalog(services).verify(
     { ...data.saved, model: data.saved.model ?? undefined },
     data.fresh ? true : data.running?.harness === data.saved.harness ? false : 'existing',
     checkScope,

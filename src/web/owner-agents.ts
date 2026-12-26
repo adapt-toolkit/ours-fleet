@@ -2,13 +2,11 @@ import { SessionManagement, modelChange } from '../application/session-managemen
 import { z } from 'zod';
 import { FleetError } from '../application/errors.js';
 import type { Admission, Outcome } from '../application/owner-operations.js';
-import { harnessCapabilities } from '../application/harness-capabilities.js';
+import { SessionCatalog } from '../application/session-catalog.js';
 import { chatConfig, transcriptAccess } from '../assistant-chat/binding.js';
 import type { CreateRoleSessionRequest } from '../application/role-creation-service.js';
 import { ROLE_NAME_RE } from '../config.js';
-import { brainChecks } from './owner-shared.js';
 import {restartSummary} from '../application/lifecycle-summary.js';
-import { verify } from '../application/agent-profile.js';
 import { requireChoice, requireTarget } from './owner-consent.js';
 import type { WebServices } from './server.js';
 
@@ -62,6 +60,7 @@ export async function agentAction(
   };
   const commandId = key;
   const session = new SessionManagement(s,id,guard);
+  const catalog=new SessionCatalog(s);
   switch (action) {
     case 'agents':
       return {
@@ -73,10 +72,7 @@ export async function agentAction(
         })),
       };
     case 'choices': {
-      const report = await harnessCapabilities({
-        codexModels: s.codexModels,
-        claudeModels: s.claudeModels,
-      });
+      const report = await catalog.describe();
       const config = s.configuration?.read(true).model;
       return {
         ...done,
@@ -151,7 +147,7 @@ export async function agentAction(
         request.unverifiedIdentityAcknowledged,
       ])
         z.boolean().optional().parse(flag);
-      const { checkInlineBrain } = brainChecks(s);
+      const checkInlineBrain=catalog.creation;
       await checkInlineBrain(request);
       const preview = await s.creation.preview(request);
       const {
@@ -185,7 +181,7 @@ export async function agentAction(
         throw new FleetError('stale_state', 'Preview changed');
       if (!model) forbid();
       if (risks.elevated || risks.identity !== 'missing') requireTarget(a);
-      await verify(s, { harness, model, effort });
+      const {assertSelected}=await catalog.verify({ harness, model, effort },true,guard);
       guard();
       const created = await s.creation.create(
         request,
@@ -194,6 +190,7 @@ export async function agentAction(
         a.owner,
         async (r) => {
           await checkInlineBrain(r);
+          assertSelected();
           guard();
         },
       );

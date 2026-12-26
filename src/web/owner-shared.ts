@@ -1,37 +1,7 @@
 import type { WebServices } from './server.js';
 import { EMPTY_TASK_LAYOUT } from '../rooms-tasks/empty-layout.js';
-import type { CreateRoleSessionRequest } from '../application/role-creation-service.js';
 import { FleetError } from '../application/errors.js';
-import { harnessCapabilities, validateBrainChoice } from '../application/harness-capabilities.js';
 type Rooms = NonNullable<WebServices['taskRooms']>;
-export function brainChecks(services: WebServices) {
-  // A new agent's own harness/model/effort must be one its adapter supports; saved Brains are used as they are.
-  const checkBrainChoice = async (brain: object | undefined) => {
-    if (!brain || typeof brain !== 'object') return;
-    const value = brain as Record<string, unknown>;
-    const check = validateBrainChoice(
-      await harnessCapabilities({
-        harnesses: [String(value.harness)],
-        codexModels: services.codexModels,
-        claudeModels: services.claudeModels,
-        checkReadiness: false,
-      }),
-      {
-        harness: String(value.harness),
-        session: value.session as string | undefined,
-        model: value.model as string | null | undefined,
-        effort: value.effort as string | undefined,
-      },
-    );
-    if (!check.ok) throw new FleetError('invalid_request', `Brain: ${check.message}`);
-    const missing = await services.harnessMissing?.(String(value.harness));
-    if (missing) throw new FleetError('prerequisite_unavailable', `Brain: ${missing}`);
-  };
-  const checkInlineBrain = (creation: CreateRoleSessionRequest | undefined) =>
-    checkBrainChoice((creation as { brain?: { inline?: object } } | undefined)?.brain?.inline);
-
-  return { checkBrainChoice, checkInlineBrain };
-}
 export function createMission(api: Rooms, body: Record<string, unknown>, key: unknown) {
   if (typeof body?.title !== 'string' || !body.title)
     throw new FleetError('invalid_request', 'title is required');

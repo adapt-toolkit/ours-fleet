@@ -1,5 +1,5 @@
 import { getAdapter } from '../harness/registry.js';
-import { harnessCapabilities } from './harness-capabilities.js';
+import {SessionCatalog} from './session-catalog.js';
 import { digest } from '../assistant-chat/store.js';
 import { FleetError } from './errors.js';
 import { settingsSnapshot, type Settings } from '../session/model-settings.js';
@@ -60,11 +60,9 @@ export async function personalModelSettings(
 
   // Account choices apply to the next start even if the current session is
   // stopped or running another harness. Installation checks belong to launch.
-  const report = await harnessCapabilities({
+  const report = await new SessionCatalog(services).describe({
     harnesses: [saved.harness],
     checkReadiness: false,
-    codexModels: services.codexModels,
-    claudeModels: services.claudeModels,
   });
   guard();
   const account = report.harnesses[0];
