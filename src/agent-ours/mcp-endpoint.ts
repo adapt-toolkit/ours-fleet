@@ -270,7 +270,7 @@ export async function startMcpEndpoint(
           const args=message.params.arguments as {contact?:unknown;text?:unknown}|undefined;
           const turn=currentTurn();
           if(turn?.length&&typeof args?.contact==='string'&&typeof args.text==='string'&&args.text.trim())
-            outbound.set(message.id,{turn,contact:args.contact,question:/[?？]\s*$/.test(args.text)?directWords(args.text):undefined});
+            outbound.set(message.id,{turn,contact:args.contact,question:directWords(args.text)});
         }
         if ((deliveries || options.messages) && message.method === 'tools/call' && message.params?.name === 'get_messages')
           inbox.set(message.id, currentTurn());

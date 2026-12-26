@@ -7,7 +7,7 @@ import type { CreateRoleSessionRequest } from '../application/role-creation-serv
 import { ROLE_NAME_RE } from '../config.js';
 import { brainChecks } from './owner-shared.js';
 import { restartAgent, saveAgentSettings, verify, view } from './assistant-settings.js';
-import { requireChoice, requireTarget, matchRole } from './owner-consent.js';
+import { requireChoice, requireTarget } from './owner-consent.js';
 import type { WebServices } from './server.js';
 
 const token = z.string().trim().min(1).max(256);
@@ -179,14 +179,7 @@ export async function agentAction(
       if (p.previewHash !== preview.previewHash)
         throw new FleetError('stale_state', 'Preview changed');
       if (!model) forbid();
-      if ('ref' in request.brain) requireChoice(a, request.brain.ref);
-      else requireChoice(a, model, effort);
       if (risks.elevated || risks.identity !== 'missing') requireTarget(a);
-      if (risks.identity !== 'missing') requireChoice(a, 'reuse');
-      if (risks.elevated) {
-        if (permissions.approval === 'allow') requireChoice(a, 'allow');
-        if (permissions.filesystem === 'unrestricted') requireChoice(a, 'unrestricted');
-      }
       await verify(s, { harness, model, effort });
       guard();
       const created = await s.creation.create(
@@ -215,12 +208,7 @@ export async function agentAction(
       };
     }
     case 'agent.delete': {
-      requireTarget(
-        matchRole(
-          a,
-          (await s.query.list(true)).map((r) => r.role.id),
-        ),
-      );
+      requireTarget(a);
       if (id === 'Assistant') forbid();
       const result = await s.removal!.removeWeb({
         role: id,
@@ -236,10 +224,6 @@ export async function agentAction(
       return { ...done, ...(await view(s, id)) };
     case 'agent.save': {
       const choice = saved.parse(p);
-      requireChoice(a, choice.model, choice.effort);
-      const current = await view(s, id);
-      if (current.saved.harness !== choice.harness)
-        requireChoice(a, choice.harness === 'claude-code' ? 'claude' : choice.harness);
       const result = await saveAgentSettings(s, id, choice, guard, markChanged);
       return { ...done, revision: result.revision };
     }
@@ -313,7 +297,6 @@ export async function agentAction(
               .strict()
               .parse(p)
           : undefined;
-      if (change) requireChoice(a, change.value);
       if (!control.configureModel) return fail();
       const settings = await control.configureModel(change, {
         codexModels: s.codexModels,
@@ -348,7 +331,6 @@ export async function agentAction(
       if (!control.changeNativeSettings) return fail();
       const field = z.enum(['model', 'effort', 'approvals', 'sandbox', 'profile']).parse(p.field);
       const value = token.parse(p.value);
-      requireChoice(a, value);
       if (field === 'approvals' || field === 'sandbox') {
         requireTarget(a);
         if (id === 'Assistant') forbid();

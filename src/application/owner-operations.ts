@@ -82,6 +82,7 @@ export const operation = z
   .object({
     source: z.string().regex(/^(ap1_[a-f0-9]{32}|tg1_[a-f0-9]{64})$/),
     action: z.enum([...reads, ...writes]),
+    confirmedProposal: z.enum(writes).optional(),
     target: z.string().trim().min(1).max(256),
     params: z.record(z.string(), z.unknown()),
   })
@@ -99,13 +100,12 @@ export type Admission = {
 const deny = (): never => {
   throw Error('forbidden');
 };
-import { directWords, affirmative, negative, acceptsProposal } from './owner-source.js';
+import { directWords } from './owner-source.js';
+// Understanding the answer belongs to Assistant. The supervisor can prove
+// adjacency, identity and freshness but cannot infer intent from vocabulary.
 function evidence(input: Operation, words: string[], proposal?: string[]) {
-  if ((reads as readonly string[]).includes(input.action) && input.action !== 'agent.preview')
-    return words;
-  if (negative(words)) throw new FleetError('forbidden', 'negative_request');
-  if (!affirmative(words)) return words;
-  if (!proposal || !acceptsProposal(input.action, proposal, input.target))
+  if (!input.confirmedProposal) return words;
+  if (input.confirmedProposal !== input.action || !proposal?.length)
     throw new FleetError('forbidden', 'missing_proposal');
   return proposal;
 }
@@ -144,7 +144,7 @@ function verify(b: ChatBinding, input: Operation, telegram?: TelegramDelivery) {
       )
         return deny();
       const previous =
-        row && affirmative(words)
+        row && input.confirmedProposal
           ? chat.db
               .prepare(
                 'select side,text,at from entries where scope=? and seq<? order by seq desc limit 1',
@@ -154,8 +154,7 @@ function verify(b: ChatBinding, input: Operation, telegram?: TelegramDelivery) {
       const proposal =
         previous?.side === 'assistant' &&
         Date.now() - Number(previous.at) < 30 * 60_000 &&
-        typeof previous.text === 'string' &&
-        /[?？]\s*$/.test(previous.text)
+        typeof previous.text === 'string'
           ? directWords(previous.text)
           : undefined;
       return evidence(input, words, proposal);

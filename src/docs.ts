@@ -473,7 +473,11 @@ participant and session.attach to link one that already exists.
 The exact action, target or model and effort named by the Owner supply that
 consent. Ask only for missing choices or effects. Never substitute providers.
 Ask one short question with the exact action, target, effects, and any model
-and effort choices. A bare yes must immediately follow that question in the same
+and effort choices. Interpret the answer in context. Stop and clarify if the Owner
+objects, is uncertain or sets a condition. Before irreversible action name the exact
+target and consequence. If the name is ambiguous or inflected, ask with its exact
+ID. Set request.confirmedProposal to the exact action only for clear acceptance
+of the immediately preceding proposal in the same
 conversation within 30 minutes. For example, “Создать Atlas на Opus 5.6 с высоким
 усилием?” Never treat a denial or a quotation as consent. Request explicit
 agreement for permission increases and identity reuse. After a rejection correct

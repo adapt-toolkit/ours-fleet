@@ -149,9 +149,10 @@ it('uses original direct choices and ignores quoted choices or a different targe
   claim.input.action = 'agent.fresh';
   claim.input.params.confirmation = 'Atlas';
   expect(() => requireTarget(claim)).not.toThrow();
-  expect(() => requireChoice(claim, 'claude-sonnet-5-6', 'medium')).not.toThrow();
-  expect(() => requireChoice(claim, 'claude-opus-5-9', 'high')).toThrow();
-  expect(() => requireChoice(claim, 'high')).toThrow();
+  expect(() => requireChoice(claim, 'Atlas')).not.toThrow();
+  expect(() => requireChoice(claim, 'Opus')).toThrow();
+  claim.words = directWords('Перезапусти Atlas-Dev');
+  expect(() => requireTarget(claim)).toThrow();
   claim.input.target = 'Other';
   expect(() => requireTarget(claim)).toThrow();
 });
@@ -457,51 +458,86 @@ it('provides guidance on demand for each exposed action', () => {
 });
 
 import { FleetError } from '../src/application/errors.js';
-import { matchRole } from '../src/web/owner-consent.js';
-it('binds a direct yes to the preceding stored question in this conversation', () => {
+it('uses the exact target in the immediately preceding proposal, without classifying the Russian answer', () => {
   const claims = new OwnerTickets();
   const chat = openChat(stateRoot());
   try {
-    chat.commit(binding.scope, {
+    const previous = chat.commit(binding.scope, {
       side: 'assistant',
       key: 'proposal',
-      text: 'Создать Atlas на опус 5.6 на высоком усилии?',
+      text: 'Удалить агента Dev? Его память пропадёт.',
       files: [],
     });
+    const source = message();
+    function claim(
+      answer: string,
+      target = 'Dev',
+      confirmedProposal?: 'agent.delete' | 'agent.fresh',
+    ) {
+      chat.db.prepare('UPDATE entries SET text=? WHERE id=?').run(answer, source);
+      return claims.take(
+        claims.offer(binding, {
+          source,
+          action: 'agent.delete',
+          target,
+          confirmedProposal,
+          params: { confirmation: target },
+        }),
+      )!;
+    }
+    for (const answer of [
+      'Да',
+      'Да, согласен',
+      'хорошо',
+      'ага',
+      'конечно',
+      'да, удаляй',
+      'да, давай',
+    ]) {
+      expect(() => requireTarget(claim(answer, 'Dev', 'agent.delete'))).not.toThrow();
+    }
+    expect(() => requireTarget(claim('Да'))).toThrow();
+    expect(() => claim('Да', 'Dev', 'agent.fresh')).toThrow();
+    expect(() => requireTarget(claim('Да', 'Other', 'agent.delete'))).toThrow();
+    expect(() => requireTarget(claim('Удали Иру', 'Ira'))).toThrow();
+    expect(() => requireTarget(claim('Удали «Dev»'))).not.toThrow();
+    expect(() => claim('«Да»', 'Dev', 'agent.delete')).toThrow();
+    chat.db
+      .prepare('UPDATE entries SET at=? WHERE id=?')
+      .run(Date.now() - 31 * 60000, previous.message_id);
+    expect(() => claim('Да', 'Dev', 'agent.delete')).toThrow();
   } finally {
     chat.close();
   }
+});
+it('does not interpret a condition or a problem description as a refusal', () => {
+  const claims = new OwnerTickets();
+  const chat = openChat(stateRoot());
   const source = message();
-  function text(body: string) {
-    const c = openChat(stateRoot());
-    try {
-      c.db.prepare('UPDATE entries SET text=? WHERE id=?').run(body, source);
-    } finally {
-      c.close();
+  try {
+    for (const [text, action, target] of [
+      [
+        'Создай миссию: App не открывается на телефоне',
+        'task.create',
+        'App не открывается на телефоне',
+      ],
+      ['Заблокируй MSN-4, пока нет ответа от банка', 'task.block', 'MSN-4'],
+      ['Поставь Dev gpt-6.1-sol, чтобы не тратить лишнего', 'agent.save', 'Dev'],
+      ['Перезапусти Dev, он не отвечает', 'agent.restart', 'Dev'],
+      ['Перезапусти «Developer» с чистого листа', 'agent.fresh', 'Developer'],
+      ['Сбрось Dev и запусти заново', 'agent.fresh', 'Dev'],
+      ['Удали MSN-8 и все её файлы', 'task.delete', 'MSN-8'],
+    ] as const) {
+      chat.db.prepare('UPDATE entries SET text=? WHERE id=?').run(text, source);
+      const claim = claims.take(
+        claims.offer(binding, { source, action, target, params: { confirmation: target } }),
+      )!;
+      expect(claim).toBeDefined();
+      if (action === 'task.delete' || action === 'agent.fresh') requireTarget(claim);
     }
+  } finally {
+    chat.close();
   }
-  function claim(action: 'agent.create' | 'agent.delete' | 'agent.fresh', target = 'Atlas') {
-    return claims.take(
-      claims.offer(binding, { source, action, target, params: { confirmation: target } }),
-    )!;
-  }
-  for (const answer of ['Да', 'Да, согласен']) {
-    text(answer);
-    expect(() => requireChoice(claim('agent.create'), 'claude-opus-5-6', 'high')).not.toThrow();
-    expect(() => requireChoice(claim('agent.create'), 'claude-opus-5-6', 'medium')).toThrow();
-    expect(() => claim('agent.create', 'Other')).toThrow();
-    expect(() => requireTarget(claim('agent.delete'))).toThrow();
-  }
-  text('не удаляй MSN-8');
-  expect(() => claim('agent.delete', 'MSN-8')).toThrow();
-  text('Перезапусти «Developer» с чистого листа');
-  expect(() => requireTarget(claim('agent.fresh', 'Developer'))).not.toThrow();
-  text('Удали Иру');
-  const ira = claim('agent.delete', 'Ira');
-  expect(() => requireTarget(matchRole(ira, ['Atlas', 'Ira']))).not.toThrow();
-  expect(() => matchRole(ira, ['Iru', 'Ira'])).toThrow();
-  text('gpt-6.1-sol, средний');
-  expect(() => requireChoice(claim('agent.create'), 'gpt-6.1-sol', 'medium')).not.toThrow();
 });
 it('retries a definite refusal and separates different permission and progress records', async () => {
   const claims = new OwnerTickets(),
