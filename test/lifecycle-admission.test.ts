@@ -218,6 +218,79 @@ describe('lifecycle-guard-replay-reset',()=>{
       expect(restart).toHaveBeenCalledOnce();
     } finally {spy.mockRestore()}
   });
+  it.each(['stop','cancel_fresh'] as const)('allows %s to supersede readiness observation from another service',async action=>{
+    const {pendingReplacement,requestFreshSession}=await import('../src/assistant-chat/session-binding.js');
+    const dir=agentDir('Perm');
+    restart.mockImplementationOnce(async()=>{requestFreshSession(dir,{harness:'codex',session:'acp'})});
+    let observed=false;
+    const a=service(async()=>{
+      if(!pendingReplacement(dir))return live();
+      observed=true;
+      return new Promise<never>(()=>{});
+    },4000);
+    await a.execute({...request,action:'restart_fresh',confirmation:'Perm'});
+    await vi.waitFor(()=>expect(observed).toBe(true));
+    const b=service();
+    await b.execute({roleId:'Perm',action,actionId:'newer',...(action==='cancel_fresh'
+      ? {confirmation:'Perm',expectedRequest:pendingReplacement(dir)}:{})});
+    await vi.waitFor(()=>expect(b.get('newer')?.completedAt).toBeTruthy(),{timeout:1000});
+    await vi.waitFor(()=>expect(a.get(actionId)).toMatchObject({state:'uncertain',supersededBy:action}),{timeout:1000});
+    expect(stop).toHaveBeenCalledTimes(action==='stop'?1:0);
+    expect(restart).toHaveBeenCalledOnce();
+  });
+  it.each(['start','restart_resume'] as const)('waits for retry after a transient fault during %s',async action=>{
+    let n=0;
+    const s=service(async()=>{
+      const session=(await live()).session;
+      ++n;
+      return {...await running(),session:{...session,readiness:n===2?'failed':n===3?'starting':'awaiting_permission'},
+        restart:{circuit:'closed',startupFailure:n>1?'adapter':undefined,updatedAt:n>1?'new':'old'}};
+    },350);
+    await s.execute({...request,action});
+    await vi.waitFor(()=>expect(s.get(actionId)).toMatchObject({state:'succeeded',awaitingPermission:true}));
+    expect(n).toBeGreaterThanOrEqual(4);
+  });
+  it('fails start on a new permission refusal even if the supervisor stays up',async()=>{
+    let n=0;
+    const s=service(async()=>({...await running(),restart:{circuit:'closed',updatedAt:String(++n),
+      startupFailure:'permissions'}}));
+    await s.execute({...request,action:'start'});
+    await vi.waitFor(()=>expect(s.get(actionId)).toMatchObject({state:'failed',startupFailure:'permissions'}));
+    expect(up).toHaveBeenCalledOnce();
+  });
+  it('honors Stop from a separate process while an adapter remains unavailable',async()=>{
+    const {execFile}=await import('node:child_process');
+    const {promisify}=await import('node:util');
+    let waiting=false;
+    const s=service(async()=>{
+      if(!restart.mock.calls.length)return live();
+      waiting=true;
+      return new Promise<never>(()=>{});
+    },12000);
+    await s.execute(request);
+    await vi.waitFor(()=>expect(waiting).toBe(true));
+    const {stdout}=await promisify(execFile)(process.execPath,['--input-type=module','-e',`
+      import {RoleCommandService} from './dist/application/role-command-service.js';
+      const controller=new RoleCommandService({configPath:process.env.TEST_CONFIGURATION,
+        repository:{get:async()=>({lifetime:'permanent'})},
+        ops:{backend:{stop:async()=>{console.log('stop effect')}}},
+        status:async()=>({supervisor:{liveness:'stopped'}})});
+      await controller.execute({roleId:'Perm',actionId:'isolated-stop',action:'stop'});
+      while(!controller.get('isolated-stop').completedAt)await new Promise(r=>setTimeout(r,10));
+      console.log(controller.get('isolated-stop').state);
+    `],{env:{...process.env,TEST_CONFIGURATION:configPath},timeout:7000});
+    expect(stdout.trim()).toBe('stop effect\nsucceeded');
+    await vi.waitFor(()=>expect(s.get(actionId)).toMatchObject({state:'uncertain',supersededBy:'stop'}));
+    expect(restart).toHaveBeenCalledOnce();
+  },10000);
+  it('prevents an older queued launch overtaking a newer executed stop',()=>{
+    const a=new LifecycleJournal(),b=new LifecycleJournal(),acceptedAt=new Date().toISOString();
+    const launch=a.admit({...request,acceptedAt,state:'accepted'});
+    const halt=b.admit({roleId:'Perm',actionId:'later',action:'stop',acceptedAt,state:'accepted'});
+    expect(b.claim(halt)).toBe(true);
+    expect(a.claim(launch)).toBe(false);
+    expect(launch).toMatchObject({state:'uncertain',supersededBy:'stop'});
+  });
   it('cancels only the named pending replacement, deduplicates replay and never invokes the supervisor', async()=>{
     const {pendingReplacement,requestFreshSession}=await import('../src/assistant-chat/session-binding.js');
     const dir=agentDir('Perm');
@@ -327,5 +400,36 @@ describe('durable command receipts',()=>{
     await vi.waitFor(()=>expect(b.get('queued-stop')?.state).toBe('failed'));
     expect(a.get('queued-stop')?.error?.code).toBe('forbidden');
     expect(stop).not.toHaveBeenCalled();
+  });
+});
+describe('cli-messenger-batch',()=>{
+  it('retains the detached action ID and returns the same saved receipt to every entry point',async()=>{
+    const s=service();
+    const [result]=await s.executeBatch({roleIds:['Perm'],action:'restart_resume',actionId});
+    expect(result).toMatchObject({state:'succeeded',actionId});
+    expect(service().get(actionId)).toEqual(result);
+    await expect(service().execute(request)).resolves.toEqual(result);
+    await service().executeBatch({roleIds:['Perm'],action:'restart_resume',actionId});
+    expect(restart).toHaveBeenCalledOnce();
+  });
+  it('never sends an incompatible keep request through the CLI worker',async()=>{
+    changeBackend();
+    await expect(service().executeBatch({roleIds:['Perm'],action:'restart_resume'})).rejects.toThrow(/fresh/);
+    expect(restart).not.toHaveBeenCalled();
+    await service().executeBatch({roleIds:['Perm'],action:'restart_fresh'});
+    expect(restart.mock.calls[0][3]).toBe('fresh');
+  });
+  it('resumes unrelated agents in a bare up even when another previously ran an incompatible harness',async()=>{
+    changeBackend();
+    writeV2Fixture(configPath,{roles:{Perm:{harness:'codex',session:'acp'},Other:{harness:'codex',session:'acp'}}} as never);
+    await expect(service().executeBatch({roleIds:[],action:'start'})).rejects.toThrow(/Perm.*fresh/);
+    expect(up).toHaveBeenCalledTimes(1);
+    expect(vi.mocked(up).mock.calls[0][1]).toEqual(['Other']);
+  });
+  it('allows the detached worker to stop when owner authorization disappears',async()=>{
+    const guard=vi.fn(deny).mockImplementationOnce(()=>undefined as never);
+    const [outcome]=await service().executeBatch({roleIds:['Perm'],action:'restart_resume',guard});
+    expect(outcome).toMatchObject({state:'failed',error:{code:'forbidden'}});
+    expect(restart).not.toHaveBeenCalled();
   });
 });

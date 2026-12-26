@@ -1722,7 +1722,10 @@ export class OwnerChannel implements OwnerChannelHandle {
       ownerNotices.restarting(this.options.role, command, mode), wireId);
     this.state.remember(wireId);
     this.options.log(`[${this.options.role}] owner requested ${command}`);
-    await this.fleetOps.restart(mode);
+    if(!this.isEffectiveOwner(sender.id)) throw new Error('Owner authorization changed.');
+    const owner=createHash('sha256').update(canonicalAddress(sender.id)).digest('hex');
+    const actionId='owner-'+createHash('sha256').update(JSON.stringify([this.options.role,owner,wireId])).digest('hex');
+    await this.fleetOps.restart(mode,{owner,actionId});
   }
 
   /**

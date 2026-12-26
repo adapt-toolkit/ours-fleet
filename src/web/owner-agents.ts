@@ -6,6 +6,7 @@ import { chatConfig, privateTranscriptBlocked } from '../assistant-chat/binding.
 import type { CreateRoleSessionRequest } from '../application/role-creation-service.js';
 import { ROLE_NAME_RE } from '../config.js';
 import { brainChecks } from './owner-shared.js';
+import {restartSummary} from '../application/lifecycle-summary.js';
 import { restartAgent, saveAgentSettings, verify, view } from './assistant-settings.js';
 import { requireChoice, requireTarget } from './owner-consent.js';
 import type { WebServices } from './server.js';
@@ -279,7 +280,7 @@ export async function agentAction(
         confirmation: id,
         guard,
       });
-      return { state: receipt.state, roleId: id, actionId: receipt.actionId };
+      return { ...restartSummary(receipt.actionId,receipt), roleId: id };
     }
     case 'session.hide': {
       if (id === 'Assistant') forbid();

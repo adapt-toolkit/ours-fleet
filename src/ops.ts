@@ -218,7 +218,7 @@ function writeFingerprint(fingerprint: string): void {
  * signal true -> restart(); neither -> the idempotent start() (a no-op if
  * already active, otherwise brings up a stopped unit).
  */
-async function reconcileWatchdogScheduler(cfg: FleetConfig, deps: OpsDeps, configPath?: string): Promise<void> {
+export async function reconcileWatchdogScheduler(cfg: FleetConfig, deps: OpsDeps, configPath?: string): Promise<void> {
   const svc = deps.watchdogService;
   if (!svc) return;
   const enabled = cfg.watchdogs.filter(w => w.enabled);
@@ -272,7 +272,10 @@ export async function down(cfg: FleetConfig, names: string[], deps: OpsDeps): Pr
   // supervised() gates the call itself: on an
   // unsupervised platform/config there is nothing installed to stop, and
   // Linux's stop() throws for a unit that was never loaded.
-  if (names.length === 0 && deps.watchdogService?.supervised()) {
+  if (!names.length) await stopWatchdogScheduler(deps);
+}
+export async function stopWatchdogScheduler(deps:OpsDeps) {
+  if (deps.watchdogService?.supervised()) {
     try { await deps.watchdogService.stop(); }
     catch (e) {
       deps.log(`  ! could not stop watchdogs scheduler: ${e instanceof Error ? e.message : String(e)}`);

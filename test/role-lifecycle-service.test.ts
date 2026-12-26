@@ -4,7 +4,7 @@ import { join } from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import {
-  executeRestartBatch, RoleCommandService, RoleLifecycleService,
+  RoleCommandService, RoleLifecycleService,
   type RestartBatchPlan,
 } from '../src/application/role-command-service.js';
 import { FleetError } from '../src/application/errors.js';
@@ -110,14 +110,12 @@ describe('restart-resume adapter parity', () => {
 
   it('drives CLI, REST action, and Messenger adapters to the same target/mode/effect', async () => {
     const h = harness();
-    await executeRestartBatch(h.lifecycle, { roleIds: ['Alpha'], mode: 'keep',
-      config: cfg(['Alpha']) });
+    await h.commands.executeBatch({roleIds:['Alpha'],action:'restart_resume'});
     await h.commands.execute({ roleId: 'Alpha', action: 'restart_resume', actionId: 'rest-action' });
     await vi.waitFor(() => expect(h.effects).toHaveLength(2));
     await dispatchOwnerCommand('/restart', {
       role: 'Alpha', restart: async mode => {
-        const plan = await h.lifecycle.prepareRestart({ roleIds: ['Alpha'], mode });
-        await h.lifecycle.executeRestart(plan);
+        await h.commands.executeBatch({roleIds:['Alpha'],action:mode==='keep'?'restart_resume':'restart_fresh'});
       }, reply: vi.fn(),
     } as any);
     expect(h.effects).toEqual([
@@ -129,15 +127,13 @@ describe('restart-resume adapter parity', () => {
 
   it('surfaces role_not_found with no backend effect through all three adapters', async () => {
     const h = harness(true);
-    const cli = executeRestartBatch(h.lifecycle, { roleIds: ['Alpha'], mode: 'keep',
-      config: cfg(['Alpha']) });
+    const cli = h.commands.executeBatch({roleIds:['Alpha'],action:'restart_resume'});
     await expect(cli).rejects.toMatchObject({ code: 'role_not_found' });
     await expect(h.commands.execute({ roleId: 'Alpha', action: 'restart_resume',
       actionId: 'missing-rest' })).rejects.toMatchObject({ code: 'role_not_found' });
     await expect(dispatchOwnerCommand('/restart', {
       role: 'Alpha', restart: async mode => {
-        const plan = await h.lifecycle.prepareRestart({ roleIds: ['Alpha'], mode });
-        await h.lifecycle.executeRestart(plan);
+        await h.commands.executeBatch({roleIds:['Alpha'],action:mode==='keep'?'restart_resume':'restart_fresh'});
       }, reply: vi.fn(async () => undefined),
     } as any)).rejects.toMatchObject({ code: 'role_not_found' });
     expect(h.effects).toEqual([]);

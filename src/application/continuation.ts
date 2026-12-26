@@ -4,7 +4,7 @@ import type {ResolvedRole} from '../config.js';
 import {agentDir} from '../paths.js';
 import {getAdapter} from '../harness/registry.js';
 import {personalBriefing} from '../assistant-chat/agent-policy.js';
-import {sessionOrigin,instructionsPending} from '../assistant-chat/session-binding.js';
+import {sessionOrigin,instructionsPending,pendingReplacement} from '../assistant-chat/session-binding.js';
 import {generateBriefing} from '../briefing.js';
 import {managedCliBriefing} from '../managed-cli.js';
 import {FleetError} from './errors.js';
@@ -47,6 +47,8 @@ export function continuationReport(roles: readonly ResolvedRole[]) {
   return roles.map(role => {
     const {name}=role;
     try {
+      const pending=pendingReplacement(agentDir(name));
+      if(pending)return {name,state:'replacement_pending',pending};
       const state=continuation(role);
       return {name,state:state==='resume' && instructionsPending(agentDir(name),role)
         ? 'instructions_pending' : state};

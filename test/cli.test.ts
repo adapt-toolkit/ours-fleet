@@ -483,6 +483,27 @@ describe('ours-fleet CLI', () => {
     expect(r.stdout).toContain('boom line');
   });
 
+  it('cancels the exact pending replacement via CLI with no live supervisor',async()=>{
+    writeV2Fixture(join(dir,'fleet.yaml'),{roles:{A:{harness:'codex',session:'acp'}}} as never);
+    const state=join(dir,'.ours-fleet','agents','A');
+    mkdirSync(state,{recursive:true});
+    const {pendingReplacement,requestFreshSession}=await import('../src/assistant-chat/session-binding.js');
+    const role={harness:'codex',session:'acp'};
+    const id=requestFreshSession(state,role);
+    const report=await run(['continuation-check']);
+    expect(report.stdout).toContain('cancel-fresh A '+id);
+    expect((await run(['cancel-fresh','A','other'])).code).not.toBe(0);
+    expect(pendingReplacement(state)).toBe(id);
+    const args=['cancel-fresh','A',id,'--action-id','cancel-once'];
+    const first=await run(args);
+    expect(first.code,first.stderr).toBe(0);
+    expect(first.stdout).toContain('succeeded');
+    expect(pendingReplacement(state)).toBeUndefined();
+    const newer=requestFreshSession(state,role);
+    expect((await run(args)).code).toBe(0);
+    expect(pendingReplacement(state)).toBe(newer);
+  },20000);
+
   it('restart <watchdog> releases a held-down watchdog', async () => {
     const { writeFileSync, readFileSync } = await import('node:fs');
     writeV2Fixture(join(dir, 'fleet.yaml'), 'roles:\n  A: {}\nwatchdogs:\n  w: { coordinator: C }\n');

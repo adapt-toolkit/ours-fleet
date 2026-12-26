@@ -22,7 +22,7 @@ import {
 } from './supervisor/registration-refresh.js';
 import { join as joinPath, resolve as resolvePath } from 'node:path';
 import { createInterface } from 'node:readline';
-import { Command } from 'commander';
+import { Command, Option } from 'commander';
 import { VERSION } from './version.js';
 import { INIT_COMPLETION_GUIDANCE } from './init-guidance.js';
 import { migrateLegacyStarterPresets, migratePackagedRoleDefaults } from './preset-migration.js';
@@ -42,7 +42,7 @@ import type { YamlMode } from './config-yaml.js';
 import { formatDuration } from './duration.js';
 import { redactSensitive, resolvedPlan, resolvedRolePlan } from './resolved-plan.js';
 import { pickBackend } from './supervisor/index.js';
-import { up, down, type OpsDeps } from './ops.js';
+import type { OpsDeps } from './ops.js';
 import { readRestartLedger, runSupervised, runTemp, SupervisorRecycleRequiredError } from './runner.js';
 import { executeWatchdogRun, runWatchdogAgent } from './watchdog/run.js';
 import { readSchedulerState, resetSchedulerState, runScheduler, type WatchdogSchedulerState } from './watchdog/scheduler.js';
@@ -104,7 +104,7 @@ import { RoleRemovalService } from './application/role-removal-service.js';
 import { RoleRepository } from './application/role-repository.js';
 import { FleetQueryService } from './application/fleet-query-service.js';
 import {
-  executeRestartBatch, RoleLifecycleService,
+  RoleCommandService, type LifecycleAction,
 } from './application/role-command-service.js';
 
 // sudo/su shells lack XDG_RUNTIME_DIR, breaking every systemctl/journalctl
@@ -123,7 +123,7 @@ const deps = (): OpsDeps => ({
 const roleLifecycle = (configPath: string | undefined, operationDeps: OpsDeps) => {
   const repository = new RoleRepository({ configPath });
   const query = new FleetQueryService({ repository, supervisor: operationDeps.backend });
-  return new RoleLifecycleService({ repository, ops: operationDeps, configPath,
+  return new RoleCommandService({ repository, ops: operationDeps, configPath,
     status: async roleId => (await query.detail(roleId)).status });
 };
 
@@ -426,53 +426,63 @@ cOpt(program.command('continuation-check').description('list configured conversa
   .action(async opts => {
     try {
       const {continuationReport} = await import('./application/continuation.js');
-      for (const {name,state} of continuationReport(loadConfig(opts.configuration).roles))
-        console.log(name, state);
+      for (const {name,state,pending} of continuationReport(loadConfig(opts.configuration).roles))
+        console.log(name, pending ? state+' — ours-fleet cancel-fresh '+name+' '+pending : state);
     } catch (error) { die(error); }
   });
 
-cOpt(program.command('up [names...]').description('create/start every role (or just the named ones)'))
-  .action(async (names, opts) => {
-    try { await up(loadConfig(opts.configuration), names, deps(), opts.configuration); } catch (e) { die(e); }
+type LifecycleFlags={configuration?:string;actionId?:string;workerOwner?:string};
+const lifecycleCommand=(name:string,description:string)=>cOpt(program.command(name).description(description))
+  .option('--action-id <id>','reuse a single named lifecycle request')
+  .addOption(new Option('--worker-owner <hash>').hideHelp());
+
+async function runLifecycle(names:string[],action:LifecycleAction,opts:LifecycleFlags,expectedRequest?:string){
+  const {configuration,actionId,workerOwner}=opts;
+  if(actionId!==undefined && (!/^[A-Za-z0-9_-]{1,200}$/.test(actionId)||names.length!==1))
+    throw Error('Use --action-id with one exact role name.');
+  if(workerOwner!==undefined && (names.length!==1 || !actionId || !/^owner-[a-f0-9]{64}$/.test(actionId)
+      || !/^[a-f0-9]{64}$/.test(workerOwner) || !['restart_fresh','restart_resume'].includes(action)))
+    throw Error('Invalid detached restart request.');
+  const guard=workerOwner!==undefined
+    ? (await import('./owner-channel/restart-guard.js')).ownerRestartGuard(names[0],configuration,workerOwner)
+    : undefined;
+  guard?.();
+  const receipts=await roleLifecycle(configuration,deps()).executeBatch({roleIds:names,action,actionId,guard,expectedRequest,
+    onReceipt:receipt=>{
+      const details=[receipt.error?.message,receipt.awaitingPermission?'Waiting for your permission.':'',
+        receipt.supersededBy?'Superseded by '+receipt.supersededBy+'.':'',receipt.instructionsPending?'Instructions are still pending.':'',
+        receipt.replacementPending?'A new conversation is pending.':'',
+        receipt.applied?.length?'Confirmed '+receipt.applied.join(', ')+'.':''].filter(Boolean);
+      console.log([receipt.roleId,receipt.action,receipt.actionId,receipt.state,...details].join(' '));
+    }});
+  if(receipts.some(r=>r.state!=='succeeded'))throw Error('Check the reported action IDs before retrying.');
+}
+for(const [verb,action,description] of [
+  ['up','start','create/start every role (or just the named ones)'],
+  ['down','stop','stop configured roles or exact named temporary roles'],
+  ['force-restart','restart_fresh','request a new conversation and restart'],
+] as const)lifecycleCommand(verb+' [names...]',description)
+  .action(async(names:string[],opts:LifecycleFlags)=>{
+    try { await runLifecycle(names,action,opts); }catch(e){die(e)}
   });
 
-cOpt(program.command('down [names...]').description('stop configured roles or exact named temporary roles'))
-  .action(async (names, opts) => {
-    try { await down(loadConfig(opts.configuration), names, deps()); } catch (e) { die(e); }
+lifecycleCommand('cancel-fresh <role> <request>','cancel one pending replacement without changing the running process')
+  .action(async(role:string,request:string,opts:LifecycleFlags)=>{
+    try {await runLifecycle([role],'cancel_fresh',opts,request)}catch(e){die(e)}
   });
 
-cOpt(program.command('restart [names...]').description('re-sync config + bounce, RESUMING context'))
-  .action(async (names: string[], opts) => {
-    try {
-      const cfg = loadConfig(opts.configuration);
-      // Watchdog names can't collide with role names (config validation
-      // guarantees dispatch is unambiguous), so a name matching a configured
-      // watchdog is always a release, never a role restart. Release each
-      // named watchdog directly instead of handing it to restartRoles, which
-      // only knows about roles and would reject it as unknown (3.2 release path).
-      const { watchdogNames, roleNames } = partitionRestartNames(cfg, names);
-      for (const wn of watchdogNames) {
-        resetSchedulerState(wn);
-        console.log(`released watchdog '${wn}' — scheduler resumes on its next poll`);
+lifecycleCommand('restart [names...]','restart and resume the existing conversation')
+  .action(async(names:string[],opts:LifecycleFlags)=>{
+    try{
+      const {watchdogNames,roleNames}=partitionRestartNames(loadConfig(opts.configuration),names);
+      if(watchdogNames.length && (opts.actionId!==undefined || opts.workerOwner!==undefined))
+        throw Error('A lifecycle action ID must name a role.');
+      for(const name of watchdogNames){
+        resetSchedulerState(name);
+        console.log(`released watchdog '${name}' — scheduler resumes on its next poll`);
       }
-      // Bare `restart` (no names) restarts every role — that meaning must
-      // survive even though filtering an empty array also yields [].
-      if (names.length === 0 || roleNames.length > 0) {
-        const operationDeps = deps();
-        const lifecycle = roleLifecycle(opts.configuration, operationDeps);
-        await executeRestartBatch(lifecycle, { roleIds: roleNames, mode: 'keep', config: cfg });
-      }
-    } catch (e) { die(e); }
-  });
-
-cOpt(program.command('force-restart [names...]').description('re-sync + bounce FRESH (context wiped)'))
-  .action(async (names, opts) => {
-    try {
-      const cfg = loadConfig(opts.configuration);
-      const operationDeps = deps();
-      const lifecycle = roleLifecycle(opts.configuration, operationDeps);
-      await executeRestartBatch(lifecycle, { roleIds: names, mode: 'fresh', config: cfg });
-    } catch (e) { die(e); }
+      if(!names.length || roleNames.length)await runLifecycle(roleNames,'restart_resume',opts);
+    }catch(e){die(e)}
   });
 
 cOpt(program.command('ls').description('list running declared persistent Agent sessions'))

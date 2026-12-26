@@ -1177,8 +1177,8 @@ describe('OwnerChannel deterministic command dispatch', () => {
     await typed.channel.start();
     await typed.channel.drain();
     await vi.waitFor(() => expect(typed.client.typedResults).toEqual([null]));
-    expect(slashFleet.restart).toHaveBeenCalledWith('fresh');
-    expect(typedFleet.restart).toHaveBeenCalledWith('fresh');
+    expect(slashFleet.restart).toHaveBeenCalledWith('fresh',expect.objectContaining({actionId:expect.stringMatching(/^owner-[a-f0-9]{64}$/),owner:expect.stringMatching(/^[a-f0-9]{64}$/)}));
+    expect(typedFleet.restart).toHaveBeenCalledWith('fresh',expect.objectContaining({actionId:expect.stringMatching(/^owner-[a-f0-9]{64}$/),owner:expect.stringMatching(/^[a-f0-9]{64}$/)}));
     expect(typed.client.calls.filter(call => call.name === 'sendMessage').map(call => call.args?.text))
       .toEqual(slash.client.calls.filter(call => call.name === 'sendMessage').map(call => call.args?.text));
     await typed.channel.close();
@@ -1207,7 +1207,7 @@ describe('OwnerChannel deterministic command dispatch', () => {
       .registerTypedCommands();
     await expect(first.channel.drain()).rejects.toThrow(/simulated process termination/);
     expect(firstFleet.restart).toHaveBeenCalledTimes(1);
-    expect(firstFleet.restart).toHaveBeenCalledWith('keep');
+    expect(firstFleet.restart).toHaveBeenCalledWith('keep',expect.objectContaining({actionId:expect.stringMatching(/^owner-[a-f0-9]{64}$/),owner:expect.stringMatching(/^[a-f0-9]{64}$/)}));
 
     const recoveredClient = new FakeClient();
     recoveredClient.history = new Map(first.client.history);
@@ -1217,7 +1217,7 @@ describe('OwnerChannel deterministic command dispatch', () => {
     });
     await recovered.channel.drain();
     expect(recoveredFleet.restart).toHaveBeenCalledTimes(1);
-    expect(recoveredFleet.restart).toHaveBeenCalledWith('fresh');
+    expect(recoveredFleet.restart).toHaveBeenCalledWith('fresh',expect.objectContaining({actionId:expect.stringMatching(/^owner-[a-f0-9]{64}$/),owner:expect.stringMatching(/^[a-f0-9]{64}$/)}));
     expect(firstFleet.restart).toHaveBeenCalledTimes(1);
     expect(recoveredClient.calls.filter(call => call.name === 'sendMessage'))
       .toHaveLength(1);
@@ -1367,7 +1367,7 @@ describe('OwnerChannel deterministic command dispatch', () => {
     expect(prepareRestart.mock.invocationCallOrder[0])
       .toBeLessThan(fleet.restart.mock.invocationCallOrder[0]);
     expect(fleet.restart).toHaveBeenCalledOnce();
-    expect(fleet.restart).toHaveBeenCalledWith('keep');
+    expect(fleet.restart).toHaveBeenCalledWith('keep',expect.objectContaining({actionId:expect.stringMatching(/^owner-[a-f0-9]{64}$/),owner:expect.stringMatching(/^[a-f0-9]{64}$/)}));
     // The confirmation left first and the wire was already durable: the restart
     // kills this process, so neither can happen after it.
     expect(sendsWhenRestarted).toBeGreaterThan(0);
@@ -1712,7 +1712,7 @@ describe('OwnerChannel deterministic command dispatch', () => {
       [ownerMessage(60, 'wire-force-restart', '/force-restart')], undefined, { fleet });
     await channel.drain();
     expect(fleet.restart).toHaveBeenCalledOnce();
-    expect(fleet.restart).toHaveBeenCalledWith('fresh');
+    expect(fleet.restart).toHaveBeenCalledWith('fresh',expect.objectContaining({actionId:expect.stringMatching(/^owner-[a-f0-9]{64}$/),owner:expect.stringMatching(/^[a-f0-9]{64}$/)}));
     expect(String(client.calls.find(call => call.name === 'sendMessage')?.args?.text))
       .toContain('/force-restart');
   });

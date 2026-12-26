@@ -39,7 +39,7 @@ import { createTasksReport } from '../reports/index.js';
  */
 export interface OwnerFleetOps {
   /** `ours-fleet restart` (keep) or `ours-fleet force-restart` (fresh) of this role. */
-  restart(mode: 'keep' | 'fresh'): Promise<void>;
+  restart(mode: 'keep' | 'fresh', proof:{owner:string;actionId:string}): Promise<void>;
   /** `ours-fleet ls` output. */
   list(): Promise<string>;
   /** Start a room-close worker outside the caller role's supervisor lifecycle. */
@@ -924,9 +924,9 @@ export function fleetCliOps(role: string, configPath?: string): OwnerFleetOps {
   const cli = (args: string[]): string[] =>
     [process.argv[1], ...args, ...(configPath ? ['-c', configPath] : [])];
   return {
-    restart: mode => new Promise((resolve, reject) => {
+    restart: (mode,proof) => new Promise((resolve, reject) => {
       const child = spawn(process.execPath,
-        cli([mode === 'fresh' ? 'force-restart' : 'restart', role]),
+        cli([mode === 'fresh' ? 'force-restart' : 'restart', role,'--action-id',proof.actionId,'--worker-owner',proof.owner]),
         { detached: true, stdio: 'ignore' });
       child.once('error', reject);
       child.once('spawn', () => { child.unref(); resolve(); });

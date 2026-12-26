@@ -94,6 +94,12 @@ it.each(['permissions','adapter','circuit','private'])('limits restart failure d
   const result=await post({confirmation:'Assistant',revision,actionId:'restart-test',fresh:false},'/restart');
   expect(result.json()).toEqual({actionId:'restart-test',state:'failed',...(startupFailure==='private'?{}:{startupFailure})});
 });
+it.each([{state:'succeeded',awaitingPermission:true},{state:'uncertain',supersededBy:'stop'}])('exposes safe restart context %j',async outcome=>{
+  const {post,execute,revision}=await fixture();
+  execute.mockResolvedValueOnce({actionId:'restart-test',...outcome,error:{message:'private'}} as never);
+  const result=await post({confirmation:'Assistant',revision,actionId:'restart-test',fresh:false},'/restart');
+  expect(result.json()).toEqual({actionId:'restart-test',...outcome});
+});
 it('leaves instructions pending while accepting a compatible restart',async()=>{
   const {get,post,execute,revision}=await fixture();
   const marker=join(agentDir('Assistant'),'.assistant-session-harness.json');

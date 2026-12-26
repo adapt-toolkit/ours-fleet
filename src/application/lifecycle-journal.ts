@@ -11,6 +11,8 @@ interface Entry {
   version: 1;
   owner: {pid:number} & ProcessIncarnation;
   receipt: CommandReceipt;
+  sequence?:number;
+  claimed?:boolean;
 }
 const digest = (id:string) => createHash('sha256').update(id).digest('hex');
 const pending = (r:CommandReceipt) => r.state==='accepted' || r.state==='running';
@@ -28,6 +30,20 @@ export class LifecycleJournal {
   private readonly root = join(stateRoot(),'lifecycle-actions');
   private path(id:string) { return join(this.root,digest(id)+'.json'); }
 
+  private fencePath(id:string){return join(this.root,'effect-'+digest(id)+'.head')}
+  private fence(id:string):{admitted:number; claimed:number; action?:CommandReceipt['action']} {
+    try {
+      const row=JSON.parse(readFileSync(this.fencePath(id),'utf8'));
+      if(Number.isSafeInteger(row?.admitted) && Number.isSafeInteger(row.claimed) &&
+         row.admitted>=row.claimed && row.claimed>=0)return row;
+    } catch (e) {
+      if((e as NodeJS.ErrnoException).code==='ENOENT')return {admitted:0,claimed:0};
+    }
+    throw new FleetError('backend_failure','Invalid lifecycle sequence. Check the current session.');
+  }
+  private setFence(id:string,value:ReturnType<LifecycleJournal['fence']>) {
+    replaceFileAtomically(this.fencePath(id),JSON.stringify(value)+'\n',0o600,{}, {durable:true});
+  }
   private readEntry(id:string): Entry | undefined {
     let source:string;
     try { source=readFileSync(this.path(id),'utf8'); }
@@ -69,15 +85,52 @@ export class LifecycleJournal {
       const previous=this.readEntry(receipt.actionId);
       if (previous) return this.recover(previous);
       guard?.();
-      this.persist({version:1,owner:{pid:process.pid,...processIncarnation(process.pid)},receipt});
+      const fence=this.fence(receipt.roleId);
+      const sequence=++fence.admitted;
+      this.setFence(receipt.roleId,fence);
+      this.persist({version:1,owner:{pid:process.pid,...processIncarnation(process.pid)},receipt,sequence});
       return receipt;
     });
+  }
+  // Admission alone never supersedes a running operation. Claim only after
+  // its authority is rechecked and under the role effect lock.
+  claim(receipt:CommandReceipt) {
+    return this.locked(()=>{
+      const row=this.readEntry(receipt.actionId);
+      if(!row?.sequence || row.claimed || row.owner.pid!==process.pid || !pending(row.receipt))
+        throw new FleetError('conflict','The action is no longer available.');
+      const fence=this.fence(receipt.roleId);
+      if(row.sequence<=fence.claimed) {
+        this.supersede(receipt,fence.action);
+        return false;
+      }
+      this.setFence(receipt.roleId,{...fence,claimed:row.sequence,action:receipt.action});
+      this.persist({...row,claimed:true});
+      return true;
+    });
+  }
+  private supersede(receipt:CommandReceipt,action:CommandReceipt['action']|undefined) {
+    receipt.state='uncertain';
+    receipt.supersededBy=action;
+    receipt.applied=[];
+    delete receipt.startupFailure;
+    delete receipt.error;
+    delete receipt.awaitingPermission;
+    delete receipt.replacementPending;
+  }
+  superseded(receipt:CommandReceipt) {
+    const row=this.readEntry(receipt.actionId);
+    return row?.claimed && row.sequence!==this.fence(receipt.roleId).claimed;
   }
   update(receipt:CommandReceipt) {
     this.locked(()=>{
       const row=this.readEntry(receipt.actionId);
       if (!row || !pending(row.receipt) || row.owner.pid!==process.pid || incarnationEnded(process.pid,row.owner))
         throw new FleetError('conflict','The action is no longer owned by this worker.');
+      if(row.claimed && !pending(receipt)){
+        const fence=this.fence(receipt.roleId);
+        if(fence.claimed!==row.sequence)this.supersede(receipt,fence.action);
+      }
       this.persist({...row,receipt});
     });
   }

@@ -1,3 +1,4 @@
+import { loadTempRole } from '../runner.js';
 import { requireManualLaunch } from './team-authority.js';
 import { LifecycleJournal } from './lifecycle-journal.js';
 import { continuation } from './continuation.js';
@@ -6,7 +7,7 @@ import { loadConfig, type ResolvedRole } from '../config.js';
 import { instructionsPending, pendingReplacement, cancelFreshSession, savedConversationId, replacementConfirmed } from '../assistant-chat/session-binding.js';
 import { effectivePermissionMode } from '../permissions.js';
 import type { ConfirmedSetting } from '../session/types.js';
-import { up, restartRoles, type OpsDeps } from '../ops.js';
+import { up, restartRoles, reconcileWatchdogScheduler, stopWatchdogScheduler, type OpsDeps } from '../ops.js';
 import { FleetError, normalizeError } from './errors.js';
 import { RoleRepository } from './role-repository.js';
 import { agentDir } from '../paths.js';
@@ -16,7 +17,7 @@ import type { RoleStatus } from './types.js';
 function requireContinuation(config: ReturnType<typeof loadConfig>, id:string) {
   const role = config.roles.find(r=>r.name===id);
   if (role && pendingReplacement(agentDir(id)))
-    throw new FleetError('conflict','A new conversation is pending. Cancel that request in App session settings before resuming the old conversation.');
+    throw new FleetError('conflict','A new conversation is pending. Cancel in App session settings or use ours-fleet continuation-check and cancel-fresh before resuming.');
   if (role) continuation(role);
 }
 
@@ -66,16 +67,6 @@ export class RoleLifecycleService {
   status(roleId: string): Promise<RoleStatus> { return this.options.status(roleId); }
 }
 
-/** Adapter-facing batch entry point used by CLI and detached Messenger workers. */
-export async function executeRestartBatch(
-  lifecycle: Pick<RoleLifecycleService, 'prepareRestart' | 'executeRestart'>,
-  input: { roleIds: string[]; mode: 'keep' | 'fresh'; config?: ReturnType<typeof loadConfig> },
-): Promise<RestartBatchPlan> {
-  const plan = await lifecycle.prepareRestart(input);
-  await lifecycle.executeRestart(plan);
-  return plan;
-}
-
 export type LifecycleAction = 'start' | 'stop' | 'restart_resume' | 'restart_fresh' | 'cancel_fresh';
 export interface CommandReceipt {
   actionId: string;
@@ -86,6 +77,8 @@ export interface CommandReceipt {
   instructionsPending?:boolean;
   expectedRequest?:string;
   replacementPending?:boolean;
+  supersededBy?:LifecycleAction;
+  awaitingPermission?:boolean;
   startupFailure?:'permissions'|'adapter'|'circuit';
   completedAt?: string;
   state: 'accepted' | 'running' | 'succeeded' | 'failed' | 'uncertain';
@@ -137,6 +130,7 @@ export class RoleCommandService {
   private readonly journal = new LifecycleJournal();
   // Only for callers following an active object in this process. Never used as the retry ledger.
   private readonly active = new Map<string,CommandReceipt>();
+  private readonly completion = new Map<string,Promise<void>>();
   readonly lifecycle: RoleLifecycleService;
   constructor(private readonly options: RoleCommandOptions) {
     this.lifecycle = options.lifecycle ?? new RoleLifecycleService(options);
@@ -197,7 +191,13 @@ export class RoleCommandService {
     const accepted=this.journal.admit(receipt,input.guard);
     if (accepted!==receipt) return this.replay(input,accepted);
     this.active.set(actionId,receipt);
-    void this.journal.serial(receipt.roleId,()=>this.run(receipt,target,input.guard))
+    const work=this.journal.serial(receipt.roleId,()=>this.run(receipt,target,input.guard))
+      .then(async observe=>{
+        if(!observe)return;
+        await observe();
+        receipt.completedAt=new Date().toISOString();
+        this.publish(receipt);
+      })
       .catch(()=>{
         // A failed lock or final journal write cannot establish the outcome.
         receipt.state='uncertain';
@@ -205,8 +205,51 @@ export class RoleCommandService {
         receipt.completedAt=new Date().toISOString();
         try { this.publish(receipt); } catch { /* Leave the prior disk claim in place. */ }
       })
-      .finally(()=>this.active.delete(actionId));
+      .finally(()=>{
+        this.active.delete(actionId);
+        this.completion.delete(actionId);
+      });
+    this.completion.set(actionId,work);
     return receipt;
+  }
+
+  /** CLI and detached workers wait for their own effects. An existing receipt
+   * owned by another process is observed as-is and never causes a second effect. */
+  async executeBatch(input:{
+    roleIds:string[];action:LifecycleAction;actionId?:string;guard?:()=>void;
+    expectedRequest?:string;onReceipt?:(receipt:CommandReceipt)=>void;
+  }):Promise<CommandReceipt[]> {
+    const {action,actionId,guard,expectedRequest}=input;
+    const all=input.roleIds.length===0;
+    if((actionId!==undefined || action==='cancel_fresh') && input.roleIds.length!==1)
+      throw new FleetError('invalid_request','Provide one exact role name.');
+    const config=loadConfig(this.options.configPath);
+    const roles=all?config.roles.map(role=>role.name):[...new Set(input.roleIds)];
+    const replay=actionId!==undefined && this.get(actionId);
+    if(!replay && (action==='restart_resume'||action==='restart_fresh'))
+      await this.lifecycle.prepareRestart({roleIds:roles,mode:action==='restart_resume'?'keep':'fresh',config});
+    const receipts:CommandReceipt[]=[];
+    const refused:string[]=[];
+    for(const roleId of roles) {
+      let receipt:CommandReceipt;
+      try{
+        receipt=await this.execute({roleId,action,actionId,guard,expectedRequest,
+          confirmation:action==='restart_fresh'||action==='cancel_fresh'?roleId:undefined});
+      }catch(error){
+        if(!all || action!=='start' || !(error instanceof FleetError) || error.code!=='conflict')throw error;
+        refused.push(error.message);
+        continue;
+      }
+      await this.completion.get(receipt.actionId);
+      const current=this.get(receipt.actionId)??receipt;
+      receipts.push(current);
+      input.onReceipt?.(current);
+    }
+    if(all && action==='stop')await stopWatchdogScheduler(this.options.ops);
+    if(all && action==='start' && !receipts.length)
+      await reconcileWatchdogScheduler(config,this.options.ops,this.options.configPath);
+    if(refused.length)throw new FleetError('conflict',refused.join('\n'));
+    return receipts;
   }
 
   get(actionId:string):CommandReceipt|undefined {
@@ -218,25 +261,34 @@ export class RoleCommandService {
     catch { /* A disconnected observer cannot cancel or repeat a command. */ }
   }
   // A backend restart acknowledges a process. Only the new adapter can prove readiness.
-  private async sample(id:string,ms:number) {
+  private async sample(id:string,ms:number,receipt?:CommandReceipt) {
+    let check:ReturnType<typeof setInterval>|undefined;
     let timer:ReturnType<typeof setTimeout>|undefined;
     try {
       return await Promise.race([
         this.options.status(id),
-        new Promise<undefined>(resolve=>{timer=setTimeout(()=>resolve(undefined),ms)}),
+        new Promise<undefined>(resolve=>{
+          timer=setTimeout(()=>resolve(undefined),ms);
+          if(receipt)check=setInterval(()=>{
+            try {if(this.journal.superseded(receipt))resolve(undefined)}
+            catch {resolve(undefined)}
+          },100);
+        }),
       ]);
     }catch { return undefined; }
-    finally { clearTimeout(timer); }
+    finally {clearTimeout(timer);clearInterval(check)}
   }
 
-  private async observeRestart(receipt:CommandReceipt,role:ResolvedRole,before:RoleStatus|undefined,
-    saved:string|null,token?:string) {
-    const dir=agentDir(receipt.roleId);
+  private async observeLaunch(receipt:CommandReceipt,role:ResolvedRole,before:RoleStatus|undefined,
+    saved:string|null,dir:string,token?:string) {
     const fresh=receipt.action==='restart_fresh';
     const old=before?.session;
     const deadline=performance.now()+(this.options.restartTimeoutMs??35_000);
+    let lastFailure:CommandReceipt['startupFailure'];
     do {
-      const status=await this.sample(receipt.roleId,Math.max(1,deadline-performance.now()));
+      if(this.journal.superseded(receipt))break;
+      const status=await this.sample(receipt.roleId,Math.max(1,deadline-performance.now()),receipt);
+      if(this.journal.superseded(receipt))break;
       if(fresh)receipt.replacementPending=!!pendingReplacement(dir);
       if(status && performance.now()<=deadline) {
         receipt.postcondition={overall:status.overall,observedAt:status.observedAt};
@@ -246,8 +298,11 @@ export class RoleCommandService {
           restart.openedAt!==before.restart.openedAt);
         const denial=restart?.startupFailure && restart.updatedAt!==before?.restart?.updatedAt
           ? restart.startupFailure : undefined;
-        if(circuit || denial || (changed && next.readiness==='failed')) {
-          receipt.startupFailure=denial ?? (circuit?'circuit':'adapter');
+        if(denial==='adapter')lastFailure=denial;
+        // The supervisor retries transient failures. A later healthy generation
+        // can still complete this request even while the ledger retains a fault.
+        if(circuit || denial==='permissions' || (changed && next.readiness==='failed' && !lastFailure)) {
+          receipt.startupFailure=circuit?'circuit':denial ?? 'adapter';
           receipt.error=new FleetError('backend_failure',receipt.startupFailure==='permissions'
             ? 'Session startup failed. The adapter did not confirm the permission mode.'
             : circuit?'The supervisor stopped retrying after repeated startup failures.'
@@ -261,12 +316,15 @@ export class RoleCommandService {
           !pendingReplacement(dir)) {
           const prior=saved??old?.sessionId;
           const previousKnown=old?.evidence==='authoritative' && !!old.generation && !!old.sessionId;
+          const first=!prior && old?.reachability==='offline' &&
+            savedConversationId(dir,role)===next.sessionId;
           const match=fresh
             ? next.sessionId!==prior && next.sessionId!==old?.sessionId &&
               (token ? replacementConfirmed(dir,role,token,next.sessionId) : previousKnown)
-            : (previousKnown || (old?.reachability==='offline' && !!saved)) &&
+            : first || (previousKnown || (old?.reachability==='offline' && !!saved)) &&
               next.sessionId===prior && (!old?.sessionId || old.sessionId===prior);
           if(match) {
+            if(next.readiness==='awaiting_permission')receipt.awaitingPermission=true;
             receipt.applied=appliedSettings(role,next,this.options.modelMatchers?.[role.harness]);
             receipt.instructionsPending=instructionsPending(dir,role);
             receipt.state='succeeded';
@@ -278,7 +336,11 @@ export class RoleCommandService {
       if(remaining<=0)break;
       await new Promise(resolve=>setTimeout(resolve,Math.min(remaining,this.options.restartPollMs??350)));
     }while(performance.now()<deadline);
-    receipt.state='uncertain';
+    if(lastFailure) {
+      receipt.state='failed';
+      receipt.startupFailure=lastFailure;
+      receipt.error=new FleetError('backend_failure','Session startup failed. No retry became ready before the deadline.').toJSON();
+    }else receipt.state='uncertain';
   }
   private async run(receipt:CommandReceipt,target:Target,guard?:()=>void) {
     receipt.state='running';
@@ -291,17 +353,25 @@ export class RoleCommandService {
       const plan=target==='permanent' && (action==='restart_fresh'||action==='restart_resume')
         ? await this.lifecycle.prepareRestart({roleIds:[roleId],mode:action==='restart_fresh'?'fresh':'keep',config})
         : undefined;
-      const role=plan?.config.roles.find(item=>item.name===roleId);
+      const dir=agentDir(roleId,target==='durable');
+      const launch=!!plan||action==='start';
+      if(target==='durable' && launch)guard?.();
+      const role=!launch?undefined:target==='durable'?loadTempRole(roleId):config.roles.find(item=>item.name===roleId);
       let before:RoleStatus|undefined;
       let saved:string|null=null;
       let token:string|undefined;
       if(role) {
         before=await this.sample(roleId,Math.min(this.options.restartTimeoutMs??3500,3500));
-        saved=savedConversationId(agentDir(roleId),role);
+        saved=savedConversationId(dir,role);
         receipt.applied=[];
-        receipt.instructionsPending=instructionsPending(agentDir(roleId),role);
+        receipt.instructionsPending=instructionsPending(dir,role);
       }
       guard?.();
+      if(!this.journal.claim(receipt)){
+        receipt.completedAt=new Date().toISOString();
+        this.publish(receipt);
+        return;
+      }
       if(action==='cancel_fresh'){
         try { cancelFreshSession(agentDir(roleId),receipt.expectedRequest!); }
         catch { throw new FleetError('stale_state','The pending replacement could not be cancelled. Check its current status.'); }
@@ -309,8 +379,7 @@ export class RoleCommandService {
       }
       else if (plan) {
         await this.lifecycle.executeRestart(plan,action==='restart_fresh'?value=>{token=value}:undefined);
-        if(role)await this.observeRestart(receipt,role,before,saved,token);
-        else receipt.state='uncertain';
+
       }
       else if (target==='durable') {
         if (action==='start') await resumeDurableSession(roleId,this.options.ops.binPath);
@@ -318,11 +387,15 @@ export class RoleCommandService {
       } else if (action==='start') await up(config,[roleId],this.options.ops,this.options.configPath);
       else await this.options.ops.backend.stop(roleId);
 
-      if(!plan && action!=='cancel_fresh')try {
-        const status=await this.options.status(roleId);
-        receipt.postcondition={overall:status.overall,observedAt:status.observedAt};
-        receipt.state=status.supervisor.liveness===(action==='stop'?'stopped':'running') ? 'succeeded' : 'uncertain';
-      } catch { receipt.state='uncertain'; }
+      // Return the observer so the per-role effect lock is already released
+      // before waiting for a socket. Publication rechecks the fence atomically.
+      if(role)return ()=>this.observeLaunch(receipt,role,before,saved,dir,token);
+      if(action==='stop')return async()=>{
+        const status=await this.sample(roleId,3500,receipt);
+        if(status)receipt.postcondition={overall:status.overall,observedAt:status.observedAt};
+        receipt.state=status?.supervisor?.liveness==='stopped' ? 'succeeded' : 'uncertain';
+      };
+      if(action!=='cancel_fresh')receipt.state='uncertain';
     } catch (error) {
       if(action==='restart_fresh') {
         try { receipt.replacementPending=!!pendingReplacement(agentDir(roleId)); }

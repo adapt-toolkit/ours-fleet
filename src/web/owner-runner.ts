@@ -21,6 +21,7 @@ import { browserAction } from './owner-browser.js';
 import { contacts } from './owner-contacts.js';
 import { accounts } from './owner-accounts.js';
 import type { WebAuth } from './auth.js';
+import {restartSummary} from '../application/lifecycle-summary.js';
 import { agentAction } from './owner-agents.js';
 import { missionAction } from './owner-missions.js';
 import { redeem } from './owner-bridge.js';
@@ -32,7 +33,9 @@ export async function executeOwner(s: WebServices, a: Admission, auth?: WebAuth)
     const previous = lookupReceipt(target, a.owner);
     if (!previous) return { state: 'unknown' };
     if (typeof previous.actionId === 'string') {
-      const receipt = s.commands.get(previous.actionId) ?? s.creation.get(previous.actionId);
+      const command=s.commands.get(previous.actionId);
+      if(command)return {...previous,...restartSummary(previous.actionId,command)};
+      const receipt = s.creation.get(previous.actionId);
       if (receipt) return { ...previous, state: receipt.state };
     }
     return previous;

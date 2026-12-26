@@ -9,7 +9,7 @@ import { digest } from '../assistant-chat/store.js';
 import { chatEnabled, type ChatConfig } from '../assistant-chat/binding.js';
 import {instructionsPending,pendingReplacement} from '../assistant-chat/session-binding.js';
 import {agentDir} from '../paths.js';
-import type {CommandReceipt} from '../application/role-command-service.js';
+import {restartSummary} from '../application/lifecycle-summary.js';
 import { continuation, ContinuationError } from '../application/continuation.js';
 import { findRole, loadConfig, type AgentSelection } from '../config.js';
 import { setupPermissions } from '../init-wizard.js';
@@ -189,19 +189,6 @@ export async function saveAgentSettings(services:WebServices,id:string,input:Inp
     return view(services,id);
   }
 
-function restartSummary(actionId:string|undefined,receipt:CommandReceipt){
-  return {
-    actionId,state:receipt.state,
-    ...(receipt.state==='failed' && receipt.startupFailure &&
-        ['permissions','adapter','circuit'].includes(receipt.startupFailure)
-      ? {startupFailure:receipt.startupFailure}:{}),
-    ...(receipt.action==='cancel_fresh'?{action:'cancel_fresh'}:{}),
-    ...(receipt.replacementPending===true?{replacementPending:true}:{}),
-    ...(receipt.instructionsPending===true ? {instructionsPending:true} : {}),
-    ...(receipt.state==='succeeded' && Array.isArray(receipt.applied)
-      ? {applied:(['model','effort','permissions'] as const).filter(field=>receipt.applied!.includes(field))} : {}),
-  };
-}
 type Restart={actionId?:string;confirmation?:string;revision?:string;fresh?:boolean};
 export async function restartAgent(services:WebServices,id:string,body:Restart,checkScope:()=>void,key:(s:string)=>string){
     if(body.confirmation!==id||typeof body.actionId!=='string'|| !/^[A-Za-z0-9_-]{8,200}$/.test(body.actionId))
