@@ -544,12 +544,15 @@ export async function stopTempSupervisor(
   if (record.role !== role)
     throw new Error(
       `temporary role '${role}' metadata names '${record.role}'; refusing mismatched supervisor control`);
-  replaceFileAtomically(join(dir, TEMP_STOP_REQUEST_FILE), JSON.stringify({
+  const markStop=()=>replaceFileAtomically(join(dir, TEMP_STOP_REQUEST_FILE), JSON.stringify({
     version: 1, role, reason: 'operator-stop', requestedAt: new Date().toISOString(),
   }) + '\n');
+  if(!deps.expected)markStop();
   if (record.kind === 'fleet-managed') {
     if (record.taskOwner) await unregisterTaskMember(role, { ...record.taskOwner, launchId: record.launchId }, { exec, sleep: deps.sleep });
-    else await unregisterMember(record.target ?? memberKey(role, 'temporary'), { exec, sleep: deps.sleep },deps.expected);
+    else await unregisterMember(record.target ?? memberKey(role, 'temporary'), {
+      exec, sleep: deps.sleep, beforeRetire:deps.expected?markStop:undefined,
+    },deps.expected);
     return 'stopped';
   }
   if (record.kind === 'systemd-transient' && record.target) {

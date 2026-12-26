@@ -1,3 +1,4 @@
+import { requireLifecycleAction, type ManagedDriver } from './lifecycle-policy.js';
 import { canResumeWorker } from './capabilities.js';
 import { retainedTarget } from './retained-restart.js';
 import { loadTempRole } from '../runner.js';
@@ -129,7 +130,7 @@ interface Command {
   guard?: () => void;
 }
 
-type Target = 'durable' | 'permanent';
+type Target = ManagedDriver;
 
 export class RoleCommandService {
   private readonly journal = new LifecycleJournal();
@@ -143,6 +144,7 @@ export class RoleCommandService {
 
   private target(config: ReturnType<typeof loadConfig>, id:string, action:LifecycleAction): Target {
     if (config.roles.some(role=>role.name===id)) {
+      requireLifecycleAction('permanent',action);
       if (action==='start') continuation(config.roles.find(role=>role.name===id)!);
       if (action==='restart_resume') requireContinuation(config,id);
       return 'permanent';
@@ -150,8 +152,7 @@ export class RoleCommandService {
     if (/^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$/.test(id) && isDurableSession(agentDir(id,true))) {
       if (readTempSupervisor(agentDir(id,true))?.taskOwner)
         throw new FleetError('capability_unavailable','This session belongs to its mission.');
-      if (action!=='start' && action!=='stop' && action!=='restart_resume')
-        throw new FleetError('capability_unavailable','A session can be stopped and started again; fresh restart applies only to agents.');
+      requireLifecycleAction('durable',action);
       return 'durable';
     }
     if (config.agentTemplates?.[id]) throw new FleetError('capability_unavailable',
@@ -246,7 +247,7 @@ export class RoleCommandService {
     const config=loadConfig(this.options.configPath);
     const roles=all?config.roles.map(role=>role.name):[...new Set(input.roleIds)];
     const replay=actionId!==undefined && this.get(actionId);
-    const singleRetained=!replay && action==='restart_resume' && roles.length===1 &&
+    const singleRetained=!replay && (action==='restart_resume'||action==='restart_fresh') && roles.length===1 &&
       this.target(config,roles[0],action)==='durable';
     if(!replay && !singleRetained && (action==='restart_resume'||action==='restart_fresh'))
       await this.lifecycle.prepareRestart({roleIds:roles,mode:action==='restart_resume'?'keep':'fresh',config});

@@ -164,7 +164,7 @@ describe('durable sessions', () => {
     const commands = new RoleCommandService({ repository, ops: { backend: {} } as unknown as OpsDeps,
       status: vi.fn(), restart, configPath });
     await expect(commands.execute({ roleId: 'chat-1432', action: 'restart_fresh', actionId: 'durable-fresh' }))
-      .rejects.toMatchObject({ code: 'capability_unavailable', message: expect.stringMatching(/stopped and started again/) });
+      .rejects.toMatchObject({ code: 'capability_unavailable', message: expect.stringMatching(/replace.*conversation.*new session/i) });
     expect(restart).not.toHaveBeenCalled();
     vi.unstubAllEnvs();
   });

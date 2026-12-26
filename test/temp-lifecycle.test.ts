@@ -70,6 +70,16 @@ describe('Fleet-managed temporary process ownership', () => {
     expect(calls.some(call => call[0] === 'systemd-run' || call.includes('stop') || call.includes('restart') || call.includes('disable'))).toBe(false);
     expect(calls.some(call => call.includes('daemon-reload') || call[0] === 'loginctl' || call.includes('enable'))).toBe(false);
   });
+  it('does not mark a replacement worker when generation verification refuses Stop',async()=>{
+    const dir=temp('Changed');
+    const exec:Exec=async()=>({stdout:'active',stderr:'',code:0});
+    await makeTempSupervisorLauncher({exec,platform:'linux',supervisor:'managed'})('/fixture/fleet',['_run-temp','Changed'],dir);
+    const worker=readMember(memberKey('Changed','temporary'))!;
+    await expect(stopTempSupervisor('Changed',{exec,expected:{incarnation:worker.incarnation,generation:'other'}}))
+      .rejects.toThrow('FLEET_MEMBER_RETIREMENT_CONFLICT');
+    expect(existsSync(join(dir,TEMP_STOP_REQUEST_FILE))).toBe(false);
+    expect(readMember(worker.key)?.desired).toBe('running');
+  });
   it('operator retirement removes the temporary catalog and private selection without stopping the parent', async () => {
     const dir = temp('Retired'), calls: string[][] = [];
     const exec: Exec = async (cmd, args) => { calls.push([cmd, ...args]); return { stdout: 'active', stderr: '', code: 0 }; };

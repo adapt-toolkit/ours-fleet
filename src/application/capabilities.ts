@@ -1,4 +1,5 @@
 import type { RoleRecord, RoleCapabilities, RoleStatus } from './types.js';
+import { lifecycleDriver } from './lifecycle-policy.js';
 import { sessionBackendCapabilities } from '../session/types.js';
 
 export function canResumeWorker(role:{harness:string;session:string},status:RoleStatus|undefined) {
@@ -18,6 +19,7 @@ export function roleCapabilities(
   const backend = role.configuredBackend
     ?? (role.detectedBackend === 'acp' || role.detectedBackend === 'codex-app-server'
       ? role.detectedBackend : undefined);
+  const driver=lifecycleDriver(role);
   const online = status.session.reachability === 'online';
   const session = backend ? sessionBackendCapabilities(backend, role.config?.harness) : undefined;
   const protocolVersion = context.controlProtocolVersion ?? 1;
@@ -48,11 +50,11 @@ export function roleCapabilities(
         : role.lifetime === 'permanent' && status.supervisor.liveness !== 'running',
       stop: role.durableSession ? status.supervisor.liveness === 'running'
         : role.lifetime === 'permanent' && !inactive && status.supervisor.liveness !== 'stopped',
-      restartResume: role.durableSession
+      restartResume: driver.resume && (role.durableSession
         ? !!role.config && role.contextResume!==false && !role.taskId && !role.missionAssociation &&
           !role.nativeParticipation && canResumeWorker(role.config,status)
-        : role.lifetime === 'permanent' && !inactive,
-      restartFresh: role.lifetime === 'permanent' && !inactive,
+        : !inactive),
+      restartFresh: !!driver.replacement && !inactive,
       remove: false,
     },
     logs: { tail: true, follow: status.supervisor.backend !== 'none', cursor: status.supervisor.backend !== 'none' },
