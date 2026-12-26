@@ -21,7 +21,8 @@ import {
 import type { OpsDeps } from '../ops.js';
 import type { ResolvedRole } from '../config.js';
 import { FleetError, normalizeError } from './errors.js';
-import { inheritCallerSpawnDefaults, type ManagedFleetSpawnResult } from '../fleet-proxy.js';
+import { verifiedFleetCaller } from '../fleet-caller.js';
+import { FLEET_PROXY_STATE_DIR_ENV, inheritCallerSpawnDefaults, type ManagedFleetSpawnResult } from '../fleet-proxy.js';
 import { getAdapter } from '../harness/registry.js';
 import { reviewCreation,type CreationAccess } from './creation-admission.js';
 import type { SessionCatalog } from './session-catalog.js';
@@ -181,16 +182,24 @@ export class RoleCreationService {
 
   async reviewSpawn(options:SpawnOpts){
     const plan=this.previewSpawn({origin:'direct',options:structuredClone(options)}) as Extract<CreationPlan,{origin:'direct'}>;
-    const {assertCurrent}=await reviewCreation(plan.options,plan.preview.resolvedRole,loadConfig(plan.options.configPath).files,{catalog:this.options.catalog});
+    const warnings = new Set<string>();
+    const direct = (!options.surface || options.surface === 'cli') &&
+      !verifiedFleetCaller() && !process.env[FLEET_PROXY_STATE_DIR_ENV];
+    const {assertCurrent}=await reviewCreation(plan.options,plan.preview.resolvedRole,loadConfig(plan.options.configPath).files,{
+      catalog:this.options.catalog,
+      directWarning: direct ? message => warnings.add(message) : undefined,
+    });
     assertCurrent();
-    return {plan,assertCurrent};
+    for (const warning of warnings) plan.preview.warning += '. ' + warning;
+    return {plan,assertCurrent,warnings};
   }
 
   async createDirect(options: SpawnOpts): Promise<{
     plan: Extract<CreationPlan, { origin: 'direct' }>; statePath: string;
   }> {
     requireManualLaunch();
-    const {plan,assertCurrent}=await this.reviewSpawn(options);
+    const {plan,assertCurrent,warnings}=await this.reviewSpawn(options);
+    for (const warning of warnings) this.options.ops.log('Warning: ' + warning);
     assertCurrent();
     return { plan, statePath: await this.launchSync(plan.options,{guard:assertCurrent}) };
   }
