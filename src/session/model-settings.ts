@@ -16,7 +16,7 @@ export type Settings = {
   revision: string;
   fields: Setting[];
   warning?: 'saved_unavailable' | 'saved_unconfirmed';
-  error?: 'busy' | 'stale' | 'unsupported' | 'rejected' | 'offline' | 'unconfirmed';
+  error?: 'busy' | 'stale' | 'unsupported' | 'rejected' | 'offline' | 'unconfirmed' | 'restart_required' | 'discovery_failed';
 };
 export type Adapter = { fields: Setting[]; apply: (k: Kind, v: string) => Promise<Adapter> };
 export type Configure = (change?: Change) => Promise<Settings>;

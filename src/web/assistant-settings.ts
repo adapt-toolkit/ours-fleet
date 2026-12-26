@@ -1,4 +1,6 @@
-import {checkChoice,settingsSnapshot, type Change, type Settings} from '../session/model-settings.js';
+import {getAdapter, knownAdapters} from '../harness/registry.js';
+import { personalModelSettings } from './personal-model-settings.js';
+import {checkChoice, type Change, type Settings} from '../session/model-settings.js';
 import {registerModelSettings} from './model-settings.js';
 import type { FastifyInstance, FastifyRequest } from 'fastify';
 import { FleetError } from '../application/errors.js';
@@ -36,8 +38,12 @@ async function view(services:WebServices,id:string) {
   // transcript, prompt, error, identity, login or local storage path.
   const snapshot = await services.session(id).then(c=>c.describe()).then(d=>d.snapshot).catch(()=>undefined);
   const {current,role} = read(services,id);
+  const reported=snapshot?.runtimeModel?.value;
+  const launched=snapshot?.launchModel;
+  const matches = snapshot?.runningHarness===role.harness && reported && launched
+    && getAdapter(role.harness).modelSettings?.profile.matchesLaunch?.(reported, launched);
   const running = snapshot?.alive ? {
-    harness:snapshot.runningHarness, model:snapshot.runtimeModel?.value,
+    harness:snapshot.runningHarness, model:matches ? launched : reported,
     effort:snapshot.reasoningEffort?.value, readiness:snapshot.readiness,
   } : null;
   const saved = {harness:role.harness,model:role.model??null,effort:role.effort??null};
@@ -46,11 +52,12 @@ async function view(services:WebServices,id:string) {
   return {revision:current.revision,running,saved,fresh};
 }
 
-async function verify(services: WebServices, input: Input) {
+async function verify(services: WebServices, input: Input, running = false) {
   const {harness,model,effort} = input;
-  if ((harness!=='codex' && harness!=='claude-code') || typeof model!=='string' || !model.trim() ||
+  if ((!harness || !knownAdapters().includes(harness)) || typeof model!=='string' || !model.trim() ||
       (effort!=null && typeof effort!=='string')) throw invalid('Choose a supported harness, model and effort.');
-  const provider = harness==='codex' ? 'codex' : 'claude';
+  const provider = getAdapter(harness).modelSettings?.profile.provider;
+  if(!provider)throw unavailable();
   const subscriptions = services.subscriptions;
   if (!subscriptions) throw unavailable();
   const active = async()=> (await subscriptions.list(true)).find(p=>p.provider===provider)?.activeProfileId;
@@ -58,7 +65,7 @@ async function verify(services: WebServices, input: Input) {
   if (!id) throw invalid('Connect the selected subscription in Settings.');
   const [account, report] = await Promise.all([
     subscriptions.check(provider,id),
-    harnessCapabilities({harnesses:[harness],codexModels:services.codexModels,claudeModels:services.claudeModels}),
+    harnessCapabilities({harnesses:[harness],checkReadiness:!running,codexModels:services.codexModels,claudeModels:services.claudeModels}),
   ]);
   if (id!==await active()) throw stale();
   if (!['ok','expiring'].includes(account.health.state)) throw invalid('Sign in to the selected subscription in Settings.');
@@ -87,12 +94,16 @@ export function registerAssistantSettings(app:FastifyInstance, services:WebServi
     check(req);
     return data;
   });
-  async function save(req:FastifyRequest,input:Input){
+  async function save(req:FastifyRequest,input:Input, live?:Settings){
     check(req,true);
     const id=targetRole(req);
     if(!input.revision)throw stale();
     const {configuration,current:document,agent,role,brain}=read(services,id,input.revision);
-    const {harness,model,effort}=await verify(services,input);
+    const {harness,model,effort}=await verify(services,input,!!live && input.harness===role.harness && role.session==='acp');
+    if(live){
+      const latest=await personalModelSettings(services,id,check(req,true),input.revision,role);
+      if(latest.error || latest.generation!==live.generation || latest.revision!==live.revision)throw stale();
+    }
     const changing=role.harness!==harness || role.session!=='acp';
     if(changing){
       try{setupPermissions(role.permissions,harness)}
@@ -124,24 +135,21 @@ export function registerAssistantSettings(app:FastifyInstance, services:WebServi
     const id=targetRole(req);
     const {role,current}=read(services,id);
     const {harness}=role;
-    const report=await harnessCapabilities({harnesses:[harness],codexModels:services.codexModels,claudeModels:services.claudeModels});
-    const adapter=report.harnesses.find(h=>h.harness===harness&&h.ready&&h.discovery?.state==='known');
-    const models=adapter?.models.filter(m=>m.available)??[];
-    const state=(revision:string,model?:string|null,effort?:string|null)=>settingsSnapshot(digest([scope,id,revision]),{fields:[
-      {kind:'model',value:model??undefined,options:models.map(m=>({value:m.id,label:m.label})),scope:'agent',effect:'restart'},
-      {kind:'effort',value:effort??undefined,options:(models.find(m=>m.id===model)?.efforts??[]).map(value=>({value})),scope:'agent',effect:'restart'}
-    ]});
-    check(req,!!change);
-    const before=state(current.revision,role.model,role.effort);
-    if(!change)return before;
+    const before=await personalModelSettings(services,id,scope,current.revision,role);
+    if(check(req,!!change)!==scope)throw stale();
+    read(services,id,current.revision);
+    if(!change || before.error)return before;
     const error=checkChoice(before,change,false);
     if(error)return {...before,error};
-    const model=change.kind==='model'?change.value:role.model;
-    const effort=change.kind==='effort'?change.value:role.effort;
+    const selected=(kind:Change['kind'])=>before.fields.find(f=>f.kind===kind)?.value;
+    const model=change.kind==='model'?change.value:selected('model');
     if(!model)return {...before,error:'unsupported'};
-    const next=await save(req,{harness,revision:current.revision,model,
-      effort:effort&&models.find(m=>m.id===model)?.efforts?.includes(effort)?effort:null});
-    return state(next.revision,next.saved.model,next.saved.effort);
+    const effort=change.kind==='effort'?change.value:selected('effort');
+    const next=await save(req,{harness,revision:current.revision,model,effort},before);
+    const after=read(services,id,next.revision);
+    const response=await personalModelSettings(services,id,scope,next.revision,after.role);
+    if(check(req,true)!==scope)throw stale();
+    return response;
   });
   app.post(route+'/restart',async(req,reply)=>{
     const scope=check(req,true),id=targetRole(req);
@@ -151,7 +159,8 @@ export function registerAssistantSettings(app:FastifyInstance, services:WebServi
     const data=await view(services,targetRole(req));
     if(data.revision!==body.revision || body.fresh!==data.fresh)throw stale();
     const {actionId,confirmation}=body;
-    await verify(services,{...data.saved,model:data.saved.model??undefined});
+    await verify(services,{...data.saved,model:data.saved.model??undefined},
+      !data.fresh && data.running?.harness===data.saved.harness);
     const guard=()=>{
       if(check(req,true)!==scope)throw stale();
       read(services,id,body.revision);

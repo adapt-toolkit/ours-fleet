@@ -231,6 +231,38 @@ export function makeClaudeCodeAdapter(
       },
     }, transport),
     supportsResume: true,
+    modelSettings: {
+      profile: {
+        provider: 'claude', effect: 'restart',
+      // An ACP family alias is a display choice, not a replacement for a pinned launch ID.
+      matchesLaunch: (reported, launched) =>
+        ['sonnet','opus','haiku','fable'].includes(reported) && launched.startsWith('claude-'+reported+'-'),
+      normalize(fields, saved) {
+        return fields.map(field=>{
+          if(field.kind==='effort')return {...field,options:field.options.filter(o=>o.value!=='default')};
+          // Default and unresolved aliases cannot specify the exact version for the next launch.
+          const options=field.options.filter(o=>o.value.startsWith('claude-'));
+          if(saved.model && !options.some(o=>o.value===saved.model))
+            options.unshift({value:saved.model});
+          return {...field,options};
+        });
+      },
+      },
+      async discover(deps, models, probe) {
+        if (!deps.claudeModels) return {models};
+        const result = await probe(deps.claudeModels, 9_000, 'Claude Code model discovery');
+        const offered = typeof result === 'string' ? { state: 'unknown' as const, reason: result } : result;
+        const discovery = offered.state === 'known' ? { state: 'known' as const } : { state: 'unknown' as const, reason: offered.reason };
+        // Claude's list names current choices, not everything the account may run: a maintained model it omits stays
+        // selectable and Claude checks it at launch, as before.
+        if (offered.state === 'known') models = [
+          ...offered.models.map(model => models.find(known => known.id === model.id)
+            ?? { ...model, efforts: [...model.efforts], available: true, source: 'runtime-discovery' as const }),
+          ...models.filter(known => !offered.models.some(model => model.id === known.id)),
+        ];
+        return { models, discovery, ...(discovery.state==='unknown' ? {discoveryHint:'Showing the packaged model list.'} : {}) };
+      },
+    },
     modelCapabilities: () => ({
       sessions: ['acp'],
       models: packagedModelCatalog('claude-code').map(model => ({ id: model.model, label: model.label, efforts: model.efforts })),

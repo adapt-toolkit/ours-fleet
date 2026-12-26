@@ -125,6 +125,20 @@ export interface HarnessModelCapabilities {
   customModels: boolean;
 }
 
+export interface HarnessModelPolicy {
+  /** A profile edit configures the next ACP launch. It never writes to the active turn. */
+  profile: {
+    provider: import('../subscriptions/store.js').SubscriptionProvider;
+    effect: 'restart';
+    normalize?(fields: import('../session/model-settings.js').Setting[], saved: {model?:string|null; effort?:string|null}): import('../session/model-settings.js').Setting[];
+    matchesLaunch?(reported: string, launched: string): boolean;
+  };
+  discover(deps: import('../application/harness-capabilities.js').HarnessCapabilityDeps,
+    models: import('../application/harness-capabilities.js').CapabilityModel[],
+    probe: <T>(read: () => Promise<T>, ms: number, label: string) => Promise<T | string>
+  ): Promise<Pick<import('../application/harness-capabilities.js').HarnessCapability, 'models' | 'discovery' | 'discoveryHint'>>;
+}
+
 export interface HarnessAdapter {
   id: string;
   /** Harness-specific construction behind Fleet's shared live-session contract. */
@@ -133,6 +147,7 @@ export interface HarnessAdapter {
   checkPrereqs(): Promise<PrereqReport>;
   /** Models and efforts this adapter supports. Optional for test adapters. */
   modelCapabilities?(): HarnessModelCapabilities;
+  modelSettings?: HarnessModelPolicy;
   /**
    * `role` is the SESSION-AWARE half: some harness options can only be honoured
    * on some session types, and an option that is silently dropped is worse than

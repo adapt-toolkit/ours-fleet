@@ -14,6 +14,7 @@ import { AuditSink } from '../../src/web/audit.js';
 import { TrustedDeviceStore } from '../../src/web/device-store.js';
 import { buildWebServer } from '../../src/web/server.js';
 import { FleetConfigService } from '../../src/web/fleet-config-service.js';
+import { acpSettings, settingsSnapshot } from '../../src/session/model-settings.js';
 
 const boundary = { origin: 'http://127.0.0.1:49271', host: '127.0.0.1:49271' };
 let home:string, close:()=>Promise<void>;
@@ -43,13 +44,22 @@ async function fixture(readOnly=false){
   const check=vi.fn(async()=>({health:{state:'ok'}}));
   const execute=vi.fn(async()=>({actionId:'restart-test',state:'accepted',detail:'private'}));
   const auth=new WebAuth(boundary.origin,boundary.host,Date.now,new TrustedDeviceStore(home));
+  const live = {alive:true,backend:'acp',readiness:'idle',runningHarness:'codex',
+    runtimeModel:{value:'gpt-6.1-sol'},reasoningEffort:{value:'medium'},lastError:'private'};
+  const adapter = acpSettings([
+    {category:'model',type:'select',id:'provider-model',currentValue:brain.model,
+      options:[{value:brain.model},{value:'gpt-6.2-sol'}]},
+    {category:'thought_level',type:'select',id:'provider-effort',currentValue:'medium',
+      options:[{value:'medium'},{value:'high'}]},
+  ],async()=>{throw Error('must never change a running personal session')});
+  const configureModel = vi.fn(async()=>settingsSnapshot('session-one',adapter));
+  const codexModels = vi.fn(async()=>({state:'known',models:[brain.model,'gpt-6.2-sol']}));
   const server=await buildWebServer({
     audit:new AuditSink(join(home,'audit')), configuration,commands:{execute},
-    codexModels:async()=>({state:'known',models:[brain.model]}),
+    codexModels,
     claudeModels:async()=>({state:'known',models:[{id:'claude-test',label:'Claude Test',efforts:['high']}]}),
     subscriptions:{check,list:async()=>['codex','claude'].map(provider=>({provider,activeProfileId:'private'}))},
-    session:async()=>({describe:async()=>({snapshot:{alive:true,readiness:'idle',runningHarness:'codex',
-      runtimeModel:{value:'runtime'},reasoningEffort:{value:'low'},lastError:'private'}})}),
+    session:async()=>({configureModel,describe:async()=>({snapshot:live,features:['model_settings_v1']})}),
   } as any,boundary,{auth});
   close=()=>server.app.close();
   const exchange=await server.app.inject({method:'POST',url:'/api/v1/auth/exchange',
@@ -60,7 +70,7 @@ async function fixture(readOnly=false){
   const get=(suffix='')=>server.app.inject({method:'GET',url:url+suffix+'?scopeToken='+scopeToken,headers});
   const post=(payload:object,action='')=>server.app.inject({method:'POST',url:url+action,headers,payload:{scopeToken,...payload}});
   const revision=configuration.read(true).revision;
-  return {configuration,get,post,revision,execute,check,brain,split:splitRootFor(configPath)};
+  return {configuration,get,post,revision,execute,check,brain,split:splitRootFor(configPath),live,adapter,configureModel,codexModels};
 }
 const other={harness:'claude-code',model:'claude-test',effort:'high'};
 it('saves an isolated Assistant choice, reports actual runtime and confirms fresh restart separately',async()=>{
@@ -77,7 +87,7 @@ it('saves an isolated Assistant choice, reports actual runtime and confirms fres
   expect(shared()).toBe(bytes);
   const data=await get();
   expect(data.body).not.toContain('private');
-  expect(data.json()).toMatchObject({running:{harness:'codex',model:'runtime',effort:'low'},saved:other,fresh:true});
+  expect(data.json()).toMatchObject({running:{harness:'codex',model:'gpt-6.1-sol',effort:'medium'},saved:other,fresh:true});
   expect((await post({revision,...other})).statusCode).toBe(409);
   const request={revision:data.json().revision,actionId:'restart-test',fresh:true};
   expect((await post(request,'/restart')).statusCode).toBe(400);
@@ -128,4 +138,39 @@ it('scopes adapter settings to the selected personal agent and rejects stale or 
   expect((await post({change},path)).json().fields[1].value).toBe('high');
   expect((await post({change},path)).json().error).toBe('stale');
   expect(execute).not.toHaveBeenCalled();
+});
+
+it('uses the live selection contract when plugin diagnostics fail and saves only for restart',async()=>{
+  const {get,post,execute,configureModel,live,brain}=await fixture();
+  const plugin=vi.mocked(getAdapter('codex').checkPrereqs);
+  plugin.mockResolvedValue({ok:false,installed:true,checks:[{name:'ours plugin',ok:false,detail:'timeout'}]});
+  const path='/model-settings';
+  const report=(await get(path)).json();
+  expect(report.fields.map((f:any)=>f.options.map((o:any)=>o.value))).toEqual([[brain.model,'gpt-6.2-sol'],['medium','high']]);
+  expect(report.fields.every((f:any)=>f.scope==='agent'&&f.effect==='restart')).toBe(true);
+  plugin.mockImplementation(()=>new Promise(()=>{}));
+  const change={generation:report.generation,revision:report.revision,kind:'effort',value:'high'};
+  expect((await post({change},path)).json().fields[1].value).toBe('high');
+  const data=(await get()).json();
+  expect(data.saved.effort).toBe('high');
+  expect(data.running.effort).toBe('medium');
+  expect(live.reasoningEffort.value).toBe('medium');
+  expect(execute).not.toHaveBeenCalled();
+  expect((await post({revision:data.revision,fresh:false,actionId:'restart-test',confirmation:'Assistant'},'/restart')).statusCode).toBe(202);
+  expect(execute).toHaveBeenCalledTimes(1);
+  expect(plugin).not.toHaveBeenCalled();
+  expect(configureModel.mock.calls.every(call=>call.at(0)===undefined)).toBe(true);
+});
+it('refuses stale live revisions, an offline session, and choices absent from the current account',async()=>{
+  const {get,post,revision,configuration,configureModel,adapter,live,codexModels}=await fixture();
+  const path='/model-settings';
+  const report=(await get(path)).json();
+  const change={generation:report.generation,revision:report.revision,kind:'model',value:'gpt-6.2-sol'};
+  configureModel.mockResolvedValueOnce(settingsSnapshot('replacement',adapter));
+  expect((await post({change},path)).json().error).toBe('stale');
+  codexModels.mockResolvedValue({state:'known',models:[]});
+  expect((await post({change},path)).statusCode).toBe(400);
+  live.alive=false;
+  expect((await get(path)).json()).toMatchObject({fields:[],error:'offline'});
+  expect(configuration.read().revision).toBe(revision);
 });
