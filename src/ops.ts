@@ -1,3 +1,4 @@
+import { PermissionPolicyError, requirePermissionPolicy } from './permissions.js';
 import { requireManualLaunch } from './application/team-authority.js';
 import { retireNotificationTarget } from './notifications/target-cleanup.js';
 import { withTaskFolderUseFence } from './rooms-tasks/workspace-removal.js';
@@ -133,9 +134,9 @@ export async function up(
   const outcomes: InstallOutcome[] = [];
   const refused:string[]=[];
   for (const role of selectRoles(cfg, names)) {
-    try { continuation(role); }
+    try { requirePermissionPolicy(role); continuation(role); }
     catch (error) {
-      if (names.length || !(error instanceof ContinuationError)) throw error;
+      if (names.length || !(error instanceof ContinuationError || error instanceof PermissionPolicyError)) throw error;
       refused.push(error.message);
       deps.log(error.message);
       continue;
@@ -288,6 +289,7 @@ export async function restartRoles(
   cfg: FleetConfig, names: string[], deps: OpsDeps, mode: 'keep' | 'fresh', configPath?: string,
 ): Promise<void> {
   requireManualLaunch();
+  for (const role of selectRoles(cfg,names)) requirePermissionPolicy(role);
   if (mode==='keep') for(const role of selectRoles(cfg,names)) {
     if(pendingReplacement(agentDir(role.name)))
       throw Error('A new conversation is pending. Cancel the request in App session settings before resuming.');

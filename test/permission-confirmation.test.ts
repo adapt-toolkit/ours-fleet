@@ -19,7 +19,7 @@ function trace() {
 async function start(opts: {
   resumed?: string;
   defaultMode?: string;
-  approval?: 'ask' | 'auto' | 'allow';
+  approval?: 'ask' | 'auto' | 'allow' | 'deny';
   override?: string;
   codex?: boolean;
   readonly?: boolean;
@@ -65,10 +65,12 @@ async function start(opts: {
     harness: opts.codex ? 'codex' : 'claude-code',
     session: 'acp',
     permissionsDeclared: !opts.override,
+    approvalSource:opts.approval?'explicit':'builtin',
     permissions: { approval: opts.approval ?? 'ask', filesystem: opts.readonly ? 'read-only' : 'workspace' },
     harness_options: opts.override ? { permission_mode: opts.override } : undefined,
   } as ResolvedRole;
   const prep = {
+    ...(opts.approval==='deny'?await adapter.prepareSession(role,{stateDir:dir,runCwd:dir}):{}),
     env: {
       FIXTURE_MODE: JSON.stringify({
         ...opts,
@@ -92,6 +94,15 @@ async function start(opts: {
     log() {},
   });
 }
+
+it.each([{}, {resumed:'auto'}, {resumed:'auto',load:true}])('carries the plan restriction through startup %j',async opts=>{
+  const session=await start({...opts,approval:'deny'});
+  try {
+    expect(trace()).toContain('useAutoModeDuringPlan=false');
+    expect(trace()).toContain('disableAutoMode=disable');
+    expect(session.snapshot().permissionMode?.nativeMode).toBe('plan');
+  } finally {await session.close()}
+});
 
 it.each([
   [{}, 'default'],

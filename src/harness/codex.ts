@@ -657,6 +657,9 @@ export function makeCodexAdapter(
     },
 
     inheritedPermissionMode(role) {
+      // The parent runs legacy deny as on-request. Inheriting that as
+      // portable auto would enable automatic approvals on another adapter.
+      if (role.permissions?.approval === 'deny') return 'ask';
       if (role.session === 'codex-app-server')
         return fleetModeForApproval(neutralApprovalPolicy(role));
       return fleetModeForApproval(approvalPolicy(role) ?? 'untrusted');

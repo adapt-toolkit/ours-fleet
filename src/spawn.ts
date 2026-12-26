@@ -1,3 +1,4 @@
+import { requirePermissionPolicy } from './permissions.js';
 import { requireManualLaunch } from './application/team-authority.js';
 import { taskSupervisorMayRun } from './task-supervision.js';
 import { currentAgentId } from './agent-renames.js';
@@ -76,6 +77,7 @@ export interface SpawnOpts {
   roomMemberStartup?: RoomMemberStartup;
   /** Internal provenance labels for values filled by the caller's supervisor. */
   inheritedFromCaller?: string[];
+  callerApprovalSource?: ResolvedRole['approvalSource'];
   /**
    * Path to a file holding exactly the existing `isolation:` mapping — the same
    * schema fleet.yaml uses, not a second policy language. The ONE new operator
@@ -131,6 +133,14 @@ function resolvedSpawn(o: SpawnOpts): { definition: AgentDefinition; role: Resol
     additionalAgent: { id: o.name, definition, temporary: o.temp === true },
   });
   const role = findRole(cfg, o.name);
+  // Only after resolving a named brain can we pick the child's policy.
+  // Rebuild once so dry run, YAML, snapshots and validation all see ask.
+  if (o.approval === 'deny' && o.inheritedFromCaller?.includes('approval') &&
+      !getAdapter(role.harness).supportsInheritedDeny)
+    return resolvedSpawn({ ...o, approval: 'ask' });
+  if (o.inheritedFromCaller?.includes('approval') && o.callerApprovalSource)
+    role.approvalSource = o.callerApprovalSource;
+  requirePermissionPolicy(role);
   if (o.temp) role.temporaryLoopSource = o.loopSource
     ?? (role.temporaryLoops?.length ? 'agent-template' : 'omitted');
   if (o.noLoops === true) role.temporaryLoops = [];
@@ -267,10 +277,12 @@ export function spawnDryRun(o: SpawnOpts): SpawnDryRun {
  * record exists to be read, and must not become a place credentials collect.
  */
 function provenanceSettings(
-  o: SpawnOpts, defaults: Record<string, unknown>, resolvedLoops: ResolvedRoleLoop[] = [],
+  o: SpawnOpts, defaults: Record<string, unknown>, role: ResolvedRole,
 ): Record<string, ProvenanceEntry> {
   const perms = (defaults.permissions ?? {}) as Partial<CommonPermissions>;
+  const resolvedLoops = role.temporaryLoops ?? [];
   const callerDefaults = new Set(o.inheritedFromCaller ?? []);
+  const approval = callerDefaults.has('approval') ? role.permissions.approval : o.approval;
   const tagged = (key: string, entry: ProvenanceEntry): ProvenanceEntry =>
     callerDefaults.has(key) ? { ...entry, source: 'caller-role' } : entry;
   const selection = (value: AgentSelection | undefined): string | undefined =>
@@ -283,7 +295,7 @@ function provenanceSettings(
       : { value: o.name, source: 'built-in' },     // defaults to the role name
     cwd: tagged('cwd', provenanceOf(o.cwd, undefined, undefined)),
     coordinator: tagged('coordinator', provenanceOf(o.coordinator, undefined, undefined)),
-    approval: tagged('approval', provenanceOf(o.approval, perms.approval, 'ask')),
+    approval: tagged('approval', provenanceOf(approval, perms.approval, 'ask')),
     filesystem: tagged('filesystem', provenanceOf(o.filesystem, perms.filesystem, 'workspace')),
     isolation: o.isolationFile
       ? { value: 'declared via --isolation-file', source: 'cli' }
@@ -332,7 +344,7 @@ export async function spawnPermanent(
       mkdirSync(agentRoot, { recursive: true });
       creation.onStage?.('writing_role');
       const file = join(agentRoot, `${o.name}.yaml`);
-      writeRoleFile(tx, file, stringify(agentDefinitionFromSpawn(o)));
+      writeRoleFile(tx, file, stringify(prepared.definition));
       // `up` materialises the state dir and registers the service. Journal the
       // dir before it exists so a failure leaves the name genuinely reusable
       // rather than blocked by a half-built directory.
@@ -356,7 +368,7 @@ export async function spawnPermanent(
       // launch still records how it was asked for.
       const provenance = buildProvenance({
         role: o.name, lifetime: 'permanent', fleetVersion: VERSION,
-        settings: provenanceSettings(o, cfg.defaults, prepared.role.temporaryLoops),
+        settings: provenanceSettings(o, cfg.defaults, prepared.role),
         surface: o.surface, creationActionId: o.creationActionId, callerRole: o.callerRole,
       });
       mkdirSync(agentDir(o.name), { recursive: true });
@@ -364,6 +376,7 @@ export async function spawnPermanent(
       writeProvenance(agentDir(o.name), provenance);
       recordGeneratedAgentSource(
         agentDir(o.name), o.configPath ?? defaultConfigPath(), file,
+        prepared.role.approvalSource ?? 'unknown', prepared.definition.permissions?.approval ?? null,
       );
       creation.onStage?.('registering_supervisor');
       await up(
@@ -464,7 +477,7 @@ async function spawnTempInner(
   const dir = applyRole(role, { temp: true, identityGuarantee: 'unverified', configPath: o.configPath });
   const provenance = buildProvenance({
     role: o.name, lifetime: 'temporary', fleetVersion: VERSION,
-    settings: provenanceSettings(o, cfg.defaults, preparedRole.temporaryLoops),
+    settings: provenanceSettings(o, cfg.defaults, preparedRole),
     surface: o.surface, creationActionId: o.creationActionId, callerRole: o.callerRole,
   });
   writeProvenance(dir, provenance);

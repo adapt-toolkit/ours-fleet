@@ -1,3 +1,4 @@
+import { describePermissionMode } from './permissions.js';
 import { erasedArg, redactErasedContent, writePrivacyFilteredLedger } from './erased-resources.js';
 import { existsSync, readFileSync } from 'node:fs';
 import { createHash, randomUUID } from 'node:crypto';
@@ -679,7 +680,8 @@ function agentConfigurationFieldGroups(configuration: AgentLaunchConfiguration):
     ['Approval', markdownProse(configuration.approval)],
     ['Filesystem', markdownProse(configuration.filesystem)],
     ['Wait', configuration.unattended ? markdownProse(configuration.unattended) : undefined],
-    ['Fleet mode', markdownProse(configuration.permissionMode.fleetMode)],
+    ['Fleet mode', describePermissionMode(configuration.harness,configuration.permissionMode)
+      ?? markdownProse(configuration.permissionMode.fleetMode)],
     ['Native mode', markdownProse(configuration.permissionMode.nativeMode)],
   ], optional, tail: [
     ['Loop policy', configuration.loops ? 'Skip if busy' : undefined],

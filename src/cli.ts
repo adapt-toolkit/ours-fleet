@@ -58,7 +58,7 @@ import { stringify } from 'yaml';
 import { creationBuildNote, formatProvenance, readProvenance } from './creation.js';
 import { doctor } from './doctor.js';
 import {
-  allWarnings, analyzeFleetPermissions, effectivePermissionMode, formatNative, permissionCompatibility,
+  allWarnings, analyzeFleetPermissions, describePermissionMode, effectivePermissionMode, formatNative, permissionCompatibility,
 } from './permissions.js';
 import { AI_DOCS } from './docs.js';
 import { renderAgentConfiguration, selectionOrigin, summarizeResolvedLaunch } from './lifecycle-summary.js';
@@ -372,7 +372,7 @@ cOpt(program.command('config').description('validate + print the merged plan (no
             + `(${r.owner_channel.owners.length} authorized sender(s), `
             + `interrupt=${r.owner_channel.interrupt})`);
         console.log(`    permissions: approval=${r.permissions.approval} `
-          + `filesystem=${r.permissions.filesystem}`);
+          + `filesystem=${r.permissions.filesystem} approval-source=${r.approvalSource ?? 'unknown'}`);
         if (perms?.supported)
           console.log(`    native:      ${formatNative(perms.native)}`
             + `${perms.exact ? '' : ' (not an exact representation)'}`);
@@ -1248,7 +1248,8 @@ cOpt(program.command('spawn [name]').description('spawn a new agent (permanent b
         console.log(`  ${result.harness}/${result.session}`
           + `${result.model ? ` model=${result.model}` : ''}`
           + (result.permissionMode
-            ? `; permission=${result.permissionMode.fleetMode} native=${result.permissionMode.nativeMode}`
+            ? '; '+(describePermissionMode(result.harness,result.permissionMode) ??
+              `permission=${result.permissionMode.fleetMode} native=${result.permissionMode.nativeMode}`)
             : '') + '; '
           + `monitor=${result.monitor.mode} interrupt=${result.monitor.interrupt}`);
         if (result.inherited.length)
@@ -1274,8 +1275,8 @@ cOpt(program.command('spawn [name]').description('spawn a new agent (permanent b
           + `at ${lastProvenance.createdAt} (${lastProvenance.lifetime})`);
         for (const line of formatProvenance(lastProvenance)) console.log(line);
       }
-      console.log(`  permission=${plannedPermissionMode.fleetMode} `
-        + `native=${plannedPermissionMode.nativeMode}`);
+      console.log('  '+(describePermissionMode(created.plan.preview.resolvedRole.harness,plannedPermissionMode)
+        ?? `permission=${plannedPermissionMode.fleetMode} native=${plannedPermissionMode.nativeMode}`));
       console.log(`  ${renderAgentConfiguration(summarizeResolvedLaunch(
         created.plan.preview.resolvedRole, {
           role: selectionOrigin(o.role ?? o.agentDefinition?.role),

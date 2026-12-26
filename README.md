@@ -929,8 +929,8 @@ console or not. It ends without an answer only when its turn or session really
 ends. The retired `unattended` key is accepted and ignored, with one startup
 warning naming the role. Fleet never decides a raised request itself:
 `approval` only selects the harness's native mode, which decides whether a
-request is raised at all, and the deprecated `deny` alias no longer refuses
-anything. Owner decisions, and requests ended with their turn or session
+request is raised at all. The deprecated `deny` policy selects Claude
+`plan` or Codex `on-request`. Fleet still waits for the Owner on raised requests. Owner decisions, and requests ended with their turn or session
 (recorded as cancelled), are written to
 `~/.ours-fleet/agents/<Name>/.session-events.jsonl` with the reason, and
 `ours-fleet peek`/`attach` render them.
@@ -975,6 +975,50 @@ only for compatibility and retains its conservative Codex `on-request` /
 Claude `plan` translation. `allow` is a real grant — give it deliberately, and keep per-role
 [`isolation:`](#agent-isolation) as the outer boundary, which no permission
 mode can cross.
+
+**Claude approval compatibility.** Fleet checks the following combinations
+when a role, template or inherited owner setting declares an approval policy.
+An incompatible override blocks that role before launch. Other roles can
+still start with an unqualified `up`.
+
+| Declared approval | No native override | Accepted explicit `permission_mode` |
+| --- | --- | --- |
+| `deny` (legacy) | `plan` | `plan` |
+| `ask` | `default` | `default`, `plan` |
+| `auto` | `auto` | `auto`, `acceptEdits`, `dontAsk`, `default`, `plan` |
+| `allow` | `bypassPermissions` | All six supported modes |
+
+These modes apply different rules. Existing native allow rules can authorize
+actions without a prompt even in `default`. The `plan` mode allows planning
+and reading. For declared `deny` or `ask` with `plan`, Fleet sends
+`useAutoModeDuringPlan=false` and `disableAutoMode=disable` to the bundled
+Claude adapter on startup, resume and load. Mode confirmation verifies
+`plan` only. Fleet cannot verify whether the adapter or account policy
+honored these additional settings. Fleet blocks custom ACP commands for
+declared `deny` (including its implicit `plan`) or declared `ask` with
+`plan` before launch. A custom command with `ask` and `default` still has
+to confirm its mode. Any permission request that reaches Fleet waits
+for the Owner, including under legacy `deny`.
+
+When a child inherits `deny` from Claude in `plan`, a Claude child keeps
+`deny`. Other adapters, including both Codex backends, inherit `ask` unless
+they explicitly support the inherited planning restriction. A Codex
+parent with legacy `deny` passes `ask` to children on both backends.
+Its own runtime approval stays unchanged.
+
+In `auto`, Claude evaluates actions and may prompt. Explicit `acceptEdits`
+permits file edits without model review or an Owner prompt. An unrequested
+fallback from `auto` to `acceptEdits` fails startup. In `dontAsk`, Claude
+never prompts and rejects actions that lack prior permission. This makes
+`dontAsk` incompatible with `ask`. The `bypassPermissions` mode requests full
+access and conflicts with declared `auto`. Codex ACP retains native overrides.
+
+A filesystem setting alone leaves approval unspecified. With the built-in
+fallback, explicit native modes retain priority. Older generated agents and
+temporary snapshots without an approval source retain their native overrides
+and report an unknown source. Editing a model, effort or unrelated field
+preserves the recorded approval source. Changing approval sets a new
+explicit policy. Check the native mode and its source when reviewing agents.
 
 Before upgrading, run `ours-fleet permission-check` with the candidate CLI.
 It lists configuration risks for agents and templates without contacting

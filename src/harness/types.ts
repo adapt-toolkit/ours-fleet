@@ -166,13 +166,18 @@ export interface HarnessAdapter {
     nativeMode: string;
   };
   /** Configured portable intent to inherit when a live runtime preset is narrower. */
-  inheritedPermissionMode?(role: ResolvedRole): FleetPermissionMode;
+  inheritedPermissionMode?(role: ResolvedRole): import('../config.js').ApprovalMode;
+  /** Exact mode wording when the portable approximation would be misleading. */
+  describePermissionMode?(nativeMode:string):string|undefined;
   /**
    * REQUIRED. Every adapter must either translate neutral permissions or
    * explicitly declare that it cannot. Enforced at registration.
    */
   translatePermissions(permissions: CommonPermissions): PermissionTranslation;
+  /** Opt in only when the child preserves the legacy planning restriction. */
+  supportsInheritedDeny?: boolean;
   /** Configuration-only compatibility advice. No account or native process probes. */
+  permissionConflict?(role: ResolvedRole): string | undefined;
   permissionCompatibility?(role: ResolvedRole): string | undefined;
   /** Permission result after native harness_options precedence is applied. */
   effectivePermissions?(role: ResolvedRole): PermissionTranslation;

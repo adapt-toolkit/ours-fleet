@@ -85,6 +85,13 @@ for await (const line of createInterface({ input: process.stdin })) {
         agentCapabilities: fixture.newOnly ? {} : { loadSession: true, sessionCapabilities: fixture.load ? {} : { resume: {} } },
       };
     if (['session/new', 'session/resume', 'session/load'].includes(method)) {
+      if(fixture.approval==='deny') {
+        const settings=params._meta?.claudeCode?.options?.settings;
+        const {configuredSettings}=await import(pathToFileURL(dist('session-env.js')));
+        const actual=await configuredSettings(settings,params.cwd);
+        log('disableAutoMode='+actual?.disableAutoMode);
+        log('useAutoModeDuringPlan='+actual?.useAutoModeDuringPlan);
+      }
       log('initial ' + current());
       result = {
         sessionId,

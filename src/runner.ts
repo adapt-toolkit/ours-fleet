@@ -1,3 +1,4 @@
+import { describePermissionMode, requirePermissionPolicy } from './permissions.js';
 import { resolveConfigPath } from './paths.js';
 export { resolveConfigPath } from './paths.js';
 import { bindAssistantSession, markFirstAttempt, launchEvidence } from './assistant-chat/session-binding.js';
@@ -264,8 +265,8 @@ async function executeManagedSpawn(
   log(`[${caller.name}] managed fleet proxy spawned ${result.lifetime} role ${result.role} `
     + `harness=${result.harness} session=${result.session} `
     + `model=${result.model ?? '(harness default)'} `
-    + `permission=${result.permissionMode!.fleetMode} `
-    + `native=${result.permissionMode!.nativeMode}`);
+    + (describePermissionMode(result.harness,result.permissionMode!) ??
+      `permission=${result.permissionMode!.fleetMode} native=${result.permissionMode!.nativeMode}`));
   return result;
 }
 
@@ -556,6 +557,7 @@ export function loadTempRole(name: string): ResolvedRole {
   const p = join(agentDir(name, true), 'role.yaml');
   if (!existsSync(p)) throw new Error(`temp role '${name}' has no snapshot at ${p}`);
   const role = parse(readFileSync(p, 'utf8')) as ResolvedRole;
+  role.approvalSource ??= 'unknown';
   // Upgrade snapshots written before monitor.mode/interrupt existed. A snapshot
   // with no monitor block keeps the historical native/no-supervisor behavior.
   if (role.monitor) role.monitor = resolveSnapshotMonitor(role.monitor);
@@ -622,6 +624,7 @@ export async function runOnce(
     role = findRole(cfg, name);
     staggerMs = cfg.startStaggerMs;
   }
+  requirePermissionPolicy(role);
   const effectiveModel = effectiveModelForRole(dir, role);
   if (effectiveModel !== role.model) {
     deps.log(`[${name}] model recovery drift: declared=${role.model ?? '(none)'} effective=${effectiveModel}`);

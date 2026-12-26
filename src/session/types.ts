@@ -266,6 +266,8 @@ export interface SessionSnapshot {
   runtimeModel?: RuntimeSelectorMetadata;
   reasoningEffort?: RuntimeSelectorMetadata;
   permissionMode?: {
+    description?:string;
+    source?: import('../config.js').ApprovalSource | 'native' | 'runtime';
     /** Effective harness-neutral policy after native overrides. */
     fleetMode: import('../config.js').FleetPermissionMode;
     /** Exact harness-native approval/permission mode used by this runner. */

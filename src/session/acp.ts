@@ -249,6 +249,8 @@ export interface AcpSessionOptions {
    * session-creation options the agent has already applied.
    */
   sessionMeta?: Record<string, unknown>;
+  /** Only settings the adapter must reassert on resume/load. Creation metadata stays separate. */
+  resumeMeta?: Record<string, unknown>;
   log(line: string): void;
   /** Test seam for the cancel-escalation grace period; production uses the default. */
   cancelGraceMs?: number;
@@ -1469,6 +1471,7 @@ export class AcpSession implements AgentSession {
     if (persisted && this.agentCapabilities?.sessionCapabilities?.resume != null) {
       const resumed = await this.connection.agent.request(acp.methods.agent.session.resume, {
         sessionId: persisted,
+        ...(this.options.resumeMeta ? { _meta:this.options.resumeMeta } : {}),
         cwd: this.options.cwd,
         mcpServers: this.declaredMcpServers(),
       }).catch(resumeFailed);
@@ -1484,6 +1487,7 @@ export class AcpSession implements AgentSession {
       try {
         const loaded = await this.connection.agent.request(acp.methods.agent.session.load, {
           sessionId: persisted,
+          ...(this.options.resumeMeta ? { _meta:this.options.resumeMeta } : {}),
           cwd: this.options.cwd,
           mcpServers: this.declaredMcpServers(),
         }).catch(resumeFailed);
