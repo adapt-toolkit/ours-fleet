@@ -10,5 +10,10 @@ export interface EditableFleetModel {
 export interface ProfileConfiguration {
   readonly path: string;
   read(includeDefinitions?: boolean): { revision: string; model: EditableFleetModel };
-  write(baseRevision: string, input: unknown, beforePublish?: () => void): Promise<unknown>;
+  write(
+    baseRevision: string,
+    input: unknown,
+    beforePublish?: () => void,
+    afterPublish?: () => void,
+  ): Promise<{ newRevision: string }>;
 }

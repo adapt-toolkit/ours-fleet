@@ -70,6 +70,7 @@ export class SessionManagement {
     private readonly deps: Dependencies,
     private readonly id: string,
     private readonly guard: () => void,
+    private readonly beforeProfileResponse?: (verify: () => void) => void,
   ) {}
   /** The Owner channel already holds the supervised session. Use the same
    * settings contract without a socket or prompt fallback. */
@@ -117,8 +118,50 @@ export class SessionManagement {
   profile() {
     return view(this.context);
   }
+  private async editProfile<T>(work: (context: AgentContext) => Promise<T>) {
+    const context = this.context;
+    try {
+      const result = await work(context);
+      const verify = context.checkPublished;
+      if (verify) {
+        verify();
+        this.beforeProfileResponse?.(() => {
+          try {
+            verify();
+          } catch (error) {
+            this.profileFailure(context, error);
+          }
+        });
+      }
+      return result;
+    } catch (error) {
+      return this.profileFailure(context, error);
+    }
+  }
+  private profileFailure(context: AgentContext, error: unknown): never {
+    const write = context.write ?? 'not_written';
+    const code = error instanceof FleetError ? error.code : 'internal';
+    if (write === 'not_written') {
+      if (!(error instanceof FleetError)) throw error;
+      throw new FleetError(code, error.message, {
+        ...error.options,
+        details: { ...error.details, write, submitted: false },
+      });
+    }
+    // Never include a profile or underlying read error in a withheld reply.
+    throw new FleetError(
+      code,
+      write === 'written'
+        ? 'Settings saved. Reload to view the current profile.'
+        : 'Save could not be verified.',
+      {
+        retryable: false,
+        details: { write, submitted: true, response: 'withheld' },
+      },
+    );
+  }
   save(input: ProfileInput, onPublishing?: () => void) {
-    return saveAgentSettings(this.context, input, onPublishing);
+    return this.editProfile((context) => saveAgentSettings(context, input, onPublishing));
   }
   apply(body: Restart, key: (id: string) => string) {
     return restartAgent(this.context, body, key);
@@ -128,7 +171,10 @@ export class SessionManagement {
     target: { kind: 'live' } | { kind: 'profile'; scope: string } = { kind: 'live' },
   ): Promise<Settings> {
     if (change !== undefined) change = modelChange(change);
-    if (target.kind === 'profile') return profileModel(this.context, target.scope, change);
+    if (target.kind === 'profile')
+      return change
+        ? this.editProfile((context) => profileModel(context, target.scope, change))
+        : profileModel(this.context, target.scope);
     return this.configure(await this.resolve(), change);
   }
 

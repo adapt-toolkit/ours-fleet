@@ -16,6 +16,7 @@ export function registerAssistantSettings(
   app: FastifyInstance,
   services: WebServices,
   current: (r: FastifyRequest, write?: boolean) => ChatConfig,
+  profileReplies: WeakMap<FastifyRequest, () => void>,
   route = legacyRoute,
   targetRole: (req: FastifyRequest) => string = () => 'Assistant',
 ) {
@@ -34,9 +35,14 @@ export function registerAssistantSettings(
     return {
       scope,
       id,
-      session: new SessionManagement(services, id, () => {
-        if (check(req, write) !== scope || targetRole(req) !== id) throw stale();
-      }),
+      session: new SessionManagement(
+        services,
+        id,
+        () => {
+          if (check(req, write) !== scope || targetRole(req) !== id) throw stale();
+        },
+        (verify) => profileReplies.set(req, verify),
+      ),
     };
   }
   app.get(route, (req) => target(req).session.profile());

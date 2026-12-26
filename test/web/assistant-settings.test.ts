@@ -28,7 +28,7 @@ afterEach(async()=>{
   vi.unstubAllEnvs(); vi.restoreAllMocks();
   rmSync(home,{recursive:true,force:true});
 });
-async function fixture(readOnly=false){
+async function fixture(readOnly=false,afterSave?:()=>Promise<void>){
   home=mkdtempSync(join(tmpdir(),'assistant-selection-'));
   for(const key of ['HOME','OURS_FLEET_HOME'])vi.stubEnv(key,home);
   vi.stubEnv('OURS_FLEET_ASSISTANT_CHAT','1');
@@ -74,6 +74,11 @@ async function fixture(readOnly=false){
     subscriptions:{check,list:async()=>(['codex','claude'] as const).map(provider=>({provider,activeProfileId:readSubscriptionState().providers[provider].activeProfileId}))},
     session:async()=>({configureModel,describe}),
   } as any,boundary,{auth});
+  if(afterSave)server.app.addHook('preSerialization',async(req,reply,payload)=>{
+    if(req.method==='POST' && req.url.endsWith('/settings') && reply.statusCode===200)
+      await afterSave();
+    return payload;
+  });
   close=()=>server.app.close();
   const exchange=await server.app.inject({method:'POST',url:'/api/v1/auth/exchange',
     headers:{...boundary,authorization:'Bootstrap '+server.auth.bootstrapSecret}});
@@ -278,6 +283,7 @@ it('refuses to publish a profile if the browser expires while checking the accou
   });
   const result=await saveField(f,'effort','high',report);
   expect(result.statusCode).toBe(401);
+  expect(result.json().error.details).toMatchObject({submitted:false,write:"not_written"});
   expect(f.configuration.read().revision).toBe(f.initialConfig);
 });
 async function selectAccount(provider:SubscriptionProvider='codex',id='private-second'){
@@ -350,6 +356,14 @@ it('account-change-race rejects an unreadable selection without disclosing the s
   expect(response.statusCode).toBeGreaterThanOrEqual(400);
   expect(response.body).not.toContain(subscriptionsRoot());
   expect(f.configuration.read().revision).toBe(f.initialConfig);
+});
+it('withholds the committed profile if the active account changes during serialization',async()=>{
+  const f=await fixture(false,()=>selectAccount());
+  const result=await f.post({...f.brain,revision:f.revision,effort:'high'});
+  expect(result.statusCode).toBe(409);
+  expect(result.json().error.details).toMatchObject({submitted:true,write:'written',response:'withheld'});
+  expect(result.body).not.toContain(f.brain.model);
+  expect((f.configuration.read(true).model.agents.Assistant.brain as any).inline.effort).toBe('high');
 });
 type Fixture=Awaited<ReturnType<typeof fixture>>;
 const path='/model-settings';
@@ -494,4 +508,38 @@ it('separates active permission evidence from the saved policy without exposing 
   expect((await get()).json().access.current.confirmed).toBe(false);
   Object.assign(live,{alive:false});
   expect((await get()).json().access.current).toBeUndefined();
+});
+it.each(['field','profile','account'])('retains the write result after losing response access for %s',async phase=>{
+  const f=await fixture();
+  const report=await readFields(f);
+  const write=f.configuration.write.bind(f.configuration);
+  vi.spyOn(f.configuration,'write').mockImplementationOnce(async(...args)=>{
+    const result=await write(...args);
+    if(phase==='account')await selectAccount();
+    else vi.spyOn(f.auth,'sessionValid').mockReturnValue(false);
+    return result;
+  });
+  const result=phase==='field'?await saveField(f,'effort','high',report):
+    await f.post({...f.brain,revision:f.revision,effort:'high'});
+  expect(result.statusCode).toBe(phase==='account'?409:401);
+  expect(result.json().error.details).toMatchObject({submitted:true,write:'written',response:'withheld'});
+  expect(result.body).not.toContain(f.brain.model);
+  expect(f.configuration.write).toHaveBeenCalledOnce();
+  expect((f.configuration.read(true).model.agents.Assistant.brain as any).inline.effort).toBe('high');
+  expect(f.execute).not.toHaveBeenCalled();
+});
+it.each(['uncertain','written'] as const)('reports %s if storage loses the response during publication',async state=>{
+  const f=await fixture();
+  const write=f.configuration.write.bind(f.configuration);
+  vi.spyOn(f.configuration,'write').mockImplementationOnce(async(...args)=>{
+    if(state==='written')await write(...args);
+    else args[2]?.();
+    throw Error('private storage diagnostic');
+  });
+  const result=await f.post({...f.brain,revision:f.revision,effort:'high'});
+  expect(result.json().error.details).toMatchObject({submitted:true,write:state,response:'withheld'});
+  expect(result.body).not.toContain('private');
+  expect(f.configuration.write).toHaveBeenCalledOnce();
+  expect(f.configuration.read().revision===f.initialConfig).toBe(state==='uncertain');
+  expect(f.execute).not.toHaveBeenCalled();
 });

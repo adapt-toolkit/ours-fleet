@@ -24,6 +24,8 @@ export type ProfileServices = Pick<HarnessCapabilityDeps, 'claudeModels' | 'code
   commands?: Pick<RoleCommandService, 'execute'>;
 };
 export interface AgentContext {
+  write?: 'not_written' | 'uncertain' | 'written';
+  checkPublished?: () => void;
   services: ProfileServices;
   id: string;
   guard(): void;
@@ -227,12 +229,26 @@ export async function saveAgentSettings(
   if (configuration.read().revision !== baseRevision || selectionRevision() !== accounts)
     throw stale();
   try {
-    await configuration.write(baseRevision, document.model, () => {
+    const result = await configuration.write(
+      baseRevision,
+      document.model,
+      () => {
+        guard();
+        if (selectionRevision() !== accounts) throw stale();
+        onPublishing?.();
+        context.write = 'uncertain';
+      },
+      () => {
+        context.write = 'written';
+      },
+    );
+    context.write = 'written';
+    context.checkPublished = () => {
       guard();
-      if (selectionRevision() !== accounts) throw stale();
-      onPublishing?.();
-      // Only a runner that established the conversation can bind its backend.
-    });
+      if (selectionRevision() !== accounts || configuration.read().revision !== result.newRevision)
+        throw stale();
+    };
+    context.checkPublished();
   } catch (error) {
     if (error instanceof FleetError && ['unauthorized', 'forbidden'].includes(error.code))
       throw error;

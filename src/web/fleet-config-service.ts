@@ -130,7 +130,7 @@ export class FleetConfigService {
     return result(current, currentModel, next, proposal, redacted, preflight);
   }
 
-  async write(baseRevision: string, input: unknown, beforePublish?: () => void): Promise<ConfigWriteResult> {
+  async write(baseRevision: string, input: unknown, beforePublish?: () => void, afterPublish?:()=>void): Promise<ConfigWriteResult> {
     return withFileLock(`${splitRootFor(this.path)}.web-edit.lock`, async () => {
       const current = readSources(this.path);
       assertRevision(baseRevision, current);
@@ -150,6 +150,7 @@ export class FleetConfigService {
       assertRevision(baseRevision, readSources(this.path));
       beforePublish?.();
       if (!changed.length) {
+        afterPublish?.();
         const redacted = redactModel(next);
         return { ...result(current, currentModel, next, proposal, redacted, preflight),
           saved: true, newRevision: baseRevision };
@@ -192,6 +193,7 @@ export class FleetConfigService {
         }
         throw safeError(error, sensitiveValues(next));
       }
+      afterPublish?.();
       const final = readSources(this.path);
       const redacted = redactModel(next);
       return { ...result(current, currentModel, next, proposal, redacted, preflight),

@@ -39,6 +39,7 @@ import Fastify, { type FastifyInstance, type FastifyRequest } from 'fastify';
 import fastifyWebsocket from '@fastify/websocket';
 import type { WebSocket } from 'ws';
 import { createHmac, randomBytes } from 'node:crypto';
+import {statusFor} from './error-status.js';
 import { FleetError, normalizeError } from '../application/errors.js';
 import type { FleetQueryService } from '../application/fleet-query-service.js';
 import type { RoleRepository } from '../application/role-repository.js';
@@ -138,12 +139,6 @@ export interface WebServer {
   events: FleetEventBus;
   close(): Promise<void>;
 }
-
-const statusFor = (code: string): number => ({
-  role_not_found: 404, resource_not_found: 404, unauthorized: 401, forbidden: 403, conflict: 409,
-  idempotency_conflict: 409, stale_state: 409, rate_limited: 429,
-  invalid_request: 400, capability_unavailable: 409, prerequisite_unavailable: 503,
-}[code] ?? 500);
 
 export async function buildWebServer(
   services: WebServices,

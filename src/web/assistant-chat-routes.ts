@@ -14,6 +14,7 @@ import { queueOwner } from '../assistant-chat/delivery.js';
 import { findStatus, markPersonalCardsSeen } from '../statuses/status-store.js';
 import { sessionIdentityCid } from '../statuses/status-ledger.js';
 import { publicStatus } from '../statuses/status-routes.js';
+import {statusFor} from './error-status.js';
 import { FleetError } from '../application/errors.js';
 import type { WebAuth, BrowserSession } from './auth.js';
 import { bindBrowserRequest } from './owner-browser.js';
@@ -77,6 +78,7 @@ export function chatPreview(){
 }
 export function registerChatRoutes(app:FastifyInstance,services:WebServices,auth:WebAuth,bounded=channelReads()){
  const browser=new WeakMap<FastifyRequest,BrowserSession>();
+ const profileReplies=new WeakMap<FastifyRequest,()=>void>();
  function current(request:FastifyRequest,write=false){
   browser.set(request,auth.authenticate(request,write));
   return currentBinding(request,write);
@@ -102,7 +104,7 @@ export function registerChatRoutes(app:FastifyInstance,services:WebServices,auth
  registerAssistantSettings(app,services,(request,write=false)=>{
   settingsAccess(request,write);
   return currentBinding(request,write);
- });
+ },profileReplies);
  app.post(base+'/device-action',async(req,reply)=>{
    const b=current(req,true);
    const id=browser.get(req)!.id;
@@ -130,6 +132,19 @@ export function registerChatRoutes(app:FastifyInstance,services:WebServices,auth
 
  const guarded=new WeakMap<FastifyRequest,()=>boolean>();
  app.addHook('onSend',async(req,reply,payload)=>{
+  const verifyProfile=profileReplies.get(req);
+  if(verifyProfile && reply.statusCode<400){
+    // Serialization may yield after a committed edit. Its guard includes
+    // both the request's original chat binding and the account selection.
+    try {verifyProfile();return payload}
+    catch(error){
+      if(!(error instanceof FleetError))throw error;
+      reply.removeHeader('Content-Encoding').removeHeader('Content-Length').removeHeader('Content-Disposition');
+      reply.code(statusFor(error.code)).type('application/json');
+      await services.audit?.record({requestId:req.id,action:'profile.save',result:'response_withheld',errorCode:error.code});
+      return JSON.stringify({error:error.toJSON()});
+    }
+  }
   const allowed=guarded.get(req);
   if(!allowed||reply.statusCode>=400||allowed())return payload;
   reply.removeHeader('Content-Encoding').removeHeader('Content-Length').removeHeader('Content-Disposition');
@@ -165,7 +180,7 @@ export function registerChatRoutes(app:FastifyInstance,services:WebServices,auth
   };
   guarded.set(req,()=>{try{validate();return true}catch{return false}});
   return validate();
- },personal+'/settings',role);
+ },profileReplies,personal+'/settings',role);
  app.get(personal+'/capabilities',async req=>{
   auth.authenticate(req);
   const id=role(req),state=resolveAgentChat(id),binding=state.binding;
