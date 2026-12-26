@@ -491,7 +491,9 @@ async function spawnTempInner(
   if (role.coordinator) role.coordinator = currentAgentId(role.coordinator);
   onStage?.('writing_role');
   guard?.();
-  storeTemporaryLaunch(role, o.creationActionId ?? randomUUID());
+  // A new layout seat needs no private launch descriptor until admission
+  // succeeds. Do not leave one behind (or replace a predecessor) on refusal.
+  if (!o.taskOwner?.layout) storeTemporaryLaunch(role, o.creationActionId ?? randomUUID());
   storeRoomSecret(role);
   if (role.roomMemberStartup) role.roomMemberStartup = { ...role.roomMemberStartup, invite: '' };
   const dir = applyRole(role, { temp: true, identityGuarantee: 'unverified', configPath: o.configPath });
@@ -509,15 +511,21 @@ async function spawnTempInner(
     stage: `temp state dir ${dir}`,
     undo: async () => {
       if (!enteredLauncher && prepared) {
-        // No process was requested. Keep the staging evidence out of both the
-        // live roster and the terminated-launch index used by task recovery.
+        // No process was requested. Isolate only this preparation by launch ID.
+        // Never retire it as a stopped process or retain an unstarted task brief.
         const current = lstatSync(dir);
         if (!current.isDirectory() || current.dev !== preparedDir.dev || current.ino !== preparedDir.ino
             || !isDeepStrictEqual(readTempSupervisor(dir), prepared))
           throw Error('temporary launch preparation changed during rollback');
         const recovery = join(stateRoot(), 'recovery', 'unlaunched');
         mkdirSync(recovery, { recursive: true, mode: 0o700 });
-        renameSync(dir, join(recovery, prepared.launchId));
+        const stage = join(recovery, prepared.launchId);
+        renameSync(dir, stage);
+        const moved = lstatSync(stage);
+        if (!moved.isDirectory() || moved.dev !== preparedDir.dev || moved.ino !== preparedDir.ino
+            || !isDeepStrictEqual(readTempSupervisor(stage), prepared))
+          throw Error('temporary launch preparation changed during isolation');
+        rmSync(stage, { recursive: true });
         return;
       }
       if (o.taskOwner || role.roomMemberStartup?.task_id) {
@@ -555,6 +563,7 @@ async function spawnTempInner(
   // cannot kill a live worker in the coordinator's cgroup.
   onStage?.('starting_temp');
   guard?.();
+  if (o.taskOwner?.layout) storeTemporaryLaunch(role, o.taskOwner.creationActionId);
   enteredLauncher = true;
   await launch(binPath, ['_run-temp', o.name], dir);
   return dir;

@@ -46,6 +46,15 @@ compatibility cleanup of legacy closed Rooms skips records with owned workspaces
 These choices reconcile close/remove wording with the requirement that completed,
 recorded Tasks retain all artifacts.
 
+If Fleet refuses a new layout seat before calling the launcher, it leaves the
+private launch descriptor untouched. During rollback Fleet moves the prepared
+directory to `.ours-fleet/recovery/unlaunched/<launch-id>`, verifies the same
+directory and supervisor record again, then removes the preparation. An
+interruption or failed ownership check can leave a private directory there
+for inspection. The directory can contain the task brief. Fleet keeps the
+operation pending reconciliation if rollback fails. Once the launcher has
+been called, normal supervisor retirement rules apply.
+
 Fleet's active member state (briefings, logs, session state and WORKLOG) remains
 under `.ours-fleet/tmp` while supervisors run, then in
 `.ours-fleet/recovery/temporary`. The launch stores the workspace descriptor.

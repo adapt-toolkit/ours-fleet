@@ -337,8 +337,10 @@ it('does not silently accept template drift on continue', async () => {
 });
 
 import * as spawn from '../src/spawn.js';
-import { agentDir } from '../src/paths.js';
-import { existsSync } from 'node:fs';
+import { agentDir, stateRoot } from '../src/paths.js';
+import { binderKey } from '../src/agent-ours/state.js';
+import { privateRuntimeRoot } from '../src/agent-ours/service.js';
+import { existsSync, readdirSync } from 'node:fs';
 import { tempArchiveForCreationAction } from '../src/temp-lifecycle.js';
 vi.mock('../src/application/team-probes.js', async (original) => ({
   ...(await original<typeof import('../src/application/team-probes.js')>()),
@@ -406,6 +408,14 @@ it.each([1, 2, 3, 4, 5, 'replacement', 'expiry'] as const)(
       }
       expect(launch).not.toHaveBeenCalled();
       expect(existsSync(agentDir(name, true))).toBe(false);
+      const unlaunched = join(stateRoot(), 'recovery', 'unlaunched');
+      const descriptor = join(
+        privateRuntimeRoot(),
+        'launches',
+        binderKey('temporary', name) + '.json',
+      );
+      expect.soft(existsSync(descriptor)).toBe(false);
+      expect.soft(existsSync(unlaunched) ? readdirSync(unlaunched) : []).toEqual([]);
       expect(tempArchiveForCreationAction(name, run + ':developer')).toBeUndefined();
       expect(snapshot().uncertain).toBeUndefined();
       if (at === 5) {
@@ -414,6 +424,10 @@ it.each([1, 2, 3, 4, 5, 'replacement', 'expiry'] as const)(
         await expect(layouts.initializeRooms(getTask(taskId))).rejects.toThrow('launcher entered');
         expect(probe).toHaveBeenCalledTimes(3);
         expect(launch).toHaveBeenCalledOnce();
+        expect(JSON.parse(readFileSync(descriptor, 'utf8'))).toMatchObject({
+          role: name,
+          action: run + ':developer',
+        });
         expect(snapshot().uncertain).toBe('spawn:developer');
         await expect(
           layouts.withTeamRevision(taskId, (discard) => discard(getTask(taskId))),
