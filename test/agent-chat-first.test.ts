@@ -54,9 +54,14 @@ it('marks personal routing in each backend without rewriting Owner input or chan
     }
   }
 });
-it.each([false, true])(
-  'publishes over MCP with a real agent fence and recovers at most once (missed=%s)',
-  async (missed) => {
+it.each([
+  [false, false, false],
+  [true, false, false],
+  [true, true, false],
+  [true, true, true],
+])(
+  'publishes over MCP with a real agent fence and recovers at most once (missed=%s, merged=%s, custom=%s)',
+  async (missed, merged, custom) => {
     const { first } = await provision();
     const b = resolveAgentChat(first.runtime.role).binding!;
     const s = openChat(stateRoot());
@@ -80,24 +85,35 @@ it.each([false, true])(
         (await client.listTools()).tools.some((t) => t.name === 'fleet_assistant_publish'),
       ).toBe(true);
       const owner = queueOwner(s, b, { key: 'ask', text: 'Hi' });
+      const second = merged && queueOwner(s, b, { key: 'ask2', text: 'Hi again' });
       const send = (key: string) =>
         client.callTool({
           name: 'fleet_assistant_publish',
           arguments: { request_key: key, text: 'Hello' },
         });
-      const key = missed ? 'recover:' + owner.message_id : 'first-answer';
+      const suggested = 'recover:' + owner.message_id;
+      const key = missed && !custom ? suggested : 'first-answer';
       const remind = vi.fn(async (text: string, eligible: () => boolean) => {
         expect(eligible()).toBe(true);
-        expect(text).toContain(key);
+        expect(text).toContain(suggested);
         prompt = 'reminder';
-        expect((await send(key)).isError).toBeFalsy();
-        expect(eligible()).toBe(false);
+        if (!custom) expect((await send(key)).isError).toBeFalsy();
+        return { promptId: prompt };
       });
       let done = false;
       const port = {
         generation: () => 'g',
-        lookup: () => (done ? { promptId: 'first', delivery: 'completed' } : undefined),
-        submit: async () => ({ promptId: 'first' }),
+        lookup: (id: string) =>
+          done
+            ? {
+                promptId: second && id.endsWith(second.message_id) ? 'second' : 'first',
+                turnId: 'merged',
+                delivery: 'completed',
+              }
+            : undefined,
+        submit: async ({ commandId }: { commandId: string }) => ({
+          promptId: second && commandId.endsWith(second.message_id) ? 'second' : 'first',
+        }),
         remind,
       };
       await drainOwner(s, b, port);
@@ -107,9 +123,11 @@ it.each([false, true])(
       await drainOwner(s, b, port);
       expect(remind).toHaveBeenCalledTimes(missed ? 1 : 0);
       expect((await send(key)).isError).toBeFalsy();
+      if (missed) expect(remind.mock.calls[0]![1]()).toBe(false);
       expect(s.pending(b.scope, 'push')).toHaveLength(1);
       expect(s.page(b.scope, {}).items).toMatchObject([
         { delivery: 'completed' },
+        ...(merged ? [{ delivery: 'completed' }] : []),
         { side: 'assistant', text: 'Hello' },
       ]);
     } finally {

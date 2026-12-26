@@ -60,19 +60,21 @@ export async function drainOwner(s:ChatStore,b:ChatConfig|AgentScope,port:Delive
     now.binding.generation===b.generation&&now.binding.instance===b.instance;
  };
  const {scope}=b;
- const reminded=new Set<string>();
+ const groups=new Map<string, {id:string,promptId:string}[]>();
  const apply=async(id:string,p:Progress)=>{
   const silent=recordProgress(s,b,id,p);
   const turn=p.turnId??p.promptId;
-  if(!silent||!port.remind||!('roleId' in b)||!turn||reminded.has(turn))return;
-  reminded.add(turn);
-  await remindOnce(s,scope,id,p.promptId,port.remind,allowed);
+  if(!silent||!port.remind||!('roleId' in b)||!turn)return;
+  const group=groups.get(turn)??[];
+  group.push({id,promptId:p.promptId});
+  groups.set(turn,group);
  };
  if(!s.db.prepare("SELECT 1 FROM entries WHERE scope=? AND delivery IN ('working','accepted','saved') LIMIT 1").get(scope))return;
  if(!allowed())return;
  // A mode change can prevent a reply even after the runner accepted the prompt.
  // Track the mode at admission across lost acknowledgements and runner restarts.
  if('roleId' in b)s.db.exec('CREATE TABLE IF NOT EXISTS chat_admissions(id TEXT PRIMARY KEY REFERENCES entries(id) ON DELETE CASCADE,revision TEXT NOT NULL)');
+ try {
  for(const row of s.db.prepare("SELECT id FROM entries WHERE scope=? AND delivery IN ('working','accepted')").all(scope)){
   const id=String(row.id),progress=port.lookup('assistant:'+id);
   if(progress)await apply(id,progress);
@@ -145,6 +147,10 @@ export async function drainOwner(s:ChatStore,b:ChatConfig|AgentScope,port:Delive
    return;
   }
   await apply(id,port.lookup(key)??{promptId:receipt.promptId,delivery:'accepted'});
+ }
+ } finally {
+  if(port.remind) for(const group of groups.values())
+   await remindOnce(s,scope,group,port.remind,allowed);
  }
 }
 export function startOwnerDelivery(dir:string,session:AgentSession,log:(s:string)=>void,agent?:AgentScope,remind?:Remind){
