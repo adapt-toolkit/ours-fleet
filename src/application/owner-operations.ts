@@ -18,6 +18,7 @@ export const reads = [
   'config.preview',
   'topology.get',
   'topology.preview',
+  'telegram.get',
   'login.status',
   'contact.list',
   'privacy.get',
@@ -103,7 +104,7 @@ export const operation = z
   .object({
     source: z.string().regex(/^(ap1_[a-f0-9]{32}|tg1_[a-f0-9]{64})$/),
     action: z.enum([...reads, ...writes]),
-    confirmedProposal: z.enum([...writes, 'privacy.get', 'login.status','contact.list','setup.status']).optional(),
+    confirmedProposal: z.enum([...writes, 'privacy.get', 'login.status','contact.list','setup.status', 'telegram.get']).optional(),
     target: z.string().trim().min(1).max(256),
     params: z.record(z.string(), z.unknown()),
   })
@@ -146,6 +147,7 @@ function verify(b: ChatBinding, input: Operation, telegram?: TelegramDelivery) {
     if (
       isPrivate(input.action) ||
       input.action === 'privacy.get' ||
+      input.action === 'telegram.get' ||
       input.action === 'login.status' ||
       input.action === 'setup.status' ||
       input.action === 'contact.list'

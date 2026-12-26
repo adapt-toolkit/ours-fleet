@@ -16,6 +16,7 @@ import { privateAction } from './owner-private.js';
 import { isPrivate } from '../application/owner-private.js';
 import { management } from './owner-management.js';
 import { beginSetup } from './owner-handoff.js';
+import { ownerTelegram } from './owner-telegram.js';
 import { browserAction } from './owner-browser.js';
 import { contacts } from './owner-contacts.js';
 import { accounts } from './owner-accounts.js';
@@ -51,6 +52,7 @@ export async function executeOwner(s: WebServices, a: Admission, auth?: WebAuth)
       return management(s, a, markChanged);
     if(action.startsWith('login.')||action==='device.logout')return browserAction(s,a,auth,markChanged);
     if (action.startsWith('setup.') || ['bot.edit','contact.invite','contact.accept'].includes(action)) return beginSetup(s,a,auth,markChanged);
+    if (/^(telegram|route|channel|bot)\./.test(action)) return ownerTelegram(s,a,auth,markChanged);
     if (action.startsWith('contact.')) return contacts(s, a, markChanged);
     if (isPrivate(action) || action === 'privacy.get') return privateAction(s, a, key, markChanged);
     if (

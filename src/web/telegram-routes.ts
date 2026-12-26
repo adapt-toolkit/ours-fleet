@@ -92,7 +92,8 @@ const target = (value: unknown): TelegramTarget => {
 const CODE = /^[A-Za-z0-9]{16}$/;
 const NAME = /^[A-Za-z0-9_.-]{1,64}$/;
 
-export function registerTelegramRoutes(app: FastifyInstance, auth: WebAuth, deps: TelegramRoutes): void {
+type ExternalSettings = { supported?: boolean; enabled: boolean; channel?: Omit<StatusChannel, 'since'> | null; failedAt: string | null };
+function telegramServices(deps:TelegramRoutes) {
   const endpoint = (): ConnectorEndpoint => deps.connectorUrl ? { base: deps.connectorUrl, via: 'local' } : connectorEndpoint();
   /** The change reaches a running Assistant now; a failure never undoes the Owner's choice (the briefing carries it). */
   const tell = async (request: import('fastify').FastifyRequest, text: string) => {
@@ -113,7 +114,7 @@ export function registerTelegramRoutes(app: FastifyInstance, auth: WebAuth, deps
     let response: Response;
     try {
       response = await fetch(base + path, {
-        method,
+        method, redirect:'error',
         headers: { ...(body === undefined ? {} : { 'content-type': 'application/json' }), ...(token ? { 'x-ours-api-token': token } : {}) },
         body: body === undefined ? undefined : JSON.stringify(body), signal: AbortSignal.timeout(15_000),
       });
@@ -154,7 +155,6 @@ export function registerTelegramRoutes(app: FastifyInstance, auth: WebAuth, deps
   const messengerSettings = (target: ConnectorEndpoint) =>
     new URL(target.base.replace(/\/tg-connector$/, '/messenger/api/status-telegram'));
 
-  type ExternalSettings = { supported?: boolean; enabled: boolean; channel?: Omit<StatusChannel, 'since'> | null; failedAt: string | null };
   function matches(settings: ExternalSettings, channel?: StatusChannel) {
     // Typed commands can be disabled independently of Fleet delivery.
     if (settings.supported === false) return settings.enabled === false && settings.channel === null;
@@ -186,6 +186,97 @@ export function registerTelegramRoutes(app: FastifyInstance, auth: WebAuth, deps
     setStatusChannel(channel);
   }
 
+  /** A connector `binding_changed` refusal: the chat's handler moved since the person saw it. */
+  const staleBinding = async <T>(work: () => Promise<T>): Promise<T> => {
+    try { return await work(); }
+    catch (error) {
+      if ((error as Error).message === 'binding_changed')
+        throw new FleetError('stale_state', 'This chat changed while you were changing it. Check it again.');
+      throw error;
+    }
+  };
+  /** The opaque binding revision token the connector listed (route incarnation and change counter). */
+  const revisionOf = (value: unknown): string => {
+    if (typeof value !== 'string' || !/^[A-Za-z0-9._-]{1,80}$/.test(value)) throw new FleetError('invalid_request', 'expectedRevision is required');
+    return value;
+  };
+
+  async function delivery(input:unknown) {
+    const body = input as { route?: unknown; revision?: unknown; workspace?: unknown };
+    if (body?.route === null) {
+      await saveDelivery();
+      return { channel: null };
+    }
+    const workspace = body?.workspace;
+    if (typeof workspace !== 'string' || !/^https?:\/\/[^/?#]+\/(nightly\/)?workspace\/[A-Za-z0-9_-]{1,128}$/.test(workspace))
+      throw new FleetError('invalid_request', 'Open Telegram settings in your workspace.');
+    const { bots } = await connector('GET', '/bots');
+    const chat = bots.filter((bot: any) => bot.healthy !== false).flatMap((bot: any) => bot.chats)
+      .find((row: any) => row.route === body.route && row.revision && row.revision === body.revision);
+    if (!chat || chat.chatType !== 'private' || !chat.connectedBy?.verified || chat.target?.kind !== 'agent' || chat.target.id !== 'Assistant')
+      throw new FleetError('conflict', 'Connect a private chat to Assistant with a Telegram pairing code, then select it again.');
+    const channel = { route: chat.route, revision: chat.revision, workspace, since: new Date().toISOString() };
+    await saveDelivery(channel);
+    return { channel };
+  }
+  async function removeBot(name:string) {
+    if (ownerTelegramChannel()?.bot === name)
+      throw new FleetError('conflict', 'This bot carries your primary channel; choose another primary channel first.');
+    return connector('DELETE', `/bots/${encodeURIComponent(name)}`);
+  }
+  async function move(route:string, input:unknown) {
+    const body = input as { target?: unknown; expectedRevision?: unknown } | undefined;
+    const expectedRevision = revisionOf(body?.expectedRevision);
+    const resolved = await deps.resolveTarget(target(body?.target));
+    if (ownerTelegramChannel()?.route === route && !(resolved.kind === 'agent' && resolved.id === 'Assistant'))
+      throw new FleetError('conflict', 'Your primary channel must stay with Assistant; choose another primary channel first.');
+    return staleBinding(() => connector('PATCH', `/connections/${encodeURIComponent(route)}`, { target: resolved, expectedRevision }));
+  }
+  async function disconnect(route:string, revision:unknown) {
+    const expectedRevision = revisionOf(revision);
+    const result = await staleBinding(() =>
+      connector('DELETE', `/connections/${encodeURIComponent(route)}?expectedRevision=${encodeURIComponent(expectedRevision)}`));
+    // Disconnecting the primary channel's chat also stops using it as the primary channel: no stale address survives.
+    const cleared = ownerTelegramChannel()?.route === route;
+    if (cleared) rmSync(ownerTelegramChannelPath(), { force: true });
+    return {result,cleared};
+  }
+  async function primary(input:unknown, expected?:string) {
+    const route = String((input as { route?: unknown })?.route ?? '');
+    const [{ bots }, { connections }] = await Promise.all([connector('GET', '/bots'), connector('GET', '/connections')]);
+    const chat = (bots as any[]).flatMap(bot => (bot.chats ?? []).map((row: any) => ({ ...row, bot: bot.name }))).find(row => row.route === route);
+    const connection = (connections as any[]).find(row => row.name === route);
+    if (!chat || !connection) throw new FleetError('role_not_found', 'No such Telegram chat.');
+    if (chat.chatType !== 'private') throw new FleetError('invalid_request', 'Only a private chat with the bot can be your primary channel.');
+    if (chat.target?.kind !== 'agent' || chat.target.id !== 'Assistant') throw new FleetError('invalid_request', 'Connect this chat to Assistant first.');
+    if (!chat.connectedBy?.verified) throw new FleetError('invalid_request', 'Connect this chat with a pairing code from Telegram first.');
+    if (!connection.cid) throw new FleetError('capability_unavailable', 'The chat\'s Ours identity is not available right now.');
+    if (chat.revision && connection.revision && chat.revision!==connection.revision)
+      throw new FleetError('conflict','The Telegram route changed. Review it again.');
+    const revision = typeof chat.revision==='string' && chat.revision===connection.revision ? chat.revision : undefined;
+    if (expected !== undefined && ownerTelegramChannel()) throw new FleetError('stale_state','Primary channel changed');
+    if (expected !== undefined && expected !== revision) throw new FleetError('stale_state','Check the route again');
+    const value: OwnerTelegramChannel = { ...(revision?{revision}:{}), route, bot: chat.bot, chatId: String(chat.chatId), title: String(chat.title ?? ''),
+      address: `${route}@${connection.cid}`, setAt: new Date().toISOString() };
+    mkdirSync(dirname(ownerTelegramChannelPath()), { recursive: true, mode: 0o700 });
+    atomicPrivateWrite(ownerTelegramChannelPath(), value);
+    return value;
+  }
+  const listBots = async () => (await connector('GET','/bots')).bots;
+  const clearPrimary = () => {
+    const had = !!ownerTelegramChannel();
+    rmSync(ownerTelegramChannelPath(), { force: true });
+    return had;
+  };
+  return {endpoint, tell, stoppedText, connector, annotate, messengerSettings, matches, delivery, removeBot, move, disconnect, primary, listBots, clearPrimary};
+}
+export function telegramManagement(deps:TelegramRoutes) {
+  const {stoppedText,delivery,removeBot,move,disconnect,primary,listBots,clearPrimary}=telegramServices(deps);
+  return {stoppedText,delivery,removeBot,move,disconnect,primary,listBots,clearPrimary};
+}
+
+export function registerTelegramRoutes(app: FastifyInstance, auth: WebAuth, deps: TelegramRoutes): void {
+  const { endpoint, tell, stoppedText, connector, annotate, messengerSettings, matches, delivery, removeBot, move, disconnect, primary, clearPrimary }=telegramServices(deps);
   app.get('/api/v1/telegram/statuses', async request => {
     auth.authenticate(request);
     const channel = statusChannel() ?? null;
@@ -215,22 +306,7 @@ export function registerTelegramRoutes(app: FastifyInstance, auth: WebAuth, deps
 
   app.put('/api/v1/telegram/statuses', async request => {
     auth.authenticate(request, true);
-    const body = request.body as { route?: unknown; revision?: unknown; workspace?: unknown };
-    if (body?.route === null) {
-      await saveDelivery();
-      return { channel: null };
-    }
-    const workspace = body?.workspace;
-    if (typeof workspace !== 'string' || !/^https?:\/\/[^/?#]+\/(nightly\/)?workspace\/[A-Za-z0-9_-]{1,128}$/.test(workspace))
-      throw new FleetError('invalid_request', 'Open Telegram settings in your workspace.');
-    const { bots } = await connector('GET', '/bots');
-    const chat = bots.filter((bot: any) => bot.healthy !== false).flatMap((bot: any) => bot.chats)
-      .find((row: any) => row.route === body.route && row.revision && row.revision === body.revision);
-    if (!chat || chat.chatType !== 'private' || !chat.connectedBy?.verified || chat.target?.kind !== 'agent' || chat.target.id !== 'Assistant')
-      throw new FleetError('conflict', 'Connect a private chat to Assistant with a Telegram pairing code, then select it again.');
-    const channel = { route: chat.route, revision: chat.revision, workspace, since: new Date().toISOString() };
-    await saveDelivery(channel);
-    return { channel };
+    return delivery(request.body);
   });
 
   app.get('/api/v1/telegram/bots', async request => {
@@ -279,9 +355,7 @@ export function registerTelegramRoutes(app: FastifyInstance, auth: WebAuth, deps
 
   app.delete<{ Params: { name: string } }>('/api/v1/telegram/bots/:name', async request => {
     auth.authenticate(request, true);
-    if (ownerTelegramChannel()?.bot === request.params.name)
-      throw new FleetError('conflict', 'This bot carries your primary channel; choose another primary channel first.');
-    return connector('DELETE', `/bots/${encodeURIComponent(request.params.name)}`);
+    return removeBot(request.params.name);
   });
 
   app.post('/api/v1/telegram/pairings', async (request, reply) => {
@@ -343,41 +417,16 @@ export function registerTelegramRoutes(app: FastifyInstance, auth: WebAuth, deps
     return connector('POST', `/pairings/${request.params.code}/cancel`, {});
   });
 
-  /** A connector `binding_changed` refusal: the chat's handler moved since the person saw it. */
-  const staleBinding = async <T>(work: () => Promise<T>): Promise<T> => {
-    try { return await work(); }
-    catch (error) {
-      if ((error as Error).message === 'binding_changed')
-        throw new FleetError('stale_state', 'This chat changed while you were changing it. Check it again.');
-      throw error;
-    }
-  };
-  /** The opaque binding revision token the connector listed (route incarnation and change counter). */
-  const revisionOf = (value: unknown): string => {
-    if (typeof value !== 'string' || !/^[A-Za-z0-9._-]{1,80}$/.test(value)) throw new FleetError('invalid_request', 'expectedRevision is required');
-    return value;
-  };
-
   /** Changes a chat's handler: a compare-and-swap on the binding revision the person saw (`expectedRevision`). */
   app.patch<{ Params: { route: string } }>('/api/v1/telegram/connections/:route', async request => {
     auth.authenticate(request, true);
-    const body = request.body as { target?: unknown; expectedRevision?: unknown } | undefined;
-    const expectedRevision = revisionOf(body?.expectedRevision);
-    const resolved = await deps.resolveTarget(target(body?.target));
-    if (ownerTelegramChannel()?.route === request.params.route && !(resolved.kind === 'agent' && resolved.id === 'Assistant'))
-      throw new FleetError('conflict', 'Your primary channel must stay with Assistant; choose another primary channel first.');
-    return staleBinding(() => connector('PATCH', `/connections/${encodeURIComponent(request.params.route)}`, { target: resolved, expectedRevision }));
+    return move(request.params.route, request.body);
   });
 
   /** Disconnects a chat, refused when its handler moved since the person saw it (`?expectedRevision=`). */
   app.delete<{ Params: { route: string }; Querystring: { expectedRevision?: string } }>('/api/v1/telegram/connections/:route', async request => {
     auth.authenticate(request, true);
-    const expectedRevision = revisionOf(request.query?.expectedRevision);
-    const result = await staleBinding(() =>
-      connector('DELETE', `/connections/${encodeURIComponent(request.params.route)}?expectedRevision=${encodeURIComponent(expectedRevision)}`));
-    // Disconnecting the primary channel's chat also stops using it as the primary channel: no stale address survives.
-    const cleared = ownerTelegramChannel()?.route === request.params.route;
-    if (cleared) rmSync(ownerTelegramChannelPath(), { force: true });
+    const {result,cleared}=await disconnect(request.params.route,request.query?.expectedRevision);
     const assistantNotified = cleared ? await tell(request, stoppedText) : false;
     return { ...result, ownerChannelCleared: cleared, assistantNotified };
   });
@@ -393,22 +442,7 @@ export function registerTelegramRoutes(app: FastifyInstance, auth: WebAuth, deps
    */
   app.put('/api/v1/telegram/owner-channel', async request => {
     auth.authenticate(request, true);
-    const route = String((request.body as { route?: unknown })?.route ?? '');
-    const [{ bots }, { connections }] = await Promise.all([connector('GET', '/bots'), connector('GET', '/connections')]);
-    const chat = (bots as any[]).flatMap(bot => (bot.chats ?? []).map((row: any) => ({ ...row, bot: bot.name }))).find(row => row.route === route);
-    const connection = (connections as any[]).find(row => row.name === route);
-    if (!chat || !connection) throw new FleetError('role_not_found', 'No such Telegram chat.');
-    if (chat.chatType !== 'private') throw new FleetError('invalid_request', 'Only a private chat with the bot can be your primary channel.');
-    if (chat.target?.kind !== 'agent' || chat.target.id !== 'Assistant') throw new FleetError('invalid_request', 'Connect this chat to Assistant first.');
-    if (!chat.connectedBy?.verified) throw new FleetError('invalid_request', 'Connect this chat with a pairing code from Telegram first.');
-    if (!connection.cid) throw new FleetError('capability_unavailable', 'The chat\'s Ours identity is not available right now.');
-    if (chat.revision && connection.revision && chat.revision!==connection.revision)
-      throw new FleetError('conflict','The Telegram route changed. Review it again.');
-    const revision = typeof chat.revision==='string' && chat.revision===connection.revision ? chat.revision : undefined;
-    const value: OwnerTelegramChannel = { ...(revision?{revision}:{}), route, bot: chat.bot, chatId: String(chat.chatId), title: String(chat.title ?? ''),
-      address: `${route}@${connection.cid}`, setAt: new Date().toISOString() };
-    mkdirSync(dirname(ownerTelegramChannelPath()), { recursive: true, mode: 0o700 });
-    atomicPrivateWrite(ownerTelegramChannelPath(), value);
+    const value=await primary(request.body);
     const assistantNotified = await tell(request, [
       'From the Owner, in Ours App (Settings → Telegram): I chose a Telegram chat as your main channel to me.', '',
       ...ownerChannelInstructions(value),
@@ -418,8 +452,7 @@ export function registerTelegramRoutes(app: FastifyInstance, auth: WebAuth, deps
 
   app.delete('/api/v1/telegram/owner-channel', async request => {
     auth.authenticate(request, true);
-    const had = !!ownerTelegramChannel();
-    rmSync(ownerTelegramChannelPath(), { force: true });
+    const had = clearPrimary();
     const assistantNotified = had ? await tell(request, stoppedText) : false;
     return { ownerChannel: null, assistantNotified };
   });

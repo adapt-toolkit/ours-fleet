@@ -2,7 +2,7 @@
 
 The [App inventory](assistant-operations.md) names 103 distinct actions. The table counts a name once even if two screens use it. It excludes the separate help and receipt utilities, existing chat and task tools, and flows without an action name.
 
-The integration registers 95 of 102 App actions. The other 7 need implementation or a consent decision. Each registered action has a handler and parameter help. The registration check does not exercise the handler. Direct evidence comes from the relevant `test/owner-*.test.ts` suites and `test/web/subscription-routes.test.ts`. Handler checks use service doubles to check arguments and errors. A dash means no dedicated evidence recorded for that layer. The transport test for restart uses a stub command. A full end-to-end pass requires a real request from the client through the Assistant tool to a verified domain result. The isolated mission test starts at a stored Owner chat message and calls the real MCP client, supervisor bridge, Web control server, task store and deletion worker. It excludes browser input and model interpretation. The isolated chat test starts with a stored Owner command and uses the same transport, synthetic registered roles, the real conversation store and chat policy. No row claims live validation.
+The integration registers all 102 App actions. The remaining name, `binding.control`, is an internal Fleet transport with no App caller. Registration measures dispatch coverage only. Each registered action has a handler and parameter help. The registration check does not exercise the handler. Direct evidence comes from the relevant `test/owner-*.test.ts` suites and `test/web/subscription-routes.test.ts`. Handler checks use service doubles to check arguments and errors. A dash means no dedicated evidence recorded for that layer. The transport test for restart uses a stub command. A full end-to-end pass requires a real request from the client through the Assistant tool to a verified domain result. The isolated mission test starts at a stored Owner chat message and calls the real MCP client, supervisor bridge, Web control server, task store and deletion worker. It excludes browser input and model interpretation. The isolated chat test starts with a stored Owner command and uses the same transport, synthetic registered roles, the real conversation store and chat policy. No row claims live validation.
 
 | Action | Registered | Direct test evidence | End-to-end | Live |
 |---|---|---|---|---|
@@ -19,14 +19,14 @@ The integration registers 95 of 102 App actions. The other 7 need implementation
 | `agent.stop` | Yes | Handler and service refusal | — | — |
 | `agents` | Yes | Handler and service refusal | — | — |
 | `binding.control` | Internal | Machine-only verify, join and assign over authenticated loopback. No App grant endpoint. | — | — |
-| `bot.delete` | No | — | — | — |
+| `bot.delete` | Yes | Synthetic connector and shared App services | — | — |
 | `bot.edit` | Yes | Synthetic browser and service doubles | — | — |
 | `card.answer` | Yes | Stored text answer, delivery double | — | — |
 | `chat.inspect` | Yes | Synthetic private scope | Isolated MCP to chat store | — |
 | `chat.seen` | Yes | Synthetic private scope | Isolated MCP to chat store | — |
 | `privacy.get` | Yes | Synthetic private scope | Isolated MCP to chat store | — |
-| `channel.clear` | No | — | — | — |
-| `channel.set` | No | — | — | — |
+| `channel.clear` | Yes | Synthetic connector and shared App services | — | — |
+| `channel.set` | Yes | Synthetic connector and shared App services | — | — |
 | `choices` | Yes | Handler and service refusal | — | — |
 | `config.get` | Yes | Isolated task settings | — | — |
 | `config.preview` | Yes | Isolated task settings | — | — |
@@ -66,8 +66,8 @@ The integration registers 95 of 102 App actions. The other 7 need implementation
 | `room.cleanup` | Yes | Handler and service refusal | — | — |
 | `room.close` | Yes | Handler and service refusal | — | — |
 | `room.open` | Yes | Handler and service refusal | — | — |
-| `route.delete` | No | — | — | — |
-| `route.edit` | No | — | — | — |
+| `route.delete` | Yes | Synthetic connector and shared App services | — | — |
+| `route.edit` | Yes | Synthetic connector and shared App services | — | — |
 | `session.attach` | Yes | Handler and service refusal | — | — |
 | `session.command` | Yes | Handler and service refusal | — | — |
 | `session.detach` | Yes | Handler and service refusal | — | — |
@@ -102,8 +102,8 @@ The integration registers 95 of 102 App actions. The other 7 need implementation
 | `task.start` | Yes | Handler and service refusal | — | — |
 | `task.unblock` | Yes | Handler and service refusal | Isolated MCP to task store | — |
 | `tasks` | Yes | Handler and service refusal | — | — |
-| `telegram.get` | No | — | — | — |
-| `telegram.status` | No | — | — | — |
+| `telegram.get` | Yes | Synthetic connector and shared App services | — | — |
+| `telegram.status` | Yes | Synthetic connector and shared App services | — | — |
 | `templates` | Yes | Handler and service refusal | — | — |
 | `topology.draft` | Yes | Isolated loop sketch | — | — |
 | `topology.get` | Yes | Isolated loop sketch | — | — |

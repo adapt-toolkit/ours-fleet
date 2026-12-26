@@ -245,7 +245,16 @@ export function registerChatRoutes(app:FastifyInstance,services:WebServices,auth
   const fresh=routeBase===base&&lease&&typeof body.key==='string'&&
     !s.db.prepare("SELECT 1 FROM requests WHERE scope=? AND side='owner' AND key=?").get(b.scope,body.key);
   const receipt=queueOwner(s,b,{key:body.key,text:body.text??'',attachment_ids:body.attachment_ids});
-  if(fresh&&lease)bindBrowserRequest(auth,receipt.message_id,lease);
+  if(fresh&&lease) {
+    // Only the authenticated App can supply its own workspace path. MCP
+    // arguments cannot name the host or redirect future status links.
+    const path=(req.body as {workspacePath?:unknown}).workspacePath;
+    const origin=req.headers.origin;
+    const workspace=origin && origin===auth.appOrigin && typeof path==='string' &&
+      path.startsWith((auth.accountBasePath??'')+'/workspace/') &&
+      /^\/(nightly\/)?workspace\/[A-Za-z0-9_-]{1,128}$/.test(path) ? origin+path : undefined;
+    bindBrowserRequest(auth,receipt.message_id,{...lease,workspace});
+  }
   return receipt;
  }));
  app.post(routeBase+'/seen',async req=>{

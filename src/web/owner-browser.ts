@@ -6,7 +6,7 @@ import type { WebAuth, BrowserSession } from './auth.js';
 import type { WebServices } from './server.js';
 import { requireTarget, requireChoice } from './owner-consent.js';
 
-type Lease = Pick<BrowserSession, 'id' | 'absoluteExpiresAt'>;
+type Lease = Pick<BrowserSession, 'id' | 'absoluteExpiresAt'> & { workspace?: string };
 const requests = new WeakMap<WebAuth, Map<string, Lease>>();
 // Only the authenticated POST which inserted the message can bind it.
 // Never put browser identifiers in the message, MCP request or receipt.
@@ -14,7 +14,7 @@ export function bindBrowserRequest(auth: WebAuth, id: string, session: Lease) {
   const index = requests.get(auth) ?? new Map<string, Lease>();
   if (index.has(id)) return;
   if (index.size >= 2048) index.delete(index.keys().next().value!);
-  index.set(id, { id: session.id, absoluteExpiresAt: session.absoluteExpiresAt });
+  index.set(id, { id: session.id, absoluteExpiresAt: session.absoluteExpiresAt, ...(session.workspace ? {workspace:session.workspace} : {}) });
   requests.set(auth, index);
 }
 function denied(): never {

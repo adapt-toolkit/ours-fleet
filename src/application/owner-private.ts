@@ -4,6 +4,7 @@ import { FleetError } from './errors.js';
 
 export const privateActions = [
   'bot.edit','contact.invite','contact.accept','setup.begin','setup.cancel',
+  'bot.delete','route.edit','route.delete','channel.set','channel.clear','telegram.status',
   'login.start',
   'login.cancel',
   'device.logout',
@@ -29,7 +30,7 @@ export function checkPrivateRequest(input: Operation, raw: unknown) {
   const includesTarget = (text: string) => action.startsWith('login.')
     ? text.toLowerCase().includes(target)
     : text.includes(target);
-  if (action === 'setup.status' || action === 'privacy.get' || action === 'login.status' || action === 'contact.list') {
+  if (action === 'telegram.get' || action === 'setup.status' || action === 'privacy.get' || action === 'login.status' || action === 'contact.list') {
     if (
       !input.source.startsWith('ap1_') ||
       typeof raw !== 'string' ||

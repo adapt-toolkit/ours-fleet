@@ -59,7 +59,7 @@ export function registerOwnerTool(
             {
               type: 'text' as const,
               text: JSON.stringify(
-                ['chat.inspect', 'contact.list', 'privacy.get', 'topology.preview'].includes(request.action)
+                ['chat.inspect', 'contact.list', 'privacy.get', 'topology.preview', 'telegram.get', 'setup.status'].includes(request.action)
                   ? { fleet_private_result: true, ...result }
                   : result,
               ),
