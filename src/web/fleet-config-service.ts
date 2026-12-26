@@ -20,14 +20,8 @@ const MAX_CONFIG_BYTES = 256 * 1024;
 const DIFF_CONTEXT_LINES = 3;
 const KINDS = ['agents', 'agent_templates', 'roles', 'brains', 'room_templates'] as const;
 
-export interface EditableFleetModel {
-  manifest: Record<string, unknown>;
-  agents: Record<string, Record<string, unknown>>;
-  agent_templates: Record<string, Record<string, unknown>>;
-  roles?: Record<string, Record<string, unknown>>;
-  brains?: Record<string, Record<string, unknown>>;
-  room_templates?: Record<string, Record<string, unknown>>;
-}
+import type {EditableFleetModel} from '../application/profile-configuration.js';
+export type {EditableFleetModel} from '../application/profile-configuration.js';
 
 interface SourceSet {
   manifest: string;

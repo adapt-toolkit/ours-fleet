@@ -1,0 +1,279 @@
+import { currentPermission, savedPermission } from '../permission-status.js';
+import { getAdapter, knownAdapters } from '../harness/registry.js';
+import { checkChoice, type Change, type Settings } from '../session/model-settings.js';
+import { FleetError } from './errors.js';
+import { harnessCapabilities, validateBrainChoice } from './harness-capabilities.js';
+import { digest } from '../assistant-chat/store.js';
+import { instructionsPending, pendingReplacement } from '../assistant-chat/session-binding.js';
+import { agentDir } from '../paths.js';
+import { continuation, ContinuationError } from './continuation.js';
+import { findRole, loadConfig, type AgentSelection } from '../config.js';
+import { setupPermissions } from '../init-wizard.js';
+
+import type { SessionSnapshot } from '../session/types.js';
+import type { SubscriptionService } from '../subscriptions/service.js';
+import type { RoleCommandService } from './role-command-service.js';
+import type { HarnessCapabilityDeps } from './harness-capabilities.js';
+import type { ProfileConfiguration } from './profile-configuration.js';
+import { personalModelSettings } from './profile-model-settings.js';
+
+export type ProfileServices = Pick<HarnessCapabilityDeps, 'claudeModels' | 'codexModels'> & {
+  subscriptions?: Pick<SubscriptionService, 'list' | 'check'>;
+  configuration?: ProfileConfiguration;
+  commands?: Pick<RoleCommandService, 'execute'>;
+};
+export interface AgentContext {
+  services: ProfileServices;
+  id: string;
+  guard(): void;
+  inspect(): Promise<{ snapshot?: SessionSnapshot; model(): Promise<Settings> }>;
+}
+const invalid = (message: string) => new FleetError('invalid_request', message);
+const stale = () => new FleetError('stale_state', 'Settings changed. Reload before continuing.');
+const unavailable = () =>
+  new FleetError('capability_unavailable', 'Chat settings are unavailable on this host.');
+export type Input = { harness?: string; model?: string; effort?: string | null; revision?: string };
+
+function read(services: ProfileServices, id: string, revision?: string) {
+  const configuration = services.configuration;
+  if (!configuration) throw unavailable();
+  const current = configuration.read(true);
+  if (revision !== undefined && current.revision !== revision) throw stale();
+  const agent = current.model.agents[id];
+  if (!agent) throw unavailable();
+  const selection = agent.brain as AgentSelection;
+  const brain = 'ref' in selection ? current.model.brains?.[selection.ref] : selection.inline;
+  if (!brain) throw unavailable();
+  const role = findRole(loadConfig(configuration.path), id);
+  return { configuration, current, agent, brain, role };
+}
+
+export async function view(context: AgentContext) {
+  const { services, id, guard, inspect } = context;
+  // The actual session can predate a save. Whitelist live metadata, never a
+  // transcript, prompt, error, identity, login or local storage path.
+  const { snapshot } = await inspect();
+  guard();
+  const { current, role } = read(services, id);
+  const reported = snapshot?.runtimeModel?.value;
+  const running = snapshot?.alive
+    ? {
+        harness: snapshot.runningHarness,
+        model: reported,
+        launchModel: snapshot.launchModel,
+        effort: snapshot.reasoningEffort?.value,
+        readiness: snapshot.readiness,
+      }
+    : null;
+  const saved = { harness: role.harness, model: role.model ?? null, effort: role.effort ?? null };
+  const pendingFresh = pendingReplacement(agentDir(id));
+  let fresh = !!pendingFresh || !!(running?.harness && running.harness !== role.harness);
+  try {
+    continuation(role);
+  } catch (error) {
+    if (!(error instanceof ContinuationError)) throw error;
+    fresh = true;
+  }
+  const access = { current: currentPermission(snapshot), saved: savedPermission(role) };
+  return {
+    revision: current.revision,
+    running,
+    saved,
+    access,
+    fresh,
+    pendingFresh,
+    instructionsPending: instructionsPending(agentDir(id), role),
+  };
+}
+
+export async function verify(
+  services: ProfileServices,
+  input: Input,
+  checkReadiness: boolean | 'existing' = true,
+  guard?: () => void,
+) {
+  guard?.();
+  const { harness, model, effort } = input;
+  if (
+    !harness ||
+    !knownAdapters().includes(harness) ||
+    typeof model !== 'string' ||
+    !model.trim() ||
+    (effort != null && typeof effort !== 'string')
+  )
+    throw invalid('Choose a supported harness, model and effort.');
+  const provider = getAdapter(harness).modelSettings?.profile.provider;
+  if (!provider) throw unavailable();
+  const subscriptions = services.subscriptions;
+  if (!subscriptions) throw unavailable();
+  const active = async () =>
+    (await subscriptions.list(true)).find((p) => p.provider === provider)?.activeProfileId;
+  const id = await active();
+  guard?.();
+  if (!id) throw invalid('Connect the selected subscription in Settings.');
+  const [account, report] = await Promise.all([
+    subscriptions.check(provider, id),
+    harnessCapabilities({
+      harnesses: [harness],
+      checkReadiness,
+      codexModels: services.codexModels,
+      claudeModels: services.claudeModels,
+    }),
+  ]);
+  guard?.();
+  if (id !== (await active())) throw stale();
+  guard?.();
+  if (!['ok', 'expiring'].includes(account.health.state))
+    throw invalid('Sign in to the selected subscription in Settings.');
+  const available = report.harnesses[0];
+  if (!available?.ready || available.discovery?.state !== 'known')
+    throw invalid('Check the installation and model list for this account, then retry.');
+  const choice = validateBrainChoice(report, { harness, session: 'acp', model, effort });
+  if (!choice.ok || !choice.model)
+    throw invalid('Choose a supported model and effort for this account.');
+  return { harness, model, effort };
+}
+
+export async function profileModel(
+  context: AgentContext,
+  scope: string,
+  change?: Change,
+): Promise<Settings> {
+  const { services, id, guard } = context;
+  guard();
+  const { role, current } = read(services, id);
+  const { harness } = role;
+  const before = await personalModelSettings(context, scope, current.revision, role);
+  guard();
+  read(services, id, current.revision);
+  if (!change || before.error) return before;
+  const error = checkChoice(before, change, false);
+  if (error) return { ...before, error };
+  const selected = (kind: Change['kind']) => before.fields.find((f) => f.kind === kind)?.value;
+  const model = change.kind === 'model' ? change.value : selected('model');
+  if (!model) return { ...before, error: 'unsupported' };
+  const reset = before.fields
+    .find((field) => field.kind === 'model')
+    ?.options.find((option) => option.value === model)?.resetEffort;
+  const effort = change.kind === 'effort' ? change.value : reset ? undefined : selected('effort');
+  const next = await saveAgentSettings(
+    context,
+    { harness, revision: current.revision, model, effort },
+    undefined,
+    { scope, snapshot: before },
+  );
+  const after = read(services, id, next.revision);
+  const response = await personalModelSettings(context, scope, next.revision, after.role);
+  guard();
+  read(services, id, next.revision);
+  return response;
+}
+export async function saveAgentSettings(
+  context: AgentContext,
+  input: Input,
+  onPublishing?: () => void,
+  live?: { scope: string; snapshot: Settings },
+) {
+  const { services, id, guard } = context;
+  guard();
+  if (!input.revision) throw stale();
+  const {
+    configuration,
+    current: document,
+    agent,
+    role,
+    brain,
+  } = read(services, id, input.revision);
+  const { harness, model, effort } = await verify(
+    services,
+    input,
+    !(live && input.harness === role.harness && role.session === 'acp'),
+    guard,
+  );
+  if (live) {
+    guard();
+    const latest = await personalModelSettings(context, live.scope, input.revision, role);
+    if (
+      latest.error ||
+      latest.generation !== live.snapshot.generation ||
+      latest.revision !== live.snapshot.revision
+    )
+      throw stale();
+  }
+  const changing = role.harness !== harness || role.session !== 'acp';
+  if (changing) {
+    try {
+      setupPermissions(role.permissions, harness);
+    } catch {
+      throw invalid(
+        'The current permissions are incompatible with this harness. Review agent permissions first.',
+      );
+    }
+  }
+  const inline: Record<string, unknown> = changing ? {} : { ...brain };
+  if (role.model !== model) delete inline.model_chain;
+  Object.assign(inline, { harness, session: 'acp', model });
+  if (effort) inline.effort = effort;
+  else delete inline.effort;
+  agent.brain = { inline };
+  guard();
+  if (configuration.read().revision !== input.revision) throw stale();
+  try {
+    await configuration.write(input.revision, document.model, () => {
+      guard();
+      onPublishing?.();
+      // Only a runner that established the conversation can bind its backend.
+    });
+  } catch (error) {
+    if (error instanceof FleetError && ['unauthorized', 'forbidden'].includes(error.code))
+      throw error;
+    if (error instanceof FleetError && ['stale_state', 'conflict'].includes(error.code))
+      throw stale();
+    throw invalid('Could not save this choice. Check agent configuration and reload.');
+  }
+  return view(context);
+}
+
+export type Restart = {
+  actionId?: string;
+  confirmation?: string;
+  revision?: string;
+  fresh?: boolean;
+};
+export async function restartAgent(
+  context: AgentContext,
+  body: Restart,
+  key: (s: string) => string,
+) {
+  const { services, id, guard: checkScope } = context;
+  checkScope();
+  if (!services.commands) throw unavailable();
+  if (
+    body.confirmation !== id ||
+    typeof body.actionId !== 'string' ||
+    !/^[A-Za-z0-9_-]{8,200}$/.test(body.actionId)
+  )
+    throw invalid('Confirm the agent restart.');
+  const data = await view(context);
+  if (data.pendingFresh || data.revision !== body.revision || body.fresh !== data.fresh)
+    throw stale();
+  const { actionId, confirmation } = body;
+  await verify(
+    services,
+    { ...data.saved, model: data.saved.model ?? undefined },
+    data.fresh ? true : data.running?.harness === data.saved.harness ? false : 'existing',
+    checkScope,
+  );
+  const guard = () => {
+    checkScope();
+    read(services, id, body.revision);
+  };
+  guard();
+  return await services.commands.execute({
+    roleId: id,
+    actionId: key(actionId),
+    confirmation,
+    guard,
+    action: data.fresh ? 'restart_fresh' : 'restart_resume',
+  });
+}

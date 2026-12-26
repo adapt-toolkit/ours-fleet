@@ -1,4 +1,4 @@
-import { LiveSessionService, modelChange } from '../application/live-session-service.js';
+import { SessionManagement, modelChange } from '../application/session-management.js';
 import { z } from 'zod';
 import { FleetError } from '../application/errors.js';
 import type { Admission, Outcome } from '../application/owner-operations.js';
@@ -8,7 +8,7 @@ import type { CreateRoleSessionRequest } from '../application/role-creation-serv
 import { ROLE_NAME_RE } from '../config.js';
 import { brainChecks } from './owner-shared.js';
 import {restartSummary} from '../application/lifecycle-summary.js';
-import { restartAgent, saveAgentSettings, verify, view } from './assistant-settings.js';
+import { verify } from '../application/agent-profile.js';
 import { requireChoice, requireTarget } from './owner-consent.js';
 import type { WebServices } from './server.js';
 
@@ -61,6 +61,7 @@ export async function agentAction(
     if (!boundOwner(a)) throw new FleetError('forbidden', 'The Owner chat changed.');
   };
   const commandId = key;
+  const session = new SessionManagement(s,id,guard);
   switch (action) {
     case 'agents':
       return {
@@ -225,24 +226,21 @@ export async function agentAction(
       return { ...done, roleId: result.role };
     }
     case 'agent.settings':
-      return { ...done, ...(await view(s, id)) };
+      return { ...done, ...(await session.profile()) };
     case 'agent.save': {
       const choice = saved.parse(p);
-      const result = await saveAgentSettings(s, id, choice, guard, markChanged);
+      const result = await session.save(choice, markChanged);
       return { ...done, revision: result.revision };
     }
     case 'agent.apply': {
       requireTarget(a);
-      const result = await restartAgent(
-        s,
-        id,
+      const result = await session.apply(
         {
           actionId: key,
           confirmation: id,
           revision: token.parse(p.revision),
           fresh: z.boolean().parse(p.fresh),
         },
-        guard,
         (x) => x,
       );
       return { state: result.state, actionId: key, roleId: id };
@@ -285,7 +283,7 @@ export async function agentAction(
   }
   const terminal = () => {
     const allowed = transcriptAccess(id);
-    return new LiveSessionService(s, id, () => {
+    return new SessionManagement(s, id, () => {
       guard();
       if (!allowed()) forbid();
     });
@@ -294,7 +292,7 @@ export async function agentAction(
     case 'live.settings':
     case 'live.change': {
       // The bound Owner can manage models without opening the transcript.
-      const settings = await new LiveSessionService(s, id, guard).model(
+      const settings = await session.model(
         action === 'live.change' ? modelChange(p) : undefined,
       );
       if (settings.error) return {

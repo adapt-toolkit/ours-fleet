@@ -79,6 +79,16 @@ export function registerChatRoutes(app:FastifyInstance,services:WebServices,auth
  const browser=new WeakMap<FastifyRequest,BrowserSession>();
  function current(request:FastifyRequest,write=false){
   browser.set(request,auth.authenticate(request,write));
+  return currentBinding(request,write);
+ }
+ // Authentication (including CSRF and rate accounting) is per HTTP request.
+ // Lease and target validation also run at every delayed admission boundary.
+ function settingsAccess(request:FastifyRequest,write:boolean){
+  const session=browser.get(request);
+  if(!session)browser.set(request,auth.authenticate(request,write));
+  else if(!auth.sessionValid(session))throw new FleetError('unauthorized','Session has expired');
+ }
+ function currentBinding(request:FastifyRequest,write:boolean){
   const b=chatConfig();
   if(!b)throw new FleetError('capability_unavailable','Personal conversation unavailable');
   if(write&&!chatEnabled())throw new FleetError('forbidden','Personal conversation is read only');
@@ -89,7 +99,10 @@ export function registerChatRoutes(app:FastifyInstance,services:WebServices,auth
   if(cid&&cid!==b.cid)throw new FleetError('forbidden','Assistant identity changed');
   return b;
  }
- registerAssistantSettings(app,services,current);
+ registerAssistantSettings(app,services,(request,write=false)=>{
+  settingsAccess(request,write);
+  return currentBinding(request,write);
+ });
  app.post(base+'/device-action',async(req,reply)=>{
    const b=current(req,true);
    const id=browser.get(req)!.id;
@@ -142,7 +155,7 @@ export function registerChatRoutes(app:FastifyInstance,services:WebServices,auth
  const personal='/api/v1/agents/:roleId/personal';
  const role=(req:FastifyRequest)=>(req.params as {roleId:string}).roleId;
  registerAssistantSettings(app,services,(req,write=false)=>{
-  auth.authenticate(req,write);
+  settingsAccess(req,write);
   const id=role(req);
   const validate=()=>{
     const state=resolveAgentChat(id);

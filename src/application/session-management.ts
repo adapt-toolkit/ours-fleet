@@ -1,3 +1,14 @@
+import {
+  profileModel,
+  view,
+  saveAgentSettings,
+  restartAgent,
+  type ProfileServices,
+  type Input as ProfileInput,
+  type Restart,
+  type AgentContext,
+} from './agent-profile.js';
+import { checkProfileAccess } from './profile-model-settings.js';
 import { commandArguments, commandName } from '../session/command-arguments.js';
 import {
   checkChoice,
@@ -5,17 +16,22 @@ import {
   type Configure,
   type Settings,
 } from '../session/model-settings.js';
-import type { HarnessCapabilityDeps } from './harness-capabilities.js';
 import type { RoleSessionControl } from './session-control.js';
 import { FleetError } from './errors.js';
 
-type Dependencies = Pick<HarnessCapabilityDeps, 'claudeModels' | 'codexModels'> & {
+type Dependencies = ProfileServices & {
   session(
     id: string,
   ): Promise<
-    Pick<
-      RoleSessionControl,
-      'configureModel' | 'changeNativeSettings' | 'runNativeCommand' | 'nativeSettingsStatus'
+    Partial<
+      Pick<
+        RoleSessionControl,
+        | 'configureModel'
+        | 'changeNativeSettings'
+        | 'runNativeCommand'
+        | 'nativeSettingsStatus'
+        | 'describe'
+      >
     >
   >;
 };
@@ -47,9 +63,9 @@ function request(input: Input) {
   };
 }
 
-/** One live target per request. Never pass the authority callback across
+/** One authorized target per request. Never pass the authority callback across
  * the control socket. Recheck after lookup and at the final adapter call. */
-export class LiveSessionService {
+export class SessionManagement {
   constructor(
     private readonly deps: Dependencies,
     private readonly id: string,
@@ -58,7 +74,7 @@ export class LiveSessionService {
   /** The Owner channel already holds the supervised session. Use the same
    * settings contract without a socket or prompt fallback. */
   static local(id: string, configure: Configure, guard: () => void) {
-    return new LiveSessionService(
+    return new SessionManagement(
       {
         session: async () => ({
           configureModel: (change, _deps, verify) => configure(change, verify),
@@ -95,8 +111,48 @@ export class LiveSessionService {
     this.guard();
     return control;
   }
-  async model(change?: Change) {
-    const control = await this.resolve();
+  private get context(): AgentContext {
+    return { services: this.deps, id: this.id, guard: this.guard, inspect: () => this.inspect() };
+  }
+  profile() {
+    return view(this.context);
+  }
+  save(input: ProfileInput, onPublishing?: () => void) {
+    return saveAgentSettings(this.context, input, onPublishing);
+  }
+  apply(body: Restart, key: (id: string) => string) {
+    return restartAgent(this.context, body, key);
+  }
+  async model(
+    change?: Change,
+    target: { kind: 'live' } | { kind: 'profile'; scope: string } = { kind: 'live' },
+  ): Promise<Settings> {
+    if (change !== undefined) change = modelChange(change);
+    if (target.kind === 'profile') return profileModel(this.context, target.scope, change);
+    return this.configure(await this.resolve(), change);
+  }
+
+  /** Describe and read through the same control. An offline profile is still
+   * editable. An expired authorization can never stand in for offline. */
+  private async inspect() {
+    const control = await this.resolve().catch(checkProfileAccess);
+    this.guard();
+    const snapshot = await control
+      ?.describe?.()
+      .then((d) => d.snapshot)
+      .catch(checkProfileAccess);
+    this.guard();
+    return {
+      snapshot,
+      model: async () => {
+        if (!control)
+          throw new FleetError('capability_unavailable', 'Model settings are not supported.');
+        return this.configure(control);
+      },
+    };
+  }
+  private async configure(control: Awaited<ReturnType<Dependencies['session']>>, change?: Change) {
+    this.guard();
     if (!control.configureModel)
       throw new FleetError('capability_unavailable', 'Model settings are not supported.');
     const { codexModels, claudeModels } = this.deps;

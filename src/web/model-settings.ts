@@ -1,5 +1,5 @@
 import type { FastifyInstance, FastifyRequest } from 'fastify';
-import { modelChange } from '../application/live-session-service.js';
+import { modelChange } from '../application/session-management.js';
 import type { Change, Settings } from '../session/model-settings.js';
 
 export function registerModelSettings(

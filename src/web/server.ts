@@ -1,4 +1,4 @@
-import { LiveSessionService } from '../application/live-session-service.js';
+import { SessionManagement } from '../application/session-management.js';
 import {registerModelSettings} from './model-settings.js';
 import { registerAgentPrivacy, livePersonalScope, withChatModes } from './agent-chat-privacy.js';
 import { gzip } from 'node:zlib';
@@ -228,7 +228,7 @@ export async function buildWebServer(
       if (!allowed()) throw new FleetError('forbidden', 'Use the personal conversation');
     };
     return {
-      service: new LiveSessionService(services, id, guard),
+      service: new SessionManagement(services, id, guard),
       // Record the result first. Losing view rights cannot undo an issued command.
       checkResponse(submitted = true) {
         try {

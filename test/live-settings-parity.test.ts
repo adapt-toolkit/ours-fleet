@@ -342,9 +342,9 @@ it.each([undefined, 'unconfirmed'])(
   },
 );
 it('keeps custom command text intact and trims only semantic arguments at dispatch', async () => {
-  const { LiveSessionService } = await import('../src/application/live-session-service.js');
+  const { SessionManagement } = await import('../src/application/session-management.js');
   const runNativeCommand = vi.fn();
-  const live = new LiveSessionService(
+  const live = new SessionManagement(
     { session: async () => ({ runNativeCommand }) } as never,
     'Atlas',
     vi.fn(),

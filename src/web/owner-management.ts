@@ -6,7 +6,7 @@ import { mentions } from '../application/owner-source.js';
 import { WATCHDOG_DEFAULT_INTERVAL_MS } from '../watchdog/config.js';
 import { requireChoice, requireTarget } from './owner-consent.js';
 import type { WebServices } from './server.js';
-import { verify } from './assistant-settings.js';
+import { verify } from '../application/agent-profile.js';
 import type { DraftNode } from './topology-draft-store.js';
 
 const token = z.string().trim().min(1).max(256);

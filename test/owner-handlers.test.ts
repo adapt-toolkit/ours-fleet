@@ -10,7 +10,7 @@ const settings = vi.hoisted(() => ({
   saveAgentSettings: vi.fn(),
   restartAgent: vi.fn(),
 }));
-vi.mock('../src/web/assistant-settings.js', () => settings);
+vi.mock('../src/application/agent-profile.js', () => settings);
 vi.mock('../src/assistant-chat/binding.js', async (original) => ({
   ...(await original<typeof import('../src/assistant-chat/binding.js')>()),
   chatConfig: () => ({cid:'cid'}),
@@ -80,11 +80,11 @@ const agentCases: TestCase[] = [
     true,
   ],
   ['agent.removal', 'removal.previewWeb', [target], {}, { role: target }],
-  ['agent.settings', 'settings.view', [expect.any(Object), target], {}, saved],
+  ['agent.settings', 'settings.view', [expect.objectContaining({id:target,guard:anyFunction})], {}, saved],
   [
     'agent.save',
     'settings.saveAgentSettings',
-    [expect.any(Object), target, saved, anyFunction, anyFunction],
+    [expect.objectContaining({id:target,guard:anyFunction}), saved, anyFunction],
     saved,
     { revision: 'new' },
   ],
@@ -92,10 +92,8 @@ const agentCases: TestCase[] = [
     'agent.apply',
     'settings.restartAgent',
     [
-      expect.any(Object),
-      target,
+      expect.objectContaining({id:target,guard:anyFunction}),
       { actionId: key, confirmation, revision: 'r', fresh: true },
-      anyFunction,
       anyFunction,
     ],
     { confirmation, revision: 'r', fresh: true },

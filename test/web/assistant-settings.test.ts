@@ -11,6 +11,7 @@ import { activateChat } from '../../src/assistant-chat/binding.js';
 import { agentDir } from '../../src/paths.js';
 import { generateSetup, publishSetup } from '../../src/init-wizard.js';
 import { splitRootFor } from '../../src/config.js';
+import { FleetError } from '../../src/application/errors.js';
 import { WebAuth } from '../../src/web/auth.js';
 import { AuditSink } from '../../src/web/audit.js';
 import { TrustedDeviceStore } from '../../src/web/device-store.js';
@@ -59,12 +60,18 @@ async function fixture(readOnly=false){
   const configureModel = vi.fn(async()=>settingsSnapshot('session-one',adapter));
   const codexModels = vi.fn(async()=>({state:'known',models:[brain.model,'gpt-6.2-sol']}));
   const claudeModels=vi.fn(async()=>({state:'known',models:[{id:'claude-test',label:'Claude Test',efforts:['high']}]}));
+  const describe = vi.fn(async()=>({snapshot:live,features:['model_settings_v1']}));
+  const replaceBinding = () => {
+    const next = {...runtime,cid:'Assistant@'+'b'.repeat(64)};
+    writeFileSync(join(dir,'.ours-bridge','descriptor.json'),JSON.stringify(next));
+    activateChat(next);
+  };
   const server=await buildWebServer({
     audit:new AuditSink(join(home,'audit')), configuration,commands:{execute},
     codexModels,
     claudeModels,
     subscriptions:{check,list:async()=>['codex','claude'].map(provider=>({provider,activeProfileId:'private'}))},
-    session:async()=>({configureModel,describe:async()=>({snapshot:live,features:['model_settings_v1']})}),
+    session:async()=>({configureModel,describe}),
   } as any,boundary,{auth});
   close=()=>server.app.close();
   const exchange=await server.app.inject({method:'POST',url:'/api/v1/auth/exchange',
@@ -75,7 +82,7 @@ async function fixture(readOnly=false){
   const get=(suffix='')=>server.app.inject({method:'GET',url:url+suffix+'?scopeToken='+scopeToken,headers});
   const post=(payload:object,action='')=>server.app.inject({method:'POST',url:url+action,headers,payload:{scopeToken,...payload}});
   const revision=configuration.read(true).revision;
-  return {configuration,get,post,revision,execute,check,brain,split:splitRootFor(configPath),live,adapter,configureModel,codexModels,claudeModels};
+  return {auth,describe,replaceBinding,configuration,get,post,revision,execute,check,brain,split:splitRootFor(configPath),live,adapter,configureModel,codexModels,claudeModels};
 }
 it('cancels a scoped pending replacement using only the opaque request token',async()=>{
   const {requestFreshSession}=await import('../../src/assistant-chat/session-binding.js');
@@ -216,6 +223,60 @@ it('refuses stale revisions and unverified choices even while offline',async()=>
   expect(configuration.read().revision).toBe(revision);
 });
 
+it('uses the guarded session control and its configured catalogue for a profile read',async()=>{
+  const f=await fixture();
+  expect((await f.get('/model-settings')).statusCode).toBe(200);
+  expect(f.describe).toHaveBeenCalledTimes(1);
+  expect(f.configureModel).toHaveBeenCalledWith(undefined,
+    {codexModels:f.codexModels,claudeModels:f.claudeModels},expect.any(Function));
+});
+it.each(['describe','settings'])('stops profile discovery on a binding change during %s',async phase=>{
+  const f=await fixture();
+  if(phase==='describe') f.describe.mockImplementationOnce(async()=>{
+    f.replaceBinding();
+    return {snapshot:f.live,features:['model_settings_v1']};
+  });
+  else f.configureModel.mockImplementationOnce(async()=>{
+    f.replaceBinding();
+    return settingsSnapshot('session-one',f.adapter);
+  });
+  const result=await f.get('/model-settings');
+  expect(result.statusCode).toBeGreaterThanOrEqual(400);
+  if(phase==='describe') expect(f.configureModel).not.toHaveBeenCalled();
+  expect(f.codexModels).not.toHaveBeenCalled();
+  expect(f.configuration.read().revision).toBe(f.revision);
+});
+it.each(['describe','settings'])('preserves session access denial during %s instead of offering offline edits',async phase=>{
+  const f=await fixture();
+  const denied=new FleetError('forbidden','Session access revoked.');
+  if(phase==='describe') f.describe.mockRejectedValueOnce(denied);
+  else f.configureModel.mockRejectedValueOnce(denied);
+  const response=await f.get('/model-settings');
+  expect(response.statusCode).toBe(403);
+  expect(f.codexModels).not.toHaveBeenCalled();
+  expect(f.configuration.read().revision).toBe(f.revision);
+});
+it('charges one mutation per profile POST while still rechecking the browser session',async()=>{
+  const f=await fixture();
+  const report=await readFields(f);
+  const authenticate=vi.spyOn(f.auth,'authenticate');
+  const valid=vi.spyOn(f.auth,'sessionValid');
+  const response=await saveField(f,'effort','high',report);
+  expect(response.statusCode).toBe(200);
+  expect(authenticate.mock.calls.filter(([,write])=>write)).toHaveLength(1);
+  expect(valid.mock.calls.length).toBeGreaterThan(2);
+});
+it('refuses to publish a profile if the browser expires while checking the account',async()=>{
+  const f=await fixture();
+  const report=await readFields(f);
+  f.check.mockImplementationOnce(async()=>{
+    vi.spyOn(f.auth,'sessionValid').mockReturnValue(false);
+    return {health:{state:'ok'}};
+  });
+  const result=await saveField(f,'effort','high',report);
+  expect(result.statusCode).toBe(401);
+  expect(f.configuration.read().revision).toBe(f.revision);
+});
 type Fixture=Awaited<ReturnType<typeof fixture>>;
 const path='/model-settings';
 const readFields=async(f:Fixture)=>(await f.get(path)).json();

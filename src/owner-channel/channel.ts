@@ -7,7 +7,7 @@ import { join } from 'node:path';
 import { canonicalAddress, OURS_ADDRESS, type OwnerAttachmentConfig, type OwnerChannelConfig } from '../config.js';
 import { DAEMON_RECOVERY_DEADLINE_MS } from '../daemon-recovery.js';
 import { replaceFileAtomically } from '../atomic-file.js';
-import { LiveSessionService } from '../application/live-session-service.js';
+import { SessionManagement } from '../application/session-management.js';
 import { TaskRoomApplicationService } from '../application/task-room-service.js';
 import { RoleLifecycleService } from '../application/role-command-service.js';
 import { RoleRepository } from '../application/role-repository.js';
@@ -1726,7 +1726,7 @@ export class OwnerChannel implements OwnerChannelHandle {
     const command = '/model';
     guard();
     await this.send(sender.id, ownerNotices.commandStarted(command), wireId);
-    const live = LiveSessionService.local(this.options.role, (change, verify) => {
+    const live = SessionManagement.local(this.options.role, (change, verify) => {
       if (change && !delivery.release(change.generation, () => this.commandAdmission(sender.id)))
         throw Error('Owner command is not dispatchable.');
       return this.options.session.configureModel!(change, verify);
