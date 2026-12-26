@@ -15,7 +15,9 @@ describe('ours-fleet docs: app help and guided demo task', () => {
   it('names the public guide and the resumed-context limit of briefing changes', () => {
     const help = section('ours app help');
     expect(help).toContain(APP_GUIDE_URL);
-    expect(help).toMatch(/`restart` resumes\s+context/);
+    expect(help).toContain('Rewriting a briefing does not change a running conversation');
+    expect(help).toMatch(/`restart` may\s+resume context/);
+    expect(help).toMatch(/tell a continuing agent once to reread the changed section/);
   });
 
   it('separates autonomous teams from the Owner-operated classic demo',()=>{

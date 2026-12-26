@@ -285,7 +285,7 @@ export async function stopWatchdogScheduler(deps:OpsDeps) {
   }
 }
 
-/** Re-sync from config + bounce. mode 'keep' resumes context; 'fresh' wipes it. */
+/** Re-sync from config + bounce. mode 'keep' follows the adapter policy; 'fresh' requests replacement. */
 export async function restartRoles(
   cfg: FleetConfig, names: string[], deps: OpsDeps, mode: 'keep' | 'fresh', configPath?: string,
 ): Promise<void> {

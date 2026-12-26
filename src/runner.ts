@@ -26,7 +26,7 @@ import {
   loadConfig, findRole, isolationContextFor, resolveSnapshotMonitor, resolvePermissions,
   type ResolvedRole,
 } from './config.js';
-import { getAdapter } from './harness/registry.js';
+import { getAdapter, startsNewConversation } from './harness/registry.js';
 import {
   createMonitor, probeIdentityPresence,
   type MonitorDeps, type MonitorHandle, type MonitorOpts, type FetchLike,
@@ -1367,9 +1367,12 @@ export async function runOnce(
   const rotated = false;
   // A standalone session is durable: whenever its worker ends (idle, a clean end, Finish or a Fleet stop) its context
   // is kept so the next start resumes the same conversation.
+  const nextStart = startsNewConversation(role.harness)
+    ? 'next start uses a new conversation'
+    : adapter.supportsResume ? 'next start may resume the conversation' : 'continuation unconfirmed';
   const durableSession = temp && Boolean(deps.suspendOnStop) && adapter.supportsResume && !role.roomMemberStartup && !readTempSupervisor(dir)?.taskOwner;
   if (readTempSupervisor(dir)?.taskOwner || durableSession || ((!temp || deps.suspendOnStop) && deps.shouldStop?.()))
-    deps.log(`[${name}] supervisor/context retained -> next start RESUMES context`);
+    deps.log(`[${name}] supervisor state retained -> ${nextStart}`);
   else if (exitRecord.detail.includes(ACP_CANCEL_DEADLINE_EXCEEDED)
       || exitRecord.detail.includes(CODEX_APP_SERVER_CANCEL_DEADLINE_EXCEEDED))
     // This is a deliberate adapter reclamation, not evidence that resume state
@@ -1377,11 +1380,11 @@ export async function runOnce(
     // the same bound immediately; runSupervised still counts the fast exit and
     // opens its circuit after the configured number of consecutive failures.
     deps.log(`[${name}] forced cancellation recovery (${elapsed.toFixed(0)}s, ${exitRecord.detail}) ` +
-      `-> next start RESUMES context`);
+      `-> ${nextStart}`);
   else if (mode === 'resume' && elapsed < adapter.exitPolicy.fastFailSecs) {
     deps.log(`[${name}] resume ended early (${exitRecord.detail}), preserving conversation for retry`);
   } else deps.log(
-    `[${name}] ${exitRecord.detail} (${elapsed.toFixed(0)}s) -> next start RESUMES context`);
+    `[${name}] ${exitRecord.detail} (${elapsed.toFixed(0)}s) -> ${nextStart}`);
 
   if (supervisorRecycleRequired) throw new SupervisorRecycleRequiredError();
   return {

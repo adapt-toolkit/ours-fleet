@@ -106,11 +106,15 @@ describe('Hermes through the production runner', () => {
     const w = world(); const p = provision(temporary); briefing(w, p, temporary, guarantee);
     const memory = join(p.stateDir, 'harness/hermes/memory.txt'); writeFileSync(memory, 'retained');
     const opts = { temp: temporary, configPath: p.configPath };
+    const log: string[] = [];
+    w.deps.log = line => { log.push(line); };
     const first = await runOnce('Worker', opts, w.deps);
     writeFileSync(join(p.stateDir, '.booted'), 'previously started');
     writeFileSync(join(p.stateDir, 'WORKLOG.md'), '- earlier milestone\n');
     writeFileSync(join(p.stateDir, '.acp-session-id'), 'stale-native-id');
     const second = await runOnce('Worker', opts, w.deps);
+    expect(log.filter(line => line.includes('next start uses a new conversation'))).toHaveLength(2);
+    expect(log.join('\n')).not.toMatch(/next start resumes/i);
     expect([first.mode, second.mode]).toEqual(['fresh', 'fresh']);
     expect(w.runnerStarts.map(start => start.mode)).toEqual(['fresh', 'fresh']);
     expect(w.starts.map(start => start.mode)).toEqual(['fresh', 'fresh']);
