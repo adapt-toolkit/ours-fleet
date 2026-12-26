@@ -108,7 +108,7 @@ export interface WebServices {
   taskRooms?: TaskRoomApplicationService;
   roomLayouts?: RoomLayoutDefinitions;
   presetProvenance?: PresetProvenance;
-  oursTools?: Pick<SupervisorOursTools, 'list' | 'call'>;
+  oursTools?: ReturnType<typeof import('./runtime.js').runtimeOursTools>;
   /** The CID a connected native terminal participant's session is live-bound to now; undefined when none or rebound. */
   nativeParticipantCid?(name: string): Promise<string | undefined>;
   nativeClaude?: NativeClaudeRoutes;

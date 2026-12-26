@@ -45,7 +45,14 @@ export function checkPrivateRequest(input: Operation, raw: unknown) {
     // Only a whole, immutable payload is a match. Substring and token checks
     // could silently change casing, punctuation or a sentence after a newline.
     const text = p.text;
-    const boundary = /: |:\n|\n|«|“|"/u.exec(directive);
+    // Do not mistake punctuation inside an exact room label for a payload delimiter.
+    let search = directive;
+    if (action === 'contact.send' && typeof p.peer === 'string') {
+      const i = directive.indexOf(p.peer);
+      if (i < 0 || /[\r\n]/.test(p.peer)) refuse();
+      search = directive.slice(0, i) + 'x'.repeat(p.peer.length) + directive.slice(i + p.peer.length);
+    }
+    const boundary = /: |:\n|\n|«|“|"/u.exec(search);
     if (!boundary) refuse();
     const [opening] = boundary;
     const closing = opening === '«' ? '»' : opening === '“' ? '”' : opening === '"' ? '"' : '';

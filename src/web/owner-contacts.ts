@@ -3,6 +3,7 @@ import { FleetError } from '../application/errors.js';
 import { SupervisorOursTools } from '../application/supervisor-ours-tools.js';
 import { type Admission, type Outcome } from '../application/owner-operations.js';
 import { canonicalAddress, OURS_ADDRESS } from '../ours-address.js';
+import { mentions } from '../application/owner-source.js';
 import { requireTarget } from './owner-consent.js';
 import type { WebServices } from './server.js';
 
@@ -79,6 +80,9 @@ export async function contacts(
   if (p.sender !== identity.address || p.generation !== identity.generation) return stale();
   const matches = contacts.filter((c) => c.address === p.peer || c.name === p.peer);
   if (matches.length !== 1 || matches[0]!.address !== p.contact) return stale();
+  if (p.peer !== p.contact && contacts.some(c => c.address !== p.contact &&
+    c.name.length > p.peer.length && c.name.toLowerCase().includes(p.peer.toLowerCase()) &&
+    mentions(a.words, c.name))) return deny();
   const api = s.oursTools ?? new SupervisorOursTools();
   // Fix both the MCP tool and the sender before any external effect.
   const request =

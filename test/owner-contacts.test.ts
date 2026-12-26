@@ -122,3 +122,30 @@ it('removes just the confirmed address and checks the updated list', async () =>
   expect(call.mock.calls[0][1]).toEqual({ tool: 'remove_contact', arguments: { contact } });
   expect(agentContacts).toHaveBeenCalledTimes(2);
 });
+it('protects the real Web runtime boundary and refuses native dispatch without an identity fence', async () => {
+  const { runtimeOursTools } = await import('../src/web/runtime.js');
+  const call = vi.fn(async (_id: string, _request: unknown, fence?: typeof identity) => {
+    if (fence?.generation !== 3) throw Error('stale generation');
+  });
+  const callOursTool = vi.fn();
+  const build = (managed:boolean) => runtimeOursTools(
+    {get: async () => managed ? {id:'Alice'} : undefined} as never,
+    {oursTools:async()=>({callOursTool})} as never, {call} as never);
+  const input = {tool:'send_message',arguments:{contact,text:'hello'}};
+  await expect(build(true).call('Alice',input,identity)).rejects.toThrow('stale generation');
+  expect(call).toHaveBeenCalledWith('Alice',input,identity);
+  await expect(build(false).call('Alice',input,identity)).rejects.toThrow();
+  expect(callOursTool).not.toHaveBeenCalled();
+  await build(false).call('Alice',input);
+  expect(callOursTool).toHaveBeenCalledOnce();
+});
+it('refuses a short label inside another contact name and parses room labels containing colons', async () => {
+  const short=fixture();
+  short.rows.push({...row,name:'Bob Smith',address:'Other@'+'c'.repeat(64),remote:'Other',principalCid:'c'.repeat(64)});
+  expect((await short.ask('contact.remove','Удали у Alice контакт Bob Smith',params)).state).toBe('rejected');
+  expect(short.call).not.toHaveBeenCalled();
+  const room=fixture();
+  const peer='cowork:MSN-8 Ours App: Project';
+  room.rows[0]={...row,name:peer};
+  expect((await room.ask('contact.send','From Alice to '+peer+': Hello!',{...params,peer,text:'Hello!'})).state).toBe('accepted');
+});

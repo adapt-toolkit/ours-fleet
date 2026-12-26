@@ -99,6 +99,27 @@ export interface RunningWebConsole extends WebServer {
   address: string;
 }
 
+export function runtimeOursTools(
+  repository: Pick<RoleRepository,'get'>,
+  native: Pick<NativeConversations,'oursTools'>,
+  supervisorTools: Pick<SupervisorOursTools,'list'|'call'>,
+) {
+  return {
+      async list(roleId: string) {
+        if (!await repository.get(roleId)) { const registry = await native.oursTools(roleId); if (registry) return registry.listOursTools(roleId); }
+        return supervisorTools.list(roleId);
+      },
+      async call(roleId: string, request: SupervisorToolRequest, expected?: {address:string;generation:number}) {
+        if (!await repository.get(roleId)) {
+          if (expected) throw new FleetError('forbidden','Native dispatch cannot verify the requested sender');
+          const registry = await native.oursTools(roleId);
+          if (registry) return registry.callOursTool(roleId, request);
+        }
+        return supervisorTools.call(roleId, request, expected);
+      },
+  };
+}
+
 export async function startWebConsole(options: StartWebOptions): Promise<RunningWebConsole> {
   captureChatPopulation(options.configPath);
   const notificationConfig = producerConfig(process.env, undefined, options.log);
@@ -341,16 +362,7 @@ export async function startWebConsole(options: StartWebOptions): Promise<Running
       onChange: () => events.publish('subscription.changed', {}),
     }),
     // Native terminal participants have no supervisor; their tools run over the session's own attachment.
-    oursTools: {
-      async list(roleId: string) {
-        if (!await repository.get(roleId)) { const registry = await native.oursTools(roleId); if (registry) return registry.listOursTools(roleId); }
-        return supervisorTools.list(roleId);
-      },
-      async call(roleId: string, request: SupervisorToolRequest) {
-        if (!await repository.get(roleId)) { const registry = await native.oursTools(roleId); if (registry) return registry.callOursTool(roleId, request); }
-        return supervisorTools.call(roleId, request);
-      },
-    } as Pick<SupervisorOursTools, 'list' | 'call'>,
+    oursTools: runtimeOursTools(repository, native, supervisorTools),
     // Verified against the session's live Ours binding, not only the registry's recorded CID.
     nativeParticipantCid: (name: string) => native.verifiedCid(name),
     nativeClaude: { catalogue, resume },
