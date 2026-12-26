@@ -1,11 +1,11 @@
 import { realpathSync, statSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
-import { executableOnPath } from '../harness/codex-runtime.js';
-import { InstalledNativeClaude, type ClaudeOfferedModel } from '../harness/native-claude-sdk.js';
+import { executableOnPath } from './codex-runtime.js';
+import { InstalledNativeClaude, type ClaudeOfferedModel } from './native-claude-sdk.js';
 import { profileEnv } from '../subscriptions/cli.js';
 import { profileHome, readSubscriptionState } from '../subscriptions/store.js';
-import type { OfferedClaudeModels } from './harness-capabilities.js';
+import type { OfferedClaudeModels } from '../application/harness-capabilities.js';
 
 export interface ClaudeModelDiscoveryDeps {
   /** The Claude executable sessions run, its real file, and the active profile. */

@@ -391,6 +391,28 @@ export function makeCodexAdapter(
       addDirs: role => (role.harness_options as CodexOptions | undefined)?.add_dirs,
     }, transport, nativeTransport),
     supportsResume: true,
+    modelSettings: {
+      profile: {
+        provider: 'codex', effect: 'restart',
+      },
+      async discover(deps, models, probe) {
+        if (!deps.codexModels) return {models};
+        const result = await probe(deps.codexModels, 9_000, 'Codex model discovery');
+        const offered = typeof result === 'string' ? { state: 'unknown' as const, reason: result } : result;
+        const discovery = offered.state === 'known' ? { state: 'known' as const } : { state: 'unknown' as const, reason: offered.reason };
+        if (offered.state === 'known') {
+          models = models.map(model => offered.models.includes(model.id) ? model
+            : { ...model, available: false, reason: 'The active Codex account does not offer this model.' });
+          // Offered models the adapter does not maintain: selectable, but their efforts are not known.
+          for (const extra of offered.models.filter(model => !models.some(known => known.id === model)))
+            models.push({ id: extra, label: extra, efforts: null, available: true, source: 'runtime-discovery' });
+        } else {
+          models = models.map(model => ({ ...model, available: false,
+            reason: `Codex could not report the models offered to the active account: ${offered.reason}` }));
+        }
+        return { models, discovery, ...(discovery.state==='unknown' ? {discoveryHint:'Check the active account and retry.'} : {}) };
+      },
+    },
     modelCapabilities: () => ({
       sessions: ['acp', 'codex-app-server'],
       models: packagedModelCatalog('codex').map(model => ({ id: model.model, label: model.label, efforts: model.efforts })),

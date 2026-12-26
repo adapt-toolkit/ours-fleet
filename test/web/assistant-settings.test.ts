@@ -4,6 +4,7 @@ import { afterEach, expect, it, vi } from 'vitest';
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
+import { offeredClaudeModels } from '../../src/harness/claude-models.js';
 import { getAdapter } from '../../src/harness/registry.js';
 import { activateChat } from '../../src/assistant-chat/binding.js';
 import { agentDir } from '../../src/paths.js';
@@ -14,6 +15,7 @@ import { AuditSink } from '../../src/web/audit.js';
 import { TrustedDeviceStore } from '../../src/web/device-store.js';
 import { buildWebServer } from '../../src/web/server.js';
 import { FleetConfigService } from '../../src/web/fleet-config-service.js';
+import { acpSettings, settingsSnapshot } from '../../src/session/model-settings.js';
 
 const boundary = { origin: 'http://127.0.0.1:49271', host: '127.0.0.1:49271' };
 let home:string, close:()=>Promise<void>;
@@ -43,13 +45,23 @@ async function fixture(readOnly=false){
   const check=vi.fn(async()=>({health:{state:'ok'}}));
   const execute=vi.fn(async()=>({actionId:'restart-test',state:'accepted',detail:'private'}));
   const auth=new WebAuth(boundary.origin,boundary.host,Date.now,new TrustedDeviceStore(home));
+  const live = {alive:true,backend:'acp',readiness:'idle',runningHarness:'codex',
+    runtimeModel:{value:'gpt-6.1-sol'},reasoningEffort:{value:'medium'},lastError:'private'};
+  const adapter = acpSettings([
+    {category:'model',type:'select',id:'provider-model',currentValue:brain.model,
+      options:[{value:brain.model},{value:'gpt-6.2-sol'}]},
+    {category:'thought_level',type:'select',id:'provider-effort',currentValue:'medium',
+      options:[{value:'medium'},{value:'high'}]},
+  ],async()=>{throw Error('must never change a running personal session')});
+  const configureModel = vi.fn(async()=>settingsSnapshot('session-one',adapter));
+  const codexModels = vi.fn(async()=>({state:'known',models:[brain.model,'gpt-6.2-sol']}));
+  const claudeModels=vi.fn(async()=>({state:'known',models:[{id:'claude-test',label:'Claude Test',efforts:['high']}]}));
   const server=await buildWebServer({
     audit:new AuditSink(join(home,'audit')), configuration,commands:{execute},
-    codexModels:async()=>({state:'known',models:[brain.model]}),
-    claudeModels:async()=>({state:'known',models:[{id:'claude-test',label:'Claude Test',efforts:['high']}]}),
+    codexModels,
+    claudeModels,
     subscriptions:{check,list:async()=>['codex','claude'].map(provider=>({provider,activeProfileId:'private'}))},
-    session:async()=>({describe:async()=>({snapshot:{alive:true,readiness:'idle',runningHarness:'codex',
-      runtimeModel:{value:'runtime'},reasoningEffort:{value:'low'},lastError:'private'}})}),
+    session:async()=>({configureModel,describe:async()=>({snapshot:live,features:['model_settings_v1']})}),
   } as any,boundary,{auth});
   close=()=>server.app.close();
   const exchange=await server.app.inject({method:'POST',url:'/api/v1/auth/exchange',
@@ -60,7 +72,7 @@ async function fixture(readOnly=false){
   const get=(suffix='')=>server.app.inject({method:'GET',url:url+suffix+'?scopeToken='+scopeToken,headers});
   const post=(payload:object,action='')=>server.app.inject({method:'POST',url:url+action,headers,payload:{scopeToken,...payload}});
   const revision=configuration.read(true).revision;
-  return {configuration,get,post,revision,execute,check,brain,split:splitRootFor(configPath)};
+  return {configuration,get,post,revision,execute,check,brain,split:splitRootFor(configPath),live,adapter,configureModel,codexModels,claudeModels};
 }
 const other={harness:'claude-code',model:'claude-test',effort:'high'};
 it('saves an isolated Assistant choice, reports actual runtime and confirms fresh restart separately',async()=>{
@@ -77,7 +89,7 @@ it('saves an isolated Assistant choice, reports actual runtime and confirms fres
   expect(shared()).toBe(bytes);
   const data=await get();
   expect(data.body).not.toContain('private');
-  expect(data.json()).toMatchObject({running:{harness:'codex',model:'runtime',effort:'low'},saved:other,fresh:true});
+  expect(data.json()).toMatchObject({running:{harness:'codex',model:'gpt-6.1-sol',effort:'medium'},saved:other,fresh:true});
   expect((await post({revision,...other})).statusCode).toBe(409);
   const request={revision:data.json().revision,actionId:'restart-test',fresh:true};
   expect((await post(request,'/restart')).statusCode).toBe(400);
@@ -128,4 +140,153 @@ it('scopes adapter settings to the selected personal agent and rejects stale or 
   expect((await post({change},path)).json().fields[1].value).toBe('high');
   expect((await post({change},path)).json().error).toBe('stale');
   expect(execute).not.toHaveBeenCalled();
+});
+
+it('uses the live selection contract when plugin diagnostics fail and saves only for restart',async()=>{
+  const {get,post,execute,configureModel,live,brain}=await fixture();
+  const plugin=vi.mocked(getAdapter('codex').checkPrereqs);
+  plugin.mockResolvedValue({ok:false,installed:true,checks:[{name:'ours plugin',ok:false,detail:'timeout'}]});
+  const path='/model-settings';
+  const report=(await get(path)).json();
+  expect(report.fields.map((f:any)=>f.options.map((o:any)=>o.value))).toEqual([[brain.model,'gpt-6.2-sol'],['medium','high']]);
+  expect(report.fields.every((f:any)=>f.scope==='agent'&&f.effect==='restart')).toBe(true);
+  plugin.mockImplementation(()=>new Promise(()=>{}));
+  const change={generation:report.generation,revision:report.revision,kind:'effort',value:'high'};
+  expect((await post({change},path)).json().fields[1].value).toBe('high');
+  const data=(await get()).json();
+  expect(data.saved.effort).toBe('high');
+  expect(data.running.effort).toBe('medium');
+  expect(live.reasoningEffort.value).toBe('medium');
+  expect(execute).not.toHaveBeenCalled();
+  expect((await post({revision:data.revision,fresh:false,actionId:'restart-test',confirmation:'Assistant'},'/restart')).statusCode).toBe(202);
+  expect(execute).toHaveBeenCalledTimes(1);
+  expect(plugin).not.toHaveBeenCalled();
+  expect(configureModel.mock.calls.every(call=>call.at(0)===undefined)).toBe(true);
+});
+it('refuses stale revisions and unverified choices even while offline',async()=>{
+  const {get,post,revision,configuration,configureModel,adapter,live,codexModels}=await fixture();
+  const path='/model-settings';
+  const report=(await get(path)).json();
+  const change={generation:report.generation,revision:report.revision,kind:'model',value:'gpt-6.2-sol'};
+  configureModel.mockResolvedValueOnce(settingsSnapshot('replacement',adapter));
+  expect((await post({change},path)).json().error).toBe('stale');
+  codexModels.mockResolvedValue({state:'known',models:[]});
+  expect((await post({change},path)).json().error).toBe('account_unavailable');
+  live.alive=false;
+  expect((await get(path)).json()).toMatchObject({profileState:'offline',error:'account_unavailable',
+    fields:[{value:'gpt-6.1-sol',options:[]},{value:'medium',options:[]}]});
+  expect(configuration.read().revision).toBe(revision);
+});
+
+type Fixture=Awaited<ReturnType<typeof fixture>>;
+const path='/model-settings';
+const readFields=async(f:Fixture)=>(await f.get(path)).json();
+const saveField=async(f:Fixture,kind:string,value:string,state:any)=>f.post({
+  change:{generation:state.generation,revision:state.revision,kind,value},
+},path);
+async function claudeFixture(model?:string){
+  const f=await fixture();
+  const doc=f.configuration.read(true);
+  doc.model.agents.Assistant.brain={inline:{harness:'claude-code',session:'acp',...(model?{model}:{}),effort:'high'}};
+  await f.configuration.write(doc.revision,doc.model);
+  Object.assign(f.live,{runningHarness:'claude-code',launchModel:model,runtimeModel:{value:'sonnet'}});
+  const rows=[
+    ['opus','claude-opus-5-6'],['fable','claude-fable-5-2'],['haiku','claude-haiku-5-5'],
+    ['sonnet','claude-sonnet-5-6'],['claude-sonnet-5-5','claude-sonnet-5-5'],
+    ['claude-haiku-4-5-20251001','claude-haiku-4-5-20251001'],
+  ].map(([value,resolvedModel])=>({value,resolvedModel,displayName:resolvedModel,
+    supportedEffortLevels:resolvedModel.includes('haiku-4')?[]:['medium','high']}));
+  f.claudeModels.mockResolvedValue({state:'known',models:offeredClaudeModels(rows)});
+  const live=acpSettings([
+    {category:'model',type:'select',id:'m',currentValue:'sonnet',options:[...rows,{value:'unknown'},{value:'default'}]},
+    {category:'thought_level',type:'select',id:'e',currentValue:'medium',options:[{value:'default'},{value:'medium'},{value:'high'}]},
+  ],async()=>{throw Error('must never apply to live session')});
+  f.configureModel.mockResolvedValue(settingsSnapshot('claude',live));
+  return f;
+}
+it('offers exact account versions for aliases, including the path back to a previously selected model',async()=>{
+  const f=await claudeFixture('claude-sonnet-5-6');
+  const before=await readFields(f);
+  const ids=before.fields[0].options.map((o:any)=>o.value);
+  for(const id of ['claude-opus-5-6','claude-fable-5-2','claude-haiku-5-5','claude-sonnet-5-6'])
+    expect(ids.filter((v:string)=>v===id)).toEqual([id]);
+  for(const id of ['default','sonnet','opus','unknown'])expect(ids).not.toContain(id);
+  expect((await saveField(f,'model','unknown',before)).json().error).toBe('unsupported');
+  const older=await saveField(f,'model','claude-sonnet-5-5',before);
+  expect(older.statusCode,older.body).toBe(200);
+  expect(older.json().fields[0].value).toBe('claude-sonnet-5-5');
+  const back=await saveField(f,'model','claude-sonnet-5-6',older.json());
+  expect(back.statusCode,back.body).toBe(200);
+  expect((await f.get()).json().saved).toMatchObject({model:'claude-sonnet-5-6',effort:'high'});
+});
+it('reports the live alias after a switch, never an old launch ID from the same family',async()=>{
+  const f=await claudeFixture('claude-sonnet-5-5');
+  expect((await f.get()).json().running.model).toBe('sonnet');
+});
+it.each(['claude-haiku-4-5-20251001','gpt-new-unlisted'])('announces and clears an incompatible saved effort on switch to %s',async id=>{
+  const f=id.startsWith('claude')?await claudeFixture('claude-sonnet-5-6'):await fixture();
+  if(id.startsWith('gpt')){
+    f.codexModels.mockResolvedValue({state:'known',models:[f.brain.model,id]});
+    f.adapter.fields[0].options.push({value:id});
+  }
+  const before=await readFields(f);
+  const response=await saveField(f,'model',id,before);
+  expect(response.statusCode,response.body).toBe(200);
+  expect(before.fields[0].options.find((o:any)=>o.value===id)).toMatchObject({resetEffort:true});
+  expect((await f.get()).json().saved).toMatchObject({model:id,effort:null});
+  expect(response.json().fields[1]).toMatchObject({options:[]});
+  expect(response.json().fields[1].value).toBeUndefined();
+  expect(f.execute).not.toHaveBeenCalled();
+});
+it.each(['offline','restart_required'])('edits the account catalogue when %s without contacting the session',async mode=>{
+  const f=await fixture();
+  if(mode==='offline')f.live.alive=false;
+  else f.live.runningHarness='claude-code';
+  const before=await readFields(f);
+  expect(before.profileState).toBe(mode);
+  expect(before.fields[0].options.map((o:any)=>o.value)).toEqual(expect.arrayContaining([f.brain.model,'gpt-6.2-sol']));
+  expect(before.fields[1].options).toHaveLength(6);
+  const after=await saveField(f,'effort','high',before);
+  expect(after.statusCode,after.body).toBe(200);
+  expect((await f.get()).json().saved).toMatchObject({model:f.brain.model,effort:'high'});
+  expect(f.configureModel).not.toHaveBeenCalled();
+  expect(f.execute).not.toHaveBeenCalled();
+  f.live.alive=true; f.live.runningHarness='codex';
+  expect((await saveField(f,'effort','medium',after.json())).json().error).toBe('stale');
+});
+it('requires explicit selection for an unpinned profile without silently saving the live model',async()=>{
+  const f=await claudeFixture();
+  const before=await readFields(f);
+  expect(before.fields[0].value).toBeUndefined();
+  expect(before.fields[1].options).toEqual([]);
+  expect(before.warning).toBe('choose_model');
+  expect((await saveField(f,'effort','medium',before)).json().error).toBe('unsupported');
+  expect((await f.get()).json().saved.model).toBeNull();
+});
+it('explains unavailable account discovery without writing a new effort or hiding live values',async()=>{
+  const f=await fixture();
+  f.codexModels.mockRejectedValue(Error('private'));
+  const before=await readFields(f);
+  expect(before.fields[0].value).toBe(f.brain.model);
+  expect(before.error).toBe('account_unavailable');
+  expect(JSON.stringify(before)).not.toContain('private');
+  expect((await saveField(f,'effort','high',before)).json().error).toBe('account_unavailable');
+  expect(f.configuration.read().revision).toBe(f.revision);
+});
+it('refuses an unavailable target in a populated catalogue including a forged change',async()=>{
+  const f=await fixture();
+  f.codexModels.mockResolvedValue({state:'known',models:[f.brain.model]});
+  const before=await readFields(f);
+  expect(before.fields[0].options.map((o:any)=>o.value)).toEqual([f.brain.model]);
+  expect((await saveField(f,'model','gpt-6.2-sol',before)).json().error).toBe('unsupported');
+  expect(f.configuration.read().revision).toBe(f.revision);
+});
+it('does not silently clear effort if account support changes while the form is open',async()=>{
+  const f=await claudeFixture('claude-sonnet-5-6');
+  const before=await readFields(f);
+  const selected='claude-opus-5-6';
+  f.claudeModels.mockResolvedValue({state:'known',models:[{id:'claude-new-unknown',label:'New',efforts:[]}]});
+  const result=await saveField(f,'model',selected,before);
+  expect(result.json().error).toBe('stale');
+  expect((await f.get()).json().saved).toMatchObject({model:'claude-sonnet-5-6',effort:'high'});
 });

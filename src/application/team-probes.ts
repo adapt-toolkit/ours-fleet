@@ -8,7 +8,7 @@ import { resolveBundledAcpAgent } from '../harness/acp-agent.js';
 import { executableOnPath, probeCodexRuntime } from '../harness/codex-runtime.js';
 import { FleetConfigService } from '../web/fleet-config-service.js';
 import { WorkspaceDeviceStore } from '../web/workspace-devices.js';
-import { createClaudeModelDiscovery } from './claude-models.js';
+import { createClaudeModelDiscovery } from '../harness/claude-models.js';
 import { harnessCapabilities } from './harness-capabilities.js';
 import {
   resolveTeamModel,

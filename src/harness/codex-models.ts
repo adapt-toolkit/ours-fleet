@@ -1,7 +1,7 @@
 import { statSync } from 'node:fs';
 import { join } from 'node:path';
-import { resolveBundledAcpAgent } from '../harness/acp-agent.js';
-import { probeCodexRuntime } from '../harness/codex-runtime.js';
+import { resolveBundledAcpAgent } from './acp-agent.js';
+import { probeCodexRuntime } from './codex-runtime.js';
 import { codexOfferedModels, profileEnv, type OfferedModels } from '../subscriptions/cli.js';
 import { profileHome, readSubscriptionState } from '../subscriptions/store.js';
 

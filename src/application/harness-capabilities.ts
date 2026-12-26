@@ -23,6 +23,7 @@ export interface HarnessCapability {
   modelRequired: boolean;
   customModels: boolean;
   models: CapabilityModel[];
+  discoveryHint?: string;
   discovery?: { state: 'known' } | { state: 'unknown'; reason: string };
 }
 
@@ -82,39 +83,12 @@ export async function harnessCapabilities(deps: HarnessCapabilityDeps = {}): Pro
         return undefined;
       }
     }
-    let models: CapabilityModel[] = capabilities.models.map(model => ({
+    const models: CapabilityModel[] = capabilities.models.map(model => ({
       id: model.id, label: model.label, efforts: [...model.efforts], available: true, source: 'adapter' as const,
     }));
-    let discovery: HarnessCapability['discovery'];
-    if (id === 'codex' && deps.codexModels) {
-      const result = await probe(deps.codexModels, 9_000, 'Codex model discovery');
-      const offered = typeof result === 'string' ? { state: 'unknown' as const, reason: result } : result;
-      discovery = offered.state === 'known' ? { state: 'known' } : { state: 'unknown', reason: offered.reason };
-      if (offered.state === 'known') {
-        models = models.map(model => offered.models.includes(model.id) ? model
-          : { ...model, available: false, reason: 'The active Codex account does not offer this model.' });
-        // Offered models the adapter does not maintain: selectable, but their efforts are not known.
-        for (const extra of offered.models.filter(model => !models.some(known => known.id === model)))
-          models.push({ id: extra, label: extra, efforts: null, available: true, source: 'runtime-discovery' });
-      } else {
-        models = models.map(model => ({ ...model, available: false,
-          reason: `Codex could not report the models offered to the active account: ${offered.reason}` }));
-      }
-    }
-    if (id === 'claude-code' && deps.claudeModels) {
-      const result = await probe(deps.claudeModels, 9_000, 'Claude Code model discovery');
-      const offered = typeof result === 'string' ? { state: 'unknown' as const, reason: result } : result;
-      discovery = offered.state === 'known' ? { state: 'known' } : { state: 'unknown', reason: offered.reason };
-      // Claude's list names current choices, not everything the account may run: a maintained model it omits stays
-      // selectable and Claude checks it at launch, as before.
-      if (offered.state === 'known') models = [
-        ...offered.models.map(model => models.find(known => known.id === model.id)
-          ?? { ...model, efforts: [...model.efforts], available: true, source: 'runtime-discovery' as const }),
-        ...models.filter(known => !offered.models.some(model => model.id === known.id)),
-      ];
-    }
+    const catalogue = await adapter.modelSettings?.discover(deps,models,probe) ?? {models};
     return { harness: id, ready, checks, sessions: [...capabilities.sessions], modelRequired: capabilities.modelRequired,
-      customModels: capabilities.customModels, models, ...(discovery ? { discovery } : {}) };
+      customModels: capabilities.customModels, ...catalogue };
   }));
   return { harnesses: harnesses.filter((item): item is HarnessCapability => item !== undefined),
     ...(unavailable.size ? { unavailable: ids.flatMap(id => unavailable.get(id) ?? []) } : {}) };
