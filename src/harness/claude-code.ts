@@ -228,6 +228,17 @@ export function makeClaudeCodeAdapter(
         ? [{ configId: 'effort', value: role.effort }] : [],
       permissionModeId: role => permissionMode(role),
       observedMode: (_role, mode) => claudeMode(mode),
+      permissionHint(role) {
+        if (customAcpCommand(role)) return 'Check that your custom ACP adapter reports its active permission mode.';
+        switch (permissionMode(role)) {
+          case 'bypassPermissions':
+            return 'Check Claude full-access restrictions. Running as root outside a sandbox can prevent this mode.';
+          case 'auto':
+            return 'Choose a model supporting auto. A fallback to acceptEdits cannot confirm auto.';
+          default:
+            return 'Check the permission modes supported by Claude and your account policy.';
+        }
+      },
       mcpServers: role => acpMcpServersFor(
         (role.harness_options as ClaudeOptions | undefined)?.mcp_servers),
       sessionMeta(role, prep) {
@@ -417,6 +428,15 @@ export function makeClaudeCodeAdapter(
       };
     },
 
+    permissionCompatibility(role) {
+      if (customAcpCommand(role)) return 'Verify your custom ACP adapter reports the applied mode via config options or mode state.';
+      switch (permissionMode(role)) {
+        case 'bypassPermissions':
+          return 'Verify Claude policy and runtime user. Running as root outside a sandbox or disabled full access can block startup.';
+        case 'auto':
+          return 'Verify model support for auto. Fleet stops if Claude falls back to acceptEdits.';
+      }
+    },
     effectivePermissionMode(role) {
       const nativeMode = permissionMode(role) ?? 'default';
       return claudeMode(nativeMode);

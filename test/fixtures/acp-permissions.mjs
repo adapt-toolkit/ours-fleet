@@ -63,6 +63,8 @@ if (fixture.adapter === 'claude-agent') {
   agent.connection = { notify: async (_method, params) => update(params) };
   options = () => agent.createSessionConfigOptions(state);
 }
+const advertised = (options) =>
+  fixture.semantic ? options.map((o) => (o.id === 'mode' ? { ...o, id: 'policy' } : o)) : options;
 const current = () => options().find((o) => o.id === 'mode').currentValue;
 for await (const line of createInterface({ input: process.stdin })) {
   const { id, method, params } = JSON.parse(line);
@@ -77,12 +79,43 @@ for await (const line of createInterface({ input: process.stdin })) {
       };
     if (['session/new', 'session/resume', 'session/load'].includes(method)) {
       log('initial ' + current());
-      result = { sessionId, configOptions: fixture.unsupported ? [] : options() };
+      result = {
+        sessionId,
+        configOptions: fixture.unsupported || fixture.legacy ? [] : advertised(options()),
+      };
+      if (fixture.legacy) {
+        result.modes = {
+          currentModeId: fixture.legacy === 'unchanged' ? 'default' : 'bypassPermissions',
+          availableModes: [
+            { id: 'default', name: 'Default' },
+            { id: 'bypassPermissions', name: 'Allow' },
+          ],
+        };
+        if (fixture.legacy === 'stale')
+          update({ sessionId, update: { sessionUpdate: 'current_mode_update', currentModeId: 'default' } });
+      }
+    }
+    if (method === 'session/set_mode' && fixture.legacy) {
+      if (fixture.legacy === 'rejected') throw Error('refused');
+      const report = () =>
+        update({
+          sessionId: fixture.legacy === 'wrong-session' ? 'other' : sessionId,
+          update: { sessionUpdate: 'current_mode_update', currentModeId: params.modeId },
+        });
+      if (['event', 'wrong-session'].includes(fixture.legacy)) report();
+      if (fixture.legacy === 'delayed') setTimeout(report, 40);
     }
     if (method === 'session/set_config_option') {
       if (fixture.refuse) throw Error('denied');
       if (fixture.hang) continue;
+      if (fixture.cancelled) process.exit(1);
+      if (fixture.delayed) await new Promise((resolve) => setTimeout(resolve, 4000));
+      if (fixture.semantic) {
+        if (params.configId !== 'policy') throw Error('unknown');
+        params.configId = 'mode';
+      }
       result = await agent.setSessionConfigOption(params);
+      result.configOptions = advertised(result.configOptions);
       log('applied ' + current());
       if (fixture.missing) result = { configOptions: [] };
       if (fixture.conflict)

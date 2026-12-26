@@ -3,6 +3,7 @@ import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { AcpSession } from '../src/session/acp.js';
 import type { ResolvedRole } from '../src/config.js';
 import { makeClaudeCodeAdapter } from '../src/harness/claude-code.js';
 import { makeCodexAdapter } from '../src/harness/codex.js';
@@ -33,9 +34,26 @@ async function start(opts: {
   hang?: boolean;
   unsupported?: boolean;
   stale?: boolean;
+  semantic?: boolean;
+  legacy?: 'event' | 'silence' | 'wrong-session' | 'delayed' | 'unchanged' | 'rejected' | 'stale';
+  delayed?: boolean;
+  cancelled?: boolean;
 }) {
   dir = mkdtempSync(join(tmpdir(), 'permission-acp-'));
-  const adapter = opts.codex ? makeCodexAdapter() : makeClaudeCodeAdapter();
+  const adapter = opts.codex
+    ? makeCodexAdapter()
+    : makeClaudeCodeAdapter(undefined, (options) =>
+        AcpSession.start({
+          ...options,
+          permissionTimeoutMs:
+            opts.hang ||
+            opts.legacy === 'silence' ||
+            opts.legacy === 'wrong-session' ||
+            opts.legacy === 'stale'
+              ? 250
+              : undefined,
+        }),
+      );
   const role = {
     name: 'Test',
     harness: opts.codex ? 'codex' : 'claude-code',
@@ -81,6 +99,8 @@ it.each([
   [{ approval: 'auto' }, 'auto'],
   [{ override: 'plan' }, 'plan'],
   [{ override: 'acceptEdits' }, 'acceptEdits'],
+  [{ codex: true, approval: 'allow' }, 'agent-full-access'],
+  [{ codex: true, approval: 'allow', resumed: 'agent-full-access' }, 'agent-full-access'],
   [{ codex: true, resumed: 'agent-full-access' }, 'workspace-write'],
   [{ codex: true, resumed: 'agent-full-access', readonly: true }, 'read-only'],
 ] as const)('confirms %j as %s in the pinned ACP implementation before work', async (opts, expected) => {
@@ -130,4 +150,37 @@ it('observes authoritative mode events for the running session', async () => {
   } finally {
     await session.close();
   }
+});
+
+it.each([
+  { semantic: true },
+  { legacy: 'event' },
+  { legacy: 'delayed' },
+  { legacy: 'unchanged' },
+  { delayed: true },
+] as const)(
+  'accepts a correlated permission result with %j',
+  async (opts) => {
+    const session = await start({ ...opts, resumed: 'bypassPermissions' });
+    try {
+      expect(session.snapshot().permissionMode?.nativeMode).toBe('default');
+      expect(trace().match(/session\/set_/g)).toHaveLength(1);
+    } finally {
+      await session.close();
+    }
+  },
+  10000,
+);
+it.each([
+  { legacy: 'silence' },
+  { legacy: 'wrong-session' },
+  { legacy: 'rejected' },
+  { legacy: 'stale' },
+  { cancelled: true },
+] as const)('never starts on a missing or stale permission response with %j', async (opts) => {
+  await expect(start({ ...opts, resumed: 'bypassPermissions' }).then((s) => s.close())).rejects.toThrow(
+    /permission mode/i,
+  );
+  expect(trace()).not.toContain('session/prompt');
+  expect(trace().match(/session\/set_/g)).toHaveLength(1);
 });

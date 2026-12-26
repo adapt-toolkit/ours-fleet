@@ -58,7 +58,7 @@ import { stringify } from 'yaml';
 import { creationBuildNote, formatProvenance, readProvenance } from './creation.js';
 import { doctor } from './doctor.js';
 import {
-  allWarnings, analyzeFleetPermissions, effectivePermissionMode, formatNative,
+  allWarnings, analyzeFleetPermissions, effectivePermissionMode, formatNative, permissionCompatibility,
 } from './permissions.js';
 import { AI_DOCS } from './docs.js';
 import { renderAgentConfiguration, selectionOrigin, summarizeResolvedLaunch } from './lifecycle-summary.js';
@@ -324,6 +324,21 @@ function parseAgentSelection(raw: string | undefined, kind: 'brain' | 'role'): A
     throw new Error(`invalid --${kind} inline mapping`);
   return { inline: value as Record<string, unknown> };
 }
+
+cOpt(program.command('permission-check').description('list permission mode compatibility risks without starting agents'))
+  .action(opts => {
+    try {
+      const cfg = loadConfig(opts.configuration);
+      for (const role of cfg.roles)
+        console.log('agent', role.name, permissionCompatibility(role) ?? 'no static warning');
+      for (const [id, template] of Object.entries(cfg.agentTemplates ?? {})) {
+        try {
+          const role = cfg.resolveAgentDefinition!('CheckPermission', template);
+          console.log('template', id, permissionCompatibility(role) ?? 'no static warning');
+        } catch { console.log('template', id, 'unverified. Check the template configuration.'); }
+      }
+    } catch { die(new Error('Cannot inspect permissions. Check the Fleet configuration.')); }
+  });
 
 cOpt(program.command('config').description('validate + print the merged plan (no side effects)'))
   .option('--json', 'emit the stable, versioned, secret-safe resolved plan')
