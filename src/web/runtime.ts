@@ -46,7 +46,7 @@ import { home, stateRoot, agentsRoot, tmpRoot, logsRoot } from '../paths.js';
 import { executeInitAnswers, publishSetup } from '../init-wizard.js';
 import { AuditSink } from './audit.js';
 import { FleetEventBus } from './events.js';
-import { buildWebServer, type WebServer } from './server.js';
+import { buildWebServer, type WebServer, type WebServices } from './server.js';
 import { FleetConfigService } from './fleet-config-service.js';
 import { mergeTopology } from './topology-model.js';
 import { TopologyDraftStore } from './topology-draft-store.js';
@@ -310,8 +310,9 @@ export async function startWebConsole(options: StartWebOptions): Promise<Running
     managedStateExists: roleId => existsSync(join(tmpRoot(), roleId)) || existsSync(join(agentsRoot(), roleId)),
   });
   let server: WebServer;
+  let services: WebServices;
   try {
-    server = await buildWebServer({
+    services = {
     query, repository, logs, commands, creation, removal, audit, events, watchdogs, configuration, observeRole,
     resourceScope:{configPath:configuration.path,roots:[agentsRoot(),tmpRoot(),nativeParticipationRoot()],subscribeMutations:listener=>events.subscribeResources(listener)},
     invalidateResourceCaches:()=>{watchdogConfigProvider.invalidate();watchdogFindings.invalidate();},
@@ -369,7 +370,8 @@ export async function startWebConsole(options: StartWebOptions): Promise<Running
       }
       throw new FleetError('capability_unavailable', 'role session backend is unavailable');
     },
-    }, { origin: `http://127.0.0.1:${requestedPort}`, host: `127.0.0.1:${requestedPort}` }, { auth });
+    };
+    server = await buildWebServer(services, { origin: `http://127.0.0.1:${requestedPort}`, host: `127.0.0.1:${requestedPort}` }, { auth });
   } catch (error) {
     lock.release();
     throw error;
@@ -412,6 +414,9 @@ export async function startWebConsole(options: StartWebOptions): Promise<Running
   try {
     if (options.control !== false) control = await startWebControlServer({
       dir: webDir,
+      async onOwnerTicket(ticket,proof){
+        return (await import('./owner-runner.js')).ownerTicket(services,ticket,proof);
+      },
       onLinkDevice() { return {version:1,origin:browserOrigin,...server.auth.workspaceEnrollment()}; },
       onRevokeAll() { server.auth.revokeAllTrustedDevices(); },
     });

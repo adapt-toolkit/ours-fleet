@@ -16,7 +16,7 @@ import { RuntimeActivity, publicActivity } from './runtime-activity.js';
 import { FleetResourceViews, ResourceBindingError, guardResourcePayload, currentResourcePayload, canonicalResourceDescriptor, type ResourceDescriptor } from './resource-views.js';
 import { publishFleetResourceCommit } from '../application/resource-observer.js';
 import { stateRoot, defaultConfigPath } from '../paths.js';
-import { EMPTY_TASK_LAYOUT } from '../rooms-tasks/empty-layout.js';
+import {brainChecks,createMission,transitionTask} from './owner-shared.js';
 import type { FleetResourceScope } from '../application/resource-observer.js';
 import { conversationActivity, conversationPreview } from '../application/conversation-history.js';
 import { chatConfig, transcriptAccess, privateTranscriptBlocked } from '../assistant-chat/binding.js';
@@ -523,20 +523,7 @@ export async function buildWebServer(
     return services.creation.capabilities();
   });
 
-  // A new agent's own harness/model/effort must be one its adapter supports; saved Brains are used as they are.
-  const checkBrainChoice=async(brain:object|undefined)=>{
-    if(!brain || typeof brain!=='object')return;
-    const value=brain as Record<string,unknown>;
-    const check=validateBrainChoice(await harnessCapabilities({harnesses:[String(value.harness)],codexModels:services.codexModels,claudeModels:services.claudeModels,checkReadiness:false}),{
-      harness:String(value.harness),session:value.session as string|undefined,
-      model:value.model as string|null|undefined,effort:value.effort as string|undefined});
-    if(!check.ok)throw new FleetError('invalid_request',`Brain: ${check.message}`);
-    const missing=await services.harnessMissing?.(String(value.harness));
-    if(missing)throw new FleetError('prerequisite_unavailable',`Brain: ${missing}`);
-  };
-  const checkInlineBrain=(creation:CreateRoleSessionRequest|undefined)=>
-    checkBrainChoice((creation as {brain?:{inline?:object}}|undefined)?.brain?.inline);
-
+  const {checkBrainChoice,checkInlineBrain}=brainChecks(services);
   app.post('/api/v1/roles/preview', async request => {
     auth.authenticate(request, true);
     await checkInlineBrain(request.body as CreateRoleSessionRequest);
@@ -873,24 +860,7 @@ export async function buildWebServer(
   app.post('/api/v1/tasks', async (request, reply) => {
     auth.authenticate(request, true);
     const body = request.body as Record<string, unknown>;
-    if (typeof body?.title !== 'string' || !body.title)
-      throw new FleetError('invalid_request', 'title is required');
-    // Omission selects a real built-in layout, never a legacy no-room task.
-    if (body.layout !== undefined && (typeof body.layout !== 'string' || !body.layout))
-      throw new FleetError('invalid_request', 'layout must be a non-empty room layout name, or omitted for the empty layout');
-    if (body.template !== undefined || body.noRoom !== undefined)
-      throw new FleetError('invalid_request', 'tasks use room layouts; template and noRoom are not accepted');
-    const task = await taskApi(() => requireTaskRooms().createTask({
-      actor: { kind: 'local_control', surface: 'web' }, title: body.title as string,
-      brief: typeof body.brief === 'string' ? body.brief : undefined,
-      backlog: body.backlog === true,
-      list: typeof body.list === 'string' ? body.list : undefined,
-      layout: body.layout === undefined ? EMPTY_TASK_LAYOUT : body.layout as string,
-      deferLayoutStart: true,
-      idempotencyKey: typeof request.headers['idempotency-key'] === 'string'
-        ? request.headers['idempotency-key'] : undefined,
-      origin: { type: 'web' },
-    }));
+    const task=await taskApi(()=>createMission(requireTaskRooms(),body,request.headers['idempotency-key']));
     reply.code(201); return { task: wireTask(task) };
   });
   app.patch('/api/v1/tasks/:id/list', async request => {
@@ -1143,34 +1113,7 @@ export async function buildWebServer(
       auth.authenticate(request, true);
       const taskId = taskRef(request);
       const body = (request.body ?? {}) as { reason?: string; template?: string };
-      const input = { actor: { kind: 'local_control' as const, surface: 'web' as const }, taskId };
-      const api = requireTaskRooms();
-      return wireTaskResult(await taskApi(async () => {
-        switch (action) {
-          case 'start': {
-            // A task's layout can be chosen or changed but never removed, so this check cannot go stale.
-            if (!api.getTask(taskId).task.layout)
-              throw new FleetError('conflict', 'choose a room layout for this task before starting it');
-            const task = await api.startTask({ ...input, deferLayoutStart: true });
-            const provisioning = await api.launchTaskProvisioning(taskId);
-            if (provisioning.kind !== 'ready') reply.code(202);
-            return { task, provisioning };
-          }
-          case 'block':
-            if (typeof body.reason !== 'string' || !body.reason.trim()) throw new FleetError('invalid_request', 'reason is required');
-            return { task: api.blockTask({ ...input, reason: body.reason }) };
-          case 'unblock': return { task: api.unblockTask(input) };
-          case 'review': return { task: api.reviewTask(input) };
-          case 'finish':
-          case 'cancel': {
-            const plan = action === 'finish' ? await api.finishTask(input) : await api.cancelTask(input);
-            const task = plan.settlementRequired ? await api.launchTaskSettlement(taskId) : plan.task;
-            const pending = task.terminal_intent?.status === 'pending';
-            if (pending) reply.code(202);
-            return { task, pending };
-          }
-        }
-      }));
+      return wireTaskResult(await taskApi(()=>transitionTask(requireTaskRooms(),taskId,action,body,()=>reply.code(202))));
     });
   }
 

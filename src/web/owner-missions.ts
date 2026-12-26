@@ -1,0 +1,228 @@
+import { appendTaskProgress, setTaskReviewMarkdown } from '../rooms-tasks/task-review.js';
+import { z } from 'zod';
+import { FleetError } from '../application/errors.js';
+import { sessionLookupFrom } from '../application/session-missions.js';
+import { resolveTaskRef } from '../rooms-tasks/task-state.js';
+import type { TaskRecord } from '../rooms-tasks/types.js';
+import type { AddMemberRequest } from '../rooms-tasks/add-member.js';
+import type { Admission, Outcome } from '../application/owner-operations.js';
+import type { WebServices } from './server.js';
+import { brainChecks, createMission, transitionTask } from './owner-shared.js';
+import { requireChoice, requireTarget } from './owner-consent.js';
+
+const actor = { kind: 'local_control', surface: 'web' } as const;
+const str = z.string().trim().min(1).max(256);
+const done = { state: 'succeeded' };
+const summary = ({
+  task_id: taskId,
+  key,
+  title,
+  state,
+  list_name: list,
+  member_roles,
+}: TaskRecord) => ({ taskId, key, title, state, list, member_roles });
+
+export async function missionAction(s: WebServices, a: Admission, key: string): Promise<Outcome> {
+  const {
+    input: { action, target, params: p },
+  } = a;
+  const api = s.taskRooms;
+  if (!api) throw new FleetError('capability_unavailable', 'Missions unavailable');
+  const associations = () => api.sessionMissions(sessionLookupFrom(() => s.query.list(true)));
+  switch (action) {
+    case 'tasks':
+      return { ...done, tasks: api.listTasks({ list: str.optional().parse(p.list) }).map(summary) };
+    case 'lists':
+      return { ...done, lists: api.listTaskLists() };
+    case 'templates':
+      return { ...done, templates: api.listTemplates().map((x) => x.name) };
+    case 'layouts':
+      return {
+        ...done,
+        layouts: s
+          .roomLayouts!.list()
+          .map((x) => ({ name: x.name, revision: x.revision, valid: 'definition' in x })),
+      };
+    case 'layout.validate': {
+      const result = s.roomLayouts!.validate(p.definition);
+      return {
+        ...done,
+        valid: !!result.definition && !result.issues.length,
+        issues: result.issues.length,
+      };
+    }
+    case 'layout.save': {
+      const r = await s.roomLayouts!.save(target, str.parse(p.revision), p.definition);
+      s.events?.publish('room_layouts.changed', { name: target, revision: r.revision });
+      return { ...done, revision: r.revision };
+    }
+    case 'layout.delete':
+      requireTarget(a);
+      await s.roomLayouts!.remove(target, str.parse(p.revision));
+      s.events?.publish('room_layouts.changed', { name: target });
+      return done;
+    case 'list.suggest':
+      return { ...done, prefix: await api.suggestTaskListPrefix(target) };
+    case 'list.create':
+      await api.createTaskList({ actor, name: target, prefix: str.optional().parse(p.prefix) });
+      return done;
+    case 'list.prefix':
+      await api.setTaskListPrefix({ actor, name: target, prefix: str.parse(p.prefix) });
+      return done;
+    case 'list.rename':
+      await api.renameTaskList({ actor, name: target, newName: str.parse(p.newName) });
+      return done;
+    case 'list.delete':
+      requireTarget(a);
+      await api.deleteTaskList({
+        actor,
+        name: target,
+        destination: str.optional().parse(p.destination),
+      });
+      return done;
+    case 'task.create': {
+      const args = z
+        .object({
+          brief: z.string().max(100000).optional(),
+          list: str.optional(),
+          layout: str.optional(),
+        })
+        .strict()
+        .parse(p);
+      const task = await createMission(api, { ...args, title: target, backlog: true }, key);
+      return { ...done, taskId: task.task_id };
+    }
+    case 'session.linkStatus': {
+      const { roleId, taskId, state } = associations().receipt(target);
+      return { roleId, taskId, state };
+    }
+  }
+  const taskId = resolveTaskRef(target, { allowDeleted: action === 'task.delete' });
+  const input = { actor, taskId };
+  const author = { kind: 'agent', role: 'Assistant', identity_cid: a.cid, surface: 'mcp' } as const;
+  switch (action) {
+    case 'task.get': {
+      const { task } = api.getTask(taskId);
+      return { ...done, task: { ...summary(task), brief: task.brief, layout: task.layout?.name } };
+    }
+    case 'task.progress':
+      await appendTaskProgress(taskId, { author, requestKey: key, text: z.string().parse(p.text) });
+      return { ...done, taskId };
+    case 'task.report':
+      await setTaskReviewMarkdown(taskId, {
+        author,
+        markdown: z.string().parse(p.markdown),
+        expectedMarkdown: z.string().parse(p.expectedMarkdown),
+      });
+      return { ...done, taskId };
+    case 'task.move':
+      await api.moveTask({ ...input, list: str.parse(p.list) });
+      return { ...done, taskId };
+    case 'task.edit':
+      await api.editTaskDescription({
+        ...input,
+        brief: z.string().max(100000).parse(p.brief),
+        expectedBrief: z.string().parse(p.expectedBrief),
+      });
+      return { ...done, taskId };
+    case 'task.start':
+    case 'task.block':
+    case 'task.unblock':
+    case 'task.review':
+    case 'task.finish':
+    case 'task.cancel': {
+      if (action === 'task.cancel') requireTarget(a);
+      let pending = false;
+      await transitionTask(
+        api,
+        taskId,
+        action.slice(5) as Parameters<typeof transitionTask>[2],
+        { reason: z.string().optional().parse(p.reason) },
+        () => {
+          pending = true;
+        },
+      );
+      return { state: pending ? 'accepted' : 'succeeded', taskId, pending };
+    }
+    case 'task.files':
+      requireTarget(a);
+      await api.removeTaskWorkingFiles(input);
+      return { ...done, taskId };
+    case 'task.delete': {
+      requireTarget(a);
+      if ((await api.requestTaskDeletion(input)).status === 'already_absent')
+        return { ...done, taskId, already_absent: true };
+      const outcome = await api.launchTaskDeletionWorker({ taskId, waitMs: 5000 });
+      return {
+        state: outcome.deleted ? 'succeeded' : 'accepted',
+        deleted: outcome.deleted,
+        taskId,
+      };
+    }
+    case 'task.layout': {
+      await api.setTaskLayout({
+        ...input,
+        layout: str.parse(p.layout),
+        expectedLayout: str.nullable().parse(p.expectedLayout),
+      });
+      return { ...done, taskId };
+    }
+    case 'task.rooms': {
+      const { name, created, closed, rooms, participants } = await api.taskLayout(taskId);
+      return {
+        ...done,
+        name,
+        created,
+        closed,
+        rooms: rooms.map(({ key, state, members }) => ({ key, state, members })),
+        participants: participants.map(({ key, agent, owned, retired }) => ({
+          key,
+          agent,
+          owned,
+          retired,
+        })),
+      };
+    }
+    case 'room.open':
+    case 'room.close':
+      await api.launchTaskLayoutOperation({
+        ...input,
+        operation: action === 'room.open' ? 'open' : 'close-room',
+        room: str.parse(p.room),
+      });
+      return { state: 'accepted', taskId };
+    case 'room.cleanup':
+      await api.retryTaskLayoutCleanup(input);
+      return { state: 'accepted', taskId };
+    case 'member.get': {
+      const { requestId, roleId, state } = await api.memberAddition(taskId, str.parse(p.requestId));
+      return { requestId, roleId, state, taskId };
+    }
+    case 'member.add': {
+      const request = {
+        requestId: key,
+        slot: str.parse(p.slot),
+        role: str.parse(p.role),
+        agentTemplate: str.parse(p.agentTemplate),
+        brain: p.brain as AddMemberRequest['brain'],
+      };
+      if (typeof request.brain === 'string') requireChoice(a, request.brain);
+      else if (request.brain)
+        requireChoice(a, request.brain.inline.model, request.brain.inline.effort);
+      const { state, roleId } = await api.addMember(taskId, request, async (member) => {
+        if (typeof member.brain === 'object')
+          await brainChecks(s).checkBrainChoice(member.brain.inline);
+      });
+      return { state, taskId, roleId, requestId: key };
+    }
+    case 'session.attach':
+    case 'session.detach': {
+      const request = { taskId, roleId: str.parse(p.roleId), requestId: key };
+      const result =
+        await associations()[action === 'session.attach' ? 'attach' : 'detach'](request);
+      return { state: result.state, ...request };
+    }
+    default:
+      throw new FleetError('capability_unavailable', 'Unknown mission operation');
+  }
+}

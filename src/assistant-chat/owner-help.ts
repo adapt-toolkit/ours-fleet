@@ -1,0 +1,91 @@
+export const groups = {
+  agents: {
+    agents: 'Use target fleet. Returns role IDs including temporary sessions.',
+    choices: 'Use target fleet. Lists saved roles, brains, templates and active harness choices.',
+    'agent.preview':
+      'Use the exact new name as target. params.request has name, lifetime (permanent or temporary), role {ref}, brain {ref} or {inline:{harness,session,model,effort}}, permissions {approval,filesystem}, openAfterCreate:false. Optional cwd, coordinator, monitor. Set highRiskAcknowledged, reuseExistingIdentityAcknowledged or unverifiedIdentityAcknowledged only with specific agreement.',
+    'agent.create':
+      'Same target and unchanged request as preview. Include previewHash. Include confirmation equal to target for elevated permissions or identity warnings. Obtain only missing consent.',
+    'agent.start': 'Exact role ID.',
+    'agent.stop': 'Exact role ID. For Assistant acknowledge first and include confirmation.',
+    'agent.restart':
+      'Restart with context. For Assistant acknowledge first and include confirmation.',
+    'agent.fresh':
+      'Discards context. Require explicit clean restart and confirmation equal to target.',
+    'agent.removal': 'Preview impact on other agents and coordinator protection.',
+    'agent.delete':
+      'After removal preview. Include exact confirmation. Only acknowledge coordinator impact when agreed.',
+    'agent.settings':
+      'Read saved and running choices, revision and whether restart requires fresh context.',
+    'agent.save':
+      'Use revision, harness, model, effort (string or null) agreed with Owner. Never guess or substitute.',
+    'agent.apply':
+      'After saving use the current revision, fresh boolean and exact confirmation. Acknowledge before affecting Assistant.',
+    'live.settings': 'Read available runtime choices, generation and revision.',
+    'live.change': 'Set one field with kind (model or effort), value, generation and revision.',
+    receipt:
+      'Target receipt ID. Inspect actual state if missing or pending, never repeat an unknown action.',
+  },
+  sessions: {
+    'session.removed': 'Target fleet. List reversible removals.',
+    'session.restore': 'Use removal key as target.',
+    'session.hide': 'Role ID. Finish and hide a session, retaining history.',
+    'session.hideNative':
+      'Inactive native session ID, harness (claude or codex) and optional name.',
+    'session.resume': 'Native session ID, harness (claude or codex), optional Claude text.',
+    'session.interrupt': 'Interrupt the named role.',
+    'session.update': 'Named role and generation. Apply integration update.',
+    'session.permission':
+      'Use confirmation, generation, permissionId and optionId for an explicit answer.',
+    'session.native':
+      'Use generation, field and value. Require explicit approval of the chosen value.',
+    'session.command':
+      'Only a supported native command named by Owner. Use generation, command and optional args.',
+    'session.attach': 'Mission key and roleId. Add an existing session without restarting it.',
+    'session.detach': 'Mission key and roleId. Keep the session running.',
+    'session.linkStatus': 'Use requestId as target.',
+  },
+  missions: {
+    tasks: 'Target fleet, optional list.',
+    'task.get': 'Use mission key or ID. For ongoing work, check this before acting.',
+    'task.create':
+      'Target is title. Optional brief, list, layout. Creates a backlog task. Use fleet_assistant_task for delegated work.',
+    'task.edit': 'Use brief and exact expectedBrief.',
+    'task.move': 'Use list for the destination.',
+    'task.start': 'Start the chosen layout once. Check task.get before announcing readiness.',
+    'task.block': 'Include reason.',
+    'task.unblock': 'Clear block.',
+    'task.review': 'Move to Review.',
+    'task.finish': 'Only on Owner acceptance.',
+    'task.cancel': 'Use explicit confirmation.',
+    'task.delete': 'Use explicit confirmation. Removes mission and files.',
+    'task.files': 'Use explicit confirmation. Remove working directory of a Done mission.',
+    'task.progress': 'One milestone in text.',
+    'task.report': 'Use markdown and expectedMarkdown.',
+    'member.add':
+      'Use slot, role and agentTemplate. Optional brain is a preset string or {inline:{harness,session,model,effort}}.',
+    'member.get': 'Use requestId to inspect the addition.',
+    'task.layout': 'Use layout and expectedLayout (null if none).',
+    'task.rooms': 'Inspect members and readiness.',
+    'room.open': 'Use room key in room.',
+    'room.close': 'Use room key in room.',
+    'room.cleanup': 'Retry layout cleanup.',
+  },
+  organization: {
+    lists: 'Target fleet.',
+    'list.create': 'Target list name, optional prefix.',
+    'list.suggest': 'Target proposed name.',
+    'list.prefix': 'Use prefix.',
+    'list.rename': 'Use newName.',
+    'list.delete': 'Use confirmation and destination.',
+    templates: 'Target fleet.',
+    layouts: 'Target fleet.',
+    'layout.validate': 'Use definition.',
+    'layout.save': 'Use definition and revision (absent for new).',
+    'layout.delete': 'Use revision and confirmation.',
+  },
+};
+export function ownerHelp(group: string) {
+  if (!Object.hasOwn(groups, group)) return { groups: Object.keys(groups) };
+  return { group, actions: groups[group as keyof typeof groups] };
+}
