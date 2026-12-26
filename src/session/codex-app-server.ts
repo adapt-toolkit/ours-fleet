@@ -1,3 +1,4 @@
+import {currentPermission} from '../permission-status.js';
 import {selectedModel} from './selected-model.js';
 import {boundedSetting,settingsSnapshot,changeSettings,type Change,type Settings,appServerSettings,type CodexModel} from './model-settings.js';
 import { TurnMessages, type MessageSource } from './message-activity.js';
@@ -655,6 +656,7 @@ export class CodexAppServerSession implements AgentSession {
       runtimeModel: snapshot.runtimeModel,
       reasoningEffort: snapshot.reasoningEffort,
       permissionMode: snapshot.permissionMode,
+      currentAccess:currentPermission(snapshot),
     };
   }
 

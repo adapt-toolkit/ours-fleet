@@ -1,3 +1,4 @@
+import {currentPermission} from '../permission-status.js';
 import {selectedModel} from './selected-model.js';
 import {boundedSetting,settingsSnapshot,changeSettings,type Change,type Settings,acpSettings} from './model-settings.js';
 import { TurnMessages, type MessageSource } from './message-activity.js';
@@ -2309,6 +2310,7 @@ export class AcpSession implements AgentSession {
       runtimeModel: snapshot.runtimeModel,
       reasoningEffort: snapshot.reasoningEffort,
       permissionMode: snapshot.permissionMode,
+      currentAccess:currentPermission(snapshot),
     };
   }
 

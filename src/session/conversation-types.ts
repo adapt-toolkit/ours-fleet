@@ -424,6 +424,7 @@ export interface ConversationObservationState extends ConversationSnapshot, Obse
   runtimeModel?: SessionSnapshot['runtimeModel'];
   reasoningEffort?: SessionSnapshot['reasoningEffort'];
   permissionMode?: SessionSnapshot['permissionMode'];
+  currentAccess?:import('../permission-status.js').PermissionStatus['current'];
   /**
    * A native session's own settings exactly as it reports them; a field it does not report is absent (never guessed).
    * `editable` with `options` only where a verified per-session setter exists; otherwise read-only (change it in the

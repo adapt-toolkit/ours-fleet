@@ -1,3 +1,4 @@
+import {currentPermission,savedPermission} from '../permission-status.js';
 import {getAdapter, knownAdapters} from '../harness/registry.js';
 import { personalModelSettings } from './personal-model-settings.js';
 import {checkChoice, type Change, type Settings} from '../session/model-settings.js';
@@ -53,7 +54,8 @@ export async function view(services:WebServices,id:string) {
     if (!(error instanceof ContinuationError)) throw error;
     fresh=true;
   }
-  return {revision:current.revision,running,saved,fresh,pendingFresh,instructionsPending:instructionsPending(agentDir(id),role)};
+  const access={current:currentPermission(snapshot),saved:savedPermission(role)};
+  return {revision:current.revision,running,saved,access,fresh,pendingFresh,instructionsPending:instructionsPending(agentDir(id),role)};
 }
 
 export async function verify(services: WebServices, input: Input, checkReadiness: boolean | 'existing' = true) {

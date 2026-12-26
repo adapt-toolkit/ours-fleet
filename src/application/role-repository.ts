@@ -1,4 +1,5 @@
 import {instructionsPending} from '../assistant-chat/session-binding.js';
+import {savedPermission} from '../permission-status.js';
 import { DURABLE_SESSION_FILE } from '../temp-lifecycle.js';
 import { getAdapter } from '../harness/registry.js';
 
@@ -56,6 +57,7 @@ function view(role: ResolvedRole): ResolvedRoleView {
     mission: role.mission, coordinator: role.coordinator, model: role.model,
     cwd: role.cwd ? redactHome(role.cwd) : undefined,
     permissions: role.permissions, approvalSource: role.approvalSource ?? 'unknown',
+    savedAccess:savedPermission(role),
     nativeRuntime: {
       ...(typeof options?.approval === 'string' ? { approval: options.approval } : {}),
       ...(typeof options?.permission_mode === 'string' ? { permissionMode: options.permission_mode } : {}),

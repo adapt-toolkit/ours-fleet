@@ -15,6 +15,7 @@ export interface ResolvedRoleView {
   cwd?: string;
   /** Absent when native terminal permissions are not controlled or observed by Fleet. */
   permissions?: CommonPermissions;
+  savedAccess?:import('../permission-status.js').PermissionStatus['saved'];
   approvalSource?: import('../config.js').ApprovalSource;
   nativeRuntime?: { approval?: string; permissionMode?: string; sandbox?: string };
   oversee?: Array<{ agent: string; interval: string }>;

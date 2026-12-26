@@ -343,3 +343,19 @@ it('accepts a stopped restart after a timed-out optional diagnostic but refuses 
   expect(result.statusCode,result.body).toBe(202);
   expect(execute).toHaveBeenCalledOnce();
 });
+it('separates active permission evidence from the saved policy without exposing arbitrary adapter fields',async()=>{
+  const {live,get}=await fixture(true);
+  Object.assign(live,{runningHarness:'claude-code',confirmed:['permissions'],
+    permissionMode:{nativeMode:'dontAsk',fleetMode:'auto',description:'private',token:'private'}});
+  const result=await get();
+  expect(result.statusCode).toBe(200);
+  expect(result.json().access).toMatchObject({
+    current:{nativeMode:'dontAsk',confirmed:true,description:expect.stringMatching(/never prompts/)},
+    saved:{source:'explicit',approval:'ask'},
+  });
+  expect(JSON.stringify(result.json().access)).not.toContain('private');
+  Object.assign(live,{confirmed:[]});
+  expect((await get()).json().access.current.confirmed).toBe(false);
+  Object.assign(live,{alive:false});
+  expect((await get()).json().access.current).toBeUndefined();
+});
