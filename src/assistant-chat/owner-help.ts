@@ -56,7 +56,7 @@ export const groups = {
     'task.block': 'Include reason.',
     'task.unblock': 'Clear block.',
     'task.review': 'Move to Review.',
-    'task.finish': 'Only on Owner acceptance.',
+    'task.finish': 'Only on Owner acceptance with confirmation equal to the exact mission target.',
     'task.cancel': 'Use explicit confirmation.',
     'task.delete': 'Use explicit confirmation. Removes mission and files.',
     'task.files': 'Use explicit confirmation. Remove working directory of a Done mission.',
@@ -68,7 +68,7 @@ export const groups = {
     'task.layout': 'Use layout and expectedLayout (null if none).',
     'task.rooms': 'Inspect members and readiness.',
     'room.open': 'Use room key in room.',
-    'room.close': 'Use room key in room.',
+    'room.close': 'Use the exact room key in room and confirmation equal to the named mission target.',
     'room.cleanup': 'Retry layout cleanup.',
   },
   organization: {

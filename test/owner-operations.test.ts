@@ -45,11 +45,12 @@ function message(
   side: 'owner' | 'assistant' = 'owner',
   scope = binding.scope,
   delivery = 'working',
+  text = 'Restart Atlas',
 ) {
   const s = openChat(stateRoot());
   try {
     const key = 'p' + (active.length + 1);
-    const { message_id } = s.commit(scope, { side, key, text: 'Restart Atlas', files: [] });
+    const { message_id } = s.commit(scope, { side, key, text, files: [] });
     s.db
       .prepare('UPDATE entries SET promptId=?,delivery=? WHERE id=?')
       .run(key, delivery, message_id);
@@ -183,9 +184,8 @@ it('rejects edited and stale Telegram, generation replacement, and post-admissio
   writeFileSync(join(binding.runtime.dir, '.ours-bridge', 'descriptor.json'), '{}');
   expect(() => claims.take(next)).toThrow();
 });
-it('redeems through the permanent supervisor, journals once, and survives a dropped web reply', async () => {
-  const source = message(),
-    dir = join(binding.runtime.dir, '.ours-bridge');
+async function ownerEndpoint() {
+  const dir = join(binding.runtime.dir, '.ours-bridge');
   const desc = join(dir, 'descriptor.json');
   const params = { socket: socketPath(join(dir, 'g2.sock')), generation: 2, capability: 'test' };
   writeFileSync(desc, JSON.stringify({ ...params, cid: binding.cid, role: 'Assistant' }));
@@ -201,6 +201,82 @@ it('redeems through the permanent supervisor, journals once, and survives a drop
     },
     teamStart: async () => 'in_progress',
   });
+  return { endpoint, desc };
+}
+it('executes a mission lifecycle from stored owner messages through MCP, Web and the isolated CLI deletion worker', async () => {
+  for (const name of [
+    'OURS_FLEET_PROXY_STATE_DIR',
+    'OURS_FLEET_WORKER_LIFECYCLE_STATE_DIR',
+    'OURS_CONFIG',
+    'OURS_FLEET_SOCKET_ROOT',
+  ])
+    vi.stubEnv(name, undefined);
+  vi.stubEnv('OURS_FLEET_SUPERVISOR', 'none');
+  vi.stubEnv('HOME', home);
+  const config = join(home, 'fleet.yaml');
+  writeV2Fixture(config, {});
+  const api = new TaskRoomApplicationService(config, { binPath: () => resolve('dist/cli.js') });
+  const services = { taskRooms: api } as WebServices;
+  const { endpoint, desc } = await ownerEndpoint();
+  const web = await startWebControlServer({
+    onRevokeAll() {},
+    onOwnerTicket: (ticket, proof, read) => ownerTicket(services, ticket, proof, read),
+  });
+  const client = new Client({ name: 'lifecycle', version: '1' });
+  try {
+    await client.connect(
+      new StdioClientTransport({
+        command: process.execPath,
+        args: [resolve('dist/agent-ours/bridge.js')],
+        cwd: home,
+        env: { FLEET_OURS_BRIDGE_DESCRIPTOR: desc },
+        stderr: 'pipe',
+      }),
+    );
+    expect((await client.listTools()).tools.some((t) => t.name === 'fleet_owner')).toBe(true);
+
+    async function command(
+      text: string,
+      action: string,
+      target: string,
+      params: Record<string, unknown> = {},
+    ) {
+      const source = message('owner', binding.scope, 'working', text);
+      const result = await client.callTool({
+        name: 'fleet_owner',
+        arguments: { request: { source, action, target, params } },
+      });
+      expect(result.isError, JSON.stringify(result.content)).not.toBe(true);
+      const data = JSON.parse((result.content as Array<{ text: string }>)[0].text);
+      expect(data, action).toMatchObject({ state: 'succeeded' });
+      return data;
+    }
+    await command('Create list Archive', 'list.create', 'Archive');
+    const { taskId } = await command('Create mission Verify', 'task.create', 'Verify');
+    const initial = api.getTask(taskId).task;
+    expect(initial.title).toBe('Verify');
+    const key = initial.key!;
+    await command('Move ' + key + ' to Archive', 'task.move', key, { list: 'Archive' });
+    expect(api.getTask(taskId).task).toMatchObject({ key, list_name: 'Archive' });
+    await command('Block ' + key + ' for dependencies', 'task.block', key, {
+      reason: 'dependencies',
+    });
+    expect(api.getTask(taskId).task.blocked?.reason).toBe('dependencies');
+    await command('Unblock ' + key, 'task.unblock', key);
+    expect(api.getTask(taskId).task.blocked).toBeUndefined();
+    expect(
+      await command('Delete mission ' + key, 'task.delete', key, { confirmation: key }),
+    ).toMatchObject({ deleted: true });
+    expect(api.listTasks()).toEqual([]);
+  } finally {
+    await client.close();
+    await web.close();
+    await endpoint.close();
+  }
+}, 20000);
+it('redeems through the permanent supervisor, journals once, and survives a dropped web reply', async () => {
+  const source = message(),
+    { endpoint, desc } = await ownerEndpoint();
   const execute = vi.fn(async ({ actionId }) => ({ state: 'accepted', roleId: 'Atlas', actionId }));
   const services = { commands: { execute } } as unknown as WebServices;
   let last = '',

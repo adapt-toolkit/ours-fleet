@@ -1,0 +1,376 @@
+import { it, expect, vi } from 'vitest';
+import type { Admission, Operation } from '../src/application/owner-operations.js';
+import { directWords } from '../src/application/owner-source.js';
+import { agentAction } from '../src/web/owner-agents.js';
+import { missionAction } from '../src/web/owner-missions.js';
+import type { WebServices } from '../src/web/server.js';
+
+const settings = vi.hoisted(() => ({
+  view: vi.fn(),
+  saveAgentSettings: vi.fn(),
+  restartAgent: vi.fn(),
+}));
+vi.mock('../src/web/assistant-settings.js', () => settings);
+vi.mock('../src/assistant-chat/binding.js', async (original) => ({
+  ...(await original<typeof import('../src/assistant-chat/binding.js')>()),
+  privateTranscriptBlocked: () => false,
+}));
+const catalog = vi.hoisted(() => vi.fn());
+vi.mock('../src/application/harness-capabilities.js', async (original) => ({
+  ...(await original<typeof import('../src/application/harness-capabilities.js')>()),
+  harnessCapabilities: catalog,
+}));
+const review = vi.hoisted(() => vi.fn());
+vi.mock('../src/rooms-tasks/task-review.js', async (original) => ({
+  ...(await original<typeof import('../src/rooms-tasks/task-review.js')>()),
+  setTaskReviewMarkdown: review,
+}));
+
+type TestCase = [
+  Operation['action'],
+  string,
+  unknown[],
+  Record<string, unknown>,
+  unknown?,
+  boolean?,
+];
+const key = 'operation-id',
+  target = 'Atlas',
+  taskId = 'private-id',
+  confirmation = target;
+const live = { generation: 'g', revision: 'r', kind: 'effort', value: 'high' };
+const saved = { harness: 'codex', model: 'test', effort: 'low', revision: 'r' };
+const actor = { kind: 'local_control', surface: 'web' },
+  input = { actor, taskId },
+  receipt = { state: 'accepted', actionId: key };
+const command = { commandId: key, sessionGeneration: 'g' };
+const role = { roleId: target },
+  anyFunction = expect.any(Function);
+const task = { task_id: taskId, layout: { name: 'team' } };
+const agentCases: TestCase[] = [
+  ...(['start', 'stop', 'restart', 'fresh'] as const).map((name): TestCase => [
+    ('agent.' + name) as Operation['action'],
+    'commands.execute',
+    [
+      {
+        roleId: target,
+        action: { start: 'start', stop: 'stop', restart: 'restart_resume', fresh: 'restart_fresh' }[
+          name
+        ],
+        actionId: key,
+        confirmation,
+        guard: anyFunction,
+      },
+    ],
+    { confirmation },
+    receipt,
+    name === 'fresh',
+  ]),
+  [
+    'agent.delete',
+    'removal.removeWeb',
+    [{ role: target, confirmed: true, confirmation, coordinatorAcknowledged: true }],
+    { confirmation, coordinatorAcknowledged: true },
+    { role: target },
+    true,
+  ],
+  ['agent.removal', 'removal.previewWeb', [target], {}, { role: target }],
+  ['agent.settings', 'settings.view', [expect.any(Object), target], {}, saved],
+  [
+    'agent.save',
+    'settings.saveAgentSettings',
+    [expect.any(Object), target, saved, anyFunction, anyFunction],
+    saved,
+    { revision: 'new' },
+  ],
+  [
+    'agent.apply',
+    'settings.restartAgent',
+    [
+      expect.any(Object),
+      target,
+      { actionId: key, confirmation, revision: 'r', fresh: true },
+      anyFunction,
+      anyFunction,
+    ],
+    { confirmation, revision: 'r', fresh: true },
+    receipt,
+    true,
+  ],
+  [
+    'live.change',
+    'control.configureModel',
+    [live, { codexModels: undefined, claudeModels: undefined }],
+    live,
+    {},
+  ],
+  [
+    'live.settings',
+    'control.configureModel',
+    [undefined, { codexModels: undefined, claudeModels: undefined }],
+    {},
+    {},
+  ],
+  [
+    'session.permission',
+    'control.respondPermissionV2',
+    [{ ...command, permissionId: 'p', optionId: 'deny' }],
+    { confirmation, generation: 'g', permissionId: 'p', optionId: 'deny' },
+    receipt,
+    true,
+  ],
+  ['session.interrupt', 'control.interruptV2', [key], {}, receipt],
+  ['session.update', 'control.applyIntegrationUpdate', [command], { generation: 'g' }, receipt],
+  [
+    'session.native',
+    'control.changeNativeSettings',
+    [{ ...command, sandbox: 'workspace-write' }],
+    { generation: 'g', confirmation, field: 'sandbox', value: 'workspace-write' },
+    receipt,
+    true,
+  ],
+  [
+    'session.command',
+    'control.runNativeCommand',
+    [{ ...command, command: 'status', args: 'arg' }],
+    { generation: 'g', command: 'status', args: 'arg' },
+    receipt,
+  ],
+  ['session.removed', 'sessionRemoval.list', [], {}, []],
+  ['session.restore', 'sessionRemoval.restore', [target], {}],
+  ['session.hide', 'sessionRemoval.removeRole', [target, key], {}, true],
+  [
+    'session.hideNative',
+    'sessionRemoval.removeNative',
+    ['codex', target, 'name'],
+    { harness: 'codex', name: 'name' },
+  ],
+  ['session.resume', 'nativeCodex.resume.start', [target, key], { harness: 'codex' }, receipt],
+  ['agents', 'query.list', [true], {}, []],
+  [
+    'choices',
+    'catalog.get',
+    [{ codexModels: undefined, claudeModels: undefined }],
+    {},
+    { harnesses: [] },
+  ],
+];
+const missions: TestCase[] = [
+  ['task.start', 'taskRooms.startTask', [{ ...input, deferLayoutStart: true }], {}, task],
+  ['task.block', 'taskRooms.blockTask', [{ ...input, reason: 'why' }], { reason: 'why' }],
+  ['task.unblock', 'taskRooms.unblockTask', [input], {}],
+  ['task.review', 'taskRooms.reviewTask', [input], {}],
+  ['task.finish', 'taskRooms.finishTask', [input], { confirmation }, { task }, true],
+  ['task.cancel', 'taskRooms.cancelTask', [input], { confirmation }, { task }, true],
+  [
+    'task.delete',
+    'taskRooms.requestTaskDeletion',
+    [input],
+    { confirmation },
+    { status: 'pending' },
+    true,
+  ],
+  [
+    'task.files',
+    'taskRooms.removeTaskWorkingFiles',
+    [input],
+    { confirmation },
+    { result: 'removed' },
+    true,
+  ],
+  [
+    'task.report',
+    'review.set',
+    [
+      taskId,
+      {
+        markdown: 'new',
+        expectedMarkdown: 'old',
+        author: { kind: 'agent', role: 'Assistant', identity_cid: 'cid', surface: 'mcp' },
+      },
+    ],
+    { markdown: 'new', expectedMarkdown: 'old' },
+  ],
+  ['session.attach', 'links.attach', [{ taskId, ...role, requestId: key }], role, receipt],
+  ['session.detach', 'links.detach', [{ taskId, ...role, requestId: key }], role, receipt],
+  ['session.linkStatus', 'links.receipt', [target], {}, receipt],
+  [
+    'room.close',
+    'taskRooms.launchTaskLayoutOperation',
+    [{ ...input, operation: 'close-room', room: 'hub' }],
+    { room: 'hub', confirmation },
+    receipt,
+    true,
+  ],
+  [
+    'room.open',
+    'taskRooms.launchTaskLayoutOperation',
+    [{ ...input, operation: 'open', room: 'hub' }],
+    { room: 'hub' },
+    receipt,
+  ],
+  ['room.cleanup', 'taskRooms.retryTaskLayoutCleanup', [input], {}, receipt],
+  [
+    'list.delete',
+    'taskRooms.deleteTaskList',
+    [{ actor, name: target, destination: 'Other' }],
+    { confirmation, destination: 'Other' },
+    undefined,
+    true,
+  ],
+  [
+    'list.rename',
+    'taskRooms.renameTaskList',
+    [{ actor, name: target, newName: 'New' }],
+    { newName: 'New' },
+  ],
+  ['list.suggest', 'taskRooms.suggestTaskListPrefix', [target], {}, 'AT'],
+  [
+    'list.prefix',
+    'taskRooms.setTaskListPrefix',
+    [{ actor, name: target, prefix: 'AT' }],
+    { prefix: 'AT' },
+  ],
+  [
+    'layout.delete',
+    'roomLayouts.remove',
+    [target, 'r'],
+    { revision: 'r', confirmation },
+    undefined,
+    true,
+  ],
+  [
+    'layout.save',
+    'roomLayouts.save',
+    [target, 'r', { name: 'team' }],
+    { revision: 'r', definition: { name: 'team' } },
+    { revision: 'new' },
+  ],
+  [
+    'layout.validate',
+    'roomLayouts.validate',
+    [{ name: 'team' }],
+    { definition: { name: 'team' } },
+    { definition: {}, issues: [] },
+  ],
+  [
+    'task.layout',
+    'taskRooms.setTaskLayout',
+    [{ ...input, layout: 'team', expectedLayout: null }],
+    { layout: 'team', expectedLayout: null },
+  ],
+  ['task.rooms', 'taskRooms.taskLayout', [taskId], {}, { rooms: [], participants: [] }],
+  ['member.get', 'taskRooms.memberAddition', [taskId, 'member'], { requestId: 'member' }, receipt],
+  ['task.get', 'taskRooms.getTask', [taskId], {}, { task }],
+  ['tasks', 'taskRooms.listTasks', [{ list: 'Backlog' }], { list: 'Backlog' }, [task]],
+  ['lists', 'taskRooms.listTaskLists', [], {}, []],
+  ['layouts', 'roomLayouts.list', [], {}, []],
+  ['templates', 'taskRooms.listTemplates', [], {}, []],
+];
+for (const [cases, handler] of [
+  [agentCases, agentAction],
+  [missions, missionAction],
+] as const) {
+  for (const [action, path, args, params, value, protectedTarget] of cases) {
+    it(
+      action + ' calls ' + path + ' with the requested arguments and propagates refusal',
+      async () => {
+        vi.clearAllMocks();
+        const links = {},
+          control = {};
+        const services: any = {
+          commands: {},
+          removal: {},
+          query: { list: async () => [] },
+          control,
+          session: vi.fn(async () => control),
+          settings,
+          sessionRemoval: {},
+          nativeCodex: { resume: {} },
+          catalog: { get: catalog },
+          review: { set: review },
+          links,
+          roomLayouts: {},
+          taskRooms: {
+            sessionMissions: () => links,
+            getTask: () => ({ task }),
+            launchTaskProvisioning: vi.fn(async () => ({ kind: 'ready' })),
+            launchTaskDeletionWorker: vi.fn(async () => ({ deleted: true })),
+          },
+        };
+        const parts = path.split('.'),
+          member = parts.pop()!;
+        const group = parts.reduce((o, k) => o[k], services);
+        const service = (group[member] = (
+          ['settings', 'catalog', 'review'].includes(parts[0]!) ? group[member] : vi.fn()
+        ).mockReturnValue(value));
+        const execute = (words: string) =>
+          handler(
+            services as WebServices,
+            {
+              input: { action, target, params },
+              cid: 'cid',
+              canonicalTarget: taskId,
+              words: directWords(words),
+            } as Admission,
+            key,
+            vi.fn(),
+          );
+        const request = 'Atlas status hub';
+        if (protectedTarget) {
+          await expect(execute('SomeoneElse status hub')).rejects.toMatchObject({
+            code: 'forbidden',
+          });
+          expect(service).not.toHaveBeenCalled();
+        }
+        const result = await execute(request);
+        expect(result.state).toMatch(/^(accepted|succeeded)$/);
+        expect(service).toHaveBeenCalledTimes(1);
+        expect(service).toHaveBeenCalledWith(...args);
+        if (parts[0] === 'control') expect(services.session).toHaveBeenCalledWith(target);
+        if (action === 'task.start')
+          expect(services.taskRooms.launchTaskProvisioning).toHaveBeenCalledWith(taskId);
+        if (action === 'task.delete')
+          expect(services.taskRooms.launchTaskDeletionWorker).toHaveBeenCalledWith({
+            taskId,
+            waitMs: 5000,
+          });
+        service.mockImplementation(() => {
+          throw Error('refusal');
+        });
+        await expect(execute(request)).rejects.toThrow('refusal');
+      },
+    );
+  }
+}
+it('reports failed room provisioning separately from pending work', async () => {
+  const api = {
+    getTask: () => ({ task }),
+    startTask: async () => task,
+    launchTaskProvisioning: async () => ({ kind: 'failed', task: { state: 'failed' } }),
+  };
+  const a = {
+    input: { action: 'task.start', target, params: {} },
+    canonicalTarget: taskId,
+  } as Admission;
+  expect(
+    await missionAction({ taskRooms: api } as unknown as WebServices, a, key, vi.fn()),
+  ).toMatchObject({ state: 'failed', taskId });
+});
+it('checks the requested room as well as the mission before closing', async () => {
+  const launchTaskLayoutOperation = vi.fn();
+  const a = {
+    input: { action: 'room.close', target, params: { room: 'other', confirmation } },
+    canonicalTarget: taskId,
+    words: directWords('Atlas hub'),
+  } as Admission;
+  await expect(
+    missionAction(
+      { taskRooms: { launchTaskLayoutOperation } } as unknown as WebServices,
+      a,
+      key,
+      vi.fn(),
+    ),
+  ).rejects.toMatchObject({ code: 'forbidden' });
+  expect(launchTaskLayoutOperation).not.toHaveBeenCalled();
+});
