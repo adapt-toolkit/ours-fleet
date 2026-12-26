@@ -10,7 +10,8 @@ import {appendTaskCreated,type TaskNoticeBinding,type TaskCreatedNotice} from '.
 import {appendStatusNotices,type StatusLedgerEntry} from './status-notice.js';
 import { spawn, type ChildProcessWithoutNullStreams } from 'node:child_process';
 import { createHash, randomUUID } from 'node:crypto';
-import { existsSync, readFileSync, writeFileSync } from 'node:fs';
+import { replaceFileAtomically } from '../atomic-file.js';
+import { existsSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { Readable, Writable } from 'node:stream';
 
@@ -1447,6 +1448,8 @@ export class AcpSession implements AgentSession {
       : '';
     if (this.options.requireResume && (!persisted || !(this.agentCapabilities?.sessionCapabilities?.resume != null || this.agentCapabilities?.loadSession)))
       throw new Error('TASK_CONTEXT_RESUME_UNAVAILABLE');
+    let createdNew = false;
+    const pendingFile = join(this.options.stateDir, '.acp-pending-session.json');
     let advertisedConfigOptions: acp.SessionConfigOption[] | null | undefined;
     let advertisedModes: acp.SessionModeState | null | undefined;
     let advertisedModelId: string | undefined;
@@ -1478,12 +1481,26 @@ export class AcpSession implements AgentSession {
       } finally { this.replaying = false; }
       this.sessionId = persisted;
     } else {
+      if (this.options.confirmPermissionMode) {
+        if (existsSync(pendingFile)) this.options.log('Previous startup may have left an empty ACP conversation.');
+        replaceFileAtomically(pendingFile, JSON.stringify({
+          phase: 'creating', harness: this.options.harness, prompted: false,
+        }), 0o600, {}, { durable: true });
+      }
       const created = await this.connection.agent.request(acp.methods.agent.session.new, {
         cwd: this.options.cwd,
         mcpServers: this.declaredMcpServers(),
         ...(this.options.sessionMeta ? { _meta: this.options.sessionMeta } : {}),
       }) as AcpStartupSessionResponse;
+      createdNew = true;
       this.sessionId = created.sessionId;
+      if (this.options.confirmPermissionMode) {
+        if (!this.sessionId?.trim() || this.sessionId.trim() !== this.sessionId)
+          throw Error('ACP did not return a valid session ID');
+        replaceFileAtomically(pendingFile, JSON.stringify({
+          phase: 'created', harness: this.options.harness, id: this.sessionId, prompted: false,
+        }), 0o600, {}, { durable: true });
+      }
       await this.options.validateStartupResponse?.(initialized, created);
       advertisedModes = created.modes;
       advertisedConfigOptions = created.configOptions;
@@ -1567,13 +1584,17 @@ export class AcpSession implements AgentSession {
       if (!advertisedModes?.availableModes.some(mode => mode.id === this.options.modeId))
         throw new Error(`ACP agent did not advertise required session mode '${this.options.modeId}'`);
     }
-    // Retain the ID even if confirmation fails. A failed mode application
-    // must not rotate a conversation or replay work before it is safe.
-    if (!this.options.requireMode)
+    // A tentative ID must never replace a confirmed conversation. Legacy
+    // adapters without a confirmation step retain their old write timing.
+    if (!this.options.requireMode && !this.options.confirmPermissionMode)
       writeFileSync(this.sessionFile, this.sessionId + '\n', { mode: 0o600 });
     // Legacy transports without a config option still use set_mode.
     if (this.options.confirmPermissionMode) {
       await this.confirmMode(advertisedModes);
+      if (createdNew) {
+        replaceFileAtomically(this.sessionFile, this.sessionId + '\n', 0o600, {}, { durable: true });
+        rmSync(pendingFile, { force: true });
+      }
     } else if (this.options.modeId) {
       try {
         await this.connection.agent.request(acp.methods.agent.session.setMode, {
@@ -1590,7 +1611,7 @@ export class AcpSession implements AgentSession {
       }
     }
     // A required mode must succeed before its session becomes resumable.
-    if (this.options.requireMode)
+    if (this.options.requireMode && !this.options.confirmPermissionMode)
       writeFileSync(this.sessionFile, this.sessionId + '\n', { mode: 0o600 });
     this.readiness = 'idle';
     this.events.emit('state', { status: 'idle', text: `ACP session ${this.sessionId}` });

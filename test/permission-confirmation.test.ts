@@ -1,5 +1,5 @@
 import { afterEach, expect, it } from 'vitest';
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -38,10 +38,16 @@ async function start(opts: {
   legacy?: 'event' | 'silence' | 'wrong-session' | 'delayed' | 'unchanged' | 'rejected' | 'stale';
   delayed?: boolean;
   cancelled?: boolean;
+  retry?: boolean;
+  previous?: boolean;
+  newOnly?: boolean;
 }) {
-  dir = mkdtempSync(join(tmpdir(), 'permission-acp-'));
+  if (!opts.retry) dir = mkdtempSync(join(tmpdir(), 'permission-acp-'));
+  if (opts.previous) writeFileSync(join(dir, '.acp-session-id'), 'previous\n');
   const adapter = opts.codex
-    ? makeCodexAdapter()
+    ? makeCodexAdapter(undefined, (options) =>
+        AcpSession.start({ ...options, permissionTimeoutMs: opts.hang ? 250 : undefined }),
+      )
     : makeClaudeCodeAdapter(undefined, (options) =>
         AcpSession.start({
           ...options,
@@ -81,7 +87,7 @@ async function start(opts: {
     stateDir: dir,
     permissions: role.permissions,
     permissionMode: adapter.effectivePermissionMode!(role),
-    mode: opts.resumed ? 'resume' : 'fresh',
+    mode: opts.resumed || opts.newOnly ? 'resume' : 'fresh',
     requireResume: !!opts.resumed,
     log() {},
   });
@@ -183,4 +189,50 @@ it.each([
   );
   expect(trace()).not.toContain('session/prompt');
   expect(trace().match(/session\/set_/g)).toHaveLength(1);
+});
+
+it.each([true, false])(
+  'publishes a new ID only after mode confirmation (Codex=%s)',
+  async (codex) => {
+    for (const failure of ['refuse', 'hang', 'cancelled'] as const) {
+      await expect(
+        start({ codex, [failure]: true, retry: failure !== 'refuse' }).then((s) => s.close()),
+      ).rejects.toThrow(/permission mode/i);
+      expect(existsSync(join(dir, '.acp-session-id'))).toBe(false);
+      expect(JSON.parse(readFileSync(join(dir, '.acp-pending-session.json'), 'utf8'))).toMatchObject({
+        id: 'original',
+        phase: 'created',
+        prompted: false,
+      });
+    }
+    expect(trace()).not.toContain('session/prompt');
+    const ready = await start({ codex, retry: true });
+    try {
+      expect(existsSync(join(dir, '.acp-pending-session.json'))).toBe(false);
+      expect(readFileSync(join(dir, '.acp-session-id'), 'utf8').trim()).toBe('original');
+      expect(trace()).not.toContain('session/resume');
+    } finally {
+      await ready.close();
+    }
+  },
+  15000,
+);
+it.each([true, false])(
+  'preserves the prior confirmed ID on a refused fresh launch (Codex=%s)',
+  async (codex) => {
+    await expect(start({ codex, previous: true, refuse: true }).then((s) => s.close())).rejects.toThrow(
+      /permission mode/i,
+    );
+    expect(readFileSync(join(dir, '.acp-session-id'), 'utf8')).toBe('previous\n');
+  },
+);
+it('commits a confirmed replacement when the caller permits fallback and the adapter only supports new', async () => {
+  const ready = await start({ previous: true, newOnly: true });
+  try {
+    expect(trace()).toContain('session/new');
+    expect(readFileSync(join(dir, '.acp-session-id'), 'utf8').trim()).toBe('original');
+    expect(existsSync(join(dir, '.acp-pending-session.json'))).toBe(false);
+  } finally {
+    await ready.close();
+  }
 });
