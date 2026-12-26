@@ -10,7 +10,7 @@ import {NativeConversation} from './native-conversation.js';
 import {NativeClaudeConversation,claudeFeedReplyPath} from './native-claude-conversation.js';
 import {readCodexApprovals} from '../native-codex-approvals.js';
 import {NativeCodexConversation} from './native-codex-conversation.js';
-import type {NativeHostedPermissions} from './claude-session-resume.js';
+import type {NativeHostedPermissions} from '../harness/claude-session-resume.js';
 import type {NativePermissionAsk} from './native-conversation.js';
 import {listAllStatuses,recordPermissionResolution,SESSION_ENDED_REASON} from '../statuses/status-store.js';
 import type {ConversationRoleObservation,ConversationRoleState} from './conversation-role-observer.js';

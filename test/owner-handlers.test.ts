@@ -148,7 +148,7 @@ const agentCases: TestCase[] = [
     ['codex', target, 'name', expect.any(Function)],
     { harness: 'codex', name: 'name' },
   ],
-  ['session.resume', 'nativeCodex.resume.start', [target, key], { harness: 'codex' }, receipt],
+  ['session.resume', 'nativeSessions.resume', ['codex',target,key,undefined,expect.any(Function)], { harness: 'codex' }, receipt],
   ['agents', 'query.list', [true], {}, []],
   [
     'choices',
@@ -289,7 +289,7 @@ for (const [cases, handler] of [
           session: vi.fn(async () => control),
           settings,
           sessionRemoval: {},
-          nativeCodex: { resume: {} },
+          nativeSessions: {},
           catalog: { get: catalog },
           review: { set: review },
           links,

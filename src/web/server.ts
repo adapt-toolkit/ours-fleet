@@ -7,8 +7,8 @@ import { createWelcomeFeed } from '../statuses/welcome-feed.js';
 import { registerTelegramRoutes, type TelegramRoutes } from './telegram-routes.js';
 import { setupTourLanguage, applyTourTransition, beginOnboardingSetup, onboardingTour, readOnboardingTour, reservedTourTransition, reserveTourTransition, startOnboardingTour, updateOnboardingTour } from '../application/onboarding-tour.js';
 import { registerFileReferenceRoutes } from './file-references.js';
-import { registerNativeClaudeRoutes, type NativeClaudeRoutes } from './native-claude-routes.js';
-import { registerNativeCodexRoutes, type NativeCodexRoutes } from './native-codex-routes.js';
+import { registerNativeSessionRoutes } from './native-session-routes.js';
+import type {NativeSessionService} from '../application/native-session-service.js';
 import {channelReads} from './channel-reads.js';
 import { registerChannels,channelAccess } from './channels.js';
 import { registerAgentProfile } from './agent-profile.js';
@@ -111,8 +111,7 @@ export interface WebServices {
   oursTools?: ReturnType<typeof import('./runtime.js').runtimeOursTools>;
   /** The CID a connected native terminal participant's session is live-bound to now; undefined when none or rebound. */
   nativeParticipantCid?(name: string): Promise<string | undefined>;
-  nativeClaude?: NativeClaudeRoutes;
-  nativeCodex?: NativeCodexRoutes;
+  nativeSessions?: NativeSessionService;
   /**
    * Remove (hide, reversibly) and Restore for sessions, whatever started them: Ours durable sessions and native Claude
    * and Codex sessions. Configured agents keep `removal` (destructive Delete).
@@ -240,8 +239,7 @@ export async function buildWebServer(
   registerAgentProfile(app,auth);
   registerChannels(app,auth,services,boundedChannels);
   registerConversationStream(app, services, auth);
-  if (services.nativeClaude) registerNativeClaudeRoutes(app, auth, services.nativeClaude);
-  if (services.nativeCodex) registerNativeCodexRoutes(app, auth, services.nativeCodex);
+  if (services.nativeSessions) registerNativeSessionRoutes(app, auth, services.nativeSessions);
   if (services.telegram) registerTelegramRoutes(app, auth, {
     ...services.telegram,
     // A primary-channel change reaches a running Assistant as a Fleet notice: a technical origin (`fleet_monitor`,

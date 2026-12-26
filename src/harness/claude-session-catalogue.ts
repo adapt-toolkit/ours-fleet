@@ -1,10 +1,10 @@
 import { existsSync, mkdirSync, readdirSync } from 'node:fs';
 import { basename, isAbsolute, join } from 'node:path';
 import { atomicPrivateWrite } from '../agent-ours/state.js';
-import { FleetError, safeLine } from './errors.js';
-import { lastMissionForNative } from './session-missions.js';
+import { FleetError, safeLine } from '../application/errors.js';
+import { lastMissionForNative } from '../application/session-missions.js';
 import { isNativeHidden } from '../session-hidden.js';
-import { NATIVE_CLAUDE_UUID, type ClaudeArchiveSession, type ClaudeLiveSession, type NativeClaudeTransport } from '../harness/native-claude-sdk.js';
+import { NATIVE_CLAUDE_UUID, type ClaudeArchiveSession, type ClaudeLiveSession, type NativeClaudeTransport } from './native-claude-sdk.js';
 
 export type ClaudeCatalogueRow = {
   id: string;

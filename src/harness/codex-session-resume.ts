@@ -1,15 +1,14 @@
 import {desktopOpen} from '../codex-desktop.js';
 import { createHash } from 'node:crypto';
-import { mkdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { atomicPrivateWrite } from '../agent-ours/state.js';
-import { withFileLock } from '../atomic-file.js';
+import {admitNativeResume,nativeReceiptPath,readNativeReceipt} from '../application/native-resume-store.js';
 import type { NativeParticipation } from '../native-participation.js';
 import { finishCodexThread, holdCodexThread, listSavedCodexThreads, unarchiveCodexThread, type SavedCodexThread } from '../native-codex-wake.js';
 import { clearCodexArchived, codexArchived, codexArchivedIds, isNativeHidden } from '../session-hidden.js';
-import { lastMissionForNative } from './session-missions.js';
-import { FleetError } from './errors.js';
+import { lastMissionForNative } from '../application/session-missions.js';
+import { FleetError } from '../application/errors.js';
 
 export type CodexResumeReceipt = { id: string; requestId: string; state: 'starting' | 'ready' | 'failed'; settled: boolean; roleId?: string; error?: string };
 type StoredReceipt = CodexResumeReceipt & { hash: string; pid: number };
@@ -18,7 +17,6 @@ export type CodexCatalogueRow = SavedCodexThread & { state: 'inactive'; lastMiss
 const THREAD_ID = /^[A-Za-z0-9][A-Za-z0-9_-]{7,79}$/;
 const REQUEST_ID = /^[A-Za-z0-9_-]{8,200}$/;
 const hash = (value: string) => createHash('sha256').update(value).digest('hex');
-const read = <T>(path: string): T | undefined => { try { return JSON.parse(readFileSync(path, 'utf8')) as T; } catch { return undefined; } };
 const exactThread = (id: string) => { if (!THREAD_ID.test(id)) throw new FleetError('invalid_request', 'Invalid Codex session id'); return id; };
 
 /** What the hosted runtime tells the App's native listing (its Finish stops the hold Fleet keeps). */
@@ -37,7 +35,7 @@ export class CodexSessionResume {
   constructor(private readonly directory: string, private readonly participation: () => Promise<NativeParticipation>,
     private readonly runtimes?: CodexHostedRuntimes, private readonly limits: { readyMs: number; pollMs: number } = { readyMs: 60_000, pollMs: 500 }) {}
 
-  private receiptPath(id: string, requestId: string) { return join(this.directory, 'receipts', `${id}-${hash(requestId)}.json`); }
+  private receiptPath(id: string, requestId: string) { return nativeReceiptPath({directory:this.directory,id,requestId}); }
   private view(receipt: StoredReceipt): CodexResumeReceipt {
     const { hash: _hash, pid: _pid, ...view } = receipt;
     return view;
@@ -71,26 +69,28 @@ export class CodexSessionResume {
   receipt(id: string, requestId: string): CodexResumeReceipt {
     exactThread(id);
     if (!REQUEST_ID.test(requestId)) throw new FleetError('invalid_request', 'Invalid requestId');
-    const stored = read<StoredReceipt>(this.receiptPath(id, requestId));
+    const stored = readNativeReceipt<StoredReceipt>({directory:this.directory,id,requestId});
     if (!stored) throw new FleetError('resource_not_found', 'No such Codex resume request');
     if (!stored.settled && !(stored.pid === process.pid && this.jobs.has(id)))
       return this.view({ ...stored, state: 'failed', settled: true, error: 'Fleet stopped while this resume was in progress.' });
     return this.view(stored);
   }
 
-  async start(id: string, requestIdValue: unknown): Promise<CodexResumeReceipt> {
+  async start(id: string, requestIdValue: unknown,guard?:()=>void): Promise<CodexResumeReceipt> {
     exactThread(id);
     if (typeof requestIdValue !== 'string' || !REQUEST_ID.test(requestIdValue)) throw new FleetError('invalid_request', 'requestId is required');
-    if (isNativeHidden('codex', id)) throw new FleetError('resource_not_found', 'This session was removed from Ours. Restore it first.');
     const requestId = requestIdValue;
-    mkdirSync(join(this.directory, 'receipts'), { recursive: true, mode: 0o700 });
-    return withFileLock(join(this.directory, `${id}.lock`), async () => {
-      const prior = read<StoredReceipt>(this.receiptPath(id, requestId));
-      if (prior) return this.receipt(id, requestId);
-      if (this.closing) throw new FleetError('capability_unavailable', 'Fleet is shutting down');
-      const { registry, socket } = await this.socket();
+    return admitNativeResume<StoredReceipt,CodexResumeReceipt>({
+      harness:'codex',directory:this.directory,id,requestId,guard,lock:join(this.directory, `${id}.lock`),
+      closing:()=>this.closing,replay:()=>this.receipt(id,requestId),
+    },async verify=>{
+      const { registry, socket, grant } = await this.socket();
       if((await desktopOpen(registry)).has(id))throw new FleetError('conflict','This session is open in Codex Desktop');
       const joined = registry.list().find(row => row.harness === 'codex' && row.nativeId === id);
+      verify();
+      const current=registry.authorization();
+      if(!grant||current?.grant!==grant||current.codexSocket!==socket)
+        throw new FleetError('forbidden','Native session authorization changed.');
       const base = { id, requestId, hash: hash(requestId), pid: process.pid };
       if (joined) {
         // Already running and joined (its terminal, or a hold this Fleet keeps): nothing to start.

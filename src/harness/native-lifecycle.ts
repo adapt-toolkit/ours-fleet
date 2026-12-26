@@ -1,7 +1,8 @@
+import type {ClaudeSessionCatalogue} from './claude-session-catalogue.js';
 import {createHash} from 'node:crypto';
 import type {NativeConversations} from '../application/native-conversations.js';
-import type {ClaudeSessionResume} from '../application/claude-session-resume.js';
-import type {CodexSessionResume} from '../application/codex-session-resume.js';
+import type {ClaudeSessionResume} from './claude-session-resume.js';
+import type {CodexSessionResume} from './codex-session-resume.js';
 import type {NativeStopTarget} from '../application/lifecycle-policy.js';
 import {FleetError} from '../application/errors.js';
 import {finishCodexThread} from '../native-codex-wake.js';
@@ -60,4 +61,41 @@ export function nativeStopResolver(native:NativeConversations,claude:Boundary['c
       finish,
     };
   };
+}
+
+import {NativeSessionService} from '../application/native-session-service.js';
+
+function limitOf(value:unknown,fallback:number,max:number){
+  if(value===undefined)return fallback;
+  if(typeof value!=='string'||!/^[1-9]\d{0,2}$/.test(value)||Number(value)>max)
+    throw new FleetError('invalid_request',`limit must be an integer from 1 to ${max}`);
+  return Number(value);
+}
+
+/** Compatibility with each installed native catalogue, including the Claude
+ * active default and optional legacy send-on-resume. */
+export function savedSessionService(catalogue:ClaudeSessionCatalogue,claude:ClaudeSessionResume,codex:CodexSessionResume){
+  return new NativeSessionService({
+    claude:{
+      async list({state='active',cursor,limit}){
+        if(state==='inactive')return catalogue.inactive(limitOf(limit,50,100),cursor);
+        if(state!=='active')throw new FleetError('invalid_request','state must be active or inactive');
+        if(cursor!==undefined||limit!==undefined)
+          throw new FleetError('invalid_request','Pagination applies to inactive Claude sessions');
+        return catalogue.active();
+      },
+      detail:id=>catalogue.session(id),
+      transcript:(id,limit)=>catalogue.transcript(id,limitOf(limit,200,200)),
+      resume:({id,requestId,text,guard})=>claude.start(id,requestId,text,guard),
+      receipt:(id,requestId)=>claude.receipt(id,requestId),
+    },
+    codex:{
+      async list({state='inactive',limit}){
+        if(state!=='inactive')throw new FleetError('invalid_request','Running Codex sessions are listed with the roles; state must be inactive');
+        return codex.inactive(limitOf(limit,50,100));
+      },
+      resume:({id,requestId,guard})=>codex.start(id,requestId,guard),
+      receipt:(id,requestId)=>codex.receipt(id,requestId),
+    },
+  });
 }

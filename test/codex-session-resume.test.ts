@@ -6,7 +6,7 @@ import { once } from 'node:events';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { WebSocketServer } from 'ws';
-import { CodexSessionResume } from '../src/application/codex-session-resume.js';
+import { CodexSessionResume } from '../src/harness/codex-session-resume.js';
 import type { NativeParticipation } from '../src/native-participation.js';
 import { codexArchived } from '../src/session-hidden.js';
 
@@ -214,4 +214,32 @@ it('a web-process stop keeps the Codex session: identity and history stay, Finis
     expect(await next.finish(THREAD)).toBe('not_hosted'); // the runtime then unloads it through the App Server
     expect(await next.start(THREAD, 'request-codex-r2')).toMatchObject({ state: 'ready', roleId: 'codex-saved' });
   } finally { await next.close(); }
+});
+
+it.each(['{','null',JSON.stringify({id:'another-thread',state:'ready',settled:true})])('never repeats a resume when the on-disk receipt is damaged or misbound (%s)',async raw=>{
+  const dir=join(root,'resumes');
+  mkdirSync(join(dir,'receipts'),{recursive:true});
+  const requestId='old-resume';
+  const file=join(dir,'receipts',THREAD+'-'+createHash('sha256').update(requestId).digest('hex')+'.json');
+  writeFileSync(file,raw);
+  const service=new CodexSessionResume(dir,async()=>registry());
+  try {
+    await expect(service.start(THREAD,requestId)).rejects.toMatchObject({code:'backend_failure'});
+    expect(()=>service.receipt(THREAD,requestId)).toThrow(/receipt/);
+    expect(calls).not.toContain('thread/resume');
+  } finally {await service.close()}
+});
+
+it('does not open a saved thread after workspace authority was revoked while resolving the socket',async()=>{
+  let authorized=true;
+  const service=new CodexSessionResume(join(root,'resumes'),async()=>{
+    authorized=false;
+    return registry();
+  });
+  const guard=()=>{if(!authorized)throw Object.assign(Error('revoked'),{code:'forbidden'})};
+  try {
+    await expect(service.start(THREAD,'guarded-thread',guard)).rejects.toMatchObject({code:'forbidden'});
+    expect(calls).not.toContain('thread/resume');
+    expect(()=>service.receipt(THREAD,'guarded-thread')).toThrow(/No such/);
+  } finally {await service.close()}
 });

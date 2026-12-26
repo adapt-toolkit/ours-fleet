@@ -5,10 +5,10 @@ import { NativeConversations } from '../application/native-conversations.js';
 import { SupervisorOursTools, type SupervisorToolRequest } from '../application/supervisor-ours-tools.js';
 import { NativeParticipation, managedSessionIds, nativeHostProfile, nativeParticipationRoot } from '../native-participation.js';
 import { claudeChatActivityAt } from '../application/native-claude-conversation.js';
-import { ClaudeSessionCatalogue } from '../application/claude-session-catalogue.js';
-import { ClaudeSessionResume } from '../application/claude-session-resume.js';
-import { CodexSessionResume } from '../application/codex-session-resume.js';
-import { nativeStopResolver } from '../harness/native-lifecycle.js';
+import { ClaudeSessionCatalogue } from '../harness/claude-session-catalogue.js';
+import { ClaudeSessionResume } from '../harness/claude-session-resume.js';
+import { CodexSessionResume } from '../harness/codex-session-resume.js';
+import { nativeStopResolver, savedSessionService } from '../harness/native-lifecycle.js';
 import { InstalledNativeClaude, nativeClaudeProfileDirectory } from '../harness/native-claude-sdk.js';
 import { createHash } from 'node:crypto';
 import { ConversationRoleObserver, type ConversationRoleState } from '../application/conversation-role-observer.js';
@@ -329,8 +329,7 @@ export async function startWebConsole(options: StartWebOptions): Promise<Running
     oursTools: runtimeOursTools(repository, native, supervisorTools),
     // Verified against the session's live Ours binding, not only the registry's recorded CID.
     nativeParticipantCid: (name: string) => native.verifiedCid(name),
-    nativeClaude: { catalogue, resume },
-    nativeCodex: { resume: codexResume },
+    nativeSessions: savedSessionService(catalogue,resume,codexResume),
     sessionRemoval,
     // A target is resolved to the identity it really has on this host now; nothing is taken from the request.
     telegram: { resolveTarget: telegramTargetResolver(native) },

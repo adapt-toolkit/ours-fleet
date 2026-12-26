@@ -2,8 +2,8 @@ import { mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSyn
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, expect, it, vi } from 'vitest';
-import { ClaudeSessionCatalogue } from '../../src/application/claude-session-catalogue.js';
-import { ClaudeSessionResume } from '../../src/application/claude-session-resume.js';
+import { ClaudeSessionCatalogue } from '../../src/harness/claude-session-catalogue.js';
+import { ClaudeSessionResume } from '../../src/harness/claude-session-resume.js';
 import type { NativeClaudeTransport } from '../../src/harness/native-claude-sdk.js';
 import type { NativeParticipation } from '../../src/native-participation.js';
 
@@ -367,3 +367,17 @@ it('an unclaimed compatibility message does not hold a revoked or shut-down runt
     } finally { await controller.close(); rmSync(root, { force: true, recursive: true }); }
   }
 }, 30_000);
+
+it('rechecks authority after inactive session lookup and before creating a hosted activation',async()=>{
+  const root=mkdtempSync(join(tmpdir(),'fleet-claude-guard-'));
+  const fixture=hostedFixture(root);
+  let authorized=true;
+  const catalogue={...fixture.catalogue,archived:async()=>{authorized=false;return row(archivedId,root)}};
+  const guard=()=>{if(!authorized)throw Object.assign(Error('revoked'),{code:'forbidden'})};
+  const controller=new ClaudeSessionResume(join(root,'state'),fixture.sdk,catalogue,async()=>fixture.registry);
+  try{
+    await expect(controller.start(archivedId,'guarded-resume',undefined,guard)).rejects.toMatchObject({code:'forbidden'});
+    expect(fixture.calls.start).toBe(0);
+    expect(()=>controller.receipt(archivedId,'guarded-resume')).toThrow(/No such/);
+  } finally {await controller.close();rmSync(root,{recursive:true,force:true})}
+});

@@ -134,8 +134,8 @@ const fleetCli = (...args) => run(process.execPath, [resolve('dist/cli.js'), ...
 const { NativeParticipation, nativeHostProfile } = await import('../dist/native-participation.js');
 const { NativeConversations } = await import('../dist/application/native-conversations.js');
 const { claudeChatActivityAt, claudeFeedReplyPath } = await import('../dist/application/native-claude-conversation.js');
-const { ClaudeSessionCatalogue } = await import('../dist/application/claude-session-catalogue.js');
-const { ClaudeSessionResume } = await import('../dist/application/claude-session-resume.js');
+const { ClaudeSessionCatalogue } = await import('../dist/harness/claude-session-catalogue.js');
+const { ClaudeSessionResume } = await import('../dist/harness/claude-session-resume.js');
 const { InstalledNativeClaude } = await import('../dist/harness/native-claude-sdk.js');
 const { claudeNativeHooks } = await import('../dist/native-participation-cli.js');
 

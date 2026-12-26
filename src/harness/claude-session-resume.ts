@@ -3,14 +3,13 @@ import { mkdirSync, readFileSync, readdirSync, rmSync, statSync } from 'node:fs'
 import { isAbsolute, join } from 'node:path';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { atomicPrivateWrite } from '../agent-ours/state.js';
-import { withFileLock } from '../atomic-file.js';
+import {admitNativeResume,nativeReceiptPath,readNativeReceipt} from '../application/native-resume-store.js';
 import { incarnationEnded, processIncarnation, type ProcessIncarnation } from '../process-incarnation.js';
 import type { NativeParticipation } from '../native-participation.js';
-import type { ClaudeHostRequest, ClaudeHostedRuntime, ClaudeLiveSession, NativeClaudeTransport } from '../harness/native-claude-sdk.js';
+import type { ClaudeHostRequest, ClaudeHostedRuntime, ClaudeLiveSession, NativeClaudeTransport } from './native-claude-sdk.js';
 import { exactClaudeId, type ClaudeSessionCatalogue } from './claude-session-catalogue.js';
-import { NativeClaudeConversation } from './native-claude-conversation.js';
-import { FleetError } from './errors.js';
-import { isNativeHidden } from '../session-hidden.js';
+import { NativeClaudeConversation } from '../application/native-claude-conversation.js';
+import { FleetError } from '../application/errors.js';
 
 /**
  * activate: open the exact session for App chat without any model turn; settles `ready` with the verified roleId.
@@ -81,7 +80,7 @@ export class ClaudeSessionResume {
   }
 
   private activePath(id: string) { return join(this.directory, 'active', `${id}.json`); }
-  private receiptPath(id: string, requestId: string) { return join(this.directory, 'receipts', `${id}-${hash(requestId)}.json`); }
+  private receiptPath(id: string, requestId: string) { return nativeReceiptPath({directory:this.directory,id,requestId}); }
 
   private view(receipt: StoredReceipt): Receipt {
     const { id, requestId, state, settled, roleId, error } = receipt;
@@ -112,7 +111,7 @@ export class ClaudeSessionResume {
   receipt(id: string, requestId: string): Receipt {
     exactClaudeId(id);
     requestIdentifier(requestId);
-    const result = read<StoredReceipt>(this.receiptPath(id, requestId));
+    const result = readNativeReceipt<StoredReceipt>({directory:this.directory,id,requestId});
     if (!result) throw new FleetError('resource_not_found', 'No such Claude resume request');
     const active = read<Active>(this.activePath(id));
     const working = result.owner === 'delivery' ? processAlive(result.fleet)
@@ -130,9 +129,8 @@ export class ClaudeSessionResume {
     return !rows.some(row => row.id === id && (ownPid === undefined || row.pid !== ownPid));
   }
 
-  async start(id: string, requestIdValue: unknown, textValue?: unknown): Promise<Receipt> {
+  async start(id: string, requestIdValue: unknown, textValue?: unknown,guard?:()=>void): Promise<Receipt> {
     exactClaudeId(id);
-    if (isNativeHidden('claude', id)) throw new FleetError('resource_not_found', 'This session was removed from Ours. Restore it first.');
     const requestId = requestIdentifier(requestIdValue);
     const mode: Mode = textValue === undefined ? 'activate' : 'send';
     if (mode === 'send' && (typeof textValue !== 'string' || !textValue.trim() || Buffer.byteLength(textValue) > 64 * 1024))
@@ -141,23 +139,29 @@ export class ClaudeSessionResume {
     const inputHash = hash(`${mode}:${text ?? ''}`);
     const receiptPath = this.receiptPath(id, requestId), activePath = this.activePath(id);
     mkdirSync(join(this.directory, 'active'), { recursive: true, mode: 0o700 });
-    mkdirSync(join(this.directory, 'receipts'), { recursive: true, mode: 0o700 });
-    return withFileLock(`${activePath}.lock`, async () => {
-      const prior = read<StoredReceipt>(receiptPath);
-      if (prior) {
+    return admitNativeResume<StoredReceipt,Receipt>({
+      harness:'claude',directory:this.directory,id,requestId,guard,lock:`${activePath}.lock`,
+      closing:()=>this.closing,
+      replay:prior=>{
         // Receipts written before activation requests existed hashed the text alone.
         if (prior.inputHash !== inputHash && !(prior.mode === undefined && mode === 'send' && prior.inputHash === hash(text!)))
           throw new FleetError('idempotency_conflict', 'This resume requestId was already used with a different request');
         return this.receipt(id, requestId);
-      }
-      if (this.closing) throw new FleetError('capability_unavailable', 'Fleet is shutting down');
+      },
+    },async verify=>{
       const registry = await this.participation();
       const grant = registry.authorization();
       if (!grant) throw new FleetError('capability_unavailable', 'Enable native participation for this workspace to resume Claude sessions');
 
       // Already chat-ready (its terminal plugin, or a runtime this Fleet hosts): nothing to start.
       const ready = await registry.chatReadyClaudeRole(id);
+      const verifyGrant=()=>{
+        verify();
+        if(registry.authorization()?.grant!==grant.grant)
+          throw new FleetError('forbidden','Native session authorization changed.');
+      };
       if (ready) {
+        verifyGrant();
         const bridge = registry.claudeBridge(id)!;
         const receipt: StoredReceipt = { id, requestId, mode, inputHash, activation: bridge.activation!, roleId: ready,
           state: mode === 'activate' ? 'ready' : 'starting', phase: 'ready', settled: mode === 'activate',
@@ -184,7 +188,9 @@ export class ClaudeSessionResume {
       if (!saved) throw new FleetError('resource_not_found', 'No such saved Claude session');
       if (!saved.cwd || !isAbsolute(saved.cwd) || !statSync(saved.cwd, { throwIfNoEntry: false })?.isDirectory())
         throw new FleetError('capability_unavailable', 'The original Claude working directory is unavailable');
+      verifyGrant();
       await this.catalogue.rememberNativeOrigin(id);
+      verifyGrant();
       const activation = randomUUID();
       const owner: Active = { id, title: saved.title, cwd: saved.cwd, timestamp: Date.now(),
         activation, requestId, fleet: { pid: process.pid, ...processIncarnation(process.pid) } };

@@ -106,10 +106,8 @@ export async function agentAction(
       );
       return done;
     case 'session.resume': {
-      const result =
-        z.enum(['claude', 'codex']).parse(p.harness) === 'claude'
-          ? await s.nativeClaude!.resume.start(id, key, p.text)
-          : await s.nativeCodex!.resume.start(id, key);
+      if(!s.nativeSessions)return fail();
+      const result=await s.nativeSessions.resume(token.parse(p.harness),id,key,p.text,guard);
       return { state: result.state, requestId: key, roleId: result.roleId };
     }
   }
