@@ -1132,7 +1132,9 @@ export async function buildWebServer(
     if (!services.configuration)
       throw new FleetError('capability_unavailable', 'fleet configuration editing is unavailable');
     const body = request.body as { revision?: unknown; model?: unknown };
-    const result = await services.configuration.write(String(body?.revision ?? ''), body?.model);
+    const result = await services.configuration.write(String(body?.revision ?? ''), body?.model,()=>{
+      if(!auth.sessionValid(session))throw new FleetError('unauthorized','Session has expired.');
+    });
     events.publish('configuration.changed', { revision: result.newRevision });
     await audit.record({
       requestId: request.id, browser: session.id, action: 'configuration.save', result: 'succeeded',

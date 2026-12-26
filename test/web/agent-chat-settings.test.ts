@@ -8,18 +8,26 @@ import { TrustedDeviceStore } from '../../src/web/device-store.js';
 import '../../src/harness/claude-code.js';
 import { getAdapter } from '../../src/harness/registry.js';
 import { defaultConfigPath } from '../../src/paths.js';
+import { SessionCatalog } from '../../src/application/session-catalog.js';
 import { FleetConfigService } from '../../src/web/fleet-config-service.js';
 
 it('isolates personal choices and restart receipts by agent and incarnation', async () => {
   const { home } = await provision();
-  const configuration = new FleetConfigService({ configPath: defaultConfigPath() });
-  const initial = configuration.read(true);
   const brain = {
     harness: 'codex',
     session: 'acp',
     model: 'gpt-6.1-sol',
     effort: 'medium',
   } as const;
+  const discovery = {
+    codexModels: async () => ({ state: 'known' as const, models: [brain.model] }),
+    claudeModels: async () => ({
+      state: 'known' as const,
+      models: [{ id: 'claude-test', label: 'Claude Test', efforts: ['high'] }],
+    }),
+  };
+  const configuration = new FleetConfigService({ configPath: defaultConfigPath(), catalog: new SessionCatalog(discovery) });
+  const initial = configuration.read(true);
   initial.model.brains = { ...initial.model.brains, shared: brain };
   for (const role of ['Analyst', 'Reader']) initial.model.agents[role].brain = { ref: 'shared' };
   for (const harness of ['codex', 'claude-code'])
@@ -36,11 +44,7 @@ it('isolates personal choices and restart receipts by agent and incarnation', as
   const services = {
     configuration,
     commands: { execute, get: (id: string) => receipts.get(id) },
-    codexModels: async () => ({ state: 'known', models: [brain.model] }),
-    claudeModels: async () => ({
-      state: 'known',
-      models: [{ id: 'claude-test', label: 'Claude Test', efforts: ['high'] }],
-    }),
+    ...discovery,
     subscriptions: {
       check,
       list: async () =>

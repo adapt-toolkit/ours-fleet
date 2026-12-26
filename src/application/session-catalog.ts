@@ -5,8 +5,9 @@ import {
   installation,
   validateBrainChoice,
   type HarnessCapabilityDeps,
+  type BrainChoice,
 } from './harness-capabilities.js';
-import { selectionRevision } from './account-selection.js';
+import { selectionRevision, selectionSnapshot } from './account-selection.js';
 import type { SubscriptionService } from '../subscriptions/service.js';
 import { PURPOSE_BRAINS, type InitAnswers, type PurposeChoice } from '../init-wizard.js';
 import type { CreateRoleSessionRequest } from './role-creation-service.js';
@@ -23,7 +24,10 @@ export function selectionGuard(harnesses: string[]) {
   return pinSelection(harnesses).assertSelected;
 }
 
-export function pinSelection(harnesses: string[]) {
+export function pinSelection(
+  harnesses: string[],
+  capture: ReturnType<typeof selectionSnapshot> = selectionRevision,
+) {
   const providers = [
     ...new Set(
       harnesses.flatMap((harness) => {
@@ -34,7 +38,7 @@ export function pinSelection(harnesses: string[]) {
       }),
     ),
   ];
-  const revision = providers.length ? selectionRevision(providers) : undefined;
+  const revision = providers.length ? capture(providers) : undefined;
   return {
     revision,
     assertSelected() {
@@ -57,6 +61,24 @@ export class SessionCatalog {
     const report = await harnessCapabilities({ ...options, codexModels, claudeModels });
     assertSelected();
     return report;
+  }
+
+  async validateChanges(choices: BrainChoice[], capture: ReturnType<typeof selectionSnapshot>) {
+    if (!choices.length) return () => {};
+    const harnesses = [...new Set(choices.map((c) => c.harness))];
+    const { assertSelected } = pinSelection(harnesses, capture);
+    assertSelected();
+    const catalogue = await this.describe({ harnesses, checkReadiness: false });
+    assertSelected();
+    for (const choice of choices) {
+      const checked = validateBrainChoice(catalogue, choice);
+      // Configuration variables can contain private text. Keep rejected values out of the error.
+      if (!checked.ok)
+        throw invalid(
+          'Check the changed harness, session, model and effort against the available choices.',
+        );
+    }
+    return assertSelected;
   }
 
   private setupAdapters() {

@@ -17,6 +17,8 @@ import { WebAuth } from '../../src/web/auth.js';
 import { AuditSink } from '../../src/web/audit.js';
 import { TrustedDeviceStore } from '../../src/web/device-store.js';
 import { buildWebServer } from '../../src/web/server.js';
+import { SessionCatalog } from '../../src/application/session-catalog.js';
+import { stringify } from 'yaml';
 import { FleetConfigService } from '../../src/web/fleet-config-service.js';
 import { acpSettings } from '../../src/harness/acp-settings.js';
 import { settingsSnapshot } from '../../src/session/model-settings.js';
@@ -37,7 +39,9 @@ async function fixture(readOnly=false,afterSave?:()=>Promise<void>){
   await publishSetup(configPath,generateSetup({subscriptions:['codex'],assignmentStrategy:'one-model',
     models:{development:brain,review:brain,coordination:brain},
     ...(readOnly?{assistantPermissions:{approval:'ask',filesystem:'read-only'}}:{})}));
-  const configuration=new FleetConfigService({configPath});
+  const configuration=new FleetConfigService({configPath,catalog:new SessionCatalog({
+    codexModels:()=>codexModels(),claudeModels:()=>claudeModels(),
+  })});
   const runtime={role:'Assistant',dir,cid:'Assistant@'+'a'.repeat(64),generation:3,capability:'isolated',task:false};
   mkdirSync(join(dir,'.ours-bridge'),{recursive:true});
   writeFileSync(join(dir,'.ours-bridge','descriptor.json'),JSON.stringify(runtime));
@@ -375,7 +379,9 @@ async function claudeFixture(model?:string){
   const f=await fixture();
   const doc=f.configuration.read(true);
   doc.model.agents.Assistant.brain={inline:{harness:'claude-code',session:'acp',...(model?{model}:{}),effort:'high'}};
-  await f.configuration.write(doc.revision,doc.model);
+  // A pre-existing unpinned profile with an effort can be read but cannot be authored by the editor.
+  if(!model)writeFileSync(join(f.split,'agents','Assistant.yaml'),stringify(doc.model.agents.Assistant));
+  else await f.configuration.write(doc.revision,doc.model);
   Object.assign(f.live,{runningHarness:'claude-code',launchModel:model,runtimeModel:{value:'sonnet'}});
   const rows=[
     ['opus','claude-opus-5-6'],['fable','claude-fable-5-2'],['haiku','claude-haiku-5-5'],

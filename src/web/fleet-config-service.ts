@@ -1,3 +1,6 @@
+import { SessionCatalog } from '../application/session-catalog.js';
+import { selectionSnapshot } from '../application/account-selection.js';
+import { configurationAdmission } from '../application/configuration-admission.js';
 import { createHash } from 'node:crypto';
 import {
   chmodSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync,
@@ -49,6 +52,7 @@ export interface ConfigWriteResult extends ConfigPreviewResult {
 }
 
 export interface FleetConfigServiceOptions {
+  catalog?: SessionCatalog;
   configPath?: string;
   preflight?(configPath: string): Promise<PrereqReport>;
   /** Fault-injection seam; called under lock immediately before each mutation. */
@@ -59,6 +63,7 @@ const emptyReport = (): PrereqReport => ({ ok: true, checks: [] });
 
 export class FleetConfigService {
   readonly path: string;
+  private readonly catalog: SessionCatalog;
   private readonly preflight: (path: string) => Promise<PrereqReport>;
   private readonly beforeMutation?: (relativePath: string, index: number) => void;
   private validationInputs: string[] = [];
@@ -89,6 +94,7 @@ export class FleetConfigService {
   }
 
   constructor(options: FleetConfigServiceOptions = {}) {
+    this.catalog = options.catalog ?? new SessionCatalog({});
     this.path = options.configPath ?? defaultConfigPath();
     this.preflight = options.preflight ?? (async () => emptyReport());
     this.beforeMutation = options.beforeMutation;
@@ -111,26 +117,35 @@ export class FleetConfigService {
     };
   }
 
+  private async validate(current: SourceSet, next: EditableFleetModel, proposal: Map<string, string>,
+    selection: ReturnType<typeof selectionSnapshot>) {
+    const staged = stageProposal(this.path, current, proposal);
+    try {
+      const proposed = loadConfig(staged.manifest, { yamlMode: 'strict' });
+      const assertSelected = await configurationAdmission(this.catalog, loadConfig(this.path, { yamlMode: 'strict' }), proposed, selection);
+      const preflight = await this.preflight(staged.manifest);
+      return {preflight,assertSelected};
+    } catch (error) {
+      throw safeError(error, [...sensitiveValues(next), ...sourceSensitiveValues(current)]);
+    } finally { staged.remove(); }
+  }
+
   async preview(baseRevision: string, input: unknown): Promise<ConfigPreviewResult> {
+    const selection = selectionSnapshot();
     const current = readSources(this.path);
     assertRevision(baseRevision, current);
     const currentModel = modelFrom(current, !!input && typeof input === 'object' && 'roles' in input);
     const next = restoreRedactions(assertModel(input), currentModel,
       new Set(redactModel(currentModel).paths));
     const proposal = renderProposal(current, next);
-    const staged = stageProposal(this.path, current, proposal);
-    let preflight: PrereqReport;
-    try {
-      loadConfig(staged.manifest, { yamlMode: 'strict' });
-      preflight = await this.preflight(staged.manifest);
-    } catch (error) {
-      throw safeError(error, [...sensitiveValues(next), ...sourceSensitiveValues(current)]);
-    } finally { staged.remove(); }
+    const {preflight,assertSelected} = await this.validate(current,next,proposal,selection);
+    assertSelected();
     const redacted = redactModel(next);
     return result(current, currentModel, next, proposal, redacted, preflight);
   }
 
   async write(baseRevision: string, input: unknown, beforePublish?: () => void, afterPublish?:()=>void): Promise<ConfigWriteResult> {
+    const selection = selectionSnapshot();
     return withFileLock(`${splitRootFor(this.path)}.web-edit.lock`, async () => {
       const current = readSources(this.path);
       assertRevision(baseRevision, current);
@@ -139,15 +154,9 @@ export class FleetConfigService {
         new Set(redactModel(currentModel).paths));
       const proposal = renderProposal(current, next);
       const changed = changedDocuments(current, proposal);
-      const staged = stageProposal(this.path, current, proposal);
-      let preflight: PrereqReport;
-      try {
-        loadConfig(staged.manifest, { yamlMode: 'strict' });
-        preflight = await this.preflight(staged.manifest);
-      } catch (error) {
-        throw safeError(error, [...sensitiveValues(next), ...sourceSensitiveValues(current)]);
-      } finally { staged.remove(); }
+      const {preflight,assertSelected} = await this.validate(current,next,proposal,selection);
       assertRevision(baseRevision, readSources(this.path));
+      assertSelected();
       beforePublish?.();
       if (!changed.length) {
         afterPublish?.();

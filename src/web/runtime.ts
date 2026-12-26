@@ -25,6 +25,7 @@ import { producerConfig } from '../notifications/outbox.js';
 import { SubscriptionService } from '../subscriptions/service.js';
 import { createCodexModelDiscovery } from '../harness/codex-models.js';
 import { createClaudeModelDiscovery } from '../harness/claude-models.js';
+import { SessionCatalog } from '../application/session-catalog.js';
 import { harnessCapabilities } from '../application/harness-capabilities.js';
 import { existsSync, mkdirSync, realpathSync,readFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
@@ -273,7 +274,9 @@ export async function startWebConsole(options: StartWebOptions): Promise<Running
   });
   const logs = new StructuredLogService(backend, realExec);
   const watchdogs = new WatchdogQueryService(watchdogConfigProvider);
+  const codexModels = createCodexModelDiscovery();
   const configuration = new FleetConfigService({
+    catalog: new SessionCatalog({codexModels,claudeModels}),
     configPath: options.configPath,
     preflight: path => doctor({ configPath: path, yamlMode: 'strict' }),
   });
@@ -317,7 +320,7 @@ export async function startWebConsole(options: StartWebOptions): Promise<Running
         publish: (path, setup) => publishSetup(path, setup, { beforeStage: assertCurrent, beforePublish: assertCurrent, onFirstProfile: personalChat ? initializePersonalChat : undefined }),
       });
     },
-    codexModels: createCodexModelDiscovery(),
+    codexModels,
     claudeModels,
     harnessMissing: async harness => (await harnessCapabilities({ harnesses: [harness] })).unavailable?.[0]?.reason,
     subscriptions: new SubscriptionService({
