@@ -38,6 +38,24 @@ export function registerChatTools(server:McpServer,bind:()=>ChatBinding|undefine
    return {isError:true,content:[{type:'text' as const,text:reason}]};
   }finally{release?.()}
  };
+ // Freeze the endpoint audience at connection, then recheck the binding after
+ // admission. publish() rechecks again under the identity lock before writing.
+ const initial=bind();
+ if(initial?.personalText && initial.agentFence){
+  server.registerTool('fleet_agent_reply_text',{
+   description:'Send plain text to the Owner in your own personal chat. Reuse the same request_key only for retries. Each new message notifies.',
+   inputSchema:z.strictObject({
+    request_key:z.string().regex(/^[a-zA-Z0-9._:-]{1,128}$/),
+    text:z.string().max(16384).refine(t=>!!t.trim() && Buffer.byteLength(t)<=16384),
+   }),
+  },({request_key,text})=>run(b=>{
+   if(!b.personalText || !b.agentFence || b.runtime.task || b.runtime.role==='Assistant' ||
+      b.runtime.role!==initial.runtime.role || b.scope!==initial.scope || b.cid!==initial.cid ||
+      b.runtime.generation!==initial.runtime.generation || b.runtime.capability!==initial.runtime.capability)
+    throw Error('forbidden');
+   return publish(b,{request_key,text});
+  }));
+ }
  server.registerTool('fleet_assistant_publish',{
   description:'Publish one personal message to the Owner, also proactively. Each new message notifies. Reuse the same request_key on retries. Final responses are private.',
   inputSchema:{request_key:z.string(),text:z.string().optional(),attachment_ids:z.array(z.string()).optional()}

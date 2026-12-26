@@ -508,6 +508,7 @@ export function verifiedAgentBinding(
       cid: b.cid,
       since: 0,
       runtime: checked,
+      personalText: member.personalText,
       agentFence: <T>(work: () => T): T =>
         withSynchronousFileLock(pathFor(member) + '.lock', () => {
           const now = verifiedAgentBinding(checked);
@@ -515,6 +516,7 @@ export function verifiedAgentBinding(
             !now ||
             now.scope !== b.scope ||
             now.cid !== b.cid ||
+            now.personalText !== member.personalText ||
             readMember(member.key)?.incarnation !== member.incarnation
           )
             throw Error('forbidden');

@@ -23,6 +23,7 @@ export function activePrompts(runtime:ManagedRuntime){
 export interface ChatConfig {scope:string;cid:string;since:number;restoredFrom?:string;archives?:Array<{scope:string;cid:string;since:number}>}
 export interface ChatBinding extends ChatConfig {
  runtime:ManagedRuntime;
+ personalText?:true;
  agentFence?: <T>(work:()=>T)=>T;
 }
 const configPath=()=>join(agentDir('Assistant'),'.personal-chat.json');

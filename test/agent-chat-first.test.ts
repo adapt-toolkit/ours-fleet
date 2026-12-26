@@ -36,6 +36,7 @@ it('writes publication rules before an identity or personal bridge exists, only 
     );
     const text = readFileSync(join(dir, 'briefing.md'), 'utf8');
     expect(text.includes('fleet_assistant_publish')).toBe(wanted);
+    expect(text.includes('fleet_agent_reply_text')).toBe(wanted);
     expect(text.includes('console tasks use the console response')).toBe(!wanted);
   }
 });
@@ -50,6 +51,7 @@ it('marks personal routing in each backend without rewriting Owner input or chan
     expect(JSON.stringify(render([ordinary]))).not.toContain('fleet_assistant_publish');
     for (const rows of [[owner], [ordinary, owner]]) {
       expect(JSON.stringify(render(rows)).match(/fleet_assistant_publish/g)).toHaveLength(1);
+      expect(JSON.stringify(render(rows))).toContain('fleet_agent_reply_text');
       expect(rows.every((r) => r.text === text)).toBe(true);
     }
   }

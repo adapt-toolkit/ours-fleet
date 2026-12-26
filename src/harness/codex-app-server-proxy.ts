@@ -327,6 +327,22 @@ function sandboxMode(policy: unknown): string | undefined {
  * Fleet keeps the preset's sandbox policy, but restores the independently
  * configured approval policy on the request Codex actually executes.
  */
+// This proxy is also deployed as a standalone file. Keep its checks local.
+export const replyTool = 'fleet_agent_reply_text';
+export function canAddCodexReply(server: JsonObject) {
+  const { enabled, disabled_tools, enabled_tools, default_tools_approval_mode, tools } = server;
+  if ((enabled !== undefined && enabled !== true) || default_tools_approval_mode !== undefined)
+    return false;
+  if (disabled_tools !== undefined && (!Array.isArray(disabled_tools) || disabled_tools.includes(replyTool)))
+    return false;
+  if (enabled_tools !== undefined && (!Array.isArray(enabled_tools) || !enabled_tools.includes(replyTool)))
+    return false;
+  if (tools === undefined) return true;
+  if (!isObject(tools)) return false;
+  const policy = tools[replyTool];
+  return policy === undefined || (isObject(policy) && policy.approval_mode === undefined && policy.enabled !== false);
+}
+
 function rewriteMessage(
   value: unknown, approval: string, expectedSandbox: string, disableInheritedMcp: boolean,
   managedOursTools?: JsonObject,
@@ -356,6 +372,7 @@ function rewriteMessage(
     if (!isObject(ours) || ours.enabled === false) return value;
     const tools = isObject(ours.tools) ? { ...ours.tools } : {};
     for (const [name, policy] of Object.entries(managedOursTools)) {
+      if (name === replyTool && !canAddCodexReply(ours)) continue;
       if (isObject(policy)) tools[name] = {
         ...(isObject(tools[name]) ? tools[name] : {}), ...policy,
       };

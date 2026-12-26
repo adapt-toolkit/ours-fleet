@@ -39,6 +39,7 @@ export interface ManagedAgentService {
   descriptor: string;
   readFileReference?: FileReferenceHandler;
   privatePaths: string[];
+  personalText?:true;
   beginGreeting?(creation?:CreationProvenance):string|undefined;
   endGreeting?(output?:string):void;
   setPersonalPrompt?(current:()=>readonly string[], observe?:AgentSession['observeMessages']):void;
@@ -356,7 +357,7 @@ export async function prepareManagedAgent(
     const { managedChatMember, activateAgentChat, verifiedAgentBinding } = await import('../assistant-chat/agent-scope.js');
     const chatMember = managedChatMember.getStore();
     const personal = () => role.name==='Assistant' ? verifiedChatBinding(personalRuntime())
-      : chatMember&&!temporary ? verifiedAgentBinding(personalRuntime()) : undefined;
+      : chatMember&&!temporary&&!role.roomMemberStartup ? verifiedAgentBinding(personalRuntime()) : undefined;
     const ordinary = currentChatFileHandler({ role, cwd, store: new ArtifactStore(stateDir), sender: () => fileSender, privateState });
     const endpoint = await startMcpEndpoint({
       currentTurn: () => currentPrompt?.(),
@@ -429,6 +430,7 @@ export async function prepareManagedAgent(
       descriptor,
       readFileReference: endpoint.readFileReference,
       privatePaths: [root, ...privateState],
+      personalText:personal()?.personalText,
       beginGreeting:(creation)=>{
         if(role.name==='Assistant'||temporary||!chatMember?.personalScope)return;
         try{return greetingKey=pendingGreeting(personal(),creation)}

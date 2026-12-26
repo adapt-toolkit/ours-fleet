@@ -34,7 +34,7 @@ export async function remindOnce(
   if (!eligible()) return;
   const queued = await remind(
     'Internal personal chat delivery check. No new Owner request or authority. Your preceding personal turn ended without a published reply. ' +
-      'If a reply is owed, publish one concise answer now using fleet_assistant_publish with request_key ' +
+      'If a reply is owed, publish one concise answer now using fleet_agent_reply_text when available, otherwise fleet_assistant_publish, with request_key ' +
       key +
       '. Do not repeat work or forward private output. If no reply is appropriate, say no reply needed privately. Do not retry an uncertain effect.',
     eligible,

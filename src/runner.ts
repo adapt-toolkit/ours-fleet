@@ -763,7 +763,7 @@ export async function runOnce(
   let selectedHealth: SelectedDaemonHealthLease | undefined;
   try {
   const managedHarness = prepareManagedHarness(role, dir, runCwd, managedService.descriptor,
-    { ...harnessChildEnv(role, launch.env, dir), ...subscription?.env });
+    { ...harnessChildEnv(role, launch.env, dir), ...subscription?.env }, !temp && managedService.personalText === true);
   // Start-stagger: space this launch at least start_stagger_ms after the previous
   // agent launch across the whole host, so a burst of boots (systemd starts every
   // user unit concurrently on boot; `ours-fleet up`/restart-all bulk-start) does not

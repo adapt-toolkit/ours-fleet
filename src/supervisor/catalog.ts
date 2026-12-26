@@ -21,6 +21,8 @@ export interface FleetMember {
   incarnation: string;
   /** A reservation published atomically with the member, never supplied by a caller. */
   personalScope?: string;
+  /** Reserved at first enrollment only. Existing agents keep their original policy. */
+  personalText?: true;
   chatEnrollmentUnknown?: true;
   taskOwner?: TaskSupervisorOwner;
   launchId?: string;
@@ -80,6 +82,7 @@ function validateMember(record: FleetMember, key: string): void {
       || !['running', 'stopped'].includes(record.desired)
       || !/^[a-f0-9-]{36}$/.test(record.incarnation)
       || (record.personalScope !== undefined && (record.kind !== 'permanent' || !/^ap_[a-f0-9-]{36}$/.test(record.personalScope)))
+      || (record.personalText !== undefined && (record.personalText !== true || !record.personalScope))
       || record.dir !== resolve(record.dir) || record.dir !== expectedDir
       || (record.environment !== undefined && (typeof record.environment !== 'object' || record.environment === null
           || Object.entries(record.environment).some(([key, value]) => !MEMBER_ENV_KEYS.includes(key) || typeof value !== 'string' || value.includes('\0'))))
@@ -128,10 +131,14 @@ export async function registerMember(input: MemberRegistration, options: { initi
       : { ...input, version: 1, key, desired, incarnation: randomUUID() };
     if (!previous) {
       delete member.personalScope;
+      delete member.personalText;
       delete member.chatEnrollmentUnknown;
       if (member.kind === 'permanent') {
         try {
-          if (newPersonalAgent(member.name, resolveConfigPath(member.dir, member.configPath))) member.personalScope = 'ap_' + randomUUID();
+          if (newPersonalAgent(member.name, resolveConfigPath(member.dir, member.configPath))) {
+            member.personalScope = 'ap_' + randomUUID();
+            if (member.name !== 'Assistant') member.personalText = true;
+          }
         } catch {
           member.chatEnrollmentUnknown = true;
           console.warn('Personal chat awaiting confirmation because the original agent list cannot be read.');

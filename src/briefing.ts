@@ -177,7 +177,7 @@ function startupGuidance(v: BriefingVocab,personal=false): string[] {
     'already hold. Supervisor wakes replace a separate model-owned monitor.',
     'After readiness, acknowledge the actual task and next concrete action through its assigned reply route.',
     personal
-      ? 'Reply to room tasks in their room. For personal Owner messages use fleet_assistant_publish even when marked Direct owner admin console. A console answer is private. A readiness'
+      ? 'Reply to room tasks in their room. For personal Owner messages, even when marked Direct owner admin console, use fleet_agent_reply_text for text if available. Use fleet_assistant_publish for attachments or when the text tool is absent. A console answer is private. A readiness'
       : 'Room task acknowledgements go to the assigned room; console tasks use the console response. A readiness',
     'response does not prove task completion. Do not claim unperformed work.',
   ];

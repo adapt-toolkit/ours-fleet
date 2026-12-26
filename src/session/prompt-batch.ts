@@ -180,6 +180,6 @@ export function pendingInventory(pending: readonly PendingPrompt[]): {
 // by inspecting the contents of a prompt.
 export function personalRoute(origin:PromptOrigin|undefined){
  return origin?.kind==='owner-admin-console'&&/^assistant:ap1_[0-9a-f]{32}$/.test(origin.commandId)
-  ? ' · Personal chat. Reply via fleet_assistant_publish. Final output is private.'
+  ? ' · Personal chat. For text use fleet_agent_reply_text when available. Otherwise, or with attachments, use fleet_assistant_publish. Final output is private.'
   : '';
 }
