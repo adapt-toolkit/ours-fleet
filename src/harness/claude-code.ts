@@ -77,7 +77,7 @@ export function nativePermissionMode(
     case 'allow': return 'bypassPermissions';
     case 'auto': return 'auto';
     case 'deny': return 'plan';
-    default: return undefined;               // ask uses Claude's native default
+    default: return 'default';               // omission lets ACP inherit a previous session or user default
   }
 }
 
@@ -97,6 +97,14 @@ export function claudeCapabilities(
   const caps: UnattendedCapability[] = ['read-state', 'messaging', 'monitor', 'status-commands'];
   if (filesystem !== 'read-only') caps.push('write-state', 'workspace-edit');
   return caps;
+}
+
+function claudeMode(nativeMode: string) {
+  const fleetMode: 'ask' | 'allow' | 'auto' | undefined = nativeMode === 'bypassPermissions' ? 'allow'
+    : nativeMode === 'acceptEdits' || nativeMode === 'auto' || nativeMode === 'dontAsk' ? 'auto'
+      : nativeMode === 'default' || nativeMode === 'plan' ? 'ask' : undefined;
+  if (!fleetMode) throw new Error(`unsupported Claude permission mode '${nativeMode}'`);
+  return { fleetMode, nativeMode };
 }
 
 /** Resolve & validate the per-role permission mode, throwing on an unknown value. */
@@ -219,6 +227,7 @@ export function makeClaudeCodeAdapter(
       sessionConfigSelections: role => typeof role.effort === 'string'
         ? [{ configId: 'effort', value: role.effort }] : [],
       permissionModeId: role => permissionMode(role),
+      observedMode: (_role, mode) => claudeMode(mode),
       mcpServers: role => acpMcpServersFor(
         (role.harness_options as ClaudeOptions | undefined)?.mcp_servers),
       sessionMeta(role, prep) {
@@ -410,11 +419,7 @@ export function makeClaudeCodeAdapter(
 
     effectivePermissionMode(role) {
       const nativeMode = permissionMode(role) ?? 'default';
-      const fleetMode = nativeMode === 'bypassPermissions' ? 'allow'
-        : nativeMode === 'acceptEdits' || nativeMode === 'auto' || nativeMode === 'dontAsk' ? 'auto'
-          : nativeMode === 'default' || nativeMode === 'plan' ? 'ask' : undefined;
-      if (!fleetMode) throw new Error(`unsupported Claude permission mode '${nativeMode}'`);
-      return { fleetMode, nativeMode };
+      return claudeMode(nativeMode);
     },
 
     vocabulary: {
