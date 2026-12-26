@@ -539,7 +539,7 @@ describe('ours-fleet CLI', () => {
   it('docs describe sealed temporary Agent Template loops and CLI precedence', async () => {
     const r = await run(['docs']);
     expect(r.code).toBe(0);
-    for (const text of ['--loops-file', '--no-loops', 'skip-if-busy', 'Agent Template', 'SHA-256'])
+    for (const text of ['--loops-file', '--no-loops', 'coalesce-on-idle', 'Agent Template', 'SHA-256'])
       expect(r.stdout).toContain(text);
   });
 

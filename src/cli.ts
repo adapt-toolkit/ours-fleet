@@ -69,8 +69,8 @@ import {
 } from './session/control.js';
 import { SessionControlError } from './session/types.js';
 import type { SessionEvent } from './session/types.js';
-import { readScheduledLoops, storedLoopHealth } from './loops/state.js';
-import type { LoopActionResult } from './loops/manager.js';
+import { readScheduledLoops, storedLoopHealth } from './reminders/template-control.js';
+import type { TemplateAction } from './reminders/template-control.js';
 import type {
   OwnerChannelManagementRequest, OwnerChannelManagementResult,
 } from './owner-channel/channel.js';
@@ -673,8 +673,8 @@ cOpt(program.command('status <name>').description('declared persistent Agent uni
     }
     if (loopState) {
       const values = Object.values(loopState.loops);
-      const enabled = values.filter(loop => loop.enabled && !loop.operatorDisabled).length;
-      const next = values.filter(loop => loop.enabled && !loop.operatorDisabled)
+      const enabled = values.filter(loop => loop.enabled).length;
+      const next = values.filter(loop => loop.enabled)
         .map(loop => Date.parse(loop.nextDueAt)).filter(Number.isFinite).sort((a, b) => a - b)[0];
       const verdict = storedLoopHealth(loopState, Date.now());
       const health = loopEvidence === 'live' ? loopState.health : verdict.health;
@@ -687,7 +687,7 @@ cOpt(program.command('status <name>').description('declared persistent Agent uni
   });
 
 const loopsCommand = program.command('loops')
-  .description('validate, inspect, and control strict idle-only scheduled agent loops');
+  .description('validate, inspect, and control agent schedule templates');
 
 function loopFailure(error: unknown, json: boolean, code = 1): void {
   const err = error instanceof SessionControlError ? error : undefined;
@@ -748,13 +748,9 @@ function selectLoopConfig(configuration: string | undefined, roleName: string, l
 function renderLoopRows(role: string, state: ReturnType<typeof readScheduledLoops>, loop?: string): string[] {
   if (!state) return [];
   return Object.entries(state.loops).filter(([name]) => !loop || name === loop).map(([name, item]) =>
-    `${role}/${name} ${item.enabled && !item.operatorDisabled ? 'enabled' : 'disabled'} `
-      + `${item.activeRunId ? 'running' : 'idle'} next=${item.nextDueAt} last=${item.lastOutcome ?? 'never'} `
-      + `counts=${item.counts.started}/${item.counts.completed}/${item.counts.failed} `
-      + `skip=${item.counts.skipped}(busy=${item.counts.skippedBusy},missed=${item.counts.skippedMissed})`
-      + (item.missedGap
-        ? ` gap=${item.missedGap.count}@${item.missedGap.fromAt}..${item.missedGap.throughAt}`
-        : ''));
+    `${role}/${name} ${item.enabled?'enabled':'disabled'} next=${item.enabled?item.nextDueAt:'none'} last=${item.lastOutcome??'never'}`
+      + (item.deferred?` deferred=${item.deferred}`:''));
+
 }
 
 cOpt(loopsCommand.command('status [role] [loop]').description('show live or stored loop state'))
@@ -836,10 +832,10 @@ for (const command of ['run-now', 'disable', 'enable'] as const) {
         });
         if (!response.ok)
           throw new SessionControlError(response.kind ?? 'backend', response.error ?? 'loop control failed');
-        const result = response.result as LoopActionResult;
+        const result = response.result as TemplateAction;
         if (opts.json) console.log(JSON.stringify({ schemaVersion: 1, ok: true, role: roleName, loop: loopName, ...result }));
         else console.log(`${roleName}/${loopName}: ${result.state}${result.runId ? ` ${result.runId}` : ''}`);
-        if (command === 'run-now' && result.state !== 'started') process.exitCode = 3;
+        if (command === 'run-now' && result.state !== 'queued') process.exitCode = 3;
       } catch (error) {
         loopFailure(error, opts.json === true,
           error instanceof SessionControlError

@@ -453,7 +453,7 @@ export class FleetResourceViews {
       // (restart ledger, exit, daemon recovery, control endpoint, monitor owner) and
       // runner bookkeeping no projection reads. Neither changes membership; while
       // members start, fencing on them left no stable directory capture.
-      if (structural && parts.length === 2 && ['.restart-ledger.json', '.exit-status', '.daemon-recovery.json', '.control-token', '.control.sock', '.monitor-owner', '.booted', '.supervisor-run.json', '.subscription-pin.json', '.session-ownership.json', '.managed-recovery.json', '.acp-session-id', '.self-reminders.json', 'supervisor.log', 'WORKLOG.md'].includes(parts[1])) return false;
+      if (structural && parts.length === 2 && ['.restart-ledger.json', '.exit-status', '.daemon-recovery.json', '.control-token', '.control.sock', '.monitor-owner', '.booted', '.supervisor-run.json', '.subscription-pin.json', '.session-ownership.json', '.managed-recovery.json', '.acp-session-id', '.self-reminders.json', '.schedules.json', 'supervisor.log', 'WORKLOG.md'].includes(parts[1])) return false;
       if (structural && parts.length >= 2 && ['.ours-bridge', '.task-supervisor'].includes(parts[1])) return false;
       if (parts.length < 3 || parts[1] !== '.conversation') continue;
       if (structural && (descriptor.resource === 'directory' || descriptor.resource === 'roles')) return false;

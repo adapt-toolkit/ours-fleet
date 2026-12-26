@@ -478,7 +478,7 @@ function validConfiguration(value: unknown): value is AgentLaunchConfiguration {
     && (c.loops === undefined || (record(c.loops)
       && exact(c.loops, ['source', 'policy', 'entries'])
       && ['agent-template', 'cli', 'omitted'].includes(String(c.loops.source))
-      && c.loops.policy === 'skip-if-busy'
+      && (c.loops.policy === 'coalesce-on-idle' || c.loops.policy === 'skip-if-busy')
       && Array.isArray(c.loops.entries) && c.loops.entries.length <= 64
       && c.loops.entries.every(entry => record(entry)
         && exact(entry, ['name', 'enabled', 'intervalMs', 'initialDelayMs', 'jitterMs', 'prompt'])

@@ -73,7 +73,7 @@ function wallMs(wall: WallTime): number {
 }
 
 /** The wall-clock reading of `instant` in `timeZone`, expressed as naive UTC milliseconds. */
-function wallAt(instant: number, timeZone: string): number {
+export function wallAt(instant: number, timeZone: string): number {
   const parts = Object.fromEntries(formatter(timeZone).formatToParts(new Date(instant))
     .map(part => [part.type, part.value]));
   if (parts.era !== 'AD') throw new ReminderScheduleError('invalid_local_time', 'dates before the common era are not supported');

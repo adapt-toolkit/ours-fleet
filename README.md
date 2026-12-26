@@ -416,9 +416,7 @@ loops:                                   # optional; temporary launches only
 ```
 
 Agent Template-local `loops` are limited to 64 entries, implicitly scoped to the temporary agent, and
-reuse Fleet's scheduled-turn semantics: a busy occurrence is skipped, ordinary
-missed occurrences are not backlogged or replayed, and restart recovery may
-preserve at most one recent late occurrence. The trusted authoring file and
+use the same coalesce-on-idle policy as other schedules. The trusted authoring file and
 private sealed role snapshot retain exact prompt text; resolved launch, task,
 room, provenance, and audit presentation surfaces show only bytes and SHA-256.
 
@@ -871,50 +869,14 @@ error because fleet must not silently change the requested semantics. The
 optional `rooms.owner.provider` setting is separate and defaults to
 `messenger-server`.
 
-### Scheduled agent loops
+### Agent schedules
 
-Top-level `loops` schedule literal prompts from trusted local YAML. Enabled targets
-must use a managed session (`acp` or `codex-app-server`); temporary roles never
-inherit these manifest loops, including `roles: ["*"]`. Only their sealed Agent
-Template/CLI-local `loops` apply. Fleet rejects an enabled loop when its explicitly selected base config is
-a symlink, is owned by another user, or is group/world writable. Prompts are
-bounded and normalized at validation time, but only their size and SHA-256 appear
-in `config`, `list`, logs, or durable state.
-
-Each occurrence is idle-only. An owner, console, monitor, or earlier turn already
-using the role causes that occurrence to be recorded as `skipped_busy` and
-discarded. Missed ticks, races, and failures are likewise recorded once: there is
-no backlog, coalescing, catch-up turn, retry-on-idle, or cadence drift. The default
-first run is one full interval after startup; set `initial_delay: 0s` explicitly
-for an immediate first attempt. Restart recovery marks an in-flight run abandoned,
-skips overdue ticks, and resumes the fixed nominal cadence.
-
-Operational state is a mode-0600 `.scheduled-loops.json` in the permanent role's
-state directory. `disable` persists across restarts; `enable` cannot override
-`enabled: false` in YAML. `reload` re-reads the remembered trusted config through
-the authenticated private control socket. Prompt-only edits retain cadence;
-schedule or selector changes reset that loop to its configured initial delay.
-`run-now` still obeys idle-only admission and returns exit 3 when busy; an
-unavailable or uncertain control plane returns exit 2 and is never retried.
-
-A failed state write — a full disk is the case seen in practice — never stops the
-manager. The failure is held in memory as `health: failed`, `anomaly:
-persist_failed`; the occurrence that could not be checkpointed is recorded as
-`skipped_unpersisted` rather than started, since a run that is not on disk is one
-a restart would submit twice; and the manager keeps a bounded retry armed (1s
-doubling to 60s) so it resumes on its own once writes land. Because that health
-flip is itself unwritable, readers do not trust a stored file that has stopped
-advancing: `status`, `loops status`, and `doctor` report `stale` — never the
-recorded health — once the checkpoint of a role that still has a loop to run is
-more than 5 minutes old. A role whose loops are all disabled stops checkpointing
-by design and is never called stale. `status` asks the live control socket
-whenever it is there, including when the first checkpoint never got written, and
-`doctor` fails a running role that has no stored loop state at all.
-
-A scheduled turn has typed internal provenance and no owner authority. It cannot
-cancel owner work and its ordinary completion is local only. Material proactive
-owner reporting remains possible solely through an already-open authenticated
-owner-channel task route; a no-op Coordinator pass should complete silently.
+Fleet uses one private `.schedules.json` per agent for one-off reminders,
+intervals and calendar rules. The same scheduler handles trusted YAML `loops`
+and agent-created reminders. Temporary roles use only their sealed template or
+CLI definitions. Pending slots accumulate while busy and share one wake on
+the next idle turn. Read [Self-reminders](docs/self-reminders.md) for rule
+examples, recovery, operator controls and the required offline conversion.
 
 ### Never-prompt failure
 

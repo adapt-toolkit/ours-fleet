@@ -192,6 +192,18 @@ it.each(['ask','auto'] as const)('resolved restricted %s retains the Owner decis
  await s.interrupt();await task;
 });
 
+it.each(['ask','auto'] as const)('scheduled report with restricted %s retains the Owner decision despite configured allow',async mode=>{
+ const {s}=await live({fleetMode:mode,nativeMode:mode==='ask'?'read-only':'agent'});const task=s.submitPrompt('block 20000',{origin:{kind:'self-reminder',eventId:'rev_test',reminderId:'rem_test',revision:1}});
+ for(let i=0;i<100&&s.snapshot().readiness!=='running';i++)await new Promise(r=>setTimeout(r,5));
+ let copies=0;
+ const sending=s.sendFileToChat({path:'deliverables/x'},signal(),async b=>{copies++;return {id:randomUUID(),name:'x',mimeType:'text/plain',size:1,sha256:'x',...b};},policy);
+ void sending.catch(()=>{});
+ for(let i=0;i<100&&!s.conversationPage({}).events.some(e=>e.kind==='permission.requested');i++)await new Promise(r=>setTimeout(r,5));
+ const requested=s.conversationPage({}).events.find(e=>e.kind==='permission.requested')!;expect(requested?.payload).toMatchObject({title:'Send file to this ACP chat: deliverables/x'});expect(copies).toBe(0);
+ expect(s.respondPermission(requested.permissionId!,'send')).toBe(true);await sending;expect(copies).toBe(1);
+ await s.interrupt();await task;
+});
+
 it('injected steering revokes both later sends and publication of a copy already in progress',async()=>{
  const {s}=await live();ownerSends(s);const {task}=await running(s);let finish!:(v:any)=>void,started!:()=>void;const began=new Promise<void>(r=>started=r);let copies=0;
  const pending=s.sendFileToChat({path:'deliverables/x'},signal(),async b=>{copies++;started();return new Promise(r=>finish=v=>r({...v,...b}));},policy);

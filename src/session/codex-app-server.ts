@@ -115,8 +115,7 @@ function sourceFor(origin: PromptOrigin | undefined): {
     case 'startup': return { source: 'startup', persistBody: true };
     case 'owner': return { source: 'owner_channel', persistBody: false };
     case 'fleet-monitor': return { source: 'fleet_monitor', persistBody: false };
-    case 'scheduled-loop': return { source: 'scheduled_loop', persistBody: false };
-    case 'self-reminder': return { source: 'fleet_monitor', persistBody: false };
+    case 'self-reminder': return { source: 'scheduled_loop', persistBody: false };
     case 'local-console':
     default: return { source: 'local_console', persistBody: true };
   }
@@ -1007,7 +1006,7 @@ export class CodexAppServerSession implements AgentSession {
     const tool = toolItem(item);
     if (!tool) return;
     this.activeTools.add(id);
-    const scheduled = this.activeTurn?.origin?.kind === 'scheduled-loop';
+    const scheduled = this.activeTurn?.origin?.kind === 'self-reminder';
     this.events.emit('tool_call', {
       turnId: this.activeTurn?.promptId, origin: this.activeTurn?.origin,
       toolCallId: scheduled ? 'scheduled-loop-tool' : id,
@@ -1038,7 +1037,7 @@ export class CodexAppServerSession implements AgentSession {
     const tool = toolItem(item);
     if (!tool) return;
     this.activeTools.delete(id);
-    const scheduled = this.activeTurn?.origin?.kind === 'scheduled-loop';
+    const scheduled = this.activeTurn?.origin?.kind === 'self-reminder';
     this.events.emit('tool_update', {
       turnId: this.activeTurn?.promptId, origin: this.activeTurn?.origin,
       toolCallId: scheduled ? 'scheduled-loop-tool' : id,
@@ -1060,7 +1059,7 @@ export class CodexAppServerSession implements AgentSession {
     id: string, delta: string, phase?: 'commentary' | 'final_answer',
   ): void {
     this.itemText.set(id, (this.itemText.get(id) ?? '') + delta);
-    const scheduled = this.activeTurn?.origin?.kind === 'scheduled-loop';
+    const scheduled = this.activeTurn?.origin?.kind === 'self-reminder';
     if (this.activeTurn && phase !== 'commentary') this.activeTurn.output += delta;
     this.events.emit('agent_text', {
       turnId: this.activeTurn?.promptId, origin: this.activeTurn?.origin,
@@ -1083,7 +1082,7 @@ export class CodexAppServerSession implements AgentSession {
   private thoughtDelta(params: JsonObject): void {
     const delta = string(params.delta);
     if (delta === undefined) return;
-    const scheduled = this.activeTurn?.origin?.kind === 'scheduled-loop';
+    const scheduled = this.activeTurn?.origin?.kind === 'self-reminder';
     this.events.emit('thought', {
       turnId: this.activeTurn?.promptId, origin: this.activeTurn?.origin,
       text: scheduled ? SCHEDULED_REDACTION : delta,
@@ -1114,7 +1113,7 @@ export class CodexAppServerSession implements AgentSession {
     const id = string(item.id);
     const tool = toolItem(item);
     if (!id || !tool) return;
-    const scheduled = this.activeTurn?.origin?.kind === 'scheduled-loop';
+    const scheduled = this.activeTurn?.origin?.kind === 'self-reminder';
     this.conversation.appendSafe({
       kind: 'tool.upsert', sessionGeneration: this.sessionGeneration,
       promptId: this.activeTurn?.promptId, turnId: this.activeTurn?.promptId,

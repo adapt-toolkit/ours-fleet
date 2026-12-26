@@ -47,7 +47,6 @@ import {
   classifyShellStatus,
 } from './session/types.js';
 import { sessionBackendCapabilities, type AgentSession, type ExitRecord, type TurnResult } from './session/types.js';
-import { loopOwnerKey } from './loops/state.js';
 import { bindRoleReminders } from './reminders/runtime.js';
 import type { ReminderManager } from './reminders/manager.js';
 import type {
@@ -64,9 +63,6 @@ import {
   acquireOwnerBinderLease, OwnerBinderHandoffTimeoutError, type OwnerBinderLease,
 } from './owner-channel/binder.js';
 import { RoleTurnArbiter } from './session/arbiter.js';
-import {
-  ScheduledLoopManager, type ScheduledLoopManagerHandle,
-} from './loops/manager.js';
 import {
   FLEET_PROXY_CALLER_ENV, FLEET_PROXY_STATE_DIR_ENV,
   type ManagedFleetSpawnResult,
@@ -111,10 +107,6 @@ export interface RunnerDeps {
     stateDir: string, session: AgentSession, log: (line: string) => void,
   ): Pick<RoleControlServer,
     'start' | 'close' | 'setFleetSpawner' | 'setFleetAuditor' | 'setOwnerChannel' | 'setConfigReloader' | 'setLoopManager'> & Partial<Pick<RoleControlServer, 'setLayoutControl' | 'setCorrespondence' | 'setFileReferenceReader'>>;
-  /** Construct scheduled-loop execution (injectable for fail-closed startup tests). */
-  createLoopManager(
-    ...args: ConstructorParameters<typeof ScheduledLoopManager>
-  ): ScheduledLoopManagerHandle;
   /** Acquire the cross-process owner-channel binder lease before replacing the control socket. */
   acquireOwnerBinder(stateDir: string, role: string, identity: string): Promise<OwnerBinderLease>;
   /** Ask the still-authenticated predecessor to emit the fixed recovery notice. */
@@ -155,7 +147,6 @@ const defaultDeps = (): RunnerDeps => ({
   createOwnerChannel: opts => new OwnerChannel(opts),
   startAgentSession: (adapter, options) => adapter.start(options),
   createControlServer: (stateDir, session, log) => new RoleControlServer(stateDir, session, log),
-  createLoopManager: (...args) => new ScheduledLoopManager(...args),
   acquireOwnerBinder: (stateDir, role, identity) => acquireOwnerBinderLease(
     stateDir, role, identity),
   reportOwnerStartupFailure: async stateDir => {
@@ -848,7 +839,6 @@ export async function runOnce(
   let sessionClosed = false;
   let ownerChannel: OwnerChannelHandle | undefined;
   let ownerBinder: OwnerBinderLease | undefined;
-  let loopManager: ScheduledLoopManagerHandle | undefined;
   let arbiter: RoleTurnArbiter | undefined;
   let recoveryController: RoleRecoveryController | undefined;
   let reloadLoopConfig: (() => Promise<{ changed: boolean; loops: number }>) | undefined;
@@ -1179,45 +1169,30 @@ export async function runOnce(
       }catch{deps.log('Personal chat unavailable. Check storage before sending.');}
       if(stop){const previous=unsubscribeRecovery;unsubscribeRecovery=()=>{stop?.();previous?.()}}
     }
-    reloadLoopConfig = async (): Promise<{ changed: boolean; loops: number }> => {
+    if(!temp) reloadLoopConfig = async (): Promise<{ changed: boolean; loops: number }> => {
       const nextRole = findRole(loadConfig(configPath), name);
       const definitions = nextRole.loops ?? [];
       const generation = JSON.stringify(definitions.map(loop => [
         loop.name, loop.definitionHash, loop.promptHash,
       ]));
-      if (generation === loopGeneration && (loopManager || !definitions.length))
-        return { changed: false, loops: definitions.length };
-      if (!loopManager && definitions.length) {
-        loopManager = deps.createLoopManager(name, definitions, dir, arbiter!, {
-          ownerKey:loopOwnerKey(managedService.runtime?.snapshot),
-          now: deps.now,
-          setTimer: (callback, ms) => setTimeout(callback, ms),
-          clearTimer: timer => clearTimeout(timer as ReturnType<typeof setTimeout>),
-          log: deps.log,
-        });
-        control!.setLoopManager(loopManager);
-        loopManager.start();
-      } else {
-        loopManager?.reconcile(definitions);
-      }
+      if(generation===loopGeneration)return {changed:false,loops:definitions.length};
+      if(!reminderManager)throw Error('schedule store unavailable');
+      reminderManager.reconcile(definitions);
       loopGeneration = generation;
       deps.log(`[${name}] scheduled loops reloaded (${definitions.length} definitions)`);
       return { changed: true, loops: definitions.length };
     };
     // Temporary agents are immutable launch snapshots: never re-resolve mutable Fleet YAML.
     if (!temp) control.setConfigReloader(reloadLoopConfig);
-    if (role.loops?.length) {
-      try {
-        loopManager = deps.createLoopManager(name, role.loops, dir, arbiter, {
-          ownerKey:loopOwnerKey(managedService.runtime?.snapshot),
-          now: deps.now,
-          setTimer: (callback, ms) => setTimeout(callback, ms),
-          clearTimer: timer => clearTimeout(timer as ReturnType<typeof setTimeout>),
-          log: deps.log,
-        });
-        control.setLoopManager(loopManager);
-        loopManager.start();
+    if(reminderManager||role.loops?.length){
+      try{
+        if(!reminderManager)throw Error('schedule store unavailable');
+        reminderManager.reconcile(role.loops??[]);
+        control.setLoopManager(reminderManager);
       } catch (error) {
+        reminderManager?.stop();
+        reminderManager=undefined;
+        managedService.setReminders?.(undefined);
         if (temp) {
           monitor?.stop();
           if (monitorLoop) await monitorLoop;
@@ -1347,10 +1322,7 @@ export async function runOnce(
   }
   monitorMayStart = false;
   reminderManager?.stop();
-  if (loopManager) {
-    control?.setLoopManager(undefined);
-    await loopManager.stop();
-  }
+  if(reminderManager)control?.setLoopManager(undefined);
   // Let already-settled path operations publish their aggregate result before
   // the shutdown fence invalidates the epoch. This never waits on I/O.
   await Promise.resolve();

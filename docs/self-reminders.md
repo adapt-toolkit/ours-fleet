@@ -1,210 +1,116 @@
 # Self-reminders
 
-A Fleet-managed agent can schedule a one-time reminder that wakes **itself** at a
-later date and time. When the reminder is due, the agent's own supervisor starts
-a turn for it; the agent reads the reminder and decides what to do.
+Every managed Claude or Codex agent, including temporary agents and task
+members, schedules its own wakes on its fixed-identity Fleet MCP endpoint.
+The tools require no recipient or setup. Every configured loop is an interval
+reminder in this same list. The App shows schedule metadata only.
 
-A reminder is not a message. It has no recipient, chat, route, API key or
-Telegram setting, and Fleet never sends anything on the agent's behalf. If the
-agent decides someone should hear about it, it uses its ordinary messaging tools
-under its existing instructions and authorization.
+- `fleet_reminder_create` takes a stable `request_key`, `title`, optional
+  private `note` (up to 16 KiB UTF-8) and a `rule`. An identical retry returns
+  the same schedule. Reusing the key with other input fails.
+- `fleet_reminder_list` supports `state` (open, closed or all), `limit` and `after`.
+- `fleet_reminder_update` and `fleet_reminder_cancel` require `id` and
+  `expected_revision`. A changed revision voids outstanding wakes. Editing the
+  note alone keeps the next run. Changes to a template persist across restarts
+  until its definition changes. Removing the definition disables the schedule.
+- `fleet_reminder_inspect` takes an `event_id`. Read the full instruction and
+  check current eligibility for each event before acting. Inspect also gives
+  recent history, deferred reasons, slot counts and any interruption outcome.
+- `fleet_reminder_ack` takes `event_id` and `expected_revision`. It records
+  handling once. It sends nothing and leaves repeating schedules in place.
 
-It works for every managed session (`session: acp` or `session: codex-app-server`,
-Claude or Codex) and every lifetime: persistent, temporary and task-owned. There
-is nothing to install or enable.
+Choose one rule. These are examples only.
 
-## When to use it
+- `{"kind":"once","local_time":"2027-01-20T16:00","time_zone":"Europe/London"}`.
+  You can also give the same fields directly without a rule. Use a wall time
+  without an offset. Specify fold 0 or 1 for an overlap. Gaps are rejected.
+  Only explicit `late_window_seconds` (60 through 604800) sets an expiry.
+- `{"kind":"interval","interval_ms":21600000}` runs every six hours.
+  The range is one minute to 30 days. Optional `initial_delay_ms` defaults to
+  one interval. Optional deterministic `jitter_ms` must be below the interval
+  and at most one hour. Runs stay on the original UTC grid even after delays.
+  After a backward clock jump the planner returns to the nearest future slot
+  and skips slots already dispatched. A combined wake issues the final slot
+  and reports earlier missed slots. Disabled templates accrue no backlog.
+- `{"kind":"calendar","time":"15:00","time_zone":"Europe/Prague"}` runs daily.
+  Optionally select ISO `weekdays` (1 Monday through 7 Sunday) or `month_day`
+  and filter by `months` (1 through 12). Use the first occurrence of a repeated
+  time and the first valid instant after a gap on that date. Skip absent dates
+  including the 31st of a shorter month and February 29 in a common year.
+  After a time zone update Fleet recalculates a changed wall-clock slot and
+  records the previous due time and reason in the schedule's adjustment. If a
+  wall time can no longer be resolved, Fleet closes that schedule with
+  `zone_rules_unresolvable` and leaves older closed records unchanged.
 
-- Come back to something at a known time: "check whether the release CI finished
-  at 16:00", "follow up on the review on Monday morning".
-- Replace polling or sleeping inside a turn. A reminder costs nothing while it
-  waits; a turn that sleeps or a loop that polls costs model time every tick.
-- Wait for a peer without forgetting the task: see [Waiting on a peer](#waiting-on-a-peer).
-- Not for recurring maintenance: use configured `loops` for that.
+Interval and calendar schedules track up to 200 ranges of issued slots.
+If more are needed, Fleet merges old ranges. A large clock rollback may
+then skip old gaps between those ranges to prevent duplicate dispatch.
 
-## Tools
+A `[fleet-reminder]` turn is internal. It grants no new authority and sends no
+mail. Never recreate the schedule on each run. After startup, downtime or busy
+work, the next idle turn combines due schedules with one event per schedule.
+Each event reports the range and number of slots. Use `interrupt: true` only
+for time-bound work. Fleet may request one interruption per event and protects
+owner work, startup, pending permissions and other reminders. An interruption
+does not guarantee timely delivery.
 
-The tools are served by the agent's own fixed-identity ours MCP server. No
-argument names an agent or identity: every call acts on the caller's own
-reminders, and an id that belongs to another agent is simply not found.
+Admission, dispatch, turn completion, acknowledgement and external effects are
+separate. Fleet retries unreleased admissions with their existing event ids.
+Only a recorded completed turn prevents automatic redelivery without acknowledgement.
+Cancelled, failed and interrupted turns follow the same recovery as unknown outcomes.
+When dispatch is uncertain after restart, a one-off can be delivered once more
+with the same id and a warning. A second uncertainty remains visible without
+another retry. A recurring schedule reports uncertainty on its next wake.
+Check existing effects before acting. Never repeat uncertain work. Removing
+an agent or retiring a temporary runtime removes its schedules.
 
-| Tool | Arguments | Result |
-| --- | --- | --- |
-| `fleet_reminder_create` | `request_key`, `title`, `note`?, `local_time`, `time_zone`, `fold`?, `late_window_seconds`?, `interrupt`? | the reminder (`id`, `revision`, `due_at`, `expires_at`, `interrupt`, …) and `created` |
-| `fleet_reminder_list` | `state`? (`open` default, `closed`, `all`), `limit`? (1–100), `after`? | a page of reminders, `more`, `after`, `uncertain_events` |
-| `fleet_reminder_update` | `id`, `expected_revision`, any of the schedule fields | the reminder at its new revision |
-| `fleet_reminder_cancel` | `id`, `expected_revision` | the cancelled reminder |
-| `fleet_reminder_inspect` | `event_id` | the event (with `interrupt` / `interrupt_deferred` for an urgent one), its reminder (with `note`), `current`, `eligible` |
-| `fleet_reminder_ack` | `event_id`, `expected_revision` | `acknowledged` (repeat calls return `duplicate: true`) |
+## Offline replacement of Fleet v1 state
 
-### Time
+Use the exported offline functions in `dist/reminders/convert.js` from the
+reviewed build. They do not enumerate users or read identity settings.
+Run only within a separately authorized maintenance window. Rehearse on
+protected copies first.
 
-`local_time` is a calendar date and wall-clock time **without** an offset
-(`2027-01-20T16:00` or `2027-01-20T16:00:00`); `time_zone` is an IANA zone such
-as `Europe/London`, `America/New_York` or `UTC`. Use the zone of the person or
-task the reminder is about; Fleet never assumes the host's zone. "Tomorrow at
-nine" must be resolved by the agent to a real date first.
+1. Fence every earlier writer, timer and supervisor. Inventory both
+   `.self-reminders.json` and `.scheduled-loops.json` for each agent.
+   Recount the records at cutover. No file means no conversion for that agent.
+   The new runner refuses to dispatch from either file or a pending conversion.
+2. Supply a verified `ConversionSource` per affected identity. Use absolute,
+   canonical paths for the private state directory `dir` and a fresh external
+   `backup` directory. Supply the verified `owner` (role, CID in `cid`, lifetime,
+   instance and action), positive generation and resolved role `definitions`
+   from the same trusted launch snapshot. Use an empty array when there are
+   no configured templates. Never derive identity from the file being moved.
+3. Call `planConversion(source)`. It prepares private copies, the proposed
+   output and a hash manifest. Record its returned seal separately, compare
+   counts and deadlines against the inventory, and retain the original files
+   as private evidence for historical counters. Do not copy prompts or notes
+   into reports. Stop on unknown fields, unresolved ownership, an in-flight
+   legacy cycle, invalid dates or a changed definition. If preparation was
+   interrupted, leave that backup alone and plan in a fresh directory.
+4. Call `changeSchedules(source, seal, 'apply')`. A durable marker fences
+   dispatch. Installation verifies the new file before removing old files.
+   Repeat with identical arguments to resume. Each completed identity must
+   match its manifest and have neither original file nor pending marker.
+5. Before any new writer starts, use `changeSchedules(source, seal, 'restore')`
+   to roll back. This also resumes an interrupted restore. An altered file,
+   including any new runtime checkpoint, prevents automatic rollback. Reconcile
+   later activity separately before picking a single writer.
 
-Daylight-saving changes are explicit:
+The replacement retains request digests, ids, revisions, deadlines, recorded
+events, template disabled flags, nominal slots, jitter and outstanding gaps.
+A superseded v1 event has no recorded historical due time. For that event only,
+its creation time serves as the historical slot. The original remains in the
+protected backup. The scheduler never runs a second engine for these files.
 
-- A time skipped when clocks go forward (`2027-03-28T01:30` in `Europe/London`)
-  does not exist and is refused (`nonexistent_local_time`).
-- A time that occurs twice when clocks go back (`2027-10-31T01:30` in
-  `Europe/London`) needs `fold`: `0` for the first occurrence, `1` for the second
-  (`ambiguous_local_time` otherwise).
-- Invalid dates (`2027-02-30`) are refused. The time must be in the future and
-  within five years.
+## Operator controls
 
-`late_window_seconds` (60–604800, default 3600) is how late the wake may still
-arrive if the agent, Fleet or the host was down, paused or busy at the due time.
-After the window the reminder expires without a turn.
-
-`interrupt` (default `false`) marks a reminder as urgent; see
-[Urgent reminders](#urgent-reminders-interrupt-true). Leave it out for ordinary
-reminders.
-
-### Idempotency and revisions
-
-`request_key` identifies one scheduling decision. Repeating `create` with the same
-key and the same input returns the existing reminder, so a retried call after a
-timeout never creates a second one; the same key with different input is refused
-(`request_key_conflict`). Keys are remembered while the reminder is retained (the
-200 most recent closed reminders are kept; at most 100 can be open).
-
-An urgent request differs from an ordinary one: repeating a call made without
-`interrupt` (or with `interrupt: false`) matches the original, while the same key
-with `interrupt: true` is a `request_key_conflict`. `update` can turn urgency on or
-off; it keeps its current value when not given.
-
-Every `update` and `cancel` names the revision it expects (`stale_revision`
-otherwise) and bumps it. A wake issued for an older revision is void: if it is
-still waiting it is dropped before it reaches the model, and if it was already
-delivered it can no longer be acknowledged.
-
-## Example
-
-```json
-fleet_reminder_create {
-  "request_key": "release-ci-check-2027-01-20",
-  "title": "Check release CI",
-  "note": "PR #412 on prerelease. If CI is green, post the result in the task room; do not merge.",
-  "local_time": "2027-01-20T16:00",
-  "time_zone": "Europe/London"
-}
-```
-
-At 16:00 London time the agent receives a turn like:
-
-```text
-[fleet-reminder]
-event_id: rev_7c0d…
-reminder_id: rem_1b9e…
-revision: 1
-title: "Check release CI"
-due: 2027-01-20T16:00:00 Europe/London (2027-01-20T16:00:00.000Z)
-
-This is a reminder you scheduled for yourself through Fleet. …
-```
-
-It then calls `fleet_reminder_inspect {"event_id": "rev_7c0d…"}`, does the work
-(or decides nothing is needed), and calls
-`fleet_reminder_ack {"event_id": "rev_7c0d…", "expected_revision": 1}`. To
-postpone instead, it calls `fleet_reminder_update` with a new `local_time`; the
-current wake becomes void and a new one is issued at the new time.
-
-## Delivery guarantees and limits
-
-- **Who keeps time.** The supervisor process that runs the agent owns the timer
-  and the private state (`.self-reminders.json`, mode 0600, in the agent's state
-  directory). With no open reminders it arms no timer; otherwise it checks at the
-  next due time and at least once a minute. Only a due reminder creates a model
-  turn.
-- **When it arrives.** By default, at the first idle turn boundary after the
-  due time, and only after the agent's startup turn has succeeded. An ordinary
-  wake never interrupts the agent and never waits in a queue behind other work;
-  a busy agent receives it when its current work finishes. An urgent reminder may
-  instead stop interruptible busy work once (next section). A reminder wake always
-  runs as its own turn and is never combined with owner or mail input.
-- **Offline.** Nothing runs while the host is off or asleep, or while Fleet or the
-  agent is stopped. Reminders are kept, and those still inside their late window
-  are delivered when the agent is back; the rest expire without a turn. Pause and
-  restart keep reminders; they never start a stopped agent.
-- **Deletion.** Removing or retiring an agent, or deleting or finishing its task,
-  cancels its reminders and deletes their state, including from retained
-  evidence. A replaced identity or a new agent with the same name never inherits
-  them: a store is bound to the agent's role and identity (and, for a temporary
-  or task agent, its runtime instance), and a store that does not match is set
-  aside and nothing in it is delivered.
-- **At most once.** Four facts are separate: the supervisor queued the wake, the
-  wake was released to the model, the agent acknowledged it, and any external
-  action the agent took. A wake is recorded as dispatched, durably, at the moment
-  it is handed to the model; if that record cannot be written, it is not handed
-  over. After a crash, an event that was never released is retried as the same
-  event; an event that may have reached the model is held as `uncertain` and is
-  never sent again. `list` reports `uncertain_events`; the agent checks its own
-  records, then acknowledges it or schedules something new.
-- **Privacy.** Titles and notes are visible only through the agent's own tools.
-  The wake text contains the title, not the note, and the conversation ledger
-  stores only a digest of the wake. Logs carry event ids, never reminder text.
-
-## Urgent reminders (`interrupt: true`)
-
-An ordinary reminder waits for the agent to be idle, so a long busy turn delays
-it. For a return that is genuinely bound to a time — a deadline, a meeting, a
-window that closes — the agent can create the reminder with `interrupt: true`.
-When it is due and the agent is busy, the supervisor may ask the current turn to
-stop and then start the wake in the same session, instead of waiting.
-
-What happens, as separate recorded facts:
-
-1. **Due.** The reminder reaches its time (nothing happens before it).
-2. **Interruption requested.** Only if the busy turn is interruptible (below).
-   The request and its exact target (the turn's source, prompt id and session
-   generation; `inspect` shows them as `interrupt.target`) are durably recorded
-   *before* the session is asked to stop. Each reminder revision may request
-   this **once**. Urgent reminders that may still interrupt are considered
-   before ordinary ones and before urgent ones whose interruption is spent.
-3. **Terminal.** How the stop ended, shown by `inspect` as `interrupt.state`:
-   `cancelled` (the target turn's own result confirms this request cancelled it),
-   `ended` (the session reported it settled, but cancellation is not confirmed),
-   `forced` (the adapter ignored the stop and was restarted), `failed` (the
-   control call failed) or `unknown` (Fleet restarted before the outcome).
-4. **Released.** The wake is handed to the model through the same release fence
-   as every reminder. After `forced` or `failed` it is not queued; it is
-   delivered later, idle-only, within its late window.
-5. **Acknowledged**, and any **external action** the agent then takes, are the
-   agent's own and remain separate facts.
-
-The session and its context are kept: nothing is reset, no second agent and no
-parallel model turn is started. The wake tells the agent what it interrupted so
-it can re-check and resume that work. It sends nothing to anyone and grants no
-authority.
-
-An urgent reminder **never** stops, and instead waits like an ordinary one:
-
-- an owner-channel request or an owner admin-console turn (owner commands keep
-  priority, and cancelling one would end the owner's request and its reply);
-- the startup turn, a stall-recovery turn, or another reminder's wake;
-- a turn with a pending permission decision;
-- work queued behind the current turn, or another admission waiting for the role;
-- a turn Fleet cannot identify exactly (for example one started by adapter-side
-  steering, which reports the role idle).
-
-Interruptible turns are mail wakes, scheduled loops and local-console prompts.
-When the reminder defers, `inspect` shows why in `event.interrupt_deferred`, and it
-interrupts at a later boundary if one becomes interruptible. A mail wake that was
-stopped is retried by the monitor and queued behind the reminder; it cannot stop
-the reminder in turn.
-
-Limits:
-
-- Not a hard real-time alarm: the dispatcher checks at least once a minute, and
-  stopping a turn and starting a model turn both take time.
-- Nothing happens while the host is off or asleep, or Fleet or the agent is down.
-- One interruption per revision: after it (whatever its outcome) the wake is
-  idle-only. A failed or forced stop means the urgency was lost for that event,
-  and `inspect` says so; it never reports a successful interruption.
-- Use it sparingly. Ordinary coordination waits stay `interrupt: false`.
+Trusted YAML `loops` supply interval definitions. CLI enable, disable, reload
+and run-now address these same records. A manual run queues once, without
+moving the regular grid. A disabled YAML definition cannot be enabled by CLI.
+A changed template supersedes a local override. Edits to the instruction alone
+retain the grid of an active schedule with the same timing. The App displays
+metadata without private notes and exposes no buttons to modify schedules.
 
 ## Waiting on a peer
 

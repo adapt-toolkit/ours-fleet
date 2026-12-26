@@ -1,3 +1,5 @@
+import {readFileSync} from 'node:fs';
+import {ReminderStore} from '../src/reminders/store.js';
 import { controlSocketPath } from '../src/session/control.js';
 import { gatewayFixture } from './gateway-fixture.js';
 import { createServer } from 'node:http';
@@ -328,23 +330,12 @@ describe('doctor scheduled-loop checkpoint', () => {
     const agent = join(dir, '.ours-fleet', 'agents', 'Coordinator');
     mkdirSync(agent, { recursive: true });
     if (opts.running) writeFileSync(controlSocketPath(agent), '');
-    if (opts.lastWallMs !== undefined) writeFileSync(join(agent, '.scheduled-loops.json'),
-      JSON.stringify({
-        version: 1, role: 'Coordinator', generation: 'g',
-        clock: { lastWallMs: opts.lastWallMs }, health: opts.health ?? 'healthy', anomaly: null,
-        loops: {
-          health: {
-            definitionHash: 'a'.repeat(64), promptHash: 'b'.repeat(64), enabled: true,
-            operatorDisabled: opts.operatorDisabled ?? false,
-            nextScheduledAt: '2026-08-13T00:00:00.000Z',
-            nextDueAt: '2026-08-13T00:00:00.000Z', lastScheduledAt: null, lastStartedAt: null,
-            lastFinishedAt: null, lastOutcome: null, lastCancellationSource: null,
-            lastRunId: null, activeRunId: null, lastError: null,
-            counts: { started: 0, completed: 0, failed: 0, cancelled: 0,
-              skipped: 0, skippedBusy: 0, skippedMissed: 0 },
-          },
-        },
-      }), { mode: 0o600 });
+    if(opts.lastWallMs!==undefined){
+      const store=new ReminderStore(agent,{role:'Coordinator',instance:'i',cid:'A'.repeat(64),action:'a',lifetime:'permanent'},()=>opts.lastWallMs!);
+      store.reconcile([{role:'Coordinator',name:'health',intervalMs:600000,initialDelayMs:0,jitterMs:0,enabled:true,prompt:'Check in',promptBytes:8,definitionHash:'a'.repeat(64),promptHash:'b'.repeat(64),sourceFile:'sealed'}]);
+      if(opts.operatorDisabled)store.templateAction('health','disable');
+      if(opts.health)writeFileSync(store.path,JSON.stringify({...JSON.parse(readFileSync(store.path,'utf8')),health:opts.health}));
+    }
     return agent;
   }
 

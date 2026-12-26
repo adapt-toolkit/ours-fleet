@@ -44,13 +44,13 @@ const INVENTORY_TEXT_CHARS = 200;
  *    adapter as the entire prompt, so it is its own turn and a boundary
  *    between the messages before and after it. The session decides this at
  *    admission; text that merely starts with a slash is an ordinary message.
- *  - `internal`: startup, scheduled-loop, self-reminder and stall-watchdog prompts. They own
+ *  - `internal`: startup, self-reminder and stall-watchdog prompts. They own
  *    their turn's lifecycle (and, for a loop, the redaction of its whole
  *    transcript), run alone, and never split the messages around them.
  */
 export type PromptClass = 'message' | 'command' | 'internal';
 
-const INTERNAL = new Set<string>(['startup', 'scheduled-loop', 'stall-watchdog', 'self-reminder']);
+const INTERNAL = new Set<string>(['startup', 'stall-watchdog', 'self-reminder']);
 
 export function promptClass(prompt: Pick<PendingPrompt, 'origin' | 'command'>): PromptClass {
   if (INTERNAL.has(prompt.origin?.kind ?? 'local-console')) return 'internal';

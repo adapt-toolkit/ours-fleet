@@ -66,14 +66,9 @@ export type UrgentDeferral =
  * effect. Startup is the readiness gate, stall-watchdog is mid-recovery, and
  * another self-reminder's turn must not be cancelled by a sibling.
  */
-const URGENT_INTERRUPTIBLE = new Set<string>(['fleet-monitor', 'scheduled-loop', 'local-console']);
+const URGENT_INTERRUPTIBLE = new Set<string>(['fleet-monitor', 'local-console']);
 /** How long a settled cancellation may take to surface the target's own terminal result. */
 const URGENT_CORRELATION_MS = 2_000;
-
-export type ScheduledAttempt =
-  | { state: 'started'; queued: QueuedPrompt }
-  | { state: 'skipped_busy' }
-  | { state: 'unavailable'; error: string };
 
 /**
  * Raised for admissions that were still waiting on a generation which had to be
@@ -178,7 +173,7 @@ export class RoleTurnArbiter implements AgentSession {
    * prompt stayed pending with nothing to resolve it.
    *
    * One-active-run safety is unchanged. The arbiter only orders admission;
-   * `tryScheduled` still asks the session itself whether it is idle, and the
+   * `tryReminder` still asks the session itself whether it is idle, and the
    * session still refuses to run two turns at once.
    */
   retireStalledAdmission(): void {
@@ -226,42 +221,6 @@ export class RoleTurnArbiter implements AgentSession {
       return this.submitPrompt(text, options);
     return this.session.submitPromptAfterTool?.(text, options)
       ?? this.session.submitPrompt(text, { ...options, interrupt: false, steer: false });
-  }
-
-  async tryScheduled(
-    text: string, origin: Extract<PromptOrigin, { kind: 'scheduled-loop' }>,
-    beforeQueue?: () => void | Promise<void>,
-  ): Promise<ScheduledAttempt> {
-    // Give owner/console/I/O callbacks already ready in this event-loop turn a
-    // chance to claim the arbiter first. Scheduled work is best-effort; humans
-    // and authenticated ingress have priority at the idle boundary.
-    await new Promise<void>(resolve => setImmediate(resolve));
-    return this.exclusive(async (): Promise<ScheduledAttempt> => {
-      const snapshot = this.session.snapshot();
-      if (this.stopping || !snapshot.alive || snapshot.readiness === 'failed')
-        return { state: 'unavailable', error: this.stopping ? 'role is stopping' : 'session is unavailable' };
-      if (snapshot.readiness !== 'idle' || this.unsettled > 0) return { state: 'skipped_busy' };
-      try {
-        await beforeQueue?.();
-        const queued = await this.session.queuePrompt(text, { interrupt: false, origin });
-        // The race is lost, but the prompt was admitted and WILL run. Keep the
-        // claim so idle accounting matches reality instead of under-counting.
-        if (queued.queuedBehind > 0) {
-          this.track(queued);
-          return { state: 'unavailable', error: 'scheduled admission race' };
-        }
-        return { state: 'started', queued: this.track(queued) };
-      } catch (error) {
-        return { state: 'unavailable', error: (error as Error)?.message ?? String(error) };
-      }
-    }).catch(error => {
-      // A retired attempt was never submitted. Reporting that as an outcome
-      // instead of a rejection is what keeps the poll — and with it the loop's
-      // own rescheduling — from being abandoned mid-tick.
-      if (error instanceof AdmissionRetiredError)
-        return { state: 'unavailable', error: error.message } as ScheduledAttempt;
-      throw error;
-    });
   }
 
   /**
