@@ -173,15 +173,24 @@ export async function openSetup(
       throw Error();
     if (item.kind === 'invite') {
       const parsed = z
-        .object({ content: z.array(z.object({ type: z.string(), text: z.string().optional() })) })
+        .object({
+          structuredContent: z.object({ blob: z.string().nullish() }).nullish(),
+          content: z
+            .array(z.object({ type: z.string(), text: z.string().optional() }))
+            .default([]),
+        })
         .parse(result.result);
-      const blob = parsed.content
-        .filter((row) => row.type === 'text')
-        .map((row) => row.text)
-        .join('\n')
-        .trim()
-        .split(/\n\s*\n/)
-        .at(-1);
+      // Match the App's InvitationDialog. Never use display text to replace
+      // an invalid code returned in the structured result.
+      const blob =
+        parsed.structuredContent?.blob ??
+        parsed.content
+          .filter((row) => row.type === 'text')
+          .map((row) => row.text)
+          .join('\n')
+          .trim()
+          .split(/\n\s*\n/)
+          .at(-1);
       if (!blob || !/^[A-Za-z0-9+/=_-]{1,32768}$/.test(blob)) throw Error();
       item.state = 'succeeded';
       return { state: 'succeeded', blob };

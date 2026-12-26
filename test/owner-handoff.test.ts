@@ -122,3 +122,30 @@ it('keeps invite material on the device and consumes the exact generation-bound 
   });
   expect(call).toHaveBeenCalledTimes(2);
 });
+
+it('uses the structured invitation before any display text and keeps it out of setup status', async () => {
+  const { ask, open, call } = fixture();
+  const p = { confirmation: 'Alice', sender, generation };
+  const secret = 'STRUCTUREDINVITE';
+  const reply = (blob: string) => ({
+    agent: 'Alice',
+    identity: { address: sender, generation },
+    result: {
+      structuredContent: { blob },
+      content: [{ type: 'text', text: 'DisplayOnly' }],
+    },
+  });
+  call.mockResolvedValueOnce(reply(secret));
+  const pending = await ask('contact.invite', 'Alice', p);
+  expect(await open(String(pending.revision), { mode: 'public' })).toEqual({
+    state: 'succeeded',
+    blob: secret,
+  });
+  expect(JSON.stringify(await ask('setup.status', 'Alice', {}))).not.toContain(secret);
+  call.mockResolvedValueOnce(reply('invalid code'));
+  const next = await ask('contact.invite', 'Alice', p);
+  await expect(open(String(next.revision), { mode: 'one_time' })).rejects.toThrow();
+  expect((await ask('setup.status', 'Alice', {})).code).toBe('uncertain');
+  await expect(open(String(next.revision), { mode: 'one_time' })).rejects.toThrow();
+  expect(call).toHaveBeenCalledTimes(2);
+});
