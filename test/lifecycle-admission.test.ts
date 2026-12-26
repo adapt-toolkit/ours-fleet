@@ -255,17 +255,27 @@ describe('lifecycle-guard-replay-reset',()=>{
   });
   it('a final journal write failure after readiness cannot repeat the restart',async()=>{
     const update=LifecycleJournal.prototype.update;
+    let injected=false;
+    let published!:()=>void;
+    const settled=new Promise<void>(resolve=>{published=resolve});
     const spy=vi.spyOn(LifecycleJournal.prototype,'update').mockImplementation(function(this:LifecycleJournal,row){
-      if(row.state==='succeeded')throw new Error('injected write failure');
+      if(row.state==='succeeded'){
+        injected=true;
+        throw new Error('injected write failure');
+      }
       update.call(this,row);
+      if(row.state==='uncertain')published();
     });
     try {
-      await service().execute(request);
-      await vi.waitFor(()=>expect(service().get(actionId)?.state).toBe('uncertain'));
+      // Observe the actual fallback write, not a race with the mock's 70ms readiness timeout.
+      await service(live,3000).execute(request);
+      await settled;
+      expect(injected).toBe(true);
+      expect(service().get(actionId)?.state).toBe('uncertain');
       await service().execute(request);
       expect(restart).toHaveBeenCalledOnce();
     } finally {spy.mockRestore()}
-  });
+  }, 10_000);
   it.each(['stop','cancel_fresh'] as const)('allows %s to supersede readiness observation from another service',async action=>{
     const {pendingReplacement,requestFreshSession}=await import('../src/assistant-chat/session-binding.js');
     const dir=agentDir('Perm');

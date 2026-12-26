@@ -307,7 +307,7 @@ describe('ours-fleet CLI', () => {
       paired.kill('SIGTERM');
       await once(paired, 'exit');
     }
-  });
+  }, 15_000); // Two separate CLI boots and shutdown. Keep the 5s listen deadline.
 
   it('docs and man print the AI-friendly configuration reference', async () => {
     for (const command of ['docs', 'man']) {
