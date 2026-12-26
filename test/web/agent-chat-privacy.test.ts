@@ -151,7 +151,9 @@ it('requires explicit consent and exact revisions and hides a running journal be
   const { writeMember } = await import('../../src/supervisor/catalog.js');
   const { randomUUID } = await import('node:crypto');
   const { member } = await add();
-  const legacy = { ...member, personalScope: undefined, generation: randomUUID() };
+  // A pre-enrollment member has neither a private scope nor a scoped reply grant.
+  const legacy = { ...member, personalScope: undefined, personalText: undefined, generation: randomUUID() };
+  expect(() => writeMember({ ...legacy, personalText: true })).toThrow('FLEET_MEMBER_INVALID_RECORD');
   writeMember(legacy);
   const path = '/agents/A/personal/mode';
   const settings = await request(path);
