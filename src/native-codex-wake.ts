@@ -30,6 +30,14 @@ export function validateCodexSocket(path: string): void {
 type ThreadResult = { thread?: { id?: string; name?:string|null; cwd?:string; ephemeral?: boolean; source?: unknown; status?: { type?: string; activeFlags?:string[] } } };
 type Reply = { id?: number; method?: string; result?: unknown; error?: { message?: string } };
 
+// A lost transport is not a provider rejection. Only a response for the
+// matching JSON-RPC id can establish that the provider refused this request.
+export class CodexRequestError extends Error {
+  constructor(readonly delivery: 'not_sent' | 'rejected' | 'unconfirmed', message: string) {
+    super(message);
+  }
+}
+
 // Requests are sequential and use a separate connection. The native TUI keeps
 // handling input, interrupts, approvals and all server-initiated requests.
 export async function withCodex<T>(path: string, run: (request: (method: string, params: object) => Promise<unknown>, closed: Promise<void>) => Promise<T>): Promise<T> {
@@ -51,7 +59,10 @@ export async function withCodex<T>(path: string, run: (request: (method: string,
     });
     let nextId = 0;
     async function request(method: string, params: object): Promise<unknown> {
+      if (socket.readyState !== WebSocket.OPEN)
+        throw new CodexRequestError('not_sent', 'Codex App Server disconnected.');
       const id = ++nextId;
+      const frame = JSON.stringify({ id, method, params });
       return new Promise((resolve, reject) => {
         function cleanup() {
           clearTimeout(timeout);
@@ -60,28 +71,34 @@ export async function withCodex<T>(path: string, run: (request: (method: string,
         }
         function closed() {
           cleanup();
-          reject(new Error('Codex App Server disconnected.'));
+          reject(new CodexRequestError('unconfirmed', 'Codex App Server disconnected.'));
         }
         function receive(raw: WebSocket.RawData) {
           let reply: Reply;
           try { reply = JSON.parse(String(raw)) as Reply; } catch { return; }
           if (reply?.id !== id || reply.method) return;
           cleanup();
-          if (reply.error) reject(new Error(reply.error.message ?? 'Codex App Server rejected the request.'));
+          if (reply.error) reject(new CodexRequestError('rejected', reply.error.message ?? 'Codex App Server rejected the request.'));
+          else if (!('result' in reply)) reject(new CodexRequestError('unconfirmed', 'Missing Codex result.'));
           else resolve(reply.result);
         }
         const timeout = setTimeout(() => {
           cleanup();
-          reject(new Error(`Codex App Server did not acknowledge ${method}.`));
+          reject(new CodexRequestError('unconfirmed', `Codex App Server did not acknowledge ${method}.`));
         }, 3500);
         socket.on('message', receive);
         socket.once('close', closed);
-        socket.send(JSON.stringify({ id, method, params }), (error) => {
-          if (error) {
-            cleanup();
-            reject(error);
-          }
-        });
+        try {
+          socket.send(frame, error => {
+            if (error) {
+              cleanup();
+              reject(new CodexRequestError('unconfirmed', error.message));
+            }
+          });
+        } catch (error) {
+          cleanup();
+          reject(new CodexRequestError('not_sent', (error as Error).message));
+        }
       });
     }
     await request('initialize', { clientInfo: { name: 'ours_fleet', version: '0.1.0' },

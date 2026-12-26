@@ -37,7 +37,7 @@ it('reads Codex\'s reported settings from the resume response and the updated no
 const OPTIONS = { model: [{ value: 'gpt-5.5-codex', label: 'GPT-5.5 Codex' }, { value: 'gpt-5.5-mini' }],
   effort: { 'gpt-5.5-codex': [{ value: 'low' }, { value: 'high' }], 'gpt-5.5-mini': [{ value: 'low' }] } };
 
-function codex(report: () => Partial<NativeTranscript>, updateSettings?: (id: string, change: object) => Promise<void>) {
+function codex(report: () => Partial<NativeTranscript>, updateSettings?: import('../src/application/native-conversation.js').NativeConversationTransport['updateSettings']) {
   const directory = mkdtempSync(join(root, 'conv-'));
   return new NativeConversation({ id: 'codex-a', cid: 'codex-a@' + 'e'.repeat(64), harness: 'codex', directory, connected: () => true,
     native: { submit: async () => {}, read: async () => ({ status: 'idle', messages: [], queued: [], finished: [], ...report() }),
@@ -244,5 +244,30 @@ it('does not apply an effort after the model changes during transport discovery'
     await expect(c.changeNativeSettings({commandId:'command-raced',sessionGeneration,effort:'high'}))
       .rejects.toMatchObject({code:'stale_state'});
     expect(sent).toBe(false);
+  }finally{c.close()}
+});
+
+it('ignores a report received during discovery and accepts a matching report after a lost response',async()=>{
+  let report:Partial<NativeTranscript>={settings:{model:'gpt-5.5-codex',effort:'low'},settingsAt:1,settingsOptions:OPTIONS};
+  const calls=vi.fn();
+  const c=codex(()=>report,async(_id,_fields,guard)=>{
+    calls();
+    report={...report,settingsAt:Date.now()+1};
+    await c.sync();
+    guard?.();
+    return 'unconfirmed' as const;
+  });
+  try{
+    const {sessionGeneration}=(await c.conversationPage({limit:10})).snapshot;
+    const change=await c.changeNativeSettings({commandId:'change-effort',sessionGeneration,effort:'high'});
+    expect(change.state).toBe('unconfirmed');
+    await expect(c.changeNativeSettings({commandId:'other',sessionGeneration,effort:'high'})).rejects.toMatchObject({code:'conflict'});
+    expect(calls).toHaveBeenCalledOnce();
+    report={...report,settingsAt:Date.now()+2,settings:{model:'other',effort:'high'}};
+    await c.sync();
+    expect(c.conversationSnapshot().nativeSettingsChange?.state).toBe('unconfirmed');
+    report={...report,settingsAt:Date.now()+3,settings:{model:'gpt-5.5-codex',effort:'high'}};
+    await c.sync();
+    expect(c.conversationSnapshot().nativeSettingsChange?.state).toBe('applied');
   }finally{c.close()}
 });

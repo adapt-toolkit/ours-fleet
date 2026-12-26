@@ -1,5 +1,5 @@
 import {readCodexHistory} from '../native-codex-history.js';
-import {withCodex,verifyCodexBinding,codexActivity} from '../native-codex-wake.js';
+import {CodexRequestError,withCodex,verifyCodexBinding,codexActivity} from '../native-codex-wake.js';
 import type {NativeConversationTransport,NativeMessage,NativeTool} from './native-conversation.js';
 import {FleetError} from './errors.js';
 import {decideCodexApproval,readCodexApprovals,readCodexSettings} from '../native-codex-approvals.js';
@@ -38,13 +38,11 @@ export class NativeCodexConversation implements NativeConversationTransport {
   const cwd=this.approvals?readCodexSettings(this.approvals)?.cwd:undefined;
   if(this.profiles&&this.profiles.cwd===cwd&&Date.now()-this.profiles.at<MODELS_MS)return this.profiles.data;
   const data:Array<{id:string;description?:string}>=[];
-  try{
-   let cursor:string|null=null;
-   do{const page=await request('permissionProfile/list',{cursor,limit:100,...(cwd?{cwd}:{})}) as {data?:Array<{id?:unknown;description?:unknown;allowed?:unknown}>;nextCursor?:string|null};
-    for(const p of page.data??[])if(p?.allowed===true&&typeof p.id==='string'&&p.id&&p.id.length<=200)
-     data.push({id:p.id,...(typeof p.description==='string'&&p.description?{description:p.description.slice(0,300)}:{})});
-    cursor=page.nextCursor??null;}while(cursor&&data.length<100);
-  }catch{/* an older Codex without it: the profile stays read-only */}
+  let cursor:string|null=null;
+  do{const page=await request('permissionProfile/list',{cursor,limit:100,...(cwd?{cwd}:{})}) as {data?:Array<{id?:unknown;description?:unknown;allowed?:unknown}>;nextCursor?:string|null};
+   for(const p of page.data??[])if(p?.allowed===true&&typeof p.id==='string'&&p.id&&p.id.length<=200)
+    data.push({id:p.id,...(typeof p.description==='string'&&p.description?{description:p.description.slice(0,300)}:{})});
+   cursor=page.nextCursor??null;}while(cursor&&data.length<100);
   this.profiles={at:Date.now(),...(cwd?{cwd}:{}),data};
   return data;
  }
@@ -52,12 +50,10 @@ export class NativeCodexConversation implements NativeConversationTransport {
  private async catalogue(request:(method:string,params:object)=>Promise<unknown>):Promise<CodexModel[]>{
   if(this.models&&Date.now()-this.models.at<MODELS_MS)return this.models.data;
   const data:CodexModel[]=[];
-  try{
-   let cursor:string|null=null;
-   do{const page=await request('model/list',{cursor,limit:100}) as {data?:CodexModel[];nextCursor?:string|null};
-    for(const m of page.data??[])if(typeof m?.model==='string'&&m.model&&!m.hidden)data.push(m);
-    cursor=page.nextCursor??null;}while(cursor&&data.length<200);
-  }catch{/* an older Codex without it: no options, the settings stay read-only */}
+  let cursor:string|null=null;
+  do{const page=await request('model/list',{cursor,limit:100}) as {data?:CodexModel[];nextCursor?:string|null};
+   for(const m of page.data??[])if(typeof m?.model==='string'&&m.model&&!m.hidden)data.push(m);
+   cursor=page.nextCursor??null;}while(cursor&&data.length<200);
   this.models={at:Date.now(),data};
   return data;
  }
@@ -92,8 +88,8 @@ export class NativeCodexConversation implements NativeConversationTransport {
   this.guard();
   if(!this.approvals||!readCodexApprovals(this.approvals).answers)
    throw new FleetError('capability_unavailable','Ours isn\'t connected to this Codex session\'s settings right now. Change it in the Codex terminal.');
-  await withCodex(this.socket,async request=>{
-   const models=await this.catalogue(request);
+  return withCodex(this.socket,async request=>{
+   const models=change.model!==undefined||change.effort!==undefined?await this.catalogue(request):[];
    const current=readCodexSettings(this.approvals!);
    const model=models.find(m=>m.model===(change.model??current?.model));
    if(change.model!==undefined&&!model)throw new FleetError('invalid_request','This Codex session doesn\'t offer that model.');
@@ -109,10 +105,21 @@ export class NativeCodexConversation implements NativeConversationTransport {
    guard?.();
    // A sandbox mode is sent with its fields explicit (the protocol's own defaults: no extra writable roots, no network).
    // Only a change of the sandbox itself sends it: a model, effort, approval or profile change never touches it.
-   await request('thread/settings/update',{threadId:this.threadId,...(change.model!==undefined?{model:change.model}:{}),...(change.effort!==undefined?{effort:change.effort}:{}),
+   return request('thread/settings/update',{threadId:this.threadId,...(change.model!==undefined?{model:change.model}:{}),...(change.effort!==undefined?{effort:change.effort}:{}),
     ...(change.approvals!==undefined?{approvalPolicy:change.approvals}:{}),...(change.sandbox!==undefined?{sandboxPolicy:CODEX_SANDBOX_POLICY[change.sandbox as typeof CODEX_SANDBOX_MODES[number]]}:{}),
     ...(change.profile!==undefined?{permissions:change.profile}:{})})
-    .catch(error=>{throw change.profile!==undefined?new FleetError('invalid_request','Codex didn\'t allow this profile.'):error;});
+    .then(() => undefined)
+    .catch(error => {
+      if (error instanceof CodexRequestError && error.delivery === 'unconfirmed') return 'unconfirmed' as const;
+      if (error instanceof CodexRequestError && error.delivery === 'rejected')
+        throw new FleetError('rejected', 'Codex declined the setting.', {details:{delivery:'rejected'}});
+      throw error;
+    });
+  }).catch(error => {
+    // Connection, initialization and discovery failures precede the only
+    // mutation above. Preserve local authorization and validation failures.
+    if (error instanceof FleetError) throw error;
+    throw new FleetError('rejected', 'Could not send this setting to Codex.', {details:{delivery:'not_sent'}});
   });
  }
  private permissions(){
@@ -175,8 +182,8 @@ export class NativeCodexConversation implements NativeConversationTransport {
    }
    if(loaded.thread.status.type==='notLoaded')throw new FleetError('role_not_found','Native runtime is unloaded');
    const connected=!!this.approvals&&readCodexApprovals(this.approvals).answers;
-   const models=connected?await this.catalogue(request):[];
-   const profiles=connected?await this.allowedProfiles(request):[];
+   const models=connected?await this.catalogue(request).catch(()=>[]):[];
+   const profiles=connected?await this.allowedProfiles(request).catch(()=>[]):[];
    // Agent messages and tool calls Codex is still streaming (thread/read holds only persisted ones), from the worker's own
    // subscription. A live row belongs to the turn Codex streamed it in (never to whichever turn runs now): it answers
    // that turn's App input when persisted history shows that turn with exactly one.

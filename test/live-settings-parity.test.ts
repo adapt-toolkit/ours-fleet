@@ -363,3 +363,125 @@ it('keeps custom command text intact and trims only semantic arguments at dispat
     });
   }
 });
+
+it.each([false, true])(
+  'preserves the unconfirmed native permission audit when access is revoked=%s',
+  async (revoke) => {
+    const { NativeConversation } = await import('../src/application/native-conversation.js');
+    const updateSettings = vi.fn(
+      async (_commandId: string, _fields: unknown, guard?: () => void) => {
+        guard?.();
+        if (revoke) auth.valid = false;
+        return 'unconfirmed' as const;
+      },
+    );
+    let report: Record<string, unknown> = { settings: { sandbox: 'readOnly' }, settingsAt: 1 };
+    const session = new NativeConversation({
+      id: 'Atlas',
+      cid: 'Atlas@' + 'a'.repeat(64),
+      directory: root,
+      harness: 'codex',
+      connected: () => true,
+      native: {
+        submit: async () => {},
+        updateSettings,
+        read: async () => ({
+          status: 'idle',
+          messages: [],
+          queued: [],
+          finished: [],
+          ...report,
+          settingsOptions: { sandbox: [{ value: 'readOnly' }, { value: 'dangerFullAccess' }] },
+        }),
+      },
+    });
+    const audit = vi.fn(async () => {});
+    const services = {
+      session: async () => session,
+      repository: { get: async () => undefined, list: async () => [] },
+      commands: { get: () => undefined },
+      query: { list: async () => [] },
+      events: new FleetEventBus(),
+      audit: { record: audit },
+    } as never;
+    const web = await buildWebServer(
+      services,
+      { origin: 'http://127.0.0.1', host: '127.0.0.1' },
+      {
+        auth: {
+          authenticate: () => ({ id: 's' }),
+          sessionValid: () => auth.valid,
+          validateBoundary() {},
+          bindTransport: () => () => {},
+          shutdown() {},
+        } as never,
+      },
+    );
+    try {
+      await session.sync();
+      const snapshot = () => session.conversationSnapshot();
+      const payload = {
+        commandId: 'command-01',
+        sessionGeneration: snapshot().sessionGeneration,
+        sandbox: 'dangerFullAccess',
+      };
+      const result = await web.app.inject({
+        method: 'POST',
+        url: '/api/v1/roles/Atlas/native-settings',
+        payload,
+      });
+      expect(updateSettings).toHaveBeenCalledOnce();
+      expect(audit).toHaveBeenCalledWith(
+        expect.objectContaining({ action: 'session.native_settings', result: 'unconfirmed' }),
+      );
+      if (revoke) {
+        expect(audit).not.toHaveBeenCalledWith(expect.objectContaining({ result: 'rejected' }));
+        expect(result.json().error).toMatchObject({
+          code: 'unauthorized',
+          retryable: false,
+          details: { submitted: true },
+        });
+        expect(result.body).not.toContain('dangerFullAccess');
+      } else
+        expect(result.json()).toMatchObject({ state: 'unconfirmed', commandId: payload.commandId });
+      report = { settingsAt: Date.now() + 1, settings: { model: 'unrelated' } };
+      await session.sync();
+      expect(snapshot().nativeSettingsChange?.state).toBe('unconfirmed');
+      report = { settingsAt: Date.now() + 2, settings: { sandbox: 'dangerFullAccess' } };
+      await session.sync();
+      expect(snapshot().nativeSettingsChange?.state).toBe('applied');
+    } finally {
+      await web.app.close();
+      session.close();
+    }
+  },
+);
+
+it('does not retry or report rejection after an uncertain native permission update through Assistant', async () => {
+  const { executeOwner } = await import('../src/web/owner-runner.js');
+  const changeNativeSettings = vi.fn(async () => ({ state: 'unconfirmed' }));
+  const audit = vi.fn(async () => {});
+  const services = {
+    session: async () => ({ changeNativeSettings }),
+    audit: { record: audit },
+  } as never;
+  const admission = {
+    owner: 'synthetic',
+    cid: 'owner',
+    scope: 'one',
+    words: directWords('Atlas never'),
+    input: {
+      action: 'session.native',
+      target: 'Atlas',
+      source: 'message',
+      params: { field: 'approvals', generation: 'g', value: 'never', confirmation: 'Atlas' },
+    },
+  } as unknown as Admission;
+  const result = await executeOwner(services, admission);
+  expect(result).toMatchObject({ state: 'uncertain', code: 'unconfirmed' });
+  expect(await executeOwner(services, admission)).toEqual(result);
+  expect(changeNativeSettings).toHaveBeenCalledOnce();
+  expect(audit).toHaveBeenCalledWith(
+    expect.objectContaining({ action: 'assistant.session.native', result: 'uncertain' }),
+  );
+});

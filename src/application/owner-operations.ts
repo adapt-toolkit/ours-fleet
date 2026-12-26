@@ -396,6 +396,8 @@ export function ownerFailure(error: unknown, read = false): Outcome {
         : code;
   const rejected =
     read ||
+    (code === 'rejected' && error instanceof FleetError &&
+      ['rejected','not_sent'].includes(String(error.details?.delivery))) ||
     error instanceof z.ZodError ||
     (error instanceof FleetError &&
       [

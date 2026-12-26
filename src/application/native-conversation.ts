@@ -84,7 +84,7 @@ export interface NativeConversationTransport {read():Promise<NativeTranscript>;s
  /** Run one listed slash command through the session's own command path; idempotent per runId. */
  runCommand?(runId:string,command:string,args?:string,guard?:()=>void):Promise<import('./native-claude-conversation.js').NativeCommandRun>;
  /** Change the session's own model or effort for this session only; applied only once the session reports it. */
- updateSettings?(commandId:string,change:NativeSettingsFields,guard?:()=>void):Promise<void>}
+ updateSettings?(commandId:string,change:NativeSettingsFields,guard?:()=>void):Promise<void | 'unconfirmed'>}
 /** The settings an App change can name (Codex: model, effort, approval policy, sandbox). */
 export type NativeSettingsFields={model?:string;effort?:string;approvals?:string;sandbox?:string;profile?:string};
 const SETTING_FIELDS=['model','effort','approvals','sandbox','profile'] as const;
@@ -229,7 +229,7 @@ export class NativeConversation implements RoleSessionControl {
   private changingModel=false;
   private settingsBusy(){
     return this.options.readOnly===true || this.state().readiness!=='idle' ||
-      this.settleSettingsChange()?.state==='applying' ||
+      this.pendingSetting() ||
       !!this.nativeState.commandRuns?.some(c=>c.state==='waiting'||c.state==='running');
   }
 
@@ -447,20 +447,29 @@ export class NativeConversation implements RoleSessionControl {
       ...(this.options.native.runCommand&&this.nativeState.commandsOmitted?{nativeCommandsOmitted:this.nativeState.commandsOmitted}:{}),
       ...(change?{nativeSettingsChange:change}:{})};
   }
-  /** The App's latest settings change; `at` is when it was requested. */
-  private settingsChange?:NonNullable<ConversationObservationState['nativeSettingsChange']>&{at:number};
-  /** Settle an applying change from the session's own report after it was requested; never from the acknowledgement. */
+  // The change belongs to this activation only. While discovery or the RPC
+  // is outstanding, a concurrent read must not settle or replace the request.
+  private settingsChange?: NonNullable<ConversationObservationState['nativeSettingsChange']> & {
+    at: number; sending: boolean; effortModel?: string;
+  };
+  private pendingSetting() {
+    const state = this.settleSettingsChange()?.state;
+    return state === 'applying' || state === 'unconfirmed';
+  }
   private settleSettingsChange(){
     const change=this.settingsChange;
     if(!change)return undefined;
-    if(change.state==='applying'){
+    if(!change.sending && (change.state==='applying' || change.state==='unconfirmed')){
       const {settings,settingsAt}=this.nativeState;
-      if(settingsAt!==undefined&&settingsAt>change.at&&settings){
-        const matches=SETTING_FIELDS.every(field=>change.fields[field]===undefined||settings[field]===change.fields[field]);
-        change.state=matches?'applied':'kept';
+      const field=SETTING_FIELDS.find(key=>change.fields[key]!==undefined)!;
+      const alternative=field==='sandbox'?'profile':field==='profile'?'sandbox':undefined;
+      const reported=settings?.[field]!==undefined || (alternative && settings?.[alternative]!==undefined);
+      const sameModel = field !== 'effort' || settings?.model === change.effortModel;
+      if(settingsAt!==undefined && settingsAt>change.at && reported && sameModel){
+        change.state=settings?.[field]===change.fields[field]?'applied':'kept';
       }else if(Date.now()-change.at>NATIVE_SETTINGS_CONFIRM_MS)change.state='unconfirmed';
     }
-    const {at:_at,...shown}=change;
+    const {at:_at,sending:_sending,effortModel:_model,...shown}=change;
     return shown;
   }
   /** Change the session's own model or effort for this session only (Codex `thread/settings/update`). */
@@ -486,21 +495,31 @@ export class NativeConversation implements RoleSessionControl {
     if(!nativeFieldOptions(this.nativeState,field).some(o=>o.value===fields[field]))
       throw new FleetError('invalid_request','This session does not offer that choice.');
     if(this.settingsBusy())throw new FleetError('conflict','The session is busy.');
-    this.settingsChange={commandId:request.commandId,fields,state:'applying',at:Date.now()};this.changed();
     const model=this.nativeState.settings?.model;
+    const change: NonNullable<typeof this.settingsChange> = {
+      ...(field==='effort'?{effortModel:model}:{}),
+      commandId:request.commandId,fields,state:'applying',at:Date.now(),sending:true,
+    };
+    this.settingsChange=change;
+    this.changed();
     try{
-      await this.options.native.updateSettings(request.commandId,fields,()=>{
+      const delivery=await this.options.native.updateSettings(request.commandId,fields,()=>{
         this.assertConnected();
         guard?.();
         if(this.settingsChange?.commandId!==request.commandId || this.state().readiness!=='idle' ||
             (field==='effort' && model!==this.nativeState.settings?.model) ||
             !nativeFieldOptions(this.nativeState,field).some(o=>o.value===fields[field]))
           throw new FleetError('stale_state','The session changed before the setting could be applied.');
+        change.at=Math.max(Date.now(),this.nativeState.settingsAt??0);
       });
-    }
-    catch(error){
-      if(this.settingsChange?.commandId===request.commandId){this.settingsChange={...this.settingsChange,state:'failed',reason:(error as Error).message.slice(0,300)};this.changed();}
+      if(delivery==='unconfirmed')change.state='unconfirmed';
+    } catch(error) {
+      change.state='failed';
+      change.reason=(error as Error).message.slice(0,300);
       throw error;
+    } finally {
+      change.sending=false;
+      this.changed();
     }
     return this.settleSettingsChange()!;
   }

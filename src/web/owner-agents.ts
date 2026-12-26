@@ -316,7 +316,7 @@ export async function agentAction(
         sessionGeneration: token.parse(p.generation),
         [field]: value,
       });
-      return { state };
+      return state === 'unconfirmed' ? { state: 'uncertain', code: 'unconfirmed' } : { state };
     }
     case 'session.command': {
       const command = token.parse(p.command);

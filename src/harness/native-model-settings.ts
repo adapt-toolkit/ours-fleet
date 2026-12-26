@@ -113,10 +113,12 @@ export async function nativeModelSettings(
   const error = checkChoice(state, change, target.busy());
   if (error || !adapter.apply) return { ...state, error: error ?? 'unsupported' };
   try {
-    await adapter.apply(change);
+    const result = await adapter.apply(change);
     const after = snapshot();
     const field = after.fields.find((f) => f.kind === change.kind);
-    if (field?.observed || field?.value !== change.value) after.error = 'unconfirmed';
+    if (field?.observed || field?.value !== change.value ||
+        (result && typeof result === 'object' && 'state' in result && result.state === 'unconfirmed'))
+      after.error = 'unconfirmed';
     return after;
   } catch (error) {
     if (

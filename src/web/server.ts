@@ -213,7 +213,7 @@ export async function buildWebServer(
       ? new FleetError('invalid_request', 'expected a valid JSON tool request') : error, request.id);
     await audit.record({
       requestId: request.id, action: `${request.method} ${request.routeOptions.url ?? request.url}`,
-      result: 'rejected', errorCode: fleetError.code,
+      result: fleetError.details?.submitted === true ? 'response_withheld' : 'rejected', errorCode: fleetError.code,
     });
     if (error instanceof WorkspaceDeviceAuthError) reply.header('X-Ours-Workspace-Auth', 'rejected');
     if (fleetError.code === 'unauthorized') reply.header('X-Ours-Request-Id', request.id);
@@ -1700,7 +1700,16 @@ export async function buildWebServer(
   app.post<{ Params: { id: string } }>('/api/v1/roles/:id/native-settings', async (request, reply) => {
     const session = auth.authenticate(request, true);
     const live = liveSession(request.params.id, session);
-    const change = await live.service.native(request.body as Record<string, unknown>);
+    const change = await live.service.native(request.body as Record<string, unknown>).catch(async error => {
+      if (error instanceof FleetError && error.code === 'rejected') {
+        await audit.record({
+          requestId: request.id, browser: session.id, roleId: request.params.id,
+          action: 'session.native_settings', result: 'failed', errorCode: error.code,
+        });
+        live.checkResponse(error.details?.delivery === 'rejected');
+      }
+      throw error;
+    });
     await audit.record({
       requestId: request.id, browser: session.id, roleId: request.params.id,
       action: 'session.native_settings', result: change.state,

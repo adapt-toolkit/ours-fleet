@@ -13,6 +13,7 @@ import {FleetError} from '../src/application/errors.js';
 let binding: string;
 let modelListed=false;
 let writes:unknown[]=[];
+let settingReply: 'before'|'discovery'|'close'|'reject'|'timeout'|'ok';
 let root: string, socket: string;
 let server: ReturnType<typeof createServer>, websocket: WebSocketServer;
 let loseAck: boolean, dispatched: boolean, additions: number;
@@ -24,7 +25,7 @@ let items: Array<{ item: { type: string; clientId?: string;id?:string;content?:u
 beforeEach(async () => {
   root = mkdtempSync(join(process.platform === 'darwin' ? '/private/tmp' : tmpdir(), 'ours-codex-queue-'));
   vi.stubEnv('OURS_FLEET_HOME', root);
-  modelListed=false;writes=[];
+  modelListed=false;writes=[];settingReply='ok';
   socket = root + '/app.sock';
   loseAck = false; dispatched = false; additions = 0; queue = []; items = [];
   binding='Bound to "name" (cid, type test)';
@@ -37,9 +38,15 @@ beforeEach(async () => {
     if (id === undefined) return;
     let result: unknown = {};
     switch (method) {
-      case 'initialize': expect(params.capabilities.experimentalApi).toBe(true); break;
+      case 'initialize': if(settingReply==='before'){ws.close();return} expect(params.capabilities.experimentalApi).toBe(true); break;
       case 'model/list': modelListed=true;result={data:[{model:'fixture-model'}]};break;
-      case 'thread/settings/update': writes.push(params);break;
+      case 'permissionProfile/list':if(settingReply==='discovery'){ws.close();return}result={data:[{id:'safe-team',allowed:true}]};break;
+      case 'thread/settings/update':
+        writes.push(params);
+        if(settingReply==='reject'){ws.send(JSON.stringify({id,error:{message:'Codex App Server disconnected.'}}));return}
+        if(settingReply==='close'){ws.close();return}
+        if(settingReply==='timeout')return;
+        break;
       case 'thread/loaded/list': result = { data: ['eligible', 'unrelated'], nextCursor: null }; break;
       case 'thread/read': result = { thread: { id: params.threadId, source: 'vscode',
         name:'Research',cwd:'/work/ours',status: { type: turn.status==='inProgress'?'active':'idle',activeFlags:flags }, turns: [{ id: turn.id, status: turn.status, items:items.map(entry=>entry.item) }] } }; break;
@@ -219,4 +226,50 @@ it('rechecks authority after Codex discovery and before the thread update',async
   expect(writes).toEqual([]);
   await c.updateSettings('change-model-2',{model:'fixture-model'},()=>{});
   expect(writes).toEqual([{threadId:'eligible',model:'fixture-model'}]);
+});
+
+it.each(['before','discovery','reject','close','timeout'] as const)('classifies a profile update when the provider responds with %s',async mode=>{
+  settingReply=mode;
+  const holder = new CodexApprovalHolder(join(root,'fixture-approvals'));
+  holder.connected();
+  const native = new NativeCodexConversation(socket,'eligible','cid','name',()=>{},holder.directory);
+  const request = native.updateSettings('change-permissions',{profile:'safe-team'});
+  if(mode==='close'||mode==='timeout')await expect(request).resolves.toBe('unconfirmed');
+  else await expect(request).rejects.toMatchObject({
+    code:'rejected',details:{delivery:mode==='reject'?'rejected':'not_sent'},
+  });
+  expect(writes).toEqual(mode==='before'||mode==='discovery'?[]:[{threadId:'eligible',permissions:'safe-team'}]);
+},8000);
+
+it.each(['close','reject','before'] as const)('projects %s from native settings to live settings and reconciles only a fresh model report',async mode=>{
+  const {NativeConversation}=await import('../src/application/native-conversation.js');
+  const holder = new CodexApprovalHolder(join(root,'fixture-approvals'));
+  holder.connected();
+  const native = new NativeCodexConversation(socket,'eligible','cid','name',()=>{},holder.directory);
+  let report={settingsAt:1,settings:{model:'old'}};
+  const session=new NativeConversation({id:'Test',cid:'Test@'+'a'.repeat(64),directory:join(root,'conv'),harness:'codex',connected:()=>true,
+    native:{submit:async()=>{},updateSettings:native.updateSettings.bind(native),
+      read:async()=>({status:'idle',messages:[],queued:[],finished:[],...report,settingsOptions:{model:[{value:'fixture-model'}]}})}});
+  try{
+    await session.sync();
+    settingReply=mode;
+    const {generation,revision}=await session.configureModel();
+    const result=await session.configureModel({kind:'model',value:'fixture-model',generation,revision});
+    expect(writes).toHaveLength(mode==='before'?0:1);
+    expect(result.error).toBe(mode==='close'?'unconfirmed':'rejected');
+    const change=()=>session.conversationSnapshot().nativeSettingsChange!;
+    expect(change().state).toBe(mode==='close'?'unconfirmed':'failed');
+    if(mode==='close'){
+      const retry={commandId:change().commandId,sessionGeneration:generation,model:'fixture-model'};
+      expect((await session.changeNativeSettings(retry)).state).toBe('unconfirmed');
+      await expect(session.changeNativeSettings({...retry,sessionGeneration:'different'})).rejects.toMatchObject({code:'stale_state'});
+      expect(writes).toHaveLength(1);
+      report={settingsAt:2,settings:{model:'fixture-model'}};
+      await session.sync();
+      expect(change().state).toBe('unconfirmed');
+    }
+    report={settingsAt:Date.now()+1,settings:{model:'fixture-model'}};
+    await session.sync();
+    expect(change().state).toBe(mode==='close'?'applied':'failed');
+  }finally{session.close()}
 });
