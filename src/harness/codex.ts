@@ -402,6 +402,9 @@ export function makeCodexAdapter(
       addDirs: role => (role.harness_options as CodexOptions | undefined)?.add_dirs,
     }, transport, nativeTransport),
     supportsResume: true,
+    creationWarnings:role=>role.session==='acp' ? {
+      elevated:'approval=allow maps to elevated Codex ACP agent-full-access and widens the native sandbox to danger-full-access'
+    } : {},
     modelSettings: {
       onboarding: { order: 0, discoveryField: 'codexModels' },
       profile: {

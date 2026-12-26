@@ -1,5 +1,6 @@
+import { PreLaunchRefusal } from './application/team-authority.js';
 import { preparePermanentAssignment } from './agent-ours/service.js';
-import { existsSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { randomUUID } from 'node:crypto';
 import {
@@ -64,6 +65,7 @@ export interface CreationDeps {
   /** Verify/create the ours identity. Injectable so tests need no daemon. */
   identityProvisioner?: IdentityProvisioner;
   /** Descriptive progress around the existing transaction; never a second workflow. */
+  guard?(): void;
   onStage?(stage: CreationCoreStage, evidence?: Record<string, string | boolean>): void;
 }
 
@@ -150,6 +152,7 @@ export async function withCreationTransaction<T>(
   // Both names, one boundary. Reserving the role and then the identity without
   // a shared lock would let two spawns each win one.
   const held = await withFileLock(creationLock(), async () => {
+    deps.guard?.();
     if (roleReserved(names.role))
       throw new CreationConflictError(
         `role '${names.role}' is being created by another process right now`);
@@ -183,6 +186,8 @@ export async function withCreationTransaction<T>(
     if (rollbackFailures.length) {
       log(`creation rollback incomplete: ${rollbackFailures.join('; ')}`);
       original.message += ` (rollback also failed: ${rollbackFailures.join('; ')})`;
+      // Failed cleanup leaves local state to reconcile even if no process started.
+      if (original instanceof PreLaunchRefusal) throw new Error(original.message, { cause: original });
     }
     throw original;
   }
@@ -253,13 +258,15 @@ export async function reconcilePermanentRoleIdentities(
   provisioner: IdentityProvisioner = daemonIdentityProvisioner(),
   log: (line: string) => void = () => {},
   knownRoleGuarantee?: IdentityGuarantee['state'],
+  guard?:()=>void,
 ): Promise<'verified' | 'created' | 'unverified'> {
-  const guarantee = await preparePermanentAssignment(role);
+  const guarantee = await preparePermanentAssignment(role,guard);
+  guard?.();
   if (role.owner_channel) {
     const channelIdentity = role.owner_channel.identity;
     const channel = await ensureIdentity(channelIdentity, {
       bio: `Authenticated owner channel for the ours-fleet ${role.name} role.`,
-    }, provisioner, log);
+    }, provisioner, log,guard);
     requireGuaranteedIdentity(role, channelIdentity, channel);
   }
   return guarantee;
@@ -278,6 +285,7 @@ export async function ensureIdentity(
   profile: IdentityProvisionProfile,
   provisioner: IdentityProvisioner | undefined,
   log: (line: string) => void = () => {},
+  guard?:()=>void,
 ): Promise<IdentityGuarantee> {
   if (!provisioner)
     return {
@@ -312,6 +320,7 @@ export async function ensureIdentity(
       detail: 'it does not exist and cannot be created here',
     };
   }
+  guard?.();
   await provisioner.create(name, profile);
   return {
     state: 'created', evidence: 'missing',
@@ -427,15 +436,31 @@ export function daemonIdentityInventoryProvisioner(
 }
 
 /** Atomically write an owner-private Agent file, journalling it for rollback. */
-export function writeRoleFile(tx: CreationTransaction, file: string, contents: string): void {
-  const existed = existsSync(file);
-  replaceFileAtomically(file, contents, 0o600);
+export function writeRoleFile(tx: CreationTransaction, file: string, contents: string, editLock?:string) {
+  try {
+    replaceFileAtomically(file, contents, 0o600, {}, {exclusive:true});
+  } catch(error) {
+    if((error as NodeJS.ErrnoException).code==='EEXIST')
+      throw new CreationConflictError('Agent file already exists. Review the current configuration.');
+    throw error;
+  }
+  const created=lstatSync(file);
+  const assertUnchanged=()=>{
+    const now=lstatSync(file,{throwIfNoEntry:false});
+    if(!now?.isFile() || now.dev!==created.dev || now.ino!==created.ino ||
+       now.ctimeMs!==created.ctimeMs || readFileSync(file,'utf8')!==contents)
+      throw new CreationConflictError('Agent file changed during creation. Check the current configuration.');
+  };
+  const removeOwnFile=()=>{
+    if(!lstatSync(file,{throwIfNoEntry:false}))return;
+    assertUnchanged();
+    rmSync(file);
+  };
   tx.record({
-    stage: `Agent file ${file}`,
-    // Only remove what THIS transaction created; never delete a file the
-    // operator already had.
-    undo: () => { if (!existed) rmSync(file, { force: true }); },
+    stage: 'Agent file',
+    undo: () => editLock ? withFileLock(editLock,removeOwnFile) : removeOwnFile(),
   });
+  return assertUnchanged;
 }
 
 // ─── Creation provenance ───────────────────────────────────────────────

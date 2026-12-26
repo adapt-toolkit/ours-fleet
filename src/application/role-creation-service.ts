@@ -1,9 +1,9 @@
-import { requireManualLaunch } from './team-authority.js';
+import { denyManagedLaunch, requireManualLaunch } from './team-authority.js';
 import { createHash, randomUUID } from 'node:crypto';
 import { mkdirSync, readFileSync, readdirSync, realpathSync, statSync } from 'node:fs';
 import { isAbsolute, relative } from 'node:path';
 import {
-  loadConfig, NOTIFY_EVENT_TYPES, resolveMonitorConfig,
+  ConfigError, loadConfig, NOTIFY_EVENT_TYPES, resolveMonitorConfig,
   resolvePermissions, ROLE_NAME_RE, validateMonitorConfig,
   type CommonPermissions, type MonitorConfig, type MonitorInterrupt, type NotifyEventType,
   type SessionBackendId,
@@ -15,16 +15,16 @@ import {
 import { replaceFileAtomically } from '../atomic-file.js';
 import { stateRoot } from '../paths.js';
 import {
-  spawnDryRun, spawnPermanent, spawnTemp, validateSpawnOpts,
+  spawnDryRun, spawnPermanent, spawnTemp,
   type SpawnOpts, type SupervisorLauncher,
 } from '../spawn.js';
 import type { OpsDeps } from '../ops.js';
 import type { ResolvedRole } from '../config.js';
 import { FleetError, normalizeError } from './errors.js';
 import { inheritCallerSpawnDefaults, type ManagedFleetSpawnResult } from '../fleet-proxy.js';
-import { effectivePermissionMode } from '../permissions.js';
-import { effectiveRoleModel } from '../model-env.js';
-import { selectionOrigin, summarizeResolvedLaunch } from '../lifecycle-summary.js';
+import { getAdapter } from '../harness/registry.js';
+import { reviewCreation,type CreationAccess } from './creation-admission.js';
+import type { SessionCatalog } from './session-catalog.js';
 
 export interface CreateRoleSessionRequest {
   name: string;
@@ -115,6 +115,7 @@ export interface CreationAction {
 }
 
 export interface RoleCreationServiceOptions {
+  catalog?:SessionCatalog;
   configPath?: string;
   ops: OpsDeps;
   binPath: string;
@@ -165,7 +166,8 @@ export class RoleCreationService {
   previewSpawn(input: { origin: 'direct'; options: SpawnOpts }
     | { origin: 'managed'; caller: ResolvedRole; options: SpawnOpts }): CreationPlan {
     if (input.origin === 'direct') {
-      const options = { ...input.options, surface: 'cli' as const };
+      const options = { ...input.options, configPath: input.options.configPath ?? this.options.configPath,
+        surface: 'cli' as const };
       return { origin: 'direct', options, preview: spawnDryRun(options) };
     }
     const inherited = inheritCallerSpawnDefaults(
@@ -177,46 +179,24 @@ export class RoleCreationService {
       inherited: inherited.inherited, preview: spawnDryRun(options) };
   }
 
+  async reviewSpawn(options:SpawnOpts){
+    const plan=this.previewSpawn({origin:'direct',options:structuredClone(options)}) as Extract<CreationPlan,{origin:'direct'}>;
+    const {assertCurrent}=await reviewCreation(plan.options,plan.preview.resolvedRole,loadConfig(plan.options.configPath).files,{catalog:this.options.catalog});
+    assertCurrent();
+    return {plan,assertCurrent};
+  }
+
   async createDirect(options: SpawnOpts): Promise<{
     plan: Extract<CreationPlan, { origin: 'direct' }>; statePath: string;
   }> {
     requireManualLaunch();
-    const plan = this.previewSpawn({ origin: 'direct', options }) as Extract<CreationPlan, { origin: 'direct' }>;
-    return { plan, statePath: await this.launchSync(plan.options) };
+    const {plan,assertCurrent}=await this.reviewSpawn(options);
+    assertCurrent();
+    return { plan, statePath: await this.launchSync(plan.options,{guard:assertCurrent}) };
   }
 
-  async createManaged(caller: ResolvedRole, requested: SpawnOpts): Promise<ManagedFleetSpawnResult> {
-    requireManualLaunch(true);
-    const plan = this.previewSpawn({ origin: 'managed', caller, options: requested }) as
-      Extract<CreationPlan, { origin: 'managed' }>;
-    const creationActionId = requested.roomMemberStartup?.task_id
-      ? requested.creationActionId ?? randomUUID() : randomUUID();
-    plan.options.creationActionId = creationActionId;
-    const statePath = await this.launchSync(plan.options);
-    const selectionSummary = (kind: 'brain' | 'role'): string => {
-      const value = plan.options[kind];
-      const provenance = plan.inherited.includes(kind) ? 'inherited' : 'explicit';
-      if (!value) return `unresolved (${provenance})`;
-      if ('ref' in value) return `ref:${value.ref} (${provenance})`;
-      const fingerprint = hash(value.inline).slice(0, 16);
-      return `inline:sha256:${fingerprint} (${provenance})`;
-    };
-    const permissionMode = effectivePermissionMode(plan.preview.resolvedRole);
-    return {
-      caller: plan.caller, role: plan.options.name,
-      lifetime: plan.options.temp ? 'temporary' : 'permanent', statePath,
-      harness: plan.preview.resolvedRole.harness, session: plan.preview.resolvedRole.session,
-      ...(effectiveRoleModel(plan.preview.resolvedRole) ? { model: effectiveRoleModel(plan.preview.resolvedRole)! } : {}),
-      monitor: { mode: plan.preview.resolvedRole.monitor.mode, interrupt: plan.preview.resolvedRole.monitor.interrupt },
-      permissionMode, inherited: plan.inherited,
-      creationActionId,
-      brainSummary: selectionSummary('brain'), roleSummary: selectionSummary('role'),
-      configuration: summarizeResolvedLaunch(plan.preview.resolvedRole, {
-        role: selectionOrigin(plan.options.role ?? plan.options.agentDefinition?.role),
-        brain: selectionOrigin(plan.options.brain ?? plan.options.agentDefinition?.brain),
-        permissionMode,
-      }),
-    };
+  async createManaged(_caller: ResolvedRole, _requested: SpawnOpts): Promise<ManagedFleetSpawnResult> {
+    return denyManagedLaunch();
   }
 
   private launchSync(options: SpawnOpts, creation?: CreationDeps): Promise<string> {
@@ -254,13 +234,27 @@ export class RoleCreationService {
     };
   }
 
-  async preview(input: CreateRoleSessionRequest): Promise<CreationPreview> {
-    const request = this.validate(input);
+  async preview(input: CreateRoleSessionRequest,access:CreationAccess={}): Promise<CreationPreview> {
+    const {preview,assertCurrent}=await this.review(this.validate(input),access);
+    assertCurrent();
+    return preview;
+  }
+
+  private async review(request:CreateRoleSessionRequest,access:CreationAccess) {
+    access.guard?.();
     const cfg = loadConfig(this.options.configPath);
     const defaults = cfg.defaults;
     const opts = this.spawnOptions(request);
-    validateSpawnOpts(opts);
-    const resolved = spawnDryRun(opts).resolvedRole;
+    let resolved: ResolvedRole;
+    try {
+      resolved = spawnDryRun(opts).resolvedRole;
+    } catch (error) {
+      // The base configuration loaded successfully. A schema error while
+      // adding this definition is an input error, not a server diagnostic.
+      if (error instanceof ConfigError)
+        throw new FleetError('invalid_request', 'Check the role, harness, model and effort settings.');
+      throw error;
+    }
     const cwd = request.cwd ? this.resolveCwd(request.cwd) : undefined;
     const effective = {
       name: request.name, identity: request.name,
@@ -270,23 +264,25 @@ export class RoleCreationService {
       permissions: resolvePermissions(defaults.permissions, request.permissions),
       monitor: resolveMonitorConfig(defaults.monitor, request.monitor, { harness: resolved.harness }),
     };
+    const {assertCurrent,revision,version}=await reviewCreation(opts,resolved,cfg.files,{catalog:this.options.catalog,...access});
+    assertCurrent();
     const warnings: string[] = [];
-    if (request.permissions.approval === 'allow')
-      warnings.push(effective.harness === 'codex' && effective.session === 'acp'
-        ? 'approval=allow maps to elevated Codex ACP agent-full-access and widens the native sandbox to danger-full-access'
-        : 'approval=allow maps to an elevated native permission mode');
-    if (request.permissions.filesystem === 'unrestricted')
+    const policy=getAdapter(effective.harness).creationWarnings?.(resolved);
+    if (effective.permissions.approval === 'allow')
+      warnings.push(policy?.elevated ?? 'approval=allow maps to an elevated native permission mode');
+    if (effective.permissions.filesystem === 'unrestricted')
       warnings.push('filesystem=unrestricted grants access outside the workspace');
-    if (request.permissions.filesystem === 'read-only' && effective.harness === 'claude-code')
-      warnings.push('Claude Code has no read-only permission mode: the agent asks before each change, and an approved change is made');
+    if (effective.permissions.filesystem === 'read-only' && policy?.readOnly)
+      warnings.push(policy.readOnly);
     const existingIdentity = await this.checkIdentity(request.name);
+    assertCurrent();
     if (existingIdentity === 'verified')
       warnings.push(`local identity '${request.name}' already exists and will be reused`);
     else if (existingIdentity === 'missing')
       warnings.push(`identity '${request.name}' will be created and bound by the harness on first boot`);
     else
       warnings.push('identity existence could not be verified; first-boot creation may be required');
-    if (warnings.some(warning => /elevated|outside/.test(warning)) && !request.highRiskAcknowledged)
+    if ((effective.permissions.approval==='allow'||effective.permissions.filesystem==='unrestricted') && !request.highRiskAcknowledged)
       throw new FleetError('invalid_request', 'high-risk permissions require explicit acknowledgment');
     const capabilities = await this.capabilities();
     const prerequisites = [...capabilities.reasons];
@@ -299,44 +295,59 @@ export class RoleCreationService {
       cwd: request.cwd ? 'request' : 'built-in', permissions: 'request',
       monitor: request.monitor ? 'request' : defaults.monitor ? 'fleet-default' : 'built-in',
     } as const;
-    const fingerprint = this.configFingerprint(cfg.files);
+    assertCurrent();
     const identityBootstrap = {
       existingIdentity, derivedIdentity: request.name,
       mode: 'current-fleet-first-boot' as const,
       bindingEvidence: 'not-structured' as const,
     };
-    const previewHash = hash({ request, effective, identityBootstrap, fingerprint });
-    return {
+    const previewHash = hash({ request, effective, identityBootstrap, version, revision });
+    return {assertCurrent,preview:{
       request, effective, provenance, warnings, prerequisites,
       identityBootstrap, previewHash,
-    };
+    } satisfies CreationPreview};
   }
 
   async create(
     input: CreateRoleSessionRequest, previewHash: string, idempotencyKey: string, browserSession: string,
     /** Checks a new request only; a retry of an accepted request returns its action. */
-    checkNewRequest?: (input: CreateRoleSessionRequest) => Promise<void>,
+    checkNewRequest?: CreationAccess | ((input: CreateRoleSessionRequest) => Promise<void>),
   ): Promise<CreationAction> {
     requireManualLaunch();
     if (!/^[A-Za-z0-9_-]{22,256}$/.test(idempotencyKey))
       throw new FleetError('invalid_request', 'Idempotency-Key must contain at least 128 bits');
-    const requestHash = hash(this.validate(input));
+    const access=typeof checkNewRequest==='function'?{}:checkNewRequest??{};
+    const request=this.validate(input);
+    const requestHash=hash(request);
     const key = hash(`${browserSession}\0${idempotencyKey}`);
-    const existing = this.idempotency.get(key);
-    if (existing) {
+    const replay=()=>{
+      access.guard?.();
+      const existing = this.idempotency.get(key);
+      if(!existing)return;
       if (existing.requestHash !== requestHash)
         throw new FleetError('idempotency_conflict', 'Idempotency-Key was already used for another request');
       return this.actions.get(existing.actionId)!;
+    };
+    const previous=replay();
+    if(previous)return previous;
+    let reviewed;
+    try {
+      if(typeof checkNewRequest==='function')await checkNewRequest(structuredClone(request));
+      reviewed=await this.review(request,access);
+    } catch(error) {
+      const accepted=replay();
+      if(accepted)return accepted;
+      throw error;
     }
-    await checkNewRequest?.(input);
-    const preview = await this.preview(input);
+    // A concurrent retry may have won while discovery or identity checks ran.
+    const accepted=replay();
+    if(accepted)return accepted;
+    const {preview,assertCurrent}=reviewed;
+    assertCurrent();
     if (preview.previewHash !== previewHash)
       throw new FleetError('stale_state', 'preview is stale; review the effective plan again');
     if (preview.prerequisites.length)
       throw new FleetError('prerequisite_unavailable', preview.prerequisites.join('; '));
-    const capabilities = await this.capabilities();
-    if (!capabilities.available)
-      throw new FleetError('prerequisite_unavailable', capabilities.reasons.join('; '));
     if (this.inFlight.has(preview.effective.name))
       throw new FleetError('conflict', `role '${preview.effective.name}' is already being created`);
     const now = new Date().toISOString();
@@ -348,20 +359,22 @@ export class RoleCreationService {
       idempotencyHash: key,
       identityBindingEvidence: 'not-structured',
     };
+    this.persist(action);
     this.idempotency.set(key, { requestHash, actionId: action.actionId });
     this.actions.set(action.actionId, action);
-    this.persist(action);
     this.inFlight.add(action.roleId);
-    void this.run(action, preview).finally(() => this.inFlight.delete(action.roleId));
+    void this.run(action, preview,assertCurrent).finally(() => this.inFlight.delete(action.roleId));
     return action;
   }
 
   /** A copy: progress advances the stored receipt in place, and a reader compares or serializes what it was given later. */
   get(actionId: string): CreationAction | undefined { return structuredClone(this.actions.get(actionId)); }
 
-  private async run(action: CreationAction, preview: CreationPreview): Promise<void> {
+  private async run(action: CreationAction, preview: CreationPreview,guard:()=>void): Promise<void> {
     try {
+      guard();
       const latestIdentity = await this.checkIdentity(action.roleId);
+      guard();
       if (
         latestIdentity === 'verified'
         && preview.identityBootstrap.existingIdentity !== 'verified'
@@ -373,6 +386,7 @@ export class RoleCreationService {
         );
       }
       const creation: CreationDeps = {
+        guard,
         // Permanent identity infrastructure is reconciled before launch. A
         // temporary identity must still be created by its eventual connector
         // session because that exact lease owns cleanup.
@@ -455,7 +469,7 @@ export class RoleCreationService {
         throw new FleetError('invalid_request', 'web creation supports monitor.inject=notification only');
     }
     return {
-      ...input, brain: structuredClone(input.brain), role: structuredClone(input.role),
+      ...input, permissions:structuredClone(input.permissions), brain: structuredClone(input.brain), role: structuredClone(input.role),
       coordinator: input.coordinator?.trim() || undefined,
       monitor: input.monitor ? structuredClone(input.monitor) : undefined,
     };
@@ -512,13 +526,6 @@ export class RoleCreationService {
       return;
     }
     this.stage(action, stage);
-  }
-
-  private configFingerprint(files: string[]): Array<{ file: string; mtimeMs: number; size: number }> {
-    return files.map(file => {
-      const stat = statSync(file);
-      return { file, mtimeMs: stat.mtimeMs, size: stat.size };
-    });
   }
 
   private stage(action: CreationAction, stage: CreationStage, detail?: string): void {

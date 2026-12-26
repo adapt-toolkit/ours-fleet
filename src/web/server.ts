@@ -514,11 +514,12 @@ export async function buildWebServer(
     return services.creation.capabilities();
   });
 
-  const checkInlineBrain=catalog.creation;
+  const creationAccess=(session:ReturnType<typeof auth.authenticate>)=>({catalog,guard:()=>{
+    if(!auth.sessionValid(session))throw new FleetError('unauthorized','Session has expired.');
+  }});
   app.post('/api/v1/roles/preview', async request => {
-    auth.authenticate(request, true);
-    await checkInlineBrain(request.body as CreateRoleSessionRequest);
-    return services.creation.preview(request.body as CreateRoleSessionRequest);
+    const session=auth.authenticate(request, true);
+    return services.creation.preview(request.body as CreateRoleSessionRequest,creationAccess(session));
   });
 
   app.post('/api/v1/roles', async (request, reply) => {
@@ -528,7 +529,7 @@ export async function buildWebServer(
     if (!body?.request || !body.previewHash)
       throw new FleetError('invalid_request', 'request and previewHash are required');
     const action = await services.creation.create(
-      body.request, body.previewHash, idempotencyKey, session.id, checkInlineBrain);
+      body.request, body.previewHash, idempotencyKey, session.id, creationAccess(session));
     events.publish('creation.changed', action, action.roleId);
     reply.header('Location', `/api/v1/creation-actions/${encodeURIComponent(action.actionId)}`);
     reply.code(202);

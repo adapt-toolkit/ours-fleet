@@ -1,3 +1,4 @@
+import { pinSelection } from './session-catalog.js';
 import { digest } from '../assistant-chat/store.js';
 import { ownerTelegramChannel } from '../web/telegram-routes.js';
 import { layoutSupervisorId } from '../rooms-tasks/layout-control.js';
@@ -291,6 +292,7 @@ async function checkPending(
     if (!Number.isFinite(oldest) || Date.now() - oldest >= 15000 || Date.now() < result.checkedAt)
       return deny('expired');
   }
+  return oldest;
 }
 /** Give the Assistant an actionable refusal before it can announce a launch.
  * This never substitutes for the worker and supervisor checks. */
@@ -329,15 +331,16 @@ export function teamGuard(runId: string, configPath?: string, probe?: Probe) {
     const id = runId.slice(5);
     const task = getTask(id);
     if (!task.assistant_intent) return;
-    const { plan } = inspect(id, state, configPath);
+    const { plan, resolved } = inspect(id, state, configPath);
     if (!effect.startsWith('spawn:')) return;
+    const { assertSelected } = pinSelection([...resolved.values()].map((role) => role.harness));
     const key = effect.slice(6);
     if (!plan.seats.some((s) => s.key === key) || state.participants[key].instance)
       return deny('seat');
     probe ??= createTeamReadiness(configPath);
     const pending = plan.seats.filter((s) => !state.participants[s.key].instance);
     pending.sort((a, b) => Number(a.key === key) - Number(b.key === key));
-    await checkPending(
+    const oldest = await checkPending(
       id,
       plan,
       pending,
@@ -345,6 +348,21 @@ export function teamGuard(runId: string, configPath?: string, probe?: Probe) {
       configPath,
       () => inspect(id, state, configPath).plan,
     );
+    // Waiting for the name and identity reservation can outlive the account
+    // check. Reuse its original deadline, never extend it on a retry.
+    const recheck = () => {
+      requireManualLaunch();
+      if (
+        state.participants[key]?.instance ||
+        inspect(id, state, configPath).plan.seal !== plan.seal
+      )
+        return deny('changed');
+      assertSelected();
+      const now = Date.now();
+      if (now < oldest || now - oldest >= 15_000) return deny('expired');
+    };
+    recheck();
+    return recheck;
   };
 }
 function runtimeFields(role: ResolvedRole) {

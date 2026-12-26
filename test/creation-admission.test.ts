@@ -1,0 +1,317 @@
+import { it, beforeEach, afterEach, vi, expect } from 'vitest';
+import {
+  readFileSync,
+  writeFileSync,
+  mkdirSync,
+  mkdtempSync,
+  rmSync,
+  existsSync,
+  appendFileSync,
+} from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { writeV2Fixture } from './v2-fixture.js';
+import {
+  RoleCreationService,
+  type CreateRoleSessionRequest,
+  type CreationAction,
+} from '../src/application/role-creation-service.js';
+import { SessionCatalog } from '../src/application/session-catalog.js';
+import { updateSubscriptionState } from '../src/subscriptions/store.js';
+import { FleetError } from '../src/application/errors.js';
+import { preparePermanentAssignment, privateRuntimeRoot } from '../src/agent-ours/service.js';
+vi.mock('../src/agent-ours/service.js', async (original) => ({
+  ...(await original()),
+  preparePermanentAssignment: vi.fn(async () => 'unverified'),
+}));
+
+const model = 'gpt-6.1-sol';
+let root: string, configPath: string;
+const identity = vi.fn(async () => false);
+const install = vi.fn(async () => ({ created: true, detail: 'fixture' }));
+const liveness = vi.fn(async () => ({ state: 'stopped' }));
+const launch = vi.fn(() => {});
+const discover = vi.fn(async () => ({ state: 'known' as const, models: [model] }));
+const request: CreateRoleSessionRequest = {
+  name: 'Analyst',
+  brain: { inline: { harness: 'codex', session: 'acp', model, effort: 'medium' } },
+  role: { inline: {} },
+  lifetime: 'temporary',
+  openAfterCreate: true,
+  permissions: { approval: 'ask', filesystem: 'workspace' },
+};
+const key = '0123456789abcdef0123456789abcdef';
+function createService(onProgress?: (action: CreationAction) => void) {
+  return new RoleCreationService({
+    configPath,
+    onProgress,
+    binPath: '/bin/true',
+    ops: { backend: { liveness, install }, log() {}, binPath: '/bin/true' } as never,
+    catalog: new SessionCatalog({ codexModels: discover }),
+    identityProvisioner: { exists: identity },
+    tempLauncher: launch,
+    probeReady: async () => 'ready',
+  });
+}
+async function change() {
+  await updateSubscriptionState((s) => {
+    s.providers.codex.profiles.push({ id: 'another', label: 'Another', createdAt: '' });
+    s.providers.codex.activeProfileId = 'another';
+  });
+}
+beforeEach(() => {
+  root = mkdtempSync(join(tmpdir(), 'create-'));
+  vi.stubEnv('OURS_FLEET_HOME', root);
+  configPath = join(root, 'fleet.yaml');
+  writeV2Fixture(configPath, { roles: {} });
+});
+afterEach(() => {
+  vi.clearAllMocks();
+  vi.unstubAllEnvs();
+  rmSync(root, { recursive: true, force: true });
+});
+
+it('binds a reviewed model to the active subscription even if both offer it', async () => {
+  const service = createService();
+  const { previewHash } = await service.preview(request);
+  await change();
+  await expect(service.create(request, previewHash, key, 'browser')).rejects.toMatchObject({
+    code: 'stale_state',
+  });
+  expect(launch).not.toHaveBeenCalled();
+});
+it.each(['account', 'configuration', 'access'])(
+  'checks %s again after identity verification',
+  async (mode) => {
+    const service = createService();
+    let allowed = true;
+    const guard = () => {
+      if (!allowed) throw new FleetError('forbidden', 'changed');
+    };
+    identity.mockImplementationOnce(async () => {
+      if (mode === 'account') await change();
+      if (mode === 'configuration') appendFileSync(configPath, '\n# changed\n');
+      if (mode === 'access') allowed = false;
+      return false;
+    });
+    await expect(service.preview(request, { guard })).rejects.toMatchObject({
+      code: mode === 'access' ? 'forbidden' : 'stale_state',
+    });
+  },
+);
+it.each(['permanent', 'temporary'] as const)(
+  'checks the accepted %s request before the first launch effect',
+  async (lifetime) => {
+    const service = createService();
+    const input = { ...request, lifetime };
+    let allowed = true;
+    const guard = () => {
+      if (!allowed) throw new FleetError('forbidden', 'changed');
+    };
+    const { previewHash } = await service.preview(input);
+    identity.mockResolvedValueOnce(false).mockImplementationOnce(async () => {
+      allowed = false;
+      return false;
+    });
+    const action = await service.create(input, previewHash, key, 'browser', { guard });
+    await vi.waitFor(() =>
+      expect(service.get(action.actionId)).toMatchObject({
+        state: 'failed',
+        error: { code: 'forbidden' },
+      }),
+    );
+    expect(preparePermanentAssignment).not.toHaveBeenCalled();
+    expect(launch).not.toHaveBeenCalled();
+    expect(install).not.toHaveBeenCalled();
+    expect(existsSync(join(root, 'fleet', 'agents', 'Analyst.yaml'))).toBe(false);
+  },
+);
+it('rolls back the new role when the selected profile changes while the supervisor is checked', async () => {
+  const service = createService(),
+    input = { ...request, lifetime: 'permanent' as const };
+  const { previewHash } = await service.preview(input);
+  liveness.mockImplementationOnce(async () => {
+    await change();
+    return { state: 'stopped' };
+  });
+  const action = await service.create(input, previewHash, key, 'browser');
+  await vi.waitFor(() =>
+    expect(service.get(action.actionId)).toMatchObject({
+      state: 'failed',
+      error: { code: 'stale_state' },
+    }),
+  );
+  expect(liveness).toHaveBeenCalledOnce();
+  expect(install).not.toHaveBeenCalled();
+  expect(existsSync(join(root, 'fleet', 'agents', 'Analyst.yaml'))).toBe(false);
+});
+it('validates inline model and fallback choices at both the web and CLI boundaries', async () => {
+  const service = createService();
+  const brain = { inline: { harness: 'codex', model, model_chain: [model, 'gpt-5.5'] } };
+  await expect(service.preview({ ...request, brain })).rejects.toMatchObject({
+    code: 'invalid_request',
+  });
+  await expect(
+    service.createDirect({ name: 'Other', temp: true, brain, role: { inline: {} }, configPath }),
+  ).rejects.toMatchObject({ code: 'invalid_request' });
+  expect(launch).not.toHaveBeenCalled();
+});
+it('concurrent retries observe one action and a single launch', async () => {
+  const service = createService();
+  const { previewHash } = await service.preview(request);
+  const start = () => service.create(request, previewHash, key, 'browser');
+  const [a, b] = await Promise.all([start(), start()]);
+  expect(a.actionId).toBe(b.actionId);
+  await vi.waitFor(() => expect(service.get(a.actionId)?.state).toBe('session_reachable'));
+  await change();
+  discover.mockClear();
+  expect((await start()).actionId).toBe(a.actionId);
+  expect(discover).not.toHaveBeenCalled();
+  expect(launch).toHaveBeenCalledOnce();
+});
+it.each(['account', 'logout', 'retry', 'invalid'] as const)(
+  'checks the authenticated creation routes on %s',
+  async (mode) => {
+    const { buildWebServer } = await import('../src/web/server.js');
+    const { WebAuth } = await import('../src/web/auth.js');
+    const boundary = { origin: 'http://127.0.0.1:49273', host: '127.0.0.1:49273' };
+    const auth = new WebAuth(boundary.origin, boundary.host);
+    const creation = createService();
+    const server = await buildWebServer({ creation, codexModels: discover } as never, boundary, {
+      auth,
+    });
+    try {
+      const { app } = server;
+      const exchange = await app.inject({
+        method: 'POST',
+        url: '/api/v1/auth/exchange',
+        headers: { ...boundary, authorization: 'Bootstrap ' + auth.bootstrapSecret },
+      });
+      expect(exchange.statusCode).toBe(200);
+      const cookie = []
+        .concat(exchange.headers['set-cookie'] as never)
+        .map((v: string) => v.split(';')[0])
+        .join('; ');
+      const headers = {
+        ...boundary,
+        cookie,
+        'x-csrf-token': exchange.json().csrfToken,
+        'idempotency-key': key,
+      };
+      if (mode === 'invalid') {
+        for (const inline of [
+          { harness: 'unknown-private-fixture' },
+          { harness: 'codex', model, model_chain: [model, model] },
+          { harness: 'codex', model, effort: 'unknown-level' },
+        ]) {
+          const invalid = await app.inject({
+            method: 'POST',
+            url: '/api/v1/roles/preview',
+            payload: { ...request, brain: { inline } },
+            headers,
+          });
+          expect(invalid.statusCode).toBe(400);
+          expect(invalid.json().error.code).toBe('invalid_request');
+          expect(invalid.body).not.toContain(root);
+        }
+        expect(identity).not.toHaveBeenCalled();
+        const allowed = await app.inject({
+          method: 'POST',
+          url: '/api/v1/roles/preview',
+          payload: { ...request, brain: { inline: { harness: 'codex', model, effort: 'ultra' } } },
+          headers,
+        });
+        expect(allowed.statusCode).toBe(200);
+        expect(allowed.json().effective.reasoningEffort).toBe('ultra');
+        return;
+      }
+      const plan = await app.inject({
+        method: 'POST',
+        url: '/api/v1/roles/preview',
+        payload: request,
+        headers,
+      });
+      expect(plan.statusCode).toBe(200);
+      expect(plan.json().previewHash).toBeTruthy();
+      const send = () =>
+        app.inject({
+          method: 'POST',
+          url: '/api/v1/roles',
+          payload: { request, previewHash: plan.json().previewHash },
+          headers,
+        });
+      if (mode === 'retry') {
+        const accepted = await send();
+        expect(accepted.statusCode).toBe(202);
+        await vi.waitFor(() =>
+          expect(creation.get(accepted.json().actionId)?.state).toBe('session_reachable'),
+        );
+        await change();
+        discover.mockClear();
+        const again = await send();
+        expect(again.statusCode).toBe(202);
+        expect(again.json().actionId).toBe(accepted.json().actionId);
+        expect(discover).not.toHaveBeenCalled();
+        expect(launch).toHaveBeenCalledOnce();
+        return;
+      }
+      if (mode === 'logout')
+        identity.mockImplementationOnce(async () => {
+          auth.clearSessions();
+          return false;
+        });
+      else await change();
+      expect((await send()).statusCode).toBe(mode === 'logout' ? 401 : 409);
+      expect(launch).not.toHaveBeenCalled();
+    } finally {
+      await server.close();
+    }
+  },
+  15_000,
+);
+
+it('does not replace a role published during permanent identity verification', async () => {
+  const file = join(root, 'fleet', 'agents', 'Analyst.yaml');
+  const contents = 'brain: { inline: { harness: codex } }\nrole: { inline: { mission: other } }\n';
+  vi.mocked(preparePermanentAssignment).mockImplementationOnce(async () => {
+    mkdirSync(join(root, 'fleet', 'agents'), { recursive: true });
+    writeFileSync(file, contents);
+    return 'unverified';
+  });
+  const service = createService(),
+    input = { ...request, lifetime: 'permanent' as const };
+  const { previewHash } = await service.preview(input);
+  const action = await service.create(input, previewHash, key, 'browser');
+  await vi.waitFor(() => expect(service.get(action.actionId)?.state).toBe('failed'));
+  expect(readFileSync(file, 'utf8')).toBe(contents);
+  expect(install).not.toHaveBeenCalled();
+});
+it('does not launch or erase a role edited while checking liveness', async () => {
+  const file = join(root, 'fleet', 'agents', 'Analyst.yaml');
+  const service = createService(),
+    input = { ...request, lifetime: 'permanent' as const };
+  const { previewHash } = await service.preview(input);
+  liveness.mockImplementationOnce(async () => {
+    appendFileSync(file, '\n# Operator edit\n');
+    return { state: 'stopped' };
+  });
+  const action = await service.create(input, previewHash, key, 'browser');
+  await vi.waitFor(() => expect(service.get(action.actionId)?.state).toBe('rollback_incomplete'));
+  expect(readFileSync(file, 'utf8')).toContain('# Operator edit');
+  expect(install).not.toHaveBeenCalled();
+});
+it('checks access after the writing_role notification before any temporary launch record', async () => {
+  let current = true;
+  const service = createService((action) => {
+    if (action.state === 'writing_role') current = false;
+  });
+  const { previewHash } = await service.preview(request);
+  const action = await service.create(request, previewHash, key, 'browser', {
+    guard() {
+      if (!current) throw new FleetError('forbidden', 'changed');
+    },
+  });
+  await vi.waitFor(() => expect(service.get(action.actionId)?.error?.code).toBe('forbidden'));
+  expect(existsSync(join(privateRuntimeRoot(), 'launches'))).toBe(false);
+  expect(launch).not.toHaveBeenCalled();
+});

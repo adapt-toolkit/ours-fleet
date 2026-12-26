@@ -478,6 +478,7 @@ export async function prepareManagedAgent(
 /** Explicit trusted inventory migration: read and pin existing permanent CID, never bind. */
 export async function preparePermanentAssignment(
   role: ResolvedRole,
+  guard?:()=>void,
 ): Promise<'verified' | 'unverified'> {
   const profile = readClientProfile({ ...process.env, ...role.env });
   if (!profile) throw Error('MANAGED_OURS_REQUIRES_EXPLICIT_DAEMON_PROFILE');
@@ -491,8 +492,10 @@ export async function preparePermanentAssignment(
     env: {},
   });
   try {
+    guard?.();
     const rows = await client.listIdentities(),
       row = rows.find((r) => r.name === role.identity);
+    guard?.();
     if (!row) return 'unverified';
     if (row.type !== 'agent' || row.principal !== 'default' || row.temporary)
       throw Error('PERMANENT_ASSIGNMENT_NOT_AN_AGENT');

@@ -32,6 +32,7 @@ import { provesGeneratedAgentSource } from './generated-agent-source.js';
 export interface InstallOutcome extends BackendInstallOutcome { role: string }
 
 export interface OpsDeps {
+  beforeInstall?():void;
   onReplacement?(token:string):void;
   backend: SupervisorBackend;
   binPath: string;
@@ -142,8 +143,10 @@ export async function up(
       deps.log(error.message);
       continue;
     }
+    deps.beforeInstall?.();
     const guarantee = await reconcilePermanentRoleIdentities(
-      role, deps.identityProvisioner ?? daemonIdentityProvisioner(), deps.log, identityGuarantee);
+      role, deps.identityProvisioner ?? daemonIdentityProvisioner(), deps.log, identityGuarantee, deps.beforeInstall);
+    deps.beforeInstall?.();
     const dir = applyRole(role, { configPath, identityGuarantee: guarantee });
     // Stopping a process never authorizes a new conversation.
     // An explicit operator `up` is the sanctioned way to release a held-down
@@ -157,6 +160,7 @@ export async function up(
     // only the registrations IT made. Announced immediately as well as
     // returned: a later role in this same loop can throw, and the registrations
     // already made must still be undoable.
+    deps.beforeInstall?.();
     const outcome = { ...await deps.backend.install(role.name, deps.binPath), role: role.name };
     if (outcome.created) deps.onInstalled?.(outcome);
     outcomes.push(outcome);

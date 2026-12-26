@@ -301,6 +301,9 @@ export function makeClaudeCodeAdapter(
       },
     }, transport),
     supportsResume: true,
+    creationWarnings:()=>({
+      readOnly:'Claude Code has no read-only permission mode: the agent asks before each change, and an approved change is made'
+    }),
     modelSettings: {
       onboarding: { order: 1 },
       profile: {

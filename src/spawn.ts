@@ -8,10 +8,11 @@ import { storeRoomSecret, storeTemporaryLaunch, preparePermanentAssignment } fro
 import { ensureWorkspace } from './rooms-tasks/workspace.js';
 import { assertCwdNotInRemovedTaskFolder } from './rooms-tasks/workspace-removal.js';
 import { spawn as spawnChild } from 'node:child_process';
-import { closeSync, existsSync, lstatSync, mkdirSync, openSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { closeSync, existsSync, lstatSync, mkdirSync, openSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { parse, stringify } from 'yaml';
-import { agentDir, defaultConfigPath } from './paths.js';
+import { isDeepStrictEqual } from 'node:util';
+import { agentDir, defaultConfigPath, stateRoot } from './paths.js';
 import { validateIsolationConfig } from './isolation/policy.js';
 import type { IsolationConfig } from './isolation/types.js';
 import type { AgentLoopsConfig, ResolvedRoleLoop } from './loops/config.js';
@@ -26,6 +27,7 @@ import {
 } from './config.js';
 import { resolveRoleModelEnv } from './model-env.js';
 import { applyRole, up, type OpsDeps } from './ops.js';
+import { withFileLock } from './atomic-file.js';
 import { START_STAGGER_FILE } from './runner.js';
 import {
   buildProvenance, daemonIdentityProvisioner,
@@ -319,6 +321,7 @@ export async function spawnPermanent(
   o: SpawnOpts, deps: OpsDeps, creation: CreationDeps = {},
 ): Promise<string> {
   requireManualLaunch(o.surface === 'agent' || !!o.callerRole);
+  creation.guard?.();
   validateSpawnOpts(o);
   if (o.isolationFile) readIsolationFile(o.isolationFile);   // fail before reserving
   // Preserve the detailed owner/source diagnostic for an existing identity.
@@ -336,15 +339,27 @@ export async function spawnPermanent(
       // Pin an existing assignment without binding; the supervisor provisions
       // a missing role identity before starting its harness.
       creation.onStage?.('checking_identity');
-      const assignment = await preparePermanentAssignment(prepared.role);
+      creation.guard?.();
+      const assignment = await preparePermanentAssignment(prepared.role,creation.guard);
       const guarantee = { state: assignment, evidence: assignment === 'verified' ? 'verified' as const : 'missing' as const };
       creation.onStage?.('checking_identity', { result: guarantee.evidence, guarantee: guarantee.state });
+      creation.guard?.();
       captureChatPopulation(o.configPath);
-      const agentRoot = join(splitRootFor(o.configPath ?? defaultConfigPath()), 'agents');
-      mkdirSync(agentRoot, { recursive: true });
+      const root=splitRootFor(o.configPath ?? defaultConfigPath());
+      const file=join(root,'agents',`${o.name}.yaml`);
+      const editLock=`${root}.web-edit.lock`;
       creation.onStage?.('writing_role');
-      const file = join(agentRoot, `${o.name}.yaml`);
-      writeRoleFile(tx, file, stringify(prepared.definition));
+      const assertFile=await withFileLock(editLock,()=>{
+        creation.guard?.();
+        assertNameFree(o);
+        return writeRoleFile(tx,file,stringify(prepared.definition),editLock);
+      });
+      const assertLaunch=()=>{
+        creation.guard?.();
+        deps.beforeInstall?.();
+        assertFile();
+      };
+      assertLaunch();
       // `up` materialises the state dir and registers the service. Journal the
       // dir before it exists so a failure leaves the name genuinely reusable
       // rather than blocked by a half-built directory.
@@ -379,10 +394,12 @@ export async function spawnPermanent(
         prepared.role.approvalSource ?? 'unknown', prepared.definition.permissions?.approval ?? null,
       );
       creation.onStage?.('registering_supervisor');
+      assertLaunch();
       await up(
         loadConfig(o.configPath), [o.name],
         {
           ...deps,
+          beforeInstall: assertLaunch,
           ...(creation.identityProvisioner
             ? { identityProvisioner: creation.identityProvisioner } : {}),
           onInstalled: outcome => registered.push(outcome.role),
@@ -423,6 +440,7 @@ export async function spawnTemp(
   creation: CreationDeps = {},
 ): Promise<string> {
   requireManualLaunch(o.surface === 'agent' || !!o.callerRole);
+  creation.guard?.();
   validateSpawnOpts(o);
   if (o.isolationFile) readIsolationFile(o.isolationFile);   // fail before reserving
   const prepared = resolvedSpawn(o);                         // canonical validation before mutation
@@ -449,7 +467,8 @@ export async function spawnTemp(
       creation.onStage?.('checking_identity', {
         result: 'unknown', guarantee: 'unverified',
       });
-      return spawnTempInner(o, prepared.role, binPath, launch, tx, creation.onStage);
+      creation.guard?.();
+      return spawnTempInner(o, prepared.role, binPath, launch, tx, creation);
     },
     creation,
   );
@@ -457,7 +476,7 @@ export async function spawnTemp(
 
 async function spawnTempInner(
   o: SpawnOpts, preparedRole: ResolvedRole, binPath: string, launch: SupervisorLauncher, tx: CreationTransaction,
-  onStage: CreationDeps['onStage'],
+  {onStage,guard}: CreationDeps,
 ): Promise<string> {
   const cfg = loadConfig(o.configPath);
   const { temporaryLoops, ...launchRole } = preparedRole;
@@ -470,10 +489,13 @@ async function spawnTempInner(
   };
   // A sealed definition may name a coordinator Agent that a migration has since renamed.
   if (role.coordinator) role.coordinator = currentAgentId(role.coordinator);
-  storeTemporaryLaunch(role, o.creationActionId ?? randomUUID());
+  onStage?.('writing_role');
+  guard?.();
+  // A new layout seat needs no private launch descriptor until admission
+  // succeeds. Do not leave one behind (or replace a predecessor) on refusal.
+  if (!o.taskOwner?.layout) storeTemporaryLaunch(role, o.creationActionId ?? randomUUID());
   storeRoomSecret(role);
   if (role.roomMemberStartup) role.roomMemberStartup = { ...role.roomMemberStartup, invite: '' };
-  onStage?.('writing_role');
   const dir = applyRole(role, { temp: true, identityGuarantee: 'unverified', configPath: o.configPath });
   const provenance = buildProvenance({
     role: o.name, lifetime: 'temporary', fleetVersion: VERSION,
@@ -482,9 +504,30 @@ async function spawnTempInner(
   });
   writeProvenance(dir, provenance);
   lastProvenance = provenance;
+  const preparedDir = lstatSync(dir);
+  let prepared: ReturnType<typeof prepareTempSupervisor> | undefined;
+  let enteredLauncher = false;
   tx.record({
     stage: `temp state dir ${dir}`,
     undo: async () => {
+      if (!enteredLauncher && prepared) {
+        // No process was requested. Isolate only this preparation by launch ID.
+        // Never retire it as a stopped process or retain an unstarted task brief.
+        const current = lstatSync(dir);
+        if (!current.isDirectory() || current.dev !== preparedDir.dev || current.ino !== preparedDir.ino
+            || !isDeepStrictEqual(readTempSupervisor(dir), prepared))
+          throw Error('temporary launch preparation changed during rollback');
+        const recovery = join(stateRoot(), 'recovery', 'unlaunched');
+        mkdirSync(recovery, { recursive: true, mode: 0o700 });
+        const stage = join(recovery, prepared.launchId);
+        renameSync(dir, stage);
+        const moved = lstatSync(stage);
+        if (!moved.isDirectory() || moved.dev !== preparedDir.dev || moved.ino !== preparedDir.ino
+            || !isDeepStrictEqual(readTempSupervisor(stage), prepared))
+          throw Error('temporary launch preparation changed during isolation');
+        rmSync(stage, { recursive: true });
+        return;
+      }
       if (o.taskOwner || role.roomMemberStartup?.task_id) {
         await stopTempSupervisor(o.name);
         const supervisor = readTempSupervisor(dir);
@@ -508,7 +551,7 @@ async function spawnTempInner(
   // out; a lone temp spawn still waits zero (time-based gate).
   if (cfg.startStaggerMs > 0)
     writeFileSync(join(dir, START_STAGGER_FILE), String(cfg.startStaggerMs));
-  prepareTempSupervisor(dir, o.name, o.taskOwner ?? (o.roomMemberStartup?.task_id ? {
+  prepared = prepareTempSupervisor(dir, o.name, o.taskOwner ?? (o.roomMemberStartup?.task_id ? {
     taskId: o.roomMemberStartup.task_id,
     roomId: o.roomMemberStartup.room_id,
     roomIdentityCid: o.roomMemberStartup.room_identity_cid,
@@ -519,6 +562,9 @@ async function spawnTempInner(
   // runner gets its own transient unit/job, so stopping the coordinator's unit
   // cannot kill a live worker in the coordinator's cgroup.
   onStage?.('starting_temp');
+  guard?.();
+  if (o.taskOwner?.layout) storeTemporaryLaunch(role, o.taskOwner.creationActionId);
+  enteredLauncher = true;
   await launch(binPath, ['_run-temp', o.name], dir);
   return dir;
 }

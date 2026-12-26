@@ -157,6 +157,7 @@ export interface HarnessAdapter {
   /** Harness-specific construction behind Fleet's shared live-session contract. */
   agentSession: AgentSessionAdapter;
   supportsResume: boolean;
+  creationWarnings?(role:ResolvedRole): {elevated?:string;readOnly?:string};
   /** A persistent role retains its workspace, but each launch creates a distinct conversation. */
   conversationStart?: 'always-new';
   checkPrereqs(): Promise<PrereqReport>;
