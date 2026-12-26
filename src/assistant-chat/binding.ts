@@ -19,7 +19,7 @@ export function activePrompts(runtime:ManagedRuntime){
  const single=runtime.promptId?.();
  return single?[single]:[];
 }
-export interface ChatConfig {scope:string;cid:string;since:number;archives?:Array<{scope:string;cid:string;since:number}>}
+export interface ChatConfig {scope:string;cid:string;since:number;restoredFrom?:string;archives?:Array<{scope:string;cid:string;since:number}>}
 export interface ChatBinding extends ChatConfig {
  runtime:ManagedRuntime;
  agentFence?: <T>(work:()=>T)=>T;
@@ -42,11 +42,16 @@ export function transcriptAccess(role:string) {
  const revision=transcriptRevision(role);
  return ()=>!!revision && revision===transcriptRevision(role);
 }
+export function assertChatReady(){
+ if(existsSync(join(stateRoot(),'assistant-chat','repair-203.pending')))throw Error('chat_repair_incomplete');
+}
 function storedConfig():ChatConfig|undefined{
+ assertChatReady();
  if(!existsSync(configPath()))return;
  const c=JSON.parse(readFileSync(configPath(),'utf8'));
  if(!c||!OURS_ADDRESS.test(c.cid)||!/^ap_[0-9a-f-]{36}$/.test(c.scope)||!Number.isSafeInteger(c.since))throw Error('chat_config_invalid');
- return {scope:c.scope,cid:c.cid,since:c.since,archives:c.archives??[]};
+ return {scope:c.scope,cid:c.cid,since:c.since,archives:c.archives??[],
+   ...(typeof c.restoredFrom==='string' && /^ap_[0-9a-f-]{36}$/.test(c.restoredFrom) && c.restoredFrom!==c.scope ? {restoredFrom:c.restoredFrom} : {})};
 }
 function live(r:ManagedRuntime){
  if(r.role!=='Assistant'||r.task||r.dir!==agentDir('Assistant')||!OURS_ADDRESS.test(r.cid)||!r.capability)return false;
@@ -55,10 +60,10 @@ function live(r:ManagedRuntime){
   return d.generation===r.generation && d.capability===r.capability && canonicalAddress(d.cid)===canonicalAddress(r.cid);
  }catch{return false}
 }
-// A pre-upgrade file lacks an owner stamp. Adopt it once in place. Subsequent
-// incarnations, even with the same CID, start on a fresh opaque scope.
+// A pre-upgrade file lacks an owner stamp. Adopt it once in place. Previously stamped
+// scopes require an exact owner or a verified permanent handoff.
 const ownerFile = () => join(stateRoot(),'assistant-chat','assistant-owner.json');
-export function activateChat(runtime:ManagedRuntime, owner?:string):ChatConfig{
+export function activateChat(runtime:ManagedRuntime, owner?:string, predecessor?:{owner:string;scope:string}):ChatConfig{
  return withSynchronousFileLock(configPath()+'.lock',()=>{
   if(!live(runtime))throw Error('forbidden');
   const current=storedConfig(),cid=canonicalAddress(runtime.cid);
@@ -67,7 +72,9 @@ export function activateChat(runtime:ManagedRuntime, owner?:string):ChatConfig{
    if(owner) replaceFileAtomically(ownerFile(),JSON.stringify({owner,scope:config.scope}),0o600,{}, {durable:true});
    return config;
   };
-  if(current?.cid===cid && (!previous || (previous.owner===owner && previous.scope===current.scope))) {
+  const continuation = predecessor && previous?.owner === predecessor.owner &&
+    previous.scope === predecessor.scope && current?.scope === predecessor.scope;
+  if(current?.cid===cid && (!previous || (previous.owner===owner && previous.scope===current.scope) || continuation)) {
    if(owner && !previous) openChat(stateRoot()).close();
    return stamp(current);
   }

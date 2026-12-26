@@ -98,7 +98,8 @@ export function registerChatRoutes(app:FastifyInstance,services:WebServices,auth
    const control=await services.session('Assistant');
    online=!!control.submitPromptV2&&(await control.describe()).features.includes('identity_bound_prompts');
   }catch{/* Stopped sessions keep their durable queue. */}
-  return {mode:'personal',scopeToken:b.scope,canSend:true,canUpload:true,online};
+  return {mode:'personal',scopeToken:b.scope,canSend:true,canUpload:true,online,
+    ...(b.restoredFrom ? {restoredFrom:b.restoredFrom} : {})};
  });
 
  const guarded=new WeakMap<FastifyRequest,()=>boolean>();

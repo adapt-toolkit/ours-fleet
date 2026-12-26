@@ -20,6 +20,7 @@ import { retireChatExemption } from './population.js';
 import { verifiedFleetCaller } from '../fleet-caller.js';
 import { publishFleetResourceCommit } from '../application/resource-observer.js';
 import { FleetError } from '../application/errors.js';
+import { continuesChat } from './predecessor.js';
 import { chatPreference } from './mode.js';
 
 // This context is supplied only by the owner of the supervised child. A
@@ -160,7 +161,7 @@ function evidence({ member, role }: ReturnType<typeof permanent>) {
       return deny();
     credential = digest(d.capability);
   }
-  return { instance: journal.instance, cid, generation, credential, action:journal.action };
+  return { instance: journal.instance, cid, generation, credential, action:journal.action, dir, daemon, name };
 }
 
 export function profileContext(roleId:string, cache?:ConfigCache){
@@ -205,7 +206,8 @@ export function activateAgentChat(runtime: ManagedRuntime, launch: FleetMember) 
       member.desired !== 'running'
     )
       return deny();
-    const { instance, cid, generation, credential } = evidence(current);
+    const verified = evidence(current);
+    const { instance, cid, generation, credential } = verified;
     if (
       runtime.generation !== generation ||
       canonicalAddress(runtime.cid) !== cid ||
@@ -216,7 +218,9 @@ export function activateAgentChat(runtime: ManagedRuntime, launch: FleetMember) 
     const old = previous(member);
     const same = old?.instance === instance && old.cid === cid;
     if (same && old.generation > generation) return deny();
-    let scope = same
+    const successor = old && old.cid === cid && old.instance !== instance &&
+      continuesChat(verified.dir, member.name, verified, old);
+    let scope = same || successor
       ? old.scope
       : old
         ? 'ap_' + randomUUID()
@@ -225,10 +229,9 @@ export function activateAgentChat(runtime: ManagedRuntime, launch: FleetMember) 
     if (member.name === 'Assistant') {
       const setting = chatPreference().mode;
       if (setting === 'legacy' || setting === 'default') return;
-      const config =
-        setting === 'on'
-          ? activateChat(runtime, member.incarnation + ':' + instance)
-          : chatConfig();
+      if (setting === 'pause' && !same && !successor) return;
+      const config = activateChat(runtime, member.incarnation + ':' + instance,
+        successor ? {owner:member.incarnation + ':' + old.instance, scope:old.scope} : undefined);
       if (!config || config.cid !== cid) return;
       scope = config.scope;
       mode = setting === 'on' ? 'personal' : 'paused';

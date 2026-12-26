@@ -424,3 +424,47 @@ it('retries exact retirement after owner release before saga erasure without tou
   expect(daemon.releases).toBe(1); expect(daemon.rows.has(role.identity)).toBe(false);
   expect(daemon.rows.get('PersonalAssistant')).toEqual(sibling);
 });
+
+it.each(['Assistant','Agent'])('retains the chat over a real permanent RELEASED handoff for %s', async name => {
+  await import('../src/harness/codex.js');
+  const { writeV2Fixture } = await import('./v2-fixture.js');
+  const { registerMember, writeMember } = await import('../src/supervisor/catalog.js');
+  const { defaultConfigPath,agentDir,stateRoot } = await import('../src/paths.js');
+  const { captureChatPopulation } = await import('../src/assistant-chat/population.js');
+  const { managedChatMember,resolveAgentChat } = await import('../src/assistant-chat/agent-scope.js');
+  const { findRole,loadConfig } = await import('../src/config.js');
+  const { randomUUID } = await import('node:crypto');
+  captureChatPopulation();
+  const config=defaultConfigPath();
+  writeV2Fixture(config,{roles:{[name]:{harness:'codex',session:'acp'}}});
+  role=findRole(loadConfig(config),name);
+  stateDir=agentDir(name);
+  mkdirSync(stateDir,{recursive:true});
+  const registered=await registerMember({name,kind:'permanent',dir:stateDir,
+    environment:{OURS_CONFIG:join(root,'profile.json')}});
+  const launch = async (mode:string) => {
+    writeFileSync(join(stateRoot(),'assistant-chat-mode.json'),JSON.stringify({version:1,mode}));
+    const member={...registered.member,generation:randomUUID()};
+    writeMember(member);
+    const service=await managedChatMember.run(member,()=>prepareManagedAgent({...role,env:{...role.env,...member.environment}},stateDir,false));
+    try {
+      await service.runtime.startHarness(async()=>{});
+      return {instance:service.runtime.snapshot.instance,chat:resolveAgentChat(name).binding};
+    } finally {await service.close(true);}
+  };
+  const initial=await launch('on');
+  expect(initial.chat?.scope).toMatch(/^ap_/);
+  const vault=join(privateRuntimeRoot(),binderKey('11111111-1111-1111-1111-111111111111',name));
+  const read=(...p:string[])=>JSON.parse(readFileSync(join(vault,...p),'utf8'));
+  expect(read('state.json').phase).toBe('RELEASED');
+  expect(read('instance.json').predecessor).toBeUndefined();
+  const next=await launch('on');
+  expect(next.instance).not.toBe(initial.instance);
+  expect(next.chat?.scope).toEqual(initial.chat?.scope);
+  expect(read('instance.json').predecessor).toBe(initial.instance);
+  await launch('pause');
+  await launch('legacy');
+  await launch('legacy');
+  const last=await launch('on');
+  expect(last.chat?.scope).toEqual(initial.chat?.scope);
+});

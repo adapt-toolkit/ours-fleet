@@ -26,7 +26,7 @@ import type { TaskToolBinding } from '../rooms-tasks/task-tools.js';
 import type { StatusToolBinding } from '../statuses/status-tools.js';
 
 import { supportsPersonalTools } from '../assistant-chat/agent-policy.js';
-import { activateChat, chatEnabled, verifiedChatBinding } from '../assistant-chat/binding.js';
+import { assertChatReady, activateChat, chatEnabled, verifiedChatBinding } from '../assistant-chat/binding.js';
 import { openChat } from '../assistant-chat/store.js';
 import { staged, stageFromBridge } from '../assistant-chat/files.js';
 
@@ -154,6 +154,7 @@ export async function prepareManagedAgent(
   temporary: boolean,
   configPath?: string,
 ): Promise<ManagedAgentService> {
+  if (!temporary && role.name === 'Assistant') assertChatReady();
   if (role.owner_channel?.identity === role.identity) throw Error('OWNER_AGENT_IDENTITY_COLLISION');
   const profile = readClientProfile({ ...process.env, ...role.env });
   if (!profile) throw Error('MANAGED_OURS_REQUIRES_EXPLICIT_DAEMON_PROFILE');
@@ -213,7 +214,11 @@ export async function prepareManagedAgent(
       if (temporary && launch.action === prior.action)
         throw Error('TERMINAL_TEMP_REQUIRES_NEW_LAUNCH');
       instance = controller.successor();
-      atomicPrivateWrite(instancePath, { instance, role: role.name, temporary });
+      atomicPrivateWrite(instancePath, {
+        instance, role: role.name, temporary,
+        ...(!temporary && prior.lifetime === 'permanent' && !prior.room
+          ? { predecessor: prior.instance } : {}),
+      });
       if (temporary && existsSync(join(dir, 'identity-pin.json')))
         unlinkSync(join(dir, 'identity-pin.json'));
       prior = undefined;

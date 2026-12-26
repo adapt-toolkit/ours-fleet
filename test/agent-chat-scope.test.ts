@@ -387,3 +387,21 @@ it('loads each configuration once per directory projection and rechecks on the n
   expect(spy).toHaveBeenCalledTimes(2);
  }finally{spy.mockRestore()}
 });
+
+it.each(['missing','cycle','other principal','wrong daemon','not released','temporary','wrong role'])('fails closed at a %s predecessor',async (issue)=>{
+  add();
+  const first=await ready();
+  activateAgentChat(first.runtime,first.member);
+  const scope=resolve().binding!.scope;
+  const second=await ready();
+  const prev=first.state.instance;
+  const dir=join(first.vault,'retired-'+prev);
+  mkdirSync(dir);
+  record(join(dir,'state.json'),{...first.state,phase:issue==='not released'?'SERVING':'RELEASED',
+    cid:issue==='other principal'?name+'@'+'b'.repeat(64):cid,daemon:issue==='wrong daemon'?randomUUID():daemon});
+  if(issue!=='missing')record(join(dir,'instance.json'),{role:issue==='wrong role'?'Reader':name,temporary:issue==='temporary',instance:prev});
+  record(join(second.vault,'instance.json'),{role:name,temporary:false,instance:second.state.instance,
+    predecessor:issue==='cycle'?second.state.instance:prev});
+  activateAgentChat(second.runtime,second.member);
+  expect(resolve().binding?.scope).not.toBe(scope);
+});
