@@ -119,6 +119,18 @@ it.each(['explicit','inherited'] as const)('rejects custom ACP when %s plan rest
     expect(analyzeRolePermissions(role).supported).toBe(false);
   }
 });
+it.each(['acp','codex-app-server'] as const)('inherits ask from a Codex %s parent with legacy deny',session=>{
+  const base=config({approval:'deny'},undefined,'plan').roles[0];
+  const parent={...base,harness:'codex',session,harness_options:{}};
+  for(const brain of [{harness:'claude-code'},{harness:'codex',session:'acp'},{harness:'codex',session:'codex-app-server'}]){
+    const {options}=inheritCallerSpawnDefaults(parent,{name:'Child',temp:true,
+      brain:{inline:brain},role:{inline:{}}},path);
+    const {resolvedRole:child,roleDocument}=spawnDryRun(options);
+    expect(roleDocument.permissions).toMatchObject({approval:'ask'});
+    expect(child.approvalSource).toBe('inherited');
+    expect(effectivePermissionMode(child).fleetMode).toBe('ask');
+  }
+});
 it('renders dontAsk as a refusal policy, preserving the original native mode',async()=>{
   const {describePermissionMode}=await import('../src/permissions.js');
   const role=config({approval:'auto'},undefined,'dontAsk').roles[0];

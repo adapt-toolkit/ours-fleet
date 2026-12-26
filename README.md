@@ -1002,7 +1002,9 @@ for the Owner, including under legacy `deny`.
 
 When a child inherits `deny` from Claude in `plan`, a Claude child keeps
 `deny`. Other adapters, including both Codex backends, inherit `ask` unless
-they explicitly support the inherited planning restriction.
+they explicitly support the inherited planning restriction. A Codex
+parent with legacy `deny` passes `ask` to children on both backends.
+Its own runtime approval stays unchanged.
 
 In `auto`, Claude evaluates actions and may prompt. Explicit `acceptEdits`
 permits file edits without model review or an Owner prompt. An unrequested
