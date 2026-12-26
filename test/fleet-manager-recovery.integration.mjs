@@ -106,6 +106,8 @@ if (process.argv[2] === 'parent') {
       if (lines(f.wire).filter(row => row.method === 'session/load').length < generations.size - (f.firstFresh ? 1 : 0)) return false;
       try { const result = await controlRequest(f.dir, { command: 'snapshot' }, 1000); return result.ok; } catch { return false; }
     }, 'production control readiness: ' + f.name);
+    const active = await controlRequest(f.dir, { command: 'snapshot' }, 1000);
+    assert.equal(active.result?.permissionMode?.nativeMode, 'agent-full-access', f.name);
     const matches = execFileSync('ps', ['-ax', '-o', 'pid=', '-o', 'command='], { encoding: 'utf8' }).split('\n')
       .filter(line => line.includes(`${cli} _run-managed ${f.key} `));
     assert.equal(matches.length, 1, `one actual production worker for ${f.key}`); return snapshot(f);
@@ -115,7 +117,14 @@ if (process.argv[2] === 'parent') {
       session_options: { acp: { command: [process.execPath, acp] } },
       permissions: { approval: 'allow', filesystem: 'unrestricted', unattended: 'wait' },
       monitor: { mode: 'fleet', enabled: true, wake_sources: [], batch_ms: 500, inject: 'notification', interrupt: false },
-      env: { OURS_CONFIG: profilePath, ACP_FIXTURE_LOAD_SESSION: '1', ACP_FIXTURE_REQUEST_JSON_LOG: join(root, name + '.wire') } };
+      env: { OURS_CONFIG: profilePath, ACP_FIXTURE_LOAD_SESSION: '1', ACP_FIXTURE_REQUEST_JSON_LOG: join(root, name + '.wire'),
+        // Begin below the requested grant. Each new or loaded session must
+        // acknowledge the mode change before this worker can become ready.
+        ACP_FIXTURE_CONFIG_OPTIONS: JSON.stringify([{
+          id: 'mode', category: 'mode', name: 'Permissions', type: 'select', currentValue: 'read-only',
+          options: ['read-only', 'agent-full-access'].map(value => ({ value, name: value })),
+        }]),
+      } };
   }
   async function seedRuntime(f, role, temporary) {
     // Fixture initial admission uses the same production runtime service. It
