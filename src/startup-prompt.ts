@@ -64,7 +64,8 @@ export function managedTaskPrompt(stateDir: string, mode: 'fresh' | 'resume', ha
         + 'recover your next action. '
       : `Previous work is recorded: read ${worklog} once for continuity. Do not read it again later in `
         + 'this session, including after you append to it. ';
-  return opening
+  const route=personalChatGuidance(stateDir);
+  return (route ? route+' ' : '') + opening
     + 'Readiness has already been announced; this is a separate task turn, so do not repeat the readiness '
     + 'acknowledgement. ' + continuity
     + 'Identify the concrete assignment in the briefing or unfinished work in the continuation log. '

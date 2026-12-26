@@ -1,7 +1,8 @@
 import { createHash } from 'node:crypto';
 import { existsSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { agentDir, stateRoot } from '../paths.js';
+import { newPersonalAgent } from './population.js';
+import { agentDir, stateRoot, resolveConfigPath } from '../paths.js';
 import { memberKey, readMember, type FleetMember } from '../supervisor/catalog.js';
 
 type Selection = {
@@ -70,6 +71,26 @@ export function supportsPersonalTools(id: string, dir: string) {
       !!member.generation &&
       selected.afterWorker !== member.generation &&
       existsSync(agentProofPath(member))
+    );
+  } catch {
+    return false;
+  }
+}
+
+// applyRole writes the briefing before registerMember creates the worker and
+// before its descriptor exists. Use the same enrollment decision, for text
+// only. Runtime credentials and actual publication still require live proof.
+export function personalBriefing(id: string, dir: string, config?: string) {
+  if (id === 'Assistant' || dir !== agentDir(id)) return false;
+  try {
+    const member = readMember(memberKey(id, 'permanent'));
+    if (!member) return newPersonalAgent(id, resolveConfigPath(dir, config));
+    return (
+      member.dir === dir &&
+      !member.retiring &&
+      !member.taskOwner &&
+      !member.launchId &&
+      agentPolicy(member).mode === 'personal'
     );
   } catch {
     return false;

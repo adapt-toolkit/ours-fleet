@@ -1,3 +1,4 @@
+import {remindOnce,type Remind} from './reply-recovery.js';
 import { agentModeRevision, resolveAgentChat, type AgentScope } from './agent-scope.js';
 import {channelTarget,discussionPrompt,verifyChannelReference,type ChannelReader,type ChannelReference} from './channel-reference.js';
 import { watch } from 'node:fs';
@@ -22,15 +23,16 @@ export function queueOwner(s:ChatStore,b:ChatConfig|AgentScope,input:OwnerInput)
 }
 interface Progress {promptId:string;delivery:string;turnId?:string}
 interface DeliveryPort {
+ remind?:Remind;
  channel?:ChannelReader;
  generation():string|undefined;
  ledger?():{id:string;seq:number}|undefined;
  lookup(key:string):Progress|undefined;
  submit(input:Parameters<NonNullable<RoleSessionControl['submitPromptV2']>>[0]):Promise<{promptId:string}>;
 }
-function apply(s:ChatStore,b:ChatConfig|AgentScope,id:string,p:Progress){
+function recordProgress(s:ChatStore,b:ChatConfig|AgentScope,id:string,p:Progress){
  const {scope}=b;
- s.transaction(()=>{
+ return s.transaction(()=>{
   let delivery=p.delivery;
   if(delivery==='completed'){
    delivery=s.replied(scope,p.promptId)?'completed':'silent';
@@ -45,6 +47,7 @@ function apply(s:ChatStore,b:ChatConfig|AgentScope,id:string,p:Progress){
   const updated=s.db.prepare('UPDATE entries SET delivery=?,promptId=? WHERE scope=? AND id=? AND delivery<>?')
    .run(delivery,p.promptId||null,scope,id,delivery);
   if(updated.changes)s.changed(scope,id);
+  return !!updated.changes && delivery==='silent';
  });
 }
 
@@ -57,6 +60,14 @@ export async function drainOwner(s:ChatStore,b:ChatConfig|AgentScope,port:Delive
     now.binding.generation===b.generation&&now.binding.instance===b.instance;
  };
  const {scope}=b;
+ const reminded=new Set<string>();
+ const apply=async(id:string,p:Progress)=>{
+  const silent=recordProgress(s,b,id,p);
+  const turn=p.turnId??p.promptId;
+  if(!silent||!port.remind||!('roleId' in b)||!turn||reminded.has(turn))return;
+  reminded.add(turn);
+  await remindOnce(s,scope,id,p.promptId,port.remind,allowed);
+ };
  if(!s.db.prepare("SELECT 1 FROM entries WHERE scope=? AND delivery IN ('working','accepted','saved') LIMIT 1").get(scope))return;
  if(!allowed())return;
  // A mode change can prevent a reply even after the runner accepted the prompt.
@@ -64,8 +75,8 @@ export async function drainOwner(s:ChatStore,b:ChatConfig|AgentScope,port:Delive
  if('roleId' in b)s.db.exec('CREATE TABLE IF NOT EXISTS chat_admissions(id TEXT PRIMARY KEY REFERENCES entries(id) ON DELETE CASCADE,revision TEXT NOT NULL)');
  for(const row of s.db.prepare("SELECT id FROM entries WHERE scope=? AND delivery IN ('working','accepted')").all(scope)){
   const id=String(row.id),progress=port.lookup('assistant:'+id);
-  if(progress)apply(s,b,id,progress);
-  else apply(s,b,id,{promptId:'',delivery:'unknown'});
+  if(progress)await apply(id,progress);
+  else await apply(id,{promptId:'',delivery:'unknown'});
  }
  for(let count=0;count<32;count++){
   const generation=port.generation();
@@ -77,11 +88,11 @@ export async function drainOwner(s:ChatStore,b:ChatConfig|AgentScope,port:Delive
   if(!row)return;
   const id=String(row.id),key='assistant:'+id,payload=JSON.parse(String(row.payload));
   const previous=port.lookup(key);
-  if(previous){apply(s,b,id,previous);continue}
+  if(previous){await apply(id,previous);continue}
   const ledger=port.ledger?.();
   const restarted=payload.generation && payload.generation!==generation;
   if(restarted && (!ledger || ledger.id!==payload.ledger?.id || !(ledger.seq>=payload.ledger.seq))){
-   apply(s,b,id,{promptId:'',delivery:'unknown'});continue;
+   await apply(id,{promptId:'',delivery:'unknown'});continue;
   }
   if(!restarted && Number(row.due)>Date.now())return;
   const attempts=Number(row.attempts);
@@ -117,30 +128,31 @@ export async function drainOwner(s:ChatStore,b:ChatConfig|AgentScope,port:Delive
      if(payload.generation)return;
      continue;
     }
-    apply(s,b,id,{promptId:'',delivery:'failed'});continue;
+    await apply(id,{promptId:'',delivery:'failed'});continue;
    }
   }
+  let receipt:{promptId:string};
   try{
-   const receipt=await port.submit({commandId:key,text:payload.text,expectedIdentityCid:b.cid,expectedSessionGeneration:generation,
+   receipt=await port.submit({commandId:key,text:payload.text,expectedIdentityCid:b.cid,expectedSessionGeneration:generation,
     actorBrowserSession:'personal-chat',source:'owner_admin_console'});
-   apply(s,b,id,port.lookup(key)??{promptId:receipt.promptId,delivery:'accepted'});
   }catch(error){
    const progress=port.lookup(key);
-   if(progress){apply(s,b,id,progress);continue}
+   if(progress){await apply(id,progress);continue}
    if(['invalid_request','forbidden','conflict'].includes(String((error as {code?:string})?.code))){
-    apply(s,b,id,{promptId:'',delivery:'failed'});continue;
+    await apply(id,{promptId:'',delivery:'failed'});continue;
    }
    s.db.prepare('UPDATE jobs SET due=? WHERE id=? AND attempts=?').run(Date.now()+Math.min(60000,1000*2**Math.min(6,attempts)),id,attempts+1);
    return;
   }
+  await apply(id,port.lookup(key)??{promptId:receipt.promptId,delivery:'accepted'});
  }
 }
-export function startOwnerDelivery(dir:string,session:AgentSession,log:(s:string)=>void,agent?:AgentScope){
+export function startOwnerDelivery(dir:string,session:AgentSession,log:(s:string)=>void,agent?:AgentScope,remind?:Remind){
  const b=agent??chatConfig();
  if((!agent&&!chatEnabled())||!b||sessionIdentityCid(dir)!==b.cid||!session.personalProgress)return;
  const s=openChat(stateRoot()),control=new RoleSessionControlAdapter(dir);
  const port:DeliveryPort={
-  channel:control,
+  channel:control,remind,
   generation:()=>session.isAlive()&&sessionIdentityCid(dir)===b.cid?session.conversationSnapshot?.().sessionGeneration:undefined,
   lookup:key=>session.personalProgress!(key),
   ledger:()=>session.personalLedger?.(),

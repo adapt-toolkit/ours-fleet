@@ -175,3 +175,11 @@ export function pendingInventory(pending: readonly PendingPrompt[]): {
     }),
   };
 }
+
+// Routing metadata only. Never prepend text to Owner bytes or grant authority
+// by inspecting the contents of a prompt.
+export function personalRoute(origin:PromptOrigin|undefined){
+ return origin?.kind==='owner-admin-console'&&/^assistant:ap1_[0-9a-f]{32}$/.test(origin.commandId)
+  ? ' · Personal chat. Reply via fleet_assistant_publish. Final output is private.'
+  : '';
+}

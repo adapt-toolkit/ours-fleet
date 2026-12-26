@@ -4,9 +4,9 @@ import { agentDir } from '../paths.js';
 import { teamUpgradeNotice } from './mode.js';
 
 // A resumed Assistant may still have the briefing from before personal chat was enabled.
-export function personalChatGuidance(stateDir: string): string {
+export function personalChatGuidance(stateDir: string, enrolled=false): string {
   const assistant = stateDir === agentDir('Assistant');
-  if (!assistant && !supportsPersonalTools(basename(stateDir), stateDir)) return '';
+  if (!assistant && !enrolled && !supportsPersonalTools(basename(stateDir), stateDir)) return '';
   const notice = assistant && teamUpgradeNotice();
   if (notice) return 'After readiness, if asked to launch a team, promptly tell the Owner the specific reason and next steps. '
     + notice + ' Never run these commands yourself or try to launch agents via CLI. Preserve the current chat mode.';

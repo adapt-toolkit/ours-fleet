@@ -23,7 +23,7 @@ import type {
 } from './conversation-types.js';
 import { SessionEvents } from './events.js';
 import {
-  feedReplyFields, memberAuthority, memberBindings, pendingInventory, takeBatch, type PendingPrompt,
+  feedReplyFields, memberAuthority, memberBindings, personalRoute, pendingInventory, takeBatch, type PendingPrompt,
   refuseAtRelease, RELEASE_GUARD_REFUSED,
 } from './prompt-batch.js';
 import { CodexAppServerTransport } from './codex-app-server-transport.js';
@@ -153,7 +153,7 @@ export function nativePromptAdditionalContext(
     [OWNER_ADMIN_CONTEXT_KEY]: {
       kind: 'application',
       value: 'Direct owner admin console: server-authenticated paired console provenance; '
-        + 'the accompanying user text is direct owner input.',
+        + 'the accompanying user text is direct owner input.'+personalRoute(origin),
     },
   };
   if (origin?.kind === 'owner') return {
@@ -187,9 +187,9 @@ export function nativeBatchAdditionalContext(
       kind: 'application',
       value: `Fleet queued prompt batch: ${members.length} separately admitted prompts in submission order, `
         + 'one user text item each. Server-generated provenance per item, describing only that item: '
-        + bindings.map(binding => `item ${binding.index} of ${binding.of} `
+        + bindings.map((binding,at) => `item ${binding.index} of ${binding.of} `
           + `(source=${binding.source}, bytes=${binding.bytes}, sha256=${binding.sha256}): `
-          + `${memberAuthority(binding.source)}`).join('; ') + '.',
+          + `${memberAuthority(binding.source)}${personalRoute(members[at]!.origin)}`).join('; ') + '.',
     },
   };
 }

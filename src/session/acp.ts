@@ -28,7 +28,7 @@ import type {
 } from './conversation-types.js';
 import { SessionEvents } from './events.js';
 import {
-  commandName, feedReplyFields, memberAuthority, memberBindings, pendingInventory, takeBatch, type PendingPrompt,
+  commandName, feedReplyFields, memberAuthority, memberBindings, personalRoute, pendingInventory, takeBatch, type PendingPrompt,
   refuseAtRelease, RELEASE_GUARD_REFUSED,
 } from './prompt-batch.js';
 import { recordClaudeRateLimit } from '../subscriptions/observed.js';
@@ -128,7 +128,7 @@ export function promptContentBlocks(text: string, origin?: PromptOrigin): acp.Co
   return [{
     type: 'resource_link',
     uri: 'ours-fleet://prompt-provenance?source=owner_admin_console',
-    name: 'Direct owner admin console',
+    name: 'Direct owner admin console'+personalRoute(origin),
     description: 'Server-authenticated paired console provenance; accompanying text is direct owner input.',
     mimeType: 'application/vnd.ours-fleet.prompt-provenance+json',
   }, { type: 'text', text }];
@@ -161,7 +161,7 @@ export function batchContentBlocks(
     type: 'resource_link' as const,
     uri: `ours-fleet://prompt-provenance?source=${binding.source}&member=${binding.index}`
       + `&of=${binding.of}&bytes=${binding.bytes}&sha256=${binding.sha256}`,
-    name: binding.source === 'owner_admin_console' ? 'Direct owner admin console' : 'Fleet queued prompt',
+    name: binding.source === 'owner_admin_console' ? 'Direct owner admin console'+personalRoute(members[at]!.origin) : 'Fleet queued prompt',
     description: `Server-generated provenance for prompt ${binding.index} of ${binding.of}: `
       + `${memberAuthority(binding.source)}. Applies only to the text block that immediately follows.`,
     mimeType,

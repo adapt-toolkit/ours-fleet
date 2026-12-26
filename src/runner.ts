@@ -1163,7 +1163,8 @@ export async function runOnce(
           if(launch?.name===name){
             const b=resolveAgentChat(name).binding;
             if(b && b.generation===managedService.runtime.snapshot.generation && b.cid===managedService.runtime.snapshot.cid)
-              stop=startOwnerDelivery(dir,agentSession,deps.log,b);
+              stop=startOwnerDelivery(dir,agentSession,deps.log,b,(text,releaseGuard)=>
+                arbiter!.queuePrompt(text,{origin:{kind:'startup'},interrupt:false,steer:false,releaseGuard}));
           }
         }
       }catch{deps.log('Personal chat unavailable. Check storage before sending.');}

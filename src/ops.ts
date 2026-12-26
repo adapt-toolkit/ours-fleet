@@ -12,6 +12,7 @@ import type { FleetConfig, ResolvedRole } from './config.js';
 import { findRole } from './config.js';
 import type { ResolvedWatchdog } from './watchdog/config.js';
 import { getAdapter } from './harness/registry.js';
+import { personalBriefing } from './assistant-chat/agent-policy.js';
 import { generateBriefing } from './briefing.js';
 import { managedCliBriefing } from './managed-cli.js';
 import { resetRestartLedger, loadTempRole } from './runner.js';
@@ -112,6 +113,8 @@ function applyRoleUnfenced(
     routinesPath: join(dir, 'ROUTINES.md'), briefingBody,
     identityGuarantee: opts.identityGuarantee,
     temporaryIdentity: opts.temp === true,
+    personalConversation: !opts.temp && !role.roomMemberStartup && ['acp','codex-app-server'].includes(role.session)
+      && personalBriefing(role.name,dir,opts.configPath),
     managedCli: managedCliBriefing(role, opts.configPath, opts.temp === true),
   }));
   if (opts.fresh)

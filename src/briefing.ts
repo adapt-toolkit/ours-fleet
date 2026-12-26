@@ -22,6 +22,7 @@ export interface BriefingOpts {
   temporaryIdentity?: boolean;
   /** Fleet-prepared invocation guidance (src/managed-cli.ts); empty when none applies. */
   managedCli?: string[];
+  personalConversation?: boolean;
 }
 
 const managedSession = (role: ResolvedRole): boolean =>
@@ -144,7 +145,7 @@ function taskReviewGuidance(taskId: string | undefined): string[] {
 }
 
 /** Common guidance for Fleet-owned boot and subsequent wakes; tools stay available. */
-function startupGuidance(v: BriefingVocab): string[] {
+function startupGuidance(v: BriefingVocab,personal=false): string[] {
   return [
     '', '## Readiness first and task-driven wakes',
     'On a fresh launch or restart, announce readiness with a short final console response before any tools',
@@ -175,7 +176,9 @@ function startupGuidance(v: BriefingVocab): string[] {
     'A later turn or wake needs no briefing, routines or worklog read: act on it with the context you',
     'already hold. Supervisor wakes replace a separate model-owned monitor.',
     'After readiness, acknowledge the actual task and next concrete action through its assigned reply route.',
-    'Room task acknowledgements go to the assigned room; console tasks use the console response. A readiness',
+    personal
+      ? 'Reply to room tasks in their room. For personal Owner messages use fleet_assistant_publish even when marked Direct owner admin console. A console answer is private. A readiness'
+      : 'Room task acknowledgements go to the assigned room; console tasks use the console response. A readiness',
     'response does not prove task completion. Do not claim unperformed work.',
   ];
 }
@@ -296,7 +299,7 @@ export function generateBriefing(role: ResolvedRole, v: BriefingVocab, opts: Bri
     if (role.mission) L.push('', '## Mission', role.mission.trim());
   }
 
-  const chat = personalChatGuidance(opts.stateDir);
+  const chat = personalChatGuidance(opts.stateDir,opts.personalConversation);
   if (chat) L.push('', role.name==='Assistant'?'## Personal Assistant conversation':'## Personal conversation', chat);
 
   // The Owner's primary channel, chosen in Ours App: a private Telegram chat routed to the Assistant. A change while
@@ -308,7 +311,7 @@ export function generateBriefing(role: ResolvedRole, v: BriefingVocab, opts: Bri
   L.push(`1. ${v.launchNote(role.name)}`);
   L.push('2. Your assigned ours identity is owned and verified by the Fleet supervisor before this session starts.');
   L.push('3. Announce console readiness first; in the separate task turn, start assigned work and acknowledge its next action.');
-  L.push(...startupGuidance(v));
+  L.push(...startupGuidance(v,chat.includes('fleet_assistant_publish')));
   // When the supervisor owns the monitor (monitor.mode=fleet), the agent must NOT arm
   // its own in-session watch — wakes are injected as [fleet-monitor] lines.
   const wakeNote = 'Wakes arrive as [fleet-monitor] lines from your Fleet supervisor; do NOT arm a separate monitor. Read mail with get_messages and reply with send_message.';
