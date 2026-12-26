@@ -306,6 +306,10 @@ describe('bounded stale-state reclamation', () => {
     const recovery = join(stateRoot(), 'recovery', 'temporary');
     mkdirSync(recovery, { recursive: true });
     const retiring = join(recovery, '.Interrupted-deadbeef.retiring');
+    for (const file of ['.schedules.json', '.scheduled-loops.json', '.schedule-conversion.pending',
+        '..self-reminders.json.1.tmp', '.self-reminders.json.foreign-owner-1'])
+      writeFileSync(join(source, file), 'private note', { mode: 0o600 });
+    writeFileSync(join(source, 'my.schedules.json'), 'keep');
     renameSync(source, retiring);
 
     const archived = await reclaimStaleTempState({
@@ -314,6 +318,7 @@ describe('bounded stale-state reclamation', () => {
 
     expect(archived).toHaveLength(1);
     expect(archived[0]).toContain('-recovered-Interrupted-deadbeef');
+    expect(readdirSync(archived[0]).filter(name => /schedule|reminder/.test(name))).toEqual(['my.schedules.json']);
     expect(readFileSync(join(archived[0], TEMP_TERMINATION_FILE), 'utf8'))
       .toContain('interrupted before its termination journal was durable');
     expect(readFileSync(join(recovery, 'terminations.jsonl'), 'utf8'))

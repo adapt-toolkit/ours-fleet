@@ -270,8 +270,8 @@ export function archiveTempState(
   // notes) are removed rather than archived with it.
   try { appendTermination(paths.retiring, record); }
   finally {
-    try { removeReminderState(paths.retiring); }
-    finally { renameSync(paths.retiring, paths.target); }
+    removeReminderState(paths.retiring);
+    renameSync(paths.retiring, paths.target);
   }
   return paths.target;
 }
@@ -424,6 +424,7 @@ function recoverInterruptedArchives(now: Date): string[] {
     );
     let target = targetBase;
     for (let attempt = 2; existsSync(target); attempt++) target = `${targetBase}-${attempt}`;
+    removeReminderState(source);
     renameSync(source, target);
     recovered.push(target);
   }
