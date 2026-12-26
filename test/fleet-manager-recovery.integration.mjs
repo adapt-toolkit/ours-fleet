@@ -13,6 +13,7 @@ import { attachOursClient } from '@ours.network/sdk/client';
 import { canonicalAddress } from '../dist/ours-address.js';
 import { prepareManagedAgent, storeRoomSecret, storeTemporaryLaunch } from '../dist/agent-ours/service.js';
 import { binderKey } from '../dist/agent-ours/state.js';
+import { SELF_REMINDERS_FILE } from '../dist/reminders/store.js';
 import { runFleetManager } from '../dist/supervisor/manager.js';
 import { memberKey, memberPath, memberProcess, readMember, registerMember, captureMemberEnvironment } from '../dist/supervisor/catalog.js';
 import { agentDir, stateRoot } from '../dist/paths.js';
@@ -326,7 +327,7 @@ if (process.argv[2] === 'parent') {
         const listed = await reminderTool(f.name, 'fleet_reminder_list', {});
         assert.deepEqual(listed.reminders.map(item => [item.id, item.revision, item.state]),
           [[scheduled.get(f.name), 1, 'active']], `${f.name} reminder retained ${when}`);
-        assert.deepEqual(readdirSync(f.dir).filter(name => name.startsWith('.self-reminders.json.')), [],
+        assert.deepEqual(readdirSync(f.dir).filter(name => name.startsWith(SELF_REMINDERS_FILE + '.') || name.startsWith('.self-reminders.json.')), [],
           `${f.name} store never set aside ${when}`);
       }
     };
@@ -364,8 +365,11 @@ if (process.argv[2] === 'parent') {
     console.log('delete: parent up with lost release response and retry before artifact erasure'); await deleteTaskMember(task, permanent, true);
     // Deleting the task removed its member's reminders everywhere; the permanent agent's remain.
     const reminderFiles = readdirSync(stateRoot(), { recursive: true }).map(String)
-      .filter(path => path.split('/').pop().includes('self-reminders.json'));
-    assert.deepEqual(reminderFiles.map(path => join(stateRoot(), path)), [join(permanent.dir, '.self-reminders.json')]);
+      .filter(path => {
+        const name = path.split('/').pop();
+        return name.includes(SELF_REMINDERS_FILE) || name.includes('self-reminders.json');
+      });
+    assert.deepEqual(reminderFiles.map(path => join(stateRoot(), path)), [join(permanent.dir, SELF_REMINDERS_FILE)]);
     assert.equal((await reminderTool(permanent.name, 'fleet_reminder_list', {})).reminders.length, 1);
     const fresh = await addTask('TaskFirstSession', 'fresh'); const firstFresh = await ready(fresh);
     await until(() => json(join(fresh.dir, '.managed-recovery.json')).initial === 'completed', 'first-session assignment completed');
