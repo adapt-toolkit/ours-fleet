@@ -16,6 +16,7 @@ export interface WebControlServer {
 
 export async function startWebControlServer(options: {
   dir?: string;
+  onOwnerTicket?(ticket: string, proof:string,read:boolean): Promise<Record<string,unknown>>;
   onLinkDevice?(): Record<string, unknown> | Promise<Record<string, unknown>>;
   onRevokeAll(): void | Promise<void>;
   now?: () => number;
@@ -28,7 +29,7 @@ export async function startWebControlServer(options: {
   mkdirSync(dir, { recursive: true, mode: 0o700 });
   rmSync(path, { force: true });
   let windowStart = now();
-  let used = 0;
+  let used = 0, ownerRead=0, ownerWrite=0;
   const server = createServer(socket => {
     let body = '';
     socket.setTimeout(5_000, () => socket.destroy());
@@ -39,12 +40,21 @@ export async function startWebControlServer(options: {
       socket.pause();
       void (async () => {
         try {
-          if (now() - windowStart >= 60_000) { windowStart = now(); used = 0; }
-          used++;
-          if (used > rateLimit) throw new FleetError('rate_limited', 'local web control rate limit exceeded');
+          if (now() - windowStart >= 60_000) { windowStart = now(); used = ownerRead = ownerWrite = 0; }
           const parsed = JSON.parse(body.slice(0, body.indexOf('\n'))) as { command?: unknown };
+          if(parsed.command!=='owner-ticket'&&++used>rateLimit)throw new FleetError('rate_limited','local web control rate limit exceeded');
           let result: Record<string,unknown> | undefined;
-          if (parsed.command === 'link-device' && options.onLinkDevice) result = await options.onLinkDevice();
+          if(parsed.command==='owner-ticket' && options.onOwnerTicket){
+            const {ticket,proof}=parsed as {ticket?:unknown;proof?:unknown};
+            if(typeof ticket!=='string'||typeof proof!=='string'||![ticket,proof].every(x=>/^[a-f0-9]{64}$/.test(x)))
+              throw new FleetError('forbidden','Invalid ticket');
+            const read=(parsed as {read?:unknown}).read===true;
+            if(read?++ownerRead>120:++ownerWrite>30)throw new FleetError('rate_limited','Owner action rate limit exceeded');
+            socket.setTimeout(60_000);
+            try{result=await options.onOwnerTicket(ticket,proof,read)}
+            catch{throw new FleetError('rejected','Owner action unconfirmed. Inspect state before retrying.')}
+          }
+          else if (parsed.command === 'link-device' && options.onLinkDevice) result = await options.onLinkDevice();
           else if (parsed.command === 'revoke-all') await options.onRevokeAll();
           else throw new FleetError('invalid_request', 'unknown local web control command');
           socket.end(JSON.stringify({ ok: true, result }) + '\n');
@@ -71,7 +81,7 @@ export async function startWebControlServer(options: {
 }
 
 export async function requestWebControl(
-  command: WebControlCommand,
+  command: WebControlCommand | {command:'owner-ticket';ticket:string;proof:string;read?:boolean},
   path = webControlPath(),
   timeoutMs = 5_000,
 ): Promise<Record<string,unknown> | void> {
@@ -89,7 +99,7 @@ export async function requestWebControl(
       clearTimeout(timer);
       if (error) reject(error); else resolve(result);
     };
-    socket.once('connect', () => socket.write(JSON.stringify({ command }) + '\n'));
+    socket.once('connect', () => socket.write(JSON.stringify(typeof command==='string'?{command}:command) + '\n'));
     socket.on('data', chunk => { response += chunk.toString('utf8'); });
     socket.once('error', error => finish(new FleetError(
       'control_unavailable', `running web console control is unavailable: ${safeLine(error.message)}`,

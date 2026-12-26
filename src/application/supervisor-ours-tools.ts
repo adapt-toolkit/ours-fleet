@@ -100,6 +100,7 @@ export class SupervisorOursTools {
   }
 
   call(role: string, request: SupervisorToolRequest) {
+    if (request?.tool === 'fleet_owner') throw new FleetError('forbidden', 'only the personal Assistant may request Owner actions');
     if (!request || typeof request.tool !== 'string'
         || (request.arguments !== undefined && (!request.arguments || typeof request.arguments !== 'object' || Array.isArray(request.arguments))))
       throw new FleetError('invalid_request', 'tool and object arguments are required');

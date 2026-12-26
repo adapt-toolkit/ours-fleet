@@ -1,3 +1,4 @@
+import {directWords} from '../application/owner-source.js';
 import { messageSource, type MessageSource } from '../session/message-activity.js';
 import { readFileReference, type FileReferenceHandler } from '../file-delivery/reference.js';
 import * as managedMcp from '@ours.network/mcp/server';
@@ -123,6 +124,8 @@ export async function startMcpEndpoint(
   // The descriptor is published after listen. Verify the live binding per connection and response.
   const deliveries = options.personal && options.teamInputs && options.teamStart
     ? new (await import('../application/telegram-deliveries.js')).TelegramDeliveries() : undefined;
+  const owner=deliveries?new (await import('../application/owner-operations.js')).OwnerTickets():undefined;
+  const ownerTool=owner?await import('../assistant-chat/owner-tool.js'):undefined;
   const currentTurn = () => options.currentTurn ? options.currentTurn() : options.personal?.()?.runtime.promptIds?.();
   async function observeInbox(payload: unknown, turn: readonly string[]) {
     const {cid,generation} = options.runtime.snapshot;
@@ -151,6 +154,7 @@ export async function startMcpEndpoint(
     let authenticated = false;
     let inFlight = 0;
     const ids = new Set<string | number>();
+    const outbound=new Map<string|number,{turn:readonly string[];contact:string;question?:string[]}>();
     const inbox = new Map<string | number, readonly string[] | undefined>();
     const deadline = setTimeout(() => wire.close(), 5000);
     deadline.unref();
@@ -163,6 +167,10 @@ export async function startMcpEndpoint(
           message.id !== undefined &&
           ('result' in message || 'error' in message)
         ) {
+          const pending=outbound.get(message.id);
+          outbound.delete(message.id);
+          if(pending&&pending.turn===currentTurn()&&'result' in message&&!message.result.isError)
+            deliveries?.acknowledge(pending.turn,pending.contact,pending.question);
           turn = inbox.get(message.id);
           received = inbox.delete(message.id);
           ids.delete(message.id);
@@ -209,6 +217,8 @@ export async function startMcpEndpoint(
       registerTeamTools(mcp, options.personal, admit, options.teamReadiness);
     if (options.personal?.() && options.teamInputs && options.teamStart)
       registerIntentTool(mcp, options.personal, admit, options.teamInputs, options.teamStart, deliveries);
+    if(ownerTool && owner && options.personal?.()?.runtime.role==='Assistant' && deliveries)
+      ownerTool.registerOwnerTool(mcp,options.personal,admit,owner,deliveries);
     if (options.personal && (options.personal() || options.chatTools?.()) && options.stage)
       registerChatTools(mcp, options.personal, admit, (input, extra) => options.stage!(input, extra, files));
     if (options.status) registerStatusTools(mcp, options.status, admit, {personal:!!options.personal?.()});
@@ -231,6 +241,14 @@ export async function startMcpEndpoint(
           !timingSafeEqual(actual, expected)
         )
           throw Error('UNAUTHORIZED_BRIDGE');
+        if(frame.ownerTicket!==undefined){
+          if(!owner||typeof frame.ownerTicket!=='string'||!/^[a-f0-9]{64}$/.test(frame.ownerTicket))throw Error('forbidden');
+          const claim=owner.take(frame.ownerTicket);
+          if(!claim)throw Error('forbidden');
+          wire.onFrame=()=>wire.close();
+          void wire.send({kind:'owner-claim',claim}).then(()=>socket.end(),()=>wire.close());
+          return;
+        }
         authenticated = true;
         clearTimeout(deadline);
         void mcp
@@ -248,6 +266,12 @@ export async function startMcpEndpoint(
       if ('method' in message && 'id' in message) {
         if (ids.has(message.id) || ids.size >= 64) throw Error('MCP_REQUEST_LIMIT');
         ids.add(message.id);
+        if(deliveries&&message.method==='tools/call'&&message.params?.name==='send_message'){
+          const args=message.params.arguments as {contact?:unknown;text?:unknown}|undefined;
+          const turn=currentTurn();
+          if(turn?.length&&typeof args?.contact==='string'&&typeof args.text==='string'&&args.text.trim())
+            outbound.set(message.id,{turn,contact:args.contact,question:directWords(args.text)});
+        }
         if ((deliveries || options.messages) && message.method === 'tools/call' && message.params?.name === 'get_messages')
           inbox.set(message.id, currentTurn());
       }

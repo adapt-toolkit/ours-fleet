@@ -1,0 +1,337 @@
+import { randomBytes } from 'node:crypto';
+import { readFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { z } from 'zod';
+import { stateRoot } from '../paths.js';
+import { replaceFileAtomically, withSynchronousFileLock } from '../atomic-file.js';
+import { digest, openChat } from '../assistant-chat/store.js';
+import type { ChatBinding } from '../assistant-chat/binding.js';
+import { AssistantIntents } from './assistant-intents.js';
+import type { TelegramDelivery } from './telegram-deliveries.js';
+import { WorkspaceDeviceStore } from '../web/workspace-devices.js';
+import { FleetError } from './errors.js';
+
+export const reads = [
+  'help',
+  'receipt',
+  'agents',
+  'choices',
+  'agent.preview',
+  'agent.removal',
+  'agent.settings',
+  'session.removed',
+  'live.settings',
+  'tasks',
+  'task.get',
+  'lists',
+  'member.get',
+  'session.linkStatus',
+  'task.rooms',
+  'list.suggest',
+  'templates',
+  'layouts',
+  'layout.validate',
+] as const;
+export const writes = [
+  'agent.create',
+  'agent.start',
+  'agent.stop',
+  'agent.restart',
+  'agent.fresh',
+  'agent.delete',
+  'agent.save',
+  'agent.apply',
+  'session.hide',
+  'session.hideNative',
+  'session.restore',
+  'session.resume',
+  'session.interrupt',
+  'session.permission',
+  'session.update',
+  'session.command',
+  'session.native',
+  'live.change',
+  'task.create',
+  'task.edit',
+  'task.move',
+  'task.start',
+  'task.block',
+  'task.unblock',
+  'task.review',
+  'task.finish',
+  'task.cancel',
+  'task.delete',
+  'task.files',
+  'task.progress',
+  'task.report',
+  'member.add',
+  'session.attach',
+  'session.detach',
+  'task.layout',
+  'room.open',
+  'room.close',
+  'room.cleanup',
+  'list.create',
+  'list.prefix',
+  'list.rename',
+  'list.delete',
+  'layout.save',
+  'layout.delete',
+] as const;
+export const operation = z
+  .object({
+    source: z.string().regex(/^(ap1_[a-f0-9]{32}|tg1_[a-f0-9]{64})$/),
+    action: z.enum([...reads, ...writes]),
+    confirmedProposal: z.enum(writes).optional(),
+    target: z.string().trim().min(1).max(256),
+    params: z.record(z.string(), z.unknown()),
+  })
+  .strict();
+export type Operation = z.infer<typeof operation>;
+export type Admission = {
+  input: Operation;
+  scope: string;
+  generation: number;
+  cid: string;
+  owner: string;
+  words: string[];
+  canonicalTarget?: string;
+};
+const deny = (): never => {
+  throw Error('forbidden');
+};
+import { directWords } from './owner-source.js';
+// Understanding the answer belongs to Assistant. The supervisor can prove
+// adjacency, identity and freshness but cannot infer intent from vocabulary.
+function evidence(input: Operation, words: string[], proposal?: string[]) {
+  if (!input.confirmedProposal) return words;
+  if (input.confirmedProposal !== input.action || !proposal?.length)
+    throw new FleetError('forbidden', 'missing_proposal');
+  return proposal;
+}
+function verify(b: ChatBinding, input: Operation, telegram?: TelegramDelivery) {
+  if (
+    b.agentFence ||
+    b.runtime.role !== 'Assistant' ||
+    b.runtime.task ||
+    !!telegram !== input.source.startsWith('tg1_')
+  )
+    deny();
+  new AssistantIntents(b, undefined, telegram).assertLaunch(input.source);
+  const self =
+    input.target === 'Assistant' &&
+    ['agent.stop', 'agent.restart', 'agent.fresh', 'agent.apply'].includes(input.action);
+  if (telegram) {
+    if (self && !telegram.acknowledged?.()) return deny();
+    if (!telegram.direct?.length) return deny();
+    return evidence(input, telegram.direct, telegram.proposal);
+  } else {
+    const chat = openChat(stateRoot());
+    try {
+      const row = chat.db
+        .prepare("select text,seq,promptId from entries where scope=? and id=? and side='owner'")
+        .get(b.scope, input.source);
+      const words = directWords(row?.text);
+      if (!words.length) deny();
+      if (
+        self &&
+        (!row ||
+          !chat.db
+            .prepare(
+              "select 1 from entries where scope=? and seq>? and side='assistant' and promptId=? and trim(text)<>''",
+            )
+            .get(b.scope, row.seq, row.promptId))
+      )
+        return deny();
+      const previous =
+        row && input.confirmedProposal
+          ? chat.db
+              .prepare(
+                'select side,text,at from entries where scope=? and seq<? order by seq desc limit 1',
+              )
+              .get(b.scope, row.seq)
+          : undefined;
+      const proposal =
+        previous?.side === 'assistant' &&
+        Date.now() - Number(previous.at) < 30 * 60_000 &&
+        typeof previous.text === 'string'
+          ? directWords(previous.text)
+          : undefined;
+      return evidence(input, words, proposal);
+    } finally {
+      chat.close();
+    }
+  }
+}
+
+// Only the authenticated supervisor can mint a ticket. The web control request
+// carries just the nonce. Redeem it over the live Assistant bridge, once.
+export class OwnerTickets {
+  private readonly pending = new Map<string, () => Admission>();
+  offer(b: ChatBinding, raw: Operation, telegram?: TelegramDelivery) {
+    const input = operation.parse(structuredClone(raw));
+    if (Buffer.byteLength(JSON.stringify(input)) > 131072 || this.pending.size >= 8) deny();
+    verify(b, input, telegram);
+    const nonce = randomBytes(32).toString('hex');
+    const until = Date.now() + 5000;
+    this.pending.set(nonce, () => {
+      if (Date.now() > until) deny();
+      const words = verify(b, input, telegram);
+      const devices = new WorkspaceDeviceStore();
+      try {
+        return {
+          input,
+          words,
+          scope: b.scope,
+          generation: b.runtime.generation,
+          cid: b.cid,
+          owner: digest([devices.workspaceId, b.cid, telegram?.routeVersion ?? 'app']),
+        };
+      } finally {
+        devices.close();
+      }
+    });
+    return nonce;
+  }
+  take(nonce: string) {
+    const claim = this.pending.get(nonce);
+    this.pending.delete(nonce);
+    return claim?.();
+  }
+  cancel(nonce: string) {
+    this.pending.delete(nonce);
+  }
+}
+
+export type Outcome = Record<string, unknown> & { state: string };
+const file = (key: string) => join(stateRoot(), 'assistant-chat', 'operations', key + '.json');
+function read(key: string, owner: string) {
+  if (!/^[a-f0-9]{64}$/.test(key)) return deny();
+  try {
+    const row = JSON.parse(readFileSync(file(key), 'utf8'));
+    if (row.owner !== owner || !row.result?.state) deny();
+    return row as { hash: string; result: Outcome };
+  } catch (e) {
+    if ((e as NodeJS.ErrnoException).code !== 'ENOENT') throw e;
+  }
+}
+export function lookupReceipt(key: string, owner: string) {
+  return read(key, owner)?.result;
+}
+// Keep only identifiers and status. Never serialize input, exception, preview,
+// private conversation or provider data in the journal.
+export async function runOnce(
+  a: Admission,
+  work: (key: string, markChanged: () => void) => Promise<Outcome>,
+): Promise<Outcome> {
+  const { input, owner } = a;
+  const family = ['agent.restart', 'agent.fresh', 'agent.apply'].includes(input.action)
+    ? 'restart'
+    : input.action;
+  const secondary =
+    input.action === 'session.permission'
+      ? input.params.permissionId
+      : input.action === 'session.command'
+        ? [input.params.command, input.params.args ?? null]
+        : input.action === 'task.progress'
+          ? input.params.text
+          : input.action === 'member.add'
+            ? input.params.slot
+            : input.action === 'live.change'
+              ? input.params.kind
+              : input.action === 'session.native'
+                ? input.params.field
+                : ['session.attach', 'session.detach'].includes(input.action)
+                  ? input.params.roleId
+                  : ['room.open', 'room.close'].includes(input.action)
+                    ? input.params.room
+                    : undefined;
+  const target = a.canonicalTarget ?? input.target.toLowerCase();
+  const key = digest([owner, input.source, family, target, secondary ?? null]);
+  const hash = digest({
+    ...input,
+    target,
+    params: {
+      ...input.params,
+      ...(input.params.confirmation === input.target ? { confirmation: target } : {}),
+    },
+  });
+
+  const write = (result: Outcome) =>
+    replaceFileAtomically(
+      file(key),
+      JSON.stringify({ owner, hash, result }),
+      0o600,
+      {},
+      { durable: true },
+    );
+  const prior = withSynchronousFileLock(file(key) + '.lock', () => {
+    const existing = read(key, owner);
+    if (existing && existing.result.state !== 'rejected') {
+      if (existing.hash !== hash) throw new FleetError('idempotency_conflict', 'conflict');
+      return existing.result;
+    }
+    write({ receipt: key, state: 'uncertain' });
+  });
+  if (prior) return prior;
+  let result: Outcome;
+  let changed = false;
+  try {
+    const value = await work(key, () => {
+      changed = true;
+    });
+    result = { receipt: key, state: value.state };
+    for (const field of [
+      'actionId',
+      'taskId',
+      'requestId',
+      'version',
+      'code',
+      'reason',
+      'revision',
+      'roleId',
+      'pending',
+      'deleted',
+      'already_absent',
+    ])
+      if (['string', 'number', 'boolean'].includes(typeof value[field]))
+        result[field] = value[field];
+  } catch (e) {
+    const failure = ownerFailure(changed ? undefined : e);
+    result = { receipt: key, ...failure };
+  }
+  write(result);
+  return result;
+}
+
+// Emit only known reason codes, never a provider diagnostic, role document,
+// prompt text, login code, private pathname or transport error.
+export function ownerFailure(error: unknown, read = false): Outcome {
+  const code =
+    error instanceof FleetError
+      ? error.code
+      : error instanceof z.ZodError
+        ? 'invalid_request'
+        : 'unconfirmed';
+  const reason =
+    error instanceof FleetError &&
+    'field' in error &&
+    ['request', 'consequence', 'target', 'choice'].includes(String(error.field))
+      ? 'confirm_' + error.field
+      : code;
+  const rejected =
+    read ||
+    error instanceof z.ZodError ||
+    (error instanceof FleetError &&
+      [
+        'invalid_request',
+        'forbidden',
+        'stale_state',
+        'role_not_found',
+        'resource_not_found',
+        'conflict',
+        'capability_unavailable',
+        'prerequisite_unavailable',
+      ].includes(code));
+  return { state: rejected ? 'rejected' : 'uncertain', code, reason };
+}

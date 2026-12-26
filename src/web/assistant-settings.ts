@@ -31,7 +31,7 @@ function read(services: WebServices, id:string, revision?: string) {
   return {configuration, current, agent, brain, role};
 }
 
-async function view(services:WebServices,id:string) {
+export async function view(services:WebServices,id:string) {
   // The actual session can predate a save. Whitelist live metadata, never a
   // transcript, prompt, error, identity, login or local storage path.
   const snapshot = await services.session(id).then(c=>c.describe()).then(d=>d.snapshot).catch(()=>undefined);
@@ -46,7 +46,7 @@ async function view(services:WebServices,id:string) {
   return {revision:current.revision,running,saved,fresh};
 }
 
-async function verify(services: WebServices, input: Input) {
+export async function verify(services: WebServices, input: Input) {
   const {harness,model,effort} = input;
   if ((harness!=='codex' && harness!=='claude-code') || typeof model!=='string' || !model.trim() ||
       (effort!=null && typeof effort!=='string')) throw invalid('Choose a supported harness, model and effort.');
@@ -90,32 +90,7 @@ export function registerAssistantSettings(app:FastifyInstance, services:WebServi
   async function save(req:FastifyRequest,input:Input){
     check(req,true);
     const id=targetRole(req);
-    if(!input.revision)throw stale();
-    const {configuration,current:document,agent,role,brain}=read(services,id,input.revision);
-    const {harness,model,effort}=await verify(services,input);
-    const changing=role.harness!==harness || role.session!=='acp';
-    if(changing){
-      try{setupPermissions(role.permissions,harness)}
-      catch{throw invalid('The current permissions are incompatible with this harness. Review agent permissions first.')}
-    }
-    const inline:Record<string,unknown>=changing?{}:{...brain};
-    if(role.model!==model)delete inline.model_chain;
-    Object.assign(inline,{harness,session:'acp',model});
-    if(effort)inline.effort=effort;
-    else delete inline.effort;
-    agent.brain={inline};
-    check(req,true);
-    if(configuration.read().revision!==input.revision)throw stale();
-    try { await configuration.write(input.revision,document.model,()=>{
-      check(req,true);
-      rememberAssistantSession(agentDir(id),role);
-    }); }
-    catch(error) {
-      if(error instanceof FleetError && ['stale_state','conflict','forbidden'].includes(error.code))throw stale();
-      throw invalid('Could not save this choice. Check agent configuration and reload.');
-    }
-    check(req,true);
-    return view(services,id);
+    return saveAgentSettings(services,id,input,()=>check(req,true));
   }
   app.post(route,req=>save(req,req.body as Input));
 
@@ -145,20 +120,8 @@ export function registerAssistantSettings(app:FastifyInstance, services:WebServi
   });
   app.post(route+'/restart',async(req,reply)=>{
     const scope=check(req,true),id=targetRole(req);
-    const body=req.body as {actionId?:string;confirmation?:string;revision?:string;fresh?:boolean};
-    if(body.confirmation!==id||typeof body.actionId!=='string'|| !/^[A-Za-z0-9_-]{8,200}$/.test(body.actionId))
-      throw invalid('Confirm the agent restart.');
-    const data=await view(services,targetRole(req));
-    if(data.revision!==body.revision || body.fresh!==data.fresh)throw stale();
-    const {actionId,confirmation}=body;
-    await verify(services,{...data.saved,model:data.saved.model??undefined});
-    const guard=()=>{
-      if(check(req,true)!==scope)throw stale();
-      read(services,id,body.revision);
-    };
-    guard();
-    const receipt=await services.commands.execute({roleId:id,actionId:receiptKey(scope,id,actionId),confirmation,guard,
-      action:data.fresh?'restart_fresh':'restart_resume'});
+    const receipt=await restartAgent(services,id,req.body as Restart,()=>{if(check(req,true)!==scope)throw stale()},key=>receiptKey(scope,id,key));
+    const actionId=(req.body as Restart).actionId;
     reply.code(202);
     return {actionId,state:receipt.state};
   });
@@ -170,4 +133,51 @@ export function registerAssistantSettings(app:FastifyInstance, services:WebServi
       throw new FleetError('resource_not_found','Restart not found.');
     return {actionId,state:receipt.state};
   });
+}
+
+export async function saveAgentSettings(services:WebServices,id:string,input:Input,guard:()=>void,onPublishing?:()=>void){
+    if(!input.revision)throw stale();
+    const {configuration,current:document,agent,role,brain}=read(services,id,input.revision);
+    const {harness,model,effort}=await verify(services,input);
+    const changing=role.harness!==harness || role.session!=='acp';
+    if(changing){
+      try{setupPermissions(role.permissions,harness)}
+      catch{throw invalid('The current permissions are incompatible with this harness. Review agent permissions first.')}
+    }
+    const inline:Record<string,unknown>=changing?{}:{...brain};
+    if(role.model!==model)delete inline.model_chain;
+    Object.assign(inline,{harness,session:'acp',model});
+    if(effort)inline.effort=effort;
+    else delete inline.effort;
+    agent.brain={inline};
+    guard();
+    if(configuration.read().revision!==input.revision)throw stale();
+    try { await configuration.write(input.revision,document.model,()=>{
+      guard();
+      onPublishing?.();
+      rememberAssistantSession(agentDir(id),role);
+    }); }
+    catch(error) {
+      if(error instanceof FleetError && ['stale_state','conflict','forbidden'].includes(error.code))throw stale();
+      throw invalid('Could not save this choice. Check agent configuration and reload.');
+    }
+    guard();
+    return view(services,id);
+  }
+
+type Restart={actionId?:string;confirmation?:string;revision?:string;fresh?:boolean};
+export async function restartAgent(services:WebServices,id:string,body:Restart,checkScope:()=>void,key:(s:string)=>string){
+    if(body.confirmation!==id||typeof body.actionId!=='string'|| !/^[A-Za-z0-9_-]{8,200}$/.test(body.actionId))
+      throw invalid('Confirm the agent restart.');
+    const data=await view(services,id);
+    if(data.revision!==body.revision || body.fresh!==data.fresh)throw stale();
+    const {actionId,confirmation}=body;
+    await verify(services,{...data.saved,model:data.saved.model??undefined});
+    const guard=()=>{
+      checkScope();
+      read(services,id,body.revision);
+    };
+    guard();
+    return await services.commands.execute({roleId:id,actionId:key(actionId),confirmation,guard,
+      action:data.fresh?'restart_fresh':'restart_resume'});
 }
