@@ -141,11 +141,11 @@ const agentCases: TestCase[] = [
   ],
   ['session.removed', 'sessionRemoval.list', [], {}, []],
   ['session.restore', 'sessionRemoval.restore', [target], {}],
-  ['session.hide', 'sessionRemoval.removeRole', [target, key], {}, true],
+  ['session.hide', 'sessionRemoval.removeRole', [target, key, expect.any(Function)], {}, true],
   [
     'session.hideNative',
     'sessionRemoval.removeNative',
-    ['codex', target, 'name'],
+    ['codex', target, 'name', expect.any(Function)],
     { harness: 'codex', name: 'name' },
   ],
   ['session.resume', 'nativeCodex.resume.start', [target, key], { harness: 'codex' }, receipt],

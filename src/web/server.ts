@@ -114,11 +114,6 @@ export interface WebServices {
   nativeClaude?: NativeClaudeRoutes;
   nativeCodex?: NativeCodexRoutes;
   /**
-   * Finish of a native session: undefined when `roleId` is not a native participant (the managed lifecycle applies).
-   * Answers succeeded (the session ended and stays saved), failed (with the reason) or uncertain.
-   */
-  nativeLifecycle?: { stop(roleId: string, actionId: string): Promise<{ state: 'succeeded' | 'failed' | 'uncertain'; reason?: string } | undefined> };
-  /**
    * Remove (hide, reversibly) and Restore for sessions, whatever started them: Ours durable sessions and native Claude
    * and Codex sessions. Configured agents keep `removal` (destructive Delete).
    */
@@ -1353,7 +1348,7 @@ export async function buildWebServer(
     if (!services.sessionRemoval) throw new FleetError('capability_unavailable', 'reversible session removal is unavailable');
     const requestedId = (request.body as { actionId?: unknown } | undefined)?.actionId;
     const actionId = typeof requestedId === 'string' && /^[A-Za-z0-9_-]{8,200}$/.test(requestedId) ? requestedId : undefined;
-    const hidden = await services.sessionRemoval.removeRole(request.params.id, actionId);
+    const hidden = await services.sessionRemoval.removeRole(request.params.id, actionId,()=>{if(!auth.sessionValid(session))throw new FleetError('unauthorized','Session has expired.')});
     if (!hidden) throw new FleetError('capability_unavailable', 'This role is not a removable session.');
     publishFleetResourceCommit(stateRoot());
     events.publish('role.removed', { role: request.params.id }, request.params.id);
@@ -1368,7 +1363,7 @@ export async function buildWebServer(
     if (services.sessionRemoval) {
       const actionId = typeof (request.body as { actionId?: unknown } | undefined)?.actionId === 'string'
         && /^[A-Za-z0-9_-]{8,200}$/.test((request.body as { actionId: string }).actionId) ? (request.body as { actionId: string }).actionId : undefined;
-      const hidden = await services.sessionRemoval.removeRole(request.params.id, actionId);
+      const hidden = await services.sessionRemoval.removeRole(request.params.id, actionId,()=>{if(!auth.sessionValid(session))throw new FleetError('unauthorized','Session has expired.')});
       if (hidden) {
         publishFleetResourceCommit(stateRoot());
         events.publish('role.removed', { role: request.params.id }, request.params.id);
@@ -1390,7 +1385,7 @@ export async function buildWebServer(
       const session = auth.authenticate(request, true);
       if (!services.sessionRemoval) throw new FleetError('capability_unavailable', 'session removal is unavailable');
       const name = typeof request.body?.name === 'string' ? request.body.name.slice(0, 300) : undefined;
-      const result = await services.sessionRemoval.removeNative(harness, request.params.id, name);
+      const result = await services.sessionRemoval.removeNative(harness, request.params.id, name,()=>{if(!auth.sessionValid(session))throw new FleetError('unauthorized','Session has expired.')});
       publishFleetResourceCommit(stateRoot());
       events.publish('subscription.changed', {});
       await audit.record({ requestId: request.id, browser: session.id, action: 'session.remove', result: 'succeeded' });
@@ -1738,17 +1733,6 @@ export async function buildWebServer(
     const body = request.body as { action?: LifecycleAction; actionId?: string; confirmation?: string; expectedRequest?:string };
     if (!body.action || !['start', 'stop', 'restart_resume', 'restart_fresh','cancel_fresh'].includes(body.action))
       throw new FleetError('invalid_request', 'invalid lifecycle action');
-    // A native session: Finish through its own channel (the managed command service does not own it).
-    if (services.nativeLifecycle && (body.action === 'stop' || body.action === 'start')) {
-      const actionId = typeof body.actionId === 'string' && /^[A-Za-z0-9_-]{8,200}$/.test(body.actionId) ? body.actionId : cryptoRandomId();
-      if (body.action === 'start') {
-        const nativeRow = (await services.query.list(true)).find(row => row.role.id === request.params.id && row.role.nativeParticipation);
-        if (nativeRow) throw new FleetError('conflict', 'This session is already running.');
-      } else {
-        const outcome = await services.nativeLifecycle.stop(request.params.id, actionId);
-        if (outcome) return { actionId, roleId: request.params.id, action: 'stop', ...outcome };
-      }
-    }
     let receipt;
     try {
       receipt = await services.commands.execute({
@@ -1766,6 +1750,10 @@ export async function buildWebServer(
       throw error;
     }
     events.publish('action.changed', receipt, request.params.id);
+    if(receipt.native && receipt.completedAt)
+      return {actionId:receipt.actionId,roleId:receipt.roleId,action:receipt.action,state:receipt.state,
+        ...(receipt.recorded===false?{recorded:false}:{}),
+        ...(receipt.error?{reason:receipt.error.message}:{})};
     reply.code(202);
     return receipt;
   });

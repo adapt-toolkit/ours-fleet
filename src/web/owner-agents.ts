@@ -102,7 +102,7 @@ export async function agentAction(
       await s.sessionRemoval!.removeNative(
         z.enum(['claude', 'codex']).parse(p.harness),
         id,
-        token.optional().parse(p.name),
+        token.optional().parse(p.name),guard,
       );
       return done;
     case 'session.resume': {
@@ -264,15 +264,6 @@ export async function agentAction(
         } as const
       )[action];
       if (id === 'Assistant' || operation === 'restart_fresh') requireTarget(a);
-      if (operation === 'stop') {
-        const native = await s.nativeLifecycle?.stop(id, key);
-        if (native) return { state: native.state, roleId: id, actionId: key };
-      }
-      if (
-        operation === 'start' &&
-        (await s.query.list(true)).some((x) => x.role.id === id && x.role.nativeParticipation)
-      )
-        invalid();
       const receipt = await s.commands.execute({
         roleId: id,
         action: operation,
@@ -284,7 +275,7 @@ export async function agentAction(
     }
     case 'session.hide': {
       if (id === 'Assistant') forbid();
-      const hidden = await s.sessionRemoval!.removeRole(id, key);
+      const hidden = await s.sessionRemoval!.removeRole(id, key,guard);
       if (!hidden) return fail();
       return { ...done, roleId: id };
     }

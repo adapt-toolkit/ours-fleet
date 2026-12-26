@@ -40,8 +40,11 @@ function fixture(rows: unknown[], overrides: Partial<SessionRemovalDeps> = {}) {
   let listed = rows;
   const deps: SessionRemovalDeps = {
     rows: async () => listed as never,
-    finishNative: async roleId => { calls.push(`finish:${roleId}`); listed = []; return { state: 'succeeded' }; },
-    finishManaged: async roleId => { calls.push(`stop:${roleId}`); return { state: 'succeeded' }; },
+    finish: async (roleId,_,_guard,native) => {
+      calls.push(native ? `finish:${roleId}` : `stop:${roleId}`);
+      listed=native?[]:[durableRow(roleId,'stopped')];
+      return {state:'succeeded'};
+    },
     detach: async input => {
       calls.push(`detach:${input.roleId}:${input.taskId}`);
       rmSync(join(associations(), 'links', `${sha(`role:${input.roleId}`)}.json`), { force: true });
@@ -74,7 +77,7 @@ describe('session removal (hide, reversible)', () => {
 
   it('an unconfirmed or failed Finish removes nothing', async () => {
     for (const outcome of [{ state: 'uncertain' as const }, { state: 'failed' as const, reason: 'the built-in /exit command is unavailable' }]) {
-      const { service, calls } = fixture([nativeRow('claude-terminal-2', 'claude', CLAUDE)], { finishNative: async () => outcome });
+      const { service, calls } = fixture([nativeRow('claude-terminal-2', 'claude', CLAUDE)], { finish: async () => outcome });
       await expect(service.removeRole('claude-terminal-2')).rejects.toMatchObject({ code: 'backend_failure', options: { details: { finish: outcome.state } } });
       expect(isNativeHidden('claude', CLAUDE)).toBe(false);
       expect(calls).toEqual([]);
@@ -137,4 +140,18 @@ describe('session removal (hide, reversible)', () => {
     service.restore(nativeSessionKey('claude', CLAUDE));
     expect((await query.list(true)).map(row => row.role.id)).toEqual(['claude-terminal-4']);
   });
+});
+
+it('never hides a new native activation using a prior successful receipt',async()=>{
+  const {service,calls}=fixture([nativeRow('Native','claude',CLAUDE)],{
+    finish:async()=>({state:'succeeded'}),
+  });
+  await expect(service.removeRole('Native','old-receipt')).rejects.toMatchObject({code:'stale_state'});
+  expect(calls).toEqual([]);
+  expect(isNativeHidden('claude',CLAUDE)).toBe(false);
+});
+it('never hides a managed session that has resumed since the stop',async()=>{
+  const {service}=fixture([durableRow('Ours','running')],{finish:async()=>({state:'succeeded'})});
+  await expect(service.removeRole('Ours','old-receipt')).rejects.toMatchObject({code:'stale_state'});
+  expect(isRoleHidden('Ours')).toBe(false);
 });

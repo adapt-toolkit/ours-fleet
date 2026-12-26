@@ -40,3 +40,21 @@ it.each(['permanent','temporary'] as const)('does not follow a reused %s name af
   expect(readMember(member.key)?.desired).toBe('running');
   expect(existsSync(join(dir,TEMP_STOP_REQUEST_FILE))).toBe(false);
 });
+
+it('a recorded Stop also refuses a replaced member before the effect', async()=>{
+  const configPath=join(root,'fleet.yaml');
+  const roleId='Perm';
+  writeV2Fixture(configPath,{roles:{Perm:{}}});
+  const dir=agentDir(roleId);
+  mkdirSync(dir,{recursive:true});
+  const {member}=await registerMember({name:roleId,kind:'permanent',dir});
+  const stop=vi.fn();
+  const commands=new RoleCommandService({configPath,repository:new RoleRepository({configPath}),
+    ops:{backend:{stop}} as never,status:async()=>({supervisor:{liveness:'stopped'}} as never)});
+  const receipt=await commands.execute({roleId,action:'stop',guard:vi.fn().mockImplementationOnce(()=>{
+    writeMember({...member,incarnation:randomUUID()});
+  })});
+  await vi.waitFor(()=>expect(receipt.completedAt).toBeDefined());
+  expect(receipt).toMatchObject({state:'failed',error:{code:'stale_state'}});
+  expect(stop).not.toHaveBeenCalled();
+});

@@ -11,6 +11,12 @@ export const lifecycleDrivers = {
   external: {replacement:null,resume:false},
 } as const;
 
+export interface NativeStopTarget {
+  matches?(expected:{nativeId:string;cid:string}):boolean;
+  verify():void;
+  finish(actionId:string,verify:()=>void):Promise<{state:'succeeded'|'failed'|'uncertain';reason?:string}>;
+}
+
 export type ManagedDriver = Exclude<keyof typeof lifecycleDrivers,'external'>;
 
 export function lifecycleDriver(role:RoleRecord){

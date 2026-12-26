@@ -12,10 +12,8 @@ export interface RemovedSessionView { key: string; name: string; harness: string
 export interface SessionRemovalDeps {
   /** The current listing (`query.list(true)`); hidden sessions are already left out of it. */
   rows(): Promise<Array<{ role: RoleRecord; status: RoleStatus }>>;
-  /** Finish a native session through its own channel (the native lifecycle stop); undefined when it is not native. */
-  finishNative(roleId: string, actionId: string): Promise<Outcome | undefined>;
-  /** Stop a session started in Ours and wait for the confirmed result. */
-  finishManaged(roleId: string, actionId: string): Promise<Outcome>;
+  /** Stop through the same command service, bound to the selected session. */
+  finish(roleId:string,actionId:string,guard?:()=>void,native?:{nativeId:string;cid:string}):Promise<Outcome>;
   /** Detach from a mission (SessionMissionService.detach); absent when rooms are not configured. */
   detach?(input: { requestId: string; roleId: string; taskId: string }): Promise<Omit<AssociationReceipt, 'hash'>>;
   /** End a live native registration if one is left, keeping the session's identity and keys. */
@@ -42,7 +40,7 @@ const NATIVE_ID: Record<'claude' | 'codex', RegExp> = {
 export class SessionRemovalService {
   constructor(private readonly deps: SessionRemovalDeps) {}
 
-  async removeRole(roleId: string, actionId: string = randomUUID()): Promise<{ removed: true; key: string; restorable: true } | undefined> {
+  async removeRole(roleId: string, actionId: string = randomUUID(),guard?:()=>void): Promise<{ removed: true; key: string; restorable: true } | undefined> {
     const row = (await this.deps.rows()).find(item => item.role.id === roleId);
     if (!row) return undefined;
     const { role, status } = row;
@@ -51,22 +49,35 @@ export class SessionRemovalService {
     if (native) {
       if (!native.nativeId) throw new FleetError('capability_unavailable', `${name} can't be removed from Ours yet.`);
       // A listed native session is live: Finish first, through its own channel.
-      this.confirmed(name, await this.deps.finishNative(roleId, actionId));
-      return this.hideNative(native.harness, native.nativeId, name, native.cid, roleId);
+      guard?.();
+      this.confirmed(name, await this.deps.finish(roleId, actionId,guard,{nativeId:native.nativeId,cid:native.cid}));
+      guard?.();
+      return this.hideNative(native.harness, native.nativeId, name, native.cid, roleId,guard);
     }
     if (!role.durableSession) return undefined;
-    if (status.supervisor.liveness !== 'stopped') this.confirmed(name, await this.deps.finishManaged(roleId, actionId));
-    await this.detachAll(this.links({ roleId }), name);
+    guard?.();
+    if (status.supervisor.liveness !== 'stopped') this.confirmed(name, await this.deps.finish(roleId, actionId,guard));
+    guard?.();
+    const checkStopped=async()=>{
+      const current=(await this.deps.rows()).find(item=>item.role.id===roleId);
+      guard?.();
+      if(!current?.role.durableSession || current.status.supervisor.liveness!=='stopped')
+        throw new FleetError('stale_state','The session changed before removal. Refresh and try again.');
+    };
+    const links=this.links({roleId});
+    if(links.length)await checkStopped();
+    await this.detachAll(links,name,guard);
+    await checkStopped();
     hideSession({ key: roleSessionKey(roleId), origin: 'ours', harness: role.config?.harness ?? role.configuredBackend ?? 'unknown', name, roleId });
     return { removed: true, key: roleSessionKey(roleId), restorable: true };
   }
 
   /** Remove an inactive native session (no role row): the same steps, minus the Finish. */
-  async removeNative(harness: 'claude' | 'codex', nativeId: string, name?: string) {
+  async removeNative(harness: 'claude' | 'codex', nativeId: string, name?: string,guard?:()=>void) {
     if (!NATIVE_ID[harness].test(nativeId)) throw new FleetError('invalid_request', `Invalid ${harness === 'claude' ? 'Claude' : 'Codex'} session id`);
     const live = (await this.deps.rows()).find(item => item.role.nativeParticipation?.harness === harness && item.role.nativeParticipation.nativeId === nativeId);
     if (live) throw new FleetError('conflict', 'This session is running. Remove it from its row so it is finished first.');
-    return this.hideNative(harness, nativeId, name?.trim() || (harness === 'claude' ? 'Claude session' : 'Codex session'));
+    return this.hideNative(harness, nativeId, name?.trim() || (harness === 'claude' ? 'Claude session' : 'Codex session'),undefined,undefined,guard);
   }
 
   list(): RemovedSessionView[] {
@@ -90,8 +101,18 @@ export class SessionRemovalService {
     return true;
   }
 
-  private async hideNative(harness: 'claude' | 'codex', nativeId: string, name: string, cid?: string, roleId?: string) {
-    await this.detachAll(this.links({ roleId, native: { harness, nativeId } }), name);
+  private async hideNative(harness: 'claude' | 'codex', nativeId: string, name: string, cid?: string, roleId?: string,guard?:()=>void) {
+    const checkInactive=async()=>{
+      const rows=await this.deps.rows();
+      guard?.();
+      if(rows.some(({role})=>(roleId && role.id===roleId) ||
+        (role.nativeParticipation?.harness===harness && role.nativeParticipation.nativeId===nativeId)))
+        throw new FleetError('stale_state','The session is still active or has changed. Refresh and try again.');
+    };
+    const links=this.links({roleId,native:{harness,nativeId}});
+    if(links.length)await checkInactive();
+    await this.detachAll(links,name,guard);
+    await checkInactive();
     const key = nativeSessionKey(harness, nativeId);
     // Hidden first, so a hook or serve-codex pass racing this removal cannot register it again.
     hideSession({ key, origin: 'native', harness, name, nativeId, ...(cid ? { cid } : {}), ...(roleId ? { roleId } : {}) });
@@ -119,8 +140,9 @@ export class SessionRemovalService {
     return [...found.values()];
   }
 
-  private async detachAll(links: SessionAssociation[], name: string) {
+  private async detachAll(links: SessionAssociation[], name: string,guard?:()=>void) {
     for (const link of links) {
+      guard?.();
       if (!this.deps.detach) throw new FleetError('capability_unavailable', `${name} is in a mission and missions are unavailable. Nothing was removed.`);
       const receipt = await this.deps.detach({ requestId: `remove-${randomUUID().replaceAll('-', '')}`.slice(0, 80), roleId: link.roleId, taskId: link.taskId });
       if (receipt.state === 'succeeded') continue;

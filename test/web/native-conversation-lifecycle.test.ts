@@ -74,19 +74,25 @@ it('Finish reports the session\'s own failure, and is uncertain when the end is 
 });
 
 // LC #1114: the exposed path, through the real HTTP route, auth check and dispatch (not only the service).
-it('POST /roles/:id/actions and /interrupt reach a native session\'s own channel, never the managed command service',async()=>{
+it('POST /roles/:id/actions and /interrupt reach a native session\'s own channel, through the shared receipt without a managed process stop',async()=>{
  const {buildWebServer}=await import('../../src/web/server.js');
  const {FleetQueryService}=await import('../../src/application/fleet-query-service.js');
  const {FleetEventBus}=await import('../../src/web/events.js');
  let live=true,ended=false;const interrupts:string[]=[];const writes:boolean[]=[];
  const c=make({interrupt:async id=>{interrupts.push(id);return {requested:true};},finish:async()=>{setTimeout(()=>{ended=true;live=false;},30);},finishOutcome:()=>ended?{ended:true}:undefined},()=>live);
- const commands={execute:async()=>{throw new Error('managed command service must not run for a native session');},get:()=>undefined};
+ const {RoleCommandService}=await import('../../src/application/role-command-service.js');
+ const {writeV2Fixture}=await import('../v2-fixture.js');
+ const configPath=join(root,'fleet.yaml');
+ writeV2Fixture(configPath,{roles:{Perm:{}}});
  const auth={shutdown(){},validateBoundary(){},authenticate(request:any,write?:boolean){writes.push(!!write);if(request.headers['x-test-auth']!=='ok')throw Object.assign(new Error('unauthenticated'),{statusCode:401});return {id:'browser'};},sessionValid(){return true;},bindTransport(){return()=>{};}};
  const repository={get:async()=>undefined,list:async()=>[]};
+ const commands=new RoleCommandService({configPath,repository:repository as never,ops:{} as never,status:async()=>{throw Error('unexpected status')},
+   resolveNative:async roleId=>roleId==='session-abc' && live ? {verify(){if(!live)throw Error('gone')},
+     finish:actionId=>c.finishNative(actionId,{timeoutMs:2_000,pollMs:10})}:undefined});
  const web=await buildWebServer({
   query:new FleetQueryService({repository:repository as any,supervisor:{} as any,nativeParticipants:async()=>live?[{name:'session-abc',cid,harness:'claude',lastSeen:Date.now()}]:[]}),
   repository,events:new FleetEventBus(),commands,session:async()=>c,audit:{record:async()=>{}},
-  nativeLifecycle:{stop:async(roleId:string,actionId:string)=>roleId==='session-abc'?c.finishNative(actionId,{timeoutMs:2_000,pollMs:10}):undefined},
+
  } as any,{origin:'http://127.0.0.1',host:'127.0.0.1'},{auth:auth as any});
  try{
   const denied=await web.app.inject({method:'POST',url:'/api/v1/roles/session-abc/actions',payload:{action:'stop',actionId:'finish-route-1'}});
@@ -99,6 +105,9 @@ it('POST /roles/:id/actions and /interrupt reach a native session\'s own channel
   expect(interrupts).toEqual(['interrupt-route-1']);
   const finish=await web.app.inject({method:'POST',url:'/api/v1/roles/session-abc/actions',headers,payload:{action:'stop',actionId:'finish-route-1'}});
   expect(finish.statusCode).toBe(200);
+  const retry=await web.app.inject({method:'POST',url:'/api/v1/roles/session-abc/actions',headers,payload:{action:'stop',actionId:'finish-route-1'}});
+  expect(retry.json()).toEqual(finish.json());
+  expect(commands.get('finish-route-1')?.state).toBe('succeeded');
   expect(finish.json()).toEqual({actionId:'finish-route-1',roleId:'session-abc',action:'stop',state:'succeeded'});
   expect(writes.every(Boolean)).toBe(true);
  }finally{c.close();await web.app.close();}
@@ -117,8 +126,8 @@ it('POST /sessions/roles/:id/remove finishes and hides a native session; GET /se
  const query=new FleetQueryService({repository:{list:async()=>[]} as any,supervisor:{} as any,
   nativeParticipants:async()=>live?[{name:'session-abc',cid,harness:'claude' as const,nativeId,lastSeen:Date.now()}]:[]});
  const sessionRemoval=new SessionRemovalService({rows:()=>query.list(true),
-  finishNative:async(roleId,actionId)=>{finishes.push(`${roleId}:${actionId}`);live=false;return {state:'succeeded'};},
-  finishManaged:async()=>{throw new Error('not an Ours session');},forgetNative:async()=>{}});
+  finish:async(roleId,actionId,guard,native)=>{expect(native).toEqual({nativeId,cid});guard?.();finishes.push(`${roleId}:${actionId}`);live=false;return {state:'succeeded'};},
+  forgetNative:async()=>{}});
  const removal={removeWeb:async()=>{throw new Error('the destructive configured-agent removal must not run for a session');}};
  const auth={shutdown(){},validateBoundary(){},authenticate(request:any){if(request.headers['x-test-auth']!=='ok')throw Object.assign(new Error('unauthenticated'),{statusCode:401});return {id:'browser'};},sessionValid(){return true;},bindTransport(){return()=>{};}};
  const web=await buildWebServer({query,repository:{get:async()=>undefined,list:async()=>[]},events:new FleetEventBus(),

@@ -61,7 +61,7 @@ it.each(['Finish', 'Remove'])('%s stops a managed App session and keeps its iden
       return { state: 'succeeded' as const };
     };
     if (action === 'Finish') await finishManaged();
-    else await new SessionRemovalService({ rows, finishManaged, finishNative: async () => undefined }).removeRole(roleId);
+    else await new SessionRemovalService({ rows, finish: commands.finishForRemoval.bind(commands) }).removeRole(roleId);
     expect(await exited).toEqual([0, null]);
     expect(readMember(member.key)).toBeUndefined();
     expect(isRoleHidden(roleId)).toBe(action === 'Remove');

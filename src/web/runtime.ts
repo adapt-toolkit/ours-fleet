@@ -8,7 +8,7 @@ import { claudeChatActivityAt } from '../application/native-claude-conversation.
 import { ClaudeSessionCatalogue } from '../application/claude-session-catalogue.js';
 import { ClaudeSessionResume } from '../application/claude-session-resume.js';
 import { CodexSessionResume } from '../application/codex-session-resume.js';
-import { finishCodexThread } from '../native-codex-wake.js';
+import { nativeStopResolver } from '../harness/native-lifecycle.js';
 import { InstalledNativeClaude, nativeClaudeProfileDirectory } from '../harness/native-claude-sdk.js';
 import { createHash } from 'node:crypto';
 import { ConversationRoleObserver, type ConversationRoleState } from '../application/conversation-role-observer.js';
@@ -256,7 +256,9 @@ export async function startWebConsole(options: StartWebOptions): Promise<Running
     currentControlRole: process.env.OURS_FLEET_PROXY_CALLER,
   });
   const claudeModels=createClaudeModelDiscovery();
+  const resolveNative=nativeStopResolver(native,resume,codexResume);
   const commands = new RoleCommandService({
+    resolveNative:async id=>existsSync(nativeParticipationRoot())?resolveNative(id):undefined,
     modelMatchers:{'claude-code':claudeModels.matchesRole},
     repository, ops, configPath: options.configPath,
     status: async roleId => (await query.detail(roleId)).status,
@@ -284,50 +286,10 @@ export async function startWebConsole(options: StartWebOptions): Promise<Running
   const taskRooms = new TaskRoomApplicationService(options.configPath, { binPath: () => options.binPath });
   // One-time, lock-guarded mission key migration before serving; failure leaves it to the next mutation.
   await taskRooms.prepareMissionKeys().catch(error => console.warn(`mission key migration deferred: ${(error as Error).message}`));
-  // Finish of a native session (Start of an inactive one is its resume route). A runtime Fleet hosts is stopped and
-  // the session stays saved; a Claude terminal/app session ends itself through its plugin (built-in /exit), confirmed
-  // only by the session ending; a Codex thread is unloaded through the App Server's thread lifecycle.
-  const nativeLifecycle = {
-    async stop(roleId: string, actionId: string) {
-      if (!existsSync(nativeParticipationRoot())) return undefined;
-      await native.initialize();
-      const row = native.list().find(item => item.name === roleId);
-      if (!row) return undefined;
-      if ('path' in row) throw new FleetError('capability_unavailable','Close this session in Codex Desktop');
-      const name = row.title?.trim() || roleId;
-      if (row.harness === 'claude' && row.nativeId && await resume.finish(row.nativeId)) return { state: 'succeeded' as const };
-      if (row.harness === 'codex' && row.nativeId) {
-        // A thread Fleet holds ends that hold first; either way Codex unloads it (archive, then unarchive).
-        const hosted = await codexResume.finish(row.nativeId);
-        const socket = (await native.participation()).authorization()?.codexSocket;
-        if (hosted === 'not_hosted' && !socket) throw new FleetError('capability_unavailable', `${name} runs in your terminal; finish it there.`);
-        const outcome = hosted !== 'not_hosted' ? hosted : await finishCodexThread(socket!, row.nativeId).catch(() => ({ state: 'uncertain' as const, reason: undefined }));
-        return outcome.state === 'uncertain'
-          ? { state: 'uncertain' as const, reason: `Couldn't confirm ${name} finished. It may still be running in your terminal.` } : outcome;
-      }
-      if (row.harness === 'claude') {
-        const session = await native.session(roleId);
-        if (!session) throw new FleetError('role_not_found', 'Native participant is disconnected');
-        const outcome = await session.finishNative(actionId);
-        return outcome.state === 'uncertain'
-          ? { ...outcome, reason: `Couldn't confirm ${name} finished. It may still be running in your terminal.` } : outcome;
-      }
-      return undefined;
-    },
-  };
   // Remove (hide) and Restore for sessions, whatever started them; configured agents keep RoleRemovalService.
   const sessionRemoval = new SessionRemovalService({
     rows: () => query.list(true),
-    finishNative: (roleId, actionId) => nativeLifecycle.stop(roleId, actionId),
-    finishManaged: async (roleId, actionId) => {
-      let receipt = await commands.execute({ roleId, action: 'stop', actionId });
-      for (const until = Date.now() + 30_000; !['succeeded', 'failed', 'uncertain'].includes(receipt.state) && Date.now() < until;) {
-        await new Promise(resolve => setTimeout(resolve, 250));
-        receipt = commands.get(receipt.actionId) ?? receipt;
-      }
-      return receipt.state === 'succeeded' ? { state: 'succeeded' as const }
-        : receipt.state === 'failed' ? { state: 'failed' as const, reason: receipt.error?.message } : { state: 'uncertain' as const };
-    },
+    finish: commands.finishForRemoval.bind(commands),
     detach: input => taskRooms.sessionMissions(sessionLookupFrom(() => query.list(true))).detach(input),
     forgetNative: async (harness, nativeId) => { if (existsSync(nativeParticipationRoot())) await (await native.participation()).forget(harness, nativeId); },
     managedStateExists: roleId => existsSync(join(tmpRoot(), roleId)) || existsSync(join(agentsRoot(), roleId)),
@@ -369,7 +331,7 @@ export async function startWebConsole(options: StartWebOptions): Promise<Running
     nativeParticipantCid: (name: string) => native.verifiedCid(name),
     nativeClaude: { catalogue, resume },
     nativeCodex: { resume: codexResume },
-    nativeLifecycle, sessionRemoval,
+    sessionRemoval,
     // A target is resolved to the identity it really has on this host now; nothing is taken from the request.
     telegram: { resolveTarget: telegramTargetResolver(native) },
     async session(roleId, resolved) {

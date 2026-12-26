@@ -1,4 +1,4 @@
-import { requireLifecycleAction, type ManagedDriver } from './lifecycle-policy.js';
+import { requireLifecycleAction, type ManagedDriver, type NativeStopTarget } from './lifecycle-policy.js';
 import { memberKey,readMember } from '../supervisor/catalog.js';
 import { canResumeWorker } from './capabilities.js';
 import { retainedTarget } from './retained-restart.js';
@@ -9,12 +9,13 @@ import { continuation } from './continuation.js';
 import { randomUUID } from 'node:crypto';
 import { loadConfig, type ResolvedRole } from '../config.js';
 import { instructionsPending, pendingReplacement, cancelFreshSession, savedConversationId, replacementConfirmed } from '../assistant-chat/session-binding.js';
-import { effectivePermissionMode } from '../permissions.js';
+import { effectivePermissionMode, requirePermissionPolicy } from '../permissions.js';
 import type { ConfirmedSetting } from '../session/types.js';
 import { up, restartRoles, reconcileWatchdogScheduler, stopWatchdogScheduler, type OpsDeps } from '../ops.js';
 import { FleetError, normalizeError } from './errors.js';
 import { RoleRepository } from './role-repository.js';
-import { agentDir } from '../paths.js';
+import { agentDir, defaultConfigPath } from '../paths.js';
+import { existsSync } from 'node:fs';
 import { isDurableSession, readTempSupervisor, resumeDurableSession, stopTempSupervisor } from '../temp-lifecycle.js';
 import type { RoleStatus } from './types.js';
 
@@ -86,6 +87,7 @@ export interface CommandReceipt {
   stoppedWithoutStart?:boolean;
   recorded?:false;
   alreadyRunning?:true;
+  native?:true;
   startupFailure?:'permissions'|'adapter'|'circuit';
   completedAt?: string;
   state: 'accepted' | 'running' | 'succeeded' | 'failed' | 'uncertain';
@@ -110,6 +112,7 @@ function appliedSettings(role:ResolvedRole,after:RoleStatus['session'],matches?:
 
 type ModelMatcher=(role:ResolvedRole,observed:string)=>boolean;
 export interface RoleCommandOptions {
+  resolveNative?:(roleId:string)=>Promise<NativeStopTarget|undefined>;
   modelMatchers?:Readonly<Record<string,ModelMatcher>>;
   repository: RoleRepository;
   ops: OpsDeps;
@@ -123,6 +126,8 @@ export interface RoleCommandOptions {
 }
 
 interface Command {
+  requireNative?:{nativeId:string;cid:string};
+  requireDurable?:true;
   roleId: string;
   action: LifecycleAction;
   actionId?: string;
@@ -131,7 +136,8 @@ interface Command {
   guard?: () => void;
 }
 
-type Target = ManagedDriver;
+type Target = ManagedDriver | NativeStopTarget;
+const durable=(id:string)=>/^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$/.test(id) && isDurableSession(agentDir(id,true));
 
 export class RoleCommandService {
   private readonly journal = new LifecycleJournal();
@@ -143,14 +149,20 @@ export class RoleCommandService {
     this.lifecycle = options.lifecycle ?? new RoleLifecycleService(options);
   }
 
-  private target(config: ReturnType<typeof loadConfig>, id:string, action:LifecycleAction): Target {
+  // A standalone native participant can exist without a managed manifest.
+  // Never treat a malformed manifest as absent or a durable worker as external.
+  private manifest(){
+    const path=this.options.configPath??defaultConfigPath();
+    return existsSync(path)?loadConfig(path):undefined;
+  }
+  private target(config: ReturnType<typeof loadConfig>, id:string, action:LifecycleAction): ManagedDriver {
     if (config.roles.some(role=>role.name===id)) {
       requireLifecycleAction('permanent',action);
       if (action==='start') continuation(config.roles.find(role=>role.name===id)!);
       if (action==='restart_resume') requireContinuation(config,id);
       return 'permanent';
     }
-    if (/^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$/.test(id) && isDurableSession(agentDir(id,true))) {
+    if (durable(id)) {
       if (readTempSupervisor(agentDir(id,true))?.taskOwner)
         throw new FleetError('capability_unavailable','This session belongs to its mission.');
       requireLifecycleAction('durable',action);
@@ -163,6 +175,8 @@ export class RoleCommandService {
 
   private replay(input:Command, prior:CommandReceipt) {
     input.guard?.();
+    if ((input.requireNative && !prior.native) || (input.requireDurable && prior.native))
+      throw new FleetError('idempotency_conflict','action ID already belongs to another operation');
     if (prior.roleId!==input.roleId || prior.action!==input.action || prior.expectedRequest!==input.expectedRequest)
       throw new FleetError('idempotency_conflict','action ID already belongs to another operation');
     return this.active.get(prior.actionId) ?? prior;
@@ -179,8 +193,17 @@ export class RoleCommandService {
     } else if(input.expectedRequest!==undefined) throw new FleetError('invalid_request','Unexpected replacement ID.');
     const prior=this.get(actionId);
     if (prior) return this.replay(input,prior);
-    const config=loadConfig(this.options.configPath);
-    const target=this.target(config,input.roleId,input.action);
+    const config=this.manifest();
+    const id=input.roleId;
+    const managed=config?.roles.some(role=>role.name===id) || durable(id);
+    const native=managed ? undefined : await this.options.resolveNative?.(id);
+    if(native && input.action==='start')throw new FleetError('conflict','This session is already running.');
+    if(native && input.action!=='stop')
+      throw new FleetError('capability_unavailable','This runtime can only finish its own session.');
+    const target=native ?? this.target(config??loadConfig(this.options.configPath),id,input.action);
+    if((input.requireNative && !native?.matches?.(input.requireNative)) ||
+        (input.requireDurable && target!=='durable'))
+      throw new FleetError('stale_state','The session was replaced.');
     const stopGuard=input.action==='stop'?this.stopGuard(config,input.roleId,target,input.guard):undefined;
     if (target==='permanent') {
       const role=await this.options.repository.get(input.roleId);
@@ -195,6 +218,7 @@ export class RoleCommandService {
     const retained=target==='durable' && input.action==='restart_resume'
       ? retainedTarget(input.roleId,loadTempRole(input.roleId)) : undefined;
     const receipt:CommandReceipt={
+      ...(native?{native:true as const}:{}),
       ...(input.action==='cancel_fresh'?{expectedRequest:input.expectedRequest}:{}),
       actionId,roleId:input.roleId,action:input.action,acceptedAt:new Date().toISOString(),state:'accepted',
     };
@@ -214,7 +238,7 @@ export class RoleCommandService {
     }
     if (accepted!==receipt) return this.replay(input,accepted);
     this.active.set(actionId,receipt);
-    const work=this.journal.serial(receipt.roleId,()=>this.run(receipt,target,input.guard,retained))
+    const work=this.journal.serial(receipt.roleId,()=>this.run(receipt,target,stopGuard??input.guard,retained))
       .then(async observe=>{
         if(!observe)return;
         await observe();
@@ -233,6 +257,9 @@ export class RoleCommandService {
         this.completion.delete(actionId);
       });
     this.completion.set(actionId,work);
+    // Finish historically returns its terminal outcome synchronously. A
+    // dropped response is recoverable through the same receipt as managed Stop.
+    if(native)await work;
     return receipt;
   }
 
@@ -277,8 +304,28 @@ export class RoleCommandService {
     return receipts;
   }
 
+  /** Remove never interprets admission or an unconfirmed end as permission to hide. */
+  async finishForRemoval(roleId:string,actionId:string,guard?:()=>void,native?:{nativeId:string;cid:string}):Promise<{state:'succeeded'|'failed'|'uncertain';reason?:string}>{
+    let receipt=await this.execute({roleId,actionId,action:'stop',guard,
+      ...(native ? {requireNative:native} : {requireDurable:true})});
+    const until=Date.now()+30_000;
+    while((receipt.state==='accepted'||receipt.state==='running') && Date.now()<until){
+      await new Promise(resolve=>setTimeout(resolve,250));
+      guard?.();
+      receipt=this.get(actionId)??receipt;
+    }
+    const state=receipt.state==='succeeded'||receipt.state==='failed'?receipt.state:'uncertain' as const;
+    return {state,reason:receipt.error?.message};
+  }
+
   get(actionId:string):CommandReceipt|undefined {
     return this.journal.get(actionId);
+  }
+  private claim(receipt:CommandReceipt){
+    if(this.journal.claim(receipt))return true;
+    receipt.completedAt=new Date().toISOString();
+    this.publish(receipt);
+    return false;
   }
   private publish(receipt:CommandReceipt) {
     this.journal.update(receipt);
@@ -304,7 +351,13 @@ export class RoleCommandService {
     finally {clearTimeout(timer);clearInterval(check)}
   }
 
-  private stopGuard(config:ReturnType<typeof loadConfig>,id:string,target:Target,guard?:()=>void) {
+  private stopGuard(config:ReturnType<typeof loadConfig>|undefined,id:string,target:Target,guard?:()=>void) {
+    if(typeof target==='object')return ()=>{
+      guard?.();
+      if(this.manifest()?.roles.some(role=>role.name===id) || durable(id))
+        throw new FleetError('stale_state','The session was replaced.');
+      target.verify();
+    };
     // Capture only logical identity. A worker generation can change without
     // changing the registration. No identifier goes into the public receipt.
     const key=memberKey(id,target==='durable'?'temporary':'permanent');
@@ -313,7 +366,7 @@ export class RoleCommandService {
       launchId:target==='durable'?readTempSupervisor(agentDir(id,true))?.launchId:undefined,
       incarnation:readMember(key)?.incarnation,
     });
-    const admitted=capture(config);
+    const admitted=capture(config??loadConfig(this.options.configPath));
     return ()=>{
       guard?.();
       const current=loadConfig(this.options.configPath);
@@ -326,6 +379,16 @@ export class RoleCommandService {
 
   private async stopEffect(receipt:CommandReceipt,target:Target,beforeStop?:()=>void) {
     const {roleId}=receipt;
+    if(typeof target==='object'){
+      const verify=beforeStop??(()=>target.verify());
+      verify();
+      const outcome=await target.finish(receipt.actionId,verify);
+      return async()=>{
+        receipt.state=outcome.state;
+        if(outcome.state!=='succeeded')
+          receipt.error=new FleetError('backend_failure',outcome.reason??'The session end could not be confirmed.').toJSON();
+      };
+    }
     let failure:unknown;
     try {
       if(target==='durable')await stopTempSupervisor(roleId,{beforeStop});
@@ -431,6 +494,11 @@ export class RoleCommandService {
     this.publish(receipt);
     const {roleId,action}=receipt;
     try {
+      if(action==='stop'){
+        guard!();
+        if(!this.claim(receipt))return;
+        return await this.stopEffect(receipt,target,guard);
+      }
       const config=loadConfig(this.options.configPath);
       if (target!==this.target(config,roleId,action))
         throw new FleetError('stale_state','The session was replaced.');
@@ -464,12 +532,8 @@ export class RoleCommandService {
           return;
         }
       }
-      if(!this.journal.claim(receipt)){
-        receipt.completedAt=new Date().toISOString();
-        this.publish(receipt);
-        return;
-      }
-      if(action==='stop')return this.stopEffect(receipt,target);
+      if(role && action==='start')requirePermissionPolicy(role);
+      if(!this.claim(receipt))return;
       if(action==='cancel_fresh'){
         try { cancelFreshSession(agentDir(roleId),receipt.expectedRequest!); }
         catch { throw new FleetError('stale_state','The pending replacement could not be cancelled. Check its current status.'); }
