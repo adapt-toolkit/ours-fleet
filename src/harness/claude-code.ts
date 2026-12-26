@@ -305,6 +305,7 @@ export function makeClaudeCodeAdapter(
       readOnly:'Claude Code has no read-only permission mode: the agent asks before each change, and an approved change is made'
     }),
     modelSettings: {
+      forwardsExplicitEffort: true,
       onboarding: { order: 1 },
       profile: {
         provider: 'claude', effect: 'restart',

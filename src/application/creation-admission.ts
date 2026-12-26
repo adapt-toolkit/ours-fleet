@@ -9,6 +9,7 @@ export interface CreationAccess {
   catalog?: SessionCatalog;
   guard?: () => void;
   checkAccount?: boolean;
+  directWarning?: (message: string) => void;
 }
 
 function fingerprint(files: string[]) {
@@ -50,7 +51,19 @@ export async function reviewCreation(
   };
   const brain = options.agentDefinition?.brain ?? options.brain;
   if (brain && 'inline' in brain) {
-    await catalog.inline(role, 'resolved');
+    const direct =
+      options.surface === 'cli' &&
+      !options.agentDefinition &&
+      !options.callerRole &&
+      !options.roomMemberStartup &&
+      !options.taskOwner &&
+      typeof brain.inline.effort === 'string';
+    await catalog.inline(
+      role,
+      direct && access.directWarning
+        ? { kind: 'direct-cli', warn: access.directWarning }
+        : 'resolved',
+    );
     assertCurrent();
   }
   if (access.checkAccount) {

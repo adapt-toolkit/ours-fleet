@@ -103,7 +103,9 @@ export async function harnessCapabilities(deps: HarnessCapabilityDeps = {}): Pro
 }
 
 export interface BrainChoice { harness: string; session?: string; model?: string | null; effort?: string | null }
-export type BrainChoiceCheck = { ok: true; model?: CapabilityModel } | { ok: false; code: string; message: string };
+type ChoiceFailure = 'harness_unsupported' | 'session_unsupported' | 'model_invalid' | 'model_required'
+  | 'model_unavailable' | 'model_unsupported' | 'effort_invalid' | 'effort_unsupported' | 'effort_unknown';
+export type BrainChoiceCheck = { ok: true; model?: CapabilityModel } | { ok: false; code: ChoiceFailure; message: string };
 
 /**
  * Strict check of a new harness/model/effort choice. Nothing is substituted: an

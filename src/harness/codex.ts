@@ -406,6 +406,7 @@ export function makeCodexAdapter(
       elevated:'approval=allow maps to elevated Codex ACP agent-full-access and widens the native sandbox to danger-full-access'
     } : {},
     modelSettings: {
+      forwardsExplicitEffort: true,
       onboarding: { order: 0, discoveryField: 'codexModels' },
       profile: {
         provider: 'codex', effect: 'restart',

@@ -136,6 +136,8 @@ export interface HarnessModelCapabilities {
 }
 
 export interface HarnessModelPolicy {
+  /** After validating the effort syntax, forward it unchanged even for an unlisted model. */
+  forwardsExplicitEffort?: true;
   /** Packaged ACP presets supported by the first-time setup wizard. */
   onboarding?: { order: number; discoveryField?: string };
   /** A profile edit configures the next ACP launch. It never writes to the active turn. */

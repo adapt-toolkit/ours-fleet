@@ -15,6 +15,8 @@ export type CatalogDependencies = Pick<HarnessCapabilityDeps, 'claudeModels' | '
   subscriptions?: Pick<SubscriptionService, 'list' | 'check'>;
   harnessMissing?(harness: string): Promise<string | undefined>;
 };
+type ChoiceSource =
+  'explicit' | 'resolved' | { kind: 'direct-cli'; warn: (message: string) => void };
 type ProfileChoice = { harness?: string; session?: string; model?: string; effort?: string | null };
 const invalid = (message: string) => new FleetError('invalid_request', message);
 const stale = () =>
@@ -66,7 +68,7 @@ export class SessionCatalog {
   async validateChanges(
     choices: (BrainChoice & { target: string })[],
     capture: ReturnType<typeof selectionSnapshot>,
-    source: 'explicit' | 'resolved' = 'resolved',
+    source: ChoiceSource = 'resolved',
   ) {
     if (!choices.length) return () => {};
     const harnesses = [...new Set(choices.map((c) => c.harness))];
@@ -83,6 +85,21 @@ export class SessionCatalog {
         );
       const checked = validateBrainChoice(catalogue, choice);
       if (checked.ok) continue;
+      // Missing packaged metadata is different from a failed live lookup.
+      // Only a direct operator can explicitly ask to pass through that choice.
+      if (
+        checked.code === 'effort_unknown' &&
+        typeof source === 'object' &&
+        source.kind === 'direct-cli' &&
+        harness &&
+        !harness.discovery &&
+        getAdapter(choice.harness).modelSettings?.forwardsExplicitEffort
+      ) {
+        source.warn(
+          'Fleet cannot verify effort support from the packaged model list. The harness will receive the requested settings unchanged.',
+        );
+        continue;
+      }
       // Preserve the manual-entry diagnostic, never echo a resolved configuration value.
       if (source === 'explicit') throw invalid(`${choice.target}: ${checked.message}`);
       // Do not echo variable expansions or private provider diagnostics.
@@ -231,7 +248,7 @@ export class SessionCatalog {
   }
 
   // A new agent's own harness/model/effort must be one its adapter supports; saved Brains are used as they are.
-  async inline(brain: object | undefined, source: 'explicit' | 'resolved' = 'explicit') {
+  async inline(brain: object | undefined, source: ChoiceSource = 'explicit') {
     if (!brain || typeof brain !== 'object') return;
     const value = brain as BrainChoice & { model_chain?: string[] };
     const harness = String(value.harness);

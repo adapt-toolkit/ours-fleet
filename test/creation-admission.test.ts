@@ -1,3 +1,4 @@
+import { execFileSync } from 'node:child_process';
 import { it, beforeEach, afterEach, vi, expect } from 'vitest';
 import {
   readFileSync,
@@ -8,6 +9,7 @@ import {
   existsSync,
   appendFileSync,
 } from 'node:fs';
+import { parse } from 'yaml';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { writeV2Fixture } from './v2-fixture.js';
@@ -313,5 +315,107 @@ it('checks access after the writing_role notification before any temporary launc
   });
   await vi.waitFor(() => expect(service.get(action.actionId)?.error?.code).toBe('forbidden'));
   expect(existsSync(join(privateRuntimeRoot(), 'launches'))).toBe(false);
+  expect(launch).not.toHaveBeenCalled();
+});
+
+it('prints the warning in a standalone dry-run JSON report without changing the model', () => {
+  const output = execFileSync(
+    process.execPath,
+    [
+      'dist/cli.js',
+      'spawn',
+      'Preview',
+      '--temp',
+      '--dry-run',
+      '--json',
+      '--brain',
+      'inline:' + JSON.stringify({ harness: 'claude-code', model: 'opus', effort: 'high' }),
+      '--role',
+      'inline:{}',
+    ],
+    {
+      encoding: 'utf8',
+      env: { HOME: root, OURS_FLEET_HOME: root, PATH: process.env.PATH, TMPDIR: root },
+    },
+  );
+  expect(JSON.parse(output)).toMatchObject({
+    warning: expect.stringContaining('cannot verify effort'),
+    resolvedRole: { model: 'opus', effort: 'high' },
+  });
+});
+function offlineCreation(log: (line: string) => void = () => {}) {
+  return new RoleCreationService({
+    configPath,
+    binPath: '/bin/true',
+    journal: false,
+    ops: { backend: { liveness, install }, log, binPath: '/bin/true' } as never,
+    tempLauncher: launch,
+  });
+}
+it.each([
+  ['claude-code', 'opus'],
+  ['claude-code', 'sonnet'],
+  ['claude-code', 'haiku'],
+  ['claude-code', 'opus[1m]'],
+  ['claude-code', 'claude-custom-x'],
+  ['codex', 'my-proxy-model'],
+  ['codex', undefined],
+] as const)('warns only on a direct offline choice and preserves %s %s', async (harness, model) => {
+  const log = vi.fn();
+  const service = offlineCreation(log);
+  const inline = { harness, session: 'acp', ...(model ? { model } : {}), effort: 'high' };
+  const options = {
+    name: 'Offline',
+    temp: true,
+    brain: { inline },
+    role: { inline: {} },
+    configPath,
+  };
+  const { plan } = await service.reviewSpawn(options);
+  expect(plan.preview.warning).toContain('cannot verify effort');
+  expect(plan.preview.resolvedRole.model).toBe(model);
+  expect(plan.preview.resolvedRole.effort).toBe('high');
+  await expect(service.preview({ ...request, brain: options.brain })).rejects.toMatchObject({
+    code: 'invalid_request',
+  });
+  await expect(new SessionCatalog({}).inline(inline)).rejects.toMatchObject({
+    code: 'invalid_request',
+  });
+  await expect(service.reviewSpawn({ ...options, surface: 'agent' })).rejects.toMatchObject({
+    code: 'invalid_request',
+  });
+  const result = await service.createDirect(options);
+  expect(log).toHaveBeenCalledWith(expect.stringContaining('cannot verify effort'));
+  expect(launch).toHaveBeenCalledOnce();
+  const role = parse(readFileSync(join(result.statePath, 'role.yaml'), 'utf8'));
+  expect(role.model).toBe(model);
+  expect(role.effort).toBe('high');
+});
+it('keeps known invalid effort and unverified live choices out of direct launches', async () => {
+  const options = { name: 'Unsupported', temp: true, role: { inline: {} }, configPath };
+  await expect(
+    offlineCreation().createDirect({
+      ...options,
+      brain: {
+        inline: {
+          harness: 'claude-code',
+          model: 'claude-haiku-4-5-20251001',
+          effort: 'high',
+        },
+      },
+    }),
+  ).rejects.toThrow(/unsupported/);
+  await expect(
+    createService().createDirect({
+      ...options,
+      brain: {
+        inline: {
+          harness: 'codex',
+          model: 'my-proxy-model',
+          effort: 'high',
+        },
+      },
+    }),
+  ).rejects.toThrow();
   expect(launch).not.toHaveBeenCalled();
 });
