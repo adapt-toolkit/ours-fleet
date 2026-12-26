@@ -1,3 +1,4 @@
+import { commandArguments, commandName } from '../session/command-arguments.js';
 import type { Change } from '../session/model-settings.js';
 import type { HarnessCapabilityDeps } from './harness-capabilities.js';
 import type { RoleSessionControl } from './session-control.js';
@@ -53,7 +54,9 @@ export class LiveSessionService {
     if (!control.configureModel)
       throw new FleetError('capability_unavailable', 'Model settings are not supported.');
     const { codexModels, claudeModels } = this.deps;
-    return control.configureModel(change, { codexModels, claudeModels }, this.guard);
+    const result = await control.configureModel(change, { codexModels, claudeModels }, this.guard);
+    if (!change) this.guard();
+    return result;
   }
   async native(input: Input) {
     const base = request(input);
@@ -76,7 +79,7 @@ export class LiveSessionService {
   }
   async command(input: Input) {
     const base = request(input);
-    const command = token(input.command).replace(/^\//, '');
+    const command = commandName(token(input.command));
     const args = input.args === undefined ? '' : input.args;
     if (
       Object.keys(input).some(
@@ -91,9 +94,13 @@ export class LiveSessionService {
     if (!control.runNativeCommand)
       throw new FleetError('capability_unavailable', `/${command} works only in the terminal.`);
     const { codexModels, claudeModels } = this.deps;
-    return control.runNativeCommand({ ...base, command, args }, this.guard, {
-      codexModels,
-      claudeModels,
-    });
+    return control.runNativeCommand(
+      { ...base, command, args: commandArguments(command, args) },
+      this.guard,
+      {
+        codexModels,
+        claudeModels,
+      },
+    );
   }
 }

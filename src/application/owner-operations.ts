@@ -1,3 +1,4 @@
+import { commandArguments, commandName } from '../session/command-arguments.js';
 import { randomBytes } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
@@ -258,7 +259,19 @@ export async function runOnce(
   a: Admission,
   work: (key: string, markChanged: () => void) => Promise<Outcome>,
 ): Promise<Outcome> {
-  const { input, owner } = a;
+  const { owner } = a;
+  let input = a.input;
+  if (input.action === 'session.command' && typeof input.params.command === 'string') {
+    const command = commandName(input.params.command);
+    const { args } = input.params;
+    const params: Operation['params'] = { ...input.params, command };
+    if (typeof args === 'string' && args.length <= 2000) {
+      const value = commandArguments(command, args);
+      if (value) params.args = value;
+      else delete params.args;
+    }
+    input = { ...input, params };
+  }
   const family = ['agent.restart', 'agent.fresh', 'agent.apply'].includes(input.action)
     ? 'restart'
     : input.action;
@@ -378,7 +391,9 @@ export function ownerFailure(error: unknown, read = false): Outcome {
     'field' in error &&
     ['request', 'consequence', 'target', 'choice'].includes(String(error.field))
       ? 'confirm_' + error.field
-      : code;
+      : error instanceof FleetError && error.details?.reason === 'catalog_unavailable'
+        ? 'catalog_unavailable'
+        : code;
   const rejected =
     read ||
     error instanceof z.ZodError ||

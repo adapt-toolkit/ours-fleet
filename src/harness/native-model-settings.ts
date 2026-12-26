@@ -59,7 +59,9 @@ async function codex(target: Target) {
   };
 }
 async function claude(target: Target, deps: HarnessCapabilityDeps) {
-  const offered = await deps.claudeModels?.();
+  const offered = await Promise.resolve()
+    .then(() => deps.claudeModels?.())
+    .catch(() => undefined);
   const models = offered?.state === 'known' ? offered.models : [];
   return {
     fields: (): Setting[] => {

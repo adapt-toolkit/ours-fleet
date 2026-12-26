@@ -223,17 +223,33 @@ export async function buildWebServer(
   registerAgentPrivacy(app,auth);
   function liveSession(id: string, session: ReturnType<typeof auth.authenticate>) {
     const allowed = transcriptAccess(id);
-    return new LiveSessionService(services, id, () => {
+    const guard = () => {
       if (!auth.sessionValid(session)) throw new FleetError('unauthorized', 'Session has expired.');
       if (!allowed()) throw new FleetError('forbidden', 'Use the personal conversation');
-    });
+    };
+    return {
+      service: new LiveSessionService(services, id, guard),
+      // Record the result first. Losing view rights cannot undo an issued command.
+      checkResponse(submitted = true) {
+        try {
+          guard();
+        } catch (error) {
+          if (!submitted || !(error instanceof FleetError)) throw error;
+          throw new FleetError(error.code, 'Request submitted. Check its result before trying again.', {
+            retryable: false, details: { submitted: true },
+          });
+        }
+      },
+    };
   }
   registerModelSettings(app,'/api/v1/roles/:id/model-settings',async(req,change)=>{
     const session=auth.authenticate(req,!!change);
     const id=(req.params as {id:string}).id;
     try{
-      const data=await liveSession(id, session).model(change);
+      const live=liveSession(id, session);
+      const data=await live.service.model(change);
       if(change)await audit.record({requestId:req.id,browser:session.id,roleId:id,action:'session.model_settings',result:data.error??'applied'});
+      if(change)live.checkResponse(!data.error || data.error==='unconfirmed');
       return data;
     }catch(error){
       if(error instanceof FleetError)throw error;
@@ -1683,11 +1699,13 @@ export async function buildWebServer(
   // `thread/settings/update`); applied only once the session reports it (`nativeSettingsChange`).
   app.post<{ Params: { id: string } }>('/api/v1/roles/:id/native-settings', async (request, reply) => {
     const session = auth.authenticate(request, true);
-    const change = await liveSession(request.params.id, session).native(request.body as Record<string, unknown>);
+    const live = liveSession(request.params.id, session);
+    const change = await live.service.native(request.body as Record<string, unknown>);
     await audit.record({
       requestId: request.id, browser: session.id, roleId: request.params.id,
       action: 'session.native_settings', result: change.state,
     });
+    live.checkResponse();
     return reply.code(202).send(change);
   });
 
@@ -1696,11 +1714,13 @@ export async function buildWebServer(
   // conversation state's `nativeCommandRuns`. Arguments are never logged.
   app.post<{ Params: { id: string } }>('/api/v1/roles/:id/native-commands', async (request, reply) => {
     const session = auth.authenticate(request, true);
-    const run = await liveSession(request.params.id, session).command(request.body as Record<string, unknown>);
+    const live = liveSession(request.params.id, session);
+    const run = await live.service.command(request.body as Record<string, unknown>);
     await audit.record({
       requestId: request.id, browser: session.id, roleId: request.params.id,
       action: 'session.native_command', result: run.state,
     });
+    live.checkResponse();
     return reply.code(202).send(run);
   });
 

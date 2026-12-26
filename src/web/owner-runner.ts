@@ -22,7 +22,7 @@ import { contacts } from './owner-contacts.js';
 import { accounts } from './owner-accounts.js';
 import type { WebAuth } from './auth.js';
 import {restartSummary} from '../application/lifecycle-summary.js';
-import { agentAction } from './owner-agents.js';
+import { agentAction, boundOwner } from './owner-agents.js';
 import { missionAction } from './owner-missions.js';
 import { redeem } from './owner-bridge.js';
 
@@ -85,6 +85,11 @@ export async function executeOwner(s: WebServices, a: Admission, auth?: WebAuth)
   s.invalidateResourceCaches?.();
   publishFleetResourceCommit(stateRoot());
   if (s.configuration) publishFleetResourceCommit(s.configuration.path);
+  // The receipt outlives this chat binding. Expose no revision or receipt
+  // to a revoked chat, and never turn a dispatched action into a refusal.
+  if (['live.change', 'session.command', 'session.native'].includes(action) &&
+      result.state !== 'rejected' && !boundOwner(a))
+    return { state: 'uncertain', code: 'unconfirmed' };
   return result;
 }
 export async function ownerTicket(

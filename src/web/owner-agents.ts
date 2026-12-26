@@ -43,6 +43,11 @@ const forbid = (): never => {
   throw new FleetError('forbidden', 'Specific Owner consent required');
 };
 
+export function boundOwner(a: Admission) {
+  const current = chatConfig();
+  return !!current && current.scope === a.scope && current.cid === a.cid;
+}
+
 export async function agentAction(
   s: WebServices,
   a: Admission,
@@ -53,8 +58,7 @@ export async function agentAction(
     input: { action, target: id, params: p },
   } = a;
   const guard = () => {
-    const current = chatConfig();
-    if (!current || current.scope !== a.scope || current.cid !== a.cid) forbid();
+    if (!boundOwner(a)) throw new FleetError('forbidden', 'The Owner chat changed.');
   };
   const commandId = key;
   switch (action) {
@@ -279,7 +283,7 @@ export async function agentAction(
       return { ...done, roleId: id };
     }
   }
-  const live = () => {
+  const terminal = () => {
     const allowed = transcriptAccess(id);
     return new LiveSessionService(s, id, () => {
       guard();
@@ -289,8 +293,14 @@ export async function agentAction(
   switch (action) {
     case 'live.settings':
     case 'live.change': {
-      const settings = await live().model(action === 'live.change' ? modelChange(p) : undefined);
-      if (settings.error) return { state: 'rejected', code: settings.error };
+      // The bound Owner can manage models without opening the transcript.
+      const settings = await new LiveSessionService(s, id, guard).model(
+        action === 'live.change' ? modelChange(p) : undefined,
+      );
+      if (settings.error) return {
+        state: action === 'live.change' && settings.error === 'unconfirmed' ? 'uncertain' : 'rejected',
+        code: settings.error,
+      };
       return { ...done, ...settings };
     }
     case 'session.native': {
@@ -301,7 +311,7 @@ export async function agentAction(
         requireChoice(a,value);
         if (id === 'Assistant') forbid();
       }
-      const { state } = await live().native({
+      const { state } = await terminal().native({
         commandId,
         sessionGeneration: token.parse(p.generation),
         [field]: value,
@@ -311,7 +321,7 @@ export async function agentAction(
     case 'session.command': {
       const command = token.parse(p.command);
       requireChoice(a, command);
-      const { state } = await live().command({
+      const { state } = await terminal().command({
         commandId,
         sessionGeneration: token.parse(p.generation),
         command,

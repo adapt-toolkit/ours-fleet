@@ -1,3 +1,4 @@
+import { commandArguments } from '../session/command-arguments.js';
 import {createHash,randomUUID} from 'node:crypto';
 import {existsSync,readFileSync,readdirSync,mkdirSync,rmSync,writeFileSync,linkSync,constants} from 'node:fs';
 import {open} from 'node:fs/promises';
@@ -462,7 +463,7 @@ export class NativeClaudeConversation implements NativeConversationTransport{
  async runCommand(runId:string,command:string,args='',guard?:()=>void):Promise<NativeCommandRun>{
   if(typeof runId!=='string'||!RUN_ID.test(runId))throw new FleetError('invalid_request','commandId is required');
   if(typeof command!=='string'||!COMMAND_NAME.test(command)||typeof args!=='string'||args.length>2000)throw new FleetError('invalid_request','Invalid command');
-  args=args.trim();
+  args=commandArguments(command,args);
   this.guard();
   return withFileLock(join(this.directory,'run.lock'),async()=>{
    this.guard();

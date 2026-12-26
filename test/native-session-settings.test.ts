@@ -209,6 +209,9 @@ it('native-field-parity verifies a builtin choice and rechecks access after disc
     const {sessionGeneration}=(await c.conversationPage({limit:10})).snapshot;
     const base={commandId:'command-01',sessionGeneration,command:'effort'};
     await expect(c.runNativeCommand({...base,args:'not-offered'},guard,deps)).rejects.toMatchObject({code:'invalid_request'});
+    for (const discovery of [{},{claudeModels:async()=>{throw Error("unavailable")}},{claudeModels:async()=>({state:'known' as const,models:[{id:'other',label:'Other',efforts:['high']}]})}]){
+      await expect(c.runNativeCommand({...base,args:'high'},guard,discovery)).rejects.toMatchObject({code:'capability_unavailable',details:{reason:'catalog_unavailable'}});
+    }
     const current=await c.configureModel(undefined,deps,guard);
     const change={kind:'effort' as const,value:'high',generation:current.generation,revision:current.revision};
     const revoked={claudeModels:async()=>{valid=false;return deps.claudeModels()}};
@@ -217,7 +220,9 @@ it('native-field-parity verifies a builtin choice and rechecks access after disc
     await expect(c.runNativeCommand({...base,args:'high'},guard,revoked)).rejects.toMatchObject({code:'forbidden'});
     expect(runCommand).not.toHaveBeenCalled();
     valid=true;
-    await c.runNativeCommand({...base,args:'high'},guard,deps);
+    const sent=await c.runNativeCommand({...base,args:' high '},guard,deps);
+    expect(sent.args).toBe('high');
+    expect(await c.runNativeCommand({...base,args:'high'},guard,deps)).toEqual(sent);
     expect(runCommand).toHaveBeenCalledOnce();
   }finally{c.close()}
 });

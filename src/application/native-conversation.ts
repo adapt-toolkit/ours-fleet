@@ -1,3 +1,4 @@
+import { commandArguments } from '../session/command-arguments.js';
 import {nativeModelSettings,nativeFieldOptions,nativeTraits} from '../harness/native-model-settings.js';
 import type {HarnessCapabilityDeps} from './harness-capabilities.js';
 import type {Change} from '../session/model-settings.js';
@@ -252,7 +253,7 @@ export class NativeConversation implements RoleSessionControl {
       const result=await nativeModelSettings(this.options.harness,{
         ...this.modelTarget(guard),busy:()=>alreadyChanging||this.settingsBusy(),
       },deps,change);
-      guard?.();
+      if(!change)guard?.();
       return result;
     }finally{if(change&&!alreadyChanging)this.changingModel=false;}
   }
@@ -506,6 +507,8 @@ export class NativeConversation implements RoleSessionControl {
   /** Run one of the session's App-runnable slash commands through its own command path (Claude's `$.command.run`). */
   async runNativeCommand(request:NativeRequest,guard?:()=>void,deps:HarnessCapabilityDeps={}){
     this.checkCommand(request,guard);
+    if(typeof request.args==='string' && request.args.length<=2000)
+      request={...request,args:commandArguments(request.command,request.args)};
     const previous=this.nativeState.commandRuns?.find(r=>r.runId===request.commandId);
     if(previous){
       if(previous.command!==request.command || (previous.args??'')!==(request.args??''))
@@ -520,8 +523,12 @@ export class NativeConversation implements RoleSessionControl {
     try {
       const current=await nativeModelSettings(this.options.harness,{...this.modelTarget(guard),busy:()=>this.settingsBusy()},deps);
       this.checkCommand(request,guard);
-      if(!current.fields.find(f=>f.kind===request.command)?.options.some(o=>o.value===request.args))
-        throw new FleetError('invalid_request','This session does not offer that choice.');
+      const options=current.fields.find(f=>f.kind===request.command)?.options;
+      if(!options?.length)
+        throw new FleetError('capability_unavailable','The list of available choices could not be loaded.',
+          {details:{reason:'catalog_unavailable'}});
+      if(!options.some(o=>o.value===request.args))
+        throw new FleetError('invalid_request','Use an exact value from the list of available choices.');
       if(this.settingsBusy())throw new FleetError('conflict','The session is busy.');
       return await this.dispatchCommand(request,guard);
     }finally{this.changingModel=false;}

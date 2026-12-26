@@ -8,16 +8,18 @@ import { agentAction } from '../src/web/owner-agents.js';
 import { directWords } from '../src/application/owner-source.js';
 import type { Admission } from '../src/application/owner-operations.js';
 
-const auth = vi.hoisted(() => ({ valid: true }));
+const auth = vi.hoisted(() => ({ valid: true, personal: false }));
 vi.mock('../src/assistant-chat/binding.js', async (original) => ({
   ...(await original<typeof import('../src/assistant-chat/binding.js')>()),
   chatConfig: () => (auth.valid ? { cid: 'owner', scope: 'one' } : undefined),
-  privateTranscriptBlocked: () => false,
+  privateTranscriptBlocked: () => auth.personal,
+  transcriptAccess: () => () => !auth.personal,
 }));
 let root: string;
 beforeEach(() => {
   root = mkdtempSync(join(tmpdir(), 'live-parity-'));
   vi.stubEnv('OURS_FLEET_HOME', root);
+  auth.personal = false;
   auth.valid = true;
 });
 afterEach(() => {
@@ -156,3 +158,208 @@ it.each(['profile', 'approvals', 'sandbox'])(
     }
   },
 );
+
+for (const target of ['Assistant', 'Personal']) {
+  it.each(['live.settings', 'live.change'])(
+    'permits %s for the bound owner of ' + target + ' without transcript rights',
+    async (action) => {
+      auth.personal = true;
+      const configureModel = vi.fn(async () => ({ fields: [], generation: 'g', revision: 'r' }));
+      const input = { action, target, params: action === 'live.change' ? model : {} };
+      const admitted = {
+        input,
+        words: directWords('model allowed'),
+        cid: 'owner',
+        scope: 'one',
+      } as Admission;
+      const invoke = (revoke: boolean) =>
+        agentAction(
+          {
+            session: async () => {
+              if (revoke) auth.valid = false;
+              return { configureModel };
+            },
+          } as never,
+          admitted,
+          key,
+          vi.fn(),
+        );
+      await expect(invoke(false)).resolves.toMatchObject({ state: 'succeeded' });
+      await expect(invoke(true)).rejects.toMatchObject({ code: 'forbidden' });
+      await expect(invoke(false)).rejects.toMatchObject({ code: 'forbidden' });
+      expect(configureModel).toHaveBeenCalledOnce();
+      auth.valid = true;
+      for (const [_, blocked, , __, params] of cases.slice(1)) {
+        const session = vi.fn();
+        await expect(
+          agentAction(
+            { session } as never,
+            {
+              ...admitted,
+              words: directWords('status'),
+              input: { action: blocked, target, params },
+            } as Admission,
+            key,
+            vi.fn(),
+          ),
+        ).rejects.toMatchObject({ code: 'forbidden' });
+        expect(session).not.toHaveBeenCalled();
+      }
+    },
+  );
+}
+
+it('records the actual outcome if browser access is revoked after dispatch', async () => {
+  const { NativeConversation } = await import('../src/application/native-conversation.js');
+  const sent = vi.fn(async (runId: string, command: string, args?: string) => {
+    auth.valid = false;
+    return { runId, command, args, state: 'waiting' as const, at: 1 };
+  });
+  const session = new NativeConversation({
+    id: 'Claude',
+    cid: 'Claude@' + 'a'.repeat(64),
+    directory: root,
+    harness: 'claude',
+    connected: () => true,
+    native: {
+      submit: async () => {},
+      runCommand: sent,
+      read: async () => ({
+        status: 'idle',
+        messages: [],
+        queued: [],
+        finished: [],
+        commands: [
+          { name: 'effort', source: 'builtin', description: 'level', scope: 'session_and_default' },
+        ],
+        settings: { model: 'private-model', effort: 'low' },
+      }),
+    },
+  });
+  const audit = vi.fn(async () => {});
+  const services = {
+    session: async () => session,
+    claudeModels: async () => ({
+      state: 'known',
+      models: [{ id: 'private-model', efforts: ['high'] }],
+    }),
+    repository: { get: async () => undefined, list: async () => [] },
+    commands: { get: () => undefined },
+    query: { list: async () => [] },
+    events: new FleetEventBus(),
+    audit: { record: audit },
+  } as never;
+  const web = await buildWebServer(
+    services,
+    { origin: 'http://127.0.0.1', host: '127.0.0.1' },
+    {
+      auth: {
+        authenticate: () => ({ id: 's' }),
+        sessionValid: () => auth.valid,
+        validateBoundary() {},
+        bindTransport: () => () => {},
+        shutdown() {},
+      } as never,
+    },
+  );
+  try {
+    await session.sync();
+    const url = '/api/v1/roles/Claude/model-settings';
+    const { generation, revision } = (await web.app.inject({ method: 'GET', url })).json();
+    const result = await web.app.inject({
+      method: 'POST',
+      url,
+      payload: { change: { kind: 'effort', value: 'high', generation, revision } },
+    });
+    expect(sent).toHaveBeenCalledOnce();
+    expect(audit).toHaveBeenCalledWith(
+      expect.objectContaining({ action: 'session.model_settings', result: 'unconfirmed' }),
+    );
+    expect(result.json().error).toMatchObject({
+      code: 'unauthorized',
+      retryable: false,
+      details: { submitted: true },
+    });
+    expect(result.body).not.toContain('private-model');
+  } finally {
+    await web.app.close();
+    session.close();
+  }
+});
+
+it('normalizes setting arguments before the owner journal without collapsing arbitrary text', async () => {
+  const { runOnce } = await import('../src/application/owner-operations.js');
+  const work = vi.fn(async () => ({ state: 'accepted' }));
+  const invoke = (command: string, args: string) =>
+    runOnce(
+      {
+        owner: 'synthetic',
+        input: {
+          action: 'session.command',
+          target: 'Atlas',
+          source: 'message',
+          params: { command, args, generation: 'g' },
+        },
+      } as unknown as Admission,
+      work,
+    );
+  for (const name of ['model', 'effort', 'compact']) {
+    const first = await invoke(name, ' value ');
+    expect((await invoke(name, 'value')).receipt).toBe(first.receipt);
+  }
+  expect((await invoke('plugin', ' x ')).receipt).not.toBe((await invoke('plugin', 'x')).receipt);
+  expect(work).toHaveBeenCalledTimes(5);
+});
+
+it.each([undefined, 'unconfirmed'])(
+  'keeps the Owner receipt even if the chat is revoked after dispatch (%s)',
+  async (error) => {
+    const { executeOwner } = await import('../src/web/owner-runner.js');
+    const { lookupReceipt } = await import('../src/application/owner-operations.js');
+    const configureModel = vi.fn(async () => {
+      auth.valid = false;
+      return { fields: [], revision: 'sensitive', error };
+    });
+    const record = vi.fn(async (_item: { requestId: string }) => {});
+    const services = { session: async () => ({ configureModel }), audit: { record } } as never;
+    const admission = {
+      owner: 'synthetic',
+      cid: 'owner',
+      scope: 'one',
+      input: { action: 'live.change', target: 'Personal', source: 'message', params: model },
+    } as unknown as Admission;
+    expect(await executeOwner(services, admission)).toEqual({
+      state: 'uncertain',
+      code: 'unconfirmed',
+    });
+    const receipt = record.mock.calls[0][0].requestId;
+    const state = error ? 'uncertain' : 'succeeded';
+    expect(lookupReceipt(receipt, 'synthetic')).toMatchObject({ state, receipt });
+    expect(record).toHaveBeenCalledWith(expect.objectContaining({ result: state }));
+    auth.valid = true;
+    expect(await executeOwner(services, admission)).toMatchObject({ state, receipt });
+    expect(configureModel).toHaveBeenCalledOnce();
+  },
+);
+it('keeps custom command text intact and trims only semantic arguments at dispatch', async () => {
+  const { LiveSessionService } = await import('../src/application/live-session-service.js');
+  const runNativeCommand = vi.fn();
+  const live = new LiveSessionService(
+    { session: async () => ({ runNativeCommand }) } as never,
+    'Atlas',
+    vi.fn(),
+  );
+  for (const [command, args] of [
+    ['/effort', 'high'],
+    ['model', 'high'],
+    ['compact', 'high'],
+    ['custom', ' high '],
+  ]) {
+    await live.command({ ...common, command, args: ' high ' });
+    expect(runNativeCommand.mock.calls.at(-1)?.[0]).toEqual({
+      ...common,
+      command: command.replace(/^\//, ''),
+      args,
+    });
+  }
+});
