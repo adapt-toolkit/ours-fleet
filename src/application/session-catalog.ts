@@ -63,7 +63,10 @@ export class SessionCatalog {
     return report;
   }
 
-  async validateChanges(choices: BrainChoice[], capture: ReturnType<typeof selectionSnapshot>) {
+  async validateChanges(
+    choices: (BrainChoice & { target: string })[],
+    capture: ReturnType<typeof selectionSnapshot>,
+  ) {
     if (!choices.length) return () => {};
     const harnesses = [...new Set(choices.map((c) => c.harness))];
     const { assertSelected } = pinSelection(harnesses, capture);
@@ -71,12 +74,30 @@ export class SessionCatalog {
     const catalogue = await this.describe({ harnesses, checkReadiness: false });
     assertSelected();
     for (const choice of choices) {
-      const checked = validateBrainChoice(catalogue, choice);
-      // Configuration variables can contain private text. Keep rejected values out of the error.
-      if (!checked.ok)
-        throw invalid(
-          'Check the changed harness, session, model and effort against the available choices.',
+      const harness = catalogue.harnesses.find((h) => h.harness === choice.harness);
+      if (choice.model != null && harness?.discovery?.state === 'unknown')
+        throw new FleetError(
+          'prerequisite_unavailable',
+          choice.target + ' could not load the model list. Check the active profile and retry.',
         );
+      const checked = validateBrainChoice(catalogue, choice);
+      if (checked.ok) continue;
+      // Do not echo variable expansions or private provider diagnostics.
+      const reason: Record<string, string> = {
+        model_unavailable: 'the selected model is unavailable for this profile.',
+        model_required: 'a model is required.',
+        effort_unknown: 'effort support is unknown for this choice.',
+        harness_unsupported: 'the harness is unavailable.',
+        session_unsupported: 'this session type is unsupported.',
+      };
+      throw invalid(
+        choice.target +
+          ' — ' +
+          (reason[checked.code] ??
+            (checked.code.startsWith('effort_')
+              ? 'the selected effort is unsupported.'
+              : 'the selected model is unsupported.')),
+      );
     }
     return assertSelected;
   }

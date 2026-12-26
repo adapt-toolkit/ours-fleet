@@ -21,6 +21,7 @@ export interface HarnessCapability {
   checks: PrereqCheck[];
   sessions: string[];
   modelRequired: boolean;
+  defaultEfforts?: readonly string[];
   customModels: boolean;
   models: CapabilityModel[];
   discoveryHint?: string;
@@ -94,6 +95,7 @@ export async function harnessCapabilities(deps: HarnessCapabilityDeps = {}): Pro
     }));
     const catalogue = await adapter.modelSettings?.discover(deps,models,probe) ?? {models};
     return { harness: id, ready, checks, sessions: [...capabilities.sessions], modelRequired: capabilities.modelRequired,
+      ...(capabilities.defaultEfforts ? { defaultEfforts: [...capabilities.defaultEfforts] } : {}),
       customModels: capabilities.customModels, ...catalogue };
   }));
   return { harnesses: harnesses.filter((item): item is HarnessCapability => item !== undefined),
@@ -121,6 +123,9 @@ export function validateBrainChoice(report: HarnessCapabilitiesReport, choice: B
   const modelId = choice.model ?? undefined;
   if (modelId === undefined) {
     if (harness.modelRequired) return { ok: false, code: 'model_required', message: `${harness.harness} requires an explicit model` };
+    if (effort !== undefined && harness.defaultEfforts)
+      return harness.defaultEfforts.includes(effort) ? { ok: true }
+        : { ok: false, code: 'effort_unsupported', message: 'The harness default does not support this effort.' };
     if (effort !== undefined) return { ok: false, code: 'effort_unknown',
       message: `The ${harness.harness} default model has no known effort list; choose a model to set effort, or leave effort at the harness default` };
     return { ok: true };

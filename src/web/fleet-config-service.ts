@@ -117,12 +117,12 @@ export class FleetConfigService {
     };
   }
 
-  private async validate(current: SourceSet, next: EditableFleetModel, proposal: Map<string, string>,
+  private async validate(current: SourceSet, currentModel: EditableFleetModel, next: EditableFleetModel, proposal: Map<string, string>,
     selection: ReturnType<typeof selectionSnapshot>) {
     const staged = stageProposal(this.path, current, proposal);
     try {
       const proposed = loadConfig(staged.manifest, { yamlMode: 'strict' });
-      const assertSelected = await configurationAdmission(this.catalog, loadConfig(this.path, { yamlMode: 'strict' }), proposed, selection);
+      const assertSelected = await configurationAdmission(this.catalog, loadConfig(this.path, { yamlMode: 'strict' }), proposed, selection, currentModel, next);
       const preflight = await this.preflight(staged.manifest);
       return {preflight,assertSelected};
     } catch (error) {
@@ -138,7 +138,7 @@ export class FleetConfigService {
     const next = restoreRedactions(assertModel(input), currentModel,
       new Set(redactModel(currentModel).paths));
     const proposal = renderProposal(current, next);
-    const {preflight,assertSelected} = await this.validate(current,next,proposal,selection);
+    const {preflight,assertSelected} = await this.validate(current,currentModel,next,proposal,selection);
     assertSelected();
     const redacted = redactModel(next);
     return result(current, currentModel, next, proposal, redacted, preflight);
@@ -154,7 +154,7 @@ export class FleetConfigService {
         new Set(redactModel(currentModel).paths));
       const proposal = renderProposal(current, next);
       const changed = changedDocuments(current, proposal);
-      const {preflight,assertSelected} = await this.validate(current,next,proposal,selection);
+      const {preflight,assertSelected} = await this.validate(current,currentModel,next,proposal,selection);
       assertRevision(baseRevision, readSources(this.path));
       assertSelected();
       beforePublish?.();

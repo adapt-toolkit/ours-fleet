@@ -1,4 +1,5 @@
 import { resolveModelChain, type FleetConfig, type RoleConfig } from '../config.js';
+import type { EditableFleetModel } from './profile-configuration.js';
 import type { BrainChoice } from './harness-capabilities.js';
 import type { SessionCatalog } from './session-catalog.js';
 import type { selectionSnapshot } from './account-selection.js';
@@ -10,7 +11,13 @@ function choices(config: FleetConfig) {
   function add(id: string, role: RoleConfig) {
     if (!role.harness) return;
     const { harness, session, model, effort, model_chain } = role;
-    values.set(id, { harness, session, model, effort, model_chain });
+    values.set(id, {
+      harness,
+      session: session ?? 'acp',
+      model: model ?? null,
+      effort: effort ?? null,
+      model_chain,
+    });
   }
   for (const role of config.roles) add('agent:' + role.name, role);
   for (const watchdog of config.watchdogs) add('watchdog:' + watchdog.name, watchdog.resolvedAgent);
@@ -26,16 +33,47 @@ export async function configurationAdmission(
   before: FleetConfig,
   after: FleetConfig,
   selection: ReturnType<typeof selectionSnapshot>,
+  previous: EditableFleetModel,
+  documents: EditableFleetModel,
 ) {
+  function reference(document: EditableFleetModel, target: string) {
+    const [kind, name] = target.split(':');
+    const holder =
+      kind === 'agent'
+        ? document.agents[name]
+        : kind === 'template'
+          ? document.agent_templates[name]
+          : undefined;
+    return (holder?.brain as { ref?: unknown } | undefined)?.ref;
+  }
   const original = choices(before);
-  const changed = new Map<string, BrainChoice>();
-  for (const [id, next] of choices(after)) {
-    if (JSON.stringify(original.get(id)) === JSON.stringify(next)) continue;
+  const proposed = choices(after);
+  // A move consumes one old entry of the same kind. A duplicate with a new
+  // explicit inline choice must still be checked even if the original remains.
+  const removed = new Map<string, number>();
+  const key = (document: EditableFleetModel, target: string, choice: BrainChoice) =>
+    JSON.stringify([target.split(':')[0], reference(document, target), choice]);
+  for (const [target, choice] of original)
+    if (!proposed.has(target)) {
+      const k = key(previous, target, choice);
+      removed.set(k, (removed.get(k) ?? 0) + 1);
+    }
+  const changed = new Map<string, BrainChoice & { target: string }>();
+  for (const [id, next] of proposed) {
+    const same = (other: string) => JSON.stringify(original.get(other)) === JSON.stringify(next);
+    if (same(id) && reference(previous, id) === reference(documents, id)) continue;
+    const k = key(documents, id, next);
+    if (!original.has(id) && removed.get(k)) {
+      removed.set(k, removed.get(k)! - 1);
+      continue;
+    }
+    const ref = reference(documents, id);
+    if (typeof ref === 'string' && same('brain:' + ref)) continue;
     const { model_chain, ...primary } = next;
     const ids = resolveModelChain(primary.model ?? undefined, model_chain) ?? [primary.model];
     for (const model of ids) {
       const choice = { ...primary, model };
-      changed.set(JSON.stringify(choice), choice);
+      changed.set(JSON.stringify(choice), { ...choice, target: id });
     }
   }
   return catalog.validateChanges([...changed.values()], selection);

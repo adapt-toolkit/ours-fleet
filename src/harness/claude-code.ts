@@ -334,6 +334,7 @@ export function makeClaudeCodeAdapter(
       sessions: ['acp'],
       models: packagedModelCatalog('claude-code').map(model => ({ id: model.model, label: model.label, efforts: model.efforts })),
       modelRequired: false,
+      defaultEfforts: EFFORT_LEVELS,
       customModels: true,
     }),
 

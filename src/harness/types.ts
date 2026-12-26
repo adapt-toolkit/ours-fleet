@@ -129,6 +129,8 @@ export interface HarnessModelCapabilities {
   models: HarnessKnownModel[];
   /** A Brain must name a model; otherwise `model: null` selects the harness default. */
   modelRequired: boolean;
+  /** Neutral effort values supported when the adapter selects its own default. */
+  defaultEfforts?: readonly string[];
   /** Models outside `models` may be named; their efforts are unknown. */
   customModels: boolean;
 }

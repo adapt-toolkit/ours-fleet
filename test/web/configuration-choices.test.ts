@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { mkdirSync, writeFileSync, mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { withFileLock } from '../../src/atomic-file.js';
@@ -132,4 +132,102 @@ it('configuration-diff-admission approves the same valid choice once per harness
   expect(service.read(true).model.brains!.New).toMatchObject({ model: offered, effort: 'high' });
   expect(codexModels).toHaveBeenCalledOnce();
   expect(claudeModels).not.toHaveBeenCalled();
+});
+
+it.each(['reference', 'switch', 'unavailable', 'rename'])(
+  'keeps saved choices on %s without querying providers',
+  async (mode) => {
+    const folder = join(dir, 'fleet', 'brains');
+    mkdirSync(folder, { recursive: true });
+    writeFileSync(
+      join(folder, 'Default.yaml'),
+      'harness: claude-code\nsession: acp\nmodel: null\neffort: high\n',
+    );
+    writeFileSync(
+      join(folder, 'Old.yaml'),
+      'harness: codex\nsession: acp\nmodel: gpt-5.5\neffort: medium\n',
+    );
+    const service = new FleetConfigService({ configPath, catalog });
+    const { revision, model } = service.read(true);
+    if (mode === 'switch') model.agents.Alpha.brain = { ref: 'Default' };
+    else if (mode === 'rename') {
+      model.agents.Beta = model.agents.Alpha;
+      delete model.agents.Alpha;
+    } else
+      model.agents.Beta = {
+        role: { inline: { mission: 'Review' } },
+        brain: { ref: mode === 'reference' ? 'Default' : 'Old' },
+      };
+    await service.preview(revision, model);
+    await service.write(revision, model);
+    expect(codexModels).not.toHaveBeenCalled();
+    expect(claudeModels).not.toHaveBeenCalled();
+  },
+);
+
+it('does not authorize an explicit inline copy just because a different role uses that model', async () => {
+  const service = new FleetConfigService({ configPath, catalog });
+  const { revision, model } = service.read(true);
+  model.agents.Beta = {
+    role: { inline: { mission: 'Review' } },
+    brain: { inline: { harness: 'codex', session: 'acp', model: 'gpt-5.5' } },
+  };
+  await expect(service.write(revision, model)).rejects.toMatchObject({
+    code: 'invalid_request',
+    message: expect.stringMatching(/agent:Beta.*unavailable/),
+  });
+  expect(service.read().revision).toBe(revision);
+});
+
+it('allows adapter-managed defaults with declared efforts and rejects unknown effort without revealing values', async () => {
+  const service = new FleetConfigService({ configPath, catalog: new SessionCatalog({}) });
+  const { revision, model } = service.read(true);
+  model.brains!.Automatic = { harness: 'claude-code', model: null, effort: 'high' };
+  await service.write(revision, model);
+  const updated = service.read(true);
+  updated.model.brains!.Automatic.effort = 'DO-NOT-PRINT';
+  const failure = await service.write(updated.revision, updated.model).catch((e) => e);
+  expect(failure).toMatchObject({
+    code: 'invalid_request',
+    message: expect.stringMatching(/brain:Automatic.*effort/),
+  });
+  expect(failure.message).not.toContain('DO-NOT-PRINT');
+});
+
+it('reports discovery failure separately from an unsupported choice and omits the private diagnostic', async () => {
+  const service = new FleetConfigService({
+    configPath,
+    catalog: new SessionCatalog({
+      codexModels: async () => ({ state: 'unknown', reason: 'DO-NOT-PRINT' }),
+    }),
+  });
+  const { revision, model } = service.read(true);
+  model.brains!.New = { harness: 'codex', model: offered, effort: 'medium' };
+  const failure = await service.write(revision, model).catch((e) => e);
+  expect(failure).toMatchObject({
+    code: 'prerequisite_unavailable',
+    message: expect.stringMatching(/brain:New.*retry/i),
+  });
+  expect(failure.message).not.toContain('DO-NOT-PRINT');
+  expect(service.read().revision).toBe(revision);
+});
+
+it('rechecks a new explicit choice after unlinking a saved Brain', async () => {
+  const service = new FleetConfigService({ configPath, catalog });
+  const first = service.read(true);
+  first.model.brains!.Existing = {
+    harness: 'codex',
+    session: 'acp',
+    model: offered,
+    effort: 'medium',
+  };
+  first.model.agents.Alpha.brain = { ref: 'Existing' };
+  await service.write(first.revision, first.model);
+  const next = service.read(true);
+  next.model.agents.Alpha.brain = { inline: next.model.brains!.Existing };
+  codexModels.mockResolvedValueOnce({ state: 'known', models: [] });
+  await expect(service.write(next.revision, next.model)).rejects.toMatchObject({
+    code: 'invalid_request',
+  });
+  expect(service.read().revision).toBe(next.revision);
 });
