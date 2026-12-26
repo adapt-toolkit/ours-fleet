@@ -363,7 +363,7 @@ describe('owner command registry', () => {
   });
 
   it('returns help for a malformed /model argument', async () => {
-    for (const bad of ['claude sonnet', 'x'.repeat(200), 'a\nb', '$(rm -rf /)', '--flag']) {
+    for (const bad of ['x'.repeat(257), 'a\nb', 'a\0b', 'a\u007fb']) {
       const ctx = context();
       await dispatchOwnerCommand(`/model ${bad}`, ctx);
       expect(ctx.runHarnessCommand).not.toHaveBeenCalled();

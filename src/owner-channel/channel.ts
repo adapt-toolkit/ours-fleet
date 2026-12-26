@@ -1,3 +1,4 @@
+import { CommandDelivery } from './command-delivery.js';
 import { createHash } from 'node:crypto';
 import { existsSync, readFileSync } from 'node:fs';
 import { mkdir, readFile, readdir, rm, writeFile } from 'node:fs/promises';
@@ -1488,6 +1489,21 @@ export class OwnerChannel implements OwnerChannelHandle {
   private async handleCommand(
     sender: { id: string; name: string }, text: string, wireId: string,
   ): Promise<void> {
+    const delivery = new CommandDelivery(this.options.stateDir, wireId, this.options.role, sender.id, text);
+    const sessionCommand = /^\/(?:clear|compact|model)(?:\s|$)/i.test(text);
+    if (sessionCommand) {
+      if (this.inFlight.has(wireId) || this.state.has(wireId)) return;
+      const previous = delivery.previous();
+      if (previous) {
+        if (this.stopping) return;
+        if (previous !== 'revoked' && this.isEffectiveOwner(sender.id)) {
+          const label = text.split(/\s+/, 1)[0].toLowerCase();
+          await this.send(sender.id, ownerNotices.commandOutcome(label, previous), wireId);
+        }
+        this.state.remember(wireId);
+        return;
+      }
+    }
     const provisioningCommand = async <T>(run: () => Promise<T>): Promise<T> => {
       beginFleetAuditCollection();
       setFleetAuditLifecycleCheckpoint(events => this.notifyFleetLifecycle(events));
@@ -1506,8 +1522,8 @@ export class OwnerChannel implements OwnerChannelHandle {
       snapshot: () => this.options.session.snapshot(),
       interrupt: () => interruptSession(this.options.session, 'owner'),
       localCommands: this.options.localCommands,
-      runHarnessCommand: command => this.runHarnessCommand(sender, command, wireId),
-      setLiveModel: this.options.session.configureModel ? model => this.setLiveModel(sender, model, wireId) : undefined,
+      runHarnessCommand: command => this.runHarnessCommand(sender, command, wireId, delivery),
+      setLiveModel: this.options.session.configureModel ? model => this.setLiveModel(sender, model, wireId, delivery) : undefined,
       restart: mode => this.restartSelf(sender, mode, wireId),
       comments: () => this.commentsState(),
       setComments: enabled => {
@@ -1610,7 +1626,8 @@ export class OwnerChannel implements OwnerChannelHandle {
     }
     // Harness commands own their wire until the queued turn settles; everything
     // else is complete now and must never replay.
-    if (!this.inFlight.has(wireId)) this.state.remember(wireId);
+    if (!this.inFlight.has(wireId) && !(this.stopping && sessionCommand))
+      this.state.remember(wireId);
   }
 
   /**
@@ -1690,33 +1707,47 @@ export class OwnerChannel implements OwnerChannelHandle {
     }
   }
 
-  private async setLiveModel(sender: { id: string }, model: string, wireId: string) {
+  private async setLiveModel(sender: { id: string }, model: string, wireId: string, delivery: CommandDelivery) {
     const allowed = () => !this.stopping && this.isEffectiveOwner(sender.id);
     const guard = () => {
       if (!allowed()) throw Error('Owner authorization changed.');
     };
-    const command = '/model ' + model;
+    const command = '/model';
     guard();
     await this.send(sender.id, ownerNotices.commandStarted(command), wireId);
-    const live = LiveSessionService.local(this.options.role,
-      (change, verify) => this.options.session.configureModel!(change, verify), guard);
-    // A redelivery must not change the setting of a later session.
-    this.state.remember(wireId);
+    const live = LiveSessionService.local(this.options.role, (change, verify) => {
+      if (change && !delivery.release(change.generation, () => this.commandAdmission(sender.id)))
+        throw Error('Owner command is not dispatchable.');
+      return this.options.session.configureModel!(change, verify);
+    }, guard);
     const result = await live.selectModel(model).catch(() => ({ error: 'unconfirmed' as const }));
+    delivery.settle(!result.error ? 'completed' : result.error === 'unconfirmed' ? 'inconclusive' : 'refused');
     if (!allowed()) return;
     await this.send(sender.id, ownerNotices.modelOutcome(command, result.error), wireId)
       .catch(error => this.logError('model outcome notice failed', error));
   }
 
+  private commandAdmission(owner: string) {
+    if (!this.isEffectiveOwner(owner)) return 'revoked';
+    return this.stopping ? 'hold' : 'send';
+  }
+
   /** Queue raw slash text to the harness and report the turn's outcome. */
   private async runHarnessCommand(
-    sender: { id: string; name: string }, command: '/clear' | '/compact', wireId: string,
+    sender: { id: string; name: string }, command: '/clear' | '/compact', wireId: string, delivery: CommandDelivery,
   ): Promise<void> {
     const allowed = () => !this.stopping && this.isEffectiveOwner(sender.id);
     if (!allowed()) throw Error('Owner authorization changed.');
     const requestId = this.requestId(wireId);
+    const generation = this.options.session.snapshot().generation;
+    if (!generation) throw Error('Missing session generation.');
     const queued = await queueSessionPrompt(this.options.session, command, {
-      origin: { kind: 'owner', requestId }, releaseGuard: allowed,
+      origin: { kind: 'owner', requestId },
+      releaseGuard: () => delivery.release(generation, () => {
+        const admission = this.commandAdmission(sender.id);
+        if (admission !== 'send') return admission;
+        return this.options.session.snapshot().generation === generation ? 'send' : 'revoked';
+      }),
     });
     this.inFlight.add(wireId);
     const receipt = allowed()
@@ -1724,12 +1755,19 @@ export class OwnerChannel implements OwnerChannelHandle {
           .catch(error => this.logError('command acceptance notice failed', error))
       : undefined;
     const task = queued.completion.then(async result => {
+      delivery.settle(this.isEffectiveOwner(sender.id) ? result.outcome : 'revoked');
       await receipt;
-      this.state.remember(wireId);
-      if (!allowed()) return;
+      if (!this.isEffectiveOwner(sender.id)) {
+        this.state.remember(wireId);
+        return;
+      }
+      // A stopped queue is still covered by MessageRecoveryState. On the
+      // next launch only a command without a dispatch receipt can run.
+      if (this.stopping) return;
       const output = result.succeeded ? this.commandOutput(result.output) : undefined;
       await this.send(sender.id,
         ownerNotices.commandOutcome(command, result.outcome, output), wireId);
+      this.state.remember(wireId);
     }).catch(error => this.logError(`command ${command} completion failed`, error))
       .finally(() => {
         this.inFlight.delete(wireId);

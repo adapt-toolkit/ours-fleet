@@ -140,7 +140,8 @@ export interface OwnerTypedCommandDefinition {
 /** A malformed invocation; the dispatcher answers it with annotated help. */
 class OwnerCommandUsageError extends Error {}
 
-const MODEL_ID = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/;
+// An ID is opaque catalogue data passed to configureModel, never shell text.
+const MODEL_CONTROL = /[\u0000-\u001f\u007f-\u009f]/;
 const REPLY_MAX_CHARS = 3_500;
 
 const taskListRecord = (task: TaskRecord): string =>
@@ -351,8 +352,8 @@ export const ownerCommands: OwnerCommand[] = [
     summary: 'switch the model the agent runs on',
     execute: async (ctx, args) => {
       if (!args) throw new OwnerCommandUsageError('usage: /model <model-id>');
-      if (!MODEL_ID.test(args))
-        throw new OwnerCommandUsageError('model id must be alphanumeric with . _ : - only');
+      if (args.length > 256 || MODEL_CONTROL.test(args))
+        throw new OwnerCommandUsageError('model id must be at most 256 characters without control characters');
       if (!ctx.setLiveModel) return ctx.reply(ownerNotices.commandUnsupported('/model', ctx.harness));
       await ctx.setLiveModel(args);
     },

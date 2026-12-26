@@ -175,19 +175,20 @@ function setup(messages: unknown[], result = {
   stateDir?: string; client?: FakeClient;
   configureModel?: import('../src/session/model-settings.js').Configure;
   localCommands?:readonly ('compact'|'clear')[];
+  generation?:string;
 } = {}) {
   const dir = options.stateDir ?? mkdtempSync(join(tmpdir(), 'ours-owner-channel-'));
   if (!options.stateDir) dirs.push(dir);
   const client = options.client ?? new FakeClient();
   client.batches.push(messages, []);
-  const queuePrompt = vi.fn(async () => ({
-    promptId: 'prompt-1', queuedBehind: options.queuedBehind ?? 0,
-    completion: Promise.resolve(result),
-  }));
+  const queuePrompt = vi.fn(async (_text:string, input?:import('../src/session/types.js').SubmitPromptOptions) => {
+    if(input?.releaseGuard && !input.releaseGuard())throw Error('refused');
+    return {promptId:'prompt-1',queuedBehind:options.queuedBehind??0,completion:Promise.resolve(result as TurnResult)};
+  });
   const interrupt = vi.fn(async () => ({ state: 'settled' as const }));
   const session = {
     backend: 'acp', pid: 1, isAlive: () => true,
-    snapshot: () => ({ backend: 'acp', alive: true, readiness: 'running' }),
+    snapshot: () => ({ backend: 'acp', alive: true, readiness: 'running',generation:options.generation??'generation-one' }),
     queuePrompt, interrupt, configureModel:options.configureModel, eventsSince: () => options.events ?? [],
   } as unknown as SessionHandle;
   const channel = new OwnerChannel({
@@ -1152,7 +1153,7 @@ describe('OwnerChannel deterministic command dispatch', () => {
 
   it('routes malformed typed arguments through shared validation without effects', async () => {
     const { channel, client, queuePrompt, interrupt } = setup([
-      typedOwnerCommand(42, 'wire-typed-model-invalid', 'model', { arguments: 'bad model id' }),
+      typedOwnerCommand(42, 'wire-typed-model-invalid', 'model', { arguments: 'bad\nmodel id' }),
       typedOwnerCommand(43, 'wire-typed-interrupt-invalid', 'interrupt', { arguments: 'now' }),
     ]);
     await channel.start();
@@ -1162,7 +1163,7 @@ describe('OwnerChannel deterministic command dispatch', () => {
     expect(interrupt).not.toHaveBeenCalled();
     const replies = client.calls.filter(call => call.name === 'sendMessage');
     expect(replies).toHaveLength(2);
-    expect(String(replies[0].args?.text)).toContain('model id must be alphanumeric');
+    expect(String(replies[0].args?.text)).toContain('model id must be at most 256 characters');
     expect(String(replies[1].args?.text)).toContain('/interrupt takes no arguments');
     await channel.close();
   });
@@ -1291,6 +1292,57 @@ describe('OwnerChannel deterministic command dispatch', () => {
     }
   });
 
+  for (const command of ['clear','compact'] as const) {
+    it.each(['stop','crash-before','crash-after','revoke','sent-stop','stop-revoked'] as const)(
+      'persists the dispatch boundary of /'+command+' across %s', async mode=>{
+        const wire='wire-recovery-'+mode;
+        const first=setup([ownerMessage(52,wire,'/'+command)]);
+        const held=deferredTurn();
+        first.queuePrompt.mockResolvedValueOnce({promptId:'pending',queuedBehind:1,completion:held.completion});
+        let owner=true;
+        vi.spyOn(first.channel as any,'isEffectiveOwner').mockImplementation(()=>owner);
+        await first.channel.drain();
+        const release=first.queuePrompt.mock.calls[0][1]!.releaseGuard!;
+        const released=mode==='crash-after'||mode==='sent-stop';
+        if(released)expect(release()).toBe(true);
+        if(mode==='revoke'||mode==='stop-revoked')owner=false;
+        if(!mode.startsWith('crash')){
+          if(mode!=='revoke')await first.channel.close();
+          if(!released)expect(release()).toBe(false);
+          held.resolve(released?done('private command output'):{accepted:false,outcome:'cancelled',succeeded:false});
+          await vi.waitFor(()=>expect((first.channel as any).completionTasks.size).toBe(0));
+        }
+
+        // A fresh instance sees only persisted files and message history.
+        const client=new FakeClient();
+        client.history=new Map(first.client.history);
+        const next=setup([],undefined,{stateDir:first.dir,client,generation:'generation-two'});
+        await next.channel.drain();
+        const notices=()=>client.calls.filter(c=>c.name==='sendMessage').map(c=>String(c.args?.text));
+        if(mode==='stop'||mode==='crash-before'){
+          expect(next.queuePrompt).toHaveBeenCalledOnce();
+          expect(next.queuePrompt.mock.calls[0][0]).toBe('/'+command);
+          await vi.waitFor(()=>expect(notices().some(t=>t.startsWith('✅'))).toBe(true));
+        }else{
+          expect(next.queuePrompt).not.toHaveBeenCalled();
+          if(mode==='crash-after')expect(notices().join(' ')).toContain('without a confirmed completion');
+          if(mode==='sent-stop')expect(notices().join(' ')).toContain('completed');
+          if(!owner)expect(notices()).toEqual([]);
+          expect(notices().join(' ')).not.toContain('private command output');
+        }
+        await next.channel.close();
+      });
+  }
+  it.each(['claude-opus-5-6[1m]','provider/model'])('accepts the exact offered ID %s without forwarding text',async id=>{
+    const configureModel=vi.fn(async(change?:import('../src/session/model-settings.js').Change)=>({
+      generation:'g',revision:'r',fields:[{kind:'model' as const,value:change?.value??'old',options:[{value:id}]}],
+    }));
+    const current=setup([ownerMessage(55,'wire-id','/model '+id)],undefined,{configureModel});
+    await current.channel.drain();
+    expect(configureModel.mock.calls.map(c=>c[0]?.value)).toEqual([undefined,id]);
+    expect(current.queuePrompt).not.toHaveBeenCalled();
+  });
+
   it('passes /clear to the harness as raw slash text and reports the outcome', async () => {
     const { channel, client, queuePrompt } = setup([
       ownerMessage(53, 'wire-clear', '/clear'),
@@ -1388,7 +1440,7 @@ describe('OwnerChannel deterministic command dispatch', () => {
     expect(String(missing.client.calls.find(call => call.name === 'sendMessage')?.args?.text))
       .toContain('Invalid command');
 
-    const malformed = setup([ownerMessage(58, 'wire-model-bad', '/model $(reboot) now')]);
+    const malformed = setup([ownerMessage(58, 'wire-model-bad', '/model bad\nid')]);
     await malformed.channel.drain();
     expect(malformed.queuePrompt).not.toHaveBeenCalled();
     expect(String(malformed.client.calls.find(call => call.name === 'sendMessage')?.args?.text))

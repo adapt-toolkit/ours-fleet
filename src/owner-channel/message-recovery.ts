@@ -93,7 +93,7 @@ export class MessageRecoveryState {
   private persist(): void {
     replaceFileAtomically(this.path, JSON.stringify({
       version: 1, pending: this.pending,
-    } satisfies MessageRecoveryFile) + '\n', 0o600);
+    } satisfies MessageRecoveryFile) + '\n', 0o600, {}, {durable:true});
   }
 }
 
