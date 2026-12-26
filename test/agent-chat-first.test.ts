@@ -161,6 +161,8 @@ it.each([false, true])(
     expect(pendingGreeting(b, { ...creation, role: 'Assistant' })).toBeUndefined();
     const key = pendingGreeting(b, creation)!;
     expect(key).toBe('hello:' + creation.greetingId);
+    // Loss between finishing the turn and publishing leaves the claim available.
+    expect(pendingGreeting(b, creation)).toBe(key);
     expect(
       managedStartupPrompt(first.runtime.dir, 'fresh', false, { name: first.runtime.role, key }),
     ).toContain(key);
@@ -172,6 +174,9 @@ it.each([false, true])(
       if (ownerFirst) {
         queueOwner(s, b, { key: 'ask', text: 'Hi' });
         expect(send).toThrow('conversation_started');
+        expect(
+          publishIntroduction(b, key, JSON.stringify({ public_greeting: 'Hi', request_key: key })),
+        ).toBe(false);
         expect(s.pending(b.scope, 'push')).toHaveLength(0);
       } else {
         expect(send()).toEqual(send());
@@ -188,3 +193,43 @@ it.each([false, true])(
     }
   },
 );
+
+import { publishIntroduction } from '../src/assistant-chat/introduction.js';
+
+it('needs no MCP call for the first greeting under ask and publishes only an explicit public envelope', async () => {
+  const { first } = await provision();
+  const b = verifiedAgentBinding(first.runtime)!;
+  const key = 'hello:' + randomUUID();
+  const prompt = managedStartupPrompt(first.runtime.dir, 'fresh', false, {
+    name: first.runtime.role,
+    key,
+  });
+  expect(prompt).not.toContain('fleet_assistant_publish');
+  expect(prompt).toContain('Do not call tools');
+  const message = 'Здравствуйте! Я ' + first.runtime.role + '.';
+  const body = JSON.stringify({ public_greeting: message, request_key: key });
+  const s = openChat(stateRoot());
+  try {
+    for (const text of [
+      'ready',
+      body + '\nprivate',
+      '> ' + body,
+      '```json\n' + body + '\n```',
+      body.replace('{', '{"public_greeting":"other",'),
+      'private\n' + body,
+      body.replace(key, 'wrong'),
+      JSON.stringify({ public_greeting: 'private', request_key: key, extra: true }),
+      JSON.stringify({ public_greeting: 'first\nprivate', request_key: key }),
+      JSON.stringify({ public_greeting: 'x'.repeat(501), request_key: key }),
+    ]) {
+      expect(publishIntroduction(b, key, text)).toBe(false);
+    }
+    expect(s.page(b.scope, {}).items).toHaveLength(0);
+    expect(publishIntroduction(b, key, body)).toBe(true);
+    expect(publishIntroduction(b, key, body)).toBe(true);
+    expect(s.page(b.scope, {}).items).toMatchObject([{ side: 'assistant', text: message }]);
+    expect(s.pending(b.scope, 'push')).toHaveLength(1);
+  } finally {
+    s.close();
+  }
+});

@@ -1069,7 +1069,13 @@ export async function runOnce(
     const starting: Promise<TurnResult> = retainedResume
       ? Promise.resolve({ accepted: false, succeeded: true, outcome: 'completed', detail: 'retained backend resumed; no readiness prompt submitted' })
       : arbiter.submitPrompt(firstPrompt, { origin: { kind: 'startup' } })
-          .finally(()=>{if(greeting)managedService.endGreeting?.()});
+          .then(result=>{
+            if(greeting)managedService.endGreeting?.(result.succeeded&&result.outcome==='completed'?result.output:undefined);
+            return result;
+          },error=>{
+            if(greeting)managedService.endGreeting?.();
+            throw error;
+          });
     // Keep the early cursor baseline; do not deliver wakes into the protected
     // first turn. Steering can pre-empt startup just like cancellation.
     // Owner traffic and agent replies must be observed during a long first

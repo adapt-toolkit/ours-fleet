@@ -39,16 +39,17 @@ export function managedStartupPrompt(
   return 'Fleet readiness check. The supervisor has verified your assigned identity, configured Role profile, '
     + 'and any required room admission. '
     + (greeting
-      ? 'This is your one-time creation introduction. You are '+greeting.name+'. Before the final console acknowledgement, '
-        + 'use fleet_assistant_publish once with request_key '+greeting.key+' and one short greeting in your own name in your personal chat. '
-        + 'Do not claim extra duties, describe setup or send anything elsewhere. If the Owner already wrote, skip the greeting and answer in the Owner turn. '
-        + 'No other tools. End with a short private readiness acknowledgement. '
+      ? 'This is your one-time creation introduction. You are '+greeting.name+'. Do not call tools. '
+        + 'Your readiness acknowledgement is also your public introduction in your own personal chat. '
+        + 'Return ONLY a JSON object in this exact field order, replacing the placeholder with a short, single-line greeting in your own name. '
+        + 'Only public_greeting is sent to the Owner. No commentary, private context, setup details, or claims of extra duties. '
+        + JSON.stringify({public_greeting:'<your greeting>',request_key:greeting.key})+' '
       : 'Reply with a short final console acknowledgement that you are ready, '
         + 'then end this turn. Announce readiness before any tool calls or file reads. ')
     + 'Do not read briefing, routines, worklog, inbox, history, help or config during this readiness turn; '
     + 'do not perform identity/profile setup or broad tool discovery. Do not claim task work has been done. '
     + 'The supervisor delivers configured work separately; otherwise wait for a concrete task or supervisor wake. '
-    + (chat ? chat + ' ' : '')
+    + (chat && !greeting ? chat + ' ' : '')
     + context
     + 'Read routines only for concrete work; an idle launch needs no detail reads. '
     + 'The supervisor delivers initial unread mail and later arrivals as wakes; do not poll the inbox at startup.';

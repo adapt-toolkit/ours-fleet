@@ -2632,6 +2632,40 @@ describe('built-in self-reminders in the runner', () => {
     return { d, reminder: reminder!, world, bound, order, owner };
   }
 
+  it.each(['completed','failed'] as const)('handles an ask-mode creation turn without MCP approval (%s)',async outcome=>{
+    const name='Intro';
+    const {world}=reminderWorld(name,{permanent:{instance:'fresh',seed:false}});
+    const {deps}=world;
+    const key='hello:12345678-1234-1234-1234-123456789012';
+    const wire=JSON.stringify({public_greeting:'Hello from Intro',request_key:key});
+    const finish=vi.fn();
+    const prepare=deps.prepareAgentOurs, start=deps.startAgentSession;
+    deps.prepareAgentOurs=async()=>{
+      const service=await prepare();
+      service.beginGreeting=()=>key;
+      service.endGreeting=finish;
+      return service;
+    };
+    const prompts:string[]=[];
+    deps.startAgentSession=async(...args)=>{
+      const session=await start(...args);
+      const queue=session.queuePrompt;
+      session.queuePrompt=async(text,options)=>{
+        if(options?.origin?.kind!=='startup')return queue(text,options);
+        prompts.push(text);
+        // An ask-mode harness cannot perform a requested MCP write without approval.
+        if(text.includes('fleet_assistant_publish'))throw Error('MCP approval required');
+        return {promptId:'startup',queuedBehind:0,completion:Promise.resolve(turnResult(true,outcome,undefined,wire))};
+      };
+      return session;
+    };
+    if(outcome==='completed')await runOnce(name,{},deps);
+    else await expect(runOnce(name,{},deps)).rejects.toThrow(/startup prompt failed/);
+    expect(prompts).toHaveLength(1);
+    expect(prompts[0]).toContain(key);
+    expect(finish).toHaveBeenCalledTimes(1);expect(finish).toHaveBeenCalledWith(outcome==='completed'?wire:undefined);
+  });
+
   it('wakes only after the startup turn succeeds, exactly once, then unbinds and retains state', async () => {
     const { d, reminder, world, bound, order } = reminderWorld('ReminderRole');
     await runOnce('ReminderRole', { temp: true }, world.deps);

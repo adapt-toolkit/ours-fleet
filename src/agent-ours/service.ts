@@ -25,6 +25,7 @@ import { readTempSupervisorForScan } from '../temp-lifecycle.js';
 import type { TaskToolBinding } from '../rooms-tasks/task-tools.js';
 import type { StatusToolBinding } from '../statuses/status-tools.js';
 
+import {publishIntroduction} from '../assistant-chat/introduction.js';
 import {pendingGreeting} from '../assistant-chat/welcome.js';
 import type {CreationProvenance} from '../creation.js';
 import { supportsPersonalTools } from '../assistant-chat/agent-policy.js';
@@ -39,7 +40,7 @@ export interface ManagedAgentService {
   readFileReference?: FileReferenceHandler;
   privatePaths: string[];
   beginGreeting?(creation?:CreationProvenance):string|undefined;
-  endGreeting?():void;
+  endGreeting?(output?:string):void;
   setPersonalPrompt?(current:()=>readonly string[], observe?:AgentSession['observeMessages']):void;
   setFileDelivery?(sender: AgentSession['sendFileToChat']): void;
   /** Bind (or unbind) this agent's self-reminders behind its own MCP tools. */
@@ -349,7 +350,6 @@ export async function prepareManagedAgent(
     const privateState = [privateRuntimeRoot(), join(stateRoot(), 'private-file-delivery'), join(stateRoot(), 'assistant-chat'), profile.configPath, profile.credentialPath];
     let greetingKey:string|undefined;
     const personalRuntime = () => ({
-      greetingKey,
       role: role.name, dir: stateDir, cid: runtime.snapshot.cid ?? '', generation, capability,
       task: !!taskToolBinding(role, stateDir, runtime.snapshot.cid), promptIds:()=>currentPrompt?.()??[],
     });
@@ -434,7 +434,12 @@ export async function prepareManagedAgent(
         try{return greetingKey=pendingGreeting(personal(),creation)}
         catch{return undefined}
       },
-      endGreeting:()=>{greetingKey=undefined},
+      endGreeting:(output)=>{
+        const key=greetingKey;
+        greetingKey=undefined;
+        if(!key||!output)return;
+        try{publishIntroduction(personal(),key,output)}catch{/* A closed chat never blocks startup. */}
+      },
       setPersonalPrompt: (current,observe)=>{currentPrompt=current;observeMessages=observe},
       setFileDelivery: sender => { fileSender = sender; },
       setReminders: backend => { reminders = backend; },
