@@ -1351,7 +1351,7 @@ export async function buildWebServer(
     const hidden = await services.sessionRemoval.removeRole(request.params.id, actionId, () => {
       if (!auth.sessionValid(session)) throw new FleetError('unauthorized', 'Session has expired.');
     }, expectedNative);
-    if (!hidden) throw new FleetError('capability_unavailable', 'This role is not a removable session.');
+    if (!hidden) throw new FleetError('capability_unavailable', 'This role is not a removable session.', {details:{finish:'not_started'}});
     publishFleetResourceCommit(stateRoot());
     events.publish('role.removed', { role: request.params.id }, request.params.id);
     await audit.record({ requestId: request.id, browser: session.id, roleId: request.params.id, action: 'session.remove', result: 'succeeded' });

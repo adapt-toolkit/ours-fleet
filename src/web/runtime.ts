@@ -290,6 +290,7 @@ export async function startWebConsole(options: StartWebOptions): Promise<Running
   const sessionRemoval = new SessionRemovalService({
     rows: () => query.list(true),
     finish: commands.finishForRemoval.bind(commands),
+    observeFinish: commands.observeRemovalFinish.bind(commands),
     detach: input => taskRooms.sessionMissions(sessionLookupFrom(() => query.list(true))).detach(input),
     forgetNative: async (harness, nativeId, expected) => { if (existsSync(nativeParticipationRoot())) await (await native.participation()).forget(harness, nativeId, expected); },
     managedStateExists: roleId => existsSync(join(tmpRoot(), roleId)) || existsSync(join(agentsRoot(), roleId)),

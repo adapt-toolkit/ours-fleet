@@ -1,4 +1,4 @@
-import {previousRemoval,continueRemoval,type NativeRemovalTarget} from './native-removal.js';
+import {continueRemoval,type NativeRemovalTarget,type RemovalTarget} from './removal-journal.js';
 import { randomUUID } from 'node:crypto';
 import {
   hiddenSession, hideSession, listHiddenSessions, nativeSessionKey, roleSessionKey, unhideSession, type HiddenSession,
@@ -33,6 +33,8 @@ export interface SessionRemovalDeps {
   rows(): Promise<Array<{ role: RoleRecord; status: RoleStatus }>>;
   /** Stop through the same command service, bound to the selected session. */
   finish(roleId:string,actionId:string,guard?:()=>void,native?:NativeRemovalTarget):Promise<Outcome>;
+  /** A retry may only inspect the Stop journal, never submit another Finish. */
+  observeFinish?(roleId:string,actionId:string,guard?:()=>void,native?:NativeRemovalTarget): Promise<Outcome>;
   /** Detach from a mission (SessionMissionService.detach); absent when rooms are not configured. */
   detach?(input: { requestId: string; roleId: string; taskId: string }): Promise<Omit<AssociationReceipt, 'hash'>>;
   /** End a live native registration if one is left, keeping the session's identity and keys. */
@@ -60,48 +62,58 @@ export class SessionRemovalService {
   constructor(private readonly deps: SessionRemovalDeps) {}
 
   async removeRole(roleId: string, actionId: string = randomUUID(),guard?:()=>void, expectedNative?: unknown): Promise<{ removed: true; key: string; restorable: true } | undefined> {
-    guard?.();
-    const previous=previousRemoval(roleId,actionId);
-    if (previous) {
-      checkRemovalTarget(expectedNative, previous);
-      return this.removeRegistered(previous, guard);
-    }
-    const row = (await this.deps.rows()).find(item => item.role.id === roleId);
-    if (!row) return undefined;
-    const { role, status } = row;
-    const name = role.config?.name?.trim() || role.id;
-    const native = role.nativeParticipation;
-    checkRemovalTarget(expectedNative, native);
-    if (native) {
-      if (!native.nativeId) throw new FleetError('capability_unavailable', `${name} can't be removed from Ours yet.`);
-      return this.removeRegistered({...native,nativeId:native.nativeId,name,roleId,actionId},guard);
-    }
-    if (!role.durableSession) return undefined;
-    guard?.();
-    if (status.supervisor.liveness !== 'stopped') this.confirmed(name, await this.deps.finish(roleId, actionId,guard));
-    guard?.();
+    return continueRemoval(roleId,actionId,guard,
+      async previous => {
+        if (previous) {
+          checkRemovalTarget(expectedNative, previous.origin === 'ours' ? undefined : previous);
+          return previous;
+        }
+        const row = (await this.deps.rows()).find(item => item.role.id === roleId);
+        if (!row) return undefined;
+        const { role, status } = row;
+        const name = role.config?.name?.trim() || role.id;
+        const native = role.nativeParticipation;
+        try {
+          checkRemovalTarget(expectedNative, native);
+        } catch (error) {
+          if (!(error instanceof FleetError)) throw error;
+          throw new FleetError(error.code,error.message,{details:{finish:'not_started'}});
+        }
+        if (native) {
+          if (!native.nativeId) throw new FleetError('capability_unavailable', `${name} can't be removed from Ours yet.`,{details:{finish:'not_started'}});
+          return {...native,nativeId:native.nativeId,name,roleId};
+        }
+        if (!role.durableSession) return undefined;
+        return {origin:'ours', roleId, name, harness:role.config?.harness ?? role.configuredBackend ?? 'unknown',
+          stopped:status.supervisor.liveness === 'stopped'};
+      },
+      async (record, observeOnly) => {
+        const finish = observeOnly ? this.deps.observeFinish : this.deps.finish;
+        const native = record.origin === 'ours' ? undefined : {
+          harness:record.harness,nativeId:record.nativeId,cid:record.cid,...(record.generation?{generation:record.generation}:{})
+        };
+        this.confirmed(record.name, await finish?.call(this.deps,roleId,actionId,guard,native));
+      },
+      async record => {
+        if (record.origin === 'ours') return this.hideManaged(record,guard);
+        await this.hideNative(record.harness,record.nativeId,record.name,record.cid,record.roleId,guard,record.generation);
+      },
+      record => ({removed:true as const,restorable:true as const,
+        key:record.origin === 'ours' ? roleSessionKey(roleId) : nativeSessionKey(record.harness,record.nativeId)}));
+  }
+
+  private async hideManaged({roleId,name,harness}:RemovalTarget,guard?:()=>void) {
     const checkStopped=async()=>{
       const current=(await this.deps.rows()).find(item=>item.role.id===roleId);
       guard?.();
-      if(!current?.role.durableSession || current.status.supervisor.liveness!=='stopped')
+      if(!current?.role.durableSession || current.role.nativeParticipation || current.status.supervisor.liveness!=='stopped')
         throw new FleetError('stale_state','The session changed before removal. Refresh and try again.');
     };
     const links=this.links({roleId});
     if(links.length)await checkStopped();
     await this.detachAll(links,name,guard);
     await checkStopped();
-    hideSession({ key: roleSessionKey(roleId), origin: 'ours', harness: role.config?.harness ?? role.configuredBackend ?? 'unknown', name, roleId });
-    return { removed: true, key: roleSessionKey(roleId), restorable: true };
-  }
-
-  private removeRegistered(target:NativeRemovalTarget & {roleId:string;actionId:string;name:string},guard?:()=>void){
-    return continueRemoval(target,guard,
-      async ({roleId,actionId,name,harness,nativeId,cid,generation})=>{
-        const expected={harness,nativeId,cid,...(generation?{generation}:{})};
-        this.confirmed(name,await this.deps.finish(roleId,actionId,guard,expected));
-      },
-      record=>this.hideNative(record.harness,record.nativeId,record.name,record.cid,record.roleId,guard,record.generation),
-      record=>({removed:true as const,key:nativeSessionKey(record.harness,record.nativeId),restorable:true as const}));
+    hideSession({key:roleSessionKey(roleId),origin:'ours',harness,name,roleId});
   }
 
   /** Remove an inactive native session (no role row): the same steps, minus the Finish. */

@@ -1,4 +1,4 @@
-import type {NativeRemovalTarget} from './native-removal.js';
+import type {NativeRemovalTarget} from './removal-journal.js';
 import { requireLifecycleAction, type ManagedDriver, type NativeStopTarget } from './lifecycle-policy.js';
 import { memberKey,readMember } from '../supervisor/catalog.js';
 import { canResumeWorker } from './capabilities.js';
@@ -306,15 +306,38 @@ export class RoleCommandService {
   }
 
   /** Remove never interprets admission or an unconfirmed end as permission to hide. */
+  async observeRemovalFinish(roleId:string,actionId:string,guard?:()=>void,native?:NativeRemovalTarget) {
+    guard?.();
+    const prior=this.get(actionId);
+    if(!prior)return {state:'uncertain' as const};
+    const receipt=await this.replay({roleId,actionId,action:'stop',guard,
+      ...(native ? {requireNative:native} : {requireDurable:true})},prior);
+    return this.finishOutcome(receipt);
+  }
+
   async finishForRemoval(roleId:string,actionId:string,guard?:()=>void,native?:NativeRemovalTarget):Promise<{state:'succeeded'|'failed'|'uncertain';reason?:string}>{
-    let receipt=await this.execute({roleId,actionId,action:'stop',guard,
-      ...(native ? {requireNative:native} : {requireDurable:true})});
+    let receipt:CommandReceipt;
+    try {
+      receipt=await this.execute({roleId,actionId,action:'stop',guard,
+        ...(native ? {requireNative:native} : {requireDurable:true})});
+    } catch (error) {
+      // Only a pre-admission refusal proves that a fresh attempt is safe.
+      if (error instanceof FleetError && ['role_not_found','capability_unavailable','stale_state','invalid_request'].includes(error.code)
+          && !this.get(actionId)) {
+        throw new FleetError(error.code,error.message,{details:{finish:'not_started'}});
+      }
+      throw error;
+    }
     const until=Date.now()+30_000;
     while((receipt.state==='accepted'||receipt.state==='running') && Date.now()<until){
       await new Promise(resolve=>setTimeout(resolve,250));
       guard?.();
       receipt=this.get(actionId)??receipt;
     }
+    return this.finishOutcome(receipt);
+  }
+
+  private finishOutcome(receipt:CommandReceipt):{state:'succeeded'|'failed'|'uncertain';reason?:string}{
     const state=receipt.state==='succeeded'||receipt.state==='failed'?receipt.state:'uncertain' as const;
     return {state,reason:receipt.error?.message};
   }

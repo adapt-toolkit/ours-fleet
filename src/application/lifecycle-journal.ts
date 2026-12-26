@@ -7,7 +7,7 @@ import {stateRoot} from '../paths.js';
 import {FleetError} from './errors.js';
 import type {CommandReceipt} from './role-command-service.js';
 
-import type {NativeRemovalTarget} from './native-removal.js';
+import type {NativeRemovalTarget} from './removal-journal.js';
 
 interface Entry {
   removal?:NativeRemovalTarget;

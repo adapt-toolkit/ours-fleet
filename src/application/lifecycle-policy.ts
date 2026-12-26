@@ -1,4 +1,4 @@
-import type {NativeRemovalTarget} from './native-removal.js';
+import type {NativeRemovalTarget} from './removal-journal.js';
 import {FleetError} from './errors.js';
 import type {LifecycleAction} from './role-command-service.js';
 import type {RoleRecord} from './types.js';
