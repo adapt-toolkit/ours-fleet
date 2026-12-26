@@ -498,3 +498,15 @@ describe('Codex neutral permission mapping and the unattended floor', () => {
     },
   );
 });
+
+it('separates plugin deadline expiry on an installed CLI from absence or other probe errors',async()=>{
+  for(const kind of ['deadline','missing','failed','no-cli']) {
+    const report=await makeCodexAdapter(async(_,args)=>{
+      if(args[0]==='plugin')return {stdout:'{"installed":[]}',stderr:'',code:kind==='missing'?0:1,
+        timedOut:kind==='deadline'||kind==='no-cli'};
+      return {stdout:'1.0',stderr:'',code:kind==='no-cli'?127:0};
+    }).checkPrereqs();
+    expect(report.ok).toBe(false);
+    expect(!!report.allowExistingLaunch).toBe(kind==='deadline');
+  }
+});

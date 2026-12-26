@@ -1,3 +1,6 @@
+import {bindAssistantSession} from '../src/assistant-chat/session-binding.js';
+import {applyRole} from '../src/ops.js';
+import {loadConfig} from '../src/config.js';
 import { createHash } from 'node:crypto';
 import * as sdkClient from '@ours.network/sdk/client';
 import { acquireSelectedDaemonHealth } from '../src/daemon-recovery.js';
@@ -104,6 +107,11 @@ function monitorRecorder(sessionCreated: () => boolean) {
 
 /** Fake agent session that dies after `lifeChecks` liveness polls and writes
  * `.exit-status` at the moment of death. */
+function seedBoundSession(d:string) {
+  writeFileSync(join(d,'.acp-session-id'),'existing-acp-session');
+  bindAssistantSession(d,{harness:'fake',session:'acp'},'ready');
+}
+
 function fakeWorld(opts: { exitCode?: string; lifeChecks?: number; exitDelayMs?: number; exitFile?: string; rawExitRecord?: string; exitResult?: ExitRecord | null; bwrap?: 'ok' | 'missing'; cpuDelegated?: boolean; legacyExitFile?: boolean; sessionGone?: boolean; recoveryGate?: Promise<void> } = {}) {
   const paneCommands: string[] = [];
   const recoveryPrompts: string[] = [];
@@ -151,6 +159,8 @@ function fakeWorld(opts: { exitCode?: string; lifeChecks?: number; exitDelayMs?:
     createMonitor,
     startAgentSession: async (_adapter: unknown, options: { mode: 'fresh' | 'resume'; launch: { argv: string[]; env: Record<string, string> } }) => {
       sessionCreated = true;
+      const state=(options as {stateDir?:string}).stateDir;
+      if(state && options.mode==='fresh')writeFileSync(join(state,'.acp-session-id'),'created-acp-session');
       paneCommands.push(options.launch.argv.join(' '));
       starts.push({ mode: options.mode, argv: options.launch.argv, env: options.launch.env });
       let closed = false;
@@ -517,6 +527,7 @@ describe('runOnce isolation', () => {
   it('preserves resume state when a permanent session is stopped soon after startup', async () => {
     writeCfg({ A: { harness: 'fake' } });
     const d = agentDir('A'); mkdirSync(d, { recursive: true });
+    seedBoundSession(d);
     writeFileSync(join(d, '.booted'), 'previous run\n');
     writeFileSync(join(d, '.session-id'), 'existing-session\n');
     const { deps } = fakeWorld({ lifeChecks: 10, exitResult: null });
@@ -594,8 +605,8 @@ describe('runOnce isolation', () => {
     writeFileSync(join(d, '.session-id'), 'OLD\n');
     const { deps } = fakeWorld({ exitCode: '0', exitFile: join(d, '.exit-status') });
     await runOnce('A', {}, deps);
-    // clean exit (code 0) rotates the session-id, proving exit capture worked
-    expect(readFileSync(join(d, '.session-id'), 'utf8').trim()).not.toBe('OLD');
+    expect(JSON.parse(readFileSync(join(d,'.exit-status'),'utf8')).class).toBe('clean');
+    expect(readFileSync(join(d, '.session-id'), 'utf8').trim()).toBe('OLD');
   });
 
   it('degrades to un-isolated (no bwrap) when the backend is unavailable under warn', async () => {
@@ -788,14 +799,14 @@ describe('runOnce', () => {
     expect(existsSync(join(d, '.booted'))).toBe(true);
   });
 
-  it('clean exit rotates session-id and clears .booted', async () => {
+  it('clean exit keeps session-id and .booted', async () => {
     writeCfg({ A: { harness: 'fake' } });
     const d = agentDir('A'); mkdirSync(d, { recursive: true });
     writeFileSync(join(d, '.session-id'), 'OLD\n');
     const { deps } = fakeWorld({ exitCode: '0', exitFile: join(d, '.exit-status') });
     await runOnce('A', {}, deps);
-    expect(readFileSync(join(d, '.session-id'), 'utf8').trim()).not.toBe('OLD');
-    expect(existsSync(join(d, '.booted'))).toBe(false);
+    expect(readFileSync(join(d, '.session-id'), 'utf8').trim()).toBe('OLD');
+    expect(existsSync(join(d, '.booted'))).toBe(true);
   });
 
   it.each(['0', '1'])('retains a durable task conversation after exit %s', async exitCode => {
@@ -869,54 +880,55 @@ describe('runOnce', () => {
     expect(readFileSync(join(d, '.session-id'), 'utf8')).toBe('unchanged-runner-id');
   });
 
-  it('never resumes Assistant with a different harness after an ordinary or interrupted restart', async () => {
-    registerAdapter({ ...fakeAdapter, id: 'alternate' });
-    const name = 'Assistant', d = agentDir(name);
-    mkdirSync(d, { recursive: true });
-    const sid = join(d, '.session-id');
-    writeFileSync(sid, 'existing');
-    writeFileSync(join(d, '.acp-session-id'), 'private');
-    writeFileSync(join(d, '.booted'), 'existing');
-    const start = async (harness: string, fail = false) => {
-      writeCfg({ Assistant: { harness } });
-      const { deps, starts } = fakeWorld({ exitCode: '1', exitDelayMs: 30000, exitFile: join(d, '.exit-status') });
-      if (fail) {
-        deps.startAgentSession = async (_adapter, options) => {
-          expect(options.mode).toBe('fresh');
-          throw Error('interrupted startup');
-        };
-        await expect(runOnce(name, {}, deps)).rejects.toThrow('interrupted startup');
-        return;
-      }
-      await runOnce(name, {}, deps);
-      return starts[0].mode;
+  it.each(['Assistant','Analyst'])('requires a separate fresh action for an incompatible or interrupted %s session',async name=>{
+    registerAdapter({...fakeAdapter,id:'alternate'});
+    const d=agentDir(name);
+    mkdirSync(d,{recursive:true});
+    writeFileSync(join(d,'.session-id'),'existing');
+    writeFileSync(join(d,'.booted'),'previous');
+    writeFileSync(join(d,'.acp-session-id'),'private');
+    writeCfg({[name]:{harness:'fake'}});
+    const attempt=()=>fakeWorld({exitCode:'1',exitDelayMs:30000,exitFile:join(d,'.exit-status')});
+    const unbound=attempt();
+    await expect(runOnce(name,{},unbound.deps)).rejects.toThrow(/fresh/);
+    expect(unbound.starts).toHaveLength(0);
+    seedBoundSession(d);
+    expect((await runOnce(name,{},attempt().deps)).mode).toBe('resume');
+    writeCfg({[name]:{harness:'alternate'}});
+    await expect(runOnce(name,{},attempt().deps)).rejects.toThrow(/fresh/);
+    expect(readFileSync(join(d,'.session-id'),'utf8')).toBe('existing');
+    applyRole(loadConfig().roles[0],{fresh:true});
+    const interrupted=attempt();
+    interrupted.deps.startAgentSession=async (_adapter,options)=>{
+      expect(options.mode).toBe('fresh');
+      throw Error('interrupted startup');
     };
-    expect(await start('fake')).toBe('resume');
-    expect(readFileSync(sid, 'utf8')).toBe('existing');
-    await start('alternate', true);
-    expect(await start('alternate')).toBe('fresh');
-    expect(readFileSync(sid, 'utf8').trim()).not.toBe('existing');
-    expect(await start('alternate')).toBe('resume');
-    expect(await start('fake')).toBe('fresh');
+    await expect(runOnce(name,{},interrupted.deps)).rejects.toThrow('interrupted startup');
+    await expect(runOnce(name,{},attempt().deps)).rejects.toThrow(/fresh/);
+    applyRole(loadConfig().roles[0],{fresh:true});
+    expect((await runOnce(name,{},attempt().deps)).mode).toBe('fresh');
+    expect((await runOnce(name,{},attempt().deps)).mode).toBe('resume');
   });
 
-  it('fast-failing resume self-heals to fresh', async () => {
+  it('fast-failing resume retains the conversation through recovery', async () => {
     writeCfg({ A: { harness: 'fake' } });
     const d = agentDir('A'); mkdirSync(d, { recursive: true });
     writeFileSync(join(d, '.session-id'), 'OLD\n');
+    seedBoundSession(d);
     writeFileSync(join(d, '.booted'), '');
     const { deps, starts } = fakeWorld(
       { exitCode: '1', exitDelayMs: 100, exitFile: join(d, '.exit-status') }); // dies ~0.2s < 20s
     await runOnce('A', {}, deps);
     expect(starts[0].mode).toBe('resume');
-    expect(readFileSync(join(d, '.session-id'), 'utf8').trim()).not.toBe('OLD');
-    expect(existsSync(join(d, '.booted'))).toBe(false);
+    expect(readFileSync(join(d, '.session-id'), 'utf8').trim()).toBe('OLD');
+    expect(existsSync(join(d, '.booted'))).toBe(true);
   });
 
   it('keeps resume state when a resumed cancellation recovery fails fast again', async () => {
     writeCfg({ A: { harness: 'fake' } });
     const d = agentDir('A'); mkdirSync(d, { recursive: true });
     writeFileSync(join(d, '.session-id'), 'KEEP\n');
+    seedBoundSession(d);
     writeFileSync(join(d, '.booted'), '');
     const { deps } = fakeWorld({
       exitDelayMs: 100,
@@ -939,6 +951,7 @@ describe('runOnce', () => {
     writeCfg({ A: { harness: 'fake' } });
     const d = agentDir('A'); mkdirSync(d, { recursive: true });
     writeFileSync(join(d, '.session-id'), 'KEEP\n');
+    seedBoundSession(d);
     writeFileSync(join(d, '.booted'), '');
     // 30 liveness checks × 2000ms simulated = 60s > fastFailSecs
     const { deps } = fakeWorld({ exitCode: '137', lifeChecks: 30, exitFile: join(d, '.exit-status') });
@@ -956,6 +969,7 @@ describe('runOnce', () => {
     writeCfg({ A: { harness: 'fake' } });
     const d = agentDir('A'); mkdirSync(d, { recursive: true });
     writeFileSync(join(d, '.session-id'), 'KEEP\n');
+    seedBoundSession(d);
     writeFileSync(join(d, '.booted'), '');            // an earlier boot's marker
     const { deps } = fakeWorld({ exitCode: '137', lifeChecks: 30, exitFile: join(d, '.exit-status') });
 
@@ -1021,7 +1035,7 @@ describe('exit classification', () => {
 
   /** label, shell status, resulting class, does the next start resume? */
   const EXIT_CASES: Array<[string, string, string, boolean]> = [
-    ['a clean exit', '0', 'clean', false],
+    ['a clean exit', '0', 'clean', true],
     ['a non-zero program exit', '1', 'program-exit', true],
     ['a signal', '137', 'signal', true],
   ];
@@ -1031,6 +1045,7 @@ describe('exit classification', () => {
       writeCfg({ A: { harness: 'fake' } });
       const d = agentDir('A'); mkdirSync(d, { recursive: true });
       writeFileSync(join(d, '.session-id'), 'OLD\n');
+      seedBoundSession(d);
       writeFileSync(join(d, '.booted'), '');
       // 30 liveness checks × 2000ms simulated keeps it out of the fast-fail window
       const { deps } = fakeWorld({ exitCode: status, lifeChecks: 30, exitFile: join(d, '.exit-status') });
@@ -1043,6 +1058,7 @@ describe('exit classification', () => {
   it('a missing record with the session still alive is unknown, and keeps context', async () => {
     writeCfg({ A: { harness: 'fake' } });
     const d = agentDir('A'); mkdirSync(d, { recursive: true });
+    seedBoundSession(d);
     writeFileSync(join(d, '.booted'), '');
     const { deps } = fakeWorld({ lifeChecks: 30, exitResult: null });
     await runOnce('A', {}, deps);
@@ -1054,6 +1070,7 @@ describe('exit classification', () => {
     writeCfg({ A: { harness: 'fake' } });
     const d = agentDir('A'); mkdirSync(d, { recursive: true });
     writeFileSync(join(d, '.session-id'), 'KEEP\n');
+    seedBoundSession(d);
     writeFileSync(join(d, '.booted'), '');
     const { deps } = fakeWorld({ lifeChecks: 30, sessionGone: true });
     await runOnce('A', {}, deps);
@@ -1067,6 +1084,7 @@ describe('exit classification', () => {
     writeCfg({ A: { harness: 'fake' } });
     const d = agentDir('A'); mkdirSync(d, { recursive: true });
     writeFileSync(join(d, '.session-id'), 'KEEP\n');
+    seedBoundSession(d);
     writeFileSync(join(d, '.booted'), '');                   // resume mode
     // dies after ~0.2s simulated — well inside fastFailSecs (20)
     const { deps } = fakeWorld({ exitDelayMs: 100, sessionGone: true });
@@ -1076,15 +1094,16 @@ describe('exit classification', () => {
     expect(existsSync(join(d, '.booted'))).toBe(true);
   });
 
-  it('a program that exits fast during resume still self-heals to fresh', async () => {
+  it('a program that exits fast during resume preserves context', async () => {
     writeCfg({ A: { harness: 'fake' } });
     const d = agentDir('A'); mkdirSync(d, { recursive: true });
     writeFileSync(join(d, '.session-id'), 'OLD\n');
+    seedBoundSession(d);
     writeFileSync(join(d, '.booted'), '');
     const { deps } = fakeWorld({ exitCode: '1', exitDelayMs: 100, exitFile: join(d, '.exit-status') });
     await runOnce('A', {}, deps);
     expect(readRecord(d).class).toBe('program-exit');
-    expect(readFileSync(join(d, '.session-id'), 'utf8').trim()).not.toBe('OLD');
+    expect(readFileSync(join(d, '.session-id'), 'utf8').trim()).toBe('OLD');
   });
 
   it('a legacy bare-number record drives the same decision', async () => {
@@ -1096,7 +1115,7 @@ describe('exit classification', () => {
     });
     await runOnce('A', {}, deps);
     expect(readRecord(d).class).toBe('clean');
-    expect(readFileSync(join(d, '.session-id'), 'utf8').trim()).not.toBe('OLD');
+    expect(readFileSync(join(d, '.session-id'), 'utf8').trim()).toBe('OLD');
   });
 });
 
@@ -1453,7 +1472,7 @@ describe('runOnce ACP startup outcome', () => {
   });
 
   it('records the ACP child\'s real exit, per class', async () => {
-    for (const [code, cls, fresh] of [['0', 'clean', true], ['4', 'program-exit', false]] as const) {
+    for (const [code, cls, fresh] of [['0', 'clean', false], ['4', 'program-exit', false]] as const) {
       writeCfg({ A: {
         harness: 'fake-acp', session: 'acp',
         env: { ACP_FIXTURE_EXIT_AFTER: '1', ACP_FIXTURE_EXIT_CODE: code },
@@ -1468,7 +1487,7 @@ describe('runOnce ACP startup outcome', () => {
       const record = JSON.parse(readFileSync(join(d, '.exit-status'), 'utf8'));
       expect(record.class, `exit code ${code}`).toBe(cls);
       if (cls === 'program-exit') expect(record.code).toBe(4);
-      // A clean exit rotates under this adapter's policy; a program exit does not.
+      // An exit never grants permission to replace a conversation.
       expect(readFileSync(join(d, '.session-id'), 'utf8').trim() !== 'OLD').toBe(fresh);
     }
   }, 20_000);
@@ -1665,7 +1684,7 @@ describe('runOnce monitor integration', () => {
   ])('starts configured work after readiness without waiting for task completion (prior boot=%s, recorded work=%s)', async (priorBoot, priorWork) => {
     writeCfg({ A: { harness: 'fake', mission: 'Inspect the assigned fixture patch.' } });
     const d = agentDir('A'); mkdirSync(d, { recursive: true });
-    if (priorBoot) writeFileSync(join(d, '.booted'), 'earlier run\n');
+    if (priorBoot) { seedBoundSession(d); writeFileSync(join(d, '.booted'), 'earlier run\n'); }
     // A restart alone is not continuity: only a worklog with entries is read back.
     writeFileSync(join(d, 'WORKLOG.md'), priorWork ? '- earlier milestone\n' : '');
     const world = fakeWorld();
@@ -1712,7 +1731,7 @@ describe('runOnce monitor integration', () => {
     const wake = (id: number) => formatNotificationLine([{ event: 'message_received', from: 'Peer', msg_id: id }]);
     const userTurn = 'Please also update the changelog.';
     const session = async (wakes: string[], exitCode = '1') => {
-      // A non-zero exit keeps the conversation; a clean exit rotates to a fresh one.
+      // A clean exit and a non-zero exit both keep the conversation.
       const world = fakeWorld({ exitCode, exitFile: join(d, '.exit-status') }), prompts: string[] = [];
       const start = world.deps.startAgentSession, alive = world.deps.isAlive;
       // The session outlives its deliveries, so the control socket is still serving the user turn.
@@ -1770,7 +1789,9 @@ describe('runOnce monitor integration', () => {
     expect(restarted.prompts.slice(2)).toEqual([wake(4), userTurn]);
     expect(restarted.prompts.slice(2).some(reads)).toBe(false);
 
-    // That clean exit rotated to a fresh conversation: `.booted` is gone, the worklog is not.
+    // Only an explicit fresh action replaces the previous conversation.
+    expect(existsSync(join(d,'.booted'))).toBe(true);
+    applyRole(loadConfig().roles[0],{fresh:true});
     expect(existsSync(join(d, '.booted'))).toBe(false);
     const rotated = await session([wake(5)]);
     expect(rotated.mode).toBe('fresh');

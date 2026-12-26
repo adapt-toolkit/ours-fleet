@@ -378,7 +378,7 @@ describe('secure local web host', () => {
       payload: { action: 'restart_resume', actionId: 'restart-action' } });
     expect(response.statusCode).toBe(202);
     expect(execute).toHaveBeenCalledWith({ roleId: 'Alpha', action: 'restart_resume',
-      actionId: 'restart-action', confirmation: undefined });
+      actionId: 'restart-action', confirmation: undefined, guard:expect.any(Function) });
     await server.close();
   });
   it.each([false,true])('marks lifecycle rejection not accepted only without prior receipt (%s)', async prior => {

@@ -7,10 +7,9 @@ import { FleetError } from '../application/errors.js';
 import { harnessCapabilities, validateBrainChoice } from '../application/harness-capabilities.js';
 import { digest } from '../assistant-chat/store.js';
 import { chatEnabled, type ChatConfig } from '../assistant-chat/binding.js';
-import { needsFreshSession, rememberAssistantSession } from '../assistant-chat/session-binding.js';
+import { continuation, ContinuationError } from '../application/continuation.js';
 import { findRole, loadConfig, type AgentSelection } from '../config.js';
 import { setupPermissions } from '../init-wizard.js';
-import { agentDir } from '../paths.js';
 import type { WebServices } from './server.js';
 
 const legacyRoute = '/api/v1/assistant-chat/settings';
@@ -44,12 +43,16 @@ export async function view(services:WebServices,id:string) {
     effort:snapshot.reasoningEffort?.value, readiness:snapshot.readiness,
   } : null;
   const saved = {harness:role.harness,model:role.model??null,effort:role.effort??null};
-  const fresh = needsFreshSession(agentDir(id), role) ||
-    !!(running?.harness && running.harness!==role.harness);
+  let fresh = !!(running?.harness && running.harness!==role.harness);
+  try { continuation(role,services.configuration?.path); }
+  catch (error) {
+    if (!(error instanceof ContinuationError)) throw error;
+    fresh=true;
+  }
   return {revision:current.revision,running,saved,fresh};
 }
 
-export async function verify(services: WebServices, input: Input, running = false) {
+export async function verify(services: WebServices, input: Input, checkReadiness: boolean | 'existing' = true) {
   const {harness,model,effort} = input;
   if ((!harness || !knownAdapters().includes(harness)) || typeof model!=='string' || !model.trim() ||
       (effort!=null && typeof effort!=='string')) throw invalid('Choose a supported harness, model and effort.');
@@ -62,7 +65,7 @@ export async function verify(services: WebServices, input: Input, running = fals
   if (!id) throw invalid('Connect the selected subscription in Settings.');
   const [account, report] = await Promise.all([
     subscriptions.check(provider,id),
-    harnessCapabilities({harnesses:[harness],checkReadiness:!running,codexModels:services.codexModels,claudeModels:services.claudeModels}),
+    harnessCapabilities({harnesses:[harness],checkReadiness,codexModels:services.codexModels,claudeModels:services.claudeModels}),
   ]);
   if (id!==await active()) throw stale();
   if (!['ok','expiring'].includes(account.health.state)) throw invalid('Sign in to the selected subscription in Settings.');
@@ -140,7 +143,7 @@ export function registerAssistantSettings(app:FastifyInstance, services:WebServi
 export async function saveAgentSettings(services:WebServices,id:string,input:Input,guard:()=>void,onPublishing?:()=>void,live?:{scope:string;snapshot:Settings}){
     if(!input.revision)throw stale();
     const {configuration,current:document,agent,role,brain}=read(services,id,input.revision);
-    const {harness,model,effort}=await verify(services,input,!!live && input.harness===role.harness && role.session==='acp');
+    const {harness,model,effort}=await verify(services,input,!(live && input.harness===role.harness && role.session==='acp'));
     if(live){
       guard();
       const latest=await personalModelSettings(services,id,live.scope,input.revision,role);
@@ -162,7 +165,7 @@ export async function saveAgentSettings(services:WebServices,id:string,input:Inp
     try { await configuration.write(input.revision,document.model,()=>{
       guard();
       onPublishing?.();
-      rememberAssistantSession(agentDir(id),role);
+      // Only a runner that established the conversation can bind its backend.
     }); }
     catch(error) {
       if(error instanceof FleetError && ['stale_state','conflict','forbidden'].includes(error.code))throw stale();
@@ -180,7 +183,7 @@ export async function restartAgent(services:WebServices,id:string,body:Restart,c
     if(data.revision!==body.revision || body.fresh!==data.fresh)throw stale();
     const {actionId,confirmation}=body;
     await verify(services,{...data.saved,model:data.saved.model??undefined},
-      !data.fresh && data.running?.harness===data.saved.harness);
+      !data.fresh && data.running?.harness===data.saved.harness ? false : 'existing');
     const guard=()=>{
       checkScope();
       read(services,id,body.revision);

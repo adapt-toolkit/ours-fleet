@@ -41,7 +41,7 @@ export interface HarnessCapabilityDeps {
   /** The models the installed Claude Code offers the active account. */
   claudeModels?: () => Promise<OfferedClaudeModels>;
   /** Skip executable checks when only model facts are needed. */
-  checkReadiness?: boolean;
+  checkReadiness?: boolean | 'existing';
 }
 
 // The App allows 20s for the entire catalogue. A slow provider must leave time
@@ -77,6 +77,7 @@ export async function harnessCapabilities(deps: HarnessCapabilityDeps = {}): Pro
         return undefined;
       }
       ({ ok: ready, checks } = report);
+      if (deps.checkReadiness==='existing' && report.installed && report.allowExistingLaunch) ready=true;
       if (!(report.installed ?? report.ok)) {
         unavailable.set(id, { harness: id, checks,
           reason: checks.find(check => !check.ok)?.detail ?? `${id} is not installed on this host` });

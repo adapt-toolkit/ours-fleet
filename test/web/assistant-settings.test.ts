@@ -6,6 +6,7 @@ import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { offeredClaudeModels } from '../../src/harness/claude-models.js';
 import { getAdapter } from '../../src/harness/registry.js';
+import { bindAssistantSession } from '../../src/assistant-chat/session-binding.js';
 import { activateChat } from '../../src/assistant-chat/binding.js';
 import { agentDir } from '../../src/paths.js';
 import { generateSetup, publishSetup } from '../../src/init-wizard.js';
@@ -39,6 +40,7 @@ async function fixture(readOnly=false){
   writeFileSync(join(dir,'.ours-bridge','descriptor.json'),JSON.stringify(runtime));
   writeFileSync(join(dir,'.booted'),'previous');
   writeFileSync(join(dir,'.acp-session-id'),'private-backend-id');
+  bindAssistantSession(dir,brain,'ready');
   const {scope:scopeToken}=activateChat(runtime);
   for(const harness of ['codex','claude-code'])
     vi.spyOn(getAdapter(harness),'checkPrereqs').mockResolvedValue({ok:true,checks:[]});
@@ -289,4 +291,20 @@ it('does not silently clear effort if account support changes while the form is 
   const result=await saveField(f,'model',selected,before);
   expect(result.json().error).toBe('stale');
   expect((await f.get()).json().saved).toMatchObject({model:'claude-sonnet-5-6',effort:'high'});
+});
+it('accepts a stopped restart after a timed-out optional diagnostic but refuses confirmed missing prerequisites',async()=>{
+  const {live,revision,post,execute}=await fixture();
+  live.alive=false;
+  const plugin=vi.mocked(getAdapter('codex').checkPrereqs);
+  const request={revision,confirmation:'Assistant',actionId:'offline-restart',fresh:false};
+  for (const installed of [false,true]) {
+    plugin.mockResolvedValueOnce({ok:false,installed,checks:[]});
+    expect((await post(request,'/restart')).statusCode).toBe(400);
+  }
+  expect(execute).not.toHaveBeenCalled();
+  plugin.mockResolvedValue({ok:false,installed:true,allowExistingLaunch:true,checks:[
+    {name:'ours plugin',ok:false,detail:'unverified'}]});
+  const result=await post(request,'/restart');
+  expect(result.statusCode,result.body).toBe(202);
+  expect(execute).toHaveBeenCalledOnce();
 });

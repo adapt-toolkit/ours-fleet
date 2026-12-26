@@ -1,10 +1,11 @@
 import { resolveConfigPath } from './paths.js';
 export { resolveConfigPath } from './paths.js';
-import { bindAssistantSession, needsFreshSession, tracksSession } from './assistant-chat/session-binding.js';
+import { bindAssistantSession } from './assistant-chat/session-binding.js';
+import { continuation } from './application/continuation.js';
 import { readProvenance } from './creation.js';
 import { startOwnerDelivery } from './assistant-chat/delivery.js';
 import { sessionIdentityCid, startStatusLedger } from './statuses/status-ledger.js';
-import { firstManagedSessionMayStart, managedRecoveryPath, readManagedRecovery, writeManagedRecovery, type ManagedRecovery } from './managed-recovery.js';
+import { firstManagedSessionMayStart, readManagedRecovery, writeManagedRecovery, type ManagedRecovery } from './managed-recovery.js';
 import { StartupTelemetry } from './startup-telemetry.js';
 import { managedStartupPrompt, managedTaskPrompt, worklogRecordsPriorWork } from './startup-prompt.js';
 import { createLayoutControl } from './rooms-tasks/layout-control.js';
@@ -654,17 +655,17 @@ export async function runOnce(
   if (retainedManaged && existsSync(join(dir, '.booted'))
       && (!existsSync(sidFile) || !existsSync(backendSidFile)) && !firstSessionRetry)
     throw Error('TASK_CONTEXT_RESUME_UNAVAILABLE');
-  const tracked = !temp && (name === 'Assistant' || tracksSession(dir));
-  const changedBackend = tracked && needsFreshSession(dir, role);
-  if (changedBackend) bindAssistantSession(dir, role, 'starting');
-  if (changedBackend || !existsSync(sidFile)) writeFileSync(sidFile, randomUUID() + '\n');
+  const permanentMode=temp ? undefined : continuation(role,configPath);
+  if (!existsSync(sidFile)) writeFileSync(sidFile, randomUUID() + '\n');
   const sessionId = readFileSync(sidFile, 'utf8').trim();
   const bootedFile = join(dir, '.booted');
   const exitFile = join(dir, '.exit-status');
   const booted = existsSync(bootedFile);
   if (durableTask && !adapter.supportsResume) throw Error('TASK_HARNESS_RESUME_UNSUPPORTED');
-  const mode: 'fresh' | 'resume' = booted && !changedBackend && adapter.supportsResume && !firstSessionRetry ? 'resume' : 'fresh';
-  const requireResume = retainedManaged && mode === 'resume';
+  const mode: 'fresh' | 'resume' = permanentMode
+    ? permanentMode==='resume' ? 'resume' : 'fresh'
+    : booted && adapter.supportsResume && !firstSessionRetry ? 'resume' : 'fresh';
+  const requireResume = (!temp || retainedManaged) && mode === 'resume';
   if (retainedManaged && !recovery) {
     // Older admitted sessions have no cursor. Continue once, without replaying
     // their assignment; fresh sessions record intent before the first attempt.
@@ -866,7 +867,7 @@ export async function runOnce(
       cwd: runCwd, stateDir: dir, mode, requireResume, deferRecoveredPrompts: true, permissions: perms,
       permissionMode: effectivePermissionMode(role), log: deps.log,
     }));
-    if (tracked) bindAssistantSession(dir, role, 'ready');
+    if (!temp) bindAssistantSession(dir, role, 'ready');
     managedService.setPersonalPrompt?.(agentSession.personalPromptIds?.bind(agentSession)??(()=>[]), agentSession.observeMessages?.bind(agentSession));
     managedService.setFileDelivery?.(agentSession.sendFileToChat?.bind(agentSession));
     startupTelemetry.mark('harness_ready');
@@ -1354,14 +1355,8 @@ export async function runOnce(
     ...exitRecord, at: new Date(deps.now()).toISOString(), elapsedSecs: Number(elapsed.toFixed(1)),
   }) + '\n');
 
-  let rotated = false;
-  const rotate = (why: string) => {
-    writeFileSync(sidFile, randomUUID() + '\n');
-    rmSync(bootedFile, { force: true });
-    rmSync(managedRecoveryPath(dir), { force: true });
-    rotated = true;
-    deps.log(`[${name}] ${why} -> rotated session-id; next start is FRESH`);
-  };
+  // Exits and fast failures affect backoff, never consent to a new conversation.
+  const rotated = false;
   // A standalone session is durable: whenever its worker ends (idle, a clean end, Finish or a Fleet stop) its context
   // is kept so the next start resumes the same conversation.
   const durableSession = temp && Boolean(deps.suspendOnStop) && adapter.supportsResume && !role.roomMemberStartup && !readTempSupervisor(dir)?.taskOwner;
@@ -1375,20 +1370,8 @@ export async function runOnce(
     // opens its circuit after the configured number of consecutive failures.
     deps.log(`[${name}] forced cancellation recovery (${elapsed.toFixed(0)}s, ${exitRecord.detail}) ` +
       `-> next start RESUMES context`);
-  else if (exitRecord.class === 'clean' && adapter.exitPolicy.cleanExitIsFresh)
-    rotate(`clean exit (code 0)`);
-  else if (exitRecord.class === 'session-destroyed')
-    // Someone tore the console down; the agent did not fail. Rotating here
-    // would discard a live conversation for an operator action.
-    deps.log(`[${name}] ${exitRecord.detail} (${elapsed.toFixed(0)}s) -> next start RESUMES context`);
   else if (mode === 'resume' && elapsed < adapter.exitPolicy.fastFailSecs) {
-    // Self-heal a poisoned resume — but only once per failure sequence. Rotating
-    // on every attempt would discard the conversation again and again while the
-    // real cause (a broken command, a missing binary) went unaddressed.
-    if (opts.allowResumeRotation === false)
-      deps.log(`[${name}] resume failed fast again (${elapsed.toFixed(0)}s, ${exitRecord.detail}) ` +
-        `-> resume state was already discarded once; keeping it`);
-    else rotate(`resume failed fast (${elapsed.toFixed(0)}s, ${exitRecord.detail})`);
+    deps.log(`[${name}] resume ended early (${exitRecord.detail}), preserving conversation for retry`);
   } else deps.log(
     `[${name}] ${exitRecord.detail} (${elapsed.toFixed(0)}s) -> next start RESUMES context`);
 

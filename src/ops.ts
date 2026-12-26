@@ -12,9 +12,8 @@ import type { FleetConfig, ResolvedRole } from './config.js';
 import { findRole } from './config.js';
 import type { ResolvedWatchdog } from './watchdog/config.js';
 import { getAdapter } from './harness/registry.js';
-import { personalBriefing } from './assistant-chat/agent-policy.js';
-import { generateBriefing } from './briefing.js';
-import { managedCliBriefing } from './managed-cli.js';
+import { continuation, ContinuationError, launchBriefing } from './application/continuation.js';
+import { clearSessionBinding } from './assistant-chat/session-binding.js';
 import { resetRestartLedger, loadTempRole } from './runner.js';
 import type { InstallOutcome as BackendInstallOutcome, SupervisorBackend } from './supervisor/types.js';
 import {
@@ -96,6 +95,8 @@ function applyRoleUnfenced(
   if (errs.length)
     throw new Error(`role '${role.name}': ` + errs.map(e => `${e.path}: ${e.message}`).join('; '));
   const dir = agentDir(role.name, opts.temp === true);
+  const briefing=launchBriefing(role,dir,opts);
+  if (!opts.temp && !opts.fresh) continuation(role,opts.configPath,briefing);
   mkdirSync(dir, { recursive: true });
   // systemd's shared unit template invokes `_run <name>` on every restart with no
   // -c (see supervisor/systemd.ts) — record which config this permanent role was
@@ -107,18 +108,11 @@ function applyRoleUnfenced(
   if (role.cwd) writeFileSync(join(dir, '.cwd'), role.cwd + '\n');
   if (!existsSync(join(dir, '.session-id'))) writeFileSync(join(dir, '.session-id'), randomUUID() + '\n');
   if (!existsSync(join(dir, 'WORKLOG.md'))) writeFileSync(join(dir, 'WORKLOG.md'), '');
-  const briefingBody = role.briefing_file ? readFileSync(role.briefing_file, 'utf8') : undefined;
-  writeFileSync(join(dir, 'briefing.md'), generateBriefing(role, adapter.vocabulary, {
-    stateDir: dir, worklogPath: join(dir, 'WORKLOG.md'),
-    routinesPath: join(dir, 'ROUTINES.md'), briefingBody,
-    identityGuarantee: opts.identityGuarantee,
-    temporaryIdentity: opts.temp === true,
-    personalConversation: !opts.temp && !role.roomMemberStartup && ['acp','codex-app-server'].includes(role.session)
-      && personalBriefing(role.name,dir,opts.configPath),
-    managedCli: managedCliBriefing(role, opts.configPath, opts.temp === true),
-  }));
-  if (opts.fresh)
-    for (const f of ['.booted', '.session-id', '.exit-status']) rmSync(join(dir, f), { force: true });
+  writeFileSync(join(dir, 'briefing.md'), briefing);
+  if (opts.fresh) {
+    for (const f of ['.booted', '.session-id', '.acp-session-id', '.exit-status']) rmSync(join(dir, f), { force: true });
+    clearSessionBinding(dir);
+  }
   return dir;
 }
 
@@ -133,21 +127,25 @@ export async function up(
 ): Promise<InstallOutcome[]> {
   requireManualLaunch();
   const outcomes: InstallOutcome[] = [];
+  const refused:string[]=[];
   for (const role of selectRoles(cfg, names)) {
+    try { continuation(role,configPath); }
+    catch (error) {
+      if (names.length || !(error instanceof ContinuationError)) throw error;
+      refused.push(error.message);
+      deps.log(error.message);
+      continue;
+    }
     const guarantee = await reconcilePermanentRoleIdentities(
       role, deps.identityProvisioner ?? daemonIdentityProvisioner(), deps.log, identityGuarantee);
     const dir = applyRole(role, { configPath, identityGuarantee: guarantee });
-    // Only a *definite* stop boots fresh so the role reads the briefing we just
-    // wrote. A running, restarting, or unprobeable role keeps its context —
-    // guessing "stopped" from an unanswered probe silently discards a live
-    // conversation.
+    // Stopping a process never authorizes a new conversation.
     // An explicit operator `up` is the sanctioned way to release a held-down
     // role: the still-alive runner polls this file and resumes.
     resetRestartLedger(dir);
     const live = await deps.backend.liveness(role.name)
       .catch(e => ({ state: 'unknown' as const, detail: e instanceof Error ? e.message : String(e) }));
-    if (live.state === 'stopped') rmSync(join(dir, '.booted'), { force: true });
-    else if (live.state === 'unknown')
+    if (live.state === 'unknown')
       deps.log(`  ! ${role.name}: liveness unknown, keeping session context — ${live.detail}`);
     // Report what each install actually did, so a creation transaction can undo
     // only the registrations IT made. Announced immediately as well as
@@ -159,6 +157,7 @@ export async function up(
     deps.log(`↑ up: ${role.name} (harness: ${role.harness}, identity: ${role.identity}${role.cwd ? `, cwd: ${role.cwd}` : ''})`);
   }
   await reconcileWatchdogScheduler(cfg, deps, configPath);
+  if (refused.length) throw new Error(refused.join('\n'));
   return outcomes;
 }
 
@@ -282,6 +281,7 @@ export async function restartRoles(
   cfg: FleetConfig, names: string[], deps: OpsDeps, mode: 'keep' | 'fresh', configPath?: string,
 ): Promise<void> {
   requireManualLaunch();
+  if (mode==='keep') for(const role of selectRoles(cfg,names)) continuation(role,configPath);
   for (const role of selectRoles(cfg, names)) {
     const guarantee = await reconcilePermanentRoleIdentities(
       role, deps.identityProvisioner ?? daemonIdentityProvisioner(), deps.log);

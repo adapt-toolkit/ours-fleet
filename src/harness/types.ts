@@ -6,7 +6,10 @@ import type { AgentSessionAdapter } from './agent-session.js';
 export interface PrereqCheck { name: string; ok: boolean; detail: string }
 export interface PrereqReport {
   /** Whether the harness executable itself was found; defaults to `ok`. A missing add-on is not a missing harness. */
-  installed?: boolean; ok: boolean; checks: PrereqCheck[] }
+  installed?: boolean; ok: boolean; checks: PrereqCheck[];
+  /** A diagnostic deadline can be inconclusive for an already provisioned profile. */
+  allowExistingLaunch?:boolean;
+}
 
 export interface RoleDirs { stateDir: string; runCwd: string }
 /** Extra command/argv/env contributed by prepareSession (overlays, trust, limits). */

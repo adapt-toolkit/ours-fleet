@@ -431,6 +431,7 @@ export function makeCodexAdapter(
       return {
         ok: ok && hasOursPlugin,
         installed: ok,
+        ...(ok && plugins.timedOut ? {allowExistingLaunch:true} : {}),
         checks: [
           {
             name: 'codex',
@@ -450,6 +451,7 @@ export function makeCodexAdapter(
             ok: hasOursPlugin,
             detail: hasOursPlugin
               ? 'installed and enabled — ours tools and monitor tools are available'
+              : plugins.timedOut ? 'The Ours plugin check timed out. Installation is unverified.'
               : plugins.code !== 0
                 ? 'Could not verify the Ours plugin. Check codex plugin list --json on the host.'
                 : 'not installed — run: npm i -g @ours.network/codex && ours-codex-install',

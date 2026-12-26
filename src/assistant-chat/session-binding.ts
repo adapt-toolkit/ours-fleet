@@ -1,4 +1,4 @@
-import { existsSync, readFileSync } from 'node:fs';
+import { existsSync, readFileSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
 import { replaceFileAtomically, withSynchronousFileLock } from '../atomic-file.js';
 
@@ -13,11 +13,15 @@ function identity(dir: string, backend: Backend) {
 // A backend's session id is opaque. Never pass it to another harness, including
 // on an automatic retry after a failed first launch of the replacement.
 export function needsFreshSession(dir: string, backend: Backend): boolean {
-  if (!existsSync(file(dir))) return false;
+  if (!existsSync(file(dir))) {
+    // A previous installation can leave a conversation without recording its
+    // backend. Its current configuration is not proof of where the ID came from.
+    return existsSync(join(dir,'.booted')) || existsSync(join(dir,'.acp-session-id'));
+  }
   try {
     const saved = JSON.parse(readFileSync(file(dir), 'utf8'));
     return saved.state !== 'ready' || saved.harness !== backend.harness ||
-      saved.session !== backend.session || saved.id !== identity(dir, backend);
+      saved.session !== backend.session || !saved.id || saved.id !== identity(dir, backend);
   } catch { return true; }
 }
 export function bindAssistantSession(dir: string, backend: Backend, state: 'starting' | 'ready') {
@@ -37,4 +41,8 @@ export function rememberAssistantSession(dir: string, backend: Backend) {
     const id = identity(dir, backend);
     replaceFileAtomically(file(dir), JSON.stringify({state:'ready',harness,session,id}), 0o600, {}, {durable:true});
   });
+}
+
+export function clearSessionBinding(dir:string) {
+  withSynchronousFileLock(file(dir)+'.lock',()=>rmSync(file(dir),{force:true}));
 }

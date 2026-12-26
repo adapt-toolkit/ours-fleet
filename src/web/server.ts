@@ -1731,7 +1731,10 @@ export async function buildWebServer(
     });
 
   app.post<{ Params: { id: string } }>('/api/v1/roles/:id/actions', async (request, reply) => {
-    auth.authenticate(request, true);
+    const session = auth.authenticate(request, true);
+    const guard = () => {
+      if (!auth.sessionValid(session)) throw new FleetError('unauthorized','Session has expired.');
+    };
     const body = request.body as { action?: LifecycleAction; actionId?: string; confirmation?: string };
     if (!body.action || !['start', 'stop', 'restart_resume', 'restart_fresh'].includes(body.action))
       throw new FleetError('invalid_request', 'invalid lifecycle action');
@@ -1750,7 +1753,7 @@ export async function buildWebServer(
     try {
       receipt = await services.commands.execute({
         roleId: request.params.id, action: body.action!,
-        actionId: body.actionId, confirmation: body.confirmation,
+        actionId: body.actionId, confirmation: body.confirmation, guard,
       });
     } catch (error) {
       // An existing receipt always wins: a conflicting/repeated action is not a

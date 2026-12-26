@@ -1,6 +1,6 @@
 import { execFile } from 'node:child_process';
 
-export interface ExecResult { stdout: string; stderr: string; code: number }
+export interface ExecResult { stdout: string; stderr: string; code: number; timedOut?:boolean }
 export type Exec = (cmd: string, args: string[], opts?: { env?: NodeJS.ProcessEnv; timeout?: number }) => Promise<ExecResult>;
 
 /** execFile wrapper that never rejects; missing binary → code 127. */
@@ -13,7 +13,8 @@ export const realExec: Exec = (cmd, args, opts) =>
           const c = (err as NodeJS.ErrnoException).code;
           code = typeof c === 'number' ? c : c === 'ENOENT' ? 127 : 1;
         }
-        resolve({ stdout: String(stdout), stderr: String(stderr), code });
+        resolve({ stdout: String(stdout), stderr: String(stderr), code,
+          ...(opts?.timeout && err?.killed && err.signal==='SIGTERM' ? {timedOut:true} : {}) });
       });
   });
 

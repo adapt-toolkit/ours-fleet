@@ -308,6 +308,21 @@ ours-fleet version [--json]         build identity, capabilities, installs on PA
 ours-fleet init
 ```
 
+### Starting a configured agent
+
+A first start creates a conversation. Stop followed by Start and `restart`
+preserve a verified conversation. Fleet checks the previous harness, session
+backend, saved conversation ID and instructions. If Fleet cannot prove a
+safe continuation, it leaves the conversation in place. Review the reason
+before choosing a fresh start in the App or using `ours-fleet force-restart Name`.
+That explicit choice starts a new conversation and applies the new briefing.
+A clean exit or a failed resume never grants this permission.
+
+With no names, `up` continues to the other agents after a refused continuation
+and reports the affected names. A saved action ID identifies the same operation
+across web service restarts. An uncertain result requires checking the session
+before deciding on another action.
+
 ### Fleet task commands from a harness command sandbox
 
 A Codex or Claude command sandbox refuses the supervisor socket, so a managed

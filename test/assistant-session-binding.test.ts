@@ -8,8 +8,9 @@ it('protects prior ACP IDs on first switch, interrupted startup, retry and switc
   const dir=mkdtempSync(join(tmpdir(),'session-binding-'));
   const codex={harness:'codex',session:'acp'}, claude={harness:'claude-code',session:'acp'};
   try{
-    writeFileSync(join(dir,'.acp-session-id'),'codexID');
     expect(needsFreshSession(dir,codex)).toBe(false);
+    writeFileSync(join(dir,'.acp-session-id'),'codexID');
+    expect(needsFreshSession(dir,codex)).toBe(true);
     rememberAssistantSession(dir,codex);
     rememberAssistantSession(dir,claude);
     expect(needsFreshSession(dir,codex)).toBe(false);

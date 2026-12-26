@@ -1,3 +1,4 @@
+import { bindAssistantSession } from '../src/assistant-chat/session-binding.js';
 import { fleetHostBackend } from '../src/supervisor/fleet.js';
 import { preparePermanentAssignment } from '../src/agent-ours/service.js';
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
@@ -484,30 +485,32 @@ describe('up/down reconcile the supervised watchdog scheduler', () => {
   });
 });
 
-describe('up liveness — only a definite stop discards session context', () => {
-  /** label, systemd ActiveState, SubState, does `up` boot it fresh? */
-  const SHAPES: Array<[string, string, string, boolean]> = [
-    ['running', 'active', 'running', false],
-    ['active (exited)', 'active', 'exited', false],
-    ['inactive (dead)', 'inactive', 'dead', true],
-    ['activating (auto-restart)', 'activating', 'auto-restart', false],
-    ['failed (error)', 'failed', 'failed', true],
+describe('up liveness — a stop preserves session context', () => {
+  /** label, systemd ActiveState, SubState, all states preserve the previous conversation. */
+  const SHAPES: Array<[string, string, string]> = [
+    ['running', 'active', 'running'],
+    ['active (exited)', 'active', 'exited'],
+    ['inactive (dead)', 'inactive', 'dead'],
+    ['activating (auto-restart)', 'activating', 'auto-restart'],
+    ['failed (error)', 'failed', 'failed'],
   ];
 
   const bootedRole = () => {
     writeCfg({ A: { harness: 'fake' } });
     const stateDir = agentDir('A');
     mkdirSync(stateDir, { recursive: true });
+    writeFileSync(join(stateDir, '.acp-session-id'), 'same-conversation');
+    bindAssistantSession(stateDir,loadConfig().roles[0],'ready');
     writeFileSync(join(stateDir, '.booted'), '');
     return stateDir;
   };
 
-  for (const [label, activeState, subState, bootsFresh] of SHAPES) {
-    it(`systemd '${label}' ${bootsFresh ? 'clears' : 'preserves'} .booted`, async () => {
+  for (const [label, activeState, subState] of SHAPES) {
+    it(`systemd '${label}' preserves .booted`, async () => {
       const stateDir = bootedRole();
       const { d, logs } = deps(systemdSaying(activeState, subState));
       await up(loadConfig(), [], d);
-      expect(existsSync(join(stateDir, '.booted'))).toBe(!bootsFresh);
+      expect(existsSync(join(stateDir, '.booted'))).toBe(true);
       expect(logs.join('\n')).not.toContain('liveness unknown');
     });
   }
@@ -542,7 +545,7 @@ describe('up liveness — only a definite stop discards session context', () => 
     expect(logs.join('\n')).toContain('probe exploded');
   });
 
-  it('a stopped role boots fresh and reads the briefing `up` just rewrote', async () => {
+  it('a changed briefing requires explicit fresh consent before replacing the instructions', async () => {
     writeV2Fixture(join(dir, 'fleet.yaml'), { roles: { A: { harness: 'fake', briefing_file: 'brief-1.md' } } });
     const first = join(dir, 'fleet', 'agents', 'brief-1.md');
     writeFileSync(first, 'FIRST BRIEFING BODY');
@@ -550,6 +553,8 @@ describe('up liveness — only a definite stop discards session context', () => 
     const { d: d1 } = deps(systemdSaying('active', 'running'));
     await up(loadConfig(), [], d1);
     const stateDir = agentDir('A');
+    writeFileSync(join(stateDir, '.acp-session-id'), 'same-conversation');
+    bindAssistantSession(stateDir,loadConfig().roles[0],'ready');
     writeFileSync(join(stateDir, '.booted'), '');           // role has since booted
     expect(readFileSync(join(stateDir, 'briefing.md'), 'utf8')).toContain('FIRST BRIEFING BODY');
 
@@ -558,7 +563,11 @@ describe('up liveness — only a definite stop discards session context', () => 
     writeFileSync(second, 'SECOND BRIEFING BODY');
     chmodSync(second, 0o600);
     const { d: d2 } = deps(systemdSaying('inactive', 'dead'));
-    await up(loadConfig(), [], d2);
+    await expect(up(loadConfig(), [], d2)).rejects.toThrow(/instructions changed.*fresh/i);
+    expect(existsSync(join(stateDir, '.booted'))).toBe(true);
+    expect(readFileSync(join(stateDir,'briefing.md'),'utf8')).toContain('FIRST BRIEFING BODY');
+    const {d}=deps(fakeBackend().backend);
+    await restartRoles(loadConfig(),['A'],d,'fresh');
 
     expect(readFileSync(join(stateDir, 'briefing.md'), 'utf8')).toContain('SECOND BRIEFING BODY');
     expect(existsSync(join(stateDir, '.booted'))).toBe(false);   // will re-read it on next start

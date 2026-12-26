@@ -1,12 +1,19 @@
 import { requireManualLaunch } from './team-authority.js';
+import { LifecycleJournal } from './lifecycle-journal.js';
+import { continuation } from './continuation.js';
 import { randomUUID } from 'node:crypto';
 import { loadConfig } from '../config.js';
 import { up, restartRoles, type OpsDeps } from '../ops.js';
 import { FleetError, normalizeError } from './errors.js';
 import { RoleRepository } from './role-repository.js';
 import { agentDir } from '../paths.js';
-import { isDurableSession, resumeDurableSession, stopTempSupervisor } from '../temp-lifecycle.js';
+import { isDurableSession, readTempSupervisor, resumeDurableSession, stopTempSupervisor } from '../temp-lifecycle.js';
 import type { RoleStatus } from './types.js';
+
+function requireContinuation(config: ReturnType<typeof loadConfig>, id:string, configPath?:string) {
+  const role = config.roles.find(r=>r.name===id);
+  if (role) continuation(role,configPath);
+}
 
 export interface RestartBatchPlan {
   readonly roleIds: readonly string[];
@@ -35,6 +42,7 @@ export class RoleLifecycleService {
       if (role.lifetime !== 'permanent')
         throw new FleetError('capability_unavailable', 'lifecycle is unavailable for temporary/orphan roles');
     }
+    if (input.mode==='keep') for(const id of selected) requireContinuation(config,id,this.options.configPath);
     return Object.freeze({
       roleIds: Object.freeze([...input.roleIds]), mode: input.mode, config,
       ...(this.options.configPath ? { configPath: this.options.configPath } : {}),
@@ -42,6 +50,9 @@ export class RoleLifecycleService {
   }
 
   async executeRestart(plan: RestartBatchPlan): Promise<void> {
+    if(plan.mode==='keep')
+      for(const id of plan.roleIds.length ? plan.roleIds : plan.config.roles.map(role=>role.name))
+        requireContinuation(plan.config,id,plan.configPath);
     await (this.options.restart ?? restartRoles)(
       plan.config, [...plan.roleIds], this.options.ops, plan.mode, plan.configPath,
     );
@@ -82,135 +93,120 @@ export interface RoleCommandOptions {
   lifecycle?: RoleLifecycleService;
 }
 
+interface Command {
+  roleId: string;
+  action: LifecycleAction;
+  actionId?: string;
+  confirmation?: string;
+  guard?: () => void;
+}
+
+type Target = 'durable' | 'permanent';
+
 export class RoleCommandService {
-  private readonly receipts = new Map<string, CommandReceipt>();
-  private readonly locks = new Map<string, Promise<void>>();
+  private readonly journal = new LifecycleJournal();
+  // Only for callers following an active object in this process. Never used as the retry ledger.
+  private readonly active = new Map<string,CommandReceipt>();
   readonly lifecycle: RoleLifecycleService;
   constructor(private readonly options: RoleCommandOptions) {
     this.lifecycle = options.lifecycle ?? new RoleLifecycleService(options);
   }
 
-  async execute(input: {
-    roleId: string; action: LifecycleAction; actionId?: string; confirmation?: string; guard?: () => void;
-  }): Promise<CommandReceipt> {
-    if (input.action !== 'stop') requireManualLaunch();
-    const actionId = input.actionId ?? randomUUID();
-    const existing = () => {
-      const prior = this.receipts.get(actionId);
-      if (prior && (prior.roleId !== input.roleId || prior.action !== input.action))
-        throw new FleetError('idempotency_conflict', 'action ID already belongs to another operation');
-      return prior;
-    };
-    const prior = existing();
-    if (prior) return prior;
-    const config = loadConfig(this.options.configPath);
-    // A durable session (started in Ours) is stopped and started again with the same identity and conversation; it
-    // is not a configured agent, so restarts with a fresh context do not apply.
-    if (/^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$/.test(input.roleId) && !config.roles.some(role => role.name === input.roleId)
-        && isDurableSession(agentDir(input.roleId, true))) {
-      if (input.action !== 'start' && input.action !== 'stop')
-        throw new FleetError('capability_unavailable', 'A session can be stopped and started again; restarting with a fresh context applies to configured agents.');
-      const receipt: CommandReceipt = {
-        actionId, roleId: input.roleId, action: input.action,
-        acceptedAt: new Date().toISOString(), state: 'accepted',
-      };
-      this.receipts.set(actionId, receipt);
-      void this.serial(input.roleId, async () => this.runSession(receipt));
-      return receipt;
+  private target(config: ReturnType<typeof loadConfig>, id:string, action:LifecycleAction): Target {
+    if (config.roles.some(role=>role.name===id)) {
+      if (action==='start' || action==='restart_resume') requireContinuation(config,id,this.options.configPath);
+      return 'permanent';
     }
-    if (config.agentTemplates?.[input.roleId] && !config.roles.some(role => role.name === input.roleId))
-      throw new FleetError('capability_unavailable',
-        `'${input.roleId}' is an inert Agent Template; lifecycle commands target only persistent fleet/agents instances`);
-    if (!config.roles.some(role => role.name === input.roleId))
-      throw new FleetError('role_not_found', `no such role '${input.roleId}'`);
-    const role = await this.options.repository.get(input.roleId);
-    if (!role) throw new FleetError('role_not_found', `no such role '${input.roleId}'`);
-    if (role.lifetime !== 'permanent')
-      throw new FleetError('capability_unavailable', 'lifecycle is unavailable for temporary/orphan roles');
-    // Another request may have completed admission during the repository read.
-    const admitted = existing();
-    if (admitted) return admitted;
+    if (/^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$/.test(id) && isDurableSession(agentDir(id,true))) {
+      if (readTempSupervisor(agentDir(id,true))?.taskOwner)
+        throw new FleetError('capability_unavailable','This session belongs to its mission.');
+      if (action!=='start' && action!=='stop')
+        throw new FleetError('capability_unavailable','A session can be stopped and started again; fresh restart applies only to agents.');
+      return 'durable';
+    }
+    if (config.agentTemplates?.[id]) throw new FleetError('capability_unavailable',
+      "'"+id+"' is an inert Agent Template; lifecycle commands target only persistent fleet/agents instances");
+    throw new FleetError('role_not_found',"no such role '"+id+"'");
+  }
+
+  private replay(input:Command, prior:CommandReceipt) {
     input.guard?.();
-    if (input.action === 'restart_fresh' && input.confirmation !== input.roleId)
-      throw new FleetError('invalid_request', 'fresh restart requires the exact role name');
-    const receipt: CommandReceipt = {
-      actionId, roleId: input.roleId, action: input.action,
-      acceptedAt: new Date().toISOString(), state: 'accepted',
+    if (prior.roleId!==input.roleId || prior.action!==input.action)
+      throw new FleetError('idempotency_conflict','action ID already belongs to another operation');
+    return this.active.get(prior.actionId) ?? prior;
+  }
+
+  async execute(input:Command): Promise<CommandReceipt> {
+    if (input.action!=='stop') requireManualLaunch();
+    const actionId=input.actionId ?? randomUUID();
+    if (typeof actionId!=='string' || !actionId || actionId.length>256)
+      throw new FleetError('invalid_request','Invalid action ID.');
+    const prior=this.get(actionId);
+    if (prior) return this.replay(input,prior);
+    const config=loadConfig(this.options.configPath);
+    const target=this.target(config,input.roleId,input.action);
+    if (target==='permanent') {
+      const role=await this.options.repository.get(input.roleId);
+      if (!role) throw new FleetError('role_not_found',"no such role '"+input.roleId+"'");
+      if (role.lifetime!=='permanent')
+        throw new FleetError('capability_unavailable','lifecycle is unavailable for temporary/orphan roles');
+    }
+    if (input.action==='restart_fresh' && input.confirmation!==input.roleId)
+      throw new FleetError('invalid_request','fresh restart requires the exact role name');
+    const receipt:CommandReceipt={
+      actionId,roleId:input.roleId,action:input.action,acceptedAt:new Date().toISOString(),state:'accepted',
     };
-    this.receipts.set(actionId, receipt);
-    void this.serial(input.roleId, async () => this.run(receipt, input.guard));
+    const accepted=this.journal.admit(receipt,input.guard);
+    if (accepted!==receipt) return this.replay(input,accepted);
+    this.active.set(actionId,receipt);
+    void this.journal.serial(receipt.roleId,()=>this.run(receipt,target,input.guard))
+      .catch(()=>{
+        // A failed lock or final journal write cannot establish the outcome.
+        receipt.state='uncertain';
+        receipt.completedAt=new Date().toISOString();
+        try { this.publish(receipt); } catch { /* Leave the prior disk claim in place. */ }
+      })
+      .finally(()=>this.active.delete(actionId));
     return receipt;
   }
 
-  /** A copy: progress advances the stored receipt in place. */
-  get(actionId: string): CommandReceipt | undefined { return structuredClone(this.receipts.get(actionId)); }
-
-  private async run(receipt: CommandReceipt, guard?: () => void): Promise<void> {
-    receipt.state = 'running';
-    this.options.onProgress?.(structuredClone(receipt));
-    try {
-      const config = loadConfig(this.options.configPath);
-      if (receipt.action === 'start')
-        await up(config, [receipt.roleId], this.options.ops, this.options.configPath);
-      else if (receipt.action === 'stop')
-        await this.options.ops.backend.stop(receipt.roleId);
-      else {
-        const plan = await this.lifecycle.prepareRestart({
-          roleIds: [receipt.roleId],
-          mode: receipt.action === 'restart_fresh' ? 'fresh' : 'keep', config,
-        });
-        guard?.();
-        await this.lifecycle.executeRestart(plan);
-      }
-      try {
-        const status = await this.options.status(receipt.roleId);
-        receipt.postcondition = { overall: status.overall, observedAt: status.observedAt };
-        const expected = receipt.action === 'stop' ? status.supervisor.liveness === 'stopped'
-          : status.supervisor.liveness === 'running';
-        receipt.state = expected ? 'succeeded' : 'uncertain';
-      } catch {
-        receipt.state = 'uncertain';
-      }
-    } catch (error) {
-      const normalized = normalizeError(error);
-      receipt.error = normalized.toJSON();
-      receipt.state = 'failed';
-    }
-    receipt.completedAt = new Date().toISOString();
-    this.options.onProgress?.(structuredClone(receipt));
+  get(actionId:string):CommandReceipt|undefined {
+    return this.journal.get(actionId);
   }
-
-  private async runSession(receipt: CommandReceipt): Promise<void> {
-    receipt.state = 'running';
-    this.options.onProgress?.(structuredClone(receipt));
-    try {
-      if (receipt.action === 'start') await resumeDurableSession(receipt.roleId, this.options.ops.binPath);
-      else await stopTempSupervisor(receipt.roleId);
-      try {
-        const status = await this.options.status(receipt.roleId);
-        receipt.postcondition = { overall: status.overall, observedAt: status.observedAt };
-        receipt.state = (receipt.action === 'stop' ? status.supervisor.liveness === 'stopped'
-          : status.supervisor.liveness === 'running') ? 'succeeded' : 'uncertain';
-      } catch { receipt.state = 'uncertain'; }
-    } catch (error) {
-      receipt.error = normalizeError(error).toJSON();
-      receipt.state = 'failed';
-    }
-    receipt.completedAt = new Date().toISOString();
-    this.options.onProgress?.(structuredClone(receipt));
+  private publish(receipt:CommandReceipt) {
+    this.journal.update(receipt);
+    try { this.options.onProgress?.(structuredClone(receipt)); }
+    catch { /* A disconnected observer cannot cancel or repeat a command. */ }
   }
+  private async run(receipt:CommandReceipt,target:Target,guard?:()=>void) {
+    receipt.state='running';
+    this.publish(receipt);
+    const {roleId,action}=receipt;
+    try {
+      const config=loadConfig(this.options.configPath);
+      if (target!==this.target(config,roleId,action))
+        throw new FleetError('stale_state','The session was replaced.');
+      const plan=target==='permanent' && (action==='restart_fresh'||action==='restart_resume')
+        ? await this.lifecycle.prepareRestart({roleIds:[roleId],mode:action==='restart_fresh'?'fresh':'keep',config})
+        : undefined;
+      guard?.();
+      if (plan) await this.lifecycle.executeRestart(plan);
+      else if (target==='durable') {
+        if (action==='start') await resumeDurableSession(roleId,this.options.ops.binPath);
+        else await stopTempSupervisor(roleId);
+      } else if (action==='start') await up(config,[roleId],this.options.ops,this.options.configPath);
+      else await this.options.ops.backend.stop(roleId);
 
-  private async serial<T>(roleId: string, operation: () => Promise<T>): Promise<T> {
-    const prior = this.locks.get(roleId) ?? Promise.resolve();
-    let release!: () => void;
-    const gate = new Promise<void>(resolve => { release = resolve; });
-    const chain = prior.then(() => gate);
-    this.locks.set(roleId, chain);
-    await prior;
-    try { return await operation(); }
-    finally {
-      release();
-      if (this.locks.get(roleId) === chain) this.locks.delete(roleId);
+      try {
+        const status=await this.options.status(roleId);
+        receipt.postcondition={overall:status.overall,observedAt:status.observedAt};
+        receipt.state=status.supervisor.liveness===(action==='stop'?'stopped':'running') ? 'succeeded' : 'uncertain';
+      } catch { receipt.state='uncertain'; }
+    } catch (error) {
+      receipt.error=normalizeError(error).toJSON();
+      receipt.state='failed';
     }
+    receipt.completedAt=new Date().toISOString();
+    this.publish(receipt);
   }
 }

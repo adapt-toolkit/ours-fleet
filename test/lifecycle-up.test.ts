@@ -1,0 +1,71 @@
+import {describe,it,beforeEach,afterEach,expect,vi} from 'vitest';
+import {mkdtempSync,writeFileSync,mkdirSync,readFileSync,rmSync,existsSync} from 'node:fs';
+import {tmpdir} from 'node:os';
+import {join} from 'node:path';
+import {fakeAdapter} from './registry.test.js';
+import {registerAdapter} from '../src/harness/registry.js';
+import {applyRole,up,restartRoles,type OpsDeps} from '../src/ops.js';
+import {agentDir} from '../src/paths.js';
+import {loadConfig} from '../src/config.js';
+import {bindAssistantSession} from '../src/assistant-chat/session-binding.js';
+import {writeV2Fixture} from './v2-fixture.js';
+let root:string;
+const install=vi.fn(async()=>({created:false,detail:'installed'}));
+const restart=vi.fn(async()=>{});
+const ops={backend:{install,restart,liveness:async()=>({state:'stopped'})},binPath:'test',
+  identityProvisioner:{exists:async()=>true},log:vi.fn()} as unknown as OpsDeps;
+beforeEach(()=>{
+  vi.clearAllMocks();
+  root=mkdtempSync(join(tmpdir(),'verified-up-'));
+  vi.stubEnv('OURS_FLEET_HOME',root);
+  registerAdapter(fakeAdapter);
+  writeV2Fixture(join(root,'fleet.yaml'),{roles:{A:{harness:'fake',session:'acp'},B:{harness:'fake',session:'acp'}}});
+});
+afterEach(()=>{
+  vi.unstubAllEnvs();
+  rmSync(root,{recursive:true,force:true});
+});
+function seed(){
+  const role=loadConfig().roles.find(r=>r.name==='A')!;
+  const dir=applyRole(role);
+  writeFileSync(join(dir,'.booted'),'previous');
+  writeFileSync(join(dir,'.acp-session-id'),'existing');
+  bindAssistantSession(dir,role,'ready');
+  return dir;
+}
+describe('verified Stop → Start',()=>{
+  it('resumes a stopped permanent role without deleting the boot marker',async()=>{
+    const dir=seed();
+    await up(loadConfig(),['A'],ops);
+    expect(existsSync(join(dir,'.booted'))).toBe(true);
+    expect(readFileSync(join(dir,'.acp-session-id'),'utf8')).toBe('existing');
+    expect(install).toHaveBeenCalledOnce();
+  });
+  it('refuses an unbound session before installation and starts the other roles on bare up',async()=>{
+    const dir=agentDir('A');
+    mkdirSync(dir,{recursive:true});
+    writeFileSync(join(dir,'.booted'),'previous');
+    writeFileSync(join(dir,'.acp-session-id'),'legacy');
+    await expect(up(loadConfig(),[],ops)).rejects.toThrow(/A.*fresh/i);
+    expect(install.mock.calls.map(args=>args[0])).toEqual(['B']);
+    expect(readFileSync(join(dir,'.booted'),'utf8')).toBe('previous');
+  });
+  it.each(['missing','wrong','interrupted','unresumable','changed briefing'] as const)('rejects %s continuation during up and keep restart',async kind=>{
+    const dir=seed(), config=loadConfig();
+    if(kind==='missing')rmSync(join(dir,'.acp-session-id'));
+    if(kind==='wrong')writeFileSync(join(dir,'.acp-session-id'),'different');
+    if(kind==='interrupted')bindAssistantSession(dir,config.roles[0],'starting');
+    if(kind==='unresumable')registerAdapter({...fakeAdapter,supportsResume:false});
+    if(kind==='changed briefing')config.roles[0].persona='changed instructions';
+    const original=readFileSync(join(dir,'briefing.md'),'utf8');
+    await expect(up(config,['A'],ops)).rejects.toThrow(/fresh/i);
+    await expect(restartRoles(config,['A'],ops,'keep')).rejects.toThrow(/fresh/i);
+    expect(install).not.toHaveBeenCalled();
+    expect(restart).not.toHaveBeenCalled();
+    expect(readFileSync(join(dir,'briefing.md'),'utf8')).toBe(original);
+  });
+});
+vi.mock('../src/agent-ours/service.js', async importOriginal => ({
+  ...await importOriginal<typeof import('../src/agent-ours/service.js')>(),
+  preparePermanentAssignment:vi.fn(async()=> 'verified'),
+}));
