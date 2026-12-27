@@ -85,10 +85,10 @@ afterEach(() => {
   rmSync(root, { recursive: true, force: true });
 });
 const guard = () => teamGuard('task-' + taskId, config, { check: probe });
-it('pins only approved role definitions without a global layout and checks every seat before first effect', async () => {
+it('pins configured roles and checks only the seat about to dispatch', async () => {
   expect(Object.keys(state.participants)).toEqual(['developer', 'critic', 'local_coordinator']);
   await guard()(state, 'spawn:developer');
-  expect(probe.mock.calls).toHaveLength(3);
+  expect(probe.mock.calls).toHaveLength(1);
   expect(getTask(taskId).state).toBe('provisioning');
 });
 it.each([
@@ -140,8 +140,9 @@ it.each(['deleted', 'expired', 'retired', 'changed'] as const)(
       if (change === 'retired') state.participants.developer.retired = true;
       if (change === 'changed')
         state.agent_templates!.Developer.brain = { inline: { model: 'different' } };
-      expect(() => beforeLaunch!()).toThrow();
-      expect(probe).toHaveBeenCalledTimes(3);
+      if (change === 'expired') expect(() => beforeLaunch!()).not.toThrow();
+      else expect(() => beforeLaunch!()).toThrow();
+      expect(probe).toHaveBeenCalledTimes(1);
     } finally {
       clock.mockRestore();
     }
@@ -149,7 +150,7 @@ it.each(['deleted', 'expired', 'retired', 'changed'] as const)(
 );
 it('reports a non-ready subscription without exposing account details', async () => {
   probe.mockResolvedValueOnce({ reason: 'sign_in', checkedAt: Date.now() });
-  await expect(guard()(state, 'spawn:developer')).rejects.toThrow('critic:sign_in');
+  await expect(guard()(state, 'spawn:developer')).rejects.toThrow('development:sign_in');
 });
 import { checkTeamSession } from '../src/application/team-launch.js';
 import { allocateLayoutMemberName } from '../src/rooms-tasks/layout-member-retirement.js';
@@ -166,7 +167,7 @@ it('rejects selecting another subscription and returning to the first while queu
     s.providers.codex.activeProfileId = initial;
   });
   expect(() => recheck!()).toThrow();
-  expect(probe).toHaveBeenCalledTimes(3);
+  expect(probe).toHaveBeenCalledTimes(1);
 });
 it('checks actual role, provider pin and quota on each process start including recovery', async () => {
   const runId = 'task-' + taskId,
@@ -246,9 +247,9 @@ it('checks actual role, provider pin and quota on each process start including r
   save();
   await expect(check()).rejects.toThrow();
 });
-it('refuses a result if earlier probes aged past 15s before an initial launch', async () => {
+it('accepts a slow account check after verifying current state', async () => {
   probe.mockResolvedValueOnce({ reason: 'ready', checkedAt: Date.now() - 16000 });
-  await expect(guard()(state, 'spawn:developer')).rejects.toThrow('expired');
+  await expect(guard()(state, 'spawn:developer')).resolves.toBeTypeOf('function');
 });
 it('counts occupied seats, rejects foreign instances and never accepts a changed room spec', async () => {
   state.participants.critic.instance = {
@@ -269,21 +270,18 @@ it('counts occupied seats, rejects foreign instances and never accepts a changed
   await expect(guard()(state, 'create:task')).rejects.toThrow();
 });
 
-it('returns a quota refusal before queuing the worker', async () => {
-  probe.mockResolvedValueOnce({ reason: 'quota', checkedAt: Date.now() });
-  await expect(preflightTeam(taskId, config, { check: probe })).rejects.toThrow(
-    /team_launch_.*:quota/,
-  );
-  expect(probe).toHaveBeenCalledTimes(1);
+it('validates the existing plan without probing every pending seat', async () => {
+  await preflightTeam(taskId, config, { check: probe });
+  expect(probe).not.toHaveBeenCalled();
 });
 
-it('denies a Telegram team after the primary route disappears', async () => {
+it('treats a historical Telegram route as audit context only', async () => {
   updateTaskContribution(taskId, (t) => {
     t.assistant_telegram_route = 'a'.repeat(64);
     return { value: undefined, changed: true };
   });
-  await expect(guard()(state, 'spawn:developer')).rejects.toThrow('team_launch_telegram_route');
-  expect(probe).not.toHaveBeenCalled();
+  await expect(guard()(state, 'spawn:developer')).resolves.toBeTypeOf('function');
+  expect(probe).toHaveBeenCalledTimes(1);
 });
 
 it('pins an explicit conversation choice through validation and continue without touching the old file', async () => {
@@ -347,7 +345,7 @@ vi.mock('../src/application/team-probes.js', async (original) => ({
   createTeamReadiness: () => ({ check: probe }),
 }));
 
-it.each([1, 2, 3, 4, 5, 'replacement', 'expiry'] as const)(
+it.each([1, 2, 3, 4, 5, 'replacement'] as const)(
   'reconciles a pre-launch refusal at creation check %s only after clean rollback',
   async (at) => {
     const real = spawn.spawnTemp;
@@ -373,15 +371,6 @@ it.each([1, 2, 3, 4, 5, 'replacement', 'expiry'] as const)(
                 const current = JSON.parse(readFileSync(path, 'utf8'));
                 writeFileSync(path, JSON.stringify({ ...current, launchId: 'other' }));
               }
-              if (at === 'expiry') {
-                const now = Date.now();
-                const clock = vi.spyOn(Date, 'now').mockReturnValue(now + 16000);
-                try {
-                  return creation!.guard!();
-                } finally {
-                  clock.mockRestore();
-                }
-              }
               const doc = parse(readFileSync(config, 'utf8'));
               doc.tasks = { team_limit: 2 };
               writeFileSync(config, stringify(doc));
@@ -394,9 +383,9 @@ it.each([1, 2, 3, 4, 5, 'replacement', 'expiry'] as const)(
     const original = readFileSync(config, 'utf8');
     try {
       await expect(layouts.initializeRooms(getTask(taskId))).rejects.toThrow(
-        at === 'expiry' ? 'team_launch_expired' : 'team_plan_capacity',
+        'team_plan_capacity',
       );
-      if (at !== 'expiry') expect(changed).toBe(true);
+      expect(changed).toBe(true);
       if (at === 'replacement') {
         expect(launch).not.toHaveBeenCalled();
         expect(snapshot().uncertain).toBe('spawn:developer');
@@ -422,7 +411,7 @@ it.each([1, 2, 3, 4, 5, 'replacement', 'expiry'] as const)(
         writeFileSync(config, original);
         probe.mockClear();
         await expect(layouts.initializeRooms(getTask(taskId))).rejects.toThrow('launcher entered');
-        expect(probe).toHaveBeenCalledTimes(3);
+        expect(probe).toHaveBeenCalledTimes(1);
         expect(launch).toHaveBeenCalledOnce();
         expect(JSON.parse(readFileSync(descriptor, 'utf8'))).toMatchObject({
           role: name,

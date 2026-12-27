@@ -82,6 +82,7 @@ export function createTeamReadiness(
   configPath?: string,
   brains?: TeamBrains,
   discovery?: ProfileHarness,
+  dispatch = false,
 ) {
   const configuration = new FleetConfigService({ configPath });
   return new TeamReadiness({
@@ -100,7 +101,8 @@ export function createTeamReadiness(
         provider,
         profileId,
       ),
-    offers: teamOffers,
+    // Discovery is advisory. Launch uses the requested model directly.
+    offers: dispatch ? async () => [] : teamOffers,
   });
 }
 export async function readTeamReadiness(configPath?: string, brains?: TeamBrains) {

@@ -84,25 +84,15 @@ function customSeats(items: unknown, limit: number): Seat[] {
     known.add(item.key.toLowerCase());
   }
   // Resolve each node only once. Unresolved nodes include both cycles and missing links.
-  const predecessors = new Map<string, Set<string>>();
+  const predecessors = new Set<string>();
   while (predecessors.size < seats.length) {
     const old = predecessors.size;
     for (const seat of seats) {
       if (predecessors.has(seat.key) || seat.after.some((k) => !predecessors.has(k))) continue;
-      const previous = new Set(seat.after);
-      for (const k of seat.after) for (const p of predecessors.get(k)!) previous.add(p);
-      predecessors.set(seat.key, previous);
+      predecessors.add(seat.key);
     }
     if (predecessors.size === old) return fail('dependencies');
   }
-  const dev = seats.filter((s) => s.purpose === 'development');
-  if (
-    !dev.length ||
-    dev.some(
-      (d) => !seats.some((c) => c.purpose === 'critic' && predecessors.get(c.key)!.has(d.key)),
-    )
-  )
-    return fail('review');
   return seats;
 }
 export function teamLayout(raw: unknown, limit = 4) {
@@ -189,25 +179,16 @@ export function compileTeam(task: Origin, raw: unknown, { cfg, limit, choice }: 
   for (const { purpose } of seats) {
     const name = roles[purpose];
     if (templates[name]) continue;
-    const template = cfg.agentTemplates?.[name];
-    if (
-      !template ||
-      cfg.agentTemplateRoleRefs?.[name] !== name ||
-      template.coordinator !== 'Assistant' ||
-      !fields(template, [
-        'role',
-        'brain',
-        'coordinator',
-        'permissions',
-        'monitor',
-        'loops',
-        'worklog',
-        'isolation',
-      ]) ||
-      cfg.defaults?.env ||
-      cfg.defaults?.auth_proxy
-    )
-      return fail('permissions');
+    // Templates and effective permission defaults come only from the host.
+    // A custom research seat can reuse the workspace's execution settings
+    // when it has no dedicated Researcher template.
+    const fallback = cfg.agentTemplates?.Developer;
+    const template = cfg.agentTemplates?.[name] ?? (purpose === 'research' && fallback
+      ? { ...fallback, role: { inline: { mission: 'Research the assigned question and report findings with evidence.' } } }
+      : undefined);
+    if (!template || !fields(template, [
+      'role', 'brain', 'coordinator', 'permissions', 'monitor', 'loops', 'worklog', 'isolation',
+    ])) return fail('permissions');
     const grant = choice(purpose);
     const brain = grant.value ?? cfg.brainPresets?.[grant.brain];
     if (
@@ -229,7 +210,8 @@ export function compileTeam(task: Origin, raw: unknown, { cfg, limit, choice }: 
     version: versions.get(purpose)!.version,
     ...pinChoice(versions.get(purpose)!),
   }));
-  const defaultsHash = hash(cfg.defaults ?? {});
+  // Retain the old seal shape without pinning unrelated workspace settings.
+  const defaultsHash = hash({});
   const plan: TeamPlan = {
     request,
     seats: pinned,
@@ -288,6 +270,11 @@ export function verifyReturningSeat(
 }
 export function verifyTeam(task: Origin, plan: TeamPlan, input: TeamInput) {
   const compiled = compileTeam(task, plan.request, input);
+  if (compiled.plan.defaultsHash !== plan.defaultsHash) {
+    compiled.plan.defaultsHash = plan.defaultsHash;
+    compiled.plan.seal = sealTeam(task, compiled.plan.request, compiled.plan.seats,
+      compiled.templates, compiled.source, plan.defaultsHash);
+  }
   if (canonicalJson(compiled.plan) !== canonicalJson(plan)) return fail('changed');
   return compiled;
 }

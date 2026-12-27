@@ -19,7 +19,7 @@ import { registerReminderTools, type ReminderToolBackend } from '../reminders/to
 import { registerTaskTools, type TaskToolBinding } from '../rooms-tasks/task-tools.js';
 import { registerStatusTools, type StatusToolBinding } from '../statuses/status-tools.js';
 
-import type { ChatBinding } from '../assistant-chat/binding.js';
+import type { ChatBinding, ManagedRuntime } from '../assistant-chat/binding.js';
 import { registerIntentTool } from '../assistant-chat/intent-tool.js';
 import { registerTeamTools } from '../assistant-chat/team-tools.js';
 import { registerChatTools } from '../assistant-chat/tools.js';
@@ -41,6 +41,7 @@ export interface EndpointOptions {
   /** Status publish/close/get for this agent, with or without a task. */
   status?: () => StatusToolBinding | undefined;
   personal?: () => ChatBinding | undefined;
+  managedRuntime?: () => ManagedRuntime | undefined;
   currentTurn?: () => readonly string[] | undefined;
   messages?: (turn: readonly string[], source: MessageSource) => void;
   chatTools?: () => boolean;
@@ -122,7 +123,7 @@ export async function startMcpEndpoint(
   if (options.currentChatFile && (managedMcp as typeof managedMcp & { MANAGED_FILE_DELIVERY_VERSION?: number }).MANAGED_FILE_DELIVERY_VERSION !== 1)
     throw Error('INCOMPATIBLE_MANAGED_FILE_DELIVERY: installed @ours.network/mcp lacks MANAGED_FILE_DELIVERY_VERSION 1; reinstall Fleet with its pinned @ours.network/mcp');
   // The descriptor is published after listen. Verify the live binding per connection and response.
-  const deliveries = options.personal && options.teamInputs && options.teamStart
+  const deliveries = options.managedRuntime || (options.personal && options.teamInputs && options.teamStart)
     ? new (await import('../application/telegram-deliveries.js')).TelegramDeliveries() : undefined;
   const owner=deliveries?new (await import('../application/owner-operations.js')).OwnerTickets():undefined;
   const ownerTool=owner?await import('../assistant-chat/owner-tool.js'):undefined;
@@ -213,12 +214,18 @@ export async function startMcpEndpoint(
     });
     if (options.reminders) registerReminderTools(mcp, options.reminders, admit);
     if (options.task) registerTaskTools(mcp, options.task, admit);
-    if (options.personal?.() && options.teamReadiness)
-      registerTeamTools(mcp, options.personal, admit, options.teamReadiness);
-    if (options.personal?.() && options.teamInputs && options.teamStart)
-      registerIntentTool(mcp, options.personal, admit, options.teamInputs, options.teamStart, deliveries);
-    if(ownerTool && owner && options.personal?.()?.runtime.role==='Assistant' && deliveries)
-      ownerTool.registerOwnerTool(mcp,options.personal,admit,owner,deliveries);
+    const personal = options.personal ?? (() => undefined);
+    const managed = options.managedRuntime;
+    if ((managed || personal()) && options.teamReadiness)
+      registerTeamTools(mcp, personal, admit, options.teamReadiness, managed);
+    if ((managed || personal()) && options.teamInputs && options.teamStart)
+      registerIntentTool(mcp, personal, admit, options.teamInputs, options.teamStart, deliveries, managed);
+    if (ownerTool && owner && (managed || personal()?.runtime.role === 'Assistant') && deliveries) {
+      const register: (server: typeof mcp, bind: typeof personal, check: typeof admit,
+        tickets: NonNullable<typeof owner>, receipts: NonNullable<typeof deliveries>,
+        runtime?: EndpointOptions['managedRuntime']) => void = ownerTool.registerOwnerTool;
+      register(mcp, personal, admit, owner, deliveries, managed);
+    }
     if (options.personal && (options.personal() || options.chatTools?.()) && options.stage)
       registerChatTools(mcp, options.personal, admit, (input, extra) => options.stage!(input, extra, files));
     if (options.status) registerStatusTools(mcp, options.status, admit, {personal:!!options.personal?.()});
@@ -266,7 +273,7 @@ export async function startMcpEndpoint(
       if ('method' in message && 'id' in message) {
         if (ids.has(message.id) || ids.size >= 64) throw Error('MCP_REQUEST_LIMIT');
         ids.add(message.id);
-        if(deliveries&&message.method==='tools/call'&&message.params?.name==='send_message'){
+        if(deliveries && message.method==='tools/call' && message.params?.name==='send_message' && options.personal?.()?.runtime.role==='Assistant'){
           const args=message.params.arguments as {contact?:unknown;text?:unknown}|undefined;
           const turn=currentTurn();
           if(turn?.length&&typeof args?.contact==='string'&&typeof args.text==='string'&&args.text.trim())

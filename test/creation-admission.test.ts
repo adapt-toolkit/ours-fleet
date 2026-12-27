@@ -435,7 +435,7 @@ it.each(['temporary', 'permanent'] as const)(
       lifetime === 'temporary'
         ? sdk.spawnTemp(options, '/bin/true', launch, { guard, onStage })
         : sdk.spawnPermanent(options, deps, { guard, onStage }),
-    ).rejects.toThrow(/approved Assistant team/);
+    ).rejects.toThrow(/authenticated Fleet mission tools/);
     expect(guard).not.toHaveBeenCalled();
     expect(onStage).not.toHaveBeenCalled();
     expect(launch).not.toHaveBeenCalled();
@@ -487,7 +487,7 @@ it('preserves direct SDK creation callbacks and rechecks admission before starti
           if (stage === 'starting_temp') vi.stubEnv('OURS_FLEET_PROXY_STATE_DIR', '/managed');
         },
       }),
-    ).rejects.toThrow(/approved Assistant team/);
+    ).rejects.toThrow(/authenticated Fleet mission tools/);
     expect(launch).toHaveBeenCalledOnce();
     expect(inline).toHaveBeenCalledTimes(2);
   } finally {

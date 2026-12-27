@@ -828,7 +828,7 @@ describe('creation provenance', () => {
       filesystem: 'unrestricted',
       monitorConfig: { mode: 'fleet', interrupt: true },
       surface: 'agent', callerRole: 'Coord', inheritedFromCaller: inherited,
-    }, '/b/ours-fleet', () => {})).rejects.toThrow('approved Assistant team');
+    }, '/b/ours-fleet', () => {})).rejects.toThrow('authenticated Fleet mission tools');
     expect(existsSync(agentDir('Inherited', true))).toBe(false);
 
     await spawnTemp({

@@ -104,7 +104,7 @@ it('publishes the agent’s explicit question only to its own conversation', asy
     store.close();
   }
 });
-it('reminds the agent on startup and resume to acknowledge, publish progress and share the outcome without team privileges', async () => {
+it('reminds the agent on startup and resume to acknowledge, publish progress and share the outcome with runtime mission tools', async () => {
   const { first } = await provision();
   const { managedStartupPrompt } = await import('../src/startup-prompt.js');
   for (const mode of ['fresh', 'resume'] as const) {
@@ -112,7 +112,7 @@ it('reminds the agent on startup and resume to acknowledge, publish progress and
     expect(startup).toContain('fleet_assistant_publish');
     expect(startup).toMatch(/immediately.*first step/i);
     expect(startup).toMatch(/progress.*minute/i);
-    expect(startup).not.toContain('fleet_assistant_task');
+    expect(startup).toContain('fleet_assistant_task');
   }
 });
 

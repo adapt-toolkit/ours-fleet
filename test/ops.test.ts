@@ -183,9 +183,9 @@ describe('up / down / restart', () => {
       const batch = vi.spyOn(sdk.RoleCommandService.prototype, 'executeBatch').mockResolvedValue([]);
       vi.stubEnv(marker, 'managed');
       try {
-        await expect(sdk.up(requested, [], d)).rejects.toThrow(/approved Assistant team/);
+        await expect(sdk.up(requested, [], d)).rejects.toThrow(/authenticated Fleet mission tools/);
         for (const mode of ['keep', 'fresh'] as const)
-          await expect(sdk.restartRoles(requested, ['A'], d, mode)).rejects.toThrow(/approved Assistant team/);
+          await expect(sdk.restartRoles(requested, ['A'], d, mode)).rejects.toThrow(/authenticated Fleet mission tools/);
         expect(batch).not.toHaveBeenCalled();
         expect(calls).toEqual([]);
       } finally {

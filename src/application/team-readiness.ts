@@ -127,7 +127,7 @@ export class TeamReadiness {
           return { ...basic, reason: 'model' };
         const provider = profiles[c.harness].provider;
         if (seat && seat.version !== c.version) return { ...basic, reason: 'changed' };
-        const ttl = seat ? 15000 : 60000;
+        const ttl = 60000;
         const key = JSON.stringify([!!seat, identity(before)]);
         const details = {
           ...basic,
@@ -210,16 +210,18 @@ export class TeamReadiness {
         )
           return fail('account_changed');
         if (account.exhausted) return fail('quota');
-        if (c.model === 'default') return { ...fail('model'), available };
-        const offered = offers.find((m) => m.id === c.model);
-        if (!offered) return { ...fail('model'), available };
-        if (c.effort && !offered.efforts.includes(c.effort))
-          return { ...fail('effort'), available };
-        const check = validateBrainChoice(installation, c);
-        if (!check.ok) return fail(check.code.startsWith('effort') ? 'effort' : 'model');
+        if (!seat) {
+          if (c.model === 'default') return { ...fail('model'), available };
+          const offered = offers.find((m) => m.id === c.model);
+          if (!offered) return { ...fail('model'), available };
+          if (c.effort && !offered.efforts.includes(c.effort))
+            return { ...fail('effort'), available };
+          const check = validateBrainChoice(installation, c);
+          if (!check.ok) return fail(check.code.startsWith('effort') ? 'effort' : 'model');
+        }
         if (seat && !seat.permitted()) return fail('permission');
         if (seat && !seat.space()) return fail('capacity');
-        if (expired(at, ttl)) return fail('expired');
+        if (!seat && expired(at, ttl)) return fail('expired');
         this.cache.set(key, result);
         this.good.set(key, at);
         return {

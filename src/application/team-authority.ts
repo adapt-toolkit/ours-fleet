@@ -1,3 +1,6 @@
+import { AsyncLocalStorage } from 'node:async_hooks';
+import type { ManagedRuntime } from '../assistant-chat/binding.js';
+import { agentActor } from './agent-actor.js';
 import { FLEET_PROXY_CALLER_ENV, FLEET_PROXY_STATE_DIR_ENV } from '../fleet-proxy.js';
 import { verifiedFleetCaller } from '../fleet-caller.js';
 
@@ -11,7 +14,7 @@ export class PreLaunchRefusal extends Error {
 
 export class AgentLaunchDenied extends Error {
   constructor() {
-    super('Agent launches require an approved Assistant team. Use the Assistant task tools.');
+    super('Use the authenticated Fleet mission tools to launch agents.');
   }
 }
 
@@ -25,9 +28,19 @@ export function inManagedEnvironment(): boolean {
   return !!process.env[FLEET_PROXY_STATE_DIR_ENV] || !!process.env[FLEET_PROXY_CALLER_ENV];
 }
 
-/** Only the trusted team worker may turn an agent request into new sessions.
- * Neither a task label nor a CLI-supplied actor establishes owner authority. */
+const launch = new AsyncLocalStorage<() => void>();
+
+/** Carry the verified MCP runtime through nested application and launcher
+ * checks. A caller argument or CLI environment variable is never a credential. */
+export function withAgentLaunch<T>(runtime: ManagedRuntime, work: () => Promise<T>): Promise<T> {
+  const check = () => { agentActor(runtime); };
+  check();
+  return launch.run(check, work);
+}
+
 export function requireManualLaunch(managed = false): void {
+  const check = launch.getStore();
+  if (check) return check();
   if (managed || verifiedFleetCaller()) denyManagedLaunch();
 }
 

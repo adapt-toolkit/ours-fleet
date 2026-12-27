@@ -29,7 +29,7 @@ beforeEach(() => {
   mkdirSync(join(dir, '.ours-bridge'), { recursive: true });
   writeFileSync(
     join(dir, '.ours-bridge', 'descriptor.json'),
-    JSON.stringify({ cid, generation: 2, capability: 'test' }),
+    JSON.stringify({ role: 'Assistant', cid, generation: 2, capability: 'test' }),
   );
   active = [];
   const runtime = {
@@ -67,7 +67,7 @@ function message(
     s.close();
   }
 }
-it('accepts only current owner messages in this chat and generation', async () => {
+it('keeps current owner sources private to the verified turn and checks generation for all actions', async () => {
   const ids = [
     message('assistant'),
     message('owner', 'other'),
@@ -77,9 +77,9 @@ it('accepts only current owner messages in this chat and generation', async () =
   const id = message();
   expect(intents.sources()).toEqual([id]);
   for (const bad of [...ids, 'telegram:42', '../private'])
-    await expect(intents.create(bad, [draft])).rejects.toThrow();
+    expect(() => intents.assertLaunch(bad)).toThrow();
   active = [];
-  await expect(intents.create(id, [draft])).rejects.toThrow();
+  expect(() => intents.assertLaunch(id)).toThrow();
   active = ['p5'];
   writeFileSync(join(binding.runtime.dir, '.ours-bridge', 'descriptor.json'), '{}');
   await expect(intents.create(id, [draft])).rejects.toThrow();
@@ -200,7 +200,7 @@ it.each([true, false])(
     const [{ taskId }] = await intents.create(message(), [draft]);
     const edit = message();
     intents.edit(edit, taskId, 1, 'first change');
-    const dir = join(stateRoot(), 'assistant-chat', 'intents');
+    const dir = join(stateRoot(), 'mission-operations');
     const file = join(
       dir,
       readdirSync(dir).find((x) => x.endsWith('.json'))!,
@@ -250,41 +250,22 @@ function tool(resolve?: (wireId: string, cid: string) => Promise<TelegramDeliver
   };
   return { start, invoke, released, description };
 }
-it('exposes owner sources, reservation, creation and launch only while the prompt remains active', async () => {
-  const { invoke, released, start } = tool();
+it('uses request IDs independently of chat or Telegram audit context', async () => {
+  const { invoke, start } = tool();
   const id = message();
   expect(await invoke({ action: 'sources' })).toEqual([id]);
-  await invoke({ action: 'reserve', id });
-  const answer = message();
-  const [{ taskId, version }] = await invoke({
-    action: 'create',
-    id: answer,
-    original: id,
-    drafts: [draft],
-  });
-  expect(getTask(taskId).state).toBe('backlog');
-  const request = { action: 'start', id: answer, taskId, version, team: { kind: 'single' } };
-  await expect(invoke({ ...request, model: 'other' })).rejects.toThrow();
-  await expect(invoke({ ...request, id: message() })).rejects.toThrow();
-  expect(start).not.toHaveBeenCalled();
-  expect(await invoke(request)).toMatchObject({
-    taskId,
-    status: 'in_progress',
-    seats: ['developer'],
-  });
   active = [];
-  await expect(invoke(request)).rejects.toThrow();
+  const create = { action: 'create', requestId: 'draft', drafts: [draft] };
+  const [row] = await invoke({ ...create, source: id });
+  expect(await invoke(create, 'a'.repeat(64))).toEqual([row]);
+  await expect(invoke({ ...create, drafts: [{ ...draft, title: 'Changed' }] })).rejects.toThrow();
+  const launch = { action: 'start', requestId: 'launch', ...row, team: { kind: 'single' } };
+  await expect(invoke({ ...launch, model: 'other' })).rejects.toThrow();
+  await expect(invoke({ ...launch, actor: { role: 'Other' } })).rejects.toThrow();
+  expect(await invoke(launch)).toMatchObject({ taskId: row.taskId, status: 'in_progress' });
+  expect(await invoke(launch)).toMatchObject({ seats: ['developer'] });
+  await expect(invoke({ ...launch, version: 2 })).rejects.toThrow();
   expect(start).toHaveBeenCalledTimes(1);
-  expect(released).toHaveBeenCalledTimes(7);
-});
-it('supports a second owner turn to resume an unchanged task after choosing a Brain, but not a second creation', async () => {
-  const [{ taskId, version }] = await intents.create(message(), [draft]);
-  const id = message();
-  active = active.slice(-1);
-  const { invoke, start } = tool();
-  await invoke({ action: 'continue', id, taskId, version, team: { kind: 'single' } });
-  expect(start).toHaveBeenCalledTimes(1);
-  await expect(intents.create(id, [draft])).rejects.toThrow();
   expect(listTasks()).toHaveLength(1);
 });
 it('records a post-start clarification once and leaves the sealed team and task brief intact', async () => {
@@ -294,11 +275,10 @@ it('records a post-start clarification once and leaves the sealed team and task 
   const started = startTask(taskId);
   const note = message();
   const { invoke, start } = tool();
-  const request = { action: 'clarify', id: note, taskId, text: 'Include mobile.' };
+  const request = { action: 'clarify', requestId: 'clarify', source: note, taskId, text: 'Include mobile.' };
   await invoke(request);
   await invoke(request);
   await expect(invoke({ ...request, text: 'Changed.' })).rejects.toThrow();
-  await expect(intents.create(note, [draft])).rejects.toThrow();
   const task = getTask(taskId);
   expect(task.progress?.map((p) => p.text)).toEqual(['Include mobile.']);
   expect(task.brief).toBe(draft.brief);
@@ -319,55 +299,19 @@ function telegram(updateId: number, edited = false, override: Partial<TelegramDe
   };
   return { receipt, id: receipt.id, client: new AssistantIntents(binding, undefined, receipt) };
 }
-it('pins the Telegram original to one task, rejects out of order updates and a different route', async () => {
-  const first = telegram(10);
-  const [{ taskId }] = await first.client.create(first.id, [draft]);
-  expect((await first.client.create(first.id, [draft]))[0].taskId).toBe(taskId);
-  const newest = telegram(12, true);
-  await expect(newest.client.create(newest.id, [draft])).rejects.toThrow();
-  expect(newest.client.edit(newest.id, taskId, 1, 'revised')).toEqual({ taskId, version: 2 });
-  expect(newest.client.edit(newest.id, taskId, 1, 'revised').version).toBe(2);
-  const stale = telegram(11, true);
-  expect(() => stale.client.edit(stale.id, taskId, 2, 'stale')).toThrow();
-  const other = telegram(13, true, { routeVersion: 'b'.repeat(64) });
-  expect(() => other.client.edit(other.id, taskId, 2, 'rerouted')).toThrow();
-  expect(getTask(taskId).brief).toBe('revised');
-  expect(listTasks()).toHaveLength(1);
-  await expect(intents.create(first.id, [draft])).rejects.toThrow();
-});
-it('does not trust a stale turn or let an edit address a different Telegram original', async () => {
-  const first = telegram(10);
-  const [{ taskId }] = await first.client.create(first.id, [draft]);
-  for (const bad of [{ current: () => false }, { sourceId: 'tg1_' + 'b'.repeat(64) }]) {
-    const next = telegram(11, true, bad);
-    expect(() => next.client.edit(next.id, taskId, 1, 'other')).toThrow();
-  }
-  expect(getTask(taskId).brief).toBe(draft.brief);
-});
-
-it('accepts only authenticated Telegram deliveries for the bound Assistant and refuses launches without a live turn', async () => {
-  const wire = 'a'.repeat(64),
-    { receipt, id } = telegram(10);
-  const { invoke, start } = tool(async (w, cid) =>
-    w === wire && cid === binding.cid ? receipt : undefined,
-  );
-  const personal = message();
-  await expect(invoke({ action: 'sources' }, 'b'.repeat(64))).rejects.toThrow('forbidden');
-  expect(await invoke({ action: 'sources' }, wire)).toEqual({ id, sourceId: id, edited: false });
-  await expect(invoke({ action: 'reserve', id: personal }, wire)).rejects.toThrow('forbidden');
-  await expect(invoke({ action: 'reserve', id })).rejects.toThrow('forbidden');
-  const [row] = await invoke({ action: 'create', id, drafts: [draft] }, wire);
-  for (const action of ['start', 'continue']) {
-    await expect(invoke({ action, id, ...row, team: { kind: 'single' } }, wire)).rejects.toThrow(
-      'team_launch_telegram_turn',
-    );
-  }
-  expect(getTask(row.taskId).assistant_team).toBeUndefined();
-  expect(start).not.toHaveBeenCalled();
+it('keeps Telegram freshness checks on private Owner actions only', async () => {
+  const stale = telegram(10);
+  expect(() => stale.client.assertLaunch(stale.id)).toThrow('team_launch_telegram_turn');
+  const current = telegram(10, false, { inTurn: () => true });
+  expect(() => current.client.assertLaunch(current.id)).not.toThrow();
+  const { invoke } = tool(async () => stale.receipt);
+  const [row] = await invoke({ action: 'create', requestId: 'a', drafts: [draft] });
+  await invoke({ action: 'start', requestId: 'b', ...row, team: { kind: 'single' } }, 'f'.repeat(64));
+  expect(getTask(row.taskId).assistant_telegram_route).toBeUndefined();
 });
 
 it.each(['account', 'brain'])(
-  'requires a new owner reply to rebind an unused %s grant',
+  'protects a sealed %s choice from mutation under the same operation',
   async (change) => {
     const id = message();
     const [{ taskId }] = await intents.create(id, [draft]);
@@ -446,82 +390,77 @@ it('records only the get_messages result on a bridge activated after endpoint cr
   }
 }, 20000);
 
-it('allows a Telegram launch only within the turn that received the delivery', async () => {
-  const wire = 'c'.repeat(64),
-    nextWire = 'd'.repeat(64);
-  const first = message(),
-    turn = active;
-  const { receipt, id } = telegram(10);
-  const second = telegram(11, false, {
-    id: 'tg1_' + '1'.repeat(64),
-    sourceId: 'tg1_' + '1'.repeat(64),
-  });
-  const { start, invoke } = tool(async (w) =>
-    w === wire
-      ? { ...receipt, inTurn: (ids) => ids === turn }
-      : w === nextWire
-        ? { ...second.receipt, inTurn: (ids) => ids === active }
-        : undefined,
-  );
-  const [row] = await invoke({ action: 'create', id, drafts: [draft] }, wire);
-  const request = { action: 'start', id, ...row, team: { kind: 'single' } };
-  active = [first];
-  await expect(invoke(request, wire)).rejects.toThrow('team_launch_telegram_turn');
-  expect(getTask(row.taskId).assistant_team).toBeUndefined();
-  expect(start).not.toHaveBeenCalled();
-  active = turn;
-  await invoke(request, wire);
-  expect(getTask(row.taskId).assistant_telegram_route).toBe(receipt.routeVersion);
-  active = [first];
-  await expect(invoke({ ...request, action: 'continue' }, wire)).rejects.toThrow(
-    'team_launch_telegram_turn',
-  );
-  await invoke({ ...request, action: 'continue', id: second.id }, nextWire);
-  expect(start).toHaveBeenCalledTimes(2);
-});
-
-it('accepts a manual backlog edit only on a fresh reply against the exact current brief', async () => {
-  const id = message();
-  const [{ taskId, version }] = await intents.create(id, [draft]);
-  intents.plan(id, taskId, version, { kind: 'single' }, teamInput);
-  updateTaskBrief(taskId, 'Manual', draft.brief);
-  expect(getTask(taskId).assistant_team).toBeUndefined();
-  expect(() => startTask(taskId)).toThrow();
-  const { invoke, start } = tool();
-  const request = {
-    action: 'continue',
-    id: message(),
-    taskId,
-    version,
-    team: { kind: 'single' },
-    expectedBrief: 'Manual',
-  };
-  await expect(invoke({ ...request, id })).rejects.toThrow();
-  await expect(invoke({ ...request, expectedBrief: 'Older' })).rejects.toThrow(
-    'intent_manual_change',
-  );
-  expect(start).not.toHaveBeenCalled();
-  expect(await invoke(request)).toMatchObject({ taskId, version: 2 });
-  expect(await invoke(request)).toMatchObject({ taskId, version: 2 });
-  expect(getTask(taskId).brief).toBe('Manual');
+it('adopts an App brief change under the task lock and replays the saved revision', async () => {
+  const { start, invoke } = tool();
+  const [row] = await invoke({ action: 'create', requestId: 'a', drafts: [draft] });
+  updateTaskBrief(row.taskId, 'Updated in App', draft.brief);
+  const request = { action: 'continue', requestId: 'b', ...row, team: { kind: 'single' } };
+  await expect(invoke({ ...request, requestId: 'stale', expectedBrief: 'Older' })).rejects.toThrow();
+  expect(await invoke(request)).toMatchObject({ taskId: row.taskId, version: 2 });
+  expect(await invoke(request)).toMatchObject({ taskId: row.taskId, version: 2 });
+  expect(getTask(row.taskId).brief).toBe('Updated in App');
+  expect(start).toHaveBeenCalledTimes(1);
   expect(listTasks()).toHaveLength(1);
-  updateTaskBrief(taskId, 'Manual again', 'Manual');
-  await expect(invoke({ ...request, expectedBrief: 'Manual again' })).rejects.toThrow();
-  expect(getTask(taskId).assistant_team).toBeUndefined();
-  expect(getTask(taskId).brief).toBe('Manual again');
 });
 
-it('routes an existing mission seat to the owner tool without accepting a coordinator-only team', async () => {
-  const { invoke, description, start } = tool();
-  const id = message();
-  const [{ taskId, version }] = await invoke({ action: 'create', id, drafts: [draft] });
-  const team = {kind: 'custom', seats: [
-    {key:'lead',purpose:'coordination',work:'Coordinate this room',after:[]},
-  ]};
-  const route = /fleet_owner.*member\.preview.*member\.add.*session\.attach/;
-  await expect(invoke({action:'start', id, taskId, version, team})).rejects.toThrow(
-    new RegExp('team_plan_review.*' + route.source),
-  );
-  expect(description).toMatch(route);
-  expect(start).not.toHaveBeenCalled();
+import { WorkspaceDeviceStore } from '../src/web/workspace-devices.js';
+import { digest } from '../src/assistant-chat/store.js';
+it('continues a pre-upgrade App task after a question card with no eligible chat source', async () => {
+  const devices = new WorkspaceDeviceStore();
+  const scope = digest(['personal', devices.workspaceId, binding.scope, binding.cid]);
+  devices.close();
+  const id = 'ap1_' + '1'.repeat(32);
+  const key = 'assistant-' + digest([scope, id, 0]);
+  const task = createTask({ ...draft, origin: { type: 'web' }, start: false, assistant_intent: true, idempotency_key: key });
+  const taskId = task.task_id;
+  const dir = join(stateRoot(), 'assistant-chat', 'intents');
+  mkdirSync(dir, { recursive: true });
+  const slot = { ...draft, current: draft.brief, key, taskId, version: 1 };
+  writeFileSync(join(dir, scope + '.json'), JSON.stringify({
+    requests: { [id]: { confirmedBy: id, original: id, slots: [slot] } }, answers: {}, edits: {},
+  }));
+  active = ['status-answer-prompt'];
+  const { invoke, start } = tool();
+  expect(await invoke({ action: 'sources' })).toEqual([]);
+  const request = { action: 'continue', requestId: 'launch', taskId, version: 1, team: { kind: 'single' } };
+  expect(await invoke(request)).toMatchObject({ taskId, status: 'in_progress' });
+  expect(await invoke(request)).toMatchObject({ taskId, status: 'in_progress' });
+  expect(start).toHaveBeenCalledOnce();
+  expect(listTasks()).toHaveLength(1);
+});
+
+it('scopes operations to the workspace and bridge identity across generations', async () => {
+  const create = { action: 'create', requestId: 'create-1', drafts: [draft] };
+  const [row] = await tool().invoke(create);
+  const descriptor = join(binding.runtime.dir, '.ours-bridge', 'descriptor.json');
+  const former = { ...binding.runtime };
+  binding.runtime.generation++;
+  writeFileSync(descriptor, JSON.stringify(binding.runtime));
+  expect(await tool().invoke(create)).toEqual([row]);
+  await expect(new AssistantIntents(former).create(message(), [draft])).rejects.toThrow('forbidden');
+  binding.runtime.cid = 'Other@' + 'b'.repeat(64);
+  writeFileSync(descriptor, JSON.stringify(binding.runtime));
+  const other = tool();
+  const [second] = await other.invoke(create);
+  expect(second.taskId).not.toEqual(row.taskId);
+  await expect(other.invoke({ action: 'start', requestId: 'launch', ...row, team: { kind: 'single' } })).rejects.toThrow('intent_conflict');
+  expect(other.start).not.toHaveBeenCalled();
+});
+
+it('retains the first audit reference and resumes a lost create without duplicating work', async () => {
+  const payload = { drafts: [draft] };
+  const run = vi.fn(async (id: string) => {
+    const rows = await intents.create(id, payload.drafts);
+    if (run.mock.calls.length === 1) throw Error('reply lost');
+    return rows;
+  });
+  await expect(intents.operation('create', 'research', payload, run, 'first')).rejects.toThrow('reply lost');
+  const result = await intents.operation('create', 'research', payload, run, 'other');
+  expect(await intents.operation('create', 'research', payload, run)).toEqual(result);
+  expect(run).toHaveBeenCalledTimes(2);
+  expect(listTasks()).toHaveLength(1);
+  const receipts = join(stateRoot(), 'mission-operations', 'receipts');
+  const receipt = JSON.parse(readFileSync(join(receipts, readdirSync(receipts)[0]), 'utf8'));
+  expect(receipt.sourceDigest).toBe(digest('first'));
+  expect(JSON.stringify(receipt)).not.toContain('first');
 });
