@@ -123,7 +123,7 @@ export type Admission = {
   words: string[];
   canonicalTarget?: string;
   // Issued by the host only, never read from operation parameters.
-  proposalOrigin?: { source: string; at: number };
+  proposalOrigin?: { source: string; at: number; seq?:number };
 };
 const deny = (): never => {
   throw Error('forbidden');
@@ -203,7 +203,7 @@ function verify(b: ChatBinding, input: Operation, telegram?: TelegramDelivery) {
             .get(b.scope, previous.seq)
         : undefined;
       const proposalOrigin = origin && typeof origin.id === 'string'
-        ? {source:origin.id,at:Number(previous!.at)} : undefined;
+        ? {source:origin.id,at:Number(previous!.at),seq:Number(previous!.seq)} : undefined;
       return { words: granted, proposalOrigin };
     } finally {
       chat.close();

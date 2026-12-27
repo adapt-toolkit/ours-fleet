@@ -588,7 +588,7 @@ it.each([false, true])(
   },
 );
 
-it.each(['unchanged', 'custom', 'fallback', 'missing', 'different selection'] as const)(
+it.each(['unchanged', 'custom', 'fallback', 'missing', 'different selection', 'updated before', 'reverted after', 'updated after', 'reverted chain', 'preview after proposal'] as const)(
   'checks the pre-proposal member choice when the Owner answers yes (%s)',
   async (mode) => {
     const f = await fixture();
@@ -627,8 +627,9 @@ it.each(['unchanged', 'custom', 'fallback', 'missing', 'different selection'] as
           'harness: codex\nsession: acp\neffort: high\n' + model + '\n',
           { mode: 0o600 },
         );
-      const model = mode === 'fallback' ? 'gpt-6-luna' : 'cheap-custom';
-      save('test', 'model: ' + model);
+      let model = mode === 'fallback'||mode==='reverted chain' ? 'gpt-6-luna' : 'cheap-custom';
+      const chain='model_chain: [gpt-6-luna, gpt-6.1-sol]';
+      save('test', mode==='reverted chain'?chain:'model: ' + model);
       save('other', 'model: other-choice');
       const created = await f.call('POST', '/api/v1/tasks', { title: 'Proposed member' });
       const target = created.body.task.key;
@@ -674,17 +675,38 @@ it.each(['unchanged', 'custom', 'fallback', 'missing', 'different selection'] as
         const shown = await run(initial, 'member.preview', choice());
         expect(shown).toMatchObject({ state: 'succeeded', model, changed: false });
       }
+      if(mode==='reverted chain'){
+        save('test','model: '+model);
+        expect(await run(initial,'member.preview',choice())).toMatchObject({model,changed:true});
+      }
+      if(mode==='updated before'||mode==='reverted after'){
+        model='new-custom';
+        save('test','model: '+model);
+        expect(await run(initial,'member.preview',choice())).toMatchObject({model,changed:true});
+      }
       say(
         'assistant',
         `Добавить Reviewer в ${target}, роль Reviewer, шаблон Agent, Brain test, ${model} high?`,
       );
+      if(mode==='reverted chain')save('test',chain);
+      if(mode==='preview after proposal'){
+        save('test','model: new-custom');
+        await run(initial,'member.preview',choice());
+        save('test','model: cheap-custom');
+      }
+      if(mode==='updated after'){
+        save('test','model: new-custom');
+        await run(initial,'member.preview',choice());
+      }
+      if(mode==='reverted after')save('test','model: cheap-custom');
       if (mode === 'custom') save('test', 'model: custom-expensive');
       if (mode === 'fallback') save('test', 'model_chain: [gpt-6-luna, gpt-6.1-sol]');
       const yes = say('owner', 'Да');
       const again = await run(yes, 'member.preview', choice());
-      expect(again.changed).toBe(!['unchanged', 'different selection'].includes(mode));
+      const approved=['unchanged','different selection','updated before','preview after proposal'].includes(mode);
+      expect.soft(again.changed).toBe(!approved);
       const result = await run(yes, 'member.add', { ...choice(), previewHash: again.previewHash });
-      if (mode === 'unchanged' || mode === 'different selection') {
+      if (approved) {
         expect(result.state).toBe('running');
         await expect
           .poll(

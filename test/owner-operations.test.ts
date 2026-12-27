@@ -626,6 +626,14 @@ it('uses the preceding member proposal as evidence and checks named choices with
       words: directWords('Добавь Reviewer в MSN-2, роль Reviewer, шаблон Agent с его Brain'),
     };
     expect(memberSettingsMatch(plain, { ...selection, brain: undefined }, shown)).toBe(true);
+    for(const text of ['High priority review','Low risk review','High priority review low risk']) {
+      const current = {...plain, words:directWords(text)};
+      expect(memberSettingsMatch(current,selection,{...shown,effort:'medium'})).toBe(true);
+    }
+    for(const text of ['effort high priority review','High priority review effort high','low risk review effort low','low risk review "high"']) {
+      const current={...plain, words:directWords(text)};
+      expect(memberSettingsMatch(current,selection,{...shown,effort:'medium'})).toBe(false);
+    }
     const custom = { ...a, input: { ...a.input, params: { ...selection, model: 'other-custom' } } };
     expect(memberSettingsMatch(custom, selection, shown)).toBe(false);
   } finally {

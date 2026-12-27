@@ -42,8 +42,9 @@ settings. The Owner need not repeat a technical summary. The first preview for
 that command pins the effective choices. A change to the model, ordered fallbacks
 or effort requires fresh approval. A revision change alone does not.
 For an Assistant proposal, preview the chosen member **before** sending the
-proposal. A reply is checked against the first preview of that specific role,
-template and Brain from the preceding Owner request in the same channel.
+proposal. A reply is checked against the last preview completed before that
+proposal for the same role, template and Brain from the preceding Owner
+request in the same channel. A direct command keeps its first preview.
 An unknown model ID is checked like any other ID. A preview made after the
 reply cannot stand in for the earlier one. If the link is missing or the model
 chain changed, show the current settings and request confirmation once.

@@ -1,7 +1,7 @@
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { replaceFileAtomically, withSynchronousFileLock } from '../atomic-file.js';
-import { digest } from '../assistant-chat/store.js';
+import { digest, openChat } from '../assistant-chat/store.js';
 import { getAdapter, knownAdapters } from '../harness/registry.js';
 import { stateRoot } from '../paths.js';
 import type { AddMemberRequest, MemberPreview } from '../rooms-tasks/add-member.js';
@@ -42,39 +42,72 @@ export function sameMemberChoice(
   ]);
   const pathFor = (source: string) =>
     join(stateRoot(), 'assistant-chat', 'member-choices', digest([identity, source]));
-  const matches = (source: string, before?: number) => {
+  type Stamp = { proof: string; at: number; seq?: number };
+  type Selection = Stamp & { previews?: Stamp[] };
+  const valid = (value: Stamp | undefined): value is Stamp =>
+    !!value && typeof value.proof === 'string' && Number.isSafeInteger(value.at);
+  const stamp = (): Stamp => {
+    if (!a.input.source.startsWith('ap1_')) return { proof, at: Date.now() };
+    const chat = openChat(stateRoot());
+    try {
+      const current = chat.db
+        .prepare('select max(seq) as seq from entries where scope=?')
+        .get(a.scope);
+      return { proof, at: Date.now(), seq: Number(current?.seq) };
+    } finally {
+      chat.close();
+    }
+  };
+  // The direct request keeps its original choice. A later proposal is bound to
+  // the last completed preview of that same selection before the message.
+  const matches = (source: string, proposal?: NonNullable<Admission['proposalOrigin']>) => {
     const path = pathFor(source);
     return withSynchronousFileLock(path + '.lock', () => {
+      let saved: Selection | undefined;
       try {
-        const saved = JSON.parse(readFileSync(path, 'utf8'));
-        return (
-          saved?.proof === proof &&
-          Number.isSafeInteger(saved.at) &&
-          (before === undefined || saved.at <= before)
-        );
+        saved = JSON.parse(readFileSync(path, 'utf8'));
+        if (!valid(saved)) return false;
       } catch (error) {
         if ((error as NodeJS.ErrnoException).code !== 'ENOENT') return false;
-        // A later reply cannot create evidence for the earlier proposal.
-        if (before !== undefined) return false;
-        replaceFileAtomically(
-          path,
-          JSON.stringify({ proof, at: Date.now() }),
-          0o600,
-          {},
-          { durable: true },
-        );
-        return true;
       }
+      if (proposal) {
+        // A preview in the same millisecond can still follow the proposal.
+        // Chat entries are ordered. Telegram only has a delivery timestamp.
+        const previews = saved?.previews;
+        if (!Array.isArray(previews) || !previews.every(valid)) return false;
+        for (let i = previews.length - 1; i >= 0; i--) {
+          const prior = previews[i];
+          if (proposal.seq !== undefined) {
+            if (!Number.isSafeInteger(prior.seq) || prior.seq! <= 0) return false;
+            if (prior.seq! >= proposal.seq) continue;
+          } else {
+            if (prior.at === proposal.at) return false;
+            if (prior.at > proposal.at) continue;
+          }
+          return prior.at <= proposal.at && prior.proof === proof;
+        }
+        return false;
+      }
+      if (saved && a.input.action !== 'member.preview') return saved.proof === proof;
+      const next = stamp();
+      const record: Selection = saved ?? { ...next };
+      if (a.input.action === 'member.preview') {
+        const previews = record.previews ?? [];
+        if (!Array.isArray(previews) || !previews.every(valid)) return false;
+        if (next.seq !== undefined && previews.at(-1)?.seq === next.seq) previews.pop();
+        // Keep only recent fingerprints. A missing proof requires a fresh proposal.
+        record.previews = [...previews.slice(-31), next];
+      }
+      replaceFileAtomically(path, JSON.stringify(record), 0o600, {}, { durable: true });
+      return record.proof === proof;
     });
   };
   const origin = a.proposalOrigin;
   if (a.input.confirmedProposal === 'member.add')
-    return !!origin && origin.source !== a.input.source && matches(origin.source, origin.at);
+    return !!origin && origin.source !== a.input.source && matches(origin.source, origin);
   const current = matches(a.input.source);
-  // A read after a reply can suggest a fresh proposal, but never substitutes
-  // its newly resolved model for the settings approved in the prior turn.
   if (a.input.action === 'member.preview' && origin && !mentions(a.words, a.input.target))
-    return current && matches(origin.source, origin.at);
+    return current && matches(origin.source, origin);
   return current;
 }
 
@@ -110,7 +143,19 @@ export function memberSettingsMatch(
     }
   }
   for (const level of efforts) {
-    if (level !== effort && position(level) >= 0) return false;
+    if (level === effort || position(level) < 0) continue;
+    // Keep an explicit effort or a repeated/quoted value binding, even when
+    // the same word also describes priority or risk elsewhere in the message.
+    const qualifier = level === 'high' ? 'priority' : level === 'low' ? 'risk' : undefined;
+    if (!qualifier) return false;
+    const token = digest(level),
+      following = digest(qualifier);
+    const explicit = ['effort', 'reasoning', 'усилие'].map((value) => digest(value));
+    const remaining = a.words.filter(
+      (word, index) =>
+        word !== token || a.words[index + 1] !== following || explicit.includes(a.words[index - 1]),
+    );
+    if (mentions(remaining, level)) return false;
   }
   const named = [...models]
     .map((id) => ({ id, index: position(id) }))
