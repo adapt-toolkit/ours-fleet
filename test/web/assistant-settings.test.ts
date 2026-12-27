@@ -381,7 +381,7 @@ async function claudeFixture(model?:string){
   doc.model.agents.Assistant.brain={inline:{harness:'claude-code',session:'acp',...(model?{model}:{}),effort:'high'}};
   // A pre-existing unpinned profile with an effort can be read but cannot be authored by the editor.
   if(!model)writeFileSync(join(f.split,'agents','Assistant.yaml'),stringify(doc.model.agents.Assistant));
-  else await f.configuration.write(doc.revision,doc.model);
+  else await f.configuration.write(doc.revision,doc.model, () => {});
   Object.assign(f.live,{runningHarness:'claude-code',launchModel:model,runtimeModel:{value:'sonnet'}});
   const rows=[
     ['opus','claude-opus-5-6'],['fable','claude-fable-5-2'],['haiku','claude-haiku-5-5'],

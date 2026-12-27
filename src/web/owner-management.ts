@@ -5,6 +5,7 @@ import { FleetError } from '../application/errors.js';
 import { digest } from '../assistant-chat/store.js';
 import { mentions } from '../application/owner-source.js';
 import { WATCHDOG_DEFAULT_INTERVAL_MS } from '../watchdog/config.js';
+import { requireBoundOwner } from './owner-agents.js';
 import { requireChoice, requireTarget } from './owner-consent.js';
 import type { WebServices } from './server.js';
 import { SessionCatalog, pinSelection } from '../application/session-catalog.js';
@@ -90,8 +91,8 @@ async function configuration(s: WebServices, a: Admission, changed: () => void):
       restart: preview.impact.required,
       roles: preview.impact.roles,
     };
-  if (p.previewHash !== previewHash || !preview.preflight.ok) return stale();
-  const result = await service.write(revision, model);
+  if (p.previewHash !== previewHash) return stale();
+  const result = await service.write(revision, model, () => requireBoundOwner(a));
   changed();
   s.events?.publish('configuration.changed', { revision: result.newRevision });
   return { ...done, revision: result.newRevision };
@@ -260,7 +261,7 @@ export async function management(
       agent: agentEffect(entry, preview.normalizedModel),
       links: current.draft.drafts.edges.filter((e) => e.from === target).map((e) => e.to),
     };
-  if (action !== 'topology.promote' || previewHash !== signature || !preview.preflight.ok)
+  if (action !== 'topology.promote' || previewHash !== signature)
     return stale();
   requireTarget(a);
   if (schedule) requireSchedule(a, schedule);
@@ -273,7 +274,10 @@ export async function management(
     verified = choice.assertSelected;
   }
   fence();
-  const result = await service.promote(input, fence);
+  const result = await service.promote(input, () => {
+    fence();
+    requireBoundOwner(a);
+  });
   changed();
   s.events?.publish('configuration.changed', { revision: result.newRevision });
   s.events?.publish('topology.draft.changed', { revision: result.draftRevision });

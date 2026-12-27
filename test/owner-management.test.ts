@@ -1,5 +1,7 @@
 import { afterEach, beforeEach, it, expect, vi } from 'vitest';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { agentDir } from '../src/paths.js';
+import { activateChat } from '../src/assistant-chat/binding.js';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import '../src/harness/codex.js';
@@ -16,6 +18,8 @@ import type { WebServices } from '../src/web/server.js';
 import { directWords } from '../src/application/owner-source.js';
 import { operation } from '../src/application/owner-operations.js';
 
+let scope: string;
+let revokeAtWrite: boolean;
 let root: string,
   file: string,
   s: WebServices,
@@ -25,7 +29,18 @@ beforeEach(() => {
   vi.stubEnv('OURS_FLEET_HOME', root);
   file = join(root, 'fleet.yaml');
   writeV2Fixture(file, 'roles:\n  Alice:\n    mission: PRIVATE-MARKER\n');
-  const configuration = new FleetConfigService({ configPath: file });
+  vi.stubEnv('OURS_FLEET_ASSISTANT_CHAT', '1');
+  const dir = agentDir('Assistant'), cid = 'Assistant@' + 'a'.repeat(64);
+  mkdirSync(join(dir, '.ours-bridge'), { recursive: true });
+  writeFileSync(join(dir, '.ours-bridge', 'descriptor.json'), JSON.stringify({ cid, generation: 1, capability: 'local' }));
+  scope = activateChat({ role: 'Assistant', dir, cid, generation: 1, task: false, capability: 'local' }).scope;
+  revokeAtWrite = false;
+  let checks = 0;
+  const configuration = new FleetConfigService({ configPath: file, preflight: async () => {
+    // Revoke during the final staged validation, after the save's own preview.
+    if (revokeAtWrite && ++checks === 2) rmSync(join(dir, '.personal-chat.json'));
+    return { ok: true, checks: [] };
+  } });
   const drafts = new TopologyDraftStore({ dir: root });
   const topology = async () =>
     mergeTopology(
@@ -58,12 +73,40 @@ async function call(
     owner: '9'.repeat(64),
     generation: 1,
     cid: 'Assistant@' + 'a'.repeat(64),
-    scope: 'owner',
+    scope,
     words: directWords(words),
   });
   expect(JSON.stringify(result)).not.toContain('PRIVATE-MARKER');
   return result;
 }
+it('rejects config.save if the Owner binding disappears during staged validation', async () => {
+  const { revision } = await call('config.get', 'fleet');
+  const edit = { revision, changes: { team_limit: 7 } };
+  const { previewHash } = await call('config.preview', 'tasks', edit);
+  revokeAtWrite = true;
+  const result = await call('config.save', 'tasks', { ...edit, previewHash, confirmation: 'tasks' }, 'tasks 7');
+  expect(result.state).toBe('rejected');
+  expect(s.configuration!.read().revision).toBe(revision);
+});
+
+it('rejects topology.promote if the Owner binding disappears during staged validation', async () => {
+  const id = 'loop:morning';
+  const initial = await call('topology.get', 'fleet');
+  const draft = await call('topology.draft', id, {
+    revision: initial.revision, fields: { interval: '1h', prompt: 'Report, now!' },
+    edges: [{ kind: 'targets', to: 'agent:Alice' }],
+  });
+  const base = { configRevision: initial.configRevision, draftRevision: draft.revision };
+  const review = await call('topology.preview', id, base);
+  expect(review.valid).toBe(true);
+  revokeAtWrite = true;
+  const result = await call('topology.promote', id, { ...base, confirmation: id, previewHash: review.previewHash },
+    id + ' Alice 1h\nИнструкция: Report, now!');
+  expect(result.state).toBe('rejected');
+  expect(s.configuration!.read().revision).toBe(initial.configRevision);
+  expect(s.topologyDrafts!.read().revision).toBe(draft.revision);
+});
+
 it('pins config changes to exact allowed values, target and preview without exposing source documents', async () => {
   const { revision, agents } = await call('config.get', 'fleet');
   expect(agents).toContain('Alice');

@@ -144,7 +144,7 @@ export class FleetConfigService {
     return result(current, currentModel, next, proposal, redacted, preflight);
   }
 
-  async write(baseRevision: string, input: unknown, beforePublish?: () => void, afterPublish?:()=>void): Promise<ConfigWriteResult> {
+  async write(baseRevision: string, input: unknown, beforePublish: () => void, afterPublish?:()=>void): Promise<ConfigWriteResult> {
     const selection = selectionSnapshot();
     return withFileLock(`${splitRootFor(this.path)}.web-edit.lock`, async () => {
       const current = readSources(this.path);
@@ -157,7 +157,9 @@ export class FleetConfigService {
       const {preflight,assertSelected} = await this.validate(current,currentModel,next,proposal,selection);
       assertRevision(baseRevision, readSources(this.path));
       assertSelected();
-      beforePublish?.();
+      if (!preflight.ok)
+        throw new FleetError('prerequisite_unavailable', 'Configuration preflight failed. Review the checks in the preview.');
+      beforePublish();
       if (!changed.length) {
         afterPublish?.();
         const redacted = redactModel(next);
