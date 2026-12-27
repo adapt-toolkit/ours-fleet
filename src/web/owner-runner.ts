@@ -5,7 +5,7 @@ import {
   type Admission,
   type Outcome,
   isWorkAction,
-  workRequest,
+  canPerformWork,
   reads,
   runOnce,
   lookupStoredOperation,
@@ -49,7 +49,7 @@ async function memberOutcome(s: WebServices, a: Admission, result: Outcome): Pro
 
 export async function executeOwner(s: WebServices, a: Admission, auth?: WebAuth): Promise<Outcome> {
   const { action, target } = a.input;
-  if (a.actor && (!workRequest(a.input) || !boundOwner(a)))
+  if (a.actor && (!canPerformWork(a.input, !!a.actor.workspaceOwner) || !boundOwner(a)))
     return { state: 'rejected', code: 'forbidden' };
   // A replay can return from runOnce without entering the member service.
   if ((action === 'member.add' || action === 'member.get' || action === 'member.preview') && !boundOwner(a))

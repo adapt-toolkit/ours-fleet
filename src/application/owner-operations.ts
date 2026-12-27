@@ -107,17 +107,19 @@ export const writes = [
   'layout.save',
   'layout.delete',
 ] as const;
-export const operation = z
+const requestId = z.string().regex(/^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$/)
+  .describe('Required for every work change. Use a new ID for a new operation. Reuse an ID only for the identical retry.');
+const request = z
   .object({
     source: z.string().max(256).default(''),
-    requestId: z.string().regex(/^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$/).optional(),
+    requestId: requestId.optional(),
     action: z.enum([...reads, ...writes]),
     confirmedProposal: z.enum([...writes, 'privacy.get', 'login.status','contact.list','setup.status', 'telegram.get']).optional(),
     target: z.string().trim().min(1).max(256),
     params: z.record(z.string(), z.unknown()),
   })
   .strict();
-export type Operation = z.infer<typeof operation>;
+export type Operation = z.infer<typeof request>;
 // The runtime supplies the actor. A work request cannot grant itself access
 // to device, account, private chat or host administration operations.
 export const workActions = [
@@ -132,10 +134,54 @@ export function isWorkAction(action: string) {
   return (workActions as readonly string[]).includes(action);
 }
 
-export const workOperation = operation.omit({ confirmedProposal: true }).extend({ action: z.enum(workActions) });
-export function workRequest(input: Operation) {
-  return isWorkAction(input.action) && !(input.action === 'receipt' && input.params.administration === true);
+// These are ordinary workspace operations for the verified personal
+// Assistant. Mission membership never confers workspace-wide powers.
+const workspaceActions = new Set<Operation['action']>([
+  'agents', 'agent.preview', 'agent.removal', 'agent.settings', 'live.settings',
+  'agent.create', 'agent.start', 'agent.stop', 'agent.restart', 'agent.fresh',
+  'agent.cancelFresh', 'agent.delete', 'agent.save', 'agent.apply', 'live.change',
+  'session.interrupt', 'session.command', 'session.update', 'session.resume', 'session.native',
+  'list.create', 'list.prefix', 'list.rename', 'list.delete', 'layout.save', 'layout.delete',
+]);
+
+export function workRequest({action, params}: Operation) {
+  if (action === 'receipt') return params.administration !== true;
+  if (isWorkAction(action)) return true;
+  if (!workspaceActions.has(action)) return false;
+  if (action === 'session.native') return params.field === 'model' || params.field === 'effort';
+  if (action === 'agent.create') {
+    // The creation service validates the full request and rechecks the
+    // effective policy. Acknowledging a new risk needs the protected path.
+    const creation = params.request as Partial<import('./role-creation-service.js').CreateRoleSessionRequest> | undefined;
+    if (creation?.permissions?.approval === 'allow' || creation?.permissions?.filesystem === 'unrestricted'
+        || creation?.highRiskAcknowledged || creation?.reuseExistingIdentityAcknowledged
+        || creation?.unverifiedIdentityAcknowledged) return false;
+  }
+  return true;
 }
+
+export function canPerformWork(input: Operation, workspaceOwner: boolean) {
+  return workRequest(input) && (workspaceOwner || isWorkAction(input.action));
+}
+
+const readOnly = (action: Operation['action']) => (reads as readonly string[]).includes(action);
+const hasOperationId = (input: Operation) => readOnly(input.action) || !workRequest(input) || !!input.requestId;
+const missingId = { path: ['requestId'], message: 'A new requestId is required for each work change. Reuse it only for the same retry.' };
+export const operation = request.refine(hasOperationId, missingId);
+// JSON Schema consumers must see the required ID as well. Two operations
+// have both ordinary and protected variants. Their params decide the path.
+const ordinaryWrite = (action: typeof writes[number]) =>
+  isWorkAction(action) || (workspaceActions.has(action) && action !== 'agent.create' && action !== 'session.native');
+export const assistantOperation = z.union([
+  request.extend({ action: z.enum(writes.filter(ordinaryWrite)), requestId }),
+  request.extend({ action: z.enum([...reads, ...writes.filter(action => !ordinaryWrite(action))]) })
+    .refine(hasOperationId, missingId),
+]);
+const agentRequest = request.omit({ confirmedProposal: true });
+export const workOperation = z.union([
+  agentRequest.extend({ action: z.enum(workActions.filter(readOnly)) }),
+  agentRequest.extend({ action: z.enum(workActions.filter(action => !readOnly(action))), requestId }),
+]);
 
 export type Admission = {
   actor?: { role: string; temporary: boolean; task: boolean; assignedTaskId?: string; workspaceOwner?: boolean };
@@ -169,9 +215,6 @@ function verify(b: ChatBinding, input: Operation, telegram?: TelegramDelivery) {
   )
     deny();
   new AssistantIntents(b, undefined, telegram).assertLaunch(input.source);
-  const self =
-    input.target === 'Assistant' &&
-    ['agent.stop', 'agent.restart', 'agent.fresh', 'agent.apply'].includes(input.action);
   if (telegram) {
     if (
       isPrivate(input.action) ||
@@ -182,7 +225,6 @@ function verify(b: ChatBinding, input: Operation, telegram?: TelegramDelivery) {
       input.action === 'contact.list'
     )
       return deny();
-    if (self && !telegram.acknowledged?.()) return deny();
     if (!telegram.direct?.length) return deny();
     const words = evidence(input, telegram.direct, telegram.proposal);
     return words;
@@ -194,16 +236,6 @@ function verify(b: ChatBinding, input: Operation, telegram?: TelegramDelivery) {
         .get(b.scope, input.source);
       const words = directWords(row?.text);
       if (!words.length) deny();
-      if (
-        self &&
-        (!row ||
-          !chat.db
-            .prepare(
-              "select 1 from entries where scope=? and seq>? and side='assistant' and promptId=? and trim(text)<>''",
-            )
-            .get(b.scope, row.seq, row.promptId))
-      )
-        return deny();
       const previous =
         row && input.confirmedProposal
           ? chat.db
@@ -252,10 +284,10 @@ export class OwnerTickets {
   }
   offerWork(runtime: ManagedRuntime, raw: z.input<typeof operation>) {
     const input = operation.parse(structuredClone(raw));
-    if (!workRequest(input)) return deny();
     const { role, cid, generation } = agentActor(runtime);
     const temporary = runtime.dir === agentDir(role, true);
     const binding = role === 'Assistant' && !temporary && !runtime.task ? verifiedChatBinding(runtime) : undefined;
+    if (!canPerformWork(input, !!binding)) return deny();
     const actor = { role, temporary, task: runtime.task, ...(binding ? { workspaceOwner: true } : {}) };
     return this.reserve(input, () => {
       const current = agentActor(runtime);
@@ -276,6 +308,7 @@ export class OwnerTickets {
   }
   offer(b: ChatBinding, raw: z.input<typeof operation>, telegram?: TelegramDelivery) {
     const input = operation.parse(structuredClone(raw));
+    if (b.agentFence) return deny();
     if (workRequest(input)) return this.offerWork(b.runtime, input);
     verify(b, input, telegram);
     return this.reserve(input, () => {
@@ -326,6 +359,7 @@ export async function runOnce(
 ): Promise<Outcome> {
   const { owner } = a;
   let input = a.input;
+  if (a.actor && !input.requestId) throw new FleetError('invalid_request', missingId.message);
   if (input.action === 'session.command' && typeof input.params.command === 'string') {
     const command = commandName(input.params.command);
     const { args } = input.params;
@@ -376,7 +410,7 @@ export async function runOnce(
   });
 
   const key = a.actor
-    ? digest([owner, 'work', input.requestId ?? hash])
+    ? digest([owner, 'work', input.requestId])
     : scoped
       ? digest([owner, input.source, 'private-operation'])
       : digest([owner, input.source, family, target, secondary ?? null]);

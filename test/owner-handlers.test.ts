@@ -321,14 +321,14 @@ for (const [cases, handler] of [
           );
         const request = action==='session.native'?'Atlas status hub workspace-write':'Atlas status hub';
         if (protectedTarget) {
-          await expect(handler === missionAction
-            ? execute(request, { ...params, confirmation: 'SomeoneElse' })
-            : execute('SomeoneElse status hub')).rejects.toMatchObject({
+          await expect(action === 'session.native' || action === 'session.permission'
+            ? execute('SomeoneElse status hub')
+            : execute('', { ...params, confirmation: 'SomeoneElse' })).rejects.toMatchObject({
             code: 'forbidden',
           });
           expect(service).not.toHaveBeenCalled();
         }
-        const result = await execute(request);
+        const result = await execute(action === 'session.native' || action === 'session.permission' ? request : '');
         expect(result.state).toMatch(/^(accepted|succeeded)$/);
         expect(service).toHaveBeenCalledTimes(1);
         expect(service).toHaveBeenCalledWith(...args);
@@ -419,4 +419,14 @@ it('closes the explicit room independently of the conversation text', async () =
     ),
   ).resolves.toMatchObject({ state: 'accepted', taskId });
   expect(launchTaskLayoutOperation).toHaveBeenCalledWith({ ...input, operation: 'close-room', room: 'other' });
+});
+
+it('applies saved settings with retained context without confirmation or a message', async () => {
+  settings.restartAgent.mockResolvedValueOnce(receipt);
+  const result = await agentAction({} as never, {
+    input:{action:'agent.apply',target,params:{revision:'r',fresh:false}}, words:[],
+  } as unknown as Admission,key,vi.fn());
+  expect(result).toMatchObject({state:'accepted'});
+  expect(settings.restartAgent).toHaveBeenLastCalledWith(expect.objectContaining({id:target}),
+    {actionId:key,confirmation:target,revision:'r',fresh:false},anyFunction);
 });

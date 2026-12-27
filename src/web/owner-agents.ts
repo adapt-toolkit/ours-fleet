@@ -10,7 +10,7 @@ import { chatConfig, transcriptAccess } from '../assistant-chat/binding.js';
 import type { CreateRoleSessionRequest } from '../application/role-creation-service.js';
 import { ROLE_NAME_RE } from '../config.js';
 import {restartSummary} from '../application/lifecycle-summary.js';
-import { requireChoice, requireTarget } from './owner-consent.js';
+import { requireChoice, requireTarget, requireExactTarget } from './owner-consent.js';
 import type { WebServices } from './server.js';
 
 const token = z.string().trim().min(1).max(256);
@@ -196,7 +196,10 @@ export async function agentAction(
         };
       if (p.previewHash !== undefined && p.previewHash !== preview.previewHash)
         throw new FleetError('stale_state', 'Preview changed');
-      if (risks.elevated || risks.identity !== 'missing') requireTarget(a);
+      if (risks.elevated || risks.identity !== 'missing') {
+        if (a.actor) forbid();
+        requireTarget(a);
+      }
       const created = await s.creation.create(
         request,
         preview.previewHash,
@@ -222,7 +225,7 @@ export async function agentAction(
       };
     }
     case 'agent.delete': {
-      requireTarget(a);
+      requireExactTarget(a);
       if (id === 'Assistant') forbid();
       const result = await s.removal!.remove({
         role: id,
@@ -244,7 +247,7 @@ export async function agentAction(
       return { ...done, revision: result.revision };
     }
     case 'agent.apply': {
-      requireTarget(a);
+      if (p.fresh === true) requireExactTarget(a);
       const result = await session.apply(
         {
           actionId: key,
@@ -257,7 +260,7 @@ export async function agentAction(
       return { state: result.state, actionId: key, roleId: id };
     }
     case 'agent.cancelFresh': {
-      requireTarget(a);
+      requireExactTarget(a);
       const receipt=await s.commands.execute({
         roleId:id,action:'cancel_fresh',actionId:key,confirmation:id,expectedRequest:token.parse(p.expectedRequest),guard,
       });
@@ -275,7 +278,7 @@ export async function agentAction(
           'agent.fresh': 'restart_fresh',
         } as const
       )[action];
-      if (id === 'Assistant' || operation === 'restart_fresh') requireTarget(a);
+      if (operation === 'restart_fresh') requireExactTarget(a);
       const receipt = await s.commands.execute({
         roleId: id,
         action: operation,
@@ -329,7 +332,6 @@ export async function agentAction(
     }
     case 'session.command': {
       const command = token.parse(p.command);
-      requireChoice(a, command);
       const { state } = await terminal().command({
         commandId,
         sessionGeneration: token.parse(p.generation),

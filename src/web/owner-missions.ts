@@ -13,6 +13,7 @@ import type { WebServices } from './server.js';
 import { SessionCatalog } from '../application/session-catalog.js';
 import { createMission, transitionTask } from './owner-shared.js';
 import { requireBoundOwner } from './owner-agents.js';
+import { requireExactTarget } from './owner-consent.js';
 import type { TaskRoomActor } from '../application/task-room-service.js';
 
 const str = z.string().trim().min(1).max(256);
@@ -77,9 +78,6 @@ export async function missionAction(
       'room.open', 'member.preview', 'member.add', 'member.get'].includes(action)
   );
   const deny = (): never => { throw new FleetError('forbidden', 'This operation is outside the agent’s mission.'); };
-  const checkRemoval = () => {
-    if (p.confirmation !== target) throw new FleetError('forbidden', 'Confirm the exact target before deleting it.');
-  };
   const associations = () => SessionManagement.associations(api, () => s.query.list(true), () => requireBoundOwner(a));
   switch (action) {
     case 'tasks':
@@ -110,7 +108,7 @@ export async function missionAction(
       return { ...done, revision: r.revision };
     }
     case 'layout.delete':
-      checkRemoval();
+      requireExactTarget(a);
       await s.roomLayouts!.remove(target, str.parse(p.revision));
       markChanged();
       s.events?.publish('room_layouts.changed', { name: target });
@@ -127,7 +125,7 @@ export async function missionAction(
       await api.renameTaskList({ actor, name: target, newName: str.parse(p.newName) });
       return done;
     case 'list.delete':
-      checkRemoval();
+      requireExactTarget(a);
       await api.deleteTaskList({
         actor,
         name: target,
@@ -205,11 +203,11 @@ export async function missionAction(
       return { state: pending ? 'accepted' : 'succeeded', taskId, pending };
     }
     case 'task.files':
-      checkRemoval();
+      requireExactTarget(a);
       await api.removeTaskWorkingFiles(input);
       return { ...done, taskId };
     case 'task.delete': {
-      checkRemoval();
+      requireExactTarget(a);
       if ((await api.requestTaskDeletion(input)).status === 'already_absent')
         return { ...done, taskId, already_absent: true };
       markChanged();

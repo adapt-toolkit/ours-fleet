@@ -5,7 +5,7 @@ import { join } from 'node:path';
 import { Wire } from '../agent-ours/wire.js';
 import { verifiedChatBinding } from '../assistant-chat/binding.js';
 import { proof } from '../assistant-chat/owner-tool.js';
-import { type Admission, operation, workRequest, workScope } from '../application/owner-operations.js';
+import { type Admission, operation, canPerformWork, workRequest, workScope } from '../application/owner-operations.js';
 import { withAgentLaunch } from '../application/team-authority.js';
 import { canonicalAddress } from '../ours-address.js';
 import { agentDir } from '../paths.js';
@@ -66,7 +66,7 @@ export async function redeem(ticket: string, signature: string): Promise<Redeeme
           if (claim.owner !== expected.owner || claim.scope !== expected.scope) throw Error('forbidden');
         }
         const input = operation.parse(claim.input);
-        if (Boolean(lifetime) !== workRequest(input)) throw Error('forbidden');
+        if (lifetime ? !canPerformWork(input, !!claim.actor?.workspaceOwner) : workRequest(input)) throw Error('forbidden');
         resolve({
           ...claim, input,
           runAsAgent: lifetime ? work => withAgentLaunch({ ...runtime, task: claim.actor!.task }, work) : undefined,

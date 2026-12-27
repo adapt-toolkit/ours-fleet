@@ -3,7 +3,7 @@ import { FleetError } from '../application/errors.js';
 import { createHmac } from 'node:crypto';
 import type { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { z } from 'zod';
-import { operation, reads, workOperation, workRequest, type OwnerTickets } from '../application/owner-operations.js';
+import { assistantOperation, reads, workOperation, workRequest, type OwnerTickets } from '../application/owner-operations.js';
 import type { TelegramDeliveries } from '../application/telegram-deliveries.js';
 import { requestWebControl } from '../web/control.js';
 import { agentDir } from '../paths.js';
@@ -27,13 +27,13 @@ export function registerOwnerTool(
     'fleet_owner',
     {
       description: 'Authenticated Fleet work. Use request {action,target,params,requestId}. '
-        + 'Use a stable requestId for each change and reuse it after interruption. Check receipt before repeating. '
+        + 'A requestId is required for every work change. Give each new operation a distinct ID, including repeated actions after state changes. Retry with the identical ID and parameters. Check receipts and actual state after uncertainty. '
         + 'For missions, rooms and participants no Owner message, proposal, Telegram ID or preview is required. '
         + 'Use standing model and cost preferences. Ask only for a new decision. '
         + existingMissionRoute + ' Use help with target missions, sessions or organization.'
-        + (administrative ? ' For host administration and private actions only, use the direct App or Telegram request source and follow the protected action guidance. Never send secrets. For an administrative receipt set params.administration=true.' : ''),
+        + (administrative ? ' Routine agent, session, model, list and layout operations need no source or proposal. Repeat the exact target in params.confirmation for deletion or fresh context. For private, elevated and protected administrative actions follow the source and consent instructions in help. For a protected receipt set params.administration=true. Never send secrets.' : ''),
       inputSchema: {
-        request: administrative ? operation : workOperation,
+        request: administrative ? assistantOperation : workOperation,
         telegramWireId: z
           .string()
           .regex(/^[A-Fa-f0-9]{64}$/)
