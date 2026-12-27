@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
-import { mkdtempSync, existsSync, writeFileSync, readFileSync, rmSync } from 'node:fs';
+import { renameSync, mkdtempSync, existsSync, writeFileSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import {
@@ -85,10 +85,12 @@ describe('model recovery', () => {
   it.each(['{', '{}', 'null'])('does not silently reset damaged authorization %s', raw => {
     const path = join(dir, '.model-recovery.json');
     writeFileSync(path, raw);
-    expect(() => effectiveModelForRole(dir, role())).toThrow(/reset required/);
+    expect(() => effectiveModelForRole(dir, role())).toThrow(/stop.*move.*\.model-recovery\.json.*restart/i);
     expect(modelRecoveryHeld(dir)).toBe(true);
     expect(readFileSync(path, 'utf8')).toBe(raw);
-    expect(resetModelRecovery(dir, role())?.effectiveModel).toBe('primary');
+    renameSync(path,path+'.saved');
+    expect(effectiveModelForRole(dir, role())).toBe('primary');
+    expect(readFileSync(path+'.saved','utf8')).toBe(raw);
     expect(modelRecoveryHeld(dir)).toBe(false);
   });
 

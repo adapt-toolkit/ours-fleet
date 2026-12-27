@@ -42,6 +42,8 @@ export type RecoveryAction =
 
 const fingerprint = (chain: string[]): string =>
   createHash('sha256').update(JSON.stringify(chain)).digest('hex');
+const invalidRecovery = (part: string) => new Error('Invalid model recovery ' + part +
+  '. Stop the agent, review the configured model chain, move .model-recovery.json aside in the agent state directory, then restart to use the first model.');
 const pathOf = (dir: string) => join(dir, '.model-recovery.json');
 
 export function classifyFailureText(
@@ -89,7 +91,7 @@ export function reconcileModelRecovery(
   const existing = readRecovery(dir);
   if (existing?.chainFingerprint === fingerprint(chain)) {
     if (existing.declaredModel !== chain[0] || chain[existing.index] !== existing.effectiveModel)
-      throw new Error('Invalid model recovery selection. Explicit recovery reset required.');
+      throw invalidRecovery('selection');
     return existing;
   }
   return resetModelRecovery(dir, role, now);
@@ -169,7 +171,7 @@ function readRecovery(dir: string): ModelRecoveryLedger | undefined {
     if ((error as NodeJS.ErrnoException).code === 'ENOENT') return;
     throw error;
   }
-  const invalid = new Error('Invalid model recovery ledger. Explicit recovery reset required.');
+  const invalid = invalidRecovery('ledger');
   let value: ModelRecoveryLedger;
   try { value = JSON.parse(raw); } catch { throw invalid; }
   if (value?.schemaVersion !== 1 || typeof value.heldDown !== 'boolean'
