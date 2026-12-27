@@ -1,18 +1,18 @@
-import {codexOwnership, desktopOpen} from '../codex-desktop.js';
+import {codexOwnership} from '../codex-desktop.js';
 import { createHash } from 'node:crypto';
 import { join } from 'node:path';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { atomicPrivateWrite } from '../agent-ours/state.js';
 import {admitNativeResume,nativeReceiptPath,readNativeReceipt} from '../application/native-resume-store.js';
 import type { NativeParticipation } from '../native-participation.js';
-import { sharedCodexAccess, finishCodexThread, holdCodexThread, listSavedCodexThreads, unarchiveCodexThread, type SavedCodexThread } from '../native-codex-wake.js';
-import { clearCodexArchived, codexArchived, codexArchivedIds, isNativeHidden } from '../session-hidden.js';
-import { lastMissionForNative } from '../application/session-missions.js';
+import { sharedCodexAccess, finishCodexThread, holdCodexThread, unarchiveCodexThread } from '../native-codex-wake.js';
+import { clearCodexArchived, codexArchived } from '../session-hidden.js';
+import { CodexSessionCatalogue } from './codex-session-catalogue.js';
 import { FleetError } from '../application/errors.js';
 
 export type CodexResumeReceipt = { id: string; requestId: string; state: 'starting' | 'ready' | 'failed'; settled: boolean; roleId?: string; error?: string };
 type StoredReceipt = CodexResumeReceipt & { hash: string; pid: number };
-export type CodexCatalogueRow = SavedCodexThread & { state: 'inactive'; lastMissionId?: string };
+
 
 const THREAD_ID = /^[A-Za-z0-9][A-Za-z0-9_-]{7,79}$/;
 const REQUEST_ID = /^[A-Za-z0-9_-]{8,200}$/;
@@ -57,23 +57,21 @@ export class CodexSessionResume {
     return { registry, socket: grant.codexSocket, grant: grant.grant };
   }
 
-  /**
-   * Saved Codex sessions not running now, with the mission each was last in. Includes a thread a failed Finish left
-   * archived (`reopenFailed: true`; Start/Resume retries the unarchive first); never a session removed from Ours (hidden).
-   */
-  async inactive(limit = 50): Promise<{ sessions: CodexCatalogueRow[] }> {
-    const { socket,registry } = await this.socket();
-    const open=await desktopOpen(registry);
-    let threads: SavedCodexThread[];
-    const marked = codexArchivedIds();
-    try { threads = await listSavedCodexThreads(socket, limit, marked); }
-    catch { throw new FleetError('capability_unavailable', 'Codex is not running on this computer. Open Codex once to list its saved sessions.'); }
-    // A marked thread listed as not archived was unarchived elsewhere: its marker is done.
-    for (const thread of threads) if (!thread.reopenFailed && marked.includes(thread.id)) clearCodexArchived(thread.id);
-    return { sessions: threads.filter(thread => !open.has(thread.id) && !isNativeHidden('codex', thread.id)).map(thread => {
-      const lastMissionId = lastMissionForNative('codex', thread.id);
-      return { ...thread, state: 'inactive' as const, ...(lastMissionId ? { lastMissionId } : {}) };
-    }) };
+  private async catalogue() {
+    const { registry, socket, grant } = await this.socket();
+    return new CodexSessionCatalogue(registry, socket, grant, this.ownership);
+  }
+  async inactive(limit = 50, cursor?: string) {
+    return (await this.catalogue()).list(false, limit, cursor);
+  }
+  async active(limit = 50, cursor?: string) {
+    return (await this.catalogue()).list(true, limit, cursor);
+  }
+  async session(id: string) {
+    return (await this.catalogue()).session(exactThread(id));
+  }
+  async transcript(id: string, limit: number) {
+    return (await this.catalogue()).transcript(exactThread(id), limit);
   }
 
   receipt(id: string, requestId: string): CodexResumeReceipt {

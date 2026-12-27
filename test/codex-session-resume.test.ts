@@ -14,6 +14,7 @@ import { codexArchived } from '../src/session-hidden.js';
 vi.mock('../src/codex-desktop.js', async importOriginal => ({
   ...await importOriginal<typeof import('../src/codex-desktop.js')>(),
   codexOwnership: async () => 'free' as const,
+  codexOwnershipSnapshot: async () => ({state: () => 'free' as const}),
 }));
 
 const THREAD = 'thread-0001-saved';
@@ -27,6 +28,7 @@ let turns: Array<{ id: string; status: string }>; let order: string[];
 beforeEach(async () => {
   root = mkdtempSync(join(process.platform === 'darwin' ? '/private/tmp' : tmpdir(), 'ours-codex-resume-'));
   vi.stubEnv('OURS_FLEET_HOME', root);
+  respond = undefined;
   socket = root + '/app.sock';
   loaded = new Set(['running-thread']); rows = []; calls = []; joinsOnLoad = true; archiveKeepsLoaded = false; unarchiveFails = false;
   turns = []; order = []; archiveWasRecoverable = false;
@@ -36,6 +38,8 @@ beforeEach(async () => {
     const { id, method, params } = JSON.parse(String(raw));
     if (id === undefined) return;
     calls.push(method);
+    const custom=respond?.(method,params);
+    if(custom){ws.send(JSON.stringify({id,...('error' in custom?custom:{result:custom})}));return;}
     let result: unknown = {};
     switch (method) {
       case 'initialize': break;
@@ -88,7 +92,7 @@ it('lists saved Codex sessions that are not running, with the mission each was l
   writeFileSync(join(dir, createHash('sha256').update(`native:codex:${THREAD}`).digest('hex') + '.json'), JSON.stringify({ taskId: 'task-3', at: 'x' }));
   const service = new CodexSessionResume(join(root, 'resumes'), async () => registry());
   const { sessions } = await service.inactive();
-  expect(sessions).toEqual([{ id: THREAD, title: 'Saved work', cwd: '/w/saved', updatedAt: new Date(10_000).toISOString(), state: 'inactive', lastMissionId: 'task-3' }]);
+  expect(sessions).toEqual([{ id: THREAD, title: 'Saved work', cwd: '/w/saved', updatedAt: new Date(10_000).toISOString(), state: 'inactive', input: 'resume', lastMissionId: 'task-3' }]);
 });
 
 it('resumes a saved thread in the Codex App Server, becomes ready once it joins, and Finish ends the hold', async () => {
@@ -338,4 +342,99 @@ it('refuses a resume response naming a different thread even if the role appears
     expect(order).toEqual(['resume:wrong-target']);
     await vi.waitFor(() => expect(service.hosts('wrong-target')).toBe(false));
   } finally { await service.close(); }
+});
+
+let respond: ((method:string,params:any)=>any)|undefined;
+
+function catalogue(){
+ return new CodexSessionResume(join(root,'resumes'),async()=>registry());
+}
+it('continues past a fully filtered page with the original provider cursor and no activation',async()=>{
+ const cursors:unknown[]=[];
+ respond=(method,params)=>{
+  if(method!=='thread/list')return;
+  cursors.push(params.cursor);
+  return params.cursor ? {data:[{id:THREAD,name:'Saved',source:'cli'}],nextCursor:null}
+    : {data:[{id:'running-thread'}],nextCursor:'c+/1=?'};
+ };
+ const service=catalogue();
+ const first=await service.inactive(1);
+ expect(first.sessions).toEqual([]);
+ expect(first.nextCursor).toBeTruthy();
+ const second=await service.inactive(1,first.nextCursor);
+ expect(second.sessions.map(row=>row.id)).toEqual([THREAD]);
+ expect(second.nextCursor).toBeUndefined();
+ expect(cursors).toEqual([null,'c+/1=?']);
+ expect(calls).not.toContain('thread/resume');
+});
+it('shows loaded interactive threads without joined roles and distinguishes missing integration from a shared connection', async()=>{
+ loaded.add('shared-terminal');
+ loaded.add('already-joined');
+ loaded.add('internal-exec');
+ rows.push({harness:'codex',nativeId:'already-joined',name:'joined'});
+ respond=(method,p)=>method==='thread/read'&&p.threadId==='internal-exec'?{thread:{id:p.threadId,source:'exec'}}:undefined;
+ const service=catalogue();
+ const page=await service.active(20);
+ expect(page.sessions).toHaveLength(3);
+ expect(page.sessions).toContainEqual(expect.objectContaining({id:'already-joined',roleId:'joined',input:'bridge'}));
+ expect(page.sessions).toContainEqual(expect.objectContaining({id:'running-thread',state:'active',reason:'integration_missing',input:'unavailable'}));
+ expect(page.sessions).toContainEqual(expect.objectContaining({id:'shared-terminal',state:'active',input:'resume'}));
+ expect((await service.session('running-thread')).session).toMatchObject({state:'active',input:'unavailable',reason:'integration_missing'});
+ expect(calls).not.toContain('thread/resume');
+});
+it('reads a saved interactive conversation without loading it and shares live message visibility rules',async()=>{
+ respond=(method,p)=>method==='thread/read'?{thread:{id:p.threadId,name:'Before launch',source:'cli',turns:[{items:[
+  {type:'userMessage',id:'1',content:[{type:'text',text:'Hi'}]},
+  {type:'agentMessage',id:'2',text:'Answer'},
+  {type:'agentMessage',id:'3',text:'hidden',display:{mode:'hide'}},
+  {type:'agentMessage',id:'4',text:'blocked',moderation:{}},
+  {type:'commandExecution',id:'5',text:'private'},
+ ]}]}}:undefined;
+ const service=catalogue();
+ expect((await service.session(THREAD)).session).toMatchObject({id:THREAD,title:'Before launch',state:'inactive',input:'resume'});
+ expect((await service.transcript(THREAD,2)).messages).toEqual([{id:'1',role:'user',text:'Hi'},{id:'2',role:'assistant',text:'Answer'}]);
+ expect((await service.transcript(THREAD,1)).messages.map(m=>m.id)).toEqual(['2']);
+ expect(calls.every(m=>['initialize','thread/read','thread/loaded/list'].includes(m))).toBe(true);
+});
+it.each(['wrong','ephemeral','internal','hidden','managed','revoked'])('withholds history if the requested identity becomes %s',async kind=>{
+ const grant={grant:'g',codexSocket:socket};
+ const {hideSession,nativeSessionKey}=await import('../src/session-hidden.js');
+ const {agentsRoot}=await import('../src/paths.js');
+ respond=(method,p)=>{
+  if(method!=='thread/read')return;
+  if(kind==='revoked')grant.grant='changed';
+  if(kind==='hidden')hideSession({key:nativeSessionKey('codex',THREAD),origin:'native',harness:'codex',name:'Test',nativeId:THREAD});
+  if(kind==='managed'){const dir=join(agentsRoot(),'new');mkdirSync(dir,{recursive:true});writeFileSync(join(dir,'.session-id'),THREAD);}
+  return {thread:{id:kind==='wrong'?'another-thread':p.threadId,source:kind==='internal'?'exec':'cli',ephemeral:kind==='ephemeral',turns:[]}};
+ };
+ const service=new CodexSessionResume(join(root,'resumes'),async()=>({...registry(),authorization:()=>grant} as unknown as NativeParticipation));
+ await expect(service.transcript(THREAD,20)).rejects.toMatchObject({code:kind==='revoked'?'forbidden':'resource_not_found'});
+ expect(calls).not.toContain('thread/resume');
+});
+it.each(['elsewhere','unknown'] as const)('explains %s ownership in the detail view without starting the thread', async state=>{
+ const service=new CodexSessionResume(join(root,'resumes'),async()=>registry(),undefined,undefined,async()=>state);
+ expect((await service.session(THREAD)).session).toMatchObject(state==='elsewhere'
+  ? {state:'elsewhere',input:'unavailable',reason:'external_owner'}
+  : {state:'unknown',input:'resume',reason:'ownership_unknown',confirmUnknownOwner:true});
+ expect(calls).not.toContain('thread/resume');
+});
+it('rejects repeated pagination cursors instead of duplicating a page',async()=>{
+ respond=method=>method==='thread/list'?{data:[],nextCursor:'same'}:undefined;
+ const service=catalogue();
+ const page=await service.inactive(1);
+ await expect(service.inactive(1,page.nextCursor)).rejects.toMatchObject({code:'capability_unavailable'});
+});
+
+it.each(['approved','outside','different'] as const)('uses only the %s authorized history when thread turns are unsupported',async location=>{
+ const home=join(root,'authorized'),dir=join(location==='outside'?root:home,'sessions');
+ mkdirSync(dir,{recursive:true});
+ const path=join(dir,'history.jsonl');
+ writeFileSync(path,[{type:'session_meta',payload:{id:location==='different'?'wrong-thread':THREAD}},
+ {type:'event_msg',payload:{type:'item_completed',thread_id:THREAD,item:{id:'answer',type:'AgentMessage',content:[{type:'text',text:'From disk'}]}}}].map(m=>JSON.stringify(m)).join('\n'));
+ respond=(method,p)=>method!=='thread/read'?undefined:p.includeTurns?{error:{message:'list_turns is not supported'}}:{thread:{id:THREAD,path,source:'cli'}};
+ const service=new CodexSessionResume(join(root,'resumes'),async()=>({...registry(),authorization:()=>({grant:'g',codexSocket:socket,codexHome:home})} as unknown as NativeParticipation));
+ const read=service.transcript(THREAD,10);
+ if(location==='approved')await expect(read).resolves.toEqual({messages:[{id:'answer',role:'assistant',text:'From disk'}]});
+ else await expect(read).rejects.toMatchObject({code:'capability_unavailable'});
+ expect(calls).not.toContain('thread/resume');
 });

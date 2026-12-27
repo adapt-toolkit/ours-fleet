@@ -61,7 +61,7 @@ it('native-resume-replay retains both installed catalogues and their distinct na
   const {savedSessionService}=await import('../src/harness/native-lifecycle.js');
   const catalogue={active:vi.fn(async()=>({sessions:[]})),inactive:vi.fn(async()=>({sessions:[]})),transcript:vi.fn(async()=>({messages:[]}))};
   const claude={start:vi.fn(),receipt:vi.fn()};
-  const codex={inactive:vi.fn(async()=>({sessions:[]})),start:vi.fn(),receipt:vi.fn()};
+  const codex={active:vi.fn(async()=>({sessions:[]})),transcript:vi.fn(async()=>({messages:[]})),inactive:vi.fn(async()=>({sessions:[]})),start:vi.fn(),receipt:vi.fn()};
   const service=savedSessionService(catalogue as never,claude as never,codex as never);
   const guard=vi.fn();
   await service.list('claude',{});
@@ -69,12 +69,15 @@ it('native-resume-replay retains both installed catalogues and their distinct na
   await service.list('claude',{state:'inactive',cursor:'next'});
   expect(catalogue.inactive).toHaveBeenCalledWith(50,'next');
   await service.list('codex',{});
-  expect(codex.inactive).toHaveBeenCalledWith(50);
-  await expect(service.list('codex',{state:'active'})).rejects.toMatchObject({code:'invalid_request'});
+  expect(codex.inactive).toHaveBeenCalledWith(50,undefined);
+  await service.list('codex',{state:'active',cursor:'page-2'});
+  expect(codex.active).toHaveBeenCalledWith(50,'page-2');
+  await expect(service.list('codex',{state:'invalid'})).rejects.toMatchObject({code:'invalid_request'});
   await expect(service.list('claude',{state:'inactive',limit:'101'})).rejects.toMatchObject({code:'invalid_request'});
   await service.transcript('claude','N','99');
   expect(catalogue.transcript).toHaveBeenCalledWith('N',99);
-  expect(()=>service.transcript('codex','N')).toThrow(/unavailable/);
+  await service.transcript('codex','N');
+  expect(codex.transcript).toHaveBeenCalledWith('N',200);
   await service.resume('claude','N','request-1','message',guard);
   expect(claude.start).toHaveBeenCalledWith('N','request-1','message',guard);
   await service.resume('codex','N','request-2',undefined,guard);

@@ -35,3 +35,14 @@ export async function readCodexHistory(path:string,threadId:string){
   return {messages:[...messages.values()],finished};
  }finally{await file.close().catch(()=>{});}
 }
+
+export type CodexMessageItem={id:string;type:string;text?:string;clientId?:string;phase?:string;content?:Array<{type:string;text?:string}>;moderation?:unknown;display?:{mode?:string}};
+/** The live and saved views must suppress exactly the same provider items. */
+export function visibleCodexMessage(item:CodexMessageItem,startedAt?:number):NativeMessage|undefined {
+ if(item.type!=='userMessage'&&item.type!=='agentMessage')return;
+ if(item.moderation||item.display?.mode==='hide'||item.display?.mode==='block')return;
+ const text=item.type==='agentMessage'?item.text??'':(item.content??[]).filter(c=>c.type==='text').map(c=>c.text??'').join('\n');
+ if(!text)return;
+ return {id:item.id,role:item.type==='userMessage'?'user':'assistant',text,
+  ...(startedAt?{at:new Date(startedAt*1000).toISOString()}:{})};
+}

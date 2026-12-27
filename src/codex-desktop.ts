@@ -70,12 +70,16 @@ export async function codexWriters(home: string, proc = '/proc') {
   };
 }
 
-export async function codexOwnership(registry: NativeParticipation, id: string): Promise<CodexOwnership> {
+export async function codexOwnershipSnapshot(registry: NativeParticipation) {
   const grant = registry.authorization();
   const home = defaultCodexHome();
   if (process.platform !== 'linux' || grant?.codexHome !== home ||
-      grant.codexSocket !== defaultCodexSocket(home)) return 'unknown';
-  return (await codexWriters(home)).state(id);
+      grant.codexSocket !== defaultCodexSocket(home)) return { state: (_id: string) => 'unknown' as const };
+  return codexWriters(home);
+}
+
+export async function codexOwnership(registry: NativeParticipation, id: string): Promise<CodexOwnership> {
+  return (await codexOwnershipSnapshot(registry)).state(id);
 }
 
 export async function desktopOpen(registry: NativeParticipation) {

@@ -15,19 +15,15 @@ export const codexSessionAdapter: NativeSessionAdapter = {
   saved({ codex }) {
     return {
       label: 'Codex',
-      states: ['inactive'],
-      async list({ state = 'inactive', limit }) {
-        if (state !== 'inactive')
-          throw new FleetError(
-            'invalid_request',
-            'Running Codex sessions are listed with the roles; state must be inactive',
-          );
-        const page = await codex.inactive(limitOf(limit, 50, 100));
-        return {
-          ...page,
-          sessions: page.sessions.map((row) => ({ ...row, input: 'resume' as const })),
-        };
+      states: ['active', 'inactive'],
+      async list({ state = 'inactive', limit, cursor }) {
+        const size = limitOf(limit, 50, 100);
+        if (state === 'active') return codex.active(size, cursor);
+        if (state === 'inactive') return codex.inactive(size, cursor);
+        throw new FleetError('invalid_request', 'state must be active or inactive');
       },
+      detail: id => codex.session(id),
+      transcript: (id,limit) => codex.transcript(id,limitOf(limit,200,200)),
       resume: ({ id, requestId, guard, confirmUnknownOwner }) =>
         confirmUnknownOwner
           ? codex.start(id, requestId, guard, true)

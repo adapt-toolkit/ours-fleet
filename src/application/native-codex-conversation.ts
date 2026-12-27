@@ -1,4 +1,4 @@
-import {readCodexHistory} from '../native-codex-history.js';
+import {readCodexHistory, visibleCodexMessage, type CodexMessageItem as Item} from '../native-codex-history.js';
 import {CodexRequestError,withCodex,verifyCodexBinding,codexActivity} from '../native-codex-wake.js';
 import type {NativeConversationTransport,NativeMessage,NativeTool} from './native-conversation.js';
 import {FleetError} from './errors.js';
@@ -23,7 +23,7 @@ const CODEX_SANDBOX_POLICY:Record<typeof CODEX_SANDBOX_MODES[number],object>={
  workspaceWrite:{type:'workspaceWrite',writableRoots:[],networkAccess:false,excludeTmpdirEnvVar:false,excludeSlashTmp:false},
  dangerFullAccess:{type:'dangerFullAccess'}};
 
-type Item={id:string;type:string;text?:string;clientId?:string;phase?:string;content?:Array<{type:string;text?:string}>;moderation?:unknown;display?:{mode?:string}};
+
 /**
  * Human input may join the exact active turn. The native terminal remains the controlling client
  * and its process is never stopped from here.
@@ -164,12 +164,8 @@ export class NativeCodexConversation implements NativeConversationTransport {
     for(const item of turn.items){
      const tool=item.type!=='userMessage'&&item.type!=='agentMessage'&&item.id?toolItem(item as Record<string,unknown>):undefined;
      if(tool){tools.push({id:item.id!,title:toolTitle(tool.title),...(tool.status?{status:tool.status}:{}),kind:item.type,...codexToolFields(item as Record<string,unknown>),...(replyTo?{replyTo}:{})});continue;}
-     if(item.type!=='userMessage'&&item.type!=='agentMessage')continue;
-     if(item.moderation||item.display?.mode==='hide'||item.display?.mode==='block')continue;
-     const text=item.type==='agentMessage'?item.text??'':(item.content??[]).filter(c=>c.type==='text').map(c=>c.text??'').join('\n');
-     if(!text)continue;
-     messages.push({id:item.id,role:item.type==='userMessage'?'user':'assistant',text,clientId:item.clientId,...(turn.startedAt?{at:new Date(turn.startedAt*1000).toISOString()}:{}),
-      ...(item.type==='agentMessage'&&replyTo?{replyTo}:{})});
+     const message=visibleCodexMessage(item,turn.startedAt);
+     if(message)messages.push({...message,clientId:item.clientId,...(item.type==='agentMessage'&&replyTo?{replyTo}:{})});
     }
    }
    const queued:string[]=[];cursor=null;

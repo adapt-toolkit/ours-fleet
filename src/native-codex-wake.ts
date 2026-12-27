@@ -110,25 +110,28 @@ export async function withCodex<T>(path: string, run: (request: (method: string,
   }
 }
 
-async function loadedThreads(request: (method: string, params: object) => Promise<unknown>): Promise<string[]> {
+export async function loadedThreads(request: (method: string, params: object) => Promise<unknown>): Promise<string[]> {
   const ids: string[] = [];
+  const seen = new Set<string>();
   let cursor: string | null = null;
   do {
     const page = await request('thread/loaded/list', { limit: 100, cursor }) as {
       data: string[]; nextCursor: string | null;
     };
+    if (page.nextCursor && seen.has(page.nextCursor)) throw Error('Repeated Codex roster cursor');
+    if (page.nextCursor) seen.add(page.nextCursor);
     ids.push(...page.data);
     cursor = page.nextCursor;
   } while (cursor);
   return ids;
 }
 
-async function readThread(request: (method: string, params: object) => Promise<unknown>, threadId: string) {
+export async function readThread(request: (method: string, params: object) => Promise<unknown>, threadId: string) {
   const { thread } = await request('thread/read', { threadId, includeTurns: false }) as ThreadResult;
   return thread;
 }
 
-function interactive(thread: ThreadResult['thread'], threadId: string): boolean {
+export function interactive(thread: ThreadResult['thread'], threadId: string): boolean {
   // The stock TUI on the default daemon is expected to be classified as vscode (not yet qualified on a real
   // Codex version; see docs/native-session-participation.md).
   // Skip exec/internal threads; separately verify this runtime's Ours integration.
@@ -136,7 +139,7 @@ function interactive(thread: ThreadResult['thread'], threadId: string): boolean 
     && (thread.source === 'cli' || thread.source === 'vscode');
 }
 
-async function hasOursIntegration(request: Request, threadId: string): Promise<boolean> {
+export async function hasOursIntegration(request: Request, threadId: string): Promise<boolean> {
   const result = await request('mcpServerStatus/list', {
     threadId, serverName: 'ours', detail: 'toolsAndAuthOnly',
   }) as { data: Array<{ name: string; runtimeStatus: string; tools: Record<string, unknown> }> };
@@ -254,39 +257,6 @@ export async function wakeCodexThread(path: string, threadId: string, wakeId: st
       input: [{ type: 'text', text: wakePrompt, text_elements: [] }] });
     atomicPrivateWrite(receipt, { accepted: true });
     return true;
-  });
-}
-
-/** A saved Codex thread the App can resume: interactive (terminal or editor), not archived, not loaded now. */
-/** `reopenFailed`: a Finish from Ours archived this thread and could not unarchive it; Start unarchives it first. */
-export interface SavedCodexThread { id: string; title: string; cwd?: string; updatedAt: string; reopenFailed?: true }
-
-/**
- * Saved Codex threads on the standard App Server that are not running now, newest first. Read only; needs the App
- * Server to be up (the Codex daemon a terminal uses).
- */
-export async function listSavedCodexThreads(path: string, limit = 50, archived: string[] = []): Promise<SavedCodexThread[]> {
-  return withCodex(path, async request => {
-    type Row = { id: string; name?: string | null; preview?: string; cwd?: string; updatedAt?: number; ephemeral?: boolean };
-    const loaded = new Set(await loadedThreads(request));
-    const page = await request('thread/list', { archived: false, sourceKinds: ['cli', 'vscode'], limit,
-      sortKey: 'updated_at', sortDirection: 'desc' }) as { data: Row[] };
-    const listed = new Set(page.data.map(thread => thread.id));
-    // Threads a failed Finish left archived (Fleet's markers only, never other archived threads), read one by one.
-    const kept: Array<Row & { reopenFailed?: true }> = [];
-    for (const threadId of archived) {
-      if (listed.has(threadId)) continue;
-      try {
-        const { thread } = await request('thread/read', { threadId, includeTurns: false }) as { thread: Row };
-        if (thread?.id === threadId) kept.push({ ...thread, reopenFailed: true });
-      } catch { /* gone or unreadable: not listed */ }
-    }
-    return [...page.data, ...kept].filter(thread => !thread.ephemeral && !loaded.has(thread.id)).map(thread => ({
-      id: thread.id, title: (thread.name?.trim() || thread.preview?.trim() || 'Codex session').slice(0, 300),
-      ...(thread.cwd ? { cwd: thread.cwd } : {}),
-      updatedAt: new Date((thread.updatedAt ?? 0) * 1000).toISOString(),
-      ...('reopenFailed' in thread && thread.reopenFailed ? { reopenFailed: true as const } : {}),
-    })).sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
   });
 }
 
