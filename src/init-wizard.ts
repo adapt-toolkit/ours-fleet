@@ -25,20 +25,8 @@ export interface PurposeChoice {
   effort: string | null;
 }
 
-// The App offers only these four policies. Keep the existing default for clients
-// which did not request one. Never silently broaden an invalid request.
-export function setupPermissions(value: unknown, harness: string): CommonPermissions | undefined {
-  if (value === undefined) return undefined;
-  if (value && typeof value === 'object' && !Array.isArray(value) &&
-      Object.keys(value).every(key => key === 'approval' || key === 'filesystem')) {
-    const { approval, filesystem } = value as Partial<CommonPermissions>;
-    if ((approval === 'ask' && filesystem === 'workspace') ||
-        (approval === 'auto' && filesystem === 'workspace') ||
-        (approval === 'ask' && filesystem === 'read-only' && harness === 'codex') ||
-        (approval === 'allow' && filesystem === 'unrestricted')) return { approval, filesystem };
-  }
-  throw new Error('Choose a supported Assistant permission policy for this harness');
-}
+import { setupPermissions } from './application/permission-choices.js';
+export { setupPermissions };
 
 export interface InitAnswers {
   assistantPermissions?: CommonPermissions;

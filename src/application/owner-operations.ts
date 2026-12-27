@@ -168,6 +168,7 @@ function creationRequest(params: Operation['params']) {
 // Identity reuse and mixed configuration edits retain protected admission.
 export function isAgentPermission({action, target, params}: Operation) {
   switch (action) {
+    case 'agent.save': return Object.hasOwn(params, 'permissions');
     case 'live.settings': return params.pendingPermissions === true;
     case 'session.permission': return true;
     case 'live.change': return params.kind === 'permission';

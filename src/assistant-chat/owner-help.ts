@@ -105,7 +105,7 @@ export const groups = {
     'agent.settings':
       'Read saved and running choices, revision and whether restart requires fresh context.',
     'agent.save':
-      'Use revision, harness, model and effort (string or null). Follow standing preferences.',
+      'Use revision, harness, model and effort (string or null). Optional permissions {approval, filesystem} from choices saves access with the model for another agent. Requires the personally bound Assistant. Omit to keep existing access.',
     'agent.apply':
       'Use the current revision and fresh boolean.',
     'live.settings': 'Read available runtime choices, generation and revision. With params.pendingPermissions=true the bound App Assistant reads only pending permission IDs, generation and options. Details stay in the App.',

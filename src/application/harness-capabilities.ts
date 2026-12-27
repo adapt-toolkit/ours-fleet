@@ -1,3 +1,4 @@
+import { permissionChoices, type PermissionChoice } from './permission-choices.js';
 import { getAdapter, knownAdapters, productionAdapters } from '../harness/registry.js';
 import type { PrereqCheck } from '../harness/types.js';
 import type { OfferedModels } from '../subscriptions/cli.js';
@@ -21,6 +22,7 @@ export interface HarnessCapability {
   checks: PrereqCheck[];
   sessions: string[];
   modelRequired: boolean;
+  permissionChoices?: PermissionChoice[];
   defaultEfforts?: readonly string[];
   customModels: boolean;
   models: CapabilityModel[];
@@ -96,7 +98,7 @@ export async function harnessCapabilities(deps: HarnessCapabilityDeps = {}): Pro
     const catalogue = await adapter.modelSettings?.discover(deps,models,probe) ?? {models};
     return { harness: id, ready, checks, sessions: [...capabilities.sessions], modelRequired: capabilities.modelRequired,
       ...(capabilities.defaultEfforts ? { defaultEfforts: [...capabilities.defaultEfforts] } : {}),
-      customModels: capabilities.customModels, ...catalogue };
+      customModels: capabilities.customModels, permissionChoices: permissionChoices(id), ...catalogue };
   }));
   return { harnesses: harnesses.filter((item): item is HarnessCapability => item !== undefined),
     ...(unavailable.size ? { unavailable: ids.flatMap(id => unavailable.get(id) ?? []) } : {}) };

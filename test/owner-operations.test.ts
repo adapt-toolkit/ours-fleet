@@ -1296,3 +1296,16 @@ it('covers every Owner action without message linkage and checks role, binding a
     expect(dispatch,action).toHaveBeenCalledTimes(action==='chat.inspect'?2:1);
   }
 }, 30_000);
+
+it('protects agent.save permission changes, including attempts to change Assistant itself',async()=>{
+  const {isAgentPermission}=await import('../src/application/owner-operations.js');
+  const tickets=new OwnerTickets();
+  const params={revision:'r',harness:'codex',model:'test',effort:null};
+  const base={action:'agent.save' as const,target:'Atlas',params,requestId:'save-policy'};
+  expect(isAgentPermission(base)).toBe(false);
+  const change={...base,params:{...params,permissions}};
+  expect(isAgentPermission(change)).toBe(true);
+  const denied={...change,target:'Assistant'};
+  const result=await executeOwner({} as never,tickets.take(tickets.offerWork(binding.runtime,denied))!);
+  expect(result).toMatchObject({state:'rejected',code:'forbidden'});
+});

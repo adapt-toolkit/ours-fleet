@@ -19,7 +19,12 @@ import type { WebServices } from './server.js';
 const token = z.string().trim().min(1).max(256);
 const harness = z.enum(profileHarnesses);
 const saved = z
-  .object({ harness, model: token, effort: token.nullable(), revision: token })
+  .object({ harness, model: token, effort: token.nullable(), revision: token,
+    permissions: z.strictObject({
+      approval: z.enum(['allow', 'auto', 'ask']),
+      filesystem: z.enum(['workspace', 'read-only', 'unrestricted']),
+    }).optional(),
+  })
   .strict();
 const selection = z.union([
   z.object({ ref: token }).strict(),
@@ -117,6 +122,7 @@ export async function agentAction(
         harnesses: report.harnesses.map((h) => ({
           harness: h.harness,
           sessions: h.sessions,
+          permissionChoices: h.permissionChoices,
           ready: h.ready,
           discovery: h.discovery?.state,
           models: h.models
@@ -273,8 +279,12 @@ export async function agentAction(
       return { ...done, ...(await session.profile()) };
     case 'agent.save': {
       const choice = saved.parse(p);
+      if (choice.permissions) {
+        checkTarget(a);
+        if (id.toLowerCase() === 'assistant' || !isAgentPermission(a.input)) forbid();
+      }
       const result = await session.save(choice, markChanged);
-      return { ...done, revision: result.revision };
+      return { ...done, revision: result.revision, saved: result.saved };
     }
     case 'agent.apply': {
       if (p.fresh === true) checkTarget(a);

@@ -1,4 +1,4 @@
-import { startsNewConversation } from '../harness/registry.js';
+import { getAdapter, startsNewConversation } from '../harness/registry.js';
 import { currentPermission, savedPermission } from '../permission-status.js';
 import { SessionCatalog, type CatalogDependencies } from './session-catalog.js';
 import { checkChoice, type Change, type Settings } from '../session/model-settings.js';
@@ -9,7 +9,8 @@ import { instructionsPending, pendingReplacement } from '../assistant-chat/sessi
 import { agentDir } from '../paths.js';
 import { continuation, ContinuationError } from './continuation.js';
 import { findRole, loadConfig, type AgentSelection } from '../config.js';
-import { setupPermissions } from '../init-wizard.js';
+import { setupPermissions, permissionChoices } from './permission-choices.js';
+import type { CommonPermissions } from '../config.js';
 
 import type { SessionSnapshot } from '../session/types.js';
 import { selectionRevision } from './account-selection.js';
@@ -33,7 +34,7 @@ const invalid = (message: string) => new FleetError('invalid_request', message);
 const stale = () => new FleetError('stale_state', 'Settings changed. Reload before continuing.');
 const unavailable = () =>
   new FleetError('capability_unavailable', 'Chat settings are unavailable on this host.');
-export type Input = { harness?: string; model?: string; effort?: string | null; revision?: string };
+export type Input = { permissions?: CommonPermissions; harness?: string; model?: string; effort?: string | null; revision?: string };
 
 function read(services: ProfileServices, id: string, revision?: string) {
   const configuration = services.configuration;
@@ -70,7 +71,7 @@ export async function view(context: AgentContext) {
         readiness: snapshot.readiness,
       }
     : null;
-  const saved = { harness: role.harness, model: role.model ?? null, effort: role.effort ?? null };
+  const saved = { permissions: role.permissions, harness: role.harness, model: role.model ?? null, effort: role.effort ?? null };
   const pendingFresh = pendingReplacement(agentDir(id));
   let fresh = !!pendingFresh || !!(running?.harness && running.harness !== role.harness);
   try {
@@ -170,13 +171,20 @@ export async function saveAgentSettings(
       throw stale();
   }
   const changing = role.harness !== harness || role.session !== 'acp';
-  if (changing) {
+  if (changing || input.permissions !== undefined) {
+    let policy: CommonPermissions | undefined;
     try {
-      setupPermissions(role.permissions, harness);
+      policy = setupPermissions(input.permissions === undefined ? role.permissions : input.permissions, harness);
     } catch {
-      throw invalid(
-        'The current permissions are incompatible with this harness. Review agent permissions first.',
-      );
+      throw invalid('The selected permissions are incompatible with this harness. Choose one of ' +
+        permissionChoices(harness).map(c => c.label).join(', ') + '.');
+    }
+    if (input.permissions !== undefined && policy) {
+      // A replacement Brain has no native options. A retained Brain may
+      // override a portable choice even when the configuration is valid.
+      if (!changing && Object.keys(getAdapter(harness).nativePermissionOverrides(role.harness_options)).length)
+        throw invalid('Remove the native permission override before choosing a permission policy.');
+      agent.permissions = policy;
     }
   }
   const inline: Record<string, unknown> = changing ? {} : { ...brain };

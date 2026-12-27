@@ -165,7 +165,7 @@ export class SessionCatalog {
           efforts: model.efforts,
         }));
     });
-    return { harnesses, catalog, ...legacy, providers, selectionRevision: revision };
+    return { harnesses: harnesses.map(h => ({ ...h, permissionChoices: capabilities.harnesses.find(c => c.harness === h.harness)?.permissionChoices })), catalog, ...legacy, providers, selectionRevision: revision };
   }
   setupCurrent(revision: unknown) {
     return revision === selectionRevision();

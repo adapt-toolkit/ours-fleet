@@ -549,3 +549,40 @@ it.each(['uncertain','written'] as const)('reports %s if storage loses the respo
   expect(f.configuration.read().revision===f.initialConfig).toBe(state==='uncertain');
   expect(f.execute).not.toHaveBeenCalled();
 });
+
+it.each([
+  {approval:'allow',filesystem:'unrestricted'},
+  {approval:'ask',filesystem:'workspace'},
+  {approval:'auto',filesystem:'workspace'},
+])('saves the target permissions and Brain as one revision in both directions: %j', async permissions=>{
+  const {post,get,revision,brain,configuration,execute}=await fixture(true);
+  const old=configuration.read().revision;
+  for (const bad of [null,{approval:'allow',filesystem:'workspace'},{approval:'ask',filesystem:'read-only'},
+    {...permissions,permission_mode:'default'}]) {
+    expect((await post({revision,...other,permissions:bad})).statusCode).toBe(400);
+    expect(configuration.read().revision).toBe(old);
+  }
+  const first=await post({revision,...other,permissions});
+  expect(first.statusCode,first.body).toBe(200);
+  expect(first.json().saved).toEqual({...other,permissions});
+  const read=(await get()).json();
+  expect(read.saved).toEqual(first.json().saved);
+  expect(read.access.saved.nativeMode).toBe(permissions.approval==='allow'?'bypassPermissions':
+    permissions.approval==='auto'?'auto':'default');
+  expect((await post({revision,...brain,permissions:{approval:'ask',filesystem:'workspace'}})).statusCode).toBe(409);
+  expect((await get()).json().saved).toEqual(read.saved);
+  const back=await post({...brain,revision:read.revision,permissions});
+  expect(back.statusCode,back.body).toBe(200);
+  expect(back.json().saved).toMatchObject({harness:brain.harness,permissions});
+  expect(execute).not.toHaveBeenCalled();
+});
+it('does not silently override an explicit native mode',async()=>{
+  const {post,get,configuration,brain}=await fixture();
+  const doc=configuration.read(true);
+  doc.model.agents.Assistant.brain={inline:{...brain,harness_options:{sandbox:'workspace-write'}}};
+  await configuration.write(doc.revision,doc.model,()=>{},()=>{});
+  const revision=(await get()).json().revision;
+  const result=await post({...brain,revision,permissions:{approval:'allow',filesystem:'unrestricted'}});
+  expect(result.statusCode,result.body).toBe(400);
+  expect((await get()).json().revision).toBe(revision);
+});
