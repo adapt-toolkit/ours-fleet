@@ -69,6 +69,13 @@ export async function missionAction(
   const ordinary = a.actor && !a.actor.workspaceOwner;
   const owns = (task: TaskRecord) => !ordinary ||
     (task.origin?.agent === a.actor?.role && task.origin.identity_cid === a.cid);
+  // A member's assignment conveys ordinary work on that mission. It
+  // does not transfer control of archives, deletion or the parent's lifecycle.
+  const accessible = (task: TaskRecord) => owns(task) || (
+    a.actor?.assignedTaskId === task.task_id &&
+    ['tasks', 'task.get', 'task.rooms', 'task.progress', 'task.report',
+      'room.open', 'member.preview', 'member.add', 'member.get'].includes(action)
+  );
   const deny = (): never => { throw new FleetError('forbidden', 'This operation is outside the agent’s mission.'); };
   const checkRemoval = () => {
     if (p.confirmation !== target) throw new FleetError('forbidden', 'Confirm the exact target before deleting it.');
@@ -76,7 +83,7 @@ export async function missionAction(
   const associations = () => SessionManagement.associations(api, () => s.query.list(true), () => requireBoundOwner(a));
   switch (action) {
     case 'tasks':
-      return { ...done, tasks: api.listTasks({ list: str.optional().parse(p.list) }).filter(owns).map(summary) };
+      return { ...done, tasks: api.listTasks({ list: str.optional().parse(p.list) }).filter(accessible).map(summary) };
     case 'lists':
       return { ...done, lists: api.listTaskLists() };
     case 'templates':
@@ -147,7 +154,7 @@ export async function missionAction(
   }
   const taskId =
     a.canonicalTarget ?? resolveTaskRef(target, { allowDeleted: action === 'task.delete' });
-  if (ordinary && !owns(api.getTask(taskId).task)) return deny();
+  if (ordinary && !accessible(api.getTask(taskId).task)) return deny();
   const input = { actor, taskId };
   const author = { kind: 'agent', role: a.actor?.role ?? 'Assistant', identity_cid: a.cid, surface: 'mcp' } as const;
   switch (action) {

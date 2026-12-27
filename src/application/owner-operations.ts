@@ -4,6 +4,7 @@ import { randomBytes } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { z } from 'zod';
+import { verifiedTaskAuthor } from '../rooms-tasks/task-tools.js';
 import { agentActor } from './agent-actor.js';
 import { agentDir, stateRoot } from '../paths.js';
 import { replaceFileAtomically, withSynchronousFileLock } from '../atomic-file.js';
@@ -137,7 +138,7 @@ export function workRequest(input: Operation) {
 }
 
 export type Admission = {
-  actor?: { role: string; temporary: boolean; task: boolean; workspaceOwner?: boolean };
+  actor?: { role: string; temporary: boolean; task: boolean; assignedTaskId?: string; workspaceOwner?: boolean };
   input: Operation;
   scope: string;
   generation: number;
@@ -261,6 +262,15 @@ export class OwnerTickets {
       if (current.cid !== cid || current.generation !== generation || current.role !== role ||
           runtime.dir !== agentDir(role, temporary) || runtime.task !== actor.task) return deny();
       if (binding && verifiedChatBinding(runtime)?.scope !== binding.scope) return deny();
+      // A stale parent assignment must not prevent unrelated work. Grant
+      // access only when the supervisor and task record still agree.
+      const assignment = runtime.assignment;
+      if (runtime.task && assignment?.role === role && assignment.identityCid === runtime.cid) {
+        try {
+          verifiedTaskAuthor(assignment);
+          Object.assign(actor, { assignedTaskId: assignment.taskId });
+        } catch { /* no current parent access */ }
+      }
       return { input, actor, generation, cid, words: [], ...workScope(role, temporary, cid, binding?.scope) };
     });
   }

@@ -353,10 +353,13 @@ export async function prepareManagedAgent(
     const cwd = role.cwd && existsSync(role.cwd) ? resolve(role.cwd) : resolve(stateDir);
     const privateState = [privateRuntimeRoot(), join(stateRoot(), 'private-file-delivery'), join(stateRoot(), 'assistant-chat'), profile.configPath, profile.credentialPath];
     let greetingKey:string|undefined;
-    const personalRuntime = () => ({
-      role: role.name, dir: stateDir, cid: runtime.snapshot.cid ?? '', generation, capability,
-      task: !!taskToolBinding(role, stateDir, runtime.snapshot.cid), promptIds:()=>currentPrompt?.()??[],
-    });
+    const personalRuntime = () => {
+      const assignment = taskToolBinding(role, stateDir, runtime.snapshot.cid);
+      return {
+        role: role.name, dir: stateDir, cid: runtime.snapshot.cid ?? '', generation, capability,
+        task: !!assignment, assignment, promptIds:()=>currentPrompt?.()??[],
+      };
+    };
     const { managedChatMember, activateAgentChat, verifiedAgentBinding } = await import('../assistant-chat/agent-scope.js');
     const chatMember = managedChatMember.getStore();
     const personal = () => role.name==='Assistant' ? verifiedChatBinding(personalRuntime())

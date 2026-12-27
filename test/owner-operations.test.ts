@@ -966,6 +966,20 @@ it.each([false, true])('runs managed MCP work without a chat or message and dedu
     expect(await callWork({ ...member, params:{...member.params, slot:'new'} }))
       .toMatchObject({state:'rejected', code:'idempotency_conflict'});
     expect(add).toHaveBeenCalledOnce();
+    if (temporary) {
+      const other = await api.createTask({ actor: { kind: 'local_control', surface: 'web' },
+        origin: { type: 'web' }, title: 'Parent', backlog: true, noRoom: true });
+      const inspect = { action: 'task.get', target: other.task_id, params: {} };
+      expect(await callWork(inspect)).toMatchObject({ state: 'rejected', code: 'forbidden' });
+      Object.assign(runtime, { task: true, assignment: {
+        role, taskOwned: true, taskId: other.task_id, identityCid: cid,
+      } });
+      expect(await callWork(inspect)).toMatchObject({ state: 'succeeded', task: { title: 'Parent' } });
+      expect(await callWork({ ...inspect, action: 'task.delete', params: { confirmation: other.task_id } }))
+        .toMatchObject({ state: 'rejected', code: 'forbidden' });
+      Object.assign(runtime, { assignment: { role, taskOwned: true, taskId: other.task_id, identityCid: 'different' } });
+      expect(await callWork(inspect)).toMatchObject({ state: 'rejected', code: 'forbidden' });
+    }
   } finally {
     await client.close();
     await web.close();

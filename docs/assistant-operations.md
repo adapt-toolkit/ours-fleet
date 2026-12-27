@@ -2,7 +2,11 @@
 
 ## Authenticated agent work
 
-Permanent and temporary Fleet agents use `fleet_owner` to work on their own or assigned missions. The MCP connection supplies the agent's role, identity and current generation. Fleet checks that runtime again before handing a request to the shared task and room service. The service applies workspace and mission access rules.
+Permanent and temporary Fleet agents use `fleet_owner` to work on their own or assigned missions. The MCP connection supplies the agent's role, identity and current generation. Fleet checks that runtime again before handing a request to the shared task and room service. The service applies workspace and mission access rules. In addition to
+missions they create, assigned participants can inspect their own mission,
+report progress, open a declared room and add members there. The supervisor
+supplies the assignment. Membership alone does not grant deletion, archive
+or lifecycle control over the parent mission.
 
 A request can create a mission without an Owner message, chat, proposal, Telegram identifier or preliminary preview. For example, an authenticated agent can submit the following arguments.
 

@@ -16,38 +16,31 @@ Owner CID before reporting Active. Starting a saved layout likewise initializes 
 its rooms and required agents automatically, in definition order. Shared
 participants are reused across their rooms. The HTTP request accepts startup
 promptly and a detached worker completes it; the task remains Provisioning until
-all rooms are ready. No agents are spawned. Owner attachment must be
+all rooms are ready. For an empty mission, Owner attachment must be
 enabled and an Owner invite configured; an empty ownerless room is rejected.
 Saving with `backlog: true` creates no native room or agents until Start. Unknown
 native mutation outcomes retain the existing reconciliation marker and are not
 blindly replayed. Repeated requests with the same idempotency key reuse the task.
 
-An active built-in empty mission accepts agents later. To add one from the App:
+## Adding an agent to a mission
 
-1. Read `revision` from `GET /api/v1/configuration?includeDefinitions=true`.
-2. Send `configurationRevision` with that value, `slot`, `role`, `agentTemplate`
-   and optional `brain` to `POST /api/v1/tasks/:id/members/preview`. A Brain can be
-   a saved name or an inline selection. Omit it to use the template default.
-   Show the returned harness, session, model, ordered fallbacks and effort.
-3. On explicit confirmation, send the same fields plus the returned `previewHash`
-   and a unique `requestId` to `POST /api/v1/tasks/:id/members`. A preview does
-   not reserve a seat or launch an agent.
+The App uses the active room identified by `member_addition_room_key`.
+The built-in empty and template layouts use `mission`. A planned team uses
+`task`. Original seats stay in the pinned definition. Additional agents get
+their own reservations. Custom saved layouts retain their declared roster.
+Previously launched single rooms retain their original receipts.
 
-A definite refusal (`409`, `member_not_accepted`, `accepted: false`) allows a
-fresh preview and explicit retry. The Assistant uses `config.get`, `member.preview`
-and `member.add`. After a definite refusal it may correct the revision for the
-same approved choices. Naming the mission, participant, Role, Agent Template
-and saved Brain (or selecting the template default) approves the Brain's current
-settings. The Owner need not repeat a technical summary. The first preview for
-that command pins the effective choices. A change to the model, ordered fallbacks
-or effort requires fresh approval. A revision change alone does not.
-For an Assistant proposal, preview the chosen member **before** sending the
-proposal. A reply is checked against the last preview completed before that
-proposal for the same role, template and Brain from the preceding Owner
-request in the same channel. A direct command keeps its first preview.
-An unknown model ID is checked like any other ID. A preview made after the
-reply cannot stand in for the earlier one. If the link is missing or the model
-chain changed, show the current settings and request confirmation once.
+Send `slot`, `role`, `agentTemplate` and a unique `requestId` to
+`POST /api/v1/tasks/:id/members`. A Brain can be a saved name or an inline
+selection. Omit it to use the template default. Agents call `member.add`
+through `fleet_owner` and put the stable ID in `request.requestId`. The
+connection identifies the agent. Follow standing model and cost preferences.
+
+Optionally inspect the same selection first via the URL ending in
+`/members/preview` or `member.preview`. This reserves no seat. Supply
+`previewHash` to check the inspected plan, and `configurationRevision`
+to require a specific configuration. Keep any supplied revision consistent
+between preview and addition. No message ID or manual proposal is required.
 
 A new request without an active room returns `room_unavailable`. Other refusal
 reasons distinguish a missing Role, Brain or template and permission conflicts.
@@ -55,20 +48,11 @@ If acceptance is unknown, inspect the original receipt with
 `GET /api/v1/tasks/:id/member-additions/:requestId` or `member.get`. Keep the
 accepted request ID and payload unchanged.
 
-For both built-in Empty and existing ordinary rooms, Fleet checks live access,
-the reservation, configuration and profile again immediately before starting
-the agent. The catalog check expires after 15 seconds. Only a matching receipt
-with `state: failed`, `retryable: true` and reason `check_expired` or
-`check_failed` confirms that the agent never started and cleanup succeeded.
-Refresh the preview. An explicit retry creates a new request ID and keeps the
-selected choices. No extra confirmation is needed for unchanged choices.
-If a launch may have started, the reservation changed or cleanup is unresolved,
-inspect the existing member before recovery. Never retry a running or uncertain
-request automatically.
-
-Replaying `member.add` with the original payload reads the current member
-receipt. Changing its payload under the same command is a conflict. After a
-confirmed failure, a new Owner command starts a separate request.
+Replay the same ID and fields after a lost response. Changing the payload
+with the same ID conflicts. A separate participant needs a separate slot and
+request ID. Fleet checks the live reservation and selected profile at launch.
+Only retry after a definite refusal or a receipt showing a retryable failure.
+Inspect the original agent first if the outcome is uncertain.
 
 An interruption while preparing an Empty mission can leave the room in
 `provisioning`. Start the existing task or reopen the mission room to check
@@ -77,41 +61,19 @@ room, request and agent name still match, no launch was attempted and no
 membership or runtime evidence conflicts. The original receipt then records
 a retryable failure. Recovery never starts the missing member.
 
-Older Apps without these fields must update before adding a new member to this
-Fleet. Existing receipts remain readable. A newer App can still use an older
-Fleet when it reports the preview route missing. The App warns that such a host
-cannot verify whether the model choices changed.
+## Starting a mission with a template
 
-These explicit additions retain their own launch snapshots alongside the
-original empty definition. They use the mission workspace and existing agent
-ownership, admission, assignment and retirement checks. The retained room-opening
-endpoint remains available for recovery of older
-active tasks whose rooms were declared but never initialized. New missions do not
-require a separate room-opening action.
+`task create`, `task start` and `task work` accept a room template. Fleet
+pins the selected member definitions and room policy in the mission and
+uses the layout engine for new launches. This also applies when choosing a
+template for a backlog item. Repeating Start uses the existing run. A worker
+cannot launch an extra member from an old reservation. Existing single rooms
+retain their original protocol for resuming and closing.
 
-Layout YAML may also describe a single Owner room using `participants: {}` and
-`members: []`. Other layouts continue to require valid participant references.
-
-## Starting a room from a legacy template
-
-The CLI commands `task create`, `task start`, `task work` and `room create`
-and the corresponding Owner commands can still use room templates. When
-there is no matching approved choice, Fleet lists each slot, count, role,
-agent template, harness, session, model chain, effort and effective approval
-and filesystem permissions (including inherited defaults) before it creates
-the room. To accept, repeat the same command with the displayed
-`--confirm-members=<code>` on its first line. Keep the same brief and options.
-
-The code is single-use and bound to this command, target and brief.
-A fresh explicit command from the same operator in the same configuration
-can reuse the approved team across task and room commands. The effective
-loop schedule must match even if it came from a different source. This also applies
-when you retry Start after room creation failed. Changing a role, permission,
-model, fallback order, effort or subscription requires review of the new choice.
-Each command still verifies its own task, room and membership before launch.
-A background worker cannot approve a choice or use a saved choice to launch.
-Starting an active task checks its running members without replacing them.
-New App missions use layouts and keep their existing Start action.
+Standalone `room create` and pre-upgrade room plans can still ask the
+operator to inspect the effective model, effort, permissions and schedule.
+If prompted, repeat that command with the displayed `--confirm-members=<code>`
+and keep the same brief and options. A code is bound to the exact command.
 
 ## Saved layouts
 
