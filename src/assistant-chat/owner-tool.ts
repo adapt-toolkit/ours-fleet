@@ -23,8 +23,18 @@ export function registerOwnerTool(
   managedRuntime?: () => ManagedRuntime | undefined,
 ) {
   const administrative = bind?.()?.runtime.role === 'Assistant';
-  const runtime = managedRuntime?.();
-  const workspace = administrative || (!!runtime && workActor(runtime).workspaceOwner);
+  let workspace = administrative;
+  if (!administrative && managedRuntime) {
+    // Older supervisors can authenticate the connection without a complete
+    // actor descriptor. Keep discovery available with the limited schema.
+    // Every operation still verifies the live actor at ticket admission.
+    try {
+      const current = managedRuntime();
+      workspace = current?.role === 'Assistant' && workActor(current).workspaceOwner;
+    } catch {
+      workspace = false;
+    }
+  }
   server.registerTool(
     'fleet_owner',
     {

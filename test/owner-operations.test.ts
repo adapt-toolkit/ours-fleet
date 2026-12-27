@@ -1180,3 +1180,30 @@ it('does not delegate workspace authority to temporary or assigned Assistant run
   binding.runtime.task = true;
   expect(() => tickets.take(pending)).toThrow('forbidden');
 });
+
+it('keeps discovery available without granting Assistant powers for a legacy descriptor', async () => {
+  const { registerOwnerTool } = await import('../src/assistant-chat/owner-tool.js');
+  const { McpServer } = await import('@modelcontextprotocol/sdk/server/mcp.js');
+  const { InMemoryTransport } = await import('@modelcontextprotocol/sdk/inMemory.js');
+  const server = new McpServer({ name:'legacy', version:'1' });
+  const client = new Client({ name:'legacy', version:'1' });
+  const runtime = binding.runtime;
+  writeFileSync(join(runtime.dir,'.ours-bridge','descriptor.json'),
+    JSON.stringify({ generation:runtime.generation, capability:runtime.capability }));
+  registerOwnerTool(server, undefined, async () => () => {}, new OwnerTickets(), undefined, () => runtime);
+  const [left,right] = InMemoryTransport.createLinkedPair();
+  try {
+    await server.connect(left);
+    await client.connect(right);
+    const tool = (await client.listTools()).tools.find(t => t.name === 'fleet_owner')!;
+    const schema = JSON.stringify(tool.inputSchema);
+    expect(schema).toContain('task.get');
+    expect(schema).not.toContain('agent.restart');
+    expect(schema).not.toContain('chat.inspect');
+    const result = await client.callTool({ name:'fleet_owner', arguments:{request:restart} });
+    expect(result.isError).toBe(true);
+  } finally {
+    await client.close();
+    await server.close();
+  }
+});
