@@ -27,6 +27,44 @@ import { getAdapter } from '../harness/registry.js';
 import { reviewCreation,type CreationAccess } from './creation-admission.js';
 import type { SessionCatalog } from './session-catalog.js';
 
+// The manual room action stays in the server process. A snapshot on disk
+// does not contain this callback and cannot recreate the Owner's approval.
+export async function createReviewedRoomMember(
+  options: SpawnOpts,
+  binPath: string,
+  shown: import('../rooms-tasks/add-member.js').MemberPreview,
+  guard: () => void,
+) {
+  requireManualLaunch(!!options.callerRole || !!process.env[FLEET_PROXY_STATE_DIR_ENV]);
+  guard();
+  const role = spawnDryRun(options).resolvedRole;
+  const { harness, session, model, model_chain, effort } = role;
+  if (
+    harness !== shown.harness ||
+    session !== shown.session ||
+    (model_chain?.[0] ?? model ?? null) !== shown.model ||
+    JSON.stringify(model_chain?.slice(1) ?? []) !== JSON.stringify(shown.fallbacks) ||
+    (effort ?? null) !== shown.effort
+  )
+    throw new FleetError('stale_state', 'The member settings changed before launch.');
+  const since = Date.now();
+  const { assertCurrent } = await reviewCreation(
+    options,
+    role,
+    loadConfig(options.configPath).files,
+    {
+      guard() {
+        guard();
+        const elapsed = Date.now() - since;
+        if (elapsed < 0 || elapsed >= 15_000)
+          throw new FleetError('stale_state', 'The member check expired before launch.');
+      },
+    },
+  );
+  assertCurrent();
+  return spawnTemp(options, binPath, undefined, { guard: assertCurrent });
+}
+
 export interface CreateRoleSessionRequest {
   name: string;
   brain: import('../config.js').AgentSelection;

@@ -9,6 +9,7 @@ import { join } from 'node:path';
 const mocks = vi.hoisted(() => ({
   spawnTemp: vi.fn(),
   controlRequest: vi.fn(),
+  launcher:vi.fn(() => {throw Error('Missing isolated test launcher');}),
   tempLiveness: vi.fn(),
   secureArchive: vi.fn(),
   archiveForAction: vi.fn(),
@@ -26,6 +27,7 @@ vi.mock('../src/agent-ours/service.js', async importOriginal => ({
 vi.mock('../src/session/control.js', () => ({ controlRequest: mocks.controlRequest }));
 vi.mock('../src/temp-lifecycle.js', async importOriginal => ({
   ...(await importOriginal<typeof import('../src/temp-lifecycle.js')>()),
+  makeTempSupervisorLauncher: () => mocks.launcher,
   tempSupervisorLiveness: mocks.tempLiveness,
   secureStoppedTempArchive: mocks.secureArchive,
   tempArchiveForCreationAction: mocks.archiveForAction,
@@ -283,6 +285,187 @@ describe('simple Cowork room member startup', () => {
     beginTaskTerminalIntent(task.task_id,{kind:'cancelled',roomId:'room-add'});
     await expect(provisionMembers({...input,template:{...extra,members:[{...extra.members[0],slot:'another'}]},append:true})).rejects.toThrow('terminal intent');
   });
+  it.each([
+    'approved',
+    'revoked',
+    'selection',
+    'receipt',
+    'seat',
+    'late',
+    'expired',
+    'proxy',
+    'profile',
+    'lost',
+  ] as const)(
+    'dispatches a reviewed addition through the real temporary role boundary (%s)',
+    async (mode) => {
+      const { TaskRoomApplicationService } =
+        await import('../src/application/task-room-service.js');
+      const { FleetConfigService } = await import('../src/web/fleet-config-service.js');
+      const { SessionCatalog } = await import('../src/application/session-catalog.js');
+      const { updateMemberSeats } = await import('../src/rooms-tasks/room-state.js');
+      const real = await vi.importActual<typeof import('../src/spawn.js')>('../src/spawn.js');
+      const config = join(root, 'fleet.yaml');
+      const path = join(root, 'fleet', 'roles');
+      mkdirSync(path, { recursive: true, mode: 0o700 });
+      writeFileSync(join(path, 'Reviewer.yaml'), 'mission: Review the implementation.\n', {
+        mode: 0o600,
+      });
+      const task = createTask({ title: 'Manual approval', origin: { type: 'cli' } });
+      const taskId = task.task_id,
+        roomId = 'room-reviewed';
+      createRoomRecord({
+        room_id: roomId,
+        room_name: 'Reviewed',
+        room_identity_cid: ROOM_ADDRESS,
+        task_id: taskId,
+        template_snapshot: template(1),
+      });
+      updateTaskRoom(taskId, roomId, ROOM_ADDRESS);
+      const h = coworkHarness();
+      await provisionMembers({
+        cfg: cfg(),
+        cowork: h.cowork,
+        roomId,
+        taskId,
+        template: template(1),
+        binPath: '/fleet',
+      });
+      const service = new TaskRoomApplicationService(config, {
+        cowork: () => h.cowork,
+        binPath: () => '/nonexistent',
+      });
+      const selection = {
+        slot: 'Review',
+        role: 'Reviewer',
+        agentTemplate: 'Agent',
+        configurationRevision: new FleetConfigService({ configPath: config }).read().revision,
+      };
+      let authorized = true;
+      const guard = () => {
+        if (!authorized) throw Error('revoked');
+      };
+      const preview = await service.previewMember(taskId, selection, guard);
+      const request = {
+        ...selection,
+        requestId: 'approved-request',
+        previewHash: preview.previewHash,
+      };
+      const launcher = vi.fn();
+      const check = vi.spyOn(SessionCatalog.prototype, 'inline').mockImplementation(async () => {
+        if (mode === 'revoked') authorized = false;
+        if (mode === 'proxy') process.env[FLEET_PROXY_STATE_DIR_ENV] = '/nonexistent';
+        if (mode === 'profile') {
+          const { updateSubscriptionState } = await import('../src/subscriptions/store.js');
+          await updateSubscriptionState((s) => {
+            s.providers.claude.profiles.push({ id: 'another', label: 'Another', createdAt: '' });
+            s.providers.claude.activeProfileId = 'another';
+          });
+        }
+        if (mode === 'selection')
+          writeFileSync(join(path, 'Reviewer.yaml'), 'mission: Different.\n');
+        if (mode === 'receipt') {
+          const receiptPath = join(
+            stateRoot(),
+            'member-additions',
+            taskId,
+            request.requestId + '.json',
+          );
+          const row = JSON.parse(readFileSync(receiptPath, 'utf8'));
+          writeFileSync(receiptPath, JSON.stringify({ ...row, hash: 'changed' }));
+        }
+        if (mode === 'seat') {
+          const room = getRoomRecord(roomId)!;
+          updateMemberSeats(
+            roomId,
+            room.member_seats.map((seat) =>
+              seat.slot === 'Review' ? { ...seat, slot: 'Changed' } : seat,
+            ),
+          );
+        }
+      });
+      const spawn = real.spawnTemp;
+      const dispatch = vi
+        .spyOn(real, 'spawnTemp')
+        .mockImplementation(async (opts, bin, _launch, deps) =>
+          spawn(
+            opts,
+            bin,
+            () => {
+              launcher(opts);
+              if (mode === 'lost')
+                vi.mocked(h.cowork.recoverRoom).mockRejectedValueOnce(Error('lost after launch'));
+              acceptSpawn?.(opts);
+            },
+            {
+              ...deps,
+              onStage(stage) {
+                if (stage !== 'starting_temp') return;
+                if (mode === 'late') authorized = false;
+                if (mode === 'expired') vi.spyOn(Date, 'now').mockReturnValue(Date.now() + 16000);
+              },
+            },
+          ),
+        );
+      mocks.spawnTemp.mockImplementation(dispatch);
+      try {
+        const accepted = await service.addMember(taskId, request, undefined, guard);
+        await expect
+          .poll(async () => (await service.memberAddition(taskId, request.requestId)).state, {
+            timeout: 4000,
+          })
+          .not.toBe('running');
+        const result = await service.memberAddition(taskId, request.requestId);
+        if (mode === 'lost') {
+          expect(result.state).toBe('attention');
+          expect(launcher).toHaveBeenCalledOnce();
+        } else if (mode === 'approved') {
+          expect(result.state, JSON.stringify(getRoomRecord(roomId)?.saga)).toBe('succeeded');
+          expect(launcher).toHaveBeenCalledOnce();
+          expect(launcher.mock.calls[0][0]).toMatchObject({
+            name: accepted.roleId,
+            surface: 'web',
+            roomMemberStartup: { task_id: taskId, room_id: roomId },
+          });
+        } else {
+          expect(result.state).not.toBe('succeeded');
+          expect(launcher).not.toHaveBeenCalled();
+          const name = accepted.roleId;
+          expect(
+            existsSync(
+              join(privateRuntimeRoot(), 'launches', binderKey('temporary', name) + '.json'),
+            ),
+          ).toBe(false);
+          const invite = getRoomRecord(roomId)?.member_seats.find(
+            (s) => s.role_name === name,
+          )?.invite_id;
+          expect(
+            existsSync(
+              join(
+                privateRuntimeRoot(),
+                'room-inputs',
+                binderKey(ROOM_ADDRESS, JSON.stringify([name, invite])) + '.json',
+              ),
+            ),
+          ).toBe(false);
+          expect(existsSync(join(root, '.ours-fleet', 'tmp', name))).toBe(false);
+        }
+        expect(check).toHaveBeenCalled();
+        if (mode === 'late') expect(authorized).toBe(false);
+        if (mode === 'receipt') {
+          await expect(service.addMember(taskId, request, undefined, guard)).rejects.toThrow(
+            'different settings',
+          );
+        } else if (mode !== 'proxy') await service.addMember(taskId, request, undefined, () => {});
+        expect(launcher).toHaveBeenCalledTimes(mode === 'approved' || mode === 'lost' ? 1 : 0);
+      } finally {
+        if (mode === 'expired' && vi.isMockFunction(Date.now)) vi.mocked(Date.now).mockRestore();
+        check.mockRestore();
+        dispatch.mockRestore();
+      }
+    },
+  );
+
   it('adds to a blocked task without clearing its blocker and deduplicates durable requests', async () => {
     const {requestMemberAddition,memberAddition}=await import('../src/rooms-tasks/add-member.js');
     const task=createTask({title:'Addition receipt',origin:{type:'cli'}});

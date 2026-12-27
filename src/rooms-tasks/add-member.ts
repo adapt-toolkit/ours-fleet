@@ -1,3 +1,4 @@
+import { reviewedAddition } from './reviewed-addition.js';
 import { requireManualLaunch } from '../application/team-authority.js';
 import { publishFleetResourceCommit } from '../application/resource-observer.js';
 import { createHash } from 'node:crypto';
@@ -177,10 +178,27 @@ export function planMember(taskId: string, r: Selection, cfg: FleetConfig, layou
     throw new MemberAdditionRejected('The selected member configuration could not be resolved.');
   }
 }
+// A late completion must not replace a different or already settled receipt.
+function publishRunning(path: string, receipt: Receipt) {
+  const initial = JSON.stringify(receipt) + '\n';
+  replaceFileAtomically(path, initial, 0o600);
+  publishFleetResourceCommit(path);
+  running.add(path);
+  return () => {
+    try {
+      if (readFileSync(path, 'utf8') !== initial) return;
+      replaceFileAtomically(path, JSON.stringify(receipt) + '\n', 0o600);
+      publishFleetResourceCommit(path);
+    } finally {
+      running.delete(path);
+    }
+  };
+}
+
 interface MemberInputs {
   cfg: FleetConfig;
   cowork?: CoworkAdapter;
-  approve?: (preview: MemberPreview) => void;
+  approve?: (preview: MemberPreview) => (() => void) | undefined;
 }
 export async function requestMemberAddition(input: {
   taskId: string;
@@ -194,67 +212,168 @@ export async function requestMemberAddition(input: {
 }) {
   const { request: r, taskId } = input;
   requireManualLaunch();
-  if(!validSelection(r))
+  if (!validSelection(r))
     // No receipt lookup has happened yet: this request ID may already be accepted.
-    throw new TaskStateError('Slot, Role and Agent Template are required; Brain must be a saved Brain or a harness, model and effort');
-  const path=pathFor(taskId,r.requestId);
-  const hash=createHash('sha256').update(canonicalJson(r)).digest('hex');
-  mkdirSync(join(stateRoot(),'member-additions',taskId),{recursive:true,mode:0o700});
-  return withFileLock(path+'.lock',async()=>{
+    throw new TaskStateError(
+      'Slot, Role and Agent Template are required; Brain must be a saved Brain or a harness, model and effort',
+    );
+  const path = pathFor(taskId, r.requestId);
+  const hash = createHash('sha256').update(canonicalJson(r)).digest('hex');
+  mkdirSync(join(stateRoot(), 'member-additions', taskId), { recursive: true, mode: 0o700 });
+  return withFileLock(path + '.lock', async () => {
     input.guard?.();
     if (existsSync(path)) return memberAddition(taskId, r.requestId, input.layouts, hash);
     // Never re-run an admission check, rebuild the Cowork client or read a
     // possibly edited manifest to discover an already accepted receipt.
     const { cfg, cowork, approve } = await input.prepare(r);
     const { plan, preview, target, assertSelected } = planMember(taskId, r, cfg, input.layouts);
-    approve?.(preview);
+    const recheck = approve?.(preview);
     assertSelected();
     input.guard?.();
-    const task=getTask(taskId);const room=task.room_id&&getRoomRecord(task.room_id);
+    const task = getTask(taskId);
+    const room = task.room_id && getRoomRecord(task.room_id);
     if (task.layout?.name === EMPTY_TASK_LAYOUT && input.layouts) {
       if (!validLayoutKey(r.slot)) throw new MemberAdditionRejected('Invalid member name');
       const view = input.layouts.view(task);
-      if (!['active', 'review'].includes(task.state) || task.terminal_intent || task.deletion?.status === 'pending'
-        || view?.rooms.find(room => room.key === EMPTY_TASK_ROOM)?.state !== 'active' || view.uncertain || view.closing)
+      if (
+        !['active', 'review'].includes(task.state) ||
+        task.terminal_intent ||
+        task.deletion?.status === 'pending' ||
+        view?.rooms.find((room) => room.key === EMPTY_TASK_ROOM)?.state !== 'active' ||
+        view.uncertain ||
+        view.closing
+      )
         throw new MemberAdditionRejected('Adding an agent requires an active task room');
-      if (view.participants.some(p => p.key === r.slot)) throw new MemberAdditionRejected('This member slot already exists');
-      if (r.slot === (cfg.rooms?.owner.role ?? 'Owner')) throw new MemberAdditionRejected('A member cannot use the Owner role');
+      if (view.participants.some((p) => p.key === r.slot))
+        throw new MemberAdditionRejected('This member slot already exists');
+      if (r.slot === (cfg.rooms?.owner.role ?? 'Owner'))
+        throw new MemberAdditionRejected('A member cannot use the Owner role');
       const definition = Object.values(plan.launchDefinitions)[0];
-      const receipt: Receipt = { taskId, requestId: r.requestId, target,
+      const receipt: Receipt = {
+        taskId,
+        requestId: r.requestId,
+        target,
         roleId: allocateLayoutMemberName(task.layout.run_id, r.slot, [
           { label: r.role, source: 'role_override' },
           { label: cfg.agentTemplateRoleRefs?.[r.agentTemplate], source: 'template_ref' },
-          { label: r.slot, source: 'participant_key' }]), hash, state: 'running' };
-      const save = () => { replaceFileAtomically(path, JSON.stringify(receipt)+'\n', 0o600); publishFleetResourceCommit(path); };
-      save(); running.add(path);
-      void input.layouts.addMember(task, { key: r.slot, role: r.slot, requestId: r.requestId, hash, definition }).then(() => {
-        receipt.state = 'succeeded';
-      }).catch(() => { receipt.state = 'attention'; receipt.error = 'Member launch is not confirmed. Inspect the task layout and agent before recovery.'; })
-        .finally(() => { try { save(); } finally { running.delete(path); } }).catch(() => { running.delete(path); });
+          { label: r.slot, source: 'participant_key' },
+        ]),
+        hash,
+        state: 'running',
+      };
+      const finish = publishRunning(path, receipt);
+      void input.layouts
+        .addMember(task, { key: r.slot, role: r.slot, requestId: r.requestId, hash, definition })
+        .then(() => {
+          receipt.state = 'succeeded';
+        })
+        .catch(() => {
+          receipt.state = 'attention';
+          receipt.error =
+            'Member launch is not confirmed. Inspect the task layout and agent before recovery.';
+        })
+        .finally(finish)
+        .catch(() => {});
       return memberAddition(taskId, r.requestId, input.layouts);
     }
-    if(!room || !['active','review'].includes(task.state) || task.terminal_intent || room.state!=='active'
-        || room.task_id!==taskId || room.room_identity_cid!==task.room_identity_cid)
+    if (
+      !room ||
+      !['active', 'review'].includes(task.state) ||
+      task.terminal_intent ||
+      room.state !== 'active' ||
+      room.task_id !== taskId ||
+      room.room_identity_cid !== task.room_identity_cid
+    )
       throw new MemberAdditionRejected('Adding an agent requires an active task room');
     // Keyed tasks take the next durable role ordinal; unkeyed tasks keep the legacy one-per-slot name.
-    const allocationKey=`add:${r.requestId}`;
-    const roleId=allocateTaskMemberNames(taskId,[{allocationKey,candidates:[
-      {label:r.role,source:'role_override'},
-      {label:cfg.agentTemplateRoleRefs?.[r.agentTemplate],source:'template_ref'},
-      {label:r.role,source:'room_role'},{label:r.slot,source:'slot'}]}],assertMemberNameAvailable)?.[0]
-      ??`${taskId.slice(0,8)}-${r.slot}-1`;
-    if(room.member_seats.some(s=>s.role_name===roleId))throw new MemberAdditionRejected('This member slot already exists');
-    const template=sealTemplateSnapshot(plan.snapshot,cfg.agentTemplates??{},plan.launchDefinitions);
-    const receipt:Receipt={taskId,requestId:r.requestId,roleId,hash,target,state:'running'};
-    const save=()=>{replaceFileAtomically(path,JSON.stringify(receipt)+'\n',0o600);publishFleetResourceCommit(path);};
-    save();running.add(path);
-    void (input.provision??provisionMembers)({cfg,cowork:cowork!,configPath:input.configPath,binPath:input.binPath,
-      taskId,roomId:room.room_id,template,goal:task.title,brief:task.brief,append:true,allocationKey}).then(result=>{
-        const seat=result.member_seats.find(s=>s.role_name===roleId);
-        receipt.state=seat?.seat_state==='active'&&getTask(taskId).member_roles.some(m=>m.name===roleId)?'succeeded':'attention';
-        if(receipt.state==='attention')receipt.error='Admission is not confirmed. Inspect the existing launch; no automatic retry was made.';
-      }).catch(()=>{receipt.state='failed';receipt.error='Member launch failed. Inspect the task and agent logs before recovery.';})
-      .finally(()=>{try{save();}finally{running.delete(path);}}).catch(()=>{running.delete(path);});
-    return memberAddition(taskId,r.requestId);
+    const allocationKey = `add:${r.requestId}`;
+    const roleId =
+      allocateTaskMemberNames(
+        taskId,
+        [
+          {
+            allocationKey,
+            candidates: [
+              { label: r.role, source: 'role_override' },
+              { label: cfg.agentTemplateRoleRefs?.[r.agentTemplate], source: 'template_ref' },
+              { label: r.role, source: 'room_role' },
+              { label: r.slot, source: 'slot' },
+            ],
+          },
+        ],
+        assertMemberNameAvailable,
+      )?.[0] ?? `${taskId.slice(0, 8)}-${r.slot}-1`;
+    if (room.member_seats.some((s) => s.role_name === roleId))
+      throw new MemberAdditionRejected('This member slot already exists');
+    const template = sealTemplateSnapshot(
+      plan.snapshot,
+      cfg.agentTemplates ?? {},
+      plan.launchDefinitions,
+    );
+    const receipt: Receipt = {
+      taskId,
+      requestId: r.requestId,
+      roleId,
+      hash,
+      target,
+      state: 'running',
+    };
+    const reviewedLaunch =
+      recheck &&
+      reviewedAddition({
+        taskId,
+        roomId: room.room_id,
+        roleId,
+        configPath: input.configPath,
+        binPath: input.binPath,
+        template,
+        preview,
+        guard() {
+          recheck();
+          assertSelected();
+          const active = memberAddition(taskId, r.requestId, input.layouts, hash);
+          if (
+            !running.has(path) ||
+            active.state !== 'running' ||
+            active.roleId !== roleId ||
+            memberTarget(getTask(taskId), input.layouts) !== target
+          )
+            throw Error('Member receipt no longer describes this launch.');
+        },
+      });
+    const finish = publishRunning(path, receipt);
+    void (input.provision ?? provisionMembers)({
+      cfg,
+      cowork: cowork!,
+      configPath: input.configPath,
+      binPath: input.binPath,
+      taskId,
+      roomId: room.room_id,
+      template,
+      goal: task.title,
+      brief: task.brief,
+      append: true,
+      allocationKey,
+      reviewedLaunch,
+    })
+      .then((result) => {
+        const seat = result.member_seats.find((s) => s.role_name === roleId);
+        receipt.state =
+          seat?.seat_state === 'active' &&
+          getTask(taskId).member_roles.some((m) => m.name === roleId)
+            ? 'succeeded'
+            : 'attention';
+        if (receipt.state === 'attention')
+          receipt.error =
+            'Admission is not confirmed. Inspect the existing launch; no automatic retry was made.';
+      })
+      .catch(() => {
+        receipt.state = 'attention';
+        receipt.error =
+          'Member launch is not confirmed. Inspect the existing task and agent before recovery.';
+      })
+      .finally(finish)
+      .catch(() => {});
+    return memberAddition(taskId, r.requestId);
   });
 }

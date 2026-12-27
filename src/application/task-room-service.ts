@@ -274,6 +274,13 @@ export class TaskRoomApplicationService {
                 'stale_state',
               );
             authorize?.(preview);
+            // Only a live, authenticated manual request may authorize an
+            // additional seat. Recovery and stored snapshots carry no grant.
+            if (!guard) return undefined;
+            return () => {
+              guard();
+              assertReviewed();
+            };
           },
         };
       },
