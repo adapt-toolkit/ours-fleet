@@ -19,7 +19,7 @@ function transport(overrides: Partial<NativeClaudeTransport> = {}): NativeClaude
     live: async () => [row(activeId), row(managedId)],
     archive: async (offset, limit) => [row(activeId), row(archivedId), row(managedId), row(otherId)].slice(offset, offset + limit),
     session: async id => row(id),
-    transcript: async () => [{ id: 'real-native-message', role: 'user', text: 'Previous transcript' }],
+    transcript: async () => ({messages:[{ id: 'real-native-message', role: 'user', text: 'Previous transcript' }]}),
     host: async () => ({ ended: new Promise(() => {}), stop: () => {} }), ...overrides,
   };
 }
@@ -455,8 +455,25 @@ it('explains why a failed CLI roster blocks activation even for a saved session'
 it('withholds transcripts when a session becomes managed during a read',async()=>{
   const managed = new Set<string>();
   const catalogue = new ClaudeSessionCatalogue({
-    transport: transport({transcript: async () => {managed.add(archivedId);return [];}}),
+    transport: transport({transcript: async () => {managed.add(archivedId);return {messages:[]};}}),
     managed: () => managed, bridged: async () => [], resuming: () => [], resumeEnabled: async () => true,
   });
   await expect(catalogue.transcript(archivedId,2)).rejects.toMatchObject({code:'resource_not_found'});
+});
+
+it('reports clipped Claude history without reporting skipped tool items as missing messages', async()=>{
+ const {InstalledNativeClaude}=await import('../../src/harness/native-claude-sdk.js');
+ const sdk = new InstalledNativeClaude();
+ const message=(uuid:string,content:string)=>({uuid,session_id:archivedId,type:'assistant',message:{content}});
+ const rows = [message('old','Hello'),message('new','x'.repeat(33000))];
+ Object.assign(sdk,{sdk:async()=>({getSessionMessages:async()=>rows})});
+ const catalogue=new ClaudeSessionCatalogue({transport:sdk,managed:()=>new Set(),bridged:async()=>[],resuming:()=>[],resumeEnabled:async()=>true});
+ vi.spyOn(sdk,'session').mockResolvedValue(row(archivedId));
+ const page=await catalogue.transcript(archivedId,2);
+ expect(page).toMatchObject({truncated:true,messages:[{id:'old'},{id:'new',truncated:true}]});
+ expect(page.messages[1].text.length).toBe(32768);
+ rows[1]=message('new','Short');
+ expect(await catalogue.transcript(archivedId,1)).toMatchObject({truncated:true,messages:[{id:'new'}]});
+ rows[0]=message('tool','');
+ expect((await catalogue.transcript(archivedId,1)).truncated).not.toBe(true);
 });

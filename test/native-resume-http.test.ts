@@ -11,7 +11,7 @@ function setup(){
   const list=vi.fn(async()=>({sessions:[]}));
   const resume=vi.fn(async({guard})=>{guard();return row});
   const receipt=vi.fn(()=>row);
-  const service=new NativeSessionService({sample:{label:'Sample CLI',states:['inactive'],list,resume,receipt}});
+  const service=new NativeSessionService({sample:{harness:'sample-cli',label:'Sample CLI',states:['inactive'],list,resume,receipt}});
   const app=Fastify();
   app.setErrorHandler((e,_,reply)=>reply.code(400).send({code:e.code}));
   const auth={authenticate:vi.fn(()=>({id:'s'})),sessionValid:()=>valid};
@@ -107,7 +107,7 @@ it('discovers a third driver and opens its history without activating or exposin
   const receipt={id,roleId,requestId:'activation-1',state:'ready' as const,settled:true};
   let launches=0;
   const service = new NativeSessionService({ sample: {
-    label: 'Sample CLI', states: ['inactive'],
+    harness:'sample-cli',label: 'Sample CLI', states: ['inactive'],
     list: async ({cursor}) => cursor ? {sessions:[session]} : {sessions:[],nextCursor:'page-2'},
     detail: async () => ({session}),
     transcript: async () => ({messages:[{id:'m1',role:'user',text:'Previous prompt'}]}),
@@ -120,12 +120,12 @@ it('discovers a third driver and opens its history without activating or exposin
     expect(discovery.statusCode).toBe(200);
     expect(auth.authenticate).toHaveBeenCalledOnce();
     expect(discovery.json()).toEqual({adapters:[{
-      key:'sample',label:'Sample CLI',states:['inactive'],detail:true,transcript:true,
+      key:'sample',harness:'sample-cli',label:'Sample CLI',states:['inactive'],detail:true,transcript:true,
     }]});
     expect((await app.inject({url:path+'?state=inactive'})).json().nextCursor).toBe('page-2');
     const page=(await app.inject({url:path+'?state=inactive&cursor=page-2'})).json();
-    expect(page.sessions).toEqual([{...session,adapter:'sample',capabilities:{
-      history:true, activate:true, input:false, interrupt:false, finish:false, permissions:false,
+    expect(page.sessions).toMatchObject([{...session,adapter:'sample',capabilities:{
+      history:{available:true}, activate:{available:true}, input:{available:false}, interrupt:{available:false}, finish:{available:false}, permissions:{available:false},
     }}]);
     const url=path+'/'+id;
     expect((await app.inject({url})).json().session).toEqual(page.sessions[0]);
@@ -141,11 +141,25 @@ it('discovers a third driver and opens its history without activating or exposin
 
 it('advertises only the live capabilities of the exact native session and role',async()=>{
   const session={id:'one',title:'Live',updatedAt:'now',state:'active' as const,input:'bridge' as const,roleId:'Role'};
-  const live={name:'Role',nativeId:'one',harness:'sample',inputAvailable:false,interruptAvailable:true,finishAvailable:true,permissions:true};
-  const service=new NativeSessionService({sample:{label:'Sample',states:['active'],
+  const live={name:'Role',nativeId:'one',harness:'sample',inputAvailable:false,interruptAvailable:true,finishAvailable:true,permissions:{available:true}};
+  const service=new NativeSessionService({sample:{harness:'sample-cli',label:'Sample',states:['active'],
     list:async()=>({sessions:[session]}),resume:vi.fn(),receipt:vi.fn()}},()=>[live]);
   const read=async()=> (await service.list('sample',{})).sessions[0];
-  expect(await read()).toMatchObject({reason:'input_unavailable',capabilities:{input:false,interrupt:true,finish:true,permissions:true}});
+  expect(await read()).toMatchObject({capabilities:{input:{available:false,reason:{code:'input_unavailable'}},interrupt:{available:true},finish:{available:true},permissions:{available:true}}});
   live.nativeId='two';
-  expect(await read()).toMatchObject({reason:'not_connected',capabilities:{input:false,interrupt:false,finish:false,permissions:false}});
+  expect(await read()).toMatchObject({capabilities:{input:{available:false,reason:{code:'not_connected'}},interrupt:{available:false},finish:{available:false},permissions:{available:false}}});
+});
+
+it('passes unknown safe driver reasons through separately for the page and each unavailable action', async()=>{
+ const page={code:'stream_delayed',message:'Some workspaces are syncing.'};
+ const history={code:'cold_media',message:'Mount the volume to read this history.'};
+ const activate={code:'updating',message:'Wait for the local installer to finish.'};
+ const service=new NativeSessionService({sample:{harness:'sample-cli',label:'Sample CLI',states:['inactive'],
+   list:async()=>({partial:true,reason:page,sessions:[{id:'sample1',title:'Work',updatedAt:'now',state:'inactive',input:'unavailable',unavailable:{history,activate}}]}),
+   transcript:async()=>({messages:[]}),resume:vi.fn(),receipt:vi.fn()}});
+ const result=await service.list('sample',{});
+ expect(result.reason).toEqual(page);
+ expect(result.sessions[0].capabilities.history).toEqual({available:false,reason:history});
+ expect(result.sessions[0].capabilities.activate).toEqual({available:false,reason:activate});
+ expect(result.sessions[0]).not.toHaveProperty('unavailable');
 });

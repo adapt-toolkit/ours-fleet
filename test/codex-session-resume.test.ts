@@ -438,3 +438,13 @@ it.each(['approved','outside','different'] as const)('uses only the %s authorize
  else await expect(read).rejects.toMatchObject({code:'capability_unavailable'});
  expect(calls).not.toContain('thread/resume');
 });
+
+it('reports truncation for a large message and limited history with a saved Codex thread',async()=>{
+ respond=(method,p)=>method==='thread/read'?{thread:{id:p.threadId,source:'cli',turns:[{items:[
+  {type:'agentMessage',id:'1',text:'Earlier'},
+  {type:'agentMessage',id:'2',text:'x'.repeat(33000)},
+ ]}]}}:undefined;
+ const page=await catalogue().transcript(THREAD,1);
+ expect(page.truncated).toBe(true);
+ expect(page.messages.map(m=>[m.id,m.text.length,m.truncated])).toEqual([['2',32768,true]]);
+});

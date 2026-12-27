@@ -1,3 +1,4 @@
+import { nativeTraits } from './native-traits.js';
 import { FleetError } from '../application/errors.js';
 import { limitOf } from './native-session-adapter.js';
 import { join } from 'node:path';
@@ -10,6 +11,7 @@ import type { NativeSessionAdapter } from './native-session-adapter.js';
 export const claudeSessionAdapter: NativeSessionAdapter = {
   saved({ catalogue, claude }) {
     return {
+      harness: nativeTraits.claude.roleHarness,
       label: 'Claude Code',
       states: ['active', 'inactive'],
       async list({ state = 'active', cursor, limit }) {

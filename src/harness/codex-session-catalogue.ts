@@ -1,3 +1,4 @@
+import { transcriptPage } from '../application/native-transcript.js';
 import { realpath } from 'node:fs/promises';
 import { isAbsolute, join, relative, sep } from 'node:path';
 import { FleetError } from '../application/errors.js';
@@ -283,20 +284,20 @@ export class CodexSessionCatalogue {
           throw Error('History outside authorized root');
         verify();
         const saved = await readCodexHistory(path, id);
-        return {
-          messages: saved.messages
-            .slice(-limit)
-            .map(({ id, role, text, at }) => ({ id, role, text, ...(at ? { at } : {}) })),
-        };
+        return transcriptPage(saved.messages.reverse(), limit);
       }
       if (!Array.isArray(thread.turns)) throw Error('Missing history');
-      const messages = thread.turns.flatMap((turn) =>
-        turn.items.flatMap((item) => {
-          const msg = visibleCodexMessage(item, turn.startedAt);
-          return msg ? [msg] : [];
-        }),
-      );
-      return { messages: messages.slice(-limit) };
+      const turns = thread.turns;
+      function* messages() {
+        for (let i = turns.length - 1; i >= 0; i--) {
+          const turn = turns[i];
+          for (let j = turn.items.length - 1; j >= 0; j--) {
+            const message = visibleCodexMessage(turn.items[j], turn.startedAt);
+            if (message) yield message;
+          }
+        }
+      }
+      return transcriptPage(messages(), limit);
     });
   }
 }

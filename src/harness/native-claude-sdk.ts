@@ -1,3 +1,4 @@
+import {transcriptPage,type CatalogueTranscript} from '../application/native-transcript.js';
 import { execFile } from 'node:child_process';
 import { realpathSync } from 'node:fs';
 import { createRequire } from 'node:module';
@@ -20,7 +21,7 @@ const claudeEnvironment = () => {
   return { ...env, CLAUDE_CONFIG_DIR: nativeClaudeProfileDirectory() };
 };
 
-export type ClaudeLiveSession = { id: string; cwd?: string; title?: string; timestamp: number; pid?: number };
+export type ClaudeLiveSession = { id: string; cwd?: string; title?: string; timestamp: number; starting?: boolean; pid?: number };
 export type ClaudeArchiveSession = { id: string; cwd?: string; title?: string; timestamp: number };
 export type ClaudeTextMessage = { id: string; role: 'user' | 'assistant'; text: string; at?: string };
 /** A Fleet-held native runtime: the exact session, reopened without any model turn, accepting input via its plugin. */
@@ -45,7 +46,7 @@ export interface NativeClaudeTransport {
   live(): Promise<ClaudeLiveSession[]>;
   archive(offset: number, limit: number, includeProgrammatic?: boolean): Promise<ClaudeArchiveSession[]>;
   session(id: string): Promise<ClaudeArchiveSession | undefined>;
-  transcript(id: string, cwd: string | undefined, limit: number): Promise<ClaudeTextMessage[]>;
+  transcript(id: string, cwd: string | undefined, limit: number): Promise<CatalogueTranscript>;
   host(request: ClaudeHostRequest): Promise<ClaudeHostedRuntime>;
 }
 
@@ -128,11 +129,10 @@ export class InstalledNativeClaude implements NativeClaudeTransport {
     return row?.sessionId === id ? sessionMetadata(row) : undefined;
   }
 
-  async transcript(id: string, cwd: string | undefined, limit: number): Promise<ClaudeTextMessage[]> {
+  async transcript(id: string, cwd: string | undefined, limit: number): Promise<CatalogueTranscript> {
     const rows = await (await this.sdk()).getSessionMessages(id, cwd ? { dir: cwd } : undefined);
-    const messages: ClaudeTextMessage[] = [];
-    let remaining = 128 * 1024;
-    for (let i = rows.length - 1; i >= 0 && messages.length < limit && remaining > 0; i--) {
+    function* visible():Generator<ClaudeTextMessage> {
+    for(let i=rows.length-1;i>=0;i--){
       const row = rows[i];
       if (row.session_id !== id || !row.uuid || row.parent_tool_use_id || row.parent_agent_id
           || (row.type !== 'user' && row.type !== 'assistant')) continue;
@@ -141,12 +141,11 @@ export class InstalledNativeClaude implements NativeClaudeTransport {
       const text = typeof content === 'string' ? content : Array.isArray(content)
         ? content.flatMap(block => block?.type === 'text' && typeof block.text === 'string' ? [block.text] : []).join('\n') : '';
       if (!text) continue;
-      const display = text.slice(0, Math.min(remaining, 32 * 1024));
-      remaining -= display.length;
       const at = (row as { timestamp?: unknown }).timestamp;
-      messages.push({ id: row.uuid, role: row.type, text: display, ...(typeof at === 'string' ? { at } : {}) });
+      yield {id:row.uuid,role:row.type,text,...(typeof at==='string'?{at}:{})};
     }
-    return messages.reverse();
+    }
+    return transcriptPage(visible(),limit);
   }
 
   async host(request: ClaudeHostRequest): Promise<ClaudeHostedRuntime> {

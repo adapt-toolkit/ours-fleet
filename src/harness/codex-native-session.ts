@@ -14,6 +14,7 @@ import { nativeTraits } from './native-traits.js';
 export const codexSessionAdapter: NativeSessionAdapter = {
   saved({ codex }) {
     return {
+      harness: nativeTraits.codex.roleHarness,
       label: 'Codex',
       states: ['active', 'inactive'],
       async list({ state = 'inactive', limit, cursor }) {
@@ -22,8 +23,8 @@ export const codexSessionAdapter: NativeSessionAdapter = {
         if (state === 'inactive') return codex.inactive(size, cursor);
         throw new FleetError('invalid_request', 'state must be active or inactive');
       },
-      detail: id => codex.session(id),
-      transcript: (id,limit) => codex.transcript(id,limitOf(limit,200,200)),
+      detail: (id) => codex.session(id),
+      transcript: (id, limit) => codex.transcript(id, limitOf(limit, 200, 200)),
       resume: ({ id, requestId, guard, confirmUnknownOwner }) =>
         confirmUnknownOwner
           ? codex.start(id, requestId, guard, true)

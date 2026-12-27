@@ -124,7 +124,7 @@ export class ClaudeSessionCatalogue {
     ]);
     const live = new Map<string, ClaudeCatalogueRow>();
     const resuming = this.options.resuming();
-    const starting = new Set(resuming.map(row => row.id));
+    const starting = new Set(resuming.filter(row => row.starting).map(row => row.id));
     for (const row of [...(roster ?? []), ...resuming]) {
       if (isNativeHidden('claude', row.id)) continue;
       if (!managed.has(row.id)) live.set(row.id, { ...rowView(row, 'active', 'unavailable', undefined, this.options.chatActivityAt?.(row.id)), activity: 'unknown', reason: starting.has(row.id) ? 'starting' : 'not_connected' });
@@ -213,8 +213,8 @@ export class ClaudeSessionCatalogue {
       if ((await this.active()).sessions.some(session => session.id === id)) return { messages: [] };
       throw new FleetError('resource_not_found', 'No such saved Claude session');
     }
-    const messages = await this.options.transport.transcript(id, row.cwd, limit);
+    const page = await this.options.transport.transcript(id, row.cwd, limit);
     this.assertVisible(id);
-    return { messages };
+    return page;
   }
 }

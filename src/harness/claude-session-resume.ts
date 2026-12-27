@@ -122,7 +122,9 @@ export class ClaudeSessionResume {
         if (!/^[a-f0-9-]{36}\.json$/i.test(file)) return [];
         const record = read<Active>(join(this.directory, 'active', file));
         if (!record || !this.live(record)) return [];
-        return [{ id: record.id, title: record.title, cwd: record.cwd, timestamp: record.timestamp }];
+        const receipt = readNativeReceipt<StoredReceipt>({ directory: this.directory, id: record.id, requestId: record.requestId });
+        const starting = receipt?.activation === record.activation && receipt.phase === 'preparing';
+        return [{ id: record.id, title: record.title, cwd: record.cwd, timestamp: record.timestamp, starting }];
       });
     } catch (error) {
       if ((error as NodeJS.ErrnoException).code === 'ENOENT') return [];

@@ -17,27 +17,39 @@ type ResumeReceipt = {
   state: 'starting' | 'ready' | 'failed' | 'submitted' | 'delivery_unknown';
 };
 
-export type CatalogueReason =
-  | 'roster_unavailable'
-  | 'resume_disabled'
-  | 'directory_unavailable'
-  | 'not_connected'
-  | 'input_unavailable'
-  | 'starting'
-  | 'external_owner'
-  | 'ownership_unknown'
-  | 'integration_missing'
-  | 'history_unavailable'
-  | 'partial_listing';
-
-export interface SessionCapabilities {
-  history: boolean;
-  activate: boolean;
-  input: boolean;
-  interrupt: boolean;
-  finish: boolean;
-  permissions: boolean;
+export interface ActionReason {
+  code: string;
+  /** Ready to display. Never forward provider errors or command output. */
+  message: string;
 }
+const reasons = {
+  roster_unavailable:
+    'The list of running sessions is unavailable. Try again before starting this conversation.',
+  resume_disabled: 'Enable native participation to resume this conversation.',
+  directory_unavailable: 'The original working directory is unavailable.',
+  not_connected: 'The session is open but its Ours connection is unavailable.',
+  input_unavailable: 'This session cannot accept messages from Ours right now.',
+  starting: 'The session is starting.',
+  external_owner: 'This conversation is open in another window.',
+  ownership_unknown:
+    'Ours cannot check whether another window is using this conversation. Check before resuming.',
+  integration_missing: 'The session is running without a connection to Ours.',
+  history_unavailable: 'This session does not provide saved messages.',
+  partial_listing: 'Some sessions could not be read. Refresh the list to try again.',
+  already_active: 'This conversation is already open.',
+  activation_required: 'Open this conversation before using its live controls.',
+  interrupt_unavailable: 'This session does not support interruption from Ours.',
+  finish_unavailable: 'This session cannot be closed from Ours.',
+  permissions_unavailable: 'This session cannot accept permission decisions from Ours.',
+};
+export type CatalogueReason = keyof typeof reasons | ActionReason;
+function describe(reason: CatalogueReason): ActionReason {
+  return typeof reason === 'string' ? { code: reason, message: reasons[reason] } : reason;
+}
+
+type Capability = { available: true } | { available: false; reason: ActionReason };
+type Action = 'history' | 'activate' | 'input' | 'interrupt' | 'finish' | 'permissions';
+export type SessionCapabilities = Record<Action, Capability>;
 
 interface LiveSession {
   harness: string;
@@ -49,7 +61,9 @@ interface LiveSession {
   permissions?: boolean;
 }
 
+/** Pages describe discovery sources. The row state describes the session now. */
 export interface CatalogueSession {
+  unavailable?: Partial<Record<Action, ActionReason>>;
   id: string;
   title: string;
   cwd?: string;
@@ -64,7 +78,8 @@ export interface CatalogueSession {
   confirmUnknownOwner?: boolean;
   reopenFailed?: true;
 }
-export interface SessionRow extends CatalogueSession {
+export interface SessionRow extends Omit<CatalogueSession, 'unavailable' | 'reason'> {
+  warning?: ActionReason;
   adapter: string;
   capabilities: SessionCapabilities;
 }
@@ -75,6 +90,7 @@ export interface CataloguePage {
   reason?: CatalogueReason;
 }
 export interface NativeSessionDriver {
+  harness: string;
   label: string;
   states: readonly ('active' | 'inactive')[];
   list(query: ListQuery): Promise<CataloguePage>;
@@ -84,9 +100,7 @@ export interface NativeSessionDriver {
   transcript?(
     id: string,
     limit?: string,
-  ): Promise<{
-    messages: Array<{ id: string; role: 'user' | 'assistant'; text: string; at?: string }>;
-  }>;
+  ): Promise<import('./native-transcript.js').CatalogueTranscript>;
 }
 
 /** Discovery and history address the original native ID. Live controls belong
@@ -109,6 +123,7 @@ export class NativeSessionService {
     return Array.from(this.drivers, ([key, d]) => ({
       key,
       label: d.label,
+      harness: d.harness,
       states: d.states,
       detail: !!d.detail,
       transcript: !!d.transcript,
@@ -120,31 +135,59 @@ export class NativeSessionService {
       row.input === 'bridge' && row.roleId
         ? roles.find((r) => r.harness === key && r.nativeId === row.id && r.name === row.roleId)
         : undefined;
-    const reason =
-      row.reason ??
+    const { unavailable, reason, ...fields } = row;
+    const inputReason =
+      reason ??
       (row.input === 'bridge' && !live
         ? 'not_connected'
-        : row.input !== 'resume' && !live?.inputAvailable
-          ? 'input_unavailable'
-          : undefined);
+        : row.input === 'resume'
+          ? 'activation_required'
+          : 'input_unavailable');
+    const controlReason = !live ? inputReason : undefined;
+    function capability(action: Action, available: boolean, fallback: CatalogueReason): Capability {
+      const explicit = unavailable?.[action];
+      return !explicit && available
+        ? { available: true }
+        : { available: false, reason: explicit ?? describe(fallback) };
+    }
     return {
-      ...row,
+      ...fields,
       adapter: key,
-      ...(reason ? { reason } : {}),
+      ...(row.confirmUnknownOwner ? { warning: describe(reason ?? 'ownership_unknown') } : {}),
       capabilities: {
-        history: !!driver.transcript,
-        activate: row.input === 'resume',
-        input: !!live?.inputAvailable,
-        interrupt: !!live?.interruptAvailable,
-        finish: !!live?.finishAvailable,
-        permissions: !!live?.permissions,
+        history: capability('history', !!driver.transcript, 'history_unavailable'),
+        activate: capability(
+          'activate',
+          row.input === 'resume',
+          live ? 'already_active' : inputReason,
+        ),
+        input: capability('input', !!live?.inputAvailable, inputReason),
+        interrupt: capability(
+          'interrupt',
+          !!live?.interruptAvailable,
+          controlReason ?? 'interrupt_unavailable',
+        ),
+        finish: capability(
+          'finish',
+          !!live?.finishAvailable,
+          controlReason ?? 'finish_unavailable',
+        ),
+        permissions: capability(
+          'permissions',
+          !!live?.permissions,
+          controlReason ?? 'permissions_unavailable',
+        ),
       },
     };
   }
   async list(key: string, query: ListQuery) {
     const page = await this.driver(key).list(query);
     const roles = page.sessions.some((row) => row.input === 'bridge') ? this.live() : [];
-    return { ...page, sessions: page.sessions.map((row) => this.row(key, row, roles)) };
+    return {
+      ...page,
+      reason: page.reason ? describe(page.reason) : undefined,
+      sessions: page.sessions.map((row) => this.row(key, row, roles)),
+    };
   }
   async detail(key: string, id: string) {
     const driver = this.driver(key);
