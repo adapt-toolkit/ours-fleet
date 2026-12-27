@@ -1,9 +1,11 @@
+const previewAdvice = ' If canSave is false, explain reason and correct the proposal first. When canSave is true, report warnings separately. A failed preflight alone does not block saving.';
+
 export const groups = {
   configuration: {
     'config.get':
       'Use fleet. Returns the revision, task settings and definition names without documents.',
     'config.preview':
-      'Use revision and changes. Target tasks for team_limit and default_room_template or one agent for coordinator and permissions (approval, filesystem).',
+      'Use revision and changes. Target tasks for team_limit and default_room_template or one agent for coordinator and permissions (approval, filesystem).' + previewAdvice,
     'config.save':
       'Use the unchanged revision, changes and previewHash with confirmation equal to the exact target. All new choices must be explicit. Never grant permissions to Assistant. Does not restart.',
     'topology.get':
@@ -11,7 +13,7 @@ export const groups = {
     'topology.draft':
       'Use one node ID (agent, watchdog or loop followed by colon and name). Provide revision and optional position {x,y}, fields or outgoing edges [{kind,to}]. Patches just this node. Supplying edges replaces its outgoing links.',
     'topology.preview':
-      'Use one draft ID with configRevision and draftRevision. Explain affected links, restart needs and model. Show the proposed mission, bio, persona, coordinator, session and model of a new agent. Show the complete schedule, including default interval, agents, coverage of future agents, and exact instruction.',
+      'Use one draft ID with configRevision and draftRevision. Explain affected links, restart needs and model. Show the proposed mission, bio, persona, coordinator, session and model of a new agent. Show the complete schedule, including default interval, agents, coverage of future agents, and exact instruction.' + previewAdvice,
     'topology.promote':
       'Use the reviewed ID as target and confirmation, with configRevision, draftRevision and previewHash. State harness and model explicitly. For schedules include interval, agent names or "all current and future agents", coordinator, delay, jitter and disabled if applicable. End the proposal with a newline and "Instruction: " or "Инструкция: " followed by the exact instruction, if present. Saves only, never launches.',
   },

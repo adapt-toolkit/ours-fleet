@@ -44,6 +44,7 @@ export interface RestartImpact {
 }
 
 export interface ConfigPreviewResult {
+  blockedBy?: Array<ReturnType<typeof newConfigurationIssues>[number]['reason']>;
   valid: true; revision: string; normalizedModel: EditableFleetModel;
   diff: string; redactions: string[]; impact: RestartImpact; preflight: PrereqReport;
 }
@@ -144,10 +145,12 @@ export class FleetConfigService {
     const next = restoreRedactions(assertModel(input), currentModel,
       new Set(redactModel(currentModel).paths));
     const proposal = renderProposal(current, next);
-    const {preflight,assertSelected} = await this.validate(current,currentModel,next,proposal,selection);
+    const {preflight,assertSelected,issues} = await this.validate(current,currentModel,next,proposal,selection);
     assertSelected();
     const redacted = redactModel(next);
-    return result(current, currentModel, next, proposal, redacted, preflight);
+    const preview = result(current, currentModel, next, proposal, redacted, preflight);
+    if (issues.length) preview.blockedBy = [...new Set(issues.map(issue => issue.reason))];
+    return preview;
   }
 
   async write(baseRevision: string, input: unknown, beforePublish: () => void, afterPublish?:()=>void): Promise<ConfigWriteResult> {

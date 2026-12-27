@@ -10,6 +10,30 @@ import { requireChoice, requireTarget } from './owner-consent.js';
 import type { WebServices } from './server.js';
 import { SessionCatalog, pinSelection } from '../application/session-catalog.js';
 import type { DraftNode } from './topology-draft-store.js';
+import type { ConfigPreviewResult } from './fleet-config-service.js';
+
+// Adapter check names and details can contain private text. Only expose known categories.
+const checkCategories = new Set([
+  'install', 'service', 'service definitions', 'node', 'cloudflared', 'config', 'roles', 'yaml',
+  'brain catalog', 'daemon recovery', 'cowork', 'rooms', 'template', 'ours daemon', 'linger',
+  'user bus', 'permissions', 'unattended floor', 'managed CLI setup', 'auth proxy secrets',
+  'auth proxy', 'isolation', 'hermes runtime', 'acp', 'codex native', 'codex ACP runtime',
+  'codex-app-server', 'codex', 'claude', 'hermes',
+]);
+function checkSummary({ preflight, blockedBy = [] }: ConfigPreviewResult) {
+  const warnings = new Set<string>();
+  for (const check of preflight.checks) {
+    if (check.ok || blockedBy.some(reason => reason === check.name)) continue;
+    const category = check.name.split(':', 1)[0]!;
+    warnings.add(checkCategories.has(category) ? category : 'other');
+  }
+  return {
+    preflight: preflight.ok,
+    canSave: !blockedBy.length,
+    ...(blockedBy.length ? { reason: blockedBy[0] } : {}),
+    warnings: [...warnings],
+  };
+}
 
 const token = z.string().trim().min(1).max(256);
 const done = { state: 'succeeded' };
@@ -87,7 +111,7 @@ async function configuration(s: WebServices, a: Admission, changed: () => void):
       previewHash,
       revision,
       valid: preview.valid,
-      preflight: preview.preflight.ok,
+      ...checkSummary(preview),
       restart: preview.impact.required,
       roles: preview.impact.roles,
     };
@@ -254,7 +278,7 @@ export async function management(
       ...done,
       previewHash: signature,
       valid: preview.valid,
-      preflight: preview.preflight.ok,
+      ...checkSummary(preview),
       restart: preview.impact.required,
       affected: [...new Set([...preview.impact.roles, ...(schedule?.agents ?? [])])],
       schedule,

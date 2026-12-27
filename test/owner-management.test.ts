@@ -20,6 +20,7 @@ import { operation } from '../src/application/owner-operations.js';
 
 let scope: string;
 let revokeAtWrite: boolean;
+let offline: boolean;
 let root: string,
   file: string,
   s: WebServices,
@@ -35,10 +36,17 @@ beforeEach(() => {
   writeFileSync(join(dir, '.ours-bridge', 'descriptor.json'), JSON.stringify({ cid, generation: 1, capability: 'local' }));
   scope = activateChat({ role: 'Assistant', dir, cid, generation: 1, task: false, capability: 'local' }).scope;
   revokeAtWrite = false;
+  offline = false;
   let checks = 0;
   const configuration = new FleetConfigService({ configPath: file, preflight: async () => {
     // Revoke during the final staged validation, after the save's own preview.
     if (revokeAtWrite && ++checks === 2) rmSync(join(dir, '.personal-chat.json'));
+    if (offline) return { ok: false, checks: [
+      { name: 'ours daemon', ok: false, detail: 'PRIVATE-MARKER' },
+      { name: 'acp: PRIVATE-MARKER', ok: false, detail: 'PRIVATE-MARKER' },
+      { name: 'PRIVATE-MARKER', ok: false, detail: 'PRIVATE-MARKER' },
+      { name: 'install', ok: true, detail: 'PRIVATE-MARKER' },
+    ] };
     return { ok: true, checks: [] };
   } });
   const drafts = new TopologyDraftStore({ dir: root });
@@ -105,6 +113,29 @@ it('rejects topology.promote if the Owner binding disappears during staged valid
   expect(result.state).toBe('rejected');
   expect(s.configuration!.read().revision).toBe(initial.configRevision);
   expect(s.topologyDrafts!.read().revision).toBe(draft.revision);
+});
+
+it('distinguishes preview policy blocks from safe host warnings in both Assistant commands', async () => {
+  offline = true;
+  const { revision } = await call('config.get', 'fleet');
+  const denied = await call('config.preview', 'tasks', { revision, changes: { default_room_template: 'missing' } });
+  const warnings = ['ours daemon', 'acp', 'other'];
+  expect(denied).toMatchObject({ preflight: false, canSave: false, reason: 'default_template', warnings });
+
+  const id = 'watchdog:health';
+  const initial = await call('topology.get', 'fleet');
+  const draft = await call('topology.draft', id, { revision: initial.revision, fields: { coordinator: 'Alice' } });
+  const review = await call('topology.preview', id, { configRevision: initial.configRevision, draftRevision: draft.revision });
+  const allowed = { preflight: false, canSave: true, warnings };
+  expect(review).toMatchObject(allowed);
+  const edit = { revision, changes: { team_limit: 7 } };
+  const preview = await call('config.preview', 'tasks', edit);
+  expect(preview).toMatchObject(allowed);
+  const saved = await call('config.save', 'tasks', { ...edit, previewHash: preview.previewHash, confirmation: 'tasks' }, 'tasks 7');
+  // Mutation receipts keep the resulting revision, not diagnostics from the host.
+  expect(saved).toMatchObject({ state: 'succeeded', revision: s.configuration!.read().revision });
+  expect(saved).not.toHaveProperty('warnings');
+  expect((await call('config.get', 'fleet')).tasks).toMatchObject({ team_limit: 7 });
 });
 
 it('rejects the same new missing default template through config.save', async () => {
