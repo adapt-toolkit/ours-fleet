@@ -6,31 +6,64 @@ import { defaultCodexHome, defaultCodexSocket } from './native-codex-daemon.js';
 import { isNativeHidden } from './session-hidden.js';
 import type { NativeParticipation } from './native-participation.js';
 
-// Linux Desktop embeds a separate stdio server. An open rollout is evidence of
-// presence only. Never resume the thread, claim a participant or route input to it.
-export async function desktopFiles(home: string, proc = '/proc') {
-  const files = new Map<string,string>();
-  for (const pid of await readdir(proc).catch(() => [] as string[])) {
+// Process evidence is local to the approved CLI home. Only explicitly opted-in
+// Desktop discovery can expose file paths. A read-only preview is not a writer.
+async function scanWriters(home: string, proc: string, desktopOnly: boolean) {
+  const files = new Map<string, string>();
+  let complete = true;
+  const uncertain = new Set<string>();
+  const missing = (e: unknown) => ['ENOENT', 'ESRCH'].includes((e as NodeJS.ErrnoException).code ?? '');
+  const pids = await readdir(proc).catch(() => { complete = false; return []; });
+  for (const pid of pids) {
     if (!/^\d+$/.test(pid)) continue;
-    const dir = join(proc,pid);
+    const dir = join(proc, pid);
     try {
-      if ((await readFile(join(dir,'comm'),'utf8')).trim() !== 'codex' ||
-          (await stat(dir)).uid !== process.getuid?.()) continue;
-      const exe = await readlink(join(dir,'exe'));
-      if (!/\/(chatgpt|codex)\/resources\/codex$/i.test(exe)) continue;
-      const args = (await readFile(join(dir,'cmdline'),'utf8')).split('\0');
-      if (!args.includes('app-server') || args.includes('--listen')) continue;
-      for (const fd of await readdir(join(dir,'fd'))) {
-        const path = await readlink(join(dir,'fd',fd)).catch(() => '');
-        const match = /^(?:\d{4}\/\d\d\/\d\d\/)rollout-[\dT:-]+-([a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12})\.jsonl$/.exec(relative(join(home,'sessions'),path));
+      if ((await stat(dir)).uid !== process.getuid?.() ||
+          (await readFile(join(dir, 'comm'), 'utf8')).trim() !== 'codex') continue;
+      if (desktopOnly && !/\/(chatgpt|codex)\/resources\/codex$/i.test(await readlink(join(dir, 'exe')))) continue;
+      const args = (await readFile(join(dir, 'cmdline'), 'utf8')).split('\0');
+      if (desktopOnly && !args.includes('app-server')) continue;
+      // The shared App Server already reports its loaded threads on the control socket.
+      if (args[1] === 'app-server' && args.some(a => a === '--listen' || a.startsWith('--listen='))) continue;
+      for (const fd of await readdir(join(dir, 'fd'))) {
+        const path = await readlink(join(dir, 'fd', fd)).catch(e => {
+          if (!missing(e)) complete = false;
+          return '';
+        });
+        if (!path) continue;
+        const match = /^(?:\d{4}\/\d\d\/\d\d\/)?rollout-[\dT:-]+-([a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12})\.jsonl$/.exec(relative(join(home, 'sessions'), path));
         if (!match) continue;
-        // A transient history preview also opens the rollout, but only for reading.
-        const flags = /^flags:\s+([0-7]+)/m.exec(await readFile(join(dir,'fdinfo',fd),'utf8').catch(()=>''));
-        if (flags && (parseInt(flags[1],8) & 3) !== 0) files.set(match[1],path);
+        const flags = /^flags:\s+([0-7]+)/m.exec(await readFile(join(dir, 'fdinfo', fd), 'utf8').catch(() => ''));
+        if (!flags) uncertain.add(match[1]);
+        else if ((parseInt(flags[1], 8) & 3) !== 0) files.set(match[1], path);
       }
-    } catch { /* process exited or is not accessible */ }
+    } catch (e) { if (!missing(e)) complete = false; }
   }
-  return files;
+  return { files, complete, uncertain };
+}
+
+export async function desktopFiles(home: string, proc = '/proc') {
+  return (await scanWriters(home, proc, true)).files;
+}
+
+export type CodexOwnership = 'free' | 'elsewhere' | 'unknown';
+
+export async function codexWriters(home: string, proc = '/proc') {
+  const { files, complete, uncertain } = await scanWriters(home, proc, false);
+  return {
+    state(id: string): CodexOwnership {
+      if (files.has(id)) return 'elsewhere';
+      return complete && !uncertain.has(id) ? 'free' : 'unknown';
+    },
+  };
+}
+
+export async function codexOwnership(registry: NativeParticipation, id: string): Promise<CodexOwnership> {
+  const grant = registry.authorization();
+  const home = defaultCodexHome();
+  if (process.platform !== 'linux' || grant?.codexHome !== home ||
+      grant.codexSocket !== defaultCodexSocket(home)) return 'unknown';
+  return (await codexWriters(home)).state(id);
 }
 
 export async function desktopOpen(registry: NativeParticipation) {

@@ -10,6 +10,12 @@ import { CodexSessionResume } from '../src/harness/codex-session-resume.js';
 import type { NativeParticipation } from '../src/native-participation.js';
 import { codexArchived } from '../src/session-hidden.js';
 
+// The fixture has a private socket, no real process table and no other owner by default.
+vi.mock('../src/codex-desktop.js', async importOriginal => ({
+  ...await importOriginal<typeof import('../src/codex-desktop.js')>(),
+  codexOwnership: async () => 'free' as const,
+}));
+
 const THREAD = 'thread-0001-saved';
 let root: string, socket: string;
 let server: ReturnType<typeof createServer>, websocket: WebSocketServer;
@@ -39,15 +45,18 @@ beforeEach(async () => {
         { id: THREAD, name: 'Saved work', cwd: '/w/saved', updatedAt: 10, ephemeral: false },
         { id: 'thread-ephemeral-1', preview: 'x', cwd: '/w', updatedAt: 5, ephemeral: true },
       ] }; break;
+      case 'mcpServerStatus/list': result = { data: params.threadId === 'shared-terminal' ? [
+        { name: 'ours', runtimeStatus: 'connected', tools: { get_messages: {}, send_message: {} } },
+      ] : [] }; break;
       case 'thread/resume':
         order.push(`resume:${params.threadId}`);
         loaded.add(params.threadId);
         // The standard native participation (serve-codex) joins a loaded interactive thread on its own.
         if (joinsOnLoad) setTimeout(() => rows.push({ harness: 'codex', nativeId: params.threadId, name: 'codex-saved' }), 30);
-        result = { thread: { id: params.threadId } }; break;
+        result = { thread: { id: params.threadId === 'wrong-target' ? 'different-thread' : params.threadId } }; break;
       // Per-connection: an unsubscribe never unloads the thread (bounded probe, codex-cli 0.162.1).
       case 'thread/unsubscribe': result = { status: 'unsubscribed' }; break;
-      case 'thread/read': result = { thread: { id: params.threadId, turns, ...(params.threadId === 'thread-0002-archived' ? { name: 'Left archived', cwd: '/w/a', updatedAt: 15, ephemeral: false } : {}) } }; break;
+      case 'thread/read': result = { thread: { id: params.threadId, source: 'cli', turns, ...(params.threadId === 'thread-0002-archived' ? { name: 'Left archived', cwd: '/w/a', updatedAt: 15, ephemeral: false } : {}) } }; break;
       case 'turn/interrupt': order.push(`interrupt:${params.turnId}`); turns = turns.map(t => t.id === params.turnId ? { ...t, status: 'interrupted' } : t); break;
       case 'thread/archive':
         archiveWasRecoverable = codexArchived(params.threadId); order.push('archive'); if (!archiveKeepsLoaded) loaded.delete(params.threadId); break;
@@ -242,4 +251,91 @@ it('does not open a saved thread after workspace authority was revoked while res
     expect(calls).not.toContain('thread/resume');
     expect(()=>service.receipt(THREAD,'guarded-thread')).toThrow(/No such/);
   } finally {await service.close()}
+});
+
+it.each(['elsewhere', 'unknown'] as const)('does not resume a saved thread when native ownership is %s', async state => {
+  const service = new CodexSessionResume(join(root, 'resumes'), async () => registry(),
+    undefined, { readyMs: 200, pollMs: 10 }, async () => state);
+  try {
+    await expect(service.start(THREAD, 'ownership-check')).rejects.toMatchObject({
+      code: state === 'elsewhere' ? 'conflict' : 'capability_unavailable',
+    });
+    expect(order).toEqual([]);
+    expect(service.hosts(THREAD)).toBe(false);
+  } finally { await service.close(); }
+});
+
+it('names the missing integration on a shared thread without Ours tools', async () => {
+  const service = new CodexSessionResume(join(root, 'resumes'), async () => registry(),
+    undefined, { readyMs: 200, pollMs: 10 }, async () => 'free');
+  try {
+    await expect(service.start('running-thread', 'ownership-loaded')).rejects.toMatchObject({
+      code: 'capability_unavailable', options: { details: { reason: 'integration_unavailable' } },
+    });
+    expect(order).toEqual([]);
+  } finally { await service.close(); }
+});
+
+it('requires a new explicit decision for unknown native ownership and never overrides a confirmed owner', async () => {
+  let evidence: 'unknown' | 'elsewhere' = 'unknown';
+  const service = new CodexSessionResume(join(root, 'resumes'), async () => registry(),
+    undefined, { readyMs: 2000, pollMs: 10 }, async () => evidence);
+  try {
+    await expect(service.start(THREAD, 'native-override')).rejects.toMatchObject({
+      code: 'capability_unavailable', options: { details: { reason: 'ownership_unknown' } },
+    });
+    expect(order).toEqual([]);
+    await service.start(THREAD, 'native-override', undefined, true);
+    await vi.waitFor(() => expect(service.receipt(THREAD, 'native-override').state).toBe('ready'));
+    expect(order).toEqual(['resume:' + THREAD]);
+    await expect(service.start('another-thread', 'next-resume')).rejects.toMatchObject({ code: 'capability_unavailable' });
+    evidence = 'elsewhere';
+    await expect(service.start('another-thread', 'next-resume', undefined, true)).rejects.toMatchObject({ code: 'conflict' });
+    expect(order).toEqual(['resume:' + THREAD]);
+  } finally { await service.close(); }
+});
+
+it('checks native ownership again after the hold starts and only releases its own subscription', async () => {
+  const service = new CodexSessionResume(join(root, 'resumes'), async () => registry(),
+    undefined, { readyMs: 2000, pollMs: 10 }, async () => loaded.has(THREAD) ? 'elsewhere' : 'free');
+  try {
+    await service.start(THREAD, 'native-collision');
+    await vi.waitFor(() => expect(service.receipt(THREAD, 'native-collision').state).toBe('failed'));
+    await vi.waitFor(() => expect(service.hosts(THREAD)).toBe(false));
+    expect(calls).toContain('thread/unsubscribe');
+    expect(order).toEqual(['resume:' + THREAD]);
+    expect(loaded.has(THREAD)).toBe(true);
+  } finally { await service.close(); }
+});
+
+it('attaches to a shared thread with Ours tools and guards only new input after activation', async () => {
+  loaded.add('shared-terminal');
+  let state: 'free' | 'elsewhere' = 'free';
+  let check: undefined | (() => Promise<void>);
+  const service = new CodexSessionResume(join(root, 'resumes'), async () => registry(),
+    {runtime: (_role, on, verify) => { check = on ? verify : undefined; }},
+    { readyMs: 2000, pollMs: 10 }, async () => state);
+  try {
+    await service.start('shared-terminal','attach-shared');
+    await vi.waitFor(() => expect(service.receipt('shared-terminal','attach-shared').state).toBe('ready'));
+    expect(order).toEqual(['resume:shared-terminal']);
+    expect(check).toBeTypeOf('function');
+    state = 'elsewhere';
+    await expect(check!()).rejects.toMatchObject({ code: 'conflict' });
+    expect(service.hosts('shared-terminal')).toBe(true);
+    state = 'free';
+    await expect(check!()).resolves.toBeUndefined();
+    expect(order).toEqual(['resume:shared-terminal']);
+  } finally { await service.close(); }
+});
+
+it('refuses a resume response naming a different thread even if the role appears', async () => {
+  const service = new CodexSessionResume(join(root, 'resumes'), async () => registry(),
+    undefined, { readyMs: 2000, pollMs: 10 });
+  try {
+    await service.start('wrong-target', 'mismatched-id');
+    await vi.waitFor(() => expect(service.receipt('wrong-target', 'mismatched-id').state).toBe('failed'));
+    expect(order).toEqual(['resume:wrong-target']);
+    await vi.waitFor(() => expect(service.hosts('wrong-target')).toBe(false));
+  } finally { await service.close(); }
 });

@@ -48,3 +48,24 @@ it('refuses input before recording or submitting a read-only prompt',async()=>{
   expect((await session.conversationTail({})).events).toEqual([]);
  }finally{session.close();}
 });
+
+it('uses only writer evidence from the selected home for occupancy without making a terminal a Desktop chat',async()=>{
+  const {codexWriters}=await import('../src/codex-desktop.js');
+  expect(codexWriters).toBeTypeOf('function');
+  const root=temp(),dir=join(root,'100');
+  for(const d of ['fd','fdinfo'])mkdirSync(join(dir,d),{recursive:true});
+  writeFileSync(join(dir,'comm'),'codex\n');
+  writeFileSync(join(dir,'cmdline'),'codex\0--no-daemon\0');
+  symlinkSync('/fixture/bin/codex',join(dir,'exe'));
+  const path=join(root,'sessions/2026/12/14/rollout-2026-12-14T17-52-49-'+id+'.jsonl');
+  symlinkSync(path,join(dir,'fd','2'));
+  writeFileSync(join(dir,'fdinfo','2'),'flags: 0100000');
+  expect((await codexWriters(root,root)).state(id)).toBe('free');
+  writeFileSync(join(dir,'fdinfo','2'),'flags: 02102002');
+  expect((await codexWriters(root,root)).state(id)).toBe('elsewhere');
+  expect((await codexWriters(join(root,'other'),root)).state(id)).toBe('free');
+  expect((await desktopFiles(root,root)).size).toBe(0);
+  writeFileSync(join(dir,'fdinfo','2'),'not available');
+  expect((await codexWriters(root,root)).state(id)).toBe('unknown');
+  expect((await codexWriters(root,join(root,'missing'))).state(id)).toBe('unknown');
+});

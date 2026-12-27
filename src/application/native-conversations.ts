@@ -26,7 +26,7 @@ export function nativeIdentityFence(registry:Pick<NativeParticipation,'withVerif
 export class NativeConversations {
   private hostedRoles=new Set<string>();
   /** Participants whose runtime Fleet itself hosts now (a resumed Claude SDK runtime, a Codex thread Fleet holds). */
-  private hostedRuntimes=new Set<string>();
+  private hostedRuntimes=new Map<string, (()=>Promise<void>) | undefined>();
   private sessions=new Map<string,{key:string;generation?:string;session:NativeConversation}>();
   private registry?:NativeParticipation;
   async initialize(){if(!this.registry)this.registry=new NativeParticipation(await nativeHostProfile());}
@@ -103,6 +103,7 @@ export class NativeConversations {
     const transport=adapter.open({locator,row,grant,directory,guard,hosted:()=>this.hostedRoles.has(id)});
     if(!transport)return undefined;
     const session=new NativeConversation({id,cid:row.cid,harness:row.harness,activationGeneration:locator.generation,
+      beforeInput:()=>this.hostedRuntimes.get(id)?.(),
       correspondence:(request)=>registry.correspondence(id,request),directory,
       connected:()=>{try{guard();return true;}catch{return false;}},
       identityFence:nativeIdentityFence(registry,locator.harness,locator.nativeId,locator.generation),
@@ -152,7 +153,7 @@ export class NativeConversations {
     }
   }
   hosted(roleId:string,on:boolean){if(on)this.hostedRoles.add(roleId);else this.hostedRoles.delete(roleId);}
-  runtime(roleId:string,on:boolean){if(on)this.hostedRuntimes.add(roleId);else this.hostedRuntimes.delete(roleId);}
+  runtime(roleId:string,on:boolean,beforeInput?:()=>Promise<void>){if(on)this.hostedRuntimes.set(roleId,beforeInput);else this.hostedRuntimes.delete(roleId);}
   /** A hosted runtime's tool approval, put to the App through the role's own conversation; denied when there is none. */
   async ask(roleId:string,ask:NativePermissionAsk):Promise<'allow'|'deny'>{
     if(!this.hostedRoles.has(roleId))return 'deny';

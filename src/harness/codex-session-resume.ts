@@ -1,11 +1,11 @@
-import {desktopOpen} from '../codex-desktop.js';
+import {codexOwnership, desktopOpen} from '../codex-desktop.js';
 import { createHash } from 'node:crypto';
 import { join } from 'node:path';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { atomicPrivateWrite } from '../agent-ours/state.js';
 import {admitNativeResume,nativeReceiptPath,readNativeReceipt} from '../application/native-resume-store.js';
 import type { NativeParticipation } from '../native-participation.js';
-import { finishCodexThread, holdCodexThread, listSavedCodexThreads, unarchiveCodexThread, type SavedCodexThread } from '../native-codex-wake.js';
+import { sharedCodexAccess, finishCodexThread, holdCodexThread, listSavedCodexThreads, unarchiveCodexThread, type SavedCodexThread } from '../native-codex-wake.js';
 import { clearCodexArchived, codexArchived, codexArchivedIds, isNativeHidden } from '../session-hidden.js';
 import { lastMissionForNative } from '../application/session-missions.js';
 import { FleetError } from '../application/errors.js';
@@ -20,7 +20,7 @@ const hash = (value: string) => createHash('sha256').update(value).digest('hex')
 const exactThread = (id: string) => { if (!THREAD_ID.test(id)) throw new FleetError('invalid_request', 'Invalid Codex session id'); return id; };
 
 /** What the hosted runtime tells the App's native listing (its Finish stops the hold Fleet keeps). */
-export interface CodexHostedRuntimes { runtime(roleId: string, on: boolean): void }
+export interface CodexHostedRuntimes { runtime(roleId: string, on: boolean, beforeInput?: () => Promise<void>): void }
 
 /**
  * Resume a saved native Codex thread from Ours. Native Codex threads are served by the standard Codex App Server
@@ -33,7 +33,17 @@ export class CodexSessionResume {
   private readonly jobs = new Map<string, { abort: AbortController; work: Promise<void>; roleId?: string }>();
   private closing = false;
   constructor(private readonly directory: string, private readonly participation: () => Promise<NativeParticipation>,
-    private readonly runtimes?: CodexHostedRuntimes, private readonly limits: { readyMs: number; pollMs: number } = { readyMs: 60_000, pollMs: 500 }) {}
+    private readonly runtimes?: CodexHostedRuntimes, private readonly limits: { readyMs: number; pollMs: number } = { readyMs: 60_000, pollMs: 500 },
+    private readonly ownership: typeof codexOwnership = codexOwnership) {}
+
+  private async checkOwner(registry: NativeParticipation, id: string, confirmUnknownOwner: boolean) {
+    const state = await this.ownership(registry, id);
+    if (state === 'elsewhere')
+      throw new FleetError('conflict', 'This conversation is open elsewhere.', { details: { reason: 'active_session' } });
+    if (state !== 'free' && !confirmUnknownOwner)
+      throw new FleetError('capability_unavailable', 'Ours cannot check whether this conversation is open in another window.',
+        { details: { reason: 'ownership_unknown' } });
+  }
 
   private receiptPath(id: string, requestId: string) { return nativeReceiptPath({directory:this.directory,id,requestId}); }
   private view(receipt: StoredReceipt): CodexResumeReceipt {
@@ -76,7 +86,7 @@ export class CodexSessionResume {
     return this.view(stored);
   }
 
-  async start(id: string, requestIdValue: unknown,guard?:()=>void): Promise<CodexResumeReceipt> {
+  async start(id: string, requestIdValue: unknown,guard?:()=>void,confirmUnknownOwner=false): Promise<CodexResumeReceipt> {
     exactThread(id);
     if (typeof requestIdValue !== 'string' || !REQUEST_ID.test(requestIdValue)) throw new FleetError('invalid_request', 'requestId is required');
     const requestId = requestIdValue;
@@ -85,12 +95,24 @@ export class CodexSessionResume {
       closing:()=>this.closing,replay:()=>this.receipt(id,requestId),
     },async verify=>{
       const { registry, socket, grant } = await this.socket();
-      if((await desktopOpen(registry)).has(id))throw new FleetError('conflict','This session is open in Codex Desktop');
-      const joined = registry.list().find(row => row.harness === 'codex' && row.nativeId === id);
-      verify();
-      const current=registry.authorization();
-      if(!grant||current?.grant!==grant||current.codexSocket!==socket)
-        throw new FleetError('forbidden','Native session authorization changed.');
+      const verifyAccess = () => {
+        verify();
+        const current = registry.authorization();
+        if (!grant || current?.grant !== grant || current.codexSocket !== socket)
+          throw new FleetError('forbidden', 'Native session authorization changed.');
+      };
+      const participant = () => registry.list().find(row => row.harness === 'codex' && row.nativeId === id);
+      let joined = participant();
+      if (!joined) {
+        const access = await sharedCodexAccess(socket, id);
+        await this.checkOwner(registry, id, confirmUnknownOwner);
+        verifyAccess();
+        joined = participant();
+        if (access === 'unavailable' && !joined)
+          throw new FleetError('capability_unavailable', 'The session is loaded but its Ours integration is not connected.',
+            { details: { reason: 'integration_unavailable' } });
+      }
+      verifyAccess();
       const base = { id, requestId, hash: hash(requestId), pid: process.pid };
       if (joined) {
         // Already running and joined (its terminal, or a hold this Fleet keeps): nothing to start.
@@ -103,7 +125,7 @@ export class CodexSessionResume {
       atomicPrivateWrite(this.receiptPath(id, requestId), receipt);
       const abort = new AbortController();
       const job: { abort: AbortController; work: Promise<void>; roleId?: string } = { abort, work: Promise.resolve() };
-      job.work = this.run(id, receipt, registry, socket, abort.signal, job).catch(() => {}).finally(() => {
+      job.work = this.run(id, receipt, registry, socket, abort.signal, job, verifyAccess, confirmUnknownOwner).catch(() => {}).finally(() => {
         if (this.jobs.get(id) === job) this.jobs.delete(id);
       });
       this.jobs.set(id, job);
@@ -112,7 +134,7 @@ export class CodexSessionResume {
   }
 
   private async run(id: string, receipt: StoredReceipt, registry: NativeParticipation, socket: string, signal: AbortSignal,
-    job: { roleId?: string }) {
+    job: { roleId?: string }, verifyAccess: () => void, confirmUnknownOwner: boolean) {
     let current = receipt;
     const update = (patch: Partial<StoredReceipt>) => { current = { ...current, ...patch }; atomicPrivateWrite(this.receiptPath(id, receipt.requestId), current); };
     // A thread a failed Finish left archived is unarchived first (its marker cleared), then resumed.
@@ -126,21 +148,30 @@ export class CodexSessionResume {
     const hold = new AbortController();
     signal.addEventListener('abort', () => hold.abort(), { once: true });
     let loadError: unknown;
-    const holding = holdCodexThread(socket, id, hold.signal).catch(error => { loadError = error; });
+    let checked = false;
+    const holding = holdCodexThread(socket, id, hold.signal, async () => {
+      await this.checkOwner(registry, id, confirmUnknownOwner);
+      verifyAccess();
+      checked = true;
+    }, async () => {
+      await this.checkOwner(registry, id, confirmUnknownOwner);
+      verifyAccess();
+    }).catch(error => { loadError = error; });
     try {
       let roleId: string | undefined;
       for (const until = Date.now() + this.limits.readyMs; !roleId && Date.now() < until && !signal.aborted && loadError === undefined;) {
-        roleId = registry.list().find(row => row.harness === 'codex' && row.nativeId === id)?.name;
+        if (checked) roleId = registry.list().find(row => row.harness === 'codex' && row.nativeId === id)?.name;
         if (!roleId) await sleep(this.limits.pollMs);
       }
       if (!roleId) {
         hold.abort();
+        if (loadError instanceof FleetError) throw loadError;
         throw new FleetError('capability_unavailable', loadError
           ? `Codex could not open this session: ${(loadError as Error)?.message ?? loadError}`
           : 'Codex opened this session, but its Ours integration did not connect. Update Ours and try again.');
       }
       job.roleId = roleId;
-      this.runtimes?.runtime(roleId, true);
+      this.runtimes?.runtime(roleId, true, () => this.checkOwner(registry, id, true));
       update({ state: 'ready', settled: true, roleId });
       await holding;
     } catch (error) {

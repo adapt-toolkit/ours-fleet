@@ -381,3 +381,61 @@ it('rechecks authority after inactive session lookup and before creating a hoste
     expect(()=>controller.receipt(archivedId,'guarded-resume')).toThrow(/No such/);
   } finally {await controller.close();rmSync(root,{recursive:true,force:true})}
 });
+
+it('blocks new hosted input during another activation and recovers without killing either process', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'fleet-claude-overlap-'));
+  const fixture = hostedFixture(root);
+  let check: undefined | (() => Promise<void>);
+  const controller = new ClaudeSessionResume(join(root, 'state'), fixture.sdk, fixture.catalogue, async () => fixture.registry, {}, {
+    ask: async () => 'deny', hosted: () => {}, runtime: (_role, on, verify) => { check = on ? verify : undefined; },
+  });
+  try {
+    await controller.start(archivedId, 'initial-activation');
+    await vi.waitFor(() => expect(controller.receipt(archivedId, 'initial-activation').state).toBe('ready'));
+    expect(check).toBeTypeOf('function');
+    fixture.sdk.live = async () => [{ ...row(archivedId), pid: 987654 }];
+    await expect(check!()).rejects.toMatchObject({code: 'conflict'});
+    expect(fixture.calls.stopped).toBe(0);
+    fixture.sdk.live = async () => { throw Error('unavailable'); };
+    await expect(check!()).resolves.toBeUndefined();
+    fixture.sdk.live = async () => [];
+    await expect(check!()).resolves.toBeUndefined();
+    expect(fixture.calls.hosted).toBe(1);
+    expect(fixture.calls.leave).toBe(0);
+  } finally { await controller.close(); rmSync(root, { force: true, recursive: true }); }
+});
+
+it.runIf(process.platform === 'linux')('does not count the hosted Claude process or its child as an external owner', async () => {
+  const { spawn } = await import('node:child_process');
+  const { once } = await import('node:events');
+  const root = mkdtempSync(join(tmpdir(), 'fleet-owned-tree-'));
+  const fixture = hostedFixture(root);
+  // A real, isolated process tree for PID ancestry only. Neither process runs a provider.
+  const owner = spawn(process.execPath, ['-e', `
+    const child = require('node:child_process').spawn(process.execPath, ['-e','process.stdin.resume()']);
+    process.stdin.resume().on('end', () => child.stdin.end());
+    console.log(child.pid);
+  `]);
+  const exited = once(owner, 'exit');
+  let check: undefined | (() => Promise<void>);
+  const controller = new ClaudeSessionResume(join(root, 'state'), fixture.sdk, fixture.catalogue, async () => fixture.registry, {}, {
+    ask: async () => 'deny', hosted: () => {}, runtime: (_role, on, verify) => { check = on ? verify : undefined; },
+  });
+  try {
+    const childPid = Number((await once(owner.stdout, 'data'))[0]);
+    expect(childPid).toBeGreaterThan(1);
+    const host = fixture.sdk.host;
+    fixture.sdk.host = request => host({ ...request, started: () => request.started(owner.pid) });
+    await controller.start(archivedId, 'initial-owned');
+    await vi.waitFor(() => expect(controller.receipt(archivedId, 'initial-owned').state).toBe('ready'));
+    fixture.sdk.live = async () => [owner.pid!, childPid].map(pid => ({ ...row(archivedId), pid }));
+    await expect(check!()).resolves.toBeUndefined();
+    fixture.sdk.live = async () => [{ ...row(archivedId), pid: process.pid }];
+    await expect(check!()).rejects.toMatchObject({code: 'conflict'});
+  } finally {
+    owner.stdin.end();
+    await exited;
+    await controller.close();
+    rmSync(root, { force: true, recursive: true });
+  }
+});

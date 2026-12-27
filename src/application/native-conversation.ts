@@ -95,7 +95,7 @@ type SettingField = keyof NativeSettingsFields;
 const settingGroup = (field:SettingField) => field === 'profile' ? 'sandbox' : field;
 const SETTING_FIELDS=['model','effort','approvals','sandbox','profile'] as const;
 type NativeRequest={commandId:string;sessionGeneration:string;command:string;args?:string};
-interface Options {readOnly?:boolean;id:string;cid:string;harness:NativeHarness;directory:string;activationGeneration?:string;connected():boolean;native:NativeConversationTransport;correspondence?:(request?:AgentHistoryQuery)=>Promise<unknown>;
+interface Options {beforeInput?:()=>Promise<void>|undefined;readOnly?:boolean;id:string;cid:string;harness:NativeHarness;directory:string;activationGeneration?:string;connected():boolean;native:NativeConversationTransport;correspondence?:(request?:AgentHistoryQuery)=>Promise<unknown>;
  /**
   * Identity-bound admission: verifies the session's live Ours binding is `expectedCid` and holds that binding while
   * `work` admits the prompt (throws `identity_mismatch` otherwise). Without it the session refuses identity-bound prompts.
@@ -792,6 +792,11 @@ export class NativeConversation implements RoleSessionControl {
           const date=new Date(at).toISOString();
           if(date>chatActivityAt)chatActivityAt=date;
         }
+      }
+      // Receipts of accepted commands remain available during an ownership conflict.
+      if (this.options.beforeInput) {
+        await this.options.beforeInput();
+        this.assertConnected();
       }
       // The serialized send can outlive the caller’s authority.
       guard?.();

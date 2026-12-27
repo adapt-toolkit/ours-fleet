@@ -156,3 +156,22 @@ it('POST /sessions/roles/:id/remove finishes and hides a native session; GET /se
   expect(inactive.json()).toEqual({removed:true,key:nativeSessionKey('codex','thread-0004-saved'),restorable:true});
  }finally{await web.app.close();}
 });
+
+it('refuses only new input before recording it and replays the prior receipt during a conflict',async()=>{
+ let blocked=false;
+ const sent:string[]=[];
+ const c=new NativeConversation({id:'session-abc',cid,harness:'claude',directory,connected:()=>true,
+  beforeInput:async()=>{if(blocked)throw Error('other owner');},
+  native:{read:async()=>({status:'idle',messages:[],queued:[],finished:[]}),submit:async text=>{sent.push(text);}}});
+ const send=(text:string)=>c.submitPromptV2({commandId:text,text,actorBrowserSession:'b',source:'owner_admin_console'});
+ try{
+  const first=await send('first');
+  blocked=true;
+  expect(await send('first')).toEqual(first);
+  await expect(send('second')).rejects.toThrow('other owner');
+  expect(sent).toEqual(['first']);
+  blocked=false;
+  await send('second');
+  expect(sent).toEqual(['first','second']);
+ }finally{c.close();}
+});

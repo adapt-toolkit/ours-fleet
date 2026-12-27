@@ -1,7 +1,7 @@
 import {FleetError} from './errors.js';
 
 type ListQuery={state?:string;limit?:string;cursor?:string};
-type ResumeInput={id:string;requestId:unknown;text?:unknown;guard:()=>void};
+type ResumeInput={id:string;requestId:unknown;text?:unknown;confirmUnknownOwner:boolean;guard:()=>void};
 type ResumeReceipt={
   id:string;requestId:string;settled:boolean;roleId?:string;error?:string;
   state:'starting'|'ready'|'failed'|'submitted'|'delivery_unknown';
@@ -41,9 +41,9 @@ export class NativeSessionService {
     if(!driver.transcript)throw new FleetError('capability_unavailable','Transcript is unavailable.');
     return driver.transcript(id,limit);
   }
-  async resume(key:string,id:string,requestId:unknown,text:unknown,guard:()=>void){
+  async resume(key:string,id:string,requestId:unknown,text:unknown,guard:()=>void,confirmUnknownOwner=false){
     guard();
-    return this.driver(key).resume({id,requestId,text,guard});
+    return this.driver(key).resume({id,requestId,text,guard,confirmUnknownOwner:confirmUnknownOwner===true});
   }
   receipt(key:string,id:string,requestId:string){return this.driver(key).receipt(id,requestId)}
 }

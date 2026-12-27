@@ -300,15 +300,36 @@ export async function unarchiveCodexThread(path: string, threadId: string): Prom
  * `signal` stands: Fleet hosts it there, so the existing native participation picks it up like a terminal thread.
  * On abort the subscription ends (`thread/unsubscribe`). Resolves when the hold ends; rejects if loading fails.
  */
-export async function holdCodexThread(path: string, threadId: string, signal: AbortSignal, loaded?: () => void): Promise<void> {
+export async function holdCodexThread(path: string, threadId: string, signal: AbortSignal,
+  loaded?: () => Promise<void>, before?: () => Promise<void>): Promise<void> {
   await withCodex(path, async (request, closed) => {
-    await request('thread/resume', { threadId, excludeTurns: true });
-    loaded?.();
-    await Promise.race([closed, new Promise<void>(resolve => {
-      if (signal.aborted) resolve(); else signal.addEventListener('abort', () => resolve(), { once: true });
-    })]);
-    if (signal.aborted) await request('thread/unsubscribe', { threadId }).catch(() => undefined);
+    if (await sharedAccess(request, threadId) === 'unavailable')
+      throw new Error('The active thread has no connected Ours tools.');
+    await before?.();
+    signal.throwIfAborted();
+    const response = await request('thread/resume', { threadId, excludeTurns: true }) as ThreadResult;
+    try {
+      if (response?.thread?.id !== threadId) throw new Error('Codex returned a different conversation.');
+      await loaded?.();
+      await Promise.race([closed, new Promise<void>(resolve => {
+        if (signal.aborted) resolve(); else signal.addEventListener('abort', () => resolve(), { once: true });
+      })]);
+    } finally {
+      // Only release our subscription, never archive a thread another client may own.
+      await request('thread/unsubscribe', { threadId }).catch(() => undefined);
+    }
   });
+}
+
+// A shared thread is safe to attach to only through its own Ours integration.
+async function sharedAccess(request: Request, id: string): Promise<'absent' | 'shared' | 'unavailable'> {
+  if (!(await loadedThreads(request)).includes(id)) return 'absent';
+  const thread = await readThread(request, id);
+  return interactive(thread, id) && await hasOursIntegration(request, id) ? 'shared' : 'unavailable';
+}
+
+export function sharedCodexAccess(path: string, id: string) {
+  return withCodex(path, request => sharedAccess(request, id));
 }
 
 /** Whether the App Server still has this thread loaded. */

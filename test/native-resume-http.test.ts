@@ -83,3 +83,15 @@ it('native-resume-replay retains both installed catalogues and their distinct na
   expect(codex.receipt).toHaveBeenCalledWith('N','request-2');
   expect(claude.receipt).not.toHaveBeenCalled();
 });
+
+it('passes only explicit confirmation for this activation to a native driver',async()=>{
+  const {app,resume,row}=setup();
+  try{
+    for(const value of [true,'true',false,undefined]){
+      const payload={requestId:row.requestId,confirmUnknownOwner:value};
+      const response=await app.inject({method:'POST',url:path+'/saved-one/resume',payload});
+      expect(response.statusCode).toBe(202);
+      expect(resume).toHaveBeenLastCalledWith(expect.objectContaining({confirmUnknownOwner:value===true}));
+    }
+  }finally{await app.close()}
+});

@@ -94,7 +94,9 @@ export function savedSessionService(catalogue:ClaudeSessionCatalogue,claude:Clau
         if(state!=='inactive')throw new FleetError('invalid_request','Running Codex sessions are listed with the roles; state must be inactive');
         return codex.inactive(limitOf(limit,50,100));
       },
-      resume:({id,requestId,guard})=>codex.start(id,requestId,guard),
+      resume:({id,requestId,guard,confirmUnknownOwner})=>confirmUnknownOwner
+        ? codex.start(id,requestId,guard,true)
+        : codex.start(id,requestId,guard),
       receipt:(id,requestId)=>codex.receipt(id,requestId),
     },
   });

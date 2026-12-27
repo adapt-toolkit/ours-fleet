@@ -27,12 +27,12 @@ export function registerNativeSessionRoutes(app:FastifyInstance,auth:WebAuth,ser
       auth.authenticate(request);
       return supported(reply,()=>service.transcript(key,request.params.id,request.query.limit));
     });
-    app.post<{Params:{id:string};Body:{requestId?:unknown;text?:unknown}}>(`${prefix}/:id/resume`,(request,reply)=>{
+    app.post<{Params:{id:string};Body:{requestId?:unknown;text?:unknown;confirmUnknownOwner?:unknown}}>(`${prefix}/:id/resume`,(request,reply)=>{
       const session=auth.authenticate(request,true);
       return supported(reply,async()=>{
         const result=await service.resume(key,request.params.id,request.body?.requestId,request.body?.text,()=>{
           if(!auth.sessionValid(session))throw new FleetError('unauthorized','Session has expired.');
-        });
+        },request.body?.confirmUnknownOwner===true);
         reply.code(202);
         return result;
       });

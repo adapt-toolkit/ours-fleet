@@ -35,7 +35,23 @@ export interface NativeHostedPermissions {
   /** The role's runtime is hosted (App approvals available) or no longer is. */
   hosted(roleId: string, on: boolean): void;
   /** Marks a participant whose runtime this Fleet hosts (its Finish stops that runtime). */
-  runtime?(roleId: string, on: boolean): void;
+  runtime?(roleId: string, on: boolean, beforeInput?: () => Promise<void>): void;
+}
+
+// The SDK may launch the terminal process through a wrapper. Check only
+// ancestry of a matching roster entry; no command lines or environment.
+function inHostedTree(candidate: number | undefined, root: number | undefined) {
+  if (!candidate || !root) return false;
+  let pid = candidate;
+  for (let depth = 0; depth < 64 && Number.isSafeInteger(pid) && pid > 1; depth++) {
+    if (pid === root) return true;
+    if (process.platform !== 'linux') return false;
+    try {
+      const row = readFileSync('/proc/' + pid + '/stat', 'utf8');
+      pid = Number(row.slice(row.lastIndexOf(')') + 2).split(/\s+/)[1]);
+    } catch { return false; }
+  }
+  return false;
 }
 
 const hash = (value: string) => createHash('sha256').update(value).digest('hex');
@@ -71,6 +87,12 @@ const conflict = (reason: 'active_session' | 'resume_in_progress') => new FleetE
 export class ClaudeSessionResume {
   private readonly jobs = new Map<string, { abort: AbortController; work: Promise<void> }>();
   private closing = false;
+  private async checkInput(id: string, pid?: number) {
+    // A failed observation is not positive evidence of a conflicting owner.
+    const rows = await this.transport.live().catch(() => undefined);
+    if (rows?.some(row => row.id === id && row.pid !== undefined && !inHostedTree(row.pid, pid)))
+      throw new FleetError('conflict', 'This conversation is also open in another window.', { details: { reason: 'active_session' } });
+  }
   private readonly limits: Limits;
   constructor(private readonly directory: string, private readonly transport: NativeClaudeTransport,
     private readonly catalogue: Pick<ClaudeSessionCatalogue, 'archived' | 'rememberNativeOrigin'>,
@@ -126,7 +148,7 @@ export class ClaudeSessionResume {
 
   private async inactive(id: string, ownPid?: number) {
     const rows = await this.transport.live();
-    return !rows.some(row => row.id === id && (ownPid === undefined || row.pid !== ownPid));
+    return !rows.some(row => row.id === id && !inHostedTree(row.pid, ownPid));
   }
 
   async start(id: string, requestIdValue: unknown, textValue?: unknown,guard?:()=>void): Promise<Receipt> {
@@ -161,6 +183,8 @@ export class ClaudeSessionResume {
           throw new FleetError('forbidden','Native session authorization changed.');
       };
       if (ready) {
+        const owner = read<Active>(activePath);
+        if (owner && this.live(owner)) await this.checkInput(id, owner.child?.pid);
         verifyGrant();
         const bridge = registry.claudeBridge(id)!;
         const receipt: StoredReceipt = { id, requestId, mode, inputHash, activation: bridge.activation!, roleId: ready,
@@ -324,9 +348,12 @@ export class ClaudeSessionResume {
       // withdrawal or a replaced activation stops it, as do Fleet shutdown and the Claude process exiting.
       const owned = () => registry.authorization()?.grant === grant && registry.runtimeGeneration('claude', id) === generation
         && read<Active>(activePath)?.activation === activation;
+      const beforeInput = () => this.checkInput(id, owner.child?.pid);
+      await beforeInput();
+      guard();
       askRole = roleId;
       this.permissions?.hosted(roleId, true);
-      this.permissions?.runtime?.(roleId, true);
+      this.permissions?.runtime?.(roleId, true, beforeInput);
       if (text === undefined) update({ state: 'ready', phase: 'ready', roleId, settled: true });
       else {
         update({ phase: 'ready', roleId });
