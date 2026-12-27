@@ -74,9 +74,7 @@ function previousHost() {
   mkdirSync(join(agent, '.ours-bridge'), { recursive: true });
   writeFileSync(join(agent, '.identity'), 'FleetCoordinator\n', { mode: 0o600 });
   writeJson(join(agent, '.ours-bridge', 'descriptor.json'), { role: 'FleetCoordinator', identity: 'FleetCoordinator', cid: OLD, address: OLD, principalCid: P });
-  writeJson(join(agent, '.self-reminders.json'), { version: 1, owner: { role: 'FleetCoordinator', lifetime: 'permanent', cid: OLD }, reminders: { r1: { due: 1 } }, events: {} });
   writeJson(join(agent, '.permission-bindings.json'), { g1: { identityCid: OLD, role: 'FleetCoordinator', displayName: 'FleetCoordinator', at: 'x' } });
-  writeJson(join(agent, '.scheduled-loops.json'), { role: 'FleetCoordinator', loops: {} });
   mkdirSync(join(agent, '.conversation'));
   const session = '0f0f0f0f-1111-2222-3333-444444444444';
   writeFileSync(join(agent, '.session-id'), session + '\n', { mode: 0o600 });
@@ -111,9 +109,7 @@ function expectMigrated(fleet: string, split: string) {
   expect(existsSync(join(fleet, 'agents', 'FleetCoordinator'))).toBe(false);
   expect(readFileSync(join(agent, '.identity'), 'utf8')).toBe('Assistant\n');
   expect(json(join(agent, '.ours-bridge', 'descriptor.json'))).toEqual({ role: 'Assistant', identity: 'Assistant', cid: NEW, address: NEW, principalCid: P });
-  expect(json(join(agent, '.self-reminders.json'))).toMatchObject({ owner: { role: 'Assistant', cid: NEW }, reminders: { r1: { due: 1 } } });
   expect(json(join(agent, '.permission-bindings.json')).g1).toMatchObject({ identityCid: NEW, role: 'Assistant' });
-  expect(json(join(agent, '.scheduled-loops.json')).role).toBe('Assistant');
   // The chat ledger is historical and byte-identical.
   expect(readFileSync(join(agent, '.conversation', 'events-000001.jsonl'), 'utf8')).toContain('"roleId":"FleetCoordinator","eventId":"e1"');
   // Path-keyed continuity: the current delivered-file store and Claude transcripts exist under both keys.

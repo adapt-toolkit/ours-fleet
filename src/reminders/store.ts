@@ -335,14 +335,6 @@ export class ReminderStore {
     private readonly log: (line: string) => void = () => {},
     private readonly write: ReminderWriter = durableWrite,
   ) {
-    for (const file of [
-      '.self-reminders.json',
-      '.scheduled-loops.json',
-      '.schedule-conversion.pending',
-    ]) {
-      if (lstatSync(join(stateDir, file), { throwIfNoEntry: false }))
-        throw Error('Offline schedule conversion required');
-    }
     this.path = join(stateDir, SELF_REMINDERS_FILE);
     let restored: StoreFile | undefined;
     if (lstatSync(this.path, { throwIfNoEntry: false })) {
@@ -1615,7 +1607,7 @@ export function validReminderSnapshot(value: unknown): value is StoreFile {
   );
 }
 
-// Retirement also covers pre-conversion stores and interrupted migrations.
+// Keep private schedule text out of recovery copies, including abandoned files.
 // Only remove these exact files, their quarantines and atomic staging copies.
 export function removeReminderState(stateDir: string): void {
   const files = [SELF_REMINDERS_FILE, '.self-reminders.json', '.scheduled-loops.json', '.schedule-conversion.pending'];

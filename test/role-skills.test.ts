@@ -31,7 +31,7 @@ const olderPackage = (root: string) => {
 };
 const log = (line: string) => logs.push(line);
 
-it('ships both skills unchanged from ours-skills 3c92a514, the tracked files exactly', () => {
+it('ships both skills based on ours-skills 3c92a514 with exact packaged file checksums', () => {
   const source = JSON.parse(readFileSync(join(SKILLS, 'SOURCE.json'), 'utf8'));
   expect(source).toMatchObject({ repository: 'https://github.com/adapt-toolkit/ours-skills', commit: '3c92a5144e05f6ee3e0d539f76fa3aa49f082648' });
   const shipped = [...files(join(SKILLS, 'personal-assistant')).map(f => join('personal-assistant', f)),
@@ -57,7 +57,7 @@ it('installs both for the Assistant where Claude Code and Codex discover project
     let listed = 0;
     for (const skill of ['personal-assistant', 'self-reminders']) {
       const installed = join(home, base, skill);
-      // The upstream files byte for byte, plus the skill's own LICENSE and SOURCE.json.
+      // The packaged files byte for byte, plus the skill's own LICENSE and SOURCE.json.
       expect(files(installed).filter(f => f !== SKILL_MARKER)).toEqual([...files(join(SKILLS, skill)), 'LICENSE', 'SOURCE.json'].sort());
       for (const f of files(join(SKILLS, skill))) expect(sha(join(installed, f)), f).toBe(sha(join(SKILLS, skill, f)));
       expect(readFileSync(join(installed, 'LICENSE'))).toEqual(readFileSync(join(SKILLS, 'LICENSE')));

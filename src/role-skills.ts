@@ -69,7 +69,7 @@ function provenance(source: string, skill: string): Record<string, string> | und
   const files = Object.fromEntries(Object.entries(record.files)
     .filter(([path]) => path.startsWith(`${skill}/`)).map(([path, sha]) => [path.slice(skill.length + 1), sha]).sort());
   const own = {
-    description: `The ${skill} skill, installed by Ours Fleet as a default skill of the Assistant, unchanged from its source.`,
+    description: `The ${skill} skill, installed by Ours Fleet as a default skill of the Assistant, with checksums of the packaged files.`,
     repository: record.repository, commit: record.commit, path: `${record.pathPrefix ?? 'skills'}/${skill}`,
     license: record.license ?? 'FSL-1.1-Apache-2.0 (LICENSE in this directory, from the same commit)', files,
   };

@@ -50,14 +50,9 @@ self-reminders; never create a recurring or chained self-reminder for it. When
 a native self-reminder already owns a task's next return, register its actual
 receipt with `task_review.py` `cover` so the review does not duplicate it.
 
-## Existing installations
+## Setup reports
 
-Preserve legacy source/admission/send ledgers and outstanding events. Do not bulk
-copy them to the new database or enable a second timer for the same purpose.
-Use native Fleet tools for new schedules. Retain existing old producers only for
-outstanding events until explicitly reconciled using the companion migration
-reference. Old `[self-reminders due event]` wakes use old inspect/complete; new
-`[fleet-reminder]` wakes use native inspect/ack. Never mix their receipts. Share neither personal state nor
+Share neither personal state nor
 recipient/credential bindings in skill archives. Distinguish skill installation,
 native tool availability, schedule persistence, actual agent wake/acknowledgement and
 optional external delivery in setup reports.

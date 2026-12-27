@@ -3,6 +3,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, it, expect } from 'vitest';
 import { ReminderStore, type ReminderOwner } from '../src/reminders/store.js';
+import { readScheduledLoops } from '../src/reminders/template-control.js';
 import { ReminderManager } from '../src/reminders/manager.js';
 import { turnResult } from '../src/session/types.js';
 import { replaceFileAtomically } from '../src/atomic-file.js';
@@ -31,9 +32,10 @@ const template = {
   enabled: true,
   sourceFile: 'sealed',
 };
-function setup() {
+function setup(unrelatedFiles: string[] = []) {
   const dir = mkdtempSync(join(tmpdir(), 'scheduler-'));
   dirs.push(dir);
+  for (const name of unrelatedFiles) writeFileSync(join(dir, name), 'ignored', { mode: 0o600 });
   const clock = { time: start },
     now = () => clock.time;
   const faults = { write: 0, failAt: Infinity, stopOnQueue: false, busy: false };
@@ -160,11 +162,14 @@ it('does not release after stop and retains operator disable across restarts', a
   next.templateAction('health', 'enable');
   expect(next.status().loops.health.enabled).toBe(true);
 });
-it.each(['.self-reminders.json', '.scheduled-loops.json', '.schedule-conversion.pending'])(
-  'refuses to start over unresolved %s',
-  (path) => {
-    const { dir, open } = setup();
-    writeFileSync(join(dir, path), '{}', { mode: 0o600 });
-    expect(open).toThrow(/conversion/);
-  },
-);
+it('uses only the current schedule for dispatch, status and restart', async () => {
+  const { dir, manager, wakes, open } = setup([
+    '.self-reminders.json', '.scheduled-loops.json', '.schedule-conversion.pending',
+  ]);
+  await manager.poll();
+  expect(wakes).toHaveLength(1);
+  const due = new Date(start + 60000).toISOString();
+  expect(readScheduledLoops(dir)?.loops.health.nextDueAt).toBe(due);
+  manager.stop();
+  expect(open().status().loops.health.nextDueAt).toBe(due);
+});

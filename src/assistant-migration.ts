@@ -309,10 +309,6 @@ function moveAgentState(journal: Journal): void {
     for (const key of ['cid', 'address']) if (isOld(v[key])) { v[key] = renamedAddress(v[key] as string); changed = true; }
     return changed;
   });
-  rewriteJson(journal, join(to, '.self-reminders.json'), v => {
-    if (!isMap(v.owner) || v.owner.role !== PREVIOUS_AGENT) return false;
-    v.owner.role = ASSISTANT_AGENT; if (isOld(v.owner.cid)) v.owner.cid = renamedAddress(v.owner.cid as string); return true;
-  });
   rewriteJson(journal, join(to, '.permission-bindings.json'), v => {
     let changed = false;
     for (const binding of Object.values(v)) if (isMap(binding)) {
@@ -321,7 +317,6 @@ function moveAgentState(journal: Journal): void {
     }
     return changed;
   });
-  rewriteJson(journal, join(to, '.scheduled-loops.json'), v => v.role === PREVIOUS_AGENT ? (v.role = ASSISTANT_AGENT, true) : false);
   rewriteJson(journal, join(to, '.generated-agent-source.json'), v => {
     if (typeof v.agentPath !== 'string' || !v.agentPath.endsWith(`/agents/${PREVIOUS_AGENT}.yaml`)) return false;
     v.agentPath = v.agentPath.slice(0, -`${PREVIOUS_AGENT}.yaml`.length) + `${ASSISTANT_AGENT}.yaml`; return true;

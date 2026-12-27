@@ -43,12 +43,6 @@ export function templateStatus(state: StoreFile, failed = false) {
 }
 export function readScheduledLoops(dir: string) {
   try {
-    if (
-      ['.self-reminders.json', '.scheduled-loops.json', '.schedule-conversion.pending'].some((k) =>
-        lstatSync(join(dir, k), { throwIfNoEntry: false }),
-      )
-    )
-      return;
     const path = join(dir, SELF_REMINDERS_FILE);
     const stat = lstatSync(path);
     if (

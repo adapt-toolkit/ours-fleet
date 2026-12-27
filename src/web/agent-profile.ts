@@ -30,12 +30,6 @@ function instant(value: string | null) {
 }
 function reminders({ member, owner, online }: Context, filter: string) {
   const path = join(member.dir, SELF_REMINDERS_FILE);
-  if (
-    ['.self-reminders.json', '.scheduled-loops.json', '.schedule-conversion.pending'].some((k) =>
-      lstatSync(join(member.dir, k), { throwIfNoEntry: false }),
-    )
-  )
-    return unavailable();
   const file = stat(path);
   if (!file) {
     if (!online) return unavailable();

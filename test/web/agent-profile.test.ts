@@ -65,6 +65,7 @@ it('reads bounded, independently verified profile snapshots without starting sch
         })
       ).statusCode,
     ).toBe(401);
+    writeFileSync(join(dirA, '.schedule-conversion.pending'), 'ignored', { mode: 0o600 });
     const start = snapshot();
     expect((await get('reminders')).json()).toMatchObject({
       availability: 'available',
