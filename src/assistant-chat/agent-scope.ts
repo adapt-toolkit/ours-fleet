@@ -1,3 +1,4 @@
+import { isSessionBackend } from '../session/backends.js';
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { randomUUID, createHash } from 'node:crypto';
 import { existsSync, readFileSync, renameSync } from 'node:fs';
@@ -109,7 +110,7 @@ function permanent(roleId: string, cache?: ConfigCache) {
     !Object.hasOwn(config.agentDefinitions ?? {}, roleId) ||
     !role ||
     role.roomMemberStartup ||
-    !['acp', 'codex-app-server'].includes(role.session)
+    !isSessionBackend(role.session)
   )
     return deny();
   return { member, role, ownerAddress: config.rooms?.owner.expected_cid };

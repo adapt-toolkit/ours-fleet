@@ -1,3 +1,4 @@
+import { profiles } from './subscription-profiles.js';
 import { acpMcpServersFor, validateMcpServers, type McpServerSpec } from './acp-mcp.js';
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
@@ -335,7 +336,7 @@ export function makeClaudeCodeAdapter(
       },
     },
     modelCapabilities: () => ({
-      sessions: ['acp'],
+      sessions: [...profiles['claude-code'].sessions],
       models: packagedModelCatalog('claude-code').map(model => ({ id: model.model, label: model.label, efforts: model.efforts })),
       modelRequired: false,
       defaultEfforts: EFFORT_LEVELS,

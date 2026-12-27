@@ -1,3 +1,4 @@
+import { SESSION_BACKENDS } from '../session/backends.js';
 import { SessionManagement, modelChange } from '../application/session-management.js';
 import { z } from 'zod';
 import { FleetError } from '../application/errors.js';
@@ -22,7 +23,7 @@ const selection = z.union([
       inline: z
         .object({
           harness,
-          session: z.enum(['acp', 'codex-app-server']),
+          session: z.enum(SESSION_BACKENDS),
           model: token,
           effort: token.optional(),
         })

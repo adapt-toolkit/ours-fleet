@@ -1,3 +1,4 @@
+import {isSessionBackend,type SessionBackendId} from './session/backends.js';
 import { generatedApprovalSource } from './generated-agent-source.js';
 import { canonicalAddress, OURS_ADDRESS } from './ours-address.js';
 export { canonicalAddress, OURS_ADDRESS } from './ours-address.js';
@@ -56,7 +57,7 @@ export type NotifyEventType = (typeof NOTIFY_EVENT_TYPES)[number];
 export type InjectMode = 'notification' | 'full';
 export type MonitorMode = 'fleet' | 'native';
 /** Concrete transport selected for a role. Keep provider-native transports explicit. */
-export type SessionBackendId = 'acp' | 'codex-app-server';
+export type { SessionBackendId } from './session/backends.js';
 /** Public, harness-neutral permission policy. */
 export type FleetPermissionMode = 'ask' | 'auto' | 'allow';
 /** `deny` is a deprecated, fail-closed compatibility alias retained for old fleet files. */
@@ -1344,7 +1345,7 @@ export function resolveOwnerChannelConfig(
   if (maxRequestBytes < maxFileBytes)
     throw new ConfigError(
       `${file}: role '${name}' owner_channel.attachments.max_request_bytes must be at least max_file_bytes`);
-  if (session !== 'acp' && session !== 'codex-app-server')
+  if (!isSessionBackend(session))
     throw new ConfigError(
       `${file}: role '${name}' owner_channel requires a managed session with correlated final replies`);
   return {
@@ -1487,7 +1488,7 @@ function resolveSession(raw: unknown, file: string, name: string): SessionBacken
     throw new ConfigError(
       `${file}: role '${name}' session: tmux is no longer supported; use session: acp `
       + 'with the Codex or Claude Code adapter');
-  if (value !== 'acp' && value !== 'codex-app-server')
+  if (!isSessionBackend(value))
     throw new ConfigError(`${file}: role '${name}' session: must be: acp, codex-app-server`);
   return value;
 }

@@ -1,3 +1,4 @@
+import { isSessionBackend } from '../session/backends.js';
 import {readFileSync} from 'node:fs';
 import {join} from 'node:path';
 import type {ResolvedRole} from '../config.js';
@@ -16,7 +17,7 @@ export function launchBriefing(role:ResolvedRole, dir:string, opts:{
   return generateBriefing(role,getAdapter(role.harness).vocabulary,{
     stateDir:dir,worklogPath:join(dir,'WORKLOG.md'),routinesPath:join(dir,'ROUTINES.md'),briefingBody,
     identityGuarantee:opts.identityGuarantee,temporaryIdentity:opts.temp===true,
-    personalConversation:!opts.temp && !role.roomMemberStartup && ['acp','codex-app-server'].includes(role.session)
+    personalConversation:!opts.temp && !role.roomMemberStartup && isSessionBackend(role.session)
       && personalBriefing(role.name,dir,opts.configPath),
     managedCli:managedCliBriefing(role,opts.configPath,opts.temp===true),
   });

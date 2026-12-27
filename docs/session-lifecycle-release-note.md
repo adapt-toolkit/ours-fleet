@@ -60,6 +60,9 @@ you call selects the lifetime. The SDK still returns the file or directory
 path. It preserves creation callbacks and reports offline selection warnings
 through the logger (or a process warning for a temporary launch without one).
 
+When a role process disappears during a history read, forward pagination now
+reports the failure just like the tail view. Reopen the session to refresh it.
+
 Run `ours-fleet web serve` from an owner shell or use the installed service.
 A shell inside a managed agent can pass its launch restrictions to the web
 process. The foreground command now detects those markers before setting up

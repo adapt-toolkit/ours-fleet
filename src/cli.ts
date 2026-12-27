@@ -76,6 +76,7 @@ import type {
   OwnerChannelManagementRequest, OwnerChannelManagementResult,
 } from './owner-channel/channel.js';
 import { inManagedEnvironment } from './application/team-authority.js';
+import { isSessionBackend } from './session/backends.js';
 import { startWebConsole } from './web/runtime.js';
 import { requestWebControl, webControlPath } from './web/control.js';
 import { WebServiceManager } from './web/service.js';
@@ -236,7 +237,7 @@ const MAX_OWNER_UPDATE_BYTES = 1_024;
 
 function ownerChannelStateDir(roleName: string, configuration?: string): string {
   const role = findRole(loadConfig(configuration), roleName);
-  if (role.session !== 'acp' && role.session !== 'codex-app-server')
+  if (!isSessionBackend(role.session))
     throw new Error(`role '${roleName}' uses session '${role.session}', but owner-channel management requires managed control`);
   if (!role.owner_channel)
     throw new Error(`role '${roleName}' has no owner_channel configured`);
@@ -820,7 +821,7 @@ cOpt(loopsCommand.command('reload <role>').description('reload trusted scheduled
   .action(async (roleName, opts) => {
     try {
       const { role } = selectLoopConfig(opts.configuration, roleName);
-      if (role.session !== 'acp' && role.session !== 'codex-app-server')
+      if (!isSessionBackend(role.session))
         throw new Error(`role '${roleName}' has no managed session control`);
       const stateDir = permanentLoopControlDir(roleName);
       if (!stateDir) throw new SessionControlError('control-unavailable',
@@ -845,7 +846,7 @@ for (const command of ['run-now', 'disable', 'enable'] as const) {
     .action(async (roleName, loopName, opts) => {
       try {
         const { role, definitions } = selectLoopConfig(opts.configuration, roleName, loopName);
-        if (role.session !== 'acp' && role.session !== 'codex-app-server')
+        if (!isSessionBackend(role.session))
           throw new Error(`role '${roleName}' has no managed session control`);
         const definition = definitions.find(loop => loop.name === loopName)!;
         if (command === 'enable' && !definition.enabled)

@@ -1,3 +1,4 @@
+import { isSessionBackend } from '../session/backends.js';
 import type { RoleRecord, RoleCapabilities, RoleStatus } from './types.js';
 import { lifecycleDriver } from './lifecycle-policy.js';
 import { sessionBackendCapabilities } from '../session/types.js';
@@ -17,7 +18,7 @@ export function roleCapabilities(
   role: RoleRecord, status: RoleStatus, context: CapabilityContext = {},
 ): RoleCapabilities {
   const backend = role.configuredBackend
-    ?? (role.detectedBackend === 'acp' || role.detectedBackend === 'codex-app-server'
+    ?? (isSessionBackend(role.detectedBackend)
       ? role.detectedBackend : undefined);
   const driver=lifecycleDriver(role);
   const online = status.session.reachability === 'online';

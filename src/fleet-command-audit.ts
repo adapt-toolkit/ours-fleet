@@ -1,3 +1,4 @@
+import { isSessionBackend } from './session/backends.js';
 import { describePermissionMode } from './permissions.js';
 import { erasedArg, redactErasedContent, writePrivacyFilteredLedger } from './erased-resources.js';
 import { existsSync, readFileSync } from 'node:fs';
@@ -15,7 +16,6 @@ export type FleetCommandDecision = 'allow' | 'deny' | 'unsupported';
 export type FleetCommandOutcomeClass =
   | 'success' | 'validation' | 'denied' | 'runtime' | 'timeout' | 'proxy' | 'delivery';
 
-const SESSION_BACKENDS = new Set<SessionBackendId>(['acp', 'codex-app-server']);
 
 export class FleetCliExit extends Error {
   constructor(readonly exitCode: number, readonly outcomeClass: FleetCommandOutcomeClass = 'runtime',
@@ -452,7 +452,7 @@ function validConfiguration(value: unknown): value is AgentLaunchConfiguration {
   return exact(c, ['version', 'template', 'role', 'brain', 'harness', 'session', 'model',
     'effort', 'mission', 'approval', 'filesystem', 'unattended', 'permissionMode', 'monitor', 'isolation', 'loops'])
     && c.version === 1 && origin(c.role) && origin(c.brain)
-    && text(c.harness, 64) && SESSION_BACKENDS.has(c.session as SessionBackendId)
+    && text(c.harness, 64) && isSessionBackend(c.session)
     && (c.model === null || text(c.model, 160))
     && (c.template === undefined || text(c.template, 160))
     && (c.effort === undefined || text(c.effort, 32))
@@ -513,7 +513,7 @@ function validPresentation(value: unknown): value is FleetAuditPresentation {
     'harness', 'session', 'model', 'permissions', 'parent', 'actionId', 'inherited', 'configuration'])
     && safe(p.eventId) && safe(p.id) && safe(p.name) && ['permanent', 'temporary'].includes(String(p.lifetime))
     && text(p.brain) && text(p.role) && safe(p.harness)
-    && SESSION_BACKENDS.has(p.session as SessionBackendId) && safe(p.parent) && safe(p.actionId)
+    && isSessionBackend(p.session) && safe(p.parent) && safe(p.actionId)
     && (p.model === undefined || text(p.model)) && (p.permissions === undefined || text(p.permissions))
     && Array.isArray(p.inherited) && p.inherited.every(text) && configured(p);
   if (p.kind === 'task') return exact(p, ['kind', 'operation', 'eventId', 'id', 'title', 'previousState',

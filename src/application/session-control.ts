@@ -1,10 +1,9 @@
 import type { FileReferenceRequest, FileReferenceBytes } from '../file-delivery/reference.js';
 import { MAX_FILE_BYTES } from '../file-delivery/reader.js';
 import type { ConversationRoleObservation, ConversationRoleState, ObserveConversationRole } from './conversation-role-observer.js';
-import {readFile} from 'node:fs/promises';
-import {join} from 'node:path';
 import { isDurableSession, readTempSupervisor, tempSupervisorLiveness } from '../temp-lifecycle.js';
-import {stoppedHistory,forwardHistory,conversationTailPage,resumedConversationPage,type ConversationTailPage} from './conversation-history.js';
+import { isSessionBackend, sessionTransport } from '../session/backends.js';
+import {verifiedHistoryBinding,stoppedHistory,forwardHistory,conversationTailPage,resumedConversationPage,type ConversationTailPage} from './conversation-history.js';
 import type { AgentHistoryQuery } from '../agent-ours/correspondence.js';
 import { controlRequest, followConversation } from '../session/control.js';
 import type {
@@ -259,12 +258,17 @@ export class RoleSessionControlAdapter implements RoleSessionControl {
       });
     }
     const snapshot = await this.snapshot();
-    if(snapshot.backend!=='acp'||!snapshot.sessionId)return live;
-    try{
-      const history=await resumedConversationPage(this.stateDir,request,live,snapshot.sessionId);
-      const check=await this.historySnapshot();
-      return check.snapshot.sessionGeneration===live.snapshot.sessionGeneration?history:await this.call('conversation_page',request) as ConversationPageView;
-    }catch{return live;}
+    if (!isSessionBackend(snapshot.backend) || !snapshot.sessionId ||
+        !sessionTransport(snapshot.backend).resumeHistory) return live;
+    const history = await resumedConversationPage(
+      this.stateDir, request, live, snapshot.sessionId, snapshot.backend,
+    ).catch(() => live);
+    const check = await this.historySnapshot();
+    if (check.snapshot.sessionGeneration === live.snapshot.sessionGeneration &&
+        (history === live || await verifiedHistoryBinding(this.stateDir, snapshot.backend, snapshot.sessionId)))
+      return history;
+    // The original page is stale. A failed retry must not return it as a success.
+    return await this.call('conversation_page', request) as ConversationPageView;
   }
 
   async conversationTail(request: { before?: string; limit?: number; signal?: AbortSignal } = {}): Promise<ConversationTailPage> {
@@ -281,19 +285,17 @@ export class RoleSessionControlAdapter implements RoleSessionControl {
       }
       request.signal?.throwIfAborted();
       const snapshot = await this.snapshot();
-      let resumed: string | undefined;
-      if (snapshot.backend === 'acp' && snapshot.sessionId) {
-        try {
-          if ((await readFile(join(this.stateDir, '.acp-session-id'), 'utf8')).trim() === snapshot.sessionId) resumed = snapshot.sessionId;
-        } catch { /* no resumed history: live generation only */ }
-      }
+      const resumed=await verifiedHistoryBinding(this.stateDir,snapshot.backend,snapshot.sessionId);
       let page: ConversationTailPage;
       try { page = await conversationTailPage(this.stateDir, request, live.snapshot, resumed, request.signal); }
       catch (error) { request.signal?.throwIfAborted(); throw new FleetError('invalid_request', (error as Error).message); }
       request.signal?.throwIfAborted();
       const check = await this.historySnapshot();
       request.signal?.throwIfAborted();
-      if (check.snapshot.sessionGeneration === live.snapshot.sessionGeneration) return page;
+      if(check.snapshot.sessionGeneration!==live.snapshot.sessionGeneration)continue;
+      if(resumed && !(await verifiedHistoryBinding(this.stateDir,snapshot.backend,resumed)))continue;
+      request.signal?.throwIfAborted();
+      return page;
     }
     throw new FleetError('stale_state', 'Session generation changed during conversation baseline; explicit recovery required.');
   }

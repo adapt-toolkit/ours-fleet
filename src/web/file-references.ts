@@ -1,3 +1,4 @@
+import { isSessionBackend } from '../session/backends.js';
 import type { FastifyInstance } from "fastify";
 import type { WebServices } from "./server.js";
 import type { WebAuth } from "./auth.js";
@@ -17,7 +18,7 @@ export function registerFileReferenceRoutes(
       const body = request.body;
       if (
         !body ||
-        !["acp", "codex-app-server"].includes(body.sourceBackend) ||
+        !isSessionBackend(body.sourceBackend) ||
         typeof body.path !== "string" ||
         typeof body.sourceSessionId !== "string" ||
         !body.sourceSessionId ||

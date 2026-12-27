@@ -1,3 +1,4 @@
+import { isSessionBackend } from './session/backends.js';
 import { ownerChannelInstructions, ownerTelegramChannel } from './web/telegram-routes.js';
 import { personalChatGuidance } from './assistant-chat/guidance.js';
 import { userInfo } from 'node:os';
@@ -26,7 +27,7 @@ export interface BriefingOpts {
 }
 
 const managedSession = (role: ResolvedRole): boolean =>
-  role.session === 'acp' || role.session === 'codex-app-server';
+  isSessionBackend(role.session);
 
 /** One short, read-once paragraph; the full contract lives in `ours-fleet docs`. */
 function selfReminderGuidance(role: ResolvedRole): string[] {

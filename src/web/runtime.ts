@@ -1,5 +1,6 @@
 import {createNativeRuntime} from '../harness/native-runtime.js';
 import {nativeMembershipMonitor} from '../application/native-membership.js';
+import { isSessionBackend } from '../session/backends.js';
 import { captureChatPopulation } from '../assistant-chat/population.js';
 import { initializePersonalChat } from '../assistant-chat/mode.js';
 import { telegramTargetResolver } from './telegram-target.js';
@@ -153,8 +154,7 @@ export async function startWebConsole(options: StartWebOptions): Promise<Running
         try {
           const response = await controlRequest(dir, { command: 'snapshot' }, 500);
           const snapshot = response.result as { backend?: unknown } | undefined;
-          if (response.ok && (snapshot?.backend === 'acp'
-              || snapshot?.backend === 'codex-app-server')) backend = snapshot.backend;
+          if (response.ok && isSessionBackend(snapshot?.backend)) backend = snapshot.backend;
         }
         catch { /* stale socket is evidence, not reachability */ }
       }
@@ -312,8 +312,7 @@ export async function startWebConsole(options: StartWebOptions): Promise<Running
       const role = resolved ? resolved.role : await repository.get(roleId);
       if (!role) { await native.initialize(); const participant = await native.session(roleId); if (participant) return participant; }
       if (!role) throw new FleetError('role_not_found', `no such role '${roleId}'`);
-      if (role.configuredBackend === 'acp'
-          || role.configuredBackend === 'codex-app-server') {
+      if (isSessionBackend(role.configuredBackend)) {
         const dir = repository.stateDir(role);
         if (!dir) throw new FleetError('control_unavailable', 'role state directory is unavailable');
         return new RoleSessionControlAdapter(dir, undefined, undefined, listener => observeRole(roleId, listener));

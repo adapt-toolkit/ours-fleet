@@ -4,6 +4,7 @@ import { randomBytes } from 'node:crypto';
 import { join } from 'node:path';
 import { replaceFileAtomically, withFileLock } from '../atomic-file.js';
 import { FleetError } from '../application/errors.js';
+import { byProvider } from '../harness/subscription-profiles.js';
 import { homedir } from 'node:os';
 import { stateRoot } from '../paths.js';
 
@@ -73,10 +74,10 @@ const lockPath = () => join(subscriptionsRoot(), '.lock');
  * `$HOME` like the CLIs do, not OURS_FLEET_HOME (which may relocate Fleet state).
  */
 export const baseHome = (provider: SubscriptionProvider) =>
-  join(homedir(), provider === 'claude' ? '.claude' : '.codex');
+  join(homedir(), byProvider[provider].home);
 
 export function isProvider(value: unknown): value is SubscriptionProvider {
-  return value === 'claude' || value === 'codex';
+  return typeof value === 'string' && Object.hasOwn(byProvider, value);
 }
 
 export function profileHome(provider: SubscriptionProvider, profileId: string): string {

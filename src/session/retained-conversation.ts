@@ -1,3 +1,4 @@
+import { sessionTransport } from './backends.js';
 import { lstatSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import type { SessionBackendId } from '../config.js';
@@ -5,19 +6,12 @@ import { readManagedRecovery, type ManagedRecovery } from '../managed-recovery.j
 
 /** The ACP conversation ID is independent of the runner's logical ID.
  * Older role snapshots omitted the transport and used ACP. */
-const conversationFiles: Record<SessionBackendId, string> = {
-  acp: '.acp-session-id',
-  'codex-app-server': '.session-id',
-};
-
 export function conversationFile(session: string = 'acp') {
-  if (typeof session !== 'string' || !Object.hasOwn(conversationFiles, session))
-    throw Error('UNKNOWN_SESSION_TRANSPORT');
-  return conversationFiles[session as SessionBackendId];
+  return sessionTransport(session).conversationFile;
 }
 
 export function sharesRunnerId(session: string) {
-  return conversationFile(session) === '.session-id';
+  return sessionTransport(session).sharesRunnerId;
 }
 
 function readMarker(path: string, marker = false) {
@@ -48,7 +42,7 @@ export function retainedConversation(
   const booted = !!readMarker(join(dir, '.booted'), true);
   const runner = readMarker(join(dir, '.session-id'));
   const name = conversationFile(session);
-  const shared = name === '.session-id';
+  const shared = sharesRunnerId(session);
   const backend = shared ? runner : readMarker(join(dir, name));
   const pending = proof?.session === 'pending';
   if (pending && (proof.readiness || proof.active || proof.initial !== 'pending'))

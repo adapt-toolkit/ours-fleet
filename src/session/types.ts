@@ -308,32 +308,7 @@ export interface AgentSessionCapabilities {
 }
 
 /** Conservative static capabilities used before a live session is reachable. */
-export function sessionBackendCapabilities(
-  backend: SessionBackendId, harness?: string,
-): AgentSessionCapabilities {
-  if (backend === 'codex-app-server') return {
-    streaming: true,
-    durableConversation: true,
-    promptInput: true,
-    interrupt: true,
-    steering: true,
-    permissions: true,
-    toolBoundaryDelivery: false,
-    messagePhases: true,
-    resume: true,
-  };
-  return {
-    streaming: true,
-    durableConversation: true,
-    promptInput: true,
-    interrupt: true,
-    steering: false,
-    permissions: true,
-    toolBoundaryDelivery: true,
-    messagePhases: harness === 'codex',
-    resume: true,
-  };
-}
+export { sessionBackendCapabilities } from './backends.js';
 
 export type SessionEventKind =
   | 'state'

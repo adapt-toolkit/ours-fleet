@@ -3,7 +3,11 @@ import { token, selection, type TeamBrain } from './team-model-schema.js';
 export type { TeamBrains, TeamBrain } from './team-model-schema.js';
 import { canonicalJson } from '../canonical-json.js';
 import type { AgentSelection } from '../config.js';
-import { providerForHarness } from '../subscriptions/launch.js';
+import {
+  profiles,
+  supportsProfileSession,
+  type ProfileHarness,
+} from '../harness/subscription-profiles.js';
 import type { SubscriptionProvider } from '../subscriptions/store.js';
 
 export const TEAM_PURPOSES = ['development', 'critic', 'coordination'] as const;
@@ -31,22 +35,18 @@ export function resolveTeamModel(
   purpose: TeamPurpose,
   selected?: TeamBrain | null,
   legacyVersion?: string,
-  discovery?: 'codex' | 'claude-code',
+  discovery?: ProfileHarness,
   retained?: RetainedModel,
 ) {
-  const { brains, workspaceId, profiles, templates } = config;
+  const { brains, workspaceId, profiles: accounts, templates } = config;
   function resolve(brain: string, value: Record<string, unknown> | undefined) {
     if (!value || typeof value.harness !== 'string' || value.model_chain != null) return;
-    const provider = providerForHarness(value.harness);
-    if (
-      !provider ||
-      !(value.session === 'acp' || (provider === 'codex' && value.session === 'codex-app-server'))
-    )
-      return;
+    if (!supportsProfileSession(value.harness, value.session)) return;
+    const provider = profiles[value.harness].provider;
     if (value.model != null && (!token.safeParse(value.model).success || value.model === 'default'))
       return;
     if (value.effort != null && !token.safeParse(value.effort).success) return;
-    const profileId = profiles[provider];
+    const profileId = accounts[provider];
     if (!profileId) return;
     const version = fingerprint({ workspaceId, brain, value, provider, profileId });
     return { brain, value, version, provider, profileId };

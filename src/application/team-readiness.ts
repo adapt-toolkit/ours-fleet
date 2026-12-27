@@ -8,7 +8,7 @@ import {
 import { validateBrainChoice, type HarnessCapabilitiesReport } from './harness-capabilities.js';
 import type { SubscriptionService } from '../subscriptions/service.js';
 import type { SubscriptionProvider } from '../subscriptions/store.js';
-import { providerForHarness } from '../subscriptions/launch.js';
+import { profiles, supportsProfileSession } from '../harness/subscription-profiles.js';
 
 export interface Selection {
   accountRef?: string | null;
@@ -119,9 +119,13 @@ export class TeamReadiness {
       const epoch = this.revision;
       for (let refresh = 0; ; refresh++) {
         const c = before.choice;
-        const provider = providerForHarness(c.harness);
-        if (!provider || !safe(c.model) || (c.effort != null && !safe(c.effort)))
+        if (
+          !supportsProfileSession(c.harness, c.session) ||
+          !safe(c.model) ||
+          (c.effort != null && !safe(c.effort))
+        )
           return { ...basic, reason: 'model' };
+        const provider = profiles[c.harness].provider;
         if (seat && seat.version !== c.version) return { ...basic, reason: 'changed' };
         const ttl = seat ? 15000 : 60000;
         const key = JSON.stringify([!!seat, identity(before)]);

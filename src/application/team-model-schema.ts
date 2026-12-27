@@ -1,11 +1,13 @@
+import { profileHarnesses } from '../harness/subscription-profiles.js';
+import { SESSION_BACKENDS } from '../session/backends.js';
 import { z } from 'zod';
 export const token = z.string().regex(/^[a-zA-Z0-9._\[\]-]{1,128}$/);
 export const selection = z.union([
   token,
   z
     .object({
-      harness: z.enum(['codex', 'claude-code']),
-      session: z.enum(['acp', 'codex-app-server']),
+      harness: z.enum(profileHarnesses),
+      session: z.enum(SESSION_BACKENDS),
       model: token,
       effort: token.nullable(),
     })

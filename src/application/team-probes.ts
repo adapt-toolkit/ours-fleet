@@ -1,14 +1,15 @@
+import {
+  byProvider,
+  profileHarnesses,
+  type ProfileHarness,
+} from '../harness/subscription-profiles.js';
+import { teamOffers } from '../harness/team-offers.js';
 import { statSync } from 'node:fs';
 import { join } from 'node:path';
 import { profileHome } from '../subscriptions/store.js';
-import { profileEnv, codexTeamModels } from '../subscriptions/cli.js';
 import { SubscriptionService } from '../subscriptions/service.js';
-import { providerForHarness } from '../subscriptions/launch.js';
-import { resolveBundledAcpAgent } from '../harness/acp-agent.js';
-import { executableOnPath, probeCodexRuntime } from '../harness/codex-runtime.js';
 import { FleetConfigService } from '../web/fleet-config-service.js';
 import { WorkspaceDeviceStore } from '../web/workspace-devices.js';
-import { createClaudeModelDiscovery } from '../harness/claude-models.js';
 import { harnessCapabilities } from './harness-capabilities.js';
 import {
   resolveTeamModel,
@@ -20,14 +21,14 @@ import {
 } from './team-models.js';
 import { readSubscriptionState } from '../subscriptions/store.js';
 import { loadConfig } from '../config.js';
-import { TeamReadiness, type ReadinessDeps, type Selection } from './team-readiness.js';
+import { TeamReadiness } from './team-readiness.js';
 
 export function teamSelection(
   configuration: FleetConfigService,
   purpose: TeamPurpose,
   selection?: TeamBrain | null,
   legacyVersion?: string,
-  discovery?: 'codex' | 'claude-code',
+  discovery?: ProfileHarness,
   retained?: RetainedModel,
 ) {
   const devices = new WorkspaceDeviceStore();
@@ -54,7 +55,7 @@ export function teamSelection(
   if (!chosen) return { reason: 'changed' as const };
   const { provider, profileId, brain, version, value } = chosen;
   const home = profileHome(provider, profileId);
-  const auth = join(home, provider === 'codex' ? 'auth.json' : '.credentials.json');
+  const auth = join(home, byProvider[provider].credentials);
   let stamp = 'absent';
   try {
     const { dev, ino, mtimeMs, ctimeMs } = statSync(auth);
@@ -77,29 +78,10 @@ export function teamSelection(
     },
   };
 }
-async function offers({ choice, profileId }: Selection) {
-  if (choice.harness === 'claude-code') {
-    // Construct for this check only; the interactive discovery cache lasts several minutes.
-    const offered = await createClaudeModelDiscovery()();
-    if (offered.state !== 'known') throw Error();
-    return offered.models;
-  }
-  const env = profileEnv('CODEX_HOME', profileId, profileHome('codex', profileId));
-  const bin =
-    choice.session === 'codex-app-server'
-      ? executableOnPath('codex', env)
-      : (
-          await probeCodexRuntime(
-            resolveBundledAcpAgent('@agentclientprotocol/codex-acp', 'codex-acp', 'codex-acp'),
-            env,
-          )
-        ).executable;
-  return codexTeamModels(bin, env, 5000);
-}
 export function createTeamReadiness(
   configPath?: string,
   brains?: TeamBrains,
-  discovery?: 'codex' | 'claude-code',
+  discovery?: ProfileHarness,
 ) {
   const configuration = new FleetConfigService({ configPath });
   return new TeamReadiness({
@@ -118,7 +100,7 @@ export function createTeamReadiness(
         provider,
         profileId,
       ),
-    offers,
+    offers: teamOffers,
   });
 }
 export async function readTeamReadiness(configPath?: string, brains?: TeamBrains) {
@@ -127,13 +109,13 @@ export async function readTeamReadiness(configPath?: string, brains?: TeamBrains
   );
 }
 export async function listTeamChoices(
-  create: (harness?: 'codex' | 'claude-code') => Pick<TeamReadiness, 'check'>,
+  create: (harness?: ProfileHarness) => Pick<TeamReadiness, 'check'>,
 ) {
   const readiness = create();
   const result = [];
   for (const purpose of TEAM_PURPOSES) result.push(await readiness.check(purpose));
   // Discovery never selects an alternative. An account on the other provider may be usable.
-  for (const harness of ['codex', 'claude-code'] as const) {
+  for (const harness of profileHarnesses) {
     if (result.some((row) => 'harness' in row && row.harness === harness)) continue;
     const candidate = await create(harness).check('development');
     result.push({

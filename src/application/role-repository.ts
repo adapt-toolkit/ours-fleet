@@ -1,3 +1,4 @@
+import { isSessionBackend } from '../session/backends.js';
 import {instructionsPending} from '../assistant-chat/session-binding.js';
 import {savedPermission} from '../permission-status.js';
 import { DURABLE_SESSION_FILE } from '../temp-lifecycle.js';
@@ -81,8 +82,7 @@ function snapshot(path: string, name: string): { role?: ResolvedRole; problem?: 
     if (!raw || typeof raw !== 'object') throw new Error('snapshot must be a mapping');
     if ((raw.session as string | undefined) === 'tmux') throw new Error(
       'session: tmux is no longer supported; use session: acp with the Codex or Claude Code adapter');
-    if (raw.session !== undefined && raw.session !== 'acp'
-        && raw.session !== 'codex-app-server')
+    if (raw.session !== undefined && !isSessionBackend(raw.session))
       throw new Error(
         `unsupported session '${String(raw.session)}'; expected session: acp or codex-app-server`);
     const session: SessionBackendId = raw.session ?? 'acp';

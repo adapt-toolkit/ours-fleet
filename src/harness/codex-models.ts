@@ -1,8 +1,9 @@
+import {profiles, HOME_ENV} from './subscription-profiles.js';
 import { statSync } from 'node:fs';
 import { join } from 'node:path';
 import { resolveBundledAcpAgent } from './acp-agent.js';
-import { probeCodexRuntime } from './codex-runtime.js';
-import { codexOfferedModels, profileEnv, type OfferedModels } from '../subscriptions/cli.js';
+import { executableOnPath,probeCodexRuntime } from './codex-runtime.js';
+import { codexTeamModels, codexOfferedModels, profileEnv, type OfferedModels } from '../subscriptions/cli.js';
 import { profileHome, readSubscriptionState } from '../subscriptions/store.js';
 
 export interface CodexModelDiscoveryDeps {
@@ -17,7 +18,7 @@ const UNKNOWN_FOR_MS = 10_000;
 
 /** When the profile's sign-in last changed; a new sign-in must not reuse another account's answer. */
 function signInStamp(home: string): number {
-  try { return statSync(join(home, 'auth.json')).mtimeMs; } catch { return 0; }
+  try { return statSync(join(home, profiles.codex.credentials)).mtimeMs; } catch { return 0; }
 }
 
 /**
@@ -26,7 +27,7 @@ function signInStamp(home: string): number {
  */
 export function createCodexModelDiscovery(overrides: Partial<CodexModelDiscoveryDeps> = {}): () => Promise<OfferedModels> {
   const deps: CodexModelDiscoveryDeps = {
-    runtime: () => probeCodexRuntime(resolveBundledAcpAgent('@agentclientprotocol/codex-acp', 'codex-acp', 'codex-acp'), process.env),
+    runtime: () => acpRuntime(process.env),
     ask: codexOfferedModels,
     now: Date.now,
     ...overrides,
@@ -40,7 +41,7 @@ export function createCodexModelDiscovery(overrides: Partial<CodexModelDiscovery
       const profile = profileHome('codex', profileId);
       const runtime = await deps.runtime();
       executable = runtime.executable;
-      env = profileEnv('CODEX_HOME', profileId, profile);
+      env = profileEnv(HOME_ENV.codex, profileId, profile);
       key = [runtime.executable, runtime.version, profileId, signInStamp(profile)].join('\n');
     } catch (error) {
       return { state: 'unknown', reason: error instanceof Error ? error.message : String(error) };
@@ -54,4 +55,17 @@ export function createCodexModelDiscovery(overrides: Partial<CodexModelDiscovery
     pending = { key, answer };
     return answer;
   };
+}
+
+function acpRuntime(env:NodeJS.ProcessEnv){
+  return probeCodexRuntime(resolveBundledAcpAgent('@agentclientprotocol/codex-acp', 'codex-acp', 'codex-acp'),env);
+}
+
+/** A launch check must use the runtime and account from the reviewed seat. */
+export async function codexTeamOffers(profileId:string,session:string,deps={
+  acp:acpRuntime,installed:executableOnPath,models:codexTeamModels,
+}) {
+  const env = profileEnv(HOME_ENV.codex, profileId, profileHome('codex',profileId));
+  const bin = session === 'codex-app-server' ? deps.installed('codex',env) : (await deps.acp(env)).executable;
+  return deps.models(bin,env,5000);
 }

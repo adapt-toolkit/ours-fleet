@@ -1,3 +1,4 @@
+import { profiles } from './subscription-profiles.js';
 import { chmodSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -428,7 +429,7 @@ export function makeCodexAdapter(
       },
     },
     modelCapabilities: () => ({
-      sessions: ['acp', 'codex-app-server'],
+      sessions: [...profiles.codex.sessions],
       models: packagedModelCatalog('codex').map(model => ({ id: model.model, label: model.label, efforts: model.efforts })),
       modelRequired: false,
       customModels: true,

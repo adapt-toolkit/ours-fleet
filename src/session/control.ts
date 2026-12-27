@@ -1,3 +1,4 @@
+import { isSessionBackend } from './backends.js';
 import { canonicalAddress, OURS_ADDRESS } from '../ours-address.js';
 import { MAX_FILE_REFERENCE_RESPONSE_BYTES, type FileReferenceHandler, type FileReferenceRequest } from '../file-delivery/reference.js';
 import type { LayoutControlRequest } from '../rooms-tasks/layout-control.js';
@@ -394,7 +395,7 @@ export class RoleControlServer {
         }
         case 'file_read': {
           const input = request.fileReference;
-          if (!input || !['acp', 'codex-app-server'].includes(input.sourceBackend) || typeof input.path !== 'string' || typeof input.sourceSessionId !== 'string' || !input.sourceSessionId
+          if (!input || !isSessionBackend(input.sourceBackend) || typeof input.path !== 'string' || typeof input.sourceSessionId !== 'string' || !input.sourceSessionId
               || typeof input.expectedSessionGeneration !== 'string' || !input.expectedSessionGeneration)
             throw new SessionControlError('rejected', 'INVALID_FILE_REFERENCE_REQUEST');
           const checkCurrent = () => {

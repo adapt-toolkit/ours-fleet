@@ -16,11 +16,8 @@ import { assertWorkspacePresent, assertSafeAncestors } from '../rooms-tasks/work
 import { layoutDefinitionHash } from '../rooms-tasks/layout-config.js';
 import type { RoomLayoutState } from '../rooms-tasks/layout.js';
 import type { TaskRecord } from '../rooms-tasks/types.js';
-import {
-  CONFLICTING_AUTH_ENV,
-  providerForHarness,
-  claudeSettingsAuthSources,
-} from '../subscriptions/launch.js';
+import { CONFLICTING_AUTH_ENV, providerForHarness } from '../subscriptions/launch.js';
+import { byProvider } from '../harness/subscription-profiles.js';
 import { profileHome } from '../subscriptions/store.js';
 import { FleetConfigService } from '../web/fleet-config-service.js';
 import { TaskLayouts, taskScopedDefinition } from './task-layouts.js';
@@ -122,7 +119,7 @@ function checkCredentials(role: ResolvedRole, profileId: string) {
     !provider ||
     role.auth_proxy ||
     CONFLICTING_AUTH_ENV[provider].some((k) => role.env?.[k] || process.env[k]) ||
-    (provider === 'claude' && claudeSettingsAuthSources(profileHome(provider, profileId)).length)
+    byProvider[provider].settingsAuth(profileHome(provider, profileId)).length
   )
     return deny('credentials');
 }

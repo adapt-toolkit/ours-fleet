@@ -1,3 +1,4 @@
+import {sessionTransport,type SessionBackendId} from '../session/backends.js';
 import {createReadStream} from 'node:fs';
 import {open,readFile,readdir,stat} from 'node:fs/promises';
 import {join} from 'node:path';
@@ -279,27 +280,41 @@ export async function stoppedHistory(stateDir:string,signal?:AbortSignal) {
     },signal);
     if(generation)break;
   }
-  const sessionId=await readFile(join(stateDir,'.acp-session-id'),'utf8').then(s=>s.trim(),error=>{
-    if(error.code==='ENOENT')return undefined;
-    throw error;
-  });
+  // The legacy stopped ledger only records a cross-generation binding for ACP.
+  const sessionId=await historyBinding(stateDir,'acp');
   const snapshot = {sessionGeneration:generation||'inactive',readiness:'offline' as const,alive:false,
     queueDepth:0,pendingPermissionIds:[],pendingPermissions:[],commands:[],pendingPrompts:[],
     stateRevision:0,ledgerBarrier:barrier, inactive:true};
   return {snapshot,sessionId,files:files.filter(n=>/^events-\d{6}\.jsonl$/.test(n)).sort()};
 }
 
-/** Read the existing ACP session ledger without opening its writer/recovery store. */
-export async function resumedConversationPage(stateDir:string, request:{after?:string;limit?:number}, live:ConversationPageView, expectedSessionId:string):Promise<ConversationPageView> {
-  let sessionId:string;let files:string[];
-  try {
-    sessionId=(await readFile(join(stateDir,'.acp-session-id'),'utf8')).trim();
+async function historyBinding(stateDir:string,backend:SessionBackendId){
+  const transport=sessionTransport(backend);
+  if(!transport.resumeHistory)return undefined;
+  return readFile(join(stateDir,transport.conversationFile),'utf8').then(s=>s.trim()||undefined,error=>{
+    if(error.code==='ENOENT')return undefined;
+    throw error;
+  });
+}
+
+export async function verifiedHistoryBinding(stateDir:string,backend:SessionBackendId,expected?:string){
+  if(!expected)return;
+  try{
+    if(await historyBinding(stateDir,backend)===expected)return expected;
+  }catch{/* An unreadable or unknown binding can only show this generation. */}
+}
+
+/** Read the existing session ledger without opening its writer/recovery store. */
+export async function resumedConversationPage(stateDir:string, request:{after?:string;limit?:number}, live:ConversationPageView, expectedSessionId:string,backend:SessionBackendId='acp'):Promise<ConversationPageView> {
+  const sessionId=await verifiedHistoryBinding(stateDir,backend,expectedSessionId);
+  if(!sessionId)return live;
+  let files:string[];
+  try{
     files=(await readdir(join(stateDir,'.conversation'))).filter(n=>/^events-\d{6}\.jsonl$/.test(n)).sort();
-  } catch {return live;}
-  if(!sessionId||sessionId!==expectedSessionId||!files.length)return live;
+  }catch{return live;}
+  if(!files.length)return live;
   const page=await forwardHistory(stateDir,request,live,files,sessionId);
-  if((await readFile(join(stateDir,'.acp-session-id'),'utf8')).trim()!==sessionId)return live;
-  return page;
+  return await verifiedHistoryBinding(stateDir,backend,sessionId)?page:live;
 }
 
 export async function forwardHistory(stateDir:string,request:{after?:string;limit?:number},live:ConversationPageView,

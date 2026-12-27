@@ -1,3 +1,4 @@
+import { isSessionBackend } from '../session/backends.js';
 import { canonicalAddress, principalCidOf, samePrincipal } from '../ours-address.js';
 import type { FileReferenceHandler } from '../file-delivery/reference.js';
 import type { AgentSession } from '../session/types.js';
@@ -415,7 +416,7 @@ export async function prepareManagedAgent(
     const descriptor = join(bridgeDir, 'descriptor.json');
     atomicPrivateWrite(descriptor, { socket, capability, generation, role: role.name, identity: role.identity, cid: runtime.snapshot.cid,
       address: runtime.snapshot.cid, principalCid: principalCidOf(runtime.snapshot.cid!) });
-    if (chatMember && !temporary && !role.roomMemberStartup && ['acp','codex-app-server'].includes(role.session)) {
+    if (chatMember && !temporary && !role.roomMemberStartup && isSessionBackend(role.session)) {
       try {
         activateAgentChat(personalRuntime(), chatMember);
       } catch (error) {
@@ -424,7 +425,7 @@ export async function prepareManagedAgent(
         console.warn(`Personal chat unavailable for ${role.name}: ${reason}.`);
       }
     } else if (chatEnabled() && role.name === 'Assistant' && stateDir === join(stateRoot(),'agents','Assistant')
-        && !personalRuntime().task && ['acp','codex-app-server'].includes(role.session)) activateChat(personalRuntime());
+        && !personalRuntime().task && isSessionBackend(role.session)) activateChat(personalRuntime());
     return {
       runtime,
       descriptor,

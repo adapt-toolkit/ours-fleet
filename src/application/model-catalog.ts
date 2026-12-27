@@ -1,6 +1,7 @@
 import { readFileSync, statSync } from 'node:fs';
 import { join } from 'node:path';
 import { homedir } from 'node:os';
+import { isProfileHarness, type ProfileHarness } from '../harness/subscription-profiles.js';
 import { packagedPresetRoot } from '../preset-bootstrap.js';
 
 export type ModelCatalogSource = 'codex-runtime-catalog' | 'claude-adapter-2.1' | 'fleet-config';
@@ -20,7 +21,7 @@ export interface HarnessModelCatalog {
 
 /** One model a harness adapter knows, with the exact efforts it supports ([] = no effort setting). */
 export interface PackagedModel {
-  harness: 'codex' | 'claude-code';
+  harness: ProfileHarness;
   session: 'acp';
   model: string;
   label: string;
@@ -39,7 +40,7 @@ export function validatePackagedModelCatalog(value: unknown, path = 'packaged mo
     throw new Error(`invalid ${path}`);
   const tuples = new Set<string>();
   for (const model of catalog.models) {
-    if (!model || !['codex', 'claude-code'].includes(model.harness) || model.session !== 'acp'
+    if (!model || !isProfileHarness(model.harness) || model.session !== 'acp'
       || typeof model.model !== 'string' || !model.model
       || typeof model.label !== 'string' || !model.label.trim()
       || !Array.isArray(model.efforts) || new Set(model.efforts).size !== model.efforts.length

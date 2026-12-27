@@ -1,3 +1,4 @@
+import {profiles, HOME_ENV} from './subscription-profiles.js';
 import type { ResolvedRole } from '../config.js';
 import { realpathSync, statSync } from 'node:fs';
 import { homedir } from 'node:os';
@@ -19,14 +20,13 @@ const KNOWN_FOR_MS = 5 * 60_000;
 const UNKNOWN_FOR_MS = 10_000;
 const modified = (path: string) => { try { return statSync(path).mtimeMs; } catch { return 0; } };
 
-function activeRuntime(): ReturnType<ClaudeModelDiscoveryDeps['runtime']> {
+function activeRuntime(profileId=readSubscriptionState().providers.claude.activeProfileId): ReturnType<ClaudeModelDiscoveryDeps['runtime']> {
   const executable = executableOnPath('claude', process.env);
   const file = realpathSync(executable);
-  const profileId = readSubscriptionState().providers.claude.activeProfileId;
   const home = profileHome('claude', profileId);
-  return { executable, env: profileEnv('CLAUDE_CONFIG_DIR', profileId, home),
+  return { executable, env: profileEnv(HOME_ENV.claude, profileId, home),
     // An update replaces the file; a new sign-in rewrites the credentials.
-    stamp: [file, modified(file), profileId, modified(join(home || join(homedir(), '.claude'), '.credentials.json'))].join('\n') };
+    stamp: [file, modified(file), profileId, modified(join(home || join(homedir(), profiles['claude-code'].home), profiles['claude-code'].credentials))].join('\n') };
 }
 
 /** Exact model IDs with their efforts; aliases that resolve to the same model are one choice. */
@@ -90,4 +90,11 @@ export function createClaudeModelDiscovery(overrides: Partial<ClaudeModelDiscove
     return !!role.model && !role.session_options?.acp?.command && matches(role.model,observed);
   }
   return Object.assign(discover,{matches,matchesRole});
+}
+
+/** A fresh discovery for this check, pinned even if the active account changes mid-check. */
+export async function claudeTeamOffers(profileId:string,_session:string,runtime=activeRuntime,ask?:ClaudeModelDiscoveryDeps['ask']) {
+  const offered=await createClaudeModelDiscovery({runtime:()=>runtime(profileId),...(ask?{ask}:{})})();
+  if(offered.state!=='known')throw Error('Claude models unavailable');
+  return offered.models;
 }
