@@ -1,3 +1,4 @@
+import { SUBSCRIPTION_PROVIDERS } from '../subscriptions/store.js';
 import { z } from 'zod';
 import { digest } from '../assistant-chat/store.js';
 import { FleetError } from '../application/errors.js';
@@ -42,7 +43,7 @@ export async function browserAction(
     return { state: 'succeeded' };
   }
   const subscriptions = s.subscriptions ?? denied();
-  const provider = z.enum(['codex', 'claude']).parse(target);
+  const provider = z.enum(SUBSCRIPTION_PROVIDERS).parse(target);
   requireChoice(a, provider);
   if (action === 'login.start') {
     requireTarget(a);

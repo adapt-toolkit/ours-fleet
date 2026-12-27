@@ -18,8 +18,8 @@ import { stateRoot } from '../paths.js';
  * Exactly one profile per provider is active; switching only affects agents
  * launched afterwards (running sessions stay pinned until restarted).
  */
-export type SubscriptionProvider = 'claude' | 'codex';
-export const SUBSCRIPTION_PROVIDERS: SubscriptionProvider[] = ['claude', 'codex'];
+export const SUBSCRIPTION_PROVIDERS = ['claude', 'codex'] as const;
+export type SubscriptionProvider = typeof SUBSCRIPTION_PROVIDERS[number];
 export const DEFAULT_PROFILE_ID = 'default';
 
 export interface SubscriptionProfile {
@@ -57,12 +57,6 @@ export interface SubscriptionPin {
 export const PIN_FILE = '.subscription-pin.json';
 export const OBSERVED_USAGE_FILE = '.subscription-usage.json';
 
-/** Non-history configuration shared from the base home into each new profile. */
-const SHARED_CONFIG: Record<SubscriptionProvider, string[]> = {
-  claude: ['settings.json', 'CLAUDE.md', 'plugins', 'skills', 'agents', 'commands'],
-  codex: ['config.toml', 'AGENTS.md', 'plugins', 'skills', 'rules'],
-};
-
 export const PROFILE_ID_RE = /^[a-z0-9][a-z0-9-]{0,40}$/;
 
 export const subscriptionsRoot = () => join(stateRoot(), 'subscriptions');
@@ -91,7 +85,7 @@ function initialState(): SubscriptionState {
     activeProfileId: DEFAULT_PROFILE_ID,
     profiles: [{ id: DEFAULT_PROFILE_ID, label: 'Default (existing login)', createdAt: new Date(0).toISOString() }],
   });
-  return { version: 1, providers: { claude: provider(), codex: provider() } };
+  return { version: 1, providers: Object.fromEntries(SUBSCRIPTION_PROVIDERS.map(id => [id, provider()])) as SubscriptionState['providers'] };
 }
 
 /**
@@ -163,7 +157,7 @@ export function createProfileHome(provider: SubscriptionProvider): { id: string;
   const dir = profileHome(provider, id);
   mkdirSync(dir, { recursive: true, mode: 0o700 });
   const base = baseHome(provider);
-  for (const name of SHARED_CONFIG[provider]) {
+  for (const name of byProvider[provider].sharedConfig) {
     const src = join(base, name);
     if (existsSync(src)) {
       try { symlinkSync(src, join(dir, name)); } catch { /* optional convenience */ }

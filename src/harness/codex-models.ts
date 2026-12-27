@@ -3,7 +3,8 @@ import { statSync } from 'node:fs';
 import { join } from 'node:path';
 import { resolveBundledAcpAgent } from './acp-agent.js';
 import { executableOnPath,probeCodexRuntime } from './codex-runtime.js';
-import { codexTeamModels, codexOfferedModels, profileEnv, type OfferedModels } from '../subscriptions/cli.js';
+import { codexTeamModels, codexOfferedModels } from './codex-subscription-cli.js';
+import { profileEnv, type OfferedModels } from '../subscriptions/cli.js';
 import { profileHome, readSubscriptionState } from '../subscriptions/store.js';
 
 export interface CodexModelDiscoveryDeps {

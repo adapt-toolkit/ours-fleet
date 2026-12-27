@@ -3,7 +3,8 @@ import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { setTimeout as pause } from 'node:timers/promises';
-import { ClaudeLogin, LOGIN_TTL_MS } from '../src/subscriptions/login.js';
+import { ClaudeLogin } from '../src/harness/claude-login.js';
+import { LOGIN_TTL_MS } from '../src/subscriptions/login.js';
 
 const roots: string[] = [];
 const logins: ClaudeLogin[] = [];

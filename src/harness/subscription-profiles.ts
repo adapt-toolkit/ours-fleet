@@ -67,6 +67,8 @@ export const profiles = {
   'claude-code': {
     provider: 'claude',
     home: '.claude',
+    loginHosts: ['claude.com', 'claude.ai', 'platform.claude.com', 'console.anthropic.com'],
+    sharedConfig: ['settings.json', 'CLAUDE.md', 'plugins', 'skills', 'agents', 'commands'],
     credentials: '.credentials.json',
     sessions: ['acp'],
     settingsAuth: claudeSettingsAuthSources,
@@ -75,6 +77,8 @@ export const profiles = {
   codex: {
     provider: 'codex',
     home: '.codex',
+    loginHosts: ['auth.openai.com'],
+    sharedConfig: ['config.toml', 'AGENTS.md', 'plugins', 'skills', 'rules'],
     credentials: 'auth.json',
     sessions: ['acp', 'codex-app-server'],
     settingsAuth: (_home: string): string[] => [],
@@ -85,6 +89,8 @@ export const profiles = {
   {
     provider: SubscriptionProvider;
     home: string;
+    loginHosts: readonly string[];
+    sharedConfig: readonly string[];
     credentials: string;
     sessions: readonly SessionBackendId[];
     settingsAuth: (home: string) => string[];
@@ -107,3 +113,13 @@ export function supportsProfileSession(
 ): harness is ProfileHarness {
   return isProfileHarness(harness) && profiles[harness].sessions.some((value) => value === session);
 }
+
+/** Display, authorization and execution must use the same terms. */
+export interface UsageProbeTerms {
+  readonly model: string;
+  readonly currency: 'USD';
+  readonly maxBudget: string;
+}
+export const usageProbes = {
+  claude: Object.freeze({ model: 'Haiku', currency: 'USD', maxBudget: '0.05' }),
+} as const satisfies Partial<Record<SubscriptionProvider, UsageProbeTerms>>;

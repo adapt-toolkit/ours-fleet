@@ -163,6 +163,30 @@ describe('subscription routes', () => {
     await server.close();
   });
 
+  it('requires consent to current profile and exact advertised terms before a usage probe', async () => {
+    const { server, cookie, csrf } = await authenticated();
+    const h = { ...headers, cookie, 'x-csrf-token': csrf };
+    try {
+      const providers = (await server.app.inject({ url: '/api/v1/subscriptions', headers: h })).json().providers;
+      const [claude, codex] = providers;
+      expect(claude.usageProbe).toEqual({ model: 'Haiku', currency: 'USD', maxBudget: '0.05' });
+      expect(codex).not.toHaveProperty('usageProbe');
+      const profile = claude.profiles[0];
+      const approved = { ...claude.usageProbe, paid: true, label: profile.label, confirmation: profile.id };
+      const post = (payload: object, provider = 'claude') => server.app.inject({
+        method: 'POST', url: `/api/v1/subscriptions/${provider}/profiles/default/probe`, headers: h, payload,
+      });
+      for (const change of [{ paid: false }, { paid: 'true' }, { model: 'Other' }, { currency: 'EUR' },
+        { maxBudget: '0.50' }, { confirmation: 'another' }])
+        expect((await post({ ...approved, ...change })).statusCode).toBe(403);
+      expect((await post({})).statusCode).toBe(403);
+      expect((await post({ ...approved, label: 'old' })).statusCode).toBe(409);
+      expect((await post(approved, 'codex')).json()).toMatchObject({ error: { code: 'capability_unavailable' } });
+      writeFileSync(join(root, '.claude', 'fake-login.json'), '{}');
+      expect((await post(approved)).json()).toMatchObject({ usage: { source: 'probe' } });
+    } finally { await server.close(); }
+  });
+
   it('runs a Claude login end to end; the code never appears in responses or the audit log', async () => {
     const { server, cookie, csrf, auditDir } = await authenticated();
     const h = { ...headers, cookie, 'x-csrf-token': csrf };
@@ -170,6 +194,11 @@ describe('subscription routes', () => {
     expect(start.statusCode).toBe(201);
     const { loginId, url } = start.json();
     expect(url).toMatch(/^https:\/\/claude\.com\//);
+    const wrong = `/api/v1/subscriptions/codex/logins/${loginId}`;
+    expect((await server.app.inject({ method: 'GET', url: wrong, headers: h })).statusCode).toBe(404);
+    expect((await server.app.inject({ method: 'DELETE', url: wrong, headers: h })).statusCode).toBe(404);
+    expect((await server.app.inject({ method: 'POST', url: wrong + '/code', headers: h,
+      payload: { code: 'invalid-code' } })).statusCode).toBe(404);
     const code = 'good-code#state123';
     const submitted = await server.app.inject({ method: 'POST', url: `/api/v1/subscriptions/claude/logins/${loginId}/code`, headers: h, payload: { code } });
     expect(submitted.statusCode).toBe(200);

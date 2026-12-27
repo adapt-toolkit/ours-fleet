@@ -1,3 +1,9 @@
+import { byProvider, usageProbes } from '../harness/subscription-profiles.js';
+
+const probeTerms = Object.entries(usageProbes).map(([provider, terms]) =>
+  `${byProvider[provider as keyof typeof usageProbes].label} only. Explicitly agree a paid ${terms.model} probe up to ${terms.currency} ${terms.maxBudget} with the Owner.`
+).join(' ');
+
 export const existingMissionRoute =
   'For an existing mission use fleet_owner with member.preview then member.add to create a new participant, or session.attach for an existing session. Do not start another team.';
 
@@ -66,7 +72,7 @@ export const groups = {
     'profile.check':
       'Use profile ID and provider (codex or claude) to refresh health. This is separate from a paid probe.',
     'profile.probe':
-      'Claude only. Explicitly agree a paid Haiku probe up to USD 0.05 with the Owner. Include paid:true, provider, current label and confirmation equal to profile ID.',
+      `${probeTerms} Include paid:true, provider, current label and confirmation equal to profile ID.`,
     'profile.use':
       'Target profile ID, provider, current label, confirmation equal to target. Name provider and profile. Running agents keep their pins.',
     'profile.rename':

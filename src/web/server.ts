@@ -640,7 +640,7 @@ export async function buildWebServer(
         catch(error){if(['task_not_found','resource_not_found'].includes((error as any)?.code) || (error as Error)?.message==='Member request not found')return {deleted:true,id:descriptor.receiptId};throw error;}
       case 'login':
         // A foreign login must never be delivered, including its URL/device code.
-        try{return subscriptions().login(descriptor.entityId!,owner).view();}
+        try{return subscriptions().login(descriptor.entityId!,owner,descriptor.provider).view();}
         catch(error){if((error as any)?.code==='resource_not_found')return {deleted:true,id:descriptor.entityId};throw error;}
       case 'subscriptions': return {providers:await subscriptions().list(true)};
       case 'onboarding-health': {
@@ -1184,14 +1184,14 @@ export async function buildWebServer(
 
   app.get<{ Params: { provider: string; loginId: string } }>('/api/v1/subscriptions/:provider/logins/:loginId', async request => {
     const session = auth.authenticate(request);
-    return subscriptions().login(request.params.loginId, session.id).view();
+    return subscriptions().login(request.params.loginId, session.id, request.params.provider).view();
   });
 
   app.post<{ Params: { provider: string; loginId: string } }>('/api/v1/subscriptions/:provider/logins/:loginId/code', async request => {
     const session = auth.authenticate(request, true);
     const code = (request.body as { code?: unknown })?.code;
     if (typeof code !== 'string') throw new FleetError('invalid_request', 'code is required');
-    const login = subscriptions().login(request.params.loginId, session.id);
+    const login = subscriptions().login(request.params.loginId, session.id, request.params.provider);
     login.submitCode(code.trim());
     await audit.record({ requestId: request.id, browser: session.id, action: `subscription.login.code.${request.params.provider}`, result: 'submitted' });
     return login.view();
@@ -1199,7 +1199,7 @@ export async function buildWebServer(
 
   app.delete<{ Params: { provider: string; loginId: string } }>('/api/v1/subscriptions/:provider/logins/:loginId', async request => {
     const session = auth.authenticate(request, true);
-    const login = subscriptions().login(request.params.loginId, session.id);
+    const login = subscriptions().login(request.params.loginId, session.id, request.params.provider);
     login.cancel();
     return login.view();
   });
@@ -1219,10 +1219,11 @@ export async function buildWebServer(
     return subscriptions().check(provider(request.params.provider), request.params.profileId);
   });
 
-  app.post<{ Params: { profileId: string } }>('/api/v1/subscriptions/claude/profiles/:profileId/probe', async request => {
+  app.post<{ Params: { provider: string; profileId: string } }>('/api/v1/subscriptions/:provider/profiles/:profileId/probe', async request => {
     const session = auth.authenticate(request, true);
-    const usage = await subscriptions().probeUsage('claude',request.params.profileId);
-    await audit.record({ requestId: request.id, browser: session.id, action: 'subscription.usage.probe.claude', result: usage.source });
+    const selected = provider(request.params.provider);
+    const usage = await subscriptions().probeUsage(selected, request.params.profileId, request.body);
+    await audit.record({ requestId: request.id, browser: session.id, action: `subscription.usage.probe.${selected}`, result: usage.source });
     return { usage };
   });
 

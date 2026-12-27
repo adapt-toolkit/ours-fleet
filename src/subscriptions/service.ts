@@ -1,3 +1,4 @@
+import type { UsageProbeTerms } from '../harness/subscription-profiles.js';
 import { existsSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
 import { FleetError } from '../application/errors.js';
@@ -16,6 +17,7 @@ export interface ProviderView {
   provider: SubscriptionProvider;
   activeProfileId: string;
   profiles: ProfileView[];
+  usageProbe?: UsageProbeTerms;
   /** Running agents still on a profile other than the active one: restart to switch. */
   staleAgents: Array<{ roleId: string; profileId: string }>;
   /** Running agents whose credentials come from env, not a Fleet profile. */
@@ -78,6 +80,7 @@ export class SubscriptionService {
       });
       return {
         provider, activeProfileId: p.activeProfileId, profiles,
+        usageProbe: subscriptionAdapters[provider].usage?.terms,
         staleAgents: pins.filter(x => x.running && x.provider === provider && x.profileId !== p.activeProfileId)
           .map(x => ({ roleId: x.roleId, profileId: x.profileId })),
         unmanagedAgents: pins.filter(x => x.running && x.provider === provider && x.unmanaged?.length)
@@ -185,10 +188,11 @@ export class SubscriptionService {
     return false;
   }
 
-  login(loginId: string, owner: string): LoginHandle {
+  login(loginId: string, owner: string, provider?: string): LoginHandle {
     const login = this.logins.get(loginId);
     // Unknown and foreign logins look the same: no probing of other sessions' logins.
-    if (!login || login.owner !== owner) throw new FleetError('resource_not_found', 'login not found');
+    if (!login || login.owner !== owner || (provider !== undefined && login.view().provider !== provider))
+      throw new FleetError('resource_not_found', 'login not found');
     return login;
   }
 
@@ -236,16 +240,26 @@ export class SubscriptionService {
     this.options.onChange?.();
   }
 
-  private profile(provider: SubscriptionProvider, profileId: string): void {
-    if (!readSubscriptionState().providers[provider].profiles.some(p => p.id === profileId))
-      throw new FleetError('resource_not_found', 'profile not found');
+  private profile(provider: SubscriptionProvider, profileId: string) {
+    const profile = readSubscriptionState().providers[provider].profiles.find(p => p.id === profileId);
+    if (!profile) throw new FleetError('resource_not_found', 'profile not found');
+    return profile;
   }
 
   /** Explicit, separately authorised requests only. A health check never spends this budget. */
-  probeUsage(provider:SubscriptionProvider,profileId: string): Promise<ProfileUsage> {
-    this.profile(provider, profileId);
+  probeUsage(provider: SubscriptionProvider, profileId: string, consent: unknown): Promise<ProfileUsage> {
+    const profile = this.profile(provider, profileId);
     const usage = subscriptionAdapters[provider].usage;
     if (!usage) throw new FleetError('capability_unavailable','This provider does not offer a usage probe.');
+    // Check before joining an in-flight call as well. A request to a named
+    // profile never follows a later change to the active account.
+    const approved = consent as Record<string, unknown> | null;
+    const { model, currency, maxBudget } = usage.terms;
+    if (approved?.paid !== true || approved.confirmation !== profileId ||
+        approved.model !== model || approved.currency !== currency || approved.maxBudget !== maxBudget)
+      throw new FleetError('forbidden', 'Explicit approval of the current probe terms is required');
+    if (approved.label !== profile.label)
+      throw new FleetError('stale_state', 'The profile changed. Review it again.');
     const key = provider + '/' + profileId;
     const inFlight = this.probes.get(key);
     if (inFlight) return inFlight;

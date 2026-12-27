@@ -1,3 +1,4 @@
+import { isProvider, type SubscriptionProvider } from '../subscriptions/store.js';
 import { join, relative, resolve, sep } from 'node:path';
 import { agentsRoot, tmpRoot, stateRoot, defaultConfigPath, fleetDDir } from '../paths.js';
 import { splitRootFor } from '../config.js';
@@ -179,7 +180,7 @@ export interface ResourceDescriptor {
   resource: 'runtime-activity' | 'directory' | 'roles' | 'tasks' | 'task-lists' | 'configuration' | 'previews' | 'task-layout' | 'creation-action' | 'action' | 'member-addition' | 'login' | 'onboarding-health' | 'subscriptions' | 'statuses' | 'assistant-chat' | 'agent-chats' | 'channel-access';
   entityId?: string;
   receiptId?: string;
-  provider?: 'claude' | 'codex';
+  provider?: SubscriptionProvider;
   includeTemporary?: boolean;
   includeDefinitions?: boolean;
   ids?: string[];
@@ -207,7 +208,7 @@ export function canonicalResourceDescriptor(input: unknown): ResourceDescriptor 
   for (const key of ['entityId','receiptId'] as const) if (value[key] !== undefined && (typeof value[key] !== 'string' || !/^[A-Za-z0-9_-]{1,120}$/.test(value[key]!))) throw Error('invalid resource target');
   if (['task-layout','creation-action','action','member-addition','login'].includes(value.resource) && !value.entityId) throw Error('resource target required');
   if (value.resource==='member-addition' && !value.receiptId) throw Error('receipt required');
-  if (value.resource==='login' && !['claude','codex'].includes(value.provider??'')) throw Error('provider required');
+  if (value.resource==='login' && !isProvider(value.provider)) throw Error('provider required');
   return { ...value, ...(value.ids ? { ids: [...new Set(value.ids)] } : {}) };
 }
 interface View {

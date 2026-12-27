@@ -10,7 +10,8 @@ import { buildWebServer } from '../../src/web/server.js';
 import { FleetConfigService } from '../../src/web/fleet-config-service.js';
 import { ensureMinimalSetup } from '../../src/minimal-setup.js';
 import { createCodexModelDiscovery } from '../../src/harness/codex-models.js';
-import { codexOfferedModels, codexTeamModels, type OfferedModels } from '../../src/subscriptions/cli.js';
+import { codexOfferedModels, codexTeamModels } from '../../src/harness/codex-subscription-cli.js';
+import type { OfferedModels } from '../../src/subscriptions/cli.js';
 import '../../src/harness/claude-code.js';
 import '../../src/harness/codex.js';
 

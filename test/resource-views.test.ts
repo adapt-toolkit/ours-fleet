@@ -171,6 +171,7 @@ it('accepts narrow operation descriptors and passes authenticated owner to the c
     {resource:'onboarding-health'}, {resource:'subscriptions'},
   ]) expect(canonicalResourceDescriptor({viewId:'v',...descriptor})).toMatchObject(descriptor);
   expect(()=>canonicalResourceDescriptor({viewId:'v',resource:'login',entityId:'../../secret',provider:'codex'})).toThrow();
+  expect(()=>canonicalResourceDescriptor({viewId:'v',resource:'login',entityId:'receipt-A',provider:'unknown'})).toThrow('provider required');
   const project=vi.fn(async()=>({state:'running'})),f=fixture(project),binding=f.register(1,'action',{entityId:'receipt-A'});
   await f.resources.bound('owner',f.connection.connectionId,'view',1,binding.baselineId);
   expect(project.mock.calls[0][2]).toBe('owner');
