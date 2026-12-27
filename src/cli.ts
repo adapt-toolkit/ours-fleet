@@ -662,8 +662,8 @@ cOpt(program.command('status <name>').description('declared persistent Agent uni
         const status = JSON.parse(readFileSync(modelStatus, 'utf8')) as {
           declaredModel?: string; effectiveModel?: string; heldDown?: boolean;
         };
-        console.log(`model: declared=${status.declaredModel} effective=${status.effectiveModel}`
-          + `${status.heldDown ? ' HELD DOWN (chain exhausted)' : ' (runtime drift)'}`);
+        console.log(`model chain: declared=${status.declaredModel} selection=${status.effectiveModel}`
+          + `${status.heldDown ? ' HELD DOWN (chain exhausted)' : ' (next launch after entitlement/quota failures)'}`);
       } catch { console.log('model: recovery status unreadable (fail-closed)'); }
     }
     const worklog = joinPath(agentDir(name), 'WORKLOG.md');

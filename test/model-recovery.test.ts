@@ -1,9 +1,9 @@
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
-import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { mkdtempSync, existsSync, writeFileSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import {
-  classifyFailureText, effectiveModelForRole, modelRecoveryHeld, recordModelFailure,
+  classifyFailureText, effectiveModelForRole, modelRecoveryHeld, recordModelFailure, resetModelRecovery, recordModelSuccess,
 } from '../src/model-recovery.js';
 import type { ResolvedRole } from '../src/config.js';
 
@@ -54,6 +54,42 @@ describe('model recovery', () => {
     expect(recordModelFailure(dir, role(), { ...evidence, model: 'fallback' }, 2).kind).toBe('hold');
     expect(modelRecoveryHeld(dir)).toBe(true);
     expect(readFileSync(join(dir, '.model-recovery.json'), 'utf8')).not.toContain('subscription plan');
+  });
+
+  const failure = classifyFailureText('HTTP 429 quota exceeded', 'acp')!;
+  it('only counts sustained failures of the selected model', () => {
+    recordModelFailure(dir, role(), failure, 2);
+    recordModelSuccess(dir, role());
+    expect(recordModelFailure(dir, role(), failure, 2).kind).toBe('none');
+    recordModelFailure(dir, role(), classifyFailureText('HTTP 429 retry later')!, 2);
+    expect(recordModelFailure(dir, role(), failure, 2).kind).toBe('none');
+    expect(recordModelFailure(dir, role(), { ...failure, model: 'override' }, 2).kind).toBe('none');
+    expect(recordModelFailure(dir, role(), failure, 2).kind).toBe('advance');
+    expect(JSON.parse(readFileSync(join(dir, '.model-status'), 'utf8'))).toMatchObject({
+      declaredModel: 'primary', effectiveModel: 'fallback', reason: failure.class,
+    });
+    expect(resetModelRecovery(dir, role())?.effectiveModel).toBe('primary');
+    expect(existsSync(join(dir, '.model-status'))).toBe(false);
+  });
+
+  it('removing the chain clears an exhausted hold and keeps re-addition on the primary', () => {
+    recordModelFailure(dir, role(), failure, 1);
+    expect(recordModelFailure(dir, role(), failure, 1).kind).toBe('hold');
+    const single = { ...role(), model_chain: undefined };
+    expect(effectiveModelForRole(dir, single)).toBe(single.model);
+    expect(modelRecoveryHeld(dir)).toBe(false);
+    expect(existsSync(join(dir, '.model-status'))).toBe(false);
+    expect(effectiveModelForRole(dir, role())).toBe('primary');
+  });
+
+  it.each(['{', '{}', 'null'])('does not silently reset damaged authorization %s', raw => {
+    const path = join(dir, '.model-recovery.json');
+    writeFileSync(path, raw);
+    expect(() => effectiveModelForRole(dir, role())).toThrow(/reset required/);
+    expect(modelRecoveryHeld(dir)).toBe(true);
+    expect(readFileSync(path, 'utf8')).toBe(raw);
+    expect(resetModelRecovery(dir, role())?.effectiveModel).toBe('primary');
+    expect(modelRecoveryHeld(dir)).toBe(false);
   });
 
   it('reconciles deterministically when the declared chain changes', () => {

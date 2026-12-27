@@ -230,6 +230,39 @@ function fakeWorld(opts: { exitCode?: string; lifeChecks?: number; exitDelayMs?:
 const writeCfg = (roles: Record<string, object>) =>
   writeV2Fixture(join(dir, 'fleet.yaml'), { roles });
 
+describe('runner model chain', () => {
+  it.each(['primary', 'manual', 'no-chain'])('honours the configured chain across resume (%s)', async selected => {
+    const model_chain = selected === 'no-chain' ? undefined : ['primary', 'backup'];
+    writeCfg({ A: { harness: 'fake', model: 'primary', model_chain, monitor: { turn_fail_threshold: 1 } } });
+    const state = agentDir('A');
+    mkdirSync(state, { recursive: true });
+    const first = fakeWorld();
+    const start = first.deps.startAgentSession;
+    first.deps.startAgentSession = async (...args) => {
+      const session = await start(...args);
+      const snapshot = session.snapshot;
+      session.snapshot = () => ({ ...snapshot(), runtimeModel: { value: selected === 'manual' ? selected : 'primary' } });
+      let failure: (event: unknown) => void = () => {};
+      session.subscribe = listener => { failure = listener; return () => {}; };
+      const queue = session.queuePrompt;
+      session.queuePrompt = async text => {
+        failure({ kind: 'error', text: 'HTTP 429 quota exceeded' });
+        return queue(text);
+      };
+      return session;
+    };
+    const result = await runOnce('A', {}, first.deps);
+    expect(result.modelRecovery).toBe(selected === 'primary' ? 'advance' : undefined);
+    const second = fakeWorld();
+    const resumed = vi.fn(second.deps.startAgentSession);
+    await runOnce('A', {}, { ...second.deps, startAgentSession: resumed });
+    expect(resumed).toHaveBeenCalledWith(expect.anything(), expect.objectContaining({
+      mode: 'resume', requireResume: true,
+      role: expect.objectContaining({ model: selected === 'primary' ? 'backup' : 'primary' }),
+    }));
+  });
+});
+
 describe('managed fleet child environment', () => {
   it('retires a layout worker through one terminal runtime close', async () => {
     const name = 'LayoutWorker', d = agentDir(name, true);

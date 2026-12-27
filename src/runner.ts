@@ -57,7 +57,7 @@ import type {
   AgentSessionAdapter, AgentSessionStartOptions,
 } from './harness/agent-session.js';
 import {
-  effectiveModelForRole, modelRecoveryHeld, reconcileModelRecovery, recordModelFailure,
+  effectiveModelForRole, modelRecoveryHeld, reconcileModelRecovery, recordModelFailure, recordModelSuccess,
   classifyFailureText,
 } from './model-recovery.js';
 import { rotateWorklog } from './worklog.js';
@@ -855,11 +855,15 @@ export async function runOnce(
       if (event.kind !== 'error' || !event.text || event.origin?.kind === 'stall-watchdog') return;
       const evidence = classifyFailureText(
         event.text, sessionBackend, new Date(deps.now()).toISOString());
-      if (evidence) resolvedMonitorDeps.onFailureEvidence?.(evidence);
+      // Errors from a live session override must not move the configured chain.
+      if (evidence && role.model_chain) resolvedMonitorDeps.onFailureEvidence?.({
+        ...evidence, model: agentSession?.snapshot().runtimeModel?.value ?? role.model,
+      });
     });
     const unsubscribeTelemetry = agentSession.subscribeConversation?.(event => startupTelemetry.observe(event));
     const unsubscribeStartup = agentSession.subscribeConversation?.(event => {
       if (event.kind !== 'turn.completed' || !('outcome' in event.payload) || event.payload.outcome !== 'completed') return;
+      if (role.model_chain && !modelRecovery) recordModelSuccess(dir, role);
       successfulTurnObserved = true;
       if (startupRecoveryAllowed) {
         sessionStartupComplete = true;
