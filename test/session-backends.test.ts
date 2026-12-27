@@ -7,6 +7,8 @@ it('has one transport contract for role snapshots, capability discovery and reta
   expect(SESSION_BACKENDS).toEqual(['acp', 'codex-app-server']);
   for (const id of SESSION_BACKENDS) expect(isSessionBackend(id)).toBe(true);
   expect(conversationFile()).toBe('.acp-session-id');
+  expect(sharesRunnerId()).toBe(false);
+  expect(() => sessionTransport(undefined)).toThrow('UNKNOWN_SESSION_TRANSPORT');
   expect(sharesRunnerId('acp')).toBe(false);
   expect(sessionTransport('acp').resumeHistory).toBe(true);
   expect(sessionBackendCapabilities('acp', 'codex')).toMatchObject({

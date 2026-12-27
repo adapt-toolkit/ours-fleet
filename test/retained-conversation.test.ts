@@ -63,3 +63,20 @@ describe.each(['acp', 'codex-app-server'] as const)('retained %s', (session) => 
     expect(read).toThrow();
   });
 });
+
+it('uses ACP only for an omitted transport in an older role snapshot', () => {
+  write('.booted', '');
+  write('.session-id', 'runner');
+  expect(() => establishedConversation(dir, undefined)).toThrow('TASK_CONTEXT_RESUME_UNAVAILABLE');
+  write('.acp-session-id', 'backend');
+  expect(establishedConversation(dir, undefined)).toMatchObject({
+    mode: 'resume',
+    runner: 'runner',
+    conversation: 'backend',
+  });
+  for (const invalid of [null, '', 'unknown', ['acp'], 'constructor']) {
+    expect(() => retainedConversation(dir, invalid as never, 'runner')).toThrow(
+      'UNKNOWN_SESSION_TRANSPORT',
+    );
+  }
+});

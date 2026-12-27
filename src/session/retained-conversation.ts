@@ -6,12 +6,16 @@ import { readManagedRecovery, type ManagedRecovery } from '../managed-recovery.j
 
 /** The ACP conversation ID is independent of the runner's logical ID.
  * Older role snapshots omitted the transport and used ACP. */
-export function conversationFile(session: string = 'acp') {
-  return sessionTransport(session).conversationFile;
+function retainedTransport(session: string = 'acp') {
+  return sessionTransport(session);
 }
 
-export function sharesRunnerId(session: string) {
-  return sessionTransport(session).sharesRunnerId;
+export function conversationFile(session?: string) {
+  return retainedTransport(session).conversationFile;
+}
+
+export function sharesRunnerId(session?: string) {
+  return retainedTransport(session).sharesRunnerId;
 }
 
 function readMarker(path: string, marker = false) {
@@ -35,14 +39,13 @@ function readMarker(path: string, marker = false) {
  * launch. Only the pre-delivery cursor permits retrying a first launch. */
 export function retainedConversation(
   dir: string,
-  session: SessionBackendId,
+  session: SessionBackendId | undefined,
   boundary: 'admitted' | 'runner',
 ) {
   const proof: ManagedRecovery | undefined = readManagedRecovery(dir);
   const booted = !!readMarker(join(dir, '.booted'), true);
   const runner = readMarker(join(dir, '.session-id'));
-  const name = conversationFile(session);
-  const shared = sharesRunnerId(session);
+  const { conversationFile: name, sharesRunnerId: shared } = retainedTransport(session);
   const backend = shared ? runner : readMarker(join(dir, name));
   const pending = proof?.session === 'pending';
   if (pending && (proof.readiness || proof.active || proof.initial !== 'pending'))
@@ -63,7 +66,7 @@ export function retainedConversation(
 
 /** Adoption and explicit restart require an existing conversation.
  * Retrying a failed first launch is reserved for its current supervisor. */
-export function establishedConversation(dir: string, session: SessionBackendId) {
+export function establishedConversation(dir: string, session: SessionBackendId | undefined) {
   const saved = retainedConversation(dir, session, 'admitted');
   if (saved.mode !== 'resume' || saved.proof?.session === 'pending')
     throw Error('TASK_CONTEXT_RESUME_UNAVAILABLE');
