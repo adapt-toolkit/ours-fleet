@@ -18,6 +18,13 @@ const mocks = vi.hoisted(() => ({
   readDefaultPrincipalCid: vi.fn(),
 }));
 
+// Keep task-backed review and member recovery on the pre-upgrade room
+// protocol. Standalone rooms and direct provisionMembers calls are unchanged.
+vi.mock('../src/rooms-tasks/template-layout.js', async importOriginal => ({
+  ...(await importOriginal<typeof import('../src/rooms-tasks/template-layout.js')>()),
+  templateLayout: () => undefined,
+}));
+
 vi.mock('../src/spawn.js', async importOriginal => ({
   ...(await importOriginal<typeof import('../src/spawn.js')>()),
   spawnTemp: mocks.spawnTemp,
@@ -498,6 +505,8 @@ describe('simple Cowork room member startup', () => {
     const make = async () => app.createTask({actor:request.actor, title:'Same name', template:'simple',
       origin:{type:'cli'},backlog:true});
     const a=await make(), b=await make();
+    expect(a.layout).toBeUndefined();
+    expect(b.layout).toBeUndefined();
     const start = (taskId:string, confirmation?:string) => app.startTask({
       taskId, actor:request.actor, memberReview:{confirmation},
     });
