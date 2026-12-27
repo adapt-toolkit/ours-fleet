@@ -756,8 +756,17 @@ export class NativeConversation implements RoleSessionControl {
   async submitPromptV2(request:{commandId:string;text:string;actorBrowserSession:string;source:'owner_admin_console';expectedSessionGeneration?:string;requireIdle?:boolean;expectedIdentityCid?:string;feedReply?:FeedReplyOrigin},guard?:()=>void):Promise<PromptReceipt>{
     if(this.options.readOnly)throw new FleetError('capability_unavailable',nativeTraits[this.options.harness].readOnly);
     await this.sync();
+    let replayOnly = false;
     const run=async()=>{
       this.assertConnected();
+      // Never wait for an external roster while holding session or grant locks.
+      if (this.options.beforeInput && request.commandId) {
+        replayOnly = existsSync(this.commandPath(request.commandId));
+        if (!replayOnly) {
+          await this.options.beforeInput();
+          this.assertConnected();
+        }
+      }
       // Identity fence: admit only while the session's live Ours binding is the CID the caller expects (e.g. a status
       // answer). The registry's recorded CID alone is not proof: the fence re-verifies the actual binding and holds it.
       if(request.expectedIdentityCid!==undefined){
@@ -793,11 +802,8 @@ export class NativeConversation implements RoleSessionControl {
           if(date>chatActivityAt)chatActivityAt=date;
         }
       }
-      // Receipts of accepted commands remain available during an ownership conflict.
-      if (this.options.beforeInput) {
-        await this.options.beforeInput();
-        this.assertConnected();
-      }
+      // Losing a receipt while acquiring the fence cannot turn a replay into an unchecked send.
+      if (replayOnly) throw new FleetError('stale_state', 'Native input receipt changed. Check the conversation.');
       // The serialized send can outlive the caller’s authority.
       guard?.();
       const promptId=randomUUID();

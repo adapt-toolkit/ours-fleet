@@ -175,3 +175,19 @@ it('refuses only new input before recording it and replays the prior receipt dur
   expect(sent).toEqual(['first','second']);
  }finally{c.close();}
 });
+
+it('observes competing owners before the identity fence and skips discovery for accepted commands',async()=>{
+ const events:string[]=[];
+ const c=new NativeConversation({id:'session-abc',cid,harness:'claude',directory,connected:()=>true,
+  beforeInput:async()=>{events.push('observe');},
+  identityFence:async(_expected,work)=>{events.push('lock');try{return await work();}finally{events.push('unlock');}},
+  native:{read:async()=>({status:'idle',messages:[],queued:[],finished:[]}),submit:async()=>{events.push('dispatch');}}});
+ const send=()=>c.submitPromptV2({commandId:'command-01',text:'Hi',expectedIdentityCid:cid,actorBrowserSession:'b',source:'owner_admin_console'});
+ try{
+  const first=await send();
+  expect(events).toEqual(['observe','lock','dispatch','unlock']);
+  events.length=0;
+  expect(await send()).toEqual(first);
+  expect(events).toEqual(['lock','unlock']);
+ }finally{c.close();}
+});

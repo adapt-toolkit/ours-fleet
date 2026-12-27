@@ -110,7 +110,7 @@ export class CodexSessionResume {
         joined = participant();
         if (access === 'unavailable' && !joined)
           throw new FleetError('capability_unavailable', 'The session is loaded but its Ours integration is not connected.',
-            { details: { reason: 'integration_unavailable' } });
+            { retryable: true, details: { reason: 'integration_unavailable' } });
       }
       verifyAccess();
       const base = { id, requestId, hash: hash(requestId), pid: process.pid };

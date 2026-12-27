@@ -1,4 +1,4 @@
-import { readdir, readlink, stat, readFile, open } from 'node:fs/promises';
+import { readdir, readlink, realpath, stat, readFile, open } from 'node:fs/promises';
 import { join, relative } from 'node:path';
 import { constants } from 'node:fs';
 import { withCodex } from './native-codex-wake.js';
@@ -12,26 +12,38 @@ async function scanWriters(home: string, proc: string, desktopOnly: boolean) {
   const files = new Map<string, string>();
   let complete = true;
   const uncertain = new Set<string>();
+  const sessions = await realpath(join(home, 'sessions')).catch(() => undefined);
+  if (!sessions) return { files, complete: false, uncertain };
   const missing = (e: unknown) => ['ENOENT', 'ESRCH'].includes((e as NodeJS.ErrnoException).code ?? '');
   const pids = await readdir(proc).catch(() => { complete = false; return []; });
   for (const pid of pids) {
     if (!/^\d+$/.test(pid)) continue;
     const dir = join(proc, pid);
     try {
-      if ((await stat(dir)).uid !== process.getuid?.() ||
-          (await readFile(join(dir, 'comm'), 'utf8')).trim() !== 'codex') continue;
+      if ((await readFile(join(dir, 'comm'), 'utf8')).trim() !== 'codex') continue;
+      const uid = process.getuid?.();
+      if ((await stat(dir)).uid !== uid) {
+        // A non-dumpable task may have a root-owned proc directory.
+        const actual = /^Uid:\s+(\d+)/m.exec(await readFile(join(dir,'status'),'utf8'));
+        if (!actual || Number(actual[1]) === uid) complete = false;
+        continue;
+      }
       if (desktopOnly && !/\/(chatgpt|codex)\/resources\/codex$/i.test(await readlink(join(dir, 'exe')))) continue;
       const args = (await readFile(join(dir, 'cmdline'), 'utf8')).split('\0');
       if (desktopOnly && !args.includes('app-server')) continue;
       // The shared App Server already reports its loaded threads on the control socket.
-      if (args[1] === 'app-server' && args.some(a => a === '--listen' || a.startsWith('--listen='))) continue;
+      if (args[1] === 'app-server') {
+        const index = args.findIndex(a => a === '--listen' || a.startsWith('--listen='));
+        const listen = index < 0 ? undefined : args[index] === '--listen' ? args[index+1] : args[index].slice(9);
+        if (listen === 'unix://' || listen === 'unix://' + defaultCodexSocket(home)) continue;
+      }
       for (const fd of await readdir(join(dir, 'fd'))) {
         const path = await readlink(join(dir, 'fd', fd)).catch(e => {
           if (!missing(e)) complete = false;
           return '';
         });
         if (!path) continue;
-        const match = /^(?:\d{4}\/\d\d\/\d\d\/)?rollout-[\dT:-]+-([a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12})\.jsonl$/.exec(relative(join(home, 'sessions'), path));
+        const match = /^(?:\d{4}\/\d\d\/\d\d\/)?rollout-[\dT:-]+-([a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12})\.jsonl$/.exec(relative(sessions, path));
         if (!match) continue;
         const flags = /^flags:\s+([0-7]+)/m.exec(await readFile(join(dir, 'fdinfo', fd), 'utf8').catch(() => ''));
         if (!flags) uncertain.add(match[1]);

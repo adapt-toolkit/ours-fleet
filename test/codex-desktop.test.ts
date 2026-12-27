@@ -1,4 +1,4 @@
-import {afterEach,expect,it} from 'vitest';
+import {afterEach,expect,it,vi} from 'vitest';
 import {mkdtempSync,mkdirSync,writeFileSync,symlinkSync,rmSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
@@ -13,6 +13,7 @@ afterEach(()=>{for(const dir of dirs.splice(0))rmSync(dir,{recursive:true,force:
 
 it('lists a Desktop writer once, ignores history previews and drops it on close',async()=>{
  const root=temp(),dir=join(root,'100');
+ mkdirSync(join(root,'sessions'));
  for(const d of ['fd','fdinfo'])mkdirSync(join(dir,d),{recursive:true});
  writeFileSync(join(dir,'comm'),'codex\n');
  writeFileSync(join(dir,'cmdline'),'codex\0app-server\0');
@@ -53,6 +54,8 @@ it('uses only writer evidence from the selected home for occupancy without makin
   const {codexWriters}=await import('../src/codex-desktop.js');
   expect(codexWriters).toBeTypeOf('function');
   const root=temp(),dir=join(root,'100');
+  mkdirSync(join(root,'sessions'));
+  mkdirSync(join(root,'other','sessions'),{recursive:true});
   for(const d of ['fd','fdinfo'])mkdirSync(join(dir,d),{recursive:true});
   writeFileSync(join(dir,'comm'),'codex\n');
   writeFileSync(join(dir,'cmdline'),'codex\0--no-daemon\0');
@@ -68,4 +71,34 @@ it('uses only writer evidence from the selected home for occupancy without makin
   writeFileSync(join(dir,'fdinfo','2'),'not available');
   expect((await codexWriters(root,root)).state(id)).toBe('unknown');
   expect((await codexWriters(root,join(root,'missing'))).state(id)).toBe('unknown');
+});
+
+it('detects an independent server through a symlinked Codex home and treats missing roots as unknown',async()=>{
+ const {codexWriters}=await import('../src/codex-desktop.js');
+ const root=temp(),dir=join(root,'100'),home=join(root,'real'),alias=join(root,'alias');
+ mkdirSync(join(home,'sessions'),{recursive:true});
+ symlinkSync(home,alias);
+ for(const d of ['fd','fdinfo'])mkdirSync(join(dir,d),{recursive:true});
+ writeFileSync(join(dir,'comm'),'codex\n');
+ writeFileSync(join(dir,'cmdline'),'codex\0--no-daemon\0');
+ symlinkSync(join(home,'sessions/2026/12/14/rollout-2026-12-14T17-52-49-'+id+'.jsonl'),join(dir,'fd','2'));
+ writeFileSync(join(dir,'fdinfo','2'),'flags: 02102002');
+ expect((await codexWriters(alias,root)).state(id)).toBe('elsewhere');
+ writeFileSync(join(dir,'cmdline'),'codex\0app-server\0--listen\0unix:///other/socket\0');
+ expect((await codexWriters(home,root)).state(id)).toBe('elsewhere');
+ writeFileSync(join(dir,'cmdline'),'codex\0app-server\0--listen\0unix://\0');
+ expect((await codexWriters(home,root)).state(id)).toBe('free');
+ expect((await codexWriters(join(root,'missing'),root)).state(id)).toBe('unknown');
+});
+
+it.runIf(process.platform==='linux')('reports unknown for a protected codex process owned by this user',async()=>{
+ const {codexWriters}=await import('../src/codex-desktop.js');
+ const root=temp(),dir=join(root,'100');
+ mkdirSync(dir);
+ mkdirSync(join(root,'sessions'));
+ writeFileSync(join(dir,'comm'),'codex\n');
+ writeFileSync(join(dir,'status'),'Name:\tcodex\nUid:\t98765\t98765\t98765\t98765\n');
+ const uid=vi.spyOn(process,'getuid').mockReturnValue(98765);
+ try{expect((await codexWriters(root,root)).state(id)).toBe('unknown');}
+ finally{uid.mockRestore();}
 });

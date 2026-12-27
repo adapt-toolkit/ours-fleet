@@ -270,7 +270,7 @@ it('names the missing integration on a shared thread without Ours tools', async 
     undefined, { readyMs: 200, pollMs: 10 }, async () => 'free');
   try {
     await expect(service.start('running-thread', 'ownership-loaded')).rejects.toMatchObject({
-      code: 'capability_unavailable', options: { details: { reason: 'integration_unavailable' } },
+      code: 'capability_unavailable', retryable:true, options: { details: { reason: 'integration_unavailable' } },
     });
     expect(order).toEqual([]);
   } finally { await service.close(); }
