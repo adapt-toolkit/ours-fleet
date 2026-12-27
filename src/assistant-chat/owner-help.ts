@@ -90,24 +90,24 @@ export const groups = {
     'agent.preview':
       'Use the exact new name as target. params.request has name, lifetime (permanent or temporary), role {ref}, brain {ref} or {inline:{harness,session,model,effort}}, permissions {approval,filesystem}, openAfterCreate:false. Optional cwd, coordinator, monitor. Set highRiskAcknowledged, reuseExistingIdentityAcknowledged or unverifiedIdentityAcknowledged only with specific agreement.',
     'agent.create':
-      'Use the same fields as agent.preview. To pin a prior preview include previewHash. Include confirmation equal to target for elevated permissions or identity warnings. Obtain only missing consent.',
+      'Use the same fields as agent.preview. Preview is optional. Include previewHash to pin a reviewed plan. Elevated permissions or identity acknowledgements require a protected request with source and confirmation equal to target.',
     'agent.start': 'Exact role ID.',
-    'agent.stop': 'Exact role ID. For Assistant acknowledge first and include confirmation.',
+    'agent.stop': 'Exact role ID.',
     'agent.restart':
-      'Restart using the adapter’s conversation policy. Check the conversation result before reporting continuity. For Assistant acknowledge first and include confirmation.',
+      'Restart using the adapter’s conversation policy. Check the conversation result before reporting continuity.',
     'agent.fresh':
-      'Discards context. Require explicit clean restart and confirmation equal to target.',
+      'Discards context. Repeat target in params.confirmation.',
     'agent.cancelFresh':
-      'Only on explicit cancellation. Use expectedRequest from agent.settings pendingFresh and confirmation equal to target. Leaves the process alone.',
+      'Use expectedRequest from agent.settings pendingFresh and confirmation equal to target. Leaves the process alone.',
     'agent.removal': 'Preview impact on other agents and coordinator protection.',
     'agent.delete':
-      'After removal preview. Include exact confirmation. Only acknowledge coordinator impact when agreed.',
+      'Repeat target in params.confirmation. Only acknowledge coordinator impact when agreed.',
     'agent.settings':
       'Read saved and running choices, revision and whether restart requires fresh context.',
     'agent.save':
-      'Use revision, harness, model, effort (string or null) agreed with Owner. Never guess or substitute.',
+      'Use revision, harness, model and effort (string or null). Follow standing preferences.',
     'agent.apply':
-      'After saving use the current revision, fresh boolean and exact confirmation. Acknowledge before affecting Assistant.',
+      'Use the current revision and fresh boolean. For fresh=true repeat target in params.confirmation.',
     'live.settings': 'Read available runtime choices, generation and revision.',
     'live.change': 'Set one field with kind (model or effort), value, generation and revision.',
     receipt:
@@ -125,9 +125,9 @@ export const groups = {
     'session.permission':
       'Use confirmation, generation, permissionId and optionId for an explicit answer.',
     'session.native':
-      'Use generation, field and value. Require explicit approval of the chosen value. For approvals, sandbox or profile, the Owner must name the target and value. Set confirmation to the target.',
+      'Use generation, field and value. For approvals, sandbox or profile use a protected request with source, explicit target and value. Set confirmation to the target.',
     'session.command':
-      'Only a supported native command named by Owner. Use generation, command and optional args (up to 2000 characters). For model or effort use the advertised choices.',
+      'Choose a supported native command that fulfills the request. The Owner need not name the slash command. Use generation, command and optional args (up to 2000 characters). For model or effort use the advertised choices.',
     'session.attach': 'Mission key and roleId. Add an existing session without restarting it.',
     'session.detach': 'Mission key and roleId. Keep the session running.',
     'session.linkStatus': 'Use requestId as target.',
@@ -166,12 +166,12 @@ export const groups = {
     'list.suggest': 'Target proposed name.',
     'list.prefix': 'Use prefix.',
     'list.rename': 'Use newName.',
-    'list.delete': 'Use confirmation and destination.',
+    'list.delete': 'Repeat target in params.confirmation and give the destination.',
     templates: 'Target fleet.',
     layouts: 'Target fleet.',
     'layout.validate': 'Use definition.',
     'layout.save': 'Use definition and revision (absent for new).',
-    'layout.delete': 'Use revision and confirmation.',
+    'layout.delete': 'Use revision and repeat target in params.confirmation.',
   },
 };
 export function ownerHelp(group: string, allowed?: (action: string) => boolean) {

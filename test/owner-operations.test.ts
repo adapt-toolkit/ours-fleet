@@ -64,11 +64,12 @@ import { OwnerTickets, runOnce } from '../src/application/owner-operations.js';
 import { readFileSync, readdirSync } from 'node:fs';
 const call = (source: string) => ({
   source,
-  action: 'agent.restart' as const,
+  action: 'session.permission' as const,
   target: 'Atlas',
   params: {},
 });
-it('requires a current owner gesture in the live permanent Assistant and consumes each ticket once', () => {
+const restart = { action:'agent.restart' as const, target:'Atlas', params:{}, requestId:'restart-1' };
+it('requires a current gesture for permissions in the live personal Assistant and consumes each ticket once', () => {
   const claims = new OwnerTickets();
   const source = message();
   const claim = claims.offer(binding, call(source));
@@ -138,7 +139,7 @@ import { resolve } from 'node:path';
 import type { WebServices } from '../src/web/server.js';
 import { socketPath } from '../src/socket-path.js';
 import { directWords } from '../src/application/owner-source.js';
-import { requireChoice, requireTarget } from '../src/web/owner-consent.js';
+import { requireChoice, requireTarget, requireExactTarget } from '../src/web/owner-consent.js';
 
 it('uses original direct choices and ignores quoted choices or a different target', () => {
   const claims = new OwnerTickets(),
@@ -147,7 +148,7 @@ it('uses original direct choices and ignores quoted choices or a different targe
   claim.words = directWords(
     'Перезапусти Atlas с чистого листа. Sonnet 5.6 medium.\n> Opus 5.9 high',
   );
-  claim.input.action = 'agent.fresh';
+  claim.input.action = 'session.permission';
   claim.input.params.confirmation = 'Atlas';
   expect(() => requireTarget(claim)).not.toThrow();
   expect(() => requireChoice(claim, 'Atlas')).not.toThrow();
@@ -203,7 +204,7 @@ async function ownerEndpoint() {
   });
   return { endpoint, desc };
 }
-it('executes a mission lifecycle from stored owner messages through MCP, Web and the isolated CLI deletion worker', async () => {
+it('executes block, unblock and block again without a message through MCP, Web and the isolated CLI deletion worker', async () => {
   for (const name of [
     'OURS_FLEET_PROXY_STATE_DIR',
     'OURS_FLEET_WORKER_LIFECYCLE_STATE_DIR',
@@ -236,36 +237,44 @@ it('executes a mission lifecycle from stored owner messages through MCP, Web and
     expect((await client.listTools()).tools.some((t) => t.name === 'fleet_owner')).toBe(true);
 
     async function command(
-      text: string,
+      requestId: string,
       action: string,
       target: string,
       params: Record<string, unknown> = {},
     ) {
-      const source = message('owner', binding.scope, 'working', text);
       const result = await client.callTool({
         name: 'fleet_owner',
-        arguments: { request: { source, action, target, params } },
+        arguments: { request: { requestId, action, target, params } },
       });
       expect(result.isError, JSON.stringify(result.content)).not.toBe(true);
       const data = JSON.parse((result.content as Array<{ text: string }>)[0].text);
       expect(data, action).toMatchObject({ state: 'succeeded' });
       return data;
     }
-    await command('Create list Archive', 'list.create', 'Archive');
-    const { taskId } = await command('Create mission Verify', 'task.create', 'Verify');
+    const invalid = await client.callTool({name:'fleet_owner', arguments:{
+      request:{ action:'task.create', target:'Bad', params:{} },
+    }});
+    expect(invalid.isError).toBe(true);
+    expect(JSON.stringify(invalid.content)).toContain('requestId');
+    expect(api.listTasks()).toEqual([]);
+    await command('list-1', 'list.create', 'Archive');
+    const { taskId } = await command('create-1', 'task.create', 'Verify');
     const initial = api.getTask(taskId).task;
     expect(initial.title).toBe('Verify');
     const key = initial.key!;
-    await command('Move ' + key + ' to Archive', 'task.move', key, { list: 'Archive' });
+    await command('move-1', 'task.move', key, { list: 'Archive' });
     expect(api.getTask(taskId).task).toMatchObject({ key, list_name: 'Archive' });
-    await command('Block ' + key + ' for dependencies', 'task.block', key, {
+    await command('block-1', 'task.block', key, {
       reason: 'dependencies',
     });
     expect(api.getTask(taskId).task.blocked?.reason).toBe('dependencies');
-    await command('Unblock ' + key, 'task.unblock', key);
+    await command('unblock-1', 'task.unblock', key);
     expect(api.getTask(taskId).task.blocked).toBeUndefined();
+    await command('block-2', 'task.block', key, {reason:'dependencies'});
+    expect(api.getTask(taskId).task.blocked?.reason).toBe('dependencies');
+    await command('unblock-2','task.unblock',key);
     expect(
-      await command('Delete mission ' + key, 'task.delete', key, { confirmation: key }),
+      await command('delete-1', 'task.delete', key, { confirmation: key }),
     ).toMatchObject({ deleted: true });
     expect(api.listTasks()).toEqual([]);
   } finally {
@@ -275,8 +284,7 @@ it('executes a mission lifecycle from stored owner messages through MCP, Web and
   }
 }, 20000);
 it('redeems through the permanent supervisor, journals once, and survives a dropped web reply', async () => {
-  const source = message(),
-    { endpoint, desc } = await ownerEndpoint();
+  const { endpoint, desc } = await ownerEndpoint();
   const execute = vi.fn(async ({ actionId }) => ({ state: 'accepted', roleId: 'Atlas', actionId }));
   const services = { commands: { execute } } as unknown as WebServices;
   let last = '',
@@ -308,7 +316,7 @@ it('redeems through the permanent supervisor, journals once, and survives a drop
     );
     expect((await client.listTools()).tools.some((t) => t.name === 'fleet_owner')).toBe(true);
     const invoke = () =>
-      client.callTool({ name: 'fleet_owner', arguments: { request: call(source) } });
+      client.callTool({ name: 'fleet_owner', arguments: { request: restart } });
     expect((await invoke()).isError).toBe(true);
     expect(execute).toHaveBeenCalledOnce();
     await expect(
@@ -331,12 +339,12 @@ it('moves one real mission with its key preserved and keeps progress under Assis
   const services = { taskRooms: api } as WebServices;
   const claims = new OwnerTickets(),
     source = message();
-  const grant = claims.take(claims.offer(binding, call(source)))!;
+  const grant = claims.take(claims.offerWork(binding.runtime, restart))!;
   const run = (
     action: typeof grant.input.action,
     target: string,
     params: Record<string, unknown> = {},
-  ) => executeOwner(services, { ...grant, input: { source, action, target, params } });
+  ) => executeOwner(services, { ...grant, input: { source, action, target, requestId:action, params } });
   expect((await run('list.create', 'Archive')).state).toBe('succeeded');
   const task = await run('task.create', 'Verify');
   expect(task).toMatchObject({ state: 'succeeded' });
@@ -397,26 +405,9 @@ it('moves one real mission with its key preserved and keeps progress under Assis
   expect(api.getTask(id).task.progress?.at(-1)?.author.role).toBe('Assistant');
   expect(await run('task.delete', id, { confirmation: 'different' })).toMatchObject({ state: 'rejected', code: 'forbidden' });
 });
-it('requires a stored reply before stopping Assistant and records exactly one command', async () => {
-  const source = message(),
-    request = { ...call(source), target: 'Assistant', params: { confirmation: 'Assistant' } };
+it('records one self restart without a stored message, confirmation or reply', async () => {
+  const request = { ...restart, target: 'Assistant' };
   const claims = new OwnerTickets();
-  const chat = openChat(stateRoot());
-  try {
-    chat.db
-      .prepare('UPDATE entries SET text=? WHERE id=?')
-      .run('Перезапусти Assistant с контекстом', source);
-    expect(() => claims.offer(binding, request)).toThrow();
-    chat.commit(binding.scope, {
-      side: 'assistant',
-      key: 'ack',
-      text: 'Перезапущу Assistant с контекстом.',
-      files: [],
-      promptId: active[0],
-    });
-  } finally {
-    chat.close();
-  }
   const execute = vi.fn(async ({ actionId }) => ({
     state: 'accepted',
     roleId: 'Assistant',
@@ -452,19 +443,8 @@ it.each(['permanent', 'temporary'])(
     const configPath = join(home, 'fleet.yaml');
     mkdirSync(join(home, '.ours-fleet', 'tmp'), { recursive: true });
     writeV2Fixture(configPath, 'defaults: { harness: codex, session: acp }\nroles: {}\n');
-    const name = 'FixtureAtlas',
-      model = 'gpt-6.1-sol',
-      source = message();
-    const chat = openChat(stateRoot());
-    try {
-      chat.db
-        .prepare('UPDATE entries SET text=? WHERE id=?')
-        .run('Создай агента FixtureAtlas ' + lifetime + ' на gpt-6.1-sol medium', source);
-    } finally {
-      chat.close();
-    }
+    const name = 'FixtureAtlas', model = 'gpt-6.1-sol';
     const claims = new OwnerTickets();
-    const grant = claims.take(claims.offer(binding, call(source)))!;
     const backend = {
       id: 'none',
       init: async () => [],
@@ -524,15 +504,10 @@ it.each(['permanent', 'temporary'])(
           : { mode: 'native' },
     };
     const run = (action: 'agent.preview' | 'agent.create', previewHash?: unknown) =>
-      executeOwner(services, {
-        ...grant,
-        input: {
-          source,
-          action,
-          target: name,
-          params: { request, confirmation: name, ...(previewHash ? { previewHash } : {}) },
-        },
-      });
+      executeOwner(services, claims.take(claims.offerWork(binding.runtime, {
+        action, requestId: previewHash === 'outdated' ? 'stale' : 'create', target: name,
+        params: { request, ...(previewHash ? { previewHash } : {}) },
+      }))!);
     try {
       const preview = await run('agent.preview');
       expect(preview.previewHash).toBeTruthy();
@@ -606,20 +581,20 @@ it('uses the exact target in the immediately preceding proposal, without classif
     const previous = chat.commit(binding.scope, {
       side: 'assistant',
       key: 'proposal',
-      text: 'Удалить агента Dev? Его память пропадёт.',
+      text: 'Удалить профиль Dev? Его память пропадёт.',
       files: [],
     });
     const source = message();
     function claim(
       answer: string,
       target = 'Dev',
-      confirmedProposal?: 'agent.delete' | 'agent.fresh',
+      confirmedProposal?: 'profile.delete' | 'profile.use',
     ) {
       chat.db.prepare('UPDATE entries SET text=? WHERE id=?').run(answer, source);
       return claims.take(
         claims.offer(binding, {
           source,
-          action: 'agent.delete',
+          action: 'profile.delete',
           target,
           confirmedProposal,
           params: { confirmation: target },
@@ -636,18 +611,18 @@ it('uses the exact target in the immediately preceding proposal, without classif
       'да, давай',
       '👍',
     ]) {
-      expect(() => requireTarget(claim(answer, 'Dev', 'agent.delete'))).not.toThrow();
+      expect(() => requireTarget(claim(answer, 'Dev', 'profile.delete'))).not.toThrow();
     }
     expect(() => requireTarget(claim('Да'))).toThrow();
-    expect(() => claim('Да', 'Dev', 'agent.fresh')).toThrow();
-    expect(() => requireTarget(claim('Да', 'Other', 'agent.delete'))).toThrow();
+    expect(() => claim('Да', 'Dev', 'profile.use')).toThrow();
+    expect(() => requireTarget(claim('Да', 'Other', 'profile.delete'))).toThrow();
     expect(() => requireTarget(claim('Удали Иру', 'Ira'))).toThrow();
     expect(() => requireTarget(claim('Удали «Dev»'))).not.toThrow();
-    expect(() => claim('«Да»', 'Dev', 'agent.delete')).toThrow();
+    expect(() => claim('«Да»', 'Dev', 'profile.delete')).toThrow();
     chat.db
       .prepare('UPDATE entries SET at=? WHERE id=?')
       .run(Date.now() - 31 * 60000, previous.message_id);
-    expect(() => claim('Да', 'Dev', 'agent.delete')).toThrow();
+    expect(() => claim('Да', 'Dev', 'profile.delete')).toThrow();
   } finally {
     chat.close();
   }
@@ -672,10 +647,10 @@ it('does not interpret a condition or a problem description as a refusal', () =>
     ] as const) {
       chat.db.prepare('UPDATE entries SET text=? WHERE id=?').run(text, source);
       const claim = claims.take(
-        claims.offer(binding, { source, action, target, params: { confirmation: target } }),
+        claims.offer(binding, { source, action, target, requestId: action, params: { confirmation: target } }),
       )!;
       expect(claim).toBeDefined();
-      if (action === 'task.delete' || action === 'agent.fresh') requireTarget(claim);
+      if (action === 'task.delete' || action === 'agent.fresh') requireExactTarget(claim);
     }
   } finally {
     chat.close();
@@ -733,20 +708,24 @@ it('does not retry after an effect even if a later service reports conflict', as
   expect(await runOnce(claim, work)).toMatchObject({ state: 'uncertain' });
   expect(work).toHaveBeenCalledOnce();
 });
-it('uses an exact quoted list name without extracting a target from a quoted instruction', () => {
-  const claims = new OwnerTickets(),
-    source = message();
-  const claim = claims.take(claims.offer(binding, call(source)))!;
-  claim.input.action = 'list.delete';
-  claim.input.target = 'Ours App';
-  claim.input.params.confirmation = 'Ours App';
-  for (const phrase of ['Удалить список «Ours App»?', 'Удали список "Ours App"']) {
-    claim.words = directWords(phrase);
-    expect(() => requireTarget(claim)).not.toThrow();
-  }
-  claim.words = directWords('Он сказал «Удали список Ours App»');
-  expect(() => requireTarget(claim)).toThrow();
-});
+it.each(['agent.delete','agent.fresh','agent.apply','list.delete','layout.delete'] as const)(
+  'checks the repeated target for %s without matching words or a proposal', async action => {
+    const tickets = new OwnerTickets();
+    const commands = {execute:vi.fn(async () => ({state:'accepted', actionId:'accepted'}))};
+    const remove = vi.fn(async () => ({role:'Atlas'}));
+    const services = { commands, removal:{remove}, taskRooms:{deleteTaskList:remove}, roomLayouts:{remove} };
+    const claim = (confirmation:string) => tickets.take(tickets.offerWork(binding.runtime,{
+      action,target:'Atlas',requestId:'remove-'+confirmation,params:{confirmation,revision:'r',fresh:true},
+    }))!;
+    expect(await executeOwner(services as never,claim('Other'))).toMatchObject({state:'rejected',code:'forbidden'});
+    expect(remove).not.toHaveBeenCalled();
+    expect(commands.execute).not.toHaveBeenCalled();
+    expect(()=>requireExactTarget(claim('Atlas'))).not.toThrow();
+    if (action !== 'agent.apply') {
+      expect((await executeOwner(services as never,claim('Atlas'))).state).toMatch(/accepted|succeeded/);
+    }
+  },
+);
 
 it('does not expose fleet_owner to a new personal agent even with team callbacks', async () => {
   const role = 'Analyst';
@@ -853,9 +832,19 @@ it('pins a private proposal to the preceding Assistant entry and live owner turn
 
 it('refuses administrative actions, forged actors and caller-supplied workspace scope on an agent ticket', () => {
   const tickets = new OwnerTickets();
-  const raw = { action:'task.create' as const, target:'Work', params:{} };
-  for (const action of ['profile.probe','agent.delete','config.save','chat.inspect','list.delete','layout.save'] as const)
+  const raw = { action:'task.create' as const, target:'Work', requestId:'create', params:{} };
+  for (const action of ['profile.probe','config.save','chat.inspect','login.start','session.permission','contact.send'] as const)
     expect(() => tickets.offerWork(binding.runtime, { ...raw, action })).toThrow('forbidden');
+  for (const field of ['approvals','sandbox','profile'])
+    expect(() => tickets.offerWork(binding.runtime, { ...raw, action:'session.native',params:{field} })).toThrow('forbidden');
+  for (const request of [{permissions:{approval:'allow'}},{permissions:{filesystem:'unrestricted'}},
+      {highRiskAcknowledged:true},{reuseExistingIdentityAcknowledged:true},{unverifiedIdentityAcknowledged:true}])
+    expect(() => tickets.offerWork(binding.runtime,{...raw,action:'agent.create',params:{request}})).toThrow('forbidden');
+  const role='Other', dir=agentDir(role), runtime={...binding.runtime,role,dir,cid:role+'@'+'a'.repeat(64)};
+  mkdirSync(join(dir,'.ours-bridge'),{recursive:true});
+  writeFileSync(join(dir,'.ours-bridge','descriptor.json'),JSON.stringify(runtime));
+  for (const action of ['agent.create','agent.delete','session.command','session.interrupt','live.change','list.delete','layout.save'] as const)
+    expect(() => tickets.offerWork(runtime, {...raw,action})).toThrow('forbidden');
   for (const field of ['actor','scope','owner','cid','generation'])
     expect(() => tickets.offerWork(binding.runtime, { ...raw, [field]:'supplied' })).toThrow();
   expect(() => tickets.offerWork({...binding.runtime,capability:'other'}, raw)).toThrow('forbidden');
@@ -864,9 +853,9 @@ it('refuses administrative actions, forged actors and caller-supplied workspace 
 it('separates named templates in one mission request but never launches twice by renaming a slot', async () => {
   const tickets = new OwnerTickets();
   const source = message('owner', binding.scope, 'working', 'Add Check and Build to MSN-8 with effort high');
-  const grant = tickets.take(tickets.offer(binding, call(source)))!;
+  const grant = tickets.take(tickets.offerWork(binding.runtime, restart))!;
   const add = (agentTemplate:string,slot:string) => ({
-    ...grant, input:{source,action:'member.add' as const,target:'MSN-8',params:{agentTemplate,slot}},
+    ...grant, input:{source,requestId:agentTemplate,action:'member.add' as const,target:'MSN-8',params:{agentTemplate,slot}},
   });
   const start = vi.fn(async () => ({state:'running'}));
   const first = await runOnce(add('Check','one'), start);
@@ -975,7 +964,7 @@ it.each([false, true])('runs managed MCP work without a chat or message and dedu
         role, taskOwned: true, taskId: other.task_id, identityCid: cid,
       } });
       expect(await callWork(inspect)).toMatchObject({ state: 'succeeded', task: { title: 'Parent' } });
-      expect(await callWork({ ...inspect, action: 'task.delete', params: { confirmation: other.task_id } }))
+      expect(await callWork({ ...inspect, action: 'task.delete', requestId:'delete-parent', params: { confirmation: other.task_id } }))
         .toMatchObject({ state: 'rejected', code: 'forbidden' });
       Object.assign(runtime, { assignment: { role, taskOwned: true, taskId: other.task_id, identityCid: 'different' } });
       expect(await callWork(inspect)).toMatchObject({ state: 'rejected', code: 'forbidden' });
@@ -986,3 +975,100 @@ it.each([false, true])('runs managed MCP work without a chat or message and dedu
     await endpoint.close();
   }
 }, 20000);
+
+it('requires explicit work request IDs and distinguishes block after unblock from a retry', async () => {
+  const tickets = new OwnerTickets();
+  const raw = { action:'task.block' as const, target:'MSN-4', params:{ reason:'waiting' } };
+  expect(() => tickets.offerWork(binding.runtime, raw)).toThrow(/requestId/);
+  const admit = (requestId:string, action:'task.block'|'task.unblock'='task.block') =>
+    tickets.take(tickets.offerWork(binding.runtime, {...raw,action,requestId}))!;
+  const effects: string[] = [];
+  const apply = (claim:ReturnType<typeof admit>) => runOnce(claim, async () => {
+    effects.push(claim.input.action);
+    return {state:'succeeded'};
+  });
+  const first = await apply(admit('block-1'));
+  expect(await apply(admit('block-1'))).toEqual(first);
+  await apply(admit('unblock-1','task.unblock'));
+  expect(await apply(admit('block-2'))).not.toEqual(first);
+  expect(effects).toEqual(['task.block','task.unblock','task.block']);
+});
+
+it('authorizes ordinary workspace operations by the active personal runtime without an Owner message', () => {
+  const tickets = new OwnerTickets();
+  for (const action of [
+    'agents','agent.preview','agent.create','agent.settings','agent.start','agent.stop','agent.restart',
+    'agent.save','agent.apply','agent.fresh','agent.delete','agent.removal','agent.cancelFresh',
+    'session.interrupt','session.command','session.update','session.resume','live.settings','live.change',
+    'list.create','list.rename','list.prefix','list.delete','layout.save','layout.delete',
+  ] as const) {
+    const claim = tickets.take(tickets.offerWork(binding.runtime, {
+      action, requestId:action, target:'Atlas', params:{},
+    }))!;
+    expect(claim.actor?.workspaceOwner,action).toBe(true);
+    expect(claim.words).toEqual([]);
+  }
+});
+
+it('dispatches compact without parsing the words почисти контекст', async () => {
+  const tickets = new OwnerTickets();
+  const runNativeCommand = vi.fn(async (_input:unknown) => ({state:'accepted'}));
+  const result = await executeOwner({session:async()=>({runNativeCommand})} as never,
+    tickets.take(tickets.offerWork(binding.runtime, {
+      action:'session.command', requestId:'compact-1', target:'Atlas',
+      params:{generation:'live',command:'/compact'},
+    }))!);
+  expect(result).toMatchObject({state:'accepted'});
+  expect(runNativeCommand.mock.calls[0]?.[0]).toMatchObject({command:'compact',sessionGeneration:'live'});
+});
+
+it('publishes the request ID contract and keeps private and elevated requests on protected admission', async () => {
+  const { assistantOperation, workOperation } = await import('../src/application/owner-operations.js');
+  const { z } = await import('zod');
+  for (const [schema,action] of [[assistantOperation,'agent.restart'],[workOperation,'task.create']] as const) {
+    const json = z.toJSONSchema(schema,{io:'input'}) as {anyOf:Array<{properties:{action:{enum:string[]}},required:string[]}>};
+    const branch = json.anyOf.find(part => part.properties.action.enum.includes(action));
+    expect(branch?.required).toContain('requestId');
+    expect(schema.safeParse({action,target:'Atlas',params:{}}).success).toBe(false);
+    expect(schema.safeParse({action,target:'Atlas',params:{},requestId:'same-1'}).success).toBe(true);
+    expect(schema.safeParse({action:'tasks',target:'fleet',params:{}}).success).toBe(true);
+  }
+  const tickets = new OwnerTickets();
+  const creation = {action:'agent.create' as const,target:'Atlas',params:{request:{permissions:{approval:'ask'}}}};
+  expect(assistantOperation.safeParse(creation).success).toBe(false);
+  for (const input of [
+    {...creation,params:{request:{permissions:{approval:'allow'},highRiskAcknowledged:true}}},
+    {action:'session.native',target:'Atlas',params:{field:'sandbox',value:'workspace-write'}},
+    {action:'session.permission',target:'Atlas',params:{}},
+    {action:'contact.send',target:'Atlas',params:{}},
+    {action:'profile.probe',target:'Atlas',params:{}},
+  ] as const) {
+    expect(()=>tickets.offer(binding,{...input,requestId:'protected'})).toThrow('forbidden');
+  }
+  const {endpoint,desc} = await ownerEndpoint();
+  const client = new Client({name:'assistant-contract',version:'1'});
+  const execute = vi.fn(async ({actionId})=>({state:'accepted',roleId:'Atlas',actionId}));
+  const services = {commands:{execute}} as unknown as WebServices;
+  const web = await startWebControlServer({
+    onRevokeAll(){},
+    onOwnerTicket:(ticket,proof,read)=>ownerTicket(services,ticket,proof,read),
+  });
+  try {
+    await client.connect(new StdioClientTransport({
+      command:process.execPath,args:[resolve('dist/agent-ours/bridge.js')],cwd:home,
+      env:{FLEET_OURS_BRIDGE_DESCRIPTOR:desc},stderr:'pipe',
+    }));
+    const callTool = (request:unknown) => client.callTool({name:'fleet_owner',arguments:{request}});
+    const invalid = await callTool({action:'agent.restart',target:'Atlas',params:{}});
+    expect(invalid.isError).toBe(true);
+    expect(JSON.stringify(invalid.content)).toContain('requestId');
+    expect(execute).not.toHaveBeenCalled();
+    const result = await callTool(restart);
+    expect(JSON.stringify(result.content)).toContain('accepted');
+    expect(execute).toHaveBeenCalledOnce();
+  } finally {
+    await client.close();
+    await web.close();
+    await endpoint.close();
+  }
+}, 20_000);

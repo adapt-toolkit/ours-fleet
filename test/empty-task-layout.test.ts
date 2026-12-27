@@ -444,50 +444,34 @@ it('reports a permission conflict without disclosing the native diagnostic', asy
   }
 });
 
+async function memberTickets(app:TaskRoomApplicationService) {
+  const { activateChat } = await import('../src/assistant-chat/binding.js');
+  const { executeOwner } = await import('../src/web/owner-runner.js');
+  const { OwnerTickets } = await import('../src/application/owner-operations.js');
+  const { agentDir } = await import('../src/paths.js');
+  vi.stubEnv('OURS_FLEET_ASSISTANT_CHAT', '1');
+  const runtime = {
+    role:'Assistant',dir:agentDir('Assistant'),cid:'Assistant@' + 'a'.repeat(64),
+    generation:2,capability:'test',task:false,
+  };
+  mkdirSync(join(runtime.dir,'.ours-bridge'),{recursive:true});
+  writeFileSync(join(runtime.dir,'.ours-bridge','descriptor.json'),JSON.stringify(runtime));
+  activateChat(runtime);
+  const tickets = new OwnerTickets();
+  return (target:string, action:'member.preview'|'member.add', params:Record<string,unknown>, requestId?:string) =>
+    executeOwner({taskRooms:app} as never, tickets.take(tickets.offerWork(runtime,{action,target,params,requestId}))!);
+}
+
 it.each([false, true])(
-  'lets the same Owner source correct only a definite refusal (lost launch reply=%s)',
+  'uses a separate work ID for a corrected member after a definite refusal (lost launch reply=%s)',
   async (lostReply) => {
     const f = await fixture();
     try {
-      const { activateChat } = await import('../src/assistant-chat/binding.js');
-      const { executeOwner } = await import('../src/web/owner-runner.js');
-      const { directWords } = await import('../src/application/owner-source.js');
-      const { agentDir } = await import('../src/paths.js');
-      vi.stubEnv('OURS_FLEET_ASSISTANT_CHAT', '1');
-      const dir = agentDir('Assistant'),
-        cid = 'Assistant@' + 'a'.repeat(64);
-      mkdirSync(join(dir, '.ours-bridge'), { recursive: true });
-      writeFileSync(
-        join(dir, '.ours-bridge', 'descriptor.json'),
-        JSON.stringify({ cid, generation: 2, capability: 'test' }),
-      );
-      const binding = activateChat({
-        role: 'Assistant',
-        dir,
-        cid,
-        generation: 2,
-        capability: 'test',
-        task: false,
-        promptIds: () => [],
-      });
+      const invoke = await memberTickets(f.app);
       const created = await f.call('POST', '/api/v1/tasks', { title: 'Confirmed member' });
       const id = created.body.task.task_id;
-      const run = (
-        action: 'member.preview' | 'member.add',
-        params: Record<string, unknown>,
-        source = 'ap1_123456789012345678901234',
-        command = lostReply
-          ? `Добавь Reviewer в ${id}, роль Reviewer, шаблон Agent, Brain test, модель primary, усилие low`
-          : `Add Reviewer to ${id} with role Reviewer, template Agent and Brain test`,
-      ) =>
-        executeOwner({ taskRooms: f.app } as any, {
-          scope: binding.scope,
-          cid: binding.cid,
-          generation: 2,
-          owner: 'test-owner',
-          words: directWords(command),
-          input: { action, target: id, source, params },
-        });
+      const run = (action:'member.preview'|'member.add', params:Record<string,unknown>, requestId='participant') =>
+        invoke(id, action, params, requestId);
       const config = new FleetConfigService({ configPath: f.config });
       const change = (effort: string, fallbacks = 'second, third') =>
         writeFileSync(
@@ -521,19 +505,9 @@ it.each([false, true])(
         accepted: false,
         error: { code: 'member_not_accepted', reason: 'room_unavailable' },
       });
-      const refused = await executeOwner({ taskRooms: f.app } as any, {
-        scope: binding.scope,
-        cid: binding.cid,
-        generation: 2,
-        owner: 'test-owner',
-        words: directWords('Add Reviewer to ' + backlog + ' Agent test'),
-        input: {
-          action: 'member.add',
-          target: backlog,
-          source: 'ap1_123456789012345678901234',
-          params: { ...selection, configurationRevision: config.read().revision },
-        },
-      });
+      const refused = await invoke(backlog, 'member.add', {
+        ...selection, configurationRevision:config.read().revision,
+      },'backlog-member');
       expect(refused).toMatchObject({ state: 'rejected', reason: 'room_unavailable' });
       for (const [field, reason] of [
         ['role', 'role_unavailable'],
@@ -568,49 +542,13 @@ it.each([false, true])(
         });
         return { ...current, previewHash: response.previewHash };
       };
-      expect(await run('member.add', selection)).toMatchObject({
-        state: 'rejected',
-        code: 'stale_state',
-      });
       const old = await preview();
       change('high');
-      expect(await run('member.add', old)).toMatchObject({
-        state: 'rejected',
-        code: 'stale_state',
+      expect(await run('member.add', old, 'stale-participant')).toMatchObject({
+        state:'rejected',code:'stale_state',
       });
-      const changed = await preview();
-      expect(await run('member.add', changed)).toMatchObject({
-        state: 'rejected',
-        reason: 'confirm_choice',
-      });
-      expect(f.supervisor.spawn).not.toHaveBeenCalled();
-      change('low', 'third, second');
-      expect(await run('member.add', await preview())).toMatchObject({
-        state: 'rejected',
-        reason: 'confirm_choice',
-      });
-      change('low', 'second');
-      expect(await run('member.add', await preview())).toMatchObject({
-        state: 'rejected',
-        reason: 'confirm_choice',
-      });
-      expect(f.supervisor.spawn).not.toHaveBeenCalled();
-      change('low');
       const corrected = await preview();
-      for (const [i, extra] of [
-        'primary → third → second, low',
-        'primary → second, low',
-        'primary with effort high',
-        'gpt-6.1-sol',
-      ].entries()) {
-        const denied = await run(
-          'member.add',
-          corrected,
-          'ap1_12345678901234567890123' + i,
-          `Add Reviewer to ${id} with role Reviewer, template Agent and Brain test, ${extra}`,
-        );
-        expect(denied, extra).toMatchObject({ state: 'rejected', reason: 'confirm_choice' });
-      }
+      await expect(run('member.add', corrected, 'stale-participant')).rejects.toThrow('conflict');
       expect(f.supervisor.spawn).not.toHaveBeenCalled();
       if (lostReply) {
         const add = f.app.addMember.bind(f.app);
@@ -626,7 +564,7 @@ it.each([false, true])(
         .toBe('succeeded');
       change('high');
       expect(await run('member.add', corrected)).toEqual(lostReply?accepted:{...accepted,state:'succeeded'});
-      await expect(run('member.add', changed)).rejects.toThrow('conflict');
+      await expect(run('member.add', old)).rejects.toThrow('conflict');
       expect(f.supervisor.spawn).toHaveBeenCalledOnce();
     } finally {
       vi.unstubAllEnvs();
@@ -635,139 +573,49 @@ it.each([false, true])(
   },
 );
 
-it.each(['unchanged', 'custom', 'fallback', 'missing', 'different selection', 'updated before', 'reverted after', 'updated after', 'reverted chain', 'preview after proposal'] as const)(
-  'checks the pre-proposal member choice when the Owner answers yes (%s)',
-  async (mode) => {
+it.each(['without preview','different preview','custom model','fallback chain','new revision'] as const)(
+  'uses the current member selection independently of Owner messages (%s)', async mode => {
     const f = await fixture();
-    const { activateChat, verifiedChatBinding } = await import('../src/assistant-chat/binding.js');
-    const { openChat } = await import('../src/assistant-chat/store.js');
-    const { OwnerTickets } = await import('../src/application/owner-operations.js');
-    const { executeOwner } = await import('../src/web/owner-runner.js');
-    const { agentDir, stateRoot } = await import('../src/paths.js');
-    vi.stubEnv('OURS_FLEET_ASSISTANT_CHAT', '1');
-    const dir = agentDir('Assistant'),
-      cid = 'Assistant@' + 'a'.repeat(64),
-      active: string[] = [];
-    mkdirSync(join(dir, '.ours-bridge'), { recursive: true });
-    writeFileSync(
-      join(dir, '.ours-bridge', 'descriptor.json'),
-      JSON.stringify({ cid, generation: 2, capability: 'test' }),
-    );
-    const runtime = {
-      role: 'Assistant',
-      dir,
-      cid,
-      generation: 2,
-      capability: 'test',
-      task: false,
-      promptIds: () => active,
-    };
-    activateChat(runtime);
-    const binding = verifiedChatBinding(runtime)!;
-    const chat = openChat(stateRoot()),
-      tickets = new OwnerTickets();
     try {
-      const config = new FleetConfigService({ configPath: f.config });
-      const save = (brain: string, model: string) =>
-        writeFileSync(
-          join(root, 'fleet', 'brains', brain + '.yaml'),
-          'harness: codex\nsession: acp\neffort: high\n' + model + '\n',
-          { mode: 0o600 },
-        );
-      let model = mode === 'fallback'||mode==='reverted chain' ? 'gpt-6-luna' : 'cheap-custom';
-      const chain='model_chain: [gpt-6-luna, gpt-6.1-sol]';
-      save('test', mode==='reverted chain'?chain:'model: ' + model);
-      save('other', 'model: other-choice');
-      const created = await f.call('POST', '/api/v1/tasks', { title: 'Proposed member' });
-      const target = created.body.task.key;
-      const say = (side: 'owner' | 'assistant', text: string) => {
-        const key = 'p' + (active.length + 1);
-        const { message_id } = chat.commit(binding.scope, { side, key, text, files: [] });
-        chat.db
-          .prepare('UPDATE entries SET promptId=?,delivery=? WHERE id=?')
-          .run(key, 'working', message_id);
-        active.push(key);
-        return message_id;
-      };
-      const run = (
-        source: string,
-        action: 'member.preview' | 'member.add',
-        params: Record<string, unknown>,
-      ) =>
-        executeOwner(
-          { taskRooms: f.app } as any,
-          tickets.take(
-            tickets.offer(binding, {
-              source,
-              action,
-              target,
-              params,
-              ...(action === 'member.add' ? { confirmedProposal: action } : {}),
-            }),
-          )!,
-        );
-      const choice = () => ({
-        slot: 'Reviewer',
-        role: 'Reviewer',
-        agentTemplate: 'Agent',
-        brain: 'test',
-        configurationRevision: config.read().revision,
+      const invoke = await memberTickets(f.app);
+      const config = new FleetConfigService({ configPath:f.config });
+      const save = (model: string) => writeFileSync(join(root,'fleet','brains','test.yaml'),
+        'harness: codex\nsession: acp\neffort: high\n' + model + '\n', {mode:0o600});
+      save('model: initial');
+      const created = await f.call('POST','/api/v1/tasks',{title:'Proposed member'});
+      const {key,task_id:id} = created.body.task;
+      const choice = {slot:'Reviewer',role:'Reviewer',agentTemplate:'Agent',brain:'test'};
+      let selected: Record<string, unknown> = choice;
+      if (mode !== 'without preview') {
+        const first = await invoke(key, 'member.preview', {...choice, configurationRevision:config.read().revision});
+        expect(first).toMatchObject({state:'succeeded',model:'initial'});
+        if (mode === 'custom model') save('model: arbitrary-custom');
+        if (mode === 'fallback chain') save('model_chain: [primary, secondary]');
+        if (mode === 'new revision') save('model: replacement');
+        const current = {...choice, configurationRevision:config.read().revision};
+        if (mode === 'different preview') selected = {...current,slot:'Another'};
+        else {
+          const preview = await invoke(key,'member.preview',current);
+          expect(preview.state).toBe('succeeded');
+          if (mode === 'fallback chain') expect(preview).toMatchObject({model:'primary',fallbacks:['secondary']});
+          if (mode === 'custom model') expect(preview.model).toBe('arbitrary-custom');
+          if (mode === 'new revision') {
+            expect(await invoke(key,'member.add',{...current,previewHash:first.previewHash},'stale'))
+              .toMatchObject({state:'rejected'});
+            expect(f.supervisor.spawn).not.toHaveBeenCalled();
+          }
+          selected = {...current, previewHash:preview.previewHash};
+        }
+      }
+      const result = await invoke(key,'member.add',selected,'add-current');
+      expect(result.state,JSON.stringify(result)).toBe('running');
+      await expect.poll(async () => (await f.app.memberAddition(id,String(result.receipt))).state)
+        .toBe('succeeded');
+      expect(await invoke(key,'member.add',selected,'add-current')).toMatchObject({
+        state:'succeeded',receipt:result.receipt,
       });
-      const initial = say('owner', 'Предложи участника для ' + target);
-      if (mode === 'different selection')
-        expect((await run(initial, 'member.preview', { ...choice(), brain: 'other' })).state).toBe(
-          'succeeded',
-        );
-      if (mode !== 'missing') {
-        const shown = await run(initial, 'member.preview', choice());
-        expect(shown).toMatchObject({ state: 'succeeded', model, changed: false });
-      }
-      if(mode==='reverted chain'){
-        save('test','model: '+model);
-        expect(await run(initial,'member.preview',choice())).toMatchObject({model,changed:true});
-      }
-      if(mode==='updated before'||mode==='reverted after'){
-        model='new-custom';
-        save('test','model: '+model);
-        expect(await run(initial,'member.preview',choice())).toMatchObject({model,changed:true});
-      }
-      say(
-        'assistant',
-        `Добавить Reviewer в ${target}, роль Reviewer, шаблон Agent, Brain test, ${model} high?`,
-      );
-      if(mode==='reverted chain')save('test',chain);
-      if(mode==='preview after proposal'){
-        save('test','model: new-custom');
-        await run(initial,'member.preview',choice());
-        save('test','model: cheap-custom');
-      }
-      if(mode==='updated after'){
-        save('test','model: new-custom');
-        await run(initial,'member.preview',choice());
-      }
-      if(mode==='reverted after')save('test','model: cheap-custom');
-      if (mode === 'custom') save('test', 'model: custom-expensive');
-      if (mode === 'fallback') save('test', 'model_chain: [gpt-6-luna, gpt-6.1-sol]');
-      const yes = say('owner', 'Да');
-      const again = await run(yes, 'member.preview', choice());
-      const approved=['unchanged','different selection','updated before','preview after proposal'].includes(mode);
-      expect.soft(again.changed).toBe(!approved);
-      const result = await run(yes, 'member.add', { ...choice(), previewHash: again.previewHash });
-      if (approved) {
-        expect(result.state).toBe('running');
-        await expect
-          .poll(
-            async () =>
-              (await f.app.memberAddition(created.body.task.task_id, String(result.receipt))).state,
-          )
-          .toBe('succeeded');
-        expect(f.supervisor.spawn).toHaveBeenCalledOnce();
-      } else {
-        expect(result).toMatchObject({ state: 'rejected', reason: 'confirm_choice' });
-        expect(f.supervisor.spawn).not.toHaveBeenCalled();
-      }
+      expect(f.supervisor.spawn).toHaveBeenCalledOnce();
     } finally {
-      chat.close();
       vi.unstubAllEnvs();
       await f.server.close();
     }
