@@ -6,7 +6,7 @@ import { stateRoot } from '../paths.js';
 import { canonicalJson } from '../canonical-json.js';
 import { replaceFileAtomically, withFileLock } from '../atomic-file.js';
 import { pinSelection } from '../application/session-catalog.js';
-import { inManagedEnvironment, requireManualLaunch } from '../application/team-authority.js';
+import { requireLocalLaunch } from '../application/team-authority.js';
 import { configurationFingerprint } from '../application/creation-admission.js';
 import type { TaskRoomActor } from '../application/task-room-service.js';
 import type { FleetConfig, AgentTemplateDefinition } from '../config.js';
@@ -77,12 +77,11 @@ export async function reviewPrimaryRoom(input: {
   const { review, actor, cfg, template, target, action } = input;
   if (!review || !template?.members.length) return;
   const manual = () => {
-    requireManualLaunch(
-      inManagedEnvironment() ||
-        !(
-          (actor.kind === 'local_control' && actor.surface === 'cli') ||
-          (actor.kind === 'authenticated_owner' && !!actor.cid && !!review.assertOwner)
-        ),
+    requireLocalLaunch(
+      !(
+        (actor.kind === 'local_control' && actor.surface === 'cli') ||
+        (actor.kind === 'authenticated_owner' && !!actor.cid && !!review.assertOwner)
+      ),
     );
     review.assertOwner?.();
   };

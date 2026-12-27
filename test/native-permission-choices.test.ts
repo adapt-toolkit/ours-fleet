@@ -2,7 +2,9 @@ import {afterEach,beforeEach,expect,it} from 'vitest';
 import {mkdtempSync,rmSync} from 'node:fs';
 import {join} from 'node:path';
 import {tmpdir} from 'node:os';
-import {NativeConversation,claudeOptions,codexOptions,nativeChoice} from '../src/application/native-conversation.js';
+import {claudeOptions,claudePermissions} from '../src/harness/claude-native-permissions.js';
+import {codexOptions,codexPermissions} from '../src/harness/codex-native-permissions.js';
+import {NativeConversation} from '../src/application/native-conversation.js';
 import {claimClaudeDecision,claudeDecisionLine,readClaudeDecision,validPermissionReport} from '../src/application/native-claude-conversation.js';
 import {codexApprovalResponse,codexChoices,codexOffered} from '../src/native-codex-approvals.js';
 
@@ -38,10 +40,10 @@ it('Claude: one choice per received suggestion, named for its effect and destina
  // No suggestion, no note, no stop: exactly Allow once and Deny.
  expect(claudeOptions({})).toEqual([{optionId:'allow_once',name:'Allow once',kind:'allow_once'},{optionId:'reject_once',name:'Deny',kind:'reject_once'}]);
  // Each option maps to its one native variant.
- expect(nativeChoice('suggest_5','allow_always',undefined)).toEqual({decision:'allow',choice:{suggestion:5}});
- expect(nativeChoice('reject_once','reject_once',undefined,'use the test runner')).toEqual({decision:'deny',choice:{message:'use the test runner'}});
- expect(nativeChoice('reject_stop','reject_once',undefined)).toEqual({decision:'deny',choice:{stop:true}});
- expect(nativeChoice('allow_once','allow_once',undefined)).toEqual({decision:'allow',choice:{}});
+ expect(claudePermissions.choice('suggest_5','allow_always',undefined)).toEqual({decision:'allow',choice:{suggestion:5}});
+ expect(claudePermissions.choice('reject_once','reject_once',undefined,'use the test runner')).toEqual({decision:'deny',choice:{message:'use the test runner'}});
+ expect(claudePermissions.choice('reject_stop','reject_once',undefined)).toEqual({decision:'deny',choice:{stop:true}});
+ expect(claudePermissions.choice('allow_once','allow_once',undefined)).toEqual({decision:'allow',choice:{}});
 });
 
 it('Codex: exactly the offered decisions in order (an empty list offers none); absent, the pinned fallback, never the whole enum',()=>{
@@ -67,9 +69,9 @@ it('Codex: exactly the offered decisions in order (an empty list offers none); a
  expect(codexOptions({choices:codexChoices('item/fileChange/requestApproval'),tool:'Apply patch'}).map(o=>o.name))
   .toEqual(['Allow once','Allow these files for this session','Stop and tell Codex instead']);
  expect(codexOptions({choices:codexChoices('item/permissions/requestApproval')}).map(o=>o.name)).toEqual(['Allow for this turn','Allow for this session','Deny']);
- expect(nativeChoice('codex_1','allow_always',{choices:codexChoices('item/permissions/requestApproval')})).toEqual({decision:'allow',choice:{scope:'session'}});
- expect(nativeChoice('codex_0','allow_once',{choices:codexChoices('item/permissions/requestApproval')})).toEqual({decision:'allow',choice:{}});
- expect(nativeChoice('codex_2','allow_always',{choices})).toEqual({decision:'allow',choice:{offered:2}});
+ expect(codexPermissions.choice('codex_1','allow_always',{choices:codexChoices('item/permissions/requestApproval')})).toEqual({decision:'allow',choice:{scope:'session'}});
+ expect(codexPermissions.choice('codex_0','allow_once',{choices:codexChoices('item/permissions/requestApproval')})).toEqual({decision:'allow',choice:{}});
+ expect(codexPermissions.choice('codex_2','allow_always',{choices})).toEqual({decision:'allow',choice:{offered:2}});
 });
 
 it('Codex answers with the exact offered entry, a file session approval, or a session grant',()=>{
@@ -97,6 +99,51 @@ it('a decision row carries only choices valid for its verdict, and the plugin li
   claimClaudeDecision(directory,{toolUseId:id,by:'app',...row} as never);
   expect(readClaudeDecision(directory,id)).toBeUndefined();
  }
+});
+
+it.each(['claude','codex'] as const)('does not apply an old %s choice after the same offer index changes',async harness=>{
+ const ask:any={toolUseId:'held',tool:'Bash',title:'Run test',at:1,answerable:true,
+  ...(harness==='claude'?{suggestions:[{type:'addRules',items:['Bash(test)'],destination:'session'}]}:
+    {choices:[{kind:'grantTurn'}]})};
+ const snapshot:any={status:'waiting',messages:[],queued:[],permissions:{asks:[ask],outcomes:[],answers:true}};
+ const sent:string[]=[];
+ const c=new NativeConversation({id:'worker',cid:'worker@'+'a'.repeat(64),harness,directory,
+  connected:()=>true,permissionStatuses:true,permissionsHosted:()=>false,
+  native:{read:async()=>snapshot,submit:async()=>{},decide:async id=>{sent.push(id);}}});
+ try{
+  const {snapshot:page}=await c.conversationPage({limit:1000});
+  if(harness==='claude')ask.suggestions[0].destination='projectSettings';
+  else ask.choices[0].kind='grantSession';
+  await c.conversationPage({limit:1000});
+  await expect(c.respondPermissionV2({commandId:'old',permissionId:harness+'-held',
+    optionId:harness==='claude'?'suggest_0':'codex_0',sessionGeneration:page.sessionGeneration}))
+    .rejects.toMatchObject({code:'stale_state'});
+  expect(sent).toEqual([]);
+ }finally{c.close();}
+});
+
+it('admits only one concurrent answer to a held request and allows retry after a refused write',async()=>{
+ const snapshot:any={status:'waiting',messages:[],queued:[],permissions:{answers:true,outcomes:[],
+  asks:[{toolUseId:'held',tool:'Write',title:'Write',at:1,answerable:true}]}};
+ let calls=0,release!:()=>void;
+ const wait=new Promise<void>(resolve=>{release=resolve;});
+ const c=new NativeConversation({id:'worker',cid:'worker@'+'a'.repeat(64),harness:'claude',directory,
+  connected:()=>true,permissionStatuses:true,permissionsHosted:()=>false,
+  native:{read:async()=>snapshot,submit:async()=>{},decide:async()=>{
+    if(++calls===1){await wait;throw Error('refused');}
+  }}});
+ try{
+  const {snapshot:page}=await c.conversationPage({limit:1000});
+  const request={commandId:'first',permissionId:'claude-held',optionId:'allow_once',sessionGeneration:page.sessionGeneration};
+  const first=expect(c.respondPermissionV2(request)).rejects.toThrow('refused');
+  const second=c.respondPermissionV2({...request,commandId:'second',optionId:'reject_once'});
+  release();
+  await expect(second).rejects.toMatchObject({code:'stale_state'});
+  await first;
+  expect(calls).toBe(1);
+  await expect(c.respondPermissionV2({...request,commandId:'retry'})).resolves.toMatchObject({accepted:true});
+  expect(calls).toBe(2);
+ }finally{release();c.close();}
 });
 
 it('the App answers with a received suggestion or a note, only where this exact request offers it',async()=>{

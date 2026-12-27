@@ -96,3 +96,27 @@ it.each([
   },
   18000,
 );
+
+it('protects direct service launches when the SDK runs inside a managed process without a CLI identity', async () => {
+  vi.mocked(verifiedFleetCaller).mockReturnValue(undefined);
+  vi.stubEnv('OURS_FLEET_PROXY_STATE_DIR', root);
+  const sdk = await import('../src/index.js');
+  const restart = vi.fn();
+  const api = new sdk.RoleCommandService({} as never);
+  const kernel = new sdk.RoleLifecycleService({ restart, ops: {} } as never);
+  await expect(direct().createDirect(args)).rejects.toThrow('approved Assistant team');
+  await expect(direct().create({} as never, 'preview', 'key', 'browser')).rejects.toThrow(
+    'approved Assistant team',
+  );
+  await expect(api.execute({ roleId: 'A', action: 'start' })).rejects.toThrow(
+    'approved Assistant team',
+  );
+  await expect(api.executeBatch({ roleIds: [], action: 'start' })).rejects.toThrow(
+    'approved Assistant team',
+  );
+  await expect(
+    kernel.executeRestart({ roleIds: ['A'], mode: 'fresh', config: {} } as never),
+  ).rejects.toThrow('approved Assistant team');
+  expect(restart).not.toHaveBeenCalled();
+  expect(launch).not.toHaveBeenCalled();
+});

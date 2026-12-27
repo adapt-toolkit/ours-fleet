@@ -1,3 +1,4 @@
+import { nativeTraits } from '../harness/native-traits.js';
 import { managedAgentContact } from '../application/agent-contact.js';
 import { FleetError } from '../application/errors.js';
 import type { NativeConversations } from '../application/native-conversations.js';
@@ -30,6 +31,6 @@ export function telegramTargetResolver(native: Pick<NativeConversations, 'initia
     if (!self || !/^[A-Fa-f0-9]{64}$/.test(self.principalCid)) throw new FleetError('capability_unavailable',
       'This session is still joining Ours with its own identity. Try again in a moment.');
     return { ...target, peerName: self.name, peerCid: self.principalCid.toUpperCase(),
-      label: row.title || (row.harness === 'codex' ? 'Codex session' : 'Claude Code session') };
+      label: row.title || nativeTraits[row.harness].label };
   };
 }

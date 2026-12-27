@@ -1,6 +1,6 @@
 import { memberSettings, MemberNotStarted, type MemberReview } from './member-review.js';
 import { reviewedAddition } from './reviewed-addition.js';
-import { inManagedEnvironment, requireManualLaunch } from '../application/team-authority.js';
+import { requireLocalLaunch, requireManualLaunch } from '../application/team-authority.js';
 import { publishFleetResourceCommit } from '../application/resource-observer.js';
 import { createHash } from 'node:crypto';
 import { existsSync, mkdirSync, readFileSync } from 'node:fs';
@@ -309,7 +309,7 @@ export async function requestMemberAddition(input: {
         roleId,
         preview: structuredClone(preview),
         guard() {
-          requireManualLaunch(inManagedEnvironment());
+          requireLocalLaunch();
           if (!recheck) throw Error('A live Owner request is required.');
           recheck();
           assertSelected();

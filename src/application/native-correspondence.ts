@@ -1,3 +1,4 @@
+import { nativeTraits } from '../harness/native-traits.js';
 import {createHash,randomUUID} from 'node:crypto';
 import {existsSync,readFileSync,readdirSync} from 'node:fs';
 import {join} from 'node:path';
@@ -56,8 +57,8 @@ export class NativeCorrespondence implements RoleSessionControl {
     ...(this.failed?{observationFailure:'capture_failed' as const}:{}),
   };}
   private changed(){this.revision++;for(const listener of this.listeners)listener(this.state());}
-  async describe(){return {backend:this.options.harness==='codex'?'codex-app-server' as const:'acp' as const,protocolVersion:3,features:['conversation_v3','conversation_live_complete'],snapshot:await this.snapshot()};}
-  async snapshot():Promise<SessionSnapshot>{return {backend:this.options.harness==='codex'?'codex-app-server':'acp',alive:this.options.connected(),readiness:this.options.connected()?'idle':'failed',sessionId:this.generation};}
+  async describe(){return {backend:nativeTraits[this.options.harness].backend,protocolVersion:3,features:['conversation_v3','conversation_live_complete'],snapshot:await this.snapshot()};}
+  async snapshot():Promise<SessionSnapshot>{return {backend:nativeTraits[this.options.harness].backend,alive:this.options.connected(),readiness:this.options.connected()?'idle':'failed',sessionId:this.generation};}
   async recentOutput(){return {events:[],truncated:false};}
   async sendText(text:string){const receipt=await this.submitPromptV2({commandId:randomUUID(),text,actorBrowserSession:'legacy',source:'owner_admin_console'});return {accepted:true,promptId:receipt.promptId,queuedBehind:0,terminalOutcomeKnown:false,detail:'Ours mail accepted; terminal remains independently controlled'};}
   async sync(){

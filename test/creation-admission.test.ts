@@ -419,3 +419,78 @@ it('keeps known invalid effort and unverified live choices out of direct launche
   ).rejects.toThrow();
   expect(launch).not.toHaveBeenCalled();
 });
+
+it.each(['temporary', 'permanent'] as const)(
+  'rejects managed SDK %s creation before any reservation',
+  async (lifetime) => {
+    const sdk = await import('../src/index.js');
+    const onStage = vi.fn();
+    const options = { name: 'Caller', brain: request.brain, role: request.role, configPath };
+    const guard = vi.fn(() => {
+      throw Error('reached reservation guard');
+    });
+    const deps = { backend: { liveness, install }, log() {}, binPath: '/bin/true' } as never;
+    vi.stubEnv('OURS_FLEET_PROXY_CALLER', 'Managed');
+    await expect(
+      lifetime === 'temporary'
+        ? sdk.spawnTemp(options, '/bin/true', launch, { guard, onStage })
+        : sdk.spawnPermanent(options, deps, { guard, onStage }),
+    ).rejects.toThrow(/approved Assistant team/);
+    expect(guard).not.toHaveBeenCalled();
+    expect(onStage).not.toHaveBeenCalled();
+    expect(launch).not.toHaveBeenCalled();
+    expect(install).not.toHaveBeenCalled();
+  },
+);
+
+it.each(['temporary', 'permanent'] as const)(
+  'checks the SDK %s plan before launch and honours input changes',
+  async (lifetime) => {
+    const sdk = await import('../src/index.js');
+    const options = { name: 'LocalSDK', brain: request.brain, role: request.role, configPath };
+    const inline = vi.spyOn(SessionCatalog.prototype, 'inline').mockImplementation(async () => {
+      appendFileSync(configPath, '\n# changed while reviewing\n');
+    });
+    const deps = { backend: { liveness, install }, log() {}, binPath: '/bin/true' } as never;
+    const onStage = vi.fn(() => {
+      throw Error('must not reserve');
+    });
+    try {
+      await expect(
+        lifetime === 'temporary'
+          ? sdk.spawnTemp(options, '/bin/true', launch, { onStage })
+          : sdk.spawnPermanent(options, deps, { onStage }),
+      ).rejects.toMatchObject({ code: 'stale_state' });
+      expect(inline).toHaveBeenCalledOnce();
+      expect(onStage).not.toHaveBeenCalled();
+      expect(launch).not.toHaveBeenCalled();
+      expect(install).not.toHaveBeenCalled();
+    } finally {
+      inline.mockRestore();
+    }
+  },
+);
+
+it('preserves direct SDK creation callbacks and rechecks admission before starting a temporary worker', async () => {
+  const sdk = await import('../src/index.js');
+  const inline = vi.spyOn(SessionCatalog.prototype, 'inline').mockResolvedValue(undefined);
+  const guard = vi.fn();
+  try {
+    const options = { name: 'LocalSDK', brain: request.brain, role: request.role, configPath };
+    const dir = await sdk.spawnTemp(options, '/bin/true', launch, { guard });
+    expect(readFileSync(join(dir, 'role.yaml'), 'utf8')).toContain(model);
+    expect(launch).toHaveBeenCalledOnce();
+    expect(guard).toHaveBeenCalled();
+    await expect(
+      sdk.spawnTemp({ ...options, name: 'Revoked' }, '/bin/true', launch, {
+        onStage(stage) {
+          if (stage === 'starting_temp') vi.stubEnv('OURS_FLEET_PROXY_STATE_DIR', '/managed');
+        },
+      }),
+    ).rejects.toThrow(/approved Assistant team/);
+    expect(launch).toHaveBeenCalledOnce();
+    expect(inline).toHaveBeenCalledTimes(2);
+  } finally {
+    inline.mockRestore();
+  }
+});

@@ -1,7 +1,7 @@
 import { MemberNotStarted, type MemberReview } from './member-review.js';
 import type { SpawnOpts } from '../spawn.js';
 import { canonicalJson } from '../canonical-json.js';
-import { PreLaunchRefusal, inManagedEnvironment, requireManualLaunch } from '../application/team-authority.js';
+import { PreLaunchRefusal, requireLocalLaunch } from '../application/team-authority.js';
 import { readLaunchSnapshot } from './launch-snapshot.js';
 import { getTask } from './task-state.js';
 import { getRoomRecord } from './room-state.js';
@@ -85,7 +85,7 @@ export function reviewedSeat(
       throw Error('Member launch does not match the reviewed role.');
     const reserved = JSON.stringify(getRoomRecord(roomId));
     const current = () => {
-      requireManualLaunch(inManagedEnvironment());
+      requireLocalLaunch();
       guard();
       const task = taskId ? getTask(taskId) : undefined,
         room = getRoomRecord(roomId);

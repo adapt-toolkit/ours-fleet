@@ -126,6 +126,33 @@ it('a request answered in the terminal first leaves without a verdict; an ended 
   expect(decideCodexApproval(directory, open, 'allow')).toBe('not_held');
 });
 
+it('does not reuse an old card or answer for changed parameters after reconnect', async () => {
+  const controller = new AbortController();
+  const holder = new CodexApprovalHolder(directory);
+  let running = observeCodexApprovals(socket, 'thread-1', holder, controller.signal);
+  try {
+    await until(() => readCodexApprovals(directory).answers && !!client);
+    const params = { threadId: 'thread-1', turnId: 't', itemId: 'repeated', command: 'make' };
+    raise(31, 'item/commandExecution/requestApproval', params);
+    await until(() => readCodexApprovals(directory).asks.length === 1);
+    const old = readCodexApprovals(directory).asks[0];
+    const first = client!;
+    first.terminate();
+    await running;
+    running = observeCodexApprovals(socket, 'thread-1', holder, controller.signal);
+    await until(() => !!client && client !== first && calls.filter(call => call.method === 'thread/resume').length === 2);
+    raise(41, 'item/commandExecution/requestApproval', { ...params, command: 'make install' });
+    await until(() => readCodexApprovals(directory).asks.some(a => a.requestId === 41));
+    expect(decideCodexApproval(directory, old.toolUseId, 'allow')).toBe('not_held');
+    const {asks,outcomes}=readCodexApprovals(directory);
+    expect(asks).toHaveLength(1);
+    expect(asks[0].toolUseId).not.toEqual(old.toolUseId);
+    expect(asks[0].title).toContain('make install');
+    expect(outcomes).toContainEqual({toolUseId: old.toolUseId, outcome: 'ended'});
+    expect(responses).toEqual([]);
+  } finally { controller.abort(); await running; holder.end(); }
+});
+
 it('a lost connection keeps requests held for the App; one Codex delivers again keeps its identity, the rest leave', async () => {
   const controller = new AbortController();
   const holder = new CodexApprovalHolder(directory);

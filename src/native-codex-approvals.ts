@@ -4,7 +4,9 @@ import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync } from 'node:f
 import { join } from 'node:path';
 import WebSocket from 'ws';
 import { atomicPrivateWrite } from './agent-ours/state.js';
-import { claimClaudeDecision, claudeDecisionPath, readClaudeDecision } from './application/native-claude-conversation.js';
+import { claimNativeDecision, nativeDecisionPath, readNativeDecision, MAX_OFFERED } from './session/native-decisions.js';
+import { permissionOfferKey } from './session/native-requests.js';
+import { canonicalJson } from './canonical-json.js';
 import { validateCodexSocket } from './native-codex-wake.js';
 import { CodexLiveProjection } from './native-codex-live.js';
 
@@ -40,7 +42,7 @@ type RequestId = string | number;
  * `native` names the callback (thread, turn, item, approval id) so a re-delivery after a reconnect is recognised.
  */
 export type CodexApprovalAsk = { toolUseId: string; tool: string; title: string; at: number; answerable?: true;
-  sent?: 'allow' | 'deny'; reconnecting?: true; requestId: RequestId; method: ApprovalMethod; native: string;
+  sent?: 'allow' | 'deny'; reconnecting?: true; requestId: RequestId; method: ApprovalMethod; native: string; offerDigest?: string;
   turnId: string | null; itemId: string | null; permissions?: Record<string, unknown>;
   /** Command approvals: the decisions Codex offers, in its order, each exactly as offered (answered verbatim). */
   offered?: unknown[];
@@ -54,7 +56,6 @@ export type CodexApprovalAsk = { toolUseId: string; tool: string; title: string;
  */
 export type CodexChoice = { kind: 'accept' | 'acceptForSession' | 'acceptWithExecpolicyAmendment' | 'applyNetworkPolicyAmendment' | 'decline' | 'cancel'
   | 'grantTurn' | 'grantSession'; detail?: string; allow?: false };
-const MAX_OFFERED = 12;
 /**
  * unconfirmed: the App's decision was sent, but the connection ended before Codex settled the request.
  * unattributed: Codex settled it after the App's decision was sent; whose answer it applied is unknown.
@@ -128,12 +129,13 @@ function running(pid: number): boolean {
  * The App's one decision for a held request. `unreachable` (the worker stopped beating) and `reconnecting` (its
  * connection to Codex is being re-established) are retryable: the request is still waiting in Codex.
  */
-export function decideCodexApproval(directory: string, toolUseId: string, decision: 'allow' | 'deny', choice: { offered?: number; scope?: 'session' } = {}): 'decided' | 'not_held' | 'answered' | 'unreachable' | 'reconnecting' | 'not_offered' {
+export function decideCodexApproval(directory: string, toolUseId: string, decision: 'allow' | 'deny', choice: { offered?: number; scope?: 'session' } = {}, expectedOffer?: string): 'decided' | 'not_held' | 'answered' | 'unreachable' | 'reconnecting' | 'not_offered' {
   const { asks, answers, stale } = readCodexApprovals(directory);
   const ask = asks.find(row => row.toolUseId === toolUseId);
   if (!answers) return ask ? (!stale && ask.reconnecting ? 'reconnecting' : 'unreachable') : 'not_held';
   if (!ask?.answerable) return 'not_held';
   if (ask.reconnecting) return 'reconnecting';
+  if (expectedOffer !== undefined && permissionOfferKey(ask) !== expectedOffer) return 'not_offered';
   // Only a choice this exact request offers, answered as offered: never a richer or reconstructed one.
   if (choice.offered !== undefined) {
     const offered = ask.choices?.[choice.offered];
@@ -142,7 +144,7 @@ export function decideCodexApproval(directory: string, toolUseId: string, decisi
     if (allows !== (decision === 'allow')) return 'not_offered';
   }
   if (choice.scope !== undefined && (ask.method !== 'item/permissions/requestApproval' || decision !== 'allow')) return 'not_offered';
-  return claimClaudeDecision(directory, { toolUseId, decision, by: 'app', ...(choice.offered !== undefined ? { offered: choice.offered } : {}),
+  return claimNativeDecision(directory, { toolUseId, decision, by: 'app', ...(choice.offered !== undefined ? { offered: choice.offered } : {}),
     ...(choice.scope ? { scope: choice.scope } : {}) }) ? 'decided' : 'answered';
 }
 
@@ -176,7 +178,7 @@ export class CodexApprovalHolder {
     this.held.delete(toolUseId);
     rmSync(askPath(this.directory, toolUseId), { force: true });
     // The decision answered exactly this request; it can never answer another one.
-    rmSync(claudeDecisionPath(this.directory, toolUseId), { force: true });
+    rmSync(nativeDecisionPath(this.directory, toolUseId), { force: true });
     this.outcomes.push(outcome);
     if (this.outcomes.length > 500) this.outcomes.splice(0, this.outcomes.length - 500);
     atomicPrivateWrite(join(this.directory, 'outcomes.json'), this.outcomes);
@@ -400,9 +402,13 @@ export async function observeCodexApprovals(socketPath: string, threadId: string
       const native = confirmation
         ? createHash('sha256').update(JSON.stringify([method, message.id, params])).digest('hex')
         : JSON.stringify([threadId, params.turnId ?? null, params.itemId ?? null, params.approvalId ?? null]);
-      // The same request delivered again after a reconnect keeps its identity, its App card and any App decision.
+      // A repeated callback ID only identifies a slot. Preserve the App card
+      // and its answer only when the complete request is still identical.
+      const offerDigest = createHash('sha256').update(canonicalJson([method, params])).digest('hex');
       const again = holder.redelivered(native);
-      if (again) {
+      if (again && again.offerDigest !== offerDigest) {
+        holder.settle(again.toolUseId, { toolUseId: again.toolUseId, outcome: 'ended' });
+      } else if (again) {
         const next: CodexApprovalAsk = { ...again, requestId: message.id };
         delete next.reconnecting;
         holder.put(next);
@@ -412,7 +418,7 @@ export async function observeCodexApprovals(socketPath: string, threadId: string
       const toolUseId = 'cx' + createHash('sha256').update(JSON.stringify([connection, threadId, params.turnId ?? null,
         params.itemId ?? null, params.approvalId ?? null, message.id])).digest('hex').slice(0, 32);
       if (holder.held.has(toolUseId) || holder.held.size >= MAX_HELD) return;
-      holder.put({ toolUseId, requestId: message.id, method, native, title: title(method, params), at: Date.now(), answerable: true,
+      holder.put({ toolUseId, requestId: message.id, method, native, offerDigest, title: title(method, params), at: Date.now(), answerable: true,
         turnId: typeof params.turnId === 'string' ? params.turnId : null, itemId: typeof params.itemId === 'string' ? params.itemId : null,
         tool: confirmation ? 'MCP' : method === 'item/commandExecution/requestApproval' ? 'Shell' : method === 'item/fileChange/requestApproval' ? 'Apply patch' : 'Permissions',
         ...(method === 'item/permissions/requestApproval' && params.permissions && typeof params.permissions === 'object'
@@ -434,7 +440,7 @@ export async function observeCodexApprovals(socketPath: string, threadId: string
       poll = setInterval(() => {
         for (const ask of [...holder.held.values()]) {
           if (ask.sent || ask.reconnecting) continue;
-          const decided = readClaudeDecision(holder.directory, ask.toolUseId);
+          const decided = readNativeDecision(holder.directory, ask.toolUseId);
           if (!decided || (decided.decision !== 'allow' && decided.decision !== 'deny')) continue;
           if (socket.readyState !== WebSocket.OPEN) return;
           socket.send(JSON.stringify({ id: ask.requestId, result: codexApprovalResponse(ask, decided.decision,

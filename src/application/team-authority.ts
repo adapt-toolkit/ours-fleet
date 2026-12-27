@@ -30,3 +30,16 @@ export function inManagedEnvironment(): boolean {
 export function requireManualLaunch(managed = false): void {
   if (managed || verifiedFleetCaller()) denyManagedLaunch();
 }
+
+/** SDK callers may have no CLI audit context. Recheck local authority after
+ * asynchronous preparation as well as at the public entry point. */
+export function requireLocalLaunch(managed = false): void {
+  requireManualLaunch(managed || inManagedEnvironment());
+}
+
+export function localLaunchGuard(guard?: () => void, managed = false): () => void {
+  return () => {
+    requireLocalLaunch(managed);
+    guard?.();
+  };
+}

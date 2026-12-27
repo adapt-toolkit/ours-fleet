@@ -75,6 +75,7 @@ import type { TemplateAction } from './reminders/template-control.js';
 import type {
   OwnerChannelManagementRequest, OwnerChannelManagementResult,
 } from './owner-channel/channel.js';
+import { inManagedEnvironment } from './application/team-authority.js';
 import { startWebConsole } from './web/runtime.js';
 import { requestWebControl, webControlPath } from './web/control.js';
 import { WebServiceManager } from './web/service.js';
@@ -1527,6 +1528,9 @@ webServe
   .option('--pairing', 'configure trusted-browser pairing mode')
   .action(async opts => {
     try {
+      // A foreground service would inherit the agent's launch veto and reject Owner actions.
+      if (inManagedEnvironment())
+        throw new Error('Run web serve from an owner shell outside the managed agent session, or use the installed web service.');
       const accessNotice = configureWebAccess(opts);
       const consoleServer = await startWebConsole({
         configPath: opts.configuration, port: opts.port,

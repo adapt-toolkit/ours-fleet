@@ -2,6 +2,7 @@ import {expect,it} from 'vitest';
 import {mkdtempSync,writeFileSync,rmSync,readFileSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
+import {permissionOfferKey} from '../../src/session/native-requests.js';
 import {NativeClaudeConversation} from '../../src/application/native-claude-conversation.js';
 import {NativeConversation} from '../../src/application/native-conversation.js';
 import {readCodexHistory} from '../../src/native-codex-history.js';
@@ -91,6 +92,23 @@ it('refuses a stale App generation after the same persistent identity resumes', 
   })).rejects.toMatchObject({ code: 'stale_state' });
  } finally { original.close(); resumed.close(); rmSync(root, { recursive: true, force: true }); }
 });
+it('rechecks the offered Claude rule when the plugin changes it between display and submission',async()=>{
+ const dir=mkdtempSync(join(tmpdir(),'claude-perm-')),id='native-session',path=join(dir,id+'.jsonl');
+ const bridge=new NativeClaudeConversation(join(dir,'bridge'),id,()=>{});
+ const ask={toolUseId:'toolu_1',tool:'Write',title:'Write',at:1,answerable:true as const,
+   suggestions:[{type:'addRules' as const,items:['Write(notes)'],destination:'session' as const}]};
+ const base={transcriptPath:path,lastMessageId:null,status:'waiting' as const,ready:false,correlations:{},finished:[],at:Date.now(),
+   observesPermissions:true as const,answersPermissions:true as const,permissionOutcomes:[]};
+ try {
+  writeFileSync(path,'');
+  await bridge.pulse({...base,permissions:[ask]});
+  const shown=permissionOfferKey(ask);
+  await bridge.pulse({...base,permissions:[{...ask,suggestions:[{...ask.suggestions[0],destination:'userSettings'}]}]});
+  await expect(bridge.decide(ask.toolUseId,'allow',{suggestion:0},shown)).rejects.toMatchObject({code:'stale_state'});
+  await expect(bridge.decide(ask.toolUseId,'deny',{},permissionOfferKey((await bridge.read()).permissions!.asks[0]))).resolves.toBeUndefined();
+ } finally {rmSync(dir,{recursive:true,force:true});}
+});
+
 it('carries a valid plugin permission report, keeps outcomes, and names no live ask once the plugin stops refreshing',async()=>{
  const {validPermissionReport}=await import('../../src/application/native-claude-conversation.js');
  const dir=mkdtempSync(join(tmpdir(),'claude-perm-')),id='native-session',path=join(dir,id+'.jsonl');

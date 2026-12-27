@@ -1,3 +1,4 @@
+import { nativeTraits } from '../harness/native-traits.js';
 import { tempSupervisorLiveness } from '../temp-lifecycle.js';
 import { missionView, sessionTarget } from './session-missions.js';
 import { getTask } from '../rooms-tasks/task-state.js';
@@ -265,7 +266,7 @@ function nativeParticipantLabel(row:{harness:string;title?:string;cwd?:string}) 
 function nativeParticipantView(row: {harness: 'claude' | 'codex'; cid: string; name: string; nativeId?: string; generation?: string; lastSeen: number;title?:string;cwd?:string;inputAvailable?:boolean;activity?:'running'|'idle'|'waiting'|'unknown';permissions?:boolean;permissionsObserved?:boolean;interruptAvailable?:boolean;finishAvailable?:boolean;nativeRuntime?:'hosted'|'external';nativeClient?:'terminal'|'claude-app'|'codex-app'},label:string): {role: RoleRecord; status: RoleStatus; capabilities: RoleCapabilities} {
   return {
     role: {id: row.name, lifetime: 'temporary', configured: false, stateHealth: 'present',
-      config:{name:label,harness:row.harness==='codex'?'codex':'claude-code',session:row.harness==='codex'?'codex-app-server':'acp',identity:row.name,cwd:row.cwd,mission:'Independent terminal session; Ours correspondence'},
+      config:{name:label,harness:nativeTraits[row.harness].roleHarness,session:nativeTraits[row.harness].backend,identity:row.name,cwd:row.cwd,mission:'Independent terminal session; Ours correspondence'},
       detectedBackend: 'none', compatibility: {compatible: true}, problems: [],
       nativeParticipation: {harness: row.harness, cid: row.cid, ...(row.generation?{generation:row.generation}:{}), ...(row.nativeId ? {nativeId: row.nativeId} : {})},
       nativeRuntime: row.nativeRuntime ?? 'external', ...(row.nativeClient ? {nativeClient: row.nativeClient} : {})},

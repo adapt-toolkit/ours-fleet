@@ -10,6 +10,9 @@ import {
   acpAdapterState, type AcpSessionTransport,
 } from './acp-session-transport.js';
 
+export const CODEX_PROXY_REAL_PATH_ENV = 'OURS_FLEET_REAL_CODEX_PATH';
+export const CODEX_PROXY_MANIFEST_ENV = 'OURS_FLEET_CODEX_ACP_MANIFEST';
+
 export interface CodexSessionStrategy {
   resolveBrain: AgentSessionAdapter['resolveBrain'];
   modelEnvironmentVariable: AgentSessionAdapter['modelEnvironmentVariable'];
@@ -40,6 +43,15 @@ export class CodexAgentSessionAdapter implements AgentSessionAdapter {
   }
 
   modelEnvironmentVariable() { return this.strategy.modelEnvironmentVariable(); }
+
+  protectedLaunchEnvironment(role: ResolvedRole, prepared: Readonly<Record<string, string>>): Record<string, string> {
+    // CODEX_PATH selects the runtime behind the managed proxy, including an explicit empty override.
+    if (role.session !== 'acp' || !prepared[CODEX_PROXY_MANIFEST_ENV] || !prepared.CODEX_PATH) return {};
+    return {
+      CODEX_PATH: prepared.CODEX_PATH,
+      [CODEX_PROXY_REAL_PATH_ENV]: role.env?.CODEX_PATH ?? prepared[CODEX_PROXY_REAL_PATH_ENV] ?? '',
+    };
+  }
 
   prepareLaunch(role: ResolvedRole, prep: SessionPrep): PreparedAgentSessionLaunch {
     return this.strategy.prepareLaunch(role, prep);

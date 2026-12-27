@@ -5,7 +5,7 @@ import {FleetError} from './errors.js';
 import {decideCodexApproval,readCodexApprovals,readCodexSettings} from '../native-codex-approvals.js';
 import {toolTitle,withCodexLive,withCodexLiveTools} from '../native-codex-live.js';
 import {codexToolFields,toolItem} from '../session/codex-app-server.js';
-import type {NativeChoice} from './native-claude-conversation.js';
+import type {NativeChoice} from '../session/native-requests.js';
 
 type CodexModel={model:string;displayName?:string;hidden?:boolean;supportedReasoningEfforts?:Array<{reasoningEffort:string;description?:string}>};
 /** The model catalogue is re-read at most this often (`model/list`); settings themselves are never cached here. */
@@ -132,11 +132,11 @@ export class NativeCodexConversation implements NativeConversationTransport {
    ...(choices?{choices}:{}),
    ...(sent?{decided:'app' as const}:{}),...(reconnecting?{reconnecting}:{})})),outcomes,...(answers?{answers:true as const}:{}),...(stale?{stale:true as const}:{})}};
  }
- async decide(toolUseId:string,decision:'allow'|'deny',choice:NativeChoice={}){
+ async decide(toolUseId:string,decision:'allow'|'deny',choice:NativeChoice={},expectedOffer?:string){
   this.guard();
   if(!this.approvals)throw new FleetError('capability_unavailable','Approve or deny this in the Codex terminal; the App cannot answer it.');
   if(choice.suggestion!==undefined||choice.message!==undefined||choice.stop!==undefined)throw new FleetError('invalid_request','Invalid permission decision');
-  const result=decideCodexApproval(this.approvals,toolUseId,decision,{...(choice.offered!==undefined?{offered:choice.offered}:{}),...(choice.scope?{scope:choice.scope}:{})});
+  const result=decideCodexApproval(this.approvals,toolUseId,decision,{...(choice.offered!==undefined?{offered:choice.offered}:{}),...(choice.scope?{scope:choice.scope}:{})},expectedOffer);
   if(result==='not_offered')throw new FleetError('stale_state','That choice is no longer offered for this request.');
   if(result==='unreachable'||result==='reconnecting')
    throw new FleetError('capability_unavailable','Couldn\'t reach Codex for this approval. It is still waiting in the session; try again in a moment, or answer it in the Codex terminal.');

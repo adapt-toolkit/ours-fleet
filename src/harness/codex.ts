@@ -14,7 +14,7 @@ import {
   resolveBundledAcpAgent, type AcpAgentResolution,
 } from './acp-agent.js';
 import { VERIFIED_CODEX_ACP_VERSIONS, probeCodexRuntime, codexVersionAtLeast, hostCodex, minimumCodexVersion } from './codex-runtime.js';
-import { CodexAgentSessionAdapter } from './codex-session.js';
+import { CodexAgentSessionAdapter, CODEX_PROXY_REAL_PATH_ENV, CODEX_PROXY_MANIFEST_ENV } from './codex-session.js';
 import type { AcpSessionTransport } from './acp-session-transport.js';
 import type { CodexAppServerSessionTransport } from './codex-session.js';
 import { CODEX_REASONING_EFFORTS, isCodexReasoningEffort } from './codex-reasoning.js';
@@ -46,8 +46,6 @@ const NATIVE_CONFIG_ALLOWLIST = new Set(['model_reasoning_effort']);
 const CODEX_ACP_PACKAGE = '@agentclientprotocol/codex-acp';
 const CODEX_PROXY_APPROVAL_ENV = 'OURS_FLEET_CODEX_APPROVAL';
 const CODEX_PROXY_SANDBOX_ENV = 'OURS_FLEET_CODEX_SANDBOX';
-const CODEX_PROXY_REAL_PATH_ENV = 'OURS_FLEET_REAL_CODEX_PATH';
-const CODEX_PROXY_MANIFEST_ENV = 'OURS_FLEET_CODEX_ACP_MANIFEST';
 
 /**
  * What an unattended role can actually do under Codex's native settings.

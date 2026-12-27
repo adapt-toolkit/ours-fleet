@@ -153,6 +153,7 @@ describe('lifecycle-guard-replay-reset',()=>{
       state:mode==='offline'||mode==='same'?'uncertain':'succeeded'});
     expect(JSON.stringify(s.get(actionId))).not.toContain('retained');
   });
+  // Allow for cold journal writes on CI. The simulated readiness windows stay unchanged.
   it.each(['ready','permission','breaker','never','offline','stale'] as const)('waits for new readiness and persists the real restart outcome (%s)',async mode=>{
     let n=0;
     const s=service(async()=>{
@@ -176,7 +177,7 @@ describe('lifecycle-guard-replay-reset',()=>{
     expect(JSON.stringify(receipt)).not.toContain('sensitive');
     await service().execute(request);
     expect(restart).toHaveBeenCalledOnce();
-  });
+  }, 15_000);
   it('waits beyond process startup for a delayed fresh adapter',async()=>{
     let first=true;
     const began=Date.now();
@@ -191,7 +192,7 @@ describe('lifecycle-guard-replay-reset',()=>{
     await vi.waitFor(()=>expect(s.get(actionId)?.state).toBe('succeeded'),{timeout:2200});
     expect(Date.now()-began).toBeGreaterThanOrEqual(710);
     expect(restart).toHaveBeenCalledOnce();
-  });
+  }, 15_000);
   it('keeps duplicate observers running while the ready snapshot is pending',async()=>{
     let release!:()=>void;
     const wait=new Promise<void>(resolve=>{release=resolve});

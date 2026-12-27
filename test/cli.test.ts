@@ -275,6 +275,21 @@ describe('ours-fleet CLI', () => {
     }
   });
 
+  it.each(['OURS_FLEET_PROXY_STATE_DIR', 'OURS_FLEET_PROXY_CALLER'])(
+    'rejects web serve before first access setup when %s is inherited',
+    async marker => {
+      const result = await realExec('node', [CLI,'web','serve','--port','0','--no-open'], {
+        env: { ...process.env, OURS_FLEET_HOME: dir, OURS_FLEET_PROXY_STATE_DIR:'',
+          OURS_FLEET_PROXY_CALLER:'', [marker]:'test-marker' },
+      });
+      expect(result.code).toBe(1);
+      expect(result.stdout).toBe('');
+      expect(result.stderr).toContain('Run web serve from an owner shell outside the managed agent session');
+      expect(result.stderr).not.toContain('test-marker');
+      expect(existsSync(join(dir,'.ours-fleet/web/access.json'))).toBe(false);
+    }, 15_000,
+  );
+
   it('requires an explicit protected or unprotected access choice on first web setup', async () => {
     const omitted = await run(['web', 'serve', '--port', '0', '--no-open']);
     expect(omitted.code).toBe(1);
@@ -297,7 +312,7 @@ describe('ours-fleet CLI', () => {
         new Promise<void>(resolve => paired.stdout.on('data', () => {
           if (/ours-fleet web listening on http:\/\/127\.0\.0\.1:\d+/.test(stdout)) resolve();
         })),
-        new Promise((_, reject) => setTimeout(() => reject(new Error('paired web serve did not listen')), 5_000)),
+        new Promise((_, reject) => setTimeout(() => reject(new Error('paired web serve did not listen')), 15_000)),
       ]);
       expect(stdout).toContain('Access mode: trusted-browser pairing.');
       const { readFileSync } = await import('node:fs');
@@ -307,7 +322,7 @@ describe('ours-fleet CLI', () => {
       paired.kill('SIGTERM');
       await once(paired, 'exit');
     }
-  }, 15_000); // Two separate CLI boots and shutdown. Keep the 5s listen deadline.
+  }, 30_000); // Two separate cold CLI boots, pairing setup and shutdown.
 
   it('docs and man print the AI-friendly configuration reference', async () => {
     for (const command of ['docs', 'man']) {

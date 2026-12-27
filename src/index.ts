@@ -28,8 +28,9 @@ export type { SupervisorBackend } from './supervisor/types.js';
 export { up, down, restartRoles, rmRole } from './application/local-lifecycle.js';
 // Synchronous materialization only. This primitive does not call the supervisor.
 export { applyRole } from './ops.js';
+export { spawnPermanent, spawnTemp } from './application/local-creation.js';
 export {
-  spawnPermanent, spawnTemp, agentDefinitionFromSpawn, validateSpawnOpts,
+  agentDefinitionFromSpawn, validateSpawnOpts,
 } from './spawn.js';
 export { RoleRepository } from './application/role-repository.js';
 export { FleetQueryService } from './application/fleet-query-service.js';

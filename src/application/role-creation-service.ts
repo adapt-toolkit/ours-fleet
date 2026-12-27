@@ -1,5 +1,5 @@
 import { MemberCheckExpired, memberSettings } from '../rooms-tasks/member-review.js';
-import { PreLaunchRefusal, denyManagedLaunch, inManagedEnvironment, requireManualLaunch } from './team-authority.js';
+import { PreLaunchRefusal, denyManagedLaunch, localLaunchGuard, requireLocalLaunch } from './team-authority.js';
 import { createHash, randomUUID } from 'node:crypto';
 import { mkdirSync, readFileSync, readdirSync, realpathSync, statSync } from 'node:fs';
 import { isAbsolute, relative } from 'node:path';
@@ -16,13 +16,13 @@ import {
 import { replaceFileAtomically } from '../atomic-file.js';
 import { stateRoot } from '../paths.js';
 import {
-  spawnDryRun, spawnPermanent, spawnTemp,
+  spawnDryRun, spawnTemp,
   type SpawnOpts, type SupervisorLauncher,
 } from '../spawn.js';
 import type { OpsDeps } from '../ops.js';
 import type { ResolvedRole } from '../config.js';
 import { FleetError, normalizeError } from './errors.js';
-import { verifiedFleetCaller } from '../fleet-caller.js';
+import { createLocalRole, directPlan, launchReviewed, reviewDirectSpawn } from './local-creation.js';
 import { inheritCallerSpawnDefaults, type ManagedFleetSpawnResult } from '../fleet-proxy.js';
 import { getAdapter } from '../harness/registry.js';
 import { reviewCreation,type CreationAccess } from './creation-admission.js';
@@ -43,7 +43,7 @@ export async function createReviewedRoomMember(
   };
   let check: () => void;
   try {
-    requireManualLaunch(!!options.callerRole || inManagedEnvironment());
+    requireLocalLaunch(!!options.callerRole);
     guard();
     const role = spawnDryRun(options).resolvedRole;
     const current = memberSettings(role);
@@ -228,11 +228,7 @@ export class RoleCreationService {
 
   previewSpawn(input: { origin: 'direct'; options: SpawnOpts }
     | { origin: 'managed'; caller: ResolvedRole; options: SpawnOpts }): CreationPlan {
-    if (input.origin === 'direct') {
-      const options = { ...input.options, configPath: input.options.configPath ?? this.options.configPath,
-        surface: 'cli' as const };
-      return { origin: 'direct', options, preview: spawnDryRun(options) };
-    }
+    if (input.origin === 'direct') return directPlan(input.options, this.options.configPath);
     const inherited = inheritCallerSpawnDefaults(
       input.caller, input.options, this.options.configPath,
     );
@@ -242,38 +238,22 @@ export class RoleCreationService {
       inherited: inherited.inherited, preview: spawnDryRun(options) };
   }
 
-  async reviewSpawn(options:SpawnOpts){
-    const plan=this.previewSpawn({origin:'direct',options:structuredClone(options)}) as Extract<CreationPlan,{origin:'direct'}>;
-    const warnings = new Set<string>();
-    const direct = (!options.surface || options.surface === 'cli') &&
-      !verifiedFleetCaller() && !inManagedEnvironment();
-    const {assertCurrent}=await reviewCreation(plan.options,plan.preview.resolvedRole,loadConfig(plan.options.configPath).files,{
-      catalog:this.options.catalog,
-      directWarning: direct ? message => warnings.add(message) : undefined,
-    });
-    assertCurrent();
-    for (const warning of warnings) plan.preview.warning += '. ' + warning;
-    return {plan,assertCurrent,warnings};
+  reviewSpawn(options: SpawnOpts) {
+    return reviewDirectSpawn(options, this.options);
   }
 
-  async createDirect(options: SpawnOpts): Promise<{
-    plan: Extract<CreationPlan, { origin: 'direct' }>; statePath: string;
-  }> {
-    requireManualLaunch();
-    const {plan,assertCurrent,warnings}=await this.reviewSpawn(options);
-    for (const warning of warnings) this.options.ops.log('Warning: ' + warning);
-    assertCurrent();
-    return { plan, statePath: await this.launchSync(plan.options,{guard:assertCurrent}) };
+  private target(options: SpawnOpts) {
+    return options.temp
+      ? { temporary: true as const, binPath: this.options.binPath, launcher: this.options.tempLauncher }
+      : { temporary: false as const, ops: this.options.ops };
+  }
+
+  createDirect(options: SpawnOpts) {
+    return createLocalRole(options, this.target(options), this.options, message => this.options.ops.log(message));
   }
 
   async createManaged(_caller: ResolvedRole, _requested: SpawnOpts): Promise<ManagedFleetSpawnResult> {
     return denyManagedLaunch();
-  }
-
-  private launchSync(options: SpawnOpts, creation?: CreationDeps): Promise<string> {
-    return options.temp
-      ? spawnTemp(options, this.options.binPath, this.options.tempLauncher, creation)
-      : spawnPermanent(options, this.options.ops, creation);
   }
 
   async capabilities(): Promise<CreationCapabilities> {
@@ -384,10 +364,11 @@ export class RoleCreationService {
     /** Checks a new request only; a retry of an accepted request returns its action. */
     checkNewRequest?: CreationAccess | ((input: CreateRoleSessionRequest) => Promise<void>),
   ): Promise<CreationAction> {
-    requireManualLaunch();
+    requireLocalLaunch();
     if (!/^[A-Za-z0-9_-]{22,256}$/.test(idempotencyKey))
       throw new FleetError('invalid_request', 'Idempotency-Key must contain at least 128 bits');
-    const access=typeof checkNewRequest==='function'?{}:checkNewRequest??{};
+    const supplied=typeof checkNewRequest==='function'?{}:checkNewRequest??{};
+    const access={ ...supplied, guard:localLaunchGuard(supplied.guard) };
     const request=this.validate(input);
     const requestHash=hash(request);
     const key = hash(`${browserSession}\0${idempotencyKey}`);
@@ -466,7 +447,8 @@ export class RoleCreationService {
           : { exists: name => this.identityProvisioner.exists(name) },
         onStage: (stage, evidence) => this.coreStage(action, stage, evidence),
       };
-      await this.launchSync(this.spawnOptions(preview.request, action.actionId), creation);
+      const options = this.spawnOptions(preview.request, action.actionId);
+      await launchReviewed(options, this.target(options), creation);
       this.stage(action, 'launched', 'launch accepted; readiness not yet confirmed');
       this.stage(
         action, 'identity_bootstrap_pending',

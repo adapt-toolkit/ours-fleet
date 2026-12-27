@@ -1,5 +1,6 @@
+import { nativeTraits } from '../harness/native-traits.js';
 import { commandArguments } from '../session/command-arguments.js';
-import {nativeModelSettings,nativeFieldOptions,nativeTraits} from '../harness/native-model-settings.js';
+import {nativeModelSettings,nativeFieldOptions} from '../harness/native-model-settings.js';
 import type {HarnessCapabilityDeps} from './harness-capabilities.js';
 import type {Change} from '../session/model-settings.js';
 import { canonicalAddress } from '../ours-address.js';
@@ -12,7 +13,9 @@ import {ConversationEventStore} from '../session/conversation-store.js';
 import {startConversationReplay, type ConversationReplayRequest} from '../session/conversation-replay.js';
 import type {BoundedJson,ConversationEventV1,ConversationObservationState,ToolUpsertPayload,FeedReplyOrigin,PermissionRequestedPayload,PromptReceipt} from '../session/conversation-types.js';
 import {startPermissionProjection} from '../statuses/permission-projection.js';
-import type {NativeChoice} from './native-claude-conversation.js';
+import {permissionOfferKey as offerKey,type AskChoices,type NativeChoice, type NativeCommandRun, type NativePermissionPolicy} from '../session/native-requests.js';
+import type {NativeHarness} from '../native-participation.js';
+import {nativePermissions} from '../harness/native-permissions.js';
 import {listAuthorStatuses,recordPermissionResolution,SESSION_ENDED_REASON} from '../statuses/status-store.js';
 import type {SessionSnapshot} from '../session/types.js';
 import type {RoleSessionControl,LegacyConversationFollowRequest,PassiveConversationFollow} from './session-control.js';
@@ -53,7 +56,7 @@ export interface NativeTranscript {status:'idle'|'busy'|'waiting'|'unavailable';
  settings?:{model?:string;mode?:string;effort?:string;approvals?:string;sandbox?:string;profile?:string};
  /** Slash commands the App may run in the session through its own command path, and the App's runs with their outcome. */
  commands?:Array<{name:string;description:string;source:string;plugin?:string;scope?:'session_and_default'}>;
- commandRuns?:import('./native-claude-conversation.js').NativeCommandRun[];
+ commandRuns?:NativeCommandRun[];
  /** Listed commands left out because their entry was malformed (the rest of the report still applies). */
  commandsOmitted?:number;
  /** When the session last reported its settings (ms), and the values it offers for each, where it can change them. */
@@ -69,7 +72,7 @@ export interface NativeTranscript {status:'idle'|'busy'|'waiting'|'unavailable';
 export interface NativeIntegrationUpdate {state:'ready'|'waiting'|'applying'|'updated'|'failed'|'next_start';loaded?:string;installed?:string;commandId?:string}
 export interface NativeConversationTransport {read():Promise<NativeTranscript>;submit(text:string,clientId:string,feedReply?:{origin:FeedReplyOrigin;chatActivityAt:string;promptId:string}):Promise<void>;
  /** Deliver the App's one decision for an answerable ask; refuses (stale_state) once it is no longer held for the App. */
- decide?(toolUseId:string,decision:'allow'|'deny',choice?:NativeChoice):Promise<void>;
+ decide?(toolUseId:string,decision:'allow'|'deny',choice?:NativeChoice,expectedOffer?:string):Promise<void>;
  /** Request the one fixed reload of this session's plugins into the installed release (Owner action); idempotent per commandId. */
  requestReload?(commandId:string):Promise<NativeIntegrationUpdate>;
  /**
@@ -82,7 +85,7 @@ export interface NativeConversationTransport {read():Promise<NativeTranscript>;s
  /** The session's reported failure for that Finish, `expired` when it was never handed over; undefined while pending. */
  finishOutcome?(requestId:string):{failure?:string;expired?:true;ended?:true}|undefined;
  /** Run one listed slash command through the session's own command path; idempotent per runId. */
- runCommand?(runId:string,command:string,args?:string,guard?:()=>void):Promise<import('./native-claude-conversation.js').NativeCommandRun>;
+ runCommand?(runId:string,command:string,args?:string,guard?:()=>void):Promise<NativeCommandRun>;
  /** Change the session's own model or effort for this session only; applied only once the session reports it. */
  updateSettings?(commandId:string,change:NativeSettingsFields,guard?:()=>void):Promise<void | 'unconfirmed'>}
 /** The settings an App change can name (Codex: model, effort, approval policy, sandbox). */
@@ -92,7 +95,7 @@ type SettingField = keyof NativeSettingsFields;
 const settingGroup = (field:SettingField) => field === 'profile' ? 'sandbox' : field;
 const SETTING_FIELDS=['model','effort','approvals','sandbox','profile'] as const;
 type NativeRequest={commandId:string;sessionGeneration:string;command:string;args?:string};
-interface Options {readOnly?:boolean;id:string;cid:string;harness:'claude'|'codex';directory:string;activationGeneration?:string;connected():boolean;native:NativeConversationTransport;correspondence?:(request?:AgentHistoryQuery)=>Promise<unknown>;
+interface Options {readOnly?:boolean;id:string;cid:string;harness:NativeHarness;directory:string;activationGeneration?:string;connected():boolean;native:NativeConversationTransport;correspondence?:(request?:AgentHistoryQuery)=>Promise<unknown>;
  /**
   * Identity-bound admission: verifies the session's live Ours binding is `expectedCid` and holds that binding while
   * `work` admits the prompt (throws `identity_mismatch` otherwise). Without it the session refuses identity-bound prompts.
@@ -106,95 +109,12 @@ interface Options {readOnly?:boolean;id:string;cid:string;harness:'claude'|'code
 export interface NativePermissionAsk {toolUseID:string;toolName:string;title?:string;signal:AbortSignal}
 type PendingPermission = {permissionId:string;presented:PermissionRequestedPayload;settle:(decision:'allow'|'deny')=>void;cancel:()=>void};
 const PERMISSION_OPTIONS=[{optionId:'allow_once',name:'Allow',kind:'allow_once'},{optionId:'reject_once',name:'Deny',kind:'reject_once'}];
-type Suggestion={type:string;items:string[];destination:string;change?:string;behavior?:string};
-type CodexChoiceView={kind:string;detail?:string;allow?:false};
-type AskChoices={suggestions?:Suggestion[];more?:true;feedback?:true;stop?:true;choices?:CodexChoiceView[]};
-/** Where Claude keeps a suggested change, from the entry's own destination (a session or run change is not saved). */
-const CLAUDE_WHERE:Record<string,string>={session:'for this session',localSettings:'in this project, just you',
-  projectSettings:'in this project, shared',userSettings:'in all your projects',cliArg:'for this run'};
-const CLAUDE_MODES:Record<string,string>={default:'default mode',acceptEdits:'Accept edits',plan:'Plan mode',dontAsk:'Don\'t ask',auto:'Auto mode'};
-const first=(items:string[])=>`${items[0]}${items.length>1?` +${items.length-1} more`:''}`;
-/**
- * One choice per suggestion Claude sent with the request, labelled from the entry's own effect and destination (Claude's
- * button text, order and grouping are not exposed, so nothing claims to be Claude's own label): `name` the effect, `scope`
- * every item and where it applies.
- */
-function suggestionOption(s:Suggestion,index:number):PermissionRequestedPayload['options'][number]{
-  const where=CLAUDE_WHERE[s.destination]??s.destination,all=s.items.join(', ');
-  const option=(name:string,scope:string)=>({optionId:`suggest_${index}`,kind:'allow_always',name:name.slice(0,200),scope:scope.slice(0,300)});
-  if(s.type==='addRules')return option(`${s.destination==='session'?'Allow for this session':s.destination==='cliArg'?'Allow for this run':'Always allow'} · ${first(s.items)}`,`${all} · ${where}`);
-  if(s.type==='setMode')return option(`Allow and switch to ${CLAUDE_MODES[s.items[0]]??s.items[0]}`,where);
-  if(s.type==='addDirectories')return option(`Allow access to ${first(s.items)}`,`${all} · ${where}`);
-  const what=s.change==='removeDirectories'?'Remove folders':`${s.change==='removeRules'?'Remove':'Replace'} ${s.behavior} rules`;
-  return option('Update permissions',`${what}: ${all} · ${where}`);
-}
-/**
- * The choices Claude's request offers the App: Allow once; each suggested change Claude sent (exactly that entry);
- * Deny, with an optional note where Claude takes one; Deny and stop (Claude's interrupt).
- */
-export function claudeOptions(ask:AskChoices):PermissionRequestedPayload['options']{
-  return [{optionId:'allow_once',name:'Allow once',kind:'allow_once'},...(ask.suggestions??[]).map(suggestionOption),
-    {optionId:'reject_once',name:'Deny',kind:'reject_once',...(ask.feedback?{input:true as const}:{})},
-    ...(ask.stop?[{optionId:'reject_stop',name:'Deny and stop',kind:'reject_once'}]:[])];
-}
-/** Codex's offered decisions, in its order, each named for its own effect (a session approval is never "always"). */
-export function codexOptions(ask:AskChoices & {tool?:string}):PermissionRequestedPayload['options']{
-  return (ask.choices??[]).map((c,index)=>{
-    const id=`codex_${index}`;
-    switch(c.kind){
-      case 'accept':return {optionId:id,kind:'allow_once',name:'Allow once'};
-      case 'acceptForSession':return {optionId:id,kind:'allow_always',name:ask.tool==='Apply patch'?'Allow these files for this session':'Allow for this session'};
-      case 'acceptWithExecpolicyAmendment':return {optionId:id,kind:'allow_always',name:`Always allow · ${c.detail}`.slice(0,200),scope:`Commands starting with ${c.detail} · saved in Codex rules`.slice(0,300)};
-      case 'applyNetworkPolicyAmendment':return c.allow===false
-        ?{optionId:id,kind:'reject_always',name:`Block network access · ${c.detail}`.slice(0,200),scope:'Saved in Codex network rules'}
-        :{optionId:id,kind:'allow_always',name:`Allow network access · ${c.detail}`.slice(0,200),scope:'Saved in Codex network rules'};
-      case 'grantTurn':return {optionId:id,kind:'allow_once',name:'Allow for this turn'};
-      case 'grantSession':return {optionId:id,kind:'allow_always',name:'Allow for this session'};
-      // The native file menu's No stops the turn; what to do instead is the next normal message (the reply has none).
-      case 'cancel':return ask.tool==='Apply patch'
-        ?{optionId:id,kind:'reject_once',name:'Stop and tell Codex instead',compose:'Tell Codex what to do differently…'}
-        :{optionId:id,kind:'reject_once',name:'Deny and stop'};
-      default:return {optionId:id,kind:'reject_once',name:'Deny'};
-    }
-  });
-}
-/** The native choice an option stands for: allow or deny, and which exact native variant. */
-export function nativeChoice(optionId:string,kind:string,ask:AskChoices|undefined,note?:string):{decision:'allow'|'deny';choice:NativeChoice}{
-  const decision=kind.startsWith('allow')?'allow' as const:'deny' as const;
-  const suggest=/^suggest_(\d+)$/.exec(optionId),codex=/^codex_(\d+)$/.exec(optionId);
-  if(suggest)return {decision,choice:{suggestion:Number(suggest[1])}};
-  if(codex){
-    const index=Number(codex[1]),c=ask?.choices?.[index];
-    if(c?.kind==='grantTurn')return {decision,choice:{}};
-    if(c?.kind==='grantSession')return {decision,choice:{scope:'session'}};
-    return {decision,choice:{offered:index}};
-  }
-  if(optionId==='reject_stop')return {decision,choice:{stop:true}};
-  return {decision,choice:note?{message:note}:{}};
-}
-const RUNTIME_ENDED='the Claude runtime ended this request before it was answered';
 /** A settings change the session has not reported within this long is unconfirmed (never assumed applied). */
 export const NATIVE_SETTINGS_CONFIRM_MS=20_000;
 const APP_APPROVED='allowed once in Ours App';
-/** Where a chosen suggestion's destination file is, in the person's terms. */
-const SAVED_FILE:Record<string,string>={userSettings:'your user settings',projectSettings:'this project\'s shared settings',localSettings:'this project\'s local settings'};
-/**
- * The settled card's words for an App-chosen suggestion, from the plugin's read of its destination file after the call
- * (never from the request having been sent).
- */
-function savedReason(outcome:{saved?:string;where?:string}):string|undefined{
-  const file=SAVED_FILE[outcome.where??''];
-  switch(outcome.saved){
-    case 'confirmed':return `saved in ${file}`;
-    case 'unchanged':return `couldn't confirm the rule was saved (it isn't in ${file})`;
-    case 'unconfirmed':return `couldn't confirm the rule was saved`;
-    case 'session':return outcome.where==='cliArg'?'for this run only':'for this session only';
-    default:return undefined;
-  }
-}
 const APP_DENIED='denied in Ours App';
 /** Terminal wording per harness: the native client that owns the request. */
-const terminalText=(harness:'claude'|'codex')=>{const name=harness==='codex'?'Codex':'Claude';return {
+const terminalText=({name,ended}:NativePermissionPolicy)=>({
  only:` (approve or deny it in the ${name} terminal; the App cannot answer it)`,
  approved:`approved in the ${name} terminal`,denied:`denied in the ${name} terminal`,
  handedBack:`you chose to let ${name} decide; this session's own permission settings apply in the ${name} terminal`,
@@ -202,9 +122,8 @@ const terminalText=(harness:'claude'|'codex')=>{const name=harness==='codex'?'Co
  handedBackMode:`this session switched to a mode where ${name} decides by itself, such as auto mode; nothing was allowed from Ours`,
  unattributed:`${name} settled the request after the App's decision was sent; Ours can't confirm whose answer ${name} applied`,
  unconfirmed:`the App's decision was sent to ${name}, but ${name} did not confirm applying it before the connection ended`,
- ended:harness==='codex'?'the request was answered or ended in the Codex terminal (no verdict is claimed)'
-  :'the request ended in the Claude terminal without running (refused there, interrupted, or the session closed)',
- refuse:`Approve or deny this in the ${name} terminal; the App cannot answer it.`};};
+ ended,
+ refuse:`Approve or deny this in the ${name} terminal; the App cannot answer it.`});
 type Command = {digest:string;receipt:PromptReceipt;status:'intent'|'sent';clientId:string;feedReply?:FeedReplyOrigin};
 // The persisted ledger sequence stays ordered across restarts, including same-millisecond sends.
 const byAdmission=(a:Command,b:Command)=>Number(a.receipt.eventCursor)-Number(b.receipt.eventCursor);
@@ -283,7 +202,11 @@ export class NativeConversation implements RoleSessionControl {
   private projection?:{stop():void};
   /** Asks Claude put to the person in its terminal, shown read-only until Claude runs the call or it ends. */
   private observed=new Map<string,PermissionRequestedPayload>();
+  private readonly permissionsPolicy: NativePermissionPolicy;
+  private readonly offers=new Map<string,string>();
+  private readonly deciding=new Set<string>();
   constructor(private options:Options){
+    this.permissionsPolicy=nativePermissions[options.harness];
     this.generation=`native-conversation:${options.cid}${options.activationGeneration ? ':' + options.activationGeneration : ''}`;
     this.store=new ConversationEventStore(join(options.directory,'.conversation'),{roleId:options.id});
     for(let after: string|undefined;;){
@@ -308,7 +231,7 @@ export class NativeConversation implements RoleSessionControl {
     for(const [id,event] of asked)if(!answered.has(id)&&!(event.payload as PermissionRequestedPayload).options?.length)this.observed.set(id,event.payload as PermissionRequestedPayload);
     const orphaned=[...asked.keys()].filter(id=>!answered.has(id)&&!this.observed.has(id));
     for(const permissionId of orphaned)this.append({sessionGeneration:this.generation,kind:'permission.resolved',permissionId,
-      payload:{decision:'cancelled',decisionSource:'automatic',reason:RUNTIME_ENDED}});
+      payload:{decision:'cancelled',decisionSource:'automatic',reason:`the ${this.permissionsPolicy.name} runtime ended this request before it was answered`}});
     if(asked.size)this.project();
     if(options.permissionStatuses)endEarlierNativePermissions(options.cid,this.generation);
   }
@@ -333,14 +256,12 @@ export class NativeConversation implements RoleSessionControl {
     // A stale report says nothing about the asks: every card stays exactly as it is (answerable ones keep their options),
     // shown as unreachable: an App answer is refused for now and can be tried again.
     if(report.stale){for(const [id,p] of this.observed)if(p.options.length)this.availability.set(id,'unreachable');return;}
-    const prefix=`${this.options.harness}-`,text=terminalText(this.options.harness);
+    const prefix=`${this.options.harness}-`,text=terminalText(this.permissionsPolicy);
     const answerable=(ask:{answerable?:true})=>!!ask.answerable&&!!report.answers&&!!this.options.native.decide;
     // An ask handed back to the terminal is a separate, read-only card: the answerable one is closed durably first.
     const keyOf=(ask:{toolUseId:string})=>this.handedBack.has(prefix+ask.toolUseId)?`${prefix}${ask.toolUseId}.terminal`:prefix+ask.toolUseId;
-    // Codex: exactly the decisions the request offers; none (an empty or undescribable list) leaves it to the terminal.
-    const optionsFor=(ask:AskChoices&{tool?:string})=>this.options.harness==='claude'?claudeOptions(ask):codexOptions(ask);
     const present=(ask:{toolUseId:string;title:string;answerable?:true}&AskChoices):PermissionRequestedPayload=>{
-      const options=answerable(ask)?optionsFor(ask):[];
+      const options=answerable(ask)?this.permissionsPolicy.options(ask):[];
       return options.length
         ?{toolCallId:ask.toolUseId,title:ask.title.slice(0,2000),options,...(ask.more?{more:true as const}:{})}
         :{toolCallId:ask.toolUseId,title:(ask.title+text.only).slice(0,2000),options:[]};
@@ -352,7 +273,7 @@ export class NativeConversation implements RoleSessionControl {
       // session leaving Ours). A failing link alone (reconnecting, or an ask
       // that is momentarily not answerable) never closes the App's card: it stays actionable.
       if(shown?.options.length&&ask.handedBack&&!ask.decided&&!this.answered.has(base)){
-        this.observed.delete(base);this.retired.add(base);this.availability.delete(base);
+        this.observed.delete(base);this.offers.delete(base);this.retired.add(base);this.availability.delete(base);
         this.append({sessionGeneration:this.generation,kind:'permission.resolved',permissionId:base,toolCallId:ask.toolUseId,
           payload:{decision:'cancelled',decisionSource:ask.handedBack==='person'?'manual':'automatic',
             reason:ask.handedBack==='person'?text.handedBack:ask.handedBack==='mode'?text.handedBackMode:text.handedBackEnded}});
@@ -365,13 +286,14 @@ export class NativeConversation implements RoleSessionControl {
       const permissionId=keyOf(ask);
       // How the App can answer it now: Claude records an answer durably while its waiter reconnects (applied once it
       // runs again); a Codex request whose connection is being re-established cannot be answered until it is back.
-      if(ask.reconnecting)this.availability.set(permissionId,this.options.harness==='codex'?'unreachable':'reconnecting');
+      if(ask.reconnecting)this.availability.set(permissionId,this.permissionsPolicy.reconnecting);
       else this.availability.delete(permissionId);
       if(this.permissions.has(permissionId)||this.retired.has(permissionId)||this.observed.has(permissionId))continue;
       const presented=this.handedBack.has(base)?{toolCallId:ask.toolUseId,title:(ask.title+text.only).slice(0,2000),options:[]}:present(ask);
       this.project();
       this.append({sessionGeneration:this.generation,kind:'permission.requested',permissionId,toolCallId:ask.toolUseId,payload:presented});
       this.observed.set(permissionId,presented);
+      if(presented.options.length)this.offers.set(permissionId,offerKey(ask));
     }
     const live=new Set(report.asks.map(keyOf));
     for(const [permissionId,presented] of [...this.observed]){
@@ -391,14 +313,14 @@ export class NativeConversation implements RoleSessionControl {
     saved?:'confirmed'|'unchanged'|'unconfirmed'|'session';where?:string}){
     // The App's exact choice (an "always" or a message included), so the settled card names what was chosen.
     const chosen=this.answered.get(permissionId);
-    this.observed.delete(permissionId);this.retired.add(permissionId);this.answered.delete(permissionId);this.availability.delete(permissionId);
-    const app=outcome?.decidedBy==='app',text=terminalText(this.options.harness);
+    this.observed.delete(permissionId);this.offers.delete(permissionId);this.retired.add(permissionId);this.answered.delete(permissionId);this.availability.delete(permissionId);
+    const app=outcome?.decidedBy==='app',text=terminalText(this.permissionsPolicy);
     // The settled card names the App's exact choice when it matches the outcome; otherwise the plain one.
     const kindOf=presented.options.find(o=>o.optionId===chosen)?.kind;
     const plain=(prefix:'allow'|'reject')=>presented.options.find(o=>o.kind===`${prefix}_once`)?.optionId??`${prefix}_once`;
     const allowId=chosen&&kindOf?.startsWith('allow')?chosen:plain('allow'),rejectId=chosen&&kindOf?.startsWith('reject')?chosen:plain('reject');
     const payload=outcome?.outcome==='approved'
-      ?{decision:'allowed' as const,decisionSource:'manual' as const,...(app?{optionId:allowId}:{}),reason:app?savedReason(outcome)??APP_APPROVED:text.approved}
+      ?{decision:'allowed' as const,decisionSource:'manual' as const,...(app?{optionId:allowId}:{}),reason:app?this.permissionsPolicy.savedReason?.(outcome)??APP_APPROVED:text.approved}
       :outcome?.outcome==='denied'
         ?{decision:'denied' as const,decisionSource:'manual' as const,...(app?{optionId:rejectId}:{}),reason:app?APP_DENIED:text.denied}
         :{decision:'cancelled' as const,decisionSource:'automatic' as const,reason:outcome?.unattributed?text.unattributed:outcome?.unconfirmed?text.unconfirmed:text.ended};
@@ -653,11 +575,11 @@ export class NativeConversation implements RoleSessionControl {
    * ended when the runtime aborts it or this conversation closes. Nothing else answers it, and it never outlives them.
    */
   requestPermission(ask:NativePermissionAsk):Promise<'allow'|'deny'>{
-    if(this.disposed||!this.options.connected()||ask.signal.aborted)return Promise.resolve('deny');
+    if(!this.permissionsPolicy.direct||this.disposed||!this.options.connected()||ask.signal.aborted)return Promise.resolve('deny');
     if(!/^[A-Za-z0-9_.-]{1,200}$/.test(ask.toolUseID))return Promise.resolve('deny');
-    const permissionId=`claude-${ask.toolUseID}`;
+    const permissionId=`${this.options.harness}-${ask.toolUseID}`;
     if(this.permissions.has(permissionId))return Promise.resolve('deny');
-    const title=(ask.title?.trim()||`Claude wants to use ${ask.toolName}`).slice(0,2000);
+    const title=(ask.title?.trim()||`${this.permissionsPolicy.name} wants to use ${ask.toolName}`).slice(0,2000);
     const presented:PermissionRequestedPayload={toolCallId:ask.toolUseID,title,options:PERMISSION_OPTIONS};
     this.project();
     return new Promise(resolve=>{
@@ -667,7 +589,7 @@ export class NativeConversation implements RoleSessionControl {
         if(resolution)this.append({sessionGeneration:this.generation,kind:'permission.resolved',permissionId,toolCallId:ask.toolUseID,payload:resolution});
         this.changed();resolve(decision);
       };
-      const aborted=()=>end('deny',{decision:'cancelled',decisionSource:'automatic',reason:RUNTIME_ENDED});
+      const aborted=()=>end('deny',{decision:'cancelled',decisionSource:'automatic',reason:`the ${this.permissionsPolicy.name} runtime ended this request before it was answered`});
       this.permissions.set(permissionId,{permissionId,presented,settle:decision=>end(decision,decision==='allow'
         ?{decision:'allowed',decisionSource:'manual',optionId:'allow_once'}:{decision:'denied',decisionSource:'manual',optionId:'reject_once'}),cancel:aborted});
       ask.signal.addEventListener('abort',aborted,{once:true});
@@ -723,20 +645,27 @@ export class NativeConversation implements RoleSessionControl {
     const observed=this.observed.get(request.permissionId);
     if(observed){
       if(!observed.options.length||!this.options.native.decide)
-        throw new FleetError('capability_unavailable',terminalText(this.options.harness).refuse);
+        throw new FleetError('capability_unavailable',terminalText(this.permissionsPolicy).refuse);
       const option=observed.options.find(o=>o.optionId===request.optionId);
       if(request.sessionGeneration!==this.generation||this.answered.has(request.permissionId)||!option)
         throw new FleetError('stale_state','permission is settled, expired, invalid, or belongs to another session generation');
       if(request.feedback!==undefined&&!option.input)
         throw new FleetError('invalid_request','This choice takes no note.');
       const note=typeof request.feedback==='string'&&request.feedback.trim()?request.feedback.trim():undefined;
-      // One decision for this exact request and choice: a suggestion applies exactly that received entry, a Codex choice
-      // is answered exactly as offered, a note goes with the refusal. The native side re-checks the request is still held
-      // for the App before writing anything. Its outcome is journaled when the ask leaves.
-      const toolUseId=request.permissionId.slice(this.options.harness.length+1);
-      const {decision,choice}=nativeChoice(request.optionId,option.kind,this.nativeState.permissions?.asks.find(a=>a.toolUseId===toolUseId),note);
-      await this.options.native.decide(toolUseId,decision,choice);
-      this.answered.set(request.permissionId,request.optionId);
+      const toolUseId=observed.toolCallId;
+      const report=this.nativeState.permissions;
+      const ask=report?.asks.find(a=>a.toolUseId===toolUseId);
+      if(report?.stale || this.availability.get(request.permissionId)==='unreachable')
+        throw new FleetError('capability_unavailable','The session is reconnecting. Try again when it is available.');
+      if(!ask?.answerable || !report?.answers || ask.decided || ask.handedBack ||
+         this.deciding.has(request.permissionId) || this.offers.get(request.permissionId)!==offerKey(ask))
+        throw new FleetError('stale_state','The offered permissions changed. Check the current request in the terminal.');
+      const {decision,choice}=this.permissionsPolicy.choice(request.optionId,option.kind,ask,note);
+      this.deciding.add(request.permissionId);
+      try {
+        await this.options.native.decide(ask.toolUseId,decision,choice,this.offers.get(request.permissionId));
+        if(this.observed.get(request.permissionId)===observed)this.answered.set(request.permissionId,request.optionId);
+      } finally { this.deciding.delete(request.permissionId); }
       // Followers see the recorded answer at once (the card shows it sent), not only when the session settles it.
       this.changed();
       return {accepted:true as const,commandId:request.commandId};
@@ -747,7 +676,7 @@ export class NativeConversation implements RoleSessionControl {
     pending.settle(request.optionId==='allow_once'?'allow':'deny');
     return {accepted:true as const,commandId:request.commandId};
   }
-  async snapshot():Promise<SessionSnapshot>{return {backend:this.options.harness==='codex'?'codex-app-server':'acp',alive:this.options.connected(),readiness:!this.options.connected()||this.nativeState.status==='unavailable'?'failed':this.nativeState.status==='idle'?'idle':'running',sessionId:this.generation};}
+  async snapshot():Promise<SessionSnapshot>{return {backend:nativeTraits[this.options.harness].backend,alive:this.options.connected(),readiness:!this.options.connected()||this.nativeState.status==='unavailable'?'failed':this.nativeState.status==='idle'?'idle':'running',sessionId:this.generation};}
   async agentContacts(){this.assertConnected();if(!this.options.correspondence)throw new FleetError('capability_unavailable','Native correspondence unavailable');return this.options.correspondence();}
   async agentHistory(request:AgentHistoryQuery){this.assertConnected();if(!/^[a-f0-9]{64}$/i.test(request.peer_cid)||!Number.isInteger(request.limit??100)||(request.limit??100)<1||(request.limit??100)>1000||!Number.isInteger(request.before_seq??0)||(request.before_seq??0)<0)throw new FleetError('invalid_request','Invalid history query');if(!this.options.correspondence)throw new FleetError('capability_unavailable','Native correspondence unavailable');return this.options.correspondence(request);}
   async recentOutput(){return {events:[],truncated:false};}
@@ -825,7 +754,7 @@ export class NativeConversation implements RoleSessionControl {
   async conversationPage(request:{after?:string;limit?:number}={}){await this.sync();return {...this.store.page(request),snapshot:this.state()};}
   async conversationTail(request:{before?:string;limit?:number;signal?:AbortSignal}={}){await this.sync();return conversationTailPage(this.options.directory,request,this.state(),undefined,request.signal);}
   async submitPromptV2(request:{commandId:string;text:string;actorBrowserSession:string;source:'owner_admin_console';expectedSessionGeneration?:string;requireIdle?:boolean;expectedIdentityCid?:string;feedReply?:FeedReplyOrigin}):Promise<PromptReceipt>{
-    if(this.options.readOnly)throw new FleetError('capability_unavailable','Send messages in Codex Desktop');
+    if(this.options.readOnly)throw new FleetError('capability_unavailable',nativeTraits[this.options.harness].readOnly);
     await this.sync();
     const run=async()=>{
       this.assertConnected();
@@ -853,9 +782,9 @@ export class NativeConversation implements RoleSessionControl {
         if(previous.status!=='sent')throw new FleetError('conflict','Native input outcome is unknown. Check the terminal before sending a new command.');
         return previous.receipt;
       }
-      if(this.nativeState.status==='unavailable')throw new FleetError('capability_unavailable','History is available; load the Ours native Claude plugin to send input to this session');
+      if(this.nativeState.status==='unavailable')throw new FleetError('capability_unavailable',nativeTraits[this.options.harness].unavailable);
       if(request.feedReply&&(!request.expectedIdentityCid||!this.nativeState.feedReplies))
-        throw new FleetError('capability_unavailable','Feed replies require the updated native Claude bridge.');
+        throw new FleetError('capability_unavailable',nativeTraits[this.options.harness].feedUnavailable);
       let chatActivityAt='';
       if(request.feedReply)for(const message of this.nativeState.messages){
         const at=message.at&&Date.parse(message.at);

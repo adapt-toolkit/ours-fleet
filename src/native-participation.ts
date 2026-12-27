@@ -1,3 +1,4 @@
+import { participantDirectory } from './session/native-directory.js';
 import { canonicalAddress, principalCidOf } from './ours-address.js';
 import type { AgentHistoryQuery } from './agent-ours/correspondence.js';
 import { createHash, randomUUID } from 'node:crypto';
@@ -334,13 +335,11 @@ export class NativeParticipation {
     const grant = this.authorization();
     const row = read<Session>(this.sessionPath(harness, session));
     if (!grant || !row?.cid || row.closed || row.grant !== grant.grant || this.managed(session)) return undefined;
-    const storageKey = row.generation ? `${row.cid}:${grant.grant}:${row.generation}` : `${row.cid}:${grant.grant}`;
-    return join(this.directory, 'native-conversations', createHash('sha256').update(storageKey).digest('hex'));
+    return participantDirectory(this.directory,row,grant.grant);
   }
 
   private bridgeDirectory(row: Pick<Session, 'cid' | 'generation'>, grant: string): string {
-    const storageKey = row.generation ? `${row.cid}:${grant}:${row.generation}` : `${row.cid}:${grant}`;
-    return join(this.directory, 'native-conversations', createHash('sha256').update(storageKey).digest('hex'), 'bridge');
+    return join(participantDirectory(this.directory,row,grant),'bridge');
   }
 
   private bridgeHeartbeat(row: Session, grant: string): number {

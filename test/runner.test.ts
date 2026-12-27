@@ -20,7 +20,7 @@ import {
   readRestartLedger, resetRestartLedger, writeRestartLedger, backoffFor, loadTempRole,
   RESTART_FAIL_THRESHOLD, RUN_MARKER_FILE,
   TEMP_IDENTITY_CLOSE_DEBOUNCE_MS, TEMP_IDENTITY_POLL_MS,
-  isRecoverableTempStartupCancellation, managedFleetProxyEnv,
+  isRecoverableTempStartupCancellation, managedFleetProxyEnv, harnessChildEnv,
   SUPERVISOR_RECYCLE_REQUIRED, SupervisorRecycleRequiredError,
   type AttemptResult, type RunnerDeps,
 } from '../src/runner.js';
@@ -505,6 +505,31 @@ describe('managed fleet child environment', () => {
     expect(begin).toHaveBeenCalledOnce();
     expect(ownerStarted).toBe(true);
     expect(registrations).toBe(1);
+  });
+
+  it('lets a registered session adapter protect runtime paths without taking over Fleet routing or model selection', () => {
+    const harness = 'additional-runtime';
+    const role = { name: 'Worker', harness, session: 'acp', model: 'selected',
+      env: { EXE: '/requested/binary', EXTRA: 'role' } } as ResolvedRole;
+    const launch = { EXE: '/adapter/proxy', EXTRA: 'launch', MODEL: 'selected' };
+    registerAdapter({
+      ...fakeAdapter, id: harness,
+      agentSession: {
+        ...fakeAdapter.agentSession,
+        modelEnvironmentVariable: () => 'MODEL',
+        protectedLaunchEnvironment(resolved, prepared) {
+          return { EXE: prepared.EXE, REAL: resolved.env!.EXE, OURS_AUTOSTART: '0',
+            OURS_FLEET_PROXY_STATE_DIR: 'wrong', OURS_FLEET_PROXY_CALLER: 'wrong' };
+        },
+      },
+    });
+    const child = harnessChildEnv(role, launch, '/worker');
+    expect(child).toMatchObject({ EXE: '/adapter/proxy', REAL: '/requested/binary',
+      EXTRA: 'role', MODEL: 'selected', OURS_FLEET_PROXY_STATE_DIR: '/worker', OURS_FLEET_PROXY_CALLER: 'Worker' });
+    expect(child).not.toHaveProperty('OURS_AUTOSTART');
+    expect(() => harnessChildEnv(role, { ...launch, MODEL: 'stale' }, '/worker')).toThrow(/refusing to launch/);
+    expect(launch.EXTRA).toEqual('launch');
+    expect(role.env!.EXE).toEqual('/requested/binary');
   });
 
   it.each(['', '0', '1'])

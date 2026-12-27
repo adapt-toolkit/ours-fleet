@@ -1,6 +1,12 @@
+import type {NativeChoice, NativeCommandRun, NativeSavedDefault as ClaudeSavedDefault} from '../session/native-requests.js';
 import { commandArguments } from '../session/command-arguments.js';
-import {createHash,randomUUID} from 'node:crypto';
-import {existsSync,readFileSync,readdirSync,mkdirSync,rmSync,writeFileSync,linkSync,constants} from 'node:fs';
+import {createHash} from 'node:crypto';
+import {permissionOfferKey} from '../session/native-requests.js';
+import {TOOL_USE_ID,MAX_SUGGESTIONS,MAX_FEEDBACK, nativeDecisionPath as claudeDecisionPath,
+  claimNativeDecision as claimClaudeDecision, readNativeDecision as readClaudeDecision,
+  type NativePermissionDecision} from '../session/native-decisions.js';
+export {claudeDecisionPath,claimClaudeDecision,readClaudeDecision,MAX_SUGGESTIONS,MAX_FEEDBACK,type NativePermissionDecision};
+import {existsSync,readFileSync,readdirSync,mkdirSync,rmSync,constants} from 'node:fs';
 import {open} from 'node:fs/promises';
 import {join,basename,dirname} from 'node:path';
 import {homedir} from 'node:os';
@@ -37,8 +43,6 @@ export type NativeSuggestionDestination='session'|'localSettings'|'projectSettin
 export type NativeSuggestion={type:'addRules'|'setMode'|'addDirectories'|'update';items:string[];destination:NativeSuggestionDestination;
  change?:'replaceRules'|'removeRules'|'removeDirectories';behavior?:'allow'|'deny'|'ask'};
 const ALWAYS_DESTINATIONS=['session','localSettings','projectSettings','userSettings','cliArg'];
-export const MAX_SUGGESTIONS=8;
-export const MAX_OFFERED=12;
 function validSuggestion(v:NativeSuggestion):boolean{
  if(!v||!ALWAYS_DESTINATIONS.includes(v.destination)||!Array.isArray(v.items)||!v.items.length||v.items.length>20
   ||!v.items.every(i=>typeof i==='string'&&i.length>0&&i.length<=300))return false;
@@ -49,9 +53,6 @@ function validSuggestion(v:NativeSuggestion):boolean{
  return (v.change==='replaceRules'||v.change==='removeRules')
   &&(v.behavior==='allow'||v.behavior==='deny'||v.behavior==='ask');
 }
-export const MAX_FEEDBACK=1000;
-/** One App choice beyond allow/deny: Claude's suggestion or note or stop; Codex's offered decision or session scope. */
-export type NativeChoice={suggestion?:number;message?:string;stop?:true;offered?:number;scope?:'session'};
 /** How a request left: run (approved), refused by an explicit decision (denied), or ended without one; decidedBy names who decided. */
 /** unattributed: the App's decision was sent, but whose answer the native client applied is unknown (never claimed as the App's). */
 /**
@@ -60,38 +61,6 @@ export type NativeChoice={suggestion?:number;message?:string;stop?:true;offered?
  */
 export type NativePermissionOutcome={toolUseId:string;outcome:'approved'|'denied'|'ended';decidedBy?:'app'|'terminal';unattributed?:true;
  saved?:'confirmed'|'unchanged'|'unconfirmed'|'session';where?:NativeSuggestionDestination};
-/** One decision for one held request: allow or deny, or `native` (hand it back to Claude's own prompt). */
-/**
- * `suggestion`: allow and apply that one received suggestion (by its index); `message`: a deny's words for Claude;
- * `stop`: deny and stop the turn. Codex: `offered` answers with that one offered decision (by index), exactly as Codex
- * offered it; `scope: 'session'` grants requested permissions for the session instead of the turn.
- */
-export type NativePermissionDecision={toolUseId:string;decision:'allow'|'deny'|'native';by:'app'|'terminal'|'timeout'|'ended';at:number;
- suggestion?:number;message?:string;stop?:true;offered?:number;scope?:'session'};
-export function claudeDecisionPath(directory:string,toolUseId:string){return join(directory,'decision-'+createHash('sha256').update(toolUseId).digest('hex')+'.json');}
-/**
- * Create the one decision file for an exact request; false when a decision already exists (the first one stands).
- * Linked into place from a private temporary file, so it is never seen half-written and never replaced.
- */
-export function claimClaudeDecision(directory:string,row:Omit<NativePermissionDecision,'at'>):boolean{
- if(!TOOL_USE_ID.test(row.toolUseId))throw new FleetError('invalid_request','Invalid permission request id');
- const path=claudeDecisionPath(directory,row.toolUseId),temporary=`${path}.${process.pid}.${randomUUID()}.tmp`;
- writeFileSync(temporary,JSON.stringify({...row,at:Date.now()}),{mode:0o600,flag:'wx'});
- try{linkSync(temporary,path);return true;}
- catch(error){if((error as NodeJS.ErrnoException).code==='EEXIST')return false;throw error;}
- finally{rmSync(temporary,{force:true});}
-}
-export function readClaudeDecision(directory:string,toolUseId:string):NativePermissionDecision|undefined{
- try{
-  const row=JSON.parse(readFileSync(claudeDecisionPath(directory,toolUseId),'utf8')) as NativePermissionDecision;
-  return row.toolUseId===toolUseId&&['allow','deny','native'].includes(row.decision)
-   &&(row.suggestion===undefined||(row.decision==='allow'&&Number.isInteger(row.suggestion)&&row.suggestion>=0&&row.suggestion<MAX_SUGGESTIONS))
-   &&(row.message===undefined||(row.decision==='deny'&&typeof row.message==='string'&&row.message.length>0&&row.message.length<=MAX_FEEDBACK))
-   &&(row.stop===undefined||(row.decision==='deny'&&row.stop===true))
-   &&(row.offered===undefined||(row.decision!=='native'&&Number.isInteger(row.offered)&&row.offered>=0&&row.offered<MAX_OFFERED))
-   &&(row.scope===undefined||(row.decision==='allow'&&row.scope==='session'))?row:undefined;
- }catch{return undefined;}
-}
 /**
  * The decisions in a session's bridge directory not reported yet, each once: a decision file counts only when it is
  * the valid first-wins winner read back through its exact request's own path (a file under another name, a half
@@ -150,7 +119,6 @@ export type ClaudeCommand={name:string;description:string;source:string;plugin?:
  * after the run. confirmed: a file holds the value under the command's key (`already`: it did before the run);
  * unchanged: every file read, none holds it; unconfirmed: a file could not be read. Never inferred from the request.
  */
-export type ClaudeSavedDefault={state:'confirmed'|'unchanged'|'unconfirmed';source?:'user'|'project'|'local';key?:string;already?:true};
 /** `prior`/`after` (/model): the session's model read right before and right after this run (correlated readback). */
 export type ClaudeCommandResult={id:string;state:'done'|'failed';text?:string;error?:string;saved?:ClaudeSavedDefault;prior?:string;after?:string};
 const SAVED_SOURCES=['user','project','local'];
@@ -228,7 +196,6 @@ type RunRequest={runId:string;command:string;args?:string;at:number;handedAt?:nu
 export const RUN_HANDOFF_MS=60_000;
 /** Runs, with their outcome, are kept this long for the App and then dropped. */
 const RUN_KEEP_MS=3_600_000;
-export type NativeCommandRun={runId:string;command:string;args?:string;state:'waiting'|'running'|'done'|'failed'|'expired';text?:string;error?:string;at:number;before?:string|null;saved?:ClaudeSavedDefault;prior?:string;after?:string};
 /** The plugin's finish report, or nothing when it is malformed. */
 export function validFinishReport(state:Pick<ClaudePulse,'finishSupport'|'finishFailure'|'client'>):boolean{
  return (state.finishSupport===undefined||state.finishSupport===true)
@@ -260,7 +227,6 @@ type ReloadRequest={commandId:string;from:string;expected:string;at:number;claim
 export const RELOAD_CONFIRM_MS=60_000;
 /** How long a confirmed update stays reported as just applied. */
 const RELOAD_UPDATED_MS=30_000;
-const TOOL_USE_ID=/^[A-Za-z0-9_.-]{1,200}$/;
 /** The plugin's permission report, or nothing when it is malformed (a bridge state is never trusted blindly). */
 export function validPermissionReport(state:Pick<ClaudePulse,'observesPermissions'|'permissions'|'permissionOutcomes'|'answersPermissions'>):boolean{
  if(state.observesPermissions===undefined&&state.permissions===undefined&&state.permissionOutcomes===undefined&&state.answersPermissions===undefined)return true;
@@ -605,7 +571,7 @@ export class NativeClaudeConversation implements NativeConversationTransport{
   * App, is refused with nothing written; a plugin that stopped refreshing is refused as retryable. The plugin's waiter
   * applies it, also after it reconnects.
   */
- async decide(toolUseId:string,decision:'allow'|'deny',choice:NativeChoice={}){
+ async decide(toolUseId:string,decision:'allow'|'deny',choice:NativeChoice={},expectedOffer?:string){
   if(!TOOL_USE_ID.test(toolUseId)||(decision!=='allow'&&decision!=='deny'))throw new FleetError('invalid_request','Invalid permission decision');
   if(choice.suggestion!==undefined&&(decision!=='allow'||!Number.isInteger(choice.suggestion)||choice.suggestion<0||choice.suggestion>=MAX_SUGGESTIONS))throw new FleetError('invalid_request','Invalid permission decision');
   if(choice.message!==undefined&&(decision!=='deny'||typeof choice.message!=='string'||!choice.message.trim()||choice.message.length>MAX_FEEDBACK))
@@ -619,6 +585,8 @@ export class NativeClaudeConversation implements NativeConversationTransport{
   const ask=state.permissions?.find(a=>a.toolUseId===toolUseId&&a.answerable);
   if(!this.fresh(state)||state.answersPermissions!==true||!validPermissionReport(state)||!ask)
    throw new FleetError('stale_state','This request is no longer waiting for an App decision; answer it in the Claude terminal if it is still open there.');
+  if(expectedOffer!==undefined&&permissionOfferKey(ask)!==expectedOffer)
+   throw new FleetError('stale_state','The Claude permission request changed before your answer.');
   // Only a choice this exact request offers: one of its own received suggestions, feedback only where Claude takes it.
   if(choice.suggestion!==undefined&&!ask.suggestions?.[choice.suggestion])throw new FleetError('stale_state','That choice is no longer offered for this request.');
   if(choice.stop&&!ask.stop)throw new FleetError('stale_state','That choice is no longer offered for this request.');

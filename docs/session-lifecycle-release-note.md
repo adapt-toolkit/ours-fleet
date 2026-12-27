@@ -54,6 +54,18 @@ a managed agent cannot use `up` or `restartRoles` to launch roles directly.
 The standard configuration uses the same implicit path for the runner and
 watchdog on both surfaces. A separate manifest keeps its own path.
 
+`spawnPermanent` and `spawnTemp` review the selected model, effort and fallback
+order through the same admission checks as a direct CLI launch. The function
+you call selects the lifetime. The SDK still returns the file or directory
+path. It preserves creation callbacks and reports offline selection warnings
+through the logger (or a process warning for a temporary launch without one).
+
+Run `ours-fleet web serve` from an owner shell or use the installed service.
+A shell inside a managed agent can pass its launch restrictions to the web
+process. The foreground command now detects those markers before setting up
+web access. The Owner could otherwise connect and then be unable to create
+or restart a role.
+
 `applyRole` writes local role files synchronously and makes no supervisor call.
 It is a materialization primitive. Use the command functions above to start,
 stop or restart a role.

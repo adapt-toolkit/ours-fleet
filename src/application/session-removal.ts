@@ -1,3 +1,4 @@
+import { nativeTraits } from '../harness/native-traits.js';
 import {continueRemoval,type NativeRemovalTarget,type RemovalTarget} from './removal-journal.js';
 import { randomUUID } from 'node:crypto';
 import {
@@ -42,11 +43,6 @@ export interface SessionRemovalDeps {
   /** A durable Ours session whose saved state is gone can no longer be restored. */
   managedStateExists?(roleId: string): boolean;
 }
-
-const NATIVE_ID: Record<'claude' | 'codex', RegExp> = {
-  claude: /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i,
-  codex: /^[A-Za-z0-9][A-Za-z0-9_-]{7,79}$/,
-};
 
 /**
  * Remove a session from Ours, reversibly, whatever started it (a session started in Ours, a native Claude or Codex
@@ -118,10 +114,10 @@ export class SessionRemovalService {
 
   /** Remove an inactive native session (no role row): the same steps, minus the Finish. */
   async removeNative(harness: 'claude' | 'codex', nativeId: string, name?: string,guard?:()=>void) {
-    if (!NATIVE_ID[harness].test(nativeId)) throw new FleetError('invalid_request', `Invalid ${harness === 'claude' ? 'Claude' : 'Codex'} session id`);
+    if (!nativeTraits[harness].validId.test(nativeId)) throw new FleetError('invalid_request', `Invalid ${nativeTraits[harness].name} session id`);
     const live = (await this.deps.rows()).find(item => item.role.nativeParticipation?.harness === harness && item.role.nativeParticipation.nativeId === nativeId);
     if (live) throw new FleetError('conflict', 'This session is running. Remove it from its row so it is finished first.');
-    return this.hideNative(harness, nativeId, name?.trim() || (harness === 'claude' ? 'Claude session' : 'Codex session'),undefined,undefined,guard);
+    return this.hideNative(harness, nativeId, name?.trim() || (nativeTraits[harness].name+' session'),undefined,undefined,guard);
   }
 
   list(): RemovedSessionView[] {

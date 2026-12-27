@@ -2,7 +2,7 @@ import { isDeepStrictEqual } from 'node:util';
 import { findRole, loadConfig, type FleetConfig } from '../config.js';
 import type { InstallOutcome, OpsDeps } from '../ops.js';
 import { defaultConfigPath } from '../paths.js';
-import { inManagedEnvironment, requireManualLaunch } from './team-authority.js';
+import { localLaunchGuard } from './team-authority.js';
 import { FleetError } from './errors.js';
 import { FleetQueryService } from './fleet-query-service.js';
 import {
@@ -62,14 +62,12 @@ async function run(
   // The legacy SDK batch accepts only configured roles. In particular a
   // missing name cannot implicitly select a temporary worker with that ID.
   for (const name of targets) findRole(config, name);
-  const admission = () => {
-    if (action !== 'stop') requireManualLaunch(inManagedEnvironment());
-  };
-  admission();
+  const admission = action === 'stop' ? undefined : localLaunchGuard();
+  admission?.();
   const selected = select(config, targets, configPath);
   const path = selected.path === defaultConfigPath() ? undefined : selected.path;
   const guard = () => {
-    admission();
+    admission?.();
     if ((path ?? defaultConfigPath()) !== selected.path)
       throw new FleetError(
         'stale_state',

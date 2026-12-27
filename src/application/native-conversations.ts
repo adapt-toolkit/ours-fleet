@@ -1,20 +1,19 @@
-import {stat} from 'node:fs/promises';
-import {discoverDesktop} from '../codex-desktop.js';
-import {isNativeHidden} from '../session-hidden.js';
+import {nativeSessions,DesktopSessions} from '../harness/native-sessions.js';
+import {nativeTraits} from '../harness/native-traits.js';
+import type {Participant,Locator} from '../harness/native-session-adapter.js';
 import { canonicalAddress, OURS_ADDRESS, principalCidOf } from '../ours-address.js';
-import {createHash} from 'node:crypto';
-import {join} from 'node:path';
+import {participantDirectory,transcriptDirectory} from '../session/native-directory.js';
 import {NativeParticipation,nativeHostProfile,nativeParticipationRoot,type NativeHarness} from '../native-participation.js';
 import {FleetError} from './errors.js';
 import {NativeConversation} from './native-conversation.js';
-import {NativeClaudeConversation,claudeFeedReplyPath} from './native-claude-conversation.js';
-import {readCodexApprovals} from '../native-codex-approvals.js';
-import {NativeCodexConversation} from './native-codex-conversation.js';
-import type {NativeHostedPermissions} from '../harness/claude-session-resume.js';
 import type {NativePermissionAsk} from './native-conversation.js';
 import {listAllStatuses,recordPermissionResolution,SESSION_ENDED_REASON} from '../statuses/status-store.js';
 import type {ConversationRoleObservation,ConversationRoleState} from './conversation-role-observer.js';
 
+function matches(row:Participant,locator:Locator){
+  return row.harness===locator.harness&&row.nativeId===locator.nativeId&&
+    row.cid===locator.cid&&row.generation===locator.generation;
+}
 /** Owner answers are admitted only while the session's live Ours binding is the expected participant CID (held). */
 export function nativeIdentityFence(registry:Pick<NativeParticipation,'withVerifiedSession'>,harness:NativeHarness,nativeId:string,generation?:string){
   return <T>(expected:string,work:()=>Promise<T>)=>registry.withVerifiedSession(harness,nativeId,self=>{
@@ -24,7 +23,7 @@ export function nativeIdentityFence(registry:Pick<NativeParticipation,'withVerif
 }
 
 /** The web process owns projections, while native participation remains the authority for membership. */
-export class NativeConversations implements NativeHostedPermissions {
+export class NativeConversations {
   private hostedRoles=new Set<string>();
   /** Participants whose runtime Fleet itself hosts now (a resumed Claude SDK runtime, a Codex thread Fleet holds). */
   private hostedRuntimes=new Set<string>();
@@ -32,89 +31,90 @@ export class NativeConversations implements NativeHostedPermissions {
   private registry?:NativeParticipation;
   async initialize(){if(!this.registry)this.registry=new NativeParticipation(await nativeHostProfile());}
   async participation(){await this.initialize();return this.registry!;}
-  private desktop:Awaited<ReturnType<typeof discoverDesktop>>=[];
-  async refreshDesktop(){
-    this.desktop=this.registry?await discoverDesktop(this.registry).catch(()=>[]):[];
+  private desktop=new DesktopSessions();
+  async refreshDesktop(){await this.desktop.refresh(this.registry);}
+  private participants(registry:NativeParticipation,active:Participant[]){
+    return active.map(row=>{
+      const locator=registry.participant(row.name);
+      const bound=!!locator&&matches(row,locator);
+      const {waiting,capabilities}=nativeSessions[row.harness].project(registry,row,bound,this.hostedRoles.has(row.name));
+      const hosted=this.hostedRuntimes.has(row.name);
+      return {waiting,row:{...row,...capabilities,
+        nativeRuntime:hosted?'hosted' as const:'external' as const,
+        finishAvailable:hosted||capabilities.finishAvailable}};
+    });
   }
   list(){
-    const grant=this.desktop.length ? this.registry?.authorization() : undefined;
-    const active=this.registry?.list()??[];
-    const desktop=this.desktop.filter(r=>grant?.codexDesktop && r.grant===grant.grant &&
-      !active.some(a=>a.nativeId===r.nativeId) && this.registry?.desktopAllowed(r.nativeId) && !isNativeHidden('codex',r.nativeId));
-    return [...desktop,...active.map(row=>{
-    const locator=this.registry?.participant(row.name);
-    return {...row,inputAvailable:row.harness==='codex'||!!(locator&&this.registry?.claudeInputAvailable(locator.nativeId)),
-      activity:row.harness==='claude'&&locator?this.registry!.claudeActivity(locator.nativeId):row.activity??'unknown' as const,
-      // Answerable in the App: a hosted runtime's asks, an ordinary Claude session whose plugin holds asks for the App,
-      // or a Codex thread whose approval requests Fleet's worker holds. Other asks are shown, answered in the terminal.
-      permissions:row.harness==='claude'?this.hostedRoles.has(row.name)||!!(locator&&this.registry?.claudePermissionsAnswered(locator.nativeId))
-        :!!(locator&&this.codexApprovals(locator.nativeId)?.answers),
-      permissionsObserved:row.harness==='claude'?(this.hostedRoles.has(row.name)||!!(locator&&this.registry?.claudePermissionsObserved(locator.nativeId)))
-        :!!(locator&&this.codexApprovals(locator.nativeId)?.answers),
-      // Turn interrupt through the session's own channel: Codex's App Server, or a Claude plugin that supports it.
-      interruptAvailable:row.harness==='codex'||!!(locator&&this.registry?.claudeInterruptAvailable(locator.nativeId)),
-      nativeRuntime:this.hostedRuntimes.has(row.name)?'hosted' as const:'external' as const,
-      // Finish: a runtime Fleet hosts is stopped; a Claude terminal/app session ends itself through its plugin; a
-      // Codex thread is unloaded through its App Server (archive, then unarchive).
-      finishAvailable:this.hostedRuntimes.has(row.name)||row.harness==='codex'||!!(locator&&this.registry?.claudeFinishAvailable(locator.nativeId)),
-      ...(row.harness==='codex'?{nativeClient:'terminal' as const}:(()=>{const client=locator&&this.registry?.claudeClient(locator.nativeId);return client?{nativeClient:client}:{};})())};
-  })];}
-  /** The Codex thread's approval requests held by Fleet's worker, read from the conversation's directory. */
-  private codexApprovals(nativeId:string){
-    const directory=this.registry?.conversationDirectory('codex',nativeId);
-    return directory?readCodexApprovals(join(directory,'codex-approvals')):undefined;
+    if(!this.registry)return [];
+    const active=this.registry.list();
+    return [...this.desktop.list(this.registry,active),...this.participants(this.registry,active).map(item=>item.row)];
+  }
+  /** Keep grants, capability flags and permission waiting state together for a lease pass. */
+  async refreshMembership(){
+    const registry=await this.participation();
+    await this.refreshDesktop();
+    const active=registry.list();
+    const desktop=this.desktop.list(registry,active);
+    const participants=this.participants(registry,active);
+    const generations=new Map(active.map(row=>[row.name,row.generation]));
+    for(const row of desktop)generations.set(row.name,undefined);
+    this.retireDisconnected(generations);
+    await this.syncWaiting(participants);
+    return [...desktop,...participants.map(item=>item.row)];
   }
   async session(id:string){
-    const row=this.list().find(row=>row.name===id),grant=this.registry?.authorization();
+    const registry=this.registry;
+    if(!registry)return undefined;
+    const row=this.list().find(row=>row.name===id),grant=registry.authorization();
     if(!row||!grant)return undefined;
-    if('path' in row && grant.codexSocket){
-      const key=grant.grant+':'+id;
-      const cached=this.sessions.get(id);
-      if(cached?.key===key)return cached.session;
-      cached?.session.close();
-      const connected=()=>this.list().some(item=>item.name===id && 'path' in item && item.grant===row.grant);
+    if('path' in row){
+      const storageKey=grant.grant+':'+id;
+      const key=this.desktop.key(row,grant);
+      const cached=this.cached(id,key);
+      if(cached)return cached;
+      const connected=()=>{
+        const current=this.list().find(item=>item.name===id);
+        const fresh=registry.authorization();
+        return !!fresh&&!!current&&'path' in current&&this.desktop.key(current,fresh)===key;
+      };
       const guard=()=>{if(!connected())throw new FleetError('role_not_found','Desktop session closed');};
-      const source=new NativeCodexConversation(grant.codexSocket,row.nativeId,'',id,guard);
-      let cachedRead:{version:string;data:Awaited<ReturnType<typeof source.read>>}|undefined;
-      const session=new NativeConversation({id,cid:id,harness:'codex',readOnly:true,connected,
-        directory:join(nativeParticipationRoot(),'native-conversations',createHash('sha256').update(key).digest('hex')),
-        native:{read:async()=>{
-          guard();
-          const info=await stat(row.path);
-          const version=[info.ino,info.size,info.mtimeMs].join(':');
-          if(cachedRead?.version!==version)cachedRead={version,data:await source.read(row.path)};
-          guard();
-          return {...cachedRead.data,status:this.desktop.find(r=>r.name===id)?.activity==='running'?'busy':'idle'};
-        },
-          submit:async()=>{throw new FleetError('capability_unavailable','Send messages in Codex Desktop');}}});
+      const native=this.desktop.open(row,grant,guard);
+      if(!native)return undefined;
+      const session=new NativeConversation({id,cid:id,harness:row.harness,readOnly:true,connected,
+        directory:transcriptDirectory(nativeParticipationRoot(),storageKey),native});
       this.sessions.set(id,{key,session});
       return session;
     }
-    const locator=this.registry?.participant(id);
-    if(!locator)return undefined;
-    const key=locator.generation?`${row.cid}:${grant.grant}:${locator.generation}`:`${row.cid}:${grant.grant}`;
-    const previous=this.sessions.get(id);
-    if(previous&&previous.key!==key){previous.session.close();this.sessions.delete(id);}
-    let session=this.sessions.get(id)?.session;
-    if(!session){
-      const guard=()=>{const current=this.registry?.participant(id);if(!current||current.cid!==row.cid||current.generation!==locator.generation||this.registry?.authorization()?.grant!==grant.grant)throw new FleetError('role_not_found','Native participant is disconnected');};
-      const identityFence=nativeIdentityFence(this.registry!,locator.harness,locator.nativeId,locator.generation);
-      if(row.harness==='codex'&&grant.codexSocket){
-        session=new NativeConversation({id,cid:row.cid,harness:row.harness,activationGeneration:locator.generation,correspondence:(request)=>this.registry!.correspondence(id,request),
-          directory:join(nativeParticipationRoot(),'native-conversations',createHash('sha256').update(key).digest('hex')),
-          connected:()=>{try{guard();return true;}catch{return false;}},identityFence,
-          native:new NativeCodexConversation(grant.codexSocket,locator.nativeId,row.cid,id,guard,
-           join(nativeParticipationRoot(),'native-conversations',createHash('sha256').update(key).digest('hex'),'codex-approvals'))});
-      }else if(row.harness==='claude'){
-        session=new NativeConversation({id,cid:row.cid,harness:row.harness,activationGeneration:locator.generation,correspondence:(request)=>this.registry!.correspondence(id,request),
-          directory:join(nativeParticipationRoot(),'native-conversations',createHash('sha256').update(key).digest('hex')),
-          connected:()=>{try{guard();return true;}catch{return false;}},identityFence,
-          permissionStatuses:true,permissionsHosted:()=>this.hostedRoles.has(id),
-          native:new NativeClaudeConversation(join(nativeParticipationRoot(),'native-conversations',createHash('sha256').update(key).digest('hex'),'bridge'),locator.nativeId,guard,undefined,undefined,undefined,claudeFeedReplyPath(locator.nativeId),locator.activation)});
-      }else return undefined;
-      this.sessions.set(id,{key,generation:locator.generation,session});
-    }
+    const locator=registry.participant(id);
+    if(!locator||!matches(row,locator)||locator.grant!==grant.grant)return undefined;
+    const adapter=nativeSessions[row.harness];
+    // Keep the durable transcript address stable. Runtime reuse also requires the same transport.
+    const directory=participantDirectory(nativeParticipationRoot(),row,grant.grant);
+    const binding=adapter.binding(locator,grant);
+    const key=JSON.stringify([row.harness,row.nativeId,directory,binding]);
+    const cached=this.cached(id,key);
+    if(cached)return cached;
+    const guard=()=>{
+      const current=registry.participant(id),fresh=registry.authorization();
+      if(!current||!fresh||fresh.grant!==grant.grant||current.grant!==grant.grant||
+          !matches(row,current)||adapter.binding(current,fresh)!==binding)
+        throw new FleetError('role_not_found','Native participant is disconnected');
+    };
+    const transport=adapter.open({locator,row,grant,directory,guard,hosted:()=>this.hostedRoles.has(id)});
+    if(!transport)return undefined;
+    const session=new NativeConversation({id,cid:row.cid,harness:row.harness,activationGeneration:locator.generation,
+      correspondence:(request)=>registry.correspondence(id,request),directory,
+      connected:()=>{try{guard();return true;}catch{return false;}},
+      identityFence:nativeIdentityFence(registry,locator.harness,locator.nativeId,locator.generation),
+      ...transport});
+    this.sessions.set(id,{key,generation:locator.generation,session});
     return session;
+  }
+  private cached(id:string,key:string){
+    const previous=this.sessions.get(id);
+    if(previous?.key===key)return previous.session;
+    if(previous){previous.session.close();this.sessions.delete(id);}
+    return undefined;
   }
   /**
    * Terminal asks reach the feed without an open App view: a session whose plugin reports a waiting ask, or that still
@@ -122,14 +122,14 @@ export class NativeConversations implements NativeHostedPermissions {
    */
   async refreshPermissions(){
     await this.initialize();
-    for(const row of this.list()){
+    const registry=this.registry!;
+    await this.syncWaiting(this.participants(registry,registry.list()));
+  }
+  private async syncWaiting(participants:ReturnType<NativeConversations['participants']>){
+    for(const {row,waiting} of participants){
       if(this.hostedRoles.has(row.name))continue;
-      // A session still showing terminal asks is synchronized even after its plugin stopped reporting (its Claude
-      // exited or was killed): the stale report names no live ask, so its cards end. A new ask needs a live report.
+      // Sync previously visible asks once more after the terminal stops reporting.
       const showing=!!this.sessions.get(row.name)?.session.hasObservedAsks();
-      const locator=this.registry?.participant(row.name);
-      const waiting=row.harness==='claude'?row.permissionsObserved&&row.activity==='waiting'
-        :!!(locator&&this.codexApprovals(locator.nativeId)?.asks.length);
       if(!showing&&!waiting)continue;
       try{await (await this.session(row.name))?.sync();}catch{/* the next pass retries; reads report the error */}
     }
@@ -162,7 +162,7 @@ export class NativeConversations implements NativeHostedPermissions {
   observe(id:string,listener:(state:ConversationRoleState)=>void):ConversationRoleObservation{
     const initial=this.list().find(row=>row.name===id);
     const lifetime=()=>this.registry?.participant(id)?.generation;
-    let state:ConversationRoleState={roleId:id,roleRevision:0,roleLifetime:lifetime()??(initial?.cid||id),availability:initial?'available':'missing',health:'healthy',fallbackHarness:initial?.harness==='codex'?'codex':'claude-code'};
+    let state:ConversationRoleState={roleId:id,roleRevision:0,roleLifetime:lifetime()??(initial?.cid||id),availability:initial?'available':'missing',health:'healthy',fallbackHarness:initial?nativeTraits[initial.harness].roleHarness:'claude-code'};
     const listeners=new Set<(state:ConversationRoleState)=>void>();
     const timer=setInterval(()=>{
       const row=this.list().find(row=>row.name===id);

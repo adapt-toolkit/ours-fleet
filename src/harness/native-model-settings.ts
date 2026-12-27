@@ -21,11 +21,6 @@ export function nativeFieldOptions(state: NativeTranscript, field: keyof NativeS
   }
   return options?.[field] ?? [];
 }
-export const nativeTraits = {
-  claude: { observedEffort: true, backend: 'acp' },
-  codex: { observedEffort: false, backend: 'codex-app-server' },
-} as const;
-
 interface Target {
   generation: string;
   read: () => NativeTranscript;

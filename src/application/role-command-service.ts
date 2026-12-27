@@ -5,7 +5,7 @@ import { memberKey,readMember } from '../supervisor/catalog.js';
 import { canResumeWorker } from './capabilities.js';
 import { retainedTarget } from './retained-restart.js';
 import { loadTempRole } from '../runner.js';
-import { requireManualLaunch } from './team-authority.js';
+import { localLaunchGuard, requireLocalLaunch } from './team-authority.js';
 import { LifecycleJournal } from './lifecycle-journal.js';
 import { continuation } from './continuation.js';
 import { randomUUID } from 'node:crypto';
@@ -70,6 +70,8 @@ export class RoleLifecycleService {
   }
 
   async executeRestart(plan: RestartBatchPlan, onReplacement?: OpsDeps["onReplacement"], guard?: () => void): Promise<void> {
+    requireLocalLaunch();
+    guard=localLaunchGuard(guard);
     if(plan.mode==='keep')
       for(const id of plan.roleIds.length ? plan.roleIds : plan.config.roles.map(role=>role.name))
         requireContinuation(plan.config,id);
@@ -200,7 +202,10 @@ export class RoleCommandService {
   }
 
   async execute(input:Command): Promise<CommandReceipt> {
-    if (input.action!=='stop') requireManualLaunch();
+    if (input.action!=='stop') {
+      requireLocalLaunch();
+      input={...input,guard:localLaunchGuard(input.guard)};
+    }
     const actionId=input.actionId ?? randomUUID();
     if (typeof actionId!=='string' || !actionId || actionId.length>256)
       throw new FleetError('invalid_request','Invalid action ID.');
@@ -288,6 +293,7 @@ export class RoleCommandService {
     expectedRequest?:string;onReceipt?:(receipt:CommandReceipt)=>void;
   }):Promise<CommandReceipt[]> {
     const {action,actionId,guard,expectedRequest}=input;
+    if(action!=='stop')requireLocalLaunch();
     const all=input.roleIds.length===0;
     if((actionId!==undefined || action==='cancel_fresh') && input.roleIds.length!==1)
       throw new FleetError('invalid_request','Provide one exact role name.');

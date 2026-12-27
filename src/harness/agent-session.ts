@@ -53,6 +53,9 @@ export interface AgentSessionAdapter {
   /** Harness-owned environment channel used to pin/recover a model, if any. */
   modelEnvironmentVariable(): string | undefined;
   prepareLaunch(role: ResolvedRole, prep: SessionPrep): PreparedAgentSessionLaunch;
+  /** Runtime-specific keys that must survive role.env overrides. Fleet still
+   * owns managed routing and verifies the model after composing these keys. */
+  protectedLaunchEnvironment?(role: ResolvedRole, prepared: Readonly<Record<string, string>>): Record<string, string>;
   sessionConfigSelections(role: ResolvedRole): AgentSessionConfigSelection[];
   start(options: AgentSessionStartOptions): Promise<AgentSession>;
 }
