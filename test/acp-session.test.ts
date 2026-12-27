@@ -25,6 +25,7 @@ async function start(
   approval: 'ask' | 'allow' | 'deny' = 'allow',
   extra: {
     requireMode?: boolean;
+    permissionTimeoutMs?: number;
     inheritEnvironment?: boolean;
     validateStartupResponse?: AcpSessionOptions['validateStartupResponse'];
     modeId?: string; env?: Record<string, string>; log?(line: string): void;
@@ -32,6 +33,7 @@ async function start(
     cancelTerminateGraceMs?: number;
     afterToolBoundaryTimeoutMs?: number;
     unattended?: 'deny' | 'wait';
+    confirmPermissionMode?: (value: string) => { fleetMode: 'ask' | 'allow'; nativeMode: string };
     permissionMode?: { fleetMode: 'ask' | 'auto' | 'allow'; nativeMode: string };
     configSelections?: Array<{ configId: string; value: string }>;
   } = {},
@@ -50,10 +52,12 @@ async function start(
     },
     modeId: extra.modeId,
     requireMode: extra.requireMode,
+    permissionTimeoutMs: extra.permissionTimeoutMs,
     inheritEnvironment: extra.inheritEnvironment,
     validateStartupResponse: extra.validateStartupResponse,
     configSelections: extra.configSelections,
     permissionMode: extra.permissionMode,
+    confirmPermissionMode: extra.confirmPermissionMode,
     log: extra.log ?? (() => {}),
     ...(extra.cancelGraceMs !== undefined ? { cancelGraceMs: extra.cancelGraceMs } : {}),
     ...(extra.cancelTerminateGraceMs !== undefined
@@ -1671,4 +1675,71 @@ it.each(['effort','reasoning_effort'])('retains the live ACP %s selection for th
     expect(resumed.fields[0].value).toBe('high');
     expect(resumed.generation).not.toBe(generation);
   }finally{await second.close();}
+});
+
+it('isolates a single identified startup message from an unlabelled ACP preamble', async () => {
+  const session = await start();
+  try {
+    const origin = { kind: 'startup' } as const;
+    const message = '{"request_key":"hello:12345678-1234-1234-1234-123456789012","public_greeting":"Hello"}';
+    expect((await session.submitPrompt('split introduction', { origin })).output).toBe(message);
+    expect((await session.submitPrompt('split introduction extra', { origin })).output).toBe('');
+    expect((await session.submitPrompt('split introduction')).output).toBe('private preamble' + message);
+  } finally { await session.close(); }
+});
+
+it.each([false, true])('exposes and verifies only supported live permission choices (ignored=%s)', async ignored => {
+  const session = await start('ask', {
+    modeId: 'default',
+    confirmPermissionMode(nativeMode) {
+      if (!['default', 'bypassPermissions'].includes(nativeMode)) throw Error('unsupported');
+      return { nativeMode, fleetMode: nativeMode === 'default' ? 'ask' : 'allow' };
+    },
+    env: {
+      ACP_FIXTURE_IGNORE_CONFIG: ignored ? '1' : '0',
+      ACP_FIXTURE_CONFIG_OPTIONS: JSON.stringify([{
+        id:'mode', name:'Mode', category:'mode', type:'select', currentValue:'default',
+        options:['default','bypassPermissions','unknown'].map(value => ({value, name:value})),
+      }]),
+    },
+  });
+  try {
+    const {generation, revision, fields} = await session.configureModel();
+    expect(fields).toMatchObject([{kind:'permission', value:'default', scope:'session',
+      options:[{value:'default'},{value:'bypassPermissions'}]}]);
+    const edit = {generation, revision, kind:'permission' as const, value:'bypassPermissions'};
+    expect((await session.configureModel({...edit, value:'unknown'})).error).toBe('unsupported');
+    expect((await session.configureModel({...edit, generation:'old'})).error).toBe('stale');
+    const changed = await session.configureModel(edit);
+    expect(changed.error).toBe(ignored ? 'unconfirmed' : undefined);
+    expect(session.snapshot().permissionMode?.nativeMode).toBe(ignored ? 'default' : edit.value);
+    if (!ignored) expect((await session.configureModel(edit)).error).toBe('stale');
+  } finally { await session.close(); }
+});
+
+it.each(['refused', 'timeout'])('reports a live mode change that was %s without guessing the active mode', async result => {
+  const session = await start('ask', {
+    modeId:'default', permissionTimeoutMs:150,
+    confirmPermissionMode: nativeMode => ({nativeMode, fleetMode:'ask'}),
+    env:{
+      ACP_FIXTURE_MODE_EDIT:result,
+      ACP_FIXTURE_CONFIG_OPTIONS:JSON.stringify([{
+        id:'mode', category:'mode', name:'Mode', type:'select', currentValue:'default',
+        options:['default','plan'].map(value => ({value, name:value})),
+      }]),
+    },
+  });
+  try {
+    const {generation,revision} = await session.configureModel();
+    const response = await session.configureModel({generation,revision,kind:'permission',value:'plan'});
+    expect(response.error).toBe(result === 'refused' ? 'rejected' : 'unconfirmed');
+    const expected = result === 'refused' ? 'default' : undefined;
+    expect(response.fields[0].value).toBe(expected);
+    if(result === 'timeout') await new Promise(resolve=>setTimeout(resolve,300));
+    const current = await session.configureModel();
+    expect(current.fields[0].value).toBe(expected);
+    expect(current.fields[0].options.map(option=>option.value)).toEqual(['default','plan']);
+    expect(session.snapshot().permissionMode?.nativeMode).toBe(expected);
+    expect(session.snapshot().confirmed?.includes('permissions')).toBe(result === 'refused');
+  } finally { await session.close(); }
 });

@@ -265,6 +265,7 @@ export interface SessionSnapshot {
   sessionId?: string;
   lastError?: string;
   pendingPermissionId?: string;
+  pendingPermissionIds?: string[];
   runtimeModel?: RuntimeSelectorMetadata;
   reasoningEffort?: RuntimeSelectorMetadata;
   permissionMode?: {

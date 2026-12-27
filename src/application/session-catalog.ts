@@ -1,5 +1,5 @@
 import { getAdapter, knownAdapters, productionAdapters } from '../harness/registry.js';
-import { FleetError } from './errors.js';
+import { FleetError, LaunchPrerequisiteError } from './errors.js';
 import {
   harnessCapabilities,
   installation,
@@ -316,8 +316,12 @@ export class SessionCatalog {
     if (!['ok', 'expiring'].includes(account.health.state))
       throw invalid('Sign in to the selected subscription in Settings.');
     const available = report.harnesses[0];
-    if (!available?.ready || available.discovery?.state !== 'known')
-      throw invalid('Check the installation and model list for this account, then retry.');
+    if (!available?.ready) {
+      const problem = available?.checks.find(check => !check.ok && check.reason)?.reason;
+      throw new LaunchPrerequisiteError(problem ?? 'harness_unavailable');
+    }
+    if (available.discovery?.state !== 'known')
+      throw new LaunchPrerequisiteError('catalog_unavailable');
     const choice = validateBrainChoice(report, {
       harness,
       session: input.session ?? 'acp',

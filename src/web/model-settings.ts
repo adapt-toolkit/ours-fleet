@@ -1,4 +1,5 @@
 import type { FastifyInstance, FastifyRequest } from 'fastify';
+import { FleetError } from '../application/errors.js';
 import { modelChange } from '../application/session-management.js';
 import type { Change, Settings } from '../session/model-settings.js';
 
@@ -9,6 +10,14 @@ export function registerModelSettings(
 ) {
   app.get(route, (req) => handle(req));
   app.post(route, (req) => {
-    return handle(req, modelChange((req.body as { change?: unknown })?.change));
+    const body = req.body as { change?: unknown; confirmation?: unknown; confirmValue?: unknown };
+    const change = modelChange(body?.change);
+    if (change.kind === 'permission') {
+      const {id, roleId} = req.params as {id?: string; roleId?: string};
+      const target = id ?? roleId;
+      if (!target || target === 'Assistant' || body.confirmation !== target || body.confirmValue !== change.value)
+        throw new FleetError('forbidden', 'Confirm the agent and permission mode.');
+    }
+    return handle(req, change);
   });
 }

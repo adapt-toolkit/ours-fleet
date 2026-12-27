@@ -3,7 +3,10 @@ import type { McpServer } from '@agentclientprotocol/sdk';
 import type { CommonPermissions, FleetPermissionMode, ResolvedRole } from '../config.js';
 import type { AgentSessionAdapter } from './agent-session.js';
 
-export interface PrereqCheck { name: string; ok: boolean; detail: string }
+export interface PrereqCheck {
+  name: string; ok: boolean; detail: string;
+  reason?: 'plugin_check_unknown' | 'plugin_unavailable';
+}
 export interface PrereqReport {
   /** Whether the harness executable itself was found; defaults to `ok`. A missing add-on is not a missing harness. */
   installed?: boolean; ok: boolean; checks: PrereqCheck[];

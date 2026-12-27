@@ -2,7 +2,8 @@ import { admitPrompt, conversationSource, ownerRecovery, OwnerSteers, recipientG
 import type { LocalPromptCommand } from './conversation-types.js';
 import {currentPermission} from '../permission-status.js';
 import {selectedModel} from './selected-model.js';
-import {boundedSetting,settingsSnapshot,changeSettings,type Change,type Settings} from './model-settings.js';
+import {SETTING_TIMEOUT_MS,boundedSetting,settingsSnapshot,changeSettings,type Change,type Settings} from './model-settings.js';
+import { choices } from '../harness/model-options.js';
 import {acpSettings} from '../harness/acp-settings.js';
 import { TurnMessages, type MessageSource } from './message-activity.js';
 import { ConversationObservation } from './conversation-observation.js';
@@ -322,18 +323,59 @@ export class AcpSession implements AgentSession {
     this.observation.publish();
     return result.configOptions;
   }
+  private advertisedModes?: acp.SessionModeState | null;
+  private editingMode = false;
+
+  private permissionField(): Settings['fields'] {
+    const confirm = this.options.confirmPermissionMode;
+    if (!confirm) return [];
+    const option = this.modeOption(this.configOptions);
+    const source = option
+      ? option.options.flatMap(i => 'options' in i ? i.options : [i])
+      : this.advertisedModes?.availableModes.map(({id, name}) => ({value:id, name}));
+    const options = choices(source).filter(({value}) => {
+      try { return confirm(value)?.nativeMode === value; }
+      catch { return false; }
+    });
+    if (!options.length) return [];
+    return [{kind:'permission', value:this.observedMode?.nativeMode, options, scope:'session', effect:'immediate'}];
+  }
+
   async configureModel(change?: Change,guard?:()=>void): Promise<Settings> {
     guard?.();
     const sessionId = this.sessionId;
     if (!sessionId || !this.isAlive()) throw Error('Session offline');
     let epoch: number;
-    const adapter = acpSettings(this.configOptions, (configId, value) =>
-      this.setModelOption(sessionId, epoch = ++this.selectionEpoch, configId, value));
+    const describe = (): import('./model-settings.js').Adapter => {
+      const models = acpSettings(this.configOptions, (configId, value) =>
+        this.setModelOption(sessionId, epoch = ++this.selectionEpoch, configId, value));
+      return {
+        fields: [...models.fields, ...this.permissionField()],
+        apply: async (kind, value) => {
+          guard?.();
+          if (kind === 'permission') {
+            this.editingMode = true;
+            epoch = ++this.selectionEpoch;
+            try {
+              await this.confirmMode(this.advertisedModes, value);
+            } finally {
+              this.editingMode = false;
+              this.observation.publish();
+            }
+          } else await models.apply(kind, value);
+          return describe();
+        },
+      };
+    };
+    const adapter = describe();
     if (!change) return { ...settingsSnapshot(this.sessionGeneration, adapter), warning: this.modelWarning };
     const apply = async () => {
-      const next = await changeSettings(this.sessionGeneration, adapter, change, this.snapshot().readiness !== 'idle');
+      const next = await changeSettings(this.sessionGeneration, adapter, change, this.editingMode || this.snapshot().readiness !== 'idle');
+      if (next.error && change.kind === 'permission')
+        return { ...settingsSnapshot(this.sessionGeneration, describe()), error:next.error };
       if (!next.error) {
         if (!this.selectionCurrent(sessionId, epoch)) throw Error('Session changed');
+        if (change.kind === 'permission') return next;
         this.modelStorage(sessionId).write({
           model: this.runtimeModel?.value,
           effort: runtimeSelector(this.configOptions, 'thought_level')?.value,
@@ -343,9 +385,11 @@ export class AcpSession implements AgentSession {
       return next;
     };
     try {
-      return await boundedSetting(apply());
+      // confirmMode owns the cancellation deadline. Never release the queue
+      // before it invalidates a timed-out mode and detaches its listener.
+      return change.kind === 'permission' ? await apply() : await boundedSetting(apply());
     } catch {
-      return { ...settingsSnapshot(this.sessionGeneration, adapter), error: 'unconfirmed' };
+      return { ...settingsSnapshot(this.sessionGeneration, describe()), error: 'unconfirmed' };
     }
   }
   private observedMode?: SessionSnapshot['permissionMode'];
@@ -399,6 +443,7 @@ export class AcpSession implements AgentSession {
     fileDeliveryRevoked?: boolean;
     toolEvidence: Map<string, string>; planEvidence?: string;
     startedAt: number; toolIds: Set<string>; lastProgressAt: number; progressCount: number; transportFailures: number; boundaryUnknown: boolean;
+    startupMessageId?: string | null;
     id: string; output: string; origin?: SubmitPromptOptions['origin'];
     /** Every admitted prompt this turn carries; `id` is the first. */
     promptIds: string[];
@@ -663,6 +708,7 @@ export class AcpSession implements AgentSession {
       ...(this.activeTurn?.origin ? { activePromptSource: this.activeTurn.console
         ? 'owner-admin-console' as const : this.activeTurn.origin.kind } : {}),
       lastError: this.lastError,
+      pendingPermissionIds: [...this.pendingPermissions.keys()],
       pendingPermissionId: this.pendingPermissions.keys().next().value as string | undefined,
       runningHarness: this.options.harness,
       launchModel: this.options.roleModel,
@@ -1531,6 +1577,7 @@ export class AcpSession implements AgentSession {
       writeFileSync(this.sessionFile, this.sessionId + '\n', { mode: 0o600 });
     // Legacy transports without a config option still use set_mode.
     if (this.options.confirmPermissionMode) {
+      this.advertisedModes = advertisedModes;
       try { await this.confirmMode(advertisedModes); }
       catch (error) {
         throw new PermissionStartupError(error instanceof Error ? error.message : 'Permission mode was not confirmed.', {cause:error});
@@ -1587,8 +1634,8 @@ export class AcpSession implements AgentSession {
   // Empty set_mode responses alone are not acknowledgements of the actual value.
   // Subscribe only for this launch and session. A rejected or ambiguous write
   // must never trigger a second attempt through a different protocol method.
-  private async confirmMode(advertised?: acp.SessionModeState | null): Promise<void> {
-    const expected = this.options.modeId;
+  private async confirmMode(advertised?: acp.SessionModeState | null, change?: string): Promise<void> {
+    const expected = change ?? this.options.modeId;
     const sessionId = this.sessionId;
     const option = this.modeOption(this.configOptions);
     const hint = this.options.permissionHint ?? 'Check the ACP adapter and its advertised permission modes.';
@@ -1609,13 +1656,14 @@ export class AcpSession implements AgentSession {
       timer = setTimeout(() => {
         reject(Error('timeout'));
         abort.abort();
-      }, this.options.permissionTimeoutMs ?? 20_000);
+      }, change ? Math.min(this.options.permissionTimeoutMs ?? Infinity, SETTING_TIMEOUT_MS)
+        : this.options.permissionTimeoutMs ?? 20_000);
     });
     const set = async () => {
       if (!option) {
         await this.connection.agent.request(acp.methods.agent.session.setMode,
           { sessionId, modeId: expected }, request);
-        if (advertised?.currentModeId === expected) return expected;
+        if (!change && advertised?.currentModeId === expected) return expected;
         return event;
       }
       const result = await this.connection.agent.request(acp.methods.agent.session.setConfigOption,
@@ -1630,6 +1678,10 @@ export class AcpSession implements AgentSession {
     try {
       actual = await Promise.race([set(), deadline, this.terminated]);
     } catch (error) {
+      if (change) {
+        if (!abort.signal.aborted && typeof (error as {code?:unknown})?.code === 'number') throw error;
+        this.observedMode = undefined;
+      }
       const why = error instanceof Error && error.message === 'timeout' ? 'timed out' :
         !this.isAlive() ? 'interrupted' : 'refused';
       throw Error(`ACP permission mode '${expected}' ${why}. ${hint}`);
@@ -1637,6 +1689,7 @@ export class AcpSession implements AgentSession {
       clearTimeout(timer);
       this.modeListener = undefined;
     }
+    if (change && (!actual || (conflict && actual === expected))) this.observedMode = undefined;
     if (this.closing || !this.isAlive() || sessionId !== this.sessionId || conflict || actual !== expected)
       throw Error(`ACP permission mode '${expected}' not confirmed. ${hint}`);
     this.observeMode(actual);
@@ -2071,9 +2124,24 @@ export class AcpSession implements AgentSession {
     switch (update.sessionUpdate) {
       case 'agent_message_chunk': {
         const phase = messagePhase;
-        if (this.activeTurn && update.content.type === 'text'
-            && phase !== 'commentary' && phase !== 'ambiguous')
-          this.activeTurn.output += update.content.text;
+        const turn = this.activeTurn;
+        if (turn && phase !== 'commentary') {
+          // ACP can send an unlabelled preamble followed by a single framed
+          // startup message. Never join separate messages into an envelope.
+          if (turn.origin?.kind === 'startup') {
+            const id = typeof update.messageId === 'string' && update.messageId || undefined;
+            if (phase === 'ambiguous' || update.content.type !== 'text' ||
+                (turn.startupMessageId !== undefined && turn.startupMessageId !== id)) {
+              turn.startupMessageId = null;
+              turn.output = '';
+            } else if (id && turn.startupMessageId === undefined) {
+              turn.startupMessageId = id;
+              turn.output = '';
+            }
+          }
+          if (turn.startupMessageId !== null && update.content.type === 'text' && phase !== 'ambiguous')
+            turn.output += update.content.text;
+        }
         this.events.emit('agent_text', {
           turnId: this.activeTurn?.id,
           origin: this.activeTurn?.origin,

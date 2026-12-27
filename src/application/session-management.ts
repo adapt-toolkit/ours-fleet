@@ -55,7 +55,7 @@ export function modelChange(value: unknown): Change {
   const c = value as Change;
   if (
     !c ||
-    !['model', 'effort'].includes(c.kind) ||
+    !['model', 'effort', 'permission'].includes(c.kind) ||
     [c.value, c.generation, c.revision].some(
       (v) => typeof v !== 'string' || !v.trim() || v.length > 256,
     ) ||
@@ -221,6 +221,8 @@ export class SessionManagement {
     target: { kind: 'live' } | { kind: 'profile'; scope: string } = { kind: 'live' },
   ): Promise<Settings> {
     if (change !== undefined) change = modelChange(change);
+    if (target.kind === 'profile' && change?.kind === 'permission')
+      return profileModel(this.context, target.scope, change);
     if (target.kind === 'profile')
       return change
         ? this.editProfile((context) => profileModel(context, target.scope, change))
@@ -240,10 +242,10 @@ export class SessionManagement {
     this.guard();
     return {
       snapshot,
-      model: async () => {
+      model: async (change?: Change) => {
         if (!control)
           throw new FleetError('capability_unavailable', 'Model settings are not supported.');
-        return this.configure(control);
+        return this.configure(control, change);
       },
     };
   }

@@ -1207,3 +1207,66 @@ it('keeps discovery available without granting Assistant powers for a legacy des
     await server.close();
   }
 });
+
+it('reports the same safe plugin prerequisite in preview and create and rechecks the reviewed plan', async () => {
+  const configPath = join(home, 'fleet.yaml');
+  writeV2Fixture(configPath, 'defaults: { harness: codex, session: acp }\nroles: {}\n');
+  const claims = new OwnerTickets();
+  const creation = new RoleCreationService({
+    configPath, binPath: '/bin/false', ops: {} as never,
+    identityProvisioner: { exists: async () => false } as never,
+  });
+  const model = 'gpt-6.2-sol';
+  const services = {
+    creation, codexModels: async () => ({state: 'known', models: [model]}),
+    subscriptions: {
+      check: async () => ({health: {state: 'ok'}}),
+      list: async () => [{provider: 'codex', activeProfileId: 'fixture'}],
+    },
+  } as unknown as WebServices;
+  const request = {
+    name: 'PluginFixture', lifetime: 'permanent',
+    brain: {inline: {harness: 'codex', session: 'acp', model, effort: 'medium'}},
+    role: {inline: {mission: 'Fixture'}}, permissions: {approval: 'ask', filesystem: 'workspace'},
+    openAfterCreate: false,
+  };
+  const run = (action: 'agent.preview' | 'agent.create', previewHash?: unknown) =>
+    executeOwner(services, claims.take(claims.offerWork(binding.runtime, {
+      action, requestId: 'plugin-fixture', target: request.name, params: {request, ...(previewHash ? {previewHash} : {})},
+    }))!);
+  const check = vi.spyOn(getAdapter('codex'), 'checkPrereqs').mockResolvedValue({ok:true, checks:[]});
+  try {
+    const preview = await run('agent.preview');
+    expect(preview.previewHash).toBeTruthy();
+    for (const reason of ['plugin_check_unknown','plugin_unavailable'] as const) {
+      check.mockResolvedValue({ok:false, installed:true, allowExistingLaunch:reason === 'plugin_check_unknown',
+        checks:[{name:'ours plugin', ok:false, reason, detail:'private-runtime-text'}]});
+      for (const action of ['agent.preview','agent.create'] as const) {
+        const result = await run(action, action === 'agent.create' ? preview.previewHash : undefined);
+        expect(result).toMatchObject({state:'rejected', code:'prerequisite_unavailable', reason, message:expect.stringMatching(/plugin/i)});
+        expect(JSON.stringify(result)).not.toContain('private-runtime-text');
+      }
+    }
+  } finally { check.mockRestore(); }
+});
+
+it('binds a live permission edit to a direct owner source and explicit target and choice', async () => {
+  const tickets = new OwnerTickets();
+  const source = message('owner', binding.scope, 'working', 'Поменяй Атласу режим на полный доступ');
+  const change = {kind:'permission', generation:'live', revision:'current', value:'bypassPermissions'};
+  const edit = { action:'live.change' as const, target:'Atlas', requestId:'mode-1', source,
+    params:{...change, confirmation:'Atlas', confirmValue:change.value} };
+  expect(() => tickets.offerWork(binding.runtime, edit)).toThrow('forbidden');
+  expect(() => tickets.offer(binding, {...edit,source:''})).toThrow();
+  const configureModel = vi.fn(async () => ({generation:'live',revision:'new',fields:[
+    {kind:'permission', value:change.value, options:[{value:change.value}]}]}));
+  const run = (params: typeof edit.params, requestId:string) => executeOwner(
+    {session:async()=>({configureModel})} as never,
+    tickets.take(tickets.offer(binding, {...edit,params, requestId}))!);
+  expect(await run({...edit.params, confirmation:'Other'}, 'mode-2')).toMatchObject({state:'rejected'});
+  expect(configureModel).not.toHaveBeenCalled();
+  expect(await run(edit.params,'mode-1')).toMatchObject({state:'succeeded'});
+  expect(configureModel.mock.calls[0]?.[0]).toEqual(change);
+  await run(edit.params,'mode-1');
+  expect(configureModel).toHaveBeenCalledTimes(1);
+});

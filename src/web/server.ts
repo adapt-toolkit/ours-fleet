@@ -84,7 +84,8 @@ import type { OfferedModels } from '../subscriptions/cli.js';
 import type { SubscriptionService } from '../subscriptions/service.js';
 
 import type { LayoutBindingGrants } from '../rooms-tasks/layout-binding-grants.js';
-import { registerStatusAnswerRoutes, statusFleetError } from '../statuses/status-routes.js';
+import { findStatus, permissionStatusId } from '../statuses/status-store.js';
+import { publicStatus, registerStatusAnswerRoutes, statusFleetError } from '../statuses/status-routes.js';
 import { feedScope, listFeed } from '../statuses/status-feed.js';
 
 
@@ -1602,13 +1603,53 @@ export async function buildWebServer(
     return receipt;
   });
 
+  // The personal conversation never grants access to the transcript stream.
+  // Read only the live request IDs and join their existing public Feed cards.
+  app.get<{Params:{id:string}}>('/api/v1/roles/:id/permissions', async request => {
+    const session = auth.authenticate(request);
+    const id = request.params.id;
+    if (!privateTranscriptBlocked(id)) return {personal:false};
+    const binding = livePersonalScope(id);
+    if (!binding) throw new FleetError('capability_unavailable','Personal session unavailable.');
+    const live = liveSession(id, session, 'control');
+    const {snapshot} = await (await services.session(id)).describe();
+    live.checkResponse();
+    if (livePersonalScope(id)?.scope !== binding.scope)
+      throw new FleetError('stale_state','The conversation changed.');
+    if (!snapshot?.generation || !snapshot.alive)
+      throw new FleetError('offline','The session is offline.');
+    const sessionGeneration = snapshot.generation;
+    const pendingPermissionIds = snapshot.pendingPermissionIds ??
+      (snapshot.pendingPermissionId ? [snapshot.pendingPermissionId] : []);
+    const cards = pendingPermissionIds.flatMap(permissionId => {
+      const row = findStatus(permissionStatusId(binding.cid, sessionGeneration, permissionId));
+      if (!row || row.state !== 'active' || row.kind !== 'permission' || row.author.role !== id ||
+          row.author.identity_cid !== binding.cid || row.permission?.session_generation !== sessionGeneration ||
+          row.permission.permission_id !== permissionId) return [];
+      return [publicStatus(row)];
+    });
+    return {personal:true, scopeToken:binding.scope, sessionGeneration, pendingPermissionIds,
+      readiness:snapshot.readiness, alive:true, cards};
+  });
+
   app.post<{ Params: { id: string; permissionId: string } }>(
     '/api/v1/roles/:id/permissions/:permissionId', async request => {
       const session = auth.authenticate(request, true);
       const roleId=request.params.id;
       const live=liveSession(roleId,session,'control');
+      const body = (request.body??{}) as Record<string,unknown>;
+      const personal = privateTranscriptBlocked(roleId);
+      if (personal) {
+        const binding = livePersonalScope(roleId);
+        if (!binding || !body.sessionGeneration) throw new FleetError('stale_state','Check the live permission request.');
+        const {snapshot} = await (await services.session(roleId)).describe();
+        live.guard();
+        if (!snapshot?.alive || body.sessionGeneration !== snapshot.generation ||
+            livePersonalScope(roleId)?.scope !== binding.scope)
+          throw new FleetError('stale_state','The permission session changed.');
+      }
       const {action,receipt}=await live.service.permission(
-        request.params.permissionId,(request.body??{}) as Record<string,unknown>,true,
+        request.params.permissionId,body,!personal,
       );
       if(action)await audit.record({requestId:request.id,browser:session.id,roleId,action,result:'accepted'});
       live.checkResponse();

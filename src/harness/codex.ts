@@ -348,14 +348,29 @@ async function commandAvailable(command: string, exec: Exec): Promise<boolean> {
   return r.code === 0;
 }
 
-function hasInstalledOursPlugin(output: string): boolean {
+function hasInstalledOursPlugin(output: string): boolean | undefined {
   try {
     const value = JSON.parse(output) as { installed?: Array<Record<string, unknown>> };
-    return (value.installed ?? []).some(plugin =>
+    if (!Array.isArray(value.installed)) return undefined;
+    return value.installed.some(plugin =>
       (plugin.name === 'ours' || (typeof plugin.pluginId === 'string' && plugin.pluginId.startsWith('ours@')))
       && plugin.installed === true
       && plugin.enabled === true);
-  } catch { return false; }
+  } catch { return undefined; }
+}
+
+// The full list can wait on unrelated remote marketplaces. Prefer positive
+// evidence from the installer marketplace. Older CLIs and alternative installs
+// still get the unfiltered check, sharing the original five-second budget.
+async function oursPlugin(exec: Exec) {
+  const started = performance.now();
+  const scoped = await exec('codex', ['plugin', 'list', '--marketplace', 'ours-codex-marketplace', '--json'], { timeout: 5_000 });
+  if (scoped.code === 0 && hasInstalledOursPlugin(scoped.stdout))
+    return { enabled: true, timedOut: false };
+  const timeout = Math.floor(5_000 - (performance.now() - started));
+  if (scoped.timedOut || timeout <= 0) return { enabled: undefined, timedOut: true };
+  const all = await exec('codex', ['plugin', 'list', '--json'], { timeout });
+  return { enabled: all.code === 0 ? hasInstalledOursPlugin(all.stdout) : undefined, timedOut: !!all.timedOut };
 }
 
 export function makeCodexAdapter(
@@ -440,10 +455,10 @@ export function makeCodexAdapter(
       const [r, hasOursCodex, plugins] = await Promise.all([
         exec('codex', ['--version'], { timeout: 5_000 }),
         commandAvailable('ours-codex', exec),
-        exec('codex', ['plugin', 'list', '--json'], { timeout: 5_000 }),
+        oursPlugin(exec),
       ]);
       const ok = r.code === 0;
-      const hasOursPlugin = plugins.code === 0 && hasInstalledOursPlugin(plugins.stdout);
+      const hasOursPlugin = plugins.enabled === true;
       return {
         ok: ok && hasOursPlugin,
         installed: ok,
@@ -465,10 +480,11 @@ export function makeCodexAdapter(
           {
             name: 'ours plugin',
             ok: hasOursPlugin,
+            reason: hasOursPlugin ? undefined : plugins.enabled === false ? 'plugin_unavailable' : 'plugin_check_unknown',
             detail: hasOursPlugin
               ? 'installed and enabled — ours tools and monitor tools are available'
               : plugins.timedOut ? 'The Ours plugin check timed out. Installation is unverified.'
-              : plugins.code !== 0
+              : plugins.enabled === undefined
                 ? 'Could not verify the Ours plugin. Check codex plugin list --json on the host.'
                 : 'not installed — run: npm i -g @ours.network/codex && ours-codex-install',
           },

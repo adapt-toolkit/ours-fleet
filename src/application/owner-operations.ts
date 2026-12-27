@@ -14,7 +14,7 @@ import { AssistantIntents } from './assistant-intents.js';
 import type { TelegramDelivery } from './telegram-deliveries.js';
 import { WorkspaceDeviceStore } from '../web/workspace-devices.js';
 import { ConfigurationPolicyError } from './configuration-policy.js';
-import { FleetError } from './errors.js';
+import { FleetError, LaunchPrerequisiteError } from './errors.js';
 
 import { checkPrivateRequest, isPrivate, privateActions } from './owner-private.js';
 export const reads = [
@@ -165,6 +165,7 @@ export function workRequest({action, params}: Operation) {
   if (action === 'receipt') return params.administration !== true;
   if (isWorkAction(action)) return true;
   if (!workspaceActions.has(action)) return false;
+  if (action === 'live.change' && params.kind === 'permission') return false;
   if (action === 'session.native') return params.field === 'model' || params.field === 'effort';
   if (action === 'agent.create') {
     // The creation service validates the full request and rechecks the
@@ -546,6 +547,8 @@ export async function runOnce(
 // Emit only known reason codes, never a provider diagnostic, role document,
 // prompt text, login code, private pathname or transport error.
 export function ownerFailure(error: unknown, read = false): Outcome {
+  if (error instanceof LaunchPrerequisiteError)
+    return {state: 'rejected', code: error.code, reason: error.reason, message: error.message};
   const code =
     error instanceof FleetError
       ? error.code

@@ -343,7 +343,14 @@ createInterface({ input: process.stdin }).on('line', line => {
       break;
     }
     case 'session/set_config_option': {
-      if (process.env.ACP_FIXTURE_SET_CONFIG_FAIL === '1') {
+      const edit = message.params.configId === 'mode' && message.params.value === 'plan'
+        ? process.env.ACP_FIXTURE_MODE_EDIT : undefined;
+      if (edit === 'timeout') {
+        setTimeout(() => send({ jsonrpc:'2.0', id:message.id, result:{configOptions:
+          fixtureConfigOptions.map(option=>({...option, currentValue:'plan'}))} }), 300);
+        break;
+      }
+      if (edit === 'refused' || process.env.ACP_FIXTURE_SET_CONFIG_FAIL === '1') {
         send({ jsonrpc: '2.0', id: message.id,
           error: { code: -32602, message: 'config unavailable' } });
         break;
@@ -376,7 +383,13 @@ createInterface({ input: process.stdin }).on('line', line => {
         });
         break;
       }
-      if (/\bambiguous phase\b/i.test(text)) {
+      if (text.startsWith('split introduction')) {
+        update({sessionUpdate:'agent_message_chunk',content:{type:'text',text:'private preamble'}});
+        for (const part of ['{"request_key":"hello:12345678-1234-1234-1234-123456789012",', '"public_greeting":"Hello"}'])
+          update({sessionUpdate:'agent_message_chunk',messageId:'intro',content:{type:'text',text:part}});
+        if (text.endsWith('extra'))
+          update({sessionUpdate:'agent_message_chunk',messageId:'other',content:{type:'text',text:'other'}});
+      } else if (/\bambiguous phase\b/i.test(text)) {
         update({
           sessionUpdate: 'agent_message_chunk', messageId: 'ambiguous-1',
           content: { type: 'text', text: 'Unclassified adapter output' },

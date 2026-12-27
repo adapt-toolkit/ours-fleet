@@ -270,7 +270,8 @@ describe('validateOptions / prereqs', () => {
   it('distinguishes a failed plugin probe from a confirmed missing plugin', async () => {
     const adapter = makeCodexAdapter(async (_, args, opts) => {
       if (args[0] === 'plugin') {
-        expect(opts?.timeout).toBe(5_000);
+        expect(opts?.timeout).toBeGreaterThan(0);
+        expect(opts?.timeout).toBeLessThanOrEqual(5_000);
         return { stdout: '', stderr: '', code: 1 };
       }
       return { stdout: '1.0.0', stderr: '', code: 0 };
@@ -508,5 +509,36 @@ it('separates plugin deadline expiry on an installed CLI from absence or other p
     }).checkPrereqs();
     expect(report.ok).toBe(false);
     expect(!!report.allowExistingLaunch).toBe(kind==='deadline');
+  }
+});
+
+it('checks the Ours marketplace without waiting for unrelated plugin sources', async () => {
+  const calls: string[][] = [];
+  const adapter = makeCodexAdapter(async (cmd, args, opts) => {
+    if (args[0] !== 'plugin') return okExec(cmd, args, opts);
+    calls.push(args);
+    if (!args.includes('ours-codex-marketplace'))
+      return {code: 1, timedOut: true, stdout: '', stderr: ''};
+    return okExec(cmd, args, opts);
+  });
+  expect((await adapter.checkPrereqs()).ok).toBe(true);
+  expect(calls).toEqual([['plugin', 'list', '--marketplace', 'ours-codex-marketplace', '--json']]);
+});
+
+it('keeps alternate Ours marketplaces and treats malformed lists as unknown', async () => {
+  for (const alternate of [true, false]) {
+    const calls: string[][] = [];
+    const adapter = makeCodexAdapter(async (cmd, args, opts) => {
+      if (args[0] !== 'plugin') return okExec(cmd, args, opts);
+      calls.push(args);
+      if (args.includes('--marketplace')) return {code: 0, stdout: '{"installed":[]}', stderr: ''};
+      return {code: 0, stderr: '', stdout: alternate
+        ? '{"installed":[{"pluginId":"ours@alternate","installed":true,"enabled":true}]}'
+        : 'truncated'};
+    });
+    const report = await adapter.checkPrereqs();
+    expect(calls).toHaveLength(2);
+    expect(report.ok).toBe(alternate);
+    if (!alternate) expect(report.checks.find(c => c.name === 'ours plugin')).toMatchObject({reason:'plugin_check_unknown'});
   }
 });

@@ -239,3 +239,13 @@ it('needs no MCP call for the first greeting under ask and publishes only an exp
     s.close();
   }
 });
+
+it('accepts both greeting field orders without accepting duplicate keys or mixed output', async () => {
+  const { first } = await provision();
+  const b = verifiedAgentBinding(first.runtime)!;
+  const key = 'hello:' + randomUUID();
+  const body = JSON.stringify({ request_key: key, public_greeting: 'Welcome' });
+  for (const raw of [body + body, 'private ' + body, body.replace('{', '{"request_key":"' + key + '",')])
+    expect(publishIntroduction(b, key, raw, () => {})).toBe(false);
+  expect(publishIntroduction(b, key, body)).toBe(true);
+});

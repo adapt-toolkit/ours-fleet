@@ -10,6 +10,9 @@ import { activateAgentChat } from '../../src/assistant-chat/agent-scope.js';
 
 it('checks the live target for every operation and never resolves a file from another agent', async () => {
   const { home, first, ready } = await provision();
+  const {recordPermissionRequest} = await import('../../src/statuses/status-store.js');
+  const decision = vi.fn(async () => ({state:'accepted'}));
+  const pending = {alive:true,generation:'g1',pendingPermissionId:'p1',readiness:'awaiting_permission',lastError:'PRIVATE-TRACE'};
   const services = {
     repository: {
       list: async () => [{ id: 'Assistant' }],
@@ -17,7 +20,9 @@ it('checks the live target for every operation and never resolves a file from an
       stateDir: () => first.runtime.dir,
     },
     session: async () => ({
+      respondPermissionV2: decision,
       describe: async () => ({
+        snapshot:pending,
         features: ['generation_bound_prompts', 'idle_bound_prompts', 'targeted_voice_interrupt'],
       }),
       conversationPage: async () => ({
@@ -79,6 +84,23 @@ it('checks the live target for every operation and never resolves a file from an
     };
     const one = await target(a),
       two = await target(b);
+    const livePath = '/api/v1/roles/Analyst/permissions';
+    const permissionCard = recordPermissionRequest({role:'Analyst',identityCid:first.runtime.cid}, {
+      sessionGeneration:'g1', permissionId:'p1', title:'Read messages', requestedAt:new Date().toISOString(),
+      options:[{optionId:'once',name:'Yes',kind:'allow_once'}],
+    });
+    const answer = {commandId:'command1',sessionGeneration:'g1',optionId:'once'};
+    const shown = await get(livePath);
+    expect(shown.statusCode,shown.body).toBe(200);
+    expect(shown.json()).toMatchObject({scopeToken:one.scopeToken,sessionGeneration:'g1',
+      pendingPermissionIds:['p1'],cards:[{status_id:permissionCard.status_id}]});
+    expect(shown.body).not.toContain('PRIVATE-TRACE');
+    expect((await app.inject({method:'GET',url:livePath,headers:boundary})).statusCode).not.toBe(200);
+    expect((await post(livePath+'/p1',{...answer,sessionGeneration:'old'})).statusCode).toBe(409);
+    expect((await post(livePath+'/p1',{optionId:'once'})).statusCode).not.toBe(200);
+    expect(decision).not.toHaveBeenCalled();
+    expect((await post(livePath+'/p1',answer)).statusCode).toBe(200);
+    expect(decision).toHaveBeenCalledWith({...answer,permissionId:'p1'});
     const query = (args: typeof one) => '?' + new URLSearchParams(args).toString();
     const file = {
       name: 'note.txt',

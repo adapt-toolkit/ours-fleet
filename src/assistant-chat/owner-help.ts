@@ -109,7 +109,7 @@ export const groups = {
     'agent.apply':
       'Use the current revision and fresh boolean. For fresh=true repeat target in params.confirmation.',
     'live.settings': 'Read available runtime choices, generation and revision.',
-    'live.change': 'Set one field with kind (model or effort), value, generation and revision.',
+    'live.change': 'Set one advertised field with kind, value, generation and revision from live.settings. Model and effort are ordinary. For permission use only a direct explicit Owner instruction with protected source, confirmation equal to target and confirmValue equal to the exact advertised value. Never infer consent from a request for information. Session only.',
     receipt:
       'Target receipt ID. For administrative receipts set params.administration=true. Inspect actual state if missing or pending, never repeat an unknown action.',
   },

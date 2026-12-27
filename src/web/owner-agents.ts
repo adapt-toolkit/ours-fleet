@@ -168,7 +168,8 @@ export async function agentAction(
         request.unverifiedIdentityAcknowledged,
       ])
         z.boolean().optional().parse(flag);
-      const preview = await s.creation.preview(request,{catalog,guard});
+      // The actual create rechecks at admission, including after a prior preview.
+      const preview = await s.creation.preview(request,{catalog,guard,checkAccount:action === 'agent.preview'});
       const {
         name,
         harness,
@@ -308,9 +309,17 @@ export async function agentAction(
     case 'live.settings':
     case 'live.change': {
       // The bound Owner can manage models without opening the transcript.
-      const settings = await session.model(
-        action === 'live.change' ? modelChange(p) : undefined,
-      );
+      let change;
+      if (action === 'live.change' && p.kind === 'permission') {
+        // Only a verified direct Owner delivery can authorize an explicit mode
+        // change. A workspace ticket, proposal or model edit is insufficient.
+        if (a.actor || !a.words.length || a.input.confirmedProposal || id === 'Assistant') forbid();
+        requireExactTarget(a);
+        const {confirmation, confirmValue, ...selection} = p;
+        if (confirmValue !== selection.value) forbid();
+        change = modelChange(selection);
+      } else if (action === 'live.change') change = modelChange(p);
+      const settings = await session.model(change);
       if (settings.error) return {
         state: action === 'live.change' && settings.error === 'unconfirmed' ? 'uncertain' : 'rejected',
         code: settings.error,

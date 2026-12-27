@@ -27,7 +27,7 @@ export interface AgentContext {
   services: ProfileServices;
   id: string;
   guard(): void;
-  inspect(): Promise<{ snapshot?: SessionSnapshot; model(): Promise<Settings> }>;
+  inspect(): Promise<{ snapshot?: SessionSnapshot; model(change?: Change): Promise<Settings> }>;
 }
 const invalid = (message: string) => new FleetError('invalid_request', message);
 const stale = () => new FleetError('stale_state', 'Settings changed. Reload before continuing.');
@@ -101,12 +101,22 @@ export async function profileModel(
   guard();
   const { role, current } = read(services, id);
   const { harness } = role;
-  const before = await personalModelSettings(context, scope, current.revision, role);
+  let applyMode: ((value:string) => Promise<Settings>) | undefined;
+  const before = await personalModelSettings(context, scope, current.revision, role, apply => {applyMode = apply;});
   guard();
   read(services, id, current.revision);
-  if (!change || before.error) return before;
+  if (!change || (before.error && !(change.kind === 'permission' && before.error === 'account_unavailable'))) return before;
   const error = checkChoice(before, change, false);
   if (error) return { ...before, error };
+  if (change.kind === 'permission') {
+    if (!applyMode) return {...before, error:'unsupported'};
+    const applied = await applyMode(change.value);
+    const after = await personalModelSettings(context, scope, current.revision, role);
+    guard();
+    read(services, id, current.revision);
+    const confirmed = after.fields.find(f => f.kind === 'permission')?.value === change.value;
+    return {...after, error:applied.error ?? (confirmed ? undefined : 'unconfirmed')};
+  }
   const selected = (kind: Change['kind']) => before.fields.find((f) => f.kind === kind)?.value;
   const model = change.kind === 'model' ? change.value : selected('model');
   if (!model) return { ...before, error: 'unsupported' };

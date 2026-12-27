@@ -41,6 +41,13 @@ it('isolates personal choices and restart receipts by agent and incarnation', as
     receipts.set(actionId, receipt);
     return receipt;
   });
+  let mode = 'default';
+  const configureModel = vi.fn(async (change?: {value:string}) => {
+    if (change) mode = change.value;
+    return { generation:'session-a', revision:mode, fields:[
+      {kind:'permission',scope:'session',value:mode,options:[{value:'default'},{value:'plan'}]},
+    ]};
+  });
   const services = {
     configuration,
     commands: { execute, get: (id: string) => receipts.get(id) },
@@ -51,6 +58,7 @@ it('isolates personal choices and restart receipts by agent and incarnation', as
         ['codex', 'claude'].map((provider) => ({ provider, activeProfileId: 'private' })),
     },
     session: async (id: string) => ({
+      configureModel,
       describe: async () => ({
         features: [],
         snapshot: {
@@ -124,6 +132,18 @@ it('isolates personal choices and restart receipts by agent and incarnation', as
     expect(read.json().running.model).toBe('Analyst test');
     expect(read.body).not.toContain('private');
     expect((await settings(a, two)).statusCode).toBe(409);
+    const report = (await settings(a,one,'/model-settings')).json();
+    expect(report.fields).toContainEqual(expect.objectContaining({kind:'permission',value:'default'}));
+    const change = {generation:report.generation,revision:report.revision,kind:'permission',value:'plan'};
+    const apply = (confirmation:string) => post(a+'/settings/model-settings',
+      {...one,change,confirmation,confirmValue:'plan'});
+    expect((await apply('Reader')).statusCode).toBe(403);
+    expect(mode).toBe('default');
+    expect((await apply('Analyst')).json().fields).toContainEqual(expect.objectContaining({kind:'permission',value:'plan'}));
+    expect((await apply('Analyst')).json().error).toBe('stale');
+    expect(configureModel.mock.calls.filter(([edit]) => edit).map(([edit])=>edit)).toEqual([
+      {...change,generation:'session-a',revision:'default'}]);
+    expect(configuration.read(true).revision).toBe(before.revision);
     const submit = (props: object) =>
       post(a + '/settings', { ...one, revision: read.json().revision, ...props });
     const choice = { harness: 'claude-code', model: 'claude-test', effort: 'high' };

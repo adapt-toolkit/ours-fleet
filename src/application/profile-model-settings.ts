@@ -18,12 +18,13 @@ export function checkProfileAccess(error: unknown): undefined {
 
 type Saved = { harness: string; session: string; model?: string | null; effort?: string | null };
 
-/** A profile edit configures the next launch. Never send a change to the running session. */
+/** Model and effort configure the next launch. Permission is a session-only field. */
 export async function personalModelSettings(
   context: AgentContext,
   scope: string,
   revision: string,
   saved: Saved,
+  bindMode?: (apply: (value: string) => Promise<Settings>) => void,
 ): Promise<Settings> {
   const { services, id, guard, inspect } = context;
   const identity = [scope, id, revision];
@@ -56,6 +57,20 @@ export async function personalModelSettings(
     guard();
     if (live.error) return unavailable(live.error);
     if (!live.fields.some((field) => field.options.length)) return unavailable('discovery_failed');
+  }
+
+  const permission = id !== 'Assistant' && live?.fields.find(f => f.kind === 'permission' && f.scope === 'session');
+  if (permission && live) {
+    const {generation, revision} = live;
+    bindMode?.(async value => {
+      guard();
+      const result = await readLive({kind:'permission', value, generation, revision});
+      guard();
+      if (!result.error && (result.generation !== generation ||
+          result.fields.find(f => f.kind === 'permission')?.value !== value))
+        return {...result, error:'unconfirmed'};
+      return result;
+    });
   }
 
   // Account choices apply to the next start even if the current session is
@@ -111,6 +126,7 @@ export async function personalModelSettings(
         fields: [
           { ...common, kind: 'model', value: model, options },
           { ...common, kind: 'effort', value: effort, options: efforts },
+          ...(permission ? [permission] : []),
         ],
       },
     ),

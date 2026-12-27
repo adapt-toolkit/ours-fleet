@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto';
-export type Kind = 'model' | 'effort';
+export type Kind = 'model' | 'effort' | 'permission';
 export type Choice = { value: string; label?: string; scope?: Setting['scope']; resetEffort?: boolean };
 export type Values = Partial<Record<Kind, string>>;
 export type Change = { generation: string; revision: string; kind: Kind; value: string };
@@ -39,13 +39,14 @@ export function checkChoice(state: Settings, change: Change, busy: boolean): Set
   )
     return 'unsupported';
 }
+export const SETTING_TIMEOUT_MS = 3000;
 export async function boundedSetting<T>(operation: Promise<T>): Promise<T> {
   let timer: ReturnType<typeof setTimeout> | undefined;
   try {
     return await Promise.race([
       operation,
       new Promise<never>((_, reject) => {
-        timer = setTimeout(() => reject(Error('Setting response timed out')), 3000);
+        timer = setTimeout(() => reject(Error('Setting response timed out')), SETTING_TIMEOUT_MS);
       }),
     ]);
   } finally {
