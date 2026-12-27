@@ -180,7 +180,7 @@ import { vi } from 'vitest';
 import { writeFileSync } from 'node:fs';
 import { parse, stringify } from 'yaml';
 import { generateSetup, publishSetup } from '../src/init-wizard.js';
-import { prepareTeamInputs, teamGuard } from '../src/application/team-launch.js';
+import { prepareTeamInputs, teamGuard, checkTeamSession, launchInputs, seatTemplate } from '../src/application/team-launch.js';
 import { allocateLayoutMemberName } from '../src/rooms-tasks/layout-member-retirement.js';
 import { getTask } from '../src/rooms-tasks/task-state.js';
 import { agentDir } from '../src/paths.js';
@@ -280,6 +280,9 @@ it('recovers the same request across an Assistant restart and two concurrent lau
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js';
 import { startMcpEndpoint } from '../src/agent-ours/mcp-endpoint.js';
+import { withAgentLaunch } from '../src/application/team-authority.js';
+import { FleetConfigService } from '../src/web/fleet-config-service.js';
+import { readSubscriptionState } from '../src/subscriptions/store.js';
 import { agentActor } from '../src/application/agent-actor.js';
 import { listTasks } from '../src/rooms-tasks/task-state.js';
 
@@ -362,6 +365,50 @@ it.each([false, true])('launches one room and one member via authenticated MCP w
     expect(f.rooms.size).toBe(1);
     expect(f.running.size).toBe(1);
     expect(f.events.filter(e => e.startsWith('spawn '))).toHaveLength(1);
+    if (temporary) {
+      // The room exists now. Add one reviewed seat without changing the
+      // launch seal or rerunning the original assignment.
+      const guard = () => { agentActor(runtime); };
+      const selection = {
+        agentTemplate: 'Critic', role: 'Critic', slot: 'reviewer',
+        configurationRevision: new FleetConfigService({ configPath: config }).read().revision,
+      };
+      const preview = await app.previewMember(taskId, selection, guard);
+      const request = { ...selection, requestId: 'add-reviewer', previewHash: preview.previewHash };
+      const add = () => withAgentLaunch(runtime, () => app.addMember(taskId, request, undefined, guard));
+      const original = getTask(taskId).assistant_team!;
+      await add();
+      await expect.poll(async () => (await app.memberAddition(taskId, request.requestId)).state,
+        { timeout: 5000 }).toBe('succeeded');
+      expect((await add()).state).toBe('succeeded');
+      expect(getTask(taskId).assistant_team).toEqual(original);
+      expect(f.rooms.size).toBe(1);
+      expect(f.running.size).toBe(2);
+      expect(f.events.filter(e => e.startsWith('assign '))).toHaveLength(2);
+      const runId = 'task-' + taskId;
+      const snapshot = new Bound(config).open(runId).snapshot();
+      expect(snapshot.rooms.task.ready).toEqual(['lead', 'reviewer']);
+      expect(snapshot.definition.rooms.task.members).toEqual(['lead']);
+      const pin = { profileId: readSubscriptionState().providers.codex.activeProfileId,
+        provider: 'codex' as const, pinnedAt: new Date().toISOString() };
+      for (const key of ['lead', 'reviewer']) {
+        const name = snapshot.participants[key].instance!.agent!;
+        const template = key === 'lead'
+          ? seatTemplate(getTask(taskId), key, snapshot.agent_templates!.Researcher, true)
+          : snapshot.agent_templates!['added-reviewer'];
+        const selected = launchInputs(config).cfg.resolveAgentDefinition!(name, template);
+        const owner = { taskId, creationActionId: runId + ':' + key, layout: { runId, participant: key } };
+        await checkTeamSession(owner, selected, pin, config, probe);
+        await expect(checkTeamSession(owner, { ...selected, model: 'wrong' }, pin, config, probe)).rejects.toThrow();
+      }
+      const verify = teamGuard(runId, config, probe);
+      const changed = structuredClone(snapshot);
+      changed.additional_members!.reviewer.hash = 'f'.repeat(64);
+      await expect(verify(changed, 'assignment:task:reviewer')).rejects.toThrow();
+      const foreign = structuredClone(snapshot);
+      foreign.participants.reviewer.instance!.agent = 'Other';
+      await expect(verify(foreign, 'assignment:task:reviewer')).rejects.toThrow();
+    }
     writeFileSync(descriptor, JSON.stringify({ ...runtime, ...params, generation: 2 }));
     await expect(invoke(create)).rejects.toThrow('forbidden');
     expect(listTasks()).toHaveLength(1);
