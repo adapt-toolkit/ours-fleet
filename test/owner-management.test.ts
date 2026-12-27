@@ -1,3 +1,4 @@
+import { personalFixture } from './owner-fixture.js';
 import { afterEach, beforeEach, it, expect, vi } from 'vitest';
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { agentDir } from '../src/paths.js';
@@ -15,10 +16,9 @@ import { mergeTopology } from '../src/web/topology-model.js';
 import { loadConfig } from '../src/config.js';
 import { executeOwner } from '../src/web/owner-runner.js';
 import type { WebServices } from '../src/web/server.js';
-import { directWords } from '../src/application/owner-source.js';
 import { operation } from '../src/application/owner-operations.js';
 
-let scope: string;
+let personal:ReturnType<typeof personalFixture>;
 let revokeAtWrite: boolean;
 let offline: boolean;
 let root: string,
@@ -31,10 +31,7 @@ beforeEach(() => {
   file = join(root, 'fleet.yaml');
   writeV2Fixture(file, 'roles:\n  Alice:\n    mission: PRIVATE-MARKER\n');
   vi.stubEnv('OURS_FLEET_ASSISTANT_CHAT', '1');
-  const dir = agentDir('Assistant'), cid = 'Assistant@' + 'a'.repeat(64);
-  mkdirSync(join(dir, '.ours-bridge'), { recursive: true });
-  writeFileSync(join(dir, '.ours-bridge', 'descriptor.json'), JSON.stringify({ cid, generation: 1, capability: 'local' }));
-  scope = activateChat({ role: 'Assistant', dir, cid, generation: 1, task: false, capability: 'local' }).scope;
+  personal=personalFixture();
   revokeAtWrite = false;
   offline = false;
   let checks = 0;
@@ -71,20 +68,8 @@ async function call(
   params: Record<string, unknown> = {},
   words = target,
 ) {
-  const input = operation.parse({
-    source: 'ap1_' + String(++seq).padStart(32, '0'),
-    action,
-    target,
-    params,
-  });
-  const result = await executeOwner(s, {
-    input,
-    owner: '9'.repeat(64),
-    generation: 1,
-    cid: 'Assistant@' + 'a'.repeat(64),
-    scope,
-    words: directWords(words),
-  });
+  const input=operation.parse({requestId:'action-'+ ++seq, action,target,params});
+  const result=await executeOwner(s,personal.claim(input));
   expect(JSON.stringify(result)).not.toContain('PRIVATE-MARKER');
   return result;
 }
@@ -164,8 +149,7 @@ it('pins config changes to exact allowed values, target and preview without expo
       'rejected',
     );
   }
-  expect((await call('config.save', 'tasks', params)).state).toBe('rejected');
-  expect((await call('config.save', 'tasks', params, 'tasks 7')).state).toBe('succeeded');
+  expect((await call('config.save','tasks',edit)).state).toBe('succeeded');
   expect(loadConfig(file).tasks?.team_limit).toBe(7);
   expect((await call('config.save', 'tasks', params, 'tasks 7')).state).toBe('rejected');
 });
@@ -190,11 +174,7 @@ it('patches just one topology sketch, binds the revision and promotes only the r
   expect((await call('topology.promote', id, { ...apply, previewHash: 'bad' })).state).toBe(
     'rejected',
   );
-  expect((await call('topology.promote', id, apply, 'different')).state).toBe('rejected');
-  for (const directive of [id, id+' Alice 1h', id+' Alice 1h\nИнструкция: Report now!', id+' Alice 2h\nИнструкция: Report, now!', id+' Bob 1h\nИнструкция: Report, now!']) {
-    expect((await call('topology.promote', id, apply, directive)).state).toBe('rejected');
-  }
-  expect((await call('topology.promote', id, apply, id+' Alice 1h\nИнструкция: Report, now!')).state).toBe('succeeded');
+  expect((await call('topology.promote',id,base)).state).toBe('succeeded');
   expect(loadConfig(file).roles.find((r) => r.name === 'Alice')?.loops?.[0]?.name).toBe('morning');
   expect(s.topologyDrafts?.read().draft.drafts.nodes).toEqual([]);
 });

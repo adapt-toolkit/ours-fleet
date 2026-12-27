@@ -84,7 +84,7 @@ import type { OfferedModels } from '../subscriptions/cli.js';
 import type { SubscriptionService } from '../subscriptions/service.js';
 
 import type { LayoutBindingGrants } from '../rooms-tasks/layout-binding-grants.js';
-import { findStatus, permissionStatusId } from '../statuses/status-store.js';
+import { pendingPermissions } from './pending-permissions.js';
 import { publicStatus, registerStatusAnswerRoutes, statusFleetError } from '../statuses/status-routes.js';
 import { feedScope, listFeed } from '../statuses/status-feed.js';
 
@@ -523,8 +523,8 @@ export async function buildWebServer(
     const session = auth.authenticate(request, true);
     const body = request.body as { request?: CreateRoleSessionRequest; previewHash?: string };
     const idempotencyKey = String(request.headers['idempotency-key'] ?? '');
-    if (!body?.request || !body.previewHash)
-      throw new FleetError('invalid_request', 'request and previewHash are required');
+    if (!body?.request)
+      throw new FleetError('invalid_request', 'request is required');
     const action = await services.creation.create(
       body.request, body.previewHash, idempotencyKey, session.id, creationAccess(session));
     events.publish('creation.changed', action, action.roleId);
@@ -819,9 +819,9 @@ export async function buildWebServer(
     auth.authenticate(request, true);
     const submitted = (request.params as { id: string }).id;
     const confirm = (request.query as { confirm?: string }).confirm;
-    // Exact raw ref-twice confirmation is validated before existence or idempotency.
-    if (confirm !== submitted)
-      throw new FleetError('invalid_request', 'confirm must exactly repeat the task id or key');
+    // Legacy clients may also supply the target in the query.
+    if (confirm !== undefined && confirm !== submitted)
+      throw new FleetError('invalid_request', 'conflicting task IDs');
     // A deleted key still maps to its canonical ID, so a repeated DELETE stays idempotent.
     const taskId = taskRef(request, { allowDeleted: true });
     const accepted = await taskApi(() => requireTaskRooms().requestTaskDeletion({
@@ -837,7 +837,7 @@ export async function buildWebServer(
     return {
       task_id: taskId, accepted: true, deletion: 'pending',
       ...(outcome.error ? { error: outcome.error } : {}),
-      recovery: `Repeat DELETE /api/v1/tasks/${submitted}?confirm=${submitted}.`,
+      recovery: `Repeat DELETE /api/v1/tasks/${submitted}.`,
     };
   });
   // Removes only the Done task's own working folder; the task, Progress, To review files and chat history stay.
@@ -1616,20 +1616,8 @@ export async function buildWebServer(
     live.checkResponse();
     if (livePersonalScope(id)?.scope !== binding.scope)
       throw new FleetError('stale_state','The conversation changed.');
-    if (!snapshot?.generation || !snapshot.alive)
-      throw new FleetError('offline','The session is offline.');
-    const sessionGeneration = snapshot.generation;
-    const pendingPermissionIds = snapshot.pendingPermissionIds ??
-      (snapshot.pendingPermissionId ? [snapshot.pendingPermissionId] : []);
-    const cards = pendingPermissionIds.flatMap(permissionId => {
-      const row = findStatus(permissionStatusId(binding.cid, sessionGeneration, permissionId));
-      if (!row || row.state !== 'active' || row.kind !== 'permission' || row.author.role !== id ||
-          row.author.identity_cid !== binding.cid || row.permission?.session_generation !== sessionGeneration ||
-          row.permission.permission_id !== permissionId) return [];
-      return [publicStatus(row)];
-    });
-    return {personal:true, scopeToken:binding.scope, sessionGeneration, pendingPermissionIds,
-      readiness:snapshot.readiness, alive:true, cards};
+    const {cards,...pending} = pendingPermissions(id,binding.cid,snapshot);
+    return {personal:true, scopeToken:binding.scope, ...pending, cards:cards.map(row => publicStatus(row))};
   });
 
   app.post<{ Params: { id: string; permissionId: string } }>(

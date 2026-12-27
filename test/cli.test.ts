@@ -598,7 +598,7 @@ describe('ours-fleet CLI', () => {
   it('docs distinguish archiving from explicit deletion and explain legacy flags', async () => {
     const r = await run(['docs']);
     expect(r.code).toBe(0);
-    expect(r.stdout).toContain('room delete <id> <id>');
+    expect(r.stdout).toContain('room delete <id>');
     expect(r.stdout).toContain('deprecated alias');
     expect(r.stdout).toContain('Room history remains available');
     expect(r.stdout).toContain('accepted for compatibility and have no effect');

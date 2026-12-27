@@ -1,14 +1,14 @@
+import { digest } from '../src/assistant-chat/store.js';
+import { personalFixture } from './owner-fixture.js';
 import { it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { executeOwner } from '../src/web/owner-runner.js';
 import { operation } from '../src/application/owner-operations.js';
-import { checkPrivateRequest } from '../src/application/owner-private.js';
-import { directWords } from '../src/application/owner-source.js';
 import type { WebServices } from '../src/web/server.js';
 import type { WebAuth } from '../src/web/auth.js';
-import { bindBrowserRequest } from '../src/web/owner-browser.js';
+import { bindAppBrowser } from '../src/web/owner-browser.js';
 let root: string;
 beforeEach(() => {
   root = mkdtempSync(join(tmpdir(), 'owner-login-'));
@@ -20,6 +20,7 @@ afterEach(() => {
 });
 const submitter = { id: 'secret-device', absoluteExpiresAt: Date.now() + 60000 };
 function fixture() {
+  const personal=personalFixture();
   const status = {
     provider: 'codex',
     state: 'awaiting_user',
@@ -49,40 +50,16 @@ function fixture() {
     params: Record<string, unknown> = {},
     session: typeof submitter | null = submitter,
   ) => {
-    const source = 'ap1_' + String(++seq).padStart(32, '0');
-    if (session) bindBrowserRequest(auth, source, session);
-    const input = operation.parse({ source, target, action, params });
-    checkPrivateRequest(input, 'Please ' + action + ' ' + target);
-    return executeOwner(
-      s,
-      {
-        input,
-        owner: '9'.repeat(64),
-        scope: 'owner',
-        cid: 'Assistant',
-        generation: 1,
-        words: directWords(target),
-      },
-      auth,
-    );
+    if(session) bindAppBrowser(auth,personal.scope,session);
+    const input=operation.parse({requestId:'login-'+ ++seq, action,target,params});
+    return executeOwner(s,personal.claim(input),auth);
   };
   return { ask, cancel, startLogin, logoutSession, sessionValid };
 }
-it('recognizes product spelling and confirmed provider clarification, without accepting another provider', () => {
-  for (const target of ['codex', 'claude']) {
-    const name=target==='codex'?'Codex':'Claude';
-    for (const action of ['login.start','login.cancel','login.status']) {
-      const input=operation.parse({source:'ap1_'+'b'.repeat(32),action,target,params:action==='login.status'?{}:{confirmation:target},confirmedProposal:action});
-      expect(()=>checkPrivateRequest(input,'Вы про '+name+'?')).not.toThrow();
-      expect(()=>checkPrivateRequest(input,'Войди в '+name)).not.toThrow();
-      expect(()=>checkPrivateRequest(input,'Войди в '+(target==='codex'?'Claude':'Codex'))).toThrow();
-    }
-  }
-});
 it('pins sign-in to the issuing browser and returns no code, session, URL or login id to Assistant', async () => {
   const { ask, cancel, startLogin, sessionValid } = fixture();
   const p = { confirmation: 'codex' };
-  expect((await ask('login.start', 'codex', p, null)).state).toBe('rejected');
+  expect(await ask('login.start','codex',p,null)).toMatchObject({state:'rejected',reason:'app_not_open'});
   expect(startLogin).not.toHaveBeenCalled();
   const accepted = await ask('login.start', 'codex', p);
   expect(accepted).toMatchObject({ state: 'accepted', code: 'awaiting_user' });
@@ -90,10 +67,12 @@ it('pins sign-in to the issuing browser and returns no code, session, URL or log
   const status = await ask('login.status', 'codex');
   expect(status).toMatchObject({ state: 'succeeded', code: 'awaiting_user' });
   expect(JSON.stringify([accepted, status])).not.toContain('secret');
-  const params = { ...p, revision: status.revision };
-  expect((await ask('login.cancel', 'codex', params, { ...submitter, id: 'other' })).state).toBe(
-    'rejected',
-  );
+  const params = { ...p, revision: status.revision,deviceId:digest(['app-browser',submitter.id]) };
+  const choice = await ask('login.cancel','codex',{revision:status.revision},{...submitter,id:'other'});
+  expect(choice).toMatchObject({state:'rejected',reason:'device_required',
+    activeDeviceIds:[params.deviceId,digest(['app-browser','other'])],message:expect.stringContaining('deviceId')});
+  expect(JSON.stringify(choice)).not.toContain('secret');
+  expect(await ask('login.status','codex',{deviceId:'missing'})).toMatchObject({reason:'device_unavailable'});
   expect((await ask('login.cancel', 'codex', { ...p, revision: 'wrong' })).state).toBe('rejected');
   expect(cancel).not.toHaveBeenCalled();
   expect((await ask('login.cancel', 'codex', params)).state).toBe('succeeded');
@@ -105,8 +84,21 @@ it('logout cannot name any device other than the browser that issued the owner r
   const { ask, logoutSession } = fixture();
   expect((await ask('device.logout', 'other', { confirmation: 'other' })).state).toBe('rejected');
   expect(logoutSession).not.toHaveBeenCalled();
-  expect((await ask('device.logout', 'device', { confirmation: 'device' })).state).toBe(
+  expect((await ask('device.logout', digest(['app-browser',submitter.id]), {})).state).toBe(
     'succeeded',
   );
-  expect(logoutSession).toHaveBeenCalledWith(submitter);
+  expect(logoutSession).toHaveBeenCalledWith(expect.objectContaining(submitter));
+});
+
+it('requires a choice for distinct workspaces and never ignores an explicit device', async () => {
+  const { issuingWorkspace } = await import('../src/web/owner-browser.js');
+  const auth={sessionValid:()=>true} as unknown as WebAuth;
+  bindAppBrowser(auth,'one',{...submitter,workspace:'first'});
+  bindAppBrowser(auth,'two',{...submitter,id:'other',workspace:'unrelated'});
+  expect(issuingWorkspace(auth,'one')).toBe('first');
+  bindAppBrowser(auth,'one',{...submitter,id:'second',workspace:'first'});
+  expect(()=>issuingWorkspace(auth,'one','bad')).toThrow(/deviceId/);
+  bindAppBrowser(auth,'one',{...submitter,id:'second',workspace:'second'});
+  expect(()=>issuingWorkspace(auth,'one')).toThrow(/deviceId/);
+  expect(issuingWorkspace(auth,'one',digest(['app-browser','second']))).toBe('second');
 });

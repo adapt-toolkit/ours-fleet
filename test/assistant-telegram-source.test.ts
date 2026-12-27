@@ -142,7 +142,7 @@ it('keeps message identity stable for a later edit and never treats the edit as 
   expect(two?.edited).toBe(true);
 });
 
-it('binds launch to the original live turn even when prompt strings repeat', async () => {
+it('attributes inbox activity to the original turn even when prompt strings repeat', async () => {
   const tracker = new TelegramDeliveries(
     () => channel,
     async () => receipt,
@@ -153,41 +153,4 @@ it('binds launch to the original live turn even when prompt strings repeat', asy
   expect(proof?.inTurn?.(turn)).toBe(true);
   expect(proof?.inTurn?.([...turn])).toBe(false);
   expect(proof?.inTurn?.(undefined)).toBe(false);
-});
-it('accepts proposal evidence only for a later Telegram message with known send time', async () => {
-  const now = Date.now();
-  const time = vi.spyOn(Date, 'now').mockReturnValue(now);
-  try {
-    for (const stamp of [undefined, now - 60000, now + 1, now]) {
-      const tracker = new TelegramDeliveries(
-        () => channel,
-        async () => receipt,
-      );
-      tracker.acknowledge(['turn'], channel.address, ['proposal']);
-      tracker.accept({ messages: [{ ...payload, occurred_at_ms: stamp }] }, incoming.recipient);
-      const msg = await tracker.resolve(incoming.wireId, incoming.recipient);
-      expect(msg).toBeDefined();
-      expect(msg?.proposal).toEqual(stamp === now ? ['proposal'] : undefined);
-      time.mockReturnValue(now + 30 * 60_000);
-      expect(msg?.proposal).toBeUndefined();
-      time.mockReturnValue(now);
-    }
-  } finally {
-    time.mockRestore();
-  }
-});
-
-it('binds a reply to the resolved Owner source of the sending turn only',async()=>{
-  for (const same of [true,false]){
-    const next='E'.repeat(64),turn=['task'];
-    const tracker=new TelegramDeliveries(()=>channel,async(_route,wire)=>wire===next?{...receipt,messageId:9}:receipt);
-    tracker.accept({messages:[payload]},incoming.recipient,turn);
-    const original=await tracker.resolve(incoming.wireId,incoming.recipient);
-    tracker.acknowledge(same?turn:[...turn],channel.address,['proposal']);
-    tracker.accept({messages:[{...payload,wire_id:next,occurred_at_ms:Date.now()}]},incoming.recipient,['answer']);
-    const reply=await tracker.resolve(next,incoming.recipient);
-    expect(reply?.proposal).toEqual(['proposal']);
-    expect(reply?.proposalOrigin?.source).toBe(same?original!.id:undefined);
-    expect(reply?.id).not.toBe(original?.id);
-  }
 });

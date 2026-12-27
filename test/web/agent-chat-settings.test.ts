@@ -139,7 +139,7 @@ it('isolates personal choices and restart receipts by agent and incarnation', as
       {...one,change,confirmation,confirmValue:'plan'});
     expect((await apply('Reader')).statusCode).toBe(403);
     expect(mode).toBe('default');
-    expect((await apply('Analyst')).json().fields).toContainEqual(expect.objectContaining({kind:'permission',value:'plan'}));
+    expect((await post(a+'/settings/model-settings',{...one,change})).json().fields).toContainEqual(expect.objectContaining({kind:'permission',value:'plan'}));
     expect((await apply('Analyst')).json().error).toBe('stale');
     expect(configureModel.mock.calls.filter(([edit]) => edit).map(([edit])=>edit)).toEqual([
       {...change,generation:'session-a',revision:'default'}]);
@@ -169,7 +169,7 @@ it('isolates personal choices and restart receipts by agent and incarnation', as
     expect(
       (await post(a + '/settings/restart', { ...restart, confirmation: 'Reader' })).statusCode,
     ).toBe(400);
-    const started = await post(a + '/settings/restart', { ...restart, confirmation: 'Analyst' });
+    const started = await post(a + '/settings/restart', restart);
     expect(started.statusCode, started.body).toBe(202);
     expect(execute).toHaveBeenCalledWith(
       expect.objectContaining({ roleId: 'Analyst', action: 'restart_fresh' }),

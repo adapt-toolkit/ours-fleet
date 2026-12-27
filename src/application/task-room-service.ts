@@ -477,7 +477,6 @@ export class TaskRoomApplicationService {
       review: request.memberReview, actor: request.actor, cfg,
       template: preparedPlan?.snapshot, definitions: launchDefinitions,
       target: { operation: 'task.create', title: request.title, list: request.list ?? 'default' },
-      action: { brief, roomPolicy, key: request.idempotencyKey },
     });
     const unlock = preparedPlan ? acquireLaunchSnapshotLock() : undefined;
     let sealedHash: string | undefined;
@@ -564,7 +563,6 @@ export class TaskRoomApplicationService {
     const primary = await reviewPrimaryRoom({
       review: request.memberReview, actor: request.actor, cfg, template, definitions,
       target: { operation: 'room.create', name: request.name },
-      action: { brief, goal: request.goal, roomPolicy },
     });
     return this.provisionRoom(cfg, {
       title: request.name, brief, goal: request.goal,
@@ -888,7 +886,7 @@ export class TaskRoomApplicationService {
         return {settled: !room, error: room?.close?.error, error_at: room?.close?.error_at};
       },
       recordFailure: message => !recorded ? Promise.resolve() : recordManagedRoomCloseError(roomId, message,
-        recoveryHint ?? `External delete worker failed to start. Retry room delete ${roomId} ${roomId}.`),
+        recoveryHint ?? `External delete worker failed to start. Retry room delete ${roomId}.`),
     });
     return { deleted: !pending, pending, error };
   }
@@ -1300,7 +1298,7 @@ export class TaskRoomApplicationService {
       if (['active', 'review'].includes(task.state)) return { task, status: 'already_active' };
       const primary = await reviewPrimaryRoom({
         mission: true, review: input.memberReview, actor: input.actor, cfg, template: snapshot,
-        target: taskReviewTarget(task), action: { title: task.title, brief: task.brief, roomPolicy },
+        target: taskReviewTarget(task),
       });
       return this.ensureLayoutWork(task, input.deferLayoutStart, primary);
     }
@@ -1416,7 +1414,6 @@ export class TaskRoomApplicationService {
       mission: !!layout,
       review: input.memberReview, actor: input.actor, cfg, template:snapshot, definitions:launchDefinitions,
       target: taskReviewTarget(task,room),
-      action: { title:task.title, brief:task.brief, roomPolicy },
     });
     if (preparedPlan && !task.room_id) {
       const unlock = acquireLaunchSnapshotLock();

@@ -442,7 +442,7 @@ function assertNoPendingTerminalIntent(task: TaskRecord): void {
 export function assertNoPendingDeletion(task: TaskRecord): void {
   if (task.deletion?.status === 'pending') {
     throw new TaskStateError(
-      `task ${task.task_id} is pending deletion; run 'ours-fleet task delete ${task.task_id} ${task.task_id}' to retry cleanup`,
+      `task ${task.task_id} is pending deletion; run 'ours-fleet task delete ${task.task_id}' to retry cleanup`,
     );
   }
 }

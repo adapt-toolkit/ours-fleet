@@ -66,3 +66,36 @@ it('retains journal diagnostics exclusively when transcript access remains autho
  expect(publicActivity(row,true).detail).toBe('adapter stopped');
  expect(publicActivity(row,false).detail).toBeUndefined();
 });
+
+it('keeps App results on the verified personal turn and suppresses mixed or external turns', () => {
+  const messages = new TurnMessages(vi.fn());
+  const origin = {kind:'owner-admin-console',commandId:'synthetic',personalApp:true} as const;
+  const app = {promptId:'one',origin};
+  const promptIds = TurnMessages.promptIds([app]);
+  const live = {promptIds};
+  expect(messages.appResultChannel(live)).toBe(promptIds);
+  expect(messages.appResultChannel()).toBeUndefined();
+  expect(messages.appResultChannel({...live,cancellationSource:'owner'})).toBeUndefined();
+  const steered = TurnMessages.promptIds([app]);
+  TurnMessages.invalidateChannel(steered);
+  expect(messages.appResultChannel({...live,promptIds:steered})).toBeUndefined();
+  const both = TurnMessages.promptIds([app,{...app,promptId:'two'}]);
+  expect(messages.appResultChannel({promptIds:both})).toBe(both);
+  const external = {promptId:'other',origin:{...origin,personalApp:undefined}};
+  for (const members of [[],[external],[app,external],[external,app],[app,{promptId:'unknown'}]]) {
+    expect(messages.appResultChannel({promptIds:TurnMessages.promptIds(members)})).toBeUndefined();
+  }
+  expect(messages.appResultChannel({promptIds:[...both]})).toBeUndefined();
+  // Revocation precedes asynchronous sender classification.
+  TurnMessages.inboxDelivery(promptIds,{messages:[]});
+  expect(messages.appResultChannel(live)).toBe(promptIds);
+  TurnMessages.inboxDelivery(promptIds,{messages:[{direction:'in'}]});
+  expect(messages.appResultChannel(live)).toBeUndefined();
+  expect(messages.snapshot(promptIds)).toEqual({});
+  messages.accept(promptIds,'telegram');
+  expect(messages.appResultChannel(live)).toBeUndefined();
+  const next = TurnMessages.promptIds([app]);
+  expect(messages.appResultChannel({...live,promptIds:next})).toBe(next);
+  messages.accept(next,'peer');
+  expect(messages.appResultChannel({...live,promptIds:next})).toBeUndefined();
+});

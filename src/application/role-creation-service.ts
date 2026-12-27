@@ -333,8 +333,6 @@ export class RoleCreationService {
       warnings.push(`identity '${request.name}' will be created and bound by the harness on first boot`);
     else
       warnings.push('identity existence could not be verified; first-boot creation may be required');
-    if ((effective.permissions.approval==='allow'||effective.permissions.filesystem==='unrestricted') && !request.highRiskAcknowledged)
-      throw new FleetError('invalid_request', 'high-risk permissions require explicit acknowledgment');
     const capabilities = await this.capabilities();
     const prerequisites = [...capabilities.reasons];
     if (existingIdentity === 'verified' && !request.reuseExistingIdentityAcknowledged)
@@ -360,7 +358,7 @@ export class RoleCreationService {
   }
 
   async create(
-    input: CreateRoleSessionRequest, previewHash: string, idempotencyKey: string, browserSession: string,
+    input: CreateRoleSessionRequest, previewHash: string | undefined, idempotencyKey: string, browserSession: string,
     /** Checks a new request only; a retry of an accepted request returns its action. */
     checkNewRequest?: CreationAccess | ((input: CreateRoleSessionRequest) => Promise<void>),
   ): Promise<CreationAction> {
@@ -396,7 +394,7 @@ export class RoleCreationService {
     if(accepted)return accepted;
     const {preview,assertCurrent}=reviewed;
     assertCurrent();
-    if (preview.previewHash !== previewHash)
+    if (previewHash !== undefined && preview.previewHash !== previewHash)
       throw new FleetError('stale_state', 'preview is stale; review the effective plan again');
     if (preview.prerequisites.length)
       throw new FleetError('prerequisite_unavailable', preview.prerequisites.join('; '));

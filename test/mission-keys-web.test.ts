@@ -104,15 +104,15 @@ describe('mission keys over the authenticated web API', () => {
     expect(missing.statusCode).toBe(404);
   });
 
-  it('requires the exact raw ref twice for DELETE and keeps a deleted key idempotent', async () => {
+  it('rejects conflicting refs for DELETE and keeps a deleted key idempotent', async () => {
     const { app, headers } = await server(async () => ({ deleted: false }));
     const created = (await app.inject({ method: 'POST', url: '/api/v1/tasks', headers,
       payload: { title: 'Doomed', backlog: true } })).json().task;
     for (const confirm of ['msn-1', created.task_id])
       expect((await app.inject({ method: 'DELETE', url: `/api/v1/tasks/MSN-1?confirm=${confirm}`, headers })).statusCode).toBe(400);
-    const accepted = await app.inject({ method: 'DELETE', url: '/api/v1/tasks/MSN-1?confirm=MSN-1', headers });
+    const accepted = await app.inject({ method: 'DELETE', url: '/api/v1/tasks/MSN-1', headers });
     expect(accepted.statusCode).toBe(202);
-    expect(accepted.json()).toMatchObject({ task_id: created.task_id, recovery: 'Repeat DELETE /api/v1/tasks/MSN-1?confirm=MSN-1.' });
+    expect(accepted.json()).toMatchObject({ task_id: created.task_id, recovery: 'Repeat DELETE /api/v1/tasks/MSN-1.' });
     rmSync(join(root, '.ours-fleet', 'tasks', `${created.task_id}.json`)); // settlement unlinks the row
     const replay = await app.inject({ method: 'DELETE', url: '/api/v1/tasks/MSN-1?confirm=MSN-1', headers });
     expect(replay.statusCode).toBe(200);

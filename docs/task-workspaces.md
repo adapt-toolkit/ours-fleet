@@ -37,9 +37,9 @@ complete internal worktree registries, including dirty and stale owned entries.
 | Explicit standalone Room deletion | Removed after member retirement | All proven owned retired launches removed |
 
 Internal room close means retirement, not destructive Task deletion.
-The existing CLI `room close ID ID` remains a deprecated alias for explicit
-`room delete ID ID`: it deletes standalone room-owned artifacts, but always
-retains a linked Task workspace. Its repeated-ID confirmation is unchanged. To remove a Task's
+The existing CLI `room close ID` remains a deprecated alias for explicit
+`room delete ID`: it deletes standalone room-owned artifacts, but always
+retains a linked Task workspace. To remove a Task's
 artifacts, explicitly delete the Task, or, for a Done Task, remove only its working files
 (`task remove-files ID`, below). Cancellation is not deletion. Automatic
 compatibility cleanup of legacy closed Rooms skips records with owned workspaces.

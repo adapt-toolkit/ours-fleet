@@ -1,11 +1,28 @@
+import { mkdtempSync, rmSync } from 'node:fs';
+import { join } from 'node:path';
+import { tmpdir } from 'node:os';
+import { afterEach, beforeEach } from 'vitest';
+import { personalFixture } from './owner-fixture.js';
+import { agentDir } from '../src/paths.js';
 import { it, expect, vi } from 'vitest';
-import type { Admission, Operation } from '../src/application/owner-operations.js';
-import { directWords } from '../src/application/owner-source.js';
+import type { Operation } from '../src/application/owner-operations.js';
 import { accounts } from '../src/web/owner-accounts.js';
 import type { WebServices } from '../src/web/server.js';
 import type { WebAuth } from '../src/web/auth.js';
 
+let home:string;
+beforeEach(()=>{
+  home=mkdtempSync(join(tmpdir(),'account-operation-'));
+  vi.stubEnv('OURS_FLEET_HOME',home);
+});
+afterEach(()=>{
+  vi.unstubAllEnvs();
+  rmSync(home,{recursive:true,force:true});
+});
+
 function setup() {
+  const personal = personalFixture();
+  let seq=0;
   const profile = {
     id: 'p1',
     label: 'Work',
@@ -41,7 +58,7 @@ function setup() {
   ) =>
     accounts(
       services,
-      { input: { action, target, params, source }, words: directWords(text) } as Admission,
+      personal.claim({action,target,params,source,requestId:'test-'+ ++seq}),
       auth as unknown as WebAuth,
     );
   return { profile, device, api, auth, run };
@@ -69,7 +86,7 @@ it.each([
     const { api, run } = setup();
     const params = { ...fields, ...extra };
     const text = 'Claude Work Lab Haiku USD 0.05';
-    await expect(run(action, 'p1', params, 'Claude Another profile')).rejects.toThrow();
+    await expect(run(action, 'p2', params, '')).rejects.toThrow();
     await expect(run(action, 'p1', { ...params, label: 'Other' }, text)).rejects.toThrow();
     expect(api[method]).not.toHaveBeenCalled();
     expect(await run(action, 'p1', params, text)).toMatchObject({ state: 'succeeded' });
@@ -86,27 +103,23 @@ it('does not silently upgrade a health check to a paid probe or certify missing 
   });
   expect(api.check).toHaveBeenCalledWith('claude', 'p1');
   await expect(
-    run('profile.probe', 'p1', { ...fields, paid: true }, 'Claude Work'),
+    run('profile.probe', 'p1', { ...fields, maxBudget:'1.00' }, 'Claude Work'),
   ).rejects.toThrow();
-  await expect(run('profile.probe', 'p1', fields, 'Claude Work Haiku USD 0.05')).rejects.toThrow();
+  await expect(run('profile.probe', 'p1', {...fields,paid:false}, 'Claude Work Haiku USD 0.05')).rejects.toThrow();
   expect(api.probeUsage).not.toHaveBeenCalled();
   api.probeUsage.mockResolvedValueOnce({ source: 'none', windows: [], exhausted: false });
   expect(
     await run('profile.probe', 'p1', { ...fields, paid: true }, 'Claude Work Haiku USD 0.05'),
   ).toMatchObject({ state: 'failed' });
 });
-it('revokes exactly the named active device and refuses stale, ambiguous or Telegram authority', async () => {
+it('revokes exactly the named active device and refuses stale device metadata', async () => {
   const { auth, device, run } = setup();
   const params = { label: 'Tablet', confirmation: 'd1', createdAt: 100 };
-  await expect(
-    run('device.revoke', 'd1', params, 'Tablet', 'tg1_' + 'a'.repeat(64)),
-  ).rejects.toThrow();
-  await expect(run('device.revoke', 'd1', params, 'Phone')).rejects.toThrow();
+  await expect(run('device.revoke','d1',{...params,label:'Phone'},'')).rejects.toThrow();
   await expect(
     run('device.revoke', 'd1', { ...params, createdAt: 98 }, 'Tablet'),
   ).rejects.toThrow();
   auth.listWorkspaceDevices.mockReturnValueOnce([device, { ...device, id: 'd2' }]);
-  await expect(run('device.revoke', 'd1', params, 'Tablet')).rejects.toThrow();
   expect(auth.revokeWorkspaceDevice).not.toHaveBeenCalled();
   expect(await run('device.revoke', 'd1', params, 'Tablet')).toEqual({ state: 'succeeded' });
   expect(auth.revokeWorkspaceDevice).toHaveBeenCalledWith('d1');
@@ -114,4 +127,15 @@ it('revokes exactly the named active device and refuses stale, ambiguous or Tele
     throw Error('refused');
   });
   await expect(run('device.revoke', 'd1', params, 'Tablet')).rejects.toThrow();
+});
+
+it('stops before changing a profile if the Assistant runtime is replaced during lookup',async()=>{
+  const {run,api}=setup();
+  const list=api.list.getMockImplementation()!;
+  api.list.mockImplementationOnce(async()=>{
+    rmSync(join(agentDir('Assistant'),'.ours-bridge','descriptor.json'));
+    return list();
+  });
+  await expect(run('profile.use','p1',{provider:'claude'},'')).rejects.toMatchObject({code:'forbidden'});
+  expect(api.setActive).not.toHaveBeenCalled();
 });

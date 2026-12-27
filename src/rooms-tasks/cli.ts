@@ -1,4 +1,3 @@
-import { RoomChoiceRequired } from './primary-room-review.js';
 import { canonicalAddress, OURS_ADDRESS } from '../ours-address.js';
 import type { Command } from 'commander';
 import { readFileSync } from 'node:fs';
@@ -122,11 +121,11 @@ function taskRoomPublicFailure(error: TaskRoomPublicError): {
     };
     case 'task_confirmation_mismatch': return {
       legacy: 'confirmation ID must match task ID', kind: 'usage',
-      detail: 'The two task IDs must match.', action: 'Repeat the same task ID twice.',
+      detail: 'The two task IDs must match.', action: 'Provide one task ID.',
     };
     case 'room_confirmation_mismatch': return {
       legacy: 'confirmation ID must match room ID', kind: 'usage',
-      detail: 'The two room IDs must match.', action: 'Repeat the same room ID twice.',
+      detail: 'The two room IDs must match.', action: 'Provide one room ID.',
     };
     case 'template_not_found': return {
       legacy: `template not found: ${f.template ?? 'requested-template'}`, kind: 'not_found',
@@ -210,7 +209,7 @@ function classifyTaskRoomFailure(e: unknown): {
 } {
   if (e instanceof TaskRoomApplicationError)
     e = taskRoomPublicError(e.code as TaskRoomPublicErrorCode, e.fields);
-  if (e instanceof RoomChoiceRequired || e instanceof AgentLaunchDenied || e instanceof TaskRoomPublicError || e instanceof TaskListError || e instanceof ConfigError)
+  if (e instanceof AgentLaunchDenied || e instanceof TaskRoomPublicError || e instanceof TaskListError || e instanceof ConfigError)
     return { class: 'validation', effect: 'not_started' };
   if (e instanceof TaskStateError) {
     const known = /^task not found: [A-Za-z0-9_-]{1,128}$/u.test(e.message)
@@ -242,7 +241,7 @@ function isKnownTaskStateMessage(message: string): boolean {
     new RegExp(`^task ${SAFE_ID_WORD} is not tied to room ${SAFE_ID_WORD}$`, 'u'),
     new RegExp(`^task ${SAFE_ID_WORD} has no terminal intent$`, 'u'),
     new RegExp(`^task ${SAFE_ID_WORD} reached terminal state '${TASK_STATE_WORD}' outside its intent$`, 'u'),
-    new RegExp(`^task ${SAFE_ID_WORD} is pending deletion; run 'ours-fleet task delete ${SAFE_ID_WORD} ${SAFE_ID_WORD}' to retry cleanup$`, 'u'),
+    new RegExp(`^task ${SAFE_ID_WORD} is pending deletion; run 'ours-fleet task delete ${SAFE_ID_WORD}' to retry cleanup$`, 'u'),
   ].some(pattern => pattern.test(message));
 }
 
@@ -264,7 +263,7 @@ function cliTaskRef(ref: string, json?: boolean): string {
 }
 
 function dieTaskRoom(e: unknown): never {
-  if (e instanceof RoomChoiceRequired || e instanceof AgentLaunchDenied) return die(e);
+  if (e instanceof AgentLaunchDenied) return die(e);
   if (e instanceof TaskRoomApplicationError)
     e = taskRoomPublicError(e.code as TaskRoomPublicErrorCode, e.fields);
   if (e instanceof TaskRoomPublicError) {
@@ -517,7 +516,7 @@ async function launchTaskSettleWorker(taskId: string, retryCommand: string, conf
 async function launchTaskDeleteWorker(taskId: string, configPath?: string) {
   const result = await taskRoomService(configPath).launchTaskDeletionWorker({
     taskId, waitMs: PUBLIC_SETTLE_WAIT_MS,
-    recoveryHint: `External delete worker failed to start. Retry task delete ${taskId} ${taskId}.`,
+    recoveryHint: `External delete worker failed to start. Retry task delete ${taskId}.`,
   });
   if (result.pending) {
     let label: string | undefined;
@@ -689,7 +688,6 @@ export function registerTaskCommands(parent: Command, cOpt: (cmd: Command) => Co
     .option('--no-anonymous', 'explicitly disable template anonymous mode')
     .option('--idempotency-key <key>', 'idempotency key')
     .option('--list <name>', 'task list (default: default)')
-    .option('--confirm-members <code>', 'accept the displayed room member selection')
     .option('--members-file <path>', 'typed YAML member overrides')
     .option('--member <slot>', 'begin a typed member override block')
     .option('--agent-template <id>', 'Agent Template for the current member block')
@@ -715,7 +713,7 @@ export function registerTaskCommands(parent: Command, cOpt: (cmd: Command) => Co
           actor: { kind: 'local_control', surface: 'cli' }, title: opts.title,
           brief: opts.brief, briefFile: opts.briefFile, template: opts.template,
           backlog: opts.backlog, noRoom: opts.room === false,
-          memberReview: { confirmation: command.opts().confirmMembers },
+          memberReview: {},
           anonymous: cliAnonymousOverride(commandArgv(command)),
           idempotencyKey: opts.idempotencyKey, origin: { type: 'cli' },
           list: opts.list,
@@ -881,7 +879,7 @@ export function registerTaskCommands(parent: Command, cOpt: (cmd: Command) => Co
             ...(t.deletion?.status === 'pending' ? [
               { label: 'Deletion', value: 'Pending — cleanup is not complete' },
               ...(t.deletion.error ? [{ label: 'Cleanup error', value: t.deletion.error }] : []),
-              { label: 'Retry', value: `ours-fleet task delete ${t.task_id} ${t.task_id}`, kind: 'code' as const },
+              { label: 'Retry', value: `ours-fleet task delete ${t.task_id}`, kind: 'code' as const },
             ] : []),
             ...(readiness ? [{ label: 'Readiness', value: readiness.state },
               ...('reason' in readiness ? [{ label: 'Reason', value: readiness.reason }] : [])] : []),
@@ -927,7 +925,6 @@ export function registerTaskCommands(parent: Command, cOpt: (cmd: Command) => Co
     .option('--template <name>', 'room template')
     .option('--anonymous', 'create an anonymous Cowork room')
     .option('--no-anonymous', 'explicitly disable template anonymous mode')
-    .option('--confirm-members <code>', 'accept the displayed room member selection')
     .option('--members-file <path>', 'typed YAML member overrides')
     .option('--member <slot>', 'begin a typed member override block')
     .option('--agent-template <id>', 'Agent Template for current member')
@@ -948,7 +945,7 @@ export function registerTaskCommands(parent: Command, cOpt: (cmd: Command) => Co
         const t = await service.startTask({
           actor: { kind: 'local_control', surface: 'cli' }, taskId: id,
           template: opts.template, members: cliMemberOverrides(opts.membersFile, commandArgv(command)),
-          memberReview: { confirmation: command.opts().confirmMembers },
+          memberReview: {},
           anonymous: cliAnonymousOverride(commandArgv(command)),
         });
         const provisioning = await service.launchTaskProvisioning(t.task_id);
@@ -1121,12 +1118,12 @@ export function registerTaskCommands(parent: Command, cOpt: (cmd: Command) => Co
       } catch (e) { if (opts.json) die(e); dieTaskRoom(e); }
     });
 
-  cOpt(taskCmd.command('cancel <id> <confirm-id>'))
-    .description('cancel a task (requires ID twice for confirmation)')
+  cOpt(taskCmd.command('cancel <id> [confirm-id]'))
+    .description('cancel a task')
     .option('--json', 'JSON output')
-    .action(async (id: string, confirmId: string, opts: { configuration?: string; json?: boolean }) => {
+    .action(async (id: string, confirmId: string | undefined, opts: { configuration?: string; json?: boolean }) => {
       try {
-        if (id !== confirmId)
+        if (confirmId !== undefined && id !== confirmId)
           throw taskRoomPublicError('task_confirmation_mismatch');
         id = resolveTaskRef(id);
         const previous = getTask(id).state;
@@ -1136,16 +1133,16 @@ export function registerTaskCommands(parent: Command, cOpt: (cmd: Command) => Co
         if (plan.task.terminal_intent?.status === 'pending') auditTask('settling', plan.task,
           previous, previous, plan.task.terminal_intent.accepted_at);
         const settled = plan.settlementRequired
-          ? await launchTaskSettleWorker(id, `ours-fleet task cancel ${id} ${id}`, opts.configuration)
+          ? await launchTaskSettleWorker(id, `ours-fleet task cancel ${id}`, opts.configuration)
           : { task: plan.task, timedOut: false };
         const t = settled.task;
         auditTask('cancel', t, previous);
         if (opts.json) { console.log(JSON.stringify({ schema_version: 1, task: t }, null, 2)); return; }
         if (settled.timedOut) {
           console.log(renderMarkdownFailure({
-            kind: 'pending', subject: `task cancel ${id} ${id}`,
+            kind: 'pending', subject: `task cancel ${id}`,
             detail: 'The cancellation request was accepted and is still being settled.',
-            action: `Re-run ours-fleet task cancel ${id} ${id}.`,
+            action: `Re-run ours-fleet task cancel ${id}.`,
           }));
           return;
         }
@@ -1153,12 +1150,12 @@ export function registerTaskCommands(parent: Command, cOpt: (cmd: Command) => Co
       } catch (e) { if (opts.json) die(e); dieTaskRoom(e); }
     });
 
-  cOpt(taskCmd.command('delete <id> <confirm-id>'))
-    .description('permanently delete a task in any lifecycle state (requires ID twice for confirmation)')
+  cOpt(taskCmd.command('delete <id> [confirm-id]'))
+    .description('permanently delete a task in any lifecycle state')
     .option('--json', 'JSON output')
-    .action(async (id: string, confirmId: string, opts: { configuration?: string; json?: boolean }) => {
+    .action(async (id: string, confirmId: string | undefined, opts: { configuration?: string; json?: boolean }) => {
       try {
-        if (id !== confirmId) throw taskRoomPublicError('task_confirmation_mismatch');
+        if (confirmId !== undefined && id !== confirmId) throw taskRoomPublicError('task_confirmation_mismatch');
         // A deleted key still maps to its canonical ID, so a repeated delete stays idempotent.
         id = resolveTaskRef(id, { allowDeleted: true });
         const accepted = await taskRoomService(opts.configuration).requestTaskDeletion({
@@ -1187,9 +1184,9 @@ export function registerTaskCommands(parent: Command, cOpt: (cmd: Command) => Co
         }
         if (!settled.deleted) {
           console.log(renderMarkdownFailure({
-            kind: 'pending', subject: `task delete ${id} ${id}`,
+            kind: 'pending', subject: `task delete ${id}`,
             detail: 'The deletion was accepted and cleanup is still settling.',
-            action: `Re-run ours-fleet task delete ${id} ${id}.`,
+            action: `Re-run ours-fleet task delete ${id}.`,
           }));
           return;
         }
@@ -1312,7 +1309,7 @@ export function registerTaskCommands(parent: Command, cOpt: (cmd: Command) => Co
         await taskRoomService(opts.configuration).recordDeletionError({
           actor: { kind: 'internal_worker', surface: 'cli' }, taskId: id,
           error: errorText(e),
-          recoveryHint: `External delete worker failed. Retry task delete ${id} ${id}.`,
+          recoveryHint: `External delete worker failed. Retry task delete ${id}.`,
         }).catch(() => {});
         if (opts.json) die(e);
         dieTaskRoom(e);
@@ -1324,7 +1321,6 @@ export function registerTaskCommands(parent: Command, cOpt: (cmd: Command) => Co
     .option('--template <name>', 'room template')
     .option('--anonymous', 'create an anonymous Cowork room')
     .option('--no-anonymous', 'explicitly disable template anonymous mode')
-    .option('--confirm-members <code>', 'accept the displayed room member selection')
     .option('--members-file <path>', 'typed YAML member overrides')
     .option('--member <slot>', 'begin a typed member override block')
     .option('--agent-template <id>', 'Agent Template for current member')
@@ -1346,7 +1342,7 @@ export function registerTaskCommands(parent: Command, cOpt: (cmd: Command) => Co
         const result = await taskRoomService(opts.configuration).ensureTaskWork({
           actor: { kind: 'local_control', surface: 'cli' }, taskId: id, template: opts.template,
           members: cliMemberOverrides(opts.membersFile, commandArgv(command)),
-          memberReview: { confirmation: command.opts().confirmMembers },
+          memberReview: {},
           anonymous: cliAnonymousOverride(commandArgv(command)),
         });
         const t = result.task;
@@ -1440,7 +1436,6 @@ export function registerRoomCommands(parent: Command, cOpt: (cmd: Command) => Co
     .option('--goal <text>', 'room goal')
     .option('--brief <text>', 'room briefing')
     .option('--brief-file <path>', 'room briefing from file')
-    .option('--confirm-members <code>', 'accept the displayed room member selection')
     .option('--members-file <path>', 'typed YAML member overrides')
     .option('--member <slot>', 'begin a typed member override block')
     .option('--agent-template <id>', 'Agent Template for current member')
@@ -1463,7 +1458,7 @@ export function registerRoomCommands(parent: Command, cOpt: (cmd: Command) => Co
           actor: { kind: 'local_control', surface: 'cli' }, name: opts.name,
           template: opts.template, goal: opts.goal, brief: opts.brief, briefFile: opts.briefFile,
           members: cliMemberOverrides(opts.membersFile, commandArgv(command)),
-          memberReview: { confirmation: command.opts().confirmMembers },
+          memberReview: {},
           anonymous: cliAnonymousOverride(commandArgv(command)),
         });
 
@@ -1601,11 +1596,11 @@ export function registerRoomCommands(parent: Command, cOpt: (cmd: Command) => Co
     });
 
   const deleteAction = async (
-    id: string, confirmId: string,
+    id: string, confirmId: string | undefined,
     opts: { configuration?: string; json?: boolean },
   ): Promise<void> => {
       try {
-        if (id !== confirmId) throw taskRoomPublicError('room_confirmation_mismatch');
+        if (confirmId !== undefined && id !== confirmId) throw taskRoomPublicError('room_confirmation_mismatch');
         const accepted = await taskRoomService(opts.configuration).requestRoomDeletion({
           actor: { kind: 'local_control', surface: 'cli' }, roomId: id,
         });
@@ -1620,10 +1615,10 @@ export function registerRoomCommands(parent: Command, cOpt: (cmd: Command) => Co
         }
         if (settled.timedOut) {
           console.log(renderMarkdownFailure({
-            kind: 'pending', subject: `room delete ${id} ${id}`,
+            kind: 'pending', subject: `room delete ${id}`,
             detail: closing ? 'The deletion request was accepted and is still being settled.'
               : 'The deletion request was accepted. Cowork has not confirmed deletion.',
-            action: closing ? `Run ours-fleet room delete ${id} ${id} again.`
+            action: closing ? `Run ours-fleet room delete ${id} again.`
               : `Run ours-fleet room list to check whether ${id} is still listed in Cowork.`,
           }));
           return;
@@ -1635,13 +1630,13 @@ export function registerRoomCommands(parent: Command, cOpt: (cmd: Command) => Co
       } catch (e) { if (opts.json) die(e); dieTaskRoom(e); }
     };
 
-  cOpt(roomCmd.command('delete <id> <confirm-id>'))
-    .description('delete a room (requires ID twice for confirmation)')
+  cOpt(roomCmd.command('delete <id> [confirm-id]'))
+    .description('delete a room')
     .option('--json', 'JSON output')
     .action(deleteAction);
 
-  cOpt(roomCmd.command('close <id> <confirm-id>'))
-    .description('deprecated alias for room delete (requires ID twice for confirmation)')
+  cOpt(roomCmd.command('close <id> [confirm-id]'))
+    .description('deprecated alias for room delete')
     .option('--json', 'JSON output')
     .action(deleteAction);
 
@@ -1664,7 +1659,7 @@ export function registerRoomCommands(parent: Command, cOpt: (cmd: Command) => Co
       } catch (e) {
         await taskRoomService(opts.configuration).recordRoomSettlementError({
           actor: { kind: 'internal_worker', surface: 'cli' }, roomId: id, error: errorText(e),
-          recoveryHint: `External delete worker failed. Retry room delete ${id} ${id}.`,
+          recoveryHint: `External delete worker failed. Retry room delete ${id}.`,
         }).catch(() => {});
         if (opts.json) die(e);
         dieTaskRoom(e);

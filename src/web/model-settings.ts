@@ -15,8 +15,8 @@ export function registerModelSettings(
     if (change.kind === 'permission') {
       const {id, roleId} = req.params as {id?: string; roleId?: string};
       const target = id ?? roleId;
-      if (!target || target === 'Assistant' || body.confirmation !== target || body.confirmValue !== change.value)
-        throw new FleetError('forbidden', 'Confirm the agent and permission mode.');
+      if (!target || target === 'Assistant' || (body.confirmation !== undefined && body.confirmation !== target) || (body.confirmValue !== undefined && body.confirmValue !== change.value))
+        throw new FleetError('forbidden', 'Permission target or value is unavailable.');
     }
     return handle(req, change);
   });

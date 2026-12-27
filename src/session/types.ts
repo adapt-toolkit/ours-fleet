@@ -35,7 +35,7 @@ export type PromptOrigin =
   | { kind: 'fleet-monitor' }
   /** A due self-reminder wake; the agent's own stored reminder, never owner input. */
   | { kind: 'self-reminder'; eventId: string; reminderId: string; revision: number }
-  | { kind: 'owner-admin-console'; commandId: string; recipientDigest?: string; feedReply?: FeedReplyOrigin };
+  | { kind: 'owner-admin-console'; commandId: string; personalApp?: true; recipientDigest?: string; feedReply?: FeedReplyOrigin };
 
 export interface RuntimeSelectorMetadata {
   /** Exact provider/model identifier reported by the live managed session. */
@@ -409,6 +409,7 @@ export interface AgentSession {
   personalLedger?(): { id:string; seq:number } | undefined;
   personalProgress?(key:string):{promptId:string;delivery:string;turnId?:string}|undefined;
   personalPromptIds?():readonly string[];
+  appResultChannel?():object | undefined;
   observeMessages?(turn:readonly string[],source:import('./message-activity.js').MessageSource):void;
   /** Side-effect-free current-generation durability eligibility; does not certify a historical range. */
   conversationReplayAvailable?(expectedGeneration: string): boolean;

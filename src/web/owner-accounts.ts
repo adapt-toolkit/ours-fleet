@@ -1,9 +1,11 @@
+import { requireBoundOwner } from './owner-agents.js';
+import { activeDevices } from './owner-browser.js';
 import { z } from 'zod';
 import { subscriptionAdapters } from '../harness/subscription-adapters.js';
 import { isProvider } from '../subscriptions/store.js';
 import { type Admission, type Outcome } from '../application/owner-operations.js';
 import { FleetError } from '../application/errors.js';
-import { requireChoice, requireTarget } from './owner-consent.js';
+import { checkTarget } from './owner-consent.js';
 import type { WebServices } from './server.js';
 import type { WebAuth } from './auth.js';
 
@@ -18,26 +20,19 @@ const unavailable = (): never => {
   throw new FleetError('capability_unavailable', 'Feature unavailable');
 };
 
-// A human-readable label is enough only when it selects exactly one resource.
-// On collisions the owner must name the id. Never expose a device credential.
-function confirm(a: Admission, rows: { id: string; label: string }[], label: string) {
-  if (a.input.params.confirmation !== a.input.target || a.input.params.label !== label) deny();
-  if (
-    rows.filter(
-      (row) => row.label.normalize('NFKC').toLowerCase() === label.normalize('NFKC').toLowerCase(),
-    ).length !== 1
-  )
-    requireTarget(a);
-  else requireChoice(a, label);
+function checkLabel(a: Admission, label: string) {
+  checkTarget(a);
+  if (a.input.params.label !== undefined && a.input.params.label !== label) return stale();
 }
 export async function accounts(s: WebServices, a: Admission, auth?: WebAuth): Promise<Outcome> {
-  const { action, target, params: p, source } = a.input;
+  const { action, target, params: p } = a.input;
   if (action === 'devices' || action === 'device.revoke') {
-    if (!auth || !source.startsWith('ap1_')) return deny();
+    if (!auth || a.actor) return deny();
     const devices = auth.listWorkspaceDevices().filter((d) => d.revokedAt === null);
     if (action === 'devices')
       return {
         ...done,
+        activeDeviceIds: activeDevices(auth,a.scope),
         devices: devices.map(({ id, label, lastUsedAt, createdAt }) => ({
           id,
           label,
@@ -47,12 +42,13 @@ export async function accounts(s: WebServices, a: Admission, auth?: WebAuth): Pr
       };
     const device = devices.find((d) => d.id === target);
     if (!device || p.createdAt !== device.createdAt) return stale();
-    confirm(a, devices, device.label);
+    checkLabel(a, device.label);
     auth.revokeWorkspaceDevice(target);
     return done;
   }
   const subscriptions = s.subscriptions ?? unavailable();
   const providers = await subscriptions.list(true);
+  requireBoundOwner(a);
   if (action === 'profiles')
     return {
       ...done,
@@ -80,8 +76,7 @@ export async function accounts(s: WebServices, a: Admission, auth?: WebAuth): Pr
       code: report.health.state,
     };
   }
-  confirm(a, profiles, profile.label);
-  requireChoice(a, selected);
+  checkLabel(a, profile.label);
   switch (action) {
     case 'profile.use':
       await subscriptions.setActive(selected, target);
@@ -93,7 +88,6 @@ export async function accounts(s: WebServices, a: Admission, auth?: WebAuth): Pr
         .max(80)
         .refine((v) => v.trim() === v && !/[\x00-\x1f\x7f]/.test(v))
         .parse(p.newLabel);
-      requireChoice(a, label);
       await subscriptions.rename(selected, target, label);
       break;
     }
@@ -102,9 +96,10 @@ export async function accounts(s: WebServices, a: Admission, auth?: WebAuth): Pr
       break;
     case 'profile.probe': {
       const capability = subscriptionAdapters[selected].usage;
-      if (!capability || p.paid !== true) return deny();
+      if (!capability || (p.paid !== undefined && p.paid !== true)) return deny();
       const { model, currency, maxBudget } = capability.terms;
-      requireChoice(a, model, currency, maxBudget);
+      if ((p.model !== undefined && p.model !== model) || (p.currency !== undefined && p.currency !== currency)
+          || (p.maxBudget !== undefined && p.maxBudget !== maxBudget)) return stale();
       const usage = await subscriptions.probeUsage(selected, target, {
         paid: true, label: profile.label, confirmation: target, ...capability.terms,
       });

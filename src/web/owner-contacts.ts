@@ -1,10 +1,10 @@
+import { requireBoundOwner } from './owner-agents.js';
 import { z } from 'zod';
 import { FleetError } from '../application/errors.js';
 import { SupervisorOursTools } from '../application/supervisor-ours-tools.js';
 import { type Admission, type Outcome } from '../application/owner-operations.js';
 import { canonicalAddress, OURS_ADDRESS } from '../ours-address.js';
-import { mentions } from '../application/owner-source.js';
-import { requireTarget } from './owner-consent.js';
+import { checkTarget } from './owner-consent.js';
 import type { WebServices } from './server.js';
 
 const address = z.string().regex(OURS_ADDRESS).transform(canonicalAddress);
@@ -34,10 +34,11 @@ export async function contacts(
   a: Admission,
   changed: () => void,
 ): Promise<Outcome> {
-  const { source, action, target, params } = a.input;
-  if (!source.startsWith('ap1_')) return deny();
+  const { action, target, params } = a.input;
+  if (a.actor) return deny();
   const read = async () => {
     const controller = await s.session(target);
+    requireBoundOwner(a);
     if (!controller.agentContacts) return stale();
     const { identity, contacts } = schema.parse(await controller.agentContacts());
     if (contacts.some((c) => c.address !== canonicalAddress(c.remote + '@' + c.principalCid)))
@@ -59,13 +60,13 @@ export async function contacts(
     };
   }
   if (action !== 'contact.send' && action !== 'contact.remove') return deny();
-  requireTarget(a);
+  checkTarget(a);
   const proof = {
-    confirmation: z.literal(target),
+    confirmation: z.literal(target).optional(),
     generation: revision,
-    sender: address,
-    contact: address,
-    peer: label,
+    sender: address.optional(),
+    contact: address.optional(),
+    peer: label.optional(),
   };
   const p = z
     .strictObject(
@@ -77,18 +78,23 @@ export async function contacts(
         : proof,
     )
     .parse(params);
-  if (p.sender !== identity.address || p.generation !== identity.generation) return stale();
-  const matches = contacts.filter((c) => c.address === p.peer || c.name === p.peer);
-  if (matches.length !== 1 || matches[0]!.address !== p.contact) return stale();
-  if (p.peer !== p.contact && contacts.some(c => c.address !== p.contact &&
-    c.name.length > p.peer.length && c.name.toLowerCase().includes(p.peer.toLowerCase()) &&
-    mentions(a.words, c.name))) return deny();
+  if ((p.sender !== undefined && p.sender !== identity.address) || p.generation !== identity.generation)
+    return stale();
+  // Resolve once against the pinned sender. An optional address cannot
+  // disambiguate a duplicate display name or contradict the chosen peer.
+  const matches = contacts.filter(c => p.peer
+    ? c.name === p.peer || c.address === p.peer
+    : c.address === p.contact);
+  if (matches.length !== 1) return stale();
+  const contact = matches[0]!.address;
+  if (p.contact !== undefined && p.contact !== contact) return stale();
+  requireBoundOwner(a);
   const api = s.oursTools ?? new SupervisorOursTools();
   // Fix both the MCP tool and the sender before any external effect.
   const request =
     action === 'contact.send'
-      ? { tool: 'send_message', arguments: { contact: p.contact, text: params.text } }
-      : { tool: 'remove_contact', arguments: { contact: p.contact } };
+      ? { tool: 'send_message', arguments: { contact, text: params.text } }
+      : { tool: 'remove_contact', arguments: { contact } };
   const result = await api.call(target, request, identity);
   changed();
   if (
@@ -103,7 +109,7 @@ export async function contacts(
   if (
     after.identity.address !== identity.address ||
     after.identity.generation !== identity.generation ||
-    after.contacts.some((c) => c.address === p.contact)
+    after.contacts.some((c) => c.address === contact)
   )
     return stale();
   return { state: 'succeeded', roleId: target };

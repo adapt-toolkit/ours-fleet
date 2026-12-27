@@ -354,7 +354,7 @@ describe('secure local web host', () => {
     expect(taskRooms.launchTaskSettlement).toHaveBeenCalledOnce();
     await server.close();
   });
-  it('deletes tasks in any state with exact confirmation, bounded settlement, and mutation auth', async () => {
+  it('deletes tasks in any state with a single ID, bounded settlement, and mutation auth', async () => {
     const taskRooms = {
       withLayoutRooms: vi.fn((t: unknown) => t), listTasks: vi.fn(() => []),
       requestTaskDeletion: vi.fn(async () => ({ status: 'accepted', task: { task_id: 'task-id' } })),
@@ -368,9 +368,6 @@ describe('secure local web host', () => {
     const mismatch = await server.app.inject({
       method: 'DELETE', url: '/api/v1/tasks/task-id?confirm=other-id', headers: writeHeaders });
     expect(mismatch.statusCode).toBe(400);
-    const missingConfirm = await server.app.inject({
-      method: 'DELETE', url: '/api/v1/tasks/task-id', headers: writeHeaders });
-    expect(missingConfirm.statusCode).toBe(400);
     expect(taskRooms.requestTaskDeletion).not.toHaveBeenCalled();
 
     // Mutation auth boundary: no CSRF token → rejected.
@@ -381,7 +378,7 @@ describe('secure local web host', () => {
 
     // Settled within the bounded wait → 200, physical deletion reported.
     const settled = await server.app.inject({
-      method: 'DELETE', url: '/api/v1/tasks/task-id?confirm=task-id', headers: writeHeaders });
+      method: 'DELETE', url: '/api/v1/tasks/task-id', headers: writeHeaders });
     expect(settled.statusCode).toBe(200);
     expect(settled.json()).toEqual({ task_id: 'task-id', deleted: true });
 
@@ -394,7 +391,7 @@ describe('secure local web host', () => {
     expect(pending.json()).toMatchObject({
       task_id: 'task-id', accepted: true, deletion: 'pending',
       error: 'Cowork management socket is not reachable' });
-    expect(pending.json().recovery).toContain('DELETE /api/v1/tasks/task-id?confirm=task-id');
+    expect(pending.json().recovery).toContain('DELETE /api/v1/tasks/task-id');
 
     // Concurrent settlement already removed the record → idempotent 200.
     taskRooms.requestTaskDeletion.mockResolvedValueOnce({ status: 'already_absent' });

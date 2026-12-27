@@ -2,29 +2,53 @@ import { SUBSCRIPTION_PROVIDERS } from '../subscriptions/store.js';
 import { z } from 'zod';
 import { digest } from '../assistant-chat/store.js';
 import { FleetError } from '../application/errors.js';
-import type { Admission, Outcome } from '../application/owner-operations.js';
+import { OwnerChoiceError, type Admission, type Outcome } from '../application/owner-operations.js';
 import type { WebAuth, BrowserSession } from './auth.js';
 import type { WebServices } from './server.js';
-import { requireTarget, requireChoice } from './owner-consent.js';
+import { checkTarget } from './owner-consent.js';
 
 type Lease = Pick<BrowserSession, 'id' | 'absoluteExpiresAt'> & { workspace?: string };
-const requests = new WeakMap<WebAuth, Map<string, Lease>>();
-// Only the authenticated POST which inserted the message can bind it.
-// Never put browser identifiers in the message, MCP request or receipt.
-export function bindBrowserRequest(auth: WebAuth, id: string, session: Lease) {
-  const index = requests.get(auth) ?? new Map<string, Lease>();
-  if (index.has(id)) return;
-  if (index.size >= 2048) index.delete(index.keys().next().value!);
-  index.set(id, { id: session.id, absoluteExpiresAt: session.absoluteExpiresAt, ...(session.workspace ? {workspace:session.workspace} : {}) });
-  requests.set(auth, index);
+// A lease comes only from the authenticated personal App routes. Never
+// expose a browser cookie, access token or login code through MCP.
+const sessions = new WeakMap<WebAuth, Map<string, Lease & {scope:string}>>();
+export function bindAppBrowser(auth: WebAuth, scope: string, session: Lease) {
+  const index = sessions.get(auth) ?? new Map<string, Lease & {scope:string}>();
+  const prior = index.get(session.id);
+  for (const [id,lease] of index) if (!auth.sessionValid(lease)) index.delete(id);
+  if (index.size >= 2048 && !index.has(session.id)) return;
+  const workspace = session.workspace ?? (prior?.scope === scope ? prior.workspace : undefined);
+  index.set(session.id, {id:session.id,absoluteExpiresAt:session.absoluteExpiresAt,scope,workspace});
+  sessions.set(auth,index);
 }
 function denied(): never {
-  throw new FleetError('forbidden', 'A current browser request is required');
+  throw new FleetError('forbidden', 'Open the personal App on one device or select its deviceId.');
 }
-export function issuingBrowser(auth: WebAuth, source: string) {
-  const browser = requests.get(auth)?.get(source);
-  if (!source.startsWith('ap1_') || !browser || !auth.sessionValid(browser)) return denied();
-  return browser;
+function active(auth: WebAuth, scope: string) {
+  return [...(sessions.get(auth)?.values() ?? [])].filter(b => b.scope === scope && auth.sessionValid(b));
+}
+function browserKey(b: Lease) {
+  return b.id.startsWith('workspace:') ? b.id.slice(10) : digest(['app-browser',b.id]);
+}
+export function activeDevices(auth: WebAuth, scope: string) {
+  return active(auth,scope).map(browserKey);
+}
+function selectBrowser(live: Lease[], deviceId?: unknown) {
+  if (!live.length) throw new OwnerChoiceError('app_not_open');
+  const matches = live.filter(b => deviceId === undefined || deviceId === browserKey(b));
+  if (matches.length !== 1)
+    throw new OwnerChoiceError(matches.length ? 'device_required' : 'device_unavailable', live.map(browserKey));
+  return matches[0]!;
+}
+export function issuingBrowser(auth: WebAuth, scope: string, deviceId?: unknown) {
+  return selectBrowser(active(auth,scope),deviceId);
+}
+export function issuingWorkspace(auth: WebAuth, scope: string, deviceId?: unknown) {
+  const live = active(auth,scope);
+  const common = live[0]?.workspace;
+  if (deviceId === undefined && common && live.every(b => b.workspace === common)) return common;
+  const {workspace} = selectBrowser(live,deviceId);
+  if (!workspace) throw new OwnerChoiceError('workspace_unavailable');
+  return workspace;
 }
 export async function browserAction(
   s: WebServices,
@@ -32,22 +56,22 @@ export async function browserAction(
   auth: WebAuth | undefined,
   changed: () => void,
 ): Promise<Outcome> {
-  if (!auth) return denied();
-  const { source, target, params, action } = a.input;
-  const browser = issuingBrowser(auth, source);
+  if (!auth) throw new OwnerChoiceError('app_not_open');
+  const {target,action} = a.input;
+  const {deviceId,...params} = a.input.params;
+  checkTarget(a);
   if (action === 'device.logout') {
-    requireTarget(a);
-    z.strictObject({ confirmation: z.literal('device') }).parse(params);
-    auth.logoutSession(browser);
+    z.strictObject({confirmation:z.literal(target).optional()}).parse(params);
+    if (deviceId !== undefined && deviceId !== target) return denied();
+    auth.logoutSession(issuingBrowser(auth,a.scope,target));
     changed();
-    return { state: 'succeeded' };
+    return {state:'succeeded'};
   }
+  const browser = issuingBrowser(auth,a.scope,deviceId);
   const subscriptions = s.subscriptions ?? denied();
   const provider = z.enum(SUBSCRIPTION_PROVIDERS).parse(target);
-  requireChoice(a, provider);
   if (action === 'login.start') {
-    requireTarget(a);
-    z.strictObject({ confirmation: z.literal(provider) }).parse(params);
+    z.strictObject({ confirmation: z.literal(provider).optional() }).parse(params);
     const started = await subscriptions.startLogin(provider, browser.id, true);
     changed();
     return { state: 'accepted', code: started.state };
@@ -58,8 +82,7 @@ export async function browserAction(
   const revision = digest([view.loginId, provider]);
   if (action === 'login.status') return { state: 'succeeded', code: view.state, revision };
   if (action !== 'login.cancel') return denied();
-  requireTarget(a);
-  z.strictObject({ confirmation: z.literal(provider), revision: z.literal(revision) }).parse(
+  z.strictObject({ confirmation: z.literal(provider).optional(), revision: z.literal(revision) }).parse(
     params,
   );
   login.cancel();

@@ -414,7 +414,7 @@ export class TaskLayouts {
             mission: true, actor: { kind: 'internal_worker', surface: 'cli' },
             deferred: { selection: deferred.selection, assertCurrent },
             cfg: loadConfig(this.configPath), template: task.execution_plan.snapshot,
-            target: taskReviewTarget(task), action: { operation: 'start' },
+            target: taskReviewTarget(task),
           });
         }
         await this.initializeRooms(task, primary);

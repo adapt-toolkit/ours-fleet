@@ -1,3 +1,4 @@
+import { ROLE_NAME_RE } from '../config.js';
 import { isMemberProblem, memberProblems } from './member-choice.js';
 import { commandArguments, commandName } from '../session/command-arguments.js';
 import { randomBytes } from 'node:crypto';
@@ -8,15 +9,13 @@ import { verifiedTaskAuthor } from '../rooms-tasks/task-tools.js';
 import { agentActor } from './agent-actor.js';
 import { agentDir, stateRoot } from '../paths.js';
 import { replaceFileAtomically, withSynchronousFileLock } from '../atomic-file.js';
-import { digest, openChat } from '../assistant-chat/store.js';
-import { priorAssistantWorkScope, type ChatBinding, type ManagedRuntime } from '../assistant-chat/binding.js';
-import { AssistantIntents } from './assistant-intents.js';
-import type { TelegramDelivery } from './telegram-deliveries.js';
+import { digest } from '../assistant-chat/store.js';
+import { verifiedChatBinding, priorAssistantWorkScope, type ChatBinding, type ManagedRuntime } from '../assistant-chat/binding.js';
 import { WorkspaceDeviceStore } from '../web/workspace-devices.js';
 import { ConfigurationPolicyError } from './configuration-policy.js';
 import { FleetError, LaunchPrerequisiteError } from './errors.js';
 
-import { checkPrivateRequest, isPrivate, privateActions } from './owner-private.js';
+import { privateActions } from './owner-private.js';
 export const reads = [
   'setup.status',
   'config.get',
@@ -111,10 +110,9 @@ const requestId = z.string().regex(/^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$/)
   .describe('Required for every work change. Use a new ID for a new operation. Reuse an ID only for the identical retry.');
 const request = z
   .object({
-    source: z.string().max(256).default(''),
+    source: z.string().max(256).optional().describe('Optional audit context only.'),
     requestId: requestId.optional(),
     action: z.enum([...reads, ...writes]),
-    confirmedProposal: z.enum([...writes, 'privacy.get', 'login.status','contact.list','setup.status', 'telegram.get']).optional(),
     target: z.string().trim().min(1).max(256),
     params: z.record(z.string(), z.unknown()),
   })
@@ -141,6 +139,7 @@ const workspaceActions = new Set<Operation['action']>([
   'agent.create', 'agent.start', 'agent.stop', 'agent.restart', 'agent.fresh',
   'agent.cancelFresh', 'agent.delete', 'agent.save', 'agent.apply', 'live.change',
   'session.interrupt', 'session.command', 'session.update', 'session.resume', 'session.native',
+  'session.removed', 'session.restore', 'session.hide', 'session.hideNative',
   'list.create', 'list.prefix', 'list.rename', 'list.delete', 'layout.save', 'layout.delete',
 ]);
 
@@ -161,19 +160,44 @@ export function workActor(runtime: ManagedRuntime) {
   return { role, cid, generation, temporary, workspaceOwner };
 }
 
-export function workRequest({action, params}: Operation) {
+function creationRequest(params: Operation['params']) {
+  return params.request as Partial<import('./role-creation-service.js').CreateRoleSessionRequest> | undefined;
+}
+
+// Only the permanent, personally bound Assistant can manage agent permissions.
+// Identity reuse and mixed configuration edits retain protected admission.
+export function isAgentPermission({action, target, params}: Operation) {
+  switch (action) {
+    case 'live.settings': return params.pendingPermissions === true;
+    case 'session.permission': return true;
+    case 'live.change': return params.kind === 'permission';
+    case 'session.native':
+      return params.field === 'approvals' || params.field === 'sandbox' || params.field === 'profile';
+    case 'agent.create': {
+      const r = creationRequest(params);
+      return !r?.reuseExistingIdentityAcknowledged && !r?.unverifiedIdentityAcknowledged &&
+        (r?.permissions?.approval === 'allow' || r?.permissions?.filesystem === 'unrestricted' ||
+          r?.highRiskAcknowledged === true);
+    }
+    case 'config.preview':
+    case 'config.save': {
+      const changes = params.changes;
+      return target !== 'tasks' && !!changes && typeof changes === 'object' &&
+        Object.keys(changes).length === 1 && Object.hasOwn(changes, 'permissions');
+    }
+    default: return false;
+  }
+}
+
+export function workRequest(input: Operation) {
+  const { action, params } = input;
   if (action === 'receipt') return params.administration !== true;
-  if (isWorkAction(action)) return true;
+  if (isWorkAction(action) || isAgentPermission(input)) return true;
   if (!workspaceActions.has(action)) return false;
-  if (action === 'live.change' && params.kind === 'permission') return false;
   if (action === 'session.native') return params.field === 'model' || params.field === 'effort';
   if (action === 'agent.create') {
-    // The creation service validates the full request and rechecks the
-    // effective policy. Acknowledging a new risk needs the protected path.
-    const creation = params.request as Partial<import('./role-creation-service.js').CreateRoleSessionRequest> | undefined;
-    if (creation?.permissions?.approval === 'allow' || creation?.permissions?.filesystem === 'unrestricted'
-        || creation?.highRiskAcknowledged || creation?.reuseExistingIdentityAcknowledged
-        || creation?.unverifiedIdentityAcknowledged) return false;
+    const r = creationRequest(params);
+    return !r?.reuseExistingIdentityAcknowledged && !r?.unverifiedIdentityAcknowledged;
   }
   return true;
 }
@@ -183,103 +207,49 @@ export function canPerformWork(input: Operation, workspaceOwner: boolean) {
 }
 
 const readOnly = (action: Operation['action']) => (reads as readonly string[]).includes(action);
-const hasOperationId = (input: Operation) => readOnly(input.action) || !workRequest(input) || !!input.requestId;
+const hasOperationId = (input: Operation) => readOnly(input.action) || !!input.requestId;
 const missingId = { path: ['requestId'], message: 'A new requestId is required for each work change. Reuse it only for the same retry.' };
-export const operation = request.refine(hasOperationId, missingId);
-// JSON Schema consumers must see the required ID as well. Two operations
-// have both ordinary and protected variants. Their params decide the path.
-const ordinaryWrite = (action: typeof writes[number]) =>
-  isWorkAction(action) || (workspaceActions.has(action) && action !== 'agent.create' && action !== 'session.native');
+export const operation = request.refine(hasOperationId, { ...missingId });
+// Publish the write ID requirement to JSON Schema clients as well.
 export const assistantOperation = z.union([
-  request.extend({ action: z.enum(writes.filter(ordinaryWrite)), requestId }),
-  request.extend({ action: z.enum([...reads, ...writes.filter(action => !ordinaryWrite(action))]) })
-    .refine(hasOperationId, missingId),
+  request.extend({ action: z.enum(writes), requestId }),
+  request.extend({ action: z.enum(reads) }),
 ]);
-const agentRequest = request.omit({ confirmedProposal: true });
 export const workspaceOperation = z.union([
-  agentRequest.extend({ action: z.enum(reads.filter(isWorkspaceAction)) }),
-  agentRequest.extend({ action: z.enum(writes.filter(isWorkspaceAction)), requestId }),
-]).refine(workRequest, 'Protected operation');
+  request.extend({ action: z.enum(reads.filter(isWorkspaceAction)) }),
+  request.extend({ action: z.enum(writes.filter(isWorkspaceAction)), requestId }),
+]).refine(input => workRequest(input) && !isAgentPermission(input), 'Protected operation');
 export const workOperation = z.union([
-  agentRequest.extend({ action: z.enum(workActions.filter(readOnly)) }),
-  agentRequest.extend({ action: z.enum(workActions.filter(action => !readOnly(action))), requestId }),
+  request.extend({ action: z.enum(workActions.filter(readOnly)) }),
+  request.extend({ action: z.enum(workActions.filter(action => !readOnly(action))), requestId }),
 ]);
 
 export type Admission = {
-  actor?: { role: string; temporary: boolean; task: boolean; assignedTaskId?: string; workspaceOwner?: boolean };
+  actor?: { role: string; temporary: boolean; task: boolean; assignedTaskId?: string; workspaceOwner?: boolean; personalScope?: string };
   input: Operation;
   scope: string;
   generation: number;
   cid: string;
   owner: string;
-  words: string[];
   canonicalTarget?: string;
 };
 const deny = (): never => {
   throw Error('forbidden');
 };
-import { directWords } from './owner-source.js';
-// Understanding the answer belongs to Assistant. The supervisor can prove
-// adjacency, identity and freshness but cannot infer intent from vocabulary.
-function evidence(input: Operation, words: string[], proposal?: string[]) {
-  if (!input.confirmedProposal) return words;
-  if (input.confirmedProposal !== input.action || !proposal?.length)
-    throw new FleetError('forbidden', 'missing_proposal');
-  return proposal;
+// The supervisor proves the live App binding, independently of message delivery.
+// Retain the administrative owner key so a prior receipt remains readable by ID.
+export function appOwner(cid: string) {
+  const devices = new WorkspaceDeviceStore();
+  try { return digest([devices.workspaceId, cid, 'app']); }
+  finally { devices.close(); }
 }
-function verify(b: ChatBinding, input: Operation, telegram?: TelegramDelivery) {
-  if (
-    !/^(ap1_[a-f0-9]{32}|tg1_[a-f0-9]{64})$/.test(input.source) ||
-    b.agentFence ||
-    b.runtime.role !== 'Assistant' ||
-    b.runtime.task ||
-    !!telegram !== input.source.startsWith('tg1_')
-  )
-    deny();
-  new AssistantIntents(b, undefined, telegram).assertLaunch(input.source);
-  if (telegram) {
-    if (
-      isPrivate(input.action) ||
-      input.action === 'privacy.get' ||
-      input.action === 'telegram.get' ||
-      input.action === 'login.status' ||
-      input.action === 'setup.status' ||
-      input.action === 'contact.list'
-    )
-      return deny();
-    if (!telegram.direct?.length) return deny();
-    const words = evidence(input, telegram.direct, telegram.proposal);
-    return words;
-  } else {
-    const chat = openChat(stateRoot());
-    try {
-      const row = chat.db
-        .prepare("select text,seq,promptId from entries where scope=? and id=? and side='owner'")
-        .get(b.scope, input.source);
-      const words = directWords(row?.text);
-      if (!words.length) deny();
-      const previous =
-        row && input.confirmedProposal
-          ? chat.db
-              .prepare(
-                'select side,text,at,seq from entries where scope=? and seq<? order by seq desc limit 1',
-              )
-              .get(b.scope, row.seq)
-          : undefined;
-      const proposal =
-        previous?.side === 'assistant' &&
-        Number(previous.at) <= Date.now() &&
-        Date.now() - Number(previous.at) < 30 * 60_000 &&
-        typeof previous.text === 'string'
-          ? directWords(previous.text)
-          : undefined;
-      const granted = evidence(input, words, proposal);
-      checkPrivateRequest(input, input.confirmedProposal ? previous?.text : row?.text);
-      return granted;
-    } finally {
-      chat.close();
-    }
-  }
+
+function personalActor(b: ChatBinding) {
+  const current = verifiedChatBinding(b.runtime);
+  const actor = workActor(b.runtime);
+  if (!actor.workspaceOwner || b.agentFence || !current || current.scope !== b.scope ||
+      current.cid !== b.cid || actor.cid !== b.cid) return deny();
+  return actor;
 }
 
 function workIdentity(workspaceId: string, role: string, temporary: boolean, cid: string, scope: string) {
@@ -326,9 +296,14 @@ export class OwnerTickets {
     const input = operation.parse(structuredClone(raw));
     const { role, cid, generation, temporary, workspaceOwner } = workActor(runtime);
     if (!canPerformWork(input, workspaceOwner)) return deny();
-    const actor = { role, temporary, task: runtime.task, ...(workspaceOwner ? { workspaceOwner: true } : {}) };
+    const personal = isAgentPermission(input);
+    const personalScope = personal ? verifiedChatBinding(runtime)?.scope : undefined;
+    if (personal && (!workspaceOwner || !personalScope)) return deny();
+    const actor = { role, temporary, task: runtime.task, ...(workspaceOwner ? { workspaceOwner: true } : {}),
+      ...(personalScope ? { personalScope } : {}) };
     return this.reserve(input, () => {
       const current = workActor(runtime);
+      if (personal && verifiedChatBinding(runtime)?.scope !== personalScope) return deny();
       if (current.cid !== cid || current.generation !== generation || current.role !== role ||
           current.temporary !== temporary || runtime.task !== actor.task || current.workspaceOwner !== workspaceOwner)
         return deny();
@@ -341,23 +316,19 @@ export class OwnerTickets {
           Object.assign(actor, { assignedTaskId: assignment.taskId });
         } catch { /* no current parent access */ }
       }
-      return { input, actor, generation, cid, words: [], ...workScope(role, temporary, cid, workspaceOwner) };
+      return { input, actor, generation, cid, ...workScope(role, temporary, cid, workspaceOwner) };
     });
   }
-  offer(b: ChatBinding, raw: z.input<typeof operation>, telegram?: TelegramDelivery) {
+  offer(b: ChatBinding, raw: z.input<typeof operation>) {
     const input = operation.parse(structuredClone(raw));
-    if (b.agentFence) return deny();
+    const {cid,generation} = personalActor(b);
     if (workRequest(input)) return this.offerWork(b.runtime, input);
-    verify(b, input, telegram);
+    const scope = b.scope, owner = appOwner(cid);
     return this.reserve(input, () => {
-      const words = verify(b, input, telegram);
-      const devices = new WorkspaceDeviceStore();
-      try {
-        return {
-          input, words, scope: b.scope, generation: b.runtime.generation, cid: b.cid,
-          owner: digest([devices.workspaceId, b.cid, telegram?.routeVersion ?? 'app']),
-        };
-      } finally { devices.close(); }
+      const current = personalActor(b);
+      if (current.cid !== cid || current.generation !== generation || scope !== b.scope || appOwner(cid) !== owner)
+        return deny();
+      return { input, scope, generation, cid, owner };
     });
   }
   take(nonce: string) {
@@ -377,7 +348,7 @@ function read(key: string, owner: string, previous: string[] = []) {
   try {
     const row = JSON.parse(readFileSync(file(key), 'utf8'));
     if ((row.owner !== owner && !previous.includes(row.owner)) || !row.result?.state) deny();
-    return row as { hash: string; memberAddition?: boolean; result: Outcome; viewHash?: string; effect?: string };
+    return row as { hash: string; memberAddition?: boolean; result: Outcome; viewHash?: string };
   } catch (e) {
     if ((e as NodeJS.ErrnoException).code !== 'ENOENT') throw e;
   }
@@ -397,7 +368,7 @@ export async function runOnce(
 ): Promise<Outcome> {
   const { owner } = a;
   let input = a.input;
-  if (a.actor && !input.requestId) throw new FleetError('invalid_request', missingId.message);
+  if (!input.requestId) throw new FleetError('invalid_request', missingId.message);
   if (input.action === 'session.command' && typeof input.params.command === 'string') {
     const command = commandName(input.params.command);
     const { args } = input.params;
@@ -409,37 +380,11 @@ export async function runOnce(
     }
     input = { ...input, params };
   }
-  const family = ['agent.restart', 'agent.fresh', 'agent.apply'].includes(input.action)
-    ? 'restart'
-    : input.action;
-  const secondary =
-    input.action === 'session.permission'
-      ? input.params.permissionId
-      : input.action === 'session.command'
-        ? [input.params.command, input.params.args ?? null]
-        : input.action === 'task.progress'
-          ? input.params.text
-          : input.action === 'member.add'
-            // A technical slot can change after a lost reply. Separate only
-            // different templates requested in the same mission and message.
-            ? ['template', typeof input.params.agentTemplate === 'string'
-                ? input.params.agentTemplate.trim().normalize('NFKC').toLowerCase()
-                : null]
-            : input.action === 'live.change'
-              ? input.params.kind
-              : input.action === 'session.native'
-                ? input.params.field
-                : ['session.attach', 'session.detach'].includes(input.action)
-                  ? input.params.roleId
-                  : ['room.open', 'room.close'].includes(input.action)
-                    ? input.params.room
-                    : undefined;
-  const scoped = isPrivate(input.action);
-  const target = scoped ? input.target : (a.canonicalTarget ?? (a.actor ? input.target : input.target.toLowerCase()));
-  // For work, a message reference is optional audit metadata. A retry across
-  // a new conversation or worker generation must find the same receipt.
+  const target = a.canonicalTarget ?? input.target;
+  // Source is audit metadata. Across turns and generations the exact action,
+  // target and structured arguments must still match the original request.
   const hash = digest({
-    ...(a.actor ? { action: input.action } : input),
+    action: input.action,
     target,
     params: {
       ...input.params,
@@ -447,27 +392,11 @@ export async function runOnce(
     },
   });
 
-  const key = a.actor
-    ? digest([owner, 'work', input.requestId])
-    : scoped
-      ? digest([owner, input.source, 'private-operation'])
-      : digest([owner, input.source, family, target, secondary ?? null]);
-
-  // A definite refusal allows a generation correction. Keep the scope,
-  // card revision and full payload fixed.
-  const effect = scoped
-    ? digest({
-        ...input,
-        params: {
-          ...input.params,
-          ...(input.action === 'session.send' ? { generation: null } : {}),
-        },
-      })
-    : undefined;
+  const key = digest([owner, a.actor ? 'work' : 'administration', input.requestId]);
   const write = (result: Outcome, viewHash?: string) =>
     replaceFileAtomically(
       file(key),
-      JSON.stringify({ owner, hash, result, viewHash, effect, memberAddition: input.action === 'member.add' || undefined }),
+      JSON.stringify({ owner, hash, result, viewHash, memberAddition: input.action === 'member.add' || undefined }),
       0o600,
       {},
       { durable: true },
@@ -481,23 +410,9 @@ export async function runOnce(
         throw new FleetError('idempotency_conflict', 'conflict');
       if (!existing || existing.result.state === 'rejected') existing = row;
     }
-    if (!a.actor && input.action === 'member.add' && (!existing || existing.result.state === 'rejected')) {
-      // Read only. Before template-based receipts the slot was part of the key.
-      const legacy = read(digest([owner, input.source, family, target, input.params.slot ?? null]), owner);
-      if (legacy && legacy.result.state !== 'rejected') existing = legacy;
-    }
-    if (existing && a.actor && existing.hash !== hash)
-      throw new FleetError('idempotency_conflict', 'conflict');
-    if (existing && scoped && existing.result.state === 'rejected' && existing.effect !== effect)
+    if (existing && existing.hash !== hash)
       throw new FleetError('idempotency_conflict', 'conflict');
     if (existing && existing.result.state !== 'rejected') {
-      if (existing.hash !== hash) {
-        if (input.action === 'member.add')
-          throw new FleetError('idempotency_conflict', 'Member request conflict', {
-            details: { reason: 'member_already_requested', receipt: String(existing.result.receipt) },
-          });
-        throw new FleetError('idempotency_conflict', 'conflict');
-      }
       return existing;
     }
     write({ receipt: key, state: 'uncertain' });
@@ -520,6 +435,9 @@ export async function runOnce(
     });
     result = { receipt: key, state: value.state };
     if (input.action === 'chat.inspect') privateView = value;
+    if (input.action === 'agent.delete' && Array.isArray(value.dependents) &&
+        value.dependents.every(id => typeof id === 'string' && ROLE_NAME_RE.test(id)))
+      result.dependents = value.dependents;
     for (const field of [
       'actionId',
       'taskId',
@@ -540,13 +458,36 @@ export async function runOnce(
     const failure = ownerFailure(changed ? undefined : e);
     result = { receipt: key, ...failure };
   }
-  write(result, privateView && digest(privateView));
+  // Browser choices are live, not part of a replayable receipt.
+  const { activeDeviceIds: _devices, ...receipt } = result;
+  write(receipt, privateView && digest(privateView));
   return privateView ? { ...result, ...privateView } : result;
 }
 
 // Emit only known reason codes, never a provider diagnostic, role document,
 // prompt text, login code, private pathname or transport error.
+const choices = {
+  identity_exists: 'Local identity exists. To reuse it set params.request.reuseExistingIdentityAcknowledged=true.',
+  identity_unverified: 'Local identity could not be verified. To proceed set params.request.unverifiedIdentityAcknowledged=true.',
+  app_not_open: 'Open the personal App on a device.',
+  device_required: 'Several App devices are active. Select params.deviceId from activeDeviceIds.',
+  device_unavailable: 'Device unavailable. Select a current deviceId from activeDeviceIds.',
+  workspace_unavailable: 'Open the personal App in the intended workspace.',
+} as const;
+export function choiceMessage(reason: unknown) {
+  if (typeof reason === 'string' && Object.hasOwn(choices,reason))
+    return choices[reason as keyof typeof choices];
+}
+export class OwnerChoiceError extends FleetError {
+  constructor(readonly reason:keyof typeof choices, readonly activeDeviceIds?:string[]) {
+    super('forbidden', choices[reason]);
+  }
+}
+
 export function ownerFailure(error: unknown, read = false): Outcome {
+  if (error instanceof OwnerChoiceError)
+    return {state:'rejected',code:error.code,reason:error.reason,message:choiceMessage(error.reason),
+      ...(error.activeDeviceIds ? {activeDeviceIds:error.activeDeviceIds} : {})};
   if (error instanceof LaunchPrerequisiteError)
     return {state: 'rejected', code: 'prerequisite_unavailable', reason: error.reason, message: error.message};
   const code =
@@ -565,11 +506,7 @@ export function ownerFailure(error: unknown, read = false): Outcome {
   }
   const reason =
     error instanceof ConfigurationPolicyError ? String(error.details?.reason) :
-    error instanceof FleetError &&
-    'field' in error &&
-    ['request', 'consequence', 'target', 'choice'].includes(String(error.field))
-      ? 'confirm_' + error.field
-      : error instanceof FleetError && error.details?.reason === 'catalog_unavailable'
+    error instanceof FleetError && error.details?.reason === 'catalog_unavailable'
         ? 'catalog_unavailable'
         : error instanceof FleetError && isMemberProblem(error.details?.reason)
           ? error.details.reason

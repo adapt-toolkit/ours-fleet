@@ -1,10 +1,16 @@
+vi.mock('../src/application/agent-actor.js',async original=>({
+  ...(await original<typeof import('../src/application/agent-actor.js')>()),validManagedActor:()=>true,
+}));
+vi.mock('../src/application/owner-operations.js',async original=>({
+  ...(await original<typeof import('../src/application/owner-operations.js')>()),
+  appOwner:()=>'c'.repeat(64),
+  workScope:()=>({owner:'synthetic',scope:'one'}),
+}));
 import { it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { mkdtempSync, readFileSync, readdirSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
-import { directWords } from '../src/application/owner-source.js';
 import { runOnce, type Operation, type Admission } from '../src/application/owner-operations.js';
-import { checkPrivateRequest } from '../src/application/owner-private.js';
 import { privateAction } from '../src/web/owner-private.js';
 import { stateRoot } from '../src/paths.js';
 import { openChat } from '../src/assistant-chat/store.js';
@@ -24,7 +30,7 @@ vi.mock('../src/assistant-chat/agent-scope.js', async (original) => ({
 const owner = vi.hoisted(() => ({scope:'assistant',cid:'Assistant@' + 'a'.repeat(64)}));
 vi.mock('../src/assistant-chat/binding.js', async (original) => ({
   ...(await original<typeof import('../src/assistant-chat/binding.js')>()),
-  chatConfig: () => owner,
+  chatConfig: () => owner, chatEnabled:()=>true,
 }));
 let root: string;
 beforeEach(() => {
@@ -44,50 +50,20 @@ function claim(
   text: string,
   id = source,
 ) {
-  const input = { source: id, action, target: 'Lyra', params: { confirmation: 'Lyra', ...params } };
-  checkPrivateRequest(input, text);
+  const input = { requestId: id, action, target: 'Lyra', params: { confirmation: 'Lyra', ...params } };
   return {
     input,
     scope: 'assistant',
     cid: 'Assistant@' + 'a'.repeat(64),
     generation: 1,
     owner: 'c'.repeat(64),
-    words: directWords(text),
+
   } as Admission;
 }
 function guard(a: Admission, services = {} as WebServices) {
   return runOnce(a, (key, changed) => privateAction(services, a, key, changed));
 }
-it('pins exact text and refuses blanket, quote-only, different role and edited payload', () => {
-  const p = { generation: 'g1', text: 'Send this.' };
-  for (const text of [
-    'Do whatever you need',
-    'Send to Other: Send this.',
-    '"Send to Lyra: Send this."',
-    'Send to Lyra: Send this. Now',
-    'Send to Lyra: First: Send this.',
-    'Send to Lyra: First\nSend this.',
-    'Send to Lyra «First «Send this.»',
-    'Send to Lyra: send this.',
-    'Send to Lyra: Send this',
-  ]) {
-    expect(() => claim('session.send', p, text)).toThrow();
-  }
-  expect(() => claim('session.send', p, 'Send to Lyra: Send this.')).not.toThrow();
-  expect(() =>
-    claim('session.send', p, 'Send to Lyra: Send this.', 'tg1_' + '0'.repeat(64)),
-  ).toThrow();
-  expect(() => claim('chat.seen', { through: 2, scope }, 'mark Lyra read')).toThrow();
-  expect(() => claim('chat.seen', { through: 2, scope }, 'Read Lyra 1 to 2')).toThrow();
-  expect(() =>
-    claim('chat.inspect', { from: 2, through: 2, scope }, 'Mark Lyra through 2'),
-  ).toThrow();
-  expect(() => claim('chat.inspect', { from: 1, through: 2, scope }, 'Read Lyra 2 to 1')).toThrow();
-  expect(() =>
-    claim('session.send', p, 'Reply to Lyra st_k' + 'a'.repeat(32) + ' revision 1: Send this.'),
-  ).toThrow();
-});
-it('one trusted source can authorize only one exact action and case-sensitive target', async () => {
+it('one request ID can authorize only one exact action and case-sensitive target', async () => {
   const a = claim('session.send', { generation: 'g1', text: 'Save.' }, 'Send to Lyra: Save.');
   const submitPromptV2 = vi.fn(async () => ({ state: 'queued', promptId: 'id' }));
   const s = { session: async () => ({ submitPromptV2 }) } as unknown as WebServices;
@@ -203,9 +179,7 @@ it('requires a target, exact revision and explicit transcript consequence for pr
     revision: 'r1',
     instance: 'i1',
     action: 'legacy',
-    confirmPrivateTranscript: true,
   };
-  expect(() => claim('privacy.change', params, 'Lyra legacy')).toThrow();
   const action = claim('privacy.change', params, 'Lyra legacy confirmPrivateTranscript');
   const services = {} as WebServices;
   const verdict = await privateAction(
@@ -282,37 +256,6 @@ it('protects Codex ACP 2.7.0 and Claude ACP 0.103.0 inputs, including title-less
     expect(event.payload).toMatchObject({ title: 'Assistant action' });
   }
 });
-it('supports quoted entire payloads, numbered bounds with dates and disclosed restart effects', () => {
-  for (const text of ['«A» и «B»', '"A" и "B"', '“A” и “B”']) {
-    const raw = 'Отправь Lyra: ' + text;
-    expect(() => claim('session.send', {generation: 'g1', text}, raw)).not.toThrow();
-    expect(() => claim('session.send', {generation: 'g1', text: text.slice(1,-1)}, raw)).toThrow();
-  }
-  const p = { generation: 'g1', text: 'Текст.' };
-  for (const suffix of ['«Текст.»', '«Текст.».', '"Текст."', '“Текст.”'])
-    expect(() => claim('session.send', p, 'Отправь Lyra: ' + suffix)).not.toThrow();
-  for (const suffix of ['«Текст.»', '«Текст.».'])
-    expect(() =>
-      claim('session.send', { ...p, text: suffix }, 'Отправь Lyra: ' + suffix),
-    ).toThrow();
-  expect(() =>
-    claim(
-      'chat.inspect',
-      { scope, from: 1, through: 3 },
-      'Lyra 3 сообщения за 3 часа, от #1 до #3',
-    ),
-  ).not.toThrow();
-  expect(() =>
-    claim('privacy.change', { action: 'enable', acknowledgeRestart: true }, 'enable Lyra'),
-  ).toThrow();
-  expect(() =>
-    claim(
-      'privacy.change',
-      { action: 'enable', acknowledgeRestart: true },
-      'enable Lyra acknowledgeRestart',
-    ),
-  ).not.toThrow();
-});
 it('discloses only metadata for a named chat and active questions', async () => {
   const chat = openChat(stateRoot());
   try {
@@ -323,7 +266,7 @@ it('discloses only metadata for a named chat and active questions', async () => 
       instance: 'i1',
     });
     const a = claim('privacy.get', {}, 'Какие вопросы у Lyra?');
-    expect(() => claim('privacy.get', {}, 'Покажи все вопросы')).toThrow();
+    expect(claim('privacy.get', {}, '').input).toEqual(a.input);
     const first = chat.commit(scope, {
       side: 'assistant',
       key: 'one',
@@ -374,7 +317,8 @@ it('allows a safe parameter correction after definite rejection only for the sam
   const amend = (p: Record<string, unknown>) =>
     guard({ ...a, input: { ...a.input, params: p } }, s);
   await expect(amend({ ...params, text: 'Changed.' })).rejects.toThrow();
-  expect((await amend(params)).state).toBe('accepted');
+  await expect(amend(params)).rejects.toThrow();
+  expect((await guard({...a,input:{...a.input,requestId:'corrected',params}},s)).state).toBe('accepted');
   expect(submitPromptV2).toHaveBeenCalledOnce();
 });
 

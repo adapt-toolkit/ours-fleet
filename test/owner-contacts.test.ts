@@ -1,11 +1,10 @@
+import { personalFixture } from './owner-fixture.js';
 import { it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { executeOwner } from '../src/web/owner-runner.js';
 import { operation } from '../src/application/owner-operations.js';
-import { checkPrivateRequest } from '../src/application/owner-private.js';
-import { directWords } from '../src/application/owner-source.js';
 import type { WebServices } from '../src/web/server.js';
 
 let root: string;
@@ -30,6 +29,7 @@ const row = {
 const params = { confirmation: 'Alice', sender, generation: 2, contact, peer: 'Bob' };
 let sourceId = 0;
 function fixture() {
+  const personal=personalFixture();
   const requestId = 'ap1_' + String(++sourceId).padStart(32, '0');
   let rows = [row];
   const agentContacts = vi.fn(async () => ({
@@ -56,16 +56,8 @@ function fixture() {
     params: Record<string, unknown> = {},
     source = requestId,
   ) => {
-    const input = operation.parse({ source, target: 'Alice', action, params });
-    checkPrivateRequest(input, text);
-    return executeOwner(s, {
-      input,
-      owner: '9'.repeat(64),
-      scope: 'owner',
-      cid: sender,
-      generation: 1,
-      words: directWords(text),
-    });
+    const input = operation.parse({requestId:source, target:'Alice',action,params});
+    return executeOwner(s,personal.claim(input));
   };
   return { ask, call, agentContacts, rows };
 }
@@ -83,6 +75,7 @@ it('pins the named sender and sends the exact message to the unambiguous canonic
   const receipt = await request();
   expect(receipt.state).toBe('accepted');
   expect(await request()).toEqual(receipt);
+  await expect(ask('contact.send','',{...params,text:'Changed'})).rejects.toThrow('conflict');
   expect(JSON.stringify(receipt)).not.toContain('PRIVATE-RESPONSE');
   expect(call).toHaveBeenCalledOnce();
   expect(call.mock.calls[0][1]).toEqual({
@@ -93,10 +86,8 @@ it('pins the named sender and sends the exact message to the unambiguous canonic
 it('does not send on a changed contact, sender, generation, missing peer, substituted body or ambiguity', async () => {
   const { ask, call, rows } = fixture();
   const p = { ...params, text: 'Hello!' };
-  for (const text of ['Send Alice: Hello!', 'Alice Bob: HELLO', 'Alice: Bob: Hello!'])
-    await expect(ask('contact.send', text, p)).rejects.toThrow();
   for (const patch of [
-    { sender: contact },
+    { sender: contact }, {text:''}, {peer:'wrong'},
     { generation: 1 },
     { contact: sender },
     { tool: 'get_messages' },
@@ -139,13 +130,30 @@ it('protects the real Web runtime boundary and refuses native dispatch without a
   await build(false).call('Alice',input);
   expect(callOursTool).toHaveBeenCalledOnce();
 });
-it('refuses a short label inside another contact name and parses room labels containing colons', async () => {
+it('uses exact addresses even when contact names overlap and parses room labels containing colons', async () => {
   const short=fixture();
   short.rows.push({...row,name:'Bob Smith',address:'Other@'+'c'.repeat(64),remote:'Other',principalCid:'c'.repeat(64)});
-  expect((await short.ask('contact.remove','Удали у Alice контакт Bob Smith',params)).state).toBe('rejected');
-  expect(short.call).not.toHaveBeenCalled();
+  expect((await short.ask('contact.remove','',{...params,peer:contact})).state).toBe('succeeded');
+  expect(short.call).toHaveBeenCalledOnce();
   const room=fixture();
   const peer='cowork:MSN-8 Ours App: Project';
   room.rows[0]={...row,name:peer};
   expect((await room.ask('contact.send','From Alice to '+peer+': Hello!',{...params,peer,text:'Hello!'})).state).toBe('accepted');
+});
+
+it('resolves an exact peer without exposing addresses and refuses collisions and stale generations', async () => {
+  for (const action of ['contact.send','contact.remove']) {
+    const { ask,call,rows }=fixture();
+    const p={generation:2,peer:'Bob',...(action==='contact.send'?{text:'hello'}:{})};
+    rows.push({...row,address:'Other@'+'c'.repeat(64),remote:'Other',principalCid:'c'.repeat(64)});
+    const ambiguous=await ask(action,'',p,action+'-ambiguous');
+    expect(ambiguous.state).toBe('rejected');
+    expect(JSON.stringify(ambiguous)).not.toContain('@');
+    rows.pop();
+    expect((await ask(action,'',{...p,generation:1},action+'-stale')).state).toBe('rejected');
+    expect((await ask(action,'',{...p,peer:'bob'},action+'-case')).state).toBe('rejected');
+    expect(call).not.toHaveBeenCalled();
+    expect((await ask(action,'',p)).state).toBe(action==='contact.send'?'accepted':'succeeded');
+    expect(call.mock.calls[0][1].arguments.contact).toBe(contact);
+  }
 });

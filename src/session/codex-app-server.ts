@@ -641,6 +641,9 @@ export class CodexAppServerSession implements AgentSession {
     if (turn === this.activeTurn?.promptIds && this.isAlive()) this.messages.accept(turn,source);
   }
   personalPromptIds(){return this.activeTurn?.promptIds??[]}
+  appResultChannel() {
+    return this.isAlive() ? this.messages.appResultChannel(this.activeTurn) : undefined;
+  }
   private captureObservation(): Omit<ConversationObservationState, 'stateRevision'> {
     const snapshot = this.snapshot();
     return {
@@ -810,7 +813,7 @@ export class CodexAppServerSession implements AgentSession {
     const settled = new Promise<TurnResult>(resolveResult => { settle = resolveResult; });
     const active: ActiveTurn = {
       promptId, origin, output: '', settled, settle,
-      promptIds: members.map(member => member.promptId),
+      promptIds: TurnMessages.promptIds(members),
       console: members.some(member => member.origin?.kind === 'owner-admin-console'),
     };
     this.activeTurn = active;
@@ -860,6 +863,7 @@ export class CodexAppServerSession implements AgentSession {
   private async steer(
     text: string, expectedTurnId: string, origin?: PromptOrigin,
   ): Promise<TurnResult> {
+    if (this.activeTurn) TurnMessages.invalidateChannel(this.activeTurn.promptIds);
     if (!this.threadId) return turnResult(false, 'failed', 'Codex thread is unavailable');
     try {
       this.options.evidence?.beforePrompt(this.threadId);

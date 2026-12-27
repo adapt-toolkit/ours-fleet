@@ -70,10 +70,9 @@ template for a backlog item. Repeating Start uses the existing run. A worker
 cannot launch an extra member from an old reservation. Existing single rooms
 retain their original protocol for resuming and closing.
 
-Standalone `room create` and pre-upgrade room plans can still ask the
-operator to inspect the effective model, effort, permissions and schedule.
-If prompted, repeat that command with the displayed `--confirm-members=<code>`
-and keep the same brief and options. A code is bound to the exact command.
+Standalone `room create` uses the selected members directly. Fleet verifies the
+caller and rechecks the configuration, subscription and room reservation
+before starting members. Retry with current settings if they change.
 
 ## Saved layouts
 

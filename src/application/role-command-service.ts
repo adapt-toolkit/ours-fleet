@@ -210,8 +210,8 @@ export class RoleCommandService {
     if (typeof actionId!=='string' || !actionId || actionId.length>256)
       throw new FleetError('invalid_request','Invalid action ID.');
     if (input.action==='cancel_fresh') {
-      if(input.confirmation!==input.roleId || typeof input.expectedRequest!=='string' || !input.expectedRequest)
-        throw new FleetError('invalid_request','Confirm the exact pending replacement and role.');
+      if((input.confirmation!==undefined && input.confirmation!==input.roleId) || typeof input.expectedRequest!=='string' || !input.expectedRequest)
+        throw new FleetError('invalid_request','Specify the pending replacement ID for this role.');
     } else if(input.expectedRequest!==undefined) throw new FleetError('invalid_request','Unexpected replacement ID.');
     const prior=this.get(actionId);
     if (prior) return this.replay(input,prior);
@@ -233,8 +233,8 @@ export class RoleCommandService {
       if (role.lifetime!=='permanent')
         throw new FleetError('capability_unavailable','lifecycle is unavailable for temporary/orphan roles');
     }
-    if (input.action==='restart_fresh' && input.confirmation!==input.roleId)
-      throw new FleetError('invalid_request','fresh restart requires the exact role name');
+    if (input.action==='restart_fresh' && input.confirmation!==undefined && input.confirmation!==input.roleId)
+      throw new FleetError('invalid_request','conflicting role names');
     if(input.action==='cancel_fresh' && pendingReplacement(agentDir(input.roleId))!==input.expectedRequest)
       throw new FleetError('stale_state','The replacement request has changed.');
     const retained=target==='durable' && input.action==='restart_resume'

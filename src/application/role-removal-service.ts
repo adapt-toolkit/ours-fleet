@@ -113,13 +113,13 @@ export class RoleRemovalService {
       throw new FleetError('stale_state', 'The saved session is no longer available. Nothing was deleted.');
     if (preview.selfProtected)
       throw new FleetError('forbidden', 'the current control role cannot remove itself');
-    if (preview.coordinatorProtection && input.coordinatorAcknowledged !== true)
-      throw new FleetError('prerequisite_unavailable',
-        `This role coordinates ${preview.dependents!.join(', ')}. To confirm, run ours-fleet rm ${preview.role} --acknowledge-coordinator`);
-    if (preview.confirmation === 'typed-role-name' && input.confirmation !== preview.role)
-      throw new FleetError('invalid_request', `type '${preview.role}' exactly to confirm removal`);
-    if (preview.confirmation === 'confirm' && input.confirmed !== true)
-      throw new FleetError('invalid_request', 'explicit confirmation is required');
+    // A coordinator is an Ours contact. rmRole preserves that identity,
+    // including when it removes generated configuration. Report dependents
+    // without modifying the contact routes in their own configuration.
+    if (input.confirmation !== undefined && input.confirmation !== preview.role)
+      throw new FleetError('invalid_request', 'conflicting removal target');
+    if (preview.confirmation === 'confirm' && input.confirmed === false)
+      throw new FleetError('invalid_request', 'removal declined');
     const cfg = loadConfig(this.options.configPath);
     const role = cfg.roles.find(item => item.name === preview.role);
     if (preview.restorable) {
@@ -135,7 +135,7 @@ export class RoleRemovalService {
       this.options.ops.log(isRoleHidden(preview.role)
         ? `Removed '${preview.role}' from Ours. Use Restore to bring it back.`
         : `Removal request ${actionId} already completed. The session is visible.`);
-      return { ...hidden, role: preview.role, actionId };
+      return { ...hidden, role: preview.role, actionId, ...(preview.dependents ? { dependents:preview.dependents } : {}) };
     }
     const sourceState = preview.lifetime === 'temporary' ? agentDir(preview.role, true) : agentDir(preview.role);
     const stamp = new Date().toISOString().replaceAll(/[:.]/g, '-');

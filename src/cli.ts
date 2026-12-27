@@ -1236,7 +1236,7 @@ cOpt(program.command('watchdog-report <name> [runId]')
   });
 
 cOpt(program.command('rm <name>').description('archive and remove a role, or hide a saved Ours session for Restore'))
-  .option('--acknowledge-coordinator', 'confirm impact on dependent roles')
+  .option('--acknowledge-coordinator', 'legacy option, coordinator contacts are preserved')
   .option('--action-id <id>', 'reuse a saved session removal request')
   .action(async (name, opts) => {
     try {

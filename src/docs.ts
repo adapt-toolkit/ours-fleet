@@ -668,8 +668,7 @@ list, and a deleted list's prefixes stay reserved with their counters.
 Keys are accepted wherever a task ID is: \`ours-fleet task show MSN-1\`,
 \`task progress MSN-1\`, the owner channel \`/task show MSN-1\`, and
 \`/api/v1/tasks/MSN-1\` (after authentication). \`task list\`, \`task show\`
-and task reports show the key next to the title and task ID. Keys are case-insensitive, except in the destructive
-confirmation, which must repeat exactly what you typed (\`task delete MSN-1 MSN-1\`).
+and task reports show the key next to the title and task ID. Keys are case-insensitive. Supply one key or ID to delete a task.
 The 17-character task ID remains the canonical identifier and keeps working.
 
 Agents in a task are named \`<KEY>-<Role>\` for the first agent of a Role and
@@ -710,13 +709,13 @@ The settings \`tasks.close_room_on_done\` and \`rooms.defaults.close_when_task_d
 are accepted for compatibility and have no effect. Listing rooms shows live
 rooms only and leaves closed records intact, including older archives.
 
-\`ours-fleet room delete <id> <id>\` is the canonical destructive room command.
-\`room close <id> <id>\` remains a deprecated alias with identical deletion
+\`ours-fleet room delete <id>\` is the canonical destructive room command.
+\`room close <id>\` remains a deprecated alias with identical deletion
 semantics. To preserve history, use the task completion commands above.
 
-\`ours-fleet task delete <id> <id>\` permanently deletes a task in ANY lifecycle
+\`ours-fleet task delete <id>\` permanently deletes a task in ANY lifecycle
 state — backlog, provisioning, active, blocked, review, done, cancelled, failed,
-or partially settled. The exact task ID is required twice for confirmation. A
+or partially settled. A
 durable deletion intent is persisted before any side effect; the cleanup worker
 then retires managed room members with evidence, closes and deletes an attached
 room (tolerating already-missing remote rooms), releases the sealed launch
@@ -728,7 +727,7 @@ after outages, crashes, or restarts. Deletion
 never fabricates a \`done\` transition. A metadata-only deletion receipt
 (acceptance actor, original state, timestamps, completion) is retained under
 \`deletion-receipts/\` as durable audit evidence. An already-missing task is an
-idempotent no-op. The Owner-channel equivalent is \`/task delete <id> <id>\`; the
+idempotent no-op. The Owner-channel equivalent is \`/task delete <id>\`; the
 management API equivalent is \`DELETE /api/v1/tasks/<id>?confirm=<id>\` (200 when
 settled, 202 while pending; \`GET /api/v1/tasks?includeDeleting=true\` exposes
 deletion-pending tasks to operators).

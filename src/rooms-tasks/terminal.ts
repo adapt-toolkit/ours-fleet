@@ -85,7 +85,7 @@ export function settleTaskTerminalIntent(input: {
       return finishTaskTerminalIntent(input.taskId);
     } catch (error) {
       setTaskTerminalIntentError(input.taskId, errorText(error), intent.kind === 'cancelled'
-        ? `Retry 'ours-fleet task cancel ${input.taskId} ${input.taskId}'.`
+        ? `Retry 'ours-fleet task cancel ${input.taskId}'.`
         : `Retry 'ours-fleet task done ${input.taskId}'.`);
       throw error;
     }

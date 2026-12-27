@@ -45,16 +45,13 @@ describe('safe web role removal', () => {
     expect(existsSync(join(state, '.temp-stop-request.json'))).toBe(false);
     expect(existsSync(join(root, '.ours-fleet', 'recovery'))).toBe(false);
   });
-  it.each(['cli','sdk'] as const)('protects coordinator removal and preserves recovery evidence through %s', async surface => {
+  it.each(['cli','sdk'] as const)('reports coordinator dependents and preserves recovery evidence through %s', async surface => {
     const { root, calls, service } = fixture(
       '  Coordinator: {}\n  Worker: { coordinator: Coordinator }\n');
     mkdirSync(agentDir('Coordinator'), { recursive: true });
     writeFileSync(join(agentDir('Coordinator'), 'WORKLOG.md'), 'direct evidence');
     const input={actor:{kind:'local_control' as const,surface},role:'Coordinator'};
-    await expect(service.removeDirect(input)).rejects.toMatchObject({code:'prerequisite_unavailable'});
-    expect(calls).toEqual([]);
-    expect(existsSync(agentDir('Coordinator'))).toBe(true);
-    await service.removeDirect({...input,coordinatorAcknowledged:true});
+    expect(await service.removeDirect(input)).toMatchObject({dependents:['Worker']});
     expect(calls).toEqual(['Coordinator']);
     expect(existsSync(agentDir('Coordinator'))).toBe(false);
     expect(existsSync(join(root, 'fleet.yaml'))).toBe(true);
@@ -79,12 +76,12 @@ describe('safe web role removal', () => {
     const {root}=fixture('  Stable: {}\n');
     const {agentAction}=await import('../../src/web/owner-agents.js');
     const {activateChat}=await import('../../src/assistant-chat/binding.js');
-    const {directWords}=await import('../../src/application/owner-source.js');
+    const {workScope}=await import('../../src/application/owner-operations.js');
     const {SessionRemovalService}=await import('../../src/application/session-removal.js');
     const {isRoleHidden}=await import('../../src/session-hidden.js');
     const dir=agentDir('Assistant'),cid='Assistant@'+'a'.repeat(64);
     mkdirSync(join(dir,'.ours-bridge'),{recursive:true});
-    writeFileSync(join(dir,'.ours-bridge','descriptor.json'),JSON.stringify({cid,generation:1,capability:'local'}));
+    writeFileSync(join(dir,'.ours-bridge','descriptor.json'),JSON.stringify({role:'Assistant',cid,generation:1,capability:'local'}));
     const {scope}=activateChat({role:'Assistant',dir,cid,generation:1,task:false,capability:'local',promptIds:()=>[]});
     const ids:string[]=[];
     const sessionRemoval=new SessionRemovalService({
@@ -99,8 +96,8 @@ describe('safe web role removal', () => {
     const removal=new RoleRemovalService({configPath:join(root,'fleet.yaml'),sessions:sessionRemoval,
       ops:{backend:{uninstall(){throw Error('wrong operation')}} as any,binPath:'/bin/true',log(){}}});
     const run=(key='remove-saved')=>agentAction({sessionRemoval,removal} as any,
-      {scope,cid,owner:'owner',generation:1,words:directWords('Delete Saved'),input:{
-        action:'agent.delete',target:'Saved',params:{confirmation:'Saved'},source:'ap1_'+'1'.repeat(32)}},
+      {...workScope('Assistant',false,cid,true),cid,generation:1,actor:{role:'Assistant',task:false,temporary:false,workspaceOwner:true},input:{
+        action:'agent.delete',target:'Saved',params:{},requestId:key}},
       key,()=>{changes++});
     expect(await run()).toMatchObject({state:'succeeded',roleId:'Saved',restorable:true});
     expect(ids).toEqual(['remove-saved']);
@@ -184,14 +181,14 @@ describe('safe web role removal', () => {
       expect(existsSync(join(state,'.ours-bridge','g5.sock'))).toBe(false);
     } finally {server.close();}
   });
-  it('requires exact-case typed confirmation and preserves hand-written configuration with recovery', async () => {
+  it('rejects a conflicting legacy role name and preserves hand-written configuration with recovery', async () => {
     const { root, calls, service } = fixture('  Worker: { harness: codex }\n');
     mkdirSync(agentDir('Worker'), { recursive: true });
     writeFileSync(join(agentDir('Worker'), 'WORKLOG.md'), 'recover me');
     writeFileSync(join(agentDir('Worker'), '.self-reminders.json'), '{"private":"reminder"}', { mode: 0o600 });
     expect(() => service.previewWeb('worker')).toThrow(/case-sensitive.*Worker/);
     await expect(service.removeWeb({ role: 'Worker', confirmation: 'worker' })).rejects.toMatchObject({ code: 'invalid_request' });
-    const result = await service.removeWeb({ role: 'Worker', confirmation: 'Worker' });
+    const result = await service.removeWeb({ role: 'Worker' });
     expect(calls).toEqual(['Worker']);
     expect(result.recoveryPath).toContain('-Worker');
     expect(existsSync(join(result.recoveryPath, 'state', 'WORKLOG.md'))).toBe(true);
@@ -207,7 +204,7 @@ describe('safe web role removal', () => {
     const source = join(root, 'fleet', 'agents', 'Worker.yaml');
     recordGeneratedAgentSource(state, join(root, 'fleet.yaml'), source);
 
-    const result = await service.removeWeb({ role: 'Worker', confirmation: 'Worker' });
+    const result = await service.removeWeb({ role: 'Worker', confirmation: 'Worker',confirmed:false });
 
     expect(existsSync(source)).toBe(false);
     expect(existsSync(join(result.recoveryPath, 'state', GENERATED_AGENT_SOURCE_MARKER))).toBe(true);
@@ -229,13 +226,13 @@ describe('safe web role removal', () => {
     expect(existsSync(join(result.recoveryPath, 'orphan-state', '.self-reminders.json'))).toBe(false);
   });
 
-  it('protects the current control role and requires coordinator impact acknowledgement', async () => {
+  it('protects the current control role and reports affected agents', async () => {
     const { root, service } = fixture('  Coordinator: {}\n  Worker: { coordinator: Coordinator }\n');
     const self = new RoleRemovalService({ configPath: join(root, 'fleet.yaml'), ops: (service as any).options.ops, currentControlRole: 'Coordinator' });
     await expect(self.removeWeb({ role: 'Coordinator', confirmation: 'Coordinator', coordinatorAcknowledged: true }))
       .rejects.toMatchObject({ code: 'forbidden' });
-    await expect(service.removeWeb({ role: 'Coordinator', confirmation: 'Coordinator' }))
-      .rejects.toMatchObject({ code: 'prerequisite_unavailable' });
+    await expect(service.removeWeb({ role: 'Coordinator' }))
+      .resolves.toMatchObject({dependents:['Worker']});
   });
 
   it('stops and archives a state-backed temporary role through the exact temp lifecycle', async () => {

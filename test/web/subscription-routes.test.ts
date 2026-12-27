@@ -4,7 +4,8 @@ import { join, resolve } from 'node:path';
 import { activateChat } from '../../src/assistant-chat/binding.js';
 import { agentDir } from '../../src/paths.js';
 import { executeOwner } from '../../src/web/owner-runner.js';
-import { directWords } from '../../src/application/owner-source.js';
+import { appOwner } from '../../src/application/owner-operations.js';
+import { activeDevices } from '../../src/web/owner-browser.js';
 import { type WebServices } from '../../src/web/server.js';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { WebAuth } from '../../src/web/auth.js';
@@ -61,7 +62,7 @@ describe('subscription routes', () => {
     const dir = agentDir('Assistant'), cid = 'Assistant@' + 'a'.repeat(64);
     try {
       mkdirSync(join(dir, '.ours-bridge'), { recursive: true });
-      writeFileSync(join(dir, '.ours-bridge', 'descriptor.json'), JSON.stringify({ cid, generation: 2, capability: 'test' }));
+      writeFileSync(join(dir, '.ours-bridge', 'descriptor.json'), JSON.stringify({ role:'Assistant', cid, generation: 2, capability: 'test' }));
       const {scope} = activateChat({role:'Assistant',dir,cid,generation:2,capability:'test',task:false});
       const original = {...headers,cookie,'x-csrf-token':csrf};
       const exchange = await server.app.inject({method:'POST',url:'/api/v1/auth/exchange',
@@ -75,10 +76,11 @@ describe('subscription routes', () => {
         return res.json().message_id as string;
       }
       const source = await post(original,'setup.begin');
+      const [deviceId] = activeDevices(server.auth,scope);
       expect(await post(other,'setup.begin')).toBe(source);
       const result = await executeOwner({subscriptions} as WebServices, {
-        input:{source,target:'device',params:{confirmation:'device',kind:'device'},action:'setup.begin'},
-        scope,cid,generation:2,owner:'9'.repeat(64),words:directWords('setup.begin device')
+        input:{requestId:'setup-device',target:'device',params:{deviceId,kind:'device'},action:'setup.begin'},
+        scope,cid,generation:2,owner:appOwner(cid)
       },server.auth);
       expect(result.state).toBe('accepted');
       const path='/api/v1/assistant-chat/';
@@ -107,13 +109,13 @@ describe('subscription routes', () => {
     }
   });
 
-  it('delivers delegated sign-in only to the browser inserting the original Assistant request', async () => {
+  it('delivers delegated sign-in only to the selected authenticated browser', async () => {
     vi.stubEnv('OURS_FLEET_ASSISTANT_CHAT', '1');
     const { server, subscriptions, cookie, csrf } = await authenticated();
     const dir = agentDir('Assistant'), cid = 'Assistant@' + 'a'.repeat(64);
     try {
       mkdirSync(join(dir, '.ours-bridge'), { recursive: true });
-      writeFileSync(join(dir, '.ours-bridge', 'descriptor.json'), JSON.stringify({ cid, generation: 2, capability: 'test' }));
+      writeFileSync(join(dir, '.ours-bridge', 'descriptor.json'), JSON.stringify({ role:'Assistant', cid, generation: 2, capability: 'test' }));
       const {scope} = activateChat({role:'Assistant',dir,cid,generation:2,capability:'test',task:false});
       const original = {...headers,cookie,'x-csrf-token':csrf};
       const exchange = await server.app.inject({method:'POST',url:'/api/v1/auth/exchange',
@@ -127,11 +129,12 @@ describe('subscription routes', () => {
         return res.json().message_id as string;
       }
       const source = await post(original,'login.start');
+      const [deviceId] = activeDevices(server.auth,scope);
       expect(await post(other,'login.start')).toBe(source);
       const run = (source:string,action:'login.start'|'login.status'|'login.cancel',params:Record<string,unknown>) =>
-        executeOwner({subscriptions} as WebServices, {input:{source,target:'claude',params,action},scope,cid,
-          generation:2, owner:'9'.repeat(64),words:directWords('claude')},server.auth);
-      const accepted = await run(source,'login.start',{confirmation:'claude'});
+        executeOwner({subscriptions} as WebServices, {input:{requestId:source,target:'claude',params,action},scope,cid,
+          generation:2, owner:appOwner(cid)},server.auth);
+      const accepted = await run(source,'login.start',{deviceId});
       expect(accepted).toMatchObject({state:'accepted',code:'awaiting_user'});
       const url = '/api/v1/subscriptions/assistant-login';
       expect((await server.app.inject({url,headers})).statusCode).toBe(401);
@@ -140,12 +143,12 @@ describe('subscription routes', () => {
       expect(response.headers['cache-control']).toContain('no-store');
       const login = response.json().login;
       expect(login.url).toMatch(/^https:\/\/claude\.com\//);
-      const status = await run(await post(original,'login.status'),'login.status',{});
+      const status = await run(await post(original,'login.status'),'login.status',{deviceId});
       expect(status.code).toBe('awaiting_user');
       expect(JSON.stringify([accepted,status])).not.toContain(login.url);
       expect(JSON.stringify([accepted,status])).not.toContain(login.loginId);
       expect((await run(await post(other,'second'),'login.start',{confirmation:'claude'})).state).toBe('rejected');
-      expect((await run(await post(original,'login.cancel'),'login.cancel',{confirmation:'claude',revision:status.revision})).state).toBe('succeeded');
+      expect((await run(await post(original,'login.cancel'),'login.cancel',{deviceId,revision:status.revision})).state).toBe('succeeded');
       expect((await server.app.inject({url,headers:original})).json()).toEqual({login:null});
     } finally {
       vi.unstubAllEnvs();

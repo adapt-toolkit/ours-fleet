@@ -1,10 +1,5 @@
 import { memberSettings } from './member-review.js';
-import { randomBytes } from 'node:crypto';
-import { existsSync, mkdirSync, readFileSync, unlinkSync } from 'node:fs';
-import { join } from 'node:path';
-import { stateRoot } from '../paths.js';
 import { canonicalJson } from '../canonical-json.js';
-import { replaceFileAtomically, withFileLock } from '../atomic-file.js';
 import { pinSelection } from '../application/session-catalog.js';
 import { requireLocalLaunch } from '../application/team-authority.js';
 import { configurationFingerprint } from '../application/creation-admission.js';
@@ -19,29 +14,11 @@ import type { MemberReview } from './member-review.js';
 import { canonicalAgentLoops, resolveAgentLoops } from '../loops/config.js';
 
 export interface RoomReviewRequest {
-  confirmation?: string;
   /** Re-check the authenticated sender on the same connection at the effect boundary. */
   assertOwner?: () => void;
 }
 
-export class RoomChoiceRequired extends Error {
-  readonly name = 'RoomChoiceRequired';
-  constructor(
-    readonly confirmation: string,
-    lines: string[],
-  ) {
-    super(
-      [
-        'Review the room members before starting.',
-        ...lines,
-        'To accept, repeat this command with --confirm-members=' + confirmation,
-      ].join('\n'),
-    );
-  }
-}
-
 const digest = (x: unknown) => sha256Text(canonicalJson(x));
-const publicValue = (x: string) => JSON.stringify(x).replace(/[\u202a-\u202e\u2066-\u2069]/gu, '');
 // The durable JSON representation omits optional undefined fields.
 function unsealed({ launch_snapshot_hash: _, ...plan }: TemplateSnapshot) {
   return JSON.parse(JSON.stringify(plan));
@@ -60,11 +37,7 @@ export function taskReviewTarget(task: TaskRecord, room?: RoomOrchestrationRecor
 
 export type PrimaryRoomReview = NonNullable<Awaited<ReturnType<typeof reviewPrimaryRoom>>>;
 
-// Only a fresh manual action can use an approved selection. A stored choice
-// never authorizes a worker or a proxy. The command supplies the target.
 export async function reviewPrimaryRoom(input: {
-  /** A direct mission launch already supplies the full plan. Standalone
-   * rooms and explicit confirmation codes use the legacy review protocol. */
   mission?: boolean;
   /** A detached worker must hold the accepted start and match its selection. */
   deferred?: { selection: string; assertCurrent: () => void };
@@ -77,12 +50,11 @@ export async function reviewPrimaryRoom(input: {
     | ReturnType<typeof taskReviewTarget>
     | { operation: 'task.create'; title: string; list: string }
     | { operation: 'room.create'; name: string };
-  action: object;
 }) {
-  const { actor, cfg, template, target, action } = input;
-  if ((!input.mission && !input.review) || !template?.members.length) return;
+  const { actor, cfg, template, target } = input;
+  if (!template?.members.length) return;
   const review = input.review ?? {};
-  const direct = input.mission && review.confirmation === undefined;
+  const direct = !!input.mission;
   const worker = actor.kind === 'internal_worker';
   if (worker && (!direct || !input.deferred || target.operation !== 'task.start'))
     throw Error('A worker cannot originate a member launch.');
@@ -137,8 +109,6 @@ export async function reviewPrimaryRoom(input: {
   });
   const account = pinSelection(choices.map((c) => c.choice.harness));
   const plan = digest(unsealed(template));
-  // The reusable preference contains no task, room or authorization to
-  // launch. Every code is separately bound to one exact manual command.
   const scope = { actor, configuration: cfg.files[0] };
   const inputs = {
     template: {
@@ -156,61 +126,12 @@ export async function reviewPrimaryRoom(input: {
   if (input.deferred && input.deferred.selection !== launchSelection)
     throw Error('The saved mission settings changed. Retry Start with the current settings.');
   const key = digest({ scope, target });
-  const binding = digest({ key, selection, plan, action });
   const assertCurrent = () => {
     manual();
     account.assertSelected();
     if (!direct && version !== configurationFingerprint(cfg.files)) throw Error('Room launch inputs changed.');
   };
-  const root = join(stateRoot(), 'room-choices');
-  if (!direct) mkdirSync(root, { recursive: true, mode: 0o700 });
-  const path = join(root, 'pending-' + key + '.json');
-  const approval = join(root, 'approved-' + selection + '.json');
-  const approved = () =>
-    existsSync(approval) && JSON.parse(readFileSync(approval, 'utf8')).approved === selection;
-  if (!direct) await withFileLock(path + '.lock', () => {
-    assertCurrent();
-    if (review.confirmation === undefined && approved()) return;
-    if (
-      review.confirmation &&
-      existsSync(path) &&
-      JSON.parse(readFileSync(path, 'utf8')).pending ===
-        digest({ binding, confirmation: review.confirmation })
-    ) {
-      // Consume first. If approval cannot be recorded, a new review is safe.
-      unlinkSync(path);
-      replaceFileAtomically(approval, JSON.stringify({ approved: selection }), 0o600);
-      return;
-    }
-    const confirmation = randomBytes(12).toString('hex');
-    replaceFileAtomically(
-      path,
-      JSON.stringify({ pending: digest({ binding, confirmation }) }),
-      0o600,
-    );
-    throw new RoomChoiceRequired(
-      confirmation,
-      choices.map(({ choice, permissions }, i) => {
-        const m = template.members[i];
-        return [
-          publicValue(m.slot) + ' × ' + m.count,
-          publicValue(m.role_preset?.id ?? m.role_label ?? m.role),
-          publicValue(m.agent_template),
-          ...(m.brain_preset ? [publicValue(m.brain_preset.id)] : []),
-          publicValue(choice.harness),
-          publicValue(choice.session),
-          [choice.model ?? 'default model', ...choice.fallbacks].map(publicValue).join(' → '),
-          publicValue(choice.effort ?? 'default effort'),
-          'approval ' + permissions.approval,
-          'filesystem ' + permissions.filesystem,
-        ].join(' · ');
-      }),
-    );
-  });
-  const guard = () => {
-    assertCurrent();
-    if (!direct && !approved()) throw Error('Room selection changed.');
-  };
+  const guard = assertCurrent;
   guard();
   let bound = false;
   return {

@@ -67,20 +67,9 @@ function message(
     s.close();
   }
 }
-it('keeps current owner sources private to the verified turn and checks generation for all actions', async () => {
-  const ids = [
-    message('assistant'),
-    message('owner', 'other'),
-    message('owner', binding.scope, 'failed'),
-    message('owner', binding.scope, 'saved'),
-  ];
+it('checks generation without a live message', async () => {
   const id = message();
-  expect(intents.sources()).toEqual([id]);
-  for (const bad of [...ids, 'telegram:42', '../private'])
-    expect(() => intents.assertLaunch(bad)).toThrow();
   active = [];
-  expect(() => intents.assertLaunch(id)).toThrow();
-  active = ['p5'];
   writeFileSync(join(binding.runtime.dir, '.ours-bridge', 'descriptor.json'), '{}');
   await expect(intents.create(id, [draft])).rejects.toThrow();
   expect(listTasks()).toHaveLength(0);
@@ -113,14 +102,9 @@ it('keeps distinct requests with identical words separate and handles racing cal
   expect((await intents.create(other, [draft]))[0].taskId).not.toBe(a[0].taskId);
   expect(listTasks()).toHaveLength(2);
 });
-it('reserves an original request without a task, binds the clarification, edits with CAS and refuses after start', async () => {
-  const id = message();
-  intents.reserve(id);
-  expect(listTasks()).toHaveLength(0);
-  active.push('spacer');
+it('creates directly, edits with CAS and refuses after start', async () => {
   const clarification = message();
-  active = active.slice(-1);
-  const [row] = await intents.create(clarification, [draft], id);
+  const [row] = await intents.create(clarification, [draft]);
   expect((await intents.create(clarification, [draft]))[0].taskId).toBe(row.taskId);
   const update = message();
   const edited = intents.edit(update, row.taskId, 1, 'New details');
@@ -163,17 +147,17 @@ const teamInput: TeamInput = {
   limit: 4,
   choice: () => ({ brain: 'mine', version: 'v1', accountRef: 'secret-account' }),
 };
-it('fails closed until the sealed plan is saved for the correct chat intent and task version', async () => {
+it('binds a sealed plan to the task and version independently of the creating request', async () => {
   const id = message();
   const [{ taskId }] = await intents.create(id, [draft]);
   const plan = { kind: 'single' };
   const attach = (source = id, expected = 1) =>
     intents.plan(source, taskId, expected, plan, teamInput);
   expect(() => startTask(taskId)).toThrow();
-  expect(() => attach(message())).toThrow();
+  expect(() => attach(message(), 2)).toThrow('intent_stale_version');
   expect(() => attach(id, 2)).toThrow('intent_stale_version');
   expect(() => updateTaskLayout(taskId, null, { name: 'fake', definition_hash: 'fake' })).toThrow();
-  const result = attach();
+  const result = attach(message());
   expect(attach()).toEqual(result);
   expect(JSON.stringify(result)).not.toContain('secret-account');
   const saved = getTask(taskId);
@@ -224,7 +208,7 @@ it.each([true, false])(
   },
 );
 import { registerIntentTool } from '../src/assistant-chat/intent-tool.js';
-function tool(resolve?: (wireId: string, cid: string) => Promise<TelegramDelivery | undefined>) {
+function tool() {
   const released = vi.fn();
   const start = vi.fn(async (_taskId: string) => 'in_progress');
   let description = '';
@@ -241,7 +225,6 @@ function tool(resolve?: (wireId: string, cid: string) => Promise<TelegramDeliver
     async () => released,
     () => teamInput,
     start,
-    resolve ? { resolve } : undefined,
   );
   const invoke = async (request: unknown, telegramWireId?: string) => {
     const result = await call({ request, telegramWireId });
@@ -253,7 +236,7 @@ function tool(resolve?: (wireId: string, cid: string) => Promise<TelegramDeliver
 it('uses request IDs independently of chat or Telegram audit context', async () => {
   const { invoke, start } = tool();
   const id = message();
-  expect(await invoke({ action: 'sources' })).toEqual([id]);
+  await expect(invoke({action:'sources'})).rejects.toThrow();
   active = [];
   const create = { action: 'create', requestId: 'draft', drafts: [draft] };
   const [row] = await invoke({ ...create, source: id });
@@ -285,26 +268,8 @@ it('records a post-start clarification once and leaves the sealed team and task 
   expect(task.assistant_team).toEqual(started.assistant_team);
   expect(start).not.toHaveBeenCalled();
 });
-import type { TelegramDelivery } from '../src/application/telegram-deliveries.js';
-function telegram(updateId: number, edited = false, override: Partial<TelegramDelivery> = {}) {
-  const sourceId = 'tg1_' + '0'.repeat(64);
-  const receipt = {
-    sourceId,
-    id: edited ? 'tg1_' + String(updateId).padStart(64, '0') : sourceId,
-    updateId,
-    edited,
-    current: () => true,
-    routeVersion: 'a'.repeat(64),
-    ...override,
-  };
-  return { receipt, id: receipt.id, client: new AssistantIntents(binding, undefined, receipt) };
-}
-it('keeps Telegram freshness checks on private Owner actions only', async () => {
-  const stale = telegram(10);
-  expect(() => stale.client.assertLaunch(stale.id)).toThrow('team_launch_telegram_turn');
-  const current = telegram(10, false, { inTurn: () => true });
-  expect(() => current.client.assertLaunch(current.id)).not.toThrow();
-  const { invoke } = tool(async () => stale.receipt);
+it('does not persist Telegram routing on a work request', async () => {
+  const { invoke } = tool();
   const [row] = await invoke({ action: 'create', requestId: 'a', drafts: [draft] });
   await invoke({ action: 'start', requestId: 'b', ...row, team: { kind: 'single' } }, 'f'.repeat(64));
   expect(getTask(row.taskId).assistant_telegram_route).toBeUndefined();
@@ -421,7 +386,6 @@ it('continues a pre-upgrade App task after a question card with no eligible chat
   }));
   active = ['status-answer-prompt'];
   const { invoke, start } = tool();
-  expect(await invoke({ action: 'sources' })).toEqual([]);
   const request = { action: 'continue', requestId: 'launch', taskId, version: 1, team: { kind: 'single' } };
   expect(await invoke(request)).toMatchObject({ taskId, status: 'in_progress' });
   expect(await invoke(request)).toMatchObject({ taskId, status: 'in_progress' });

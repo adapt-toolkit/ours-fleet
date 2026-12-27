@@ -34,6 +34,7 @@ export async function submitConsolePrompt(
   } : {
     origin: {
       kind: 'owner-admin-console', commandId: command.commandId,
+      ...(command.actorBrowserSession === 'personal-chat' && command.expectedIdentityCid ? {personalApp:true as const} : {}),
       ...(command.expectedIdentityCid ? { recipientDigest: ConversationEventStore.bodyDigest(canonicalAddress(command.expectedIdentityCid)) } : {}),
       ...(command.feedReply ? { feedReply: command.feedReply } : {}),
     },
@@ -197,7 +198,8 @@ export function recoverPrompts(store: ConversationEventStore, generation: string
       continue;
     }
     const origin: PromptOrigin = open.source === 'owner_admin_console' && open.commandId
-      ? { kind: 'owner-admin-console', commandId: open.commandId, feedReply: open.feedReply, recipientDigest: open.recipientDigest }
+      ? { kind: 'owner-admin-console', commandId: open.commandId, feedReply: open.feedReply,
+          recipientDigest: open.recipientDigest, personalApp: open.personalApp }
       : open.source === 'startup' ? { kind: 'startup' }
       : { kind: 'local-console', commandId: open.commandId };
     restore({ promptId: open.promptId, text: open.text, origin });

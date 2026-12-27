@@ -14,6 +14,8 @@ export interface ManagedRuntime {
  greetingKey?:string;
  promptId?:()=>string|undefined;
  promptIds?:()=>readonly string[];
+ /** Host-only output route. Never supplied by MCP or used to admit an operation. */
+ appResultChannel?:()=>object|undefined;
 }
 export function activePrompts(runtime:ManagedRuntime){
  const ids=runtime.promptIds?.();

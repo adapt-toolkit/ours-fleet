@@ -235,11 +235,11 @@ export async function restartAgent(
   checkScope();
   if (!services.commands) throw unavailable();
   if (
-    body.confirmation !== id ||
+    (body.confirmation !== undefined && body.confirmation !== id) ||
     typeof body.actionId !== 'string' ||
     !/^[A-Za-z0-9_-]{8,200}$/.test(body.actionId)
   )
-    throw invalid('Confirm the agent restart.');
+    throw invalid('Invalid restart action ID or conflicting agent name.');
   const data = await view(context);
   if (data.pendingFresh || data.revision !== body.revision || body.fresh !== data.fresh)
     throw stale();

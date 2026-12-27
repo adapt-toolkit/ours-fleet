@@ -280,23 +280,11 @@ describe('simple Cowork room member startup', () => {
     });
     const actor = { kind: 'local_control', surface: 'cli' } as const;
     const request = { name: 'Room', actor, template: 'simple', memberReview: {} };
-    const confirm = async (input = request) => {
-      const result = await app.createRoom(input).then(() => null, error => error);
-      expect(result).toMatchObject({ name: 'RoomChoiceRequired' });
-      expect(result.message).toContain('Developer');
-      expect(result.message).not.toContain('never-print-this');
-      expect(result.message).toContain('--confirm-members=' + result.confirmation);
-      return result;
-    };
-    return { h, app, request, confirm, change };
+    return { h, app, request, change };
   }
 
-  it('reviews a primary room before Cowork and admits the actual temporary launcher only once', async () => {
-    const { h, app, request, confirm } = primaryRoom();
-    const original = await confirm();
-    expect(original.message).toContain('first-model');
-    expect(h.cowork.createRoom).not.toHaveBeenCalled();
-    const accepted = { ...request, memberReview: { confirmation: original.confirmation } };
+  it('starts the selected room in one call without persisting an approval', async () => {
+    const { h, app, request } = primaryRoom();
     const real = await vi.importActual<typeof import('../src/spawn.js')>('../src/spawn.js');
     const launch = vi.fn();
     const check = vi.spyOn(SessionCatalog.prototype, 'inline').mockResolvedValue(undefined);
@@ -305,14 +293,11 @@ describe('simple Cowork room member startup', () => {
         expect(review.guard).toBeTypeOf('function');
         return real.spawnTemp(opts, bin, () => { launch(); acceptSpawn?.(opts); }, review);
       });
-      const room = await app.createRoom(accepted);
+      const room = await app.createRoom(request);
       expect(room.member_seats[0].seat_state).toBe('active');
       expect(check).toHaveBeenCalledOnce();
       expect(launch).toHaveBeenCalledOnce();
-      await confirm(accepted);
-      expect(h.cowork.createRoom).toHaveBeenCalledOnce();
-      expect(launch).toHaveBeenCalledOnce();
-      // A fresh explicit command may reuse this exact approved selection.
+      expect(existsSync(join(stateRoot(), 'room-choices'))).toBe(false);
       vi.mocked(h.cowork.createRoom).mockRejectedValueOnce(Error('next room creation reached'));
       await expect(app.createRoom(request)).rejects.toThrow('next room creation reached');
       expect(h.cowork.createRoom).toHaveBeenCalledTimes(2);
@@ -323,8 +308,8 @@ describe('simple Cowork room member startup', () => {
   it.each([
     ['allow', 'workspace'],
     ['ask', 'read-only'],
-  ])('reviews inherited permissions again before %s and %s', async (approval, filesystem) => {
-    const { h, app, request, confirm } = primaryRoom();
+  ])('detects inherited permissions changing during launch to %s and %s', async (approval, filesystem) => {
+    const { h, app, request } = primaryRoom();
     const template = join(root, 'fleet', 'agent_templates', 'Developer.yaml');
     writeFileSync(template, readFileSync(template, 'utf8').replace(/^permissions:.*$/mu, ''));
     const config = join(root, 'fleet.yaml');
@@ -334,71 +319,45 @@ describe('simple Cowork room member startup', () => {
       ...original, defaults: { ...original.defaults, permissions: { approval, filesystem } },
     }));
     set('ask', 'workspace');
-    const shown = await confirm();
-    vi.mocked(h.cowork.createRoom).mockRejectedValue(Error('reached Cowork'));
-    await expect(app.createRoom({ ...request, memberReview: { confirmation: shown.confirmation } }))
-      .rejects.toThrow('reached Cowork');
-    set(approval, filesystem);
-    const changed = await confirm();
-    expect(changed.message).toContain('approval ' + approval);
-    expect(changed.message).toContain('filesystem ' + filesystem);
-    expect(shown.message).toContain('approval ask');
-    expect(shown.message).toContain('filesystem workspace');
+    const create = vi.mocked(h.cowork.createRoom).getMockImplementation()!;
+    vi.mocked(h.cowork.createRoom).mockImplementationOnce(async (...args) => {
+      set(approval, filesystem);
+      return create(...args);
+    });
+    await expect(app.createRoom(request)).rejects.toThrow();
     expect(h.cowork.createRoom).toHaveBeenCalledOnce();
     expect(mocks.spawnTemp).not.toHaveBeenCalled();
   });
 
   it.each([false, true])('shares the effective team across task and room commands (loops=%s)', async loops => {
-    const { h, app, request, confirm } = primaryRoom();
+    const { h, app, request } = primaryRoom();
     const path = join(root, 'fleet', 'agent_templates', 'Developer.yaml');
     const source = readFileSync(path, 'utf8');
     const schedule = (interval: string) =>
       'loops: { progress: { interval: ' + interval + ', prompt: private-loop-text } }\n';
     if (loops) writeFileSync(path, source + schedule('1m'));
-    const create = (confirmation?: string) => app.createTask({
+    const create = () => app.createTask({
       actor: request.actor, origin: { type: 'cli' }, title: 'A', template: 'simple',
-      memberReview: { confirmation },
+      memberReview: {},
     });
-    const first = await create().catch(e => e);
-    expect(first.name).toBe('RoomChoiceRequired');
-    expect(first.message).not.toContain('private-loop-text');
     vi.mocked(h.cowork.createRoom).mockRejectedValue(Error('reached Cowork'));
-    await expect(create(first.confirmation)).rejects.toThrow('reached Cowork');
+    await expect(create()).rejects.toThrow('reached Cowork');
     await expect(app.createRoom(request)).rejects.toThrow('reached Cowork');
     writeFileSync(path, source + schedule('2m'));
-    await confirm();
-    expect(h.cowork.createRoom).toHaveBeenCalledTimes(2);
+    await expect(app.createRoom({ ...request, name: 'Room two' })).rejects.toThrow('reached Cowork');
+    expect(h.cowork.createRoom).toHaveBeenCalledTimes(3);
   });
 
-  it('reuses an approved composition across new room names but never a confirmation code', async () => {
-    const { h, app, request, confirm } = primaryRoom();
-    const shown = await confirm();
-    const accepted = { ...request, memberReview: { confirmation: shown.confirmation } };
-    const other = { ...request, name: 'Room two' };
-    vi.mocked(h.cowork.createRoom).mockRejectedValue(Error('reached Cowork'));
-    await expect(app.createRoom(accepted)).rejects.toThrow('reached Cowork');
-    await confirm({ ...other, memberReview: accepted.memberReview });
-    expect(h.cowork.createRoom).toHaveBeenCalledOnce();
-    await expect(app.createRoom(other)).rejects.toThrow('reached Cowork');
-    expect(h.cowork.createRoom).toHaveBeenCalledTimes(2);
-  });
-
-  it('reuses an approved composition on another task and on Start after room creation failed', async () => {
+  it('retries the selected task via Start after room creation failed', async () => {
     const { h, app, request } = primaryRoom();
     const { listTasks } = await import('../src/rooms-tasks/task-state.js');
-    const create = (title: string, confirmation?: string, brief = 'brief') => app.createTask({
+    const create = (title: string, brief = 'brief') => app.createTask({
       actor: request.actor, origin: { type: 'cli' }, title, brief, template: 'simple',
-      memberReview: { confirmation },
+      memberReview: {},
     });
-    const first = await create('A').catch(e => e);
-    expect(first.name).toBe('RoomChoiceRequired');
-    await expect(create('B', first.confirmation)).rejects.toMatchObject({ name: 'RoomChoiceRequired' });
-    await expect(create('A', first.confirmation, 'edited')).rejects.toMatchObject({ name: 'RoomChoiceRequired' });
-    const shown = await create('A').catch(e => e);
-    expect(h.cowork.createRoom).not.toHaveBeenCalled();
     vi.mocked(h.cowork.createRoom).mockRejectedValueOnce(Error('first room unavailable'))
       .mockRejectedValueOnce(Error('second room unavailable'));
-    await expect(create('A', shown.confirmation)).rejects.toThrow('first room unavailable');
+    await expect(create('A')).rejects.toThrow('first room unavailable');
     await expect(create('B')).rejects.toThrow('second room unavailable');
     const a = listTasks().find(t => t.title === 'A')!;
     expect(a.room_id).toBeUndefined();
@@ -417,41 +376,34 @@ describe('simple Cowork room member startup', () => {
     ['effort: low', 'effort: high'],
     ['approval: ask', 'approval: auto'],
     ['mission: work', 'mission: updated'],
-  ])('does not reuse an approved composition after changing %s', async (before, after) => {
-    const { h, app, request, confirm } = primaryRoom();
+  ])('stops a room launch on mid-flight changes to %s', async (before, after) => {
+    const { h, app, request } = primaryRoom();
     const path = join(root, 'fleet', 'agent_templates', 'Developer.yaml');
     const source = readFileSync(path, 'utf8').replace('model: first-model',
       'model: first-model, model_chain: [first-model, second, third], effort: low');
     writeFileSync(path, source);
-    const shown = await confirm();
-    expect(shown.message).toContain('"first-model" → "second" → "third"');
-    vi.mocked(h.cowork.createRoom).mockRejectedValue(Error('reached Cowork'));
-    await expect(app.createRoom({ ...request, memberReview: { confirmation: shown.confirmation } }))
-      .rejects.toThrow('reached Cowork');
-    writeFileSync(path, source.replaceAll(before, after));
-    await confirm();
+    const create = vi.mocked(h.cowork.createRoom).getMockImplementation()!;
+    vi.mocked(h.cowork.createRoom).mockImplementationOnce(async (...args) => {
+      writeFileSync(path, source.replaceAll(before, after));
+      return create(...args);
+    });
+    await expect(app.createRoom(request)).rejects.toThrow();
     expect(h.cowork.createRoom).toHaveBeenCalledOnce();
+    expect(mocks.spawnTemp).not.toHaveBeenCalled();
   });
 
-  it('rejects a primary room confirmation after changing target, actor or model', async () => {
-    const { h, app, request, confirm, change } = primaryRoom();
-    const first = await confirm();
-    const accepted = { ...request, memberReview: { confirmation: first.confirmation } };
-    await confirm({ ...accepted, name: 'Different room' });
-    await expect(app.createRoom({ ...accepted, actor: { kind: 'internal_worker', surface: 'cli' } })).rejects.toThrow();
-    change('other-model');
-    const next = await confirm(accepted);
-    expect(next.message).toContain('other-model');
+  it('rejects a worker or proxy originating a standalone room', async () => {
+    const { h, app, request } = primaryRoom();
+    await expect(app.createRoom({ ...request, actor: { kind: 'internal_worker', surface: 'cli' } })).rejects.toThrow();
     process.env[FLEET_PROXY_STATE_DIR_ENV] = '/nonexistent';
-    await expect(app.createRoom({ ...request, memberReview: { confirmation: next.confirmation } })).rejects.toThrow();
+    await expect(app.createRoom(request)).rejects.toThrow();
     expect(h.cowork.createRoom).not.toHaveBeenCalled();
     expect(mocks.spawnTemp).not.toHaveBeenCalled();
     expect(mocks.controlRequest).not.toHaveBeenCalled();
   });
 
   it.each(['recover', 'issue'])('stops primary admission when the room changes during %s', async phase => {
-    const { h, app, request, confirm } = primaryRoom();
-    const shown = await confirm();
+    const { h, app, request } = primaryRoom();
     const { setRoomIdentity } = await import('../src/rooms-tasks/room-state.js');
     const changed = 'room@' + 'b'.repeat(64);
     if (phase === 'recover') {
@@ -467,7 +419,7 @@ describe('simple Cowork room member startup', () => {
         return issue(...args);
       });
     }
-    await expect(app.createRoom({ ...request, memberReview: { confirmation: shown.confirmation } }))
+    await expect(app.createRoom(request))
       .rejects.toThrow('reservation changed');
     expect(getRoomRecord('unused')?.room_identity_cid).toBe(changed);
     expect(getRoomRecord('unused')?.member_seats[0].launch?.state).toBe('pending');
@@ -486,12 +438,10 @@ describe('simple Cowork room member startup', () => {
       ...request, actor: {kind: 'authenticated_owner', surface: 'messenger', cid:'owner@'+'a'.repeat(64)} as const,
       memberReview: {assertOwner},
     };
-    const displayed = await app.createRoom(direct).then(() => null, error => error);
-    expect(displayed).toMatchObject({name:'RoomChoiceRequired'});
-    const accepted = {...direct, memberReview:{assertOwner,confirmation:displayed.confirmation}};
+    await expect(app.createRoom({...direct,memberReview:undefined})).rejects.toThrow();
     const check = vi.spyOn(SessionCatalog.prototype, 'inline').mockImplementationOnce(async () => { owner = false; });
     try {
-      await expect(app.createRoom(accepted)).rejects.toThrow('member check failed');
+      await expect(app.createRoom(direct)).rejects.toThrow('member check failed');
       expect(check).toHaveBeenCalledOnce();
       expect(mocks.spawnTemp).not.toHaveBeenCalled();
       expect(h.revokeInvite).toHaveBeenCalledOnce();
@@ -507,18 +457,15 @@ describe('simple Cowork room member startup', () => {
     const a=await make(), b=await make();
     expect(a.layout).toBeUndefined();
     expect(b.layout).toBeUndefined();
-    const start = (taskId:string, confirmation?:string) => app.startTask({
-      taskId, actor:request.actor, memberReview:{confirmation},
+    const start = (taskId:string) => app.startTask({
+      taskId, actor:request.actor, memberReview:{},
     });
-    const shown=await start(a.task_id).then(() => null,error=>error);
-    expect(shown).toMatchObject({name:'RoomChoiceRequired'});
-    await expect(start(b.task_id,shown.confirmation)).rejects.toMatchObject({name:'RoomChoiceRequired'});
     expect(getTask(a.task_id).state).toBe('backlog');
     expect(getTask(b.task_id).state).toBe('backlog');
     expect(h.cowork.createRoom).not.toHaveBeenCalled();
     const check = vi.spyOn(SessionCatalog.prototype, 'inline').mockResolvedValue(undefined);
     try {
-      await start(a.task_id,shown.confirmation);
+      await start(a.task_id);
       expect(h.cowork.createRoom).toHaveBeenCalledOnce();
       expect(check).toHaveBeenCalledOnce();
       expect(mocks.spawnTemp).toHaveBeenCalledOnce();
@@ -532,15 +479,13 @@ describe('simple Cowork room member startup', () => {
 
   it('continues a reviewed task after interrupted invite issuance only on an explicit Start', async () => {
     const { h, app, request } = primaryRoom();
-    const create = (confirmation?:string) => app.createTask({
+    const create = () => app.createTask({
       actor: request.actor, origin:{type:'cli'}, title:'Release', template:'simple',
-      memberReview:{confirmation},
+      memberReview:{},
     });
-    const shown = await create().then(() => null, error => error);
-    expect(shown).toMatchObject({name:'RoomChoiceRequired'});
     expect(h.cowork.createRoom).not.toHaveBeenCalled();
     h.issueInvite.mockRejectedValueOnce(Error('invite unavailable'));
-    const task = await create(shown.confirmation);
+    const task = await create();
     expect(task.state).toBe('provisioning');
     expect(mocks.spawnTemp).not.toHaveBeenCalled();
     await app.continueTaskProvisioning({taskId:task.task_id,actor:{kind:'internal_worker',surface:'cli'}});
@@ -568,21 +513,19 @@ describe('simple Cowork room member startup', () => {
       task_id:task.task_id,template_snapshot:snapshot});
     updateTaskRoom(task.task_id,room.room_id,ROOM_ADDRESS);
     advanceSaga(room.room_id,'create_members',3);
-    const start = (confirmation?:string) => app.startTask({
-      taskId:task.task_id,actor:request.actor,memberReview:{confirmation},
+    const start = () => app.startTask({
+      taskId:task.task_id,actor:request.actor,memberReview:{},
     });
-    const shown=await start().then(()=>null,error=>error);
-    expect(shown).toMatchObject({name:'RoomChoiceRequired'});
     expect(h.issueInvite).not.toHaveBeenCalled();
     const check = vi.spyOn(SessionCatalog.prototype,'inline').mockResolvedValue(undefined);
     try {
       if(changed) {
         change('changed');
-        await expect(start(shown.confirmation)).rejects.toThrow('current room member definitions');
+        await expect(start()).rejects.toThrow('current room member definitions');
         expect(mocks.spawnTemp).not.toHaveBeenCalled();
         expect(h.issueInvite).not.toHaveBeenCalled();
       } else {
-        await expect(start(shown.confirmation)).resolves.toMatchObject({state:'active'});
+        await expect(start()).resolves.toMatchObject({state:'active'});
         expect(check).toHaveBeenCalledOnce();
         expect(mocks.spawnTemp).toHaveBeenCalledOnce();
         await start();

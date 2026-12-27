@@ -1,6 +1,7 @@
+import { requireBoundOwner } from './owner-agents.js';
 import { z } from 'zod';
 import { FleetError } from '../application/errors.js';
-import { type Admission, type Outcome } from '../application/owner-operations.js';
+import { OwnerChoiceError, type Admission, type Outcome } from '../application/owner-operations.js';
 import { digest } from '../assistant-chat/store.js';
 import {
   ownerTelegramChannel,
@@ -8,8 +9,8 @@ import {
   telegramManagement,
 } from './telegram-routes.js';
 import { statusChannel } from '../statuses/telegram.js';
-import { requireChoice, requireTarget } from './owner-consent.js';
-import { issuingBrowser } from './owner-browser.js';
+import { checkTarget } from './owner-consent.js';
+import { issuingWorkspace } from './owner-browser.js';
 import type { WebAuth } from './auth.js';
 import type { WebServices } from './server.js';
 
@@ -44,8 +45,8 @@ export async function ownerTelegram(
   auth: WebAuth | undefined,
   changed: () => void,
 ): Promise<Outcome> {
-  const { source, action, target, params } = a.input;
-  if (!source.startsWith('ap1_') || !s.telegram) return reject();
+  const { action, target, params } = a.input;
+  if (a.actor || !s.telegram) return reject();
   const api = telegramManagement(s.telegram);
   const notice = async (text: string) => {
     try {
@@ -55,16 +56,12 @@ export async function ownerTelegram(
     }
   };
   const done = { state: 'succeeded' };
-  const proof = { confirmation: z.literal(target), revision: token };
+  const proof = { confirmation: z.literal(target).optional(), revision: token };
   const change = action !== 'telegram.get';
   if (change) {
-    requireTarget(a);
-    requireChoice(a, action);
+    checkTarget(a);
     key.parse(target);
-  } else {
-    z.literal('telegram').parse(target);
-    z.strictObject({}).parse(params);
-  }
+  } else z.literal('telegram').parse(target);
   if (action === 'channel.clear') {
     const p = z.strictObject(proof).parse(params);
     const channel = ownerTelegramChannel();
@@ -77,24 +74,30 @@ export async function ownerTelegram(
   if (action === 'telegram.status' && params.enabled === false) {
     const p = z.strictObject({ ...proof, enabled: z.literal(false) }).parse(params);
     const current = statusChannel();
-    requireChoice(a, 'disable');
     if (!current || current.route !== target || digest(current) !== p.revision) return stale();
     changed();
     await api.delivery({ route: null });
     return done;
   }
   const bots = botList.parse(await api.listBots()).map((b) => ({ ...b, revision: digest(b) }));
+  requireBoundOwner(a);
   const primary = ownerTelegramChannel(),
     delivery = statusChannel();
-  if (!change)
+  if (!change) {
+    // Match known keys before private bot names and route labels are stripped.
+    const {bot,route}=z.strictObject({bot:key.optional(),route:key.optional()}).parse(params);
+    const selected = bots.filter(b => bot === undefined || b.name === bot);
     return {
       ...done,
-      bots,
+      bots: route === undefined ? selected : selected
+        .map(b => ({...b,chats:b.chats.filter(c => c.route === route)}))
+        .filter(b => b.chats.length),
       primary: primary?.route,
       primaryRevision: primary && digest(primary),
       delivery: delivery?.route,
       deliveryRevision: delivery && digest(delivery),
     };
+  }
   if (action === 'bot.delete') {
     const p = z.strictObject(proof).parse(params);
     const matches = bots.filter((b) => b.name === target);
@@ -117,11 +120,10 @@ export async function ownerTelegram(
     return done;
   }
   if (action === 'telegram.status') {
-    const p = z.strictObject({ ...proof, enabled: z.literal(true) }).parse(params);
-    requireChoice(a, 'enable');
-    if (delivery || !auth) return reject();
-    const { workspace } = issuingBrowser(auth, source);
-    if (!workspace) return reject();
+    const p = z.strictObject({ ...proof, enabled: z.literal(true), deviceId:token.optional() }).parse(params);
+    if (delivery) return reject();
+    if (!auth) throw new OwnerChoiceError('app_not_open');
+    const workspace = issuingWorkspace(auth, a.scope, p.deviceId);
     changed();
     await api.delivery({ route: target, revision: p.revision, workspace });
     return done;
@@ -129,7 +131,6 @@ export async function ownerTelegram(
   if (primary?.route === target || delivery?.route === target) return reject();
   if (action === 'route.edit') {
     const p = z.strictObject({ ...proof, to: handler }).parse(params);
-    requireChoice(a, p.to.id);
     changed();
     await api.move(target, { target: p.to, expectedRevision: p.revision });
   } else if (action === 'route.delete') {

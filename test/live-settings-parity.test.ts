@@ -1,3 +1,11 @@
+vi.mock('../src/application/agent-actor.js',async original=>({
+  ...(await original<typeof import('../src/application/agent-actor.js')>()),validManagedActor:()=>auth.valid,
+}));
+vi.mock('../src/application/owner-operations.js',async original=>({
+  ...(await original<typeof import('../src/application/owner-operations.js')>()),
+  appOwner:()=>undefined,
+  workScope:()=>({owner:'synthetic',scope:'one'}),
+}));
 import { afterEach, beforeEach, it, expect, vi } from 'vitest';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -5,12 +13,12 @@ import { join } from 'node:path';
 import { buildWebServer } from '../src/web/server.js';
 import { FleetEventBus } from '../src/web/events.js';
 import { agentAction } from '../src/web/owner-agents.js';
-import { directWords } from '../src/application/owner-source.js';
 import type { Admission } from '../src/application/owner-operations.js';
 
 const auth = vi.hoisted(() => ({ valid: true, personal: false }));
 vi.mock('../src/assistant-chat/binding.js', async (original) => ({
   ...(await original<typeof import('../src/assistant-chat/binding.js')>()),
+  chatEnabled:()=>true,
   chatConfig: () => (auth.valid ? { cid: 'owner', scope: 'one' } : undefined),
   privateTranscriptBlocked: () => auth.personal,
   transcriptAccess: () => () => !auth.personal,
@@ -90,7 +98,7 @@ for (const [route, action, method, body, params] of cases) {
             input: { action, target: 'Atlas', params },
             cid: 'owner',
             scope: 'one',
-            words: directWords('Atlas status task medium'),
+
           } as Admission,
           key,
           vi.fn(),
@@ -141,7 +149,7 @@ it.each(['profile', 'approvals', 'sandbox'])(
   async (field) => {
     const session = vi.fn();
     const input = {
-      action: 'session.native',
+      action: 'session.native',requestId:'native-uncertain',
       target: 'Atlas',
       params: { generation: 'g', field, value: 'protected', confirmation: 'Atlas' },
     };
@@ -149,7 +157,7 @@ it.each(['profile', 'approvals', 'sandbox'])(
       await expect(
         agentAction(
           { session } as never,
-          { input, words: directWords(words), cid: 'owner', scope: 'one' } as Admission,
+          { input, cid: 'owner', scope: 'one' } as Admission,
           key,
           vi.fn(),
         ),
@@ -168,7 +176,7 @@ for (const target of ['Assistant', 'Personal']) {
       const input = { action, target, params: action === 'live.change' ? model : {} };
       const admitted = {
         input,
-        words: directWords('model allowed'),
+
         cid: 'owner',
         scope: 'one',
       } as Admission;
@@ -196,7 +204,7 @@ for (const target of ['Assistant', 'Personal']) {
             { session } as never,
             {
               ...admitted,
-              words: directWords('status'),
+
               input: { action: blocked, target, params },
             } as Admission,
             key,
@@ -293,9 +301,10 @@ it('normalizes setting arguments before the owner journal without collapsing arb
   const invoke = (command: string, args: string) =>
     runOnce(
       {
-        owner: 'synthetic',
+        actor:{role:'Assistant',task:false,temporary:false,workspaceOwner:true,personalScope:'one'},
+    owner: 'synthetic', cid:'owner', scope:'one',
         input: {
-          action: 'session.command',
+          action: 'session.command', requestId: 'command-' + command,
           target: 'Atlas',
           source: 'message',
           params: { command, args, generation: 'g' },
@@ -307,12 +316,13 @@ it('normalizes setting arguments before the owner journal without collapsing arb
     const first = await invoke(name, ' value ');
     expect((await invoke(name, 'value')).receipt).toBe(first.receipt);
   }
-  expect((await invoke('plugin', ' x ')).receipt).not.toBe((await invoke('plugin', 'x')).receipt);
-  expect(work).toHaveBeenCalledTimes(5);
+  await invoke('plugin', ' x ');
+  await expect(invoke('plugin', 'x')).rejects.toMatchObject({code:'idempotency_conflict'});
+  expect(work).toHaveBeenCalledTimes(4);
 });
 
 it.each([undefined, 'unconfirmed'])(
-  'keeps the Owner receipt even if the chat is revoked after dispatch (%s)',
+  'keeps the Owner receipt even if the runtime is revoked after dispatch (%s)',
   async (error) => {
     const { executeOwner } = await import('../src/web/owner-runner.js');
     const { lookupReceipt } = await import('../src/application/owner-operations.js');
@@ -323,10 +333,11 @@ it.each([undefined, 'unconfirmed'])(
     const record = vi.fn(async (_item: { requestId: string }) => {});
     const services = { session: async () => ({ configureModel }), audit: { record } } as never;
     const admission = {
-      owner: 'synthetic',
+      actor:{role:'Assistant',task:false,temporary:false,workspaceOwner:true,personalScope:'one'},
+    owner: 'synthetic',
       cid: 'owner',
       scope: 'one',
-      input: { action: 'live.change', target: 'Personal', source: 'message', params: model },
+      input: { action: 'live.change', requestId:'revoked-change', target: 'Personal', params: model },
     } as unknown as Admission;
     expect(await executeOwner(services, admission)).toEqual({
       state: 'uncertain',
@@ -482,12 +493,13 @@ it('does not retry or report rejection after an uncertain native permission upda
     audit: { record: audit },
   } as never;
   const admission = {
+    actor:{role:'Assistant',task:false,temporary:false,workspaceOwner:true,personalScope:'one'},
     owner: 'synthetic',
     cid: 'owner',
     scope: 'one',
-    words: directWords('Atlas never'),
+
     input: {
-      action: 'session.native',
+      action: 'session.native',requestId:'native-uncertain',
       target: 'Atlas',
       source: 'message',
       params: { field: 'approvals', generation: 'g', value: 'never', confirmation: 'Atlas' },
@@ -498,6 +510,6 @@ it('does not retry or report rejection after an uncertain native permission upda
   expect(await executeOwner(services, admission)).toEqual(result);
   expect(changeNativeSettings).toHaveBeenCalledOnce();
   expect(audit).toHaveBeenCalledWith(
-    expect.objectContaining({ action: 'assistant.session.native', result: 'uncertain' }),
+    expect.objectContaining({ action: 'agent.session.native', result: 'uncertain' }),
   );
 });

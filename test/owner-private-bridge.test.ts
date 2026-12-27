@@ -21,14 +21,14 @@ it('inspects an isolated conversation over MCP, marks only the requested prefix 
     bridge = join(dir, '.ours-bridge'),
     desc = join(bridge, 'descriptor.json');
   const params = { socket: socketPath(join(bridge, 'g2.sock')), generation: 2, capability: 'test' };
-  const active: string[] = [];
+  let channel:object|undefined={};
   const runtime = {
     ...params,
     role: 'Assistant',
     dir,
     cid: 'Assistant@' + 'a'.repeat(64),
     task: false,
-    promptIds: () => active,
+    appResultChannel: () => channel,
   };
   mkdirSync(bridge, { recursive: true });
   writeFileSync(desc, JSON.stringify(runtime));
@@ -65,29 +65,19 @@ it('inspects an isolated conversation over MCP, marks only the requested prefix 
       }),
     );
     const target = 'Analyst';
-    function request(text: string, action: string, params: Record<string, unknown> = {}, confirmedProposal?: string) {
-      const key = 'p' + (active.length + 1);
-      const { message_id: source } = db.commit(binding.scope, {
-        side: 'owner',
-        key,
-        text,
-        files: [],
-      });
-      db.db.prepare("UPDATE entries SET promptId=?,delivery='working' WHERE id=?").run(key, source);
-      active.push(key);
-      return async () => {
-        const result = await client.callTool({
-          name: 'fleet_owner',
-          arguments: { request: { source, action, target, params, confirmedProposal } },
-        });
-        expect(result.isError, action).not.toBe(true);
-        return JSON.parse((result.content as Array<{ text: string }>)[0].text);
+    let seq=0;
+    function request(_text:string,action:string,params:Record<string,unknown>={}) {
+      const requestId='action-'+ ++seq;
+      return async (source?:string,telegramWireId?:string) => {
+        const result=await client.callTool({name:'fleet_owner',arguments:{
+          request:{requestId,source,action,target,params},telegramWireId,
+        }});
+        expect(result.isError,action).not.toBe(true);
+        return JSON.parse((result.content as Array<{text:string}>)[0].text);
       };
     }
-    const { scope, revision, instance } = await request('Settings Analyst', 'privacy.get')();
+    const {scope,revision,instance}=await request('','privacy.get')();
     expect(scope).toBeTruthy();
-    db.commit(binding.scope, { side: 'assistant', key: 'clarify', text: 'Вы про Analyst?', files: [] });
-    expect(await request('Да', 'privacy.get', {}, 'privacy.get')()).toMatchObject({ scope, revision, instance });
     const content = 'Тест🧪'.repeat(400);
     const one = db.commit(scope, { side: 'assistant', key: 'one', text: content, files: [] });
     db.commit(scope, { side: 'assistant', key: 'two', text: 'after', files: [] });
@@ -96,7 +86,6 @@ it('inspects an isolated conversation over MCP, marks only the requested prefix 
       scope,
       from: through,
       through,
-      confirmation: target,
     });
     const result = await inspect();
     expect(result).toMatchObject({
@@ -105,24 +94,36 @@ it('inspects an isolated conversation over MCP, marks only the requested prefix 
       messages: [{ text: content }],
     });
     expect(await inspect()).toEqual(result);
+    // An App turn ending while the local control request is in flight
+    // must not hand the result to the next turn, even another App turn.
+    const current = runtime.appResultChannel;
+    let reads=0;
+    runtime.appResultChannel=()=> ++reads === 1 ? channel : {};
+    expect(await inspect()).toEqual({fleet_private_result:true,state:'succeeded',detailsInApp:true});
+    runtime.appResultChannel=current;
+    channel=undefined;
+    for (const args of [[],['ap1_'+'b'.repeat(32),'a'.repeat(64)]]) {
+      expect(await inspect(...args)).toEqual({fleet_private_result:true,state:'succeeded',detailsInApp:true});
+    }
+    const technical=await request('','privacy.get')();
+    expect(technical).toMatchObject({scope,revision,instance,detailsInApp:true,firstUnread:{seq:through}});
+    expect(JSON.stringify(technical)).not.toContain('Тест');
     const seen = () => db.page(scope, { limit: 2 }).items.map((row) => row.seen);
     expect(seen()).toEqual([false, false]);
     expect(
       await request('Отметь Analyst до ' + through, 'chat.seen', {
-        scope,
-        through,
-        confirmation: target,
-      })(),
+        scope:technical.scope,
+        through:technical.firstUnread.seq,
+        })(),
     ).toMatchObject({ state: 'succeeded' });
     expect(seen()).toEqual([true, false]);
     expect(JSON.stringify(record.mock.calls)).not.toContain('Тест');
     expect(
       await request('Analyst pause', 'privacy.change', {
-        revision,
-        instance,
+        revision:technical.revision,
+        instance:technical.instance,
         action: 'pause',
-        confirmation: target,
-      })(),
+        })(),
     ).toMatchObject({ state: 'succeeded' });
     expect(agentChatSettings(target).selected).toBe('paused');
   } finally {

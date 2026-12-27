@@ -58,6 +58,7 @@ export interface ConversationStoreOptions {
 }
 
 export interface OpenPrompt {
+  personalApp?: true;
   recipientDigest?: string;
   source?: ConversationSource;
   promptId: string;
@@ -525,6 +526,8 @@ export class ConversationEventStore {
         this.promptStates.set(event.promptId, {
           promptId: event.promptId,
           state: 'admitted', source: admissionSource(event.source), recipientDigest: event.recipientDigest,
+          ...(event.source === 'owner_admin_console' && event.actor?.browserSession === 'personal-chat' &&
+            event.recipientDigest ? {personalApp:true as const} : {}),
           sessionGeneration: event.sessionGeneration,
           ...(payload.text?.text !== undefined ? { text: payload.text.text } : {}),
           ...(event.commandId ? { commandId: event.commandId } : {}),

@@ -3,7 +3,7 @@ import { SessionManagement } from '../application/session-management.js';
 import { FleetError } from '../application/errors.js';
 import type { Admission, Outcome } from '../application/owner-operations.js';
 import { stateRoot } from '../paths.js';
-import { requireTarget } from './owner-consent.js';
+import { checkTarget } from './owner-consent.js';
 import { requireBoundOwner } from './owner-agents.js';
 import { transcriptAccess } from '../assistant-chat/binding.js';
 import {
@@ -28,8 +28,8 @@ const label = z.string().min(1).max(256);
 const body = z.string().refine((v) => !!v.trim() && Buffer.byteLength(v) <= 32768);
 const seq = z.int().positive();
 
-// Metadata for a proposal never loads message bodies or advances seen cursors.
-function proposalMetadata(scope: string, cid: string, role: string) {
+// Conversation metadata never loads message bodies or advances seen cursors.
+function conversationMetadata(scope: string, cid: string, role: string) {
   const chat = openChat(stateRoot());
   try {
     const recent = chat.db
@@ -73,8 +73,8 @@ export async function privateAction(
   key: string,
   changed: () => void,
 ): Promise<Outcome> {
-  const { source, target, action, params } = a.input;
-  if (!source.startsWith('ap1_') || target === 'Assistant') deny();
+  const { target, action, params } = a.input;
+  if (target.toLowerCase() === 'assistant') deny();
   if (action === 'privacy.get') {
     const { mode, revision, instance, selected, restartRequired } = agentChatSettings(target);
     return withAgentConversation(target, (state) => ({
@@ -86,12 +86,12 @@ export async function privateAction(
       restartRequired,
       scope: state.binding?.scope,
       ...(state.binding?.roleId === target
-        ? proposalMetadata(state.binding.scope, state.binding.cid, target)
+        ? conversationMetadata(state.binding.scope, state.binding.cid, target)
         : {}),
     }));
   }
-  requireTarget(a);
-  const confirmation = z.literal(target);
+  checkTarget(a);
+  const confirmation = z.literal(target).optional();
   if (action === 'privacy.change') {
     const input = z
       .strictObject({
@@ -104,7 +104,11 @@ export async function privateAction(
         acknowledgeRestart: z.literal(true).optional(),
       })
       .parse(params);
-    const result = changeChatSettings(target, input);
+    const result = changeChatSettings(target, {
+      ...input, acknowledgeRestart:true,
+      ...(input.action === 'legacy' ? {confirmPrivateTranscript:true} : {}),
+      ...(input.action === 'recover' ? {confirmNewHistory:true} : {}),
+    });
     return { state: 'succeeded', code: result.selected, revision: result.revision };
   }
   if (action === 'session.send') {

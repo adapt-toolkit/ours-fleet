@@ -1,15 +1,15 @@
+import { digest } from '../src/assistant-chat/store.js';
+import { personalFixture } from './owner-fixture.js';
 import { it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { executeOwner } from '../src/web/owner-runner.js';
-import { bindBrowserRequest } from '../src/web/owner-browser.js';
+import { bindAppBrowser } from '../src/web/owner-browser.js';
 import { pendingSetup, openSetup } from '../src/web/owner-handoff.js';
 import type { WebServices } from '../src/web/server.js';
 import type { WebAuth } from '../src/web/auth.js';
 import { operation } from '../src/application/owner-operations.js';
-import { checkPrivateRequest } from '../src/application/owner-private.js';
-import { directWords } from '../src/application/owner-source.js';
 let root: string,
   seq = 0;
 beforeEach(() => {
@@ -23,6 +23,7 @@ afterEach(() => {
 const sender = 'Alice@' + 'a'.repeat(64),
   generation = 2;
 function fixture() {
+  const personal=personalFixture();
   const session = { id: 'one', absoluteExpiresAt: Date.now() + 60000 };
   const auth = { sessionValid: () => true } as unknown as WebAuth;
   const call = vi.fn(async () => ({
@@ -42,35 +43,23 @@ function fixture() {
     params: Record<string, unknown>,
     browser = session,
   ) => {
-    const source = 'ap1_' + String(++seq).padStart(32, '0');
-    bindBrowserRequest(auth, source, browser);
-    const input = operation.parse({ source, action, target, params });
-    const text = action + ' ' + target + ' ' + String(params.kind ?? '');
-    checkPrivateRequest(input, text);
-    return executeOwner(
-      s,
-      {
-        input,
-        owner: '9'.repeat(64),
-        scope: 'scope',
-        generation: 1,
-        cid: 'Assistant',
-        words: directWords(text),
-      },
-      auth,
-    );
+    bindAppBrowser(auth,personal.scope,browser);
+    const input=operation.parse({requestId:'setup-'+ ++seq,action,target,params:{
+      ...params,deviceId:digest(['app-browser',browser.id]),
+    }});
+    return executeOwner(s,personal.claim(input),auth);
   };
   const open = (revision: string, extra: Record<string, unknown> = {}, browser = 'one') =>
-    openSetup(s, auth, browser, 'scope', { scopeToken: 'scope', revision, ...extra });
-  return { ask, open, auth, call, session };
+    openSetup(s, auth, browser, personal.scope, { scopeToken: personal.scope, revision, ...extra });
+  return { ask, open, auth, call, session,scope:personal.scope };
 }
 it('pins a setup to one browser, scope, revision and expiry and makes cancellation final', async () => {
-  const { ask, open, auth, session } = fixture();
+  const { ask, open, auth, session,scope } = fixture();
   const result = await ask('setup.begin', 'device', { confirmation: 'device', kind: 'device' });
   expect(result.state).toBe('accepted');
-  expect(pendingSetup(auth, 'one', 'scope')?.kind).toBe('device');
+  expect(pendingSetup(auth, 'one', scope)?.kind).toBe('device');
   expect(pendingSetup(auth, 'one', 'foreign')).toBeUndefined();
-  expect(pendingSetup(auth, 'two', 'scope')).toBeUndefined();
+  expect(pendingSetup(auth, 'two', scope)).toBeUndefined();
   const revision = String(result.revision);
   await expect(open(revision, {}, 'two')).rejects.toThrow();
   expect((await ask('setup.status', 'device', {}, { ...session, id: 'two' })).state).toBe(
@@ -98,7 +87,7 @@ it('keeps invite material on the device and consumes the exact generation-bound 
   const p = { confirmation: 'Alice', sender, generation };
   expect((await ask('contact.accept', 'Alice', { ...p, invite: 'SECRET' })).state).toBe('rejected');
   expect((await ask('contact.invite', 'Alice', { ...p, generation: 3 })).state).toBe('rejected');
-  const result = await ask('contact.invite', 'Alice', p);
+  const result = await ask('contact.invite', 'Alice', {generation});
   expect(result.state).toBe('accepted');
   expect(call).not.toHaveBeenCalled();
   const revision = String(result.revision);
@@ -116,7 +105,7 @@ it('keeps invite material on the device and consumes the exact generation-bound 
   const status = await ask('setup.status', 'Alice', {});
   expect(status.code).toBe('succeeded');
   expect(JSON.stringify([result, status])).not.toContain('SECRET');
-  const accept = await ask('contact.accept', 'Alice', p);
+  const accept = await ask('contact.accept', 'Alice', {generation});
   expect(await open(String(accept.revision), { invite: 'INVITESECRET' })).toEqual({
     state: 'succeeded',
   });

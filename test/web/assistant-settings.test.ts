@@ -132,7 +132,7 @@ it('leaves instructions pending while accepting a compatible restart',async()=>{
   expect(execute).toHaveBeenCalledWith(expect.objectContaining({action:'restart_resume'}));
 });
 const other={harness:'claude-code',model:'claude-test',effort:'high'};
-it('saves an isolated Assistant choice, reports actual runtime and confirms fresh restart separately',async()=>{
+it('saves an isolated Assistant choice, reports actual runtime and can restart with the current revision and action ID',async()=>{
   const {configuration,get,post,revision,execute,split}=await fixture();
   const before=configuration.read(true).model;
   const shared=()=>readFileSync(join(split,'brains',(before.agents.Assistant.brain as any).ref+'.yaml'),'utf8');
@@ -149,8 +149,8 @@ it('saves an isolated Assistant choice, reports actual runtime and confirms fres
   expect(data.json()).toMatchObject({running:{harness:'codex',model:'gpt-6.1-sol',effort:'medium'},saved:other,fresh:true});
   expect((await post({revision,...other})).statusCode).toBe(409);
   const request={revision:data.json().revision,actionId:'restart-test',fresh:true};
-  expect((await post(request,'/restart')).statusCode).toBe(400);
-  const restart=await post({...request,confirmation:'Assistant'},'/restart');
+  expect((await post({...request,confirmation:'Different'},'/restart')).statusCode).toBe(400);
+  const restart=await post(request,'/restart');
   expect(restart.statusCode,restart.body).toBe(202);
   expect(restart.body).not.toContain('private');
   expect(execute).toHaveBeenCalledWith(expect.objectContaining({roleId:'Assistant',action:'restart_fresh'}));

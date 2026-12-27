@@ -4,10 +4,9 @@ import { z } from 'zod';
 import { type Admission, type Outcome } from '../application/owner-operations.js';
 import { FleetError } from '../application/errors.js';
 import { digest } from '../assistant-chat/store.js';
-import { mentions } from '../application/owner-source.js';
 import { WATCHDOG_DEFAULT_INTERVAL_MS } from '../watchdog/config.js';
 import { requireBoundOwner } from './owner-agents.js';
-import { requireChoice, requireTarget } from './owner-consent.js';
+import { checkTarget } from './owner-consent.js';
 import type { WebServices } from './server.js';
 import { SessionCatalog, pinSelection } from '../application/session-catalog.js';
 import type { DraftNode } from './topology-draft-store.js';
@@ -95,19 +94,16 @@ async function configuration(s: WebServices, a: Admission, changed: () => void):
   const p = edit.parse(params);
   if (p.revision !== revision) stale();
   const saving = action === 'config.save';
-  if (saving) requireTarget(a);
+  if (saving) checkTarget(a);
   if (!Object.keys(p.changes).length) deny();
   if (target === 'tasks') {
     const changes = safeTasks.strict().parse(p.changes);
-    if (saving) for (const value of Object.values(changes)) requireChoice(a, String(value));
     model.manifest.tasks = { ...(model.manifest.tasks ?? {}), ...changes };
   } else {
     if (!Object.hasOwn(model.agents, target)) return unavailable();
     const changes = agentSettings.parse(p.changes);
-    if (saving && changes.coordinator) requireChoice(a, changes.coordinator);
     if (changes.permissions) {
-      if (target === 'Assistant') deny();
-      if (saving) requireChoice(a, changes.permissions.approval, changes.permissions.filesystem);
+      if (target.toLowerCase() === 'assistant') deny();
     }
     Object.assign(model.agents[target]!, changes);
   }
@@ -123,7 +119,7 @@ async function configuration(s: WebServices, a: Admission, changed: () => void):
       restart: preview.impact.required,
       roles: preview.impact.roles,
     };
-  if (p.previewHash !== previewHash) return stale();
+  if (p.previewHash !== undefined && p.previewHash !== previewHash) return stale();
   const result = await service.write(revision, model, () => requireBoundOwner(a));
   changed();
   s.events?.publish('configuration.changed', { revision: result.newRevision });
@@ -174,15 +170,6 @@ function scheduleEffect(node: DraftNode, model: import('./fleet-config-service.j
     initialDelay: token.optional().parse(spec.initial_delay),
     jitter: token.optional().parse(spec.jitter),
   };
-}
-function requireSchedule(a: Admission, value: NonNullable<ReturnType<typeof scheduleEffect>>) {
-  requireChoice(a, value.interval);
-  if (value.allIncludingFuture) {
-    if (!['all current and future agents','все текущие и будущие агенты','всех текущих и будущих агентов'].some(t => mentions(a.words,t))) deny();
-  } else requireChoice(a, ...value.agents);
-  for (const extra of [value.coordinator, value.initialDelay, value.jitter]) if (extra) requireChoice(a, extra);
-  if (!value.enabled && !['disabled','отключён','выключен'].some(t => mentions(a.words,t))) deny();
-  if (value.instruction !== null && !a.words.includes(digest(['instruction', value.instruction]))) deny();
 }
 function agentEffect(node: DraftNode, model: import('./fleet-config-service.js').EditableFleetModel) {
   if (node.kind !== 'agent') return;
@@ -293,15 +280,13 @@ export async function management(
       agent: agentEffect(entry, preview.normalizedModel),
       links: current.draft.drafts.edges.filter((e) => e.from === target).map((e) => e.to),
     };
-  if (action !== 'topology.promote' || previewHash !== signature)
+  if (action !== 'topology.promote' || (previewHash !== undefined && previewHash !== signature))
     return stale();
-  requireTarget(a);
-  if (schedule) requireSchedule(a, schedule);
+  checkTarget(a);
   if (entry.kind !== 'loop') {
     const harness = z.enum(profileHarnesses).parse(entry.fields.harness);
     const model = token.parse(entry.fields.model);
     const session = token.optional().parse(entry.fields.session);
-    requireChoice(a, harness, model);
     const choice = await new SessionCatalog(s).verify({ harness, model, session }, true, fence);
     verified = choice.assertSelected;
   }

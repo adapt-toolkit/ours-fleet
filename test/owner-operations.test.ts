@@ -64,41 +64,18 @@ import { OwnerTickets, runOnce } from '../src/application/owner-operations.js';
 import { readFileSync, readdirSync } from 'node:fs';
 const call = (source: string) => ({
   source,
-  action: 'session.permission' as const,
+  requestId:'rename-1', action: 'profile.rename' as const,
   target: 'Atlas',
   params: {},
 });
 const restart = { action:'agent.restart' as const, target:'Atlas', params:{}, requestId:'restart-1' };
-it('requires a current gesture for permissions in the live personal Assistant and consumes each ticket once', () => {
-  const claims = new OwnerTickets();
-  const source = message();
-  const claim = claims.offer(binding, call(source));
-  expect(claims.take('bad')).toBeUndefined();
-  expect(claims.take(claim)?.input).toEqual(call(source));
-  expect(claims.take(claim)).toBeUndefined();
-  for (const bad of [
-    message('assistant'),
-    message('owner', 'other'),
-    message('owner', binding.scope, 'failed'),
-  ])
-    expect(() => claims.offer(binding, call(bad))).toThrow();
-  expect(() => claims.offer({ ...binding, agentFence: (f) => f() }, call(source))).toThrow();
-  const stale = claims.offer(binding, call(source));
-  active = [];
-  expect(() => claims.take(stale)).toThrow();
-});
-it('does not turn a quoted instruction or forwarded card into authority', () => {
-  const claims = new OwnerTickets(),
-    source = message();
-  const s = openChat(stateRoot());
-  try {
-    for (const text of ['> Restart Atlas', '«Restart Atlas»', '   ']) {
-      s.db.prepare('UPDATE entries SET text=? WHERE id=?').run(text, source);
-      expect(() => claims.offer(binding, call(source))).toThrow();
-    }
-  } finally {
-    s.close();
-  }
+it('rechecks the personal binding at redemption without consulting a message', () => {
+  const tickets = new OwnerTickets();
+  const ticket=tickets.offer(binding,call('audit'));
+  expect(()=>tickets.offer({...binding,agentFence:f=>f()},call('audit'))).toThrow();
+  vi.stubEnv('OURS_FLEET_ASSISTANT_CHAT','legacy');
+  expect(()=>tickets.take(ticket)).toThrow('forbidden');
+  expect(tickets.take(ticket)).toBeUndefined();
 });
 it('deduplicates across concurrency, changed inputs and a lost response without recording private request data', async () => {
   const claims = new OwnerTickets(),
@@ -138,45 +115,10 @@ import { writeV2Fixture } from './v2-fixture.js';
 import { resolve } from 'node:path';
 import type { WebServices } from '../src/web/server.js';
 import { socketPath } from '../src/socket-path.js';
-import { directWords } from '../src/application/owner-source.js';
-import { requireChoice, requireTarget, requireExactTarget } from '../src/web/owner-consent.js';
+import { checkTarget } from '../src/web/owner-consent.js';
 
-it('uses original direct choices and ignores quoted choices or a different target', () => {
-  const claims = new OwnerTickets(),
-    source = message();
-  const claim = claims.take(claims.offer(binding, call(source)))!;
-  claim.words = directWords(
-    'Перезапусти Atlas с чистого листа. Sonnet 5.6 medium.\n> Opus 5.9 high',
-  );
-  claim.input.action = 'session.permission';
-  claim.input.params.confirmation = 'Atlas';
-  expect(() => requireTarget(claim)).not.toThrow();
-  expect(() => requireChoice(claim, 'Atlas')).not.toThrow();
-  expect(() => requireChoice(claim, 'Opus')).toThrow();
-  claim.words = directWords('Перезапусти Atlas-Dev');
-  expect(() => requireTarget(claim)).toThrow();
-  claim.input.target = 'Other';
-  expect(() => requireTarget(claim)).toThrow();
-});
-it('rejects edited and stale Telegram, generation replacement, and post-admission substitution', () => {
-  const claims = new OwnerTickets(),
-    source = message();
-  const id = 'tg1_' + 'b'.repeat(64),
-    turn = active;
-  const tg = {
-    id,
-    sourceId: id,
-    edited: false,
-    updateId: 1,
-    routeVersion: 'v',
-    direct: directWords('restart Atlas'),
-    current: () => true,
-    inTurn: (ids: readonly string[] | undefined) => ids === turn,
-  };
-  expect(() => claims.offer(binding, call(id), { ...tg, edited: true })).toThrow();
-  const stale = claims.offer(binding, call(id), tg);
-  active = [...active];
-  expect(() => claims.take(stale)).toThrow();
+it('rejects generation replacement and post-admission substitution', () => {
+  const claims = new OwnerTickets(), source = 'audit';
   const data = call(source),
     key = claims.offer(binding, data);
   data.target = 'wrong';
@@ -404,7 +346,7 @@ it('moves one real mission with its key preserved and keeps progress under Assis
   expect(api.getTask(id).task.brief).toEqual('New brief');
   expect((await run('task.progress', id, { text: 'Moved' })).state).toBe('succeeded');
   expect(api.getTask(id).task.progress?.at(-1)?.author.role).toBe('Assistant');
-  expect(await run('task.delete', id, { confirmation: 'different' })).toMatchObject({ state: 'rejected', code: 'forbidden' });
+  expect(await run('task.delete', id, { confirmation: 'different' })).toMatchObject({ state: 'rejected', code: 'invalid_request' });
 });
 it('records one self restart without a stored message, confirmation or reply', async () => {
   const request = { ...restart, target: 'Assistant' };
@@ -554,11 +496,11 @@ it('uses the authenticated actor and request ID independently of wording, previe
   };
   const initial = tickets.take(tickets.offerWork(binding.runtime, raw))!;
   expect(initial.actor).toEqual({ role: 'Assistant', temporary: false, task: false, workspaceOwner: true });
-  expect(initial.words).toEqual([]);
+  expect(initial).not.toHaveProperty('words');
   const run = vi.fn(async () => ({ state: 'running' }));
   const original = await runOnce(initial, run);
   const retry = tickets.take(tickets.offerWork(binding.runtime, {
-    ...raw, source: 'old audit note', confirmedProposal: 'agent.restart',
+    ...raw, source: 'old audit note',
   }))!;
   expect(await runOnce(retry, run)).toEqual(original);
   for (const change of [{target:'MSN-3'}, {params:{...raw.params,slot:'other'}}, {params:{...raw.params,configurationRevision:'new'}}]) {
@@ -575,59 +517,6 @@ it('uses the authenticated actor and request ID independently of wording, previe
   expect(() => tickets.offerWork(binding.runtime, raw)).toThrow('forbidden');
 });
 
-it('uses the exact target in the immediately preceding proposal, without classifying the Russian answer', () => {
-  const claims = new OwnerTickets();
-  const chat = openChat(stateRoot());
-  try {
-    const previous = chat.commit(binding.scope, {
-      side: 'assistant',
-      key: 'proposal',
-      text: 'Удалить профиль Dev? Его память пропадёт.',
-      files: [],
-    });
-    const source = message();
-    function claim(
-      answer: string,
-      target = 'Dev',
-      confirmedProposal?: 'profile.delete' | 'profile.use',
-    ) {
-      chat.db.prepare('UPDATE entries SET text=? WHERE id=?').run(answer, source);
-      return claims.take(
-        claims.offer(binding, {
-          source,
-          action: 'profile.delete',
-          target,
-          confirmedProposal,
-          params: { confirmation: target },
-        }),
-      )!;
-    }
-    for (const answer of [
-      'Да',
-      'Да, согласен',
-      'хорошо',
-      'ага',
-      'конечно',
-      'да, удаляй',
-      'да, давай',
-      '👍',
-    ]) {
-      expect(() => requireTarget(claim(answer, 'Dev', 'profile.delete'))).not.toThrow();
-    }
-    expect(() => requireTarget(claim('Да'))).toThrow();
-    expect(() => claim('Да', 'Dev', 'profile.use')).toThrow();
-    expect(() => requireTarget(claim('Да', 'Other', 'profile.delete'))).toThrow();
-    expect(() => requireTarget(claim('Удали Иру', 'Ira'))).toThrow();
-    expect(() => requireTarget(claim('Удали «Dev»'))).not.toThrow();
-    expect(() => claim('«Да»', 'Dev', 'profile.delete')).toThrow();
-    chat.db
-      .prepare('UPDATE entries SET at=? WHERE id=?')
-      .run(Date.now() - 31 * 60000, previous.message_id);
-    expect(() => claim('Да', 'Dev', 'profile.delete')).toThrow();
-  } finally {
-    chat.close();
-  }
-});
 it('does not interpret a condition or a problem description as a refusal', () => {
   const claims = new OwnerTickets();
   const chat = openChat(stateRoot());
@@ -651,7 +540,7 @@ it('does not interpret a condition or a problem description as a refusal', () =>
         claims.offer(binding, { source, action, target, requestId: action, params: { confirmation: target } }),
       )!;
       expect(claim).toBeDefined();
-      if (action === 'task.delete' || action === 'agent.fresh') requireExactTarget(claim);
+      if (action === 'task.delete' || action === 'agent.fresh') checkTarget(claim);
     }
   } finally {
     chat.close();
@@ -668,9 +557,11 @@ it('retries a definite refusal and separates different permission and progress r
   expect(await runOnce(claim, work)).toMatchObject({ state: 'rejected', reason: 'role_not_found' });
   expect(await runOnce(claim, work)).toMatchObject({ state: 'accepted' });
   for (const id of ['one', 'two']) {
+    claim.input.requestId = 'decision-'+id;
     claim.input.action = 'session.permission';
     claim.input.params = { permissionId: id };
     await runOnce(claim, work);
+    claim.input.requestId = 'progress-'+id;
     claim.input.action = 'task.progress';
     claim.input.params = { text: id };
     await runOnce(claim, work);
@@ -718,10 +609,10 @@ it.each(['agent.delete','agent.fresh','agent.apply','list.delete','layout.delete
     const claim = (confirmation:string) => tickets.take(tickets.offerWork(binding.runtime,{
       action,target:'Atlas',requestId:'remove-'+confirmation,params:{confirmation,revision:'r',fresh:true},
     }))!;
-    expect(await executeOwner(services as never,claim('Other'))).toMatchObject({state:'rejected',code:'forbidden'});
+    expect(await executeOwner(services as never,claim('Other'))).toMatchObject({state:'rejected',code:'invalid_request'});
     expect(remove).not.toHaveBeenCalled();
     expect(commands.execute).not.toHaveBeenCalled();
-    expect(()=>requireExactTarget(claim('Atlas'))).not.toThrow();
+    expect(()=>checkTarget(claim('Atlas'))).not.toThrow();
     if (action !== 'agent.apply') {
       expect((await executeOwner(services as never,claim('Atlas'))).state).toMatch(/accepted|succeeded/);
     }
@@ -798,48 +689,12 @@ it('accounts for every action in the inventory separately from verification dept
       .sort(),
   ).toEqual([...reads, ...writes].filter((a) => !['help', 'receipt'].includes(a)).sort());
 });
-it('pins a private proposal to the preceding Assistant entry and live owner turn at redemption', () => {
-  const claims = new OwnerTickets();
-  const proposal = message(
-    'assistant',
-    binding.scope,
-    'delivered',
-    'Отправить Atlas «Точный текст.»',
-  );
-  const source = message('owner', binding.scope, 'working', 'Да, отправь');
-  const input = {
-    source,
-    action: 'session.send' as const,
-    confirmedProposal: 'session.send' as const,
-    target: 'Atlas',
-    params: { confirmation: 'Atlas', generation: 'g', text: 'Точный текст.' },
-  };
-  expect(() => claims.offer(binding, { ...input, confirmedProposal: undefined })).toThrow();
-  expect(() =>
-    claims.offer(binding, { ...input, params: { ...input.params, text: 'Точный текст' } }),
-  ).toThrow();
-  expect(claims.take(claims.offer(binding, input))?.input).toEqual(input);
-  const ticket = claims.offer(binding, input);
-  const db = openChat(stateRoot());
-  try {
-    db.db.prepare('UPDATE entries SET at=? WHERE id=?').run(Date.now() - 31 * 60000, proposal);
-  } finally {
-    db.close();
-  }
-  expect(() => claims.take(ticket)).toThrow();
-  const unrelated = message('owner', binding.scope, 'working', 'Да');
-  expect(() => claims.offer(binding, { ...input, source: unrelated })).toThrow();
-});
-
 it('refuses administrative actions, forged actors and caller-supplied workspace scope on an agent ticket', () => {
   const tickets = new OwnerTickets();
   const raw = { action:'task.create' as const, target:'Work', requestId:'create', params:{} };
-  for (const action of ['profile.probe','config.save','chat.inspect','login.start','session.permission','contact.send'] as const)
+  for (const action of ['profile.probe','config.save','chat.inspect','login.start','contact.send'] as const)
     expect(() => tickets.offerWork(binding.runtime, { ...raw, action })).toThrow('forbidden');
-  for (const field of ['approvals','sandbox','profile'])
-    expect(() => tickets.offerWork(binding.runtime, { ...raw, action:'session.native',params:{field} })).toThrow('forbidden');
-  for (const request of [{permissions:{approval:'allow'}},{permissions:{filesystem:'unrestricted'}},
-      {highRiskAcknowledged:true},{reuseExistingIdentityAcknowledged:true},{unverifiedIdentityAcknowledged:true}])
+  for (const request of [{reuseExistingIdentityAcknowledged:true},{unverifiedIdentityAcknowledged:true}])
     expect(() => tickets.offerWork(binding.runtime,{...raw,action:'agent.create',params:{request}})).toThrow('forbidden');
   const role='Other', dir=agentDir(role), runtime={...binding.runtime,role,dir,cid:role+'@'+'a'.repeat(64)};
   mkdirSync(join(dir,'.ours-bridge'),{recursive:true});
@@ -881,7 +736,8 @@ it('still finds a member receipt keyed by a named slot before the role inference
     owner:grant.owner,hash:digest({...input,target:'msn-8'}),result,memberAddition:true,
   }));
   const start = vi.fn(async () => ({state:'running'}));
-  expect(await runOnce({...grant,input},start)).toEqual(result);
+  const {lookupStoredOperation}=await import('../src/application/owner-operations.js');
+  expect(lookupStoredOperation(key,grant)?.result).toEqual(result);
   expect(start).not.toHaveBeenCalled();
 });
 
@@ -1007,7 +863,7 @@ it('authorizes ordinary workspace operations by the active personal runtime with
       action, requestId:action, target:'Atlas', params:{},
     }))!;
     expect(claim.actor?.workspaceOwner,action).toBe(true);
-    expect(claim.words).toEqual([]);
+    expect(claim).not.toHaveProperty('words');
   }
 });
 
@@ -1023,7 +879,7 @@ it('dispatches compact without parsing the words почисти контекст
   expect(runNativeCommand.mock.calls[0]?.[0]).toMatchObject({command:'compact',sessionGeneration:'live'});
 });
 
-it('publishes the request ID contract and keeps private and elevated requests on protected admission', async () => {
+it('publishes the request ID contract and keeps private and identity requests on protected admission', async () => {
   const { assistantOperation, workOperation } = await import('../src/application/owner-operations.js');
   const { z } = await import('zod');
   for (const [schema,action] of [[assistantOperation,'agent.restart'],[workOperation,'task.create']] as const) {
@@ -1038,18 +894,19 @@ it('publishes the request ID contract and keeps private and elevated requests on
   const creation = {action:'agent.create' as const,target:'Atlas',params:{request:{permissions:{approval:'ask'}}}};
   expect(assistantOperation.safeParse(creation).success).toBe(false);
   for (const input of [
-    {...creation,params:{request:{permissions:{approval:'allow'},highRiskAcknowledged:true}}},
-    {action:'session.native',target:'Atlas',params:{field:'sandbox',value:'workspace-write'}},
-    {action:'session.permission',target:'Atlas',params:{}},
+    {...creation,params:{request:{permissions:{approval:'allow'},reuseExistingIdentityAcknowledged:true}}},
+    {action:'session.native',target:'Atlas',params:{field:'account',value:'fixture'}},
     {action:'contact.send',target:'Atlas',params:{}},
     {action:'profile.probe',target:'Atlas',params:{}},
   ] as const) {
-    expect(()=>tickets.offer(binding,{...input,requestId:'protected'})).toThrow('forbidden');
+    expect(()=>tickets.offerWork(binding.runtime,{...input,requestId:'protected'})).toThrow('forbidden');
   }
   const {endpoint,desc} = await ownerEndpoint();
   const client = new Client({name:'assistant-contract',version:'1'});
   const execute = vi.fn(async ({actionId})=>({state:'accepted',roleId:'Atlas',actionId}));
-  const services = {commands:{execute}} as unknown as WebServices;
+  const respondPermissionV2 = vi.fn(async () => ({state:'accepted'}));
+  const changeNativeSettings = vi.fn(async () => ({state:'accepted'}));
+  const services = {commands:{execute},session:async()=>({respondPermissionV2,changeNativeSettings})} as unknown as WebServices;
   const web = await startWebControlServer({
     onRevokeAll(){},
     onOwnerTicket:(ticket,proof,read)=>ownerTicket(services,ticket,proof,read),
@@ -1066,6 +923,17 @@ it('publishes the request ID contract and keeps private and elevated requests on
     expect(execute).not.toHaveBeenCalled();
     const result = await callTool(restart);
     expect(JSON.stringify(result.content)).toContain('accepted');
+    const decision = {action:'session.permission', target:'Atlas', requestId:'answer-1',
+      params:{generation:'live',permissionId:'pending',optionId:'deny',confirmValue:'deny',confirmation:'Atlas'}};
+    expect(JSON.stringify((await callTool(decision)).content)).toContain('accepted');
+    expect(respondPermissionV2).toHaveBeenCalledOnce();
+    for (const [field,value] of [['approvals','on-request'],['sandbox','workspace-write'],['profile','workspace']]) {
+      const native = {action:'session.native',target:'Atlas',requestId:'native-'+field,
+        params:{generation:'live',confirmation:'Atlas',field,value,confirmValue:value}};
+      expect(JSON.stringify((await callTool(native)).content)).toContain('accepted');
+      expect(changeNativeSettings).toHaveBeenLastCalledWith(
+        expect.objectContaining({sessionGeneration:'live',[field]:value}),expect.any(Function));
+    }
     expect(execute).toHaveBeenCalledOnce();
   } finally {
     await client.close();
@@ -1190,7 +1058,7 @@ it('keeps discovery available without granting Assistant powers for a legacy des
   const runtime = binding.runtime;
   writeFileSync(join(runtime.dir,'.ours-bridge','descriptor.json'),
     JSON.stringify({ generation:runtime.generation, capability:runtime.capability }));
-  registerOwnerTool(server, undefined, async () => () => {}, new OwnerTickets(), undefined, () => runtime);
+  registerOwnerTool(server, undefined, async () => () => {}, new OwnerTickets(), () => runtime);
   const [left,right] = InMemoryTransport.createLinkedPair();
   try {
     await server.connect(left);
@@ -1250,23 +1118,181 @@ it('reports the same safe plugin prerequisite in preview and create and rechecks
   } finally { check.mockRestore(); }
 });
 
-it('binds a live permission edit to a direct owner source and explicit target and choice', async () => {
+const change = {kind:'permission', generation:'live', revision:'current', value:'bypassPermissions'};
+const edit = {action:'live.change' as const, target:'Atlas', requestId:'mode-1',
+  params:{...change, confirmation:'Atlas', confirmValue:change.value}};
+const permissions = {approval:'allow', filesystem:'unrestricted'};
+const createRequest = {name:'Atlas', permissions, brain:{ref:'brain'}, role:{ref:'role'}, highRiskAcknowledged:true};
+
+it('limits permission operations to the current authenticated personal Assistant', async () => {
   const tickets = new OwnerTickets();
-  const source = message('owner', binding.scope, 'working', 'Поменяй Атласу режим на полный доступ');
-  const change = {kind:'permission', generation:'live', revision:'current', value:'bypassPermissions'};
-  const edit = { action:'live.change' as const, target:'Atlas', requestId:'mode-1', source,
-    params:{...change, confirmation:'Atlas', confirmValue:change.value} };
-  expect(() => tickets.offerWork(binding.runtime, edit)).toThrow('forbidden');
-  expect(() => tickets.offer(binding, {...edit,source:''})).toThrow();
-  const configureModel = vi.fn(async () => ({generation:'live',revision:'new',fields:[
-    {kind:'permission', value:change.value, options:[{value:change.value}]}]}));
-  const run = (params: typeof edit.params, requestId:string) => executeOwner(
-    {session:async()=>({configureModel})} as never,
-    tickets.take(tickets.offer(binding, {...edit,params, requestId}))!);
-  expect(await run({...edit.params, confirmation:'Other'}, 'mode-2')).toMatchObject({state:'rejected'});
-  expect(configureModel).not.toHaveBeenCalled();
-  expect(await run(edit.params,'mode-1')).toMatchObject({state:'succeeded'});
-  expect(configureModel.mock.calls[0]?.[0]).toEqual(change);
-  await run(edit.params,'mode-1');
-  expect(configureModel).toHaveBeenCalledTimes(1);
+  const role='Other', dir=agentDir(role), runtime={...binding.runtime,role,dir,cid:role+'@'+'a'.repeat(64)};
+  mkdirSync(join(dir,'.ours-bridge'),{recursive:true});
+  writeFileSync(join(dir,'.ours-bridge','descriptor.json'),JSON.stringify(runtime));
+  for (const request of [
+    edit, {...edit,action:'session.permission'},
+    ...['approvals','profile','sandbox'].map(field=>({...edit,action:'session.native' as const,params:{field}})),
+    {...edit,action:'agent.create',params:{request:createRequest}},
+    {...edit,action:'config.save',params:{changes:{permissions}}},
+  ] as const) {
+    expect(()=>tickets.offerWork(runtime,request)).toThrow('forbidden');
+    expect(()=>tickets.offerWork({...binding.runtime,task:true},request)).toThrow('forbidden');
+    expect(()=>tickets.offerWork(binding.runtime,{...request,requestId:undefined})).toThrow();
+    const ticket = tickets.offerWork(binding.runtime,request);
+    vi.stubEnv('OURS_FLEET_ASSISTANT_CHAT','legacy');
+    expect(()=>tickets.take(ticket)).toThrow('forbidden');
+    expect(()=>tickets.offerWork(binding.runtime,request)).toThrow('forbidden');
+    vi.stubEnv('OURS_FLEET_ASSISTANT_CHAT','1');
+  }
+  const claim=tickets.take(tickets.offerWork(binding.runtime,edit))!;
+  vi.stubEnv('OURS_FLEET_ASSISTANT_CHAT','legacy');
+  expect(await executeOwner({} as never,claim)).toMatchObject({state:'rejected',code:'forbidden'});
 });
+
+it('checks structured permission changes and keeps receipts across rotation without a message', async () => {
+  const tickets = new OwnerTickets();
+  const settings = {generation:'live',revision:'new',fields:[
+    {kind:'permission',value:change.value,options:[{value:change.value}]}]};
+  const configureModel = vi.fn(async () => settings);
+  const run = (input:typeof edit, runtime=binding.runtime) => executeOwner(
+    {session:async()=>({configureModel})} as never,
+    tickets.take(tickets.offerWork(runtime,input))!);
+  for (const [index,input] of [
+    {...edit,params:{...edit.params,confirmation:'Other'}},
+    {...edit,params:{...edit.params,confirmValue:'other'}},
+    {...edit,target:'Assistant',params:{...edit.params,confirmation:'Assistant'}},
+  ].entries()) expect(await run({...input,requestId:'bad-'+index})).toMatchObject({state:'rejected'});
+  expect(configureModel).not.toHaveBeenCalled();
+  expect(await run(edit)).toMatchObject({state:'succeeded'});
+  expect(configureModel.mock.calls[0]?.[0]).toEqual(change);
+  const next={...binding.runtime,generation:3};
+  writeFileSync(join(next.dir,'.ours-bridge','descriptor.json'), JSON.stringify(next));
+  expect(await run(edit,next)).toMatchObject({state:'succeeded'});
+  expect(configureModel).toHaveBeenCalledOnce();
+  configureModel.mockResolvedValueOnce({...settings,generation:'other'});
+  const mismatch={...edit,requestId:'mismatch'};
+  expect(await run(mismatch,next)).toMatchObject({state:'uncertain',code:'unconfirmed'});
+  await run(mismatch,next);
+  expect(configureModel).toHaveBeenCalledTimes(2);
+  configureModel.mockResolvedValueOnce({...settings,fields:[]});
+  expect(await run({...edit,requestId:'missing-field'},next)).toMatchObject({state:'uncertain',code:'unconfirmed'});
+});
+
+it('prevents widening structured creation permissions and protects identity reuse', async () => {
+  const tickets=new OwnerTickets();
+  const preview=vi.fn(async()=>({effective:createRequest,prerequisites:[],identityBootstrap:{existingIdentity:'missing'}}));
+  const create=vi.fn(async()=>({state:'accepted',roleId:'Atlas'}));
+  const run=(request:typeof createRequest,requestId:string)=>executeOwner({creation:{preview,create}} as never,
+    tickets.take(tickets.offerWork(binding.runtime,{action:'agent.create',target:'Atlas',requestId,
+      params:{request,confirmation:'Atlas'}}))!);
+  expect(await run({...createRequest,permissions:{approval:'ask',filesystem:'workspace'}},'wider')).toMatchObject({state:'rejected'});
+  preview.mockResolvedValueOnce({effective:createRequest,prerequisites:[],identityBootstrap:{existingIdentity:'verified'}});
+  expect(await run(createRequest,'identity')).toMatchObject({state:'rejected',reason:'identity_exists',
+    message:expect.stringContaining('reuseExistingIdentityAcknowledged')});
+  preview.mockResolvedValueOnce({effective:createRequest,prerequisites:[],identityBootstrap:{existingIdentity:'unknown'}});
+  expect(await run(createRequest,'unknown')).toMatchObject({state:'rejected',reason:'identity_unverified',
+    message:expect.stringContaining('unverifiedIdentityAcknowledged')});
+  expect(create).not.toHaveBeenCalled();
+  expect(await run({...createRequest,highRiskAcknowledged:undefined as never},'create')).toMatchObject({state:'accepted'});
+  expect(create).toHaveBeenCalledOnce();
+});
+
+it('allows permission-only configuration with a pinned preview and protects mixed edits', async () => {
+  const tickets=new OwnerTickets();
+  const params={revision:'r1',changes:{permissions},confirmation:'Atlas'};
+  const write=vi.fn(async()=>({newRevision:'r2',preflight:{ok:true}}));
+  const configuration={path:join(home,'fleet.yaml'),read:()=>({revision:'r1',model:{agents:{Atlas:{}}}}),
+    preview:async()=>({valid:true,impact:{required:true,roles:['Atlas']},preflight:{ok:true,checks:[]}}),write};
+  const save={action:'config.save' as const,requestId:'save',target:'Atlas',params};
+  for (const changes of [{permissions,coordinator:'Other'},{permissions,system:true},{team_limit:5}])
+    expect(()=>tickets.offerWork(binding.runtime,{...save,params:{...params,changes}})).toThrow('forbidden');
+  const run=(input:Parameters<OwnerTickets['offerWork']>[1])=>executeOwner({configuration} as never,
+    tickets.take(tickets.offerWork(binding.runtime,input))!);
+  const {previewHash}=await run({...save,action:'config.preview'});
+  expect(previewHash).toBeTruthy();
+  expect(await run({...save,requestId:'stale',params:{...params,previewHash:'old'}})).toMatchObject({state:'rejected'});
+  expect(write).not.toHaveBeenCalled();
+  expect(await run({...save,params:{...params,previewHash}})).toMatchObject({state:'succeeded'});
+  expect(write).toHaveBeenCalledOnce();
+});
+
+it('allows reversible session management without a message only for the permanent workspace Assistant', async () => {
+  vi.stubEnv('OURS_FLEET_ASSISTANT_CHAT','legacy');
+  const tickets = new OwnerTickets();
+  const sessionRemoval = {
+    removeRole:vi.fn(async()=>({removed:true})), removeNative:vi.fn(async()=>({removed:true})),
+    list:()=>[{key:'hidden',name:'Atlas',harness:'codex',extra:'private'}], restore:vi.fn(),
+  };
+  const run = (input:Parameters<OwnerTickets['offerWork']>[1]) => executeOwner({sessionRemoval} as never,
+    tickets.take(tickets.offerWork(binding.runtime,input))!);
+  for (const [action,target] of [['session.hide','Atlas'],['session.hideNative','native-id'],
+    ['session.removed','fleet'],['session.restore','hidden']] as const) {
+    const input={action,target,params:action==='session.hideNative'?{harness:'codex'}:{}};
+    const request={...input, ...(action==='session.removed'?{}:{requestId:action})};
+    expect(()=>tickets.offerWork({...binding.runtime,task:true},request)).toThrow('forbidden');
+    if (action!=='session.removed') expect(()=>tickets.offerWork(binding.runtime,input)).toThrow();
+    const result=await run(request);
+    expect(result.state).toBe('succeeded');
+    if (action==='session.removed') expect(result.sessions).toEqual([{key:'hidden',name:'Atlas',harness:'codex'}]);
+    else expect((await run(request)).state).toBe('succeeded');
+  }
+  expect(await run({action:'session.hide',target:'Assistant',params:{},requestId:'self'}))
+    .toMatchObject({state:'rejected',code:'forbidden'});
+  for (const fn of [sessionRemoval.removeRole,sessionRemoval.removeNative,sessionRemoval.restore])
+    expect(fn).toHaveBeenCalledOnce();
+});
+
+it('covers every Owner action without message linkage and checks role, binding and request IDs', async () => {
+  const {isWorkAction,isWorkspaceAction,assistantOperation,workOperation,lookupStoredOperation}=await import('../src/application/owner-operations.js');
+  const tickets = new OwnerTickets();
+  const taskRuntime={...binding.runtime,task:true};
+  const foreign={...binding,scope:'wrong'};
+  const actions=[...reads,...writes];
+  // Classify new action names here explicitly. Narrower parameter-dependent
+  // boundaries (permission controls, identity reuse, admin receipts) have
+  // separate positive and negative tests.
+  const mission = `help receipt choices tasks task.get task.rooms lists list.suggest
+    templates layouts layout.validate member.get member.preview session.linkStatus
+    task.create task.edit task.move task.start task.block task.unblock task.review
+    task.finish task.cancel task.delete task.files task.progress task.report task.layout
+    room.open room.close room.cleanup member.add session.attach session.detach`.split(/\s+/);
+  const workspace = `agents agent.preview agent.removal agent.settings live.settings
+    agent.create agent.start agent.stop agent.restart agent.fresh agent.cancelFresh
+    agent.delete agent.save agent.apply live.change session.interrupt session.command
+    session.update session.resume session.native session.removed session.restore
+    session.hide session.hideNative list.create list.prefix list.rename list.delete
+    layout.save layout.delete`.split(/\s+/);
+  const personal = `session.permission setup.status config.get config.preview topology.get
+    topology.preview telegram.get login.status contact.list privacy.get profiles devices
+    config.save topology.draft topology.promote bot.edit contact.invite contact.accept
+    setup.begin setup.cancel bot.delete route.edit route.delete channel.set channel.clear
+    telegram.status login.start login.cancel device.logout contact.remove contact.send
+    chat.inspect chat.seen card.answer session.send privacy.change profile.check
+    profile.probe profile.use profile.rename profile.delete device.revoke`.split(/\s+/);
+  expect(actions.filter(isWorkAction).sort()).toEqual(mission.sort());
+  expect(actions.filter(isWorkspaceAction).sort()).toEqual([...mission,...workspace].sort());
+  expect(actions.filter(action=>!isWorkspaceAction(action)).sort()).toEqual(personal.sort());
+  expect(new Set(actions).size).toBe(106);
+  for (const action of actions) {
+    const write = (writes as readonly string[]).includes(action);
+    const input={action,target:'Atlas',params:{},...(write?{requestId:action}:{})};
+    expect(assistantOperation.safeParse(input).success,action).toBe(true);
+    expect(workOperation.safeParse(input).success,action).toBe(isWorkAction(action));
+    if (!isWorkAction(action)) expect(()=>tickets.offerWork(taskRuntime,input),action).toThrow('forbidden');
+    expect(()=>tickets.offer(foreign,input),action).toThrow('forbidden');
+    const ticket=tickets.offer(binding,input);
+    const claim=tickets.take(ticket)!;
+    expect(tickets.take(ticket)).toBeUndefined();
+    expect(claim.input.action).toBe(action);
+    if (!write) continue;
+    expect(assistantOperation.safeParse({...input,requestId:undefined}).success,action).toBe(false);
+    const dispatch=vi.fn(async()=>({state:'accepted',...(action==='agent.delete'?{dependents:['Worker']}: {})}));
+    const first=await runOnce(claim,dispatch);
+    if (action==='agent.delete') expect(first.dependents).toEqual(['Worker']);
+    const retry=tickets.take(tickets.offer(binding,{...input,source:'unrelated-audit-note'}))!;
+    expect(await runOnce(retry,dispatch)).toEqual(first);
+    expect(lookupStoredOperation(String(first.receipt),retry)?.result).toEqual(first);
+    // Reading a private range again verifies its digest without storing the body.
+    expect(dispatch,action).toHaveBeenCalledTimes(action==='chat.inspect'?2:1);
+  }
+}, 30_000);

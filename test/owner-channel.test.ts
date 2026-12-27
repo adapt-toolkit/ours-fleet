@@ -1545,7 +1545,7 @@ describe('OwnerChannel deterministic command dispatch', () => {
     writeV2Fixture(configPath, 'rooms:\n  owner:\n    expected_cid: ' + OWNER_CID
       + '\n  defaults:\n    attach_owner: false\n');
     const { channel, client, queuePrompt } = setup(
-      [ownerMessage(591, 'wire-room-close', `/room close ${roomId} ${roomId}`)],
+      [ownerMessage(591, 'wire-room-close', `/room close ${roomId}`)],
       undefined,
       { fleet, configPath },
     );
@@ -1582,7 +1582,7 @@ describe('OwnerChannel deterministic command dispatch', () => {
     createRoomRecord({ room_id: roomId, room_name: 'Owner close' });
     activateRoom(roomId);
     const { channel, client, queuePrompt, dir } = setup(
-      [ownerMessage(591, 'wire-room-close', `/room close ${roomId} ${roomId}`)],
+      [ownerMessage(591, 'wire-room-close', `/room close ${roomId}`)],
       undefined,
       { fleet, configPath },
     );
@@ -1609,7 +1609,7 @@ describe('OwnerChannel deterministic command dispatch', () => {
     expect(sendsWhenSpawned).toBeGreaterThan(0);
     const acknowledgement = String(client.calls.find(call => call.name === 'sendMessage')?.args?.text);
     expect(acknowledgement).toContain('deletion request was accepted and is still being settled');
-    expect(acknowledgement).toContain(`/room delete ${roomId} ${roomId}`);
+    expect(acknowledgement).toContain(`/room delete ${roomId}`);
     expect(acknowledgement).not.toContain('Room closed');
   });
 
@@ -1740,7 +1740,7 @@ describe('OwnerChannel deterministic command dispatch', () => {
     // Provisioning state — deletion must accept without any terminal transition.
     const task = createTask({ title: 'Owner delete any state', origin: { type: 'owner_channel' }, start: true });
     const { channel, client } = setup(
-      [ownerMessage(596, 'wire-task-delete', `/task delete ${task.task_id} ${task.task_id}`)],
+      [ownerMessage(596, 'wire-task-delete', `/task delete ${task.task_id}`)],
       undefined, { fleet },
     );
     let deletionWhenSpawned = '';
@@ -1784,7 +1784,7 @@ describe('OwnerChannel deterministic command dispatch', () => {
     writeV2Fixture(join(fleetHome, 'fleet.yaml'), {});
     const task = createTask({ title: 'Owner delete fail', origin: { type: 'owner_channel' }, start: false });
     const { channel, client } = setup(
-      [ownerMessage(597, 'wire-task-delete-fail', `/task delete ${task.task_id} ${task.task_id}`)],
+      [ownerMessage(597, 'wire-task-delete-fail', `/task delete ${task.task_id}`)],
       undefined, { fleet },
     );
     try {
@@ -1792,7 +1792,7 @@ describe('OwnerChannel deterministic command dispatch', () => {
       const hidden = getDeletingTask(task.task_id);
       expect(hidden.deletion?.status).toBe('pending');
       expect(hidden.deletion?.error).toContain('systemd launch failed');
-      expect(hidden.deletion?.recovery_hint).toContain(`/task delete ${task.task_id} ${task.task_id}`);
+      expect(hidden.deletion?.recovery_hint).toContain(`/task delete ${task.task_id}`);
     } finally {
       if (previousProfile === undefined) delete process.env.OURS_CONFIG;
       else process.env.OURS_CONFIG = previousProfile;
@@ -1854,7 +1854,7 @@ describe('OwnerChannel deterministic command dispatch', () => {
     createRoomRecord({ room_id: task.room_id!, room_name: 'Cancel room', task_id: task.task_id });
     activateRoom(task.room_id!);
     const { channel, client } = setup(
-      [ownerMessage(593, 'wire-task-settle-fail', `/task cancel ${task.task_id} ${task.task_id}`)],
+      [ownerMessage(593, 'wire-task-settle-fail', `/task cancel ${task.task_id}`)],
       undefined,
       { fleet },
     );

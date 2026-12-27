@@ -5,7 +5,7 @@ import { join } from 'node:path';
 import { Wire } from '../agent-ours/wire.js';
 import { verifiedChatBinding } from '../assistant-chat/binding.js';
 import { proof } from '../assistant-chat/owner-tool.js';
-import { type Admission, operation, canPerformWork, workRequest, workScope, workspaceAssistant } from '../application/owner-operations.js';
+import { type Admission, appOwner, operation, canPerformWork, workRequest, workScope, workspaceAssistant } from '../application/owner-operations.js';
 import { withAgentLaunch } from '../application/team-authority.js';
 import { canonicalAddress } from '../ours-address.js';
 import { agentDir } from '../paths.js';
@@ -54,7 +54,7 @@ export async function redeem(ticket: string, signature: string): Promise<Redeeme
           claim.cid !== canonicalAddress(cid) ||
           (lifetime
             ? claim.actor?.role !== role || claim.actor?.temporary !== temporary || typeof claim.actor?.task !== 'boolean'
-            : claim.actor !== undefined || claim.scope !== verifiedChatBinding(runtime)?.scope) ||
+            : claim.actor !== undefined || claim.scope !== verifiedChatBinding(runtime)?.scope || claim.owner !== appOwner(claim.cid)) ||
           !/^[a-f0-9]{64}$/.test(claim.owner)
         )
           throw Error('forbidden');

@@ -6,7 +6,6 @@ import { withAgentLaunch } from '../application/team-authority.js';
 import { teamBrains, type TeamBrains } from '../application/team-model-schema.js';
 import type { TeamInput } from '../application/team-plan.js';
 
-import type { TelegramDeliveries } from '../application/telegram-deliveries.js';
 const operation = {
   requestId: z.string().regex(/^[A-Za-z0-9._:-]{1,128}$/),
   source: z.string().max(256).optional().describe('Optional audit reference only.'),
@@ -27,7 +26,6 @@ const team = z.union([
   z.object({ kind: z.literal('custom'), seats: z.array(seat) }).strict(),
 ]);
 const request = z.discriminatedUnion('action', [
-  z.object({ action: z.literal('sources') }).strict(),
   z
     .object({
       action: z.literal('create'),
@@ -69,21 +67,14 @@ export function registerIntentTool(
     assertCurrent: () => void,
     expectedAssistantSeal: string,
   ) => Promise<string>,
-  deliveries?: Pick<TelegramDeliveries, 'resolve'>,
   managed?: () => ManagedRuntime | undefined,
 ) {
   server.registerTool(
     'fleet_assistant_task',
     {
       description:
-        existingMissionRoute + ' Plan assigned work as your own Fleet agent. Use a stable requestId per operation and reuse it on retries. Source is optional audit context. No chat, reservation or fresh Owner message is required. Create all distinct tasks in drafts. Use the returned taskId and version to edit, start or continue a task. Single, pair and team are presets. Custom teams can include one or more independent seats with optional dependencies, including just a coordinator or researcher. Use agreed Brain presets or explicit harness, session, model and effort. Ask only about a new decision or spending change. Clarify adds progress after startup. Sources is optional context for private Owner operations.',
-      inputSchema: {
-        request,
-        telegramWireId: z
-          .string()
-          .regex(/^[A-Fa-f0-9]{64}$/)
-          .optional(),
-      },
+        existingMissionRoute + ' Plan assigned work as your own Fleet agent. Use a stable requestId per operation and reuse it on retries. Source is optional audit context. No chat, reservation or fresh Owner message is required. Create all distinct tasks in drafts. Use the returned taskId and version to edit, start or continue a task. Single, pair and team are presets. Custom teams can include one or more independent seats with optional dependencies, including just a coordinator or researcher. Use agreed Brain presets or explicit harness, session, model and effort. Ask only about a new decision or spending change. Clarify adds progress after startup.',
+      inputSchema: {request},
     },
     async (input) => {
       let release: (() => void) | undefined;
@@ -94,14 +85,6 @@ export function registerIntentTool(
         const r = request.parse(input.request);
         const { AssistantIntents } = await import('../application/assistant-intents.js');
         const result = await withAgentLaunch(runtime, async () => {
-          if (r.action === 'sources') {
-            const b = bind();
-            if (!b || b.runtime.role !== 'Assistant') return [];
-            const receipt = input.telegramWireId && await deliveries?.resolve(input.telegramWireId, b.cid);
-            return receipt && receipt.current()
-              ? { id: receipt.id, sourceId: receipt.sourceId, edited: receipt.edited }
-              : new AssistantIntents(b).sources();
-          }
           const intents = new AssistantIntents(runtime);
           const { requestId, source, ...payload } = r;
           return intents.operation(r.action, requestId, payload, async (id, check) => {

@@ -1,5 +1,4 @@
-import {directWords} from '../application/owner-source.js';
-import { messageSource, type MessageSource } from '../session/message-activity.js';
+import { messageSource, TurnMessages, type MessageSource } from '../session/message-activity.js';
 import { readFileReference, type FileReferenceHandler } from '../file-delivery/reference.js';
 import * as managedMcp from '@ours.network/mcp/server';
 import type { FileDeliveryInput, DeliveredFile } from '../file-delivery/types.js';
@@ -123,9 +122,10 @@ export async function startMcpEndpoint(
   if (options.currentChatFile && (managedMcp as typeof managedMcp & { MANAGED_FILE_DELIVERY_VERSION?: number }).MANAGED_FILE_DELIVERY_VERSION !== 1)
     throw Error('INCOMPATIBLE_MANAGED_FILE_DELIVERY: installed @ours.network/mcp lacks MANAGED_FILE_DELIVERY_VERSION 1; reinstall Fleet with its pinned @ours.network/mcp');
   // The descriptor is published after listen. Verify the live binding per connection and response.
-  const deliveries = options.managedRuntime || (options.personal && options.teamInputs && options.teamStart)
+  const offersWork = options.managedRuntime || (options.personal && options.teamInputs && options.teamStart);
+  const deliveries = offersWork
     ? new (await import('../application/telegram-deliveries.js')).TelegramDeliveries() : undefined;
-  const owner=deliveries?new (await import('../application/owner-operations.js')).OwnerTickets():undefined;
+  const owner=offersWork?new (await import('../application/owner-operations.js')).OwnerTickets():undefined;
   const ownerTool=owner?await import('../assistant-chat/owner-tool.js'):undefined;
   const currentTurn = () => options.currentTurn ? options.currentTurn() : options.personal?.()?.runtime.promptIds?.();
   async function observeInbox(payload: unknown, turn: readonly string[]) {
@@ -155,7 +155,6 @@ export async function startMcpEndpoint(
     let authenticated = false;
     let inFlight = 0;
     const ids = new Set<string | number>();
-    const outbound=new Map<string|number,{turn:readonly string[];contact:string;question?:string[]}>();
     const inbox = new Map<string | number, readonly string[] | undefined>();
     const deadline = setTimeout(() => wire.close(), 5000);
     deadline.unref();
@@ -168,14 +167,14 @@ export async function startMcpEndpoint(
           message.id !== undefined &&
           ('result' in message || 'error' in message)
         ) {
-          const pending=outbound.get(message.id);
-          outbound.delete(message.id);
-          if(pending&&pending.turn===currentTurn()&&'result' in message&&!message.result.isError)
-            deliveries?.acknowledge(pending.turn,pending.contact,pending.question);
           turn = inbox.get(message.id);
           received = inbox.delete(message.id);
           ids.delete(message.id);
         }
+        // Revoke private output before the model sees inbox contents.
+        // Sender classification is asynchronous and only labels activity.
+        if (received && turn?.length && 'result' in message && !message.result.isError)
+          TurnMessages.inboxDelivery(turn, message.result.structuredContent);
         await wire.send({ kind: 'mcp', value: message });
         // Only a successful, correlated host response can attest to delivery.
         if (received && 'result' in message && !message.result.isError) {
@@ -219,12 +218,12 @@ export async function startMcpEndpoint(
     if ((managed || personal()) && options.teamReadiness)
       registerTeamTools(mcp, personal, admit, options.teamReadiness, managed);
     if ((managed || personal()) && options.teamInputs && options.teamStart)
-      registerIntentTool(mcp, personal, admit, options.teamInputs, options.teamStart, deliveries, managed);
-    if (ownerTool && owner && (managed || personal()?.runtime.role === 'Assistant') && deliveries) {
+      registerIntentTool(mcp, personal, admit, options.teamInputs, options.teamStart, managed);
+    if (ownerTool && owner && (managed || personal()?.runtime.role === 'Assistant')) {
       const register: (server: typeof mcp, bind: typeof personal, check: typeof admit,
-        tickets: NonNullable<typeof owner>, receipts: NonNullable<typeof deliveries>,
+        tickets: NonNullable<typeof owner>,
         runtime?: EndpointOptions['managedRuntime']) => void = ownerTool.registerOwnerTool;
-      register(mcp, personal, admit, owner, deliveries, managed);
+      register(mcp, personal, admit, owner, managed);
     }
     if (options.personal && (options.personal() || options.chatTools?.()) && options.stage)
       registerChatTools(mcp, options.personal, admit, (input, extra) => options.stage!(input, extra, files));
@@ -273,12 +272,6 @@ export async function startMcpEndpoint(
       if ('method' in message && 'id' in message) {
         if (ids.has(message.id) || ids.size >= 64) throw Error('MCP_REQUEST_LIMIT');
         ids.add(message.id);
-        if(deliveries && message.method==='tools/call' && message.params?.name==='send_message' && options.personal?.()?.runtime.role==='Assistant'){
-          const args=message.params.arguments as {contact?:unknown;text?:unknown}|undefined;
-          const turn=currentTurn();
-          if(turn?.length&&typeof args?.contact==='string'&&typeof args.text==='string'&&args.text.trim())
-            outbound.set(message.id,{turn,contact:args.contact,question:directWords(args.text)});
-        }
         if ((deliveries || options.messages) && message.method === 'tools/call' && message.params?.name === 'get_messages')
           inbox.set(message.id, currentTurn());
       }

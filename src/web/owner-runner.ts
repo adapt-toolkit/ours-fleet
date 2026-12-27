@@ -6,7 +6,8 @@ import {
   type Admission,
   type Outcome,
   isWorkAction, isWorkspaceAction,
-  canPerformWork,
+  canPerformWork, workRequest,
+  isAgentPermission,
   reads,
   runOnce,
   lookupStoredOperation,
@@ -50,10 +51,7 @@ async function memberOutcome(s: WebServices, a: Admission, result: Outcome): Pro
 
 export async function executeOwner(s: WebServices, a: Admission, auth?: WebAuth): Promise<Outcome> {
   const { action, target } = a.input;
-  if (a.actor && (!canPerformWork(a.input, !!a.actor.workspaceOwner) || !boundOwner(a)))
-    return { state: 'rejected', code: 'forbidden' };
-  // A replay can return from runOnce without entering the member service.
-  if ((action === 'member.add' || action === 'member.get' || action === 'member.preview') && !boundOwner(a))
+  if ((a.actor ? !canPerformWork(a.input, !!a.actor.workspaceOwner) : workRequest(a.input)) || !boundOwner(a))
     return { state: 'rejected', code: 'forbidden' };
   if (action === 'help') {
     const personal = a.actor?.workspaceOwner && chatEnabled() && chatConfig()?.cid === a.cid;
@@ -104,8 +102,11 @@ export async function executeOwner(s: WebServices, a: Admission, auth?: WebAuth)
   };
   if ((reads as readonly string[]).includes(action)) {
     try {
-      return await perform('');
+      const response = await perform('');
+      if (!a.actor && !boundOwner(a)) return {state:'rejected',code:'forbidden'};
+      return response;
     } catch (error) {
+      if (!a.actor && !boundOwner(a)) return {state:'rejected',code:'forbidden'};
       return ownerFailure(error, true);
     }
   }
@@ -121,7 +122,8 @@ export async function executeOwner(s: WebServices, a: Admission, auth?: WebAuth)
   // The receipt outlives this chat binding. Expose no revision or receipt
   // to a revoked chat, and never turn a dispatched action into a refusal.
   if (action === 'member.add') return memberOutcome(s, a, result);
-  if (['live.change', 'session.command', 'session.native'].includes(action) &&
+  if (result.activeDeviceIds && !boundOwner(a)) return {state:'rejected',code:'forbidden'};
+  if ((!a.actor || isAgentPermission(a.input) || ['live.change', 'session.command', 'session.native'].includes(action)) &&
       result.state !== 'rejected' && !boundOwner(a))
     return { state: 'uncertain', code: 'unconfirmed' };
   return result;

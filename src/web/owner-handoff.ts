@@ -1,10 +1,11 @@
+import { requireBoundOwner } from './owner-agents.js';
 import { randomUUID } from 'node:crypto';
 import { z } from 'zod';
 import { FleetError } from '../application/errors.js';
-import type { Admission, Outcome } from '../application/owner-operations.js';
+import { OwnerChoiceError, type Admission, type Outcome } from '../application/owner-operations.js';
 import { canonicalAddress, OURS_ADDRESS } from '../ours-address.js';
 import { issuingBrowser } from './owner-browser.js';
-import { requireTarget, requireChoice } from './owner-consent.js';
+import { checkTarget } from './owner-consent.js';
 import type { WebAuth } from './auth.js';
 import type { WebServices } from './server.js';
 
@@ -49,17 +50,18 @@ export async function beginSetup(
   auth: WebAuth | undefined,
   changed: () => void,
 ): Promise<Outcome> {
-  if (!auth) return refused();
-  const { action, target, params, source } = a.input;
-  const { id } = issuingBrowser(auth, source);
-  const proof = { confirmation: z.literal(target) };
+  if (!auth) throw new OwnerChoiceError('app_not_open');
+  const { action, target } = a.input;
+  const {deviceId,...params} = a.input.params;
+  const { id } = issuingBrowser(auth, a.scope, deviceId);
+  const proof = { confirmation: z.literal(target).optional() };
   const prior = current(auth, id, a.scope);
   if (action === 'setup.status') {
     z.strictObject({}).parse(params);
     if (!prior || prior.target !== target) return refused();
     return { state: 'succeeded', code: prior.state, revision: prior.revision };
   }
-  requireTarget(a);
+  checkTarget(a);
   if (action === 'setup.cancel') {
     const p = z.strictObject({ ...proof, revision: z.string() }).parse(params);
     if (
@@ -79,7 +81,7 @@ export async function beginSetup(
     const p = z
       .strictObject({
         ...proof,
-        sender: z.string().regex(OURS_ADDRESS),
+        sender: z.string().regex(OURS_ADDRESS).optional(),
         generation: z.int().positive(),
       })
       .parse(params);
@@ -94,10 +96,10 @@ export async function beginSetup(
       .parse(live);
     if (
       row.identity.generation !== p.generation ||
-      canonicalAddress(row.identity.address) !== canonicalAddress(p.sender)
+      (p.sender !== undefined && canonicalAddress(row.identity.address) !== canonicalAddress(p.sender))
     )
       return stale();
-    identity = { address: canonicalAddress(p.sender), generation: p.generation };
+    identity = { address: canonicalAddress(row.identity.address), generation: p.generation };
     kind = action === 'contact.invite' ? 'invite' : 'accept';
   } else if (action === 'bot.edit') {
     z.strictObject(proof).parse(params);
@@ -109,15 +111,15 @@ export async function beginSetup(
     kind = z
       .strictObject({ ...proof, kind: z.enum(['device', 'bot', 'pairing']) })
       .parse(params).kind;
-    if (kind === 'pairing') requireChoice(a, kind);
-    else if (target !== kind) return refused();
+    if (kind !== 'pairing' && target !== kind) return refused();
   } else return refused();
+  requireBoundOwner(a);
   const entries = byBrowser.get(auth) ?? new Map<string, Request>();
   for (const [browser, item] of entries) if (item.expiresAt <= Date.now()) entries.delete(browser);
   if (
     entries.size >= 1024 ||
     entries.get(id)?.state === 'pending' ||
-    issuingBrowser(auth, source).id !== id
+    issuingBrowser(auth, a.scope, deviceId).id !== id
   )
     return stale();
   const revision = randomUUID();

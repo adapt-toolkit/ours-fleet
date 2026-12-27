@@ -243,7 +243,7 @@ roles:
       });
       const checked: unknown[] = [];
       const first = await service.create(
-        canonicalRequest, preview.previewHash, '0123456789abcdef0123456789abcdef', 'browser',
+        canonicalRequest, undefined, '0123456789abcdef0123456789abcdef', 'browser',
         async input => { checked.push(input); },
       );
       // A retry of the accepted request returns its action even when a new request would now be refused.

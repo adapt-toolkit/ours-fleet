@@ -404,7 +404,7 @@ export async function closeManagedRoom(input: {
       setRoomCloseError(
         input.roomId,
         errorText(error),
-        input.recoveryHint ?? `Retry 'ours-fleet room delete ${input.roomId} ${input.roomId}'.`,
+        input.recoveryHint ?? `Retry 'ours-fleet room delete ${input.roomId}'.`,
       );
       throw error;
     }
@@ -443,7 +443,7 @@ export async function deleteManagedRoom(input: {
       return { room_id: input.roomId, deleted: true as const };
     } catch (error) {
       if (getRoomRecord(input.roomId)) setRoomCloseError(input.roomId, errorText(error),
-        `Fix the cleanup error and explicitly retry room delete ${input.roomId} ${input.roomId}.`);
+        `Fix the cleanup error and explicitly retry room delete ${input.roomId}.`);
       throw error;
     }
   }, {}, CLOSE_LOCK_STALE_MS);

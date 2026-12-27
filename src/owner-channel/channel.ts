@@ -1533,8 +1533,8 @@ export class OwnerChannel implements OwnerChannelHandle {
         return;
       }
     }
-    const memberReview = (confirmation?: string) => ({
-      confirmation, assertOwner: () => {
+    const memberReview = () => ({
+      assertOwner: () => {
         if (this.stopping || !this.isEffectiveOwner(sender.id)) throw Error('Owner authorization changed.');
       },
     });
@@ -1574,7 +1574,7 @@ export class OwnerChannel implements OwnerChannelHandle {
       createTask: input => provisioningCommand(async () => {
         const service = new TaskRoomApplicationService(this.options.configPath, { workers: this.fleetOps });
         const task = await service.createTask({
-          ...input, memberReview: memberReview(input.memberReview?.confirmation),
+          ...input, memberReview: memberReview(),
           actor: { kind: 'authenticated_owner', surface: 'messenger', cid: sender.id },
         });
         if (!input.backlog && !input.noRoom && (task.room_id || task.layout)) {
@@ -1582,10 +1582,10 @@ export class OwnerChannel implements OwnerChannelHandle {
         }
         return task;
       }),
-      startTask: (taskId, confirmation) => provisioningCommand(async () => {
+      startTask: (taskId) => provisioningCommand(async () => {
         const service = new TaskRoomApplicationService(this.options.configPath, { workers: this.fleetOps });
         const task = await service.startTask({
-          memberReview: memberReview(confirmation),
+          memberReview: memberReview(),
           actor: { kind: 'authenticated_owner', surface: 'messenger', cid: sender.id }, taskId,
         });
         // A zero-duration observation repairs a ready notice after a crash or
@@ -1633,7 +1633,7 @@ export class OwnerChannel implements OwnerChannelHandle {
       getTemplateQuery: name => new TaskRoomApplicationService(this.options.configPath).getTemplate(name),
       createRoom: input => provisioningCommand(() =>
         new TaskRoomApplicationService(this.options.configPath).createRoom({
-          ...input, memberReview: memberReview(input.memberReview?.confirmation), actor: { kind: 'authenticated_owner', surface: 'messenger', cid: sender.id },
+          ...input, memberReview: memberReview(), actor: { kind: 'authenticated_owner', surface: 'messenger', cid: sender.id },
         })),
       recentEvents: limit => this.options.session.eventsSince(0).slice(-limit),
       readWorklogTail: maxChars => this.readWorklogTail(maxChars),
@@ -1840,14 +1840,14 @@ export class OwnerChannel implements OwnerChannelHandle {
     const actor = { kind: 'authenticated_owner' as const, surface: 'messenger' as const, cid: sender.id };
     const accepted = await app.requestRoomDeletion({ actor, roomId });
     await this.send(sender.id, renderMarkdownFailure({
-      kind: 'pending', subject: `/room delete ${roomId} ${roomId}`,
+      kind: 'pending', subject: `/room delete ${roomId}`,
       detail: accepted.room ? 'The deletion request was accepted and is still being settled.'
         : 'The deletion request was accepted. Cowork has not confirmed deletion.',
-      action: `Run /room delete ${roomId} ${roomId} again if deletion remains pending.`,
+      action: `Run /room delete ${roomId} again if deletion remains pending.`,
     }), wireId);
     this.state.remember(wireId);
     const result = await app.launchRoomDeletionWorker(roomId, !!accepted.room, 0,
-      `External delete worker failed to start. Retry /room delete ${roomId} ${roomId}.`);
+      `External delete worker failed to start. Retry /room delete ${roomId}.`);
     if (result.error) throw new Error(result.error);
   }
 
@@ -1867,13 +1867,13 @@ export class OwnerChannel implements OwnerChannelHandle {
       return;
     }
     await this.send(sender.id, renderMarkdownFailure({
-      kind: 'pending', subject: `/task delete ${taskId} ${taskId}`,
+      kind: 'pending', subject: `/task delete ${taskId}`,
       detail: 'The deletion was accepted; cleanup is settling in the background.',
-      action: `Repeat /task delete ${taskId} ${taskId} if it remains pending.`,
+      action: `Repeat /task delete ${taskId} if it remains pending.`,
     }), wireId);
     this.state.remember(wireId);
     const result = await app.launchTaskDeletionWorker({ taskId, waitMs: 0,
-      recoveryHint: `External delete worker failed to start. Retry /task delete ${taskId} ${taskId}.` });
+      recoveryHint: `External delete worker failed to start. Retry /task delete ${taskId}.` });
     if (result.error) throw new Error(result.error);
   }
 

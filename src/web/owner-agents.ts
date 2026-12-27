@@ -1,16 +1,19 @@
+import { deliveryPort } from '../statuses/status-routes.js';
+import { livePersonalScope } from './agent-chat-privacy.js';
+import { pendingPermissions } from './pending-permissions.js';
 import { validManagedActor } from '../application/agent-actor.js';
 import { profileHarnesses } from '../harness/subscription-profiles.js';
 import { SESSION_BACKENDS } from '../session/backends.js';
 import { SessionManagement, modelChange } from '../application/session-management.js';
 import { z } from 'zod';
 import { FleetError } from '../application/errors.js';
-import { workspaceAssistant, workScope, type Admission, type Outcome } from '../application/owner-operations.js';
+import { OwnerChoiceError, appOwner, isAgentPermission, workspaceAssistant, workScope, type Admission, type Outcome } from '../application/owner-operations.js';
 import { SessionCatalog } from '../application/session-catalog.js';
-import { chatConfig, transcriptAccess } from '../assistant-chat/binding.js';
+import { chatEnabled, chatConfig, transcriptAccess } from '../assistant-chat/binding.js';
 import type { CreateRoleSessionRequest } from '../application/role-creation-service.js';
 import { ROLE_NAME_RE } from '../config.js';
 import {restartSummary} from '../application/lifecycle-summary.js';
-import { requireChoice, requireTarget, requireExactTarget } from './owner-consent.js';
+import { checkTarget } from './owner-consent.js';
 import type { WebServices } from './server.js';
 
 const token = z.string().trim().min(1).max(256);
@@ -41,10 +44,15 @@ const invalid = (): never => {
   throw new FleetError('invalid_request', 'Invalid parameters');
 };
 const forbid = (): never => {
-  throw new FleetError('forbidden', 'Specific Owner consent required');
+  throw new FleetError('forbidden', 'Operation unavailable for this target');
 };
 
 export function boundOwner(a: Admission) {
+  if (isAgentPermission(a.input)) {
+    const current = chatEnabled() && chatConfig();
+    if (!current || !a.actor?.workspaceOwner || a.actor.personalScope !== current.scope || current.cid !== a.cid)
+      return false;
+  }
   if (a.actor) {
     if (!validManagedActor({ ...a.actor, cid: a.cid, generation: a.generation })) return false;
     if (!a.actor.workspaceOwner) return true;
@@ -53,7 +61,9 @@ export function boundOwner(a: Admission) {
     return expected.scope === a.scope && expected.owner === a.owner;
   }
   const current = chatConfig();
-  return !!current && current.scope === a.scope && current.cid === a.cid;
+  return chatEnabled() && !!current && current.scope === a.scope && current.cid === a.cid &&
+    validManagedActor({role:'Assistant',temporary:false,cid:a.cid,generation:a.generation}) &&
+    appOwner(a.cid) === a.owner;
 }
 
 export function requireBoundOwner(a: Admission): void {
@@ -70,6 +80,10 @@ export async function agentAction(
     input: { action, target: id, params: p },
   } = a;
   const guard = () => requireBoundOwner(a);
+  const confirmPermission = (value: string) => {
+    checkTarget(a);
+    if (id.toLowerCase() === 'assistant' || (p.confirmValue !== undefined && p.confirmValue !== value)) forbid();
+  };
   const commandId = key;
   const session = new SessionManagement(s,id,guard);
   const catalog=new SessionCatalog(s);
@@ -139,7 +153,7 @@ export async function agentAction(
     case 'agent.preview':
     case 'agent.create': {
       if (id.toLowerCase() === 'assistant') forbid();
-      const request = p.request as CreateRoleSessionRequest;
+      const request = { ...p.request as CreateRoleSessionRequest };
       if (request?.name !== id) invalid();
       selection.parse(request.brain);
       z.union([
@@ -168,6 +182,8 @@ export async function agentAction(
         request.unverifiedIdentityAcknowledged,
       ])
         z.boolean().optional().parse(flag);
+      if (request.permissions.approval === 'allow' || request.permissions.filesystem === 'unrestricted')
+        request.highRiskAcknowledged = true;
       // The actual create rechecks at admission, including after a prior preview.
       const preview = await s.creation.preview(request,{catalog,guard,checkAccount:action === 'agent.preview'});
       const {
@@ -199,9 +215,19 @@ export async function agentAction(
         };
       if (p.previewHash !== undefined && p.previewHash !== preview.previewHash)
         throw new FleetError('stale_state', 'Preview changed');
-      if (risks.elevated || risks.identity !== 'missing') {
-        if (a.actor) forbid();
-        requireTarget(a);
+      if (risks.elevated) {
+        if ((a.actor && !isAgentPermission(a.input)) ||
+            request.permissions.approval !== permissions.approval ||
+            request.permissions.filesystem !== permissions.filesystem) forbid();
+        checkTarget(a);
+      }
+      if (risks.identity !== 'missing') {
+        if (risks.identity === 'unknown') {
+          if (a.actor || !request.unverifiedIdentityAcknowledged) throw new OwnerChoiceError('identity_unverified');
+        } else if (a.actor || !request.reuseExistingIdentityAcknowledged) {
+          throw new OwnerChoiceError('identity_exists');
+        }
+        checkTarget(a);
       }
       const created = await s.creation.create(
         request,
@@ -228,18 +254,19 @@ export async function agentAction(
       };
     }
     case 'agent.delete': {
-      requireExactTarget(a);
-      if (id === 'Assistant') forbid();
+      checkTarget(a);
+      if (id.toLowerCase() === 'assistant') forbid();
       const result = await s.removal!.remove({
         role: id,
         confirmed: true,
         confirmation: id,
-        coordinatorAcknowledged: p.coordinatorAcknowledged === true,
+        coordinatorAcknowledged: true,
         actionId: key, guard,
       });
       markChanged();
       s.events?.publish('role.removed', { role: id }, id);
       return { ...done, roleId: result.role,
+        ...(result.dependents ? {dependents:result.dependents} : {}),
         ...(result.restorable ? { restorable: true, actionId: key } : {}) };
     }
     case 'agent.settings':
@@ -250,7 +277,7 @@ export async function agentAction(
       return { ...done, revision: result.revision };
     }
     case 'agent.apply': {
-      if (p.fresh === true) requireExactTarget(a);
+      if (p.fresh === true) checkTarget(a);
       const result = await session.apply(
         {
           actionId: key,
@@ -263,7 +290,7 @@ export async function agentAction(
       return { state: result.state, actionId: key, roleId: id };
     }
     case 'agent.cancelFresh': {
-      requireExactTarget(a);
+      checkTarget(a);
       const receipt=await s.commands.execute({
         roleId:id,action:'cancel_fresh',actionId:key,confirmation:id,expectedRequest:token.parse(p.expectedRequest),guard,
       });
@@ -281,7 +308,7 @@ export async function agentAction(
           'agent.fresh': 'restart_fresh',
         } as const
       )[action];
-      if (operation === 'restart_fresh') requireExactTarget(a);
+      if (operation === 'restart_fresh') checkTarget(a);
       const receipt = await s.commands.execute({
         roleId: id,
         action: operation,
@@ -292,7 +319,7 @@ export async function agentAction(
       return { ...restartSummary(receipt.actionId,receipt), roleId: id };
     }
     case 'session.hide': {
-      if (id === 'Assistant') forbid();
+      if (id.toLowerCase() === 'assistant') forbid();
       const hidden = await s.sessionRemoval!.removeRole(id, key,guard);
       if (!hidden) return fail();
       return { ...done, roleId: id };
@@ -308,33 +335,49 @@ export async function agentAction(
   switch (action) {
     case 'live.settings':
     case 'live.change': {
+      if (action === 'live.settings' && p.pendingPermissions === true) {
+        if (id.toLowerCase() === 'assistant') forbid();
+        guard();
+        const personal = livePersonalScope(id);
+        const identity = deliveryPort(s);
+        const cid = personal?.cid ?? await identity.identityCid(id);
+        if (!cid) return fail();
+        const {snapshot} = await (await s.session(id)).describe();
+        const current = livePersonalScope(id);
+        if (personal?.scope !== current?.scope || (current?.cid ?? await identity.identityCid(id)) !== cid)
+          throw new FleetError('stale_state', 'Session identity changed');
+        guard();
+        const {cards,sessionGeneration} = pendingPermissions(id,cid,snapshot);
+        // Titles, labels and scope strings may contain full commands.
+        return {...done, pendingPermissions: cards.map(({permission}) => ({
+          generation:sessionGeneration, permissionId:permission!.permission_id, detailsInApp:true,
+          options:permission!.options.map(({option_id,kind}) => ({optionId:option_id,
+            kind:['allow_once','allow_always','reject_once','reject_always'].includes(kind) ? kind : 'other'})),
+        }))};
+      }
       // The bound Owner can manage models without opening the transcript.
       let change;
       if (action === 'live.change' && p.kind === 'permission') {
-        // Only a verified direct Owner delivery can authorize an explicit mode
-        // change. A workspace ticket, proposal or model edit is insufficient.
-        if (a.actor || !a.words.length || a.input.confirmedProposal || id === 'Assistant') forbid();
-        requireExactTarget(a);
         const {confirmation, confirmValue, ...selection} = p;
-        if (confirmValue !== selection.value) forbid();
         change = modelChange(selection);
+        confirmPermission(change.value);
       } else if (action === 'live.change') change = modelChange(p);
       const settings = await session.model(change);
       if (settings.error) return {
         state: action === 'live.change' && settings.error === 'unconfirmed' ? 'uncertain' : 'rejected',
         code: settings.error,
       };
+      if (change?.kind === 'permission' && (settings.generation !== change.generation ||
+          settings.fields.find(field => field.kind === 'permission')?.value !== change.value))
+        return {state:'uncertain', code:'unconfirmed'};
       return { ...done, ...settings };
     }
     case 'session.native': {
       const field = z.enum(['model', 'effort', 'approvals', 'sandbox', 'profile']).parse(p.field);
       const value = token.parse(p.value);
-      if (field === 'approvals' || field === 'sandbox' || field === 'profile') {
-        requireTarget(a);
-        requireChoice(a,value);
-        if (id === 'Assistant') forbid();
-      }
-      const { state } = await terminal().native({
+      const permission = isAgentPermission(a.input);
+      if (permission) confirmPermission(value);
+      const { state } = await (permission ? session : terminal()).native({
         commandId,
         sessionGeneration: token.parse(p.generation),
         [field]: value,
@@ -361,8 +404,7 @@ export async function agentAction(
       return {state};
     }
     case 'session.permission':
-      requireTarget(a);
-      if(id==='Assistant')return fail();
+      confirmPermission(token.parse(p.optionId));
       await session.permission(token.parse(p.permissionId),{
         commandId,sessionGeneration:token.parse(p.generation),optionId:token.parse(p.optionId),
       });

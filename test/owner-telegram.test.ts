@@ -1,14 +1,13 @@
+import { personalFixture } from './owner-fixture.js';
 import { afterEach, beforeEach, it, expect, vi } from 'vitest';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { executeOwner } from '../src/web/owner-runner.js';
 import type { WebServices } from '../src/web/server.js';
-import { bindBrowserRequest } from '../src/web/owner-browser.js';
+import { bindAppBrowser } from '../src/web/owner-browser.js';
 import type { WebAuth } from '../src/web/auth.js';
 import { operation } from '../src/application/owner-operations.js';
-import { checkPrivateRequest } from '../src/application/owner-private.js';
-import { directWords } from '../src/application/owner-source.js';
 import { ownerTelegramChannel } from '../src/web/telegram-routes.js';
 let dir: string,
   seq = 0;
@@ -65,31 +64,17 @@ async function call(
   params: Record<string, unknown> = {},
   text = action + ' ' + target,
 ) {
-  const input = operation.parse({
-    source: 'ap1_' + String(++seq).padStart(32, '0'),
-    action,
-    target,
-    params,
-  });
-  checkPrivateRequest(input, text);
+  const personal=personalFixture();
+  const input=operation.parse({requestId:'action-'+ ++seq,action,target,params});
   const auth = { sessionValid: () => true } as unknown as WebAuth;
-  bindBrowserRequest(auth, input.source, {
+  bindAppBrowser(auth, personal.scope, {
     id: 'browser',
     absoluteExpiresAt: Date.now() + 60000,
     workspace: 'https://test.invalid/workspace/abc',
   });
-  const result = await executeOwner(
-    s,
-    {
-      input,
-      owner: '9'.repeat(64),
-      scope: 'owner',
-      cid: 'Assistant',
-      generation: 1,
-      words: directWords(text),
-    },
-    auth,
-  );
+  bindAppBrowser(auth,personal.scope,{id:'second',absoluteExpiresAt:Date.now()+60000,
+    workspace:'https://test.invalid/workspace/abc'});
+  const result=await executeOwner(s,personal.claim(input),auth);
   expect(JSON.stringify(result)).not.toMatch(/secret|private-title/);
   return result;
 }
@@ -132,7 +117,6 @@ it('selects only verified private Assistant connections from App, with a matchin
       'rejected',
     );
   expect((await call('channel.set', 'dm', { ...p, revision: 'old' })).state).toBe('rejected');
-  expect((await call('channel.set', 'dm', p, 'about dm')).state).toBe('rejected');
   expect(ownerTelegramChannel()).toBeUndefined();
   expect((await call('channel.set', 'dm', p)).state).toBe('succeeded');
   expect(ownerTelegramChannel()?.route).toBe('dm');
@@ -146,7 +130,6 @@ it('selects only verified private Assistant connections from App, with a matchin
 });
 it('binds route changes to a resolved agent and connector revision and refuses deletes of populated bots', async () => {
   const p = { confirmation: 'dm', revision: 'r1', to: { kind: 'agent', id: 'Alice' } };
-  expect((await call('route.edit', 'dm', p)).state).toBe('rejected');
   expect((await call('route.edit', 'dm', p, 'route.edit dm Alice')).state).toBe('succeeded');
   expect(calls.at(-1)).toMatchObject({
     method: 'PATCH',
@@ -162,4 +145,16 @@ it('binds route changes to a resolved agent and connector revision and refuses d
       name === 'empty' ? 'succeeded' : 'rejected',
     );
   expect(calls.at(-1)?.path).toBe('/bots/empty');
+});
+
+it('selects revisions by known bot or route without disclosing labels on external turns', async () => {
+  const {resultForChannel}=await import('../src/assistant-chat/owner-tool.js');
+  const get=async (params:Record<string,string>) =>
+    resultForChannel('telegram.get',await call('telegram.get','telegram',params));
+  const empty=await get({bot:'empty'});
+  expect(empty).toMatchObject({bots:[{revision:expect.any(String),chats:[]}]});
+  const route=await get({route:'dm'});
+  expect(route).toMatchObject({bots:[{chats:[{revision:'r1'}]}]});
+  expect(await get({bot:'empty',route:'dm'})).toMatchObject({bots:[]});
+  expect(JSON.stringify([empty,route])).not.toMatch(/DeskBot|desk|empty|dm|Assistant/);
 });

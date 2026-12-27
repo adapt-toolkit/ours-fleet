@@ -1868,7 +1868,7 @@ export class AcpSession implements AgentSession {
     this.retryNativeTurnId = undefined;
     let settle!: () => void;
     const settled = new Promise<void>(resolve => { settle = resolve; });
-    this.activeTurn = { toolEvidence: new Map(), startedAt: Date.now(), toolIds: new Set(), lastProgressAt: 0, progressCount: 0, transportFailures: 0, boundaryUnknown: false, id: turnId, output: '', origin, settled, settle, promptIds: members.map(member => member.promptId), console: members.some(member => member.origin?.kind === 'owner-admin-console') };
+    this.activeTurn = { toolEvidence: new Map(), startedAt: Date.now(), toolIds: new Set(), lastProgressAt: 0, progressCount: 0, transportFailures: 0, boundaryUnknown: false, id: turnId, output: '', origin, settled, settle, promptIds: TurnMessages.promptIds(members), console: members.some(member => member.origin?.kind === 'owner-admin-console') };
     this.observation.publish();
     this.events.emit('state', { turnId, status: 'running', origin });
     try {
@@ -1946,6 +1946,7 @@ export class AcpSession implements AgentSession {
   }
 
   private async steerPrompt(text: string): Promise<TurnResult> {
+    if (this.activeTurn) TurnMessages.invalidateChannel(this.activeTurn.promptIds);
     this.steeringWasUsed = true;
     if (this.activeTurn) this.activeTurn.fileDeliveryRevoked = true;
     if (!this.sessionId || !this.isAlive())
@@ -2292,6 +2293,9 @@ export class AcpSession implements AgentSession {
     if (turn === this.activeTurn?.promptIds && this.isAlive()) this.messages.accept(turn,source);
   }
   personalPromptIds(){return this.activeTurn?.promptIds??[]}
+  appResultChannel() {
+    return this.isAlive() ? this.messages.appResultChannel(this.activeTurn) : undefined;
+  }
   private captureObservation(): Omit<ConversationObservationState, 'stateRevision'> {
     const snapshot = this.snapshot();
     return {

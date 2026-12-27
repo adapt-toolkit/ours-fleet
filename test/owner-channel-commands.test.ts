@@ -1,4 +1,3 @@
-import { RoomChoiceRequired } from '../src/rooms-tasks/primary-room-review.js';
 import { describe, expect, it, vi, beforeEach, afterEach } from 'vitest';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -679,12 +678,11 @@ it('Owner task show awaits health without changing the active lifecycle', async 
     expect(ctx.replies[0]).not.toContain('canary-token');
   });
 
-  it('/task cancel requires ID twice', async () => {
+  it('/task cancel accepts one ID', async () => {
     const t = await createTestTask();
     const ctx = context();
     await dispatchOwnerCommand(`/task cancel ${t.task_id}`, ctx);
-    expect(ctx.replies).toHaveLength(1);
-    expect(ctx.replies[0]).toContain('destructive');
+    expect(ctx.terminalTask).toHaveBeenCalledWith(t.task_id, 'cancelled');
   });
 
   it('/task cancel <id> <id> cancels a task', async () => {
@@ -695,7 +693,7 @@ it('Owner task show awaits health without changing the active lifecycle', async 
     expect(ctx.replies).toEqual([`terminal:${t.task_id}:cancelled`]);
   });
 
-  it('/task delete requires the exact task ID twice', async () => {
+  it('/task delete rejects conflicting IDs', async () => {
     const t = await createTestTask();
     const deleteTask = vi.fn(() => true);
     const ctx = context({ deleteTask });
@@ -996,20 +994,19 @@ describe('owner-channel room subcommands', () => {
     expect(ctx.replies[0]).not.toContain('canary-token');
   });
 
-  it('/room close requires ID twice', async () => {
+  it('/room close accepts one ID', async () => {
     const r = await createTestRoom();
     const ctx = context();
     await dispatchOwnerCommand(`/room close ${r.room_id}`, ctx);
     expect(ctx.replies).toHaveLength(1);
-    expect(ctx.replies[0]).toContain('destructive');
+    expect(ctx.closeRoom).toHaveBeenCalledWith(r.room_id);
   });
 
-  it('/room delete requires ID twice', async () => {
+  it('/room delete accepts one ID', async () => {
     const r = await createTestRoom();
     const ctx = context();
     await dispatchOwnerCommand(`/room delete ${r.room_id}`, ctx);
-    expect(ctx.replies).toHaveLength(1);
-    expect(ctx.replies[0]).toContain('destructive');
+    expect(ctx.closeRoom).toHaveBeenCalledWith(r.room_id);
   });
 
   it('/room delete <id> <id> delegates to the durable external delete path', async () => {
@@ -1041,28 +1038,17 @@ describe('owner-channel room subcommands', () => {
     expect(ctx.replies[0]).toContain('⚠️');
   });
 
-  it('displays the exact room selection and forwards its confirmation separately from the command text', async () => {
-    const code = 'a'.repeat(24);
-    const {createTask: persist} = await import('../src/rooms-tasks/task-state.js');
-    const task = persist({title:'Work',origin:{type:'cli'},start:false});
-    const room = createRoomRecord({room_id:'room-selected',room_name:'Reviewed'});
-    const ask = new RoomChoiceRequired(code, ['Developer · acp · first-model → backup · high']);
-    const createRoom = vi.fn(async () => room).mockRejectedValueOnce(ask);
-    const startTask = vi.fn(async () => task).mockRejectedValueOnce(ask);
-    const createTask = vi.fn(async () => task).mockRejectedValueOnce(ask);
-    const ctx = context({ createRoom, startTask, createTask });
-    for (const command of ['/room create --template=team Reviewed', '/task create Work', '/task start '+task.task_id]) {
-      await dispatchOwnerCommand(command,ctx);
-      expect(ctx.replies.at(-1)).toContain('first-model → backup');
-      expect(ctx.replies.at(-1)).toContain('--confirm-members='+code);
-      await dispatchOwnerCommand(command+' --confirm-members='+code,ctx);
-    }
-    const memberReview = { confirmation: code };
-    expect(createRoom).toHaveBeenLastCalledWith(expect.objectContaining({memberReview,name:'Reviewed'}));
-    expect(startTask).toHaveBeenLastCalledWith(task.task_id,code);
-    expect(createTask).toHaveBeenLastCalledWith(expect.objectContaining({memberReview,title:'Work'}));
-    await dispatchOwnerCommand('/task start '+task.task_id+' --confirm-members='+code+' --confirm-members='+code,ctx);
-    expect(startTask).toHaveBeenCalledTimes(2);
+  it('dispatches the selected room and task directly', async () => {
+    const {createTask} = await import('../src/rooms-tasks/task-state.js');
+    const task = createTask({title:'Work',origin:{type:'cli'},start:false});
+    const room = await createTestRoom();
+    const ctx = context({ createRoom: vi.fn(async () => room), startTask: vi.fn(async () => task), createTask: vi.fn(async () => task) });
+    await dispatchOwnerCommand('/room create --template=team Reviewed', ctx);
+    await dispatchOwnerCommand('/task create Work', ctx);
+    await dispatchOwnerCommand('/task start ' + task.task_id, ctx);
+    expect(ctx.createRoom).toHaveBeenCalledWith(expect.objectContaining({name:'Reviewed',template:'team'}));
+    expect(ctx.startTask).toHaveBeenCalledWith(task.task_id);
+    expect(ctx.createTask).toHaveBeenCalledWith(expect.objectContaining({title:'Work'}));
   });
 
   it('/room create creates a room', async () => {

@@ -1,4 +1,3 @@
-import type { TelegramDelivery } from './telegram-deliveries.js';
 import { agentActor } from './agent-actor.js';
 import type { TaskRecord } from '../rooms-tasks/types.js';
 import { compileTeam, type TeamInput } from './team-plan.js';
@@ -7,8 +6,8 @@ import { appendTaskProgress } from '../rooms-tasks/task-review.js';
 import { existsSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { replaceFileAtomically, withSynchronousFileLock, withFileLock } from '../atomic-file.js';
-import { activePrompts, chatConfig, fenced, type ChatBinding, type ManagedRuntime } from '../assistant-chat/binding.js';
-import { digest, openChat } from '../assistant-chat/store.js';
+import { chatConfig, type ChatBinding, type ManagedRuntime } from '../assistant-chat/binding.js';
+import { digest } from '../assistant-chat/store.js';
 import { agentDir, stateRoot } from '../paths.js';
 import { withTaskListsLock } from '../rooms-tasks/task-lists.js';
 import { createTask, getTask, updateTaskContribution } from '../rooms-tasks/task-state.js';
@@ -27,7 +26,6 @@ interface Slot extends Draft {
 interface Intent {
   original: string;
   slots: Slot[];
-  confirmedBy?: string;
 }
 interface Edit {
   taskId: string;
@@ -57,40 +55,10 @@ const fail = (reason = 'conflict'): never => {
 const validSource = (s: string) => /^(?:ap1_[a-f0-9]{32}|tg1_[a-f0-9]{64})$/.test(s);
 const valid = (s: string) => validSource(s) || /^op1_[a-f0-9]{64}$/.test(s);
 const preview = ({ taskId, version }: Slot) => ({ taskId: taskId!, version });
-function sourcesFor(binding: ChatBinding) {
-  const current = new Set(activePrompts(binding.runtime));
-  if (!current.size) return [];
-  const chat = openChat(stateRoot());
-  try {
-    const query = chat.db.prepare(
-      "SELECT id FROM entries WHERE scope=? AND side='owner' AND promptId=? AND delivery IN ('working','accepted') ORDER BY seq",
-    );
-    return [...current]
-      .flatMap((id) => query.all(binding.scope, id).map((row) => String(row.id)))
-      .filter(validSource);
-  } finally {
-    chat.close();
-  }
-}
-// Chat delivery receipts remain available to private Owner tools. Mission
-// operations use the admitted supervisor identity, even outside a chat turn.
 export class AssistantIntents {
   private readonly runtime: ManagedRuntime;
-  private readonly binding?: ChatBinding;
-  constructor(
-    host: ChatBinding | ManagedRuntime,
-    private readonly persist: typeof createTask = createTask,
-    private readonly telegram?: TelegramDelivery,
-  ) {
-    if ('runtime' in host) {
-      this.binding = host;
-      this.runtime = host.runtime;
-    } else this.runtime = host;
-  }
-
-  sources() {
-    const b = this.binding;
-    return b ? fenced(b, () => sourcesFor(b)) : [];
+  constructor(host: ChatBinding | ManagedRuntime, private readonly persist: typeof createTask = createTask) {
+    this.runtime = 'runtime' in host ? host.runtime : host;
   }
 
   private scope() {
@@ -175,15 +143,7 @@ export class AssistantIntents {
     }, taskId);
   }
 
-  reserve(id: string) {
-    return this.mutate(id, (j, save) => {
-      if (j.edits[id] || j.answers[id] || j.followups?.[id]) return fail();
-      j.requests[id] ??= { original: id, slots: [] };
-      save();
-      return { original: id };
-    });
-  }
-  async create(id: string, drafts: Draft[], original?: string) {
+  async create(id: string, drafts: Draft[]) {
     if (
       !Array.isArray(drafts) ||
       !drafts.length ||
@@ -199,26 +159,12 @@ export class AssistantIntents {
     const input = drafts.map(({ title, brief }) => ({ title, brief }));
     return withTaskListsLock(() =>
       this.mutate(id, (j, save, scope) => {
-        const source = original ?? j.answers[id] ?? id;
-        if (
-          !valid(source) ||
-          j.edits[id] ||
-          j.followups?.[id] ||
-          (j.answers[id] && j.answers[id] !== source)
-        )
-          return fail();
-        if (source !== id) {
-          if (
-            j.requests[id] ||
-            !j.requests[source] ||
-            (j.requests[source].confirmedBy && j.requests[source].confirmedBy !== id)
-          )
-            return fail();
-          j.answers[id] = source;
-        }
+        if (j.edits[id] || j.followups?.[id]) return fail();
+        // Keep pre-upgrade aliases only to recover the original task keys.
+        const source = j.answers[id] ?? id;
+        if (!valid(source)) return fail();
         const intent = (j.requests[source] ??= { original: source, slots: [] });
         if (!intent.slots.length) {
-          intent.confirmedBy = id;
           intent.slots = input.map((draft, i) => ({
             ...draft,
             key: 'assistant-' + digest([scope, source, i]),
@@ -289,21 +235,6 @@ export class AssistantIntents {
       return { taskId, entry: entry.id };
     }, taskId);
   }
-  /** Private Owner tool compatibility only. Never used by a mission operation. */
-  assertLaunch(id: string) {
-    if (!this.binding) throw Error('forbidden');
-    const receipt = this.telegram;
-    if (receipt) {
-      if (
-        receipt.edited ||
-        receipt.id !== id ||
-        !receipt.current() ||
-        !receipt.inTurn?.(this.binding.runtime.promptIds?.())
-      )
-        throw Error('team_launch_telegram_turn');
-      fenced(this.binding, () => {});
-    } else if (!this.sources().includes(id)) throw Error('forbidden');
-  }
   async continuePlan(
     id: string,
     taskId: string,
@@ -338,21 +269,11 @@ export class AssistantIntents {
           (prior && (prior.kind !== 'continue' || prior.taskId !== taskId)))
       )
         return fail();
-      const intent =
-        resume || edited
-          ? Object.values(j.requests).find((r) => r.slots.some((s) => s.taskId === taskId))
-          : j.requests[j.answers[id] ?? id];
-      const slot = intent?.slots.find((s) => s.taskId === taskId);
+      const slot = Object.values(j.requests).flatMap(r => r.slots).find(s => s.taskId === taskId);
+      if (!slot) return fail();
       const replayAdoption =
         resume && prior?.adoptedFrom === expected && slot?.version === expected + 1;
-      if (slot && slot.version !== expected && !replayAdoption) return fail('stale_version');
-      if (
-        !slot ||
-        (!resume &&
-          intent?.confirmedBy !== id &&
-          !(edited?.done && edited.taskId === taskId && edited.expected + 1 === expected))
-      )
-        return fail();
+      if (slot.version !== expected && !replayAdoption) return fail('stale_version');
       return updateTaskContribution(taskId, (task) => {
         if (
           !task.assistant_intent ||

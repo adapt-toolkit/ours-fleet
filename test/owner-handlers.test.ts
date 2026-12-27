@@ -1,6 +1,5 @@
 import { it, expect, vi } from 'vitest';
 import type { Admission, Operation } from '../src/application/owner-operations.js';
-import { directWords } from '../src/application/owner-source.js';
 import { agentAction } from '../src/web/owner-agents.js';
 import { missionAction } from '../src/web/owner-missions.js';
 import type { WebServices } from '../src/web/server.js';
@@ -13,9 +12,19 @@ const settings = vi.hoisted(() => ({
 vi.mock('../src/application/agent-profile.js', () => settings);
 vi.mock('../src/assistant-chat/binding.js', async (original) => ({
   ...(await original<typeof import('../src/assistant-chat/binding.js')>()),
-  chatConfig: () => ({cid:'cid'}),
+  chatEnabled: () => true,
+  chatConfig: () => ({cid:'cid',scope:'personal'}),
   transcriptAccess: () => ()=>true,
   privateTranscriptBlocked: () => false,
+}));
+vi.mock('../src/application/agent-actor.js', async (original) => ({
+  ...(await original<typeof import('../src/application/agent-actor.js')>()),
+  validManagedActor: () => true,
+}));
+vi.mock('../src/application/owner-operations.js', async (original) => ({
+  ...(await original<typeof import('../src/application/owner-operations.js')>()),
+  appOwner: () => undefined,
+  workScope: () => ({scope:'workspace',owner:'owner'}),
 }));
 const catalog = vi.hoisted(() => vi.fn());
 vi.mock('../src/application/harness-capabilities.js', async (original) => ({
@@ -75,8 +84,8 @@ const agentCases: TestCase[] = [
     'agent.delete',
     'removal.remove',
     [{ role: target, confirmed: true, confirmation, coordinatorAcknowledged: true, actionId: key, guard: anyFunction }],
-    { confirmation, coordinatorAcknowledged: true },
-    { role: target },
+    {},
+    { role: target, dependents:['Worker'] },
     true,
   ],
   ['agent.removal', 'removal.previewWeb', [target], {}, { role: target }],
@@ -118,7 +127,7 @@ const agentCases: TestCase[] = [
     'session.permission',
     'control.respondPermissionV2',
     [{ ...command, permissionId: 'p', optionId: 'deny' }],
-    { confirmation, generation: 'g', permissionId: 'p', optionId: 'deny' },
+    { confirmation, generation: 'g', permissionId: 'p', optionId: 'deny', confirmValue: 'deny' },
     receipt,
     true,
   ],
@@ -128,7 +137,7 @@ const agentCases: TestCase[] = [
     'session.native',
     'control.changeNativeSettings',
     [{ ...command, sandbox: 'workspace-write' }, expect.any(Function)],
-    { generation: 'g', confirmation, field: 'sandbox', value: 'workspace-write' },
+    { generation: 'g', confirmation, field: 'sandbox', value: 'workspace-write', confirmValue: 'workspace-write' },
     receipt,
     true,
   ],
@@ -312,24 +321,32 @@ for (const [cases, handler] of [
             services as WebServices,
             {
               input: { action, target, params: given },
+              scope:'personal',
+              ...(action === 'session.native' || action === 'session.permission' ? {
+                actor: {role:'Assistant', task:false, temporary:false, workspaceOwner:true, personalScope:'personal'},
+                scope:'workspace', owner:'owner',
+              } : {}),
               cid: 'cid',
               canonicalTarget: taskId,
-              words: directWords(words),
+
             } as Admission,
             key,
             vi.fn(),
           );
-        const request = action==='session.native'?'Atlas status hub workspace-write':'Atlas status hub';
         if (protectedTarget) {
-          await expect(action === 'session.native' || action === 'session.permission'
-            ? execute('SomeoneElse status hub')
-            : execute('', { ...params, confirmation: 'SomeoneElse' })).rejects.toMatchObject({
-            code: 'forbidden',
+          await expect(execute('', { ...params, confirmation: 'SomeoneElse' })).rejects.toMatchObject({
+            code: 'invalid_request',
           });
           expect(service).not.toHaveBeenCalled();
         }
-        const result = await execute(action === 'session.native' || action === 'session.permission' ? request : '');
+        if (action === 'session.native' || action === 'session.permission') {
+          await expect(execute('Atlas workspace-write deny', { ...params, confirmValue: 'other' }))
+            .rejects.toMatchObject({code: 'forbidden'});
+          expect(service).not.toHaveBeenCalled();
+        }
+        const result = await execute('');
         expect(result.state).toMatch(/^(accepted|succeeded)$/);
+        if (action === 'agent.delete') expect(result.dependents).toEqual(['Worker']);
         expect(service).toHaveBeenCalledTimes(1);
         expect(service).toHaveBeenCalledWith(...args);
         if (parts[0] === 'control') expect(services.session).toHaveBeenCalledWith(target);
@@ -343,7 +360,7 @@ for (const [cases, handler] of [
             reason: 'check_expired',
             error: 'private text',
           });
-          expect(await execute(request)).toEqual({
+          expect(await execute('')).toEqual({
             state: 'failed',
             requestId: 'member',
             roleId: 'Reviewer',
@@ -360,7 +377,7 @@ for (const [cases, handler] of [
             reason: 'check_expired',
             error: 'private text',
           });
-          expect(await execute(request)).toEqual({
+          expect(await execute('')).toEqual({
             state: 'attention',
             requestId: 'member',
             roleId: 'Reviewer',
@@ -372,7 +389,7 @@ for (const [cases, handler] of [
             requestId: 'member',
             roleId: 'Private',
           });
-          expect(await execute(request)).toEqual({ state: 'uncertain', code: 'unconfirmed' });
+          expect(await execute('')).toEqual({ state: 'uncertain', code: 'unconfirmed' });
         }
         if (action === 'task.start')
           expect(services.taskRooms.launchTaskProvisioning).toHaveBeenCalledWith(taskId);
@@ -384,7 +401,7 @@ for (const [cases, handler] of [
         service.mockImplementation(() => {
           throw Error('refusal');
         });
-        await expect(execute(request)).rejects.toThrow('refusal');
+        await expect(execute('')).rejects.toThrow('refusal');
       },
     );
   }
@@ -408,7 +425,7 @@ it('closes the explicit room independently of the conversation text', async () =
   const a = {
     input: { action: 'room.close', target, params: { room: 'other' } },
     canonicalTarget: taskId,
-    words: directWords('Atlas hub'),
+
   } as Admission;
   await expect(
     missionAction(
@@ -424,7 +441,7 @@ it('closes the explicit room independently of the conversation text', async () =
 it('applies saved settings with retained context without confirmation or a message', async () => {
   settings.restartAgent.mockResolvedValueOnce(receipt);
   const result = await agentAction({} as never, {
-    input:{action:'agent.apply',target,params:{revision:'r',fresh:false}}, words:[],
+    input:{action:'agent.apply',target,params:{revision:'r',fresh:false}},
   } as unknown as Admission,key,vi.fn());
   expect(result).toMatchObject({state:'accepted'});
   expect(settings.restartAgent).toHaveBeenLastCalledWith(expect.objectContaining({id:target}),

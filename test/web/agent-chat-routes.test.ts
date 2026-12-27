@@ -236,3 +236,56 @@ it('checks the live target for every operation and never resolves a file from an
     await server.close();
   }
 }, 15_000);
+
+it('lets the bound Assistant discover pending decision IDs and answer without any private text or source', async () => {
+  const {first,second,ready}=await provision();
+  vi.stubEnv('OURS_FLEET_ASSISTANT_CHAT','1');
+  const {runtime}=await ready('Assistant','Assistant@'+'c'.repeat(64));
+  const {activateChat,privateTranscriptBlocked}=await import('../../src/assistant-chat/binding.js');
+  const {OwnerTickets}=await import('../../src/application/owner-operations.js');
+  const {executeOwner}=await import('../../src/web/owner-runner.js');
+  const {recordPermissionRequest}=await import('../../src/statuses/status-store.js');
+  const {FleetError}=await import('../../src/application/errors.js');
+  activateChat(runtime);
+  expect(privateTranscriptBlocked('Analyst')).toBe(true);
+  for (const [agent,permissionId] of [[first,'mine'],[second,'other']] as const)
+    recordPermissionRequest({role:agent.runtime.role,identityCid:agent.runtime.cid},{
+      permissionId,sessionGeneration:'g1',title:'PRIVATE command',requestedAt:new Date().toISOString(),
+      options:[{optionId:'deny',kind:'reject_once',name:'PRIVATE name',scope:'PRIVATE path'}],
+    },{suppressTelegram:true});
+  const conversationPage=vi.fn();
+  const accepted=vi.fn();
+  const control={
+    conversationPage,
+    describe:async()=>({snapshot:{alive:true,generation:'g1',pendingPermissionIds:['mine','other'],lastError:'PRIVATE'}}),
+    respondPermissionV2:async(decision:Record<string,string>)=>{
+      if (decision.permissionId!=='mine'||decision.sessionGeneration!=='g1'||decision.optionId!=='deny')
+        throw new FleetError('stale_state','Invalid permission');
+      accepted(decision);
+      return {accepted:true,commandId:decision.commandId};
+    },
+  };
+  const tickets=new OwnerTickets();
+  const read={action:'live.settings' as const,target:'Analyst',params:{pendingPermissions:true}};
+  const run=(input:Parameters<OwnerTickets['offerWork']>[1])=>executeOwner(
+    {session:async()=>control} as never,tickets.take(tickets.offerWork(runtime,input))!);
+  expect(()=>tickets.offerWork({...runtime,task:true},read)).toThrow('forbidden');
+  const result=await run(read);
+  expect(result).toEqual({state:'succeeded',pendingPermissions:[
+    {generation:'g1',permissionId:'mine',options:[{optionId:'deny',kind:'reject_once'}],detailsInApp:true},
+  ]});
+  expect(conversationPage).not.toHaveBeenCalled();
+  const [pending]=result.pendingPermissions as {generation:string;permissionId:string;options:{optionId:string}[]}[];
+  const optionId=pending!.options[0]!.optionId;
+  const answer=(permissionId:string,generation:string)=>run({
+    action:'session.permission',target:'Analyst',requestId:permissionId+'-'+generation,
+    params:{confirmation:'Analyst',generation,permissionId,optionId,confirmValue:optionId},
+  });
+  expect(await answer('other','g1')).toMatchObject({state:'rejected',code:'stale_state'});
+  expect(await answer('mine','old')).toMatchObject({state:'rejected',code:'stale_state'});
+  expect(accepted).not.toHaveBeenCalled();
+  expect(await answer(pending!.permissionId,pending!.generation)).toMatchObject({state:'accepted'});
+  expect(accepted).toHaveBeenCalledOnce();
+  vi.stubEnv('OURS_FLEET_ASSISTANT_CHAT','legacy');
+  expect(()=>tickets.offerWork(runtime,read)).toThrow('forbidden');
+});

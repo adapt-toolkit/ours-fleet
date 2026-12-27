@@ -45,7 +45,7 @@ export interface ManagedAgentService {
   personalText?:true;
   beginGreeting?(creation?:CreationProvenance):string|undefined;
   endGreeting?(output?:string):void;
-  setPersonalPrompt?(current:()=>readonly string[], observe?:AgentSession['observeMessages']):void;
+  setPersonalPrompt?(current:()=>readonly string[], observe?:AgentSession['observeMessages'], channel?:AgentSession['appResultChannel']):void;
   setFileDelivery?(sender: AgentSession['sendFileToChat']): void;
   /** Bind (or unbind) this agent's self-reminders behind its own MCP tools. */
   setReminders?(backend: ReminderToolBackend | undefined): void;
@@ -213,6 +213,7 @@ export async function prepareManagedAgent(
   );
   let closeClient: (() => Promise<void>) | undefined;
   let observeMessages:AgentSession['observeMessages'];
+  let appResultChannel:AgentSession['appResultChannel'];
   let currentPrompt:(()=>readonly string[])|undefined;
   let fileSender: AgentSession['sendFileToChat'];
   let reminders: ReminderToolBackend | undefined;
@@ -357,7 +358,7 @@ export async function prepareManagedAgent(
       const assignment = taskToolBinding(role, stateDir, runtime.snapshot.cid);
       return {
         role: role.name, dir: stateDir, cid: runtime.snapshot.cid ?? '', generation, capability,
-        task: !!assignment, assignment, promptIds:()=>currentPrompt?.()??[],
+        task: !!assignment, assignment, appResultChannel:()=>appResultChannel?.(), promptIds:()=>currentPrompt?.()??[],
       };
     };
     const { managedChatMember, activateAgentChat, verifiedAgentBinding } = await import('../assistant-chat/agent-scope.js');
@@ -453,7 +454,7 @@ export async function prepareManagedAgent(
         if(!key||output===undefined)return;
         try{publishIntroduction(personal(),key,output)}catch{/* A closed chat never blocks startup. */}
       },
-      setPersonalPrompt: (current,observe)=>{currentPrompt=current;observeMessages=observe},
+      setPersonalPrompt: (current,observe,channel)=>{currentPrompt=current;observeMessages=observe;appResultChannel=channel},
       setFileDelivery: sender => { fileSender = sender; },
       setReminders: backend => { reminders = backend; },
       close: async (terminal) => {
