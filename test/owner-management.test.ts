@@ -107,6 +107,15 @@ it('rejects topology.promote if the Owner binding disappears during staged valid
   expect(s.topologyDrafts!.read().revision).toBe(draft.revision);
 });
 
+it('rejects the same new missing default template through config.save', async () => {
+  const { revision } = await call('config.get', 'fleet');
+  const edit = { revision, changes: { default_room_template: 'missing' } };
+  const { previewHash } = await call('config.preview', 'tasks', edit);
+  const result = await call('config.save', 'tasks', { ...edit, previewHash, confirmation: 'tasks' }, 'tasks missing');
+  expect(result).toMatchObject({ state: 'rejected', reason: 'default_template' });
+  expect(s.configuration!.read().revision).toBe(revision);
+});
+
 it('pins config changes to exact allowed values, target and preview without exposing source documents', async () => {
   const { revision, agents } = await call('config.get', 'fleet');
   expect(agents).toContain('Alice');

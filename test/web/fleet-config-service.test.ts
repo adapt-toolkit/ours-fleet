@@ -24,18 +24,49 @@ describe('split-document fleet configuration service', () => {
   const agentPath = (id = 'Alpha') => join(dir, 'fleet', 'agents', `${id}.yaml`);
   const model = (service: FleetConfigService) => service.read();
 
-  it('returns a failed preflight in preview but refuses publication before any backup', async () => {
-    const service = new FleetConfigService({ configPath: file, preflight: async () => ({ ok: false, checks: [] }) });
+  it('keeps host diagnostics advisory even on the first managed CLI setup', async () => {
+    const report = { ok: false, checks: [
+      { name: 'ours daemon', ok: false, detail: 'offline' },
+      { name: 'managed CLI: Alpha', ok: false, detail: 'not prepared' },
+      { name: 'daemon recovery: Other', ok: false, detail: 'pending' },
+    ] };
+    const service = new FleetConfigService({ configPath: file, preflight: async () => report });
     const opened = service.read();
-    opened.model.manifest.vars = { changed: 'yes' };
-    const preview = await service.preview(opened.revision, opened.model);
-    expect(preview.preflight.ok).toBe(false);
+    opened.model.agents.Alpha.managed_cli = ['task-workflow'];
+    expect((await service.preview(opened.revision, opened.model)).preflight).toEqual(report);
+    const saved = await service.write(opened.revision, opened.model, () => {});
+    expect(saved.preflight).toEqual(report);
+    expect(service.read().model.agents.Alpha.managed_cli).toEqual(['task-workflow']);
+  });
+
+  it('rejects a missing default template before any backup even with an otherwise healthy host', async () => {
+    const service = new FleetConfigService({ configPath: file });
+    const opened = service.read();
+    opened.model.manifest.tasks = { default_room_template: 'missing' };
     let admitted = false;
     await expect(service.write(opened.revision, opened.model, () => { admitted = true; }))
-      .rejects.toMatchObject({ code: 'prerequisite_unavailable' });
+      .rejects.toMatchObject({ code: 'invalid_request', details: { reason: 'default_template' } });
     expect(admitted).toBe(false);
     expect(service.read().revision).toBe(opened.revision);
     expect(readdirSync(dir).filter(name => name.startsWith('.fleet-web-backup-'))).toEqual([]);
+  });
+
+  it('allows repairing one of two invalid agents and blocks adding a new proxy credential', async () => {
+    const service = new FleetConfigService({ configPath: file, preflight: async () => ({ ok: false, checks: [] }) });
+    const bad = { ...service.read().model.agents.Alpha, brain: { inline: { harness: 'claude-code' } },
+      auth_proxy: { kind: 'anthropic', base_url: 'http://127.0.0.1:9999', required: true },
+      env: { ANTHROPIC_API_KEY: 'never-print-this' } };
+    for (const id of ['Alpha', 'Beta']) writeFileSync(agentPath(id), stringify(bad), { mode: 0o600 });
+    const repair = service.read();
+    delete repair.model.agents.Alpha.env;
+    await service.write(repair.revision, repair.model, () => {});
+    const next = service.read();
+    expect(next.model.agents.Alpha.env).toBeUndefined();
+    next.model.agents.Alpha.env = { ANTHROPIC_API_KEY: 'never-print-this' };
+    const rejected = service.write(next.revision, next.model, () => {});
+    await expect(rejected).rejects.toMatchObject({ code: 'invalid_request', details: { reason: 'proxy_credentials' } });
+    await expect(rejected).rejects.not.toThrow(/never-print-this/);
+    expect(service.read().revision).toBe(next.revision);
   });
 
   it('reads an explicit manifest plus editable Agent and Agent Template maps', () => {

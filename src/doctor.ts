@@ -8,6 +8,7 @@ import {
   attachOursClient, type AttachOursClientOptions, type OursClient,
 } from '@ours.network/sdk/client';
 import { realExec, type Exec } from './exec.js';
+import { defaultRoomTemplate, proxyCredentialKeys } from './application/configuration-policy.js';
 import { isolationContextFor, loadConfig, type ResolvedRole } from './config.js';
 import type { ConfigDiagnostic, YamlMode } from './config-yaml.js';
 import { getAdapter, productionAdapters } from './harness/registry.js';
@@ -252,7 +253,7 @@ export async function doctor(
     });
 
     // Template validity and referenced role validity
-    const { listTemplates, resolveTemplate } = await import('./rooms-tasks/templates.js');
+    const { listTemplates } = await import('./rooms-tasks/templates.js');
     const customs = loaded.roomTemplates ?? {};
     const templates = listTemplates(customs);
     const agentTemplateNames = new Set(Object.keys(loaded.agentTemplates ?? {}));
@@ -270,10 +271,9 @@ export async function doctor(
     }
 
     // Default template validity
-    const defaultTemplate = loaded.rooms.defaults?.template
-      ?? loaded.tasks?.default_room_template;
-    if (defaultTemplate) {
-      const resolved = resolveTemplate(defaultTemplate, customs);
+    const template = defaultRoomTemplate(loaded);
+    if (template) {
+      const { name: defaultTemplate, resolved } = template;
       checks.push({
         name: 'rooms: default template',
         ok: !!resolved,
@@ -454,9 +454,7 @@ export async function doctor(
 
   for (const role of roles.filter(candidate => candidate.auth_proxy !== undefined)) {
     const proxy = role.auth_proxy!;
-    const credentialKeys = Object.keys(role.env ?? {}).filter(key =>
-      /^(ANTHROPIC_API_KEY|ANTHROPIC_AUTH_TOKEN|AUTHORIZATION)$/i.test(key)
-      || /authorization/i.test(key));
+    const credentialKeys = proxyCredentialKeys(role);
     checks.push({
       name: `auth proxy secrets: ${role.name}`,
       ok: credentialKeys.length === 0,

@@ -95,7 +95,7 @@ async function configuration(s: WebServices, a: Admission, changed: () => void):
   const result = await service.write(revision, model, () => requireBoundOwner(a));
   changed();
   s.events?.publish('configuration.changed', { revision: result.newRevision });
-  return { ...done, revision: result.newRevision };
+  return { ...done, revision: result.newRevision, preflight: result.preflight.ok };
 }
 
 const nodeId = z.string().regex(/^(agent|watchdog|loop):[A-Za-z0-9_-]{1,64}$/);
@@ -281,5 +281,5 @@ export async function management(
   changed();
   s.events?.publish('configuration.changed', { revision: result.newRevision });
   s.events?.publish('topology.draft.changed', { revision: result.draftRevision });
-  return { ...done, revision: result.newRevision, pending: !result.draftsCleared };
+  return { ...done, revision: result.newRevision, preflight: result.preflight.ok, pending: !result.draftsCleared };
 }

@@ -1,5 +1,6 @@
 import { SessionCatalog } from '../application/session-catalog.js';
 import { selectionSnapshot } from '../application/account-selection.js';
+import { ConfigurationPolicyError, newConfigurationIssues } from '../application/configuration-policy.js';
 import { configurationAdmission } from '../application/configuration-admission.js';
 import { createHash } from 'node:crypto';
 import {
@@ -122,9 +123,14 @@ export class FleetConfigService {
     const staged = stageProposal(this.path, current, proposal);
     try {
       const proposed = loadConfig(staged.manifest, { yamlMode: 'strict' });
-      const assertSelected = await configurationAdmission(this.catalog, loadConfig(this.path, { yamlMode: 'strict' }), proposed, selection, currentModel, next);
-      const preflight = await this.preflight(staged.manifest);
-      return {preflight,assertSelected};
+      const before = loadConfig(this.path, { yamlMode: 'strict' });
+      const assertSelected = await configurationAdmission(this.catalog, before, proposed, selection, currentModel, next);
+      const issues = newConfigurationIssues(before, proposed);
+      const report = await this.preflight(staged.manifest);
+      const preflight = issues.length ? { ...report, ok: false, checks: [
+        ...report.checks, ...issues.map(issue => ({ name: issue.reason, detail: issue.message, ok: false })),
+      ] } : report;
+      return {preflight,assertSelected,issues};
     } catch (error) {
       throw safeError(error, [...sensitiveValues(next), ...sourceSensitiveValues(current)]);
     } finally { staged.remove(); }
@@ -154,11 +160,10 @@ export class FleetConfigService {
         new Set(redactModel(currentModel).paths));
       const proposal = renderProposal(current, next);
       const changed = changedDocuments(current, proposal);
-      const {preflight,assertSelected} = await this.validate(current,currentModel,next,proposal,selection);
+      const {preflight,assertSelected,issues} = await this.validate(current,currentModel,next,proposal,selection);
       assertRevision(baseRevision, readSources(this.path));
       assertSelected();
-      if (!preflight.ok)
-        throw new FleetError('prerequisite_unavailable', 'Configuration preflight failed. Review the checks in the preview.');
+      if (issues.length) throw new ConfigurationPolicyError(issues[0]);
       beforePublish();
       if (!changed.length) {
         afterPublish?.();
