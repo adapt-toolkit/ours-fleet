@@ -11,7 +11,7 @@ function setup(){
   const list=vi.fn(async()=>({sessions:[]}));
   const resume=vi.fn(async({guard})=>{guard();return row});
   const receipt=vi.fn(()=>row);
-  const service=new NativeSessionService({sample:{list,resume,receipt}});
+  const service=new NativeSessionService({sample:{label:'Sample CLI',states:['inactive'],list,resume,receipt}});
   const app=Fastify();
   app.setErrorHandler((e,_,reply)=>reply.code(400).send({code:e.code}));
   const auth={authenticate:vi.fn(()=>({id:'s'})),sessionValid:()=>valid};
@@ -59,9 +59,9 @@ it('keeps the existing HTTP status for a driver that cannot resume here',async()
 
 it('native-resume-replay retains both installed catalogues and their distinct native constraints',async()=>{
   const {savedSessionService}=await import('../src/harness/native-lifecycle.js');
-  const catalogue={active:vi.fn(async()=>[]),inactive:vi.fn(async()=>[]),transcript:vi.fn(async()=>[])};
+  const catalogue={active:vi.fn(async()=>({sessions:[]})),inactive:vi.fn(async()=>({sessions:[]})),transcript:vi.fn(async()=>({messages:[]}))};
   const claude={start:vi.fn(),receipt:vi.fn()};
-  const codex={inactive:vi.fn(async()=>[]),start:vi.fn(),receipt:vi.fn()};
+  const codex={inactive:vi.fn(async()=>({sessions:[]})),start:vi.fn(),receipt:vi.fn()};
   const service=savedSessionService(catalogue as never,claude as never,codex as never);
   const guard=vi.fn();
   await service.list('claude',{});
@@ -94,4 +94,55 @@ it('passes only explicit confirmation for this activation to a native driver',as
       expect(resume).toHaveBeenLastCalledWith(expect.objectContaining({confirmUnknownOwner:value===true}));
     }
   }finally{await app.close()}
+});
+
+it('discovers a third driver and opens its history without activating or exposing its implementation', async () => {
+  const app = Fastify();
+  const auth = { authenticate: vi.fn(() => ({id:'browser'})), sessionValid: () => true };
+  const id='external-001', roleId='NativeSample';
+  const session={id,title:'Earlier work',updatedAt:'2026-12-27T00:00:00Z',state:'inactive' as const,input:'resume' as const};
+  const receipt={id,roleId,requestId:'activation-1',state:'ready' as const,settled:true};
+  let launches=0;
+  const service = new NativeSessionService({ sample: {
+    label: 'Sample CLI', states: ['inactive'],
+    list: async ({cursor}) => cursor ? {sessions:[session]} : {sessions:[],nextCursor:'page-2'},
+    detail: async () => ({session}),
+    transcript: async () => ({messages:[{id:'m1',role:'user',text:'Previous prompt'}]}),
+    resume: async ({guard}) => {guard();launches++;return receipt;},
+    receipt: () => receipt,
+  }});
+  registerNativeSessionRoutes(app,auth as never,service);
+  try {
+    const discovery=await app.inject({url:'/api/v1/native/adapters'});
+    expect(discovery.statusCode).toBe(200);
+    expect(auth.authenticate).toHaveBeenCalledOnce();
+    expect(discovery.json()).toEqual({adapters:[{
+      key:'sample',label:'Sample CLI',states:['inactive'],detail:true,transcript:true,
+    }]});
+    expect((await app.inject({url:path+'?state=inactive'})).json().nextCursor).toBe('page-2');
+    const page=(await app.inject({url:path+'?state=inactive&cursor=page-2'})).json();
+    expect(page.sessions).toEqual([{...session,adapter:'sample',capabilities:{
+      history:true, activate:true, input:false, interrupt:false, finish:false, permissions:false,
+    }}]);
+    const url=path+'/'+id;
+    expect((await app.inject({url})).json().session).toEqual(page.sessions[0]);
+    expect((await app.inject({url:url+'/transcript'})).json().messages).toEqual([{id:'m1',role:'user',text:'Previous prompt'}]);
+    expect(launches).toBe(0);
+    const started=await app.inject({method:'POST',url:url+'/resume',payload:{requestId:'activation-1'}});
+    expect(started.statusCode).toBe(202);
+    expect(started.json()).toEqual(receipt);
+    expect((await app.inject({url:url+'/resume/activation-1'})).json()).toEqual(receipt);
+    expect(launches).toBe(1);
+  } finally {await app.close();}
+});
+
+it('advertises only the live capabilities of the exact native session and role',async()=>{
+  const session={id:'one',title:'Live',updatedAt:'now',state:'active' as const,input:'bridge' as const,roleId:'Role'};
+  const live={name:'Role',nativeId:'one',harness:'sample',inputAvailable:false,interruptAvailable:true,finishAvailable:true,permissions:true};
+  const service=new NativeSessionService({sample:{label:'Sample',states:['active'],
+    list:async()=>({sessions:[session]}),resume:vi.fn(),receipt:vi.fn()}},()=>[live]);
+  const read=async()=> (await service.list('sample',{})).sessions[0];
+  expect(await read()).toMatchObject({reason:'input_unavailable',capabilities:{input:false,interrupt:true,finish:true,permissions:true}});
+  live.nativeId='two';
+  expect(await read()).toMatchObject({reason:'not_connected',capabilities:{input:false,interrupt:false,finish:false,permissions:false}});
 });

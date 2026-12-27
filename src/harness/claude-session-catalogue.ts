@@ -14,6 +14,7 @@ export type ClaudeCatalogueRow = {
   chatActivityAt?: string;
   state: 'active' | 'inactive';
   input: 'bridge' | 'resume' | 'unavailable';
+  reason?: import('../application/native-session-service.js').CatalogueReason;
   roleId?: string;
   /** Active rows only: the session plugin's own live turn report; 'unknown' without one. */
   activity?: 'running' | 'idle' | 'waiting' | 'unknown';
@@ -101,6 +102,20 @@ export class ClaudeSessionCatalogue {
     this.nativeSelections.add(id);
   }
 
+  private assertVisible(id: string) {
+    if (this.options.managed().has(id) || isNativeHidden('claude', id))
+      throw new FleetError('resource_not_found', 'No such native Claude session');
+  }
+
+  private savedRow(row: ClaudeArchiveSession, enabled: boolean, partial?: boolean): ClaudeCatalogueRow {
+    const reason = partial ? 'roster_unavailable' : !enabled ? 'resume_disabled'
+      : !row.cwd || !isAbsolute(row.cwd) ? 'directory_unavailable' : undefined;
+    return {
+      ...rowView(row, 'inactive', reason ? 'unavailable' : 'resume', undefined, this.options.chatActivityAt?.(row.id)),
+      ...(reason ? { reason } : {}),
+    };
+  }
+
   async active() {
     const managed = this.options.managed();
     const [roster, bridged] = await Promise.all([
@@ -108,9 +123,11 @@ export class ClaudeSessionCatalogue {
       this.options.bridged(),
     ]);
     const live = new Map<string, ClaudeCatalogueRow>();
-    for (const row of [...(roster ?? []), ...this.options.resuming()]) {
+    const resuming = this.options.resuming();
+    const starting = new Set(resuming.map(row => row.id));
+    for (const row of [...(roster ?? []), ...resuming]) {
       if (isNativeHidden('claude', row.id)) continue;
-      if (!managed.has(row.id)) live.set(row.id, { ...rowView(row, 'active', 'unavailable', undefined, this.options.chatActivityAt?.(row.id)), activity: 'unknown' });
+      if (!managed.has(row.id)) live.set(row.id, { ...rowView(row, 'active', 'unavailable', undefined, this.options.chatActivityAt?.(row.id)), activity: 'unknown', reason: starting.has(row.id) ? 'starting' : 'not_connected' });
     }
     for (const row of bridged) {
       if (isNativeHidden('claude', row.id)) continue;
@@ -118,7 +135,7 @@ export class ClaudeSessionCatalogue {
     }
     return {
       sessions: [...live.values()].sort((a, b) => (b.chatActivityAt ?? b.updatedAt).localeCompare(a.chatActivityAt ?? a.updatedAt) || a.id.localeCompare(b.id)),
-      ...(roster === undefined ? { partial: true } : {}),
+      ...(roster === undefined ? { partial: true, reason: 'roster_unavailable' as const } : {}),
     };
   }
 
@@ -131,8 +148,7 @@ export class ClaudeSessionCatalogue {
     const append = (row: ClaudeArchiveSession) => {
       if (hidden.has(row.id) || isNativeHidden('claude', row.id)) return;
       hidden.add(row.id);
-      sessions.push(rowView(row, 'inactive',
-        enabled && !active.partial && row.cwd && isAbsolute(row.cwd) ? 'resume' : 'unavailable', undefined, this.options.chatActivityAt?.(row.id)));
+      sessions.push(this.savedRow(row, enabled, active.partial));
     };
     const origins = this.nativeOrigins();
     if (position.source === 'origins') {
@@ -162,27 +178,33 @@ export class ClaudeSessionCatalogue {
         append(row);
       }
     }
-    return { sessions, ...(more ? { nextCursor: Buffer.from(`2:${position.source}:${position.offset}`).toString('base64url') } : {}) };
+    const managed = this.options.managed();
+    return { sessions: sessions.filter(row => !managed.has(row.id) && !isNativeHidden('claude', row.id)),
+      ...(active.partial ? { partial: true, reason: active.reason } : {}), ...(more ? { nextCursor: Buffer.from(`2:${position.source}:${position.offset}`).toString('base64url') } : {}) };
   }
 
   /** The current catalogue row of one exact session, active first; never another session's row. */
   async session(id: string): Promise<{ session: ClaudeCatalogueRow }> {
     exactClaudeId(id);
-    if (this.options.managed().has(id)) throw new FleetError('resource_not_found', 'No such native Claude session');
+    this.assertVisible(id);
     const active = await this.active();
     const live = active.sessions.find(row => row.id === id);
+    this.assertVisible(id);
     if (live) return { session: live };
     const saved = await this.options.transport.session(id);
     if (!saved || saved.id !== id) throw new FleetError('resource_not_found', 'No such native Claude session');
     const enabled = await this.options.resumeEnabled();
-    return { session: rowView(saved, 'inactive',
-      enabled && !active.partial && saved.cwd && isAbsolute(saved.cwd) ? 'resume' : 'unavailable', undefined, this.options.chatActivityAt?.(saved.id)) };
+    this.assertVisible(id);
+    return { session: this.savedRow(saved, enabled, active.partial) };
   }
 
   async archived(id: string) {
     exactClaudeId(id);
-    if (this.options.managed().has(id)) throw new FleetError('resource_not_found', 'No such native Claude session');
-    return this.options.transport.session(id);
+    this.assertVisible(id);
+    const row = await this.options.transport.session(id);
+    this.assertVisible(id);
+    if (row && row.id !== id) throw new FleetError('resource_not_found', 'No such native Claude session');
+    return row;
   }
 
   async transcript(id: string, limit: number) {
@@ -191,6 +213,8 @@ export class ClaudeSessionCatalogue {
       if ((await this.active()).sessions.some(session => session.id === id)) return { messages: [] };
       throw new FleetError('resource_not_found', 'No such saved Claude session');
     }
-    return { messages: await this.options.transport.transcript(id, row.cwd, limit) };
+    const messages = await this.options.transport.transcript(id, row.cwd, limit);
+    this.assertVisible(id);
+    return { messages };
   }
 }

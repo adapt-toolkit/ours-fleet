@@ -439,3 +439,24 @@ it.runIf(process.platform === 'linux')('does not count the hosted Claude process
     rmSync(root, { force: true, recursive: true });
   }
 });
+
+it('explains why a failed CLI roster blocks activation even for a saved session', async () => {
+  const catalogue = new ClaudeSessionCatalogue({
+    transport: transport({live: async () => { throw Error('private command output'); }}),
+    managed: () => new Set(), bridged: async () => [], resuming: () => [], resumeEnabled: async () => true,
+  });
+  const blocked = {id: archivedId, input: 'unavailable', reason: 'roster_unavailable'};
+  expect(await catalogue.active()).toMatchObject({partial: true, reason: 'roster_unavailable'});
+  const page = await catalogue.inactive(10,undefined);
+  expect(page).toMatchObject({partial: true, reason: 'roster_unavailable'});
+  expect(page.sessions).toContainEqual(expect.objectContaining(blocked));
+  expect(await catalogue.session(archivedId)).toMatchObject({session: blocked});
+});
+it('withholds transcripts when a session becomes managed during a read',async()=>{
+  const managed = new Set<string>();
+  const catalogue = new ClaudeSessionCatalogue({
+    transport: transport({transcript: async () => {managed.add(archivedId);return [];}}),
+    managed: () => managed, bridged: async () => [], resuming: () => [], resumeEnabled: async () => true,
+  });
+  await expect(catalogue.transcript(archivedId,2)).rejects.toMatchObject({code:'resource_not_found'});
+});

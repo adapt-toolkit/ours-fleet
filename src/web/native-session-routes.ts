@@ -13,6 +13,10 @@ async function supported<T>(reply:FastifyReply,run:()=>T|Promise<T>){
 }
 
 export function registerNativeSessionRoutes(app:FastifyInstance,auth:WebAuth,service:NativeSessionService){
+  app.get('/api/v1/native/adapters', request => {
+    auth.authenticate(request);
+    return { adapters: service.routes() };
+  });
   for(const {key,detail,transcript} of service.routes()){
     const prefix=`/api/v1/native/${key}/sessions`;
     app.get<{Querystring:{state?:string;limit?:string;cursor?:string}}>(prefix,(request,reply)=>{

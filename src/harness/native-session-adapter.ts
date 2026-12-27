@@ -1,3 +1,4 @@
+import { FleetError } from '../application/errors.js';
 import type { NativeActivity, NativeParticipation } from '../native-participation.js';
 import type { NativeConversationTransport } from '../application/native-conversation.js';
 
@@ -5,7 +6,16 @@ export type Participant = ReturnType<NativeParticipation['list']>[number];
 export type Locator = NonNullable<ReturnType<NativeParticipation['participant']>>;
 export type Grant = NonNullable<ReturnType<NativeParticipation['authorization']>>;
 
+export interface NativeCatalogueSources {
+  catalogue: import('./claude-session-catalogue.js').ClaudeSessionCatalogue;
+  claude: import('./claude-session-resume.js').ClaudeSessionResume;
+  codex: import('./codex-session-resume.js').CodexSessionResume;
+}
+
 export interface NativeSessionAdapter {
+  saved(
+    sources: NativeCatalogueSources,
+  ): import('../application/native-session-service.js').NativeSessionDriver;
   binding(locator: Locator, grant: Grant): string | undefined;
   project(
     registry: NativeParticipation,
@@ -38,4 +48,11 @@ export interface NativeSessionAdapter {
         permissionsHosted?: () => boolean;
       }
     | undefined;
+}
+
+export function limitOf(value: unknown, fallback: number, max: number) {
+  if (value === undefined) return fallback;
+  if (typeof value !== 'string' || !/^[1-9]\d{0,2}$/.test(value) || Number(value) > max)
+    throw new FleetError('invalid_request', `limit must be an integer from 1 to ${max}`);
+  return Number(value);
 }

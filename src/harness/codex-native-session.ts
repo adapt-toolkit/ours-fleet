@@ -1,3 +1,4 @@
+import { limitOf } from './native-session-adapter.js';
 import { stat } from 'node:fs/promises';
 import { join } from 'node:path';
 import { NativeCodexConversation } from '../application/native-codex-conversation.js';
@@ -11,6 +12,29 @@ import type { Grant, NativeSessionAdapter, Participant } from './native-session-
 import { nativeTraits } from './native-traits.js';
 
 export const codexSessionAdapter: NativeSessionAdapter = {
+  saved({ codex }) {
+    return {
+      label: 'Codex',
+      states: ['inactive'],
+      async list({ state = 'inactive', limit }) {
+        if (state !== 'inactive')
+          throw new FleetError(
+            'invalid_request',
+            'Running Codex sessions are listed with the roles; state must be inactive',
+          );
+        const page = await codex.inactive(limitOf(limit, 50, 100));
+        return {
+          ...page,
+          sessions: page.sessions.map((row) => ({ ...row, input: 'resume' as const })),
+        };
+      },
+      resume: ({ id, requestId, guard, confirmUnknownOwner }) =>
+        confirmUnknownOwner
+          ? codex.start(id, requestId, guard, true)
+          : codex.start(id, requestId, guard),
+      receipt: (id, requestId) => codex.receipt(id, requestId),
+    };
+  },
   binding: (_locator, grant) => grant.codexSocket,
   project(registry, row, bound) {
     const directory = bound && registry.conversationDirectory('codex', row.nativeId);

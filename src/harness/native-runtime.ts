@@ -75,7 +75,7 @@ export function createNativeRuntime(native: NativeConversations) {
 
   let nextLegacyAdoption = 0;
   return {
-    saved: savedSessionService(catalogue, resume, codexResume),
+    saved: savedSessionService(catalogue, resume, codexResume, native),
     resolveNative: nativeStopResolver(native, resume, codexResume),
     async adoptLegacy() {
       const registry = new NativeParticipation(await nativeHostProfile());
