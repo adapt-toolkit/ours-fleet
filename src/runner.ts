@@ -592,7 +592,10 @@ export async function runOnce(
     staggerMs = cfg.startStaggerMs;
   }
   requirePermissionPolicy(role);
-  const effectiveModel = effectiveModelForRole(dir, role);
+  // Compare the entire declared chain and environment to the sealed team role.
+  // Recovery then selects only from this chain and repins the harness environment.
+  const declaredRole = role;
+  const effectiveModel = effectiveModelForRole(dir, declaredRole);
   if (effectiveModel !== role.model) {
     deps.log(`[${name}] model recovery drift: declared=${role.model ?? '(none)'} effective=${effectiveModel}`);
     // The env pin has to move with it. A down-shift that changed only
@@ -822,7 +825,7 @@ export async function runOnce(
     const owner = temp ? readTempSupervisor(dir)?.taskOwner : undefined;
     if (owner?.layout) {
       await (await import('./application/team-launch.js')).checkTeamSession(
-        owner, role, subscription?.pin, resolveConfigPath(dir, configPath));
+        owner, declaredRole, subscription?.pin, resolveConfigPath(dir, configPath));
       if (!taskSupervisorMayRun(name)) throw Error('TASK_SUPERVISOR_RETIRED');
     }
     startupTelemetry.mark('harness_starting');

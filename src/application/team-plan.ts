@@ -191,12 +191,7 @@ export function compileTeam(task: Origin, raw: unknown, { cfg, limit, choice }: 
     ])) return fail('permissions');
     const grant = choice(purpose);
     const brain = grant.value ?? cfg.brainPresets?.[grant.brain];
-    if (
-      !grant.version ||
-      (!grant.accountRef && !grant.pinnedGrant) ||
-      !brain ||
-      brain.model_chain != null
-    )
+    if (!grant.version || (!grant.accountRef && !grant.pinnedGrant) || !brain)
       return fail(purpose);
     versions.set(purpose, grant);
     templates[name] = validateEffectiveAgentTemplate(

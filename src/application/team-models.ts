@@ -2,7 +2,7 @@ import { createHash } from 'node:crypto';
 import { token, selection, type TeamBrain } from './team-model-schema.js';
 export type { TeamBrains, TeamBrain } from './team-model-schema.js';
 import { canonicalJson } from '../canonical-json.js';
-import type { AgentSelection } from '../config.js';
+import { resolveModelChain, type AgentSelection } from '../config.js';
 import {
   profiles,
   supportsProfileSession,
@@ -41,9 +41,17 @@ export function resolveTeamModel(
 ) {
   const { brains, workspaceId, profiles: accounts, templates } = config;
   function resolve(brain: string, value: Record<string, unknown> | undefined) {
-    if (!value || typeof value.harness !== 'string' || value.model_chain != null) return;
+    if (!value || typeof value.harness !== 'string') return;
     if (!supportsProfileSession(value.harness, value.session)) return;
     const provider = profiles[value.harness].provider;
+    if (value.model_chain != null) {
+      // Seal the whole ordered chain, including the primary when only the chain was specified.
+      const chain = resolveModelChain(
+        (value.model ?? undefined) as string | undefined, value.model_chain as string[],
+      )!;
+      if (chain.some((model) => !token.safeParse(model).success || model === 'default')) return;
+      value = { ...value, model: chain[0], model_chain: chain };
+    }
     if (value.model != null && (!token.safeParse(value.model).success || value.model === 'default'))
       return;
     if (value.effort != null && !token.safeParse(value.effort).success) return;

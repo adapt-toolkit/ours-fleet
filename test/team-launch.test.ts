@@ -6,7 +6,8 @@ import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { parse, stringify } from 'yaml';
 import { generateSetup, publishSetup } from '../src/init-wizard.js';
-import { compileTeam } from '../src/application/team-plan.js';
+import { effectiveModelForRole, recordModelFailure } from '../src/model-recovery.js';
+import { compileTeam, pinnedTeam } from '../src/application/team-plan.js';
 import {
   prepareTeamInputs,
   launchInputs,
@@ -562,3 +563,30 @@ it.each(['before', 'starting_temp', 'after-guard'] as const)(
   },
   30000,
 );
+it('launches a named Brain with its ordered fallback models pinned to the seat', async () => {
+  const preset = join(root, 'fleet/brains/development.yaml');
+  const definition = parse(readFileSync(preset, 'utf8'));
+  delete definition.model;
+  const chain = ['gpt-6.1-sol', 'backup'];
+  const prepare = async (models: string[]) => {
+    writeFileSync(preset, stringify({ ...definition, model_chain: models }));
+    const request = { kind: 'single' };
+    const input = await prepareTeamInputs(
+      config, request, { development: 'development' }, undefined, async () => account,
+    );
+    return compileTeam(getTask(taskId), request, input);
+  };
+  const { templates, plan } = await prepare(chain);
+  const role = launchInputs(config).cfg.resolveAgentDefinition!('Member', templates.Developer);
+  expect(role.model_chain).toEqual(chain);
+  expect(effectiveModelForRole(root, role)).toBe(chain[0]);
+  recordModelFailure(root, role, {
+    class: 'model-entitlement-or-quota', confidence: 'high', source: 'acp',
+    observedAt: new Date().toISOString(),
+  }, 1);
+  expect(effectiveModelForRole(root, role)).toBe(chain[1]);
+  const changed = await prepare([chain[0], 'another']);
+  expect(changed.plan.seats[0].version).not.toBe(plan.seats[0].version);
+  expect(() => pinnedTeam(getTask(taskId), plan, changed.templates)).toThrow();
+  await expect(prepare([chain[0], chain[0]])).rejects.toThrow();
+});
