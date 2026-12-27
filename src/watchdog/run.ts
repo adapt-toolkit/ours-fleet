@@ -221,6 +221,7 @@ export async function executeWatchdogRun(
       })),
       digest: computeDigest(ledger, wd.alertCooldownMs, now()),
     };
+    claim.authorizeInspection(manifest.roles);
     writeFileSync(manifestPath, JSON.stringify(manifest, null, 2) + '\n');
     // Snapshot the fleet start-stagger so the detached run (no config path
     // threaded through `_run-watchdog`) honors the same host-wide launch gate
