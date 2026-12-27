@@ -5,8 +5,8 @@ import { agentDir } from '../paths.js';
 import { canonicalAddress } from '../ours-address.js';
 import { sessionIdentityCid } from './conversation-identity.js';
 import { feedReplyFields } from './prompt-batch.js';
-import type { ConversationSource, NormalizedText, ConversationSnapshot, LocalPromptCommand, PromptReceipt, SubmitPromptCommand } from './conversation-types.js';
-import { SessionControlError, type AgentSession, type PromptOrigin, type SubmitPromptOptions } from './types.js';
+import type { ConversationSource, NormalizedText, ConversationSnapshot, LocalPromptCommand, PromptReceipt, SubmitPromptCommand, TurnCompletedPayload } from './conversation-types.js';
+import { SessionControlError, type AgentSession, type PromptOrigin, type SubmitPromptOptions, type TurnResult } from './types.js';
 
 /** The admission event is the receipt. Reading it before any generation/idle
  * check lets a retry recover its original receipt even after replacement. */
@@ -22,7 +22,7 @@ export async function submitConsolePrompt(
     local ? 'local_console' : 'owner_admin_console');
   const existing = lookup();
   if (existing) return existing;
-  if (!store.inputHistoryComplete)
+  if (!store.canAdmit(command.commandId, snapshot.sessionGeneration))
     throw new SessionControlError('backend', 'Incomplete command history. Cannot rule out a previous admission.');
   if (command.expectedSessionGeneration !== undefined && command.expectedSessionGeneration !== snapshot.sessionGeneration)
     throw new SessionControlError('rejected', 'session_changed: Agent session changed.');
@@ -109,6 +109,50 @@ export function recipientGuard(directory: string, origin?: PromptOrigin) {
   };
 }
 
+/** Steering answers admission before work ends. The adapter can even report
+ * the turn boundary before the steering RPC answers. Associate both facts
+ * with the same managed turn, without joining its authority or Feed route. */
+export class OwnerSteers {
+  private readonly turns = new Map<string, Set<(payload: TurnCompletedPayload) => void>>();
+
+  track(store: ConversationEventStore, sessionGeneration: string, promptId: string, turnId: string,
+    dispatch: () => Promise<TurnResult>) {
+    const ids = { sessionGeneration, promptId, turnId, source: 'owner_channel' as const };
+    store.append({ kind: 'prompt.started', ...ids, payload: {} });
+    let accepted = false;
+    let terminal: TurnCompletedPayload | undefined;
+    const finish = (payload: TurnCompletedPayload) => {
+      store.appendSafe({ kind: 'turn.completed', ...ids, payload });
+    };
+    const close = (payload: TurnCompletedPayload) => {
+      if (accepted) finish(payload);
+      else terminal = payload;
+    };
+    const pending = this.turns.get(turnId) ?? new Set<typeof close>();
+    this.turns.set(turnId, pending);
+    pending.add(close);
+    return dispatch().then(result => {
+      if (!result.accepted || result.detail === 'startedNewTurn') {
+        pending.delete(close);
+        // ACP can lose the race and start untracked work with no observable
+        // boundary. Never call that a success of the original turn.
+        finish(result.accepted ? { outcome: 'inconclusive', stopReason: 'startedNewTurn' }
+          : { outcome: 'failed', stopReason: 'steering_rejected' });
+      } else {
+        accepted = true;
+        if (terminal) finish(terminal);
+      }
+      return result;
+    });
+  }
+
+  complete(turnId: string, payload: TurnCompletedPayload) {
+    const pending = this.turns.get(turnId);
+    this.turns.delete(turnId);
+    if (pending) for (const close of pending) close(payload);
+  }
+}
+
 export class OwnerPromptReplay extends Error {
   constructor(readonly receipt: PromptReceipt) {
     super('This owner request was already admitted. No new prompt was sent.');
@@ -121,11 +165,15 @@ export function ownerRecovery(store: ConversationEventStore, generation: string,
   if (!options.ownerDelivery) return;
   options.ownerDelivery.verify();
   const { commandId, actor } = admissionFields(options);
-  if (!commandId || !actor?.externalSenderDigest || !store.inputHistoryComplete)
+  if (!commandId || !actor?.externalSenderDigest)
     throw new SessionControlError('backend', 'Cannot verify owner request history.');
   const receipt = store.receiptFor(commandId, ConversationEventStore.bodyDigest(text), undefined,
     'owner_channel', actor.externalSenderDigest);
-  if (!receipt) return;
+  if (!receipt) {
+    if (!store.canAdmit(commandId, generation))
+      throw new SessionControlError('backend', 'Cannot verify owner request history.');
+    return;
+  }
   if (!store.claimOwnerRecovery(receipt, generation)) throw new OwnerPromptReplay(receipt);
   return receipt;
 }
@@ -134,7 +182,7 @@ export function recoverPrompts(store: ConversationEventStore, generation: string
   restore: (item: { promptId: string; text: string; origin: PromptOrigin }) => void) {
   for (const open of store.openPrompts()) {
     if (open.sessionGeneration === generation) continue;
-    const unknown = open.state === 'started' || !store.inputHistoryComplete;
+    const unknown = !store.canRestore(open);
     if (!unknown && open.source === 'owner_channel' && open.commandId?.startsWith('owner:')) {
       // Only a freshly authenticated inbox recovery can supply this body.
       continue;

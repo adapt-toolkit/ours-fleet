@@ -4,6 +4,7 @@ import {
   renameSync, statSync, writeFileSync, writeSync,
 } from 'node:fs';
 import { join } from 'node:path';
+import { fsyncDirectory } from '../atomic-file.js';
 import { setImmediate as yieldTurn } from 'node:timers/promises';
 import { replayLines, ReplayCoverageError, type ConversationReplayRequest, type ConversationReplayPage } from './conversation-replay.js';
 
@@ -23,6 +24,7 @@ import type {
  */
 
 const MANIFEST = 'manifest.json';
+const INPUT_CLAIMS = 'input-claims.log';
 const DEFAULT_SEGMENT_BYTES = 4 * 1024 * 1024;
 /** In-memory tail kept for fast paging and follow backfill. */
 const TAIL_EVENTS = 1_000;
@@ -60,6 +62,7 @@ export interface OpenPrompt {
   source?: ConversationSource;
   promptId: string;
   state: 'admitted' | 'started';
+  uncertain?: true;
   /** The prompt body, when it was persisted (browser/local sources). */
   text?: string;
   commandId?: string;
@@ -177,6 +180,7 @@ export class ConversationEventStore {
         lines.push(line);
         length += size;
       }
+      for (const event of events) this.reserveInput(event);
       const fd = this.segmentFd(length);
       // A partial write may already have reached disk. Never reuse its sequences.
       this.nextSeq += events.length;
@@ -286,22 +290,57 @@ export class ConversationEventStore {
 
   /**
    * Prompts with no terminal event, classified for restart recovery:
-   * `admitted` never started and is safe to restore into the FIFO;
+   * `admitted` must pass canRestore before re-entering the FIFO;
    * `started` may already have had side effects and must not be replayed.
    */
   openPrompts(): OpenPrompt[] {
     return [...this.promptStates.values()];
   }
 
-  /** No absence or never-started decision is safe across a missing record. */
-  get inputHistoryComplete(): boolean {
-    return !this.degraded && this.contiguous && !this.failedGenerations.size;
+  /** A missing transcript row cannot erase an admission or dispatch. Keep
+   * only digests in this independent, single-writer index. Every marker is
+   * flushed before its corresponding event can reach an adapter. */
+  private readonly inputClaims = new Set<string>();
+  private claimDirectorySynced = false;
+
+  private claimKey(kind: 'admit' | 'start', id: string) {
+    return createHash('sha256').update(kind + ':' + id).digest('hex');
+  }
+
+  private reserveInput(event: ConversationEventV1) {
+    const key = event.kind === 'prompt.admitted' && event.commandId
+      ? this.claimKey('admit', event.commandId)
+      : event.kind === 'prompt.started' && event.promptId && this.promptStates.get(event.promptId)?.commandId
+        ? this.claimKey('start', event.promptId) : undefined;
+    if (!key) return;
+    if (this.unavailable || this.inputClaims.has(key)) throw Error('Input already reserved or history unavailable.');
+    this.inputClaims.add(key);
+    // The leading newline separates any partial marker left by an interrupted
+    // write. No event can have been issued for a partial marker.
+    writeFileSync(join(this.dir, INPUT_CLAIMS), '\n' + key, { flag: 'a', mode: 0o600, flush: true });
+    if (!this.claimDirectorySynced) {
+      fsyncDirectory(this.dir);
+      this.claimDirectorySynced = true;
+    }
+  }
+
+  canAdmit(commandId: string, generation: string) {
+    return this.generationDurable(generation) && !this.inputClaims.has(this.claimKey('admit', commandId));
+  }
+
+  canRestore(open: OpenPrompt) {
+    return open.state === 'admitted' && !open.uncertain && this.generationDurable(open.sessionGeneration)
+      && !this.inputClaims.has(this.claimKey('start', open.promptId));
+  }
+
+  private markOpenUncertain() {
+    for (const open of this.promptStates.values()) open.uncertain = true;
   }
 
   private readonly restoredWires = new Set<string>();
   claimOwnerRecovery(receipt: PromptReceipt, generation: string): boolean {
     const open = this.promptStates.get(receipt.promptId);
-    if (!this.inputHistoryComplete || open?.state !== 'admitted' || open.sessionGeneration === generation
+    if (!open || !this.canRestore(open) || open.sessionGeneration === generation
         || open.source !== 'owner_channel' || this.restoredWires.has(open.promptId)) return false;
     this.restoredWires.add(open.promptId);
     return true;
@@ -323,6 +362,12 @@ export class ConversationEventStore {
   // ── recovery ───────────────────────────────────────────────────────────────
 
   private recover(): void {
+    try {
+      for (const key of readFileSync(join(this.dir, INPUT_CLAIMS), 'utf8').split('\n'))
+        if (key) this.inputClaims.add(key);
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
+    }
     const manifest = this.readManifest();
     if (typeof manifest?.ledgerId === 'string' && manifest.ledgerId) this.ledgerId = manifest.ledgerId;
     for (const generation of manifest?.failedGenerations ?? []) this.failedGenerations.add(generation);
@@ -330,9 +375,14 @@ export class ConversationEventStore {
     this.segments = [...new Set([...(manifest?.segments ?? []), ...this.discoverSegments()])].sort();
     let maxSeq = 0;
     for (const segment of this.segments) {
-      for (const event of this.readSegment(segment)) {
+      const gaps = new Set<number>();
+      const events = this.readSegment(segment, gaps);
+      for (const [index, event] of events.entries()) {
         this.firstAvailableSeq ??= event.seq;
-        if (event.seq !== maxSeq + 1) this.contiguous = false;
+        if (event.seq !== maxSeq + 1 || gaps.has(index)) {
+          this.contiguous = false;
+          this.markOpenUncertain();
+        }
         if (event.seq <= maxSeq) {
           // Pre-fix or corrupt ledgers may already contain colliding identities.
           // A cached generation floor must never certify the later duplicate.
@@ -346,8 +396,10 @@ export class ConversationEventStore {
         this.trackPromptState(event);
         this.rebuildCommandIndex(event);
       }
+      if (gaps.has(events.length)) this.markOpenUncertain();
     }
     this.nextSeq = Math.max(maxSeq + 1, manifest?.nextSeq ?? 1);
+    if (this.nextSeq > maxSeq + 1) this.markOpenUncertain();
     this.lastDurableSeq = maxSeq;
     if (this.nextSeq > maxSeq + 1 || [...this.segmentRanges.values()].some(range => range.damaged)) this.contiguous = false;
     if (this.segments.length) {
@@ -374,7 +426,7 @@ export class ConversationEventStore {
     } catch { return []; }
   }
 
-  private readSegment(name: string): ConversationEventV1[] {
+  private readSegment(name: string, gaps?: Set<number>): ConversationEventV1[] {
     const events: ConversationEventV1[] = [];
     const range: { first?: number; last?: number; damaged: boolean } = { damaged: false };
     this.segmentRanges.set(name, range);
@@ -382,6 +434,7 @@ export class ConversationEventStore {
     try { raw = readFileSync(join(this.dir, name), 'utf8'); }
     catch (error) {
       range.damaged = true;
+      gaps?.add(0);
       this.markDegraded(`segment ${name} unreadable: ${(error as Error).message}`);
       return events;
     }
@@ -392,13 +445,25 @@ export class ConversationEventStore {
         const event = JSON.parse(line) as ConversationEventV1;
         if (event.schemaVersion === 1 && Number.isSafeInteger(event.seq) && event.seq > 0) {
           events.push(event); range.first ??= event.seq; range.last = event.seq;
-        } else { range.damaged = true; this.markDegraded(`segment ${name} holds a record of an unknown schema`); }
+        } else { range.damaged = true; gaps?.add(events.length); this.markDegraded(`segment ${name} holds a record of an unknown schema`); }
       } catch {
         range.damaged = true;
+        gaps?.add(events.length);
+        // Pre-index admissions put the command ID before the payload. A
+        // surviving ID can forbid reuse but cannot prove a receipt or body.
+        const header = line.slice(0, 8192).split('"payload"', 1)[0];
+        if (gaps && /"kind"\s*:\s*"prompt\.admitted"/.test(header)) {
+          const id = /"commandId"\s*:\s*("(?:[^"\\]|\\.)*")/.exec(header)?.[1];
+          if (id) {
+            try { this.inputClaims.add(this.claimKey('admit', JSON.parse(id))); }
+            catch { /* an incomplete ID does not identify a command */ }
+          }
+        }
         // A torn final line after a crash: everything before it stays readable.
         this.markDegraded(`segment ${name} ends in a torn or corrupt line`);
       }
     }
+    if (raw.length && !raw.endsWith('\n')) gaps?.add(events.length);
     return events;
   }
 

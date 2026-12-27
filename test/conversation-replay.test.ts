@@ -242,3 +242,50 @@ it('rejects recovered sequence collisions instead of treating the old record as 
  const recovered=store(d);await expect(replay(recovered,0,1)).rejects.toThrow(/coverage/);
  recovered.close();await expect(replay(store(d),0,1)).rejects.toThrow(/coverage/);
 });
+
+it('isolates a failed admission from fresh input while retaining a body-free claim', () => {
+  const d = dir();
+  const first = store(d);
+  const admit = (s: ConversationEventStore, commandId: string, sessionGeneration: string) => s.append({
+    kind: 'prompt.admitted', source: 'owner_channel', commandId, sessionGeneration, promptId: commandId,
+    payload: { queuedBehind: 0, external: { digest: 'private-body-hash', bytes: 42 } },
+  });
+  vi.mocked(writeSync).mockImplementationOnce(() => { throw Error('disk full'); });
+  expect(() => admit(first, 'owner:lost-wire', 'old')).toThrow('disk full');
+  first.close();
+  const healthy = store(d);
+  expect(healthy.generationDurable('old')).toBe(false);
+  expect(healthy.canAdmit('owner:lost-wire', 'healthy')).toBe(false);
+  expect(healthy.canAdmit('owner:fresh', 'healthy')).toBe(true);
+  admit(healthy, 'owner:fresh', 'healthy');
+  expect(readFileSync(join(d, 'input-claims.log'), 'utf8')).not.toMatch(/owner:|private-body-hash/);
+  healthy.close();
+  const resumed = store(d);
+  expect(resumed.canRestore(resumed.openPrompts()[0])).toBe(true);
+});
+
+it('does not rehydrate a started wire when the log loses a whole trailing line', () => {
+  const d = dir();
+  const first = store(d);
+  first.append({ kind: 'prompt.admitted', source: 'owner_channel', commandId: 'owner:wire',
+    sessionGeneration: 'old', promptId: 'p', payload: { queuedBehind: 0 } });
+  const path = join(d, 'events-000001.jsonl');
+  const before = readFileSync(path);
+  first.append({ kind: 'prompt.started', promptId: 'p', sessionGeneration: 'old', payload: {} });
+  first.close();
+  writeFileSync(path, before);
+  const resumed = store(d);
+  expect(resumed.openPrompts()[0].state).toBe('admitted');
+  expect(resumed.canRestore(resumed.openPrompts()[0])).toBe(false);
+});
+
+it('retains the command ID from a torn pre-upgrade admission without indexing the body', () => {
+  const d = dir();
+  const old = { schemaVersion: 1, seq: 1, kind: 'prompt.admitted', sessionGeneration: 'old',
+    commandId: 'owner:legacy-"\\', payload: { queuedBehind: 0 } };
+  writeFileSync(join(d, 'events-000001.jsonl'), JSON.stringify(old).slice(0, -4));
+  const resumed = store(d);
+  expect(resumed.canAdmit(old.commandId, 'fresh')).toBe(false);
+  expect(resumed.canAdmit('owner:distinct', 'fresh')).toBe(true);
+  expect(resumed.openPrompts()).toEqual([]);
+});

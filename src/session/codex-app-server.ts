@@ -1,4 +1,4 @@
-import { admitPrompt, conversationSource, ownerRecovery, recipientGuard, recoverPrompts, submitConsolePrompt } from './conversation-input.js';
+import { admitPrompt, conversationSource, ownerRecovery, OwnerSteers, recipientGuard, recoverPrompts, submitConsolePrompt } from './conversation-input.js';
 import type { LocalPromptCommand } from './conversation-types.js';
 import {currentPermission} from '../permission-status.js';
 import {selectedModel} from './selected-model.js';
@@ -288,6 +288,7 @@ export class CodexAppServerSession implements AgentSession {
   private readonly pendingPrompts: PendingPrompt[] = [];
   /** Admitted prompt → the turn that carries it, while that turn is open. */
   private readonly sharedTurns = new Map<string, string>();
+  private readonly ownerSteers = new OwnerSteers();
   private activeTurn?: ActiveTurn;
   private interruptForceKill?: ReturnType<typeof setTimeout>;
   private terminalReconcile?: ReturnType<typeof setTimeout>;
@@ -403,12 +404,12 @@ export class CodexAppServerSession implements AgentSession {
     options.ownerDelivery?.verify();
     if (options.steer && this.activeTurn?.nativeTurnId) {
       const promptId = randomUUID();
-      if (options.ownerDelivery) {
-        this.admit(promptId, text, 0, options);
-        this.conversation.append({ kind: 'prompt.started', sessionGeneration: this.sessionGeneration,
-          promptId, turnId: promptId, source: 'owner_channel', payload: {} });
-      }
-      const completion = this.steer(text, this.activeTurn.nativeTurnId, options.origin);
+      const { nativeTurnId, promptId: turnId } = this.activeTurn;
+      if (options.ownerDelivery) this.admit(promptId, text, 0, options);
+      const dispatch = () => this.steer(text, nativeTurnId, options.origin);
+      const completion = options.ownerDelivery
+        ? this.ownerSteers.track(this.conversation, this.sessionGeneration, promptId, turnId, dispatch)
+        : dispatch();
       return { promptId, queuedBehind: 0, completion, origin: options.origin, delivery: 'started' };
     }
 
@@ -1115,16 +1116,18 @@ export class CodexAppServerSession implements AgentSession {
       cancellationSource: active.cancellationSource,
     });
     this.events.emit('state', { status: this.readiness });
+    const payload = {
+      outcome, ...(detail ? { stopReason: detail } : {}),
+      ...(active.cancellationSource ? { cancellationSource: active.cancellationSource } : {}),
+    };
     // Every member closes with the shared outcome, so none is left waiting.
     for (const member of active.promptIds) this.conversation.appendSafe({
       kind: 'turn.completed', sessionGeneration: this.sessionGeneration,
       promptId: member, turnId: active.promptId,
       ...feedReplyFields(active.origin),
-      payload: {
-        outcome, ...(detail ? { stopReason: detail } : {}),
-        ...(active.cancellationSource ? { cancellationSource: active.cancellationSource } : {}),
-      },
+      payload,
     });
+    this.ownerSteers.complete(active.promptId, payload);
     this.observation.publish();
     active.settle(result);
   }
