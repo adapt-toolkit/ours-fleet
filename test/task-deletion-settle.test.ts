@@ -675,6 +675,32 @@ describe('gated concurrency and stranger safety', () => {
 });
 
 describe('launchTaskDeletionWorker (service)', () => {
+  it('does not launch a deletion worker without an accepted intent',async()=>{
+    const task = makeNoRoomTask();
+    let launches=0;
+    const app = new TaskRoomApplicationService(undefined, {
+      launchDeletionWorker: async () => { launches++; },
+    });
+    await expect(app.launchTaskDeletionWorker({taskId:task.task_id,waitMs:0})).rejects.toThrow(/deletion/i);
+    expect(launches).toBe(0);
+  });
+
+  it('observes a completed deletion even without a wait and never launches again',async()=>{
+    const task = makeNoRoomTask();
+    beginTaskDeletionIntent(task.task_id, CLI_ACTOR);
+    let launches=0;
+    const app = new TaskRoomApplicationService(undefined,{
+      launchDeletionWorker: async taskId => {
+        launches++;
+        await settleTaskDeletion({taskId,cowork:coworkThatMustNotBeReached});
+      },
+    });
+    for(const waitMs of [0,1000]){
+      expect(await app.launchTaskDeletionWorker({taskId:task.task_id,waitMs})).toEqual({deleted:true,pending:false});
+    }
+    expect(launches).toBe(1);
+  });
+
   it('launches with the exact task ID and reports settlement as deleted', async () => {
     const t = makeNoRoomTask();
     beginTaskDeletionIntent(t.task_id, CLI_ACTOR);

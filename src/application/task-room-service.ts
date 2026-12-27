@@ -49,7 +49,7 @@ import {
 } from '../rooms-tasks/deletion.js';
 import { withFileLock } from '../atomic-file.js';
 import { removeTaskWorkspace, type WorkspaceRemovalDeps, type WorkspaceRemovalOutcome } from '../rooms-tasks/workspace-removal.js';
-import { launchFleetWorker } from '../rooms-tasks/external-worker.js';
+import { continueAccepted, taskRoomWorkers, type TaskRoomWorkers } from './task-room-workers.js';
 import type {
   RoomLaunchPolicy, RoomOrchestrationRecord, TaskDeletionActor, TaskListRecord,
   TaskOrigin, TaskOutcome, TaskRecord, TaskState, TemplateSnapshot,
@@ -174,6 +174,7 @@ export interface TaskRoomServiceDeps {
   binPath?(): string;
   provisionMembers?: typeof provisionMembers;
   moveTaskToList?: typeof moveTaskToList;
+  workers?: TaskRoomWorkers;
   launchDeletionWorker?(taskId: string): Promise<void>;
   sleep?(ms: number): Promise<void>;
   now?(): number;
@@ -799,43 +800,46 @@ export class TaskRoomApplicationService {
     return result;
   }
 
-  /**
-   * Launch the external deletion worker outside the caller's lifecycle and
-   * wait boundedly for physical absence. Timeouts and launch failures report
-   * a pending, recoverable state — never success. A concurrent worker that
-   * already removed the record reads as settled.
-   */
+  private workers() {
+    return this.deps.workers ?? taskRoomWorkers(this.configurationPath, this.deps.binPath?.());
+  }
+
   async launchTaskDeletionWorker(input: {
-    taskId: string; waitMs?: number;
+    taskId: string; waitMs?: number; recoveryHint?: string;
   }): Promise<{ deleted: boolean; pending: boolean; error?: string }> {
-    const launch = this.deps.launchDeletionWorker
-      ?? ((taskId: string) => launchFleetWorker(
-        ['task', '_settle_delete', taskId], `task-delete-${taskId}`, this.configurationPath, this.deps.binPath?.()));
-    const errorAtBefore = (() => {
-      try { return getDeletingTask(input.taskId).deletion?.error_at; } catch { return undefined; }
-    })();
-    try { await launch(input.taskId); }
-    catch (error) {
-      const message = error instanceof Error ? error.message : String(error);
-      await recordTaskDeletionError(input.taskId, message,
-        `External delete worker failed to start. Repeat the delete request for ${input.taskId}.`,
-      ).catch(() => {});
-      return { deleted: false, pending: true, error: message };
-    }
-    const now = this.deps.now ?? Date.now;
-    const sleep = this.deps.sleep
-      ?? ((ms: number) => new Promise<void>(resolve => { setTimeout(resolve, ms); }));
-    const deadline = now() + (input.waitMs ?? 10_000);
-    while (now() < deadline) {
-      if (taskDeletionState(input.taskId) === 'absent') return { deleted: true, pending: false };
-      try {
-        const current = getDeletingTask(input.taskId).deletion;
-        if (current?.error_at !== errorAtBefore && current?.error)
-          return { deleted: false, pending: true, error: current.error };
-      } catch { /* re-checked as absence on the next iteration */ }
-      await sleep(100);
-    }
-    return { deleted: false, pending: true };
+    const { taskId } = input;
+    const {pending,error} = await continueAccepted({
+      waitMs: input.waitMs ?? 10_000, now: this.deps.now, sleep: this.deps.sleep,
+      launch: () => (this.deps.launchDeletionWorker ?? this.workers().settleTaskDeletion)(taskId),
+      observe: () => {
+        try {
+          const deletion = getDeletingTask(taskId).deletion;
+          if (!deletion || deletion.status !== 'pending') throw new TaskStateError('No accepted deletion.');
+          return { settled: false, error: deletion.error, error_at: deletion.error_at };
+        } catch (error) {
+          if (taskDeletionState(taskId) === 'absent') return { settled: true };
+          throw error;
+        }
+      },
+      recordFailure: message => recordTaskDeletionError(taskId, message,
+        input.recoveryHint ?? `External delete worker failed to start. Repeat the delete request for ${taskId}.`),
+    });
+    return { deleted: !pending, pending, ...(error ? {error} : {}) };
+  }
+
+  async launchRoomDeletionWorker(roomId: string, waitMs = 0, recoveryHint?: string) {
+    const {pending,error} = await continueAccepted({
+      waitMs, now: this.deps.now, sleep: this.deps.sleep,
+      launch: () => this.workers().closeRoom(roomId),
+      observe: () => {
+        const room = getRoomRecord(roomId);
+        if (room && !room.close) throw new TaskStateError('No accepted room deletion.');
+        return {settled: !room, error: room?.close?.error, error_at: room?.close?.error_at};
+      },
+      recordFailure: message => recordManagedRoomCloseError(roomId, message,
+        recoveryHint ?? `External delete worker failed to start. Retry room delete ${roomId} ${roomId}.`),
+    });
+    return { deleted: !pending, pending, error };
   }
 
   recordDeletionError(input: {
@@ -844,22 +848,37 @@ export class TaskRoomApplicationService {
     return recordTaskDeletionError(input.taskId, input.error, input.recoveryHint);
   }
 
-  async completeTask(input: {
-    actor: TaskRoomActor; taskId: string; outcome?: TaskOutcome;
-  }): Promise<TaskSettlementPlan> {
-    const task = readTask(input.taskId);
-    if (TASK_TERMINAL_STATES.includes(task.state))
-      throw new TaskStateError(`task ${input.taskId} is already in terminal state '${task.state}'`);
-    if (task.state !== 'review')
+  completeTask(input: {actor: TaskRoomActor; taskId: string; outcome?: TaskOutcome}) {
+    return this.finishWithPolicy(input, 'review-configured-close');
+  }
+
+  finishTask(input: {actor: TaskRoomActor; taskId: string; outcome?: TaskOutcome}) {
+    return this.finishWithPolicy(input, 'review-if-active-and-close');
+  }
+
+  // Preserve the established effects of "done" and "finish" explicitly.
+  // Layout-owned rooms always follow the layout cleanup operation.
+  private async finishWithPolicy(
+    input: {actor: TaskRoomActor; taskId: string; outcome?: TaskOutcome},
+    mode: 'review-configured-close' | 'review-if-active-and-close',
+  ): Promise<TaskSettlementPlan> {
+    let task = readTask(input.taskId);
+    const reviewOnly = mode === 'review-configured-close';
+    if (TASK_TERMINAL_STATES.includes(task.state)) {
+      if (reviewOnly) throw new TaskStateError(`task ${input.taskId} is already in terminal state '${task.state}'`);
+      throw new TaskRoomApplicationError(
+        'task_terminal_already', 'task already terminal', { task: input.taskId, state: task.state });
+    }
+    if (reviewOnly && task.state !== 'review')
       throw new TaskStateError(`cannot transition from '${task.state}' to 'done'`);
+    if (task.state === 'active') task = persistReviewTask(task.task_id);
     let roomId: string | undefined;
     if (task.room_id) {
       const cfg = (this.deps.loadConfiguration ?? loadConfig)(this.configurationPath);
-      const shouldClose = cfg.tasks?.close_room_on_done
-        ?? cfg.rooms?.defaults?.close_when_task_done ?? false;
-      if (shouldClose) roomId = task.room_id;
+      if (!reviewOnly || (cfg.tasks?.close_room_on_done ?? cfg.rooms?.defaults?.close_when_task_done ?? false))
+        roomId = task.room_id;
     }
-    return this.acceptTerminal(input.taskId, 'done', roomId, input.outcome);
+    return this.acceptTerminal(task.task_id, 'done', roomId, input.outcome);
   }
 
   /** Terminal layout tasks archive their rooms and retire only agents their run created. */
@@ -891,23 +910,30 @@ export class TaskRoomApplicationService {
 
   /** Continue accepted operations outside the HTTP connection's lifetime. */
   async launchTaskSettlement(taskId: string): Promise<TaskRecord> {
-    try {
-      await launchFleetWorker(['task', '_settle', taskId], `task-settle-${taskId}`,
-        this.configurationPath, this.deps.binPath?.());
-    } catch (error) {
-      await recordTaskTerminalIntentError(taskId,
-        error instanceof Error ? error.message : String(error),
-        'The settlement worker could not start. Inspect the task before retrying.');
-    }
-    return readTask(taskId);
+    return (await this.continueTaskSettlement(taskId)).task;
+  }
+
+  async continueTaskSettlement(taskId: string, waitMs = 0, recoveryHint?: string) {
+    const {snapshot, pending, error} = await continueAccepted({
+      waitMs, now: this.deps.now, sleep: this.deps.sleep,
+      launch: () => this.workers().settleTask(taskId),
+      observe: () => {
+        const task = readTask(taskId);
+        const intent = task.terminal_intent;
+        if (!intent) throw new TaskStateError('No accepted terminal request.');
+        return {task, settled: intent.status === 'settled', error: intent.error, error_at: intent.error_at};
+      },
+      recordFailure: message => recordTaskTerminalIntentError(taskId, message,
+        recoveryHint ?? 'The settlement worker could not start. Inspect the task before retrying.'),
+    });
+    return {task: snapshot.task, pending, error};
   }
 
   async launchTaskProvisioning(taskId: string): Promise<TaskProvisioningOutcome> {
     const outcome = this.taskProvisioningOutcome(taskId);
     if (outcome.task.layout) return outcome; // layout startup already has its own durable operation/worker
     if (outcome.kind === 'in_progress' && !outcome.next_action) {
-      await launchFleetWorker(['task', '_provision', taskId], `task-provision-${taskId}`,
-        this.configurationPath, this.deps.binPath?.());
+      await this.workers().provisionTask(taskId);
     }
     return outcome;
   }
@@ -1179,17 +1205,6 @@ export class TaskRoomApplicationService {
     actor: TaskRoomActor; roomId: string; error: string; recoveryHint: string;
   }) {
     return recordManagedRoomCloseError(input.roomId, input.error, input.recoveryHint);
-  }
-
-  async finishTask(input: {
-    actor: TaskRoomActor; taskId: string; outcome?: TaskOutcome;
-  }): Promise<TaskSettlementPlan> {
-    let task = readTask(input.taskId);
-    if (TASK_TERMINAL_STATES.includes(task.state)) throw new TaskRoomApplicationError(
-      'task_terminal_already', 'task already terminal', { task: input.taskId, state: task.state });
-    if (task.state === 'active') task = persistReviewTask(task.task_id);
-    if (task.room_id) (this.deps.loadConfiguration ?? loadConfig)(this.configurationPath);
-    return this.acceptTerminal(task.task_id, 'done', task.room_id, input.outcome);
   }
 
   /** Point-in-time health, separate from durable provisioning and lifecycle. */
