@@ -111,10 +111,12 @@ export interface StatusRecord {
 }
 export type AnswerDelivery =
   | { state: 'pending'; command_id: string; at: string }
-  | { state: 'delivered'; command_id: string; at: string; prompt_id: string }
+  | { state: 'delivered'; command_id: string; at: string; prompt_id: string; session_generation?: string }
   | { state: 'not_delivered'; command_id: string; at: string; reason: string };
 export interface StatusAnswer {
   viaAssistant?:true;
+  /** Private admission actor, preserved across a manual delivery retry. */
+  delivery_actor?: string;
   submission_id: string;
   /** Chosen option IDs for single/multi questions. */
   selection?: string[];
@@ -521,7 +523,7 @@ function validAnswer(status: StatusRecord, input: AnswerInput): Pick<StatusAnswe
  * atomic write, so the question is Answered on every surface from then on. The same submission replayed returns the
  * stored answer; a different answer after acceptance fails with the accepted one.
  */
-export function recordAnswer(statusId: string, input: AnswerInput, now = new Date()): { status: StatusRecord; replayed: boolean } {
+export function recordAnswer(statusId: string, input: AnswerInput, now = new Date(), actor?: string): { status: StatusRecord; replayed: boolean } {
   if (typeof input?.submissionId !== 'string' || !SUBMISSION_ID.test(input.submissionId)) invalid('submissionId must be 8-128 letters, digits, "_" or "-"');
   if (!Number.isSafeInteger(input.expectedRevision)) invalid('expectedRevision is required');
   const found = findStatus(statusId);
@@ -551,6 +553,7 @@ export function recordAnswer(statusId: string, input: AnswerInput, now = new Dat
     if (bytes > ANSWER_PROMPT_MAX_BYTES)
       throw new StatusError('limit_exceeded', `answer_too_long: this answer is ${bytes} bytes as delivered to the agent; the limit is ${ANSWER_PROMPT_MAX_BYTES}. Shorten the text and send it again.`);
     const answered: StatusRecord = { ...withEvents(current, resolveEvents(current)), updated_at: at, answer: {
+      ...(actor ? { delivery_actor: actor } : {}),
       submission_id: input.submissionId, ...chosen, answered_at: at, surface: input.surface ?? 'feed',
       ...(input.surface === 'session' ? {} : { feed_reply: true }),
       delivery: { state: 'pending', command_id: answerCommandId(statusId, input.submissionId), at },

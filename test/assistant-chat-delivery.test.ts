@@ -69,7 +69,7 @@ it.each(['acp','codex-app-server'])('%s reconciles an admission whose reply was 
   submit:async({commandId,text,expectedIdentityCid,expectedSessionGeneration}:any)=>{
    expect(expectedIdentityCid).toBe(cid);expect(expectedSessionGeneration).toBe(generation);
    order.push(text);
-   ledger.append({kind:'prompt.admitted',sessionGeneration:generation,commandId,promptId:'p'+text,payload:{text:{text}}} as any);
+   ledger.append({kind:'prompt.admitted',source:'owner_admin_console',sessionGeneration:generation,commandId,promptId:'p'+text,payload:{text:{text}}} as any);
    throw Error('lost ACK');
   }};
  try{
@@ -184,9 +184,19 @@ it('separates interruption of an admitted turn from a delivery failure',()=>{
  const commandId='assistant:ap1_'+'1'.repeat(32);
  const common={sessionGeneration:'g1',promptId:'admitted',turnId:'one'};
  try{
-  ledger.append({...common,kind:'prompt.admitted',commandId,payload:{text:{text:'hello'}}} as any);
+  ledger.append({...common,kind:'prompt.admitted',source:'owner_admin_console',commandId,payload:{text:{text:'hello'}}} as any);
   ledger.append({...common,kind:'prompt.started',payload:{}} as any);
   ledger.append({...common,kind:'turn.completed',payload:{outcome:'cancelled',cancellationSource:'shutdown'}} as any);
   expect(ledger.personalProgress(commandId)?.delivery).toBe('interrupted');
+ }finally{ledger.close()}
+});
+
+it.each(['local_console','owner_channel',undefined])('does not treat a %s admission as personal based on command ID', source=>{
+ enable();
+ const ledger=new ConversationEventStore(join(runtime.dir,'.conversation'),{roleId:'Assistant'});
+ const commandId='assistant:ap1_'+'1'.repeat(32);
+ try{
+  ledger.append({sessionGeneration:'g1',promptId:'admitted',source,kind:'prompt.admitted',commandId,payload:{text:{text:'hello'}}} as any);
+  expect(ledger.personalProgress(commandId)).toBeUndefined();
  }finally{ledger.close()}
 });

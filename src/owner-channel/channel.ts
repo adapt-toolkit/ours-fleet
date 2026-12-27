@@ -13,6 +13,7 @@ import { RoleLifecycleService } from '../application/role-command-service.js';
 import { RoleRepository } from '../application/role-repository.js';
 import { FleetQueryService } from '../application/fleet-query-service.js';
 import { describePermissionMode } from '../permissions.js';
+import { OwnerPromptReplay } from '../session/conversation-input.js';
 import { interruptSession, queueSessionPrompt } from '../application/session-mutations.js';
 import { pickBackend } from '../supervisor/index.js';
 import {
@@ -1312,7 +1313,7 @@ export class OwnerChannel implements OwnerChannelHandle {
       const queued = await queueSessionPrompt(this.options.session,
         this.ownerAttachmentPrompt(sender, originWireId, requestId, admitted, group.caption),
         {
-          ...this.ownerPromptPolicy(),
+          ...this.ownerPromptPolicy(sender.id),
           origin: { kind: 'owner', requestId,
             ...(group.caption ? { displayText: String(group.caption.text ?? '') } : {}) },
         });
@@ -1350,8 +1351,13 @@ export class OwnerChannel implements OwnerChannelHandle {
       return true;
     } catch (error) {
       if (requestDir) await removeRequestDirectory(requestDir).catch(() => undefined);
-      if (outbox) await rm(outbox, { recursive: true, force: true }).catch(() => undefined);
+      if (outbox && !(error instanceof OwnerPromptReplay)) await rm(outbox, { recursive: true, force: true }).catch(() => undefined);
       try { this.attachmentRecovery.remove(recovery.id); } catch {}
+      if (error instanceof OwnerPromptReplay) {
+        for (const wire of handledWireIds) this.state.remember(wire);
+        this.options.log(`[${this.options.role}] attachment request already admitted as ${error.receipt.promptId}`);
+        return true;
+      }
       this.logError(`attachment request ${requestId.slice(0, 12)} admission failed`, error);
       await this.send(sender.id, ownerNotices.attachmentFailed(), originWireId);
       for (const wire of handledWireIds) this.state.remember(wire);
@@ -1425,11 +1431,11 @@ export class OwnerChannel implements OwnerChannelHandle {
     try {
       queued = await queueSessionPrompt(this.options.session,
         this.ownerPrompt(sender, text, wireId), {
-        ...this.ownerPromptPolicy(),
+        ...this.ownerPromptPolicy(sender.id),
         origin: { kind: 'owner', requestId, displayText: text },
       });
     } catch (error) {
-      await rm(outbox, { recursive: true, force: true });
+      if (!(error instanceof OwnerPromptReplay)) await rm(outbox, { recursive: true, force: true });
       if (error instanceof SessionControlError
           && (error.reasonCode === ACP_CANCEL_DEADLINE_EXCEEDED
             || error.reasonCode === CODEX_APP_SERVER_CANCEL_DEADLINE_EXCEEDED)) {
@@ -1439,6 +1445,11 @@ export class OwnerChannel implements OwnerChannelHandle {
         this.options.log(`[${this.options.role}] owner request ${requestId.slice(0, 12)} `
           + `held for adapter resume reason=${error.reasonCode}`);
         return false;
+      }
+      if (error instanceof OwnerPromptReplay) {
+        this.state.remember(wireId);
+        this.options.log(`[${this.options.role}] owner request already admitted as ${error.receipt.promptId}`);
+        return true;
       }
       this.logError('request delivery failed', error);
       await this.send(sender.id, ownerNotices.deliveryFailed(this.options.role), wireId);
@@ -1471,9 +1482,16 @@ export class OwnerChannel implements OwnerChannelHandle {
     return true;
   }
 
-  private ownerPromptPolicy() {
-    if (this.options.startupPending?.()) return { interrupt: false, steer: true };
+  private ownerPromptPolicy(sender: string) {
+    const ownerDelivery = {
+      senderDigest: createHash('sha256').update(canonicalAddress(sender)).digest('hex'),
+      verify: () => {
+        if (this.stopping || !this.isEffectiveOwner(sender)) throw new Error('Owner authorization changed.');
+      },
+    };
+    if (this.options.startupPending?.()) return { ownerDelivery, interrupt: false, steer: true };
     return {
+      ownerDelivery,
       interrupt: this.options.config.interrupt,
       ...(this.options.config.interrupt ? { interruptSource: 'owner' as const } : {}),
     };

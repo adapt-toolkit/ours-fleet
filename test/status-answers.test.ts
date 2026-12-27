@@ -8,7 +8,8 @@ import { answerPrompt, StatusAnswerService, type AnswerDeliveryPort } from '../s
 import {
   AlreadyAnsweredError, ANSWER_PROMPT_MAX_BYTES, answerCommandId, closeStatus, findStatus, publishStatus, recordAnswer, setAnswerDelivery, StatusError,
 } from '../src/statuses/status-store.js';
-import { deliveryPort, sessionIdentityCid } from '../src/statuses/status-routes.js';
+import { ledgerStatus } from '../src/statuses/status-ledger.js';
+import { deliveryPort, publicStatus, sessionIdentityCid } from '../src/statuses/status-routes.js';
 import { buildWebServer } from '../src/web/server.js';
 import { WebAuth } from '../src/web/auth.js';
 import { TrustedDeviceStore } from '../src/web/device-store.js';
@@ -141,6 +142,38 @@ describe('delivery to the originating agent', () => {
       { expectedRevision: 1, submissionId: 'sub-0001', selection: ['yes'], surface: 'session' }, 'browser');
     expect(answered.answer!.feed_reply).toBeUndefined();
     expect(fake.origins).toEqual([undefined]);
+  });
+
+  it('retains the accepting actor and original generation through an incomplete acknowledgement', async () => {
+    const q = choice();
+    const actors: string[] = [];
+    const submit: AnswerDeliveryPort['submit'] = async (_role, prompt) => {
+      actors.push(prompt.actor);
+      return actors.length === 1 ? { promptId: '' } : {
+        commandId: prompt.commandId, promptId: 'original', sessionGeneration: 'old-generation',
+      };
+    };
+    const port = { identityCid: async () => CID, submit };
+    const pending = await new StatusAnswerService(port).answer(q.status_id,
+      { expectedRevision: 1, submissionId: 'sub-0001', selection: ['yes'] }, 'actor-one');
+    expect(pending.answer!.delivery.state).toBe('not_delivered');
+    const delivered = await new StatusAnswerService(port).retry(q.status_id, 'actor-two');
+    expect(delivered.answer!.delivery).toMatchObject({
+      state: 'delivered', prompt_id: 'original', session_generation: 'old-generation',
+    });
+    expect(actors).toEqual(['actor-one', 'actor-one']);
+    expect(JSON.stringify([publicStatus(delivered), ledgerStatus(delivered)])).not.toContain('actor-one');
+  });
+
+  it('does not deliver after a browser grant expires during identity lookup', async () => {
+    const q = choice(), fake = session();
+    let live = true;
+    fake.port.identityCid = async () => { live = false; return CID; };
+    const accepted = await new StatusAnswerService(fake.port).answer(q.status_id,
+      { expectedRevision: 1, submissionId: 'sub-0001', selection: ['yes'] }, 'actor-one',
+      () => { if (!live) throw new FleetError('unauthorized', 'Expired'); });
+    expect(accepted.answer!.delivery).toMatchObject({ state: 'not_delivered' });
+    expect(fake.calls).toEqual([]);
   });
 
   it('after a crash, Try again completes delivery without admitting the answer twice', async () => {

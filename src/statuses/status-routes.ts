@@ -23,7 +23,7 @@ import { findDeliveredFile } from '../file-delivery/store.js';
 /** The managed runtime CID its supervisor recorded for the agent's bridge; undefined when the agent is gone. */
 
 export function deliveryPort(services: Pick<WebServices, 'repository' | 'session' | 'nativeParticipantCid'>,
-  // Stored answers were authorized at durable acceptance. Direct comments still require the browser grant.
+  // Stored answers keep the accepting actor. Each browser attempt rechecks its own grant.
   guard:()=>void = ()=>{}) {
   return {
     async identityCid(roleId) {
@@ -34,8 +34,8 @@ export function deliveryPort(services: Pick<WebServices, 'repository' | 'session
       const stateDir = services.repository.stateDir(role);
       return stateDir ? sessionIdentityCid(stateDir) : undefined;
     },
-    async submit(roleId, prompt) {
-      return new SessionManagement(services,roleId,guard).submitBound({ commandId: prompt.commandId, text: prompt.text, actorBrowserSession: prompt.actor,
+    async submit(roleId, prompt, verify?: () => void) {
+      return new SessionManagement(services,roleId,() => { guard(); verify?.(); }).submitBound({ commandId: prompt.commandId, text: prompt.text, actorBrowserSession: prompt.actor,
         expectedIdentityCid: prompt.identityCid, source: 'owner_admin_console', ...(prompt.feedReply ? { feedReply: prompt.feedReply } : {}) });
     },
   } satisfies AnswerDeliveryPort;
@@ -56,7 +56,7 @@ export const publicStatus = (status: StatusRecord) => {
   const link=_personal?{personalMessageId:_personal.id}:{};
   const answer = visible.answer;
   if (answer) {
-    const { feed_reply: _feedReply, ...publicAnswer } = answer;
+    const { feed_reply: _feedReply, delivery_actor: _actor, ...publicAnswer } = answer;
     return { ...link, ...visible, answer: publicAnswer, seen: statusSeen(status), awaits_owner: statusAwaitsOwner(status) };
   }
   return { ...link, ...visible, seen: statusSeen(status), awaits_owner: statusAwaitsOwner(status) };
@@ -104,13 +104,15 @@ export function registerStatusAnswerRoutes(app: FastifyInstance, services: WebSe
     if (typeof body !== 'object' || Object.keys(body).some(key => !allowed.includes(key))) throw new FleetError('invalid_request', 'unexpected answer field');
     if (body.surface !== undefined && body.surface !== 'feed' && body.surface !== 'session') throw new FleetError('invalid_request', 'surface must be feed or session');
     try {
+      const authority = sessionAuthority(auth, session);
       const status = await answers.answer(request.params.statusId, {
         expectedRevision: body.expectedRevision as number, submissionId: body.submissionId as string,
         ...(body.secret === undefined ? {} : { secret: body.secret as string }),
         ...(body.selection === undefined ? {} : { selection: body.selection as string[] }),
         ...(body.text === undefined ? {} : { text: body.text as string }),
         ...(body.surface === undefined ? {} : { surface: body.surface as 'feed' | 'session' }),
-      }, digest(session.id));
+      }, digest(session.id), authority.guard);
+      authority.checkResponse();
       return { status: publicStatus(status) };
     } catch (error) { throw statusFleetError(error); }
   });
@@ -200,7 +202,12 @@ export function registerStatusAnswerRoutes(app: FastifyInstance, services: WebSe
 
   app.post<{ Params: { statusId: string } }>('/api/v1/statuses/:statusId/answer/deliver', async request => {
     const session = auth.authenticate(request, true);
-    try { return { status: publicStatus(await answers.retry(request.params.statusId, digest(session.id))) }; }
+    try {
+      const authority = sessionAuthority(auth, session);
+      const status = await answers.retry(request.params.statusId, digest(session.id), authority.guard);
+      authority.checkResponse();
+      return { status: publicStatus(status) };
+    }
     catch (error) { throw statusFleetError(error); }
   });
 }

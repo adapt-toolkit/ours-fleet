@@ -1,5 +1,6 @@
 import { isSessionBackend } from './backends.js';
-import { canonicalAddress, OURS_ADDRESS } from '../ours-address.js';
+import { sessionIdentityCid } from './conversation-identity.js';
+import { canonicalAddress } from '../ours-address.js';
 import { MAX_FILE_REFERENCE_RESPONSE_BYTES, type FileReferenceHandler, type FileReferenceRequest } from '../file-delivery/reference.js';
 import type { LayoutControlRequest } from '../rooms-tasks/layout-control.js';
 import type { SupervisorCorrespondence, AgentHistoryQuery } from '../agent-ours/correspondence.js';
@@ -36,7 +37,8 @@ export interface ControlRequest {
   id: string;
   token: string;
   change?: import('./model-settings.js').Change;
-  command: 'model_settings' | 'status' | 'snapshot' | 'submit_prompt' | 'respond_permission' | 'interrupt' | 'follow' | 'events_since' | 'owner_channel_manage'
+  command: 'submit_local_prompt' | 'interrupt_local' | 'respond_local_permission'
+    | 'model_settings' | 'status' | 'snapshot' | 'submit_prompt' | 'respond_permission' | 'interrupt' | 'follow' | 'events_since' | 'owner_channel_manage'
     | 'loop_status' | 'loop_run_now' | 'loop_disable' | 'loop_enable' | 'reload_config'
     | 'conversation_page' | 'conversation_follow' | 'submit_prompt_v2' | 'submit_voice_prompt' | 'interrupt_v2' | 'interrupt_voice_v2'
     | 'layout_control' | 'channel_contacts' | 'agent_contacts' | 'agent_history' | 'respond_permission_v2' | 'fleet_spawn' | 'fleet_audit_begin' | 'fleet_audit_present' | 'fleet_audit_finish' | 'file_read'
@@ -90,7 +92,7 @@ export interface ControlRequest {
 /** Commands that require protocol version 3. */
 const V3_COMMANDS = new Set<ControlRequest['command']>([
   'conversation_page', 'conversation_follow', 'submit_prompt_v2', 'submit_voice_prompt', 'interrupt_v2', 'interrupt_voice_v2',
-  'respond_permission_v2',
+  'respond_permission_v2', 'submit_local_prompt', 'interrupt_local', 'respond_local_permission',
 ]);
 
 export interface ControlResponse {
@@ -244,6 +246,10 @@ export class RoleControlServer {
   private readonly socketPath: string;
   private readonly token: string;
   private readonly sockets = new Set<Socket>();
+  // Local decisions are scoped to this process generation. A replacement
+  // rejects stale requests. Never evict a live interrupt and let its retry
+  // cancel another turn.
+  private readonly localDecisions = new Map<string, { signature: string; receipt: Promise<unknown> }>();
   /** Interrupt idempotency: same command id returns the first receipt. */
   private readonly interruptCommands = new Map<string, unknown>();
   /** A Stop retried while its first attempt is settling joins that attempt instead of cancelling the next turn. */
@@ -268,14 +274,6 @@ export class RoleControlServer {
     }): Promise<FleetAuditAttempt>;
     present(presentations: FleetAuditPresentation[]): Promise<void>;
   };
-
-  /** The identity CID this supervisor recorded for its managed bridge, upper-case; undefined when not bound. */
-  private boundIdentityCid(): string | undefined {
-    try {
-      const cid = (JSON.parse(readFileSync(join(this.stateDir, '.ours-bridge', 'descriptor.json'), 'utf8')) as { cid?: unknown }).cid;
-      return typeof cid === 'string' && OURS_ADDRESS.test(cid) ? canonicalAddress(cid) : undefined;
-    } catch { return undefined; }
-  }
 
   constructor(
     private readonly stateDir: string,
@@ -437,6 +435,8 @@ export class RoleControlServer {
               ...(this.correspondence?.channelContacts ? ['channel_contacts'] : []),
                 ...(this.session.conversationPage ? ['conversation_v3'] : []),
                 ...this.observationFeatures(),
+                ...(this.session.submitLocalPrompt && this.session.respondPermissionV2 && this.session.conversationPage
+                  && this.session.subscribeConversation ? ['local_console_v1'] : []),
                 ...(this.session.submitPromptBrowser ? ['generation_bound_prompts', 'identity_bound_prompts', 'feed_reply_origin_v1'] : []),
                 'fleet_notice_v1',
                 ...(this.session.liveVoiceSupported ? ['idle_bound_prompts', 'targeted_voice_interrupt'] : []),
@@ -722,6 +722,53 @@ export class RoleControlServer {
               socket.write(JSON.stringify({ version: 1, conversationEvent: event }) + '\n');
           }) };
         }
+        case 'submit_local_prompt': {
+          this.requireConversation(request);
+          if (!this.session.submitLocalPrompt || !request.commandId?.trim() || request.commandId.length > 200 ||
+              !request.text?.trim() || Buffer.byteLength(request.text) > 32 * 1024 || !request.expectedSessionGeneration?.trim() ||
+              request.source !== undefined || request.actor !== undefined || request.feedReply !== undefined ||
+              request.expectedIdentityCid !== undefined || request.requireIdle !== undefined)
+            throw new SessionControlError('rejected', 'Invalid local console submission.');
+          try {
+            const receipt = await this.session.submitLocalPrompt({
+              commandId: request.commandId, text: request.text, source: 'local_console',
+              expectedSessionGeneration: request.expectedSessionGeneration,
+            });
+            this.write(socket, { version: 1, id: request.id, ok: true, result: receipt });
+          } catch (error) {
+            if ((error as Error).name === 'IdempotencyConflictError')
+              throw new SessionControlError('rejected', 'idempotency_conflict: this command id was used for a different prompt');
+            throw error;
+          }
+          return;
+        }
+        case 'interrupt_local':
+        case 'respond_local_permission': {
+          this.requireConversation(request);
+          const { commandId, sessionGeneration, permissionId, optionId } = request;
+          if (!commandId?.trim() || commandId.length > 200 || !sessionGeneration?.trim() ||
+              sessionGeneration !== this.session.snapshot().generation)
+            throw new SessionControlError('rejected', 'stale_state: console generation changed.');
+          const signature = JSON.stringify([request.command, sessionGeneration, permissionId, optionId]);
+          let attempt = this.localDecisions.get(commandId);
+          if (attempt && attempt.signature !== signature)
+            throw new SessionControlError('rejected', 'idempotency_conflict: console decision changed.');
+          if (!attempt) {
+            const base = { accepted: true, commandId, sessionGeneration };
+            if (request.command === 'interrupt_local') {
+              const receipt = interruptSession(this.session, 'local-console').then(outcome => ({ ...base, ...outcome }));
+              attempt = { signature, receipt };
+            } else {
+              if (!permissionId?.trim() || !optionId?.trim() ||
+                  respondSessionPermissionV2(this.session, permissionId, optionId, sessionGeneration) !== 'accepted')
+                throw new SessionControlError('rejected', 'stale_state: permission unavailable.');
+              attempt = { signature, receipt: Promise.resolve(base) };
+            }
+            this.localDecisions.set(commandId, attempt);
+          }
+          this.write(socket, { version: 1, id: request.id, ok: true, result: await attempt.receipt });
+          return;
+        }
         case 'submit_voice_prompt':
         case 'submit_prompt_v2': {
           if (request.command === 'submit_voice_prompt' && !request.expectedSessionGeneration?.trim())
@@ -739,14 +786,18 @@ export class RoleControlServer {
             throw new SessionControlError('rejected', 'browser prompt admission is unavailable for this role');
           // Identity fence, checked by the receiving supervisor right before admission: its own bridge descriptor
           // names the identity this session is bound to now.
-          if (request.expectedIdentityCid !== undefined && this.boundIdentityCid() !== canonicalAddress(request.expectedIdentityCid))
-            throw new SessionControlError('rejected', 'identity_mismatch: this session is bound to a different identity');
+          const verify = () => {
+            if (request.expectedIdentityCid !== undefined && sessionIdentityCid(this.stateDir) !== canonicalAddress(request.expectedIdentityCid))
+              throw new SessionControlError('rejected', 'identity_mismatch: this session is bound to a different identity');
+          };
+          verify();
           try {
             const receipt = await this.session.submitPromptBrowser({
               commandId: request.commandId, text: request.text,
+              expectedIdentityCid: request.expectedIdentityCid,
               source: 'owner_admin_console', actorBrowserSession: request.actor, feedReply: request.feedReply,
               expectedSessionGeneration: request.expectedSessionGeneration, requireIdle: request.requireIdle === true,
-            });
+            }, verify);
             this.write(socket, { version: 1, id: request.id, ok: true, result: receipt });
           } catch (error) {
             if ((error as Error).name === 'IdempotencyConflictError')
@@ -947,10 +998,13 @@ export async function controlRequest(
 export async function followControl(
   stateDir: string,
   onMessage: (message: Record<string, unknown>) => void,
-): Promise<{ socket: Socket; send(request: Omit<ControlRequest, 'version' | 'id' | 'token'>): void }> {
+): Promise<{ socket: Socket; request: typeof controlRequest }> {
   const token = readFileSync(controlTokenPath(stateDir), 'utf8').trim();
   const socket = createConnection(controlSocketPath(stateDir));
   socket.setEncoding('utf8');
+  // Read capabilities and send every line over this exact connection. In
+  // particular a legacy console must never reconnect to a replacement role.
+  const pending = new Map<string, (response?: ControlResponse) => void>();
   let buffer = '';
   socket.on('data', chunk => {
     buffer += chunk;
@@ -959,19 +1013,41 @@ export async function followControl(
       if (newline < 0) break;
       const line = buffer.slice(0, newline);
       buffer = buffer.slice(newline + 1);
-      if (line.trim()) onMessage(JSON.parse(line) as Record<string, unknown>);
+      if (!line.trim()) continue;
+      let message: Record<string, unknown>;
+      try { message = JSON.parse(line); }
+      catch { socket.destroy(); return; }
+      const complete = pending.get(String(message?.id));
+      if (complete) complete(message as unknown as ControlResponse);
+      else if (message) onMessage(message);
     }
   });
+  socket.once('close', () => { for (const complete of pending.values()) complete(); });
   await new Promise<void>((resolve, reject) => {
     socket.once('connect', resolve);
     socket.once('error', reject);
   });
-  const send = (request: Omit<ControlRequest, 'version' | 'id' | 'token'>) =>
-    socket.write(JSON.stringify({
-      version: V3_COMMANDS.has(request.command) ? 3 : 1, id: randomUUID(), token, ...request,
-    }) + '\n');
-  send({ command: 'follow', since: 0 });
-  return { socket, send };
+  const request: typeof controlRequest = async (_dir, fields, timeoutMs = 120_000) => {
+    if (socket.destroyed || !socket.writable) throw new SessionControlError('control-unavailable', 'Console disconnected.');
+    const id = randomUUID();
+    return new Promise((resolve, reject) => {
+      const timer = setTimeout(() => {
+        pending.delete(id);
+        reject(new SessionControlError('timeout', 'Console did not acknowledge the command.'));
+      }, timeoutMs);
+      pending.set(id, response => {
+        pending.delete(id);
+        clearTimeout(timer);
+        if (response) resolve(response);
+        else reject(new SessionControlError('control-unavailable', 'Console disconnected before acknowledgement.'));
+      });
+      socket.write(JSON.stringify({
+        version: V3_COMMANDS.has(fields.command) ? 3 : 2, id, token, ...fields,
+      }) + '\n');
+    });
+  };
+  socket.write(JSON.stringify({version: 1, id: randomUUID(), token, command: 'follow', since: 0}) + '\n');
+  return { socket, request };
 }
 
 /**

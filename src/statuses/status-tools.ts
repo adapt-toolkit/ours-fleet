@@ -53,6 +53,10 @@ function author(bound: StatusToolBinding): StatusAuthorBinding {
 /** What the agent sees of its status: the stored envelope. */
 const publicStatus = (status: StatusRecord) => {
   const { personal: _personal, version: _version, request_key: _key, seen_revision: _seen, seen_notified: _notified, notification_events: _events, ...visible } = status;
+  if (visible.answer) {
+    const { delivery_actor: _actor, ...answer } = visible.answer;
+    visible.answer = answer;
+  }
   return {...visible,...(_personal?{personalMessageId:_personal.id}:{})};
 };
 

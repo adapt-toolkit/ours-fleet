@@ -30,12 +30,12 @@ export type TurnCancellationSource =
 export type PromptOrigin =
   | { kind: 'startup' }
   | { kind: 'stall-watchdog' }
-  | { kind: 'local-console' }
+  | { kind: 'local-console'; commandId?: string }
   | { kind: 'owner'; requestId: string; displayText?: string }
   | { kind: 'fleet-monitor' }
   /** A due self-reminder wake; the agent's own stored reminder, never owner input. */
   | { kind: 'self-reminder'; eventId: string; reminderId: string; revision: number }
-  | { kind: 'owner-admin-console'; commandId: string; feedReply?: FeedReplyOrigin };
+  | { kind: 'owner-admin-console'; commandId: string; recipientDigest?: string; feedReply?: FeedReplyOrigin };
 
 export interface RuntimeSelectorMetadata {
   /** Exact provider/model identifier reported by the live managed session. */
@@ -237,6 +237,8 @@ export interface SubmitPromptOptions {
   origin?: PromptOrigin;
   /** Inject into active work when the selected backend supports steering. */
   steer?: boolean;
+  /** Authenticated owner wire. Only the channel can rehydrate an unstarted external body. */
+  ownerDelivery?: { senderDigest: string; verify(): void };
   /** Audit-grade actor detail persisted with the conversation admission record. */
   actor?: { browserSession?: string };
   /**
@@ -414,8 +416,9 @@ export interface AgentSession {
   observeConversation?(listener: (state: import('./conversation-types.js').ConversationObservationState) => void): import('./conversation-types.js').ConversationObservation;
   subscribeConversationFailure?(listener: (generation: string) => void): () => void;
   subscribeConversation?(listener: (event: ConversationEventV1) => void): () => void;
+  submitLocalPrompt?(command: import('./conversation-types.js').LocalPromptCommand): Promise<PromptReceipt>;
   /** Durably admit an idempotent browser prompt; resolves on admission. */
-  submitPromptBrowser?(command: SubmitPromptCommand): Promise<PromptReceipt>;
+  submitPromptBrowser?(command: SubmitPromptCommand, verify?: () => void): Promise<PromptReceipt>;
   /**
    * Hand the session a prompt and return as soon as it has accepted
    * responsibility for it. Throws `SessionControlError` if it cannot.
