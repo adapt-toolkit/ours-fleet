@@ -82,6 +82,14 @@ afterEach(() => {
   rmSync(root, { recursive: true, force: true });
 });
 
+// Reproduce pre-upgrade single-room records, including retries of create
+// and late template assignment. These tests inject the original provisioner
+// and assert room_id, durable seat snapshots and publication recovery.
+vi.mock('../src/rooms-tasks/template-layout.js', async importOriginal => ({
+  ...(await importOriginal<typeof import('../src/rooms-tasks/template-layout.js')>()),
+  templateLayout: () => undefined,
+}));
+
 function service(fake: CoworkAdapter): TaskRoomApplicationService {
   return new TaskRoomApplicationService(undefined, {
     loadConfiguration: config, cowork: () => fake, binPath: () => '/fleet',
@@ -89,7 +97,7 @@ function service(fake: CoworkAdapter): TaskRoomApplicationService {
   });
 }
 
-describe('task create/start surface parity', () => {
+describe('pre-upgrade task create/start surface parity', () => {
   it.each(['persist_intent', 'create_room'] as const)('recovers orphan room publication at %s without duplicate creation', async phase => {
     const cfg = config();
     const snapshot = snapshotTemplate(definition, cfg.agentTemplates);
@@ -341,6 +349,7 @@ describe('task create/start surface parity', () => {
       actor: { kind: 'local_control', surface: 'cli' },
       title: 'Ship', template: 'empty-team', origin: { type: 'cli' },
     });
+    expect(result.layout).toBeUndefined();
     expect(result).toMatchObject({ state: 'active', room_id: 'room-shared', room_identity_cid: 'room-cid' });
     expect(getRoomRecord('room-shared')).toMatchObject({ task_id: result.task_id, state: 'active' });
     expect(h.createRoom).toHaveBeenCalledOnce();
@@ -989,6 +998,7 @@ describe('task create/start surface parity', () => {
     const backlog = createTask({ title: 'Work use case', origin: { type: 'cli' }, start: false });
     const worked = await app.ensureTaskWork({ actor: { kind: 'local_control', surface: 'cli' },
       taskId: backlog.task_id, template: 'empty-team' });
+    expect(worked.task.layout).toBeUndefined();
     expect(worked).toMatchObject({ status: 'ready', task: { state: 'active', room_id: 'room-shared' } });
     app.reviewTask({ actor: { kind: 'local_control', surface: 'cli' }, taskId: backlog.task_id });
     const finish = await app.finishTask({ actor: { kind: 'local_control', surface: 'cli' },

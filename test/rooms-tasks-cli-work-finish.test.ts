@@ -32,6 +32,14 @@ const mocks = vi.hoisted(() => ({
   markdownRender: vi.fn(),
 }));
 
+// This suite follows pre-upgrade task start/work through detached retries,
+// finish and room cleanup. Both creation and a later template choice must
+// save a classic plan so the CLI exercises the mocked provisionMembers.
+vi.mock('../src/rooms-tasks/template-layout.js', async importOriginal => ({
+  ...(await importOriginal<typeof import('../src/rooms-tasks/template-layout.js')>()),
+  templateLayout: () => undefined,
+}));
+
 // CLI lifecycle fixtures intentionally stub member provisioning. Live probes are
 // exercised by task-live-readiness and task-room-service-parity; this suite checks
 // their success/failure presentation through the real application/CLI boundary.
@@ -875,6 +883,7 @@ describe('task work', () => {
     await run('work', t.task_id);
     const after = getTask(t.task_id);
     expect(after.state).toBe('active');
+    expect(after.layout).toBeUndefined();
     expect(after.room_id).toBe(ROOM_ID);
     expect(getRoomRecord(ROOM_ID)!.task_id).toBe(t.task_id);
     expect(out.join('\n')).toContain(`**Room:** \`${ROOM_ID}\``);

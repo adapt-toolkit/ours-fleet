@@ -1,4 +1,4 @@
-import { describe, it, expect, beforeEach, afterEach } from 'vitest';
+import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import { mkdtempSync, rmSync, existsSync, readFileSync, writeFileSync, mkdirSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -38,6 +38,13 @@ afterEach(() => {
   else delete process.env.OURS_FLEET_HOME;
   rmSync(dir, { recursive: true, force: true });
 });
+
+// The deletion race injects createRoom during publication of a pre-upgrade
+// room_id. The deletion worker must adopt that room after the lock releases.
+vi.mock('../src/rooms-tasks/template-layout.js', async importOriginal => ({
+  ...(await importOriginal<typeof import('../src/rooms-tasks/template-layout.js')>()),
+  templateLayout: () => undefined,
+}));
 
 const CLI_ACTOR: TaskDeletionActor = { kind: 'local_control', surface: 'cli' };
 const CID = 'dev-1@' + 'd'.repeat(64);
@@ -419,6 +426,7 @@ describe('deletion vs provisioning linearization', () => {
       }) as never,
     });
     await app.startTask({ actor: { kind: 'local_control', surface: 'cli' }, taskId: t.task_id, template: 'solo' });
+    expect(getTask(t.task_id).layout).toBeUndefined();
     expect(getTask(t.task_id).room_id).toBe('r-race'); // publication won the window
     await acceptance!;
     expect(taskDeletionState(t.task_id)).toBe('pending');
