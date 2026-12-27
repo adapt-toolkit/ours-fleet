@@ -82,6 +82,11 @@ it('keeps saved session state restorable through CLI, SDK and legacy HTTP, even 
     expect(cli('remove-cli-again').status).toBe(1);
     expect((await http('second-http')).json()).toMatchObject({ error: { code: 'stale_state' } });
     await restore();
+    const replay = cli('remove-cli');
+    expect(replay.status, replay.stderr).toBe(0);
+    expect(replay.stdout + replay.stderr).toMatch(/already completed/i);
+    expect(replay.stdout + replay.stderr).not.toContain('Use Restore');
+    expect(isRoleHidden(role)).toBe(false);
     expect((await http('remove-http')).json()).toMatchObject({ removed: true, restorable: true });
     await restore();
     expect(await rmRole(loadConfig(configPath), role, ops)).toMatchObject({ restorable: true });

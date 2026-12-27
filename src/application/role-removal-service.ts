@@ -3,7 +3,7 @@ import { isDurableSession } from '../temp-lifecycle.js';
 import { isRoleHidden } from '../session-hidden.js';
 import type { SessionRemovalService } from './session-removal.js';
 import { retireNotificationTarget } from '../notifications/target-cleanup.js';
-import { cpSync, existsSync, mkdirSync, readdirSync, renameSync } from 'node:fs';
+import { cpSync, existsSync, lstatSync, mkdirSync, readdirSync, renameSync } from 'node:fs';
 import { basename, dirname, join } from 'node:path';
 import { loadConfig, ROLE_NAME_RE } from '../config.js';
 import { agentDir, stateRoot } from '../paths.js';
@@ -132,7 +132,9 @@ export class RoleRemovalService {
       // A managed-role deletion is never consent to finish a native session.
       const hidden = await this.options.sessions.removeRole(preview.role, actionId, input.guard, null);
       if (!hidden) throw new FleetError('stale_state', 'Saved session unavailable. Nothing was deleted.');
-      this.options.ops.log(`Removed '${preview.role}' from Ours. Use Restore to bring it back.`);
+      this.options.ops.log(isRoleHidden(preview.role)
+        ? `Removed '${preview.role}' from Ours. Use Restore to bring it back.`
+        : `Removal request ${actionId} already completed. The session is visible.`);
       return { ...hidden, role: preview.role, actionId };
     }
     const sourceState = preview.lifetime === 'temporary' ? agentDir(preview.role, true) : agentDir(preview.role);
@@ -140,7 +142,16 @@ export class RoleRemovalService {
     const recoveryPath = join(stateRoot(), 'recovery', 'removed', `${stamp}-${preview.role}`);
     mkdirSync(recoveryPath, { recursive: true, mode: 0o700 });
     if (existsSync(sourceState)) {
-      cpSync(sourceState, join(recoveryPath, 'state'), { recursive: true });
+      cpSync(sourceState, join(recoveryPath, 'state'), {
+        recursive: true,
+        verbatimSymlinks: true,
+        // A live control socket or FIFO is not restorable state. Never
+        // dereference links or depend on version-specific fs.cp defaults.
+        filter: (path) => {
+          const entry = lstatSync(path);
+          return entry.isFile() || entry.isDirectory() || entry.isSymbolicLink();
+        },
+      });
       // Recovery evidence is not a schedule: a removed agent's reminders end here.
       removeReminderState(join(recoveryPath, 'state'));
     }

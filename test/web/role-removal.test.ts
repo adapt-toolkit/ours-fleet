@@ -164,6 +164,26 @@ describe('safe web role removal', () => {
     }
     expect(calls).toEqual(['finish removal-retry','observe removal-retry']);
   });
+  it('archives ordinary files while a control socket is listening',async()=>{
+    const {service,calls}=fixture('  Worker: {}\n');
+    const {createServer}=await import('node:net');
+    const {once}=await import('node:events');
+    const dir=agentDir('Worker');
+    mkdirSync(join(dir,'.ours-bridge'),{recursive:true});
+    const socket=join(dir,'.ours-bridge','g5.sock');
+    const server=createServer();
+    try {
+      server.listen(socket);
+      await once(server,'listening');
+      writeFileSync(join(dir,'WORKLOG.md'),'evidence');
+      const result=await service.removeDirect({actor:{kind:'local_control',surface:'cli'},role:'Worker'});
+      expect(calls).toEqual(['Worker']);
+      if(!('recoveryPath' in result))throw Error('missing copy');
+      const state=join(result.recoveryPath,'state');
+      expect(readFileSync(join(state,'WORKLOG.md'),'utf8')).toBe('evidence');
+      expect(existsSync(join(state,'.ours-bridge','g5.sock'))).toBe(false);
+    } finally {server.close();}
+  });
   it('requires exact-case typed confirmation and preserves hand-written configuration with recovery', async () => {
     const { root, calls, service } = fixture('  Worker: { harness: codex }\n');
     mkdirSync(agentDir('Worker'), { recursive: true });
