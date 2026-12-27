@@ -92,6 +92,16 @@ const target = (value: unknown): TelegramTarget => {
 const CODE = /^[A-Za-z0-9]{16}$/;
 const NAME = /^[A-Za-z0-9_.-]{1,64}$/;
 
+// Pairing codes are intended for the authenticated browser. Connector
+// credentials and arbitrary diagnostic bodies are never part of that API.
+const connectorCode = (value: unknown) =>
+  typeof value === 'string' && /^[a-z][a-z0-9_]{0,63}$/.test(value) ? value : 'telegram_connector_error';
+function publicConnectorField(key: string, value: unknown) {
+  if (/token|credential|secret|password|authorization/i.test(key)) return undefined;
+  if (key === 'error' && value) return connectorCode(value);
+  return typeof value === 'string' ? value.replace(/\d+:[A-Za-z0-9_-]{20,}/g, '[REDACTED]') : value;
+}
+
 type ExternalSettings = { supported?: boolean; enabled: boolean; channel?: Omit<StatusChannel, 'since'> | null; failedAt: string | null };
 function telegramServices(deps:TelegramRoutes) {
   const endpoint = (): ConnectorEndpoint => deps.connectorUrl ? { base: deps.connectorUrl, via: 'local' } : connectorEndpoint();
@@ -123,7 +133,9 @@ function telegramServices(deps:TelegramRoutes) {
         ? 'The Ours server gateway is not answering, so the Telegram connector cannot be reached.'
         : 'The Telegram connector is not running on this host.');
     }
-    const parsed = await response.json().then(v => v as Record<string, any>, () => undefined);
+    const parsed = await response.text()
+      .then(text => JSON.parse(text, publicConnectorField) as Record<string, any>)
+      .catch(() => undefined);
     const value = parsed ?? {};
     if (response.ok) return value;
     // The connector always answers with its own JSON error. Anything else came from the gateway in front of it.
@@ -137,9 +149,9 @@ function telegramServices(deps:TelegramRoutes) {
     }
     const error = String(value.error ?? `HTTP ${response.status}`);
     if (response.status === 404) throw new FleetError('role_not_found', error);
-    // FleetError.details is read-only (a getter over its options): pass the connector's scalar fields when constructing.
-    if (response.status === 409) throw new FleetError('conflict', error, { details: Object.fromEntries(Object.entries(value)
-      .filter(([key, item]) => key !== 'ok' && ['string', 'number', 'boolean'].includes(typeof item))) as Record<string, string | number | boolean> });
+    if (response.status === 409) throw new FleetError('conflict', error, {
+      details: { error, ...(Number.isSafeInteger(value.chatCount) ? { chatCount: value.chatCount } : {}) },
+    });
     if (response.status === 400) throw new FleetError('invalid_request', error);
     throw new FleetError('capability_unavailable', error);
   };
@@ -242,7 +254,10 @@ function telegramServices(deps:TelegramRoutes) {
     return {result,cleared};
   }
   async function primary(input:unknown, expected?:string) {
-    const route = String((input as { route?: unknown })?.route ?? '');
+    const body = input as { route?: unknown; revision?: unknown; expectedRevision?: unknown };
+    const route = String(body?.route ?? '');
+    const selected = body?.revision ?? body?.expectedRevision;
+    const requested = selected === undefined ? expected : revisionOf(selected);
     const [{ bots }, { connections }] = await Promise.all([connector('GET', '/bots'), connector('GET', '/connections')]);
     const chat = (bots as any[]).flatMap(bot => (bot.chats ?? []).map((row: any) => ({ ...row, bot: bot.name }))).find(row => row.route === route);
     const connection = (connections as any[]).find(row => row.name === route);
@@ -255,7 +270,7 @@ function telegramServices(deps:TelegramRoutes) {
       throw new FleetError('conflict','The Telegram route changed. Review it again.');
     const revision = typeof chat.revision==='string' && chat.revision===connection.revision ? chat.revision : undefined;
     if (expected !== undefined && ownerTelegramChannel()) throw new FleetError('stale_state','Primary channel changed');
-    if (expected !== undefined && expected !== revision) throw new FleetError('stale_state','Check the route again');
+    if ((expected !== undefined && expected !== revision) || (requested !== undefined && requested !== revision)) throw new FleetError('stale_state','Check the route again');
     const value: OwnerTelegramChannel = { ...(revision?{revision}:{}), route, bot: chat.bot, chatId: String(chat.chatId), title: String(chat.title ?? ''),
       address: `${route}@${connection.cid}`, setAt: new Date().toISOString() };
     mkdirSync(dirname(ownerTelegramChannelPath()), { recursive: true, mode: 0o700 });
