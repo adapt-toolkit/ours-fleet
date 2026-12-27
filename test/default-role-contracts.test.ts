@@ -40,8 +40,10 @@ describe('packaged default role contract', () => {
       expect(coordinator.agentSelections?.role).toEqual({ ref: 'Coordinator' });
       expect(coordinator.bio).toMatch(/Fleet workflow coordinator/);
       expect(coordinator.persona).toMatch(/Own progress and workflow, not execution quality/);
-      expect(coordinator.persona).toMatch(/Immediately before room creation/);
-      expect(coordinator.persona).toMatch(/Brain, harness, session, model, reasoning effort/);
+      expect(coordinator.persona).toMatch(/immediately reply with one short sentence naming the\s+outcome and your first step/);
+      expect(coordinator.persona).toMatch(/Choose the smallest sufficient team/);
+      expect(coordinator.persona).toMatch(/harness, session, model and effort in brains/);
+      expect(coordinator.persona).toMatch(/Confirm the task state before reporting activity/);
       // The coordinator speaks in its own conversation; nothing waits on a named owner channel.
       expect(coordinator.persona).toMatch(/Do not repeat a greeting/);
       expect(coordinator.persona).not.toMatch(/owner channel|confirm delivery|If delivery fails/i);
