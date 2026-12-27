@@ -340,7 +340,7 @@ const services = {
         effects: [`Stop and uninstall the exact backend registration for '${role}'.`, `/fixture/state/${role}`],
         recovery: { available: true, detail: 'Fixture recovery archive is available.' } };
     },
-    async removeWeb(input) { return { ...this.previewWeb(input.role), removed: true, recoveryPath: `/fixture/recovery/${input.role}` }; },
+    async remove(input) { return { ...this.previewWeb(input.role), removed: true, recoveryPath: `/fixture/recovery/${input.role}` }; },
   },
 };
 

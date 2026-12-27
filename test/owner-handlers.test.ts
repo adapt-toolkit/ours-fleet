@@ -73,8 +73,8 @@ const agentCases: TestCase[] = [
   ]),
   [
     'agent.delete',
-    'removal.removeWeb',
-    [{ role: target, confirmed: true, confirmation, coordinatorAcknowledged: true }],
+    'removal.remove',
+    [{ role: target, confirmed: true, confirmation, coordinatorAcknowledged: true, actionId: key, guard: anyFunction }],
     { confirmation, coordinatorAcknowledged: true },
     { role: target },
     true,

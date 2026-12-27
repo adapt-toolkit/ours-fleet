@@ -10,7 +10,11 @@ import {
   type LifecycleAction,
   type RoleCommandOptions,
 } from './role-command-service.js';
-import { RoleRemovalService } from './role-removal-service.js';
+import { verifiedFleetCaller } from '../fleet-caller.js';
+import { SessionRemovalService, type SessionRemovalDeps } from './session-removal.js';
+import { SessionManagement } from './session-management.js';
+import { TaskRoomApplicationService } from './task-room-service.js';
+import { RoleRemovalService, type LocalRemovalOptions } from './role-removal-service.js';
 import { RoleRepository } from './role-repository.js';
 
 /** CLI and SDK have the same local operator and observe the same supervisor. */
@@ -120,10 +124,38 @@ export const restartRoles: typeof import('../ops.js').restartRoles = async (
   await run(config, names, ops, mode === 'fresh' ? 'restart_fresh' : 'restart_resume', configPath);
 };
 
-export const rmRole: typeof import('../ops.js').rmRole = async (config, role, ops) => {
-  const { path } = select(config, [role]);
-  await new RoleRemovalService({ configPath: path, ops }).removeDirect({
-    actor: { kind: 'local_control', surface: 'sdk' },
-    role,
+export function sessionRemovalFor(
+  query: FleetQueryService,
+  commands: RoleCommandService,
+  taskRooms: TaskRoomApplicationService,
+  options: Pick<SessionRemovalDeps, 'forgetNative' | 'managedStateExists'> = {},
+) {
+  const rows = () => query.list(true);
+  return new SessionRemovalService({
+    ...options,
+    rows,
+    finish: commands.finishForRemoval.bind(commands),
+    observeFinish: commands.observeRemovalFinish.bind(commands),
+    detach: (input, guard) => SessionManagement.associations(taskRooms, rows, guard).detach(input),
   });
-};
+}
+
+export function localRemoval(configPath: string | undefined, ops: OpsDeps) {
+  const repository = new RoleRepository({ configPath });
+  const query = new FleetQueryService({ repository, supervisor: ops.backend });
+  const commands = localLifecycle(configPath, ops);
+  const rooms = new TaskRoomApplicationService(configPath, { binPath: () => ops.binPath });
+  return new RoleRemovalService({
+    configPath, ops,
+    currentControlRole: verifiedFleetCaller()?.caller,
+    sessions: sessionRemovalFor(query, commands, rooms),
+  });
+}
+
+export async function rmRole(config: FleetConfig, role: string, ops: OpsDeps, options: LocalRemovalOptions = {}) {
+  const { path, guard } = select(config, [role]);
+  return localRemoval(path, ops).removeDirect({
+    actor: { kind: 'local_control', surface: 'sdk' },
+    role, guard, actionId: options.actionId, coordinatorAcknowledged: options.coordinatorAcknowledged,
+  });
+}

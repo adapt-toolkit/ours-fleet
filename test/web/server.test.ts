@@ -594,7 +594,7 @@ describe('secure local web host', () => {
     const calls: unknown[] = [];
     const removal = {
       previewWeb(role: string) { calls.push(['preview', role]); return { role, confirmation: 'typed-role-name' }; },
-      async removeWeb(input: unknown) { calls.push(['remove', input]); return { ...(input as object), removed: true, recoveryPath: '/archive' }; },
+      async remove(input: unknown) { calls.push(['remove', input]); return { ...(input as object), removed: true, recoveryPath: '/archive' }; },
     };
     const { server, cookie, csrf } = await authenticated({ removal });
     const unauthenticated = await server.app.inject({ method: 'GET', url: '/api/v1/roles/Alpha/removal-preview', headers: { host: boundary.host } });
@@ -606,9 +606,9 @@ describe('secure local web host', () => {
     expect(noCsrf.statusCode).toBe(403);
     const removed = await server.app.inject({ method: 'POST', url: '/api/v1/roles/Alpha/remove',
       headers: { host: boundary.host, origin: boundary.origin, cookie, 'x-csrf-token': csrf },
-      payload: { confirmation: 'Alpha' } });
+      payload: { confirmation: 'Alpha', role: 'Other' } });
     expect(removed.statusCode).toBe(200);
-    expect(calls).toEqual([['remove', { role: 'Alpha', confirmation: 'Alpha' }]]);
+    expect(calls).toEqual([['remove', { role: 'Alpha', confirmation: 'Alpha', guard: expect.any(Function) }]]);
     await server.close();
   });
 

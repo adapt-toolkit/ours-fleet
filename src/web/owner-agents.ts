@@ -193,7 +193,7 @@ export async function agentAction(
       return { state: created.state, actionId: created.actionId, roleId: created.roleId };
     }
     case 'agent.removal': {
-      const { role, lifetime, configured, confirmation, coordinatorProtection, selfProtected } =
+      const { role, lifetime, configured, confirmation, coordinatorProtection, selfProtected, restorable, dependents } =
         s.removal!.previewWeb(id);
       return {
         ...done,
@@ -202,21 +202,25 @@ export async function agentAction(
         configured,
         confirmation,
         coordinatorProtection,
+        ...(restorable ? { restorable } : {}),
+        ...(dependents ? { dependents } : {}),
         selfProtected: selfProtected || id === 'Assistant',
       };
     }
     case 'agent.delete': {
       requireTarget(a);
       if (id === 'Assistant') forbid();
-      const result = await s.removal!.removeWeb({
+      const result = await s.removal!.remove({
         role: id,
         confirmed: true,
         confirmation: id,
         coordinatorAcknowledged: p.coordinatorAcknowledged === true,
+        actionId: key, guard,
       });
       markChanged();
       s.events?.publish('role.removed', { role: id }, id);
-      return { ...done, roleId: result.role };
+      return { ...done, roleId: result.role,
+        ...(result.restorable ? { restorable: true, actionId: key } : {}) };
     }
     case 'agent.settings':
       return { ...done, ...(await session.profile()) };

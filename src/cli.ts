@@ -103,11 +103,10 @@ import { MANAGED_CLI_WORKFLOW_IDS, type ManagedCliWorkflowId } from './config.js
 import { registerTemplateCommands, registerTaskCommands, registerRoomCommands, registerSessionCommands } from './rooms-tasks/cli.js';
 import { NativeConversations } from './application/native-conversations.js';
 import { RoleCreationService } from './application/role-creation-service.js';
-import { RoleRemovalService } from './application/role-removal-service.js';
 import { RoleRepository } from './application/role-repository.js';
 import { FleetQueryService } from './application/fleet-query-service.js';
 import type { LifecycleAction } from './application/role-command-service.js';
-import { localLifecycle } from './application/local-lifecycle.js';
+import { localLifecycle, localRemoval } from './application/local-lifecycle.js';
 
 // sudo/su shells lack XDG_RUNTIME_DIR, breaking every systemctl/journalctl
 // --user child (supervisor commands, logs, doctor). Derive it before dispatch. (#9)
@@ -1163,11 +1162,14 @@ cOpt(program.command('watchdog-report <name> [runId]')
     } catch (e) { die(e); }
   });
 
-cOpt(program.command('rm <name>').description('stop + remove a role (temporary evidence is archived)'))
+cOpt(program.command('rm <name>').description('archive and remove a role, or hide a saved Ours session for Restore'))
+  .option('--acknowledge-coordinator', 'confirm impact on dependent roles')
+  .option('--action-id <id>', 'reuse a saved session removal request')
   .action(async (name, opts) => {
     try {
-      await new RoleRemovalService({ configPath: opts.configuration, ops: deps() }).removeDirect({
+      await localRemoval(opts.configuration, deps()).removeDirect({
         actor: { kind: 'local_control', surface: 'cli' }, role: name,
+        coordinatorAcknowledged: opts.acknowledgeCoordinator, actionId: opts.actionId,
       });
     } catch (e) { die(e); }
   });
