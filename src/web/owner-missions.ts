@@ -14,6 +14,7 @@ import type { WebServices } from './server.js';
 import { SessionCatalog } from '../application/session-catalog.js';
 import { createMission, transitionTask } from './owner-shared.js';
 import { requireBoundOwner } from './owner-agents.js';
+import { mentions } from '../application/owner-source.js';
 import { memberSettingsMatch, sameMemberChoice } from '../application/owner-member-choice.js';
 import { ConsentMissing, requireChoice, requireTarget } from './owner-consent.js';
 
@@ -246,7 +247,7 @@ export async function missionAction(
         if (action === 'member.preview') {
           const preview = await api.previewMember(taskId, request, guard);
           guard();
-          const changed = !sameMemberChoice(a, taskId, request.slot, preview);
+          const changed = !sameMemberChoice(a, taskId, request, preview);
           return { ...done, taskId, ...preview, brainSummary: brainSummary(preview), changed };
         }
         const { state, roleId } = await api.addMember(
@@ -268,10 +269,11 @@ export async function missionAction(
             );
             if (request.brain && typeof request.brain !== 'string') {
               const { harness, model, effort } = request.brain.inline;
-              requireChoice(a, harness, ...(model ? [model] : []), ...(effort ? [effort] : []));
+              if (!mentions(a.words, harness.replaceAll('-', ' '))) requireChoice(a, harness);
+              requireChoice(a, ...(model ? [model] : []), ...(effort ? [effort] : []));
             }
             if (
-              !sameMemberChoice(a, taskId, request.slot, choice) ||
+              !sameMemberChoice(a, taskId, request, choice) ||
               !memberSettingsMatch(a, request, choice)
             )
               throw new ConsentMissing('choice');

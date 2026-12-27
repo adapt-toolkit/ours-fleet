@@ -5,6 +5,8 @@ import { ownerTelegramChannel } from '../web/telegram-routes.js';
 import { telegramOwnerSource } from './assistant-telegram-source.js';
 
 interface Inbound {
+  deliveryId?: string;
+  proposalSource?: string;
   proposal?: string[];
   proposalAt?: number;
   direct: string[];
@@ -16,6 +18,7 @@ interface Inbound {
   routeVersion: string;
 }
 export interface TelegramDelivery {
+  proposalOrigin?: { source: string; at: number };
   proposal?: string[];
   direct?: string[];
   acknowledged?: () => boolean;
@@ -29,7 +32,7 @@ export interface TelegramDelivery {
 }
 /** Host-only receipts for this authenticated Assistant generation. Retain neither bodies nor files. */
 export class TelegramDeliveries {
-  private pendingQuestion?: { at: number; words: string[]; channel: string };
+  private pendingQuestion?: { at: number; words: string[]; channel: string; source?: string };
   private readonly received = new Map<string, Inbound>();
   constructor(
     private readonly selected: typeof ownerTelegramChannel = ownerTelegramChannel,
@@ -72,7 +75,9 @@ export class TelegramDeliveries {
         sent <= now &&
         now - question.at < 30 * 60_000;
       this.received.set(m.wire_id, {
-        ...(answered ? { proposal: question.words, proposalAt: question.at } : {}),
+        ...(answered
+          ? { proposal: question.words, proposalAt: question.at, proposalSource: question.source }
+          : {}),
         // ACP and Codex allocate one promptIds array per active turn. Compare object
         // identity, never user-controlled prompt strings or elapsed wall time.
         turn: turn?.length ? new WeakRef(turn) : undefined,
@@ -89,12 +94,16 @@ export class TelegramDeliveries {
     const channel = this.selected();
     if (!channel?.revision || canonicalAddress(channel.address) !== canonicalAddress(contact))
       return;
+    const sources = new Set<string>();
+    for (const entry of this.received.values()) {
+      if (entry.turn?.deref() !== turn || entry.routeVersion !== digest(channel)) continue;
+      entry.acknowledged = true;
+      if (entry.deliveryId) sources.add(entry.deliveryId);
+    }
+    const source = sources.size === 1 ? [...sources][0] : undefined;
     this.pendingQuestion = question
-      ? { at: Date.now(), words: question, channel: digest(channel) }
+      ? { at: Date.now(), words: question, channel: digest(channel), source }
       : undefined;
-    for (const entry of this.received.values())
-      if (entry.turn?.deref() === turn && entry.routeVersion === digest(channel))
-        entry.acknowledged = true;
   }
   async resolve(wireId: string, recipient: string): Promise<TelegramDelivery | undefined> {
     const row = this.received.get(wireId);
@@ -107,13 +116,23 @@ export class TelegramDeliveries {
     const proof = await telegramOwnerSource(row, this.selected, this.lookup);
     if (!proof || proof.routeVersion !== row.routeVersion || !current()) return;
     const sourceId = 'tg1_' + proof.key;
+    const id = proof.edited ? 'tg1_' + proof.deliveryKey : sourceId;
+    row.deliveryId = id;
+    const proposal = () => {
+      const age = Date.now() - (row.proposalAt ?? NaN);
+      return age >= 0 && age < 30 * 60_000 ? row.proposal : undefined;
+    };
     return {
-      id: proof.edited ? 'tg1_' + proof.deliveryKey : sourceId,
+      id,
+      get proposalOrigin() {
+        return proposal() && row.proposalSource && row.proposalAt !== undefined
+          ? { source: row.proposalSource, at: row.proposalAt }
+          : undefined;
+      },
       sourceId,
       direct: row.direct,
       get proposal() {
-        const age = Date.now() - (row.proposalAt ?? NaN);
-        return age >= 0 && age < 30 * 60_000 ? row.proposal : undefined;
+        return proposal();
       },
       acknowledged: () => !!row.acknowledged,
       edited: proof.edited,

@@ -122,6 +122,8 @@ export type Admission = {
   owner: string;
   words: string[];
   canonicalTarget?: string;
+  // Issued by the host only, never read from operation parameters.
+  proposalOrigin?: { source: string; at: number };
 };
 const deny = (): never => {
   throw Error('forbidden');
@@ -159,7 +161,8 @@ function verify(b: ChatBinding, input: Operation, telegram?: TelegramDelivery) {
       return deny();
     if (self && !telegram.acknowledged?.()) return deny();
     if (!telegram.direct?.length) return deny();
-    return evidence(input, telegram.direct, telegram.proposal);
+    const words = evidence(input, telegram.direct, telegram.proposal);
+    return { words, proposalOrigin: telegram.proposalOrigin };
   } else {
     const chat = openChat(stateRoot());
     try {
@@ -179,22 +182,29 @@ function verify(b: ChatBinding, input: Operation, telegram?: TelegramDelivery) {
       )
         return deny();
       const previous =
-        row && input.confirmedProposal
+        row && (input.confirmedProposal || input.action === 'member.preview')
           ? chat.db
               .prepare(
-                'select side,text,at from entries where scope=? and seq<? order by seq desc limit 1',
+                'select side,text,at,seq from entries where scope=? and seq<? order by seq desc limit 1',
               )
               .get(b.scope, row.seq)
           : undefined;
       const proposal =
         previous?.side === 'assistant' &&
+        Number(previous.at) <= Date.now() &&
         Date.now() - Number(previous.at) < 30 * 60_000 &&
         typeof previous.text === 'string'
           ? directWords(previous.text)
           : undefined;
       const granted = evidence(input, words, proposal);
       checkPrivateRequest(input, input.confirmedProposal ? previous?.text : row?.text);
-      return granted;
+      const origin = proposal && previous && (input.action === 'member.add' || input.action === 'member.preview')
+        ? chat.db.prepare("select id from entries where scope=? and seq<? and side='owner' order by seq desc limit 1")
+            .get(b.scope, previous.seq)
+        : undefined;
+      const proposalOrigin = origin && typeof origin.id === 'string'
+        ? {source:origin.id,at:Number(previous!.at)} : undefined;
+      return { words: granted, proposalOrigin };
     } finally {
       chat.close();
     }
@@ -213,12 +223,13 @@ export class OwnerTickets {
     const until = Date.now() + 5000;
     this.pending.set(nonce, () => {
       if (Date.now() > until) deny();
-      const words = verify(b, input, telegram);
+      const {words, proposalOrigin} = verify(b, input, telegram);
       const devices = new WorkspaceDeviceStore();
       try {
         return {
           input,
           words,
+          ...(proposalOrigin ? {proposalOrigin} : {}),
           scope: b.scope,
           generation: b.runtime.generation,
           cid: b.cid,

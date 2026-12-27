@@ -6,7 +6,7 @@ import { getAdapter, knownAdapters } from '../harness/registry.js';
 import { stateRoot } from '../paths.js';
 import type { AddMemberRequest, MemberPreview } from '../rooms-tasks/add-member.js';
 import type { Admission } from './owner-operations.js';
-import { mentionPosition } from './owner-source.js';
+import { mentionPosition, mentions } from './owner-source.js';
 
 // Preserve the first effective choice for this Owner command, even across a
 // stale revision, a failed admission or a restart. No prompt or role is stored.
@@ -14,27 +14,68 @@ import { mentionPosition } from './owner-source.js';
 export function sameMemberChoice(
   a: Admission,
   taskId: string,
-  slot: string,
+  request: AddMemberRequest,
   choice: MemberPreview,
 ) {
-  const key = digest([a.owner, a.scope, a.input.source, taskId, slot]);
-  const path = join(stateRoot(), 'assistant-chat', 'member-choices', key);
+  const brain =
+    typeof request.brain === 'string'
+      ? ['saved', request.brain]
+      : request.brain
+        ? ['inline', request.brain.inline.harness]
+        : ['template'];
+  const identity = [
+    a.owner,
+    a.scope,
+    taskId,
+    request.slot,
+    request.role,
+    request.agentTemplate,
+    brain,
+  ];
   const proof = digest([
+    identity,
     choice.harness,
     choice.session,
     choice.model,
     choice.fallbacks,
     choice.effort,
   ]);
-  return withSynchronousFileLock(path + '.lock', () => {
-    try {
-      return readFileSync(path, 'utf8') === proof;
-    } catch (error) {
-      if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
-      replaceFileAtomically(path, proof, 0o600, {}, { durable: true });
-      return true;
-    }
-  });
+  const pathFor = (source: string) =>
+    join(stateRoot(), 'assistant-chat', 'member-choices', digest([identity, source]));
+  const matches = (source: string, before?: number) => {
+    const path = pathFor(source);
+    return withSynchronousFileLock(path + '.lock', () => {
+      try {
+        const saved = JSON.parse(readFileSync(path, 'utf8'));
+        return (
+          saved?.proof === proof &&
+          Number.isSafeInteger(saved.at) &&
+          (before === undefined || saved.at <= before)
+        );
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException).code !== 'ENOENT') return false;
+        // A later reply cannot create evidence for the earlier proposal.
+        if (before !== undefined) return false;
+        replaceFileAtomically(
+          path,
+          JSON.stringify({ proof, at: Date.now() }),
+          0o600,
+          {},
+          { durable: true },
+        );
+        return true;
+      }
+    });
+  };
+  const origin = a.proposalOrigin;
+  if (a.input.confirmedProposal === 'member.add')
+    return !!origin && origin.source !== a.input.source && matches(origin.source, origin.at);
+  const current = matches(a.input.source);
+  // A read after a reply can suggest a fresh proposal, but never substitutes
+  // its newly resolved model for the settings approved in the prior turn.
+  if (a.input.action === 'member.preview' && origin && !mentions(a.words, a.input.target))
+    return current && matches(origin.source, origin.at);
+  return current;
 }
 
 // The Assistant interprets the Owner's message and supplies any explicit

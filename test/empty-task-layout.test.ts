@@ -587,3 +587,120 @@ it.each([false, true])(
     }
   },
 );
+
+it.each(['unchanged', 'custom', 'fallback', 'missing', 'different selection'] as const)(
+  'checks the pre-proposal member choice when the Owner answers yes (%s)',
+  async (mode) => {
+    const f = await fixture();
+    const { activateChat, verifiedChatBinding } = await import('../src/assistant-chat/binding.js');
+    const { openChat } = await import('../src/assistant-chat/store.js');
+    const { OwnerTickets } = await import('../src/application/owner-operations.js');
+    const { executeOwner } = await import('../src/web/owner-runner.js');
+    const { agentDir, stateRoot } = await import('../src/paths.js');
+    vi.stubEnv('OURS_FLEET_ASSISTANT_CHAT', '1');
+    const dir = agentDir('Assistant'),
+      cid = 'Assistant@' + 'a'.repeat(64),
+      active: string[] = [];
+    mkdirSync(join(dir, '.ours-bridge'), { recursive: true });
+    writeFileSync(
+      join(dir, '.ours-bridge', 'descriptor.json'),
+      JSON.stringify({ cid, generation: 2, capability: 'test' }),
+    );
+    const runtime = {
+      role: 'Assistant',
+      dir,
+      cid,
+      generation: 2,
+      capability: 'test',
+      task: false,
+      promptIds: () => active,
+    };
+    activateChat(runtime);
+    const binding = verifiedChatBinding(runtime)!;
+    const chat = openChat(stateRoot()),
+      tickets = new OwnerTickets();
+    try {
+      const config = new FleetConfigService({ configPath: f.config });
+      const save = (brain: string, model: string) =>
+        writeFileSync(
+          join(root, 'fleet', 'brains', brain + '.yaml'),
+          'harness: codex\nsession: acp\neffort: high\n' + model + '\n',
+          { mode: 0o600 },
+        );
+      const model = mode === 'fallback' ? 'gpt-6-luna' : 'cheap-custom';
+      save('test', 'model: ' + model);
+      save('other', 'model: other-choice');
+      const created = await f.call('POST', '/api/v1/tasks', { title: 'Proposed member' });
+      const target = created.body.task.key;
+      const say = (side: 'owner' | 'assistant', text: string) => {
+        const key = 'p' + (active.length + 1);
+        const { message_id } = chat.commit(binding.scope, { side, key, text, files: [] });
+        chat.db
+          .prepare('UPDATE entries SET promptId=?,delivery=? WHERE id=?')
+          .run(key, 'working', message_id);
+        active.push(key);
+        return message_id;
+      };
+      const run = (
+        source: string,
+        action: 'member.preview' | 'member.add',
+        params: Record<string, unknown>,
+      ) =>
+        executeOwner(
+          { taskRooms: f.app } as any,
+          tickets.take(
+            tickets.offer(binding, {
+              source,
+              action,
+              target,
+              params,
+              ...(action === 'member.add' ? { confirmedProposal: action } : {}),
+            }),
+          )!,
+        );
+      const choice = () => ({
+        slot: 'Reviewer',
+        role: 'Reviewer',
+        agentTemplate: 'Agent',
+        brain: 'test',
+        configurationRevision: config.read().revision,
+      });
+      const initial = say('owner', 'Предложи участника для ' + target);
+      if (mode === 'different selection')
+        expect((await run(initial, 'member.preview', { ...choice(), brain: 'other' })).state).toBe(
+          'succeeded',
+        );
+      if (mode !== 'missing') {
+        const shown = await run(initial, 'member.preview', choice());
+        expect(shown).toMatchObject({ state: 'succeeded', model, changed: false });
+      }
+      say(
+        'assistant',
+        `Добавить Reviewer в ${target}, роль Reviewer, шаблон Agent, Brain test, ${model} high?`,
+      );
+      if (mode === 'custom') save('test', 'model: custom-expensive');
+      if (mode === 'fallback') save('test', 'model_chain: [gpt-6-luna, gpt-6.1-sol]');
+      const yes = say('owner', 'Да');
+      const again = await run(yes, 'member.preview', choice());
+      expect(again.changed).toBe(!['unchanged', 'different selection'].includes(mode));
+      const result = await run(yes, 'member.add', { ...choice(), previewHash: again.previewHash });
+      if (mode === 'unchanged' || mode === 'different selection') {
+        expect(result.state).toBe('running');
+        await expect
+          .poll(
+            async () =>
+              (await f.app.memberAddition(created.body.task.task_id, String(result.receipt))).state,
+          )
+          .toBe('succeeded');
+        expect(f.supervisor.spawn).toHaveBeenCalledOnce();
+      } else {
+        expect(result).toMatchObject({ state: 'rejected', reason: 'confirm_choice' });
+        expect(f.supervisor.spawn).not.toHaveBeenCalled();
+      }
+    } finally {
+      chat.close();
+      vi.unstubAllEnvs();
+      await f.server.close();
+    }
+  },
+);

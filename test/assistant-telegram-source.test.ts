@@ -176,3 +176,18 @@ it('accepts proposal evidence only for a later Telegram message with known send 
     time.mockRestore();
   }
 });
+
+it('binds a reply to the resolved Owner source of the sending turn only',async()=>{
+  for (const same of [true,false]){
+    const next='E'.repeat(64),turn=['task'];
+    const tracker=new TelegramDeliveries(()=>channel,async(_route,wire)=>wire===next?{...receipt,messageId:9}:receipt);
+    tracker.accept({messages:[payload]},incoming.recipient,turn);
+    const original=await tracker.resolve(incoming.wireId,incoming.recipient);
+    tracker.acknowledge(same?turn:[...turn],channel.address,['proposal']);
+    tracker.accept({messages:[{...payload,wire_id:next,occurred_at_ms:Date.now()}]},incoming.recipient,['answer']);
+    const reply=await tracker.resolve(next,incoming.recipient);
+    expect(reply?.proposal).toEqual(['proposal']);
+    expect(reply?.proposalOrigin?.source).toBe(same?original!.id:undefined);
+    expect(reply?.id).not.toBe(original?.id);
+  }
+});

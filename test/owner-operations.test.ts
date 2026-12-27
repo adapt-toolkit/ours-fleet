@@ -595,9 +595,15 @@ it('uses the preceding member proposal as evidence and checks named choices with
     expect(
       memberSettingsMatch(a, selection, { ...shown, model: 'backup', fallbacks: ['primary'] }),
     ).toBe(false);
-    expect(sameMemberChoice(a, 'task', 'Reviewer', shown)).toBe(true);
-    expect(sameMemberChoice(a, 'task', 'Reviewer', { ...shown, previewHash: 'new' })).toBe(true);
-    expect(sameMemberChoice(a, 'task', 'Reviewer', { ...shown, effort: 'high' })).toBe(false);
+    const plainCommand = { ...a, input: { ...a.input, confirmedProposal: undefined } };
+    expect(sameMemberChoice(a, 'task', selection, shown)).toBe(false);
+    expect(sameMemberChoice(plainCommand, 'task', selection, shown)).toBe(true);
+    expect(
+      sameMemberChoice(plainCommand, 'task', selection, { ...shown, previewHash: 'new' }),
+    ).toBe(true);
+    expect(sameMemberChoice(plainCommand, 'task', selection, { ...shown, effort: 'high' })).toBe(
+      false,
+    );
     const plain = {
       ...a,
       words: directWords('Добавь Reviewer в MSN-2, роль Reviewer, шаблон Agent с его Brain'),

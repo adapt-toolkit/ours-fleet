@@ -139,7 +139,7 @@ export const groups = {
     'task.progress': 'One milestone in text.',
     'task.report': 'Use markdown and expectedMarkdown.',
     'member.preview':
-      'Use mission key as target. Use configurationRevision from config.get, slot, role, agentTemplate and optional brain. Compare the model, ordered fallbacks and effort to any explicit constraints. A changed choice needs a new Owner decision.',
+      'Use mission key as target. Use configurationRevision from config.get, slot, role, agentTemplate and optional brain. Compare the model, ordered fallbacks and effort to any explicit constraints. Preview before proposing. A changed choice or missing pre-proposal preview needs a new Owner decision.',
     'member.add':
       'Use the same selection as member.preview plus previewHash. Naming mission, slot, role, template and saved Brain (or selecting the template default) suffices. Never require a summary or technical defaults. Pass any explicitly requested model, models (ordered chain) or effort in params, including custom IDs. Preview again after stale_state. Ask only for a changed selection or missing consent.',
     'member.get': 'Use requestId to inspect the addition.',
