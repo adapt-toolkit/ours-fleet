@@ -261,14 +261,20 @@ it('binds a new mission member to the configuration shown and replays the origin
     await expect(f.app.memberAddition(id, request.requestId)).rejects.toThrow('not found');
     let allowed = true;
     const guard = () => { if (!allowed) throw Error('revoked'); };
-    const revoked = { ...request, requestId: 'revoked-123', configurationRevision: config.read().revision };
+    // Only manual choices await the inline catalog. Supply a valid preview so
+    // both denials below depend on the mutation during that await.
+    const manual = { ...request, brain: { inline: { harness: 'claude-code', model: 'second' } },
+      configurationRevision: config.read().revision };
+    const { previewHash } = await f.app.previewMember(id, manual);
+    const revoked = { ...manual, previewHash, requestId: 'revoked-123' };
     await expect(f.app.addMember(id, revoked, {inline: async () => { allowed = false; }}, guard))
       .rejects.toThrow('revoked');
     await expect(f.app.memberAddition(id, revoked.requestId)).rejects.toThrow('not found');
     expect(f.supervisor.spawn).not.toHaveBeenCalled();
-    const interrupted = { ...request, requestId: 'interrupted-123', configurationRevision: config.read().revision };
+    const interrupted = { ...manual, previewHash, requestId: 'interrupted-123' };
     await expect(f.app.addMember(id, interrupted, {inline: async () => { change('newer'); }}))
       .rejects.toThrow(/review/i);
+    expect(config.read().revision).not.toBe(manual.configurationRevision);
     await expect(f.app.memberAddition(id, interrupted.requestId)).rejects.toThrow('not found');
     expect(f.supervisor.spawn).not.toHaveBeenCalled();
     const current = { ...request, requestId: 'reviewed-123', configurationRevision: config.read().revision };
