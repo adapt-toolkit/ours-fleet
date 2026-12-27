@@ -241,6 +241,62 @@ it('accepts startup without waiting for a worker, deduplicates it, and cancellat
   } finally { await f.server.close(); }
 });
 
+it('does not disclose or reuse a queued launch after the template selection changes', async () => {
+  const f = await fixture(true);
+  try {
+    const actor = { kind: 'local_control', surface: 'cli' } as const;
+    const task = await f.app.createTask({ actor, origin: { type: 'cli' },
+      title: 'Pinned', template: 'research', deferLayoutStart: true });
+    const id = task.task_id;
+    expect(task.state).toBe('provisioning');
+    const run = f.app.taskLayout(id);
+    expect(run.operation).not.toHaveProperty('launchSelection');
+    const path = layoutRunPath(run.run_id).replace(/\.json$/, '.op.json');
+    const op = JSON.parse(readFileSync(path, 'utf8'));
+    expect(op.launchSelection).toMatch(/^[a-f0-9]{64}$/);
+    writeFileSync(path, JSON.stringify({ ...op, launchSelection: 'stale' }));
+    await f.settle();
+    expect(f.app.taskLayout(id).operation).toMatchObject({ status: 'failed' });
+    expect(f.app.getTask(id).task.blocked?.reason).toContain('settings changed');
+    expect(f.supervisor.spawn).not.toHaveBeenCalled();
+    expect(f.rooms.size).toBe(0);
+  } finally { await f.server.close(); }
+});
+
+it('accepts a pinned template before effects, persists the worker failure and retries the same mission', async () => {
+  const f = await fixture(true);
+  try {
+    const task = await f.app.createTask({ actor: { kind: 'local_control', surface: 'cli' },
+      origin: { type: 'cli' }, title: 'Run later', template: 'research', backlog: true });
+    const id = task.task_id, url = '/api/v1/tasks/' + id + '/start';
+    const start = () => f.call('POST', url, undefined, {}, false);
+    const first = await start();
+    expect(first.status).toBe(202);
+    expect(first.body.task.state).toBe('provisioning');
+    expect((await start()).status).toBe(202);
+    expect(f.workers).toHaveLength(1);
+    expect(f.supervisor.spawn).not.toHaveBeenCalled();
+    expect(f.rooms.size).toBe(0);
+    const initial = f.app.taskLayout(id).operation!;
+    expect(initial.status).toBe('launching');
+    vi.spyOn(f.layouts, 'initializeRooms').mockRejectedValueOnce(Error('test worker unavailable'));
+    await f.settle();
+    expect(f.app.taskLayout(id).operation).toMatchObject({ status: 'failed', error: 'test worker unavailable' });
+    expect(f.app.taskProvisioningOutcome(id).blocker).toContain('test worker unavailable');
+    await expect(f.app.runTaskLayoutOperation({ actor: { kind: 'internal_worker', surface: 'cli' },
+      taskId: id, operation: 'start', operationId: initial.id })).rejects.toThrow();
+    expect(f.supervisor.spawn).not.toHaveBeenCalled();
+    expect((await start()).status).toBe(202);
+    await f.settle();
+    expect(f.app.taskLayout(id).operation).toMatchObject({ status: 'succeeded' });
+    expect(f.app.taskProvisioningOutcome(id)).toMatchObject({ kind: 'ready' });
+    expect(f.app.getTask(id).task.blocked).toBeUndefined();
+    expect(vi.mocked(f.supervisor.spawn).mock.calls[0][6]?.preview).toBeDefined();
+    expect(f.supervisor.spawn).toHaveBeenCalledOnce();
+    expect(f.rooms.size).toBe(1);
+  } finally { await f.server.close(); }
+});
+
 it.each([true, false])('starts a backlog template via the shared mission engine without a review (pinned=%s)', async pinned => {
   const f = await fixture(true);
   try {

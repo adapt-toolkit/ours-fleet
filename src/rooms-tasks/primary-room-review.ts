@@ -66,6 +66,8 @@ export async function reviewPrimaryRoom(input: {
   /** A direct mission launch already supplies the full plan. Standalone
    * rooms and explicit confirmation codes use the legacy review protocol. */
   mission?: boolean;
+  /** A detached worker must hold the accepted start and match its selection. */
+  deferred?: { selection: string; assertCurrent: () => void };
   review?: RoomReviewRequest;
   actor: TaskRoomActor;
   cfg: FleetConfig;
@@ -81,14 +83,17 @@ export async function reviewPrimaryRoom(input: {
   if ((!input.mission && !input.review) || !template?.members.length) return;
   const review = input.review ?? {};
   const direct = input.mission && review.confirmation === undefined;
-  if (actor.kind === 'internal_worker') throw Error('A worker cannot originate a member launch.');
+  const worker = actor.kind === 'internal_worker';
+  if (worker && (!direct || !input.deferred || target.operation !== 'task.start'))
+    throw Error('A worker cannot originate a member launch.');
   const manual = () => {
     requireLocalLaunch(
       !(
-        (actor.kind === 'local_control' && (direct || actor.surface === 'cli')) ||
+        worker || (actor.kind === 'local_control' && (direct || actor.surface === 'cli')) ||
         (actor.kind === 'authenticated_owner' && !!actor.cid && !!review.assertOwner)
       ),
     );
+    input.deferred?.assertCurrent();
     review.assertOwner?.();
   };
   manual();
@@ -135,8 +140,7 @@ export async function reviewPrimaryRoom(input: {
   // The reusable preference contains no task, room or authorization to
   // launch. Every code is separately bound to one exact manual command.
   const scope = { actor, configuration: cfg.files[0] };
-  const selection = digest({
-    scope,
+  const inputs = {
     template: {
       name: template.name,
       version: template.version,
@@ -146,7 +150,11 @@ export async function reviewPrimaryRoom(input: {
     choices,
     owner: cfg.rooms?.owner.expected_cid,
     subscription: account.revision ?? null,
-  });
+  };
+  const selection = digest({ scope, ...inputs });
+  const launchSelection = digest({ plan, ...inputs });
+  if (input.deferred && input.deferred.selection !== launchSelection)
+    throw Error('The saved mission settings changed. Retry Start with the current settings.');
   const key = digest({ scope, target });
   const binding = digest({ key, selection, plan, action });
   const assertCurrent = () => {
@@ -206,7 +214,7 @@ export async function reviewPrimaryRoom(input: {
   guard();
   let bound = false;
   return {
-    guard,
+    guard, launchSelection,
     layoutSeat(task: TaskRecord, id: string, roleId: string, definition: AgentTemplateDefinition): MemberReview {
       const index = template.members.findIndex(m => m.launch_definition_id === id);
       const sealed = defs?.[id];

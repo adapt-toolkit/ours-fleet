@@ -374,15 +374,17 @@ export class TaskRoomApplicationService {
     try {
       await this.layouts().ensureRun(task);
       if (defer) {
-        await this.layouts().launch(task, 'start');
+        primary?.guard();
+        await this.layouts().launch(task, 'start', undefined, primary?.launchSelection);
         return { task: readTask(task.task_id), status: 'in_progress' };
       }
       await this.layouts().initializeRooms(task, primary);
     }
     catch (error) {
       const reason = `layout run could not be created: ${(error as Error).message}`;
-      // Keep interrupted, fully pinned template runs resumable by the original start.
-      if (!templateMission(task)) persistBlockTask(task.task_id, reason);
+      const current = readTask(task.task_id);
+      if (current.state === 'provisioning' && !current.terminal_intent && current.deletion?.status !== 'pending')
+        persistBlockTask(task.task_id, reason);
       throw new FleetError('conflict', reason, { details: { task: task.task_id } });
     }
     return { task: activateTask(task.task_id), status: 'ready' };
@@ -506,7 +508,7 @@ export class TaskRoomApplicationService {
     const ref = template && { name: template.name, version: template.version, content_hash: template.content_hash };
     if (task.layout) {
       if (request.backlog || request.noRoom) return task;
-      const result = await this.ensureLayoutWork(task, false, primary);
+      const result = await this.ensureLayoutWork(task, request.deferLayoutStart, primary);
       if (result.status === 'ready') recordTaskProvisioningOutcome(this.taskProvisioningOutcome(task.task_id));
       return result.task;
     }
@@ -1300,7 +1302,7 @@ export class TaskRoomApplicationService {
         mission: true, review: input.memberReview, actor: input.actor, cfg, template: snapshot,
         target: taskReviewTarget(task), action: { title: task.title, brief: task.brief, roomPolicy },
       });
-      return this.ensureLayoutWork(task, false, primary);
+      return this.ensureLayoutWork(task, input.deferLayoutStart, primary);
     }
     if (task.layout) {
       if (input.template || input.members || input.anonymous !== undefined)
@@ -1432,7 +1434,7 @@ export class TaskRoomApplicationService {
         throw error;
       }
       unlock();
-      if (task.layout) return this.ensureLayoutWork(task, false, primary);
+      if (task.layout) return this.ensureLayoutWork(task, input.deferLayoutStart, primary);
     } else if (!task.room_id && task.execution_plan && input.anonymous !== undefined) {
       task = updateTaskExecutionPlan(task.task_id, { ...task.execution_plan, room_policy: roomPolicy });
     } else if (!task.template || task.template.name !== snapshot.name || task.template.content_hash !== snapshot.content_hash)

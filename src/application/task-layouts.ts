@@ -1,3 +1,5 @@
+import { loadConfig } from '../config.js';
+import { reviewPrimaryRoom, taskReviewTarget } from '../rooms-tasks/primary-room-review.js';
 import { requireManualLaunch } from './team-authority.js';
 import { publishFleetResourceCommit } from './resource-observer.js';
 /** Task ↔ Room Layout bridge.
@@ -257,6 +259,13 @@ export class TaskLayouts {
   }
 
   readOperation(runId: string): TaskLayoutOperationRecord | undefined {
+    const saved = this.workerOperation(runId);
+    if (!saved) return;
+    const { launchSelection: _private, ...record } = saved;
+    return record;
+  }
+
+  private workerOperation(runId: string): (TaskLayoutOperationRecord & { launchSelection?: string }) | undefined {
     const path = this.operationPath(runId);
     try {
       if (!existsSync(path)) return;
@@ -282,7 +291,7 @@ export class TaskLayouts {
     });
   }
 
-  private writeOperation(runId: string, record: Omit<TaskLayoutOperationRecord, 'updated_at'>): void {
+  private writeOperation(runId: string, record: Omit<TaskLayoutOperationRecord, 'updated_at'> & { launchSelection?: string }): void {
     layoutRunPath(runId); // validates the ID and creates the private layouts directory
     const worker = record.operation === 'start' && record.status === 'running'
       ? {pid:process.pid,...processIncarnation(process.pid)} : undefined;
@@ -327,7 +336,7 @@ export class TaskLayouts {
   }
 
   /** Accept an operation and run it in a detached worker; the outcome is recorded for polling. */
-  async launch(task: TaskRecord, operation: TaskLayoutOperation, room?: string): Promise<TaskLayoutOperationRecord> {
+  async launch(task: TaskRecord, operation: TaskLayoutOperation, room?: string, launchSelection?: string): Promise<TaskLayoutOperationRecord> {
     if (operation === 'start' || operation === 'open') requireManualLaunch();
     const link = task.layout;
     if (!link) throw Error(`task ${task.task_id} has no layout`);
@@ -345,7 +354,7 @@ export class TaskLayouts {
         return current;
       if (operation !== 'close' && current && ['launching', 'running'].includes(current.status) && Date.now() - Date.parse(current.updated_at) < 10 * 60_000)
         throw new FleetError('conflict', `layout operation already in progress: ${current.operation}${current.room ? ' ' + current.room : ''}`);
-      this.writeOperation(link.run_id, record);
+      this.writeOperation(link.run_id, { ...record, launchSelection });
       accepted = true;
       return record;
     });
@@ -368,11 +377,19 @@ export class TaskLayouts {
     const link = task.layout;
     if (!link) throw Error(`task ${task.task_id} has no layout`);
     const record = { id: operationId ?? randomUUID(), operation, ...(room ? { room } : {}) };
-    if (!operationId) await withFileLock(this.operationPath(link.run_id) + '.lock', () => this.writeOperation(link.run_id, { ...record, status: 'running' }));
-    else if (!await this.updateOperation(link.run_id, { ...record, status: 'running' }) && operation === 'start')
-      throw new FleetError('conflict', 'startup worker superseded');
+    const templateStart = operation === 'start' && templateMission(task);
+    const selection = await withFileLock(this.operationPath(link.run_id) + '.lock', () => {
+      const current = this.workerOperation(link.run_id);
+      if (operation === 'start' && (operationId || templateStart)) {
+        if (!operationId || current?.id !== operationId || current.operation !== 'start' || current.status !== 'launching')
+          throw new FleetError('conflict', 'startup worker superseded');
+      }
+      if (!operationId || current?.id === operationId)
+        this.writeOperation(link.run_id, { ...record, status: 'running' });
+      return current?.launchSelection;
+    });
     try {
-      await this.perform(task, operation, room);
+      await this.perform(task, operation, room, templateStart ? { selection, id: record.id } : undefined);
       await this.updateOperation(link.run_id, { ...record, status: 'succeeded' });
     } catch (error) {
       await this.updateOperation(link.run_id, { ...record, status: 'failed', error: (error as Error).message ?? String(error) });
@@ -380,11 +397,27 @@ export class TaskLayouts {
     }
   }
 
-  private async perform(task: TaskRecord, operation: TaskLayoutOperation, room?: string): Promise<void> {
+  private async perform(task: TaskRecord, operation: TaskLayoutOperation, room?: string,
+    deferred?: { selection?: string; id: string }): Promise<void> {
     const link = task.layout!;
     if (operation === 'start') {
       try {
-        await this.initializeRooms(task);
+        let primary;
+        if (deferred && task.execution_plan?.snapshot.members.length) {
+          if (!deferred.selection) throw Error('Missing start settings. Retry Start for this mission.');
+          const assertCurrent = () => {
+            const op = this.readOperation(link.run_id);
+            if (op?.id !== deferred.id || op.operation !== 'start' || op.status !== 'running')
+              throw new FleetError('conflict', 'startup worker superseded');
+          };
+          primary = await reviewPrimaryRoom({
+            mission: true, actor: { kind: 'internal_worker', surface: 'cli' },
+            deferred: { selection: deferred.selection, assertCurrent },
+            cfg: loadConfig(this.configPath), template: task.execution_plan.snapshot,
+            target: taskReviewTarget(task), action: { operation: 'start' },
+          });
+        }
+        await this.initializeRooms(task, primary);
         if (readTask(task.task_id).state !== 'active') activateTask(task.task_id);
       } catch (error) {
         const current = readTask(task.task_id);
