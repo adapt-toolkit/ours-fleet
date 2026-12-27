@@ -1,10 +1,11 @@
 import { resolveTaskRef } from '../rooms-tasks/task-state.js';
 import { ownerFailure } from '../application/owner-operations.js';
+import { chatConfig, chatEnabled } from '../assistant-chat/binding.js';
 import { ownerHelp } from '../assistant-chat/owner-help.js';
 import {
   type Admission,
   type Outcome,
-  isWorkAction,
+  isWorkAction, isWorkspaceAction,
   canPerformWork,
   reads,
   runOnce,
@@ -54,9 +55,13 @@ export async function executeOwner(s: WebServices, a: Admission, auth?: WebAuth)
   // A replay can return from runOnce without entering the member service.
   if ((action === 'member.add' || action === 'member.get' || action === 'member.preview') && !boundOwner(a))
     return { state: 'rejected', code: 'forbidden' };
-  if (action === 'help') return { state: 'succeeded', ...ownerHelp(target, a.actor && !a.actor.workspaceOwner ? isWorkAction : undefined) };
+  if (action === 'help') {
+    const personal = a.actor?.workspaceOwner && chatEnabled() && chatConfig()?.cid === a.cid;
+    const allowed = !a.actor || personal ? undefined : a.actor.workspaceOwner ? isWorkspaceAction : isWorkAction;
+    return { state: 'succeeded', ...ownerHelp(target, allowed) };
+  }
   if (action === 'receipt') {
-    const stored = lookupStoredOperation(target, a.owner);
+    const stored = lookupStoredOperation(target, a);
     if (stored?.memberAddition) return memberOutcome(s, a, stored.result);
     const previous = stored?.result;
     if (!previous) return { state: 'unknown' };

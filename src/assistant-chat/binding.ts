@@ -56,6 +56,12 @@ function storedConfig():ChatConfig|undefined{
  return {scope:c.scope,cid:c.cid,since:c.since,archives:c.archives??[],
    ...(typeof c.restoredFrom==='string' && /^ap_[0-9a-f-]{36}$/.test(c.restoredFrom) && c.restoredFrom!==c.scope ? {restoredFrom:c.restoredFrom} : {})};
 }
+// Pre-upgrade work receipts included the currently enrolled Assistant scope.
+// This returns no chat access, including when personal delivery is disabled.
+export function priorAssistantWorkScope(cid: string) {
+ const config = storedConfig();
+ return config?.cid === cid ? config.scope : undefined;
+}
 function live(r:ManagedRuntime){
  if(r.role!=='Assistant'||r.task||r.dir!==agentDir('Assistant')||!OURS_ADDRESS.test(r.cid)||!r.capability)return false;
  try{

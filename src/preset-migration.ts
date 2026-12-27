@@ -186,6 +186,8 @@ const TEMPLATE_QUESTION_ROLE: Readonly<Record<string, readonly string[]>> = {
     '422cc8a0e07a9a1d5c5ca974191ca1ff6650eaac411fa18b45311a0acfa1e881',
     // Previous stock charter required a separate team permissions screen.
     '0a09ce4ee778d772cbf8a6b52d7391a8eb67563f15b0b78eee6f119a631704e6',
+    // Previous stock charter still described deleting the room on completion.
+    'a266990430955bcefd601e4c6f638348bbe779f26a51b02566c868de8fa857ae',
   ],
 };
 

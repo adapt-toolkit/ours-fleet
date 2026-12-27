@@ -185,7 +185,7 @@ it('rejects edited and stale Telegram, generation replacement, and post-admissio
   writeFileSync(join(binding.runtime.dir, '.ours-bridge', 'descriptor.json'), '{}');
   expect(() => claims.take(next)).toThrow();
 });
-async function ownerEndpoint() {
+async function ownerEndpoint(managed = false) {
   const dir = join(binding.runtime.dir, '.ours-bridge');
   const desc = join(dir, 'descriptor.json');
   const params = { socket: socketPath(join(dir, 'g2.sock')), generation: 2, capability: 'test' };
@@ -196,7 +196,8 @@ async function ownerEndpoint() {
     client: {} as never,
     identities: { list: async () => ['Assistant'] } as never,
     remoteDaemonFiles: true,
-    personal: () => binding,
+    personal: () => managed ? verifiedChatBinding(binding.runtime) : binding,
+    managedRuntime: managed ? () => binding.runtime : undefined,
     teamInputs: () => {
       throw Error('unused');
     },
@@ -1072,3 +1073,110 @@ it('publishes the request ID contract and keeps private and elevated requests on
     await endpoint.close();
   }
 }, 20_000);
+
+it('keeps App missions and workspace work available to a verified permanent Assistant with chat off', async () => {
+  vi.stubEnv('OURS_FLEET_ASSISTANT_CHAT', 'legacy');
+  writeV2Fixture(join(home, 'fleet.yaml'), {});
+  const api = new TaskRoomApplicationService();
+  const task = await api.createTask({ actor: { kind: 'local_control', surface: 'web' },
+    origin: { type: 'web' }, title: 'From App', backlog: true, noRoom: true });
+  const execute = vi.fn(async ({actionId}) => ({state:'accepted',roleId:'Atlas',actionId}));
+  const services = { taskRooms: api, commands: {execute} } as unknown as WebServices;
+  const { endpoint, desc } = await ownerEndpoint(true);
+  const client = new Client({ name: 'workspace-assistant', version: '1' });
+  const web = await startWebControlServer({
+    onRevokeAll() {},
+    onOwnerTicket: (ticket, signature, read) => ownerTicket(services, ticket, signature, read),
+  });
+  try {
+    await client.connect(new StdioClientTransport({
+      command: process.execPath, args: [resolve('dist/agent-ours/bridge.js')], cwd: home,
+      env: { FLEET_OURS_BRIDGE_DESCRIPTOR: desc }, stderr: 'pipe',
+    }));
+    const tool = (await client.listTools()).tools.find(t => t.name === 'fleet_owner')!;
+    const schema = JSON.stringify(tool.inputSchema);
+    for (const action of ['agent.restart', 'list.create', 'layout.save', 'session.command'])
+      expect(schema).toContain(action);
+    for (const action of ['profile.probe', 'chat.inspect', 'contact.send', 'session.permission'])
+      expect(schema).not.toContain(action);
+    const invoke = (request: unknown) => client.callTool({ name:'fleet_owner', arguments:{request} });
+    const read = async (action: string, target: string) => {
+      const result = await invoke({action, target, params:{}});
+      expect(result.isError).not.toBe(true);
+      return JSON.parse((result.content as Array<{text:string}>)[0].text);
+    };
+    expect((await read('tasks','fleet')).tasks).toContainEqual(expect.objectContaining({taskId:task.task_id}));
+    expect((await read('task.get',task.task_id)).task.title).toBe('From App');
+    expect((await read('help','sessions')).actions).not.toHaveProperty(['session.permission']);
+    for (const extra of [
+      { requestId: undefined }, { action:'chat.inspect' },
+      { action:'agent.create', params: {request:{highRiskAcknowledged:true}} },
+      { action:'session.native', params: {field:'sandbox'} },
+      { action:'receipt', params: {administration:true} },
+    ]) expect((await invoke({...restart, ...extra})).isError).toBe(true);
+    for (const mode of ['legacy','pause','1']) {
+      vi.stubEnv('OURS_FLEET_ASSISTANT_CHAT',mode);
+      expect(JSON.stringify((await invoke(restart)).content)).toContain('accepted');
+    }
+    expect(execute).toHaveBeenCalledOnce();
+  } finally {
+    await client.close();
+    await web.close();
+    await endpoint.close();
+  }
+}, 20_000);
+
+it('replays a pre-upgrade Assistant work receipt in legacy and paused modes without changing the receipt', async () => {
+  const {digest} = await import('../src/assistant-chat/store.js');
+  const {WorkspaceDeviceStore} = await import('../src/web/workspace-devices.js');
+  const devices = new WorkspaceDeviceStore();
+  const owner = digest(['fleet-agent', devices.workspaceId, binding.scope, 'Assistant', false, binding.cid]);
+  devices.close();
+  const tickets = new OwnerTickets();
+  const original = tickets.take(tickets.offerWork(binding.runtime, restart))!;
+  const run = vi.fn(async () => ({state:'succeeded'}));
+  const result = await runOnce({...original, owner, scope:binding.scope}, run);
+  const pending = tickets.offerWork(binding.runtime, restart);
+  vi.stubEnv('OURS_FLEET_ASSISTANT_CHAT','legacy');
+  const grant = tickets.take(pending)!;
+  for (const mode of ['legacy','pause','1']) {
+    vi.stubEnv('OURS_FLEET_ASSISTANT_CHAT', mode);
+    const claim = tickets.take(tickets.offerWork(binding.runtime, restart))!;
+    expect(claim.owner).toBe(grant.owner);
+    expect(await runOnce(claim, run)).toEqual(result);
+    expect(await executeOwner({} as WebServices, {...claim, input:{
+      action:'receipt', target:String(result.receipt), params:{}, source:'',
+    }})).toEqual(result);
+    await expect(runOnce({...claim, input:{...claim.input,target:'Other'}},run))
+      .rejects.toMatchObject({code:'idempotency_conflict'});
+  }
+  expect(run).toHaveBeenCalledOnce();
+});
+
+it('shows protected help only while the personal Assistant binding is active', async () => {
+  const tickets = new OwnerTickets();
+  const claim = tickets.take(tickets.offerWork(binding.runtime, {
+    action:'help', target:'sessions', params:{},
+  }))!;
+  const help = async () => (await executeOwner({} as WebServices, claim)).actions;
+  expect(await help()).toHaveProperty(['session.permission']);
+  vi.stubEnv('OURS_FLEET_ASSISTANT_CHAT','pause');
+  expect(await help()).not.toHaveProperty(['session.permission']);
+  expect(await help()).toHaveProperty(['session.command']);
+});
+
+it('does not delegate workspace authority to temporary or assigned Assistant runtimes', () => {
+  vi.stubEnv('OURS_FLEET_ASSISTANT_CHAT','pause');
+  const tickets = new OwnerTickets();
+  const temp = {...binding.runtime, dir:agentDir('Assistant',true)};
+  mkdirSync(join(temp.dir,'.ours-bridge'),{recursive:true});
+  writeFileSync(join(temp.dir,'.ours-bridge','descriptor.json'),JSON.stringify(temp));
+  for (const runtime of [temp, {...binding.runtime,task:true}]) {
+    expect(() => tickets.offerWork(runtime,restart)).toThrow('forbidden');
+    const claim = tickets.take(tickets.offerWork(runtime,{action:'tasks', target:'fleet', params:{}}))!;
+    expect(claim.actor?.workspaceOwner).toBeFalsy();
+  }
+  const pending = tickets.offerWork(binding.runtime,restart);
+  binding.runtime.task = true;
+  expect(() => tickets.take(pending)).toThrow('forbidden');
+});

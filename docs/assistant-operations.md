@@ -20,7 +20,7 @@ After an interrupted call, check the operation receipt and actual state. Use `re
 
 ## Routine workspace operations
 
-The permanent Assistant with a verified personal binding can manage agents, live and saved settings, active sessions, lists and layouts in this workspace. The same runtime check applies on ticket creation and redemption. Ordinary actions require neither a recent Owner message nor particular words in a proposal. A standard `agent.create` may omit the prior preview. Supply `previewHash` to pin a reviewed choice. Use the actual generation and revision wherever required.
+The authenticated permanent Assistant outside a mission can manage missions created in the App, agents, live and saved settings, active sessions, lists and layouts in this workspace. Fleet verifies the runtime when creating and redeeming a ticket and checks the active identity before acting. Pausing or disabling personal chat leaves this work authority and its request IDs intact. Private and elevated actions still require the protected channel. Ordinary actions require neither a recent Owner message nor particular words in a proposal. A standard `agent.create` may omit the prior preview. Supply `previewHash` to pin a reviewed choice. Use the actual generation and revision wherever required.
 
 For example, after a request to compact the context, select the supported command from the session's capabilities. The user can say “почисти контекст” without naming a slash command.
 
@@ -39,7 +39,7 @@ The permanent Assistant can also handle administrative and private actions on be
 The [registration and verification matrix](assistant-operation-coverage.md) records the historical App inventory. The following authority labels distinguish the two paths.
 
 - A means authenticated work in the agent's scope.
-- W means ordinary workspace work by the authenticated personal Assistant.
+- W means ordinary workspace work by the authenticated permanent Assistant outside a mission.
 - O means a direct request for this action and target. No extra Settings step.
 - M adds explicit agreement on the provider, model and effort being chosen, including paid upgrades and named presets. Use the actual account's available choices. Never substitute.
 - D adds explicit agreement to the consequence and exact target, retaining App preview, identity, revision and confirmation guards. Obtain missing consent conversationally.

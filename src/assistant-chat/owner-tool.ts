@@ -3,7 +3,7 @@ import { FleetError } from '../application/errors.js';
 import { createHmac } from 'node:crypto';
 import type { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { z } from 'zod';
-import { assistantOperation, reads, workOperation, workRequest, type OwnerTickets } from '../application/owner-operations.js';
+import { assistantOperation, reads, workOperation, workspaceOperation, workActor, workRequest, type OwnerTickets } from '../application/owner-operations.js';
 import type { TelegramDeliveries } from '../application/telegram-deliveries.js';
 import { requestWebControl } from '../web/control.js';
 import { agentDir } from '../paths.js';
@@ -23,6 +23,8 @@ export function registerOwnerTool(
   managedRuntime?: () => ManagedRuntime | undefined,
 ) {
   const administrative = bind?.()?.runtime.role === 'Assistant';
+  const runtime = managedRuntime?.();
+  const workspace = administrative || (!!runtime && workActor(runtime).workspaceOwner);
   server.registerTool(
     'fleet_owner',
     {
@@ -31,9 +33,10 @@ export function registerOwnerTool(
         + 'For missions, rooms and participants no Owner message, proposal, Telegram ID or preview is required. '
         + 'Use standing model and cost preferences. Ask only for a new decision. '
         + existingMissionRoute + ' Use help with target missions, sessions or organization.'
-        + (administrative ? ' Routine agent, session, model, list and layout operations need no source or proposal. Repeat the exact target in params.confirmation for deletion or fresh context. For private, elevated and protected administrative actions follow the source and consent instructions in help. For a protected receipt set params.administration=true. Never send secrets.' : ''),
+        + (workspace ? ' Routine agent, session, model, list and layout operations need no source or proposal. Repeat the exact target in params.confirmation for deletion or fresh context.' : '')
+        + (administrative ? ' For private, elevated and protected administrative actions follow the source and consent instructions in help. For a protected receipt set params.administration=true. Never send secrets.' : ''),
       inputSchema: {
-        request: administrative ? assistantOperation : workOperation,
+        request: administrative ? assistantOperation : workspace ? workspaceOperation : workOperation,
         telegramWireId: z
           .string()
           .regex(/^[A-Fa-f0-9]{64}$/)

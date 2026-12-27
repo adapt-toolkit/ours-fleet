@@ -99,6 +99,7 @@ export class ConversationEventStore {
   private readonly segmentRanges = new Map<string, { first?: number; last?: number; damaged: boolean }>();
   private readonly generationFloors = new Map<string, number>();
   private readonly failedGenerations = new Set<string>();
+  private readonly failedAtOpen = new Set<string>();
   private readonly failureListeners = new Set<(generation: string) => void>();
   private unavailable = false;
   private rotateBeforeAppend = false;
@@ -123,6 +124,7 @@ export class ConversationEventStore {
     try {
       mkdirSync(this.dir, { recursive: true, mode: 0o700 });
       this.recover();
+      for (const generation of this.failedGenerations) this.failedAtOpen.add(generation);
     } catch (error) {
       this.unavailable = true;
       this.markDegraded(`store unavailable: ${(error as Error).message}`);
@@ -325,7 +327,11 @@ export class ConversationEventStore {
   }
 
   canAdmit(commandId: string, generation: string) {
-    return this.generationDurable(generation) && !this.inputClaims.has(this.claimKey('admit', commandId));
+    // A live write failure invalidates replay coverage, but this writer still
+    // knows every attempted ID. A new ID must pass the usual durable append.
+    // Never extend that guarantee to a failed generation recovered from disk.
+    return Boolean(generation) && !this.unavailable && !this.failedAtOpen.has(generation)
+      && !this.inputClaims.has(this.claimKey('admit', commandId));
   }
 
   canRestore(open: OpenPrompt) {

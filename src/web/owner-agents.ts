@@ -4,7 +4,7 @@ import { SESSION_BACKENDS } from '../session/backends.js';
 import { SessionManagement, modelChange } from '../application/session-management.js';
 import { z } from 'zod';
 import { FleetError } from '../application/errors.js';
-import type { Admission, Outcome } from '../application/owner-operations.js';
+import { workspaceAssistant, workScope, type Admission, type Outcome } from '../application/owner-operations.js';
 import { SessionCatalog } from '../application/session-catalog.js';
 import { chatConfig, transcriptAccess } from '../assistant-chat/binding.js';
 import type { CreateRoleSessionRequest } from '../application/role-creation-service.js';
@@ -48,7 +48,9 @@ export function boundOwner(a: Admission) {
   if (a.actor) {
     if (!validManagedActor({ ...a.actor, cid: a.cid, generation: a.generation })) return false;
     if (!a.actor.workspaceOwner) return true;
-    if (a.actor.role !== 'Assistant' || a.actor.temporary || a.actor.task) return false;
+    if (!workspaceAssistant(a.actor)) return false;
+    const expected = workScope(a.actor.role, a.actor.temporary, a.cid, true);
+    return expected.scope === a.scope && expected.owner === a.owner;
   }
   const current = chatConfig();
   return !!current && current.scope === a.scope && current.cid === a.cid;

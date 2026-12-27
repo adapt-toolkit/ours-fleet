@@ -9,7 +9,7 @@ import { agentActor } from './agent-actor.js';
 import { agentDir, stateRoot } from '../paths.js';
 import { replaceFileAtomically, withSynchronousFileLock } from '../atomic-file.js';
 import { digest, openChat } from '../assistant-chat/store.js';
-import { verifiedChatBinding, type ChatBinding, type ManagedRuntime } from '../assistant-chat/binding.js';
+import { priorAssistantWorkScope, type ChatBinding, type ManagedRuntime } from '../assistant-chat/binding.js';
 import { AssistantIntents } from './assistant-intents.js';
 import type { TelegramDelivery } from './telegram-deliveries.js';
 import { WorkspaceDeviceStore } from '../web/workspace-devices.js';
@@ -134,7 +134,7 @@ export function isWorkAction(action: string) {
   return (workActions as readonly string[]).includes(action);
 }
 
-// These are ordinary workspace operations for the verified personal
+// These are ordinary workspace operations for the verified permanent
 // Assistant. Mission membership never confers workspace-wide powers.
 const workspaceActions = new Set<Operation['action']>([
   'agents', 'agent.preview', 'agent.removal', 'agent.settings', 'live.settings',
@@ -143,6 +143,23 @@ const workspaceActions = new Set<Operation['action']>([
   'session.interrupt', 'session.command', 'session.update', 'session.resume', 'session.native',
   'list.create', 'list.prefix', 'list.rename', 'list.delete', 'layout.save', 'layout.delete',
 ]);
+
+export function isWorkspaceAction(action: string) {
+  return isWorkAction(action) || workspaceActions.has(action as Operation['action']);
+}
+
+// Call only after authenticating the runtime or its supervisor's ticket.
+export function workspaceAssistant(actor: {role: string; temporary: boolean; task: boolean}) {
+  return actor.role === 'Assistant' && !actor.temporary && actor.task === false;
+}
+
+export function workActor(runtime: ManagedRuntime) {
+  const { role, cid, generation } = agentActor(runtime);
+  const temporary = runtime.dir === agentDir(role, true);
+  if (runtime.assignment && !runtime.task) throw Error('forbidden');
+  const workspaceOwner = workspaceAssistant({ role, temporary, task: runtime.task });
+  return { role, cid, generation, temporary, workspaceOwner };
+}
 
 export function workRequest({action, params}: Operation) {
   if (action === 'receipt') return params.administration !== true;
@@ -178,6 +195,10 @@ export const assistantOperation = z.union([
     .refine(hasOperationId, missingId),
 ]);
 const agentRequest = request.omit({ confirmedProposal: true });
+export const workspaceOperation = z.union([
+  agentRequest.extend({ action: z.enum(reads.filter(isWorkspaceAction)) }),
+  agentRequest.extend({ action: z.enum(writes.filter(isWorkspaceAction)), requestId }),
+]).refine(workRequest, 'Protected operation');
 export const workOperation = z.union([
   agentRequest.extend({ action: z.enum(workActions.filter(readOnly)) }),
   agentRequest.extend({ action: z.enum(workActions.filter(action => !readOnly(action))), requestId }),
@@ -260,11 +281,29 @@ function verify(b: ChatBinding, input: Operation, telegram?: TelegramDelivery) {
   }
 }
 
-export function workScope(role: string, temporary: boolean, cid: string, personalScope?: string) {
+function workIdentity(workspaceId: string, role: string, temporary: boolean, cid: string, scope: string) {
+  return { scope, owner: digest(['fleet-agent', workspaceId, scope, role, temporary, cid]) };
+}
+
+export function workScope(role: string, temporary: boolean, cid: string, workspaceOwner = false) {
   const devices = new WorkspaceDeviceStore();
   try {
-    const scope = personalScope ?? digest(['workspace', devices.workspaceId]);
-    return { scope, owner: digest(['fleet-agent', devices.workspaceId, scope, role, temporary, cid]) };
+    // Separate the workspace-wide role from the same identity assigned to a task.
+    const scope = digest([workspaceOwner ? 'workspace-assistant' : 'workspace', devices.workspaceId]);
+    return workIdentity(devices.workspaceId, role, temporary, cid, scope);
+  } finally { devices.close(); }
+}
+
+// Older versions keyed work by chat scope when enabled, or ordinary workspace
+// scope otherwise. Never use a caller-supplied scope or a private operation key.
+function previousWorkOwners(a: Admission): string[] {
+  if (!a.actor?.workspaceOwner || !workspaceAssistant(a.actor)) return [];
+  const devices = new WorkspaceDeviceStore();
+  try {
+    const id = devices.workspaceId;
+    const personal = priorAssistantWorkScope(a.cid);
+    const scopes = [digest(['workspace', id]), ...(personal ? [personal] : [])];
+    return scopes.map(scope => workIdentity(id, 'Assistant', false, a.cid, scope).owner);
   } finally { devices.close(); }
 }
 
@@ -284,16 +323,14 @@ export class OwnerTickets {
   }
   offerWork(runtime: ManagedRuntime, raw: z.input<typeof operation>) {
     const input = operation.parse(structuredClone(raw));
-    const { role, cid, generation } = agentActor(runtime);
-    const temporary = runtime.dir === agentDir(role, true);
-    const binding = role === 'Assistant' && !temporary && !runtime.task ? verifiedChatBinding(runtime) : undefined;
-    if (!canPerformWork(input, !!binding)) return deny();
-    const actor = { role, temporary, task: runtime.task, ...(binding ? { workspaceOwner: true } : {}) };
+    const { role, cid, generation, temporary, workspaceOwner } = workActor(runtime);
+    if (!canPerformWork(input, workspaceOwner)) return deny();
+    const actor = { role, temporary, task: runtime.task, ...(workspaceOwner ? { workspaceOwner: true } : {}) };
     return this.reserve(input, () => {
-      const current = agentActor(runtime);
+      const current = workActor(runtime);
       if (current.cid !== cid || current.generation !== generation || current.role !== role ||
-          runtime.dir !== agentDir(role, temporary) || runtime.task !== actor.task) return deny();
-      if (binding && verifiedChatBinding(runtime)?.scope !== binding.scope) return deny();
+          current.temporary !== temporary || runtime.task !== actor.task || current.workspaceOwner !== workspaceOwner)
+        return deny();
       // A stale parent assignment must not prevent unrelated work. Grant
       // access only when the supervisor and task record still agree.
       const assignment = runtime.assignment;
@@ -303,7 +340,7 @@ export class OwnerTickets {
           Object.assign(actor, { assignedTaskId: assignment.taskId });
         } catch { /* no current parent access */ }
       }
-      return { input, actor, generation, cid, words: [], ...workScope(role, temporary, cid, binding?.scope) };
+      return { input, actor, generation, cid, words: [], ...workScope(role, temporary, cid, workspaceOwner) };
     });
   }
   offer(b: ChatBinding, raw: z.input<typeof operation>, telegram?: TelegramDelivery) {
@@ -334,18 +371,18 @@ export class OwnerTickets {
 
 export type Outcome = Record<string, unknown> & { state: string };
 const file = (key: string) => join(stateRoot(), 'assistant-chat', 'operations', key + '.json');
-function read(key: string, owner: string) {
+function read(key: string, owner: string, previous: string[] = []) {
   if (!/^[a-f0-9]{64}$/.test(key)) return deny();
   try {
     const row = JSON.parse(readFileSync(file(key), 'utf8'));
-    if (row.owner !== owner || !row.result?.state) deny();
+    if ((row.owner !== owner && !previous.includes(row.owner)) || !row.result?.state) deny();
     return row as { hash: string; memberAddition?: boolean; result: Outcome; viewHash?: string; effect?: string };
   } catch (e) {
     if ((e as NodeJS.ErrnoException).code !== 'ENOENT') throw e;
   }
 }
-export function lookupStoredOperation(key: string, owner: string) {
-  const row = read(key, owner);
+export function lookupStoredOperation(key: string, admission: Admission) {
+  const row = read(key, admission.owner, previousWorkOwners(admission));
   return row && { result: row.result, memberAddition: row.memberAddition === true };
 }
 export function lookupReceipt(key: string, owner: string) {
@@ -436,6 +473,13 @@ export async function runOnce(
     );
   const prior = withSynchronousFileLock(file(key) + '.lock', () => {
     let existing = read(key, owner);
+    for (const previous of previousWorkOwners(a)) {
+      const row = read(digest([previous, 'work', input.requestId]), previous);
+      if (!row) continue;
+      if (row.hash !== hash || (existing && existing.result.state !== 'rejected' && row.result.state !== 'rejected'))
+        throw new FleetError('idempotency_conflict', 'conflict');
+      if (!existing || existing.result.state === 'rejected') existing = row;
+    }
     if (!a.actor && input.action === 'member.add' && (!existing || existing.result.state === 'rejected')) {
       // Read only. Before template-based receipts the slot was part of the key.
       const legacy = read(digest([owner, input.source, family, target, input.params.slot ?? null]), owner);

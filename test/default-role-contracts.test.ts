@@ -42,6 +42,8 @@ describe('packaged default role contract', () => {
       expect(coordinator.persona).toMatch(/Own progress and workflow, not execution quality/);
       expect(coordinator.persona).toMatch(/immediately reply with one short sentence naming the\s+outcome and your first step/);
       expect(coordinator.persona).toMatch(/Choose the smallest sufficient team/);
+      expect(coordinator.persona).toMatch(/archives the room with its history/);
+      expect(coordinator.persona).not.toMatch(/deletes its room/);
       expect(coordinator.persona).toMatch(/harness, session, model and effort in brains/);
       expect(coordinator.persona).toMatch(/Confirm the task state before reporting activity/);
       // The coordinator speaks in its own conversation; nothing waits on a named owner channel.

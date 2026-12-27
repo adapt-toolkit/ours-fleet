@@ -5,7 +5,7 @@ import { join } from 'node:path';
 import { Wire } from '../agent-ours/wire.js';
 import { verifiedChatBinding } from '../assistant-chat/binding.js';
 import { proof } from '../assistant-chat/owner-tool.js';
-import { type Admission, operation, canPerformWork, workRequest, workScope } from '../application/owner-operations.js';
+import { type Admission, operation, canPerformWork, workRequest, workScope, workspaceAssistant } from '../application/owner-operations.js';
 import { withAgentLaunch } from '../application/team-authority.js';
 import { canonicalAddress } from '../ours-address.js';
 import { agentDir } from '../paths.js';
@@ -59,10 +59,9 @@ export async function redeem(ticket: string, signature: string): Promise<Redeeme
         )
           throw Error('forbidden');
         if (lifetime) {
-          const personal = claim.actor?.workspaceOwner && !temporary && !claim.actor.task
-            ? verifiedChatBinding(runtime) : undefined;
-          if (claim.actor?.workspaceOwner && !personal) throw Error('forbidden');
-          const expected = workScope(role, temporary, claim.cid, personal?.scope);
+          const workspaceOwner = workspaceAssistant(claim.actor!);
+          if (!!claim.actor?.workspaceOwner !== workspaceOwner) throw Error('forbidden');
+          const expected = workScope(role, temporary, claim.cid, workspaceOwner);
           if (claim.owner !== expected.owner || claim.scope !== expected.scope) throw Error('forbidden');
         }
         const input = operation.parse(claim.input);
