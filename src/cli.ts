@@ -86,7 +86,7 @@ import {
 } from './fleet-proxy.js';
 import {
   beginFleetAuditCollection, consumeFleetAuditCollection, FleetCliExit,
-  setFleetAuditLifecycleCheckpoint, setVerifiedFleetCaller,
+  setFleetAuditLifecycleCheckpoint, setVerifiedFleetCaller, verifiedFleetCaller,
   type FleetAuditAttempt, type FleetCommandOutcomeClass,
 } from './fleet-command-audit.js';
 import './harness/claude-code.js';   // registers the claude-code adapter
@@ -105,7 +105,7 @@ import { NativeConversations } from './application/native-conversations.js';
 import { RoleCreationService } from './application/role-creation-service.js';
 import { RoleRepository } from './application/role-repository.js';
 import { FleetQueryService, observeManagedSession } from './application/fleet-query-service.js';
-import { redactLogLine } from './application/log-service.js';
+import { redactLogLine, roleLogArgs, StructuredLogService } from './application/log-service.js';
 import type { LifecycleAction } from './application/role-command-service.js';
 import { localLifecycle, localRemoval } from './application/local-lifecycle.js';
 
@@ -126,12 +126,20 @@ const die = (e: unknown): never => {
   console.error(String(e instanceof Error ? e.message : e)); throw new FleetCliExit(1);
 };
 
-/** Exec a child with our stdio (logs/attach). */
-const passthrough = (cmd: string, args: string[]) =>
-  new Promise<number>(resolve => {
-    const c = spawnChild(cmd, args, { stdio: 'inherit' });
-    c.on('exit', code => resolve(code ?? 1));
-  });
+// Local administrators can inspect a named role. A managed CLI may read
+// private output from the exact process directory its supervisor authenticated.
+function managedOutputDir(name: string): string | undefined {
+  if (!ROLE_NAME_RE.test(name)) return die('Invalid role name');
+  const caller = verifiedFleetCaller();
+  if (!caller && !inManagedEnvironment()) return undefined;
+  if (caller?.caller === name) {
+    for (const temporary of [false, true]) {
+      const dir = agentDir(name, temporary);
+      if (resolvePath(dir) === resolvePath(caller.stateDir)) return dir;
+    }
+  }
+  return die('Managed sessions may read only their own private output.');
+}
 
 const program = new Command()
   .name('ours-fleet')
@@ -551,15 +559,15 @@ const controlFailure = (name: string, action: string, e: unknown, extra = ''): s
 
 program.command('peek <name> [lines]').description('pane snapshot without attaching')
   .action(async (name, lines) => {
+    const stateDir = managedOutputDir(name) ?? acpStateDir(name);
     try {
-      const stateDir = acpStateDir(name);
       if (stateDir) {
-        const response = await controlRequest(stateDir, { command: 'follow', since: 0 });
+        const response = await controlRequest(stateDir, { command: 'events_since', since: 0 }, 2_000);
         if (!response.ok)
           throw new SessionControlError(response.kind ?? 'backend', response.error ?? 'peek failed');
         const events = (response.result as { events?: SessionEvent[] } | undefined)?.events ?? [];
         for (const event of events.slice(-(lines ? Number(lines) : 40))) renderSessionEvent(event);
-      } else throw new SessionControlError('offline', 'agent session is offline');
+      } else throw new SessionControlError('control-unavailable', 'session control is unavailable');
     }
     catch (e) { die(controlFailure(name, 'peek', e)); }
   });
@@ -626,8 +634,24 @@ program.command('send <name> [text...]').description("type into the agent's cons
 
 program.command('logs <name>').description('show the role log').option('-f, --follow', 'follow')
   .action(async (name, opts) => {
-    const { cmd, args } = pickBackend().logsArgs(name, opts.follow === true);
-    process.exit(await passthrough(cmd, args));
+    const temporary = managedOutputDir(name) === agentDir(name, true);
+    const backend = pickBackend();
+    if (!opts.follow) {
+      const page = await new StructuredLogService(backend).source(name, temporary).tail(200);
+      for (const record of page.records) console.log(record.text);
+      return;
+    }
+    const { cmd, args } = roleLogArgs(backend, name, true, temporary);
+    const code = await new Promise<number>((resolve, reject) => {
+      const child = spawnChild(cmd, args, { stdio: ['ignore', 'pipe', 'pipe'] });
+      for (const [stream, output] of [[child.stdout, process.stdout], [child.stderr, process.stderr]] as const) {
+        createInterface({ input: stream, crlfDelay: Infinity })
+          .on('line', line => output.write(redactLogLine(line).text + '\n'));
+      }
+      child.once('error', reject);
+      child.once('close', code => resolve(code ?? 1));
+    });
+    if (code) throw new FleetCliExit(code);
   });
 
 cOpt(program.command('status <name>').description('declared persistent Agent unit/session state'))
