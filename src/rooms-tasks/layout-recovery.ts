@@ -1,8 +1,12 @@
 import { createHash } from 'node:crypto';
 import { canonicalAddress, samePrincipal } from '../ours-address.js';
 import type { CoworkAdapter, CoworkSeatInfo } from './cowork-adapter.js';
-import type { RoomLayoutState, LayoutSupervisor, LayoutRoom } from './layout.js';
+import type { RoomLayoutState, LayoutSupervisor, LayoutRoom, LayoutDefinition } from './layout.js';
 
+/** Room/participant keys cannot contain ':', so scoped instance keys cannot collide. */
+export function instanceKey(definition: LayoutDefinition, participant: string, room: string): string {
+  return definition.participants[participant]?.instance_scope === 'room' ? `${room}:${participant}` : participant;
+}
 export function stableRoomName(file: string, key: string) {
   return (
     key.slice(0, 24) +
@@ -34,13 +38,13 @@ export function ownerAlreadyAdmitted(
 ) {
   return seat(seats, owner.cid, owner.role);
 }
-function knownSeats(s: RoomLayoutState, spec: LayoutRoom, seats: CoworkSeatInfo[]) {
+function knownSeats(s: RoomLayoutState, room: string, spec: LayoutRoom, seats: CoworkSeatInfo[]) {
   for (const row of seats) {
     const cid = canonicalAddress(row.identity_cid);
     if (s.owner && canonicalAddress(s.owner.cid) === cid && row.role === s.owner.role) continue;
     if (
       !spec.members.some((key) => {
-        const i = s.participants[key]?.instance;
+        const i = s.participants[instanceKey(s.definition, key, room)]?.instance;
         return i && canonicalAddress(i.cid) === cid && (spec.roles?.[key] ?? key) === row.role;
       })
     )
@@ -63,11 +67,14 @@ export async function reconcileTeamStep(
     return hold('check the original task and room');
   const [kind, target, member, ...extra] = id.split(':');
   if (extra.length) return hold('invalid saved step');
-  if (kind === 'spawn' && id === 'spawn:' + target && spec.members.includes(target)) {
-    const p = s.participants[target];
+  if (kind === 'spawn') {
+    const slot = id.slice('spawn:'.length);
+    if (!spec.members.some((name) => instanceKey(s.definition, name, key) === slot))
+      return hold('check the original participant');
+    const p = s.participants[slot];
     if (!p?.owned || p.instance || p.retired || !supervisor.recoverSpawn)
       return hold('inspect the original agent registration');
-    const instance = await supervisor.recoverSpawn(target);
+    const instance = await supervisor.recoverSpawn(slot);
     if (instance) {
       if (
         instance.remote ||
@@ -104,7 +111,7 @@ export async function reconcileTeamStep(
       found.briefing !== JSON.stringify({ goal: spec.goal, contract: spec.contract })
     )
       return hold('verify the room identity and original task brief');
-    knownSeats(s, spec, found.seats);
+    knownSeats(s, key, spec, found.seats);
     room.native = {
       room_id: found.room_id,
       identity_name: found.identity_name,
@@ -130,7 +137,7 @@ export async function reconcileTeamStep(
   }
   if (!member || !spec.members.includes(member) || room.ready.includes(member))
     return hold('check the original member');
-  const i = s.participants[member]?.instance;
+  const i = s.participants[instanceKey(s.definition, member, key)]?.instance;
   if (!i) return hold('check the original participant');
   await supervisor.verify(i);
   const seats = await adapter().getSeats(room.native.room_id);

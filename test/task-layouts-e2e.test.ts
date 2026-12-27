@@ -56,6 +56,48 @@ function fakes() {
   return { rooms, running, events, supervisor, cowork, setRunId: (id: string) => { runId = id; } };
 }
 
+it('recovers an ordinary mission after spawn before the room is recorded without launching twice', async () => {
+  const config = join(root, 'fleet.yaml');
+  writeV2Fixture(config, { roles: {}, rooms: {
+    owner: { expected_cid: 'owner@' + '0'.repeat(64) }, defaults: { attach_owner: false },
+  } });
+  mkdirSync(join(root, 'fleet', 'room_layouts'), { mode: 0o700 });
+  await new RoomLayoutDefinitions(config).save('project', 'absent', {
+    version: 1, participants: { dev: { agent_template: 'Agent' } },
+    rooms: { design: { goal: 'Agree the design', members: ['dev'] } },
+  });
+  const f = fakes();
+  const spawn = f.supervisor.spawn.bind(f.supervisor);
+  const started = vi.spyOn(f.supervisor, 'spawn').mockImplementationOnce(async (...args) => {
+    await spawn(...args);
+    throw Error('lost spawn reply');
+  });
+  f.supervisor.recoverSpawn = async key => f.running.get('launch-' + key);
+  class Service extends RoomLayoutService {
+    override open(id: string) {
+      f.setRunId(id);
+      return new RoomLayout(layoutRunPath(id), f.cowork, f.supervisor, undefined, undefined, teamGuard(id, config));
+    }
+  }
+  const reopen = () => new TaskLayouts(config, { service: new Service(config) });
+  const layouts = reopen();
+  const app = new TaskRoomApplicationService(config, { taskLayouts: layouts });
+  const created = await app.createTask({
+    actor: { kind: 'local_control', surface: 'web' }, title: 'Ship', origin: { type: 'web' },
+    layout: 'project', backlog: true,
+  });
+  startTask(created.task_id);
+  const task = getTask(created.task_id);
+  await layouts.ensureRun(task);
+  await expect(layouts.initializeRooms(task)).rejects.toThrow('lost spawn reply');
+  expect(f.running.size).toBe(1);
+  expect(f.rooms.size).toBe(0);
+  await reopen().initializeRooms(task);
+  expect(started).toHaveBeenCalledTimes(1);
+  expect(f.rooms.size).toBe(1);
+  expect(f.events.filter(event => event.startsWith('assign '))).toHaveLength(1);
+});
+
 it('authors a layout and preserves manual room recovery for a retained pre-autostart task, including cleanup', async () => {
   const config = join(root, 'fleet.yaml');
   writeV2Fixture(config, { roles: {}, rooms: { owner: { expected_cid: 'owner@' + '0'.repeat(64) }, defaults: { attach_owner: false } } });

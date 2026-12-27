@@ -1,4 +1,4 @@
-import {reconcileTeamStep, stableRoomName} from './layout-recovery.js';
+import {instanceKey, reconcileTeamStep, stableRoomName} from './layout-recovery.js';
 import { canonicalAddress, samePrincipal } from '../ours-address.js';
 import { MemberNotStarted, type MemberReview } from './member-review.js';
 import { PreLaunchRefusal } from '../application/team-authority.js';
@@ -74,10 +74,6 @@ export interface RoomLayoutState {
 }
 const own = (o: object, key: string) => Object.hasOwn(o, key);
 function need(ok: unknown, message: string): asserts ok { if (!ok) throw Error(message); }
-/** Room/participant keys cannot contain ':', so scoped instance keys cannot collide. */
-function instanceKey(definition: LayoutDefinition, participant: string, room: string): string {
-  return definition.participants[participant]?.instance_scope === 'room' ? `${room}:${participant}` : participant;
-}
 /**
  * Naming labels for a participant, after its template's named Role (added by
  * the supervisor): a runtime-added member's room role, else its room role when

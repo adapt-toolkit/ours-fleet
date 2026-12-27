@@ -205,8 +205,16 @@ export class TaskLayouts {
         throw new FleetError('conflict', 'task is no longer starting; its room cannot be opened');
       this.verifyProvenance(current);
       const engine = this.service().open(task.layout!.run_id);
-      for (const key of Object.keys(engine.snapshot().definition.rooms))
-        await engine.activate(layoutSupervisorId(), key, current.assistant_intent===true);
+      const state = engine.snapshot();
+      const rooms = Object.keys(state.definition.rooms);
+      // A retry can have stopped in a later room. Never infer permission
+      // to relaunch a manually added seat from a mission start.
+      const pending = rooms.filter((key) => state.rooms[key]?.state === 'provisioning');
+      if (state.uncertain && pending.length === 1 && !Object.keys(state.additional_members ?? {}).length) {
+        await engine.activate(layoutSupervisorId(), pending[0], true);
+        rooms.splice(rooms.indexOf(pending[0]), 1);
+      }
+      for (const key of rooms) await engine.activate(layoutSupervisorId(), key);
     });
   }
 
