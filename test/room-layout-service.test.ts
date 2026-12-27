@@ -186,6 +186,7 @@ it.each([
     await parent.parseAsync(['layout',...args],{from:'user'});
     expect(process.exitCode).toBe(1);
     expect(error).toHaveBeenCalledWith(expect.stringContaining('ours-fleet task show 00000000012345678'));
+    expect(error).toHaveBeenCalledWith(expect.stringContaining('preserve the files for manual review'));
     expect(open).not.toHaveBeenCalled();
     expect(create).not.toHaveBeenCalled();
   }finally{process.exitCode=old;error.mockRestore();open.mockRestore();create.mockRestore()}

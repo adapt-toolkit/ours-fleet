@@ -154,7 +154,7 @@ function taskLayoutOwner(id: string) {
 export function standaloneLayout(id: string | undefined, configPath?: string) {
   const owner = id && taskLayoutOwner(id);
   if (owner)
-    throw Error(`This layout belongs to a mission. Use its room controls. Inspect it with ours-fleet task show ${owner}.`);
+    throw Error(`This layout belongs to a mission. Use its room controls. Inspect it with ours-fleet task show ${owner}. If the mission record is missing or corrupt, preserve the files for manual review.`);
   return new RoomLayoutService(configPath);
 }
 

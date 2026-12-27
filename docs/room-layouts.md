@@ -344,3 +344,5 @@ Standalone layout commands cannot create or change a run named
 `task-<mission-id>` with a canonical mission ID. Use the mission's room
 controls to open or archive its rooms. Inspect the mission with
 `ours-fleet task show <mission-id>`. Read-only `layout status` remains available.
+If the mission record is missing or corrupt, preserve the run and mission
+files for manual review before attempting recovery.
