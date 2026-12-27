@@ -84,3 +84,25 @@ If Fleet already issued the command when access expired, it withholds the
 receipt and sets `error.details.submitted: true`. Sign in again and check the
 conversation or the pending decision. Retrying the same input should reuse
 its original command ID. Sending it with a new ID can create a second message.
+
+## Role removal
+
+The App, Assistant, CLI and SDK share the removal policy. Naming a role with
+`ours-fleet rm <name>` or the SDK's `rmRole(config, name, ops)` confirms the
+target. Removing a coordinator now also requires `--acknowledge-coordinator`
+or a fourth SDK argument `{ coordinatorAcknowledged: true }`. Without this
+acknowledgement the error lists affected roles. There is no interactive prompt.
+
+For permanent agents, orphan state and ordinary temporary roles, Fleet now
+requires a recovery copy before removal. The CLI logs its location. Reminder
+state is excluded. Handwritten configuration remains in place. A caller cannot
+remove itself or a task-owned member through this operation.
+
+For a saved Ours session, removal finishes it if necessary, detaches it and
+hides it. Its state remains available to Restore. The SDK now returns the
+removal result, including `restorable`, the restore key and `actionId` for a
+saved session, or `recoveryPath` for an archived role. If Finish is unconfirmed,
+reuse the printed `--action-id <id>` or the SDK option `{ actionId: id }`.
+That retry checks the existing Finish request. A hidden session cannot be
+archived by another remove request. Use the separate session actions for
+external Claude and Codex sessions.

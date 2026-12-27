@@ -383,6 +383,7 @@ export async function runOnce(
       'pending',
       'deleted',
       'already_absent',
+      'restorable',
     ])
       if (['string', 'number', 'boolean'].includes(typeof value[field]))
         result[field] = value[field];

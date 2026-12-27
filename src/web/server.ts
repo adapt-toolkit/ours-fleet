@@ -1377,23 +1377,21 @@ export async function buildWebServer(
   app.post<{ Params: { id: string } }>('/api/v1/roles/:id/remove', async request => {
     const session = auth.authenticate(request, true);
     if (!ROLE_NAME_RE.test(request.params.id)) throw new FleetError('invalid_request', 'invalid role name');
-    // A session (started in Ours, or a native Claude/Codex session): Finish if running, detach, then hide (Restore).
-    if (services.sessionRemoval) {
-      const actionId = typeof (request.body as { actionId?: unknown } | undefined)?.actionId === 'string'
-        && /^[A-Za-z0-9_-]{8,200}$/.test((request.body as { actionId: string }).actionId) ? (request.body as { actionId: string }).actionId : undefined;
-      const hidden = await services.sessionRemoval.removeRole(request.params.id, actionId,()=>{if(!auth.sessionValid(session))throw new FleetError('unauthorized','Session has expired.')});
-      if (hidden) {
-        publishFleetResourceCommit(stateRoot());
-        events.publish('role.removed', { role: request.params.id }, request.params.id);
-        await audit.record({ requestId: request.id, browser: session.id, roleId: request.params.id, action: 'session.remove', result: 'succeeded' });
-        return hidden;
-      }
-    }
     if (!services.removal) throw new FleetError('capability_unavailable', 'role removal is unavailable');
-    const body = request.body as { confirmation?: string; confirmed?: boolean; coordinatorAcknowledged?: boolean };
-    const result = await services.removal.removeWeb({ role: request.params.id, ...body });
-    events.publish('role.removed', { role: result.role }, result.role);
-    await audit.record({ requestId: request.id, browser: session.id, roleId: result.role, action: 'role.remove', result: 'succeeded' });
+    const { confirmation, confirmed, coordinatorAcknowledged, actionId } = (request.body ?? {}) as {
+      confirmation?: string; confirmed?: boolean; coordinatorAcknowledged?: boolean; actionId?: string;
+    };
+    const role = request.params.id;
+    const result = await services.removal.remove({
+      role, confirmation, confirmed, coordinatorAcknowledged, actionId,
+      guard: () => {
+        if (!auth.sessionValid(session)) throw new FleetError('unauthorized', 'Session has expired.');
+      },
+    });
+    if (result.restorable) publishFleetResourceCommit(stateRoot());
+    events.publish('role.removed', { role }, role);
+    await audit.record({ requestId: request.id, browser: session.id, roleId: role,
+      action: result.restorable ? 'session.remove' : 'role.remove', result: 'succeeded' });
     return result;
   });
 

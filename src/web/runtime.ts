@@ -33,8 +33,7 @@ import { StructuredLogService } from '../application/log-service.js';
 import { RoleCommandService } from '../application/role-command-service.js';
 import { RoleCreationService } from '../application/role-creation-service.js';
 import { RoleRemovalService } from '../application/role-removal-service.js';
-import { SessionRemovalService } from '../application/session-removal.js';
-import { SessionManagement } from '../application/session-management.js';
+import { sessionRemovalFor } from '../application/local-lifecycle.js';
 import { FleetError } from '../application/errors.js';
 import { controlRequest, controlSocketPath } from '../session/control.js';
 import { pickBackend } from '../supervisor/index.js';
@@ -224,10 +223,6 @@ export async function startWebConsole(options: StartWebOptions): Promise<Running
       });
     },
   });
-  const removal = new RoleRemovalService({
-    configPath: options.configPath, ops,
-    currentControlRole: process.env.OURS_FLEET_PROXY_CALLER,
-  });
   const claudeModels=createClaudeModelDiscovery();
   const commands = new RoleCommandService({
     resolveNative:async id=>existsSync(nativeParticipationRoot())?runtime.resolveNative(id):undefined,
@@ -261,13 +256,13 @@ export async function startWebConsole(options: StartWebOptions): Promise<Running
   // One-time, lock-guarded mission key migration before serving; failure leaves it to the next mutation.
   await taskRooms.prepareMissionKeys().catch(error => console.warn(`mission key migration deferred: ${(error as Error).message}`));
   // Remove (hide) and Restore for sessions, whatever started them; configured agents keep RoleRemovalService.
-  const sessionRemoval = new SessionRemovalService({
-    rows: () => query.list(true),
-    finish: commands.finishForRemoval.bind(commands),
-    observeFinish: commands.observeRemovalFinish.bind(commands),
-    detach: (input, guard) => SessionManagement.associations(taskRooms, () => query.list(true), guard).detach(input),
+  const sessionRemoval = sessionRemovalFor(query, commands, taskRooms, {
     forgetNative: async (harness, nativeId, expected) => { if (existsSync(nativeParticipationRoot())) await (await native.participation()).forget(harness, nativeId, expected); },
     managedStateExists: roleId => existsSync(join(tmpRoot(), roleId)) || existsSync(join(agentsRoot(), roleId)),
+  });
+  const removal = new RoleRemovalService({
+    configPath: options.configPath, ops, sessions: sessionRemoval,
+    currentControlRole: process.env.OURS_FLEET_PROXY_CALLER,
   });
   let server: WebServer;
   let services: WebServices;

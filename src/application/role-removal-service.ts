@@ -1,3 +1,7 @@
+import { randomUUID } from 'node:crypto';
+import { isDurableSession } from '../temp-lifecycle.js';
+import { isRoleHidden } from '../session-hidden.js';
+import type { SessionRemovalService } from './session-removal.js';
 import { retireNotificationTarget } from '../notifications/target-cleanup.js';
 import { cpSync, existsSync, mkdirSync, readdirSync, renameSync } from 'node:fs';
 import { basename, dirname, join } from 'node:path';
@@ -8,7 +12,20 @@ import { FleetError } from './errors.js';
 import { removeReminderState } from '../reminders/store.js';
 import { provesGeneratedAgentSource } from '../generated-agent-source.js';
 
+export interface LocalRemovalOptions {
+  coordinatorAcknowledged?: boolean;
+  actionId?: string;
+}
+interface RemovalInput extends LocalRemovalOptions {
+  role: string;
+  confirmation?: string;
+  confirmed?: boolean;
+  guard?: () => void;
+  requireSaved?: boolean;
+}
 export interface RoleRemovalPreview {
+  restorable?: true;
+  dependents?: string[];
   role: string;
   configured: boolean;
   lifetime: 'permanent' | 'temporary' | 'orphan';
@@ -20,11 +37,17 @@ export interface RoleRemovalPreview {
 }
 
 export class RoleRemovalService {
-  constructor(private readonly options: { configPath?: string; ops: OpsDeps; currentControlRole?: string }) {}
+  constructor(private readonly options: { configPath?: string; ops: OpsDeps; currentControlRole?: string; sessions?: Pick<SessionRemovalService, "removeRole"> }) {}
 
-  async removeDirect(input: { actor: { kind: 'local_control'; surface: 'cli' | 'sdk' }; role: string }): Promise<void> {
-    const cfg = loadConfig(this.options.configPath);
-    await rmRole(cfg, input.role, this.options.ops);
+  async removeDirect(input: LocalRemovalOptions & {
+    actor: { kind: 'local_control'; surface: 'cli' | 'sdk' };
+    role: string;
+    guard?: () => void;
+  }) {
+    // Naming a role is the local operator's explicit removal confirmation.
+    return this.remove({
+      ...input, confirmation: input.role, confirmed: true, requireSaved: input.actionId !== undefined,
+    });
   }
 
   previewWeb(requested: string): RoleRemovalPreview {
@@ -35,7 +58,10 @@ export class RoleRemovalService {
     const names = new Set(cfg.roles.map(role => role.name));
     for (const root of [dirname(agentDir('_')), dirname(agentDir('_', true))]) {
       try { for (const entry of readdirSync(root, { withFileTypes: true })) if (entry.isDirectory()) names.add(entry.name); }
-      catch { /* missing state root */ }
+      catch (error) {
+        if ((error as NodeJS.ErrnoException).code !== 'ENOENT')
+          throw new FleetError('prerequisite_unavailable', 'Cannot inspect the role state.');
+      }
     }
     const folded = [...names].filter(name => name.toLocaleLowerCase('en-US') === requested.toLocaleLowerCase('en-US'));
     if (folded.length > 1)
@@ -47,9 +73,17 @@ export class RoleRemovalService {
     const role = cfg.roles.find(item => item.name === requested);
     const permanentState = agentDir(requested);
     const temporaryState = agentDir(requested, true);
-    const lifetime = existsSync(temporaryState) && !existsSync(permanentState)
+    if (existsSync(temporaryState) && (role || existsSync(permanentState)))
+      throw new FleetError('conflict', 'Both a temporary and permanent target exist. Resolve the name conflict first.');
+    const saved = isDurableSession(temporaryState);
+    if (isRoleHidden(requested))
+      throw new FleetError('stale_state', 'This session is already removed. Use Restore to bring it back.');
+    const lifetime = existsSync(temporaryState)
       ? 'temporary' : role ? 'permanent' : 'orphan';
-    const coordinatorProtection = cfg.roles.some(item => item.name !== requested && item.coordinator === requested);
+    const dependents = cfg.roles
+      .filter(item => item.name !== requested && item.coordinator === requested)
+      .map(item => item.name).sort();
+    const coordinatorProtection = dependents.length > 0;
     const selfProtected = this.options.currentControlRole === requested;
     const effects = [
       `Stop and uninstall the exact backend registration for '${requested}'.`,
@@ -62,25 +96,45 @@ export class RoleRemovalService {
     else if (role) effects.push(`Keep hand-written configuration ${role.sourceFile}; the role can be recreated from it.`);
     else effects.push('Clean dangling unit/state left before configuration registration completed.');
     return {
-      role: requested, configured: Boolean(role), lifetime, effects,
+      role: requested, configured: Boolean(role), lifetime,
+      ...(saved ? { restorable: true } : {}),
+      ...(coordinatorProtection ? { dependents } : {}),
+      effects: saved ? ['Finish if running, detach and hide the saved session. Restore keeps its history.'] : effects,
       confirmation: lifetime === 'temporary' ? 'confirm' : 'typed-role-name',
       coordinatorProtection, selfProtected,
-      recovery: { available: true, detail: 'State and spawned configuration are copied to the local removal archive before deletion.' },
+      recovery: { available: true, detail: saved ? 'Use Restore to bring this session back.' : 'State and spawned configuration are copied to the local removal archive before deletion.' },
     };
   }
 
-  async removeWeb(input: { role: string; confirmation?: string; confirmed?: boolean; coordinatorAcknowledged?: boolean }): Promise<RoleRemovalPreview & { removed: true; recoveryPath: string }> {
+  async remove(input: RemovalInput) {
+    input.guard?.();
     const preview = this.previewWeb(input.role);
+    if (input.requireSaved && !preview.restorable)
+      throw new FleetError('stale_state', 'The saved session is no longer available. Nothing was deleted.');
     if (preview.selfProtected)
-      throw new FleetError('forbidden', 'the current control role cannot remove itself from its own web session');
-    if (preview.coordinatorProtection && !input.coordinatorAcknowledged)
-      throw new FleetError('prerequisite_unavailable', 'this role coordinates other configured roles; acknowledge the impact explicitly');
+      throw new FleetError('forbidden', 'the current control role cannot remove itself');
+    if (preview.coordinatorProtection && input.coordinatorAcknowledged !== true)
+      throw new FleetError('prerequisite_unavailable',
+        `This role coordinates ${preview.dependents!.join(', ')}. To confirm, run ours-fleet rm ${preview.role} --acknowledge-coordinator`);
     if (preview.confirmation === 'typed-role-name' && input.confirmation !== preview.role)
       throw new FleetError('invalid_request', `type '${preview.role}' exactly to confirm removal`);
     if (preview.confirmation === 'confirm' && input.confirmed !== true)
       throw new FleetError('invalid_request', 'explicit confirmation is required');
     const cfg = loadConfig(this.options.configPath);
     const role = cfg.roles.find(item => item.name === preview.role);
+    if (preview.restorable) {
+      if (!this.options.sessions)
+        throw new FleetError('capability_unavailable', 'Reversible session removal is unavailable.');
+      const actionId = input.actionId ?? randomUUID();
+      if (typeof actionId !== 'string' || !/^[A-Za-z0-9_-]{8,200}$/.test(actionId))
+        throw new FleetError('invalid_request', 'Invalid removal action ID.');
+      this.options.ops.log(`Removal request: ours-fleet rm ${preview.role} --action-id ${actionId}`);
+      // A managed-role deletion is never consent to finish a native session.
+      const hidden = await this.options.sessions.removeRole(preview.role, actionId, input.guard, null);
+      if (!hidden) throw new FleetError('stale_state', 'Saved session unavailable. Nothing was deleted.');
+      this.options.ops.log(`Removed '${preview.role}' from Ours. Use Restore to bring it back.`);
+      return { ...hidden, role: preview.role, actionId };
+    }
     const sourceState = preview.lifetime === 'temporary' ? agentDir(preview.role, true) : agentDir(preview.role);
     const stamp = new Date().toISOString().replaceAll(/[:.]/g, '-');
     const recoveryPath = join(stateRoot(), 'recovery', 'removed', `${stamp}-${preview.role}`);
@@ -93,6 +147,10 @@ export class RoleRemovalService {
     if (role && provesGeneratedAgentSource(agentDir(preview.role), cfg.files[0], role.sourceFile)
         && existsSync(role.sourceFile))
       cpSync(role.sourceFile, join(recoveryPath, basename(role.sourceFile)));
+    input.guard?.();
+    if (isDurableSession(agentDir(preview.role, true)) || isRoleHidden(preview.role))
+      throw new FleetError('stale_state', 'The removal target changed. Review it again.');
+    this.options.ops.log(`Recovery copy: ${recoveryPath}`);
     if (role || preview.lifetime === 'temporary')
       await rmRole(cfg, preview.role, this.options.ops);
     else {
@@ -104,13 +162,10 @@ export class RoleRemovalService {
       await retireNotificationTarget({kind: 'agent', agentId: preview.role}).catch(()=>{});
       this.options.ops.log(`removed orphaned backend/state '${preview.role}'`);
     }
-    return { ...preview, removed: true, recoveryPath };
+    return { ...preview, removed: true as const, recoveryPath };
   }
 
-  /** @deprecated Internal compatibility aliases; surface adapters use explicit policies above. */
+  /** Compatibility names for older service clients. */
   preview(requested: string): RoleRemovalPreview { return this.previewWeb(requested); }
-  /** @deprecated Internal compatibility aliases; surface adapters use explicit policies above. */
-  remove(input: { role: string; confirmation?: string; confirmed?: boolean; coordinatorAcknowledged?: boolean }) {
-    return this.removeWeb(input);
-  }
+  removeWeb(input: RemovalInput) { return this.remove(input); }
 }
