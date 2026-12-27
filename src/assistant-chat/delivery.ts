@@ -4,6 +4,7 @@ import {channelTarget,discussionPrompt,verifyChannelReference,type ChannelReader
 import { watch } from 'node:fs';
 import { dirname } from 'node:path';
 import { stateRoot } from '../paths.js';
+import { SessionManagement } from '../application/session-management.js';
 import { RoleSessionControlAdapter, type RoleSessionControl } from '../application/session-control.js';
 import { chatEnabled, chatConfig, type ChatConfig } from './binding.js';
 import { staged, linkFiles, filePath, sweepFiles } from './files.js';
@@ -51,14 +52,16 @@ function recordProgress(s:ChatStore,b:ChatConfig|AgentScope,id:string,p:Progress
  });
 }
 
+function currentBinding(b:ChatConfig|AgentScope){
+ if(!('roleId' in b))return chatEnabled()&&chatConfig()?.scope===b.scope;
+ const now=resolveAgentChat(b.roleId,true);
+ return now.mode==='personal'&&now.binding.scope===b.scope&&now.binding.cid===b.cid&&
+   now.binding.generation===b.generation&&now.binding.instance===b.instance;
+}
+
 /** Only the bound runner drains its queue. Admission is durable even if the socket reply is lost. */
 export async function drainOwner(s:ChatStore,b:ChatConfig|AgentScope,port:DeliveryPort){
- const allowed=()=>{
-  if(!('roleId' in b))return chatEnabled()&&chatConfig()?.scope===b.scope;
-  const now=resolveAgentChat(b.roleId,true);
-  return now.mode==='personal'&&now.binding.scope===b.scope&&now.binding.cid===b.cid&&
-    now.binding.generation===b.generation&&now.binding.instance===b.instance;
- };
+ const allowed=()=>currentBinding(b);
  const {scope}=b;
  const groups=new Map<string, {id:string,promptId:string}[]>();
  const apply=async(id:string,p:Progress)=>{
@@ -162,7 +165,12 @@ export function startOwnerDelivery(dir:string,session:AgentSession,log:(s:string
   generation:()=>session.isAlive()&&sessionIdentityCid(dir)===b.cid?session.conversationSnapshot?.().sessionGeneration:undefined,
   lookup:key=>session.personalProgress!(key),
   ledger:()=>session.personalLedger?.(),
-  submit:input=>control.submitPromptV2(input)
+  submit:input=>new SessionManagement({session:async()=>control},'roleId' in b?b.roleId:'Assistant',()=>{
+   if(!session.isAlive()||sessionIdentityCid(dir)!==b.cid||
+      session.conversationSnapshot?.().sessionGeneration!==input.expectedSessionGeneration)
+    throw Error('target_changed');
+   if(!currentBinding(b))throw Error('target_changed');
+  }).submitBound(input)
  };
  let stopped=false,running=false,scheduled:ReturnType<typeof setTimeout>|undefined;
  const drain=async()=>{

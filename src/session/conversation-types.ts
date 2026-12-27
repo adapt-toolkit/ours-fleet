@@ -329,6 +329,8 @@ export interface ConversationEventV1 {
    */
   commandId?: string;
   source?: ConversationSource;
+  /** A bound admission cannot be released into another agent identity. */
+  recipientDigest?: string;
   feedReply?: FeedReplyOrigin;
   /** A native row retained in history without proof that it is ordinary chat activity. */
   chatActivityUnverified?: true;
@@ -340,6 +342,7 @@ export interface ConversationEventV1 {
 // ── Browser commands and receipt transport contracts ────────────────────────
 
 export interface SubmitPromptCommand {
+  expectedIdentityCid?: string;
   expectedSessionGeneration?: string;
   /** Live speech must not silently queue behind an unrelated turn. */
   requireIdle?: boolean;
@@ -349,6 +352,14 @@ export interface SubmitPromptCommand {
   source: 'owner_admin_console';
   feedReply?: FeedReplyOrigin;
   actorBrowserSession: string;
+}
+
+/** Private supervisor command. There is no browser actor or Feed attribution on this route. */
+export interface LocalPromptCommand {
+  commandId: string;
+  expectedSessionGeneration: string;
+  text: string;
+  source: 'local_console';
 }
 
 export interface PromptReceipt {

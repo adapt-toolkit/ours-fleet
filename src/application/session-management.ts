@@ -17,7 +17,7 @@ import {
   type Configure,
   type Settings,
 } from '../session/model-settings.js';
-import type { RoleSessionControl } from './session-control.js';
+import type { RoleSessionControl, RoleSessionControlAdapter } from './session-control.js';
 import { FleetError } from './errors.js';
 
 type Dependencies = ProfileServices & {
@@ -30,6 +30,8 @@ type Dependencies = ProfileServices & {
         | 'conversationPage'
         | 'sendText'
         | 'submitPromptV2'
+        | 'submitLocalPrompt'
+        | 'sendLocalText'
         | 'interrupt'
         | 'interruptV2'
         | 'interruptPromptV2'
@@ -106,6 +108,33 @@ export class SessionManagement {
       guard,
     );
   }
+  /** Pin one local control for the lifetime of send/attach. Only a successful
+   * capability read can select the compatibility path. No browser authority
+   * or user-supplied origin crosses this boundary. */
+  static async console(id: string, adapter: Pick<RoleSessionControlAdapter, 'describe' | 'localControl'>,
+    guard: () => void = () => {}) {
+    guard();
+    const description = await adapter.describe();
+    guard();
+    const { snapshot, protocolVersion, features } = description;
+    const modern = features.includes('local_console_v1');
+    const generation = modern ? snapshot?.generation : undefined;
+    if (typeof snapshot?.alive !== 'boolean' || ![1, 2, 3].includes(protocolVersion) ||
+        (modern && (protocolVersion !== 3 || !generation?.trim())))
+      throw new FleetError('capability_unavailable', 'Cannot verify console capabilities.');
+    const control = adapter.localControl(generation);
+    const service = new SessionManagement({ session: async () => control }, id, guard);
+    return {
+      generation,
+      submit: (commandId: string, text: string, expectedSessionGeneration = generation) =>
+        service.submit({ commandId, text, source: 'local_console', expectedSessionGeneration },
+          { allowLegacy: !modern }),
+      interrupt: (commandId: string) => service.interrupt(modern ? { commandId } : {}, !modern),
+      permission: (commandId: string, permissionId: string, optionId: string) =>
+        service.permission(permissionId, modern ? { commandId, sessionGeneration: generation, optionId } : { optionId }, !modern),
+    };
+  }
+
   async selectModel(value: string): Promise<Settings> {
     const current = await this.model();
     if (current.error) return current;
@@ -245,9 +274,10 @@ export class SessionManagement {
     return result.receipt;
   }
 
-  /** Only unbound browser text can use an older control without a durable ledger. */
+  /** Bound prompts never fall back to untracked text. */
   async submit(
-    input: Prompt,
+    input: Prompt | { source: 'local_console'; commandId: string; text: string; expectedSessionGeneration?: string;
+      feedReply?: never; expectedIdentityCid?: never; requireIdle?: never },
     options: {
       allowLegacy?: boolean;
       unavailable?: () => never;
@@ -255,6 +285,21 @@ export class SessionManagement {
     } = {},
   ) {
     const control = await this.resolve();
+    if (input.source === 'local_console') {
+      if (control.submitLocalPrompt) {
+        const commandId = token(input.commandId, 200);
+        const expectedSessionGeneration = token(input.expectedSessionGeneration);
+        this.guard();
+        const receipt = await control.submitLocalPrompt({
+          commandId, text: input.text, source: 'local_console', expectedSessionGeneration,
+        });
+        return { action: 'session.submit_prompt' as const, receipt };
+      }
+      if (!options.allowLegacy || !control.sendLocalText || input.expectedSessionGeneration !== undefined)
+        throw new FleetError('capability_unavailable', 'Local console receipts unavailable.');
+      this.guard();
+      return { action: 'session.send_text' as const, receipt: await control.sendLocalText(input.text) };
+    }
     if (control.submitPromptV2) {
       if (input.expectedIdentityCid !== undefined) {
         this.guard();

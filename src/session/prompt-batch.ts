@@ -23,6 +23,7 @@ export interface PendingPrompt {
   released?: Promise<TurnResult>;
   /** Last-moment validity check for an isolated prompt; see `refuseAtRelease`. */
   releaseGuard?: () => boolean;
+  verifyInput?: () => void;
 }
 
 /**
@@ -79,6 +80,11 @@ export function takeBatch(pending: PendingPrompt[], head: PendingPrompt): Pendin
       const kind = promptClass(prompt);
       if (kind === 'command' || (kind === 'message' && prompt.releaseGuard) ||
           feedReplyFields(prompt.origin).feedReply) break;
+      // Leave a revoked owner request for its own refusal, without losing
+      // any unrelated inputs that would have shared its turn.
+      if (prompt !== head && prompt.verifyInput) {
+        try { prompt.verifyInput(); } catch { break; }
+      }
       if (kind === 'message') members.push(prompt);
     }
     if (!members.includes(head)) members.unshift(head);
@@ -105,7 +111,15 @@ export function takeBatch(pending: PendingPrompt[], head: PendingPrompt): Pendin
 export function refuseAtRelease(
   pending: PendingPrompt[], entry: PendingPrompt, online: boolean,
 ): TurnResult | undefined {
-  if (!entry.releaseGuard || !online) return undefined;
+  if (!online) return undefined;
+  if (entry.verifyInput) {
+    try { entry.verifyInput(); } catch {
+      const index = pending.indexOf(entry);
+      if (index >= 0) pending.splice(index, 1);
+      return { accepted: false, outcome: 'cancelled', succeeded: false, detail: RELEASE_GUARD_REFUSED };
+    }
+  }
+  if (!entry.releaseGuard) return undefined;
   // Guarded turns must have their own release. Never run a guard on
   // behalf of an ordinary batched message.
   let allowed = false;

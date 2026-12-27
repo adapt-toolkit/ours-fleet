@@ -23,6 +23,7 @@ import type {
   OursContactsView, OursInboundMessage, OursOps, OursRegisteredCommand,
 } from '../src/owner-channel/ours-client.js';
 import { OWNER_COMMENT_LABEL, ownerNotices } from '../src/owner-channel/notices.js';
+import { OwnerPromptReplay } from '../src/session/conversation-input.js';
 import { MessageRecoveryState } from '../src/owner-channel/message-recovery.js';
 import {
   ACP_CANCEL_DEADLINE_EXCEEDED, CODEX_APP_SERVER_CANCEL_DEADLINE_EXCEEDED, SessionControlError,
@@ -799,6 +800,22 @@ describe('OwnerChannel', () => {
         + 'The response will arrive in this channel when ready.',
       replyToWireId: 'wire-preempt',
     });
+  });
+
+  it('consumes an authenticated wire with an existing durable prompt without another acceptance or failure notice', async () => {
+    const { channel, client, queuePrompt } = setup([ownerMessage(55, 'wire-replayed', 'private message')]);
+    queuePrompt.mockRejectedValueOnce(new OwnerPromptReplay({
+      commandId: 'owner:request', promptId: 'original', state: 'starting', queuedBehind: 0,
+      sessionGeneration: 'previous', eventCursor: '1', acceptedAt: new Date().toISOString(),
+    }));
+    await channel.drain();
+    await channel.drain();
+    expect(queuePrompt).toHaveBeenCalledTimes(1);
+    expect(queuePrompt.mock.calls[0][1]).toMatchObject({
+      ownerDelivery: { senderDigest: createHash('sha256').update(OWNER_CID.toLowerCase()).digest('hex') },
+      origin: { kind: 'owner', requestId: createHash('sha256').update('wire-replayed').digest('hex') },
+    });
+    expect(client.calls.filter(call => call.name === 'sendMessage')).toHaveLength(0);
   });
 
   it('steers owner input during startup and restores configured interruption after startup', async () => {

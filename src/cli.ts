@@ -69,6 +69,9 @@ import {
   controlRequest, controlSocketPath, followControl, livenessNote,
 } from './session/control.js';
 import { SessionControlError } from './session/types.js';
+import { FleetError } from './application/errors.js';
+import { SessionManagement } from './application/session-management.js';
+import { RoleSessionControlAdapter } from './application/session-control.js';
 import type { SessionEvent } from './session/types.js';
 import { readScheduledLoops, storedLoopHealth } from './reminders/template-control.js';
 import type { TemplateAction } from './reminders/template-control.js';
@@ -507,31 +510,48 @@ program.command('attach <name>').description('open the live console (Ctrl-b d to
     const stateDir = acpStateDir(name);
     if (!stateDir) throw new SessionControlError('offline', 'agent session is offline');
     try {
-      const { socket, send } = await followControl(stateDir, message => {
+      const { socket, request } = await followControl(stateDir, message => {
         if ('event' in message) renderSessionEvent(message.event as SessionEvent);
         const result = message.result as { events?: SessionEvent[] } | undefined;
         for (const event of result?.events ?? []) renderSessionEvent(event);
         if (message.ok === false) console.error(`[control] ${String(message.error ?? 'request failed')}`);
       });
-      console.log(`[attached to ${name} via ACP; type a prompt, /permit …, /interrupt, or /detach]`);
-      const input = createInterface({ input: process.stdin });
-      input.on('line', line => {
-        if (line === '/detach') { input.close(); socket.end(); return; }
-        if (line === '/interrupt') { send({ command: 'interrupt' }); return; }
-        const permit = line.match(/^\/permit\s+(\S+)\s+(\S+)$/);
-        if (permit) {
-          send({ command: 'respond_permission', permissionId: permit[1], optionId: permit[2] });
-          return;
+      try {
+        const session = await SessionManagement.console(name, new RoleSessionControlAdapter(stateDir, request));
+        console.log(`[attached to ${name}; type a prompt, /permit …, /interrupt, or /detach]`);
+        console.log(session.generation ? `[generation ${session.generation}]` : '[legacy console, no durable receipts]');
+        const input = createInterface({ input: process.stdin });
+        socket.once('close', () => input.close());
+        if (socket.destroyed) input.close();
+        for await (const line of input) {
+          if (line === '/detach') break;
+          if (!line.trim()) continue;
+          const commandId = randomUUID();
+          try {
+            const permit = line.match(/^\/permit\s+(\S+)\s+(\S+)$/);
+            if (/^\/permit(?:\s|$)/.test(line) && !permit) {
+              console.error('Use /permit <permission-id> <option-id>');
+              continue;
+            }
+            const result = line === '/interrupt' ? await session.interrupt(commandId)
+              : permit ? await session.permission(commandId, permit[1], permit[2])
+              : await session.submit(commandId, line);
+            console.log('[accepted]', JSON.stringify(result.receipt));
+          } catch (error) {
+            console.error(`[control${session.generation ? ' ' + commandId : ''}] ${asControlError(error).message}`);
+          }
         }
-        if (line.trim()) send({ command: 'submit_prompt', text: line });
-      });
-      await new Promise<void>(resolve => socket.once('close', resolve));
+      } finally { socket.end(); }
     } catch (e) { die(e); }
   });
 
 /** Preserve typed control failures and classify only definite missing-session errors as offline. */
 const asControlError = (e: unknown): SessionControlError => {
   if (e instanceof SessionControlError) return e;
+  if (e instanceof FleetError) return new SessionControlError(
+    e.code === 'control_unavailable' ? 'control-unavailable'
+      : e.code === 'offline' || e.code === 'timeout' ? e.code
+      : e.code === 'backend_failure' || e.code === 'internal' ? 'backend' : 'rejected', e.message);
   const message = e instanceof Error ? e.message : String(e);
   return new SessionControlError(
     /can't find session|no server running|session not found/i.test(message) ? 'offline' : 'backend',
@@ -601,24 +621,29 @@ oursToolsCommand.command('call <agent> <tool>').description('call a supervisor M
   });
 
 program.command('send <name> [text...]').description("type into the agent's console")
+  .option('--command-id <id>', 'idempotency key for a receipt-capable supervisor')
+  .option('--session-generation <generation>', 'bind a retry to the original generation')
   .action(async (name, text, opts) => {
     const stateDir = acpStateDir(name);
     if (!text?.length) die('nothing to send: give text');
+    const commandId = opts.commandId ?? randomUUID();
+    let generation: string | undefined;
     try {
-      if (stateDir) {
-        // Returns on queue acceptance: a turn already running is not a failure.
-        const response = await controlRequest(
-          stateDir, { command: 'submit_prompt', text: text.join(' ') });
-        if (!response.ok)
-          throw new SessionControlError(response.kind ?? 'backend', response.error ?? 'prompt rejected');
-        const queued = response.result as { queuedBehind?: number } | undefined;
-        console.log(queued?.queuedBehind
-          ? `queued for ${name} behind ${queued.queuedBehind} running turn(s)`
-          : `queued for ${name}`);
-      } else throw new SessionControlError('offline', 'agent session is offline');
+      if (!stateDir) throw new SessionControlError('offline', 'agent session is offline');
+      const session = await SessionManagement.console(name, new RoleSessionControlAdapter(stateDir));
+      if (!session.generation && (opts.commandId !== undefined || opts.sessionGeneration !== undefined))
+        throw new SessionControlError('rejected', 'This legacy supervisor cannot verify a bound command.');
+      generation = opts.sessionGeneration ?? session.generation;
+      const { receipt } = await session.submit(commandId, text.join(' '), generation);
+      console.log(receipt.queuedBehind
+        ? `queued for ${name} behind ${receipt.queuedBehind} running turn(s)`
+        : `queued for ${name}`);
+      console.log(generation ? JSON.stringify(receipt) : '[legacy console, no durable receipt]');
     } catch (e) {
-      die(controlFailure(name, 'send', e, asControlError(e).kind === 'timeout'
+      const ambiguous = ['timeout', 'backend', 'control-unavailable'].includes(asControlError(e).kind);
+      die(controlFailure(name, 'send', e, ambiguous
         ? '\n  The prompt may already have been delivered — do not assume it was lost.'
+          + (generation ? ` Retry with the same text and --command-id ${commandId} --session-generation ${generation}` : '')
         : ''));
     }
   });

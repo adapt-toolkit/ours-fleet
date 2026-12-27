@@ -1,10 +1,10 @@
+import { admitPrompt, conversationSource, ownerRecovery, recipientGuard, recoverPrompts, submitConsolePrompt } from './conversation-input.js';
+import type { LocalPromptCommand } from './conversation-types.js';
 import {currentPermission} from '../permission-status.js';
 import {selectedModel} from './selected-model.js';
 import {boundedSetting,settingsSnapshot,changeSettings,type Change,type Settings} from './model-settings.js';
 import {acpSettings} from '../harness/acp-settings.js';
 import { TurnMessages, type MessageSource } from './message-activity.js';
-import { privateTranscriptBlocked } from '../assistant-chat/binding.js';
-import { agentDir as primaryAgentDir } from '../paths.js';
 import { ConversationObservation } from './conversation-observation.js';
 import { recordSessionOwnership } from './session-ownership.js';
 import type { FileDeliveryInput, CopyChatFile, DeliveredFile } from '../file-delivery/types.js';
@@ -23,9 +23,9 @@ import type { CommonPermissions } from '../config.js';
 import { CODEX_RESUME_PROVIDER_ERROR, CODEX_RESUME_RETRY } from '../harness/codex-app-server-proxy.js';
 import type { AcpMcpServer } from '../harness/types.js';
 import { normalizeSessionUpdate } from './conversation-normalizer.js';
-import { ConversationEventStore, IdempotencyConflictError } from './conversation-store.js';
+import { ConversationEventStore } from './conversation-store.js';
 import type {
-  ConversationEventV1, ConversationObservationState, ConversationSnapshot, ConversationSource,
+  ConversationEventV1, ConversationObservationState, ConversationSnapshot,
   PermissionRequestedPayload, PromptOrigin, PromptReceipt,
   SubmitPromptCommand, TurnCompletedPayload,
 } from './conversation-types.js';
@@ -99,28 +99,6 @@ const SCHEDULED_LOOP_REDACTION = '[scheduled-loop content redacted]';
 
 const scheduledTurn = (turn: { origin?: PromptOrigin } | undefined): boolean =>
   turn?.origin?.kind === 'self-reminder';
-
-/**
- * Map typed prompt provenance to the conversation ledger's source vocabulary.
- * Only operator-authored local sources may persist prompt bodies; external
- * E2E bodies (owner channel, monitor wakes) and scheduled-loop content are
- * recorded as digest/size placeholders.
- */
-function conversationSource(origin: PromptOrigin | undefined): {
-  source: ConversationSource; persistBody: boolean;
-} {
-  switch (origin?.kind) {
-    case 'owner-admin-console': return { source: 'owner_admin_console', persistBody: true };
-    case 'stall-watchdog': return { source: 'fleet_monitor', persistBody: false };
-    case 'startup': return { source: 'startup', persistBody: true };
-    case 'owner': return { source: 'owner_channel', persistBody: false };
-    case 'fleet-monitor': return { source: 'fleet_monitor', persistBody: false };
-    case 'self-reminder': return { source: 'scheduled_loop', persistBody: false };
-    case 'local-console':
-    default:
-      return { source: 'local_console', persistBody: true };
-  }
-}
 
 /** Server-generated typed provenance followed by the exact human-authored body. */
 export function promptContentBlocks(text: string, origin?: PromptOrigin): acp.ContentBlock[] {
@@ -584,33 +562,10 @@ export class AcpSession implements AgentSession {
    * never silently replayed.
    */
   private recoverOpenPrompts(): void {
-    for (const open of this.conversation.openPrompts()) {
-      if (open.sessionGeneration === this.sessionGeneration) continue;
-      if (open.state === 'started') {
-        this.conversation.appendSafe({
-          kind: 'turn.completed', sessionGeneration: this.sessionGeneration,
-          promptId: open.promptId, turnId: open.promptId, feedReply: open.feedReply,
-          payload: { outcome: 'unknown_after_restart' },
-        });
-        continue;
-      }
-      if (open.text === undefined) {
-        // Admitted, never started, and the body was deliberately not retained
-        // (external E2E source): there is nothing faithful left to dispatch.
-        this.conversation.appendSafe({
-          kind: 'turn.completed', sessionGeneration: this.sessionGeneration,
-          promptId: open.promptId, turnId: open.promptId, feedReply: open.feedReply,
-          payload: { outcome: 'failed', stopReason: 'prompt-body-not-retained' },
-        });
-        continue;
-      }
-      const origin: PromptOrigin | undefined = open.feedReply && open.commandId
-        ? { kind: 'owner-admin-console', commandId: open.commandId, feedReply: open.feedReply }
-        : undefined;
-      const recovered = { promptId: open.promptId, text: open.text, origin };
+    recoverPrompts(this.conversation, this.sessionGeneration, recovered => {
       if (this.options.deferRecoveredPrompts) this.deferredRecovered.push(recovered);
       else this.dispatchRecovered(recovered);
-    }
+    });
   }
 
   /**
@@ -931,6 +886,8 @@ export class AcpSession implements AgentSession {
       );
     if (this.closing || !this.sessionId || !this.isAlive())
       throw new SessionControlError('offline', this.lastError ?? 'ACP session is offline');
+    const restored = ownerRecovery(this.conversation, this.sessionGeneration, text, options);
+    if (restored) options = { ...options, interrupt: false, steer: false };
     const delivery = options.interrupt
       ? await this.prepareInterruptingDelivery(options.interruptSource ?? 'local-console')
       : undefined;
@@ -938,23 +895,29 @@ export class AcpSession implements AgentSession {
     // live turn, the extension starts one and acknowledges `startedNewTurn`
     // immediately; a normal session/prompt would keep the monitor blocked until
     // the entire wake-triggered turn terminated.
+    options.ownerDelivery?.verify();
     if (options.steer && this.steeringSupported && !this.activeTurn) {
       const { queued, result } = await this.startOwnedWake(text, options);
       return { ...queued, completion: Promise.resolve(result), ...(delivery ? { delivery } : {}) };
     }
     if (options.steer && this.steeringSupported) {
       const promptId = randomUUID();
+      if (options.ownerDelivery) {
+        this.admitToLedger(promptId, text, 0, options);
+        this.conversation.append({ kind: 'prompt.started', sessionGeneration: this.sessionGeneration,
+          promptId, turnId: promptId, source: 'owner_channel', payload: {} });
+      }
       return {
         promptId, queuedBehind: 0, completion: this.steerPrompt(text), origin: options.origin,
         ...(delivery ? { delivery } : {}),
       };
     }
-    const promptId = randomUUID();
+    const promptId = restored?.promptId ?? randomUUID();
     const queuedBehind = this.queueDepth;
     const run = this.observation.checkpoint(() => {
-      this.admitToLedger(promptId, text, queuedBehind, options);
+      if (!restored) this.admitToLedger(promptId, text, queuedBehind, options);
       this.queueDepth++;
-      return this.enqueue(promptId, text, options.origin, options.releaseGuard);
+      return this.enqueue(promptId, text, options.origin, options.releaseGuard, options.ownerDelivery?.verify);
     });
     const completion = run.then(
       result => {
@@ -985,13 +948,15 @@ export class AcpSession implements AgentSession {
    * does when it is reached is release a whole snapshot, not one prompt.
    */
   private enqueue(
-    promptId: string, text: string, origin: PromptOrigin | undefined, releaseGuard?: () => boolean,
+    promptId: string, text: string, origin: PromptOrigin | undefined, releaseGuard?: () => boolean, verifyInput?: () => void,
   ): Promise<TurnResult> {
+    verifyInput ??= recipientGuard(this.options.stateDir, origin);
     const entry: PendingPrompt = {
       promptId, text, origin, ...conversationSource(origin), admittedAt: new Date().toISOString(),
       command: (origin?.kind === 'owner' && !!releaseGuard) ||
         this.advertisedCommands.has(commandName(text) ?? ''),
       ...(releaseGuard ? { releaseGuard } : {}),
+      ...(verifyInput ? { verifyInput } : {}),
     };
     this.pendingPrompts.push(entry);
     const run = this.promptTail.then(() => this.release(entry));
@@ -1064,72 +1029,19 @@ export class AcpSession implements AgentSession {
     return 'interrupted';
   }
 
-  /**
-   * Durably record a prompt admission BEFORE acceptance is returned. Browser
-   * admissions are transactional — a prompt the ledger cannot hold is refused,
-   * because an acknowledged-then-lost prompt is worse than an error. Every
-   * other source degrades to best-effort so the agent keeps working.
-   */
   private admitToLedger(
     promptId: string, text: string, queuedBehind: number, options: SubmitPromptOptions,
   ): void {
-    const { source, persistBody } = conversationSource(options.origin);
-    const bytes = Buffer.byteLength(text);
-    const draft = {
-      kind: 'prompt.admitted' as const,
-      sessionGeneration: this.sessionGeneration,
-      acpSessionId: this.sessionId,
-      promptId, turnId: promptId, source,
-      ...(this.options.stateDir===primaryAgentDir(this.options.name)&&privateTranscriptBlocked(this.options.name)?{personalChat:true as const}:{}),
-      ...feedReplyFields(options.origin),
-      ...(options.origin?.kind === 'owner-admin-console' ? { commandId: options.origin.commandId } : {}),
-      ...(options.actor ? { actor: options.actor } : {}),
-      payload: {
-        queuedBehind,
-        ...(options.origin?.kind === 'owner' && options.origin.displayText !== undefined
-          ? { displayText: { type: 'text' as const, text: options.origin.displayText,
-              bytes: Buffer.byteLength(options.origin.displayText) } }
-          : {}),
-        ...(persistBody
-          ? { text: { type: 'text' as const, text, bytes } }
-          : { external: { digest: ConversationEventStore.bodyDigest(text), bytes } }),
-      },
-    };
-    if (source === 'owner_admin_console') {
-      try { this.conversation.append(draft); }
-      catch (error) {
-        throw new SessionControlError('backend',
-          `conversation store cannot record the prompt: ${(error as Error).message}`);
-      }
-    } else {
-      this.conversation.appendSafe(draft);
-    }
+    admitPrompt(this.conversation, this.options, this.sessionGeneration, promptId, text, queuedBehind,
+      options, undefined, this.sessionId);
   }
 
   /** Idempotent browser prompt admission (control v3 `submit_prompt_v2`). */
-  async submitPromptBrowser(command: SubmitPromptCommand): Promise<PromptReceipt> {
-    const bodyDigest = ConversationEventStore.bodyDigest(command.text);
-    const existing = this.conversation.receiptFor(command.commandId, bodyDigest, command.feedReply);
-    if (existing) return existing;
-    if (command.expectedSessionGeneration !== undefined && command.expectedSessionGeneration !== this.conversationSnapshot().sessionGeneration)
-      throw new Error('session_changed: Agent session changed. Record a new voice message.');
-    if (command.requireIdle && (this.queueDepth > 0 || this.conversationSnapshot().readiness !== 'idle'))
-      throw new Error('voice_busy: Agent is already working. Wait for the current turn.');
-    const queued = await this.queuePrompt(command.text, {
-      origin: { kind: 'owner-admin-console', commandId: command.commandId, ...(command.feedReply ? { feedReply: command.feedReply } : {}) },
-      actor: { browserSession: command.actorBrowserSession },
-    });
-    const receipt: PromptReceipt = {
-      sessionGeneration: this.sessionGeneration,
-      commandId: command.commandId,
-      promptId: queued.promptId,
-      state: queued.queuedBehind > 0 ? 'queued' : 'starting',
-      queuedBehind: queued.queuedBehind,
-      acceptedAt: new Date().toISOString(),
-      eventCursor: this.conversation.lastCursor() ?? '0',
-    };
-    this.conversation.recordReceipt(command.commandId, receipt, bodyDigest, command.feedReply);
-    return receipt;
+  submitPromptBrowser(command: SubmitPromptCommand): Promise<PromptReceipt> {
+    return submitConsolePrompt(this, this.conversation, this.conversationSnapshot(), command);
+  }
+  submitLocalPrompt(command: LocalPromptCommand): Promise<PromptReceipt> {
+    return submitConsolePrompt(this, this.conversation, this.conversationSnapshot(), { ...command, source: 'local_console' });
   }
 
   async submitPrompt(text: string, options: SubmitPromptOptions = {}): Promise<TurnResult> {
@@ -1876,7 +1788,7 @@ export class AcpSession implements AgentSession {
    */
   private async runSinglePrompt(
     text: string, turnId: string = randomUUID(), origin?: SubmitPromptOptions['origin'],
-    members: Array<Pick<PendingPrompt, 'promptId' | 'text' | 'origin'>> = [{ promptId: turnId, text, origin }],
+    members: Array<Pick<PendingPrompt, 'promptId' | 'text' | 'origin' | 'verifyInput'>> = [{ promptId: turnId, text, origin }],
   ): Promise<TurnResult> {
     let completionPayload: TurnCompletedPayload | undefined;
     const closeMembers = (payload: TurnCompletedPayload): void => {
@@ -1902,13 +1814,16 @@ export class AcpSession implements AgentSession {
     this.activeTurn = { toolEvidence: new Map(), startedAt: Date.now(), toolIds: new Set(), lastProgressAt: 0, progressCount: 0, transportFailures: 0, boundaryUnknown: false, id: turnId, output: '', origin, settled, settle, promptIds: members.map(member => member.promptId), console: members.some(member => member.origin?.kind === 'owner-admin-console') };
     this.observation.publish();
     this.events.emit('state', { turnId, status: 'running', origin });
-    members.forEach((member, index) => this.conversation.appendSafe({
-      kind: 'prompt.started', sessionGeneration: this.sessionGeneration,
-      acpSessionId: this.sessionId, promptId: member.promptId, turnId,
-      source: conversationSource(member.origin).source,
-      payload: members.length > 1 ? { batch: { turnId, index, size: members.length } } : {},
-    }));
     try {
+      // A dispatch without durable starts can be mistaken for an unstarted
+      // queue after a crash. Persist every member before touching the adapter.
+      for (const member of members) member.verifyInput?.();
+      members.forEach((member, index) => this.conversation.append({
+        kind: 'prompt.started', sessionGeneration: this.sessionGeneration,
+        acpSessionId: this.sessionId, promptId: member.promptId, turnId,
+        source: conversationSource(member.origin).source,
+        payload: members.length > 1 ? { batch: { turnId, index, size: members.length } } : {},
+      }));
       this.options.evidence?.beforePrompt(this.sessionId);
       const response = await Promise.race([
         this.connection.agent.request(acp.methods.agent.session.prompt, {

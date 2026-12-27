@@ -413,10 +413,21 @@ export class RoleTurnArbiter implements AgentSession {
       throw new Error('conversation subscription is unavailable');
     return this.session.subscribeConversation(listener);
   }
-  submitPromptBrowser(command: SubmitPromptCommand): Promise<PromptReceipt> {
+  get submitLocalPrompt(): AgentSession['submitLocalPrompt'] {
+    if (!this.session.submitLocalPrompt) return;
+    return command => this.exclusive(() => {
+      if (this.retiring) throw new Error('Chat is closing');
+      return this.session.submitLocalPrompt!(command);
+    });
+  }
+  submitPromptBrowser(command: SubmitPromptCommand, verify?: () => void): Promise<PromptReceipt> {
     if (!this.session.submitPromptBrowser)
       return Promise.reject(new Error('browser prompt admission is unavailable'));
-    return this.exclusive(() => {if(this.retiring) throw new Error('Chat is closing');return this.session.submitPromptBrowser!(command);});
+    return this.exclusive(() => {
+      if (this.retiring) throw new Error('Chat is closing');
+      verify?.();
+      return this.session.submitPromptBrowser!(command, verify);
+    });
   }
   get liveVoiceSupported(): boolean { return this.session.liveVoiceSupported === true; }
   interruptPrompt(generation: string, promptId: string): Promise<InterruptOutcome> {

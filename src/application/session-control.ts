@@ -7,7 +7,7 @@ import {verifiedHistoryBinding,stoppedHistory,forwardHistory,conversationTailPag
 import type { AgentHistoryQuery } from '../agent-ours/correspondence.js';
 import { controlRequest, followConversation } from '../session/control.js';
 import type {
-  ConversationEventV1, ConversationSnapshot, ConversationObservationState, FeedReplyOrigin, PromptReceipt,
+  ConversationEventV1, ConversationSnapshot, ConversationObservationState, FeedReplyOrigin, LocalPromptCommand, PromptReceipt,
 } from '../session/conversation-types.js';
 import type { SessionEvent, SessionSnapshot } from '../session/types.js';
 import type { PassiveConversationFollowRequest, ConversationReplayPage, ConversationReplayReady } from '../session/conversation-replay.js';
@@ -78,6 +78,8 @@ export interface RoleSessionControl {
   conversationTail?(request: { before?: string; limit?: number; signal?: AbortSignal }): Promise<ConversationTailPage>;
   /** A Fleet configuration notice, admitted with a technical (`fleet_monitor`) origin, never as human input. */
   fleetNotice?(notice: 'owner_channel', text: string): Promise<{ state: 'queued'; promptId: string }>;
+  sendLocalText?(text: string): Promise<SendReceipt>;
+  submitLocalPrompt?(request: LocalPromptCommand): Promise<PromptReceipt>;
   submitPromptV2?(request: {
     commandId: string; text: string; actorBrowserSession: string; expectedSessionGeneration?: string; requireIdle?: boolean;
     /** Admit only into a session bound to this identity; refused by supervisors without `identity_bound_prompts`. */
@@ -308,6 +310,48 @@ export class RoleSessionControlAdapter implements RoleSessionControl {
     if (!(await this.describe()).features.includes('fleet_notice_v1'))
       throw new FleetError('capability_unavailable', 'This agent\'s supervisor cannot take Fleet notices; it learns at its next start.');
     return await this.call('fleet_notice', { notice, text }) as { state: 'queued'; promptId: string };
+  }
+
+  /** Narrow this control to the negotiated console protocol. A failed
+   * mutation is never evidence that a different protocol should be tried. */
+  localControl(generation?: string): Partial<RoleSessionControl> {
+    if (!generation) return {
+      sendLocalText: text => this.sendText(text),
+      interrupt: () => this.interrupt(),
+      respondPermission: request => this.respondPermission(request),
+    };
+    const call = async (command: 'submit_local_prompt' | 'respond_local_permission' | 'interrupt_local',
+      commandId: string, fields: Record<string, unknown>) => {
+      try {
+        const receipt = await this.call(command, { commandId, ...fields }) as
+          Partial<Omit<PromptReceipt, 'state'>> & { accepted?: boolean; state?: string };
+        if (receipt?.commandId !== commandId || !receipt.sessionGeneration ||
+            (command === 'submit_local_prompt'
+              ? !receipt.promptId || !receipt.eventCursor || !Number.isSafeInteger(receipt.queuedBehind)
+                || !receipt.acceptedAt || !['starting', 'queued'].includes(receipt.state ?? '')
+              : receipt.accepted !== true || receipt.sessionGeneration !== generation ||
+                (command === 'interrupt_local' && !['forced', 'settled'].includes(receipt.state ?? ''))))
+          throw new FleetError('backend_failure', 'Missing or invalid console receipt.');
+        return receipt;
+      } catch (error) {
+        const failure = normalizeError(error);
+        if (/^(session_changed|stale_state):/.test(failure.message))
+          throw new FleetError('stale_state', failure.message);
+        if (failure.message.includes('idempotency_conflict'))
+          throw new FleetError('idempotency_conflict', failure.message);
+        throw failure;
+      }
+    };
+    return {
+      submitLocalPrompt: async ({ commandId, text, expectedSessionGeneration }) =>
+        await call('submit_local_prompt', commandId, { text, expectedSessionGeneration }) as PromptReceipt,
+      respondPermissionV2: async ({ commandId, permissionId, optionId, sessionGeneration }) =>
+        await call('respond_local_permission', commandId, { permissionId, optionId, sessionGeneration }) as
+          { accepted: true; commandId: string },
+      interruptV2: async commandId =>
+        await call('interrupt_local', commandId, { sessionGeneration: generation }) as
+          InterruptReceipt & { commandId: string },
+    };
   }
 
   async submitPromptV2(request: {

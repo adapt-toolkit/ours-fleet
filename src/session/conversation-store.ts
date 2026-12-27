@@ -8,7 +8,7 @@ import { setImmediate as yieldTurn } from 'node:timers/promises';
 import { replayLines, ReplayCoverageError, type ConversationReplayRequest, type ConversationReplayPage } from './conversation-replay.js';
 
 import type {
-  ConversationEventV1, FeedReplyOrigin, PromptReceipt,
+  ConversationEventV1, ConversationSource, FeedReplyOrigin, PromptReceipt,
 } from './conversation-types.js';
 
 /**
@@ -35,7 +35,15 @@ interface Manifest {
   failedGenerations?: string[];
 }
 
+// Only this historical spelling was a paired-browser admission. A command ID
+// alone proves nothing about who submitted the prompt.
+function admissionSource(source?: ConversationSource | 'browser') {
+  return source === 'browser' ? 'owner_admin_console' : source;
+}
+
 interface CommandRecord {
+  source?: ConversationSource;
+  senderDigest?: string;
   receipt: PromptReceipt;
   bodyDigest: string;
   feedReply?: FeedReplyOrigin;
@@ -48,6 +56,8 @@ export interface ConversationStoreOptions {
 }
 
 export interface OpenPrompt {
+  recipientDigest?: string;
+  source?: ConversationSource;
   promptId: string;
   state: 'admitted' | 'started';
   /** The prompt body, when it was persisted (browser/local sources). */
@@ -71,7 +81,7 @@ export interface ConversationStorePage {
 
 export class IdempotencyConflictError extends Error {
   constructor() {
-    super('idempotency key reused with different text or Feed origin');
+    super('idempotency key reused with different text or origin');
     this.name = 'IdempotencyConflictError';
   }
 }
@@ -209,6 +219,7 @@ export class ConversationEventStore {
     this.tail.push(event);
     if (this.tail.length > TAIL_EVENTS) this.tail.shift();
     this.trackPromptState(event);
+    this.rebuildCommandIndex(event);
   }
 
   /**
@@ -255,17 +266,21 @@ export class ConversationEventStore {
 
   /** Store the receipt a repeated command must get back. */
   recordReceipt(commandId: string, receipt: PromptReceipt, bodyDigest: string, feedReply?: FeedReplyOrigin): void {
-    this.commands.set(commandId, { receipt, bodyDigest, feedReply });
+    const previous = this.commands.get(commandId);
+    this.commands.set(commandId, { receipt, bodyDigest, feedReply,
+      source: previous ? previous.source : 'owner_admin_console', senderDigest: previous?.senderDigest });
   }
 
   /**
    * The receipt for a previously accepted command, or undefined for a new one.
    * A reused ID with a different body or Feed origin is a conflict.
    */
-  receiptFor(commandId: string, bodyDigest: string, feedReply?: FeedReplyOrigin): PromptReceipt | undefined {
+  receiptFor(commandId: string, bodyDigest: string, feedReply?: FeedReplyOrigin,
+    source: ConversationSource = 'owner_admin_console', senderDigest?: string): PromptReceipt | undefined {
     const record = this.commands.get(commandId);
     if (!record) return undefined;
-    if (record.bodyDigest !== bodyDigest || record.feedReply?.statusId !== feedReply?.statusId) throw new IdempotencyConflictError();
+    if (record.source !== source || record.senderDigest !== senderDigest ||
+        record.bodyDigest !== bodyDigest || record.feedReply?.statusId !== feedReply?.statusId) throw new IdempotencyConflictError();
     return record.receipt;
   }
 
@@ -276,6 +291,20 @@ export class ConversationEventStore {
    */
   openPrompts(): OpenPrompt[] {
     return [...this.promptStates.values()];
+  }
+
+  /** No absence or never-started decision is safe across a missing record. */
+  get inputHistoryComplete(): boolean {
+    return !this.degraded && this.contiguous && !this.failedGenerations.size;
+  }
+
+  private readonly restoredWires = new Set<string>();
+  claimOwnerRecovery(receipt: PromptReceipt, generation: string): boolean {
+    const open = this.promptStates.get(receipt.promptId);
+    if (!this.inputHistoryComplete || open?.state !== 'admitted' || open.sessionGeneration === generation
+        || open.source !== 'owner_channel' || this.restoredWires.has(open.promptId)) return false;
+    this.restoredWires.add(open.promptId);
+    return true;
   }
 
   lastCursor(): string | undefined {
@@ -383,13 +412,14 @@ export class ConversationEventStore {
       ? ConversationEventStore.bodyDigest(payload.text.text)
       : payload.external?.digest ?? '';
     this.commands.set(event.commandId, {
-      bodyDigest, feedReply: event.feedReply,
+      bodyDigest, feedReply: event.feedReply, source: admissionSource(event.source),
+      senderDigest: event.actor?.externalSenderDigest,
       receipt: {
         commandId: event.commandId,
         ...(typeof event.sessionGeneration === 'string' && event.sessionGeneration
           ? { sessionGeneration: event.sessionGeneration } : {}),
         promptId: event.promptId,
-        state: 'queued',
+        state: payload.queuedBehind ? 'queued' : 'starting',
         queuedBehind: payload.queuedBehind ?? 0,
         acceptedAt: event.at,
         eventCursor: String(event.seq),
@@ -408,7 +438,9 @@ export class ConversationEventStore {
     if (!event.promptId) return;
     if (event.kind==='prompt.admitted'||event.kind==='prompt.started'||event.kind==='turn.completed') {
       const key=event.commandId??this.promptStates.get(event.promptId)?.commandId;
-      if(key?.startsWith('assistant:ap1_')){
+      const source = event.kind === 'prompt.admitted' ? admissionSource(event.source)
+        : this.promptStates.get(event.promptId)?.source;
+      if(source === 'owner_admin_console' && key?.startsWith('assistant:ap1_')){
         const outcome=(event.payload as {outcome?:string})?.outcome;
         const delivery=event.kind==='prompt.admitted'?'accepted':event.kind==='prompt.started'?'working':
           outcome==='unknown_after_restart'?'unknown':outcome==='completed'?'completed':
@@ -421,11 +453,12 @@ export class ConversationEventStore {
         const payload = event.payload as { text?: { text?: string } };
         this.promptStates.set(event.promptId, {
           promptId: event.promptId,
-          state: 'admitted',
+          state: 'admitted', source: admissionSource(event.source), recipientDigest: event.recipientDigest,
           sessionGeneration: event.sessionGeneration,
           ...(payload.text?.text !== undefined ? { text: payload.text.text } : {}),
           ...(event.commandId ? { commandId: event.commandId } : {}),
-          ...(event.feedReply ? { feedReply: event.feedReply } : {}),
+          ...(admissionSource(event.source) === 'owner_admin_console' && event.feedReply
+            ? { feedReply: event.feedReply } : {}),
         });
         return;
       }
