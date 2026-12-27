@@ -38,7 +38,7 @@ import {
   recordFleetAuditPresentation, recordFleetAuditResource,
 } from '../fleet-command-audit.js';
 import {
-  acceptManagedRoomClose, deleteLegacyClosedRooms, deleteManagedRoom, recordManagedRoomCloseError,
+  acceptManagedRoomClose, deleteManagedRoom, recordManagedRoomCloseError,
 } from '../rooms-tasks/close.js';
 import {
   acceptTaskTerminalIntent, recordTaskTerminalIntentError, settleTaskTerminalIntent,
@@ -855,36 +855,19 @@ export class TaskRoomApplicationService {
   }
 
   completeTask(input: {actor: TaskRoomActor; taskId: string; outcome?: TaskOutcome}) {
-    return this.finishWithPolicy(input, 'review-configured-close');
+    return this.finishTask(input);
   }
 
-  finishTask(input: {actor: TaskRoomActor; taskId: string; outcome?: TaskOutcome}) {
-    return this.finishWithPolicy(input, 'review-if-active-and-close');
-  }
-
-  // Preserve the established effects of "done" and "finish" explicitly.
-  // Layout-owned rooms always follow the layout cleanup operation.
-  private async finishWithPolicy(
-    input: {actor: TaskRoomActor; taskId: string; outcome?: TaskOutcome},
-    mode: 'review-configured-close' | 'review-if-active-and-close',
-  ): Promise<TaskSettlementPlan> {
+  async finishTask(input: {
+    actor: TaskRoomActor; taskId: string; outcome?: TaskOutcome;
+  }): Promise<TaskSettlementPlan> {
     let task = readTask(input.taskId);
-    const reviewOnly = mode === 'review-configured-close';
-    if (TASK_TERMINAL_STATES.includes(task.state)) {
-      if (reviewOnly) throw new TaskStateError(`task ${input.taskId} is already in terminal state '${task.state}'`);
+    if (TASK_TERMINAL_STATES.includes(task.state))
       throw new TaskRoomApplicationError(
         'task_terminal_already', 'task already terminal', { task: input.taskId, state: task.state });
-    }
-    if (reviewOnly && task.state !== 'review')
-      throw new TaskStateError(`cannot transition from '${task.state}' to 'done'`);
+    if (task.room_id) (this.deps.loadConfiguration ?? loadConfig)(this.configurationPath);
     if (task.state === 'active') task = persistReviewTask(task.task_id);
-    let roomId: string | undefined;
-    if (task.room_id) {
-      const cfg = (this.deps.loadConfiguration ?? loadConfig)(this.configurationPath);
-      if (!reviewOnly || (cfg.tasks?.close_room_on_done ?? cfg.rooms?.defaults?.close_when_task_done ?? false))
-        roomId = task.room_id;
-    }
-    return this.acceptTerminal(task.task_id, 'done', roomId, input.outcome);
+    return this.acceptTerminal(task.task_id, 'done', task.room_id, input.outcome);
   }
 
   /** Terminal layout tasks archive their rooms and retire only agents their run created. */
@@ -1150,7 +1133,6 @@ export class TaskRoomApplicationService {
     const cfg = (this.deps.loadConfiguration ?? loadConfig)(this.configurationPath);
     if (!cfg.rooms) throw new ConfigError('rooms: configuration is required before creating or querying rooms');
     const cowork = this.deps.cowork ? this.deps.cowork(cfg) : createCoworkAdapter({ configPath: cfg.rooms.cowork?.config });
-    await deleteLegacyClosedRooms({ cowork });
     const local = new Map(listRoomRecords().map(room => [room.room_id, room]));
     return (await cowork.listRooms()).filter(room => room.state === 'active' || room.state === 'provisioning')
       .filter(room => { const tracked = local.get(room.room_id);
@@ -1159,29 +1141,27 @@ export class TaskRoomApplicationService {
       .map(room => ({ ...room, orchestration: local.get(room.room_id) ?? null }));
   }
 
-  async getRoomDetail(id: string) {
+  private async readRoom(id: string) {
     const cfg = (this.deps.loadConfiguration ?? loadConfig)(this.configurationPath);
     const orchestration = getRoomRecord(id);
-    if (orchestration?.state === 'closing' || orchestration?.state === 'closed')
-      throw new TaskRoomApplicationError('room_not_found', 'room not found', { room: id });
+    const archived = orchestration?.state === 'closed' && !!orchestration.task_id;
+    const missing = () => new TaskRoomApplicationError('room_not_found', 'room not found', { room: id });
+    if (orchestration?.state === 'closing' || (orchestration?.state === 'closed' && !archived))
+      throw missing();
     if (!cfg.rooms) throw new ConfigError('rooms: configuration is required before creating or querying rooms');
     const adapter = this.deps.cowork ? this.deps.cowork(cfg) : createCoworkAdapter({ configPath: cfg.rooms.cowork?.config });
     const room = await adapter.getRoom(id);
-    if (!room || room.state === 'closing' || room.state === 'closed')
-      throw new TaskRoomApplicationError('room_not_found', 'room not found', { room: id });
+    if (!room || room.state === 'closing' || (room.state === 'closed') !== archived) throw missing();
+    return { room, orchestration, adapter };
+  }
+
+  async getRoomDetail(id: string) {
+    const { room, orchestration } = await this.readRoom(id);
     return { room, orchestration };
   }
 
   async getRoomMembers(id: string) {
-    const cfg = (this.deps.loadConfiguration ?? loadConfig)(this.configurationPath);
-    const orchestration = getRoomRecord(id);
-    if (orchestration?.state === 'closing' || orchestration?.state === 'closed')
-      throw new TaskRoomApplicationError('room_not_found', 'room not found', { room: id });
-    if (!cfg.rooms) throw new ConfigError('rooms: configuration is required before creating or querying rooms');
-    const adapter = this.deps.cowork ? this.deps.cowork(cfg) : createCoworkAdapter({ configPath: cfg.rooms.cowork?.config });
-    const room = await adapter.getRoom(id);
-    if (!room || room.state === 'closing' || room.state === 'closed')
-      throw new TaskRoomApplicationError('room_not_found', 'room not found', { room: id });
+    const { room, orchestration, adapter } = await this.readRoom(id);
     return { room, orchestration, members: await adapter.getSeats(id) };
   }
 

@@ -115,3 +115,16 @@ list for the result. A failure to start the worker is reported immediately.
 
 The CLI now also sends one Owner notification when the worker itself reports
 a settlement or cleanup failure.
+
+## Mission completion and cancellation
+
+App, CLI, Messenger and Owner tools now close mission rooms to new messages
+while retaining history, reports, progress and working files. Both `task done`
+and `task finish` accept active and review missions. Only agents created for
+this mission are retired. Persistent agents and linked sessions keep running.
+
+The legacy options `close_room_on_done` and `close_when_task_done` still parse
+but no longer change this behavior. An unfinished settlement from a previous
+version uses the archive path when resumed. Listing rooms preserves older
+closed rooms, including those without a workspace. Already deleted data cannot
+be recovered by this update. Deletion remains an explicit separate operation.

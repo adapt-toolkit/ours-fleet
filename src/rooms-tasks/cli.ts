@@ -6,10 +6,6 @@ import { createHash, randomUUID } from 'node:crypto';
 import { join } from 'node:path';
 import { loadConfig, type FleetConfig, ConfigError, findRole } from '../config.js';
 import { provisionMembers, getBinPath } from './provision.js';
-import {
-  acceptManagedRoomClose, deleteLegacyClosedRooms, deleteManagedRoom,
-  recordManagedRoomCloseError,
-} from './close.js';
 import { taskRoomWorkers } from '../application/task-room-workers.js';
 import { presentFleetWorkerLifecycle } from './external-worker.js';
 import {
@@ -1091,7 +1087,7 @@ export function registerTaskCommands(parent: Command, cOpt: (cmd: Command) => Co
     });
 
   cOpt(taskCmd.command('done <id>'))
-    .description('complete a task')
+    .description('complete an active or review task and archive its room')
     .option('--summary <text>', 'completion summary')
     .option('--summary-file <path>', 'completion summary from file')
     .option('--json', 'JSON output')
@@ -1388,7 +1384,7 @@ export function registerTaskCommands(parent: Command, cOpt: (cmd: Command) => Co
     });
 
   cOpt(taskCmd.command('finish <id>'))
-    .description('finish a task: transition to done and close its room')
+    .description('complete an active or review task and archive its room')
     .option('--summary <text>', 'completion summary')
     .option('--summary-file <path>', 'completion summary from file')
     .option('--json', 'JSON output')

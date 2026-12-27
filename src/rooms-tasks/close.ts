@@ -368,6 +368,7 @@ export async function closeManagedRoom(input: {
   roomId: string;
   cowork: Pick<CoworkAdapter, 'closeRoom'> & Partial<Pick<CoworkAdapter, 'getRoom'>>;
   deps?: RoomCloseDeps;
+  recoveryHint?: string;
 }): Promise<RoomOrchestrationRecord> {
   const deps = input.deps ?? {};
   const lock = deps.lock ?? withFileLock;
@@ -403,7 +404,7 @@ export async function closeManagedRoom(input: {
       setRoomCloseError(
         input.roomId,
         errorText(error),
-        `Retry 'ours-fleet room delete ${input.roomId} ${input.roomId}'.`,
+        input.recoveryHint ?? `Retry 'ours-fleet room delete ${input.roomId} ${input.roomId}'.`,
       );
       throw error;
     }
@@ -422,7 +423,7 @@ export async function deleteLegacyClosedRooms(input: {
   const deleted: string[] = [];
   for (const room of listRoomRecords({ state: 'closed' })) {
     // This compatibility sweep is retirement, never explicit workspace deletion.
-    if (room.workspace) continue;
+    if (room.task_id || room.workspace) continue;
     try {
       await input.cowork.deleteRoom(room.room_id);
     } catch (error) {

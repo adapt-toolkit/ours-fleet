@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { mkdtempSync, readFileSync, writeFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
@@ -9,7 +9,8 @@ import {
 import {
   activateTask, completeTask, createTask, getTask, reviewTask, startTask,
 } from '../src/rooms-tasks/task-state.js';
-import { activateRoom, createRoomRecord, getRoomRecord } from '../src/rooms-tasks/room-state.js';
+import { deleteLegacyClosedRooms } from '../src/rooms-tasks/close.js';
+import { roomsDir, activateRoom, createRoomRecord, getRoomRecord } from '../src/rooms-tasks/room-state.js';
 
 const ROOM_ID = '01hzyk8m0000000000000000bb';
 
@@ -111,7 +112,7 @@ describe('durable task terminal intent', () => {
       cowork,
       deps: { afterRoomClosed: () => { throw new Error('crash seam'); } },
     })).rejects.toThrow('crash seam');
-    expect(getRoomRecord(ROOM_ID)).toBeUndefined();
+    expect(getRoomRecord(ROOM_ID)).toMatchObject({ state: 'closed', task_id: task.task_id });
     expect(getTask(task.task_id)).toMatchObject({
       state: 'review', terminal_intent: { status: 'pending', error: 'crash seam' },
     });
@@ -124,10 +125,26 @@ describe('durable task terminal intent', () => {
     });
     expect(settled.terminal_intent?.error).toBeUndefined();
     expect(cowork.closeRoom).toHaveBeenCalledTimes(1);
-    expect(cowork.deleteRoom).toHaveBeenCalledTimes(1);
+    expect(cowork.deleteRoom).not.toHaveBeenCalled();
 
     await settleTaskTerminalIntent({ taskId: task.task_id, cowork });
     expect(cowork.closeRoom).toHaveBeenCalledTimes(1);
+  });
+
+  it.each(['done', 'cancelled'] as const)('archives %s without a workspace and keeps the original mission link', async kind => {
+    const task = reviewTaskWithRoom();
+    const path = join(roomsDir(), ROOM_ID + '.json');
+    const room = JSON.parse(readFileSync(path, 'utf8'));
+    delete room.workspace;
+    writeFileSync(path, JSON.stringify(room));
+    const cowork = { closeRoom: vi.fn(async () => {}), deleteRoom: vi.fn(async () => {}) };
+    await acceptTaskTerminalIntent({ taskId: task.task_id, kind, roomId: ROOM_ID });
+    await settleTaskTerminalIntent({ taskId: task.task_id, cowork });
+    expect(await deleteLegacyClosedRooms({ cowork })).toEqual([]);
+    expect(getRoomRecord(ROOM_ID)).toMatchObject({ state: 'closed', task_id: task.task_id });
+    expect(getTask(task.task_id)).toMatchObject({ state: kind, room_id: ROOM_ID });
+    expect(cowork.closeRoom).toHaveBeenCalledOnce();
+    expect(cowork.deleteRoom).not.toHaveBeenCalled();
   });
 
   it('settles a roomless task immediately', async () => {

@@ -1787,7 +1787,7 @@ describe('OwnerChannel deterministic command dispatch', () => {
     expect(texts.some(text => text.includes('Task deleted'))).toBe(false);
   });
 
-  it('completes Messenger done without settlement when close_on_done is false', async () => {
+  it('archives an active mission on Messenger done even when close_room_on_done is false', async () => {
     const fleet = fakeFleet();
     const fleetHome = mkdtempSync(join(tmpdir(), 'ours-owner-task-no-close-'));
     dirs.push(fleetHome);
@@ -1802,22 +1802,21 @@ describe('OwnerChannel deterministic command dispatch', () => {
       room_id: '01hzyk8m0000000000000000ae',
     });
     activateTask(task.task_id);
-    reviewTask(task.task_id);
     const { channel, client } = setup(
       [ownerMessage(594, 'wire-task-no-close', `/task done ${task.task_id}`)],
       undefined, { fleet, configPath },
     );
     try {
       await channel.drain();
-      expect(getTask(task.task_id).state).toBe('done');
+      expect(getTask(task.task_id).terminal_intent?.room_id).toBe(task.room_id);
     } finally {
       if (previousProfile === undefined) delete process.env.OURS_CONFIG;
       else process.env.OURS_CONFIG = previousProfile;
       if (previousHome === undefined) delete process.env.OURS_FLEET_HOME;
       else process.env.OURS_FLEET_HOME = previousHome;
     }
-    expect(fleet.settleTask).not.toHaveBeenCalled();
-    expect(client.calls.some(call => String(call.args?.text).includes('Task terminal action complete')))
+    expect(fleet.settleTask).toHaveBeenCalledOnce();
+    expect(client.calls.some(call => String(call.args?.text).includes('terminal request was accepted')))
       .toBe(true);
   });
 

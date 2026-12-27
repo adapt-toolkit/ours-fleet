@@ -595,13 +595,14 @@ describe('ours-fleet CLI', () => {
     expect(r.stdout).not.toContain('CLI_LOOP_CANARY');
   });
 
-  it('docs describe binary room deletion and legacy config semantics', async () => {
+  it('docs distinguish archiving from explicit deletion and explain legacy flags', async () => {
     const r = await run(['docs']);
     expect(r.code).toBe(0);
     expect(r.stdout).toContain('room delete <id> <id>');
     expect(r.stdout).toContain('deprecated alias');
-    expect(r.stdout).toContain('close-then-delete behavior');
-    expect(r.stdout).toContain('not retained as an inspectable archive');
+    expect(r.stdout).toContain('Room history remains available');
+    expect(r.stdout).toContain('accepted for compatibility and have no effect');
+    expect(r.stdout).not.toContain('close-then-delete behavior');
   });
 
   it('config prints an isolation summary for a role that declares it', async () => {

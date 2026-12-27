@@ -754,20 +754,22 @@ configuration. Remove it when editing the file. Any other legacy value is an
 error. The optional \`rooms.owner.provider\` setting is separate and defaults to
 \`messenger-server\`.
 
-Finish and Delete are distinct terminal task actions:
+Completing a mission and deleting it have different effects.
 
-\`ours-fleet task finish <id>\` moves an active or review task to \`done\` and
-deletes its associated Cowork room after retiring its members. The room then
-disappears from normal Fleet and Cowork views; its brief, messages, repository
-references, and attachments are not retained as an inspectable archive.
-The prerelease configuration names \`tasks.close_room_on_done\` and
-\`rooms.defaults.close_when_task_done\` are retained for compatibility, but
-\`true\` now means this close-then-delete behavior.
+\`ours-fleet task finish <id>\` and \`ours-fleet task done <id>\` mark an active
+or review task as \`done\`. Cancellation marks it as \`cancelled\`. Both completion
+and cancellation close the mission rooms to new messages and stop only the
+agents created for this mission. Permanent agents and linked sessions keep
+running. Room history remains available along with progress, reports and files.
+Completed missions cannot be reopened.
+
+The settings \`tasks.close_room_on_done\` and \`rooms.defaults.close_when_task_done\`
+are accepted for compatibility and have no effect. Listing rooms shows live
+rooms only and leaves closed records intact, including older archives.
 
 \`ours-fleet room delete <id> <id>\` is the canonical destructive room command.
 \`room close <id> <id>\` remains a deprecated alias with identical deletion
-semantics. Older prerelease \`closed\` room records are deleted directly the next
-time \`room list\` reconciles Fleet with Cowork.
+semantics. To preserve history, use the task completion commands above.
 
 \`ours-fleet task delete <id> <id>\` permanently deletes a task in ANY lifecycle
 state — backlog, provisioning, active, blocked, review, done, cancelled, failed,

@@ -344,7 +344,7 @@ describe('room delete', () => {
     expect(JSON.parse(out.join('\n'))).toMatchObject({ room_id: ROOM_ID, deleted: true });
   });
 
-  it('room list migrates legacy closed state without touching an active room', async () => {
+  it('room list preserves legacy closed state without touching an active room', async () => {
     const active = await activeRoom();
     const legacyId = '01hzyk8m0000000000000000bb';
     const { createRoomRecord, closeRoom } = await import('../src/rooms-tasks/room-state.js');
@@ -367,8 +367,8 @@ describe('room delete', () => {
 
     await runRoom('list');
 
-    expect(mocks.deleteRoom).toHaveBeenCalledWith(legacyId);
-    expect(getRoomRecord(legacyId)).toBeUndefined();
+    expect(mocks.deleteRoom).not.toHaveBeenCalled();
+    expect(getRoomRecord(legacyId)?.state).toBe('closed');
     expect(getRoomRecord(active.room_id)?.state).toBe('active');
     expect(out.join('\n')).toContain(active.room_id);
     expect(out.join('\n')).not.toContain(legacyId);
@@ -1142,11 +1142,12 @@ describe('task finish', () => {
     return getTask(t.task_id);
   }
 
-  it('takes an active task through review to done and deletes its room', async () => {
+  it.each(['finish', 'done'])('%s takes an active task through review and archives its room', async action => {
     const t = await activeTask();
-    await run('finish', t.task_id);
+    await run(action, t.task_id);
     expect(getTask(t.task_id).state).toBe('done');
-    expect(mocks.deleteManagedRoom).toHaveBeenCalledWith(
+    expect(mocks.deleteManagedRoom).not.toHaveBeenCalled();
+    expect(mocks.closeManagedRoom).toHaveBeenCalledWith(
       expect.objectContaining({ roomId: ROOM_ID }));
   });
 
@@ -1186,18 +1187,18 @@ describe('task finish', () => {
   });
 
   it('does not report successful finish when deterministic room close fails', async () => {
-    mocks.deleteManagedRoom.mockRejectedValue(new Error('room delete failed'));
+    mocks.closeManagedRoom.mockRejectedValue(new Error('room close failed'));
     const t = await activeTask();
     await expect(run('finish', t.task_id)).rejects.toThrow(ExitError);
     expect(getTask(t.task_id)).toMatchObject({
-      state: 'review', terminal_intent: { status: 'pending', error: 'room delete failed' },
+      state: 'review', terminal_intent: { status: 'pending', error: 'room close failed' },
     });
     expect(out.join('\n')).toContain('## ⚠️ Command failed');
-    expect(out.join('\n')).not.toContain('room delete failed');
+    expect(out.join('\n')).not.toContain('room close failed');
   });
 
   it('the hidden worker durably records failures after terminal acceptance', async () => {
-    mocks.deleteManagedRoom.mockRejectedValue(new Error('hidden worker failed'));
+    mocks.closeManagedRoom.mockRejectedValue(new Error('hidden worker failed'));
     const t = await activeTask();
     beginFleetAuditCollection();
     await expect(run('finish', t.task_id)).rejects.toThrow(ExitError);
@@ -1243,19 +1244,14 @@ describe('task finish', () => {
   });
 
   it('repeating task finish resumes a pending terminal intent to convergence', async () => {
-    mocks.deleteManagedRoom.mockRejectedValueOnce(new Error('room delete failed'));
+    mocks.closeManagedRoom.mockRejectedValueOnce(new Error('room close failed'));
     const t = await activeTask();
     await expect(run('finish', t.task_id)).rejects.toThrow(ExitError);
-    mocks.deleteManagedRoom.mockImplementation(async ({ roomId }: { roomId: string }) => {
-      const { deleteRoomRecord } = await import('../src/rooms-tasks/room-state.js');
-      deleteRoomRecord(roomId);
-      return { room_id: roomId, deleted: true };
-    });
     out = [];
     await run('finish', t.task_id);
     expect(getTask(t.task_id)).toMatchObject({
       state: 'done', terminal_intent: {
-        status: 'settled', first_failure: 'room delete failed',
+        status: 'settled', first_failure: 'room close failed',
         first_recovery_hint: `Retry 'ours-fleet task done ${t.task_id}'.`,
       },
     });

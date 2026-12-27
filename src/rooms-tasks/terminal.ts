@@ -2,7 +2,7 @@ import { join } from 'node:path';
 
 import { withFileLock } from '../atomic-file.js';
 import { stateRoot } from '../paths.js';
-import { deleteManagedRoom, type RoomCloseDeps } from './close.js';
+import { closeManagedRoom, type RoomCloseDeps } from './close.js';
 import type { CoworkAdapter } from './cowork-adapter.js';
 import {
   assertNoPendingDeletion, beginTaskTerminalIntent, finishTaskTerminalIntent, getTask,
@@ -43,10 +43,10 @@ export interface SettleTaskTerminalDeps {
   afterRoomClosed?(): void | Promise<void>;
 }
 
-/** Delete the recorded room, then atomically settle the persisted task intent. */
+/** Archive the recorded room, then atomically settle the persisted task intent. */
 export function settleTaskTerminalIntent(input: {
   taskId: string;
-  cowork: Pick<CoworkAdapter, 'closeRoom' | 'deleteRoom'>;
+  cowork: Pick<CoworkAdapter, 'closeRoom'> & Partial<Pick<CoworkAdapter, 'getRoom' | 'deleteRoom'>>;
   deps?: SettleTaskTerminalDeps;
 }): Promise<TaskRecord> {
   return withFileLock(taskOperationLockPath(input.taskId), async () => {
@@ -59,13 +59,15 @@ export function settleTaskTerminalIntent(input: {
     if (intent.status === 'settled') return current;
     try {
       if (intent.room_id) {
-        if (getRoomRecord(intent.room_id)) {
-          const deleted = await deleteManagedRoom({
-            roomId: intent.room_id,
-            cowork: input.cowork,
-            deps: input.deps?.roomClose,
+        const room = getRoomRecord(intent.room_id);
+        // An older worker or an explicit delete may already have detached the room.
+        if (current.room_id) {
+          if (!room || room.task_id !== current.task_id || current.room_id !== intent.room_id)
+            throw new Error('Cannot verify the mission room. Preserve the records for manual review.');
+          await closeManagedRoom({
+            roomId: intent.room_id, cowork: input.cowork, deps: input.deps?.roomClose,
+            recoveryHint: `Retry the original task ${intent.kind === 'done' ? 'done' : 'cancel'} command.`,
           });
-          if (!deleted.deleted) throw new Error(`room ${intent.room_id} was not deleted`);
         }
         await input.deps?.afterRoomClosed?.();
       }

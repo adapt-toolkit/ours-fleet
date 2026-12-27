@@ -630,7 +630,7 @@ describe('task create/start surface parity', () => {
     })).toEqual({ status: 'already_absent' });
   });
 
-  it('uses configured done policy while cancellation always settles a linked room', async () => {
+  it('archives linked rooms on both completion and cancellation', async () => {
     const app = service(cowork().adapter);
     const done = createTask({
       title: 'Done policy', origin: { type: 'cli' }, start: true, room_id: 'room-done',
@@ -640,7 +640,9 @@ describe('task create/start surface parity', () => {
     const completion = await app.completeTask({
       actor: { kind: 'local_control', surface: 'cli' }, taskId: done.task_id,
     });
-    expect(completion).toMatchObject({ settlementRequired: false, task: { state: 'done' } });
+    expect(completion).toMatchObject({ settlementRequired: true, task: {
+      state: 'review', terminal_intent: { kind: 'done', room_id: 'room-done' },
+    } });
 
     const cancelled = createTask({
       title: 'Cancel policy', origin: { type: 'cli' }, start: false, room_id: 'room-cancel',
@@ -1017,7 +1019,29 @@ describe('task create/start surface parity', () => {
     expect(result).toMatchObject({ settlementRequired: false, task: { state: 'done' } });
   });
 
-  it('loads configured templates and cleans legacy rooms before live room listing', async () => {
+  it('keeps the archived mission and its seats readable until an explicit deletion', async () => {
+    const { adapter } = cowork();
+    const app = service(adapter);
+    const actor = { kind: 'local_control', surface: 'cli' } as const;
+    const worker = { kind: 'internal_worker', surface: 'cli' } as const;
+    const task = createTask({ title: 'Archive', start: true, room_id: 'history' });
+    createRoomRecord({ room_id: 'history', task_id: task.task_id, room_name: task.title });
+    activateRoom('history');
+    activateTask(task.task_id);
+    await app.finishTask({ actor, taskId: task.task_id, outcome: { summary: 'Report' } });
+    const settled = await app.settleTask({ actor: worker, taskId: task.task_id });
+    expect(settled).toMatchObject({ state: 'done', room_id: 'history', outcome: { summary: 'Report' } });
+    vi.mocked(adapter.getSeats).mockResolvedValue([]);
+    expect((await app.getRoomDetail('history')).room.state).toBe('closed');
+    expect((await app.getRoomMembers('history')).members).toEqual([]);
+    expect(adapter.deleteRoom).not.toHaveBeenCalled();
+    await app.requestTaskDeletion({ actor, taskId: task.task_id });
+    await app.settleTaskDeletion({ actor: worker, taskId: task.task_id });
+    expect(adapter.deleteRoom).toHaveBeenCalledWith('history');
+    expect(getRoomRecord('history')).toBeUndefined();
+  });
+
+  it('loads configured templates and lists live rooms without modifying archives', async () => {
     const closed = createRoomRecord({ room_id: 'room-legacy', room_name: 'Legacy' });
     closeRoom(closed.room_id);
     const legacyPath = join(roomsDir(), `${closed.room_id}.json`);
@@ -1032,12 +1056,11 @@ describe('task create/start surface parity', () => {
     expect(app.listTemplates().some(template => template.name === 'empty-team')).toBe(true);
     const rooms = await app.listRooms();
     expect(rooms).toMatchObject([{ room_id: 'room-live', orchestration: null }]);
-    expect(deleteRoom).toHaveBeenCalledWith('room-legacy');
-    expect(deleteRoom.mock.invocationCallOrder[0]).toBeLessThan(listRooms.mock.invocationCallOrder[0]);
-    expect(getRoomRecord('room-legacy')).toBeUndefined();
+    expect(deleteRoom).not.toHaveBeenCalled();
+    expect(getRoomRecord('room-legacy')?.state).toBe('closed');
   });
 
-  it('cleans a stale legacy room record when Cowork already deleted the room', async () => {
+  it('keeps a legacy archive even if Cowork no longer lists it', async () => {
     const closed = createRoomRecord({ room_id: 'room-stale', room_name: 'Stale' });
     closeRoom(closed.room_id);
     const legacyPath = join(roomsDir(), `${closed.room_id}.json`);
@@ -1054,8 +1077,8 @@ describe('task create/start surface parity', () => {
     await expect(service(adapter).listRooms()).resolves.toMatchObject([
       { room_id: 'room-live', orchestration: null },
     ]);
-    expect(deleteRoom).toHaveBeenCalledWith('room-stale');
-    expect(getRoomRecord('room-stale')).toBeUndefined();
+    expect(deleteRoom).not.toHaveBeenCalled();
+    expect(getRoomRecord('room-stale')?.state).toBe('closed');
   });
 
   it('creates standalone rooms with config-before-file ordering and file-over-brief', async () => {

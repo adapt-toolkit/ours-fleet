@@ -223,7 +223,7 @@ try {
     if (!done.includes('task unblock')) return record('task unblock', run(`task unblock ${taskId} --json`));
     if (!done.includes('task review')) return record('task review', run(`task review ${taskId} --json`));
     const finish = run(`task finish ${taskId} --summary 'closed by the fixture' --json`);
-    if (!done.includes('task finish')) return record('task finish (retires the member and the room)', finish);
+    if (!done.includes('task finish')) return record('task finish (retires the member and archives the room)', finish);
     // Settlement is Fleet's own, unchanged by this work: when the member takes longer to stop
     // than the settle worker waits, finish reports it and the documented action is to re-run it.
     const attempts = evidence.filter(item => item.command === finish);
@@ -360,10 +360,10 @@ trust_level="trusted"
   // Retirement, checked where it happened rather than inferred from the task state.
   assert.equal(existsSync(member.stateDir), false, 'the member\'s live state is still there');
   const { getRoomRecord } = await import('../dist/rooms-tasks/room-state.js');
-  assert.equal(getRoomRecord(roomId), undefined, 'Fleet still records the room');
+  assert.equal(getRoomRecord(roomId)?.state, 'closed', 'Fleet did not retain the archive');
   const adapter = createCoworkAdapter({ env });
-  assert.equal(await adapter.getRoom(roomId), undefined, 'Cowork still has the room');
-  assert.equal((await adapter.listRooms()).some(room => room.room_id === roomId), false);
+  assert.equal((await adapter.getRoom(roomId))?.state, 'closed', 'Cowork did not archive the room');
+  assert.equal((await adapter.listRooms()).some(room => room.room_id === roomId && room.state !== 'closed'), false);
   // The member's rules go with it: the next setup finds no holder left and removes the file.
   const after = JSON.parse((await operator(['managed-cli', 'setup', '--configuration', config, '--json'])).stdout);
   if (member.record.artifact) assert.equal(existsSync(member.record.artifact), false, JSON.stringify(after.removed));
@@ -384,7 +384,7 @@ trust_level="trusted"
   for (const form of ['task create', 'task start', 'task review', 'task finish', 'room show', 'room members']) assert(observed.includes(form), `${form} not observed: ${JSON.stringify(status.observed)}`);
   console.log(`PASS ${label}: real runner launched the Coordinator with Fleet-prepared policy; unpinned CLI denied at the socket`);
   console.log(`PASS ${label}: task create -> start (room ${roomId} provisioned, member spawned) -> show/room show/room members -> block/unblock -> review -> finish${reruns ? ` (re-run ${reruns}x while the member was still stopping)` : ''}, all pinned, all audited; task is done`);
-  console.log(`PASS ${label}: the spawned member ${member.name} declared the workflow through its Agent Template and ${prepared}; after finish its live state, the Fleet room record and the Cowork room are gone${member.record.artifact ? ' and its rules were removed' : ''}`);
+  console.log(`PASS ${label}: the spawned member ${member.name} declared the workflow through its Agent Template and ${prepared}; after finish its live state is gone and the Fleet and Cowork room records are archived${member.record.artifact ? ' and its rules were removed' : ''}`);
   console.log(`QUALIFIED ${label}: node ${process.version}; ${audited.length} audited pinned invocations`);
 } catch (error) { failure = error; throw error; } finally {
   clearTimeout(watchdog);
