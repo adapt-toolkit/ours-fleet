@@ -1,5 +1,5 @@
 import type { TaskRecord } from './types.js';
-import type { RoomLayoutDefinition } from './layout-config.js';
+import { layoutDefinitionHash, type RoomLayoutDefinition } from './layout-config.js';
 import { readLaunchSnapshot } from './launch-snapshot.js';
 import { EMPTY_TASK_LAYOUT, EMPTY_TASK_ROOM } from './empty-layout.js';
 
@@ -22,7 +22,12 @@ export function missionRoomKey(task: TaskRecord) {
   return task.assistant_team ? 'task' : EMPTY_TASK_ROOM;
 }
 
-export function templateSource(plan: Plan): RoomLayoutDefinition {
+type TemplateInput = Pick<Plan, 'snapshot' | 'room_policy'>;
+export function templateLayout(plan: TemplateInput) {
+  return { name: TEMPLATE_TASK_LAYOUT, definition_hash: layoutDefinitionHash(templateSource(plan)) };
+}
+
+export function templateSource(plan: TemplateInput): RoomLayoutDefinition {
   const { snapshot } = plan;
   const participants: RoomLayoutDefinition['participants'] = {};
   const roles: Record<string, string> = {};

@@ -63,6 +63,9 @@ export type PrimaryRoomReview = NonNullable<Awaited<ReturnType<typeof reviewPrim
 // Only a fresh manual action can use an approved selection. A stored choice
 // never authorizes a worker or a proxy. The command supplies the target.
 export async function reviewPrimaryRoom(input: {
+  /** A direct mission launch already supplies the full plan. Standalone
+   * rooms and explicit confirmation codes use the legacy review protocol. */
+  mission?: boolean;
   review?: RoomReviewRequest;
   actor: TaskRoomActor;
   cfg: FleetConfig;
@@ -74,19 +77,22 @@ export async function reviewPrimaryRoom(input: {
     | { operation: 'room.create'; name: string };
   action: object;
 }) {
-  const { review, actor, cfg, template, target, action } = input;
-  if (!review || !template?.members.length) return;
+  const { actor, cfg, template, target, action } = input;
+  if ((!input.mission && !input.review) || !template?.members.length) return;
+  const review = input.review ?? {};
+  const direct = input.mission && review.confirmation === undefined;
+  if (actor.kind === 'internal_worker') throw Error('A worker cannot originate a member launch.');
   const manual = () => {
     requireLocalLaunch(
       !(
-        (actor.kind === 'local_control' && actor.surface === 'cli') ||
+        (actor.kind === 'local_control' && (direct || actor.surface === 'cli')) ||
         (actor.kind === 'authenticated_owner' && !!actor.cid && !!review.assertOwner)
       ),
     );
     review.assertOwner?.();
   };
   manual();
-  const version = configurationFingerprint(cfg.files);
+  const version = direct ? undefined : configurationFingerprint(cfg.files);
   const defs = template.launch_snapshot_hash
     ? readLaunchSnapshot(template.launch_snapshot_hash)
     : (input.definitions ?? cfg.agentTemplates);
@@ -146,15 +152,15 @@ export async function reviewPrimaryRoom(input: {
   const assertCurrent = () => {
     manual();
     account.assertSelected();
-    if (version !== configurationFingerprint(cfg.files)) throw Error('Room launch inputs changed.');
+    if (!direct && version !== configurationFingerprint(cfg.files)) throw Error('Room launch inputs changed.');
   };
   const root = join(stateRoot(), 'room-choices');
-  mkdirSync(root, { recursive: true, mode: 0o700 });
+  if (!direct) mkdirSync(root, { recursive: true, mode: 0o700 });
   const path = join(root, 'pending-' + key + '.json');
   const approval = join(root, 'approved-' + selection + '.json');
   const approved = () =>
     existsSync(approval) && JSON.parse(readFileSync(approval, 'utf8')).approved === selection;
-  await withFileLock(path + '.lock', () => {
+  if (!direct) await withFileLock(path + '.lock', () => {
     assertCurrent();
     if (review.confirmation === undefined && approved()) return;
     if (
@@ -195,7 +201,7 @@ export async function reviewPrimaryRoom(input: {
   });
   const guard = () => {
     assertCurrent();
-    if (!approved()) throw Error('Room selection changed.');
+    if (!direct && !approved()) throw Error('Room selection changed.');
   };
   guard();
   let bound = false;

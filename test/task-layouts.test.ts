@@ -394,7 +394,7 @@ describe('choosing a Backlog task\'s room layout', () => {
     expect(sealed).toBeTruthy();
     const snapshot = join(snapshotDir(), `${sealed}.json`);
     expect(existsSync(snapshot)).toBe(true);
-    const changed = await a.setTaskLayout({ actor, taskId: task.task_id, layout: 'work', expectedLayout: null });
+    const changed = await a.setTaskLayout({ actor, taskId: task.task_id, layout: 'work', expectedLayout: 'builtin-template' });
     expect(changed.layout).toMatchObject({ name: 'work', run_id: `task-${task.task_id}` });
     expect(changed.execution_plan).toBeUndefined(); expect(changed.template).toBeUndefined();
     expect(existsSync(snapshot)).toBe(false); // no task references it any more
@@ -411,7 +411,7 @@ describe('choosing a Backlog task\'s room layout', () => {
     const two = await a.createTask({ actor, title: 'Two', template: 'solo', backlog: true, origin: { type: 'web' } });
     const hash = one.execution_plan!.snapshot.launch_snapshot_hash!;
     expect(two.execution_plan!.snapshot.launch_snapshot_hash).toBe(hash);
-    await a.setTaskLayout({ actor, taskId: one.task_id, layout: 'work', expectedLayout: null });
+    await a.setTaskLayout({ actor, taskId: one.task_id, layout: 'work', expectedLayout: 'builtin-template' });
     expect(existsSync(join(snapshotDir(), `${hash}.json`))).toBe(true);
   });
 
@@ -441,7 +441,7 @@ describe('choosing a Backlog task\'s room layout', () => {
   it('returns the created task when its original create request is replayed after a layout change', async () => {
     const a = app();
     const task = await a.createTask({ actor, title: 'Once', template: 'solo', backlog: true, idempotencyKey: 'create-1', origin: { type: 'web' } });
-    await a.setTaskLayout({ actor, taskId: task.task_id, layout: 'work', expectedLayout: null });
+    await a.setTaskLayout({ actor, taskId: task.task_id, layout: 'work', expectedLayout: 'builtin-template' });
     const replay = await a.createTask({ actor, title: 'Once', template: 'solo', backlog: true, idempotencyKey: 'create-1', origin: { type: 'web' } });
     expect(replay.task_id).toBe(task.task_id);
     expect(replay.layout?.name).toBe('work'); // the deliberate change is kept

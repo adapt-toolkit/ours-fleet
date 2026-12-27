@@ -6,7 +6,7 @@ import { canonicalAddress } from '../ours-address.js';
 import { FleetConfigService } from '../web/fleet-config-service.js';
 import type { AddMemberRequest, MemberPreview } from '../rooms-tasks/add-member.js';
 import { TaskLayouts, assertLayoutOpenable, writeTaskBrief } from './task-layouts.js';
-import { TEMPLATE_TASK_LAYOUT, supportsMissionAdditions, templateMission, templateSource } from '../rooms-tasks/template-layout.js';
+import { templateLayout, supportsMissionAdditions, templateMission, templateSource } from '../rooms-tasks/template-layout.js';
 import { layoutDefinitionHash } from '../rooms-tasks/layout-config.js';
 import { EMPTY_TASK_LAYOUT, EMPTY_TASK_ROOM } from '../rooms-tasks/empty-layout.js';
 import { SessionMissionService, type SessionMissionDeps } from './session-missions.js';
@@ -415,7 +415,7 @@ export class TaskRoomApplicationService {
     if (current.layout && this.layouts().runExists(current.layout))
       throw new FleetError('conflict', 'this task already has a layout run; its room layout is fixed');
     let result: ReturnType<typeof updateTaskLayout>;
-    const manual = !!current.assistant_intent && input.actor.kind === 'local_control';
+    const manual = !!current.assistant_intent && input.actor.kind !== 'internal_worker';
     if (manual) requireManualLaunch();
     try { result = updateTaskLayout(input.taskId, input.expectedLayout, next, manual); }
     catch (error) {
@@ -469,7 +469,9 @@ export class TaskRoomApplicationService {
       launchDefinitions = preparedPlan.launchDefinitions;
     }
     const brief = request.briefFile ? readFileSync(request.briefFile, 'utf8') : request.brief;
+    const layout = preparedPlan && templateLayout({ snapshot: preparedPlan.snapshot, room_policy: roomPolicy });
     const primary = request.backlog || request.noRoom ? undefined : await reviewPrimaryRoom({
+      mission: !!layout,
       review: request.memberReview, actor: request.actor, cfg,
       template: preparedPlan?.snapshot, definitions: launchDefinitions,
       target: { operation: 'task.create', title: request.title, list: request.list ?? 'default' },
@@ -491,9 +493,7 @@ export class TaskRoomApplicationService {
       task = await withTaskListsLock(() => persistTask({
         title: request.title, brief, brief_file: request.briefFile, template: ref,
         execution_plan: executionPlan,
-        templateLayout: executionPlan && {
-          name: TEMPLATE_TASK_LAYOUT, definition_hash: layoutDefinitionHash(templateSource(executionPlan)),
-        },
+        templateLayout: layout,
         origin: request.origin, idempotency_key: request.idempotencyKey,
         start: !request.backlog, no_room: request.noRoom, list: request.list ?? 'default',
       }));
@@ -1285,7 +1285,7 @@ export class TaskRoomApplicationService {
     if (input.expectedAssistantSeal !== undefined &&
         (!task.assistant_intent || task.assistant_team?.seal !== input.expectedAssistantSeal))
       throw Error('intent_manual_change');
-    const manual = !!task.assistant_intent && input.actor.kind === 'local_control' && task.state === 'backlog' && !task.layout;
+    const manual = !!task.assistant_intent && input.actor.kind !== 'internal_worker' && task.state === 'backlog' && !task.layout;
     if (task.assistant_intent && !task.layout && !manual) throw new FleetError('conflict', 'Assistant task requires an approved team.');
     if (templateMission(task)) {
       const plan = task.execution_plan!;
@@ -1297,7 +1297,7 @@ export class TaskRoomApplicationService {
         throw new TaskRoomApplicationError('template_mismatch', 'The requested plan differs from this mission.', { task: task.task_id });
       if (['active', 'review'].includes(task.state)) return { task, status: 'already_active' };
       const primary = await reviewPrimaryRoom({
-        review: input.memberReview, actor: input.actor, cfg, template: snapshot,
+        mission: true, review: input.memberReview, actor: input.actor, cfg, template: snapshot,
         target: taskReviewTarget(task), action: { title: task.title, brief: task.brief, roomPolicy },
       });
       return this.ensureLayoutWork(task, false, primary);
@@ -1408,7 +1408,10 @@ export class TaskRoomApplicationService {
     const retainOnly = Boolean(room && room.member_seats.length > 0 &&
       room.member_seats.length === snapshot.members.reduce((n, m) => n + m.count, 0) &&
       room.member_seats.every(s => s.seat_state === 'active' || s.launch?.state === 'launched'));
+    const layout = preparedPlan && !task.room_id && !task.execution_plan && task.state === 'backlog'
+      ? templateLayout({ snapshot, room_policy: roomPolicy }) : undefined;
     const primary = retainOnly ? undefined : await reviewPrimaryRoom({
+      mission: !!layout,
       review: input.memberReview, actor: input.actor, cfg, template:snapshot, definitions:launchDefinitions,
       target: taskReviewTarget(task,room),
       action: { title:task.title, brief:task.brief, roomPolicy },
@@ -1421,7 +1424,7 @@ export class TaskRoomApplicationService {
         task = updateTaskExecutionPlan(task.task_id, { schema_version: 1, snapshot: sealed,
           room_policy: roomPolicy,
           overrides: preparedPlan.overrides, overrides_hash: preparedPlan.overridesHash,
-          plan_hash: preparedPlan.planHash }, manual);
+          plan_hash: preparedPlan.planHash }, manual, layout);
         snapshot = sealed;
       } catch (error) {
         unlock();
@@ -1429,6 +1432,7 @@ export class TaskRoomApplicationService {
         throw error;
       }
       unlock();
+      if (task.layout) return this.ensureLayoutWork(task, false, primary);
     } else if (!task.room_id && task.execution_plan && input.anonymous !== undefined) {
       task = updateTaskExecutionPlan(task.task_id, { ...task.execution_plan, room_policy: roomPolicy });
     } else if (!task.template || task.template.name !== snapshot.name || task.template.content_hash !== snapshot.content_hash)

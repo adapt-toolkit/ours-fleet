@@ -1577,7 +1577,7 @@ export class OwnerChannel implements OwnerChannelHandle {
           ...input, memberReview: memberReview(input.memberReview?.confirmation),
           actor: { kind: 'authenticated_owner', surface: 'messenger', cid: sender.id },
         });
-        if (!input.backlog && !input.noRoom && task.room_id) {
+        if (!input.backlog && !input.noRoom && (task.room_id || task.layout)) {
           await service.launchTaskProvisioning(task.task_id);
         }
         return task;

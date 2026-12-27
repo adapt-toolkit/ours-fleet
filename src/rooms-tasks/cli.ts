@@ -722,7 +722,7 @@ export function registerTaskCommands(parent: Command, cOpt: (cmd: Command) => Co
           members,
         });
 
-        const provisioning = !opts.backlog && opts.room !== false && record.room_id
+        const provisioning = !opts.backlog && opts.room !== false && (record.room_id || record.layout)
           ? await service.launchTaskProvisioning(record.task_id) : undefined;
         if (provisioning) recordTaskProvisioningOutcome(provisioning);
         if (opts.json) {

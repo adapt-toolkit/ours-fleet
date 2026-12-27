@@ -760,11 +760,18 @@ function useManualPlan(task: TaskRecord, manual: boolean) {
 
 export function updateTaskExecutionPlan(
   id: string, executionPlan: NonNullable<TaskRecord['execution_plan']>, manual = false,
+  layout?: Pick<NonNullable<TaskRecord['layout']>, 'name' | 'definition_hash'>,
 ): TaskRecord {
   return withTaskLock(id, () => {
     const task = readTask(id);
     assertNoPendingDeletion(task);
-    useManualPlan(task, manual && !task.layout);
+    if (task.layout || (layout && (task.execution_plan || task.room_id || task.state !== 'backlog' || task.member_roles.length)))
+      throw new TaskStateError('The mission plan changed while it was being prepared.');
+    useManualPlan(task, manual);
+    if (layout) {
+      task.layout = { ...layout, run_id: 'task-' + id };
+      delete task.no_room;
+    }
     if (task.execution_plan) {
       if (task.execution_plan.plan_hash !== executionPlan.plan_hash)
         throw new TaskStateError(`task ${id} execution plan mismatch`);

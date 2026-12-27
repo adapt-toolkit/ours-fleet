@@ -65,7 +65,7 @@ async function fixture(withTemplate = false) {
     workers.push(() => app.runTaskLayoutOperation({ actor: { kind: 'internal_worker', surface: 'cli' },
       taskId: args[2], operation: 'start', operationId }).catch(error => error));
   } });
-  app = new TaskRoomApplicationService(config, { taskLayouts: layouts });
+  app = new TaskRoomApplicationService(config, { taskLayouts: layouts, cowork: () => { throw Error('unexpected legacy provisioner'); } });
   const auth = new WebAuth(boundary.origin, boundary.host, Date.now, new TrustedDeviceStore(join(root, 'web')));
   const server = await buildWebServer({ taskRooms: app, roomLayouts: new RoomLayoutDefinitions(config), audit: new AuditSink(join(root, 'audit')) } as any, boundary, { auth });
   const exchange = await server.app.inject({ method: 'POST', url: '/api/v1/auth/exchange', headers: {
@@ -241,6 +241,25 @@ it('accepts startup without waiting for a worker, deduplicates it, and cancellat
   } finally { await f.server.close(); }
 });
 
+it.each([true, false])('starts a backlog template via the shared mission engine without a review (pinned=%s)', async pinned => {
+  const f = await fixture(true);
+  try {
+    const actor = { kind: 'local_control', surface: 'cli' } as const;
+    const task = await f.app.createTask({ actor, title: 'Research later', backlog: true,
+      origin: { type: 'cli' }, ...(pinned ? { template: 'research' } : { noRoom: true }) });
+    expect(f.rooms.size).toBe(0);
+    const input = { actor: { kind: 'local_control', surface: 'web' } as const, taskId: task.task_id,
+      ...(pinned ? {} : { template: 'research' }) };
+    const active = await f.app.startTask(input);
+    expect(active).toMatchObject({ state: 'active', layout: { name: 'builtin-template' } });
+    expect(active.no_room).toBeUndefined();
+    expect((await f.app.startTask(input)).layout).toEqual(active.layout);
+    expect(f.rooms.size).toBe(1);
+    expect(f.supervisor.spawn).toHaveBeenCalledOnce();
+    expect(vi.mocked(f.supervisor.spawn).mock.calls[0][6]?.preview).toBeDefined();
+  } finally { await f.server.close(); }
+});
+
 it('adds a member to a template mission without a preview, with one receipt and no replacement of initial seats', async () => {
   const f = await fixture(true);
   try {
@@ -248,9 +267,7 @@ it('adds a member to a template mission without a preview, with one receipt and 
       actor: { kind: 'local_control', surface: 'cli' }, title: 'Research',
       origin: { type: 'cli' }, template: 'research', memberReview: {},
     } as const;
-    const shown = await f.app.createTask(input).catch(error => error);
-    expect(shown.name).toBe('RoomChoiceRequired');
-    const task = await f.app.createTask({ ...input, memberReview: { confirmation: shown.confirmation } });
+    const task = await f.app.createTask(input);
     const url = '/api/v1/tasks/' + task.task_id;
     const request = { requestId: 'without-preview', slot: 'Reviewer', role: 'Reviewer', brain: 'test', agentTemplate: 'Agent' };
     const first = await f.call('POST', url + '/members', request);

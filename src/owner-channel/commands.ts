@@ -480,7 +480,7 @@ export const ownerCommands: OwnerCommand[] = [
               ...(confirmation ? { memberReview: { confirmation } } : {}),
               backlog, template, noRoom, brief: trailingLines, list,
             });
-            const provisioning = !backlog && !noRoom && t.room_id
+            const provisioning = !backlog && !noRoom && (t.room_id || t.layout)
               ? ctx.taskProvisioningOutcome?.(t.task_id) : undefined;
             if (provisioning) {
               await ctx.reply(taskProvisioningAction(provisioning));

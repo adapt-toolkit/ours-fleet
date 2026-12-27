@@ -85,10 +85,7 @@ it('launches a reviewed CLI template as one mission with its sealed slots and an
     actor, title: 'Ship', origin: { type: 'cli' as const }, template: 'pair', memberReview: {},
     idempotencyKey: 'ship-once', members: { dev: { model: 'test-model', cwd: root } },
   };
-  const error = await app.createTask(input).catch(e => e);
-  expect(error.name).toBe('RoomChoiceRequired');
-  expect(app.listTasks()).toEqual([]);
-  const task = await app.createTask({ ...input, memberReview: { confirmation: error.confirmation } });
+  const task = await app.createTask(input);
   expect(task).toMatchObject({ state: 'active', layout: { run_id: 'task-' + task.task_id } });
   const run = layouts.view(task)!;
   expect(run.rooms).toHaveLength(1);

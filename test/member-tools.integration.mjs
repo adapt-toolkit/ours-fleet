@@ -125,6 +125,7 @@ try {
     },
     async acceptInvite(id, invite, opts) {
       seats.push({ identity_cid: opts.expected_cid, role: opts.role, seat_state: 'active' });
+      return { seat_cid: opts.expected_cid, seat_state: 'active' };
     },
     async setRoleCommands() {},
     async issueInvite() {
@@ -306,14 +307,14 @@ try {
     parse(await send({ action, params, target: to, ...extra }));
   const help = await invoke('help', {}, 'missions');
   assert.match(help.actions['member.add'], /previewHash/);
-  const configRead = await invoke('choices', {}, 'fleet');
-  assert.equal(configRead.templateRoles.Coordinate, 'Lead');
+  const configRead = services.configuration.read(true);
+  assert.equal(configRead.model.agent_templates.Coordinate.role.ref, 'Lead');
   const add = {
     agentTemplate: 'Coordinate',
-    role: configRead.templateRoles.Coordinate,
+    role: configRead.model.agent_templates.Coordinate.role.ref,
     slot: 'second',
     brain: 'Standard',
-    configurationRevision: configRead.configurationRevision,
+    configurationRevision: configRead.revision,
   };
   const preview = await invoke('member.preview', add);
   const http = await app('POST', path + '/preview', add);
