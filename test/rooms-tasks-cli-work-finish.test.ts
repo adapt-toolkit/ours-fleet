@@ -313,6 +313,8 @@ describe('room delete', () => {
     else {
       await result;
       expect(out.join(' ')).toContain('accepted');
+      expect(out.join(' ')).toContain('ours-fleet room list');
+      expect(out.join(' ')).not.toContain('Run ours-fleet room delete');
     }
     expect(mocks.launchFleetWorker).toHaveBeenCalledOnce();
     expect(out.join(' ')).not.toContain('Room deleted');

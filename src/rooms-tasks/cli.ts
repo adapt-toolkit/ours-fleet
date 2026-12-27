@@ -1628,7 +1628,8 @@ export function registerRoomCommands(parent: Command, cOpt: (cmd: Command) => Co
             kind: 'pending', subject: `room delete ${id} ${id}`,
             detail: closing ? 'The deletion request was accepted and is still being settled.'
               : 'The deletion request was accepted. Cowork has not confirmed deletion.',
-            action: `Run ours-fleet room delete ${id} ${id} again.`,
+            action: closing ? `Run ours-fleet room delete ${id} ${id} again.`
+              : `Run ours-fleet room list to check whether ${id} is still listed in Cowork.`,
           }));
           return;
         }
