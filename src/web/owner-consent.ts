@@ -9,7 +9,7 @@ export class ConsentMissing extends FleetError {
 }
 export function requireTarget(a: Admission) {
   const { target, params } = a.input;
-  if (params.confirmation !== target || !mentions(a.words, target))
+  if (params.confirmation !== target || (!a.actor && !mentions(a.words, target)))
     throw new ConsentMissing('target');
 }
 export function requireChoice(a: Admission, ...values: string[]) {

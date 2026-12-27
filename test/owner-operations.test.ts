@@ -21,7 +21,7 @@ beforeEach(() => {
   mkdirSync(join(dir, '.ours-bridge'), { recursive: true });
   writeFileSync(
     join(dir, '.ours-bridge', 'descriptor.json'),
-    JSON.stringify({ cid, generation: 2, capability: 'test' }),
+    JSON.stringify({ role: 'Assistant', cid, generation: 2, capability: 'test' }),
   );
   active = [];
   const runtime = {
@@ -540,9 +540,10 @@ it.each(['permanent', 'temporary'])(
         state: 'rejected',
         code: 'stale_state',
       });
-      const result = await run('agent.create', preview.previewHash);
+      const selection = lifetime === 'permanent' ? preview.previewHash : undefined;
+      const result = await run('agent.create', selection);
       expect(result).toMatchObject({ roleId: name });
-      expect(await run('agent.create', preview.previewHash)).toEqual(result);
+      expect(await run('agent.create', selection)).toEqual(result);
       expect(create).toHaveBeenCalledOnce();
       await vi.waitFor(
         () =>
@@ -568,82 +569,33 @@ it('provides guidance on demand for each exposed action', () => {
 });
 
 import { FleetError } from '../src/application/errors.js';
-it('uses the preceding member proposal as evidence and checks named choices without a fixed summary', async () => {
-  const { memberSettingsMatch, sameMemberChoice } =
-    await import('../src/application/owner-member-choice.js');
-  const { requireChoice } = await import('../src/web/owner-consent.js');
-  const chat = openChat(stateRoot());
+it('uses the authenticated actor and request ID independently of wording, preview and message sources', async () => {
   const tickets = new OwnerTickets();
-  try {
-    chat.commit(binding.scope, {
-      side: 'assistant',
-      key: 'member-proposal',
-      files: [],
-      text: 'В MSN-2 добавить Reviewer с ролью Reviewer, шаблоном Agent и Brain test? Модель primary, затем backup, усилие low.',
-    });
-    const source = message();
-    chat.db.prepare('UPDATE entries SET text=? WHERE id=?').run('Да', source);
-    const selection = {
-      slot: 'Reviewer',
-      role: 'Reviewer',
-      agentTemplate: 'Agent',
-      brain: 'test',
-      requestId: 'reviewed',
-    };
-    const a = tickets.take(
-      tickets.offer(binding, {
-        source,
-        action: 'member.add',
-        target: 'MSN-2',
-        confirmedProposal: 'member.add',
-        params: selection,
-      }),
-    )!;
-    requireChoice(a, 'MSN-2', 'Reviewer', 'Agent', 'test');
-    const shown = {
-      harness: 'codex',
-      session: 'acp',
-      model: 'primary',
-      fallbacks: ['backup'],
-      effort: 'low',
-      previewHash: 'old',
-    };
-    expect(memberSettingsMatch(a, selection, shown)).toBe(true);
-    expect(memberSettingsMatch(a, selection, { ...shown, effort: 'high' })).toBe(false);
-    expect(
-      memberSettingsMatch(a, selection, { ...shown, model: 'backup', fallbacks: ['primary'] }),
-    ).toBe(false);
-    const plainCommand = { ...a, input: { ...a.input, confirmedProposal: undefined } };
-    expect(sameMemberChoice(a, 'task', selection, shown)).toBe(false);
-    expect(sameMemberChoice(plainCommand, 'task', selection, shown)).toBe(true);
-    expect(
-      sameMemberChoice(plainCommand, 'task', selection, { ...shown, previewHash: 'new' }),
-    ).toBe(true);
-    expect(sameMemberChoice(plainCommand, 'task', selection, { ...shown, effort: 'high' })).toBe(
-      false,
-    );
-    const plain = {
-      ...a,
-      words: directWords('Добавь Reviewer в MSN-2, роль Reviewer, шаблон Agent с его Brain'),
-    };
-    expect(memberSettingsMatch(plain, { ...selection, brain: undefined }, shown)).toBe(true);
-    expect(memberSettingsMatch({...plain, words:directWords('Use effort high')},
-      {...selection,slot:'high'},shown)).toBe(false);
-    expect(sameMemberChoice(plainCommand,'task',{...selection,slot:'retry'},
-      {...shown,effort:'high'})).toBe(false);
-    for(const text of ['High priority review','Low risk review','High priority review low risk']) {
-      const current = {...plain, words:directWords(text)};
-      expect(memberSettingsMatch(current,selection,{...shown,effort:'medium'})).toBe(true);
-    }
-    for(const text of ['effort high priority review','High priority review effort high','low risk review effort low','low risk review "high"']) {
-      const current={...plain, words:directWords(text)};
-      expect(memberSettingsMatch(current,selection,{...shown,effort:'medium'})).toBe(false);
-    }
-    const custom = { ...a, input: { ...a.input, params: { ...selection, model: 'other-custom' } } };
-    expect(memberSettingsMatch(custom, selection, shown)).toBe(false);
-  } finally {
-    chat.close();
+  const raw = {
+    action: 'member.add' as const, target: 'MSN-2', requestId: 'reviewer-1',
+    params: { slot: 'seat', role: 'Reviewer', agentTemplate: 'Agent', brain: 'custom' },
+  };
+  const initial = tickets.take(tickets.offerWork(binding.runtime, raw))!;
+  expect(initial.actor).toEqual({ role: 'Assistant', temporary: false, task: false, workspaceOwner: true });
+  expect(initial.words).toEqual([]);
+  const run = vi.fn(async () => ({ state: 'running' }));
+  const original = await runOnce(initial, run);
+  const retry = tickets.take(tickets.offerWork(binding.runtime, {
+    ...raw, source: 'old audit note', confirmedProposal: 'agent.restart',
+  }))!;
+  expect(await runOnce(retry, run)).toEqual(original);
+  for (const change of [{target:'MSN-3'}, {params:{...raw.params,slot:'other'}}, {params:{...raw.params,configurationRevision:'new'}}]) {
+    const conflicting = tickets.take(tickets.offerWork(binding.runtime, { ...raw, ...change }))!;
+    await expect(runOnce(conflicting, run)).rejects.toMatchObject({code:'idempotency_conflict'});
   }
+  expect(run).toHaveBeenCalledOnce();
+  const next = tickets.take(tickets.offerWork(binding.runtime, {...raw, requestId:'reviewer-2'}))!;
+  expect(await runOnce(next, run)).not.toEqual(original);
+  expect(run).toHaveBeenCalledTimes(2);
+  const pending = tickets.offerWork(binding.runtime, raw);
+  writeFileSync(join(binding.runtime.dir, '.ours-bridge', 'descriptor.json'), '{}');
+  expect(() => tickets.take(pending)).toThrow('forbidden');
+  expect(() => tickets.offerWork(binding.runtime, raw)).toThrow('forbidden');
 });
 
 it('uses the exact target in the immediately preceding proposal, without classifying the Russian answer', () => {
@@ -898,35 +850,14 @@ it('pins a private proposal to the preceding Assistant entry and live owner turn
   expect(() => claims.offer(binding, { ...input, source: unrelated })).toThrow();
 });
 
-it('only infers a member role from the reviewed template and never from the proposed slot', async () => {
-  writeV2Fixture(join(home, 'fleet.yaml'), {});
-  const api = new TaskRoomApplicationService();
-  const source = message();
-  const claims = new OwnerTickets();
-  const grant = claims.take(claims.offer(binding, call(source)))!;
-  const run = (action: typeof grant.input.action, target: string, text: string, params = {}) =>
-    executeOwner({taskRooms:api} as WebServices, {
-      ...grant, words:directWords(text), input:{source,action,target,params},
-    });
-  await run('task.create','Verify','Verify');
-  const id = api.listTasks()[0].task_id;
-  const approve = vi.spyOn(api,'addMember').mockImplementation(async (_, __, ___, ____, authorize) => {
-    authorize!({harness:'codex',session:'acp',model:'primary',fallbacks:[],
-      effort:'low',previewHash:'old'}, 'Reviewer');
-    return {roleId:'seat', state:'running'} as never;
-  });
-  vi.spyOn(api,'memberAddition').mockImplementation(async (taskId,requestId) =>
-    ({taskId,requestId,roleId:'seat',state:'running' as const}));
-  const fields = { slot:'seat2', role:'Reviewer',agentTemplate:'Check',configurationRevision:'r' };
-  const ask = 'Add Check to ' + id;
-  for (const [words, params] of [
-    ['Add Check', fields], ['Add to '+id, fields],
-    [ask,{...fields,role:'Developer'}], [ask,{...fields,brain:'different'}],
-  ] as const) {
-    expect(await run('member.add',id,words,params)).toMatchObject({state:'rejected', reason:'confirm_choice'});
-  }
-  expect(await run('member.add',id,ask,fields)).toMatchObject({state:'running',roleId:'seat'});
-  expect(approve).toHaveBeenCalledTimes(5);
+it('refuses administrative actions, forged actors and caller-supplied workspace scope on an agent ticket', () => {
+  const tickets = new OwnerTickets();
+  const raw = { action:'task.create' as const, target:'Work', params:{} };
+  for (const action of ['profile.probe','agent.delete','config.save','chat.inspect','list.delete','layout.save'] as const)
+    expect(() => tickets.offerWork(binding.runtime, { ...raw, action })).toThrow('forbidden');
+  for (const field of ['actor','scope','owner','cid','generation'])
+    expect(() => tickets.offerWork(binding.runtime, { ...raw, [field]:'supplied' })).toThrow();
+  expect(() => tickets.offerWork({...binding.runtime,capability:'other'}, raw)).toThrow('forbidden');
 });
 
 it('separates named templates in one mission request but never launches twice by renaming a slot', async () => {
@@ -962,3 +893,81 @@ it('still finds a member receipt keyed by a named slot before the role inference
   expect(await runOnce({...grant,input},start)).toEqual(result);
   expect(start).not.toHaveBeenCalled();
 });
+
+it.each([false, true])('runs managed MCP work without a chat or message and deduplicates all three operations (temporary=%s)', async temporary => {
+  vi.stubEnv('OURS_FLEET_SUPERVISOR', 'none');
+  vi.stubEnv('HOME', home);
+  vi.stubEnv('OURS_FLEET_ASSISTANT_CHAT', '0');
+  const role = temporary ? 'AnalystTmp' : 'Analyst';
+  const cid = role + '@' + 'b'.repeat(64);
+  const dir = agentDir(role, temporary);
+  const bridge = join(dir, '.ours-bridge');
+  mkdirSync(bridge, { recursive: true, mode: 0o700 });
+  const descriptor = join(bridge, 'descriptor.json');
+  const runtime = { role, cid, generation: 1, capability: 'local-fixture', task: false, dir };
+  const socket = socketPath(join(bridge, 'g1.sock'));
+  writeFileSync(descriptor, JSON.stringify({ ...runtime, socket }), { mode: 0o600 });
+  const config = join(home, 'fleet.yaml');
+  writeV2Fixture(config, {});
+  const api = new TaskRoomApplicationService(config);
+  const launch = vi.spyOn(api, 'launchTaskLayoutOperation').mockResolvedValue(undefined as never);
+  const add = vi.spyOn(api, 'addMember').mockResolvedValue({ roleId: 'Tester', state: 'running' } as never);
+  vi.spyOn(api, 'memberAddition').mockImplementation(async (taskId, requestId) => ({
+    taskId, requestId, roleId: 'Tester', state: 'running' as const,
+  }));
+  const endpoint = await startMcpEndpoint({
+    socket, generation: runtime.generation, capability: runtime.capability,
+    runtime: { admit: async () => () => {} } as never,
+    client: {} as never, identities: { list: async () => [role] } as never,
+    remoteDaemonFiles: true, managedRuntime: () => runtime,
+  });
+  const services = { taskRooms: api } as WebServices;
+  const web = await startWebControlServer({
+    onRevokeAll() {},
+    onOwnerTicket: (ticket, signature, read) => ownerTicket(services, ticket, signature, read),
+  });
+  const client = new Client({ name: 'managed-work', version: '1' });
+  try {
+    await client.connect(new StdioClientTransport({
+      command: process.execPath, args: [resolve('dist/agent-ours/bridge.js')], cwd: home,
+      env: { FLEET_OURS_BRIDGE_DESCRIPTOR: descriptor }, stderr: 'pipe',
+    }));
+    const tools = (await client.listTools()).tools;
+    const tool = tools.find(t => t.name === 'fleet_owner');
+    expect(tool).toBeDefined();
+    expect(JSON.stringify(tool!.inputSchema)).not.toContain('profile.probe');
+    const callWork = async (request: Record<string, unknown>) => {
+      const result = await client.callTool({ name: 'fleet_owner', arguments: { request } });
+      expect(result.isError, JSON.stringify(result.content)).not.toBe(true);
+      return JSON.parse((result.content as Array<{ text: string }>)[0].text);
+    };
+    const create = { requestId: 'create-1', action: 'task.create', target: 'Trial', params: {} };
+    const first = await callWork(create);
+    expect(first).toMatchObject({ state: 'succeeded', taskId: expect.any(String) });
+    expect(await callWork({ ...create, source: 'audit' })).toEqual(first);
+    expect(api.listTasks()).toHaveLength(1);
+    const target = first.taskId;
+    const room = { requestId: 'room-1', action: 'room.open', target, params: { room: 'review' } };
+    const opened = await callWork(room);
+    expect(opened).toMatchObject({ state: 'accepted' });
+    expect(await callWork(room)).toEqual(opened);
+    expect(launch).toHaveBeenCalledOnce();
+    expect(launch.mock.calls[0][0].actor).toMatchObject({ kind: 'agent', surface: 'mcp', role, cid, generation: 1 });
+    const member = {
+      requestId: 'participant-1', action: 'member.add', target,
+      params: { slot: 'qa', role: 'QA', agentTemplate: 'Test' },
+    };
+    const started = await callWork(member);
+    expect(started).toMatchObject({ state: 'running', roleId: 'Tester' });
+    expect(await callWork(member)).toEqual(started);
+    expect(await callWork({ action:'receipt', target:started.receipt, params:{} })).toEqual(started);
+    expect(add).toHaveBeenCalledOnce();
+    expect(await callWork({ ...member, params:{...member.params, slot:'new'} }))
+      .toMatchObject({state:'rejected', code:'idempotency_conflict'});
+    expect(add).toHaveBeenCalledOnce();
+  } finally {
+    await client.close();
+    await web.close();
+    await endpoint.close();
+  }
+}, 20000);

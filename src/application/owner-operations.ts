@@ -4,10 +4,11 @@ import { randomBytes } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { z } from 'zod';
-import { stateRoot } from '../paths.js';
+import { agentActor } from './agent-actor.js';
+import { agentDir, stateRoot } from '../paths.js';
 import { replaceFileAtomically, withSynchronousFileLock } from '../atomic-file.js';
 import { digest, openChat } from '../assistant-chat/store.js';
-import type { ChatBinding } from '../assistant-chat/binding.js';
+import { verifiedChatBinding, type ChatBinding, type ManagedRuntime } from '../assistant-chat/binding.js';
 import { AssistantIntents } from './assistant-intents.js';
 import type { TelegramDelivery } from './telegram-deliveries.js';
 import { WorkspaceDeviceStore } from '../web/workspace-devices.js';
@@ -107,7 +108,8 @@ export const writes = [
 ] as const;
 export const operation = z
   .object({
-    source: z.string().regex(/^(ap1_[a-f0-9]{32}|tg1_[a-f0-9]{64})$/),
+    source: z.string().max(256).default(''),
+    requestId: z.string().regex(/^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$/).optional(),
     action: z.enum([...reads, ...writes]),
     confirmedProposal: z.enum([...writes, 'privacy.get', 'login.status','contact.list','setup.status', 'telegram.get']).optional(),
     target: z.string().trim().min(1).max(256),
@@ -115,7 +117,27 @@ export const operation = z
   })
   .strict();
 export type Operation = z.infer<typeof operation>;
+// The runtime supplies the actor. A work request cannot grant itself access
+// to device, account, private chat or host administration operations.
+export const workActions = [
+  'help', 'receipt', 'choices', 'tasks', 'task.get', 'task.rooms', 'lists', 'list.suggest',
+  'templates', 'layouts', 'layout.validate', 'member.get', 'member.preview', 'session.linkStatus',
+  'task.create', 'task.edit', 'task.move', 'task.start', 'task.block', 'task.unblock',
+  'task.review', 'task.finish', 'task.cancel', 'task.delete', 'task.files', 'task.progress',
+  'task.report', 'task.layout', 'room.open', 'room.close', 'room.cleanup', 'member.add',
+  'session.attach', 'session.detach',
+] as const satisfies readonly Operation['action'][];
+export function isWorkAction(action: string) {
+  return (workActions as readonly string[]).includes(action);
+}
+
+export const workOperation = operation.omit({ confirmedProposal: true }).extend({ action: z.enum(workActions) });
+export function workRequest(input: Operation) {
+  return isWorkAction(input.action) && !(input.action === 'receipt' && input.params.administration === true);
+}
+
 export type Admission = {
+  actor?: { role: string; temporary: boolean; task: boolean; workspaceOwner?: boolean };
   input: Operation;
   scope: string;
   generation: number;
@@ -123,8 +145,6 @@ export type Admission = {
   owner: string;
   words: string[];
   canonicalTarget?: string;
-  // Issued by the host only, never read from operation parameters.
-  proposalOrigin?: { source: string; at: number; seq?:number };
 };
 const deny = (): never => {
   throw Error('forbidden');
@@ -140,6 +160,7 @@ function evidence(input: Operation, words: string[], proposal?: string[]) {
 }
 function verify(b: ChatBinding, input: Operation, telegram?: TelegramDelivery) {
   if (
+    !/^(ap1_[a-f0-9]{32}|tg1_[a-f0-9]{64})$/.test(input.source) ||
     b.agentFence ||
     b.runtime.role !== 'Assistant' ||
     b.runtime.task ||
@@ -163,7 +184,7 @@ function verify(b: ChatBinding, input: Operation, telegram?: TelegramDelivery) {
     if (self && !telegram.acknowledged?.()) return deny();
     if (!telegram.direct?.length) return deny();
     const words = evidence(input, telegram.direct, telegram.proposal);
-    return { words, proposalOrigin: telegram.proposalOrigin };
+    return words;
   } else {
     const chat = openChat(stateRoot());
     try {
@@ -183,7 +204,7 @@ function verify(b: ChatBinding, input: Operation, telegram?: TelegramDelivery) {
       )
         return deny();
       const previous =
-        row && (input.confirmedProposal || input.action === 'member.preview')
+        row && input.confirmedProposal
           ? chat.db
               .prepare(
                 'select side,text,at,seq from entries where scope=? and seq<? order by seq desc limit 1',
@@ -199,48 +220,64 @@ function verify(b: ChatBinding, input: Operation, telegram?: TelegramDelivery) {
           : undefined;
       const granted = evidence(input, words, proposal);
       checkPrivateRequest(input, input.confirmedProposal ? previous?.text : row?.text);
-      const origin = proposal && previous && (input.action === 'member.add' || input.action === 'member.preview')
-        ? chat.db.prepare("select id from entries where scope=? and seq<? and side='owner' order by seq desc limit 1")
-            .get(b.scope, previous.seq)
-        : undefined;
-      const proposalOrigin = origin && typeof origin.id === 'string'
-        ? {source:origin.id,at:Number(previous!.at),seq:Number(previous!.seq)} : undefined;
-      return { words: granted, proposalOrigin };
+      return granted;
     } finally {
       chat.close();
     }
   }
 }
 
-// Only the authenticated supervisor can mint a ticket. The web control request
-// carries just the nonce. Redeem it over the live Assistant bridge, once.
+export function workScope(role: string, temporary: boolean, cid: string, personalScope?: string) {
+  const devices = new WorkspaceDeviceStore();
+  try {
+    const scope = personalScope ?? digest(['workspace', devices.workspaceId]);
+    return { scope, owner: digest(['fleet-agent', devices.workspaceId, scope, role, temporary, cid]) };
+  } finally { devices.close(); }
+}
+
+// Only the authenticated supervisor can mint a ticket. Redeem its nonce
+// once over the current runtime's bridge, without forwarding credentials.
 export class OwnerTickets {
   private readonly pending = new Map<string, () => Admission>();
-  offer(b: ChatBinding, raw: Operation, telegram?: TelegramDelivery) {
-    const input = operation.parse(structuredClone(raw));
+  private reserve(input: Operation, verifyClaim: () => Admission) {
     if (Buffer.byteLength(JSON.stringify(input)) > 131072 || this.pending.size >= 8) deny();
-    verify(b, input, telegram);
     const nonce = randomBytes(32).toString('hex');
     const until = Date.now() + 5000;
     this.pending.set(nonce, () => {
       if (Date.now() > until) deny();
-      const {words, proposalOrigin} = verify(b, input, telegram);
+      return verifyClaim();
+    });
+    return nonce;
+  }
+  offerWork(runtime: ManagedRuntime, raw: z.input<typeof operation>) {
+    const input = operation.parse(structuredClone(raw));
+    if (!workRequest(input)) return deny();
+    const { role, cid, generation } = agentActor(runtime);
+    const temporary = runtime.dir === agentDir(role, true);
+    const binding = role === 'Assistant' && !temporary && !runtime.task ? verifiedChatBinding(runtime) : undefined;
+    const actor = { role, temporary, task: runtime.task, ...(binding ? { workspaceOwner: true } : {}) };
+    return this.reserve(input, () => {
+      const current = agentActor(runtime);
+      if (current.cid !== cid || current.generation !== generation || current.role !== role ||
+          runtime.dir !== agentDir(role, temporary) || runtime.task !== actor.task) return deny();
+      if (binding && verifiedChatBinding(runtime)?.scope !== binding.scope) return deny();
+      return { input, actor, generation, cid, words: [], ...workScope(role, temporary, cid, binding?.scope) };
+    });
+  }
+  offer(b: ChatBinding, raw: z.input<typeof operation>, telegram?: TelegramDelivery) {
+    const input = operation.parse(structuredClone(raw));
+    if (workRequest(input)) return this.offerWork(b.runtime, input);
+    verify(b, input, telegram);
+    return this.reserve(input, () => {
+      const words = verify(b, input, telegram);
       const devices = new WorkspaceDeviceStore();
       try {
         return {
-          input,
-          words,
-          ...(proposalOrigin ? {proposalOrigin} : {}),
-          scope: b.scope,
-          generation: b.runtime.generation,
-          cid: b.cid,
+          input, words, scope: b.scope, generation: b.runtime.generation, cid: b.cid,
           owner: digest([devices.workspaceId, b.cid, telegram?.routeVersion ?? 'app']),
         };
-      } finally {
-        devices.close();
-      }
+      } finally { devices.close(); }
     });
-    return nonce;
   }
   take(nonce: string) {
     const claim = this.pending.get(nonce);
@@ -316,18 +353,23 @@ export async function runOnce(
                     ? input.params.room
                     : undefined;
   const scoped = isPrivate(input.action);
-  const target = scoped ? input.target : (a.canonicalTarget ?? input.target.toLowerCase());
-  const key = scoped
-    ? digest([owner, input.source, 'private-operation'])
-    : digest([owner, input.source, family, target, secondary ?? null]);
+  const target = scoped ? input.target : (a.canonicalTarget ?? (a.actor ? input.target : input.target.toLowerCase()));
+  // For work, a message reference is optional audit metadata. A retry across
+  // a new conversation or worker generation must find the same receipt.
   const hash = digest({
-    ...input,
+    ...(a.actor ? { action: input.action } : input),
     target,
     params: {
       ...input.params,
       ...(input.params.confirmation === input.target ? { confirmation: target } : {}),
     },
   });
+
+  const key = a.actor
+    ? digest([owner, 'work', input.requestId ?? hash])
+    : scoped
+      ? digest([owner, input.source, 'private-operation'])
+      : digest([owner, input.source, family, target, secondary ?? null]);
 
   // A definite refusal allows a generation correction. Keep the scope,
   // card revision and full payload fixed.
@@ -350,11 +392,13 @@ export async function runOnce(
     );
   const prior = withSynchronousFileLock(file(key) + '.lock', () => {
     let existing = read(key, owner);
-    if (input.action === 'member.add' && (!existing || existing.result.state === 'rejected')) {
+    if (!a.actor && input.action === 'member.add' && (!existing || existing.result.state === 'rejected')) {
       // Read only. Before template-based receipts the slot was part of the key.
       const legacy = read(digest([owner, input.source, family, target, input.params.slot ?? null]), owner);
       if (legacy && legacy.result.state !== 'rejected') existing = legacy;
     }
+    if (existing && a.actor && existing.hash !== hash)
+      throw new FleetError('idempotency_conflict', 'conflict');
     if (existing && scoped && existing.result.state === 'rejected' && existing.effect !== effect)
       throw new FleetError('idempotency_conflict', 'conflict');
     if (existing && existing.result.state !== 'rejected') {
@@ -425,7 +469,7 @@ export function ownerFailure(error: unknown, read = false): Outcome {
     return {
       state: 'rejected', code, reason: 'member_already_requested',
       previousReceipt: error.details.receipt,
-      message: 'A member request already exists for this template and mission. Check its receipt. A second copy requires another Owner request.',
+      message: 'A member request already exists for this template and mission. Check its receipt. Use a different requestId only for a separate participant.',
     };
   }
   const reason =
@@ -447,6 +491,7 @@ export function ownerFailure(error: unknown, read = false): Outcome {
     (error instanceof FleetError &&
       [
         'invalid_request',
+        'idempotency_conflict',
         'forbidden',
         'stale_state',
         'role_not_found',
