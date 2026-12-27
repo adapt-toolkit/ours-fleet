@@ -53,3 +53,10 @@ export function startsNewConversation(harness:string): boolean {
 export function supportsCurrentChatFiles(harness: string, session: import('../session/backends.js').SessionBackendId): boolean {
   return adapters.get(harness)?.currentChatFiles?.includes(session) === true;
 }
+
+/** Only these static adapter check prefixes are safe for owner previews.
+ * Never derive them from check results, plugin labels or account data. */
+export const publicAdapterCheckCategories = [
+  'hermes runtime', 'acp', 'codex native', 'codex ACP runtime',
+  'codex-app-server', 'codex', 'claude', 'hermes',
+] as const;

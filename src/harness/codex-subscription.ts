@@ -1,7 +1,8 @@
+import { codexUsageWindows, withCodex } from './codex-subscription-cli.js';
 import { HOME_ENV } from './subscription-profiles.js';
 import { profileHome } from '../subscriptions/store.js';
-import { CodexDeviceLogin } from '../subscriptions/login.js';
-import { codexUsageWindows, profileEnv, withCodex } from '../subscriptions/cli.js';
+import { CodexDeviceLogin } from './codex-login.js';
+import { profileEnv } from '../subscriptions/cli.js';
 import type {
   CheckResult,
   SubscriptionAdapter,

@@ -4,6 +4,8 @@ import { ownerHelp } from '../assistant-chat/owner-help.js';
 import {
   type Admission,
   type Outcome,
+  isWorkAction,
+  workRequest,
   reads,
   runOnce,
   lookupStoredOperation,
@@ -47,10 +49,12 @@ async function memberOutcome(s: WebServices, a: Admission, result: Outcome): Pro
 
 export async function executeOwner(s: WebServices, a: Admission, auth?: WebAuth): Promise<Outcome> {
   const { action, target } = a.input;
+  if (a.actor && (!workRequest(a.input) || !boundOwner(a)))
+    return { state: 'rejected', code: 'forbidden' };
   // A replay can return from runOnce without entering the member service.
   if ((action === 'member.add' || action === 'member.get' || action === 'member.preview') && !boundOwner(a))
     return { state: 'rejected', code: 'forbidden' };
-  if (action === 'help') return { state: 'succeeded', ...ownerHelp(target) };
+  if (action === 'help') return { state: 'succeeded', ...ownerHelp(target, a.actor && !a.actor.workspaceOwner ? isWorkAction : undefined) };
   if (action === 'receipt') {
     const stored = lookupStoredOperation(target, a.owner);
     if (stored?.memberAddition) return memberOutcome(s, a, stored.result);
@@ -103,7 +107,7 @@ export async function executeOwner(s: WebServices, a: Admission, auth?: WebAuth)
   const result = await runOnce(a, perform);
   await s.audit?.record({
     requestId: String(result.receipt),
-    action: 'assistant.' + action,
+    action: (a.actor ? 'agent.' : 'assistant.') + action,
     result: result.state,
   });
   s.invalidateResourceCaches?.();
@@ -127,7 +131,8 @@ export async function ownerTicket(
   const claim = await redeem(ticket, proof);
   if (read !== (reads as readonly string[]).includes(claim.input.action)) throw Error('forbidden');
   try {
-    return await executeOwner(s, claim, auth);
+    const work = () => executeOwner(s, claim, auth);
+    return await (claim.runAsAgent ? claim.runAsAgent(work) : work());
   } catch (error) {
     return ownerFailure(error, (reads as readonly string[]).includes(claim.input.action));
   }

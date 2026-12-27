@@ -78,6 +78,8 @@ export function resolveWatchdogs(
     for (const r of watch)
       if (!roleNames.has(r)) throw new ConfigError(`${where}: watch names missing role '${r}'`);
     const identity = w.identity ?? `Watchdog-${name}`;
+    if (typeof identity !== 'string' || !ROLE_NAME_RE.test(identity))
+      throw new ConfigError(`${where}: identity must be a valid role name`);
     if (roleNames.has(identity) || roleIdentities.has(identity))
       throw new ConfigError(`${where}: identity '${identity}' collides with a role name or identity`);
     const collidingWatchdog = watchdogIdentities.get(identity);

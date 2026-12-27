@@ -46,7 +46,7 @@ export async function startWebControlServer(options: {
           let result: Record<string,unknown> | undefined;
           if(parsed.command==='owner-ticket' && options.onOwnerTicket){
             const {ticket,proof}=parsed as {ticket?:unknown;proof?:unknown};
-            if(typeof ticket!=='string'||typeof proof!=='string'||![ticket,proof].every(x=>/^[a-f0-9]{64}$/.test(x)))
+            if(typeof ticket!=='string'||typeof proof!=='string'||!/^(?:[tp]\.[a-zA-Z0-9][a-zA-Z0-9_-]{0,63}\.)?[a-f0-9]{64}$/.test(ticket)||!/^[a-f0-9]{64}$/.test(proof))
               throw new FleetError('forbidden','Invalid ticket');
             const read=(parsed as {read?:unknown}).read===true;
             if(read?++ownerRead>120:++ownerWrite>30)throw new FleetError('rate_limited','Owner action rate limit exceeded');

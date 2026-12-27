@@ -87,6 +87,27 @@ describe('watchdog scheduler', () => {
     expect(deps.alerts[0]).toMatch(/held down after 3/);
   });
 
+  it('keeps the hold after notifier failure and scheduler restart until operator release', async () => {
+    const deps = world({ results: ['error', 'error', 'error'] });
+    deps.onSchedulerAlert = async () => { throw Error('unavailable'); };
+    await runWatchdogLoop(wd as never, deps as never);
+    expect(readSchedulerState(wd.name).heldDown).toBe(true);
+    expect(readLedger(wd.name).heldDownAlerted).toBe(false);
+    const restarted = world({ results: ['ok'] });
+    let polled = false;
+    restarted.sleep = async ms => {
+      if (!polled) {
+        expect(ms).toBe(5_000);
+        polled = true;
+        resetSchedulerState(wd.name);
+      }
+    };
+    await runWatchdogLoop(wd as never, restarted as never);
+    expect(polled).toBe(true);
+    expect(readSchedulerState(wd.name).heldDown).toBe(false);
+    expect(restarted.alerts).toEqual([]);
+  });
+
   it('a held-down loop polls for release instead of running', async () => {
     const deps = world({ results: ['error', 'error', 'error', 'ok'] });
     // after hold, shouldStop still false for one more iteration:

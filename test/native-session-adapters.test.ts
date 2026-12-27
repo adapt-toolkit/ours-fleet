@@ -168,3 +168,17 @@ it('blocks input to a joined external Codex participant on a competing writer be
     expect(submit).not.toHaveBeenCalled();
   }finally{owner.mockRestore();read.mockRestore();submit.mockRestore();}
 });
+
+it.each(['claude', 'codex'] as const)(
+  'refuses a command absent from the %s terminal without sending a prompt',
+  async harness => {
+    const { row } = registry(harness);
+    const session = (await service.session(row.name))!;
+    const submit = vi.spyOn(session, 'submitPromptV2');
+    const sessionGeneration = (await session.snapshot()).sessionId!;
+    await expect(session.runNativeCommand({
+      sessionGeneration, command: 'not-offered', commandId: 'native-command-01',
+    })).rejects.toMatchObject({ code: 'capability_unavailable' });
+    expect(submit).not.toHaveBeenCalled();
+  },
+);

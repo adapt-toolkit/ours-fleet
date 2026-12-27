@@ -1,3 +1,4 @@
+import type { UsageProbeTerms } from '../harness/subscription-profiles.js';
 import type { SubscriptionBinaries, UsageWindow } from './cli.js';
 import type { LoginHandle } from './login.js';
 
@@ -56,7 +57,7 @@ export interface SubscriptionAdapter {
   login(context: SubscriptionContext, owner: string, home: string, profileId: string): LoginAttempt;
   existingEmail(context: SubscriptionContext, profileId: string): Promise<string | undefined>;
   usage?: {
-    consent: readonly string[];
+    terms: UsageProbeTerms;
     read(stateDir: string, now: number): ProfileUsage | undefined;
     probe(context: SubscriptionContext, profileId: string, dir: string): Promise<ProfileUsage>;
   };

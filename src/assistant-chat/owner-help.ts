@@ -1,5 +1,11 @@
+import { byProvider, usageProbes } from '../harness/subscription-profiles.js';
+
+const probeTerms = Object.entries(usageProbes).map(([provider, terms]) =>
+  `${byProvider[provider as keyof typeof usageProbes].label} only. Explicitly agree a paid ${terms.model} probe up to ${terms.currency} ${terms.maxBudget} with the Owner.`
+).join(' ');
+
 export const existingMissionRoute =
-  'For an existing mission use fleet_owner with member.preview then member.add to create a new participant, or session.attach for an existing session. Do not start another team.';
+  'For an existing mission use fleet_owner with member.add to create a new participant, or session.attach for an existing session. Do not start another team.';
 
 const previewAdvice = ' If canSave is false, explain reason and correct the proposal first. When canSave is true, report warnings separately. A failed preflight alone does not block saving.';
 
@@ -66,7 +72,7 @@ export const groups = {
     'profile.check':
       'Use profile ID and provider (codex or claude) to refresh health. This is separate from a paid probe.',
     'profile.probe':
-      'Claude only. Explicitly agree a paid Haiku probe up to USD 0.05 with the Owner. Include paid:true, provider, current label and confirmation equal to profile ID.',
+      `${probeTerms} Include paid:true, provider, current label and confirmation equal to profile ID.`,
     'profile.use':
       'Target profile ID, provider, current label, confirmation equal to target. Name provider and profile. Running agents keep their pins.',
     'profile.rename':
@@ -84,7 +90,7 @@ export const groups = {
     'agent.preview':
       'Use the exact new name as target. params.request has name, lifetime (permanent or temporary), role {ref}, brain {ref} or {inline:{harness,session,model,effort}}, permissions {approval,filesystem}, openAfterCreate:false. Optional cwd, coordinator, monitor. Set highRiskAcknowledged, reuseExistingIdentityAcknowledged or unverifiedIdentityAcknowledged only with specific agreement.',
     'agent.create':
-      'Same target and unchanged request as preview. Include previewHash. Include confirmation equal to target for elevated permissions or identity warnings. Obtain only missing consent.',
+      'Use the same fields as agent.preview. To pin a prior preview include previewHash. Include confirmation equal to target for elevated permissions or identity warnings. Obtain only missing consent.',
     'agent.start': 'Exact role ID.',
     'agent.stop': 'Exact role ID. For Assistant acknowledge first and include confirmation.',
     'agent.restart':
@@ -105,7 +111,7 @@ export const groups = {
     'live.settings': 'Read available runtime choices, generation and revision.',
     'live.change': 'Set one field with kind (model or effort), value, generation and revision.',
     receipt:
-      'Target receipt ID. Inspect actual state if missing or pending, never repeat an unknown action.',
+      'Target receipt ID. For administrative receipts set params.administration=true. Inspect actual state if missing or pending, never repeat an unknown action.',
   },
   sessions: {
     'session.removed': 'Target fleet. List reversible removals.',
@@ -130,24 +136,24 @@ export const groups = {
     tasks: 'Target fleet, optional list.',
     'task.get': 'Use mission key or ID. For ongoing work, check this before acting.',
     'task.create':
-      'Target is title. Optional brief, list, layout. Creates a backlog task. Use fleet_assistant_task for delegated work.',
+      'Target is title. Optional brief, list, layout. Creates a backlog task. Reuse request.requestId for the same operation across retries.',
     'task.edit': 'Use brief and exact expectedBrief.',
     'task.move': 'Use list for the destination.',
     'task.start': 'Start the chosen layout once. Check task.get before announcing readiness.',
     'task.block': 'Include reason.',
     'task.unblock': 'Clear block.',
     'task.review': 'Move to Review.',
-    'task.finish': 'Only on Owner acceptance with confirmation equal to the exact mission target.',
+    'task.finish': 'Confirm the exact target. Follow the agreed acceptance criteria for this mission.',
     'task.cancel': 'Use explicit confirmation.',
     'task.delete': 'Use explicit confirmation. Removes mission and files.',
     'task.files': 'Use explicit confirmation. Remove working directory of a Done mission.',
     'task.progress': 'One milestone in text.',
     'task.report': 'Use markdown and expectedMarkdown.',
     'member.preview':
-      'Use mission key as target. Use revision from config.get as configurationRevision, a unique technical slot, role (use the Role named by the Owner. Only if none was named, use templateRoles[agentTemplate]. If both are missing, ask for a Role), agentTemplate and optional brain. Only ordinary active rooms and the built-in Empty layout accept additions. Compare the model, ordered fallbacks and effort to any explicit constraints. Preview before proposing. A changed choice or missing pre-proposal preview needs a new Owner decision.',
+      'Optional inspection of a participant choice. Target the mission. Use slot, role, agentTemplate and optional brain. The choices action lists templateRoles and configurationRevision. Apply established preferences. Ask only about a new decision.',
     'member.add':
-      'Use the same selection as member.preview plus previewHash. Obtain approval for the mission, template, any non-default Role and any chosen Brain. Do not ask for a technical slot. Reuse it for retries. Each template has one receipt per mission and Owner message. Check the first receipt before requesting another copy. Never require a summary or technical defaults. Pass any explicitly requested model, models (ordered chain) or effort in params, including custom IDs. Preview again after stale_state. Ask only for a changed selection or missing consent.',
-    'member.get': 'Use requestId to inspect the addition. Only failed with retryable=true proves no launch. A retry requires a new Owner command and a fresh preview. Replaying a command only reads its receipt. Never retry a running or uncertain launch.',
+      'Target the mission. Supply a unique technical slot, role, agentTemplate and optional brain. Use a stable request.requestId. A prior preview is optional. Include previewHash or configurationRevision to check a reviewed selection. Use the same ID and fields after an interruption. A separate participant gets a separate ID and slot.',
+    'member.get': 'Use params.requestId from the addition receipt. Only failed with retryable=true proves no launch. Never repeat a running or uncertain launch.',
     'task.layout': 'Use layout and expectedLayout (null if none).',
     'task.rooms': 'Inspect members and readiness.',
     'room.open': 'Use room key in room.',
@@ -169,7 +175,9 @@ export const groups = {
     'layout.delete': 'Use revision and confirmation.',
   },
 };
-export function ownerHelp(group: string) {
-  if (!Object.hasOwn(groups, group)) return { groups: Object.keys(groups) };
-  return { group, actions: groups[group as keyof typeof groups] };
+export function ownerHelp(group: string, allowed?: (action: string) => boolean) {
+  const available = (name: string) => Object.entries(groups[name as keyof typeof groups])
+    .filter(([action]) => !allowed || allowed(action));
+  if (!Object.hasOwn(groups, group)) return { groups: Object.keys(groups).filter(name => available(name).length) };
+  return { group, actions: Object.fromEntries(available(group)) };
 }

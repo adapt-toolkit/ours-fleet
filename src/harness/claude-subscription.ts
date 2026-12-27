@@ -1,12 +1,13 @@
+import { claudeAuthStatus, claudeLoginExpiry } from './claude-subscription-cli.js';
 import { mkdirSync, readFileSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
 import { replaceFileAtomically } from '../atomic-file.js';
-import { HOME_ENV } from './subscription-profiles.js';
+import { HOME_ENV, usageProbes } from './subscription-profiles.js';
 import { profileHome, OBSERVED_USAGE_FILE } from '../subscriptions/store.js';
-import { ClaudeLogin } from '../subscriptions/login.js';
-import { claudeAuthStatus, claudeLoginExpiry, profileEnv } from '../subscriptions/cli.js';
+import { ClaudeLogin } from './claude-login.js';
+import { profileEnv } from '../subscriptions/cli.js';
 import { recordClaudeRateLimit } from '../subscriptions/observed.js';
-import { probeClaudeRateLimit } from '../subscriptions/probe.js';
+import { probeClaudeRateLimit } from './claude-probe.js';
 import type {
   CheckResult,
   HealthState,
@@ -104,7 +105,7 @@ async function probe(
 
 export const claudeSubscription: SubscriptionAdapter = {
   check,
-  usage: { consent: ['Haiku', 'USD', '0.05'], read: readObservedClaudeUsage, probe },
+  usage: { terms: usageProbes.claude, read: readObservedClaudeUsage, probe },
   async existingEmail(ctx, profileId) {
     const status = await claudeAuthStatus(
       ctx.bins.claude,

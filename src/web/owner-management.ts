@@ -1,3 +1,4 @@
+import { publicAdapterCheckCategories } from '../harness/registry.js';
 import { profileHarnesses } from '../harness/subscription-profiles.js';
 import { z } from 'zod';
 import { type Admission, type Outcome } from '../application/owner-operations.js';
@@ -17,8 +18,7 @@ const checkCategories = new Set([
   'install', 'service', 'service definitions', 'node', 'cloudflared', 'config', 'roles', 'yaml',
   'brain catalog', 'daemon recovery', 'cowork', 'rooms', 'template', 'ours daemon', 'linger',
   'user bus', 'permissions', 'unattended floor', 'managed CLI setup', 'auth proxy secrets',
-  'auth proxy', 'isolation', 'hermes runtime', 'acp', 'codex native', 'codex ACP runtime',
-  'codex-app-server', 'codex', 'claude', 'hermes',
+  'auth proxy', 'isolation', ...publicAdapterCheckCategories,
 ]);
 function checkSummary({ preflight, blockedBy = [] }: ConfigPreviewResult) {
   const warnings = new Set<string>();

@@ -1,4 +1,5 @@
-import { readFileSync, writeFileSync } from 'node:fs';
+import { readFileSync } from 'node:fs';
+import { replaceFileAtomically } from '../atomic-file.js';
 import { join } from 'node:path';
 import { loadConfig } from '../config.js';
 import type { FleetConfig } from '../config.js';
@@ -34,7 +35,7 @@ export function readSchedulerState(name: string): WatchdogSchedulerState {
 /** Write never throws: scheduler diagnostics must never take the loop down. */
 export function writeSchedulerState(name: string, s: WatchdogSchedulerState): void {
   try {
-    writeFileSync(join(watchdogDir(name), STATE_FILE), JSON.stringify(s, null, 2) + '\n', { mode: 0o600 });
+    replaceFileAtomically(join(watchdogDir(name), STATE_FILE), JSON.stringify(s, null, 2) + '\n', 0o600);
   } catch { /* diagnostics must never take the loop down */ }
 }
 
@@ -178,8 +179,14 @@ export async function runWatchdogLoop(wd: ResolvedWatchdog, deps: SchedulerDeps)
       // lives in the ledger (alerts.json), not in memory — resetSchedulerState clears it.
       const ledger = readLedger(wd.name);
       if (!ledger.heldDownAlerted) {
-        await onSchedulerAlert(wd, msg);
-        writeLedger(wd.name, { ...ledger, heldDownAlerted: true });
+        try {
+          await onSchedulerAlert(wd, msg);
+          writeLedger(wd.name, { ...ledger, heldDownAlerted: true });
+        } catch {
+          // A notifier failure must not tear down the other scheduler loops
+          // or cause a second automatic launch for the same transition.
+          deps.log(`watchdog ${wd.name}: hold-down alert unconfirmed`);
+        }
       }
     }
 

@@ -103,8 +103,11 @@ export async function accounts(s: WebServices, a: Admission, auth?: WebAuth): Pr
     case 'profile.probe': {
       const capability = subscriptionAdapters[selected].usage;
       if (!capability || p.paid !== true) return deny();
-      requireChoice(a, ...capability.consent);
-      const usage = await subscriptions.probeUsage(selected, target);
+      const { model, currency, maxBudget } = capability.terms;
+      requireChoice(a, model, currency, maxBudget);
+      const usage = await subscriptions.probeUsage(selected, target, {
+        paid: true, label: profile.label, confirmation: target, ...capability.terms,
+      });
       if (usage.source !== 'probe') return { state: 'failed', code: 'usage_unavailable' };
       return { ...done, code: usage.exhausted ? 'exhausted' : 'observed' };
     }

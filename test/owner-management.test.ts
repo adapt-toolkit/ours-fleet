@@ -43,6 +43,7 @@ beforeEach(() => {
     if (revokeAtWrite && ++checks === 2) rmSync(join(dir, '.personal-chat.json'));
     if (offline) return { ok: false, checks: [
       { name: 'ours daemon', ok: false, detail: 'PRIVATE-MARKER' },
+      { name: 'codex ACP runtime: PRIVATE-MARKER', ok: false, detail: 'PRIVATE-MARKER' },
       { name: 'acp: PRIVATE-MARKER', ok: false, detail: 'PRIVATE-MARKER' },
       { name: 'PRIVATE-MARKER', ok: false, detail: 'PRIVATE-MARKER' },
       { name: 'install', ok: true, detail: 'PRIVATE-MARKER' },
@@ -119,7 +120,7 @@ it('distinguishes preview policy blocks from safe host warnings in both Assistan
   offline = true;
   const { revision } = await call('config.get', 'fleet');
   const denied = await call('config.preview', 'tasks', { revision, changes: { default_room_template: 'missing' } });
-  const warnings = ['ours daemon', 'acp', 'other'];
+  const warnings = ['ours daemon', 'codex ACP runtime', 'acp', 'other'];
   expect(denied).toMatchObject({ preflight: false, canSave: false, reason: 'default_template', warnings });
 
   const id = 'watchdog:health';

@@ -1,3 +1,4 @@
+import { validManagedActor } from '../application/agent-actor.js';
 import { profileHarnesses } from '../harness/subscription-profiles.js';
 import { SESSION_BACKENDS } from '../session/backends.js';
 import { SessionManagement, modelChange } from '../application/session-management.js';
@@ -44,6 +45,11 @@ const forbid = (): never => {
 };
 
 export function boundOwner(a: Admission) {
+  if (a.actor) {
+    if (!validManagedActor({ ...a.actor, cid: a.cid, generation: a.generation })) return false;
+    if (!a.actor.workspaceOwner) return true;
+    if (a.actor.role !== 'Assistant' || a.actor.temporary || a.actor.task) return false;
+  }
   const current = chatConfig();
   return !!current && current.scope === a.scope && current.cid === a.cid;
 }
@@ -77,12 +83,18 @@ export async function agentAction(
       };
     case 'choices': {
       const report = await catalog.describe();
-      const config = s.configuration?.read(true).model;
+      const snapshot = s.configuration?.read(true);
+      const config = snapshot?.model;
       return {
         ...done,
         roles: Object.keys(config?.roles ?? {}),
         brains: Object.keys(config?.brains ?? {}),
         templates: Object.keys(config?.agent_templates ?? {}),
+        configurationRevision: snapshot?.revision,
+        templateRoles: Object.fromEntries(Object.entries(config?.agent_templates ?? {}).flatMap(([name, template]) => {
+          const ref = (template.role as { ref?: unknown } | undefined)?.ref;
+          return typeof ref === 'string' && Object.hasOwn(config?.roles ?? {}, ref) ? [[name, ref]] : [];
+        })),
         harnesses: report.harnesses.map((h) => ({
           harness: h.harness,
           sessions: h.sessions,
@@ -179,9 +191,8 @@ export async function agentAction(
           risks,
           previewHash: preview.previewHash,
         };
-      if (p.previewHash !== preview.previewHash)
+      if (p.previewHash !== undefined && p.previewHash !== preview.previewHash)
         throw new FleetError('stale_state', 'Preview changed');
-      if (!model) forbid();
       if (risks.elevated || risks.identity !== 'missing') requireTarget(a);
       const created = await s.creation.create(
         request,

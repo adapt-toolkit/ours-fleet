@@ -60,7 +60,9 @@ it.each([
   ['profile.rename', 'rename', { newLabel: 'Lab' }, ['claude', 'p1', 'Lab']],
   ['profile.delete', 'remove', {}, ['claude', 'p1']],
   ['profile.use', 'setActive', {}, ['claude', 'p1']],
-  ['profile.probe', 'probeUsage', { paid: true }, ['claude', 'p1']],
+  ['profile.probe', 'probeUsage', { paid: true }, ['claude', 'p1', {
+    paid: true, label: 'Work', confirmation: 'p1', model: 'Haiku', currency: 'USD', maxBudget: '0.05',
+  }]],
 ] as const)(
   'binds %s to the reviewed profile and propagates refusal',
   async (action, method, extra, args) => {

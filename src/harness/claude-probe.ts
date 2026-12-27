@@ -1,7 +1,9 @@
 import { spawn } from 'node:child_process';
 import { mkdirSync } from 'node:fs';
-import { profileEnv } from './cli.js';
-import { profileHome, subscriptionsRoot } from './store.js';
+import { profileEnv } from '../subscriptions/cli.js';
+import { profileHome, subscriptionsRoot } from '../subscriptions/store.js';
+
+import { HOME_ENV, usageProbes } from './subscription-profiles.js';
 
 export interface ClaudeProbeResult { rateLimit?: unknown; exhausted: boolean }
 
@@ -17,11 +19,11 @@ export function probeClaudeRateLimit(bin: string, profileId: string, timeoutMs =
   mkdirSync(cwd, { recursive: true, mode: 0o700 });
   return new Promise(resolve => {
     const child = spawn(bin, [
-      '-p', 'Reply OK.', '--model', 'haiku', '--output-format', 'stream-json', '--verbose',
+      '-p', 'Reply OK.', '--model', usageProbes.claude.model.toLowerCase(), '--output-format', 'stream-json', '--verbose',
       '--no-session-persistence', '--strict-mcp-config', '--tools', '',
-      '--system-prompt', 'Reply OK.', '--max-budget-usd', '0.05',
+      '--system-prompt', 'Reply OK.', '--max-budget-usd', usageProbes.claude.maxBudget,
     ], {
-      cwd, env: profileEnv('CLAUDE_CONFIG_DIR', profileId, profileHome('claude', profileId)),
+      cwd, env: profileEnv(HOME_ENV.claude, profileId, profileHome('claude', profileId)),
       stdio: ['ignore', 'pipe', 'pipe'],
     });
     let pending = '';
