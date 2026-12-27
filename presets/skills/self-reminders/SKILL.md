@@ -85,6 +85,5 @@ inherit them.
 
 Scheduling, releasing a wake to the model, acknowledgement and any outward
 message are separate outcomes. Report only the outcomes actually confirmed.
-Read [setup and legacy migration](references/setup.md) only for missing tools or
-an installation that already has standalone workers. Old scripts retained in
-this directory are compatibility artifacts, not the scheduling interface.
+If the tools are missing, read [Native Fleet availability](references/setup.md).
+Use the built-in tools for scheduling. The old scripts remain here for compatibility.

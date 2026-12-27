@@ -100,10 +100,11 @@ and organization restrictions still apply at launch; no fallback model is added.
 ## Default Assistant skills
 
 `skills/` holds the Assistant's default skills, `personal-assistant` and its
-required companion `self-reminders`, vendored unchanged from
-[adapt-toolkit/ours-skills](https://github.com/adapt-toolkit/ours-skills) at the
-commit and file hashes recorded in `skills/SOURCE.json` (license in
-`skills/LICENSE`). Before the configured `Assistant` Agent starts, Fleet copies
+required companion `self-reminders`, based on
+[adapt-toolkit/ours-skills](https://github.com/adapt-toolkit/ours-skills).
+Fleet omits obsolete instructions for migrating reminders. `skills/SOURCE.json`
+records the upstream commit and the hashes of the files shipped with Fleet.
+See `skills/LICENSE` for the license. Before the configured `Assistant` Agent starts, Fleet copies
 them where its harness discovers project skills in the Agent's own directory:
 `.claude/skills/` for Claude Code, `.agents/skills/` for Codex. Each installed
 folder also carries `LICENSE` and a `SOURCE.json` with that skill's repository,

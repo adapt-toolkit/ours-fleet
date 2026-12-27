@@ -40,9 +40,9 @@ it('ships both skills based on ours-skills 3c92a514 with exact packaged file che
   expect(shipped).toHaveLength(49);
   for (const [path, hash] of Object.entries(source.files as Record<string, string>))
     expect(createHash('sha256').update(readFileSync(join(SKILLS, path))).digest('hex'), path).toBe(hash);
-  // The Owner-confirmed SKILL.md contents (byte-identical on ours-skills main d0ad0959).
+  // The personal assistant is unchanged. The reminder guide points to the native setup instructions.
   expect(createHash('sha256').update(readFileSync(join(SKILLS, 'personal-assistant/SKILL.md'))).digest('hex')).toMatch(/^e8d38e2a/);
-  expect(createHash('sha256').update(readFileSync(join(SKILLS, 'self-reminders/SKILL.md'))).digest('hex')).toMatch(/^5b1952e0/);
+  expect(createHash('sha256').update(readFileSync(join(SKILLS, 'self-reminders/SKILL.md'))).digest('hex')).toMatch(/^a8fff7d7/);
   expect(shipped.some(f => f.includes('__pycache__') || f.endsWith('.pyc'))).toBe(false);
   expect(existsSync(join(SKILLS, 'LICENSE'))).toBe(true);
   expect(DEFAULT_ROLE_SKILLS).toEqual({ Assistant: ['personal-assistant', 'self-reminders'] });

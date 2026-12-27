@@ -1,5 +1,5 @@
 {
-  "description": "Assistant skills based on the recorded ours-skills revision. Fleet omits obsolete migration instructions in the reminder setup and integration references.",
+  "description": "Assistant skills based on the recorded ours-skills revision. Fleet omits obsolete migration instructions in the reminder skill, setup and integration references.",
   "repository": "https://github.com/adapt-toolkit/ours-skills",
   "commit": "3c92a5144e05f6ee3e0d539f76fa3aa49f082648",
   "paths": [
@@ -51,7 +51,7 @@
     "personal-assistant/scripts/task_trigger_session.py": "efd330aee126725a384ce0abd8735906b360f9dd00182bcc03cbb978646a9ac1",
     "personal-assistant/scripts/task_triggers.py": "551d9981290affde8ca49ccdc8347108b652341d74b3ba804f5f2fb329015ac1",
     "personal-assistant/tests/test_task_review.py": "e3a2a3cbecc5660277e12fd9339ed813c1a9e05e5bd4fe65616f25e92061e882",
-    "self-reminders/SKILL.md": "5b1952e03051431d294c3047c5bcafefafa33e167b96774951f69b8dbf194866",
+    "self-reminders/SKILL.md": "a8fff7d7fbfda13fe11ca922294df60b31a9d389c017c59acb13ee5fea27c4ba",
     "self-reminders/references/setup.md": "7fee72a9141a624f8d228d18da7949d38a08cce385e201f75fd8fa3d1b2777c2",
     "self-reminders/scripts/fleet_wake.mjs": "0f666d0538b70e32572d2a6a42e6340f0beaaa99154fa8d2614312663b86b92e",
     "self-reminders/scripts/self_reminders.py": "e67e3e3ac7d939d2221ae4bc1bab5e9fc224775b5fad32d60968ea1f7cdcf513",
