@@ -168,3 +168,25 @@ it('hands the layout recheck to the actual reservation and launch path',async()=
  await expect(supervisor.spawn('doctor','Agent',undefined,[],recheck)).rejects.toThrow('test boundary');
  expect(recheck).toHaveBeenCalled();
 });
+it.each([
+  ['open','task-00000000012345678','design'],
+  ['close-room','task-00000000012345678','design'],
+  ['close','task-00000000012345678'],
+  ['create','work','--id','task-00000000012345678'],
+])('rejects standalone layout %s before touching a mission run',async (...args)=>{
+  const {Command}=await import('commander');
+  const {registerLayoutCommands}=await import('../src/rooms-tasks/layout-cli.js');
+  const parent=new Command();
+  registerLayoutCommands(parent,cmd=>cmd);
+  const old=process.exitCode;
+  const error=vi.spyOn(console,'error').mockImplementation(()=>{});
+  const open=vi.spyOn(RoomLayoutService.prototype,'open').mockImplementation(()=>{throw Error('engine reached')});
+  const create=vi.spyOn(RoomLayoutService.prototype,'create').mockRejectedValue(Error('engine reached'));
+  try{
+    await parent.parseAsync(['layout',...args],{from:'user'});
+    expect(process.exitCode).toBe(1);
+    expect(error).toHaveBeenCalledWith(expect.stringContaining('ours-fleet task show 00000000012345678'));
+    expect(open).not.toHaveBeenCalled();
+    expect(create).not.toHaveBeenCalled();
+  }finally{process.exitCode=old;error.mockRestore();open.mockRestore();create.mockRestore()}
+});
