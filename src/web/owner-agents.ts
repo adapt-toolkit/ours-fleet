@@ -79,6 +79,9 @@ export async function agentAction(
           id: role.id,
           lifetime: role.lifetime,
           status: status.overall,
+          reachability: status.session?.reachability,
+          activity: status.session?.activity?.state,
+          errorCode: status.session?.errorCode,
         })),
       };
     case 'choices': {

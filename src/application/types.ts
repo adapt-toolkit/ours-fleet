@@ -85,6 +85,10 @@ export interface RoleStatus {
     evidence: 'authoritative' | 'inferred';
     sessionId?: string;
     lastError?: string;
+    errorCode?: import('./errors.js').FleetErrorCode;
+    alive?: boolean;
+    launchModel?: string;
+    activePromptSource?: SessionSnapshot['activePromptSource'];
     pendingPermissionId?: string;
     protocolVersion?: number;
     features?: string[];

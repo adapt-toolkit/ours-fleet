@@ -1,4 +1,4 @@
-import {expect,it} from 'vitest';
+import {expect,it,vi} from 'vitest';
 import {mkdtempSync,rmSync} from 'node:fs';
 import {join} from 'node:path';
 import {tmpdir} from 'node:os';
@@ -23,6 +23,11 @@ it('serves the App agent tools for a native participant over its own bound ident
   expect(tools.identity).toMatchObject({name,principalCid,address:bound.address});
   expect(tools.tools.map(tool=>tool.name)).toEqual(expect.arrayContaining(['generate_invite','list_invites','revoke_invite','add_contact','list_contacts','remove_contact']));
   await expect(registry.callOursTool(name,{tool:'create_temporary_identity'})).rejects.toMatchObject({code:'forbidden'});
+  vi.stubEnv('OURS_FLEET_PROXY_CALLER','Coordinator');
+  try {
+   await expect(registry.listOursTools(name)).rejects.toMatchObject({code:'forbidden'});
+   await expect(registry.callOursTool(name,{tool:'list_contacts'})).rejects.toMatchObject({code:'forbidden'});
+  } finally { vi.unstubAllEnvs(); }
   bound={...bound,address:`other@${principalCid}`};
   await expect(registry.callOursTool(name,{tool:'list_contacts'})).rejects.toMatchObject({code:'conflict'});
   expect(closes).toBeGreaterThanOrEqual(3);

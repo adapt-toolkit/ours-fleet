@@ -13,6 +13,8 @@ import { incarnationEnded, procIncarnationProbe, processIncarnation, type Proces
 import { agentsRoot, stateRoot, tmpRoot } from './paths.js';
 import { isNativeHidden } from './session-hidden.js';
 import { FleetError } from './application/errors.js';
+import { verifiedFleetCaller } from './fleet-caller.js';
+import { inManagedEnvironment } from './application/team-authority.js';
 
 export type NativeHarness = 'claude' | 'codex';
 export type NativeActivity = 'running' | 'idle' | 'waiting' | 'unknown';
@@ -409,6 +411,8 @@ export class NativeParticipation {
    * a terminal session has no sandbox file context to act in.
    */
   async withOursTools<T>(name:string,work:(client:import('@modelcontextprotocol/sdk/client/index.js').Client,identity:{name:string;address:string;principalCid:string;generation:string},verify:()=>Promise<void>)=>Promise<T>):Promise<T>{
+    if (verifiedFleetCaller() || inManagedEnvironment())
+      throw new FleetError('forbidden', 'Use your own authenticated Ours identity.');
     const row=this.participant(name),grant=this.authorization();
     if(!row?.cid||!grant)throw new FleetError('role_not_found','Native participant is disconnected');
     const client=await this.connect(this.profile,row.nativeId,{activation:row.activation,existing:true});

@@ -107,7 +107,8 @@ import { registerTemplateCommands, registerTaskCommands, registerRoomCommands, r
 import { NativeConversations } from './application/native-conversations.js';
 import { RoleCreationService } from './application/role-creation-service.js';
 import { RoleRepository } from './application/role-repository.js';
-import { FleetQueryService } from './application/fleet-query-service.js';
+import { FleetQueryService, observeManagedSession } from './application/fleet-query-service.js';
+import { redactLogLine } from './application/log-service.js';
 import type { LifecycleAction } from './application/role-command-service.js';
 import { localLifecycle, localRemoval } from './application/local-lifecycle.js';
 
@@ -243,8 +244,8 @@ function ownerChannelStateDir(roleName: string, configuration?: string): string 
     throw new Error(`role '${roleName}' uses session '${role.session}', but owner-channel management requires managed control`);
   if (!role.owner_channel)
     throw new Error(`role '${roleName}' has no owner_channel configured`);
-  const stateDir = acpStateDir(roleName);
-  if (!stateDir)
+  const stateDir = agentDir(roleName);
+  if (!existsSync(controlSocketPath(stateDir)))
     throw new Error(`role '${roleName}' is stopped or its authenticated ACP control socket is unavailable`);
   return stateDir;
 }
@@ -656,8 +657,8 @@ program.command('logs <name>').description('show the role log').option('-f, --fo
 
 cOpt(program.command('status <name>').description('declared persistent Agent unit/session state'))
   .action(async (name, opts: { configuration?: string }) => {
-    findRole(loadConfig(opts.configuration), name);
-    console.log(await pickBackend().status(name));
+    const role = findRole(loadConfig(opts.configuration), name);
+    console.log(redactLogLine(await pickBackend().status(name)).text);
     // A role outlives the artifact that created it. If a different build is
     // reporting now, its settings may resolve differently than at creation.
     const created = readProvenance(agentDir(name));
@@ -668,11 +669,11 @@ cOpt(program.command('status <name>').description('declared persistent Agent uni
     const ledger = readRestartLedger(agentDir(name));
     if (ledger.circuit === 'open')
       console.log(`HELD DOWN since ${ledger.openedAt ?? ledger.updatedAt} after `
-        + `${ledger.consecutiveImmediateFailures} immediate failures: ${ledger.lastReason}`
+        + `${ledger.consecutiveImmediateFailures} immediate failures: ${redactLogLine(ledger.lastReason).text}`
         + `\n  release it with: ours-fleet restart ${name}`);
     else if (ledger.consecutiveImmediateFailures > 0)
       console.log(`restarts: ${ledger.consecutiveImmediateFailures} consecutive immediate `
-        + `failures, next delay ${ledger.nextDelayMs}ms (${ledger.lastReason})`);
+        + `failures, next delay ${ledger.nextDelayMs}ms (${redactLogLine(ledger.lastReason).text})`);
     // A kill the supervisor never saw leaves no other trace here. Say it out
     // loud rather than letting the absence of a failure streak read as "fine".
     if (ledger.lastTermination?.class === 'abrupt')
@@ -693,22 +694,11 @@ cOpt(program.command('status <name>').description('declared persistent Agent uni
     }
     const worklog = joinPath(agentDir(name), 'WORKLOG.md');
     if (existsSync(worklog)) console.log(`worklog: ${statSync(worklog).size} bytes`);
-    const stateDir = acpStateDir(name);
-    if (stateDir) {
-      try {
-        const response = await controlRequest(stateDir, { command: 'status' }, 2_000);
-        if (response.ok) {
-          const snapshot = response.result as {
-            readiness?: string; activity?: SessionActivity;
-          };
-          console.log(`session: ${JSON.stringify(response.result)}`);
-          // `readiness` is turn occupancy, never an activity claim: a steered
-          // wake turn runs to completion with readiness pinned at `idle`
-          // (FLEET-002). Say which question each field answers.
-          console.log(describeSessionState(snapshot.readiness, snapshot.activity));
-        }
-      } catch { console.log('managed session control unavailable'); }
-    }
+    const session = await observeManagedSession(agentDir(name), role.session);
+    console.log(`session: ${JSON.stringify(session)}`);
+    const { activeToolCalls, lastUpdateAt } = session.activity;
+    console.log(describeSessionState(session.readiness, activeToolCalls === undefined
+      ? undefined : { activeToolCalls, lastUpdateAt }));
     // Loop health is asked of the live manager first: when its state writes are
     // failing it is the ONLY source that can say so — the stored file is frozen
     // at whatever it last managed to record, which is why a role with every loop

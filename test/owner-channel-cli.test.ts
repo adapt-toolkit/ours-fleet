@@ -70,8 +70,8 @@ function config(body = [
   writeV2Fixture(join(homeDir, 'fleet.yaml'), body);
 }
 
-async function startControl(manage: OwnerChannelHandle['manage']): Promise<void> {
-  const stateDir = join(homeDir, '.ours-fleet', 'agents', 'PhoneRole');
+async function startControl(manage: OwnerChannelHandle['manage'], temporary = false): Promise<void> {
+  const stateDir = join(homeDir, '.ours-fleet', temporary ? 'tmp' : 'agents', 'PhoneRole');
   mkdirSync(stateDir, { recursive: true });
   const session = {
     backend: 'acp', pid: process.pid, isAlive: () => true,
@@ -95,6 +95,18 @@ describe('owner-channel CLI', () => {
     expect(help.stdout).toContain('task');
     expect(help.stdout).toContain('two-step');
   });
+
+  it('never sends Owner contact or administrative requests to a same-named temporary role', async () => {
+    config();
+    const manage = vi.fn(async () => { throw Error('temporary control was contacted'); });
+    await startControl(manage, true);
+    for (const command of [['contact', 'list', 'PhoneRole'], ['owner', 'authorize', 'PhoneRole', B]]) {
+      const result = await run(['owner-channel', ...command]);
+      expect(result.code).toBe(1);
+      expect(result.stderr).toContain('control socket is unavailable');
+    }
+    expect(manage).not.toHaveBeenCalled();
+  }, CLI_INTEGRATION_TIMEOUT_MS);
 
   it('runs every management command over role control without leaking invite material', async () => {
     config();

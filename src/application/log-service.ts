@@ -10,8 +10,9 @@ import { FleetError } from './errors.js';
 import type { LogPage, LogRecord } from './types.js';
 
 const STANDARD_REDACTIONS: RegExp[] = [
+  /("(?:authorization|(?:[\w-]*[_-])?(?:api[_-]?key|token|secret|password)|botToken|accessToken|refreshToken|capability)"\s*:\s*")(?:[^"\\]|\\.)*(?="|$)/gi,
   /\b(authorization\s*:\s*(?:bearer|basic)\s+)[^\s]+/gi,
-  /\b((?:api[_-]?key|token|secret|password)\s*[=:]\s*)[^\s,;]+/gi,
+  /\b((?:(?:[\w-]*[_-])?(?:api[_-]?key|token|secret|password)|botToken|accessToken|refreshToken|capability)\s*[=:]\s*)[^\s,;]+/gi,
   /-----BEGIN [A-Z ]+PRIVATE KEY-----[\s\S]*?-----END [A-Z ]+PRIVATE KEY-----/g,
   /\bours_[A-Za-z0-9_-]{16,}\b/g,
 ];
@@ -22,7 +23,7 @@ export function redactLogLine(input: string, patterns: RegExp[] = []): {
   let text = input.replace(/[\0-\x08\x0b\x0c\x0e-\x1f\x7f]/g, '').slice(0, 16 * 1024);
   const before = text;
   for (const pattern of [...STANDARD_REDACTIONS, ...patterns.slice(0, 20)])
-    text = text.replace(pattern, (_match, prefix?: string) => `${prefix ?? ''}[REDACTED]`);
+    text = text.replace(pattern, (_match, prefix?: unknown) => `${typeof prefix === 'string' ? prefix : ''}[REDACTED]`);
   return { text, redactionApplied: text !== before };
 }
 

@@ -13,7 +13,8 @@ import { readExitRecord, readRestartLedger } from '../runner.js';
 import { readDaemonRecoveryStatus } from '../daemon-recovery.js';
 import { roleCapabilities, type CapabilityContext } from './capabilities.js';
 import { sessionIdentityCid } from '../statuses/status-ledger.js';
-import { FleetError } from './errors.js';
+import { FleetError, normalizeError } from './errors.js';
+import { redactLogLine } from './log-service.js';
 import { RoleRepository } from './role-repository.js';
 import type { Problem, RoleCapabilities, RoleRecord, RoleStatus } from './types.js';
 import { isNativeHidden, isRoleHidden } from '../session-hidden.js';
@@ -28,6 +29,8 @@ interface MonitorMarker {
 
 const clean = (value: string, max = 512) =>
   value.replace(/[\0-\x08\x0b\x0c\x0e-\x1f\x7f]/g, '').trim().slice(0, max);
+
+const diagnostic = (value: string) => typeof value === 'string' ? clean(redactLogLine(value).text) : '';
 
 function boundedText(path: string, max = 16 * 1024): string | undefined {
   try {
@@ -50,13 +53,13 @@ function readMonitor(dir: string, now = Date.now()): MonitorMarker {
   const stale = statAt ? now - Date.parse(statAt) > 60_000 : true;
   return {
     mode: owner === 'fleet' || owner === 'native' ? owner : 'unknown',
-    health, updatedAt: statAt, detail: raw || undefined, stale,
+    health, updatedAt: statAt, detail: diagnostic(raw) || undefined, stale,
   };
 }
 
 function readIsolation(dir: string): { degraded: boolean; detail?: string } {
   const text = boundedText(join(dir, '.isolation-degraded'));
-  return text ? { degraded: true, detail: clean(text) } : { degraded: false };
+  return text ? { degraded: true, detail: diagnostic(text) } : { degraded: false };
 }
 
 function sessionOverall(
@@ -188,7 +191,7 @@ export class FleetQueryService {
       });
     const supervisor = {
       backend: this.options.supervisor.id, liveness: live.state,
-      nativeState: live.detail.split(/\s/)[0], detail: clean(live.detail),
+      nativeState: diagnostic(live.detail).split(/\s/)[0], detail: diagnostic(live.detail),
     };
     // The agent's own identity: the author of its statuses, independent of any owner channel.
     const identityCid = dir ? sessionIdentityCid(dir) : undefined;
@@ -202,10 +205,12 @@ export class FleetQueryService {
           {startupFailure:restart.startupFailure, updatedAt:restart.updatedAt}:{}),
         consecutiveImmediateFailures: restart.consecutiveImmediateFailures,
         nextDelayMs: restart.nextDelayMs,
-        lastReason: restart.lastReason || undefined,
+        lastReason: restart.lastReason ? diagnostic(restart.lastReason) : undefined,
         openedAt: restart.openedAt,
       },
-      monitor, lastExit, isolation, problems,
+      monitor, isolation,
+      lastExit: lastExit && { ...lastExit, detail: diagnostic(lastExit.detail) },
+      problems: problems.map(problem => ({ ...problem, detail: diagnostic(problem.detail) })),
     };
   }
 
@@ -213,51 +218,68 @@ export class FleetQueryService {
     role: RoleRecord, dir: string | undefined, supervisor: 'running' | 'stopped' | 'unknown',
   ): Promise<RoleStatus['session']> {
     const intended = role.configuredBackend;
-    if (intended && dir) {
-      try {
-        const response = await this.control(dir, { command: 'snapshot' }, 2_000);
-        if (!response.ok) throw new SessionControlError(response.kind ?? 'backend', response.error ?? 'snapshot failed');
-        const snapshot = response.result as SessionSnapshot & {
-          protocolVersion?: number; features?: string[];
-          ownerChannelCid?: string;
-        };
-        if (snapshot.backend !== intended)
-          throw new SessionControlError('backend',
-            `live session reports backend '${String(snapshot.backend)}', expected '${intended}'`);
-        return {
-          backend: intended, reachability: snapshot.alive ? 'online' : 'offline',
-          readiness: snapshot.readiness, evidence: 'authoritative',
-          ...(typeof snapshot.ownerChannelCid === 'string' && OURS_ADDRESS.test(snapshot.ownerChannelCid)
-            ? { ownerChannelCid: canonicalAddress(snapshot.ownerChannelCid) } : {}),
-          sessionId: snapshot.sessionId, lastError: snapshot.lastError,
-          pendingPermissionId: snapshot.pendingPermissionId,
-          protocolVersion: snapshot.protocolVersion, features: snapshot.features,
-          generation:snapshot.generation,confirmed:snapshot.confirmed,runningHarness:snapshot.runningHarness,
-          runtimeModel: snapshot.runtimeModel, reasoningEffort: snapshot.reasoningEffort,
-          permissionMode: snapshot.permissionMode,
-          activity: classifyActivity(snapshot.activity),
-        };
-      } catch (error) {
-        const failure = error instanceof SessionControlError ? error.kind : 'backend';
-        const offline = failure === 'offline';
-        return {
-          backend: intended,
-          reachability: offline ? 'offline'
-            : failure === 'control-unavailable' ? 'unavailable' : 'unknown',
-          readiness: offline ? 'failed' : 'unknown',
-          evidence: 'authoritative', lastError: clean((error as Error).message),
-          activity: { state: 'unobservable' },
-        };
-      }
-    }
+    if (intended) return observeManagedSession(dir, intended, this.control);
     return {
       backend: 'unknown', reachability: supervisor === 'stopped' ? 'offline' : 'unknown',
-      readiness: supervisor === 'stopped' ? 'failed' : 'unknown', evidence: 'inferred',
+      readiness: 'unknown', evidence: 'inferred',
       activity: { state: 'unobservable' },
     };
   }
 }
 
+
+// The CLI, App and administrative MCP view share one control snapshot
+// projection. A transport failure cannot supply a turn readiness value.
+export async function observeManagedSession(
+  dir: string | undefined, intended: NonNullable<RoleRecord['configuredBackend']>, control = controlRequest,
+): Promise<RoleStatus['session']> {
+  try {
+    if (!dir) throw new SessionControlError('control-unavailable', 'Missing control directory');
+    const response = await control(dir, { command: 'snapshot' }, 2_000);
+    if (!response.ok) throw new SessionControlError(response.kind ?? 'backend', response.error ?? 'snapshot failed');
+    const snapshot = response.result as SessionSnapshot & {
+      protocolVersion?: number; features?: string[];
+      ownerChannelCid?: string;
+    };
+    if (!snapshot || typeof snapshot.alive !== 'boolean')
+      throw new SessionControlError('backend', 'Malformed session snapshot');
+    if (snapshot.backend !== intended)
+      throw new SessionControlError('backend',
+        `live session reports backend '${String(snapshot.backend)}', expected '${intended}'`);
+    return {
+      backend: intended, reachability: snapshot.alive ? 'online' : 'offline',
+      readiness: snapshot.readiness, evidence: 'authoritative',
+      alive: snapshot.alive, launchModel: snapshot.launchModel, activePromptSource: snapshot.activePromptSource,
+      ...(typeof snapshot.ownerChannelCid === 'string' && OURS_ADDRESS.test(snapshot.ownerChannelCid)
+        ? { ownerChannelCid: canonicalAddress(snapshot.ownerChannelCid) } : {}),
+      sessionId: snapshot.sessionId, lastError: snapshot.lastError ? diagnostic(snapshot.lastError) : undefined,
+      pendingPermissionId: snapshot.pendingPermissionId,
+      protocolVersion: snapshot.protocolVersion, features: snapshot.features,
+      generation:snapshot.generation,confirmed:snapshot.confirmed,runningHarness:snapshot.runningHarness,
+      runtimeModel: snapshot.runtimeModel, reasoningEffort: snapshot.reasoningEffort,
+      permissionMode: snapshot.permissionMode,
+      activity: classifyActivity(snapshot.activity),
+    };
+  } catch (error) {
+    const failure = error instanceof SessionControlError ? error.kind : 'backend';
+    const offline = failure === 'offline';
+    return {
+      backend: intended,
+      reachability: offline ? 'offline'
+        : failure === 'control-unavailable' ? 'unavailable' : 'unknown',
+      readiness: 'unknown',
+      evidence: 'authoritative', errorCode: normalizeError(error).code,
+      lastError: {
+        offline: 'Session is offline.',
+        'control-unavailable': 'Session control unavailable. Liveness is unknown.',
+        timeout: 'Session did not answer in time. Liveness is unknown.',
+        rejected: 'Session rejected the status request.',
+        backend: 'Session transport or backend mismatch.',
+      }[failure],
+      activity: { state: 'unobservable' },
+    };
+  }
+}
 
 // The App shows the harness (Claude Code, Codex) from config.harness, so the name carries only the session.
 function nativeParticipantLabel(row:{harness:string;title?:string;cwd?:string}) {
