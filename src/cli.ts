@@ -15,7 +15,7 @@ import { SupervisorOursTools } from './application/supervisor-ours-tools.js';
 import { runTempSupervisor, TEMP_RECYCLE_EXIT } from './temp-supervisor-recovery.js';
 import { spawn as spawnChild } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
-import { existsSync, mkdirSync, readFileSync, readdirSync, statSync, writeFileSync, rmSync } from 'node:fs';
+import { existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, statSync, writeFileSync, rmSync } from 'node:fs';
 import { realpathSync } from 'node:fs';
 import {
   describeRegistration, refreshServiceRegistrations, registrationDrift, type RegistrationReport,
@@ -36,7 +36,9 @@ import {
 import {
   analyzeInstalls, buildInfo, buildLabel, discoverInstalls, runningLabel,
 } from './provenance.js';
-import { agentDir, agentsRoot, tmpRoot, logsRoot, deriveXdgRuntimeDir, defaultConfigPath, stateRoot } from './paths.js';
+import { transcriptAccess } from './assistant-chat/binding.js';
+import { watchdogOutputDir } from './watchdog/run-directory.js';
+import { agentDir, resolveConfigPath, agentsRoot, tmpRoot, logsRoot, deriveXdgRuntimeDir, defaultConfigPath, stateRoot } from './paths.js';
 import { findRole, loadConfig, ROLE_NAME_RE, type AgentSelection } from './config.js';
 import type { YamlMode } from './config-yaml.js';
 import { formatDuration } from './duration.js';
@@ -129,19 +131,47 @@ const die = (e: unknown): never => {
   console.error(String(e instanceof Error ? e.message : e)); throw new FleetCliExit(1);
 };
 
-// Local administrators can inspect a named role. A managed CLI may read
-// private output from the exact process directory its supervisor authenticated.
-function managedOutputDir(name: string): string | undefined {
+function designatedOutputDir(caller: { caller: string; stateDir: string }, target: string) {
+  try {
+    if (!ROLE_NAME_RE.test(caller.caller) || !lstatSync(caller.stateDir).isDirectory()) return;
+    if (resolvePath(caller.stateDir) === resolvePath(agentDir(caller.caller, true)))
+      return watchdogOutputDir(caller.caller, target);
+    if (resolvePath(caller.stateDir) !== resolvePath(agentDir(caller.caller))) return;
+    // Use the supervisor's actual launch configuration, never a CLI -c argument.
+    const cfg = loadConfig(resolveConfigPath(caller.stateDir));
+    const role = findRole(cfg, caller.caller);
+    if (role.identity !== readFileSync(joinPath(caller.stateDir, '.identity'), 'utf8').trim() ||
+        !role.oversee?.some(entry => entry.agent === target) ||
+        !cfg.roles.some(entry => entry.name === target)) return;
+    const dir = agentDir(target);
+    if (lstatSync(dir).isDirectory()) return dir;
+  } catch { /* Missing or inconsistent ownership evidence cannot authorize a read. */ }
+}
+
+// Own output stays on the authenticated lifetime. Oversight is a bounded
+// snapshot: recheck the grant and transcript policy before returning any bytes.
+function managedOutputDir(name: string, follow = false) {
   if (!ROLE_NAME_RE.test(name)) return die('Invalid role name');
   const caller = verifiedFleetCaller();
-  if (!caller && !inManagedEnvironment()) return undefined;
+  if (!caller && !inManagedEnvironment()) return;
   if (caller?.caller === name) {
     for (const temporary of [false, true]) {
       const dir = agentDir(name, temporary);
-      if (resolvePath(dir) === resolvePath(caller.stateDir)) return dir;
+      if (resolvePath(dir) === resolvePath(caller.stateDir)) return { dir, check() {} };
     }
   }
-  return die('Managed sessions may read only their own private output.');
+  const deny = () => die('Managed sessions may read only their own private output or an assigned non-private snapshot.');
+  if (caller && !follow) {
+    const dir = designatedOutputDir(caller, name);
+    if (dir) {
+      const visible = transcriptAccess(name);
+      if (!visible()) return deny();
+      return { dir, check() {
+        if (!visible() || designatedOutputDir(caller, name) !== dir) deny();
+      } };
+    }
+  }
+  return deny();
 }
 
 const program = new Command()
@@ -579,12 +609,14 @@ const controlFailure = (name: string, action: string, e: unknown, extra = ''): s
 
 program.command('peek <name> [lines]').description('pane snapshot without attaching')
   .action(async (name, lines) => {
-    const stateDir = managedOutputDir(name) ?? acpStateDir(name);
+    const access = managedOutputDir(name);
+    const stateDir = access?.dir ?? acpStateDir(name);
     try {
       if (stateDir) {
         const response = await controlRequest(stateDir, { command: 'events_since', since: 0 }, 2_000);
         if (!response.ok)
           throw new SessionControlError(response.kind ?? 'backend', response.error ?? 'peek failed');
+        access?.check();
         const events = (response.result as { events?: SessionEvent[] } | undefined)?.events ?? [];
         for (const event of events.slice(-(lines ? Number(lines) : 40))) renderSessionEvent(event);
       } else throw new SessionControlError('control-unavailable', 'session control is unavailable');
@@ -659,10 +691,12 @@ program.command('send <name> [text...]').description("type into the agent's cons
 
 program.command('logs <name>').description('show the role log').option('-f, --follow', 'follow')
   .action(async (name, opts) => {
-    const temporary = managedOutputDir(name) === agentDir(name, true);
+    const access = managedOutputDir(name, opts.follow);
+    const temporary = access?.dir === agentDir(name, true);
     const backend = pickBackend();
     if (!opts.follow) {
       const page = await new StructuredLogService(backend).source(name, temporary).tail(200);
+      access?.check();
       for (const record of page.records) console.log(record.text);
       return;
     }

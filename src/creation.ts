@@ -59,6 +59,8 @@ export interface JournalEntry {
 
 export interface CreationDeps {
   lock?: LockDeps;
+  /** Watchdog recovery only. Never reclaim a reservation merely because it is old. */
+  recoverAbandonedReservations?: boolean;
   log?(line: string): void;
   /** Reserve the ours identity name. Injectable so tests need no daemon. */
   identityRegistry?: IdentityRegistry;
@@ -114,6 +116,18 @@ export const hostLocalIdentityRegistry: IdentityRegistry = {
   },
 };
 
+function releaseDeadReservation(kind: ReservationKind, name: string) {
+  const path = reservationPath(kind, name);
+  if (!lstatSync(path, { throwIfNoEntry: false })?.isFile()) return;
+  const stamp = /^([1-9]\d*) (\S+)\n$/.exec(readFileSync(path, 'utf8'));
+  if (!stamp || !Number.isSafeInteger(Number(stamp[1])) || !Number.isFinite(Date.parse(stamp[2]!))) return;
+  if (new Date(stamp[2]!).toISOString() !== stamp[2]) return;
+  try { process.kill(Number(stamp[1]), 0); }
+  catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'ESRCH') rmSync(path);
+  }
+}
+
 /** Is this role name already reserved by an in-flight transaction? */
 const roleReserved = (name: string) => existsSync(reservationPath('role', name));
 
@@ -155,6 +169,10 @@ export async function withCreationTransaction<T>(
   // a shared lock would let two spawns each win one.
   const held = await withFileLock(creationLock(), async () => {
     deps.guard?.();
+    if (deps.recoverAbandonedReservations && registry === hostLocalIdentityRegistry) {
+      releaseDeadReservation('role', names.role);
+      releaseDeadReservation('identity', names.identity);
+    }
     if (roleReserved(names.role))
       throw new CreationConflictError(
         `role '${names.role}' is being created by another process right now`);
