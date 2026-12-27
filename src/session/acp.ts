@@ -1,4 +1,4 @@
-import { admitPrompt, conversationSource, ownerRecovery, recipientGuard, recoverPrompts, submitConsolePrompt } from './conversation-input.js';
+import { admitPrompt, conversationSource, ownerRecovery, OwnerSteers, recipientGuard, recoverPrompts, submitConsolePrompt } from './conversation-input.js';
 import type { LocalPromptCommand } from './conversation-types.js';
 import {currentPermission} from '../permission-status.js';
 import {selectedModel} from './selected-model.js';
@@ -394,6 +394,7 @@ export class AcpSession implements AgentSession {
   };
   private readonly toolBoundaryWaiters = new Set<() => void>();
   private fileExportBusy = false;
+  private readonly ownerSteers = new OwnerSteers();
   private activeTurn?: {
     fileDeliveryRevoked?: boolean;
     toolEvidence: Map<string, string>; planEvidence?: string;
@@ -900,15 +901,18 @@ export class AcpSession implements AgentSession {
       const { queued, result } = await this.startOwnedWake(text, options);
       return { ...queued, completion: Promise.resolve(result), ...(delivery ? { delivery } : {}) };
     }
-    if (options.steer && this.steeringSupported) {
+    if (options.steer && this.steeringSupported && this.activeTurn) {
       const promptId = randomUUID();
+      const turnId = this.activeTurn.id;
       if (options.ownerDelivery) {
         this.admitToLedger(promptId, text, 0, options);
-        this.conversation.append({ kind: 'prompt.started', sessionGeneration: this.sessionGeneration,
-          promptId, turnId: promptId, source: 'owner_channel', payload: {} });
       }
+      const dispatch = () => this.steerPrompt(text);
+      const completion = options.ownerDelivery
+        ? this.ownerSteers.track(this.conversation, this.sessionGeneration, promptId, turnId, dispatch)
+        : dispatch();
       return {
-        promptId, queuedBehind: 0, completion: this.steerPrompt(text), origin: options.origin,
+        promptId, queuedBehind: 0, completion, origin: options.origin,
         ...(delivery ? { delivery } : {}),
       };
     }
@@ -1880,7 +1884,10 @@ export class AcpSession implements AgentSession {
         this.cancelEscalation = undefined;
         this.activeTurn = undefined;
       }
-      if (completionPayload) closeMembers(completionPayload);
+      if (completionPayload) {
+        closeMembers(completionPayload);
+        this.ownerSteers.complete(turnId, completionPayload);
+      }
       this.observation.publish();
     }
   }
