@@ -550,6 +550,66 @@ it('provides guidance on demand for each exposed action', () => {
 });
 
 import { FleetError } from '../src/application/errors.js';
+it('uses the preceding member proposal as evidence and checks named choices without a fixed summary', async () => {
+  const { memberSettingsMatch, sameMemberChoice } =
+    await import('../src/application/owner-member-choice.js');
+  const { requireChoice } = await import('../src/web/owner-consent.js');
+  const chat = openChat(stateRoot());
+  const tickets = new OwnerTickets();
+  try {
+    chat.commit(binding.scope, {
+      side: 'assistant',
+      key: 'member-proposal',
+      files: [],
+      text: 'В MSN-2 добавить Reviewer с ролью Reviewer, шаблоном Agent и Brain test? Модель primary, затем backup, усилие low.',
+    });
+    const source = message();
+    chat.db.prepare('UPDATE entries SET text=? WHERE id=?').run('Да', source);
+    const selection = {
+      slot: 'Reviewer',
+      role: 'Reviewer',
+      agentTemplate: 'Agent',
+      brain: 'test',
+      requestId: 'reviewed',
+    };
+    const a = tickets.take(
+      tickets.offer(binding, {
+        source,
+        action: 'member.add',
+        target: 'MSN-2',
+        confirmedProposal: 'member.add',
+        params: selection,
+      }),
+    )!;
+    requireChoice(a, 'MSN-2', 'Reviewer', 'Agent', 'test');
+    const shown = {
+      harness: 'codex',
+      session: 'acp',
+      model: 'primary',
+      fallbacks: ['backup'],
+      effort: 'low',
+      previewHash: 'old',
+    };
+    expect(memberSettingsMatch(a, selection, shown)).toBe(true);
+    expect(memberSettingsMatch(a, selection, { ...shown, effort: 'high' })).toBe(false);
+    expect(
+      memberSettingsMatch(a, selection, { ...shown, model: 'backup', fallbacks: ['primary'] }),
+    ).toBe(false);
+    expect(sameMemberChoice(a, 'task', 'Reviewer', shown)).toBe(true);
+    expect(sameMemberChoice(a, 'task', 'Reviewer', { ...shown, previewHash: 'new' })).toBe(true);
+    expect(sameMemberChoice(a, 'task', 'Reviewer', { ...shown, effort: 'high' })).toBe(false);
+    const plain = {
+      ...a,
+      words: directWords('Добавь Reviewer в MSN-2, роль Reviewer, шаблон Agent с его Brain'),
+    };
+    expect(memberSettingsMatch(plain, { ...selection, brain: undefined }, shown)).toBe(true);
+    const custom = { ...a, input: { ...a.input, params: { ...selection, model: 'other-custom' } } };
+    expect(memberSettingsMatch(custom, selection, shown)).toBe(false);
+  } finally {
+    chat.close();
+  }
+});
+
 it('uses the exact target in the immediately preceding proposal, without classifying the Russian answer', () => {
   const claims = new OwnerTickets();
   const chat = openChat(stateRoot());

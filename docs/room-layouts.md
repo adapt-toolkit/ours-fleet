@@ -36,7 +36,14 @@ An active built-in empty mission accepts agents later. To add one from the App:
 A definite refusal (`409`, `member_not_accepted`, `accepted: false`) allows a
 fresh preview and explicit retry. The Assistant uses `config.get`, `member.preview`
 and `member.add`. After a definite refusal it may correct the revision for the
-same approved choices. Changed choices need fresh Owner approval. If acceptance
+same approved choices. Naming the mission, participant, Role, Agent Template
+and saved Brain (or selecting the template default) approves the Brain's current
+settings. The Owner need not repeat a technical summary. The first preview for
+that command pins the effective choices. A change to the model, ordered fallbacks
+or effort requires fresh approval. A revision change alone does not.
+A new request without an active room returns `room_unavailable`. Other refusal
+reasons distinguish a missing Role, Brain or template and permission conflicts.
+If acceptance
 is unknown, inspect the original receipt. Never change an accepted or uncertain
 request or start a second launch.
 

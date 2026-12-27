@@ -10,7 +10,8 @@ import type { FleetConfig, ResolvedRole } from '../config.js';
 import { stateRoot } from '../paths.js';
 import { allocateTaskMemberNames, getTask, TaskStateError } from './task-state.js';
 import { getRoomRecord } from './room-state.js';
-import { prepareExecutionPlan } from './member-overrides.js';
+import { memberProblems, type MemberProblem } from '../application/member-choice.js';
+import { MemberPermissionError, prepareExecutionPlan } from './member-overrides.js';
 import { sealTemplateSnapshot } from './templates.js';
 import { assertMemberNameAvailable, provisionMembers } from './provision.js';
 import type { CoworkAdapter } from './cowork-adapter.js';
@@ -24,10 +25,15 @@ export class MemberAdditionRejected extends TaskStateError {
   constructor(
     message: string,
     readonly reason: 'stale_state' | 'invalid_request' = 'invalid_request',
+    readonly problem?: MemberProblem,
   ) {
     super(message);
   }
 }
+function refuse(problem: MemberProblem): never {
+  throw new MemberAdditionRejected(memberProblems[problem], 'invalid_request', problem);
+}
+
 /** A one-off harness/model/effort for this member only; no Brain is saved. Omitted model/effort keep the harness default. */
 export interface ManualBrain { harness: string; session?: string; model?: string; effort?: string }
 /** `brain` omitted: the member uses its Agent Template's own Brain, unchanged. */
@@ -110,7 +116,19 @@ export function planMember(taskId: string, r: Selection, cfg: FleetConfig, layou
   if (!validSelection(r))
     throw new MemberAdditionRejected('Check the member name, Role, Agent Template and Brain.');
   const task = getTask(taskId);
-  const target = memberTarget(task, layouts);
+  // Only for a preview or a request proven to have no receipt. An existing
+  // receipt whose room disappeared must still fail closed as an unknown outcome.
+  let target: string;
+  try {
+    target = memberTarget(task, layouts);
+  } catch (error) {
+    if (error instanceof TaskStateError) refuse('room_unavailable');
+    throw error;
+  }
+  if (!Object.hasOwn(cfg.agentTemplates ?? {}, r.agentTemplate)) refuse('template_unavailable');
+  if (!Object.hasOwn(cfg.rolePresets ?? {}, r.role)) refuse('role_unavailable');
+  if (typeof r.brain === 'string' && !Object.hasOwn(cfg.brainPresets ?? {}, r.brain))
+    refuse('brain_unavailable');
   const room = !task.layout && task.room_id ? getRoomRecord(task.room_id) : undefined;
   const layout = task.layout?.name === EMPTY_TASK_LAYOUT;
   let resolved: ResolvedRole | undefined;
@@ -173,8 +191,8 @@ export function planMember(taskId: string, r: Selection, cfg: FleetConfig, layou
       preview: { ...choice, previewHash },
       assertSelected: account.assertSelected,
     };
-  } catch {
-    throw new MemberAdditionRejected('The selected member configuration could not be resolved.');
+  } catch (error) {
+    refuse(error instanceof MemberPermissionError ? error.problem : 'invalid_member_settings');
   }
 }
 interface MemberInputs {

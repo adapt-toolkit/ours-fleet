@@ -68,6 +68,7 @@ import { workingFilesSummary } from '../rooms-tasks/workspace-removal.js';
 import type { RoomLayoutDefinitions } from '../application/room-layout-definitions.js';
 import type { PresetProvenance } from '../application/preset-provenance.js';
 import { TaskListError } from '../rooms-tasks/task-lists.js';
+import { isMemberProblem } from '../application/member-choice.js';
 import { acknowledgeTaskProgress, acknowledgeTaskReview, contributionUnread, resolveTaskRef, TaskStateError } from '../rooms-tasks/task-state.js';
 import { CONTRIBUTION_CUTOFF_MAX, CONTRIBUTION_PAGE_MAX, listTaskContributions, readTaskContributions, type ContributionCutoff } from '../rooms-tasks/task-contributions.js';
 import { MissionKeyError } from '../rooms-tasks/mission-keys.js';
@@ -557,7 +558,10 @@ export async function buildWebServer(
       if (error instanceof MissionKeyError)
         throw new FleetError(error.code === 'invalid_prefix' ? 'invalid_request' : 'conflict', error.message,
           { details: { reason: error.code } });
-      if (error instanceof TaskStateError && 'accepted' in error && error.accepted === false) return Promise.reject(Object.assign(new FleetError('invalid_request',error.message),{memberNotAccepted:true}));
+      if (error instanceof TaskStateError && 'accepted' in error && error.accepted === false) {
+        const details = 'problem' in error && isMemberProblem(error.problem) ? { reason: error.problem } : undefined;
+        throw Object.assign(new FleetError('invalid_request', error.message, { details }), { memberNotAccepted:true });
+      }
       if (error instanceof TaskStateError) {
         throw new FleetError(error.message.startsWith('task not found:') ? 'resource_not_found' : 'conflict', error.message);
       }
@@ -985,7 +989,8 @@ export async function buildWebServer(
       guard();
       reply.code(result.state==='running'?202:200);return result;
     } catch(error) {
-      if(error instanceof Error && 'memberNotAccepted' in error) return reply.code(409).send({error:{code:'member_not_accepted',message:error.message},accepted:false});
+      if(error instanceof FleetError && 'memberNotAccepted' in error)
+        return reply.code(409).send({error:{code:'member_not_accepted',message:error.message,reason:error.details?.reason},accepted:false});
       throw error;
     }
   });

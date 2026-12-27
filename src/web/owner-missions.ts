@@ -4,18 +4,22 @@ import { FleetError } from '../application/errors.js';
 import { sessionLookupFrom } from '../application/session-missions.js';
 import { resolveTaskRef } from '../rooms-tasks/task-state.js';
 import type { TaskRecord } from '../rooms-tasks/types.js';
-import { MemberAdditionRejected, type AddMemberRequest, type MemberPreview } from '../rooms-tasks/add-member.js';
+import {
+  MemberAdditionRejected,
+  type AddMemberRequest,
+  type MemberPreview,
+} from '../rooms-tasks/add-member.js';
 import type { Admission, Outcome } from '../application/owner-operations.js';
 import type { WebServices } from './server.js';
 import { SessionCatalog } from '../application/session-catalog.js';
 import { createMission, transitionTask } from './owner-shared.js';
 import { requireBoundOwner } from './owner-agents.js';
-import { requireChoice, requireTarget } from './owner-consent.js';
+import { memberSettingsMatch, sameMemberChoice } from '../application/owner-member-choice.js';
+import { ConsentMissing, requireChoice, requireTarget } from './owner-consent.js';
 
 const actor = { kind: 'local_control', surface: 'web' } as const;
 const str = z.string().trim().min(1).max(256);
-// A list of individual mentions cannot distinguish a reordered or shortened model chain.
-// Keep the effective settings together in the same order as the proposal shown to the Owner.
+// For display only. Approval never depends on reproducing this sentence.
 function brainSummary(choice: MemberPreview) {
   const models = [choice.model ?? 'default model', ...choice.fallbacks].join(' → ');
   return [choice.harness, choice.session, models, choice.effort ?? 'default effort'].join(' · ');
@@ -242,7 +246,8 @@ export async function missionAction(
         if (action === 'member.preview') {
           const preview = await api.previewMember(taskId, request, guard);
           guard();
-          return { ...done, taskId, ...preview, brainSummary: brainSummary(preview) };
+          const changed = !sameMemberChoice(a, taskId, request.slot, preview);
+          return { ...done, taskId, ...preview, brainSummary: brainSummary(preview), changed };
         }
         const { state, roleId } = await api.addMember(
           taskId,
@@ -260,15 +265,25 @@ export async function missionAction(
               request.role,
               request.agentTemplate,
               ...(typeof request.brain === 'string' ? [request.brain] : []),
-              brainSummary(choice),
             );
+            if (request.brain && typeof request.brain !== 'string') {
+              const { harness, model, effort } = request.brain.inline;
+              requireChoice(a, harness, ...(model ? [model] : []), ...(effort ? [effort] : []));
+            }
+            if (
+              !sameMemberChoice(a, taskId, request.slot, choice) ||
+              !memberSettingsMatch(a, request, choice)
+            )
+              throw new ConsentMissing('choice');
           },
         );
         return { state, taskId, roleId, requestId: key };
       } catch (error) {
         // Only a definitive refusal before receipt publication permits correction.
         if (error instanceof MemberAdditionRejected)
-          throw new FleetError(error.reason, 'Review the current member choices.');
+          throw new FleetError(error.reason, error.message, {
+            details: error.problem ? { reason: error.problem } : undefined,
+          });
         throw error;
       }
     }

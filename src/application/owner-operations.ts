@@ -1,3 +1,4 @@
+import { isMemberProblem } from './member-choice.js';
 import { commandArguments, commandName } from '../session/command-arguments.js';
 import { randomBytes } from 'node:crypto';
 import { readFileSync } from 'node:fs';
@@ -398,7 +399,9 @@ export function ownerFailure(error: unknown, read = false): Outcome {
       ? 'confirm_' + error.field
       : error instanceof FleetError && error.details?.reason === 'catalog_unavailable'
         ? 'catalog_unavailable'
-        : code;
+        : error instanceof FleetError && isMemberProblem(error.details?.reason)
+          ? error.details.reason
+          : code;
   const rejected =
     read ||
     (code === 'rejected' && error instanceof FleetError &&

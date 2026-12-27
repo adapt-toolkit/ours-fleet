@@ -11,6 +11,12 @@ import { readLoopsFile } from '../spawn.js';
 import type { AgentLoopsConfig } from '../loops/config.js';
 import { canonicalAgentLoops, resolveAgentLoops } from '../loops/config.js';
 
+export class MemberPermissionError extends Error {
+  constructor(readonly problem: 'permission_conflict' | 'unattended_floor', message: string) {
+    super(message);
+  }
+}
+
 export interface MemberOverride {
   agent_template?: string;
   brain?: string;
@@ -175,9 +181,9 @@ export function prepareExecutionPlan(
         ));
       onResolved?.(role);
       const analysis = analyzeRolePermissions(role);
-      if (analysis.conflicts?.length) throw new Error(
+      if (analysis.conflicts?.length) throw new MemberPermissionError('permission_conflict',
         `member '${member.slot}' has native permission conflicts: ${analysis.conflicts.map(item => item.warning).join('; ')}`);
-      if (analysis.floor && !analysis.floor.meets && analysis.floorSeverity === 'fail') throw new Error(
+      if (analysis.floor && !analysis.floor.meets && analysis.floorSeverity === 'fail') throw new MemberPermissionError('unattended_floor',
         `member '${member.slot}' fails unattended floor: ${analysis.floor.missing.join(', ')}`);
     }
     const id = `${member.slot}:${source}`;

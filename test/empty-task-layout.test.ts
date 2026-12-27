@@ -360,6 +360,43 @@ it('previews the effective member Brain without allocating a name and refuses a 
   }
 });
 
+it('reports a permission conflict without disclosing the native diagnostic', async () => {
+  const f = await fixture();
+  const permissions = await import('../src/permissions.js');
+  const inspect = permissions.analyzeRolePermissions;
+  const analysis = vi.spyOn(permissions, 'analyzeRolePermissions').mockImplementation((role) => ({
+    ...inspect(role),
+    conflicts: [
+      {
+        key: 'mode',
+        fromNeutral: 'neutral',
+        fromNative: 'private-mode',
+        warning: 'hidden-instruction',
+      },
+    ],
+  }));
+  try {
+    const created = await f.call('POST', '/api/v1/tasks', { title: 'Restricted member' });
+    const id = created.body.task.task_id;
+    const response = await f.call('POST', '/api/v1/tasks/' + id + '/members', {
+      requestId: 'denied-mode',
+      slot: 'Review',
+      role: 'Reviewer',
+      agentTemplate: 'Agent',
+      configurationRevision: new FleetConfigService({ configPath: f.config }).read().revision,
+    });
+    expect(response.body).toMatchObject({
+      accepted: false,
+      error: { reason: 'permission_conflict' },
+    });
+    expect(JSON.stringify(response.body)).not.toMatch(/hidden-instruction|private-mode/);
+    expect(f.supervisor.spawn).not.toHaveBeenCalled();
+  } finally {
+    analysis.mockRestore();
+    await f.server.close();
+  }
+});
+
 it.each([false, true])(
   'lets the same Owner source correct only a definite refusal (lost launch reply=%s)',
   async (lostReply) => {
@@ -392,21 +429,27 @@ it.each([false, true])(
         action: 'member.preview' | 'member.add',
         params: Record<string, unknown>,
         source = 'ap1_123456789012345678901234',
-        effort = 'low',
+        command = lostReply
+          ? `Добавь Reviewer в ${id}, роль Reviewer, шаблон Agent, Brain test, модель primary, усилие low`
+          : `Add Reviewer to ${id} with role Reviewer, template Agent and Brain test`,
       ) =>
         executeOwner({ taskRooms: f.app } as any, {
           scope: binding.scope,
           cid: binding.cid,
           generation: 2,
           owner: 'test-owner',
-          words: directWords(`Add Reviewer to ${id} Agent test codex acp primary → second → third ${effort}`),
+          words: directWords(command),
           input: { action, target: id, source, params },
         });
       const config = new FleetConfigService({ configPath: f.config });
       const change = (effort: string, fallbacks = 'second, third') =>
         writeFileSync(
           join(root, 'fleet', 'brains', 'test.yaml'),
-          'harness: codex\nsession: acp\nmodel_chain: [primary, ' + fallbacks + ']\neffort: ' + effort + '\n',
+          'harness: codex\nsession: acp\nmodel_chain: [primary, ' +
+            fallbacks +
+            ']\neffort: ' +
+            effort +
+            '\n',
           { mode: 0o600 },
         );
       change('low');
@@ -416,10 +459,66 @@ it.each([false, true])(
         agentTemplate: 'Agent',
         brain: 'test',
       };
+      const pending = await f.call('POST', '/api/v1/tasks', {
+        title: 'Backlog member',
+        backlog: true,
+      });
+      const backlog = pending.body.task.task_id;
+      const noRoom = await f.call('POST', '/api/v1/tasks/' + backlog + '/members', {
+        ...selection,
+        configurationRevision: config.read().revision,
+        requestId: 'no-room-request',
+      });
+      expect(noRoom.status).toBe(409);
+      expect(noRoom.body).toMatchObject({
+        accepted: false,
+        error: { code: 'member_not_accepted', reason: 'room_unavailable' },
+      });
+      const refused = await executeOwner({ taskRooms: f.app } as any, {
+        scope: binding.scope,
+        cid: binding.cid,
+        generation: 2,
+        owner: 'test-owner',
+        words: directWords('Add Reviewer to ' + backlog + ' Agent test'),
+        input: {
+          action: 'member.add',
+          target: backlog,
+          source: 'ap1_123456789012345678901234',
+          params: { ...selection, configurationRevision: config.read().revision },
+        },
+      });
+      expect(refused).toMatchObject({ state: 'rejected', reason: 'room_unavailable' });
+      for (const [field, reason] of [
+        ['role', 'role_unavailable'],
+        ['agentTemplate', 'template_unavailable'],
+        ['brain', 'brain_unavailable'],
+      ]) {
+        const bad = {
+          ...selection,
+          [field]: 'hidden-instruction',
+          configurationRevision: config.read().revision,
+        };
+        const attempt = await f.call('POST', '/api/v1/tasks/' + id + '/members', {
+          ...bad,
+          requestId: 'invalid-' + field,
+        });
+        expect(attempt.body).toMatchObject({
+          accepted: false,
+          error: { code: 'member_not_accepted', reason },
+        });
+        expect(JSON.stringify(attempt.body)).not.toContain('hidden-instruction');
+        const result = await run('member.preview', bad);
+        expect(result).toMatchObject({ state: 'rejected', reason });
+        expect(JSON.stringify(result)).not.toContain('hidden-instruction');
+      }
       const preview = async () => {
         const current = { ...selection, configurationRevision: config.read().revision };
         const response = await run('member.preview', current);
-        expect(response).toMatchObject({ state: 'succeeded', model: 'primary', brainSummary: expect.stringContaining('codex · acp · primary →') });
+        expect(response).toMatchObject({
+          state: 'succeeded',
+          model: 'primary',
+          brainSummary: expect.stringContaining('codex · acp · primary →'),
+        });
         return { ...current, previewHash: response.previewHash };
       };
       expect(await run('member.add', selection)).toMatchObject({
@@ -451,6 +550,21 @@ it.each([false, true])(
       expect(f.supervisor.spawn).not.toHaveBeenCalled();
       change('low');
       const corrected = await preview();
+      for (const [i, extra] of [
+        'primary → third → second, low',
+        'primary → second, low',
+        'primary with effort high',
+        'gpt-6.1-sol',
+      ].entries()) {
+        const denied = await run(
+          'member.add',
+          corrected,
+          'ap1_12345678901234567890123' + i,
+          `Add Reviewer to ${id} with role Reviewer, template Agent and Brain test, ${extra}`,
+        );
+        expect(denied, extra).toMatchObject({ state: 'rejected', reason: 'confirm_choice' });
+      }
+      expect(f.supervisor.spawn).not.toHaveBeenCalled();
       if (lostReply) {
         const add = f.app.addMember.bind(f.app);
         vi.spyOn(f.app, 'addMember').mockImplementationOnce(async (...args) => {

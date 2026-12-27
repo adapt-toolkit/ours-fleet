@@ -31,12 +31,13 @@ export function directWords(text: unknown): string[] {
     digest(['nonempty']),
   ].slice(0, 1024);
 }
-export function mentions(words: string[], value: string) {
+export function mentionPosition(words: string[], value: string) {
   const name = tokens(value);
+  if (!name.length) return -1;
   const wanted = name.map((t) => digest(t));
-  return (
-    wanted.length > 0 &&
-    (words.includes(digest(['quoted', name])) ||
-      words.some((_, i) => wanted.every((v, n) => words[i + n] === v)))
-  );
+  const position = words.findIndex((_, i) => wanted.every((v, n) => words[i + n] === v));
+  return position >= 0 ? position : words.indexOf(digest(['quoted', name]));
+}
+export function mentions(words: string[], value: string) {
+  return mentionPosition(words, value) >= 0;
 }
