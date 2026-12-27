@@ -1,3 +1,5 @@
+import { supportsMissionAdditions } from '../rooms-tasks/template-layout.js';
+import { EMPTY_TASK_ROOM } from '../rooms-tasks/empty-layout.js';
 import { SessionManagement } from '../application/session-management.js';
 import {registerModelSettings} from './model-settings.js';
 import { registerAgentPrivacy, livePersonalScope, withChatModes } from './agent-chat-privacy.js';
@@ -587,7 +589,9 @@ export async function buildWebServer(
       assistant_telegram_route: _route, assistant_intent, assistant_team, ...rest } = task;
     // The pinned layout belongs to this task. Its grants and delivery proof stay on the host.
     const pinned = !!(assistant_intent && assistant_team && task.layout);
-    return { ...rest, ...(pinned ? { assistant_layout: true } : {}), ...taskContributionSummary(task), working_files: workingFilesSummary(task) };
+    return { ...rest, ...(pinned ? { assistant_layout: true } : {}),
+      ...(supportsMissionAdditions(task) && ['active', 'review'].includes(task.state) && !task.terminal_intent && !task.deletion
+        ? { member_addition_room_key: EMPTY_TASK_ROOM } : {}), ...taskContributionSummary(task), working_files: workingFilesSummary(task) };
   };
   const wireTaskResult = <T>(result: T): T => {
     const value = result as Record<string, unknown> | undefined;

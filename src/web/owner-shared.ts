@@ -2,7 +2,10 @@ import type { WebServices } from './server.js';
 import { EMPTY_TASK_LAYOUT } from '../rooms-tasks/empty-layout.js';
 import { FleetError } from '../application/errors.js';
 type Rooms = NonNullable<WebServices['taskRooms']>;
-type MissionSurface = 'web' | 'mcp';
+type AgentActor = Extract<import('../application/task-room-service.js').TaskRoomActor, { kind: 'agent' }>;
+type MissionSurface = 'web' | 'mcp' | AgentActor;
+const missionActor = (surface: MissionSurface) =>
+  typeof surface === 'string' ? { kind: 'local_control' as const, surface } : surface;
 export function createMission(api: Rooms, body: Record<string, unknown>, key: unknown, surface: MissionSurface) {
   if (typeof body?.title !== 'string' || !body.title)
     throw new FleetError('invalid_request', 'title is required');
@@ -18,7 +21,7 @@ export function createMission(api: Rooms, body: Record<string, unknown>, key: un
       'tasks use room layouts; template and noRoom are not accepted',
     );
   return api.createTask({
-    actor: { kind: 'local_control', surface },
+    actor: missionActor(surface),
     title: body.title as string,
     brief: typeof body.brief === 'string' ? body.brief : undefined,
     backlog: body.backlog === true,
@@ -26,7 +29,8 @@ export function createMission(api: Rooms, body: Record<string, unknown>, key: un
     layout: body.layout === undefined ? EMPTY_TASK_LAYOUT : (body.layout as string),
     deferLayoutStart: true,
     idempotencyKey: typeof key === 'string' ? key : undefined,
-    origin: { type: surface },
+    origin: typeof surface === 'string' ? { type: surface }
+      : { type: 'mcp', agent: surface.role, identity_cid: surface.cid },
   });
 }
 export async function transitionTask(
@@ -38,7 +42,7 @@ export async function transitionTask(
   pendingResponse: () => void,
   markChanged?: () => void,
 ) {
-  const input = { actor: { kind: 'local_control' as const, surface }, taskId };
+  const input = { actor: missionActor(surface), taskId };
   switch (action) {
     case 'start': {
       // A task's layout can be chosen or changed but never removed, so this check cannot go stale.

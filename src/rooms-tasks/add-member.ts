@@ -18,7 +18,8 @@ import { sealTemplateSnapshot } from './templates.js';
 import { assertMemberNameAvailable, provisionMembers } from './provision.js';
 import type { CoworkAdapter } from './cowork-adapter.js';
 import type { TaskLayouts } from '../application/task-layouts.js';
-import { EMPTY_TASK_LAYOUT, EMPTY_TASK_ROOM } from './empty-layout.js';
+import { supportsMissionAdditions } from './template-layout.js';
+import { EMPTY_TASK_ROOM } from './empty-layout.js';
 import { binderKey } from '../agent-ours/state.js';
 import { privateRuntimeRoot } from '../agent-ours/service.js';
 import { tempArchiveForCreationAction } from '../temp-lifecycle.js';
@@ -68,7 +69,7 @@ function memberTarget(task: ReturnType<typeof getTask>, layouts?: TaskLayouts) {
   const roomId = mission?.room_id ?? classic?.room_id;
   const cid = mission?.identity_cid ?? classic?.room_identity_cid;
   if (!roomId || !cid || (task.layout
-      ? task.layout.name !== EMPTY_TASK_LAYOUT || view?.run_id !== task.layout.run_id
+      ? !supportsMissionAdditions(task) || view?.run_id !== task.layout.run_id
       : classic?.task_id !== task.task_id || cid !== task.room_identity_cid))
     throw new TaskStateError('Member request target is unavailable');
   return createHash('sha256').update(canonicalJson([task.task_id, task.layout?.run_id ?? null, roomId, cid])).digest('hex');
@@ -114,7 +115,7 @@ export function planMember(taskId: string, r: Selection, cfg: FleetConfig, layou
   const task = getTask(taskId);
   // Only for a preview or a request proven to have no receipt. An existing
   // receipt whose room disappeared must still fail closed as an unknown outcome.
-  if (task.assistant_team || (task.layout && task.layout.name !== EMPTY_TASK_LAYOUT))
+  if (task.assistant_team || (task.layout && !supportsMissionAdditions(task)))
     refuse('fixed_membership');
   let target: string;
   try {
@@ -128,7 +129,7 @@ export function planMember(taskId: string, r: Selection, cfg: FleetConfig, layou
   if (typeof r.brain === 'string' && !Object.hasOwn(cfg.brainPresets ?? {}, r.brain))
     refuse('brain_unavailable');
   const room = !task.layout && task.room_id ? getRoomRecord(task.room_id) : undefined;
-  const layout = task.layout?.name === EMPTY_TASK_LAYOUT;
+  const layout = supportsMissionAdditions(task);
   let resolved: ResolvedRole | undefined;
   try {
     const plan = prepareExecutionPlan(
@@ -334,7 +335,7 @@ export async function requestMemberAddition(input: {
     input.guard?.();
     const task = getTask(taskId);
     const room = task.room_id && getRoomRecord(task.room_id);
-    if (task.layout?.name === EMPTY_TASK_LAYOUT && input.layouts) {
+    if (task.layout && supportsMissionAdditions(task) && input.layouts) {
       if (!validLayoutKey(r.slot)) throw new MemberAdditionRejected('Invalid member name');
       const view = input.layouts.view(task);
       if (

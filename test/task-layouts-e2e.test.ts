@@ -56,6 +56,98 @@ function fakes() {
   return { rooms, running, events, supervisor, cowork, setRunId: (id: string) => { runId = id; } };
 }
 
+it('launches a reviewed CLI template as one mission with its sealed slots and anonymous room rules', async () => {
+  const config = join(root, 'fleet.yaml');
+  writeV2Fixture(config, {
+    roles: {}, rooms: { owner: { role: 'Owner', expected_cid: 'owner@' + 'a'.repeat(64) }, defaults: { attach_owner: false } },
+    room_templates: { pair: {
+      version: 1, description: 'Pair', contract: 'Review each other.', room: { anonymous: true },
+      members: [{ slot: 'dev', role: 'Developer', agent_template: 'Agent', count: 2 }],
+    } },
+  });
+  const f = fakes();
+  const spawn = vi.spyOn(f.supervisor, 'spawn');
+  const create = vi.spyOn(f.cowork, 'createRoom');
+  class Service extends RoomLayoutService {
+    override open(id: string) {
+      f.setRunId(id);
+      return new RoomLayout(layoutRunPath(id), f.cowork, f.supervisor, undefined, undefined, teamGuard(id, config));
+    }
+  }
+  const layouts = new TaskLayouts(config, { service: new Service(config) });
+  const app = new TaskRoomApplicationService(config, {
+    taskLayouts: layouts, cowork: () => { throw Error('legacy provisioning'); },
+  });
+  const actor = { kind: 'local_control', surface: 'cli' } as const;
+  const input = {
+    actor, title: 'Ship', origin: { type: 'cli' as const }, template: 'pair', memberReview: {},
+    idempotencyKey: 'ship-once', members: { dev: { model: 'test-model', cwd: root } },
+  };
+  const error = await app.createTask(input).catch(e => e);
+  expect(error.name).toBe('RoomChoiceRequired');
+  expect(app.listTasks()).toEqual([]);
+  const task = await app.createTask({ ...input, memberReview: { confirmation: error.confirmation } });
+  expect(task).toMatchObject({ state: 'active', layout: { run_id: 'task-' + task.task_id } });
+  const run = layouts.view(task)!;
+  expect(run.rooms).toHaveLength(1);
+  expect(run.rooms[0]).toMatchObject({ key: 'mission', state: 'active' });
+  expect(run.rooms[0].ready).toHaveLength(2);
+  expect(create).toHaveBeenCalledWith(expect.objectContaining({
+    anonymous: true, activation_requirements: [{ role: 'Developer', count: 2 }],
+  }));
+  const briefing = create.mock.calls[0][0].briefing!;
+  expect(briefing).toContain('Review each other.');
+  expect(briefing).toContain('anonymous room');
+  expect(briefing).not.toContain('owner@');
+  for (const call of spawn.mock.calls) {
+    expect(call[2]).toMatchObject({ cwd: root, brain: { inline: { model: 'test-model' } } });
+    expect(call[6]?.preview.model).toBe('test-model');
+    expect(call[6]?.guard).toThrow();
+  }
+  expect(app.taskProvisioningOutcome(task.task_id)).toMatchObject({
+    kind: 'ready', launch: { anonymous: true, owner_attached: false },
+    members: { expected: 2, launched: 2, active: 2 },
+  });
+  expect((await app.createTask(input)).task_id).toBe(task.task_id);
+  expect((await app.startTask({ actor, taskId: task.task_id, template: 'pair', memberReview: {} })).state).toBe('active');
+  expect(create).toHaveBeenCalledOnce();
+  expect(spawn).toHaveBeenCalledTimes(2);
+});
+
+it('observes a layout mission from its native seats without a legacy room or any new work', async () => {
+  const config = join(root, 'fleet.yaml');
+  writeV2Fixture(config, { roles: {}, rooms: {
+    owner: { expected_cid: 'owner@' + '0'.repeat(64) }, defaults: { attach_owner: false },
+  } });
+  mkdirSync(join(root, 'fleet', 'room_layouts'), { mode: 0o700 });
+  await new RoomLayoutDefinitions(config).save('project', 'absent', {
+    version: 1, participants: { dev: { agent_template: 'Agent' } },
+    rooms: { design: { goal: 'Agree the design', members: ['dev'] } },
+  });
+  const f = fakes();
+  class Service extends RoomLayoutService {
+    override open(id: string) {
+      f.setRunId(id);
+      return new RoomLayout(layoutRunPath(id), f.cowork, f.supervisor);
+    }
+  }
+  const taskLayouts = new TaskLayouts(config, { service: new Service(config) });
+  const app = new TaskRoomApplicationService(config, { taskLayouts });
+  const task = await app.createTask({
+    actor: { kind: 'local_control', surface: 'web' }, title: 'Ship', origin: { type: 'web' }, layout: 'project',
+  });
+  expect(task.state).toBe('active');
+  expect(task.room_id).toBeUndefined();
+  const events = [...f.events];
+  expect(await app.observeTaskReadiness(task.task_id)).toEqual({ state: 'ready' });
+  vi.spyOn(f.cowork, 'getRoom').mockRejectedValueOnce(Error('connection interrupted'));
+  expect(await app.observeTaskReadiness(task.task_id)).toMatchObject({ state: 'unknown' });
+  f.rooms.get('native-1')!.seats.length = 0;
+  expect(await app.observeTaskReadiness(task.task_id)).toMatchObject({ state: 'degraded', reason: 'layout_membership_changed' });
+  expect(f.events).toEqual(events);
+  expect(getTask(task.task_id).state).toBe('active');
+});
+
 it('recovers an ordinary mission after spawn before the room is recorded without launching twice', async () => {
   const config = join(root, 'fleet.yaml');
   writeV2Fixture(config, { roles: {}, rooms: {

@@ -6,6 +6,8 @@ import { canonicalAddress } from '../ours-address.js';
 import { FleetConfigService } from '../web/fleet-config-service.js';
 import type { AddMemberRequest, MemberPreview } from '../rooms-tasks/add-member.js';
 import { TaskLayouts, assertLayoutOpenable, writeTaskBrief } from './task-layouts.js';
+import { TEMPLATE_TASK_LAYOUT, supportsMissionAdditions, templateMission, templateSource } from '../rooms-tasks/template-layout.js';
+import { layoutDefinitionHash } from '../rooms-tasks/layout-config.js';
 import { EMPTY_TASK_LAYOUT, EMPTY_TASK_ROOM } from '../rooms-tasks/empty-layout.js';
 import { SessionMissionService, type SessionMissionDeps } from './session-missions.js';
 import { FleetError } from './errors.js';
@@ -220,7 +222,7 @@ export class TaskRoomApplicationService {
     guard?.();
     const configuration = new FleetConfigService({ configPath: this.configurationPath });
     const revision = configuration.read().revision;
-    if (!request?.configurationRevision || request.configurationRevision !== revision)
+    if (request?.configurationRevision !== undefined && request.configurationRevision !== revision)
       throw new MemberAdditionRejected(
         'Review the current Agent Template, Role and Brain before adding this member.',
         'stale_state',
@@ -260,13 +262,9 @@ export class TaskRoomApplicationService {
       guard,
       prepare: async (member) => {
         const configuration = new FleetConfigService({ configPath: this.configurationPath });
+        const revision = member.configurationRevision ?? configuration.read().revision;
         const assertReviewed = () => {
-          if (!member.configurationRevision)
-            throw new MemberAdditionRejected(
-              'Update the App and review the current member choices.',
-              'stale_state',
-            );
-          if (configuration.read().revision !== member.configurationRevision)
+          if (configuration.read().revision !== revision)
             throw new MemberAdditionRejected(
               'Review the current Agent Template, Role and Brain before adding this member.',
               'stale_state',
@@ -287,12 +285,7 @@ export class TaskRoomApplicationService {
           approve: (preview) => {
             guard?.();
             assertReviewed();
-            if (!member.previewHash)
-              throw new MemberAdditionRejected(
-                'Update the App and preview the current member choices.',
-                'stale_state',
-              );
-            if (member.previewHash !== preview.previewHash)
+            if (member.previewHash !== undefined && member.previewHash !== preview.previewHash)
               throw new MemberAdditionRejected(
                 'Review the current model and effort before adding this member.',
                 'stale_state',
@@ -363,14 +356,17 @@ export class TaskRoomApplicationService {
   }
 
   /** Layout tasks never provision the legacy single room; their run is a local snapshot. */
-  private async ensureLayoutWork(task: TaskRecord, defer = false): Promise<{ task: TaskRecord; status: 'ready' | 'already_active' | 'in_progress' }> {
+  private async ensureLayoutWork(task: TaskRecord, defer = false, primary?: PrimaryRoomReview): Promise<{ task: TaskRecord; status: 'ready' | 'already_active' | 'in_progress' }> {
     if (TASK_TERMINAL_STATES.includes(task.state)) throw new TaskRoomApplicationError(
       'task_terminal', 'task terminal', { task: task.task_id, state: task.state });
     if (task.state === 'active' || task.state === 'review') return { task, status: 'already_active' };
     if (task.state === 'backlog') {
       // Verify the pinned source before leaving Backlog, so a stale choice stays editable on the task page.
       if (task.assistant_intent) (await import('./team-launch.js')).assistantLayout(task, this.configurationPath);
-      else if (!this.layouts().runExists(task.layout!) && this.layouts().resolve(task.layout!.name).definition_hash !== task.layout!.definition_hash)
+      else if (templateMission(task)) {
+        if (layoutDefinitionHash(templateSource(task.execution_plan!)) !== task.layout!.definition_hash)
+          throw new FleetError('conflict', 'The saved mission plan changed.');
+      } else if (!this.layouts().runExists(task.layout!) && this.layouts().resolve(task.layout!.name).definition_hash !== task.layout!.definition_hash)
         throw new FleetError('conflict', `room layout ${task.layout!.name} changed after it was chosen for this task; choose it again on the task page to use the edited version`);
       task = transitionTask(task.task_id, task.assistant_team?.seal);
       if (task.state === 'active' || task.state === 'review') return { task, status: 'already_active' };
@@ -381,11 +377,12 @@ export class TaskRoomApplicationService {
         await this.layouts().launch(task, 'start');
         return { task: readTask(task.task_id), status: 'in_progress' };
       }
-      await this.layouts().initializeRooms(task);
+      await this.layouts().initializeRooms(task, primary);
     }
     catch (error) {
       const reason = `layout run could not be created: ${(error as Error).message}`;
-      persistBlockTask(task.task_id, reason);
+      // Keep interrupted, fully pinned template runs resumable by the original start.
+      if (!templateMission(task)) persistBlockTask(task.task_id, reason);
       throw new FleetError('conflict', reason, { details: { task: task.task_id } });
     }
     return { task: activateTask(task.task_id), status: 'ready' };
@@ -494,6 +491,9 @@ export class TaskRoomApplicationService {
       task = await withTaskListsLock(() => persistTask({
         title: request.title, brief, brief_file: request.briefFile, template: ref,
         execution_plan: executionPlan,
+        templateLayout: executionPlan && {
+          name: TEMPLATE_TASK_LAYOUT, definition_hash: layoutDefinitionHash(templateSource(executionPlan)),
+        },
         origin: request.origin, idempotency_key: request.idempotencyKey,
         start: !request.backlog, no_room: request.noRoom, list: request.list ?? 'default',
       }));
@@ -504,6 +504,13 @@ export class TaskRoomApplicationService {
     }
     unlock?.();
     const ref = template && { name: template.name, version: template.version, content_hash: template.content_hash };
+    if (task.layout) {
+      if (request.backlog || request.noRoom) return task;
+      const result = await this.ensureLayoutWork(task, false, primary);
+      if (result.status === 'ready') recordTaskProvisioningOutcome(this.taskProvisioningOutcome(task.task_id));
+      return result.task;
+    }
+    // A replay of an old receipt retains its original room protocol.
     // A successful create-and-start launch is recorded once by
     // recordTaskProvisioningOutcome after the linked Room and seats are ready.
     // Backlog and no-room tasks retain their direct Task lifecycle notice.
@@ -567,7 +574,7 @@ export class TaskRoomApplicationService {
     actor: TaskRoomActor; taskId: string; template?: string; members?: MemberOverrides; anonymous?: boolean; deferLayoutStart?: boolean;
   }): Promise<TaskRecord> {
     const result = await this.ensureTaskWork(input);
-    if (result.status === 'already_active' && result.task.layout?.name === EMPTY_TASK_LAYOUT)
+    if (result.status === 'already_active' && supportsMissionAdditions(result.task))
       await this.layouts().recoverAddition(result.task);
     if (result.status !== 'already_active')
       recordTaskProvisioningOutcome(this.taskProvisioningOutcome(result.task.task_id));
@@ -683,11 +690,18 @@ export class TaskRoomApplicationService {
       const failed = task.state === 'failed';
       const ready = ['active', 'review', 'done'].includes(task.state);
       const blocker = task.outcome?.summary ?? task.blocked?.reason;
+      const view = this.layouts().view(task);
+      const members = view?.participants ?? [];
+      const planned = task.execution_plan?.snapshot.members.reduce((n, m) => n + m.count, 0) ?? 0;
       return {
         kind: failed ? 'failed' : ready ? 'ready' : 'in_progress', task, room: undefined,
-        launch: { template: `layout:${task.layout.name}`, anonymous: false,
-          owner_attached: task.layout.name === EMPTY_TASK_LAYOUT && this.layouts().view(task)?.rooms.some(room => room.state === 'active') === true },
-        members: { expected: 0, active: 0, launched: 0 },
+        launch: { template: task.template ? `${task.template.name}@${task.template.version}` : `layout:${task.layout.name}`,
+          anonymous: task.execution_plan?.room_policy?.anonymous ?? view?.anonymous ?? false,
+          owner_attached: view?.owner_attached ?? false },
+        members: { expected: members.length || planned,
+          active: members.filter(m => !m.retired && view?.rooms.some(r => r.state === 'active' &&
+            (!m.room || r.key === m.room) && r.ready.includes(m.participant ?? m.key))).length,
+          launched: members.filter(m => !m.retired && m.cid).length },
         ...(blocker ? { blocker } : {}),
         ...(!ready && !failed && blocker ? { next_action: `Correct the blocker, then run ours-fleet task start ${task.task_id}.` } : {}),
       };
@@ -769,6 +783,7 @@ export class TaskRoomApplicationService {
   }
 
   private deletionActor(actor: TaskRoomActor): TaskDeletionActor {
+    if (actor.kind === 'agent') return actor;
     if (actor.kind === 'local_control') return { kind: 'local_control', surface: actor.surface };
     if (actor.kind === 'authenticated_owner')
       return { kind: 'authenticated_owner', surface: 'messenger', cid: actor.cid };
@@ -1234,6 +1249,12 @@ export class TaskRoomApplicationService {
   private async observeLiveReadiness(
     task: TaskRecord, room: RoomOrchestrationRecord | undefined, cfg: FleetConfig,
   ): Promise<TaskReadinessIssue | undefined> {
+    if (task.layout) {
+      const issue = await this.layouts().readiness(task);
+      if (JSON.stringify(readTask(task.task_id)) !== JSON.stringify(task))
+        return { state: 'unknown', reason: 'records_changed' };
+      return issue;
+    }
     const cowork = this.deps.cowork ? this.deps.cowork(cfg, { timeoutMs: 2_000 })
       : createCoworkAdapter({ configPath: cfg.rooms?.cowork?.config, timeoutMs: 2_000 });
     const issue = await taskLiveReadiness(task, room, cowork, this.deps.liveReadiness);
@@ -1266,6 +1287,21 @@ export class TaskRoomApplicationService {
       throw Error('intent_manual_change');
     const manual = !!task.assistant_intent && input.actor.kind === 'local_control' && task.state === 'backlog' && !task.layout;
     if (task.assistant_intent && !task.layout && !manual) throw new FleetError('conflict', 'Assistant task requires an approved team.');
+    if (templateMission(task)) {
+      const plan = task.execution_plan!;
+      const { snapshot } = plan;
+      const roomPolicy = storedRoomLaunchPolicy(plan.room_policy);
+      if ((input.template && ![snapshot.name, snapshot.name + '@' + snapshot.version].includes(input.template)) ||
+          (input.members && hashMemberOverrides(input.members) !== plan.overrides_hash) ||
+          (input.anonymous !== undefined && input.anonymous !== roomPolicy.anonymous))
+        throw new TaskRoomApplicationError('template_mismatch', 'The requested plan differs from this mission.', { task: task.task_id });
+      if (['active', 'review'].includes(task.state)) return { task, status: 'already_active' };
+      const primary = await reviewPrimaryRoom({
+        review: input.memberReview, actor: input.actor, cfg, template: snapshot,
+        target: taskReviewTarget(task), action: { title: task.title, brief: task.brief, roomPolicy },
+      });
+      return this.ensureLayoutWork(task, false, primary);
+    }
     if (task.layout) {
       if (input.template || input.members || input.anonymous !== undefined)
         throw new FleetError('invalid_request', 'a layout task cannot take a room template or member overrides');

@@ -25,9 +25,12 @@ let root: string, previous: string | undefined;
 beforeEach(() => { previous = process.env.OURS_FLEET_HOME; root = mkdtempSync(join(tmpdir(), 'empty-layout-')); process.env.OURS_FLEET_HOME = root; });
 afterEach(() => { if (previous === undefined) delete process.env.OURS_FLEET_HOME; else process.env.OURS_FLEET_HOME = previous; rmSync(root, { recursive: true, force: true }); });
 
-async function fixture() {
+async function fixture(withTemplate = false) {
   const config = join(root, 'fleet.yaml');
-  writeV2Fixture(config, { roles: {}, rooms: { owner: { expected_cid: owner.cid, public_invite: owner.invite } } });
+  writeV2Fixture(config, { roles: {}, rooms: { owner: { expected_cid: owner.cid, public_invite: owner.invite } },
+    ...(withTemplate ? { room_templates: { research: { version: 1, description: 'Research',
+      members: [{ slot: 'research', role: 'Researcher', count: 1, agent_template: 'Agent' }] } } } : {}),
+  });
   for (const [dir, name, body] of [['roles', 'Reviewer', 'mission: Review the mission\n'], ['brains', 'test', 'harness: claude-code\n']]) {
     mkdirSync(join(root, 'fleet', dir), { recursive: true, mode: 0o700 });
     writeFileSync(join(root, 'fleet', dir, name + '.yaml'), body, { mode: 0o600 });
@@ -44,7 +47,7 @@ async function fixture() {
   };
   const cowork = {
     createRoom: vi.fn(async () => { const id = 'room-' + ++count; rooms.set(id, { cid: 'room-cid-' + count, seats: [], state: 'active' }); return { room_id: id, identity_cid: 'room-cid-' + count, identity_name: id }; }),
-    acceptInvite: vi.fn(async (id, _invite, options) => { rooms.get(id)!.seats.push({ identity_cid: options.expected_cid, role: options.role, seat_state: 'active' }); }),
+    acceptInvite: vi.fn(async (id, _invite, options) => { rooms.get(id)!.seats.push({ identity_cid: options.expected_cid, role: options.role, seat_state: 'active' }); return { seat_cid: options.expected_cid, seat_state: 'active' }; }),
     setRoleCommands: vi.fn(async () => {}), issueInvite: vi.fn(async () => ({ invite: 'fixture-member-invite' })),
     getSeats: vi.fn(async id => rooms.get(id)!.seats),
     getRoom: vi.fn(async id => { const r = rooms.get(id); return r && { identity_cid: r.cid, state: r.state, seats: r.seats }; }),
@@ -238,6 +241,28 @@ it('accepts startup without waiting for a worker, deduplicates it, and cancellat
   } finally { await f.server.close(); }
 });
 
+it('adds a member to a template mission without a preview, with one receipt and no replacement of initial seats', async () => {
+  const f = await fixture(true);
+  try {
+    const input = {
+      actor: { kind: 'local_control', surface: 'cli' }, title: 'Research',
+      origin: { type: 'cli' }, template: 'research', memberReview: {},
+    } as const;
+    const shown = await f.app.createTask(input).catch(error => error);
+    expect(shown.name).toBe('RoomChoiceRequired');
+    const task = await f.app.createTask({ ...input, memberReview: { confirmation: shown.confirmation } });
+    const url = '/api/v1/tasks/' + task.task_id;
+    const request = { requestId: 'without-preview', slot: 'Reviewer', role: 'Reviewer', brain: 'test', agentTemplate: 'Agent' };
+    const first = await f.call('POST', url + '/members', request);
+    expect(first.status, JSON.stringify(first.body)).toBeLessThan(300);
+    await vi.waitFor(() => expect(f.app.taskProvisioningOutcome(task.task_id).members.active).toBe(2));
+    expect((await f.call('POST', url + '/members', request)).body.roleId).toBe(first.body.roleId);
+    expect(f.supervisor.spawn).toHaveBeenCalledTimes(2);
+    expect((await f.call('GET', url)).body.task.member_addition_room_key).toBe('mission');
+    expect(f.app.taskProvisioningOutcome(task.task_id).members).toEqual({ expected: 2, launched: 2, active: 2 });
+  } finally { await f.server.close(); }
+});
+
 it('binds a new mission member to the configuration shown and replays the original receipt after edits', async () => {
   const f = await fixture();
   try {
@@ -249,10 +274,9 @@ it('binds a new mission member to the configuration shown and replays the origin
       agentTemplate: 'Agent', configurationRevision: config.read().revision };
     const change = (model: string) => writeFileSync(join(root, 'fleet', 'brains', 'test.yaml'),
       'harness: claude-code\nmodel: ' + model + '\n', {mode:0o600});
-    const missing = await f.call('POST', url, { ...request, configurationRevision: undefined });
-    expect(missing.status).toBe(409);
-    expect(missing.body.error.message).toMatch(/update the app/i);
-    expect(missing.body).toMatchObject({ accepted: false, error: { code: 'member_not_accepted' } });
+    const invalid = await f.call('POST', url, { ...request, configurationRevision: 'stale' });
+    expect(invalid.status).toBe(409);
+    expect(invalid.body).toMatchObject({ accepted: false, error: { code: 'member_not_accepted' } });
     change('second');
     const stale = await f.call('POST', url, request);
     expect(stale.status).toBe(409);
@@ -324,7 +348,7 @@ it('previews the effective member Brain without allocating a name and refuses a 
     };
     const invalid = await f.call('POST', url + '/preview', {
       ...choice,
-      configurationRevision: undefined,
+      configurationRevision: 'stale',
     });
     expect(invalid.status).toBeGreaterThanOrEqual(400);
     expect(invalid.body).not.toHaveProperty('previewHash');
@@ -349,7 +373,7 @@ it('previews the effective member Brain without allocating a name and refuses a 
     expect(f.supervisor.spawn).not.toHaveBeenCalled();
     const request = { ...choice, requestId: 'selection-123', previewHash: plan.body.previewHash };
     expect((await f.call('POST', url, { ...request, slot: 'Other' })).status).toBe(409);
-    expect((await f.call('POST', url, { ...request, previewHash: undefined })).status).toBe(409);
+    expect((await f.call('POST', url, { ...request, previewHash: 'invalid' })).status).toBe(409);
     const original = readSubscriptionState().providers.codex.activeProfileId;
     await updateSubscriptionState((s) => {
       s.providers.codex.profiles.push({ id: 'another', label: 'Another', createdAt: '' });

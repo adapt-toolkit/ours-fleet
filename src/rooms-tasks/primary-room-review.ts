@@ -201,6 +201,28 @@ export async function reviewPrimaryRoom(input: {
   let bound = false;
   return {
     guard,
+    layoutSeat(task: TaskRecord, id: string, roleId: string, definition: AgentTemplateDefinition): MemberReview {
+      const index = template.members.findIndex(m => m.launch_definition_id === id);
+      const sealed = defs?.[id];
+      const check = () => {
+        const current = getTask(task.task_id);
+        if (!current.layout || current.layout.run_id !== task.layout?.run_id ||
+            current.layout.definition_hash !== task.layout?.definition_hash ||
+            current.assistant_intent || current.deletion || current.terminal_intent ||
+            current.state !== 'provisioning' || current.room_id || !current.execution_plan ||
+            digest(unsealed(current.execution_plan.snapshot)) !== plan ||
+            (target.operation === 'task.start' && (current.task_id !== target.task || current.created_at !== target.created)) ||
+            (target.operation === 'task.create' && current.title !== target.title))
+          throw Error('Task reservation changed.');
+      };
+      check();
+      if (index < 0 || !sealed ||
+          digest({ ...sealed, ...(!sealed.cwd && task.workspace ? { cwd: task.workspace.path } : {}) }) !== digest(definition))
+        throw Error('Mission template does not match the reviewed member.');
+      const { choice, permissions } = choices[index];
+      return { roleId, preview: { ...choice, permissions, previewHash: selection },
+        guard() { guard(); check(); }, assertReservation: check };
+    },
     checkTask(room: RoomOrchestrationRecord) {
       if (!room.task_id) return;
       guard();

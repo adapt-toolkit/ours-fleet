@@ -461,6 +461,8 @@ export interface CreateTaskInput {
   start?: boolean;
   no_room?: boolean;
   layout?: { name: string; definition_hash: string };
+  /** The template plan remains the idempotency key across upgrades. */
+  templateLayout?: { name: string; definition_hash: string };
   room_id?: string;
   listId?: string;
   /** Submitted list name; resolved only after receipt replay, so a renamed or deleted list cannot reallocate. */
@@ -519,6 +521,8 @@ export function createTask(input: CreateTaskInput): TaskRecord {
   const key = input.idempotency_key ?? randomUUID();
   if (input.assistant_intent && (input.start !== false || input.layout || input.template || input.execution_plan || input.no_room || input.room_id))
     throw new TaskStateError('Assistant requests must first be saved without a launch plan');
+  if (input.templateLayout && (!input.execution_plan || input.layout || input.no_room || input.room_id))
+    throw new TaskStateError('a template layout requires an exclusive execution plan');
   const requestedPlan = creationPlan(input.execution_plan, input.layout);
   if (input.layout && (input.execution_plan || input.no_room || input.room_id))
     throw new TaskStateError('a layout task cannot also use a room template, no-room mode or a room');
@@ -561,7 +565,7 @@ export function createTask(input: CreateTaskInput): TaskRecord {
       assistant_intent: input.assistant_intent,
       title: input.title, brief: input.brief, brief_file: input.brief_file, template: input.template,
       execution_plan: input.execution_plan, origin: input.origin, start: input.start !== false,
-      no_room: input.no_room || undefined, layout: input.layout, room_id: input.room_id,
+      no_room: input.no_room || undefined, layout: input.layout ?? input.templateLayout, room_id: input.room_id,
       list: input.list ?? listId, created_at: new Date().toISOString(),
       workspace: planWorkspace('task', taskId),
     };

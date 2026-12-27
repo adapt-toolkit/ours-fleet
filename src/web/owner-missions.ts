@@ -13,11 +13,8 @@ import type { WebServices } from './server.js';
 import { SessionCatalog } from '../application/session-catalog.js';
 import { createMission, transitionTask } from './owner-shared.js';
 import { requireBoundOwner } from './owner-agents.js';
-import { mentions } from '../application/owner-source.js';
-import { memberSettingsMatch, sameMemberChoice } from '../application/owner-member-choice.js';
-import { ConsentMissing, requireChoice, requireTarget } from './owner-consent.js';
+import type { TaskRoomActor } from '../application/task-room-service.js';
 
-const actor = { kind: 'local_control', surface: 'mcp' } as const;
 const str = z.string().trim().min(1).max(256);
 // For display only. Approval never depends on reproducing this sentence.
 function brainSummary(choice: MemberPreview) {
@@ -66,10 +63,20 @@ export async function missionAction(
   } = a;
   const api = s.taskRooms;
   if (!api) throw new FleetError('capability_unavailable', 'Missions unavailable');
+  const actor: TaskRoomActor = a.actor
+    ? { kind: 'agent', surface: 'mcp', role: a.actor.role, cid: a.cid, generation: a.generation }
+    : { kind: 'local_control', surface: 'mcp' };
+  const ordinary = a.actor && !a.actor.workspaceOwner;
+  const owns = (task: TaskRecord) => !ordinary ||
+    (task.origin?.agent === a.actor?.role && task.origin.identity_cid === a.cid);
+  const deny = (): never => { throw new FleetError('forbidden', 'This operation is outside the agent’s mission.'); };
+  const checkRemoval = () => {
+    if (p.confirmation !== target) throw new FleetError('forbidden', 'Confirm the exact target before deleting it.');
+  };
   const associations = () => SessionManagement.associations(api, () => s.query.list(true), () => requireBoundOwner(a));
   switch (action) {
     case 'tasks':
-      return { ...done, tasks: api.listTasks({ list: str.optional().parse(p.list) }).map(summary) };
+      return { ...done, tasks: api.listTasks({ list: str.optional().parse(p.list) }).filter(owns).map(summary) };
     case 'lists':
       return { ...done, lists: api.listTaskLists() };
     case 'templates':
@@ -96,7 +103,7 @@ export async function missionAction(
       return { ...done, revision: r.revision };
     }
     case 'layout.delete':
-      requireTarget(a);
+      checkRemoval();
       await s.roomLayouts!.remove(target, str.parse(p.revision));
       markChanged();
       s.events?.publish('room_layouts.changed', { name: target });
@@ -113,7 +120,7 @@ export async function missionAction(
       await api.renameTaskList({ actor, name: target, newName: str.parse(p.newName) });
       return done;
     case 'list.delete':
-      requireTarget(a);
+      checkRemoval();
       await api.deleteTaskList({
         actor,
         name: target,
@@ -129,18 +136,20 @@ export async function missionAction(
         })
         .strict()
         .parse(p);
-      const task = await createMission(api, { ...args, title: target, backlog: true }, key, 'mcp');
+      const task = await createMission(api, { ...args, title: target, backlog: true }, key, actor.kind === 'agent' ? actor : 'mcp');
       return { ...done, taskId: task.task_id };
     }
     case 'session.linkStatus': {
       const { roleId, taskId, state } = associations().receipt(target);
+      if (ordinary && (!taskId || roleId !== a.actor?.role || !owns(api.getTask(taskId).task))) return deny();
       return { roleId, taskId, state };
     }
   }
   const taskId =
     a.canonicalTarget ?? resolveTaskRef(target, { allowDeleted: action === 'task.delete' });
+  if (ordinary && !owns(api.getTask(taskId).task)) return deny();
   const input = { actor, taskId };
-  const author = { kind: 'agent', role: 'Assistant', identity_cid: a.cid, surface: 'mcp' } as const;
+  const author = { kind: 'agent', role: a.actor?.role ?? 'Assistant', identity_cid: a.cid, surface: 'mcp' } as const;
   switch (action) {
     case 'task.get': {
       const { task } = api.getTask(taskId);
@@ -172,14 +181,13 @@ export async function missionAction(
     case 'task.review':
     case 'task.finish':
     case 'task.cancel': {
-      if (action === 'task.cancel' || action === 'task.finish') requireTarget(a);
       let pending = false;
       const transition = await transitionTask(
         api,
         taskId,
         action.slice(5) as Parameters<typeof transitionTask>[2],
         { reason: z.string().optional().parse(p.reason) },
-        'mcp',
+        actor.kind === 'agent' ? actor : 'mcp',
         () => {
           pending = true;
         },
@@ -190,11 +198,11 @@ export async function missionAction(
       return { state: pending ? 'accepted' : 'succeeded', taskId, pending };
     }
     case 'task.files':
-      requireTarget(a);
+      checkRemoval();
       await api.removeTaskWorkingFiles(input);
       return { ...done, taskId };
     case 'task.delete': {
-      requireTarget(a);
+      checkRemoval();
       if ((await api.requestTaskDeletion(input)).status === 'already_absent')
         return { ...done, taskId, already_absent: true };
       markChanged();
@@ -231,10 +239,6 @@ export async function missionAction(
     }
     case 'room.open':
     case 'room.close':
-      if (action === 'room.close') {
-        requireTarget(a);
-        requireChoice(a, str.parse(p.room));
-      }
       await api.launchTaskLayoutOperation({
         ...input,
         operation: action === 'room.open' ? 'open' : 'close-room',
@@ -268,39 +272,20 @@ export async function missionAction(
       if (action === 'member.preview') {
         const preview = await api.previewMember(taskId, request, guard);
         guard();
-        const changed = !sameMemberChoice(a, taskId, request, preview);
-        return { ...done, taskId, ...preview, brainSummary: brainSummary(preview), changed };
+        return { ...done, taskId, ...preview, brainSummary: brainSummary(preview) };
       }
       const { state, roleId } = await api.addMember(
         taskId,
         request,
         new SessionCatalog(s),
         guard,
-        (choice, templateRole) => {
-          requireChoice(
-            a,
-            target,
-            ...(request.role === templateRole ? [] : [request.role]),
-            request.agentTemplate,
-            ...(typeof request.brain === 'string' ? [request.brain] : []),
-          );
-          if (request.brain && typeof request.brain !== 'string') {
-            const { harness, model, effort } = request.brain.inline;
-            if (!mentions(a.words, harness.replaceAll('-', ' '))) requireChoice(a, harness);
-            requireChoice(a, ...(model ? [model] : []), ...(effort ? [effort] : []));
-          }
-          if (
-            !sameMemberChoice(a, taskId, request, choice) ||
-            !memberSettingsMatch(a, request, choice)
-          )
-            throw new ConsentMissing('choice');
-        },
       );
       return { state, taskId, roleId, requestId: key };
     }
     case 'session.attach':
     case 'session.detach': {
       const request = { taskId, roleId: str.parse(p.roleId), requestId: key };
+      if (ordinary && (a.actor?.temporary || request.roleId !== a.actor?.role)) return deny();
       const result =
         await associations()[action === 'session.attach' ? 'attach' : 'detach'](request);
       return { state: result.state, ...request };

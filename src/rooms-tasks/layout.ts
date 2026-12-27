@@ -43,6 +43,10 @@ export interface LayoutAssignment {
   id: string; room_id: string; room_cid: string; goal: string;
   participant: string; room_role?: string; contract?: string;
 }
+export type LayoutSeatReview = (
+  key: string, template: string, definition: import('../config.js').AgentTemplateDefinition,
+  labels: import('./member-naming.js').LabelCandidate[],
+) => MemberReview;
 export interface LayoutSupervisor {
   readonly taskSupervised?: boolean;
   readonly durableAssignments?: boolean;
@@ -109,6 +113,10 @@ export function validateLayout(def: LayoutDefinition): void {
     need(/^[a-zA-Z][a-zA-Z0-9_-]*$/.test(key) && !['constructor', 'prototype', '__proto__'].includes(key), 'invalid layout key');
 }
 
+class LayoutMembershipError extends Error {}
+function requireMembership(ok: unknown, message: string): asserts ok {
+  if (!ok) throw new LayoutMembershipError(message);
+}
 export class RoomLayout {
   private coworkAdapter?: CoworkAdapter;
   private readonly coworkFactory: () => CoworkAdapter;
@@ -225,7 +233,7 @@ export class RoomLayout {
     }
     commit(result); delete s.uncertain; delete s.durableAssignment; this.save(s);
   }
-  private async activateRoom(s: RoomLayoutState, key: string, spec: LayoutRoom, manual?: LayoutAddition): Promise<void> {
+  private async activateRoom(s: RoomLayoutState, key: string, spec: LayoutRoom, manual?: LayoutAddition, initialReview?: LayoutSeatReview): Promise<void> {
     const additions = Object.entries(s.additional_members ?? {}).filter(([, member]) => member.room === key);
     spec = { ...spec, members: [...spec.members, ...additions.map(([name]) => name)],
       roles: { ...spec.roles, ...Object.fromEntries(additions.map(([name, member]) => [name, member.role])) } };
@@ -259,7 +267,8 @@ export class RoomLayout {
             canonicalJson(manual.definition) === canonicalJson(definition),
             'An unstarted addition requires its original live approval.');
         }
-        const review = added ? manual?.review : undefined;
+        if (initialReview) need(definition, 'Missing sealed member definition.');
+        const review = added ? manual?.review : initialReview?.(resolvedKey, template, definition!, labels);
         await this.mutation(s, `spawn:${resolvedKey}`, (recheck, refuse) =>
           this.supervisor.spawn(resolvedKey, template, definition, labels, recheck, refuse, review),
           i => { p.instance = i; }, review);
@@ -310,16 +319,17 @@ export class RoomLayout {
     }
     room.state = 'active'; this.save(s);
   }
-  activate(actor: string, key: string, recoverTeam=false): Promise<void> {
+  activate(actor: string, key: string, recoverTeam=false, initialReview?: LayoutSeatReview): Promise<void> {
     return this.operation(actor, async s => {
       need(own(s.definition.rooms, key), 'unknown room');
-      await this.activateRoom(s, key, s.definition.rooms[key]);
+      await this.activateRoom(s, key, s.definition.rooms[key], undefined, initialReview);
     },false,recoverTeam?key:undefined);
   }
   async recoverAddition(
     actor: string,
     key: string,
     settle: (slot: string, entry: { request_id: string; hash: string }) => void,
+    template = false,
   ): Promise<void> {
     await this.operation(actor, async (s) => {
       // operation rejects uncertain, closing or closed runs. In this protocol
@@ -334,13 +344,12 @@ export class RoomLayout {
       const entry = s.additional_members![slot];
       need(
         missing.length === 1 &&
-          !Object.keys(s.definition.participants).length &&
+          (template || !Object.keys(s.definition.participants).length) &&
           !s.durableAssignment &&
-          s.owner &&
-          this.owner &&
-          canonicalJson(s.owner) === canonicalJson(ownerReference(this.owner)) &&
+          (s.owner ? this.owner && canonicalJson(s.owner) === canonicalJson(ownerReference(this.owner))
+            : template && !this.owner) &&
           room?.state === 'provisioning' &&
-          room.owner_ready &&
+          (!s.owner || room.owner_ready) &&
           !room.deleted &&
           room.native &&
           entry.room === key &&
@@ -374,11 +383,12 @@ export class RoomLayout {
   }
 
   /** Append an explicitly requested agent to an active owner-only room, with durable retry identity. */
-  addMember(actor: string, input: LayoutAddition): Promise<void> {
+  addMember(actor: string, input: LayoutAddition, fromTemplate = false): Promise<void> {
     return this.operation(actor, async s => {
-      need(!Object.keys(s.definition.participants).length, 'manual layout additions require an empty source layout');
+      need(fromTemplate || !Object.keys(s.definition.participants).length, 'manual layout additions require an empty source layout');
+      need(!own(s.definition.participants, input.key), 'this member slot already exists');
       need(/^[A-Za-z][A-Za-z0-9_-]{0,31}$/.test(input.key) && !['constructor', 'prototype', '__proto__'].includes(input.key), 'invalid member key');
-      need(s.owner && input.role !== s.owner.role, 'participant cannot use the owner role');
+      need((s.owner || fromTemplate) && input.role !== s.owner?.role, 'participant cannot use the owner role');
       const before = structuredClone(s);
       const existing = s.additional_members?.[input.key];
       if (existing) need(existing.request_id === input.requestId && existing.hash === input.hash, 'this member slot already exists');
@@ -411,14 +421,44 @@ export class RoomLayout {
       }
     });
   }
+  /** Observation only. Never activate a declared room or reconcile an unknown effect here. */
+  async readiness(): Promise<import('./live-readiness.js').TaskReadinessIssue | undefined> {
+    const s = this.snapshot();
+    if (s.uncertain || s.closing) return { state: 'unknown', reason: 'layout_transition' };
+    const active = Object.entries(s.rooms).filter(([, room]) => room.state === 'active');
+    if (!active.length || s.closed) return { state: 'degraded', reason: 'layout_no_active_room' };
+    const checked = new Set<string>();
+    for (const [key, room] of active) {
+      if (!room.native) return { state: 'degraded', reason: 'layout_room_missing' };
+      try { await this.assertRoomActive(s, key); }
+      catch (error) {
+        if (error instanceof LayoutMembershipError)
+          return { state: 'degraded', reason: 'layout_membership_changed' };
+        return { state: 'unknown', reason: 'layout_observation_unavailable' };
+      }
+      for (const member of room.spec.members) {
+        const seat = instanceKey(s.definition, member, key);
+        const participant = s.participants[seat];
+        if (!participant?.instance || participant.retired || !room.ready.includes(member))
+          return { state: 'degraded', reason: 'layout_member_not_ready', member };
+        if (checked.has(seat)) continue;
+        checked.add(seat);
+        try { await this.verify(participant.instance); }
+        catch { return { state: 'unknown', reason: 'layout_member_unavailable', member }; }
+      }
+    }
+    if (JSON.stringify(this.snapshot()) !== JSON.stringify(s))
+      return { state: 'unknown', reason: 'records_changed' };
+  }
+
   private async assertRoomActive(s: RoomLayoutState, key: string, absentRole?: string): Promise<void> {
     const room = s.rooms[key], native = await this.cowork.getRoom(room.native!.room_id);
-    need(native?.identity_cid === room.native!.identity_cid && native.state === 'active', 'native room missing, changed or inactive');
-    if (absentRole) need(!native.seats.some(seat => seat.role === absentRole && seat.seat_state !== 'removed'),
+    requireMembership(native?.identity_cid === room.native!.identity_cid && native.state === 'active', 'native room missing, changed or inactive');
+    if (absentRole) requireMembership(!native.seats.some(seat => seat.role === absentRole && seat.seat_state !== 'removed'),
       'Member already has a room seat.');
-    if (s.owner) need(native.seats.some(seat => canonicalAddress(seat.identity_cid) === canonicalAddress(s.owner!.cid)
+    if (s.owner) requireMembership(native.seats.some(seat => canonicalAddress(seat.identity_cid) === canonicalAddress(s.owner!.cid)
       && seat.role === s.owner!.role && seat.seat_state === 'active'), 'owner membership not active');
-    need(room.spec.members.every(member => native.seats.some(seat => seat.identity_cid === s.participants[instanceKey(s.definition, member, key)].instance!.cid
+    requireMembership(room.spec.members.every(member => native.seats.some(seat => seat.identity_cid === s.participants[instanceKey(s.definition, member, key)]?.instance?.cid
       && seat.role === (room.spec.roles?.[member] ?? member) && seat.seat_state === 'active')), 'membership not active');
   }
   private async archiveRoom(s: RoomLayoutState, key: string): Promise<void> {

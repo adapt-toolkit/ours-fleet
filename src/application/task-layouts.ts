@@ -21,9 +21,11 @@ import { layoutRunPath, RoomLayoutService } from '../rooms-tasks/layout-service.
 import type { RoomLayoutState } from '../rooms-tasks/layout.js';
 import { FleetError } from './errors.js';
 import type { TaskLayoutLink, TaskRecord } from '../rooms-tasks/types.js';
-import { ownedLayoutRetirementSeats } from '../rooms-tasks/layout-member-retirement.js';
+import { allocateLayoutMemberName, ownedLayoutRetirementSeats } from '../rooms-tasks/layout-member-retirement.js';
 import { eraseMemberArtifacts } from '../rooms-tasks/erasure.js';
 import { assertTaskRegistrationsAbsent } from '../supervisor/catalog.js';
+import { supportsMissionAdditions, templateMission, templateRun } from '../rooms-tasks/template-layout.js';
+import { roomAuthorityRules } from '../rooms-tasks/member-startup.js';
 import { EMPTY_TASK_LAYOUT, EMPTY_TASK_ROOM } from '../rooms-tasks/empty-layout.js';
 
 export type TaskLayoutOperation = 'start' | 'open' | 'close-room' | 'close';
@@ -42,6 +44,7 @@ export interface TaskLayoutView {
   name: string; run_id: string; created: boolean;
   closed: boolean; closing: boolean; uncertain?: string;
   rooms: TaskLayoutRoomView[];
+  owner_attached?: boolean; anonymous?: boolean;
   participants: Array<{ key: string; participant?: string; room?: string; agent_template?: string; owned: boolean; retired: boolean; agent?: string; cid?: string }>;
   operation?: TaskLayoutOperationRecord;
 }
@@ -147,15 +150,23 @@ export class TaskLayouts {
       const service = this.service();
       const team = current.assistant_intent
         ? (await import('./team-launch.js')).assistantLayout(current, this.configPath) : undefined;
-      const source = team?.source ?? service.definition(link.name);
+      const template = templateMission(current) ? templateRun(current) : undefined;
+      const source = team?.source ?? template?.source ?? service.definition(link.name);
       if (layoutDefinitionHash(source) !== link.definition_hash)
         throw Error(`room layout ${link.name} changed before this task's layout run was created; create a new task to use the edited layout`);
       const scoped = taskScopedDefinition(structuredClone(source), current);
       if (link.name === EMPTY_TASK_LAYOUT) scoped.rooms[EMPTY_TASK_ROOM].goal = current.brief?.trim() || current.title;
+      if (template) {
+        const room = scoped.rooms[EMPTY_TASK_ROOM];
+        room.goal = current.title;
+        room.contract = [room.contract, roomAuthorityRules({
+          anonymous: room.anonymous, ownerSeatCid: service.owner()?.cid ?? null,
+        })].join('\n');
+      }
       const provenance: RunProvenance = { task_id: current.task_id, source_hash: link.definition_hash, scoped_hash: layoutDefinitionHash(scoped) };
       // Provenance precedes the run: a crash in between is re-derived from the same pinned source.
       replaceFileAtomically(this.provenancePath(link.run_id), JSON.stringify(provenance), 0o600);
-      await service.create(link.name, {}, link.run_id, { source: scoped, cwd: current.workspace?.path, templates: team?.templates });
+      await service.create(link.name, {}, link.run_id, { source: scoped, cwd: current.workspace?.path, templates: team?.templates ?? template?.templates, roleLabels: template?.roleLabels });
     });
   }
 
@@ -164,7 +175,7 @@ export class TaskLayouts {
   async recoverAddition(task: TaskRecord): Promise<void> {
     const link = task.layout;
     if (
-      link?.name !== EMPTY_TASK_LAYOUT ||
+      !link || !supportsMissionAdditions(task) ||
       task.assistant_intent ||
       !['active', 'review'].includes(task.state)
     )
@@ -174,7 +185,7 @@ export class TaskLayouts {
       assertLayoutOpenable(current);
       if (
         current.layout?.run_id !== link.run_id ||
-        current.layout.name !== EMPTY_TASK_LAYOUT ||
+        !supportsMissionAdditions(current) ||
         current.assistant_intent ||
         current.deletion
       )
@@ -191,13 +202,13 @@ export class TaskLayouts {
         return;
       const { settleUnstartedAddition } = await import('../rooms-tasks/add-member.js');
       await engine.recoverAddition(layoutSupervisorId(), EMPTY_TASK_ROOM, (slot, entry) =>
-        settleUnstartedAddition(current.task_id, link.run_id, slot, entry, this),
+        settleUnstartedAddition(current.task_id, link.run_id, slot, entry, this), templateMission(current),
       );
     });
   }
 
   /** Starting a mission initializes every room and its required agents before Active. */
-  async initializeRooms(task: TaskRecord): Promise<void> {
+  async initializeRooms(task: TaskRecord, primary?: import('../rooms-tasks/primary-room-review.js').PrimaryRoomReview): Promise<void> {
     await this.recoverAddition(task);
     await this.withTaskLock(task.layout!.run_id, async () => {
       const current = readTask(task.task_id);
@@ -207,14 +218,20 @@ export class TaskLayouts {
       const engine = this.service().open(task.layout!.run_id);
       const state = engine.snapshot();
       const rooms = Object.keys(state.definition.rooms);
+      const review: import('../rooms-tasks/layout.js').LayoutSeatReview | undefined =
+        templateMission(current) && primary ? (key, id, definition, labels) => {
+          primary.guard();
+          const name = allocateLayoutMemberName(current.layout!.run_id, key, labels);
+          return primary.layoutSeat(current, id, name, definition);
+        } : undefined;
       // A retry can have stopped in a later room. Never infer permission
       // to relaunch a manually added seat from a mission start.
       const pending = rooms.filter((key) => state.rooms[key]?.state === 'provisioning');
       if (state.uncertain && pending.length === 1 && !Object.keys(state.additional_members ?? {}).length) {
-        await engine.activate(layoutSupervisorId(), pending[0], true);
+        await engine.activate(layoutSupervisorId(), pending[0], true, review);
         rooms.splice(rooms.indexOf(pending[0]), 1);
       }
-      for (const key of rooms) await engine.activate(layoutSupervisorId(), key);
+      for (const key of rooms) await engine.activate(layoutSupervisorId(), key, false, review);
     });
   }
 
@@ -224,7 +241,10 @@ export class TaskLayouts {
       const current = readTask(task.task_id);
       assertLayoutOpenable(current);
       this.verifyProvenance(current);
-      await this.service().open(link.run_id).addMember(layoutSupervisorId(), { ...input, room: EMPTY_TASK_ROOM });
+      if (!supportsMissionAdditions(current) || current.layout?.run_id !== link.run_id)
+        throw new FleetError('conflict', 'Mission membership changed.');
+      await this.service().open(link.run_id).addMember(layoutSupervisorId(),
+        { ...input, room: EMPTY_TASK_ROOM }, templateMission(current));
     });
   }
 
@@ -273,6 +293,11 @@ export class TaskLayouts {
   }
 
   /** Sanitized read model: no Agent Template snapshots, owner fingerprints or session internals. */
+  async readiness(task: TaskRecord) {
+    this.verifyProvenance(task);
+    return this.service().open(task.layout!.run_id, true).readiness();
+  }
+
   view(task: TaskRecord): TaskLayoutView | undefined {
     const link = task.layout;
     if (!link) return undefined;
@@ -281,6 +306,8 @@ export class TaskLayouts {
     const state: RoomLayoutState = this.service().open(link.run_id, true).snapshot();
     return {
       ...base, created: true, closed: state.closed, closing: Boolean(state.closing),
+      owner_attached: !!state.owner && Object.values(state.rooms).some(room => room.owner_ready && room.state === 'active'),
+      anonymous: Object.values(state.definition.rooms).every(room => room.anonymous),
       ...(state.uncertain ? { uncertain: state.uncertain } : {}),
       rooms: Object.entries(state.definition.rooms).map(([key, spec]) => {
         const room = state.rooms[key];
