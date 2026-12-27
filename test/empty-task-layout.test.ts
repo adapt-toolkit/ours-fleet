@@ -578,7 +578,7 @@ it.each([false, true])(
         .poll(async () => (await f.app.memberAddition(id, String(accepted.receipt))).state)
         .toBe('succeeded');
       change('high');
-      expect(await run('member.add', corrected)).toEqual(accepted);
+      expect(await run('member.add', corrected)).toEqual(lostReply?accepted:{...accepted,state:'succeeded'});
       await expect(run('member.add', changed)).rejects.toThrow('conflict');
       expect(f.supervisor.spawn).toHaveBeenCalledOnce();
     } finally {
@@ -905,3 +905,118 @@ it.each(['approved', 'late', 'expired', 'catalog', 'changed', 'after', 'lost'] a
     }
   },
 );
+
+it.each([
+  'before',
+  'before spawn',
+  'active peer',
+  'uncertain',
+  'changed request',
+  'changed room',
+  'persisted agent',
+  'admitted',
+] as const)('recovers only a proven unstarted manual Empty seat (%s)', async (mode) => {
+  const f = await fixture();
+  try {
+    const created = await f.call('POST', '/api/v1/tasks', { title: 'Crash' });
+    const id = created.body.task.task_id;
+    const task = f.app.getTask(id).task;
+    const run = task.layout!.run_id;
+    const file = layoutRunPath(run);
+    const selection = {
+      slot: 'Reviewer',
+      role: 'Reviewer',
+      agentTemplate: 'Agent',
+      brain: 'test',
+      configurationRevision: new FleetConfigService({ configPath: f.config }).read().revision,
+    };
+    const review = await f.app.previewMember(id, selection, () => {});
+    const request = {
+      ...selection,
+      requestId: 'review-crash-first',
+      previewHash: review.previewHash,
+    };
+    if (mode === 'active peer') {
+      const first = { ...selection, slot: 'Observer' };
+      const shown = await f.app.previewMember(id, first, () => {});
+      await f.app.addMember(
+        id,
+        { ...first, requestId: 'older-accepted', previewHash: shown.previewHash },
+        undefined,
+        () => {},
+      );
+      await expect
+        .poll(async () => (await f.app.memberAddition(id, 'older-accepted')).state)
+        .toBe('succeeded');
+      vi.mocked(f.supervisor.spawn).mockClear();
+    }
+    const receiptFile = join(stateRoot(), 'member-additions', id, request.requestId + '.json');
+    let saved = '',
+      layout = '';
+    const freeze = () => {
+      saved = readFileSync(receiptFile, 'utf8');
+      layout = readFileSync(file, 'utf8');
+      throw Error('simulated interruption');
+    };
+    // Restore exactly the two files visible at the interruption point.
+    const mock =
+      mode === 'uncertain'
+        ? vi.mocked(f.supervisor.spawn)
+        : vi.spyOn(
+            RoomLayout.prototype as any,
+            mode === 'before spawn' ? 'mutation' : 'activateRoom',
+          );
+    mock.mockImplementationOnce(freeze);
+    const accepted = await f.app.addMember(id, request, undefined, () => {});
+    await expect
+      .poll(async () => (await f.app.memberAddition(id, request.requestId)).state)
+      .not.toBe('running');
+    expect(saved).toBeTruthy();
+    if (mode !== 'uncertain') mock.mockRestore();
+    const state = JSON.parse(layout);
+    expect(state.rooms.mission.state).toBe('provisioning');
+    if (mode === 'changed request') state.additional_members.Reviewer.request_id = 'reassigned';
+    if (mode === 'changed room') state.rooms.mission.native.identity_cid = 'changed';
+    if (mode === 'admitted')
+      f.rooms.get(state.rooms.mission.native.room_id)!.seats.push({
+        identity_cid: 'waiting',
+        role: 'Reviewer',
+        seat_state: 'active',
+      });
+    if (mode === 'persisted agent') {
+      const { agentDir } = await import('../src/paths.js');
+      mkdirSync(agentDir(accepted.roleId, true), { recursive: true });
+    }
+    writeFileSync(file, JSON.stringify(state));
+    writeFileSync(receiptFile, saved);
+    const recover = () => f.layouts.initializeRooms(f.app.getTask(id).task);
+    if (!['before', 'before spawn', 'active peer'].includes(mode)) {
+      await expect(recover()).rejects.toThrow();
+      expect(JSON.parse(readFileSync(file, 'utf8'))).toEqual(state);
+      expect(readFileSync(receiptFile, 'utf8')).toBe(saved);
+      expect(f.supervisor.spawn).toHaveBeenCalledTimes(mode === 'uncertain' ? 1 : 0);
+      return;
+    }
+    if (mode === 'active peer') {
+      await f.app.startTask({ taskId: id, actor: { kind: 'local_control', surface: 'cli' } });
+      expect(f.app.taskLayout(id).rooms[0].state).toBe('active');
+    } else await recover();
+    await recover();
+    expect(f.supervisor.spawn).not.toHaveBeenCalled();
+    expect(f.app.taskLayout(id).participants).toHaveLength(mode === 'active peer' ? 1 : 0);
+    expect(f.app.taskLayout(id).rooms[0].state).toBe('active');
+    expect(await f.app.addMember(id, request, undefined, () => {})).toMatchObject({
+      state: 'failed',
+      retryable: true,
+    });
+    const next = { ...request, requestId: 'review-crash-second' };
+    await f.app.addMember(id, next, undefined, () => {});
+    await expect
+      .poll(async () => (await f.app.memberAddition(id, next.requestId)).state)
+      .toBe('succeeded');
+    expect(f.supervisor.spawn).toHaveBeenCalledOnce();
+  } finally {
+    vi.restoreAllMocks();
+    await f.server.close();
+  }
+});

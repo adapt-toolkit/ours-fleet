@@ -263,7 +263,8 @@ const missions: TestCase[] = [
     { layout: 'team', expectedLayout: null },
   ],
   ['task.rooms', 'taskRooms.taskLayout', [taskId], {}, { rooms: [], participants: [] }],
-  ['member.get', 'taskRooms.memberAddition', [taskId, 'member'], { requestId: 'member' }, receipt],
+  ['member.get', 'taskRooms.memberAddition', [taskId, 'member'], { requestId: 'member' },
+    {state:'succeeded', taskId, requestId:'member', roleId:'Reviewer'}],
   ['task.get', 'taskRooms.getTask', [taskId], {}, { task }],
   ['tasks', 'taskRooms.listTasks', [{ list: 'Backlog' }], { list: 'Backlog' }, [task]],
   ['lists', 'taskRooms.listTaskLists', [], {}, []],
@@ -332,13 +333,45 @@ for (const [cases, handler] of [
         expect(service).toHaveBeenCalledWith(...args);
         if (parts[0] === 'control') expect(services.session).toHaveBeenCalledWith(target);
         if (action === 'member.get') {
-          service.mockReturnValue({state:'failed',requestId:'member',roleId:'Reviewer',retryable:true,
-            reason:'check_expired',error:'private text'});
-          expect(await execute(request)).toEqual({state:'failed',requestId:'member',roleId:'Reviewer',taskId,
-            retryable:true,reason:'check_expired'});
-          service.mockReturnValue({state:'attention',requestId:'member',roleId:'Reviewer',retryable:true,
-            reason:'check_expired',error:'private text'});
-          expect(await execute(request)).toEqual({state:'attention',requestId:'member',roleId:'Reviewer',taskId});
+          service.mockReturnValue({
+            taskId,
+            state: 'failed',
+            requestId: 'member',
+            roleId: 'Reviewer',
+            retryable: true,
+            reason: 'check_expired',
+            error: 'private text',
+          });
+          expect(await execute(request)).toEqual({
+            state: 'failed',
+            requestId: 'member',
+            roleId: 'Reviewer',
+            taskId,
+            retryable: true,
+            reason: 'check_expired',
+          });
+          service.mockReturnValue({
+            taskId,
+            state: 'attention',
+            requestId: 'member',
+            roleId: 'Reviewer',
+            retryable: true,
+            reason: 'check_expired',
+            error: 'private text',
+          });
+          expect(await execute(request)).toEqual({
+            state: 'attention',
+            requestId: 'member',
+            roleId: 'Reviewer',
+            taskId,
+          });
+          service.mockReturnValue({
+            state: 'failed',
+            taskId: 'other',
+            requestId: 'member',
+            roleId: 'Private',
+          });
+          expect(await execute(request)).toEqual({ state: 'uncertain', code: 'unconfirmed' });
         }
         if (action === 'task.start')
           expect(services.taskRooms.launchTaskProvisioning).toHaveBeenCalledWith(taskId);

@@ -20,7 +20,10 @@ import { assertMemberNameAvailable, provisionMembers } from './provision.js';
 import type { CoworkAdapter } from './cowork-adapter.js';
 import type { TaskLayouts } from '../application/task-layouts.js';
 import { EMPTY_TASK_LAYOUT, EMPTY_TASK_ROOM } from './empty-layout.js';
-import { allocateLayoutMemberName } from './layout-member-retirement.js';
+import { binderKey } from '../agent-ours/state.js';
+import { privateRuntimeRoot } from '../agent-ours/service.js';
+import { tempArchiveForCreationAction } from '../temp-lifecycle.js';
+import { allocateLayoutMemberName, layoutOwnedMemberName } from './layout-member-retirement.js';
 import { validLayoutKey } from './layout-config.js';
 
 export class MemberAdditionRejected extends TaskStateError {
@@ -60,7 +63,7 @@ function brainOverride(brain: AddMemberRequest['brain']) {
   return { overrides: { brain: { inline: { harness, session: session ?? 'acp',
     ...(model !== undefined ? { model } : {}), ...(effort !== undefined ? { effort } : {}) } } } };
 }
-interface Receipt { reason?: MemberNotStarted['reason']; retryable?:true; target?:string; requestId:string; taskId:string; roleId:string; hash:string; state:'running'|'succeeded'|'attention'|'failed'; error?:string }
+interface Receipt { reason?: MemberNotStarted['reason']; interruptedBeforeLaunch?:true; retryable?:true; target?:string; requestId:string; taskId:string; roleId:string; hash:string; state:'running'|'succeeded'|'attention'|'failed'; error?:string }
 const running = new Set<string>();
 function pathFor(taskId:string, requestId:string) {
   if (!/^[a-z0-9]{10,40}$/.test(taskId) || !/^[a-zA-Z0-9_-]{8,80}$/.test(requestId)) throw new TaskStateError('Invalid task or request ID');
@@ -85,7 +88,7 @@ export function memberAddition(taskId:string,requestId:string, layouts?: TaskLay
   const path=pathFor(taskId,requestId);
   if(!existsSync(path))throw new TaskStateError('Member request not found');
   const receipt=JSON.parse(readFileSync(path,'utf8')) as Receipt;
-  const {hash, target, ...view}=receipt;
+  const {hash, target, interruptedBeforeLaunch, ...view}=receipt;
   if (receipt.taskId !== taskId || receipt.requestId !== requestId
       || (target !== undefined && memberTarget(task, layouts) !== target))
     throw new TaskStateError('Member request target changed');
@@ -213,6 +216,56 @@ function publishRunning(path: string, receipt: Receipt) {
       running.delete(path);
     }
   };
+}
+
+// Called synchronously under task and layout locks. A process that disappeared
+// before recording spawn intent cannot own the slot after these checks.
+export function settleUnstartedAddition(
+  taskId: string,
+  runId: string,
+  slot: string,
+  entry: { request_id: string; hash: string },
+  layouts: TaskLayouts,
+): void {
+  const task = getTask(taskId);
+  const path = pathFor(taskId, entry.request_id);
+  const receipt = JSON.parse(readFileSync(path, 'utf8')) as Receipt;
+  const name = layoutOwnedMemberName(runId, slot);
+  if (
+    task.layout?.run_id !== runId ||
+    task.deletion ||
+    task.terminal_intent ||
+    task.assistant_intent ||
+    !['active', 'review'].includes(task.state) ||
+    running.has(path) ||
+    receipt.requestId !== entry.request_id ||
+    receipt.taskId !== taskId ||
+    receipt.hash !== entry.hash ||
+    !/^[a-f0-9]{64}$/.test(entry.hash) ||
+    receipt.roleId !== name ||
+    receipt.target !== memberTarget(task, layouts) ||
+    task.member_roles.some((m) => m.name === name) ||
+    existsSync(join(privateRuntimeRoot(), 'launches', binderKey('temporary', name) + '.json')) ||
+    tempArchiveForCreationAction(name, runId + ':' + slot)
+  )
+    throw new TaskStateError('Cannot prove the member reservation is unstarted.');
+  assertMemberNameAvailable(name);
+  // A crash between the receipt and layout writes can resume this cleanup only.
+  if (
+    receipt.state === 'failed' &&
+    receipt.retryable &&
+    receipt.reason === 'check_failed' &&
+    receipt.interruptedBeforeLaunch === true
+  )
+    return;
+  if (receipt.state !== 'running') throw new TaskStateError('Member addition needs inspection.');
+  receipt.state = 'failed';
+  receipt.retryable = true;
+  receipt.reason = 'check_failed';
+  receipt.interruptedBeforeLaunch = true;
+  receipt.error = 'The server stopped before launch. No agent started. Refresh and retry.';
+  replaceFileAtomically(path, JSON.stringify(receipt) + '\n', 0o600, {}, { durable: true });
+  publishFleetResourceCommit(path);
 }
 
 interface MemberInputs {

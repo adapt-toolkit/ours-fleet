@@ -159,8 +159,46 @@ export class TaskLayouts {
     });
   }
 
+  // An active Empty task can still have an interrupted manual addition. This
+  // path only settles a reservation. It cannot grant an agent launch.
+  async recoverAddition(task: TaskRecord): Promise<void> {
+    const link = task.layout;
+    if (
+      link?.name !== EMPTY_TASK_LAYOUT ||
+      task.assistant_intent ||
+      !['active', 'review'].includes(task.state)
+    )
+      return;
+    await this.withTaskLock(link.run_id, async () => {
+      const current = readTask(task.task_id);
+      assertLayoutOpenable(current);
+      if (
+        current.layout?.run_id !== link.run_id ||
+        current.layout.name !== EMPTY_TASK_LAYOUT ||
+        current.assistant_intent ||
+        current.deletion
+      )
+        throw new FleetError('conflict', 'Task changed.');
+      this.verifyProvenance(current);
+      const engine = this.service().open(link.run_id);
+      const state = engine.snapshot();
+      if (
+        state.rooms[EMPTY_TASK_ROOM]?.state !== 'provisioning' ||
+        !Object.keys(state.additional_members ?? {}).some(
+          (key) => !state.participants[key]?.instance,
+        )
+      )
+        return;
+      const { settleUnstartedAddition } = await import('../rooms-tasks/add-member.js');
+      await engine.recoverAddition(layoutSupervisorId(), EMPTY_TASK_ROOM, (slot, entry) =>
+        settleUnstartedAddition(current.task_id, link.run_id, slot, entry, this),
+      );
+    });
+  }
+
   /** Starting a mission initializes every room and its required agents before Active. */
   async initializeRooms(task: TaskRecord): Promise<void> {
+    await this.recoverAddition(task);
     await this.withTaskLock(task.layout!.run_id, async () => {
       const current = readTask(task.task_id);
       if (current.deletion?.status === 'pending' || current.terminal_intent || !['provisioning', 'active'].includes(current.state))
@@ -328,6 +366,7 @@ export class TaskLayouts {
       await this.ensureRun(task, assertLayoutOpenable);
       // If deletion removed the run since, fail rather than recreate it.
       if (!this.runExists(link)) throw new FleetError('conflict', 'task layout run was removed');
+      await this.recoverAddition(task);
       await this.service().open(link.run_id).activate(layoutSupervisorId(), room!);
       return;
     }

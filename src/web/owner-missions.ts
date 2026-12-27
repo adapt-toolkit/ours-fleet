@@ -36,6 +36,26 @@ const summary = ({
   member_roles,
 }: TaskRecord) => ({ taskId, key, title, state, list, member_roles });
 
+// Project only public receipt fields under the current Owner binding.
+export function memberStatus(
+  member: Awaited<ReturnType<NonNullable<WebServices['taskRooms']>['memberAddition']>>,
+) {
+  const { requestId, roleId, state, taskId, retryable, reason } = member;
+  if (!['running', 'succeeded', 'attention', 'failed'].includes(state))
+    return { state: 'uncertain', code: 'unconfirmed' };
+  return {
+    requestId,
+    roleId,
+    state,
+    taskId,
+    ...(state === 'failed' &&
+    retryable === true &&
+    (reason === 'check_expired' || reason === 'check_failed')
+      ? { retryable, reason }
+      : {}),
+  };
+}
+
 export async function missionAction(
   s: WebServices,
   a: Admission,
@@ -225,11 +245,11 @@ export async function missionAction(
       await api.retryTaskLayoutCleanup(input);
       return { state: 'accepted', taskId };
     case 'member.get': {
-      const { requestId, roleId, state, retryable, reason } = await api.memberAddition(taskId, str.parse(p.requestId));
+      const member = await api.memberAddition(taskId, str.parse(p.requestId));
       requireBoundOwner(a);
-      return { requestId, roleId, state, taskId,
-        ...(state === 'failed' && retryable === true && (reason === 'check_expired' || reason === 'check_failed')
-          ? { retryable, reason } : {}) };
+      if (member.taskId !== taskId || member.requestId !== p.requestId)
+        return {state:'uncertain',code:'unconfirmed'};
+      return memberStatus(member);
     }
     case 'member.preview':
     case 'member.add': {

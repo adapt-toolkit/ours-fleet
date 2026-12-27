@@ -65,6 +65,17 @@ If a launch may have started, the reservation changed or cleanup is unresolved,
 inspect the existing member before recovery. Never retry a running or uncertain
 request automatically.
 
+Replaying `member.add` with the original payload reads the current member
+receipt. Changing its payload under the same command is a conflict. After a
+confirmed failure, a new Owner command starts a separate request.
+
+An interruption while preparing an Empty mission can leave the room in
+`provisioning`. Start the existing task or reopen the mission room to check
+the reservation. Fleet restores the previous membership only if the task,
+room, request and agent name still match, no launch was attempted and no
+membership or runtime evidence conflicts. The original receipt then records
+a retryable failure. Recovery never starts the missing member.
+
 Older Apps without these fields must update before adding a new member to this
 Fleet. Existing receipts remain readable. A newer App can still use an older
 Fleet when it reports the preview route missing. The App warns that such a host

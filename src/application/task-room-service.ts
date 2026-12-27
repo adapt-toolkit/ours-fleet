@@ -524,6 +524,8 @@ export class TaskRoomApplicationService {
     actor: TaskRoomActor; taskId: string; template?: string; members?: MemberOverrides; anonymous?: boolean; deferLayoutStart?: boolean;
   }): Promise<TaskRecord> {
     const result = await this.ensureTaskWork(input);
+    if (result.status === 'already_active' && result.task.layout?.name === EMPTY_TASK_LAYOUT)
+      await this.layouts().recoverAddition(result.task);
     if (result.status !== 'already_active')
       recordTaskProvisioningOutcome(this.taskProvisioningOutcome(result.task.task_id));
     return result.task;

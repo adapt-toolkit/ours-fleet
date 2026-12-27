@@ -23,7 +23,7 @@ import { accounts } from './owner-accounts.js';
 import type { WebAuth } from './auth.js';
 import {restartSummary} from '../application/lifecycle-summary.js';
 import { agentAction, boundOwner } from './owner-agents.js';
-import { missionAction } from './owner-missions.js';
+import { memberStatus, missionAction } from './owner-missions.js';
 import { redeem } from './owner-bridge.js';
 
 // The generic journal is not proof of access to the member's original room.
@@ -36,8 +36,10 @@ async function memberOutcome(s: WebServices, a: Admission, result: Outcome): Pro
       || result.requestId !== result.receipt) return unknown;
   try {
     const member = await s.taskRooms.memberAddition(result.taskId, result.requestId);
-    if (!boundOwner(a) || member.roleId !== result.roleId) return unknown;
-    return result;
+    if (!boundOwner(a) || member.roleId !== result.roleId || member.taskId !== result.taskId ||
+        member.requestId !== result.requestId) return unknown;
+    const status = memberStatus(member);
+    return status.state === 'uncertain' ? unknown : { receipt: result.receipt, ...status };
   } catch {
     return unknown;
   }

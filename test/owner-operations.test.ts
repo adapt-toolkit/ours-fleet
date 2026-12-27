@@ -356,6 +356,23 @@ it('moves one real mission with its key preserved and keeps progress under Assis
   expect(await run('member.add', rows[0].key!, fields)).toEqual(byId);
   expect(add).toHaveBeenCalledOnce();
   expect(add.mock.calls[0][1]).toMatchObject(fields);
+  for (const action of ['member.add', 'receipt'] as const) {
+    stored.mockResolvedValueOnce({
+      taskId: id,
+      requestId: String(byId.receipt),
+      roleId: 'Test',
+      state: 'failed',
+      error: 'private diagnostic',
+      reason: 'check_expired',
+      retryable: true,
+    });
+    const result =
+      action === 'receipt'
+        ? await run(action, String(byId.receipt))
+        : await run(action, id, fields);
+    expect(result).toEqual({ ...byId, state: 'failed', reason: 'check_expired', retryable: true });
+  }
+  expect(add).toHaveBeenCalledOnce();
   const revoked = await executeOwner(services, { ...grant, scope: 'different',
     input: { source, action: 'member.add', target: id, params: fields } });
   expect(revoked.state).toBe('rejected');

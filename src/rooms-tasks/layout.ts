@@ -326,6 +326,63 @@ export class RoomLayout {
       await this.activateRoom(s, key, s.definition.rooms[key]);
     },false,recoverTeam?key:undefined);
   }
+  async recoverAddition(
+    actor: string,
+    key: string,
+    settle: (slot: string, entry: { request_id: string; hash: string }) => void,
+  ): Promise<void> {
+    await this.operation(actor, async (s) => {
+      // operation rejects uncertain, closing or closed runs. In this protocol
+      // spawn intent precedes the launcher and remains until the instance is
+      // recorded in the same write. No manual seat is re-launched on recovery.
+      const room = s.rooms[key];
+      const missing = Object.keys(s.additional_members ?? {}).filter(
+        (slot) => !s.participants[slot]?.instance,
+      );
+      if (!missing.length) return;
+      const [slot] = missing;
+      const entry = s.additional_members![slot];
+      need(
+        missing.length === 1 &&
+          !Object.keys(s.definition.participants).length &&
+          !s.durableAssignment &&
+          s.owner &&
+          this.owner &&
+          canonicalJson(s.owner) === canonicalJson(ownerReference(this.owner)) &&
+          room?.state === 'provisioning' &&
+          room.owner_ready &&
+          !room.deleted &&
+          room.native &&
+          entry.room === key &&
+          entry.role === slot &&
+          entry.template === 'added-' + slot &&
+          s.agent_templates?.[entry.template] &&
+          !room.ready.includes(slot) &&
+          canonicalJson(s.participants[slot]) === canonicalJson({ owned: true }),
+        'Cannot prove which member was interrupted.',
+      );
+      const original = JSON.stringify(s);
+      delete s.additional_members![slot];
+      delete s.agent_templates![entry.template];
+      delete s.participants[slot];
+      room.spec.members = room.spec.members.filter((member) => member !== slot);
+      if (room.spec.roles) delete room.spec.roles[slot];
+      need(
+        Object.keys(s.participants).length === room.ready.length &&
+          room.ready.every(
+            (member) => s.participants[member]?.instance && room.spec.members.includes(member),
+          ) &&
+          room.spec.members.length === room.ready.length,
+        'Previous room membership changed.',
+      );
+      await this.assertRoomActive(s, key, slot);
+      need(JSON.stringify(this.snapshot()) === original, 'Member reservation changed.');
+      settle(slot, entry);
+      room.state = 'active';
+      this.save(s);
+    });
+  }
+
   /** Append an explicitly requested agent to an active owner-only room, with durable retry identity. */
   addMember(actor: string, input: LayoutAddition): Promise<void> {
     return this.operation(actor, async s => {
@@ -364,9 +421,11 @@ export class RoomLayout {
       }
     });
   }
-  private async assertRoomActive(s: RoomLayoutState, key: string): Promise<void> {
+  private async assertRoomActive(s: RoomLayoutState, key: string, absentRole?: string): Promise<void> {
     const room = s.rooms[key], native = await this.cowork.getRoom(room.native!.room_id);
     need(native?.identity_cid === room.native!.identity_cid && native.state === 'active', 'native room missing, changed or inactive');
+    if (absentRole) need(!native.seats.some(seat => seat.role === absentRole && seat.seat_state !== 'removed'),
+      'Member already has a room seat.');
     if (s.owner) need(native.seats.some(seat => canonicalAddress(seat.identity_cid) === canonicalAddress(s.owner!.cid)
       && seat.role === s.owner!.role && seat.seat_state === 'active'), 'owner membership not active');
     need(room.spec.members.every(member => native.seats.some(seat => seat.identity_cid === s.participants[instanceKey(s.definition, member, key)].instance!.cid
