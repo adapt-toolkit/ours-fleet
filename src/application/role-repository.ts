@@ -160,7 +160,10 @@ export class RoleRepository {
     const { temporaryRoot, configProblem } = scan;
     const config = scan.configuredByName.get(name);
     const inPermanent = scan.permanent.has(name);
-    const inTemporary = scan.temporary.has(name);
+    // A configured role owns only permanent state. Never substitute a
+    // same-named temporary worker's identity, socket, history or lineage.
+    const temporaryExists = scan.temporary.has(name);
+    const inTemporary = !config && temporaryExists;
     const problems: Problem[] = configProblem ? [configProblem] : [];
     if (config && inPermanent && !startsNewConversation(config.harness) && instructionsPending(agentDir(name),config)) problems.push({
       code:'instructions_pending',severity:'warning',detail:'Changed instructions have not been applied to this conversation.',
@@ -173,8 +176,8 @@ export class RoleRepository {
       if (strict && read.problem) throw new Error('temporary role snapshot unavailable');
       if (read.problem) { problems.push(read.problem); stateHealth = 'corrupt'; }
     }
-    if (inPermanent && inTemporary)
-      problems.push({ code: 'duplicate_state', severity: 'error', detail: 'both permanent and temporary state exist' });
+    if ((config || inPermanent) && temporaryExists)
+      problems.push({ code: 'duplicate_state', severity: 'error', detail: 'permanent and temporary roles share a name' });
     const intended = config?.session ?? tempRole?.session;
     const detected = probeBackend ? await this.detect(name, intended) : 'none';
     if (intended && detected !== 'none' && detected !== intended && detected !== 'ambiguous')
