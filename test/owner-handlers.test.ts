@@ -163,8 +163,8 @@ const missions: TestCase[] = [
   ['task.block', 'taskRooms.blockTask', [{ ...input, reason: 'why' }], { reason: 'why' }],
   ['task.unblock', 'taskRooms.unblockTask', [input], {}],
   ['task.review', 'taskRooms.reviewTask', [input], {}],
-  ['task.finish', 'taskRooms.finishTask', [input], { confirmation }, { task }, true],
-  ['task.cancel', 'taskRooms.cancelTask', [input], { confirmation }, { task }, true],
+  ['task.finish', 'taskRooms.finishTask', [input], {}, { task }],
+  ['task.cancel', 'taskRooms.cancelTask', [input], {}, { task }],
   [
     'task.delete',
     'taskRooms.requestTaskDeletion',
@@ -201,9 +201,8 @@ const missions: TestCase[] = [
     'room.close',
     'taskRooms.launchTaskLayoutOperation',
     [{ ...input, operation: 'close-room', room: 'hub' }],
-    { room: 'hub', confirmation },
+    { room: 'hub' },
     receipt,
-    true,
   ],
   [
     'room.open',
@@ -308,11 +307,11 @@ for (const [cases, handler] of [
         const service = (group[member] = (
           ['settings', 'catalog', 'review'].includes(parts[0]!) ? group[member] : vi.fn()
         ).mockReturnValue(value));
-        const execute = (words: string) =>
+        const execute = (words: string, given = params) =>
           handler(
             services as WebServices,
             {
-              input: { action, target, params },
+              input: { action, target, params: given },
               cid: 'cid',
               canonicalTarget: taskId,
               words: directWords(words),
@@ -322,7 +321,9 @@ for (const [cases, handler] of [
           );
         const request = action==='session.native'?'Atlas status hub workspace-write':'Atlas status hub';
         if (protectedTarget) {
-          await expect(execute('SomeoneElse status hub')).rejects.toMatchObject({
+          await expect(handler === missionAction
+            ? execute(request, { ...params, confirmation: 'SomeoneElse' })
+            : execute('SomeoneElse status hub')).rejects.toMatchObject({
             code: 'forbidden',
           });
           expect(service).not.toHaveBeenCalled();
@@ -402,10 +403,10 @@ it('reports failed room provisioning separately from pending work', async () => 
     await missionAction({ taskRooms: api } as unknown as WebServices, a, key, vi.fn()),
   ).toMatchObject({ state: 'failed', taskId });
 });
-it('checks the requested room as well as the mission before closing', async () => {
+it('closes the explicit room independently of the conversation text', async () => {
   const launchTaskLayoutOperation = vi.fn();
   const a = {
-    input: { action: 'room.close', target, params: { room: 'other', confirmation } },
+    input: { action: 'room.close', target, params: { room: 'other' } },
     canonicalTarget: taskId,
     words: directWords('Atlas hub'),
   } as Admission;
@@ -416,6 +417,6 @@ it('checks the requested room as well as the mission before closing', async () =
       key,
       vi.fn(),
     ),
-  ).rejects.toMatchObject({ code: 'forbidden' });
-  expect(launchTaskLayoutOperation).not.toHaveBeenCalled();
+  ).resolves.toMatchObject({ state: 'accepted', taskId });
+  expect(launchTaskLayoutOperation).toHaveBeenCalledWith({ ...input, operation: 'close-room', room: 'other' });
 });

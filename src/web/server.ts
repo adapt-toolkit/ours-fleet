@@ -1,5 +1,4 @@
-import { supportsMissionAdditions } from '../rooms-tasks/template-layout.js';
-import { EMPTY_TASK_ROOM } from '../rooms-tasks/empty-layout.js';
+import { missionRoomKey, supportsMissionAdditions } from '../rooms-tasks/template-layout.js';
 import { SessionManagement } from '../application/session-management.js';
 import {registerModelSettings} from './model-settings.js';
 import { registerAgentPrivacy, livePersonalScope, withChatModes } from './agent-chat-privacy.js';
@@ -591,7 +590,7 @@ export async function buildWebServer(
     const pinned = !!(assistant_intent && assistant_team && task.layout);
     return { ...rest, ...(pinned ? { assistant_layout: true } : {}),
       ...(supportsMissionAdditions(task) && ['active', 'review'].includes(task.state) && !task.terminal_intent && !task.deletion
-        ? { member_addition_room_key: EMPTY_TASK_ROOM } : {}), ...taskContributionSummary(task), working_files: workingFilesSummary(task) };
+        ? { member_addition_room_key: missionRoomKey(task) } : {}), ...taskContributionSummary(task), working_files: workingFilesSummary(task) };
   };
   const wireTaskResult = <T>(result: T): T => {
     const value = result as Record<string, unknown> | undefined;

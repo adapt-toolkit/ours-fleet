@@ -24,7 +24,7 @@ import type { TaskLayoutLink, TaskRecord } from '../rooms-tasks/types.js';
 import { allocateLayoutMemberName, ownedLayoutRetirementSeats } from '../rooms-tasks/layout-member-retirement.js';
 import { eraseMemberArtifacts } from '../rooms-tasks/erasure.js';
 import { assertTaskRegistrationsAbsent } from '../supervisor/catalog.js';
-import { supportsMissionAdditions, templateMission, templateRun } from '../rooms-tasks/template-layout.js';
+import { missionRoomKey, supportsMissionAdditions, templateMission, templateRun } from '../rooms-tasks/template-layout.js';
 import { roomAuthorityRules } from '../rooms-tasks/member-startup.js';
 import { EMPTY_TASK_LAYOUT, EMPTY_TASK_ROOM } from '../rooms-tasks/empty-layout.js';
 
@@ -176,7 +176,6 @@ export class TaskLayouts {
     const link = task.layout;
     if (
       !link || !supportsMissionAdditions(task) ||
-      task.assistant_intent ||
       !['active', 'review'].includes(task.state)
     )
       return;
@@ -186,7 +185,6 @@ export class TaskLayouts {
       if (
         current.layout?.run_id !== link.run_id ||
         !supportsMissionAdditions(current) ||
-        current.assistant_intent ||
         current.deletion
       )
         throw new FleetError('conflict', 'Task changed.');
@@ -194,15 +192,15 @@ export class TaskLayouts {
       const engine = this.service().open(link.run_id);
       const state = engine.snapshot();
       if (
-        state.rooms[EMPTY_TASK_ROOM]?.state !== 'provisioning' ||
+        state.rooms[missionRoomKey(current)]?.state !== 'provisioning' ||
         !Object.keys(state.additional_members ?? {}).some(
           (key) => !state.participants[key]?.instance,
         )
       )
         return;
       const { settleUnstartedAddition } = await import('../rooms-tasks/add-member.js');
-      await engine.recoverAddition(layoutSupervisorId(), EMPTY_TASK_ROOM, (slot, entry) =>
-        settleUnstartedAddition(current.task_id, link.run_id, slot, entry, this), templateMission(current),
+      await engine.recoverAddition(layoutSupervisorId(), missionRoomKey(current), (slot, entry) =>
+        settleUnstartedAddition(current.task_id, link.run_id, slot, entry, this), link.name !== EMPTY_TASK_LAYOUT,
       );
     });
   }
@@ -244,7 +242,7 @@ export class TaskLayouts {
       if (!supportsMissionAdditions(current) || current.layout?.run_id !== link.run_id)
         throw new FleetError('conflict', 'Mission membership changed.');
       await this.service().open(link.run_id).addMember(layoutSupervisorId(),
-        { ...input, room: EMPTY_TASK_ROOM }, templateMission(current));
+        { ...input, room: missionRoomKey(current) }, link.name !== EMPTY_TASK_LAYOUT);
     });
   }
 

@@ -18,8 +18,7 @@ import { sealTemplateSnapshot } from './templates.js';
 import { assertMemberNameAvailable, provisionMembers } from './provision.js';
 import type { CoworkAdapter } from './cowork-adapter.js';
 import type { TaskLayouts } from '../application/task-layouts.js';
-import { supportsMissionAdditions } from './template-layout.js';
-import { EMPTY_TASK_ROOM } from './empty-layout.js';
+import { missionRoomKey, supportsMissionAdditions } from './template-layout.js';
 import { binderKey } from '../agent-ours/state.js';
 import { privateRuntimeRoot } from '../agent-ours/service.js';
 import { tempArchiveForCreationAction } from '../temp-lifecycle.js';
@@ -64,7 +63,7 @@ function pathFor(taskId:string, requestId:string) {
 // still carry task and request IDs, but cannot authorize a new launch.
 function memberTarget(task: ReturnType<typeof getTask>, layouts?: TaskLayouts) {
   const view = task.layout && layouts?.view(task);
-  const mission = view?.rooms.find(room => room.key === EMPTY_TASK_ROOM);
+  const mission = view?.rooms.find(room => room.key === missionRoomKey(task));
   const classic = !task.layout && task.room_id ? getRoomRecord(task.room_id) : undefined;
   const roomId = mission?.room_id ?? classic?.room_id;
   const cid = mission?.identity_cid ?? classic?.room_identity_cid;
@@ -115,7 +114,7 @@ export function planMember(taskId: string, r: Selection, cfg: FleetConfig, layou
   const task = getTask(taskId);
   // Only for a preview or a request proven to have no receipt. An existing
   // receipt whose room disappeared must still fail closed as an unknown outcome.
-  if (task.assistant_team || (task.layout && !supportsMissionAdditions(task)))
+  if (task.layout && !supportsMissionAdditions(task))
     refuse('fixed_membership');
   let target: string;
   try {
@@ -221,7 +220,6 @@ export function settleUnstartedAddition(
     task.layout?.run_id !== runId ||
     task.deletion ||
     task.terminal_intent ||
-    task.assistant_intent ||
     !['active', 'review'].includes(task.state) ||
     running.has(path) ||
     receipt.requestId !== entry.request_id ||
@@ -304,13 +302,12 @@ export async function requestMemberAddition(input: {
         preview: structuredClone(preview),
         guard() {
           requireLocalLaunch();
-          if (!recheck) throw Error('A live Owner request is required.');
+          if (!recheck) throw Error('The member request is no longer active.');
           recheck();
           assertSelected();
           const current = getTask(taskId);
           assertReservation();
           if (
-            current.assistant_intent ||
             current.deletion ||
             current.terminal_intent ||
             !['active', 'review'].includes(current.state)
@@ -342,7 +339,7 @@ export async function requestMemberAddition(input: {
         !['active', 'review'].includes(task.state) ||
         task.terminal_intent ||
         task.deletion?.status === 'pending' ||
-        view?.rooms.find((room) => room.key === EMPTY_TASK_ROOM)?.state !== 'active' ||
+        view?.rooms.find((room) => room.key === missionRoomKey(task))?.state !== 'active' ||
         view.uncertain ||
         view.closing
       )

@@ -230,7 +230,7 @@ export class TaskRoomApplicationService {
     const cfg = (this.deps.loadConfiguration ?? loadConfig)(this.configurationPath);
     const { preview, assertSelected } = planMember(
       taskId,
-      { ...request, configurationRevision: revision },
+      request,
       cfg,
       this.layouts(),
     );

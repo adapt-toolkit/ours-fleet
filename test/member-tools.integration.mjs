@@ -30,7 +30,7 @@ try {
   const { agentDir, stateRoot } = await load('paths');
   assert.ok(stateRoot() === root || stateRoot().startsWith(root + '/'));
   const { activateChat, verifiedChatBinding } = await load('assistant-chat/binding');
-  const { openChat } = await load('assistant-chat/store');
+
   const { startMcpEndpoint } = await load('agent-ours/mcp-endpoint');
   const { socketPath } = await load('socket-path');
   const { ownerTicket } = await load('web/owner-runner');
@@ -225,8 +225,6 @@ try {
   assert.equal(starts.length, 1);
   assert.equal(seats.length, 2);
   const original = structuredClone(seats);
-  let active = [];
-  let binding;
   async function connect(role) {
     const dir = agentDir(role),
       cid = role + '@' + 'a'.repeat(64);
@@ -239,11 +237,11 @@ try {
       socket: socketPath(join(bridge, 'g2.sock')),
     };
     write(desc, { ...params, cid, role });
-    const runtime = { ...params, role, dir, cid, task: false, promptIds: () => active };
+    const runtime = { ...params, role, dir, cid, task: false, promptIds: () => [] };
     const assistant = role === 'Assistant';
     if (assistant) {
       activateChat(runtime);
-      binding = verifiedChatBinding(runtime);
+      const binding = verifiedChatBinding(runtime);
       assert.ok(binding);
     }
     const endpoint = await startMcpEndpoint({
@@ -252,8 +250,9 @@ try {
       client: {},
       identities: { list: async () => [role] },
       remoteDaemonFiles: true,
+      managedRuntime: () => runtime,
       personal: () => (assistant ? verifiedChatBinding(runtime) : undefined),
-      teamInputs: assistant ? () => assert.fail('wrong launch path') : undefined,
+      teamInputs: () => assert.fail('wrong launch path'),
       teamStart: async () => assert.fail('new team attempted'),
     });
     cleanup.push(() => endpoint.close());
@@ -271,11 +270,11 @@ try {
     const { tools } = await client.listTools();
     assert.equal(
       tools.some((t) => t.name === 'fleet_owner'),
-      assistant,
+      true,
     );
     assert.equal(
       tools.some((t) => t.name === 'fleet_assistant_task'),
-      assistant,
+      true,
     );
     return client;
   }
@@ -298,46 +297,23 @@ try {
     },
   });
   cleanup.push(() => control.close());
-  const chat = openChat(stateRoot());
-  cleanup.push(() => chat.close());
-  let index = 0;
-  function message(side, text) {
-    const key = 'turn-' + ++index;
-    const { message_id } = chat.commit(binding.scope, { side, key, text, files: [] });
-    if (side === 'owner') {
-      chat.db
-        .prepare('UPDATE entries SET promptId=?,delivery=? WHERE id=?')
-        .run(key, 'working', message_id);
-      active = [key];
-    }
-    return message_id;
-  }
   const parse = (r) => {
     assert.ok(!r.isError, JSON.stringify(r.content));
     return JSON.parse(r.content[0].text);
   };
-  const sources = async () =>
-    parse(
-      await assistant.callTool({
-        name: 'fleet_assistant_task',
-        arguments: { request: { action: 'sources' } },
-      }),
-    );
   const send = (request) => assistant.callTool({ name: 'fleet_owner', arguments: { request } });
-  let source = message('owner', 'Add Coordinate to ' + target + ' with Brain Standard');
-  assert.ok((await sources()).includes(source));
   const invoke = async (action, params = {}, to = target, extra = {}) =>
-    parse(await send({ source, action, params, target: to, ...extra }));
+    parse(await send({ action, params, target: to, ...extra }));
   const help = await invoke('help', {}, 'missions');
   assert.match(help.actions['member.add'], /previewHash/);
-  const configRead = await invoke('config.get', {}, 'fleet');
+  const configRead = await invoke('choices', {}, 'fleet');
   assert.equal(configRead.templateRoles.Coordinate, 'Lead');
   const add = {
     agentTemplate: 'Coordinate',
     role: configRead.templateRoles.Coordinate,
     slot: 'second',
     brain: 'Standard',
-    configurationRevision: configRead.revision,
+    configurationRevision: configRead.configurationRevision,
   };
   const preview = await invoke('member.preview', add);
   const http = await app('POST', path + '/preview', add);
@@ -346,7 +322,7 @@ try {
   assert.equal(preview.model, 'gpt-6-luna');
   assert.equal(preview.effort, 'low');
   const params = { ...add, previewHash: preview.previewHash };
-  const request = { source, action: 'member.add', target, params };
+  const request = { requestId: 'add-second', action: 'member.add', target, params };
   drop = true;
   const failed = await send(request);
   assert.equal(failed.isError, true);
@@ -360,9 +336,8 @@ try {
   const replay = parse(await send(request));
   assert.equal(replay.requestId, status.requestId);
   assert.equal(replay.roleId, status.roleId);
-  const conflict = await invoke('member.add', { ...params, slot: 'renamed' });
-  assert.equal(conflict.reason, 'member_already_requested');
-  assert.equal(conflict.previousReceipt, lost.receipt);
+  const conflict = await invoke('member.add', { ...params, slot: 'renamed' }, target, { requestId: request.requestId });
+  assert.equal(conflict.code, 'idempotency_conflict');
   assert.equal(starts.length, 2);
   assert.deepEqual(seats.slice(0, 2), original);
   assert.equal(seats.length, 3);
@@ -373,23 +348,8 @@ try {
   console.log(
     'Existing room, HTTP preview and receipt, MCP add, lost reply, replay and renamed retry verified',
   );
-  source = message('owner', 'Add another reviewer to ' + target);
-  const check = { ...add, agentTemplate: 'Check', slot: 'third', role: 'Reviewer' };
-  delete check.brain;
-  const shown = await invoke('member.preview', check);
-  const denied = await invoke('member.add', { ...check, previewHash: shown.previewHash });
-  assert.equal(denied.reason, 'confirm_choice');
-  assert.equal(starts.length, 2);
-  message('assistant', 'Add Check to ' + target + ' using the template default gpt-6-luna low?');
-  source = message('owner', 'Да');
-  const approved = await invoke('member.preview', check);
-  assert.equal(approved.changed, false);
-  const confirmed = await invoke(
-    'member.add',
-    { ...check, previewHash: approved.previewHash },
-    target,
-    { confirmedProposal: 'member.add' },
-  );
+  const check = { slot: 'third', agentTemplate: 'Check', role: 'Reviewer' };
+  const confirmed = await invoke('member.add', check, target, { requestId: 'add-third' });
   assert.ok(confirmed.requestId, JSON.stringify(confirmed));
   await settled(confirmed.requestId);
   assert.equal(starts.length, 3);
@@ -397,12 +357,11 @@ try {
   assert.equal(rooms.size, 1);
   assert.deepEqual(seats.slice(0, 2), original);
   const backlog = (await app('POST', '', { title: 'No room', backlog: true })).task;
-  source = message('owner', 'Add Check to ' + backlog.key);
   const unavailable = await invoke('member.preview', check, backlog.key);
   assert.equal(unavailable.reason, 'room_unavailable');
   assert.equal(starts.length, 3);
   console.log(
-    'One supplied proposal and yes, no room refusal, three total seats launched including original, tickets redeemed',
+    'Without message, proposal or mandatory preview, no room refusal, three total seats launched including original, tickets redeemed',
     redeemed,
   );
 } finally {

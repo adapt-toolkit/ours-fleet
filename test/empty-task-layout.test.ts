@@ -1073,7 +1073,7 @@ it.each([
   }
 });
 
-it('explains fixed mission membership for an arbitrary or Assistant layout before resolving the room',async()=>{
+it('explains fixed mission membership for an arbitrary named layout before resolving the room',async()=>{
   const {createTask}=await import('../src/rooms-tasks/task-state.js');
   const f=await fixture();
   try{

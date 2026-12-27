@@ -3,7 +3,7 @@
  * no live rooms, agents, daemons or gateways are touched. Detached workers run
  * in-process through the same `task _layout` entry used by the CLI worker. */
 import { it, expect, beforeEach, afterEach } from 'vitest';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { existsSync, writeFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { writeV2Fixture } from './v2-fixture.js';
@@ -65,6 +65,8 @@ it('launches a reviewed CLI template as one mission with its sealed slots and an
       members: [{ slot: 'dev', role: 'Developer', agent_template: 'Agent', count: 2 }],
     } },
   });
+  mkdirSync(join(root, 'fleet', 'roles'), { recursive: true, mode: 0o700 });
+  writeFileSync(join(root, 'fleet', 'roles', 'Reviewer.yaml'), 'mission: Review the mission\n', { mode: 0o600 });
   const f = fakes();
   const spawn = vi.spyOn(f.supervisor, 'spawn');
   const create = vi.spyOn(f.cowork, 'createRoom');
@@ -112,6 +114,13 @@ it('launches a reviewed CLI template as one mission with its sealed slots and an
   expect((await app.startTask({ actor, taskId: task.task_id, template: 'pair', memberReview: {} })).state).toBe('active');
   expect(create).toHaveBeenCalledOnce();
   expect(spawn).toHaveBeenCalledTimes(2);
+  const choice = { slot: 'Reviewer', role: 'Reviewer', agentTemplate: 'Agent' };
+  const request = { ...choice, requestId: 'extra-reviewer', previewHash: (await app.previewMember(task.task_id, choice)).previewHash };
+  await app.addMember(task.task_id, request, undefined, () => {});
+  await expect.poll(async () => (await app.memberAddition(task.task_id, request.requestId)).state).toBe('succeeded');
+  expect((await app.addMember(task.task_id, request, undefined, () => {})).state).toBe('succeeded');
+  expect(layouts.view(task)!.rooms[0].ready).toHaveLength(3);
+  expect(spawn).toHaveBeenCalledTimes(3);
 });
 
 it('observes a layout mission from its native seats without a legacy room or any new work', async () => {

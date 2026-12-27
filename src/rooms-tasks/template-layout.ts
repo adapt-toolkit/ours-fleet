@@ -13,8 +13,13 @@ export function templateMission(task: TaskRecord) {
 }
 
 export function supportsMissionAdditions(task: TaskRecord) {
-  return !task.assistant_intent && !task.assistant_team &&
-    (task.layout?.name === EMPTY_TASK_LAYOUT || templateMission(task));
+  if (task.assistant_intent || task.assistant_team)
+    return !!(task.assistant_intent && task.assistant_team && task.layout?.run_id === 'task-' + task.task_id);
+  return task.layout?.name === EMPTY_TASK_LAYOUT || templateMission(task);
+}
+
+export function missionRoomKey(task: TaskRecord) {
+  return task.assistant_team ? 'task' : EMPTY_TASK_ROOM;
 }
 
 export function templateSource(plan: Plan): RoomLayoutDefinition {

@@ -77,7 +77,10 @@ export class NativeLayoutSupervisor implements LayoutSupervisor {
     if (task?.layout && task.execution_plan && !review)
       throw Error('Start this mission with its saved template and current agent choices.');
     let agentDefinition=definition;
-    if(task?.assistant_intent) {
+    const originalSeat = task?.assistant_team?.seats.some(seat => seat.key === key);
+    if (task?.assistant_intent && !originalSeat && !review)
+      throw Error('A new team member requires its own reservation.');
+    if (task?.assistant_intent && originalSeat) {
       if(!recheck)throw Error('team_launch_missing_approval');
       const {seatTemplate}=await import('../application/team-launch.js');
       recheck();
@@ -89,7 +92,7 @@ export class NativeLayoutSupervisor implements LayoutSupervisor {
       creationActionId: `${this.runId}:${key}`, surface: review ? 'web' : 'cli' };
     const bin = fileURLToPath(new URL('../cli.js', import.meta.url));
     if (review) {
-      if (!task || task.assistant_intent || !recheck || !refuseBeforeLaunch || review.roleId !== name)
+      if (!task || originalSeat || !recheck || !refuseBeforeLaunch || review.roleId !== name)
         throw Error('Member launch does not match the reviewed role.');
       const { createReviewedRoomMember } = await import('../application/role-creation-service.js');
       await createReviewedRoomMember(options, bin, review.preview, recheck, refuseBeforeLaunch);
