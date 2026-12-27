@@ -69,7 +69,7 @@ const launchProblems = {
 
 export class LaunchPrerequisiteError extends FleetError {
   constructor(readonly reason: keyof typeof launchProblems) {
-    super('prerequisite_unavailable', launchProblems[reason], { details: { reason } });
+    super('invalid_request', launchProblems[reason], { details: { reason } });
   }
 }
 

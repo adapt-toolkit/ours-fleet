@@ -548,7 +548,7 @@ export async function runOnce(
 // prompt text, login code, private pathname or transport error.
 export function ownerFailure(error: unknown, read = false): Outcome {
   if (error instanceof LaunchPrerequisiteError)
-    return {state: 'rejected', code: error.code, reason: error.reason, message: error.message};
+    return {state: 'rejected', code: 'prerequisite_unavailable', reason: error.reason, message: error.message};
   const code =
     error instanceof FleetError
       ? error.code
