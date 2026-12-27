@@ -1,3 +1,5 @@
+import { FLEET_PROXY_CALLER_ENV, FLEET_PROXY_STATE_DIR_ENV } from '../fleet-proxy.js';
+import { MemberNotStarted, type MemberReview } from './member-review.js';
 import { reviewedAddition } from './reviewed-addition.js';
 import { requireManualLaunch } from '../application/team-authority.js';
 import { publishFleetResourceCommit } from '../application/resource-observer.js';
@@ -58,7 +60,7 @@ function brainOverride(brain: AddMemberRequest['brain']) {
   return { overrides: { brain: { inline: { harness, session: session ?? 'acp',
     ...(model !== undefined ? { model } : {}), ...(effort !== undefined ? { effort } : {}) } } } };
 }
-interface Receipt { target?:string; requestId:string; taskId:string; roleId:string; hash:string; state:'running'|'succeeded'|'attention'|'failed'; error?:string }
+interface Receipt { reason?: MemberNotStarted['reason']; retryable?:true; target?:string; requestId:string; taskId:string; roleId:string; hash:string; state:'running'|'succeeded'|'attention'|'failed'; error?:string }
 const running = new Set<string>();
 function pathFor(taskId:string, requestId:string) {
   if (!/^[a-z0-9]{10,40}$/.test(taskId) || !/^[a-zA-Z0-9_-]{8,80}$/.test(requestId)) throw new TaskStateError('Invalid task or request ID');
@@ -246,6 +248,52 @@ export async function requestMemberAddition(input: {
     const { cfg, cowork, approve } = await input.prepare(r);
     const { plan, preview, target, assertSelected } = planMember(taskId, r, cfg, input.layouts);
     const recheck = approve?.(preview);
+    function review(receipt: Receipt): MemberReview {
+      const { roleId } = receipt;
+      const expected = JSON.stringify(receipt) + '\n';
+      const assertReservation = () => {
+        if (
+          !running.has(path) ||
+          readFileSync(path, 'utf8') !== expected ||
+          memberTarget(getTask(taskId), input.layouts) !== target
+        )
+          throw Error('Member receipt no longer describes this launch.');
+      };
+      return {
+        assertReservation,
+        roleId,
+        preview: structuredClone(preview),
+        guard() {
+          requireManualLaunch(
+            !!process.env[FLEET_PROXY_STATE_DIR_ENV] || !!process.env[FLEET_PROXY_CALLER_ENV],
+          );
+          if (!recheck) throw Error('A live Owner request is required.');
+          recheck();
+          assertSelected();
+          const current = getTask(taskId);
+          assertReservation();
+          if (
+            current.assistant_intent ||
+            current.deletion ||
+            current.terminal_intent ||
+            !['active', 'review'].includes(current.state)
+          )
+            throw Error('Member receipt no longer describes this launch.');
+        },
+      };
+    }
+    function failed(receipt: Receipt, error: unknown) {
+      if (error instanceof MemberNotStarted) {
+        receipt.state = 'failed';
+        receipt.retryable = true;
+        receipt.reason = error.reason;
+        receipt.error = error.message;
+      } else {
+        receipt.state = 'attention';
+        receipt.error =
+          'Member launch is not confirmed. Inspect the existing task and agent before recovery.';
+      }
+    }
     assertSelected();
     input.guard?.();
     const task = getTask(taskId);
@@ -281,15 +329,18 @@ export async function requestMemberAddition(input: {
       };
       const finish = publishRunning(path, receipt);
       void input.layouts
-        .addMember(task, { key: r.slot, role: r.slot, requestId: r.requestId, hash, definition })
+        .addMember(task, {
+          key: r.slot,
+          role: r.slot,
+          requestId: r.requestId,
+          hash,
+          definition,
+          review: review(receipt),
+        })
         .then(() => {
           receipt.state = 'succeeded';
         })
-        .catch(() => {
-          receipt.state = 'attention';
-          receipt.error =
-            'Member launch is not confirmed. Inspect the task layout and agent before recovery.';
-        })
+        .catch((error) => failed(receipt, error))
         .finally(finish)
         .catch(() => {});
       return memberAddition(taskId, r.requestId, input.layouts);
@@ -341,23 +392,10 @@ export async function requestMemberAddition(input: {
       reviewedAddition({
         taskId,
         roomId: room.room_id,
-        roleId,
         configPath: input.configPath,
         binPath: input.binPath,
         template,
-        preview,
-        guard() {
-          recheck();
-          assertSelected();
-          const active = memberAddition(taskId, r.requestId, input.layouts, hash);
-          if (
-            !running.has(path) ||
-            active.state !== 'running' ||
-            active.roleId !== roleId ||
-            memberTarget(getTask(taskId), input.layouts) !== target
-          )
-            throw Error('Member receipt no longer describes this launch.');
-        },
+        ...review(receipt),
       });
     const finish = publishRunning(path, receipt);
     void (input.provision ?? provisionMembers)({
@@ -385,11 +423,7 @@ export async function requestMemberAddition(input: {
           receipt.error =
             'Admission is not confirmed. Inspect the existing launch; no automatic retry was made.';
       })
-      .catch(() => {
-        receipt.state = 'attention';
-        receipt.error =
-          'Member launch is not confirmed. Inspect the existing task and agent before recovery.';
-      })
+      .catch((error) => failed(receipt, error))
       .finally(finish)
       .catch(() => {});
     return memberAddition(taskId, r.requestId);

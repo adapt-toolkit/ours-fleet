@@ -63,7 +63,8 @@ export class NativeLayoutSupervisor implements LayoutSupervisor {
   }
   async spawn(key: string, template: string, snapshot?: AgentTemplateDefinition,
     labels: LabelCandidate[] = [], recheck?: () => void,
-    refuseBeforeLaunch?: (cause: Error) => never): Promise<LayoutInstance> {
+    refuseBeforeLaunch?: (cause: Error) => never,
+    review?: import('./member-review.js').MemberReview): Promise<LayoutInstance> {
     recheck?.();
     const definition = snapshot ?? this.templates[template];
     if (!definition) throw Error(`agent template not found in run snapshot: ${template}`);
@@ -80,11 +81,17 @@ export class NativeLayoutSupervisor implements LayoutSupervisor {
       recheck();
       agentDefinition=seatTemplate(task,key,definition,true);
     }
-    await spawnTemp({ name, temp: true, configPath: this.configPath, agentDefinition,
+    const options: import('../spawn.js').SpawnOpts = { name, temp: true, configPath: this.configPath, agentDefinition,
       ...(task ? { taskOwner: { taskId: task.task_id, layout: { runId: this.runId, participant: key },
         creationActionId: `${this.runId}:${key}` } } : {}),
-      creationActionId: `${this.runId}:${key}`, surface: 'cli' }, fileURLToPath(new URL('../cli.js', import.meta.url)),
-      undefined, { guard: recheck, refuseBeforeLaunch });
+      creationActionId: `${this.runId}:${key}`, surface: review ? 'web' : 'cli' };
+    const bin = fileURLToPath(new URL('../cli.js', import.meta.url));
+    if (review) {
+      if (!task || task.assistant_intent || !recheck || !refuseBeforeLaunch || review.roleId !== name)
+        throw Error('Member launch does not match the reviewed role.');
+      const { createReviewedRoomMember } = await import('../application/role-creation-service.js');
+      await createReviewedRoomMember(options, bin, review.preview, recheck, refuseBeforeLaunch);
+    } else await spawnTemp(options, bin, undefined, { guard: recheck, refuseBeforeLaunch });
     const deadline = Date.now() + 120_000; let last: unknown;
     while (Date.now() < deadline) {
       try { return await this.inspect(name, true); } catch (e) { last = e; }

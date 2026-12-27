@@ -1,8 +1,8 @@
+import { MemberNotStarted, type MemberReview } from './member-review.js';
 import type { SpawnOpts } from '../spawn.js';
 import { canonicalJson } from '../canonical-json.js';
-import { requireManualLaunch } from '../application/team-authority.js';
+import { PreLaunchRefusal, requireManualLaunch } from '../application/team-authority.js';
 import { FLEET_PROXY_CALLER_ENV, FLEET_PROXY_STATE_DIR_ENV } from '../fleet-proxy.js';
-import type { MemberPreview } from './add-member.js';
 import { readLaunchSnapshot } from './launch-snapshot.js';
 import { getTask } from './task-state.js';
 import { getRoomRecord } from './room-state.js';
@@ -11,16 +11,15 @@ import { storedRoomLaunchPolicy, type TemplateSnapshot } from './types.js';
 
 export type ReviewedLaunch = (options: SpawnOpts) => Promise<string>;
 
-export function reviewedAddition(input: {
-  taskId: string;
-  roomId: string;
-  roleId: string;
-  configPath?: string;
-  binPath: string;
-  template: TemplateSnapshot;
-  preview: MemberPreview;
-  guard: () => void;
-}): ReviewedLaunch {
+export function reviewedAddition(
+  input: MemberReview & {
+    taskId: string;
+    roomId: string;
+    configPath?: string;
+    binPath: string;
+    template: TemplateSnapshot;
+  },
+): ReviewedLaunch {
   const { taskId, roomId, roleId, binPath, configPath, guard } = input;
   const { template, preview } = structuredClone({
     template: input.template,
@@ -52,6 +51,7 @@ export function reviewedAddition(input: {
       sha256Text(canonicalJson(supplied.agentDefinition)) !== fingerprint
     )
       throw Error('Member launch does not match the reviewed role.');
+    const reserved = JSON.stringify(getRoomRecord(roomId));
     const current = () => {
       requireManualLaunch(
         !!process.env[FLEET_PROXY_STATE_DIR_ENV] || !!process.env[FLEET_PROXY_CALLER_ENV],
@@ -62,6 +62,7 @@ export function reviewedAddition(input: {
       const seat = room?.member_seats.find((s) => s.role_name === roleId);
       const launch = seat?.launch;
       if (
+        JSON.stringify(room) !== reserved ||
         task.assistant_intent ||
         task.layout ||
         task.room_id !== roomId ||
@@ -100,24 +101,33 @@ export function reviewedAddition(input: {
       )
         throw Error('The approved task, room or seat changed before launch.');
     };
-    current();
     const { createReviewedRoomMember } = await import('../application/role-creation-service.js');
-    return createReviewedRoomMember(
-      {
-        name: roleId,
-        identity: roleId,
-        temp: true,
-        configPath,
-        creationActionId,
-        roomMemberStartup: startup,
-        agentDefinition: definition,
-        surface: 'web',
-        loopSource: slot.loop_source,
-        ...(slot.loop_source === 'cli' && !definition.loops ? { noLoops: true } : {}),
-      },
-      binPath,
-      preview,
-      current,
-    );
+    let refusal: PreLaunchRefusal | undefined;
+    try {
+      return await createReviewedRoomMember(
+        {
+          name: roleId,
+          identity: roleId,
+          temp: true,
+          configPath,
+          creationActionId,
+          roomMemberStartup: startup,
+          agentDefinition: definition,
+          surface: 'web',
+          loopSource: slot.loop_source,
+          ...(slot.loop_source === 'cli' && !definition.loops ? { noLoops: true } : {}),
+        },
+        binPath,
+        preview,
+        current,
+        (cause) => {
+          throw (refusal = new PreLaunchRefusal(cause));
+        },
+      );
+    } catch (error) {
+      if (refusal && error === refusal)
+        throw new MemberNotStarted(refusal.cause, input.assertReservation);
+      throw error;
+    }
   };
 }

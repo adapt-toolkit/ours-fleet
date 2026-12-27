@@ -1,5 +1,6 @@
 import {reconcileTeamStep, stableRoomName} from './layout-recovery.js';
 import { canonicalAddress, samePrincipal } from '../ours-address.js';
+import { MemberNotStarted, type MemberReview } from './member-review.js';
 import { PreLaunchRefusal } from '../application/team-authority.js';
 import { publishFleetResourceCommit } from '../application/resource-observer.js';
 /** Durable local room-layout controller.
@@ -12,6 +13,16 @@ import { canonicalJson } from '../canonical-json.js';
 import { replaceFileAtomically, withFileLock } from '../atomic-file.js';
 import type { CoworkAdapter, CoworkRoomCreateResult } from './cowork-adapter.js';
 import { CoworkProtocolError } from './cowork-adapter.js';
+
+export interface LayoutAddition {
+  key: string;
+  room: string;
+  role: string;
+  requestId: string;
+  hash: string;
+  definition: import('../config.js').AgentTemplateDefinition;
+  review: MemberReview;
+}
 
 export interface LayoutOwner { cid: string; role: string; invite?: string }
 const ownerReference = (owner: LayoutOwner) => ({ cid: owner.cid, role: owner.role, fingerprint: createHash('sha256').update(owner.invite ?? '').digest('hex') });
@@ -40,7 +51,7 @@ export interface LayoutSupervisor {
   verify(instance: LayoutInstance): Promise<void>;
   spawn(key: string, template: string, definition?: import('../config.js').AgentTemplateDefinition,
     labels?: import('./member-naming.js').LabelCandidate[], recheck?: () => void,
-    refuseBeforeLaunch?: (cause: Error) => never): Promise<LayoutInstance>;
+    refuseBeforeLaunch?: (cause: Error) => never, review?: MemberReview): Promise<LayoutInstance>;
   join(instance: LayoutInstance, invite: string, roomCid: string, membership?: { roomId: string; role: string }): Promise<void>;
   assign(instance: LayoutInstance, assignment: LayoutAssignment): Promise<void>;
   /** Retire the exact instance, or confirm it is already stopped; never stop a replacement. */
@@ -174,9 +185,11 @@ export class RoomLayout {
       return work(s);
     });
   }
-  private async mutation<T>(s: RoomLayoutState, id: string, work: (recheck?: () => void, refuseBeforeLaunch?: (cause: Error) => never) => Promise<T>, commit: (result: T) => void): Promise<void> {
+  private async mutation<T>(s: RoomLayoutState, id: string, work: (recheck?: () => void, refuseBeforeLaunch?: (cause: Error) => never) => Promise<T>, commit: (result: T) => void, review?: MemberReview): Promise<void> {
     // A denied preflight has no external outcome to reconcile. Keep it retryable.
+    const prior = review && JSON.stringify(this.snapshot());
     const recheck = await this.beforeEffect?.(s, id);
+    if (review) need(JSON.stringify(this.snapshot()) === prior, 'Member reservation changed.');
     if(id.startsWith('assignment:') && this.supervisor.durableAssignments)s.durableAssignment=id;
     s.uncertain = id; this.save(s);
     let result: T;
@@ -185,24 +198,37 @@ export class RoomLayout {
       refusal = new PreLaunchRefusal(cause);
       throw refusal;
     };
-    const check = recheck && (() => {
-      try { recheck(); }
+    const unchanged = () => JSON.stringify(this.snapshot()) === JSON.stringify(s);
+    const check = (recheck || review) && (() => {
+      try {
+        recheck?.();
+        if (review) {
+          need(unchanged(), 'Member reservation changed.');
+          review.guard();
+        }
+      }
       catch (cause) { refuseBeforeLaunch(cause); }
     });
     try {
       result = await work(check || undefined, refuseBeforeLaunch);
     } catch (error) {
       // A transport failure or incomplete rollback still needs reconciliation.
-      if (id.startsWith('spawn:') && refusal && error === refusal) {
+      if (id.startsWith('spawn:') && refusal && error === refusal && unchanged()) {
+        review?.assertReservation();
         delete s.uncertain;
         this.save(s);
+        if (review) throw new MemberNotStarted(refusal.cause, review.assertReservation);
         throw refusal.cause;
       }
       throw error;
     }
+    if (review) {
+      review.assertReservation();
+      need(unchanged(), 'Member reservation changed.');
+    }
     commit(result); delete s.uncertain; delete s.durableAssignment; this.save(s);
   }
-  private async activateRoom(s: RoomLayoutState, key: string, spec: LayoutRoom): Promise<void> {
+  private async activateRoom(s: RoomLayoutState, key: string, spec: LayoutRoom, manual?: LayoutAddition): Promise<void> {
     const additions = Object.entries(s.additional_members ?? {}).filter(([, member]) => member.room === key);
     spec = { ...spec, members: [...spec.members, ...additions.map(([name]) => name)],
       roles: { ...spec.roles, ...Object.fromEntries(additions.map(([name, member]) => [name, member.role])) } };
@@ -215,6 +241,7 @@ export class RoomLayout {
       need(!p?.retired, 'participant retired');
     }
     if (s.rooms[key]?.state === 'active') { await this.assertRoomActive(s, key); return; }
+    if (manual) need(JSON.stringify(this.snapshot()) === JSON.stringify(s), 'Member reservation changed.');
     const room = s.rooms[key] ??= { spec, state: 'provisioning', ready: [] };
     room.spec = spec;
     this.save(s);
@@ -228,8 +255,17 @@ export class RoomLayout {
         // Pass exactly the template from the locked run, including ordinary
         // participants. The engine may have been opened before this revision.
         const definition = s.agent_templates?.[template];
+        const added = s.additional_members?.[member];
+        if (added) {
+          need(manual && manual.key === member && added.request_id === manual.requestId &&
+            added.hash === manual.hash && added.room === key &&
+            canonicalJson(manual.definition) === canonicalJson(definition),
+            'An unstarted addition requires its original live approval.');
+        }
+        const review = added ? manual?.review : undefined;
         await this.mutation(s, `spawn:${resolvedKey}`, (recheck, refuse) =>
-          this.supervisor.spawn(resolvedKey, template, definition, labels, recheck, refuse), i => { p.instance = i; });
+          this.supervisor.spawn(resolvedKey, template, definition, labels, recheck, refuse, review),
+          i => { p.instance = i; }, review);
         await this.verify(p.instance!);
       }
     }
@@ -291,17 +327,23 @@ export class RoomLayout {
     },false,recoverTeam?key:undefined);
   }
   /** Append an explicitly requested agent to an active owner-only room, with durable retry identity. */
-  addMember(actor: string, input: { key: string; room: string; role: string; requestId: string; hash: string;
-    definition: import('../config.js').AgentTemplateDefinition }): Promise<void> {
+  addMember(actor: string, input: LayoutAddition): Promise<void> {
     return this.operation(actor, async s => {
       need(!Object.keys(s.definition.participants).length, 'manual layout additions require an empty source layout');
       need(/^[A-Za-z][A-Za-z0-9_-]{0,31}$/.test(input.key) && !['constructor', 'prototype', '__proto__'].includes(input.key), 'invalid member key');
       need(s.owner && input.role !== s.owner.role, 'participant cannot use the owner role');
+      const before = structuredClone(s);
       const existing = s.additional_members?.[input.key];
       if (existing) need(existing.request_id === input.requestId && existing.hash === input.hash, 'this member slot already exists');
       else {
         need(s.rooms[input.room]?.state === 'active', 'adding an agent requires an active layout room');
         await this.assertRoomActive(s, input.room);
+        need(JSON.stringify(this.snapshot()) === JSON.stringify(before), 'Member reservation changed.');
+        try { input.review.guard(); }
+        catch (error) {
+          input.review.assertReservation();
+          throw new MemberNotStarted(error, input.review.assertReservation);
+        }
         const template = `added-${input.key}`;
         (s.additional_members ??= {})[input.key] = { room: input.room, role: input.role, template, request_id: input.requestId, hash: input.hash };
         (s.agent_templates ??= {})[template] = structuredClone(input.definition);
@@ -309,7 +351,17 @@ export class RoomLayout {
         s.rooms[input.room].state = 'provisioning';
         this.save(s);
       }
-      await this.activateRoom(s, input.room, s.definition.rooms[input.room]);
+      try {
+        await this.activateRoom(s, input.room, s.definition.rooms[input.room], input);
+      } catch (error) {
+        if (error instanceof MemberNotStarted) {
+          need(!existing && !s.uncertain && !s.participants[input.key]?.instance &&
+            JSON.stringify(this.snapshot()) === JSON.stringify(s), 'Member reservation changed.');
+          error.assertReservation();
+          this.save(before);
+        }
+        throw error;
+      }
     });
   }
   private async assertRoomActive(s: RoomLayoutState, key: string): Promise<void> {

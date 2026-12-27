@@ -291,8 +291,12 @@ describe('simple Cowork room member startup', () => {
     'selection',
     'receipt',
     'seat',
+    'after',
+    'pending',
     'late',
     'expired',
+    'blocked',
+    'cleanup',
     'proxy',
     'profile',
     'lost',
@@ -335,6 +339,27 @@ describe('simple Cowork room member startup', () => {
         cowork: () => h.cowork,
         binPath: () => '/nonexistent',
       });
+      if (mode === 'blocked') blockTask(taskId, 'external dependency unavailable');
+      const priorBlock = getTask(taskId).blocked;
+      const replaceSeat = () => {
+        const room = getRoomRecord(roomId)!;
+        updateMemberSeats(
+          roomId,
+          room.member_seats.map((seat) =>
+            seat.slot === 'Review'
+              ? { ...seat, slot: 'Changed', launch: { ...seat.launch!, action_id: 'reassigned' } }
+              : seat,
+          ),
+        );
+      };
+      if (mode === 'pending') {
+        const issue = vi.mocked(h.issueInvite).getMockImplementation()!;
+        vi.mocked(h.issueInvite).mockImplementationOnce(async (...args) => {
+          replaceSeat();
+          return issue(...args);
+        });
+      }
+      if (mode === 'cleanup') h.revokeInvite.mockRejectedValueOnce(Error('failed cleanup'));
       const selection = {
         slot: 'Review',
         role: 'Reviewer',
@@ -352,8 +377,10 @@ describe('simple Cowork room member startup', () => {
         previewHash: preview.previewHash,
       };
       const launcher = vi.fn();
+      let retry = false;
       const check = vi.spyOn(SessionCatalog.prototype, 'inline').mockImplementation(async () => {
-        if (mode === 'revoked') authorized = false;
+        if (retry) return;
+        if (['revoked', 'blocked', 'cleanup'].includes(mode)) authorized = false;
         if (mode === 'proxy') process.env[FLEET_PROXY_STATE_DIR_ENV] = '/nonexistent';
         if (mode === 'profile') {
           const { updateSubscriptionState } = await import('../src/subscriptions/store.js');
@@ -393,6 +420,7 @@ describe('simple Cowork room member startup', () => {
             bin,
             () => {
               launcher(opts);
+              if (mode === 'after') replaceSeat();
               if (mode === 'lost')
                 vi.mocked(h.cowork.recoverRoom).mockRejectedValueOnce(Error('lost after launch'));
               acceptSpawn?.(opts);
@@ -400,7 +428,7 @@ describe('simple Cowork room member startup', () => {
             {
               ...deps,
               onStage(stage) {
-                if (stage !== 'starting_temp') return;
+                if (retry || stage !== 'starting_temp') return;
                 if (mode === 'late') authorized = false;
                 if (mode === 'expired') vi.spyOn(Date, 'now').mockReturnValue(Date.now() + 16000);
               },
@@ -416,6 +444,17 @@ describe('simple Cowork room member startup', () => {
           })
           .not.toBe('running');
         const result = await service.memberAddition(taskId, request.requestId);
+        if (mode === 'after' || mode === 'pending') {
+          expect(getRoomRecord(roomId)?.member_seats.at(-1)).toMatchObject({
+            slot: 'Changed',
+            launch: { action_id: 'reassigned' },
+          });
+          expect(result.state).toBe('attention');
+          expect(result.retryable).toBeUndefined();
+          expect(launcher).toHaveBeenCalledTimes(mode === 'after' ? 1 : 0);
+          expect(h.revokeInvite).toHaveBeenCalledTimes(mode === 'pending' ? 1 : 0);
+          return;
+        }
         if (mode === 'lost') {
           expect(result.state).toBe('attention');
           expect(launcher).toHaveBeenCalledOnce();
@@ -458,6 +497,40 @@ describe('simple Cowork room member startup', () => {
           );
         } else if (mode !== 'proxy') await service.addMember(taskId, request, undefined, () => {});
         expect(launcher).toHaveBeenCalledTimes(mode === 'approved' || mode === 'lost' ? 1 : 0);
+        if (mode === 'seat') {
+          expect(getRoomRecord(roomId)?.member_seats.at(-1)).toMatchObject({
+            slot: 'Changed',
+            launch: { state: 'intent' },
+          });
+        }
+        if (mode === 'cleanup') {
+          expect(result.state).toBe('attention');
+          expect(result.retryable).toBeUndefined();
+          expect(getRoomRecord(roomId)?.member_seats).toHaveLength(2);
+        }
+        if (['revoked', 'late', 'expired', 'profile', 'selection', 'blocked'].includes(mode)) {
+          if (vi.isMockFunction(Date.now)) vi.mocked(Date.now).mockRestore();
+          expect(result).toMatchObject({ state: 'failed', retryable: true });
+          expect(getRoomRecord(roomId)?.member_seats).toHaveLength(1);
+          expect(getRoomRecord(roomId)?.additional_member_templates ?? []).toHaveLength(0);
+          expect(getTask(taskId).blocked).toEqual(priorBlock);
+          expect(h.revokeInvite).toHaveBeenCalledOnce();
+          retry = true;
+          authorized = true;
+          const fresh = {
+            ...selection,
+            configurationRevision: new FleetConfigService({ configPath: config }).read().revision,
+          };
+          const shown = await service.previewMember(taskId, fresh, guard);
+          const again = { ...fresh, requestId: 'retry-request', previewHash: shown.previewHash };
+          await service.addMember(taskId, again, undefined, guard);
+          await expect
+            .poll(async () => (await service.memberAddition(taskId, again.requestId)).state)
+            .not.toBe('running');
+          expect((await service.memberAddition(taskId, again.requestId)).state).toBe('succeeded');
+          expect(launcher).toHaveBeenCalledOnce();
+          expect(getTask(taskId).blocked).toEqual(priorBlock);
+        }
       } finally {
         if (mode === 'expired' && vi.isMockFunction(Date.now)) vi.mocked(Date.now).mockRestore();
         check.mockRestore();

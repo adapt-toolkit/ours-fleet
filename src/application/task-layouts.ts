@@ -172,8 +172,7 @@ export class TaskLayouts {
     });
   }
 
-  async addMember(task: TaskRecord, input: { key: string; role: string; requestId: string; hash: string;
-    definition: import('../config.js').AgentTemplateDefinition }): Promise<void> {
+  async addMember(task: TaskRecord, input: Omit<import('../rooms-tasks/layout.js').LayoutAddition,'room'>): Promise<void> {
     const link = task.layout!;
     await this.withTaskLock(link.run_id, async () => {
       const current = readTask(task.task_id);

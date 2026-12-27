@@ -1,3 +1,4 @@
+import { MemberNotStarted } from './member-review.js';
 import { requireManualLaunch } from '../application/team-authority.js';
 import { canonicalAddress, principalCidOf } from '../ours-address.js';
 import { readDefaultPrincipalCid, readRoomReadiness } from '../agent-ours/service.js';
@@ -8,7 +9,7 @@ import { join } from 'node:path';
 import { parse } from 'yaml';
 import type { CoworkAdapter, CoworkSeatInfo } from './cowork-adapter.js';
 import {
-  advanceSaga, setSagaError, updateMemberSeats, updateMemberStartup,
+  advanceSaga, setSagaError, updateMemberSeats, updateMemberStartup, discardUnstartedAppend,
   activateRoom, getRoomRecord,
 } from './room-state.js';
 import {
@@ -437,6 +438,21 @@ async function retainRunningLaunch(input: {
   return false;
 }
 
+// A late continuation cannot publish into, revoke or fail a replacement seat.
+class AppendChanged extends Error {
+  constructor() { super('Member reservation changed. Reconcile before recovery.'); }
+}
+function checkAppend(expected?: RoomOrchestrationRecord) {
+  if (expected && JSON.stringify(getRoomRecord(expected.room_id)) !== JSON.stringify(expected))
+    throw new AppendChanged();
+}
+
+class RefusedAppend extends Error {
+  constructor(readonly refusal: MemberNotStarted, readonly reserved: RoomOrchestrationRecord) {
+    super(refusal.message);
+  }
+}
+
 async function launchMember(input: {
   provision: ProvisionMembersInput;
   member: ExpandedMember;
@@ -458,7 +474,7 @@ async function launchMember(input: {
     launchDefinition(effectiveAgentDefinition);
   const proxyCaller = process.env[FLEET_PROXY_STATE_DIR_ENV]
     ? process.env[FLEET_PROXY_CALLER_ENV] : undefined;
-  updateMemberStartup(provision.roomId, member.name, { launch: {
+  const reserved = updateMemberStartup(provision.roomId, member.name, { launch: {
     state: 'intent', attempt, action_id: actionId, mission_sha256: taskSha,
     ...(taskSupervised ? { task_supervised: true } : {}),
     agent_definition: agentDefinition, agent_fingerprint: agentFingerprint,
@@ -480,6 +496,7 @@ async function launchMember(input: {
       creationActionId: actionId,
       roomMemberStartup: startup,
     }, provision.binPath, provision.reviewedLaunch);
+    if (provision.reviewedLaunch) checkAppend(reserved);
     const launchedDir = launched.statePath;
     effectiveActionId = launched.creationActionId;
     if (launched.creationActionId !== actionId) {
@@ -514,6 +531,9 @@ async function launchMember(input: {
       launch_id: supervisor.launchId, updated_at: new Date().toISOString(),
     } });
   } catch (error) {
+    if (provision.reviewedLaunch) checkAppend(reserved);
+    if (provision.reviewedLaunch && provision.append && error instanceof MemberNotStarted)
+      throw new RefusedAppend(error, reserved);
     updateMemberStartup(provision.roomId, member.name, { launch: {
       state: 'failed', attempt, action_id: effectiveActionId, mission_sha256: taskSha,
       ...(taskSupervised ? { task_supervised: true } : {}),
@@ -644,9 +664,10 @@ async function provisionMembersUnlocked(input: ProvisionMembersInput): Promise<R
   const persistedNames = new Set(existing.member_seats.map(seat => seat.role_name));
   const resuming = members.length > 0
     && members.every(member => persistedNames.has(member.name));
+  let pendingAppend: RoomOrchestrationRecord | undefined;
   if (!resuming) {
     if (!input.append) advanceSaga(roomId, 'create_members', 3);
-    updateMemberSeats(roomId, [...(input.append ? existing.member_seats : []), ...members.map(member => {
+    const pending = updateMemberSeats(roomId, [...(input.append ? existing.member_seats : []), ...members.map(member => {
       const memberSettings = settings.get(member.name)!;
       const evidence = launchDefinition(memberSettings.definition);
       return ({
@@ -660,6 +681,7 @@ async function provisionMembersUnlocked(input: ProvisionMembersInput): Promise<R
         agent_template_hash: memberSettings.templateHash,
         updated_at: new Date().toISOString() },
     }); })], input.append ? template : undefined);
+    if (input.reviewedLaunch && input.append) pendingAppend = pending;
   } else {
     for (const member of members) {
       const seat = existing.member_seats.find(candidate => candidate.role_name === member.name)!;
@@ -684,6 +706,7 @@ async function provisionMembersUnlocked(input: ProvisionMembersInput): Promise<R
   if (!input.append) advanceSaga(roomId, 'join_role_groups', 4);
   try {
     const initialRoom = await cowork.recoverRoom(roomId);
+    checkAppend(pendingAppend);
     assertCoworkRoomPolicy(initialRoom, roomPolicy.anonymous);
     reconcileMemberSeats(roomId, members, initialRoom.seats, existing.owner_seat_cid);
     for (const member of members) {
@@ -707,6 +730,7 @@ async function provisionMembersUnlocked(input: ProvisionMembersInput): Promise<R
       const local = await readDefaultPrincipalCid(env) === principalCidOf(roomIdentityCid);
       assertProvisioningOpen(input);
 
+      checkAppend(pendingAppend);
       const previousInviteId = currentSeat.invite_id;
       if (previousInviteId && !previousInviteId.startsWith('local:')) {
         const observed = await cowork.getRoom(roomId);
@@ -717,9 +741,26 @@ async function provisionMembersUnlocked(input: ProvisionMembersInput): Promise<R
         await cowork.revokeInvite(roomId, previousInviteId);
       }
 
+      checkAppend(pendingAppend);
       const issued = local ? undefined : await cowork.issueInvite(roomId, {
         mode: 'one_time', role: member.coworkRole, min_accepts: 1,
       });
+      try {
+        checkAppend(pendingAppend);
+      } catch (error) {
+        // Only our freshly issued, still undisclosed invite may be returned.
+        // Never revoke an invite held by a replacement or another room generation.
+        if (issued) {
+          const observed = await cowork.getRoom(roomId);
+          const current = getRoomRecord(roomId);
+          if (current?.room_identity_cid === roomIdentityCid && observed?.identity_cid === roomIdentityCid &&
+              !current.member_seats.some(s => s.invite_id === issued.invite_id) &&
+              !observed.seats.some(s => s.invite_id === issued.invite_id)) {
+            await cowork.revokeInvite(roomId, issued.invite_id);
+          }
+        }
+        throw error;
+      }
       const admissionId = issued?.invite_id ?? (previousInviteId?.startsWith('local:') ? previousInviteId : `local:${randomUUID()}`);
       try {
         assertProvisioningOpen(input);
@@ -747,23 +788,42 @@ async function provisionMembersUnlocked(input: ProvisionMembersInput): Promise<R
           },
         });
       } catch (error) {
+        if (error instanceof AppendChanged) throw error;
+        if (error instanceof RefusedAppend) {
+          checkAppend(error.reserved);
+          error.refusal.assertReservation();
+        }
         if (issued) try {
           await cowork.revokeInvite(roomId, issued.invite_id);
+          if (error instanceof RefusedAppend) {
+            const observed = await cowork.getRoom(roomId);
+            if (observed?.identity_cid !== roomIdentityCid ||
+                observed.seats.some(s => s.invite_id === issued.invite_id && s.seat_state !== 'removed'))
+              throw Error('Member admission after invite cleanup cannot be excluded.');
+          }
         } catch (cleanupError) {
           throw new AggregateError([error, cleanupError],
             'member launch failed and invite cleanup is unresolved; retry must revoke the retained requirement first');
+        }
+        if (error instanceof RefusedAppend && members.length === 1 && !resuming) {
+          checkAppend(error.reserved);
+          error.refusal.assertReservation();
+          discardUnstartedAppend(existing, error.reserved, template);
+          throw error.refusal;
         }
         throw error;
       }
     }
   } catch (error) {
+    if (error instanceof MemberNotStarted || error instanceof AppendChanged) throw error;
     const reason = error instanceof Error ? error.message : String(error);
     setSagaError(roomId, reason,
-      'Member admission or launch failed. Inspect role logs, then retry with `task start`.', 'member_failed');
+      input.reviewedLaunch ? 'Inspect the existing member and its invitation before recovery.'
+        : 'Member admission or launch failed. Inspect role logs, then retry with `task start`.', 'member_failed');
     if (taskId) {
       // A deletion-pending (or already-terminal) task rejects the block
       // overlay; the original launch failure must still propagate.
-      try { blockTask(taskId, reason); } catch (blockError) {
+      try { if (!getTask(taskId).blocked) blockTask(taskId, reason); } catch (blockError) {
         if (!(blockError instanceof TaskStateError)) throw blockError;
       }
     }

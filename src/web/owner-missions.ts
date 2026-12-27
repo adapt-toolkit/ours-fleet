@@ -225,9 +225,11 @@ export async function missionAction(
       await api.retryTaskLayoutCleanup(input);
       return { state: 'accepted', taskId };
     case 'member.get': {
-      const { requestId, roleId, state } = await api.memberAddition(taskId, str.parse(p.requestId));
+      const { requestId, roleId, state, retryable, reason } = await api.memberAddition(taskId, str.parse(p.requestId));
       requireBoundOwner(a);
-      return { requestId, roleId, state, taskId };
+      return { requestId, roleId, state, taskId,
+        ...(state === 'failed' && retryable === true && (reason === 'check_expired' || reason === 'check_failed')
+          ? { retryable, reason } : {}) };
     }
     case 'member.preview':
     case 'member.add': {

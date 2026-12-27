@@ -50,9 +50,20 @@ chain changed, show the current settings and request confirmation once.
 
 A new request without an active room returns `room_unavailable`. Other refusal
 reasons distinguish a missing Role, Brain or template and permission conflicts.
-If acceptance
-is unknown, inspect the original receipt. Never change an accepted or uncertain
-request or start a second launch.
+If acceptance is unknown, inspect the original receipt with
+`GET /api/v1/tasks/:id/member-additions/:requestId` or `member.get`. Keep the
+accepted request ID and payload unchanged.
+
+For both built-in Empty and existing ordinary rooms, Fleet checks live access,
+the reservation, configuration and profile again immediately before starting
+the agent. The catalog check expires after 15 seconds. Only a matching receipt
+with `state: failed`, `retryable: true` and reason `check_expired` or
+`check_failed` confirms that the agent never started and cleanup succeeded.
+Refresh the preview. An explicit retry creates a new request ID and keeps the
+selected choices. No extra confirmation is needed for unchanged choices.
+If a launch may have started, the reservation changed or cleanup is unresolved,
+inspect the existing member before recovery. Never retry a running or uncertain
+request automatically.
 
 Older Apps without these fields must update before adding a new member to this
 Fleet. Existing receipts remain readable. A newer App can still use an older

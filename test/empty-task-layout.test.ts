@@ -704,3 +704,204 @@ it.each(['unchanged', 'custom', 'fallback', 'missing', 'different selection'] as
     }
   },
 );
+
+it.each(['access', 'account', 'configuration', 'final guard'] as const)(
+  'cannot restart an unapproved manual addition after a change during %s',
+  async (mode) => {
+    const f = await fixture();
+    try {
+      const created = await f.call('POST', '/api/v1/tasks', { title: 'Late change' });
+      const id = created.body.task.task_id;
+      const selection = {
+        slot: 'Reviewer',
+        role: 'Reviewer',
+        agentTemplate: 'Agent',
+        brain: 'test',
+        configurationRevision: new FleetConfigService({ configPath: f.config }).read().revision,
+      };
+      let allowed = true;
+      const guard = () => {
+        if (!allowed) throw Error('expired');
+      };
+      const review = await f.app.previewMember(id, selection, guard);
+      const request = {
+        ...selection,
+        requestId: 'review-late-change',
+        previewHash: review.previewHash,
+      };
+      const getRoom = f.cowork.getRoom.bind(f.cowork);
+      vi.mocked(f.cowork.getRoom).mockImplementationOnce(async (roomId) => {
+        const current = await getRoom(roomId);
+        if (mode === 'access') allowed = false;
+        if (mode === 'account') {
+          const { updateSubscriptionState } = await import('../src/subscriptions/store.js');
+          await updateSubscriptionState((s) => {
+            s.providers.claude.profiles.push({ id: 'another', label: 'Another', createdAt: '' });
+            s.providers.claude.activeProfileId = 'another';
+          });
+        }
+        if (mode === 'configuration')
+          writeFileSync(join(root, 'fleet', 'roles', 'Reviewer.yaml'), 'mission: Another.\n');
+        return current;
+      });
+      const spawn = f.supervisor.spawn;
+      const launcher = vi.fn();
+      let retry = false;
+      const original = vi.mocked(spawn).getMockImplementation()!;
+      vi.mocked(spawn).mockImplementation(async (...args) => {
+        if (!retry && mode === 'final guard') allowed = false;
+        args[4]?.();
+        launcher();
+        return original(...args);
+      });
+      await f.app.addMember(id, request, undefined, guard);
+      await expect
+        .poll(async () => (await f.app.memberAddition(id, request.requestId)).state)
+        .not.toBe('running');
+      expect(launcher).not.toHaveBeenCalled();
+      expect(f.app.taskLayout(id).uncertain).toBeUndefined();
+      expect(f.app.taskLayout(id).participants).toHaveLength(0);
+      expect(f.app.taskLayout(id).rooms[0].state).toBe('active');
+      await f.layouts.initializeRooms(f.app.getTask(id).task);
+      expect(launcher).not.toHaveBeenCalled();
+      expect(await f.app.memberAddition(id, request.requestId)).toMatchObject({
+        state: 'failed',
+        retryable: true,
+      });
+      retry = true;
+      allowed = true;
+      const current = {
+        ...selection,
+        configurationRevision: new FleetConfigService({ configPath: f.config }).read().revision,
+      };
+      const next = await f.app.previewMember(id, current, guard);
+      const again = { ...current, requestId: 'review-late-retry', previewHash: next.previewHash };
+      await f.app.addMember(id, again, undefined, guard);
+      await expect
+        .poll(async () => (await f.app.memberAddition(id, again.requestId)).state)
+        .not.toBe('running');
+      expect((await f.app.memberAddition(id, again.requestId)).state).toBe('succeeded');
+      expect(launcher).toHaveBeenCalledOnce();
+    } finally {
+      await f.server.close();
+    }
+  },
+);
+
+it.each(['approved', 'late', 'expired', 'catalog', 'changed', 'after', 'lost'] as const)(
+  'checks a manual Empty addition through the native supervisor (%s)',
+  async (mode) => {
+    const f = await fixture();
+    const real = await import('../src/spawn.js');
+    const { SessionCatalog } = await import('../src/application/session-catalog.js');
+    const launcher = vi.fn();
+    const spawn = real.spawnTemp;
+    let allowed = true,
+      retry = false;
+    const dispatch = vi.spyOn(real, 'spawnTemp').mockImplementation((opts, bin, _launch, deps) =>
+      spawn(opts, bin, launcher, {
+        ...deps,
+        onStage(stage) {
+          if (stage !== 'starting_temp' || retry) return;
+          if (mode === 'late') allowed = false;
+          if (mode === 'expired') vi.spyOn(Date, 'now').mockReturnValue(Date.now() + 16000);
+          if (mode === 'changed') {
+            const file = layoutRunPath(opts.taskOwner!.layout!.runId);
+            const data = JSON.parse(readFileSync(file, 'utf8'));
+            data.additional_members.Reviewer.request_id = 'reassigned';
+            writeFileSync(file, JSON.stringify(data));
+          }
+        },
+      }),
+    );
+    const catalog = vi.spyOn(SessionCatalog.prototype, 'inline').mockImplementation(async () => {
+      if (!retry && mode === 'catalog') vi.spyOn(Date, 'now').mockReturnValue(Date.now() + 16000);
+    });
+    try {
+      const created = await f.call('POST', '/api/v1/tasks', { title: 'Native Empty' });
+      const id = created.body.task.task_id;
+      const runId = f.app.getTask(id).task.layout!.run_id;
+      const native = new RoomLayoutService(f.config).supervisor(runId);
+      vi.mocked(f.supervisor.spawn).mockImplementation(native.spawn.bind(native));
+      Object.assign(f.supervisor, { taskSupervised: native.taskSupervised });
+      const original = vi.fn(async (name: string) => {
+        if (mode === 'after') {
+          const file = layoutRunPath(runId);
+          const data = JSON.parse(readFileSync(file, 'utf8'));
+          data.additional_members.Reviewer.request_id = 'reassigned';
+          writeFileSync(file, JSON.stringify(data));
+        }
+        const i = {
+          supervisor: stateRoot(),
+          launch: 'native-launch',
+          cid: 'cid-Reviewer',
+          session: 'session-Reviewer',
+          agent: name,
+          temporary: true,
+        };
+        f.running.set(i.launch, i);
+        return i;
+      });
+      vi.spyOn(native, 'inspect').mockImplementation(original);
+      if (mode === 'lost')
+        vi.mocked(f.supervisor.verify).mockRejectedValueOnce(Error('lost after launcher'));
+      const selection = {
+        slot: 'Reviewer',
+        role: 'Reviewer',
+        agentTemplate: 'Agent',
+        brain: 'test',
+        configurationRevision: new FleetConfigService({ configPath: f.config }).read().revision,
+      };
+      const guard = () => {
+        if (!allowed) throw Error('expired');
+      };
+      const perform = async (requestId: string) => {
+        const review = await f.app.previewMember(id, selection, guard);
+        const request = { ...selection, requestId, previewHash: review.previewHash };
+        await f.app.addMember(id, request, undefined, guard);
+        await expect
+          .poll(async () => (await f.app.memberAddition(id, requestId)).state)
+          .not.toBe('running');
+        return f.app.memberAddition(id, requestId);
+      };
+      const receipt = await perform('native-first');
+      if (vi.isMockFunction(Date.now)) vi.mocked(Date.now).mockRestore();
+      allowed = true;
+      retry = true;
+      if (mode === 'changed' || mode === 'after') {
+        expect(launcher).toHaveBeenCalledTimes(mode === 'after' ? 1 : 0);
+        expect(receipt.state).toBe('attention');
+        expect(
+          JSON.parse(readFileSync(layoutRunPath(runId), 'utf8')).additional_members.Reviewer
+            .request_id,
+        ).toBe('reassigned');
+        return;
+      }
+      if (mode === 'lost') {
+        expect(receipt.state).toBe('attention');
+        expect(receipt.retryable).toBeUndefined();
+        expect(launcher).toHaveBeenCalledOnce();
+        await f.layouts.initializeRooms(f.app.getTask(id).task).catch(() => {});
+        expect(launcher).toHaveBeenCalledOnce();
+        return;
+      }
+      if (mode !== 'approved') {
+        expect(receipt).toMatchObject({
+          state: 'failed',
+          retryable: true,
+          reason: mode === 'late' ? 'check_failed' : 'check_expired',
+        });
+        expect(launcher).not.toHaveBeenCalled();
+        expect(f.app.taskLayout(id).uncertain).toBeUndefined();
+        expect(f.app.taskLayout(id).participants).toHaveLength(0);
+        expect((await perform('native-again')).state).toBe('succeeded');
+      } else expect(receipt.state).toBe('succeeded');
+      expect(launcher).toHaveBeenCalledOnce();
+    } finally {
+      if (vi.isMockFunction(Date.now)) vi.mocked(Date.now).mockRestore();
+      dispatch.mockRestore();
+      catalog.mockRestore();
+      await f.server.close();
+    }
+  },
+);

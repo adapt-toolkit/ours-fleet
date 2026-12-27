@@ -174,6 +174,26 @@ export function updateMemberSeats(
   return r;
 }
 
+// Called under both lifecycle locks after confirmed invite cleanup. Compare the
+// complete generation, including the launch action, before removing only our append.
+export function discardUnstartedAppend(
+  before: RoomOrchestrationRecord,
+  reserved: RoomOrchestrationRecord,
+  template: import('./types.js').TemplateSnapshot,
+): void {
+  const current = readRoom(before.room_id);
+  if (JSON.stringify(current) !== JSON.stringify(reserved))
+    throw new RoomStateError('Member reservation changed during admission.');
+  const removed = current.member_seats.pop();
+  const added = current.additional_member_templates?.pop();
+  if (!before.additional_member_templates) delete current.additional_member_templates;
+  if (removed?.seat_state !== 'pending' || removed.launch?.state !== 'intent' ||
+      removed.launch.attempt !== 1 || JSON.stringify(added) !== JSON.stringify(template) ||
+      JSON.stringify(current) !== JSON.stringify(before))
+    throw new RoomStateError('Cannot prove ownership of member reservation.');
+  writeRoom(current);
+}
+
 export function updateRoomRoleBriefing(
   id: string,
   role: string,

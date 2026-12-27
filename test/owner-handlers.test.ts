@@ -331,6 +331,15 @@ for (const [cases, handler] of [
         expect(service).toHaveBeenCalledTimes(1);
         expect(service).toHaveBeenCalledWith(...args);
         if (parts[0] === 'control') expect(services.session).toHaveBeenCalledWith(target);
+        if (action === 'member.get') {
+          service.mockReturnValue({state:'failed',requestId:'member',roleId:'Reviewer',retryable:true,
+            reason:'check_expired',error:'private text'});
+          expect(await execute(request)).toEqual({state:'failed',requestId:'member',roleId:'Reviewer',taskId,
+            retryable:true,reason:'check_expired'});
+          service.mockReturnValue({state:'attention',requestId:'member',roleId:'Reviewer',retryable:true,
+            reason:'check_expired',error:'private text'});
+          expect(await execute(request)).toEqual({state:'attention',requestId:'member',roleId:'Reviewer',taskId});
+        }
         if (action === 'task.start')
           expect(services.taskRooms.launchTaskProvisioning).toHaveBeenCalledWith(taskId);
         if (action === 'task.delete')

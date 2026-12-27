@@ -1,4 +1,5 @@
-import { denyManagedLaunch, requireManualLaunch } from './team-authority.js';
+import { MemberCheckExpired } from '../rooms-tasks/member-review.js';
+import { PreLaunchRefusal, denyManagedLaunch, requireManualLaunch } from './team-authority.js';
 import { createHash, randomUUID } from 'node:crypto';
 import { mkdirSync, readFileSync, readdirSync, realpathSync, statSync } from 'node:fs';
 import { isAbsolute, relative } from 'node:path';
@@ -34,35 +35,56 @@ export async function createReviewedRoomMember(
   binPath: string,
   shown: import('../rooms-tasks/add-member.js').MemberPreview,
   guard: () => void,
+  refuse: (cause: Error) => never,
 ) {
-  requireManualLaunch(!!options.callerRole || !!process.env[FLEET_PROXY_STATE_DIR_ENV]);
-  guard();
-  const role = spawnDryRun(options).resolvedRole;
-  const { harness, session, model, model_chain, effort } = role;
-  if (
-    harness !== shown.harness ||
-    session !== shown.session ||
-    (model_chain?.[0] ?? model ?? null) !== shown.model ||
-    JSON.stringify(model_chain?.slice(1) ?? []) !== JSON.stringify(shown.fallbacks) ||
-    (effort ?? null) !== shown.effort
-  )
-    throw new FleetError('stale_state', 'The member settings changed before launch.');
-  const since = Date.now();
-  const { assertCurrent } = await reviewCreation(
-    options,
-    role,
-    loadConfig(options.configPath).files,
-    {
-      guard() {
-        guard();
-        const elapsed = Date.now() - since;
-        if (elapsed < 0 || elapsed >= 15_000)
-          throw new FleetError('stale_state', 'The member check expired before launch.');
+  const veto = (cause: unknown): never => {
+    if (cause instanceof PreLaunchRefusal) throw cause;
+    return refuse(cause instanceof Error ? cause : Error('Member admission failed.'));
+  };
+  let check: () => void;
+  try {
+    requireManualLaunch(!!options.callerRole || !!process.env[FLEET_PROXY_STATE_DIR_ENV]);
+    guard();
+    const role = spawnDryRun(options).resolvedRole;
+    const { harness, session, model, model_chain, effort } = role;
+    if (
+      harness !== shown.harness ||
+      session !== shown.session ||
+      (model_chain?.[0] ?? model ?? null) !== shown.model ||
+      JSON.stringify(model_chain?.slice(1) ?? []) !== JSON.stringify(shown.fallbacks) ||
+      (effort ?? null) !== shown.effort
+    )
+      throw new FleetError('stale_state', 'The member settings changed before launch.');
+    const since = Date.now();
+    const { assertCurrent } = await reviewCreation(
+      options,
+      role,
+      loadConfig(options.configPath).files,
+      {
+        guard() {
+          guard();
+          const elapsed = Date.now() - since;
+          if (elapsed < 0 || elapsed >= 15_000)
+            throw new MemberCheckExpired('The member check expired before launch.');
+        },
       },
+    );
+    assertCurrent();
+    check = assertCurrent;
+  } catch (error) {
+    return veto(error);
+  }
+  // Errors from the launcher itself must never be treated as a clean refusal.
+  return spawnTemp(options, binPath, undefined, {
+    guard() {
+      try {
+        check();
+      } catch (error) {
+        veto(error);
+      }
     },
-  );
-  assertCurrent();
-  return spawnTemp(options, binPath, undefined, { guard: assertCurrent });
+    refuseBeforeLaunch: refuse,
+  });
 }
 
 export interface CreateRoleSessionRequest {
