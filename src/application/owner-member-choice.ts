@@ -27,7 +27,6 @@ export function sameMemberChoice(
     a.owner,
     a.scope,
     taskId,
-    request.slot,
     request.role,
     request.agentTemplate,
     brain,
@@ -127,7 +126,7 @@ export function memberSettingsMatch(
   if (params.models !== undefined && JSON.stringify(params.models) !== JSON.stringify(chain))
     return false;
 
-  const names = [a.input.target, request.slot, request.role, request.agentTemplate, request.brain]
+  const names = [a.input.target, request.role, request.agentTemplate, request.brain]
     .filter((name): name is string => typeof name === 'string')
     .map((name) => name.toLowerCase());
   const position = (name: string) =>

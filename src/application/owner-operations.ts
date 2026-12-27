@@ -1,4 +1,4 @@
-import { isMemberProblem } from './member-choice.js';
+import { isMemberProblem, memberProblems } from './member-choice.js';
 import { commandArguments, commandName } from '../session/command-arguments.js';
 import { randomBytes } from 'node:crypto';
 import { readFileSync } from 'node:fs';
@@ -300,7 +300,11 @@ export async function runOnce(
         : input.action === 'task.progress'
           ? input.params.text
           : input.action === 'member.add'
-            ? input.params.slot
+            // A technical slot can change after a lost reply. Separate only
+            // different templates requested in the same mission and message.
+            ? ['template', typeof input.params.agentTemplate === 'string'
+                ? input.params.agentTemplate.trim().normalize('NFKC').toLowerCase()
+                : null]
             : input.action === 'live.change'
               ? input.params.kind
               : input.action === 'session.native'
@@ -344,11 +348,22 @@ export async function runOnce(
       { durable: true },
     );
   const prior = withSynchronousFileLock(file(key) + '.lock', () => {
-    const existing = read(key, owner);
+    let existing = read(key, owner);
+    if (input.action === 'member.add' && (!existing || existing.result.state === 'rejected')) {
+      // Read only. Before template-based receipts the slot was part of the key.
+      const legacy = read(digest([owner, input.source, family, target, input.params.slot ?? null]), owner);
+      if (legacy && legacy.result.state !== 'rejected') existing = legacy;
+    }
     if (existing && scoped && existing.result.state === 'rejected' && existing.effect !== effect)
       throw new FleetError('idempotency_conflict', 'conflict');
     if (existing && existing.result.state !== 'rejected') {
-      if (existing.hash !== hash) throw new FleetError('idempotency_conflict', 'conflict');
+      if (existing.hash !== hash) {
+        if (input.action === 'member.add')
+          throw new FleetError('idempotency_conflict', 'Member request conflict', {
+            details: { reason: 'member_already_requested', receipt: String(existing.result.receipt) },
+          });
+        throw new FleetError('idempotency_conflict', 'conflict');
+      }
       return existing;
     }
     write({ receipt: key, state: 'uncertain' });
@@ -403,6 +418,14 @@ export function ownerFailure(error: unknown, read = false): Outcome {
       : error instanceof z.ZodError
         ? 'invalid_request'
         : 'unconfirmed';
+  if (error instanceof FleetError && code === 'idempotency_conflict' &&
+      error.details?.reason === 'member_already_requested') {
+    return {
+      state: 'rejected', code, reason: 'member_already_requested',
+      previousReceipt: error.details.receipt,
+      message: 'A member request already exists for this template and mission. Check its receipt. A second copy requires another Owner request.',
+    };
+  }
   const reason =
     error instanceof FleetError &&
     'field' in error &&
@@ -429,5 +452,8 @@ export function ownerFailure(error: unknown, read = false): Outcome {
         'capability_unavailable',
         'prerequisite_unavailable',
       ].includes(code));
-  return { state: rejected ? 'rejected' : 'uncertain', code, reason };
+  return {
+    state: rejected ? 'rejected' : 'uncertain', code, reason,
+    ...(isMemberProblem(reason) ? { message: memberProblems[reason] } : {}),
+  };
 }

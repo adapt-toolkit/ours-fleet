@@ -1,7 +1,10 @@
+export const existingMissionRoute =
+  'For an existing mission use fleet_owner with member.preview then member.add to create a new participant, or session.attach for an existing session. Do not start another team.';
+
 export const groups = {
   configuration: {
     'config.get':
-      'Use fleet. Returns the revision, task settings and definition names without documents.',
+      'Use fleet. Returns the revision, task settings, definition names and templateRoles (named Role by Agent Template) without documents.',
     'config.preview':
       'Use revision and changes. Target tasks for team_limit and default_room_template or one agent for coordinator and permissions (approval, filesystem).',
     'config.save':
@@ -139,9 +142,9 @@ export const groups = {
     'task.progress': 'One milestone in text.',
     'task.report': 'Use markdown and expectedMarkdown.',
     'member.preview':
-      'Use mission key as target. Use configurationRevision from config.get, slot, role, agentTemplate and optional brain. Compare the model, ordered fallbacks and effort to any explicit constraints. Preview before proposing. A changed choice or missing pre-proposal preview needs a new Owner decision.',
+      'Use mission key as target. Use revision from config.get as configurationRevision, a unique technical slot, role (use templateRoles[agentTemplate] when available, otherwise ask for a Role), agentTemplate and optional brain. Only ordinary active rooms and the built-in Empty layout accept additions. Compare the model, ordered fallbacks and effort to any explicit constraints. Preview before proposing. A changed choice or missing pre-proposal preview needs a new Owner decision.',
     'member.add':
-      'Use the same selection as member.preview plus previewHash. Naming mission, slot, role, template and saved Brain (or selecting the template default) suffices. Never require a summary or technical defaults. Pass any explicitly requested model, models (ordered chain) or effort in params, including custom IDs. Preview again after stale_state. Ask only for a changed selection or missing consent.',
+      'Use the same selection as member.preview plus previewHash. Obtain approval for the mission, template, any non-default Role and any chosen Brain. Do not ask for a technical slot. Reuse it for retries. Each template has one receipt per mission and Owner message. Check the first receipt before requesting another copy. Never require a summary or technical defaults. Pass any explicitly requested model, models (ordered chain) or effort in params, including custom IDs. Preview again after stale_state. Ask only for a changed selection or missing consent.',
     'member.get': 'Use requestId to inspect the addition. Only failed with retryable=true proves no launch. A retry requires a new Owner command and a fresh preview. Replaying a command only reads its receipt. Never retry a running or uncertain launch.',
     'task.layout': 'Use layout and expectedLayout (null if none).',
     'task.rooms': 'Inspect members and readiness.',

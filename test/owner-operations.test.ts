@@ -354,6 +354,7 @@ it('moves one real mission with its key preserved and keeps progress under Assis
   const byId = await run('member.add', id, fields);
   expect(byId.state).toBe('running');
   expect(await run('member.add', rows[0].key!, fields)).toEqual(byId);
+  await expect(run('member.add', id, {...fields,slot:'retry'})).rejects.toThrow('conflict');
   expect(add).toHaveBeenCalledOnce();
   expect(add.mock.calls[0][1]).toMatchObject(fields);
   for (const action of ['member.add', 'receipt'] as const) {
@@ -626,6 +627,10 @@ it('uses the preceding member proposal as evidence and checks named choices with
       words: directWords('Добавь Reviewer в MSN-2, роль Reviewer, шаблон Agent с его Brain'),
     };
     expect(memberSettingsMatch(plain, { ...selection, brain: undefined }, shown)).toBe(true);
+    expect(memberSettingsMatch({...plain, words:directWords('Use effort high')},
+      {...selection,slot:'high'},shown)).toBe(false);
+    expect(sameMemberChoice(plainCommand,'task',{...selection,slot:'retry'},
+      {...shown,effort:'high'})).toBe(false);
     for(const text of ['High priority review','Low risk review','High priority review low risk']) {
       const current = {...plain, words:directWords(text)};
       expect(memberSettingsMatch(current,selection,{...shown,effort:'medium'})).toBe(true);
@@ -891,4 +896,69 @@ it('pins a private proposal to the preceding Assistant entry and live owner turn
   expect(() => claims.take(ticket)).toThrow();
   const unrelated = message('owner', binding.scope, 'working', 'Да');
   expect(() => claims.offer(binding, { ...input, source: unrelated })).toThrow();
+});
+
+it('only infers a member role from the reviewed template and never from the proposed slot', async () => {
+  writeV2Fixture(join(home, 'fleet.yaml'), {});
+  const api = new TaskRoomApplicationService();
+  const source = message();
+  const claims = new OwnerTickets();
+  const grant = claims.take(claims.offer(binding, call(source)))!;
+  const run = (action: typeof grant.input.action, target: string, text: string, params = {}) =>
+    executeOwner({taskRooms:api} as WebServices, {
+      ...grant, words:directWords(text), input:{source,action,target,params},
+    });
+  await run('task.create','Verify','Verify');
+  const id = api.listTasks()[0].task_id;
+  const approve = vi.spyOn(api,'addMember').mockImplementation(async (_, __, ___, ____, authorize) => {
+    authorize!({harness:'codex',session:'acp',model:'primary',fallbacks:[],
+      effort:'low',previewHash:'old'}, 'Reviewer');
+    return {roleId:'seat', state:'running'} as never;
+  });
+  vi.spyOn(api,'memberAddition').mockImplementation(async (taskId,requestId) =>
+    ({taskId,requestId,roleId:'seat',state:'running' as const}));
+  const fields = { slot:'seat2', role:'Reviewer',agentTemplate:'Check',configurationRevision:'r' };
+  const ask = 'Add Check to ' + id;
+  for (const [words, params] of [
+    ['Add Check', fields], ['Add to '+id, fields],
+    [ask,{...fields,role:'Developer'}], [ask,{...fields,brain:'different'}],
+  ] as const) {
+    expect(await run('member.add',id,words,params)).toMatchObject({state:'rejected', reason:'confirm_choice'});
+  }
+  expect(await run('member.add',id,ask,fields)).toMatchObject({state:'running',roleId:'seat'});
+  expect(approve).toHaveBeenCalledTimes(5);
+});
+
+it('separates named templates in one mission request but never launches twice by renaming a slot', async () => {
+  const tickets = new OwnerTickets();
+  const source = message('owner', binding.scope, 'working', 'Add Check and Build to MSN-8 with effort high');
+  const grant = tickets.take(tickets.offer(binding, call(source)))!;
+  const add = (agentTemplate:string,slot:string) => ({
+    ...grant, input:{source,action:'member.add' as const,target:'MSN-8',params:{agentTemplate,slot}},
+  });
+  const start = vi.fn(async () => ({state:'running'}));
+  const first = await runOnce(add('Check','one'), start);
+  expect(await runOnce(add('Check','one'), start)).toEqual(first);
+  expect(await runOnce(add('Build','two'),start)).not.toEqual(first);
+  for (const slot of ['renamed','Add','Check','high'])
+    await expect(runOnce(add('Check',slot),start)).rejects.toThrow('conflict');
+  expect(start).toHaveBeenCalledTimes(2);
+});
+
+it('still finds a member receipt keyed by a named slot before the role inference update', async () => {
+  const {digest}=await import('../src/assistant-chat/store.js');
+  const tickets = new OwnerTickets();
+  const source = message('owner',binding.scope,'working','Add Check slot QA to MSN-8');
+  const grant = tickets.take(tickets.offer(binding,call(source)))!;
+  const input={source,action:'member.add' as const,target:'MSN-8',params:{agentTemplate:'Check',slot:'QA'}};
+  const key=digest([grant.owner,source,input.action,'msn-8','QA']);
+  const result={state:'running',receipt:key};
+  const dir=join(stateRoot(),'assistant-chat','operations');
+  mkdirSync(dir,{recursive:true});
+  writeFileSync(join(dir,key+'.json'),JSON.stringify({
+    owner:grant.owner,hash:digest({...input,target:'msn-8'}),result,memberAddition:true,
+  }));
+  const start = vi.fn(async () => ({state:'running'}));
+  expect(await runOnce({...grant,input},start)).toEqual(result);
+  expect(start).not.toHaveBeenCalled();
 });

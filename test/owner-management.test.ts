@@ -180,3 +180,14 @@ it.each(['preview', 'publish', 'unchanged'])('configuration-diff-admission check
   expect(loadConfig(file).roles.some(r => r.name === 'Bob')).toBe(phase === 'unchanged');
   if (phase !== 'unchanged') expect(s.topologyDrafts!.read().revision).toBe(draft.revision);
 });
+
+it('exposes only the named role of each template when choosing an existing mission member', async () => {
+  const {mkdirSync,writeFileSync}=await import('node:fs');
+  mkdirSync(join(root,'fleet','roles'),{recursive:true,mode:0o700});
+  writeFileSync(join(root,'fleet','roles','Reviewer.yaml'),'mission: PRIVATE-MARKER\n',{mode:0o600});
+  writeFileSync(join(root,'fleet','agent_templates','Check.yaml'),
+    'role: { ref: Reviewer }\nbrain: { inline: { harness: codex } }\n',{mode:0o600});
+  const result = await call('config.get','fleet');
+  expect(result.templateRoles).toEqual({Check:'Reviewer'});
+  expect(result.agentTemplates).toContain('Agent');
+});

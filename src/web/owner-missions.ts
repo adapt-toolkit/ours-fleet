@@ -5,7 +5,6 @@ import { SessionManagement } from '../application/session-management.js';
 import { resolveTaskRef } from '../rooms-tasks/task-state.js';
 import type { TaskRecord } from '../rooms-tasks/types.js';
 import {
-  MemberAdditionRejected,
   type AddMemberRequest,
   type MemberPreview,
 } from '../rooms-tasks/add-member.js';
@@ -265,51 +264,38 @@ export async function missionAction(
         brain: p.brain as AddMemberRequest['brain'],
       };
       const guard = () => requireBoundOwner(a);
-      try {
-        if (action === 'member.preview') {
-          const preview = await api.previewMember(taskId, request, guard);
-          guard();
-          const changed = !sameMemberChoice(a, taskId, request, preview);
-          return { ...done, taskId, ...preview, brainSummary: brainSummary(preview), changed };
-        }
-        const { state, roleId } = await api.addMember(
-          taskId,
-          request,
-          async (member) => {
-            if (typeof member.brain === 'object')
-              await new SessionCatalog(s).inline(member.brain.inline);
-          },
-          guard,
-          (choice) => {
-            requireChoice(
-              a,
-              target,
-              request.slot,
-              request.role,
-              request.agentTemplate,
-              ...(typeof request.brain === 'string' ? [request.brain] : []),
-            );
-            if (request.brain && typeof request.brain !== 'string') {
-              const { harness, model, effort } = request.brain.inline;
-              if (!mentions(a.words, harness.replaceAll('-', ' '))) requireChoice(a, harness);
-              requireChoice(a, ...(model ? [model] : []), ...(effort ? [effort] : []));
-            }
-            if (
-              !sameMemberChoice(a, taskId, request, choice) ||
-              !memberSettingsMatch(a, request, choice)
-            )
-              throw new ConsentMissing('choice');
-          },
-        );
-        return { state, taskId, roleId, requestId: key };
-      } catch (error) {
-        // Only a definitive refusal before receipt publication permits correction.
-        if (error instanceof MemberAdditionRejected)
-          throw new FleetError(error.reason, error.message, {
-            details: error.problem ? { reason: error.problem } : undefined,
-          });
-        throw error;
+      if (action === 'member.preview') {
+        const preview = await api.previewMember(taskId, request, guard);
+        guard();
+        const changed = !sameMemberChoice(a, taskId, request, preview);
+        return { ...done, taskId, ...preview, brainSummary: brainSummary(preview), changed };
       }
+      const { state, roleId } = await api.addMember(
+        taskId,
+        request,
+        new SessionCatalog(s),
+        guard,
+        (choice, templateRole) => {
+          requireChoice(
+            a,
+            target,
+            ...(request.role === templateRole ? [] : [request.role]),
+            request.agentTemplate,
+            ...(typeof request.brain === 'string' ? [request.brain] : []),
+          );
+          if (request.brain && typeof request.brain !== 'string') {
+            const { harness, model, effort } = request.brain.inline;
+            if (!mentions(a.words, harness.replaceAll('-', ' '))) requireChoice(a, harness);
+            requireChoice(a, ...(model ? [model] : []), ...(effort ? [effort] : []));
+          }
+          if (
+            !sameMemberChoice(a, taskId, request, choice) ||
+            !memberSettingsMatch(a, request, choice)
+          )
+            throw new ConsentMissing('choice');
+        },
+      );
+      return { state, taskId, roleId, requestId: key };
     }
     case 'session.attach':
     case 'session.detach': {

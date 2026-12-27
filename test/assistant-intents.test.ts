@@ -227,11 +227,13 @@ import { registerIntentTool } from '../src/assistant-chat/intent-tool.js';
 function tool(resolve?: (wireId: string, cid: string) => Promise<TelegramDelivery | undefined>) {
   const released = vi.fn();
   const start = vi.fn(async (_taskId: string) => 'in_progress');
+  let description = '';
   let call!: (input: unknown) => Promise<{ isError?: boolean; content: Array<{ text: string }> }>;
   registerIntentTool(
     {
       registerTool(name: string, _def: unknown, f: typeof call) {
         expect(name).toBe('fleet_assistant_task');
+        description = (_def as {description: string}).description;
         call = f;
       },
     } as never,
@@ -246,7 +248,7 @@ function tool(resolve?: (wireId: string, cid: string) => Promise<TelegramDeliver
     if (result.isError) throw Error(result.content[0].text);
     return JSON.parse(result.content[0].text);
   };
-  return { start, invoke, released };
+  return { start, invoke, released, description };
 }
 it('exposes owner sources, reservation, creation and launch only while the prompt remains active', async () => {
   const { invoke, released, start } = tool();
@@ -507,4 +509,19 @@ it('accepts a manual backlog edit only on a fresh reply against the exact curren
   await expect(invoke({ ...request, expectedBrief: 'Manual again' })).rejects.toThrow();
   expect(getTask(taskId).assistant_team).toBeUndefined();
   expect(getTask(taskId).brief).toBe('Manual again');
+});
+
+it('routes an existing mission seat to the owner tool without accepting a coordinator-only team', async () => {
+  const { invoke, description, start } = tool();
+  const id = message();
+  const [{ taskId, version }] = await invoke({ action: 'create', id, drafts: [draft] });
+  const team = {kind: 'custom', seats: [
+    {key:'lead',purpose:'coordination',work:'Coordinate this room',after:[]},
+  ]};
+  const route = /fleet_owner.*member\.preview.*member\.add.*session\.attach/;
+  await expect(invoke({action:'start', id, taskId, version, team})).rejects.toThrow(
+    new RegExp('team_plan_review.*' + route.source),
+  );
+  expect(description).toMatch(route);
+  expect(start).not.toHaveBeenCalled();
 });

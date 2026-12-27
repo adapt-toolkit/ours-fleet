@@ -12,7 +12,7 @@ import type { FleetConfig, ResolvedRole } from '../config.js';
 import { stateRoot } from '../paths.js';
 import { allocateTaskMemberNames, getTask, TaskStateError } from './task-state.js';
 import { getRoomRecord } from './room-state.js';
-import { memberProblems, type MemberProblem } from '../application/member-choice.js';
+import { MemberAdditionRejected, memberProblems, type MemberProblem } from '../application/member-choice.js';
 import { MemberPermissionError, prepareExecutionPlan } from './member-overrides.js';
 import { sealTemplateSnapshot } from './templates.js';
 import { assertMemberNameAvailable, provisionMembers } from './provision.js';
@@ -25,16 +25,7 @@ import { tempArchiveForCreationAction } from '../temp-lifecycle.js';
 import { allocateLayoutMemberName, layoutOwnedMemberName } from './layout-member-retirement.js';
 import { validLayoutKey } from './layout-config.js';
 
-export class MemberAdditionRejected extends TaskStateError {
-  readonly accepted = false;
-  constructor(
-    message: string,
-    readonly reason: 'stale_state' | 'invalid_request' = 'invalid_request',
-    readonly problem?: MemberProblem,
-  ) {
-    super(message);
-  }
-}
+export { MemberAdditionRejected };
 function refuse(problem: MemberProblem): never {
   throw new MemberAdditionRejected(memberProblems[problem], 'invalid_request', problem);
 }
@@ -123,6 +114,8 @@ export function planMember(taskId: string, r: Selection, cfg: FleetConfig, layou
   const task = getTask(taskId);
   // Only for a preview or a request proven to have no receipt. An existing
   // receipt whose room disappeared must still fail closed as an unknown outcome.
+  if (task.assistant_team || (task.layout && task.layout.name !== EMPTY_TASK_LAYOUT))
+    refuse('fixed_membership');
   let target: string;
   try {
     target = memberTarget(task, layouts);

@@ -57,6 +57,14 @@ async function configuration(s: WebServices, a: Admission, changed: () => void):
       roles: Object.keys(model.roles ?? {}),
       brains: Object.keys(model.brains ?? {}),
       agentTemplates: Object.keys(model.agent_templates),
+      templateRoles: Object.fromEntries(
+        Object.entries(model.agent_templates).flatMap(([name, template]) => {
+          const ref = (template.role as { ref?: unknown } | undefined)?.ref;
+          return typeof ref === 'string' && Object.hasOwn(model.roles ?? {}, ref)
+            ? [[name, ref]]
+            : [];
+        }),
+      ),
       roomTemplates: Object.keys(model.room_templates ?? {}),
     };
   const p = edit.parse(params);

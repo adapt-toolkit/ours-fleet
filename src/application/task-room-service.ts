@@ -1,3 +1,4 @@
+import { SessionCatalog } from './session-catalog.js';
 import { reviewPrimaryRoom, taskReviewTarget, type RoomReviewRequest, type PrimaryRoomReview } from '../rooms-tasks/primary-room-review.js';
 import { requireManualLaunch } from './team-authority.js';
 import { canonicalAddress, samePrincipal } from '../ours-address.js';
@@ -223,9 +224,9 @@ export class TaskRoomApplicationService {
   async addMember(
     taskId: string,
     request: AddMemberRequest,
-    checkNewRequest?: (request: AddMemberRequest) => Promise<void>,
+    catalog: Pick<SessionCatalog, 'inline'> = new SessionCatalog({}),
     guard?: () => void,
-    authorize?: (preview: MemberPreview) => void,
+    authorize?: (preview: MemberPreview, templateRole?: string) => void,
   ) {
     requireManualLaunch();
     guard?.();
@@ -254,7 +255,9 @@ export class TaskRoomApplicationService {
             );
         };
         assertReviewed();
-        await checkNewRequest?.(structuredClone(member));
+        // The shared receipt lookup runs before this admission. Never probe a
+        // new account to replay an old command, or override a saved Brain.
+        if (member.brain && typeof member.brain === 'object') await catalog.inline(member.brain.inline);
         guard?.();
         const cfg = (this.deps.loadConfiguration ?? loadConfig)(this.configurationPath);
         assertReviewed();
@@ -276,7 +279,8 @@ export class TaskRoomApplicationService {
                 'Review the current model and effort before adding this member.',
                 'stale_state',
               );
-            authorize?.(preview);
+            // Derive the template default from the configuration used to build this plan.
+            authorize?.(preview, cfg.agentTemplateRoleRefs?.[member.agentTemplate]);
             // Only a live, authenticated manual request may authorize an
             // additional seat. Recovery and stored snapshots carry no grant.
             if (!guard) return undefined;

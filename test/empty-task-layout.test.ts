@@ -262,12 +262,12 @@ it('binds a new mission member to the configuration shown and replays the origin
     let allowed = true;
     const guard = () => { if (!allowed) throw Error('revoked'); };
     const revoked = { ...request, requestId: 'revoked-123', configurationRevision: config.read().revision };
-    await expect(f.app.addMember(id, revoked, async () => { allowed = false; }, guard))
+    await expect(f.app.addMember(id, revoked, {inline: async () => { allowed = false; }}, guard))
       .rejects.toThrow('revoked');
     await expect(f.app.memberAddition(id, revoked.requestId)).rejects.toThrow('not found');
     expect(f.supervisor.spawn).not.toHaveBeenCalled();
     const interrupted = { ...request, requestId: 'interrupted-123', configurationRevision: config.read().revision };
-    await expect(f.app.addMember(id, interrupted, async () => { change('newer'); }))
+    await expect(f.app.addMember(id, interrupted, {inline: async () => { change('newer'); }}))
       .rejects.toThrow(/review/i);
     await expect(f.app.memberAddition(id, interrupted.requestId)).rejects.toThrow('not found');
     expect(f.supervisor.spawn).not.toHaveBeenCalled();
@@ -1041,4 +1041,21 @@ it.each([
     vi.restoreAllMocks();
     await f.server.close();
   }
+});
+
+it('explains fixed mission membership for an arbitrary or Assistant layout before resolving the room',async()=>{
+  const {createTask}=await import('../src/rooms-tasks/task-state.js');
+  const f=await fixture();
+  try{
+    const task=createTask({title:'Fixed roster',origin:{type:'web'},start:false,
+      layout:{name:'Custom',definition_hash:'b'.repeat(64)}});
+    const choice={configurationRevision:new FleetConfigService({configPath:f.config}).read().revision,
+      slot:'review',role:'Reviewer',agentTemplate:'Agent',brain:'test'};
+    const preview=await f.call('POST','/api/v1/tasks/'+task.task_id+'/members/preview',choice);
+    expect(preview.body.error.message).toMatch(/fixed/i);
+    const add=await f.call('POST','/api/v1/tasks/'+task.task_id+'/members',
+      {...choice,requestId:'no-new-member'});
+    expect(add.body).toMatchObject({accepted:false,error:{reason:'fixed_membership',message:preview.body.error.message}});
+    expect(f.supervisor.spawn).not.toHaveBeenCalled();
+  }finally{await f.server.close()}
 });
