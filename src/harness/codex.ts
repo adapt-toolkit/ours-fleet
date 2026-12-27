@@ -364,6 +364,7 @@ export function makeCodexAdapter(
 ): HarnessAdapter {
   return {
     id: 'codex',
+    currentChatFiles: ['acp'],
     agentSession: new CodexAgentSessionAdapter({
       resolveBrain(brain) {
         if (brain.effort != null && !isCodexReasoningEffort(brain.effort))

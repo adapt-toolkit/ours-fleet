@@ -1,4 +1,8 @@
 import { afterEach, expect, it, vi } from 'vitest';
+import {codexAdapter} from '../src/harness/codex.js';
+import '../src/harness/claude-code.js';
+import '../src/harness/hermes.js';
+import {registerAdapter} from '../src/harness/registry.js';
 import fs from 'node:fs';
 import { mkdtempSync, mkdirSync, writeFileSync, symlinkSync, linkSync, rmSync, appendFileSync } from 'node:fs';
 import { execFileSync } from 'node:child_process';
@@ -107,7 +111,22 @@ linuxIt('Fleet private state is refused by provided path before approval and by 
  expect(approvals).toBe(0);
  await expect(handler({path:'alias/token'},extra(),files)).rejects.toThrow('PRIVATE_STATE_CANNOT_BE_SENT');expect(approvals).toBe(1);expect(copies).toBe(0);
 });
-it.each([['codex','tmux'],['claude-code','tmux'],['gemini','acp'],['opencode','acp']])('unsupported backend %s/%s gets a precise result, never a read',async(harness,session)=>{
+it('enables current chat files only for the transports declared by a registered harness', async()=>{
+ const harness='file-transfer-fixture';
+ const role={harness,session:'acp' as const,permissions:policy};
+ const sender=vi.fn(async()=>{throw Error('test delivery reached');});
+ const fail=vi.fn(async()=>{throw Error('unexpected read');});
+ const handler=currentChatFileHandler({role,cwd:'/work',sender:()=>sender as never,privateState:[],store:{copy:fail}});
+ const run=()=>handler({path:'test.txt'},extra(),{readChatFile:fail} as never);
+ registerAdapter({...codexAdapter,id:harness,currentChatFiles:undefined});
+ await expect(run()).rejects.toThrow('CURRENT_CHAT_DELIVERY_UNAVAILABLE');
+ expect(sender).not.toHaveBeenCalled();
+ registerAdapter({...codexAdapter,id:harness,currentChatFiles:['acp']});
+ await expect(run()).rejects.toThrow('test delivery reached');
+ expect(sender).toHaveBeenCalledOnce();
+ expect(fail).not.toHaveBeenCalled();
+});
+it.each([['codex','tmux'],['claude-code','tmux'],['gemini','acp'],['opencode','acp'],['hermes','acp'],['codex','codex-app-server']])('unsupported backend %s/%s gets a precise result, never a read',async(harness,session)=>{
  let touched=0;const fail=()=>{touched++;throw Error('unexpected');};
  const handler=currentChatFileHandler({role:{harness,session,permissions:policy} as never,cwd:'/work',sender:()=>fail as never,privateState:[],store:{copy:fail as never}});
  await expect(handler({path:'x'},extra(),{readChatFile:fail} as never)).rejects.toThrow(`CURRENT_CHAT_DELIVERY_UNAVAILABLE: sending a file to this chat requires a Codex or Claude ACP session; this Agent runs ${harness}/${session}. Pass contact to send through Ours instead`);

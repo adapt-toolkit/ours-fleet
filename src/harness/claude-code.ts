@@ -245,6 +245,7 @@ export function makeClaudeCodeAdapter(
 ): HarnessAdapter {
   return {
     id: 'claude-code',
+    currentChatFiles: ['acp'],
     agentSession: new ClaudeCodeAgentSessionAdapter({
       resolveBrain(brain) {
         if (brain.effort != null

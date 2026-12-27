@@ -49,3 +49,7 @@ export function startsNewConversation(harness:string): boolean {
   const adapter=adapters.get(harness);
   return adapter?.conversationStart==='always-new' && adapter.supportsResume===false;
 }
+
+export function supportsCurrentChatFiles(harness: string, session: import('../session/backends.js').SessionBackendId): boolean {
+  return adapters.get(harness)?.currentChatFiles?.includes(session) === true;
+}

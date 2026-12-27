@@ -158,6 +158,9 @@ export interface HarnessAdapter {
   id: string;
   /** Harness-specific construction behind Fleet's shared live-session contract. */
   agentSession: AgentSessionAdapter;
+  /** Transports that implement file delivery to the active chat. Absent means
+   * disabled, independently of profile support and sending to named contacts. */
+  currentChatFiles?: readonly ResolvedRole['session'][];
   supportsResume: boolean;
   creationWarnings?(role:ResolvedRole): {elevated?:string;readOnly?:string};
   /** A persistent role retains its workspace, but each launch creates a distinct conversation. */

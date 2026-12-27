@@ -3,6 +3,7 @@ import { canonicalAddress, principalCidOf, samePrincipal } from '../ours-address
 import type { FileReferenceHandler } from '../file-delivery/reference.js';
 import type { AgentSession } from '../session/types.js';
 import type { ReminderToolBackend } from '../reminders/tools.js';
+import { supportsCurrentChatFiles } from '../harness/registry.js';
 import { chatFilePath } from '../file-delivery/reader.js';
 import { ArtifactStore, artifactStoreKey, readDeliveredFile } from '../file-delivery/store.js';
 import { conversationHasAttachment } from '../application/conversation-history.js';
@@ -65,7 +66,7 @@ export function currentChatFileHandler(options: {
   const { role, cwd, store } = options, privateState = options.privateState.map(p => resolve(p));
   const isPrivate = (path: string) => privateState.some(p => path === p || path.startsWith(p + '/'));
   return async (input, extra, files) => {
-    if (role.session !== 'acp' || !['codex', 'claude-code'].includes(role.harness))
+    if (!supportsCurrentChatFiles(role.harness, role.session))
       throw Error(`CURRENT_CHAT_DELIVERY_UNAVAILABLE: sending a file to this chat requires a Codex or Claude ACP session; this Agent runs ${role.harness}/${role.session}. Pass contact to send through Ours instead`);
     const sender = options.sender();
     if (!sender) throw Error('CURRENT_CHAT_DELIVERY_UNAVAILABLE: this session has no ACP chat to attach to');

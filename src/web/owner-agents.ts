@@ -1,3 +1,4 @@
+import { profileHarnesses } from '../harness/subscription-profiles.js';
 import { SESSION_BACKENDS } from '../session/backends.js';
 import { SessionManagement, modelChange } from '../application/session-management.js';
 import { z } from 'zod';
@@ -12,7 +13,7 @@ import { requireChoice, requireTarget } from './owner-consent.js';
 import type { WebServices } from './server.js';
 
 const token = z.string().trim().min(1).max(256);
-const harness = z.enum(['codex', 'claude-code']);
+const harness = z.enum(profileHarnesses);
 const saved = z
   .object({ harness, model: token, effort: token.nullable(), revision: token })
   .strict();

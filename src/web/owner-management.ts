@@ -1,3 +1,4 @@
+import { profileHarnesses } from '../harness/subscription-profiles.js';
 import { z } from 'zod';
 import { type Admission, type Outcome } from '../application/owner-operations.js';
 import { FleetError } from '../application/errors.js';
@@ -264,7 +265,7 @@ export async function management(
   requireTarget(a);
   if (schedule) requireSchedule(a, schedule);
   if (entry.kind !== 'loop') {
-    const harness = z.enum(['codex', 'claude-code']).parse(entry.fields.harness);
+    const harness = z.enum(profileHarnesses).parse(entry.fields.harness);
     const model = token.parse(entry.fields.model);
     const session = token.optional().parse(entry.fields.session);
     requireChoice(a, harness, model);
