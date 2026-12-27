@@ -870,7 +870,7 @@ export async function buildWebServer(
 
   app.get('/api/v1/tasks/:id', async request => {
     auth.authenticate(request);
-    return wireTaskResult(await taskApi(() => requireTaskRooms().getTask(taskRef(request))));
+    return wireTaskResult(await taskApi(() => requireTaskRooms().getTask(taskRef(request), { includeRoomState: true })));
   });
   app.get<{ Params: { id: string } }>('/api/v1/tasks/:id/progress', async request => {
     auth.authenticate(request);

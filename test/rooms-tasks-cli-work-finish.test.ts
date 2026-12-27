@@ -1172,12 +1172,17 @@ describe('task finish', () => {
     expect(getTask(t.task_id).outcome?.summary).toBe('summary from file');
   });
 
-  it('refuses a task already in a terminal state', async () => {
+  it('does not close the same archived room twice', async () => {
     const t = await activeTask();
+    mocks.closeManagedRoom.mockImplementationOnce(async () => {
+      const { closeRoom } = await import('../src/rooms-tasks/room-state.js');
+      return closeRoom(ROOM_ID);
+    });
     await run('finish', t.task_id);
-    await expect(run('finish', t.task_id)).rejects.toThrow(ExitError);
-    expect(out.join('\n')).toContain('## ⚠️ Action not allowed');
-    expect(out.join('\n')).toContain('already in a terminal state');
+    const first = getTask(t.task_id);
+    await run('finish', t.task_id);
+    expect(getTask(t.task_id)).toEqual(first);
+    expect(mocks.closeManagedRoom).toHaveBeenCalledOnce();
   });
 
   it('refuses a backlog task: nothing to finish', async () => {

@@ -919,12 +919,21 @@ function sameOutcome(left: TaskOutcome | undefined, right: TaskOutcome | undefin
 /** Persist the first terminal request. Callers serialize this with the task-operation lock. */
 export function beginTaskTerminalIntent(
   id: string,
-  input: { kind: TaskTerminalIntent['kind']; roomId?: string; outcome?: TaskOutcome },
+  input: { kind: TaskTerminalIntent['kind']; roomId?: string; outcome?: TaskOutcome; archiveOnly?: true },
 ): TaskRecord {
   return withTaskLock(id, () => {
   const t = readTask(id);
   assertNoPendingDeletion(t);
   const existing = t.terminal_intent;
+  if (input.archiveOnly && input.roomId && input.roomId === t.room_id && t.state === input.kind
+      && (!existing || (existing.kind === input.kind && existing.status === 'settled'))) {
+    t.terminal_intent = {
+      kind: input.kind, status: 'pending', archive_only: true, room_id: input.roomId,
+      outcome: t.outcome, accepted_at: new Date().toISOString(),
+    };
+    writeTask(t);
+    return t;
+  }
   if (existing) {
     if (existing.kind !== input.kind || existing.room_id !== input.roomId
       || !sameOutcome(existing.outcome, input.outcome)) {
@@ -987,19 +996,23 @@ export function finishTaskTerminalIntent(id: string): TaskRecord {
   const intent = t.terminal_intent;
   if (!intent) throw new TaskStateError(`task ${id} has no terminal intent`);
   if (intent.status === 'settled') return t;
-  if (TASK_TERMINAL_STATES.includes(t.state)) {
-    throw new TaskStateError(`task ${id} reached terminal state '${t.state}' outside its intent`);
+  if (intent.archive_only) {
+    if (t.state !== intent.kind) throw new TaskStateError('Mission outcome changed during archival.');
+  } else {
+    if (TASK_TERMINAL_STATES.includes(t.state)) {
+      throw new TaskStateError(`task ${id} reached terminal state '${t.state}' outside its intent`);
+    }
+    if (intent.kind === 'done') assertTransition(t.state, 'done');
+    else if (!TASK_CANCELLABLE_STATES.includes(t.state)) {
+      throw new TaskStateError(`cannot cancel a '${t.state}' task`);
+    }
+    t.state = intent.kind;
+    t.ended_at = new Date().toISOString();
+    delete t.blocked;
+    if (intent.outcome) t.outcome = intent.outcome;
   }
-  if (intent.kind === 'done') assertTransition(t.state, 'done');
-  else if (!TASK_CANCELLABLE_STATES.includes(t.state)) {
-    throw new TaskStateError(`cannot cancel a '${t.state}' task`);
-  }
-  t.state = intent.kind;
-  t.ended_at = new Date().toISOString();
-  delete t.blocked;
-  if (intent.outcome) t.outcome = intent.outcome;
   intent.status = 'settled';
-  intent.settled_at = t.ended_at;
+  intent.settled_at = intent.archive_only ? new Date().toISOString() : t.ended_at;
   delete intent.error;
   delete intent.error_at;
   delete intent.recovery_hint;

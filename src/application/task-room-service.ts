@@ -374,8 +374,14 @@ export class TaskRoomApplicationService {
   }
 
   /** Compact room list for task listings; never fails the listing on an unreadable run. */
-  withLayoutRooms<T extends TaskRecord>(task: T): T & { layout_rooms?: Array<{ key: string; state: string; room_id?: string; identity_cid?: string }> } {
-    if (!task.layout) return task;
+  withLayoutRooms<T extends TaskRecord>(task: T): T & { room_state?: RoomOrchestrationRecord['state']; layout_rooms?: Array<{ key: string; state: string; room_id?: string; identity_cid?: string }> } {
+    if (!task.layout) {
+      if (!task.room_id) return task;
+      try {
+        const room = getRoomRecord(task.room_id);
+        return room?.task_id === task.task_id ? { ...task, room_state: room.state } : task;
+      } catch { return task; }
+    }
     try {
       const view = this.layouts().view(task);
       return { ...task, layout_rooms: (view?.rooms ?? []).map(({ key, state, room_id, identity_cid }) =>
@@ -641,11 +647,15 @@ export class TaskRoomApplicationService {
     return task;
   }
 
-  getTask(taskId: string): {
+  getTask(taskId: string, options?: { includeRoomState: boolean }): {
     task: TaskRecord; orchestration: RoomOrchestrationRecord | undefined;
   } {
-    const task = this.withLayoutRooms(readTask(taskId));
-    return { task, orchestration: task.room_id ? getRoomRecord(task.room_id) : undefined };
+    const stored = readTask(taskId);
+    const orchestration = stored.room_id ? getRoomRecord(stored.room_id) : undefined;
+    const task = stored.layout ? this.withLayoutRooms(stored)
+      : options?.includeRoomState && orchestration?.task_id === stored.task_id
+        ? { ...stored, room_state: orchestration.state } : stored;
+    return { task, orchestration };
   }
 
   /** Durable provisioning progress only; use active task start/work for a live readiness check. */
@@ -862,12 +872,26 @@ export class TaskRoomApplicationService {
     actor: TaskRoomActor; taskId: string; outcome?: TaskOutcome;
   }): Promise<TaskSettlementPlan> {
     let task = readTask(input.taskId);
+    if (task.state === 'done' && (task.room_id || task.layout))
+      return this.retryArchive(task, input.outcome);
     if (TASK_TERMINAL_STATES.includes(task.state))
       throw new TaskRoomApplicationError(
         'task_terminal_already', 'task already terminal', { task: input.taskId, state: task.state });
     if (task.room_id) (this.deps.loadConfiguration ?? loadConfig)(this.configurationPath);
     if (task.state === 'active') task = persistReviewTask(task.task_id);
     return this.acceptTerminal(task.task_id, 'done', task.room_id, input.outcome);
+  }
+
+  private async retryArchive(task: TaskRecord, outcome?: TaskOutcome): Promise<TaskSettlementPlan> {
+    if (outcome && outcome.summary !== task.outcome?.summary)
+      throw new TaskStateError('The completed mission report cannot be changed.');
+    if (task.layout) {
+      const layouts = this.layouts();
+      if (layouts.runExists(task.layout) && !layouts.view(task)?.closed)
+        await layouts.launch(task, 'close');
+      return { task, settlementRequired: false };
+    }
+    return this.acceptTerminal(task.task_id, task.state === 'done' ? 'done' : 'cancelled', task.room_id, task.outcome);
   }
 
   /** Terminal layout tasks archive their rooms and retire only agents their run created. */
@@ -890,6 +914,7 @@ export class TaskRoomApplicationService {
     actor: TaskRoomActor; taskId: string;
   }): Promise<TaskSettlementPlan> {
     const task = readTask(input.taskId);
+    if (task.state === 'cancelled' && (task.room_id || task.layout)) return this.retryArchive(task);
     if (!TASK_CANCELLABLE_STATES.includes(task.state))
       throw new TaskStateError(`cannot cancel a '${task.state}' task`);
     if (task.room_id)

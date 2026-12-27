@@ -761,7 +761,10 @@ or review task as \`done\`. Cancellation marks it as \`cancelled\`. Both complet
 and cancellation close the mission rooms to new messages and stop only the
 agents created for this mission. Permanent agents and linked sessions keep
 running. Room history remains available along with progress, reports and files.
-Completed missions cannot be reopened.
+Completed missions cannot be reopened. If an older version left a room open,
+repeat the original completion or cancellation command to archive it without
+changing the outcome or completion date. Read archived layout rooms in the
+mission's room switcher in Ours App.
 
 The settings \`tasks.close_room_on_done\` and \`rooms.defaults.close_when_task_done\`
 are accepted for compatibility and have no effect. Listing rooms shows live

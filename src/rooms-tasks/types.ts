@@ -51,6 +51,8 @@ export interface TaskOutcome {
 }
 
 export interface TaskTerminalIntent {
+  /** Explicit follow-up on a completed mission whose room remained open. */
+  archive_only?: true;
   kind: 'done' | 'cancelled';
   status: 'pending' | 'settled';
   room_id?: string;

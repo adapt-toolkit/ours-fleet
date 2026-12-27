@@ -9,7 +9,6 @@ import {
 import {
   activateTask, completeTask, createTask, getTask, reviewTask, startTask,
 } from '../src/rooms-tasks/task-state.js';
-import { deleteLegacyClosedRooms } from '../src/rooms-tasks/close.js';
 import { roomsDir, activateRoom, createRoomRecord, getRoomRecord } from '../src/rooms-tasks/room-state.js';
 
 const ROOM_ID = '01hzyk8m0000000000000000bb';
@@ -140,7 +139,6 @@ describe('durable task terminal intent', () => {
     const cowork = { closeRoom: vi.fn(async () => {}), deleteRoom: vi.fn(async () => {}) };
     await acceptTaskTerminalIntent({ taskId: task.task_id, kind, roomId: ROOM_ID });
     await settleTaskTerminalIntent({ taskId: task.task_id, cowork });
-    expect(await deleteLegacyClosedRooms({ cowork })).toEqual([]);
     expect(getRoomRecord(ROOM_ID)).toMatchObject({ state: 'closed', task_id: task.task_id });
     expect(getTask(task.task_id)).toMatchObject({ state: kind, room_id: ROOM_ID });
     expect(cowork.closeRoom).toHaveBeenCalledOnce();

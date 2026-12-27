@@ -7,6 +7,8 @@ import type { FleetConfig } from '../src/config.js';
 import { buildWebServer } from '../src/web/server.js';
 import { WebAuth } from '../src/web/auth.js';
 import { TrustedDeviceStore } from '../src/web/device-store.js';
+import { createTask } from '../src/rooms-tasks/task-state.js';
+import { activateRoom, closeRoom, createRoomRecord } from '../src/rooms-tasks/room-state.js';
 import { writeV2Fixture } from './v2-fixture.js';
 
 let root: string;
@@ -42,6 +44,22 @@ async function server(deleteWorker?: () => Promise<{ deleted: boolean }>) {
 }
 
 describe('mission keys over the authenticated web API', () => {
+  it('adds room state to authenticated mission views without changing the CLI record', async () => {
+    const { app, headers, service } = await server();
+    const task = createTask({ title: 'Archived history', start: true, room_id: 'history' });
+    createRoomRecord({ room_id: 'history', task_id: task.task_id, room_name: task.title });
+    activateRoom('history');
+    for (const state of ['active', 'closed']) {
+      if (state === 'closed') closeRoom('history');
+      const detail = await app.inject({ method: 'GET', url: '/api/v1/tasks/MSN-1', headers });
+      expect(detail.json().task).toMatchObject({ room_state: state });
+      const list = await app.inject({ method: 'GET', url: '/api/v1/tasks', headers });
+      expect(list.json().tasks).toContainEqual(expect.objectContaining({ room_state: state }));
+      expect(service.getTask(task.task_id).task).not.toHaveProperty('room_state');
+    }
+    await app.close();
+  });
+
   it('creates lists with explicit or suggested prefixes and returns typed prefix errors', async () => {
     const { app, headers } = await server();
     const suggested = await app.inject({ method: 'GET', url: '/api/v1/task-lists/prefix-suggestion?name=Ops%20Board', headers });

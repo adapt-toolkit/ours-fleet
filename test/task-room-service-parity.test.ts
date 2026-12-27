@@ -1019,6 +1019,36 @@ describe('task create/start surface parity', () => {
     expect(result).toMatchObject({ settlementRequired: false, task: { state: 'done' } });
   });
 
+  it.each(['done', 'cancelled'] as const)('archives an older %s room on explicit retry, without rewriting the mission', async kind => {
+    const { adapter } = cowork();
+    const app = service(adapter);
+    const actor = { kind: 'local_control', surface: 'cli' } as const;
+    const worker = { kind: 'internal_worker', surface: 'cli' } as const;
+    const task = createTask({ title: 'Old result', start: true, room_id: 'older-room' });
+    const taskId = task.task_id;
+    createRoomRecord({ room_id: 'older-room', task_id: taskId, room_name: task.title });
+    activateRoom('older-room');
+    activateTask(taskId);
+    app.reviewTask({ actor, taskId });
+    const outcome = kind === 'done' ? { summary: 'Original report' } : undefined;
+    const original = await acceptTaskTerminalIntent({ taskId, kind, outcome });
+    const repeat = () => kind === 'done' ? app.completeTask({ actor, taskId }) : app.cancelTask({ actor, taskId });
+    expect(app.withLayoutRooms(original)).toMatchObject({ room_state: 'active' });
+    expect(adapter.closeRoom).not.toHaveBeenCalled();
+    const accepted = await repeat();
+    expect(accepted.settlementRequired).toBe(true);
+    vi.mocked(adapter.closeRoom).mockRejectedValueOnce(new Error('offline'));
+    await expect(app.settleTask({ actor: worker, taskId })).rejects.toThrow('offline');
+    expect(getTask(taskId)).toMatchObject({ state: kind, ended_at: original.ended_at });
+    expect((await repeat()).settlementRequired).toBe(true);
+    const settled = await app.settleTask({ actor: worker, taskId });
+    expect(app.withLayoutRooms(settled)).toMatchObject({ room_state: 'closed', state: kind, ended_at: original.ended_at });
+    expect(settled.outcome).toEqual(outcome);
+    expect((await repeat()).settlementRequired).toBe(false);
+    expect(adapter.closeRoom).toHaveBeenCalledTimes(2);
+    expect(adapter.deleteRoom).not.toHaveBeenCalled();
+  });
+
   it('keeps the archived mission and its seats readable until an explicit deletion', async () => {
     const { adapter } = cowork();
     const app = service(adapter);

@@ -8,7 +8,7 @@ import { stateRoot } from '../src/paths.js';
 import { createTask, getTask, tasksDir, activateTask, reviewTask, completeTask, cancelTask, getDeletingTask } from '../src/rooms-tasks/task-state.js';
 import { createRoomRecord, closeRoom, getRoomRecord, roomsDir } from '../src/rooms-tasks/room-state.js';
 import { acceptTaskDeletion, settleTaskDeletion } from '../src/rooms-tasks/deletion.js';
-import { closeManagedRoom, deleteManagedRoom, deleteLegacyClosedRooms } from '../src/rooms-tasks/close.js';
+import { closeManagedRoom, deleteManagedRoom } from '../src/rooms-tasks/close.js';
 import { planWorkspace, ensureWorkspace, deleteWorkspace, auditWorkspaceGit } from '../src/rooms-tasks/workspace.js';
 import { collectWorkspaceArchives } from '../src/rooms-tasks/workspace-artifacts.js';
 import { TaskRoomApplicationService } from '../src/application/task-room-service.js';
@@ -71,7 +71,6 @@ describe('workspace lifecycle', () => {
     if (state === 'done') { reviewTask(t.task_id); completeTask(t.task_id); }
     else cancelTask(t.task_id);
     await closeManagedRoom({ roomId: 'retained-room', cowork });
-    await deleteLegacyClosedRooms({ cowork });
     await deleteManagedRoom({ roomId: 'retained-room', cowork });
     expect(getTask(t.task_id).state).toBe(state);
     expect(readFileSync(artifact, 'utf8')).toBe('delivery');
@@ -94,10 +93,9 @@ describe('workspace lifecycle', () => {
     await expect(settleTaskDeletion({ taskId: t.task_id, cowork: () => cowork })).resolves.toMatchObject({ deleted: false });
   });
 
-  it('retains standalone room workspace on close and sweep; explicit delete owns removal', async () => {
+  it('retains standalone room workspace on close; explicit delete owns removal', async () => {
     const r = createRoomRecord({ room_id: 'standalone', room_name: 'r' });
     await closeManagedRoom({ roomId: r.room_id, cowork });
-    await deleteLegacyClosedRooms({ cowork });
     expect(existsSync(r.workspace!.path)).toBe(true);
     expect(getRoomRecord(r.room_id)).toBeDefined();
     await deleteManagedRoom({ roomId: r.room_id, cowork });

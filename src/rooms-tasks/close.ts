@@ -24,7 +24,7 @@ import {
 import { CoworkProtocolError, type CoworkAdapter } from './cowork-adapter.js';
 import {
   advanceMemberRetirement, advanceRoomClose, beginRoomClose, closeRoom,
-  deleteRoomRecord, getRoomRecord, listRoomRecords, setRoomCloseError, recordRetirementMemberCids,
+  deleteRoomRecord, getRoomRecord, setRoomCloseError, recordRetirementMemberCids,
 } from './room-state.js';
 import type { RoomMemberSeat, RoomOrchestrationRecord } from './types.js';
 
@@ -414,27 +414,6 @@ export async function closeManagedRoom(input: {
 export interface ManagedRoomDeleteResult {
   room_id: string;
   deleted: true;
-}
-
-/** Remove retained state written by prerelease builds that stopped at `closed`. */
-export async function deleteLegacyClosedRooms(input: {
-  cowork: Pick<CoworkAdapter, 'deleteRoom'>;
-}): Promise<string[]> {
-  const deleted: string[] = [];
-  for (const room of listRoomRecords({ state: 'closed' })) {
-    // This compatibility sweep is retirement, never explicit workspace deletion.
-    if (room.task_id || room.workspace) continue;
-    try {
-      await input.cowork.deleteRoom(room.room_id);
-    } catch (error) {
-      // The retained Fleet record is the legacy state being migrated. If the
-      // exact Cowork room is already absent, the desired deletion is complete.
-      if (!(error instanceof CoworkProtocolError && error.code === 'not_found')) throw error;
-    }
-    deleteRoomRecord(room.room_id);
-    deleted.push(room.room_id);
-  }
-  return deleted;
 }
 
 /** Retire live resources through the existing cursor, then delete retained state. */
