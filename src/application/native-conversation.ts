@@ -803,7 +803,7 @@ export class NativeConversation implements RoleSessionControl {
         }
       }
       // Losing a receipt while acquiring the fence cannot turn a replay into an unchecked send.
-      if (replayOnly) throw new FleetError('stale_state', 'Native input receipt changed. Check the conversation.');
+      if (replayOnly) throw new FleetError('conflict', 'Native input outcome is unknown. Check the conversation before sending a new command.');
       // The serialized send can outlive the caller’s authority.
       guard?.();
       const promptId=randomUUID();

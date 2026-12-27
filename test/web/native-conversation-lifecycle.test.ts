@@ -3,7 +3,7 @@
  * confirmed only by real session-end evidence (the SessionEnd hook's end marker, newer than the request).
  */
 import {afterEach,beforeEach,expect,it} from 'vitest';
-import {mkdirSync,mkdtempSync,rmSync,writeFileSync} from 'node:fs';
+import {readdirSync,mkdirSync,mkdtempSync,rmSync,writeFileSync} from 'node:fs';
 import {join} from 'node:path';
 import {tmpdir} from 'node:os';
 import {NativeConversation,type NativeConversationTransport} from '../../src/application/native-conversation.js';
@@ -189,5 +189,22 @@ it('observes competing owners before the identity fence and skips discovery for 
   events.length=0;
   expect(await send()).toEqual(first);
   expect(events).toEqual(['lock','unlock']);
+ }finally{c.close();}
+});
+
+it('keeps the previous outcome unknown when an input receipt vanishes before replay',async()=>{
+ let dispatched=0;
+ const c=new NativeConversation({id:'session-abc',cid,harness:'claude',directory,connected:()=>true,
+  beforeInput:async()=>{},
+  identityFence:async(_expected,work)=>{
+    for(const file of readdirSync(directory))if(file.startsWith('command-'))rmSync(join(directory,file));
+    return work();
+  },
+  native:{read:async()=>({status:'idle',messages:[],queued:[],finished:[]}),submit:async()=>{dispatched++;}}});
+ const send=()=>c.submitPromptV2({commandId:'command-01',text:'Hi',expectedIdentityCid:cid,actorBrowserSession:'b',source:'owner_admin_console'});
+ try{
+  await send();
+  await expect(send()).rejects.toMatchObject({code:'conflict'});
+  expect(dispatched).toBe(1);
  }finally{c.close();}
 });
