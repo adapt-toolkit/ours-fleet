@@ -84,7 +84,14 @@ const externalHistory = {
 };
 export const withdrawn = {
   code: 'participation_withdrawn',
-  message: 'This conversation left Ours. Reconnect it from Codex before resuming here.',
+  message: 'This conversation was disconnected from Ours with leave. Continue in Codex.',
+};
+const blockedInput = {
+  input: {
+    code: 'external_owner',
+    message:
+      'Another window is writing to this conversation. Close it before sending new messages.',
+  },
 };
 const desktopOnly = {
   code: 'desktop_read_only',
@@ -147,7 +154,14 @@ export class CodexSessionCatalogue {
   ): Promise<CatalogueSession> {
     const row = { ...summary(thread), activity: codexActivity(thread.status) };
     const joined = this.joined(thread.id);
-    if (joined) return { ...row, state: 'active', roleId: joined.name, input: 'bridge' };
+    if (joined)
+      return {
+        ...row,
+        state: 'active',
+        roleId: joined.name,
+        input: 'bridge',
+        ...(owner === 'elsewhere' ? { unavailable: blockedInput } : {}),
+      };
     if (owner !== 'elsewhere' && !(await hasOursIntegration(request, thread.id)))
       return { ...row, state: 'active', input: 'unavailable', reason: 'integration_missing' };
     return { ...row, ...activation(owner, true) };
@@ -171,6 +185,9 @@ export class CodexSessionCatalogue {
 
   private protect(row: CatalogueSession, desktop: boolean): CatalogueSession {
     const allowed = this.registry.desktopAllowed(row.id);
+    if (allowed && row.input === 'bridge' && this.joined(row.id)?.name === row.roleId) {
+      return desktop ? { ...row, unavailable: blockedInput } : row;
+    }
     if (desktop || row.state === 'elsewhere') {
       // An occupancy signal does not grant access to Desktop data.
       return {
@@ -192,7 +209,7 @@ export class CodexSessionCatalogue {
 
   private async checkHistory(id: string) {
     const owners = await codexOwnershipSnapshot(this.registry);
-    if (!owners.desktop(id)) return;
+    if (!owners.desktop(id) || this.joined(id)) return;
     if (
       !this.registry.authorization()?.codexDesktop ||
       !this.registry.desktopAllowed(id) ||
@@ -314,15 +331,17 @@ export class CodexSessionCatalogue {
   async session(id: string) {
     return this.read(id, async (request) => {
       const owners = await codexOwnershipSnapshot(this.registry);
-      if (owners.desktop(id)) {
+      if (owners.desktop(id) && !this.joined(id)) {
         const desktop = (await this.desktopRows()).find((row) => row.id === id);
         if (desktop && this.registry.desktopAllowed(id)) return { session: desktop };
+        const meta = (await readThread(request, id)) as Thread;
+        verifyThread(meta, id);
         return {
           session: this.protect(
             {
               id,
               title: 'Codex session',
-              updatedAt: new Date(0).toISOString(),
+              updatedAt: summary(meta).updatedAt,
               state: 'elsewhere',
               input: 'unavailable',
             },
@@ -342,7 +361,7 @@ export class CodexSessionCatalogue {
               ...activation(owner, false),
               ...(codexArchived(id) ? { reopenFailed: true as const } : {}),
             };
-      return { session: this.protect(session, false) };
+      return { session: this.protect(session, owners.desktop(id)) };
     });
   }
 

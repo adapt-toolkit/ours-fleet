@@ -507,3 +507,28 @@ it('keeps history for a separate terminal without exposing its path or live acti
  expect(row).not.toHaveProperty('cwd');
  await expect(service.transcript(THREAD,10)).resolves.toEqual({messages:[]});
 });
+
+it.each([true,false])('keeps the joined role and history when Desktop also opens its file (permission=%s)',async granted=>{
+ desktop=true;permission=granted;loaded.add(THREAD);
+ rows.push({harness:'codex',nativeId:THREAD,name:'bound'});
+ const service=catalogue();
+ const expected={state:'active',roleId:'bound',input:'bridge',unavailable:{input:{code:'external_owner'}}};
+ const page=await service.active();
+ expect(page.sessions.filter(row=>row.id===THREAD)).toHaveLength(1);
+ expect(page.sessions.find(row=>row.id===THREAD)).toMatchObject(expected);
+ expect((await service.session(THREAD)).session).toMatchObject(expected);
+ await expect(service.transcript(THREAD,5)).resolves.toEqual({messages:[]});
+ expect(calls).not.toContain('thread/resume');
+});
+it('uses the saved metadata date for a protected conversation without publishing other Desktop fields',async()=>{
+ desktop=true;
+ respond=(method,p)=>method==='thread/read'?{thread:{id:THREAD,source:'vscode',updatedAt:10,cwd:'/private',name:'Private'}}:undefined;
+ const row=(await catalogue().session(THREAD)).session;
+ expect(row.updatedAt).toBe(new Date(10_000).toISOString());
+ expect(row.title).not.toContain('Private');
+ expect(row).not.toHaveProperty('cwd');
+});
+it('gives a usable alternative after leave without promising a reconnect command',async()=>{
+ allowed=false;
+ expect((await catalogue().session(THREAD)).session.reason).toMatchObject({code:'participation_withdrawn',message:expect.stringContaining('Continue in Codex')});
+});

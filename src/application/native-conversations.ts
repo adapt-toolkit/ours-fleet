@@ -103,7 +103,7 @@ export class NativeConversations {
     const transport=adapter.open({locator,row,grant,directory,guard,hosted:()=>this.hostedRoles.has(id)});
     if(!transport)return undefined;
     const session=new NativeConversation({id,cid:row.cid,harness:row.harness,activationGeneration:locator.generation,
-      beforeInput:()=>this.hostedRuntimes.get(id)?.(),
+      beforeInput:()=>this.hostedRuntimes.get(id)?.() ?? adapter.beforeInput?.(registry,row),
       correspondence:(request)=>registry.correspondence(id,request),directory,
       connected:()=>{try{guard();return true;}catch{return false;}},
       identityFence:nativeIdentityFence(registry,locator.harness,locator.nativeId,locator.generation),

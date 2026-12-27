@@ -8,7 +8,7 @@ import { join } from 'node:path';
 import { NativeCodexConversation } from '../application/native-codex-conversation.js';
 import type { NativeConversationTransport } from '../application/native-conversation.js';
 import { FleetError } from '../application/errors.js';
-import { discoverDesktop } from '../codex-desktop.js';
+import { codexOwnership, discoverDesktop } from '../codex-desktop.js';
 import { readCodexApprovals } from '../native-codex-approvals.js';
 import type { NativeParticipation } from '../native-participation.js';
 import { isNativeHidden } from '../session-hidden.js';
@@ -79,6 +79,12 @@ export const codexSessionAdapter: NativeSessionAdapter = {
       finish: finishCodex(codexResume),
       close: () => codexResume.close(),
     };
+  },
+  async beforeInput(registry, row) {
+    if ((await codexOwnership(registry, row.nativeId)) === 'elsewhere')
+      throw new FleetError('conflict', 'This conversation is open elsewhere.', {
+        details: { reason: 'active_session' },
+      });
   },
   binding: (_locator, grant) => grant.codexSocket,
   project(registry, row, bound) {

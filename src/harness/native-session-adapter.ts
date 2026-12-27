@@ -24,6 +24,7 @@ export type NativeSessionRuntime =
 
 export interface NativeSessionAdapter {
   saved(sources: NativeCatalogueSources): NativeSessionRuntime;
+  beforeInput?(registry: NativeParticipation, row: Participant): Promise<void>;
   binding(locator: Locator, grant: Grant): string | undefined;
   project(
     registry: NativeParticipation,

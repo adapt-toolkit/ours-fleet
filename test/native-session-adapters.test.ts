@@ -151,3 +151,20 @@ it('uses one projection per participant for lease, capabilities, and waiting sta
   expect(list).toHaveBeenCalledTimes(1);
   expect(participant).toHaveBeenCalledTimes(1);
 });
+
+it('blocks input to a joined external Codex participant on a competing writer before dispatch while history stays readable',async()=>{
+  const writers=await import('../src/codex-desktop.js');
+  const {NativeCodexConversation}=await import('../src/application/native-codex-conversation.js');
+  const read=vi.spyOn(NativeCodexConversation.prototype,'read').mockResolvedValue({status:'idle',messages:[],queued:[],finished:[]} as never);
+  const submit=vi.spyOn(NativeCodexConversation.prototype,'submit').mockResolvedValue(undefined as never);
+  const owner=vi.spyOn(writers,'codexOwnership').mockResolvedValue('elsewhere');
+  try{
+    const {row}=registry('codex');
+    const session=(await service.session(row.name))!;
+    await expect(session.submitPromptV2({commandId:'command-01',text:'Hi',source:'owner_admin_console',actorBrowserSession:'b'}))
+      .rejects.toMatchObject({code:'conflict',options:{details:{reason:'active_session'}}});
+    expect(owner).toHaveBeenCalledOnce();
+    expect(read).toHaveBeenCalled();
+    expect(submit).not.toHaveBeenCalled();
+  }finally{owner.mockRestore();read.mockRestore();submit.mockRestore();}
+});
