@@ -7,7 +7,7 @@ import type {
   RoomOrchestrationRecord, TaskOutcome, TaskRecord, TaskTerminalIntent,
   TaskListRecord,
 } from '../rooms-tasks/types.js';
-import { launchFleetWorker } from '../rooms-tasks/external-worker.js';
+import { taskRoomWorkers } from '../application/task-room-workers.js';
 import { RoomStateError } from '../rooms-tasks/room-state.js';
 import { resolveTaskRef, TaskStateError } from '../rooms-tasks/task-state.js';
 import { MissionKeyError } from '../rooms-tasks/mission-keys.js';
@@ -932,17 +932,6 @@ export function fleetCliOps(role: string, configPath?: string): OwnerFleetOps {
         { timeout: 15_000, maxBuffer: 256 * 1024 },
         (error, stdout) => error ? reject(error) : resolve(String(stdout).trim()));
     }),
-    closeRoom: roomId => launchFleetWorker(
-      ['room', '_delete', roomId], `room-delete-${roomId}`, configPath,
-    ),
-    settleTask: taskId => launchFleetWorker(
-      ['task', '_settle', taskId], `task-settle-${taskId}`, configPath,
-    ),
-    settleTaskDeletion: taskId => launchFleetWorker(
-      ['task', '_settle_delete', taskId], `task-delete-${taskId}`, configPath,
-    ),
-    provisionTask: taskId => launchFleetWorker(
-      ['task', '_provision', taskId], `task-provision-${taskId}`, configPath,
-    ),
+    ...taskRoomWorkers(configPath),
   };
 }

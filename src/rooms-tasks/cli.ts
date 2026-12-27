@@ -10,7 +10,8 @@ import {
   acceptManagedRoomClose, deleteLegacyClosedRooms, deleteManagedRoom,
   recordManagedRoomCloseError,
 } from './close.js';
-import { launchFleetWorker, presentFleetWorkerLifecycle } from './external-worker.js';
+import { taskRoomWorkers } from '../application/task-room-workers.js';
+import { presentFleetWorkerLifecycle } from './external-worker.js';
 import {
   resolveTemplate, listTemplates, snapshotTemplate, hashTemplate,
 } from './templates.js';
@@ -389,10 +390,6 @@ function provisioningMarkdown(outcome: TaskProvisioningOutcome): string {
   });
 }
 
-async function continueProvisioningInBackground(taskId: string, configPath?: string): Promise<void> {
-  await launchFleetWorker(['task', '_provision', taskId], `task-provision-${taskId}`, configPath);
-}
-
 const taskProvisioningWorkerLockPath = (taskId: string): string =>
   join(stateRoot(), 'locks', 'task-provisioning-worker', encodeURIComponent(taskId));
 
@@ -502,7 +499,6 @@ const roomActionMarkdown = (
 };
 
 const PUBLIC_SETTLE_WAIT_MS = 60_000;
-const PUBLIC_SETTLE_POLL_MS = 100;
 
 const sleep = (ms: number): Promise<void> =>
   new Promise(resolve => { setTimeout(resolve, ms); });
@@ -511,114 +507,41 @@ function errorText(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
 }
 
-async function launchTaskSettleWorker(
-  taskId: string, retryCommand: string, configPath?: string,
-): Promise<{ task: ReturnType<typeof getTask>; timedOut: boolean }> {
-  const previousErrorAt = getTask(taskId).terminal_intent?.error_at;
-  try {
-    await launchFleetWorker(['task', '_settle', taskId], `task-settle-${taskId}`, configPath);
-  } catch (error) {
-    await taskRoomService(configPath).recordSettlementError({
-      actor: { kind: 'local_control', surface: 'cli' }, taskId, error: errorText(error),
-      recoveryHint: `External settle worker failed to start. Retry ${retryCommand}.`,
-    });
-    const task = getTask(taskId);
-    recordFleetAuditPresentation({ kind: 'lifecycle_failure', resource: 'Task', id: taskId,
-      label: task.title, state: task.state, category: 'settlement_failed',
-      eventId: task.terminal_intent?.error_at ?? task.terminal_intent?.accepted_at ?? task.created_at });
-    throw error;
-  }
-  const deadline = Date.now() + PUBLIC_SETTLE_WAIT_MS;
-  while (Date.now() < deadline) {
-    const task = getTask(taskId);
-    if (task.terminal_intent?.status === 'settled') return { task, timedOut: false };
-    if (task.terminal_intent?.error_at !== previousErrorAt && task.terminal_intent?.error) {
-      throw new TaskStateError(task.terminal_intent.error);
-    }
-    await sleep(PUBLIC_SETTLE_POLL_MS);
-  }
-  const task = getTask(taskId);
-  recordFleetAuditPresentation({ kind: 'lifecycle_failure', resource: 'Task', id: taskId,
-    label: task.title, state: task.state, category: 'settlement_pending',
-    eventId: task.terminal_intent?.accepted_at ?? task.created_at });
-  return { task, timedOut: true };
+async function launchTaskSettleWorker(taskId: string, retryCommand: string, configPath?: string) {
+  const { task, pending, error } = await taskRoomService(configPath).continueTaskSettlement(
+    taskId, PUBLIC_SETTLE_WAIT_MS, `External settle worker failed to start. Retry ${retryCommand}.`,
+  );
+  if (pending) recordFleetAuditPresentation({ kind: 'lifecycle_failure', resource: 'Task', id: taskId,
+    label: task.title, state: task.state, category: error ? 'settlement_failed' : 'settlement_pending',
+    eventId: task.terminal_intent?.error_at ?? task.terminal_intent?.accepted_at ?? task.created_at });
+  if (error) throw new TaskStateError(error);
+  return { task, timedOut: pending };
 }
 
-/** Launch the deletion settle worker and wait boundedly for physical absence. */
-async function launchTaskDeleteWorker(
-  taskId: string, configPath?: string,
-): Promise<{ deleted: boolean; timedOut: boolean }> {
-  const readDeletion = (): { present: boolean; title?: string; errorAt?: string; error?: string } => {
-    try {
-      const task = getDeletingTask(taskId);
-      return { present: true, title: task.title,
-        errorAt: task.deletion?.error_at, error: task.deletion?.error };
-    } catch (error) {
-      // Only proven physical absence counts as deleted; anything else propagates.
-      if (error instanceof TaskStateError && /task not found/.test(error.message))
-        return { present: false };
-      throw error;
-    }
-  };
-  const before = readDeletion();
-  if (!before.present) return { deleted: true, timedOut: false };
-  try {
-    await launchFleetWorker(['task', '_settle_delete', taskId], `task-delete-${taskId}`, configPath);
-  } catch (error) {
-    await taskRoomService(configPath).recordDeletionError({
-      actor: { kind: 'local_control', surface: 'cli' }, taskId, error: errorText(error),
-      recoveryHint: `External delete worker failed to start. Retry task delete ${taskId} ${taskId}.`,
-    }).catch(() => {});
+async function launchTaskDeleteWorker(taskId: string, configPath?: string) {
+  const result = await taskRoomService(configPath).launchTaskDeletionWorker({
+    taskId, waitMs: PUBLIC_SETTLE_WAIT_MS,
+    recoveryHint: `External delete worker failed to start. Retry task delete ${taskId} ${taskId}.`,
+  });
+  if (result.pending) {
+    let label: string | undefined;
+    try { label = getDeletingTask(taskId).title; } catch { /* concurrent settlement */ }
     recordFleetAuditPresentation({ kind: 'lifecycle_failure', resource: 'Task', id: taskId,
-      label: before.title, state: 'deleting', category: 'settlement_failed', eventId: new Date().toISOString() });
-    throw error;
+      label, state: 'deleting', category: result.error ? 'settlement_failed' : 'settlement_pending',
+      eventId: new Date().toISOString() });
   }
-  const deadline = Date.now() + PUBLIC_SETTLE_WAIT_MS;
-  while (Date.now() < deadline) {
-    const current = readDeletion();
-    if (!current.present) return { deleted: true, timedOut: false };
-    if (current.errorAt !== before.errorAt && current.error) {
-      throw new TaskStateError(current.error);
-    }
-    await sleep(PUBLIC_SETTLE_POLL_MS);
-  }
-  const remaining = readDeletion();
-  recordFleetAuditPresentation({ kind: 'lifecycle_failure', resource: 'Task', id: taskId,
-    label: remaining.title ?? before.title, state: 'deleting', category: 'settlement_pending', eventId: new Date().toISOString() });
-  return { deleted: false, timedOut: true };
+  if (result.error) throw new TaskStateError(result.error);
+  return { deleted: result.deleted, timedOut: result.pending };
 }
 
-async function launchRoomDeleteWorker(
-  roomId: string, configPath?: string,
-): Promise<{ deleted: boolean; timedOut: boolean }> {
-  const previousErrorAt = getRoomRecord(roomId)?.close?.error_at;
-  try {
-    await launchFleetWorker(['room', '_delete', roomId], `room-delete-${roomId}`, configPath);
-  } catch (error) {
-    await taskRoomService(configPath).recordRoomSettlementError({
-      actor: { kind: 'local_control', surface: 'cli' }, roomId, error: errorText(error),
-      recoveryHint: `External delete worker failed to start. Retry room delete ${roomId} ${roomId}.`,
-    });
-    const room = getRoomRecord(roomId);
-    if (room) recordFleetAuditPresentation({ kind: 'lifecycle_failure', resource: 'Room', id: roomId,
-      label: room.room_name, state: room.state, category: 'cleanup_failed',
-      eventId: room.close?.error_at ?? room.close?.accepted_at ?? room.created_at });
-    throw error;
-  }
-  const deadline = Date.now() + PUBLIC_SETTLE_WAIT_MS;
-  while (Date.now() < deadline) {
-    const room = getRoomRecord(roomId);
-    if (!room) return { deleted: true, timedOut: false };
-    if (room.close?.error_at !== previousErrorAt && room.close?.error) {
-      throw new RoomStateError(room.close.error);
-    }
-    await sleep(PUBLIC_SETTLE_POLL_MS);
-  }
-  const remaining = getRoomRecord(roomId);
-  if (remaining) recordFleetAuditPresentation({ kind: 'lifecycle_failure', resource: 'Room', id: roomId,
-    label: remaining.room_name, state: remaining.state, category: 'cleanup_pending',
-    eventId: remaining.close?.accepted_at ?? remaining.created_at });
-  return { deleted: remaining === undefined, timedOut: true };
+async function launchRoomDeleteWorker(roomId: string, recorded: boolean, configPath?: string) {
+  const result = await taskRoomService(configPath).launchRoomDeletionWorker(roomId, recorded, PUBLIC_SETTLE_WAIT_MS);
+  const room = result.pending ? getRoomRecord(roomId) : undefined;
+  if (room) recordFleetAuditPresentation({ kind: 'lifecycle_failure', resource: 'Room', id: roomId,
+    label: room.room_name, state: room.state, category: result.error ? 'cleanup_failed' : 'cleanup_pending',
+    eventId: room.close?.error_at ?? room.close?.accepted_at ?? room.created_at });
+  if (result.error) throw new RoomStateError(result.error);
+  return { deleted: result.deleted, timedOut: result.pending };
 }
 
 function loadCfg(opts: { configuration?: string }): FleetConfig {
@@ -627,6 +550,7 @@ function loadCfg(opts: { configuration?: string }): FleetConfig {
 
 function taskRoomService(configuration?: string): TaskRoomApplicationService {
   return new TaskRoomApplicationService(configuration, {
+    workers: taskRoomWorkers(configuration),
     loadConfiguration: loadConfig,
     cowork: coworkFor,
     binPath: getBinPath,
@@ -803,9 +727,7 @@ export function registerTaskCommands(parent: Command, cOpt: (cmd: Command) => Co
         });
 
         const provisioning = !opts.backlog && opts.room !== false && record.room_id
-          ? service.taskProvisioningOutcome(record.task_id) : undefined;
-        if (provisioning?.kind === 'in_progress' && !provisioning.next_action)
-          await continueProvisioningInBackground(record.task_id, opts.configuration);
+          ? await service.launchTaskProvisioning(record.task_id) : undefined;
         if (provisioning) recordTaskProvisioningOutcome(provisioning);
         if (opts.json) {
           console.log(JSON.stringify({ schema_version: 1, task: record,
@@ -1034,9 +956,7 @@ export function registerTaskCommands(parent: Command, cOpt: (cmd: Command) => Co
           memberReview: { confirmation: command.opts().confirmMembers },
           anonymous: cliAnonymousOverride(commandArgv(command)),
         });
-        const provisioning = service.taskProvisioningOutcome(t.task_id);
-        if (provisioning.kind === 'in_progress' && !provisioning.next_action)
-          await continueProvisioningInBackground(t.task_id, opts.configuration);
+        const provisioning = await service.launchTaskProvisioning(t.task_id);
         recordTaskProvisioningOutcome(provisioning);
         if (opts.json) {
           console.log(JSON.stringify({ schema_version: 1, task: t, provisioning }, null, 2)); return;
@@ -1691,23 +1611,25 @@ export function registerRoomCommands(parent: Command, cOpt: (cmd: Command) => Co
   ): Promise<void> => {
       try {
         if (id !== confirmId) throw taskRoomPublicError('room_confirmation_mismatch');
-        const previous = getRoomRecord(id);
-        await taskRoomService(opts.configuration).requestRoomDeletion({
+        const accepted = await taskRoomService(opts.configuration).requestRoomDeletion({
           actor: { kind: 'local_control', surface: 'cli' }, roomId: id,
         });
-        const closing = getRoomRecord(id);
-        const settled = await launchRoomDeleteWorker(id, opts.configuration);
+        const closing = accepted.room;
+        const settled = await launchRoomDeleteWorker(id, !!closing, opts.configuration);
         if (closing) auditRoom('delete', closing, closing.state,
           settled.deleted ? 'deleted' : 'closing');
         if (opts.json) {
-          console.log(JSON.stringify({ schema_version: 1, room_id: id, deleted: settled.deleted }, null, 2));
+          console.log(JSON.stringify({ schema_version: 1, room_id: id, deleted: settled.deleted,
+            ...(!closing ? { accepted: true, pending: true } : {}) }, null, 2));
           return;
         }
         if (settled.timedOut) {
           console.log(renderMarkdownFailure({
             kind: 'pending', subject: `room delete ${id} ${id}`,
-            detail: 'The deletion request was accepted and is still being settled.',
-            action: `Run ours-fleet room delete ${id} ${id} again.`,
+            detail: closing ? 'The deletion request was accepted and is still being settled.'
+              : 'The deletion request was accepted. Cowork has not confirmed deletion.',
+            action: closing ? `Run ours-fleet room delete ${id} ${id} again.`
+              : `Run ours-fleet room list to check whether ${id} is still listed in Cowork.`,
           }));
           return;
         }

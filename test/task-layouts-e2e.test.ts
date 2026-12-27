@@ -74,9 +74,9 @@ it('authors a layout and preserves manual room recovery for a retained pre-autos
       actor: { kind: 'internal_worker', surface: 'cli' }, taskId, operation: operation as any, room, operationId })).catch(e => e));
   } });
   const deletions: Promise<unknown>[] = [];
-  app = new TaskRoomApplicationService(config, { taskLayouts: layouts, launchDeletionWorker: async taskId => {
+  app = new TaskRoomApplicationService(config, { taskLayouts: layouts, workers: { settleTaskDeletion: async taskId => {
     deletions.push(app.settleTaskDeletion({ actor: { kind: 'internal_worker', surface: 'cli' }, taskId }).catch(e => e));
-  } });
+  } } });
   const dir = mkdtempSync(join(tmpdir(), 'task-layouts-e2e-web-'));
   const auth = new WebAuth(boundary.origin, boundary.host, Date.now, new TrustedDeviceStore(dir));
   const server = await buildWebServer({ taskRooms: app, roomLayouts: new RoomLayoutDefinitions(config), audit: new AuditSink(join(dir, 'audit')) } as any, boundary, { auth });

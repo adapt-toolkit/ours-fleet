@@ -106,3 +106,12 @@ reuse the printed `--action-id <id>` or the SDK option `{ actionId: id }`.
 That retry checks the existing Finish request. A hidden session cannot be
 archived by another remove request. Use the separate session actions for
 external Claude and Codex sessions.
+
+## Room and task cleanup
+
+For a room listed only by Cowork, deletion starts a worker and reports the
+request as pending until deletion can be confirmed. Check the Cowork room
+list for the result. A failure to start the worker is reported immediately.
+
+The CLI now also sends one Owner notification when the worker itself reports
+a settlement or cleanup failure.

@@ -1554,20 +1554,18 @@ export class OwnerChannel implements OwnerChannelHandle {
       terminalTask: (taskId, kind, outcome) =>
         this.terminalTaskFromOwner(sender, taskId, kind, outcome, wireId),
       createTask: input => provisioningCommand(async () => {
-        const service = new TaskRoomApplicationService(this.options.configPath);
+        const service = new TaskRoomApplicationService(this.options.configPath, { workers: this.fleetOps });
         const task = await service.createTask({
           ...input, memberReview: memberReview(input.memberReview?.confirmation),
           actor: { kind: 'authenticated_owner', surface: 'messenger', cid: sender.id },
         });
         if (!input.backlog && !input.noRoom && task.room_id) {
-          const outcome = service.taskProvisioningOutcome(task.task_id);
-          if (outcome.kind === 'in_progress' && !outcome.next_action)
-            await this.fleetOps.provisionTask(task.task_id);
+          await service.launchTaskProvisioning(task.task_id);
         }
         return task;
       }),
       startTask: (taskId, confirmation) => provisioningCommand(async () => {
-        const service = new TaskRoomApplicationService(this.options.configPath);
+        const service = new TaskRoomApplicationService(this.options.configPath, { workers: this.fleetOps });
         const task = await service.startTask({
           memberReview: memberReview(confirmation),
           actor: { kind: 'authenticated_owner', surface: 'messenger', cid: sender.id }, taskId,
@@ -1578,8 +1576,7 @@ export class OwnerChannel implements OwnerChannelHandle {
           actor: { kind: 'authenticated_owner', surface: 'messenger', cid: sender.id },
           taskId: task.task_id, waitMs: 0,
         });
-        if (outcome.kind === 'in_progress' && !outcome.next_action)
-          await this.fleetOps.provisionTask(task.task_id);
+        await service.launchTaskProvisioning(task.task_id);
         return outcome;
       }),
       observeTaskReadiness: taskId =>
@@ -1821,30 +1818,26 @@ export class OwnerChannel implements OwnerChannelHandle {
   private async closeRoomFromOwner(
     sender: { id: string; name: string }, roomId: string, wireId: string,
   ): Promise<void> {
-    const app = new TaskRoomApplicationService(this.options.configPath);
+    const app = new TaskRoomApplicationService(this.options.configPath, { workers: this.fleetOps });
     const actor = { kind: 'authenticated_owner' as const, surface: 'messenger' as const, cid: sender.id };
-    await app.requestRoomDeletion({ actor, roomId });
+    const accepted = await app.requestRoomDeletion({ actor, roomId });
     await this.send(sender.id, renderMarkdownFailure({
       kind: 'pending', subject: `/room delete ${roomId} ${roomId}`,
-      detail: 'The deletion request was accepted and is still being settled.',
+      detail: accepted.room ? 'The deletion request was accepted and is still being settled.'
+        : 'The deletion request was accepted. Cowork has not confirmed deletion.',
       action: `Run /room delete ${roomId} ${roomId} again if deletion remains pending.`,
     }), wireId);
     this.state.remember(wireId);
-    try {
-      await this.fleetOps.closeRoom(roomId);
-    } catch (error) {
-      await app.recordRoomSettlementError({ actor, roomId,
-        error: error instanceof Error ? error.message : String(error),
-        recoveryHint: `External delete worker failed to start. Retry /room delete ${roomId} ${roomId}.` });
-      throw error;
-    }
+    const result = await app.launchRoomDeletionWorker(roomId, !!accepted.room, 0,
+      `External delete worker failed to start. Retry /room delete ${roomId} ${roomId}.`);
+    if (result.error) throw new Error(result.error);
   }
 
   /** Accept a permanent any-state deletion, acknowledge it, then hand cleanup to a durable worker. */
   private async deleteTaskFromOwner(
     sender: { id: string; name: string }, taskId: string, wireId: string,
   ): Promise<void> {
-    const app = new TaskRoomApplicationService(this.options.configPath);
+    const app = new TaskRoomApplicationService(this.options.configPath, { workers: this.fleetOps });
     const actor = { kind: 'authenticated_owner' as const, surface: 'messenger' as const, cid: sender.id };
     const accepted = await app.requestTaskDeletion({ actor, taskId });
     if (accepted.status === 'already_absent') {
@@ -1861,15 +1854,9 @@ export class OwnerChannel implements OwnerChannelHandle {
       action: `Repeat /task delete ${taskId} ${taskId} if it remains pending.`,
     }), wireId);
     this.state.remember(wireId);
-    try {
-      await this.fleetOps.settleTaskDeletion(taskId);
-    } catch (error) {
-      await app.recordDeletionError({
-        actor, taskId, error: error instanceof Error ? error.message : String(error),
-        recoveryHint: `External delete worker failed to start. Retry /task delete ${taskId} ${taskId}.`,
-      });
-      throw error;
-    }
+    const result = await app.launchTaskDeletionWorker({ taskId, waitMs: 0,
+      recoveryHint: `External delete worker failed to start. Retry /task delete ${taskId} ${taskId}.` });
+    if (result.error) throw new Error(result.error);
   }
 
   private async terminalTaskFromOwner(
@@ -1879,7 +1866,7 @@ export class OwnerChannel implements OwnerChannelHandle {
     outcome: import('../rooms-tasks/types.js').TaskOutcome | undefined,
     wireId: string,
   ): Promise<void> {
-    const app = new TaskRoomApplicationService(this.options.configPath);
+    const app = new TaskRoomApplicationService(this.options.configPath, { workers: this.fleetOps });
     const actor = { kind: 'authenticated_owner' as const, surface: 'messenger' as const, cid: sender.id };
     const plan = kind === 'done'
       ? await app.completeTask({ actor, taskId, outcome })
@@ -1901,15 +1888,9 @@ export class OwnerChannel implements OwnerChannelHandle {
       action: `Repeat /task ${kind === 'done' ? 'done' : 'cancel'} ${taskId} if it remains pending.`,
     }), wireId);
     this.state.remember(wireId);
-    try {
-      await this.fleetOps.settleTask(taskId);
-    } catch (error) {
-      await app.recordSettlementError({
-        actor, taskId, error: error instanceof Error ? error.message : String(error),
-        recoveryHint: `External settle worker failed to start. Retry the identical task command.`,
-      });
-      throw error;
-    }
+    const result = await app.continueTaskSettlement(taskId, 0,
+      'External settle worker failed to start. Retry the identical task command.');
+    if (result.error) throw new Error(result.error);
   }
 
   /** Code-point-safe tail of the worklog, or undefined when there is none. */
