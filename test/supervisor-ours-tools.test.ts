@@ -179,9 +179,9 @@ it('REST uses the same real bridge, authenticates reads and requires CSRF for ca
 it('managed CLI retains nonzero tool-error exit and records an unsuccessful audit outcome', async () => {
   const f = await fixture();
   const outcomes: any[] = [];
-  const control = new RoleControlServer(f.root, {} as never, () => {});
+  const control = new RoleControlServer(f.dir, {} as never, () => {});
   control.setFleetAuditor({
-    begin: async () => ({ caller: 'Coordinator', correlationId: 'a468372e-76de-4e68-a049-11d916d72930', classification: {
+    begin: async () => ({ caller: 'Alpha', correlationId: 'a468372e-76de-4e68-a049-11d916d72930', classification: {
       decision: 'allow', command: 'ours call', route: 'supervisor-proxy/ours',
     } }) as never,
     finish: async input => { outcomes.push(input); return {} as never; },
@@ -189,7 +189,7 @@ it('managed CLI retains nonzero tool-error exit and records an unsuccessful audi
   });
   await control.start();
   cleanups.push(() => control.close());
-  Object.assign(f.cliEnv, { OURS_FLEET_PROXY_STATE_DIR: f.root, OURS_FLEET_PROXY_CALLER: 'Coordinator' });
+  Object.assign(f.cliEnv, { OURS_FLEET_PROXY_STATE_DIR: f.dir, OURS_FLEET_PROXY_CALLER: 'Alpha' });
   const failed = await f.cli('call', 'Alpha', 'add_contact');
   expect(failed.code, failed.stderr).toBe(1);
   expect(JSON.parse(failed.stdout).result.isError).toBe(true);
@@ -197,6 +197,28 @@ it('managed CLI retains nonzero tool-error exit and records an unsuccessful audi
   expect(f.mutations).toEqual([]);
 }, 20_000);
 
+
+it.each(['other role', 'other lifetime'])('managed CLI cannot send through a different identity (%s)', async mismatch => {
+  const f = await fixture();
+  const role = mismatch === 'other role' ? 'Coordinator' : 'Alpha';
+  const dir = join(f.root, '.ours-fleet', 'tmp', role);
+  mkdirSync(dir, {recursive:true});
+  const control = new RoleControlServer(dir, {} as never, () => {});
+  control.setFleetAuditor({
+    begin: async () => ({ caller: role, correlationId: 'a468372e-76de-4e68-a049-11d916d72930', classification: {
+      decision: 'allow', command: 'ours call', route: 'supervisor-proxy/ours',
+    } }) as never,
+    finish: async () => ({} as never), present: async () => {},
+  });
+  await control.start();
+  cleanups.push(() => control.close());
+  Object.assign(f.cliEnv, { OURS_FLEET_PROXY_STATE_DIR: dir, OURS_FLEET_PROXY_CALLER: role });
+  const result = await f.cli('call', 'Alpha', 'list_contacts');
+  expect(result.code).toBe(1);
+  expect(result.stderr).toContain('own authenticated Ours identity');
+  expect(f.calls()).toBe(0);
+  expect(f.identityReads()).toBe(0);
+}, 20_000);
 
 function makeLegacy(f: Awaited<ReturnType<typeof fixture>>, temporary = false, daemon = 'daemon-A') {
   const dir = join(f.root, '.ours-fleet', 'private-ours', binderKey(daemon, 'AlphaIdentity'));
@@ -305,7 +327,7 @@ it.each(['identity', 'duplicate', 'descriptor'])('legacy selection %s change dur
 it('does not let the generic Ours proxy speak for a managed runtime', () => {
   const api = new SupervisorOursTools();
   for (const tool of ['fleet_owner', 'fleet_assistant_task', 'fleet_assistant_team_readiness',
-    'fleet_agent_reply_text', 'fleet_assistant_publish', 'fleet_task_progress_append', 'fleet_status_publish']) {
+    'fleet_assistant', 'fleet_agent_reply_text', 'fleet_assistant_publish', 'fleet_task_progress_append', 'fleet_status_publish']) {
     expect(() => api.call('Alpha', { tool })).toThrow(expect.objectContaining({ code: 'forbidden' }));
   }
 });

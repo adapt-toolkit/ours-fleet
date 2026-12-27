@@ -2,7 +2,10 @@ import { canonicalAddress, OURS_ADDRESS, principalCidOf } from '../ours-address.
 import { socketPath } from '../socket-path.js';
 import { createHash } from 'node:crypto';
 import { existsSync, readFileSync } from 'node:fs';
-import { join } from 'node:path';
+import { join, resolve } from 'node:path';
+import { verifiedFleetCaller } from '../fleet-caller.js';
+import { REMINDER_TOOL_NAMES } from '../reminders/tools.js';
+import { inManagedEnvironment } from './team-authority.js';
 import { fileURLToPath } from 'node:url';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js';
@@ -19,7 +22,8 @@ export interface SupervisorToolRequest {
 // The generic CLI/App bridge operates a named Ours identity. It does not
 // prove that the agent itself requested a mission, authored a contribution
 // or sent a personal reply. These tools run on the direct managed endpoint.
-const runtimeBound = (name: string) => /^fleet_(?:owner$|assistant_|agent_|task_|status_)/.test(name);
+const proxiedFleetTools: ReadonlySet<string> = new Set(REMINDER_TOOL_NAMES);
+const runtimeBound = (name: string) => name.startsWith('fleet_') && !proxiedFleetTools.has(name);
 
 /** CLI and REST use the same fixed-identity MCP server as the agent harness. */
 export class SupervisorOursTools {
@@ -27,6 +31,11 @@ export class SupervisorOursTools {
     name: string; address: string; principalCid: string; generation: number;
   }, verify: () => Promise<void>) => Promise<T>): Promise<T> {
     if (!ROLE_NAME_RE.test(role)) throw new FleetError('invalid_request', 'invalid agent name');
+    // A managed CLI cannot act as a different role or the other lifetime of
+    // a same-named role. The supervisor audit authenticated this process.
+    const caller = verifiedFleetCaller();
+    if (caller ? caller.caller !== role : inManagedEnvironment())
+      throw new FleetError('forbidden', 'Use your own authenticated Ours identity.');
     const findCandidates = () => [false, true].map(temporary => ({ temporary, dir: agentDir(role, temporary) }))
       .map(row => ({ ...row, path: join(row.dir, '.ours-bridge', 'descriptor.json') }))
       .filter(row => existsSync(row.path));
@@ -34,6 +43,8 @@ export class SupervisorOursTools {
     if (candidates.length !== 1)
       throw new FleetError('capability_unavailable', 'agent supervisor endpoint is missing or ambiguous');
     const selected = candidates[0];
+    if (caller && resolve(caller.stateDir) !== resolve(selected.dir))
+      throw new FleetError('forbidden', 'Use your own authenticated Ours identity.');
     let descriptor: Record<string, any>;
     let identityName: string;
     try {
