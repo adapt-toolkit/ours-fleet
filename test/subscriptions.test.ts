@@ -413,21 +413,55 @@ describe('subscription service', () => {
     expect(profile.agents).toEqual(['Obs']);
   });
 
+  it('uses the service clock to discard reset windows even in observe-only views', async () => {
+    const dir = agentDir('Reset');
+    pinSubscriptionForLaunch(claudeRole, dir, {});
+    const reset = Math.floor(Date.now() / 1000) + 3600;
+    recordClaudeRateLimit(dir, {
+      status: 'allowed', unifiedWindows: { five_hour: { utilization: 0.71, resetsAt: reset } },
+    });
+    let now = reset * 1000 - 1;
+    const svc = new SubscriptionService({
+      agents: async () => [{ roleId: 'Reset', stateDir: dir, running: true }],
+      now: () => now, binaries: bins,
+    });
+    const usage = async () => (await svc.list(true)).find(p => p.provider === 'claude')!.profiles[0].usage;
+    expect((await usage()).windows).toMatchObject([{ usedPercent: 71 }]);
+    now++;
+    expect((await usage()).windows).toEqual([]);
+  });
+
+  it('keeps explicit probes separate from health and scopes concurrent requests by provider', async () => {
+    const svc = service();
+    const id = DEFAULT_PROFILE_ID;
+    writeFileSync(join(profileHome('claude', id), 'fake-login.json'), JSON.stringify({ email: 'probe@example.test' }));
+    const first = svc.check('claude', id);
+    expect(svc.check('claude', id)).toBe(first);
+    expect((await first).health.state).toBe('ok');
+    expect((await svc.list(true)).find(p => p.provider === 'claude')!.profiles[0].usage.source).toBe('none');
+    expect(svc.probeUsage).toBeTypeOf('function');
+    const pending = svc.probeUsage('claude', id);
+    expect(svc.probeUsage('claude', id)).toBe(pending);
+    expect(() => svc.probeUsage('codex', id)).toThrow(expect.objectContaining({ code: 'capability_unavailable' }));
+    expect(await pending).toMatchObject({ source: 'probe' });
+    expect((await svc.list(true)).find(p => p.provider === 'codex')!.profiles[0].usage.source).toBe('none');
+  });
+
   it('checks Claude usage only on demand using the selected profile and hides failed probes', async () => {
     const svc = service();
     const id = await addProfile('claude');
     const other = await addProfile('claude');
     writeFileSync(join(profileHome('claude', id), 'fake-login.json'), JSON.stringify({ email: 'probe@example.test' }));
-    const usage = await svc.probeClaudeUsage(id);
+    const usage = await svc.probeUsage('claude', id);
     expect(usage).toMatchObject({ source: 'probe', windows: [{ label: '5h', usedPercent: 42 }, { label: 'weekly', usedPercent: 17 }] });
     const profiles = (await svc.list()).find(p => p.provider === 'claude')!.profiles;
     expect(profiles.find(p => p.id === id)!.usage.source).toBe('probe');
     expect(profiles.find(p => p.id === other)!.usage.windows).toEqual([]);
     process.env.FAKE_CLAUDE_NO_LIMIT = '1';
-    expect(await svc.probeClaudeUsage(id)).toEqual({ source: 'none', windows: [] });
+    expect(await svc.probeUsage('claude', id)).toEqual({ source: 'none', windows: [] });
     expect((await svc.list()).find(p => p.provider === 'claude')!.profiles.find(p => p.id === id)!.usage.windows).toEqual([]);
     process.env.FAKE_CLAUDE_PROBE_EXHAUSTED = '1';
-    const exhausted = await svc.probeClaudeUsage(id);
+    const exhausted = await svc.probeUsage('claude', id);
     expect(exhausted).toMatchObject({ source: 'probe', exhausted: true, windows: [] });
     expect((await svc.list()).find(p => p.provider === 'claude')!.profiles.find(p => p.id === id)!.usage.exhausted).toBe(true);
   });

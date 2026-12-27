@@ -28,7 +28,7 @@ function setup() {
     remove: vi.fn(),
     rename: vi.fn(),
     setActive: vi.fn(),
-    probeClaudeUsage: vi.fn(async () => ({ source: 'probe', exhausted: true, windows: [] })),
+    probeUsage: vi.fn(async () => ({ source: 'probe', exhausted: true, windows: [] })),
   };
   const auth = { listWorkspaceDevices: vi.fn(() => [device]), revokeWorkspaceDevice: vi.fn() };
   const services = { subscriptions: api } as unknown as WebServices;
@@ -60,7 +60,7 @@ it.each([
   ['profile.rename', 'rename', { newLabel: 'Lab' }, ['claude', 'p1', 'Lab']],
   ['profile.delete', 'remove', {}, ['claude', 'p1']],
   ['profile.use', 'setActive', {}, ['claude', 'p1']],
-  ['profile.probe', 'probeClaudeUsage', { paid: true }, ['p1']],
+  ['profile.probe', 'probeUsage', { paid: true }, ['claude', 'p1']],
 ] as const)(
   'binds %s to the reviewed profile and propagates refusal',
   async (action, method, extra, args) => {
@@ -87,8 +87,8 @@ it('does not silently upgrade a health check to a paid probe or certify missing 
     run('profile.probe', 'p1', { ...fields, paid: true }, 'Claude Work'),
   ).rejects.toThrow();
   await expect(run('profile.probe', 'p1', fields, 'Claude Work Haiku USD 0.05')).rejects.toThrow();
-  expect(api.probeClaudeUsage).not.toHaveBeenCalled();
-  api.probeClaudeUsage.mockResolvedValueOnce({ source: 'none', windows: [], exhausted: false });
+  expect(api.probeUsage).not.toHaveBeenCalled();
+  api.probeUsage.mockResolvedValueOnce({ source: 'none', windows: [], exhausted: false });
   expect(
     await run('profile.probe', 'p1', { ...fields, paid: true }, 'Claude Work Haiku USD 0.05'),
   ).toMatchObject({ state: 'failed' });

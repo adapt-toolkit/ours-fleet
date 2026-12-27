@@ -1,4 +1,6 @@
 import { z } from 'zod';
+import { subscriptionAdapters } from '../harness/subscription-adapters.js';
+import { isProvider } from '../subscriptions/store.js';
 import { type Admission, type Outcome } from '../application/owner-operations.js';
 import { FleetError } from '../application/errors.js';
 import { requireChoice, requireTarget } from './owner-consent.js';
@@ -65,7 +67,9 @@ export async function accounts(s: WebServices, a: Admission, auth?: WebAuth): Pr
         })),
       })),
     };
-  const selected = z.enum(['codex', 'claude']).parse(p.provider);
+  const selected = z
+    .custom<import('../subscriptions/store.js').SubscriptionProvider>(isProvider)
+    .parse(p.provider);
   const profiles = providers.find((x) => x.provider === selected)?.profiles ?? [];
   const profile = profiles.find((x) => x.id === target);
   if (!profile) return stale();
@@ -97,9 +101,10 @@ export async function accounts(s: WebServices, a: Admission, auth?: WebAuth): Pr
       await subscriptions.remove(selected, target);
       break;
     case 'profile.probe': {
-      if (selected !== 'claude' || p.paid !== true) return deny();
-      requireChoice(a, 'Haiku', 'USD', '0.05');
-      const usage = await subscriptions.probeClaudeUsage(target);
+      const capability = subscriptionAdapters[selected].usage;
+      if (!capability || p.paid !== true) return deny();
+      requireChoice(a, ...capability.consent);
+      const usage = await subscriptions.probeUsage(selected, target);
       if (usage.source !== 'probe') return { state: 'failed', code: 'usage_unavailable' };
       return { ...done, code: usage.exhausted ? 'exhausted' : 'observed' };
     }

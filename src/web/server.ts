@@ -1229,7 +1229,7 @@ export async function buildWebServer(
 
   app.post<{ Params: { profileId: string } }>('/api/v1/subscriptions/claude/profiles/:profileId/probe', async request => {
     const session = auth.authenticate(request, true);
-    const usage = await subscriptions().probeClaudeUsage(request.params.profileId);
+    const usage = await subscriptions().probeUsage('claude',request.params.profileId);
     await audit.record({ requestId: request.id, browser: session.id, action: 'subscription.usage.probe.claude', result: usage.source });
     return { usage };
   });

@@ -1,50 +1,16 @@
-import { existsSync, mkdirSync, readFileSync, rmSync } from 'node:fs';
+import { existsSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
 import { FleetError } from '../application/errors.js';
-import { replaceFileAtomically } from '../atomic-file.js';
+import { subscriptionAdapters } from '../harness/subscription-adapters.js';
+import { defaultBinaries, type SubscriptionBinaries } from './cli.js';
+import type { LoginHandle, LoginView } from './login.js';
+import type { CheckResult, LoginAttempt, ProfileUsage, ProfileView, SubscriptionContext } from './adapter.js';
+export type { HealthState, ProfileHealth, ProfileUsage, ProfileView } from './adapter.js';
 import {
-  claudeAuthStatus, claudeLoginExpiry, codexUsageWindows, defaultBinaries, profileEnv, withCodex,
-  type SubscriptionBinaries, type UsageWindow,
-} from './cli.js';
-import { HOME_ENV } from './launch.js';
-import { ClaudeLogin, CodexDeviceLogin, type LoginHandle, type LoginView } from './login.js';
-import { recordClaudeRateLimit } from './observed.js';
-import { probeClaudeRateLimit } from './probe.js';
-import {
-  DEFAULT_PROFILE_ID, OBSERVED_USAGE_FILE, SUBSCRIPTION_PROVIDERS, createProfileHome, profileHome,
+  DEFAULT_PROFILE_ID, SUBSCRIPTION_PROVIDERS, createProfileHome, profileHome,
   readPin, readSubscriptionState, removeProfileHome, subscriptionsRoot, updateSubscriptionState,
   type SubscriptionProvider,
 } from './store.js';
-
-export type HealthState = 'ok' | 'expiring' | 'expired' | 'signed_out' | 'error' | 'unknown';
-
-export interface ProfileHealth {
-  state: HealthState;
-  checkedAt?: string;
-  detail?: string;
-  /** When the stored login stops refreshing (Claude, observed field). */
-  loginExpiresAt?: string;
-}
-
-export interface ProfileUsage {
-  windows: UsageWindow[];
-  observedAt?: string;
-  /** `pull`: asked the provider. `agent`: last value an agent session reported. */
-  source: 'pull' | 'agent' | 'probe' | 'none';
-  /** A probe received an explicit limit error, even if no percentages were sent. */
-  exhausted?: boolean;
-}
-
-export interface ProfileView {
-  id: string;
-  label: string;
-  active: boolean;
-  account?: { email?: string; plan?: string; org?: string };
-  health: ProfileHealth;
-  usage: ProfileUsage;
-  /** Running agents whose session is pinned to this profile. */
-  agents: string[];
-}
 
 export interface ProviderView {
   provider: SubscriptionProvider;
@@ -67,13 +33,10 @@ export interface SubscriptionServiceOptions {
   onChange?: () => void;
 }
 
-interface CheckResult { health: ProfileHealth; account?: ProfileView['account']; usage?: ProfileUsage }
-
-const EXPIRING_MS = 3 * 24 * 3600_000;
 const STALE_CHECK_MS = 10 * 60_000;
 
 export class SubscriptionService {
-  private readonly bins: SubscriptionBinaries;
+  private readonly context: SubscriptionContext;
   private readonly now: () => number;
   private readonly checks = new Map<string, CheckResult>();
   private readonly running = new Map<string, Promise<CheckResult>>();
@@ -81,8 +44,9 @@ export class SubscriptionService {
   private readonly probes = new Map<string, Promise<ProfileUsage>>();
 
   constructor(private readonly options: SubscriptionServiceOptions) {
-    this.bins = options.binaries ?? defaultBinaries();
     this.now = options.now ?? Date.now;
+    this.context = { bins: options.binaries ?? defaultBinaries(), now: this.now,
+      checkBudgetMs: options.checkBudgetMs, onChange: options.onChange };
   }
 
   async list(observeOnly = false): Promise<ProviderView[]> {
@@ -95,8 +59,12 @@ export class SubscriptionService {
         const cached = this.checks.get(key);
         if (!observeOnly && (!cached || this.now() - Date.parse(cached.health.checkedAt ?? '0') > STALE_CHECK_MS))
           void this.check(provider, profile.id).catch(() => {});
-        const observed = provider === 'claude' ? this.observedUsage(pins, profile.id) : undefined;
-        const probed = provider === 'claude' ? this.probedUsage(profile.id) : undefined;
+        const read = subscriptionAdapters[provider].usage?.read;
+        const now = this.now();
+        const observed = read && this.observedUsage(pins, provider, profile.id, read, now);
+        const snapshot = read?.(this.probeUsageDir(provider,profile.id), now);
+        const probed = snapshot && (snapshot.windows.length || snapshot.exhausted)
+          ? { ...snapshot, source: 'probe' as const } : undefined;
         const usage = observed && probed
           ? (observed.observedAt ?? '') >= (probed.observedAt ?? '') ? observed : probed
           : observed ?? probed;
@@ -118,13 +86,13 @@ export class SubscriptionService {
     });
   }
 
-  /** Health + account + (Codex) usage for one profile. Concurrent calls share one run. */
+  /** Health + account + optional usage for one profile. Concurrent calls share one run. */
   check(provider: SubscriptionProvider, profileId: string): Promise<CheckResult> {
     this.profile(provider, profileId);
     const key = `${provider}/${profileId}`;
     const inflight = this.running.get(key);
     if (inflight) return inflight;
-    const run = (provider === 'claude' ? this.checkClaude(profileId) : this.checkCodex(profileId))
+    const run = subscriptionAdapters[provider].check(this.context,profileId)
       .catch((error): CheckResult => ({
         health: { state: 'error', checkedAt: new Date(this.now()).toISOString(), detail: (error as Error)?.message?.includes('prerequisite') ? 'subscription state unreadable' : 'health check failed' },
       }))
@@ -132,60 +100,6 @@ export class SubscriptionService {
       .finally(() => this.running.delete(key));
     this.running.set(key, run);
     return run;
-  }
-
-  private async checkClaude(profileId: string): Promise<CheckResult> {
-    const home = profileHome('claude', profileId);
-    const status = await claudeAuthStatus(this.bins.claude, profileEnv(HOME_ENV.claude, profileId, home), this.options.checkBudgetMs);
-    const checkedAt = new Date(this.now()).toISOString();
-    const { refreshExpiresAt } = claudeLoginExpiry(home);
-    const loginExpiresAt = refreshExpiresAt ? new Date(refreshExpiresAt).toISOString() : undefined;
-    let state: HealthState = status.loggedIn ? 'ok' : 'signed_out';
-    // The CLI reports the credential it would actually use (env, settings, helper…).
-    if (status.loggedIn && status.authMethod && status.authMethod !== 'claude.ai') {
-      return {
-        health: { state: 'error', checkedAt, detail: `not using a Claude subscription login (${status.authMethod.slice(0, 40)})` },
-        account: { email: status.email, plan: status.authMethod, org: status.org },
-      };
-    }
-    if (status.loggedIn && refreshExpiresAt !== undefined) {
-      if (refreshExpiresAt <= this.now()) state = 'expired';
-      else if (refreshExpiresAt - this.now() < EXPIRING_MS) state = 'expiring';
-    }
-    return {
-      health: { state, checkedAt, loginExpiresAt },
-      account: status.loggedIn ? { email: status.email, plan: status.plan, org: status.org } : undefined,
-    };
-  }
-
-  private async checkCodex(profileId: string): Promise<CheckResult> {
-    const home = profileHome('codex', profileId);
-    const deadline = this.options.checkBudgetMs === undefined ? undefined : Date.now() + this.options.checkBudgetMs;
-    const left = () => deadline === undefined ? undefined : Math.max(1, deadline - Date.now());
-    return withCodex(this.bins.codex, profileEnv(HOME_ENV.codex, profileId, home), async server => {
-      const checkedAt = new Date(this.now()).toISOString();
-      // refreshToken:false — a health check must not rotate a token agents use.
-      const read = await server.call<{ account: null | { type: string; email?: string | null; planType?: string } }>(
-        'account/read', { refreshToken: false }, left());
-      if (!read.account) return { health: { state: 'signed_out', checkedAt } };
-      if (read.account.type !== 'chatgpt') {
-        return {
-          health: { state: 'error', checkedAt, detail: 'not a ChatGPT subscription login' },
-          account: { plan: read.account.type === 'apiKey' ? 'API key' : read.account.type },
-        };
-      }
-      const account = { email: read.account.email ?? undefined, plan: read.account.planType ?? 'chatgpt' };
-      try {
-        const limits = await server.call<Parameters<typeof codexUsageWindows>[0]>('account/rateLimits/read', {}, left());
-        return {
-          health: { state: 'ok', checkedAt }, account,
-          usage: { windows: codexUsageWindows(limits), observedAt: checkedAt, source: 'pull' },
-        };
-      } catch (error) {
-        const expired = /401|unauthori[sz]ed|expired|sign in again|log in again/i.test(String((error as Error).message));
-        return { health: { state: expired ? 'expired' : 'error', checkedAt, detail: expired ? 'login expired: sign in again' : 'usage limits unavailable' }, account };
-      }
-    }, left());
   }
 
   private readonly delegated = new WeakSet<LoginHandle>();
@@ -208,13 +122,12 @@ export class SubscriptionService {
       this.logins.delete(id);
     }
     const { id: profileId, home } = createProfileHome(provider);
-    const login = provider === 'claude'
-      ? new ClaudeLogin(owner, this.bins, home, profileId, this.options.onChange)
-      : new CodexDeviceLogin(owner, this.bins, home, profileId, this.options.onChange);
+    const attempt = subscriptionAdapters[provider].login(this.context,owner,home,profileId);
+    const login = attempt.handle;
     const loginId = login.view().loginId;
     this.logins.set(loginId, login);
     if(delegated)this.delegated.add(login);
-    void this.completeLogin(provider, profileId, login);
+    void this.completeLogin(provider, profileId, attempt);
     // Give the CLI a moment to print its URL so the first response is useful.
     const deadline = this.now() + 8_000;
     while (login.view().state === 'starting' && this.now() < deadline)
@@ -222,31 +135,21 @@ export class SubscriptionService {
     return login.view();
   }
 
-  private async completeLogin(provider: SubscriptionProvider, profileId: string, login: ClaudeLogin | CodexDeviceLogin): Promise<void> {
+  private async completeLogin(provider: SubscriptionProvider, profileId: string, attempt: LoginAttempt): Promise<void> {
+    const login = attempt.handle;
     let label: string | undefined;
     let email: string | undefined;
     let error = 'sign-in did not complete';
     try {
-      if (login instanceof ClaudeLogin) {
-        const code = await login.exited;
-        if (code === 0 && login.view().state === 'verifying') {
-          const status = await claudeAuthStatus(this.bins.claude, profileEnv(HOME_ENV.claude, profileId, profileHome('claude', profileId)));
-          if (status.loggedIn) { email = status.email; label = status.email ?? 'Claude account'; }
-        } else if (login.view().state === 'verifying') error = 'the sign-in code was not accepted';
-      } else if (await login.completed) {
-        const result = await this.checkCodex(profileId);
-        // Only a verified ChatGPT subscription login becomes a profile.
-        if (result.health.state === 'ok') {
-          email = result.account?.email;
-          label = email ?? 'Codex account';
-          this.checks.set(`${provider}/${profileId}`, result);
-        }
-      }
-      if (label !== undefined) {
-        if (!email?.trim()) { label = undefined; error = 'the CLI did not provide an account email'; }
-        else if (await this.accountAlreadyAdded(provider, email)) {
-          label = undefined;
-          error = 'this account is already added';
+      const result = await attempt.verify();
+      if (!result.verified) error = result.error ?? error;
+      else {
+        email = result.email;
+        if (!email?.trim()) error = 'the CLI did not provide an account email';
+        else if (await this.accountAlreadyAdded(provider, email)) error = 'this account is already added';
+        else {
+          label = email;
+          if (result.check) this.checks.set(provider + '/' + profileId, result.check);
         }
       }
     } catch { label = undefined; error = 'sign-in could not be verified'; }
@@ -276,18 +179,7 @@ export class SubscriptionService {
   private async accountAlreadyAdded(provider: SubscriptionProvider, email: string): Promise<boolean> {
     const wanted = email.trim().toLowerCase();
     for (const profile of readSubscriptionState().providers[provider].profiles) {
-      const home = profileHome(provider, profile.id);
-      let existing: string | undefined;
-      if (provider === 'claude') {
-        const status = await claudeAuthStatus(this.bins.claude, profileEnv(HOME_ENV.claude, profile.id, home));
-        if (status.loggedIn) existing = status.email;
-      } else {
-        existing = await withCodex(this.bins.codex, profileEnv(HOME_ENV.codex, profile.id, home), async server => {
-          const read = await server.call<{ account: null | { type: string; email?: string | null } }>(
-            'account/read', { refreshToken: false });
-          return read.account?.type === 'chatgpt' ? read.account.email ?? undefined : undefined;
-        });
-      }
+      const existing = await subscriptionAdapters[provider].existingEmail(this.context,profile.id);
       if (existing?.trim().toLowerCase() === wanted) return true;
     }
     return false;
@@ -339,7 +231,7 @@ export class SubscriptionService {
       p.profiles = p.profiles.filter(x => x.id !== profileId);
     });
     removeProfileHome(provider, profileId);
-    if (provider === 'claude') rmSync(this.probeUsageDir(profileId), { recursive: true, force: true });
+    if (subscriptionAdapters[provider].usage) rmSync(this.probeUsageDir(provider,profileId), { recursive: true, force: true });
     this.checks.delete(`${provider}/${profileId}`);
     this.options.onChange?.();
   }
@@ -349,42 +241,24 @@ export class SubscriptionService {
       throw new FleetError('resource_not_found', 'profile not found');
   }
 
-  /** An explicit, bounded Haiku request can refresh Claude usage for an idle profile. */
-  probeClaudeUsage(profileId: string): Promise<ProfileUsage> {
-    this.profile('claude', profileId);
-    const inFlight = this.probes.get(profileId);
+  /** Explicit, separately authorised requests only. A health check never spends this budget. */
+  probeUsage(provider:SubscriptionProvider,profileId: string): Promise<ProfileUsage> {
+    this.profile(provider, profileId);
+    const usage = subscriptionAdapters[provider].usage;
+    if (!usage) throw new FleetError('capability_unavailable','This provider does not offer a usage probe.');
+    const key = provider + '/' + profileId;
+    const inFlight = this.probes.get(key);
     if (inFlight) return inFlight;
-    const run = (async (): Promise<ProfileUsage> => {
-      const dir = this.probeUsageDir(profileId);
-      const result = await probeClaudeRateLimit(this.bins.claude, profileId);
-      if (result) {
-        mkdirSync(dir, { recursive: true, mode: 0o700 });
-        const observedAt = new Date(this.now()).toISOString();
-        const windows = result.rateLimit && recordClaudeRateLimit(dir, result.rateLimit, new Date(this.now()))
-          ? readObservedClaudeUsage(dir, this.now())?.windows ?? [] : [];
-        if (windows.length || result.exhausted) {
-          const usage: ProfileUsage = { windows, observedAt, source: 'probe', ...(result.exhausted ? { exhausted: true } : {}) };
-          replaceFileAtomically(join(dir, OBSERVED_USAGE_FILE), `${JSON.stringify(usage)}\n`, 0o600);
-          this.options.onChange?.();
-          return usage;
-        }
-      }
-      rmSync(join(dir, OBSERVED_USAGE_FILE), { force: true });
-      this.options.onChange?.();
-      return { windows: [], source: 'none' };
-    })().catch((): ProfileUsage => ({ windows: [], source: 'none' }))
-      .finally(() => this.probes.delete(profileId));
-    this.probes.set(profileId, run);
+    const run = usage.probe(this.context,profileId,this.probeUsageDir(provider,profileId))
+      .then(result => { this.options.onChange?.(); return result; })
+      .catch((): ProfileUsage => ({ windows: [], source: 'none' }))
+      .finally(() => this.probes.delete(key));
+    this.probes.set(key, run);
     return run;
   }
 
-  private probeUsageDir(profileId: string): string {
-    return join(subscriptionsRoot(), 'observed', 'claude', profileId);
-  }
-
-  private probedUsage(profileId: string): ProfileUsage | undefined {
-    const usage = readObservedClaudeUsage(this.probeUsageDir(profileId), this.now());
-    return usage && (usage.windows.length || usage.exhausted) ? { ...usage, source: 'probe' } : undefined;
+  private probeUsageDir(provider:SubscriptionProvider, profileId: string): string {
+    return join(subscriptionsRoot(), 'observed', provider, profileId);
   }
 
   private async pins(): Promise<Array<{ roleId: string; stateDir: string; running: boolean; provider: SubscriptionProvider; profileId: string; unmanaged?: string[] }>> {
@@ -397,23 +271,15 @@ export class SubscriptionService {
     return result;
   }
 
-  /** Latest Claude rate-limit snapshot any agent on this profile reported. */
-  private observedUsage(pins: Awaited<ReturnType<SubscriptionService['pins']>>, profileId: string): ProfileUsage | undefined {
+  /** Latest rate-limit snapshot any agent on this profile reported. */
+  private observedUsage(pins: Awaited<ReturnType<SubscriptionService['pins']>>, provider: SubscriptionProvider,
+    profileId: string, read: (dir:string, now:number) => ProfileUsage | undefined, now: number): ProfileUsage | undefined {
     let best: ProfileUsage | undefined;
     for (const pin of pins) {
-      if (pin.provider !== 'claude' || pin.profileId !== profileId) continue;
-      const observed = readObservedClaudeUsage(pin.stateDir);
+      if (pin.provider !== provider || pin.profileId !== profileId) continue;
+      const observed = read(pin.stateDir, now);
       if (observed && (!best || (observed.observedAt ?? '') > (best.observedAt ?? ''))) best = observed;
     }
     return best;
   }
-}
-
-/** Read what `recordClaudeRateLimit` stored, dropping windows that already reset. */
-export function readObservedClaudeUsage(stateDir: string, now = Date.now()): ProfileUsage | undefined {
-  try {
-    const raw = JSON.parse(readFileSync(join(stateDir, OBSERVED_USAGE_FILE), 'utf8')) as ProfileUsage;
-    const windows = (raw.windows ?? []).filter(w => !w.resetsAt || Date.parse(w.resetsAt) > now);
-    return { windows, observedAt: raw.observedAt, source: 'agent', ...(raw.exhausted === true ? { exhausted: true } : {}) };
-  } catch { return undefined; }
 }
