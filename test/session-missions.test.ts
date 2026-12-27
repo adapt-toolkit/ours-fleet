@@ -99,6 +99,19 @@ describe('session missions', () => {
     return { svc, row, room, input, removed, change };
   }
 
+  it.each(['a', 'b'])('explains how to remove the old link when a replacement tries to join %s', async taskId => {
+    const { svc, change, input, room } = recordedLink();
+    expect(await svc.attach(input)).toMatchObject({ state: 'succeeded' });
+    change('recreated');
+    const before = [...room.calls];
+    expect(await svc.attach({ ...input, taskId, requestId: 'replacement-attach' })).toMatchObject({
+      state: 'failed',
+      error: { code: 'conflict', message: expect.stringMatching(/previous session.*Alpha.*Assistant.*detach.*a\./i) },
+    });
+    expect(room.calls).toEqual(before);
+    expect(readAssociation('Alpha')).toMatchObject({ taskId: 'a', state: 'attached' });
+  });
+
   for (const action of ['detach', 'remove']) {
     it.each(['deleted', 'closed', 'reordered', 'missing', 'recreated'])(
       action + ' clears only the recorded seat after the mission or session is %s', async how => {

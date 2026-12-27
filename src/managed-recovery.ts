@@ -28,7 +28,3 @@ export function readManagedRecovery(dir: string): ManagedRecovery | undefined {
 export function writeManagedRecovery(dir: string, value: ManagedRecovery): void {
   replaceFileAtomically(managedRecoveryPath(dir), JSON.stringify(value) + '\n');
 }
-export function firstManagedSessionMayStart(dir: string): boolean {
-  const proof = readManagedRecovery(dir);
-  return Boolean(proof?.session === 'pending' && proof.initial === 'pending' && !proof.readiness && !proof.active);
-}

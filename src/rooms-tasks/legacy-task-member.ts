@@ -1,3 +1,4 @@
+import { establishedConversation } from '../session/retained-conversation.js';
 import { canonicalAddress } from '../ours-address.js';
 import { lstatSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
@@ -98,12 +99,13 @@ export async function adoptLegacyTaskMember(
         || canonicalAddress(state.room.agentCid ?? '') !== canonicalAddress(seat.identity_cid ?? '') || state.room.action !== seat.invite_id
         || launch.role !== name || launch.identity !== name || launch.action !== owner.creationActionId)
       throw Error('LEGACY_TASK_MEMBER_RUNTIME_NOT_RESUMABLE');
-    const sessionPath = join(dir, role.session === 'codex-app-server' ? '.session-id' : '.acp-session-id');
-    if (!bounded(sessionPath).trim()) throw Error('LEGACY_TASK_MEMBER_CONVERSATION_MISSING');
+    const retained = establishedConversation(dir, role.session);
     if (deps.verifyIdentity) await deps.verifyIdentity(name, seat.identity_cid);
     else await verifyIdentity(name, seat.identity_cid, env);
     assertMemberNotPermanent(name);
-    if (bounded(rolePath) !== roleBytes || JSON.stringify(readTempSupervisor(dir)) !== JSON.stringify(supervisor))
+    const current = establishedConversation(dir, role.session);
+    if (current.runner !== retained.runner || current.conversation !== retained.conversation
+        || bounded(rolePath) !== roleBytes || JSON.stringify(readTempSupervisor(dir)) !== JSON.stringify(supervisor))
       throw Error('LEGACY_TASK_MEMBER_STATE_CHANGED');
     // Crash after this write is healed by retrying the same stopped adoption.
     startup.task_id = owner.taskId;

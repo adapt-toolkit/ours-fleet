@@ -262,8 +262,10 @@ it('permits a first backend retry under the exact admitted owner only before any
   expect(() => taskSupervisorMayRun(f.name)).toThrow();
 });
 
-it.each(['unknown', 'session', 'owner', 'workspace', 'retirement', 'remote'])('fails recovery closed for %s evidence', async missing => {
+it.each(['unknown', 'session', 'runner', 'unsafe-session', 'owner', 'workspace', 'retirement', 'remote'])('fails recovery closed for %s evidence', async missing => {
   const f = admittedFixture(), resume = vi.fn(async () => {});
+  if (missing === 'runner') rmSync(join(f.dir, '.session-id'));
+  if (missing === 'unsafe-session') writeFileSync(join(f.dir, '.acp-session-id'), '  stable-acp  ');
   if (missing === 'session') rmSync(join(f.dir, '.acp-session-id'));
   if (missing === 'owner') rmSync(join(f.privateDir, 'owner.json'));
   if (missing === 'workspace') writeFileSync(join(f.task.workspace!.path, '.fleet-workspace.json'), '{}');

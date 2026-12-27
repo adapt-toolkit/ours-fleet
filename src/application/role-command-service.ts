@@ -35,6 +35,13 @@ export interface RestartBatchPlan {
   readonly configPath?: string;
 }
 
+/** Keep both the caller's authority and the effect-specific check alive
+ * across discovery, assignment and supervisor I/O. */
+function guardedLaunchOps(ops: OpsDeps, guard?: () => void): OpsDeps {
+  if (!guard) return ops;
+  return { ...ops, beforeInstall() { guard(); ops.beforeInstall?.(); } };
+}
+
 /** Shared restart kernel. Receipt policy and surface rendering stay with callers. */
 export class RoleLifecycleService {
   constructor(private readonly options: RoleCommandOptions) {}
@@ -62,12 +69,17 @@ export class RoleLifecycleService {
     });
   }
 
-  async executeRestart(plan: RestartBatchPlan,onReplacement?:OpsDeps["onReplacement"]): Promise<void> {
+  async executeRestart(plan: RestartBatchPlan, onReplacement?: OpsDeps["onReplacement"], guard?: () => void): Promise<void> {
     if(plan.mode==='keep')
       for(const id of plan.roleIds.length ? plan.roleIds : plan.config.roles.map(role=>role.name))
         requireContinuation(plan.config,id);
+    const ops = guardedLaunchOps(this.options.ops, guard);
+    guard?.();
     await (this.options.restart ?? restartRoles)(
-      plan.config, [...plan.roleIds], onReplacement ? {...this.options.ops,onReplacement} : this.options.ops, plan.mode, plan.configPath,
+      plan.config, [...plan.roleIds], onReplacement ? { ...ops, onReplacement(value) {
+        onReplacement(value);
+        ops.onReplacement?.(value);
+      } } : ops, plan.mode, plan.configPath,
     );
   }
 
@@ -122,6 +134,8 @@ export interface RoleCommandOptions {
   configPath?: string;
   status(roleId: string): Promise<RoleStatus>;
   onProgress?: (receipt: CommandReceipt) => void;
+  onInstallation?: (outcome: import('../ops.js').InstallOutcome) => void;
+  identityGuarantee?: 'verified' | 'created' | 'unverified';
   restart?: typeof restartRoles;
   restartTimeoutMs?:number;
   restartPollMs?:number;
@@ -582,7 +596,7 @@ export class RoleCommandService {
         receipt.state='succeeded';
       }
       else if (plan) {
-        await this.lifecycle.executeRestart(plan,action==='restart_fresh'?value=>{token=value}:undefined);
+        await this.lifecycle.executeRestart(plan, action==='restart_fresh' ? value => { token = value; } : undefined, guard);
 
       }
       else if (target==='durable') {
@@ -593,7 +607,12 @@ export class RoleCommandService {
             return;
           }
         } else if (action==='start') await resumeDurableSession(roleId,this.options.ops.binPath);
-      } else if (action==='start') await up(config,[roleId],this.options.ops,this.options.configPath);
+      } else if (action === 'start') {
+        const outcomes = await up(config, [roleId], guardedLaunchOps(this.options.ops, guard),
+          this.options.configPath, this.options.identityGuarantee);
+        if (this.options.onInstallation)
+          for (const outcome of outcomes) this.options.onInstallation(outcome);
+      }
 
       // Return the observer so the per-role effect lock is already released
       // before waiting for a socket. Publication rechecks the fence atomically.

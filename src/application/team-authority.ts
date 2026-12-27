@@ -1,3 +1,4 @@
+import { FLEET_PROXY_CALLER_ENV, FLEET_PROXY_STATE_DIR_ENV } from '../fleet-proxy.js';
 import { verifiedFleetCaller } from '../fleet-caller.js';
 
 // Only a synchronous admission veto before entering the launcher can prove
@@ -16,6 +17,12 @@ export class AgentLaunchDenied extends Error {
 
 export function denyManagedLaunch():never {
   throw new AgentLaunchDenied();
+}
+
+/** Proxy markers can veto a local launch even outside the CLI, but they
+ * cannot authenticate an agent or grant any authority. */
+export function inManagedEnvironment(): boolean {
+  return !!process.env[FLEET_PROXY_STATE_DIR_ENV] || !!process.env[FLEET_PROXY_CALLER_ENV];
 }
 
 /** Only the trusted team worker may turn an agent request into new sessions.

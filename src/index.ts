@@ -25,7 +25,9 @@ export { generateBriefing } from './briefing.js';
 export { effectivePermissionMode } from './permissions.js';
 export { pickBackend } from './supervisor/index.js';
 export type { SupervisorBackend } from './supervisor/types.js';
-export { up, down, restartRoles, rmRole, applyRole } from './ops.js';
+export { up, down, restartRoles, rmRole } from './application/local-lifecycle.js';
+// Synchronous materialization only. This primitive does not call the supervisor.
+export { applyRole } from './ops.js';
 export {
   spawnPermanent, spawnTemp, agentDefinitionFromSpawn, validateSpawnOpts,
 } from './spawn.js';

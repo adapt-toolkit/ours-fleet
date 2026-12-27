@@ -1,5 +1,5 @@
 import { MemberCheckExpired, memberSettings } from '../rooms-tasks/member-review.js';
-import { PreLaunchRefusal, denyManagedLaunch, requireManualLaunch } from './team-authority.js';
+import { PreLaunchRefusal, denyManagedLaunch, inManagedEnvironment, requireManualLaunch } from './team-authority.js';
 import { createHash, randomUUID } from 'node:crypto';
 import { mkdirSync, readFileSync, readdirSync, realpathSync, statSync } from 'node:fs';
 import { isAbsolute, relative } from 'node:path';
@@ -23,7 +23,7 @@ import type { OpsDeps } from '../ops.js';
 import type { ResolvedRole } from '../config.js';
 import { FleetError, normalizeError } from './errors.js';
 import { verifiedFleetCaller } from '../fleet-caller.js';
-import { FLEET_PROXY_STATE_DIR_ENV, inheritCallerSpawnDefaults, type ManagedFleetSpawnResult } from '../fleet-proxy.js';
+import { inheritCallerSpawnDefaults, type ManagedFleetSpawnResult } from '../fleet-proxy.js';
 import { getAdapter } from '../harness/registry.js';
 import { reviewCreation,type CreationAccess } from './creation-admission.js';
 import type { SessionCatalog } from './session-catalog.js';
@@ -43,7 +43,7 @@ export async function createReviewedRoomMember(
   };
   let check: () => void;
   try {
-    requireManualLaunch(!!options.callerRole || !!process.env[FLEET_PROXY_STATE_DIR_ENV]);
+    requireManualLaunch(!!options.callerRole || inManagedEnvironment());
     guard();
     const role = spawnDryRun(options).resolvedRole;
     const current = memberSettings(role);
@@ -246,7 +246,7 @@ export class RoleCreationService {
     const plan=this.previewSpawn({origin:'direct',options:structuredClone(options)}) as Extract<CreationPlan,{origin:'direct'}>;
     const warnings = new Set<string>();
     const direct = (!options.surface || options.surface === 'cli') &&
-      !verifiedFleetCaller() && !process.env[FLEET_PROXY_STATE_DIR_ENV];
+      !verifiedFleetCaller() && !inManagedEnvironment();
     const {assertCurrent}=await reviewCreation(plan.options,plan.preview.resolvedRole,loadConfig(plan.options.configPath).files,{
       catalog:this.options.catalog,
       directWarning: direct ? message => warnings.add(message) : undefined,

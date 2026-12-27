@@ -22,7 +22,7 @@ export interface RoleRemovalPreview {
 export class RoleRemovalService {
   constructor(private readonly options: { configPath?: string; ops: OpsDeps; currentControlRole?: string }) {}
 
-  async removeDirect(input: { actor: { kind: 'local_control'; surface: 'cli' }; role: string }): Promise<void> {
+  async removeDirect(input: { actor: { kind: 'local_control'; surface: 'cli' | 'sdk' }; role: string }): Promise<void> {
     const cfg = loadConfig(this.options.configPath);
     await rmRole(cfg, input.role, this.options.ops);
   }

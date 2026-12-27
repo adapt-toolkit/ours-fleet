@@ -7,7 +7,8 @@ import { continuation } from './application/continuation.js';
 import { readProvenance } from './creation.js';
 import { startOwnerDelivery } from './assistant-chat/delivery.js';
 import { sessionIdentityCid, startStatusLedger } from './statuses/status-ledger.js';
-import { firstManagedSessionMayStart, readManagedRecovery, writeManagedRecovery, type ManagedRecovery } from './managed-recovery.js';
+import { retainedConversation } from './session/retained-conversation.js';
+import { readManagedRecovery, writeManagedRecovery, type ManagedRecovery } from './managed-recovery.js';
 import { StartupTelemetry } from './startup-telemetry.js';
 import { managedStartupPrompt, managedTaskPrompt, worklogRecordsPriorWork } from './startup-prompt.js';
 import { createLayoutControl } from './rooms-tasks/layout-control.js';
@@ -621,16 +622,9 @@ export async function runOnce(
   const durableTask = Boolean(readTempSupervisor(dir)?.taskOwner);
   const retainedManaged = durableTask || Boolean(deps.suspendOnStop && adapter.supportsResume);
   const sidFile = join(dir, '.session-id');
-  const backendSidFile = join(dir, role.session === 'codex-app-server' ? '.session-id' : '.acp-session-id');
-  let recovery = retainedManaged ? readManagedRecovery(dir) : undefined;
-  // Native Codex shares .session-id with the runner's pre-launch UUID, so file
-  // existence alone is not evidence that its first backend thread was created.
-  const firstSessionRetry = retainedManaged && existsSync(join(dir, '.booted'))
-    && (!existsSync(backendSidFile) || (role.session === 'codex-app-server' && recovery?.session === 'pending'))
-    && firstManagedSessionMayStart(dir);
-  if (temp && retainedManaged && existsSync(join(dir, '.booted'))
-      && (!existsSync(sidFile) || !existsSync(backendSidFile)) && !firstSessionRetry)
-    throw Error('TASK_CONTEXT_RESUME_UNAVAILABLE');
+  if (durableTask && !adapter.supportsResume) throw Error('TASK_HARNESS_RESUME_UNSUPPORTED');
+  const retained = temp && retainedManaged ? retainedConversation(dir, role.session, 'runner') : undefined;
+  let recovery = retained ? retained.proof : retainedManaged ? readManagedRecovery(dir) : undefined;
   const permanentMode=temp ? undefined : continuation(role);
   if (!existsSync(sidFile)) writeFileSync(sidFile, randomUUID() + '\n');
   if (permanentMode==='first') markFirstAttempt(dir,role);
@@ -639,10 +633,9 @@ export async function runOnce(
   const bootedFile = join(dir, '.booted');
   const exitFile = join(dir, '.exit-status');
   const booted = existsSync(bootedFile);
-  if (durableTask && !adapter.supportsResume) throw Error('TASK_HARNESS_RESUME_UNSUPPORTED');
   const mode: 'fresh' | 'resume' = permanentMode
     ? permanentMode==='resume' ? 'resume' : 'fresh'
-    : booted && adapter.supportsResume && !firstSessionRetry ? 'resume' : 'fresh';
+    : retained?.mode ?? (booted && adapter.supportsResume ? 'resume' : 'fresh');
   const requireResume = (!temp || retainedManaged) && mode === 'resume';
   if (retainedManaged && !recovery) {
     // Older admitted sessions have no cursor. Continue once, without replaying

@@ -1,7 +1,6 @@
-import { FLEET_PROXY_CALLER_ENV, FLEET_PROXY_STATE_DIR_ENV } from '../fleet-proxy.js';
 import { memberSettings, MemberNotStarted, type MemberReview } from './member-review.js';
 import { reviewedAddition } from './reviewed-addition.js';
-import { requireManualLaunch } from '../application/team-authority.js';
+import { inManagedEnvironment, requireManualLaunch } from '../application/team-authority.js';
 import { publishFleetResourceCommit } from '../application/resource-observer.js';
 import { createHash } from 'node:crypto';
 import { existsSync, mkdirSync, readFileSync } from 'node:fs';
@@ -310,9 +309,7 @@ export async function requestMemberAddition(input: {
         roleId,
         preview: structuredClone(preview),
         guard() {
-          requireManualLaunch(
-            !!process.env[FLEET_PROXY_STATE_DIR_ENV] || !!process.env[FLEET_PROXY_CALLER_ENV],
-          );
+          requireManualLaunch(inManagedEnvironment());
           if (!recheck) throw Error('A live Owner request is required.');
           recheck();
           assertSelected();

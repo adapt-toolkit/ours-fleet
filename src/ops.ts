@@ -301,12 +301,15 @@ export async function restartRoles(
     continuation(role);
   }
   for (const role of selectRoles(cfg, names)) {
+    deps.beforeInstall?.();
     const guarantee = await reconcilePermanentRoleIdentities(
-      role, deps.identityProvisioner ?? daemonIdentityProvisioner(), deps.log);
+      role, deps.identityProvisioner ?? daemonIdentityProvisioner(), deps.log, undefined, deps.beforeInstall);
+    deps.beforeInstall?.();
     const dir = applyRole(role, {
       fresh: mode === 'fresh', configPath, identityGuarantee: guarantee, onReplacement:deps.onReplacement,
     });
     resetRestartLedger(dir);                    // explicit restart closes the circuit
+    deps.beforeInstall?.();
     await deps.backend.restart(role.name);
     deps.log(mode === 'fresh' || startsNewConversation(role.harness)
       ? `↻ ${role.name} — new conversation requested. Check readiness before continuing.`

@@ -30,6 +30,7 @@ function fixture() {
     room_id: roomId, room_identity_cid: roomCid, identity_name: name, invite_id: 'consumed', invite: '', role: 'Developer',
     workspace: room.workspace,
   } }));
+  writeFileSync(join(dir, '.booted'), ''); writeFileSync(join(dir, '.session-id'), 'logical-id');
   writeFileSync(join(dir, '.identity'), name); writeFileSync(join(dir, '.acp-session-id'), 'same-conversation');
   writeFileSync(join(dir, 'creation.json'), JSON.stringify({ role: name, creationActionId: action }));
   const supervisor = prepareTempSupervisor(dir, name);
@@ -73,7 +74,7 @@ it('heals a crash after role snapshot update without rotating any identity or la
   expect(readTempSupervisor(f.dir)?.launchId).toBe(f.supervisor.launchId);
 });
 it.each(['deleted', 'action', 'retired-runtime', 'wrong-cid', 'unknown-liveness', 'permanent',
-  'runtime-cid', 'runtime-owner', 'runtime-instance', 'conversation', 'room-action', 'wrong-daemon'])('refuses unsafe migration: %s', async mode => {
+  'runtime-cid', 'runtime-owner', 'runtime-instance', 'conversation', 'missing-runner', 'missing-boot', 'changed-during-check', 'room-action', 'wrong-daemon'])('refuses unsafe migration: %s', async mode => {
   const f = fixture();
   if (mode === 'deleted') beginTaskDeletionIntent(f.task.task_id, { kind: 'local_control', surface: 'cli' });
   if (mode === 'action') f.owner.creationActionId = 'wrong-action';
@@ -84,6 +85,11 @@ it.each(['deleted', 'action', 'retired-runtime', 'wrong-cid', 'unknown-liveness'
   if (mode === 'runtime-cid') writeFileSync(join(f.privateDir, 'state.json'), JSON.stringify({ ...f.state, cid: 'ef'.repeat(32) }));
   if (mode === 'runtime-owner') writeFileSync(join(f.privateDir, 'owner.json'), JSON.stringify({ instance: 'replacement', token: 'fixture-owner' }));
   if (mode === 'runtime-instance') writeFileSync(join(f.privateDir, 'instance.json'), JSON.stringify({ instance: 'replacement', role: f.name, temporary: true }));
+  if (mode === 'missing-runner') rmSync(join(f.dir, '.session-id'));
+  if (mode === 'missing-boot') rmSync(join(f.dir, '.booted'));
+  if (mode === 'changed-during-check') f.deps.verifyIdentity.mockImplementation(async () => {
+    writeFileSync(join(f.dir, '.acp-session-id'), 'different');
+  });
   if (mode === 'conversation') rmSync(join(f.dir, '.acp-session-id'));
   if (mode === 'room-action') writeFileSync(join(f.privateDir, 'state.json'), JSON.stringify({ ...f.state, room: { ...f.state.room, action: 'new-invite' } }));
   if (mode === 'wrong-daemon') writeFileSync(join(f.privateDir, 'state.json'), JSON.stringify({ ...f.state, daemon: 'different-daemon' }));

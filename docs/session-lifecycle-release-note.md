@@ -36,3 +36,24 @@ when no conversation was created.
 Restart receipts survive web service restarts. If the service stopped before
 it could confirm the result, check the agent's current state. Reusing the
 same action ID retrieves the recorded outcome without repeating the action.
+
+## Local SDK commands
+
+Pass the result of `loadConfig` to `up`, `down`, `restartRoles` and `rmRole`.
+Reload if you change the selected roles on disk or edit the loaded roles in
+memory. The SDK rejects a selection that differs from disk. The first three use the same local
+command service and receipts as the CLI. Commands run in order, waiting for each
+observed result, and report action IDs through the supplied logger. Check those IDs before
+retrying an uncertain operation. An already running role returns an install
+outcome with `created: false`. Named batches continue to target only configured
+roles. Direct removal uses the same service as local CLI removal.
+
+An unconfirmed stop now causes `down` to reject. Earlier versions only logged
+the problem. Check the recorded outcome before continuing. As in the CLI,
+a managed agent cannot use `up` or `restartRoles` to launch roles directly.
+The standard configuration uses the same implicit path for the runner and
+watchdog on both surfaces. A separate manifest keeps its own path.
+
+`applyRole` writes local role files synchronously and makes no supervisor call.
+It is a materialization primitive. Use the command functions above to start,
+stop or restart a role.

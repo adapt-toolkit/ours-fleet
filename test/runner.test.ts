@@ -871,6 +871,26 @@ describe('runOnce', () => {
     expect(readManagedRecovery(d)).toMatchObject({ session: 'established', initial: 'completed' });
   });
 
+  it.each(['missing-boot', 'empty-session', 'missing-runner', 'partial-first'] as const)(
+    'never converts incomplete retained evidence into a fresh conversation (%s)', async failure => {
+      const name = 'ContextLoss', d = agentDir(name, true);
+      mkdirSync(d, { recursive: true });
+      writeFileSync(join(d, 'role.yaml'), stringify({ name, identity: name, harness: 'fake', session: 'acp', mission: 'original assignment' }));
+      prepareTempSupervisor(d, name, { taskId: 'task', creationActionId: 'action' });
+      if (failure !== 'missing-runner') writeFileSync(join(d, '.session-id'), 'original-runner');
+      if (failure !== 'missing-boot') writeFileSync(join(d, '.booted'), 'previous');
+      if (failure !== 'partial-first') writeFileSync(join(d, '.acp-session-id'), failure === 'empty-session' ? '  ' : 'real-session');
+      writeManagedRecovery(d, { version: 1, session: failure === 'partial-first' ? 'pending' : 'established',
+        readiness: true, initial: 'dispatching', active: true });
+      const { deps, starts, submittedPrompts } = fakeWorld({ exitFile: join(d, '.exit-status') });
+      await expect(runOnce(name, { temp: true }, deps)).rejects.toThrow(/RECOVERY|RESUME/);
+      expect(starts).toEqual([]);
+      expect(submittedPrompts).toEqual([]);
+      expect(existsSync(join(d, '.session-id'))).toBe(failure !== 'missing-runner');
+      expect(readManagedRecovery(d)?.initial).toBe('dispatching');
+    },
+  );
+
   it('refuses a lost retained task backend id before starting a fresh harness', async () => {
     const name = 'TaskLostSession', d = agentDir(name, true); mkdirSync(d, { recursive: true });
     writeFileSync(join(d, 'role.yaml'), stringify({ name, identity: name, harness: 'fake', session: 'acp' }));

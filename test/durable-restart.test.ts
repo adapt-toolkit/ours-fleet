@@ -130,10 +130,11 @@ harness_options: {permission_mode: bypassPermissions}
     start.mockImplementation(async()=>{await enroll();conversation='other'});
     expect((await service().executeBatch(action))[0].state).toBe('uncertain');
   });
-  it.each(['unknown','unsupported','identity','unbooted','mission'])('blocks %s before stop',async mode=>{
+  it.each(['unknown','unsupported','identity','unbooted','multiline-runner','mission'])('blocks %s before stop',async mode=>{
     if(mode==='unknown')rmSync(join(dir,'.acp-session-id'));
     if(mode==='unsupported')writeFileSync(join(dir,'role.yaml'),'name: Chat\nharness: hermes\nsession: acp\n');
     if(mode==='identity')conversation='different';
+    if(mode==='multiline-runner')writeFileSync(join(dir,'.session-id'),'bad\nrunner');
     if(mode==='unbooted')rmSync(join(dir,'.booted'));
     if(mode==='mission')writeFileSync(join(dir,'role.yaml'),'name: Chat\nharness: codex\nsession: acp\nroomMemberStartup: {task_id: x}\n');
     await service().executeBatch(action).catch(()=>[]);

@@ -353,15 +353,22 @@ export class SessionMissionService {
           if (current && current.state !== 'attached')
             throw new FleetError('conflict', `${session.name}'s last change is still settling with the room. Try again shortly.`);
         }
-        if (current && current.taskId !== input.taskId) {
-          const otherId = current.taskId;
-          const other = (() => { try { return this.deps.task(otherId); } catch { return undefined; } })();
-          if (other && ACTIVE_STATES.has(other.state))
-            throw new FleetError('conflict', `${session.name} is already in ${other.key ?? other.title}.`, { details: { taskId: other.task_id } });
-        }
-        if (current?.taskId === input.taskId && current.state === 'attached') {
-          await this.checkTarget(current, session);
-          return;
+        if (current) {
+          const previousId = current.taskId;
+          const linked = previousId === input.taskId ? task
+            : (() => { try { return this.deps.task(previousId); } catch { return undefined; } })();
+          if (linked && (previousId === input.taskId || ACTIVE_STATES.has(linked.state))) {
+            // A replacement deliberately has no mission badge or Detach action.
+            // Explain which old link to remove without presenting it as its own.
+            if (!sameSession(current, session))
+              throw new FleetError('conflict',
+                `A previous session named ${session.name} still has a mission link. Ask Assistant to detach ${input.roleId} from ${linked.key ?? previousId}.`,
+                { details: { taskId: previousId } });
+            if (previousId !== input.taskId)
+              throw new FleetError('conflict', `${session.name} is already in ${linked.key ?? linked.title}.`, { details: { taskId: linked.task_id } });
+            await this.checkTarget(current, session);
+            return;
+          }
         }
         const link: SessionAssociation = {
           version: 1, roleId: input.roleId, cid, taskId: input.taskId, roomId: room.roomId,

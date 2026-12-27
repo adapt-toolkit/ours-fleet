@@ -104,9 +104,8 @@ import { RoleCreationService } from './application/role-creation-service.js';
 import { RoleRemovalService } from './application/role-removal-service.js';
 import { RoleRepository } from './application/role-repository.js';
 import { FleetQueryService } from './application/fleet-query-service.js';
-import {
-  RoleCommandService, type LifecycleAction,
-} from './application/role-command-service.js';
+import type { LifecycleAction } from './application/role-command-service.js';
+import { localLifecycle } from './application/local-lifecycle.js';
 
 // sudo/su shells lack XDG_RUNTIME_DIR, breaking every systemctl/journalctl
 // --user child (supervisor commands, logs, doctor). Derive it before dispatch. (#9)
@@ -120,13 +119,6 @@ const deps = (): OpsDeps => ({
   log: l => console.log(l),
   watchdogService: new WatchdogServiceManager(),
 });
-
-const roleLifecycle = (configPath: string | undefined, operationDeps: OpsDeps) => {
-  const repository = new RoleRepository({ configPath });
-  const query = new FleetQueryService({ repository, supervisor: operationDeps.backend });
-  return new RoleCommandService({ repository, ops: operationDeps, configPath,
-    status: async roleId => (await query.detail(roleId)).status });
-};
 
 const die = (e: unknown): never => {
   console.error(String(e instanceof Error ? e.message : e)); throw new FleetCliExit(1);
@@ -448,7 +440,7 @@ async function runLifecycle(names:string[],action:LifecycleAction,opts:Lifecycle
     ? (await import('./owner-channel/restart-guard.js')).ownerRestartGuard(names[0],configuration,workerOwner)
     : undefined;
   guard?.();
-  const receipts=await roleLifecycle(configuration,deps()).executeBatch({roleIds:names,action,actionId,guard,expectedRequest,
+  const receipts=await localLifecycle(configuration,deps()).executeBatch({roleIds:names,action,actionId,guard,expectedRequest,
     onReceipt:receipt=>{
       const details=[conversationNotice(receipt),receipt.alreadyRunning?'Already running.':'',receipt.recorded===false?'Stop result was not recorded. Check the current session.':'',receipt.error?.message,receipt.awaitingPermission?'Waiting for your permission.':'',
         receipt.supersededBy?'Superseded by '+receipt.supersededBy+'.':'',receipt.instructionsPending?'Instructions are still pending.':'',

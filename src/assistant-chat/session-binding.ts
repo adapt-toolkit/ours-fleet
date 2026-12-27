@@ -1,3 +1,4 @@
+import { conversationFile, sharesRunnerId } from '../session/retained-conversation.js';
 import {startsNewConversation} from '../harness/registry.js';
 import {createHash,randomUUID} from 'node:crypto';
 import {existsSync, readFileSync, rmSync} from 'node:fs';
@@ -24,7 +25,7 @@ function read(dir:string):Binding|undefined {
   catch(e) { if ((e as NodeJS.ErrnoException).code==='ENOENT') return; throw e; }
 }
 function identityPath(dir:string,backend:Backend) {
-  return join(dir,backend.session==='acp'?'.acp-session-id':'.session-id');
+  return join(dir,conversationFile(backend.session));
 }
 function identity(dir:string,backend:Backend) {
   const path=identityPath(dir,backend);
@@ -64,7 +65,7 @@ export function sessionOrigin(dir:string,backend:Backend):'first'|'resume'|'unkn
       ? 'unknown' : 'first';
     if (saved.harness!==backend.harness || saved.session!==backend.session) return 'unknown';
     const id=identity(dir,backend);
-    if (saved.state==='initial' && saved.id===id && (backend.session!=='acp'||id===null)) return 'first';
+    if (saved.state==='initial' && saved.id===id && (sharesRunnerId(backend.session)||id===null)) return 'first';
     if(saved.state==='created' && validId(saved.id) && saved.prompted===false &&
       (saved.id===id || saved.previousId===id)) return 'resume';
     return saved.state==='ready' && !!id && saved.id===id ? 'resume' : 'unknown';
@@ -222,9 +223,9 @@ export function launchEvidence(dir:string,role:ResolvedRole,expectedOrigin?:'fir
             current.prompted!==false || (current.state!=='created' && current.state!=='ready')) return;
         // An exact negative response can retire a proven empty conversation.
         // Never create a replacement in the same attempt.
-        const initial={harness,session,state:'initial' as const,id:session==='acp'?null:id};
+        const initial={harness,session,state:'initial' as const,id:sharesRunnerId(session)?id:null};
         write(dir,initial);
-        if(session==='acp') rmSync(identityPath(dir,role));
+        if(!sharesRunnerId(session)) rmSync(identityPath(dir,role));
       });
     },
   };

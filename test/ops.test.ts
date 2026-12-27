@@ -173,6 +173,115 @@ describe('applyRole', () => {
 });
 
 describe('up / down / restart', () => {
+  it.each(['OURS_FLEET_PROXY_STATE_DIR', 'OURS_FLEET_PROXY_CALLER'])(
+    'blocks SDK launches from %s before starting the batch', async marker => {
+      writeCfg({ A: { harness: 'fake', identity: 'Original', session: 'acp' } });
+      const requested = loadConfig();
+      const sdk = await import('../src/index.js');
+      const { backend, calls } = fakeBackend();
+      const { d } = deps(backend);
+      const batch = vi.spyOn(sdk.RoleCommandService.prototype, 'executeBatch').mockResolvedValue([]);
+      vi.stubEnv(marker, 'managed');
+      try {
+        await expect(sdk.up(requested, [], d)).rejects.toThrow(/approved Assistant team/);
+        for (const mode of ['keep', 'fresh'] as const)
+          await expect(sdk.restartRoles(requested, ['A'], d, mode)).rejects.toThrow(/approved Assistant team/);
+        expect(batch).not.toHaveBeenCalled();
+        expect(calls).toEqual([]);
+      } finally {
+        batch.mockRestore();
+        vi.unstubAllEnvs();
+      }
+    },
+  );
+
+  it.each(['default','separate'])('uses the SDK batch with the %s manifest and preserves install outcomes', async mode => {
+    const path = mode === 'default' ? undefined : join(dir, 'separate.yaml');
+    writeV2Fixture(path ?? join(dir, 'fleet.yaml'), {
+      roles: { A: { harness: 'fake', identity: 'Original', session: 'acp' } },
+      watchdogs: { w: { coordinator: 'A' } },
+    });
+    const requested = loadConfig(path);
+    const sdk = await import('../src/index.js');
+    const { backend } = fakeBackend();
+    const watchdog = fakeWatchdogService();
+    const { d, logs } = deps(backend, watchdog.svc);
+    let running = false, generation = 0;
+    const history: string[] = [];
+    const detail = vi.spyOn(sdk.FleetQueryService.prototype, 'detail').mockImplementation(async () => ({
+      status: { observedAt: 'test', overall: running ? 'ready' : 'offline',
+        supervisor: { liveness: running ? 'running' : 'stopped' },
+        session: running ? { backend: 'acp', runningHarness: 'fake', sessionId: 'original',
+          readiness: 'idle', reachability: 'online', evidence: 'authoritative', generation: String(generation) }
+          : { reachability: 'offline' } },
+    } as never));
+    backend.install = async id => {
+      history.push('install');
+      running = true;
+      generation++;
+      writeFileSync(join(agentDir(id), '.acp-session-id'), 'original');
+      bindAssistantSession(agentDir(id), requested.roles[0], 'ready');
+      return { created: true, detail: 'created on test host' };
+    };
+    backend.restart = async () => { history.push('restart'); generation++; };
+    backend.stop = async () => { history.push('stop'); running = false; };
+    try {
+      expect(await sdk.up(requested, ['A'], d)).toEqual([
+        { role: 'A', created: true, detail: 'created on test host' },
+      ]);
+      expect(await sdk.up(requested, ['A'], d)).toMatchObject([{ role: 'A', created: false }]);
+      await sdk.restartRoles(requested, ['A'], d, 'keep');
+      await sdk.down(requested, ['A'], d);
+      expect(history).toEqual(['install', 'restart', 'stop']);
+      expect(readFileSync(join(agentDir('A'), '.config-path'), 'utf8').trim()).toBe(path ?? '');
+      expect(watchdog.calls).toContain('install:' + d.binPath + ':' + (path ?? ''));
+      expect(logs.filter(line => /^A (start|restart_resume|stop) \S+ succeeded$/.test(line))).toHaveLength(4);
+      expect(readFileSync(join(agentDir('A'), '.acp-session-id'), 'utf8')).toBe('original');
+    } finally { detail.mockRestore(); }
+  }, 12000);
+
+  it.each(['start', 'restart_fresh', 'restart_resume'] as const)(
+    'refuses a revoked %s before the assignment can publish a restart or installation', async action => {
+      writeCfg({ A: {
+        harness: 'fake', session: 'acp', identity: 'RoleIdentity',
+        owner_channel: { identity: 'RoleOwner', owners: ['owner@' + 'a'.repeat(64)] },
+      } });
+      const { calls, backend } = fakeBackend();
+      const { d } = deps(backend);
+      let allowed = true;
+      const exists = vi.fn(async () => { allowed = false; return true; });
+      d.identityProvisioner = { exists };
+      const { RoleCommandService } = await import('../src/application/role-command-service.js');
+      const commands = new RoleCommandService({
+        repository: { get: async () => ({ id: 'A', lifetime: 'permanent' }) } as never,
+        status: async () => ({ overall: 'offline', supervisor: { liveness: 'stopped' } } as never),
+        ops: d, restartTimeoutMs: 40, restartPollMs: 5,
+      });
+      const [result] = await commands.executeBatch({
+        roleIds: ['A'], action, guard: () => { if (!allowed) throw Error('revoked'); },
+      });
+      expect(exists).toHaveBeenCalledOnce();
+      expect(calls.filter(([op]) => ['install','start','restart'].includes(op))).toEqual([]);
+      expect(result.state).toBe('failed');
+      expect(existsSync(join(agentDir('A'), '.session-id'))).toBe(false);
+    },
+  );
+
+  it('refuses stale public SDK selections before operating on a different effective role', async () => {
+    writeCfg({ A: { harness: 'fake', identity: 'Before' } });
+    const requested = loadConfig();
+    writeCfg({ A: { harness: 'fake', identity: 'After' } });
+    const { calls, backend } = fakeBackend();
+    const { d } = deps(backend);
+    const sdk = await import('../src/index.js');
+    await expect(sdk.up(requested, ['Unknown'], d)).rejects.toThrow("no such role");
+    await expect(sdk.rmRole(requested, 'A', d)).rejects.toMatchObject({code: 'stale_state'});
+    await expect(sdk.up(requested, ['A'], d)).rejects.toMatchObject({code: 'stale_state'});
+    await expect(sdk.down(requested, ['A'], d)).rejects.toMatchObject({code: 'stale_state'});
+    await expect(sdk.restartRoles(requested, ['A'], d, 'keep')).rejects.toMatchObject({code: 'stale_state'});
+    expect(calls).toEqual([]);
+  });
+
   it('creates permanent role and owner-channel identities before service installation', async () => {
     writeCfg({ A: {
       harness: 'fake', session: 'acp', identity: 'RoleIdentity', bio: 'Role bio',
