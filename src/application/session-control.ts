@@ -84,9 +84,9 @@ export interface RoleSessionControl {
     expectedIdentityCid?: string;
     feedReply?: FeedReplyOrigin;
     source: 'owner_admin_console';
-  }): Promise<PromptReceipt>;
-  interruptPromptV2?(request: { commandId: string; expectedSessionGeneration: string; promptId: string }): Promise<InterruptReceipt>;
-  interruptV2?(commandId: string): Promise<InterruptReceipt & { commandId: string }>;
+  }, guard?: () => void): Promise<PromptReceipt>;
+  interruptPromptV2?(request: { commandId: string; expectedSessionGeneration: string; promptId: string }, guard?:()=>void): Promise<InterruptReceipt>;
+  interruptV2?(commandId: string, guard?: () => void): Promise<InterruptReceipt & { commandId: string }>;
   respondPermissionV2?(request: {
     commandId: string; permissionId: string; optionId: string; sessionGeneration: string; feedback?: string;
   }): Promise<{ accepted: true; commandId: string }>;
@@ -94,7 +94,7 @@ export interface RoleSessionControl {
    * Native Claude sessions only: the Owner's one fixed action that reloads the session's Ours plugin into the installed
    * release once the session is idle. Not a command endpoint.
    */
-  applyIntegrationUpdate?(request: { commandId: string; sessionGeneration: string }): Promise<NonNullable<ConversationObservationState['integrationUpdate']>>;
+  applyIntegrationUpdate?(request: { commandId: string; sessionGeneration: string }, guard?: () => void): Promise<NonNullable<ConversationObservationState['integrationUpdate']>>;
   /**
    * Native sessions only: run one slash command the session lists as runnable from the App, through the session's own
    * command path (never as a prompt). Idempotent per commandId; the outcome follows in `nativeCommandRuns`.
@@ -315,7 +315,7 @@ export class RoleSessionControlAdapter implements RoleSessionControl {
     expectedIdentityCid?: string;
     feedReply?: FeedReplyOrigin;
     source: 'owner_admin_console';
-  }): Promise<PromptReceipt> {
+  }, guard?: () => void): Promise<PromptReceipt> {
     if (!request.text.trim()) throw new FleetError('invalid_request', 'text is required');
     if (Buffer.byteLength(request.text) > 32 * 1024)
       throw new FleetError('invalid_request', 'text exceeds 32 KiB');
@@ -338,6 +338,7 @@ export class RoleSessionControlAdapter implements RoleSessionControl {
           throw new FleetError('stale_state', 'Agent session changed. Record a new voice message.');
       }
     }
+    guard?.();
     try {
       return await this.call(command, {
         commandId: request.commandId, text: request.text, actor: request.actorBrowserSession,
@@ -358,9 +359,10 @@ export class RoleSessionControlAdapter implements RoleSessionControl {
     }
   }
 
-  async interruptPromptV2(request: { commandId: string; expectedSessionGeneration: string; promptId: string }): Promise<InterruptReceipt> {
+  async interruptPromptV2(request: { commandId: string; expectedSessionGeneration: string; promptId: string }, guard?:()=>void): Promise<InterruptReceipt> {
     if (!(await this.describe()).features.includes('targeted_voice_interrupt'))
       throw new FleetError('capability_unavailable', 'Live voice requires an updated supervisor.');
+    guard?.();
     try { return await this.call('interrupt_voice_v2', request) as InterruptReceipt; }
     catch (error) {
       const failure = normalizeError(error);

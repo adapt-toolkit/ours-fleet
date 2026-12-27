@@ -272,6 +272,30 @@ describe('first-time setup through the API', () => {
     } finally { await server.close(); }
   });
 
+  it('keeps the reserved tour step without sending after browser logout during lookup',async()=>{
+    startOnboardingTour();
+    updateOnboardingTour({ checkpoint: 'brain' });
+    const dir = mkdtempSync(join(root, 'web-'));
+    const auth = new WebAuth(boundary.origin, boundary.host, Date.now, new TrustedDeviceStore(dir));
+    let calls=0;
+    const sessionLookup=async()=>{
+      auth.clearSessions();
+      return {submitPromptV2:async()=>{calls++;return {state:'queued'};}};
+    };
+    const server=await buildWebServer({audit:new AuditSink(join(dir,'audit')),session:sessionLookup} as any,boundary,{auth});
+    try {
+      const exchange = await server.app.inject({ method: 'POST', url: '/api/v1/auth/exchange', headers: { ...headers, authorization: `Bootstrap ${server.auth.bootstrapSecret}` } });
+      const cookie = ([] as string[]).concat(exchange.headers['set-cookie'] ?? []).map(v => v.split(';')[0]).join('; ');
+      const session = { ...headers, cookie, 'x-csrf-token': exchange.json().csrfToken as string, 'content-type': 'application/json' };
+      const send = (payload: object) => server.app.inject({ method: 'POST', url: '/api/v1/onboarding/tour/transition', headers: session, payload });
+      const kickoff = { workspace: 'local', commandId: 'tour-kickoff-a', kind: 'kickoff', text: 'kickoff text', language: 'English' };
+      const answer=await send(kickoff);
+      expect(answer.statusCode).toBe(401);
+      expect(calls).toBe(0);
+      expect(readOnboardingTour()?.transition?.commandId).toBe(kickoff.commandId);
+    } finally {await server.close();}
+  });
+
   it('sends a tour message once per command id, only into the workspace it was captured for, and tells the Assistant an ending', async () => {
     startOnboardingTour();
     updateOnboardingTour({ checkpoint: 'brain' });

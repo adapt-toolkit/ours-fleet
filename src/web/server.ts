@@ -54,6 +54,7 @@ import { VERSION } from '../version.js';
 import type { WatchdogQueryService } from '../watchdog/query.js';
 import { AuditSink } from './audit.js';
 import { WebAuth } from './auth.js';
+import { sessionAuthority } from './session-authority.js';
 import { FleetEventBus } from './events.js';
 import type { FleetConfigService } from './fleet-config-service.js';
 import type { MergedTopology } from './topology-model.js';
@@ -216,26 +217,11 @@ export async function buildWebServer(
   });
 
   registerAgentPrivacy(app,auth);
-  function liveSession(id: string, session: ReturnType<typeof auth.authenticate>) {
-    const allowed = transcriptAccess(id);
-    const guard = () => {
-      if (!auth.sessionValid(session)) throw new FleetError('unauthorized', 'Session has expired.');
-      if (!allowed()) throw new FleetError('forbidden', 'Use the personal conversation');
-    };
-    return {
-      service: new SessionManagement(services, id, guard),
-      // Record the result first. Losing view rights cannot undo an issued command.
-      checkResponse(submitted = true) {
-        try {
-          guard();
-        } catch (error) {
-          if (!submitted || !(error instanceof FleetError)) throw error;
-          throw new FleetError(error.code, 'Request submitted. Check its result before trying again.', {
-            retryable: false, details: { submitted: true },
-          });
-        }
-      },
-    };
+  function liveSession(id: string, session: ReturnType<typeof auth.authenticate>, scope:'transcript'|'control'|'input'='transcript') {
+    // A turn interrupt, an approval or a plugin reload does not expose a transcript.
+    const allowed = scope==='control' ? ()=>true : transcriptAccess(id);
+    const authority = sessionAuthority(auth,session,allowed,scope!=='transcript');
+    return {...authority,service:new SessionManagement(services,id,authority.guard)};
   }
   registerModelSettings(app,'/api/v1/roles/:id/model-settings',async(req,change)=>{
     const session=auth.authenticate(req,!!change);
@@ -470,13 +456,12 @@ export async function buildWebServer(
     // ending never waits for it or depends on it.
     if (body.notify === true && body.state === 'completed') {
       try {
-        const control = await services.session('Assistant');
-        if (control.submitPromptV2) {
-          const text = 'End the tour.';
-          const receipt = await control.submitPromptV2({ commandId: `tour-end-${randomBytes(12).toString('hex')}`, text, source: 'owner_admin_console', actorBrowserSession: 'onboarding-tour' });
-          await audit.record({ requestId: request.id, browser: session.id, roleId: 'Assistant', action: 'session.submit_prompt', result: receipt.state,
-            bytes: Buffer.byteLength(text), digest: createHmac('sha256', digestKey).update(text).digest('hex').slice(0, 24) });
-        }
+        const authority=sessionAuthority(auth,session);
+        const text = 'End the tour.';
+        const service=new SessionManagement(services,'Assistant',authority.guard);
+        const receipt = await service.submitBound({ commandId: `tour-end-${randomBytes(12).toString('hex')}`, text, source: 'owner_admin_console', actorBrowserSession: 'onboarding-tour' });
+        await audit.record({ requestId: request.id, browser: session.id, roleId: 'Assistant', action: 'session.submit_prompt', result: receipt.state,
+          bytes: Buffer.byteLength(text), digest: createHmac('sha256', digestKey).update(text).digest('hex').slice(0, 24) });
       } catch { /* the tour is ended either way */ }
     }
     return row;
@@ -488,21 +473,30 @@ export async function buildWebServer(
     const reserved = reserveTourTransition((request.body ?? {}) as Record<string, unknown>);
     if ('applied' in reserved) return reserved.row;
     const { transition } = reserved;
-    const control = await services.session('Assistant');
-    if (!control.submitPromptV2) throw new FleetError('capability_unavailable', 'Your Assistant can’t take tour messages right now.');
-    // Checked again after the wait, with no await before the send starts: an ending (or another request applying it)
-    // that landed meanwhile means nothing is sent.
+    const authority=sessionAuthority(auth,session);
     const workspace = reserved.row.workspace;
-    if (!reservedTourTransition(transition.commandId, workspace)) {
+    const moved = new Error('Tour changed');
+    const service=new SessionManagement(services,'Assistant',()=>{
+      authority.guard();
+      if(!reservedTourTransition(transition.commandId,workspace))throw moved;
+    });
+    let receipt;
+    try {
+      receipt = await service.submitBound({
+        commandId: transition.commandId, text: transition.text, source: 'owner_admin_console', actorBrowserSession: 'onboarding-tour',
+      }, () => { throw new FleetError('capability_unavailable', 'Your Assistant can’t take tour messages right now.'); });
+    } catch (error) {
+      if(error!==moved)throw error;
       const row = readOnboardingTour(workspace);
       if (!row) throw new FleetError('stale_state', 'The tour starts once Fleet setup is complete.');
       if (row.lastCommandId === transition.commandId) return row;
       throw new FleetError('stale_state', `The tour was already ${row.state === 'active' ? 'moved on' : row.state}.`);
     }
-    const receipt = await control.submitPromptV2({ commandId: transition.commandId, text: transition.text, source: 'owner_admin_console', actorBrowserSession: 'onboarding-tour' });
     await audit.record({ requestId: request.id, browser: session.id, roleId: 'Assistant', action: 'session.submit_prompt', result: receipt.state,
       bytes: Buffer.byteLength(transition.text), digest: createHmac('sha256', digestKey).update(transition.text).digest('hex').slice(0, 24) });
-    return applyTourTransition(transition.commandId, workspace);
+    const applied=applyTourTransition(transition.commandId, workspace);
+    authority.checkResponse();
+    return applied;
   });
 
   app.get('/api/v1/harness-capabilities', async request => {
@@ -1525,173 +1519,119 @@ export async function buildWebServer(
 
   app.post<{ Params: { id: string } }>('/api/v1/roles/:id/attachments', { bodyLimit: MAX_ATTACHMENT_BODY }, async (request) => {
     const browser = auth.authenticate(request, true);
+    const live = liveSession(request.params.id, browser, 'input');
+    live.guard();
     const role = await services.repository.get(request.params.id);
+    live.guard();
     if (!role) throw new FleetError('role_not_found', 'Agent not found');
     const stateDir = services.repository.stateDir(role);
     if (!stateDir) throw new FleetError('capability_unavailable', 'Agent file storage is unavailable');
     const body = request.body as { expectedSessionGeneration?: unknown };
     if (typeof body?.expectedSessionGeneration !== 'string' || !body.expectedSessionGeneration.trim())
       throw new FleetError('invalid_request', 'expectedSessionGeneration is required for attachments');
-    const checkGeneration = async () => {
-      const control = await services.session(request.params.id);
-      if (!control.conversationPage || !control.submitPromptV2)
-        throw new FleetError('capability_unavailable', 'Session-bound attachments are unavailable');
-      const page = await control.conversationPage({ limit: 1 });
-      if (page.snapshot.sessionGeneration !== body.expectedSessionGeneration)
-        throw new FleetError('stale_state', 'Agent session changed. Select the files again.');
-    };
+    const generation = body.expectedSessionGeneration;
+    const checkGeneration = () => live.service.checkAttachmentGeneration(generation);
     await checkGeneration();
-    return storeUploadedAttachment(stateDir, body.expectedSessionGeneration, request.body, async () => {
+    live.guard();
+    const attachment = await storeUploadedAttachment(stateDir, body.expectedSessionGeneration, request.body, async () => {
       const current = await services.repository.get(request.params.id);
       if (!current || services.repository.stateDir(current) !== stateDir)
         throw new FleetError('stale_state', 'Agent changed. Select the files again.');
       await checkGeneration();
       // Keep the original credential's expiry and count this as one mutation.
-      if (!auth.sessionValid(browser)) throw new FleetError('unauthorized', 'browser session expired');
+      live.guard();
     });
+    live.checkResponse();
+    return attachment;
   });
 
   app.post<{ Params: { id: string } }>('/api/v1/roles/:id/input', async (request, reply) => {
     const session = auth.authenticate(request, true);
+    const live = liveSession(request.params.id, session, 'input');
+    live.guard();
     const body = request.body as { text?: unknown; commandId?: unknown; expectedSessionGeneration?: unknown; requireIdle?: unknown; attachments?: unknown };
     if (body?.expectedSessionGeneration !== undefined && (typeof body.expectedSessionGeneration !== 'string' || !body.expectedSessionGeneration.trim()))
       throw new FleetError('invalid_request', 'expectedSessionGeneration must be a nonempty string');
     if (body?.requireIdle !== undefined && typeof body.requireIdle !== 'boolean') throw new FleetError('invalid_request', 'requireIdle must be boolean');
+    let beforeAdmission:(()=>void)|undefined;
     let text = String(body?.text ?? '');
     if (body?.attachments !== undefined) {
       if (typeof body.commandId !== 'string' || !body.commandId.trim()) throw new FleetError('invalid_request', 'commandId is required for attachments');
       if (typeof body.expectedSessionGeneration !== 'string' || !body.expectedSessionGeneration.trim())
         throw new FleetError('invalid_request', 'expectedSessionGeneration is required for attachments');
       const role = await services.repository.get(request.params.id);
+      live.guard();
       if (!role) throw new FleetError('role_not_found', 'Agent not found');
       const stateDir = services.repository.stateDir(role);
       if (!stateDir) throw new FleetError('capability_unavailable', 'Agent file storage is unavailable');
       const originalText = text;
       text = attachmentPrompt(stateDir, body.expectedSessionGeneration, body.attachments, text);
-      prepareAttachmentPresentation(stateDir, body.expectedSessionGeneration, body.commandId, body.attachments as string[], originalText, text);
+      const {expectedSessionGeneration,commandId,attachments}=body;
+      beforeAdmission=()=>prepareAttachmentPresentation(stateDir, expectedSessionGeneration, commandId, attachments as string[], originalText, text);
     }
     const commandId = typeof body?.commandId === 'string' && body.commandId.trim()
       ? body.commandId : undefined;
-    const control = await services.session(request.params.id);
-    // The idempotent, durably admitted path — used whenever the caller sends a
-    // command id and the role has a conversation ledger. The legacy path stays
-    // for old clients.
-    if (control.submitPromptV2) {
-      const admittedCommandId = commandId ?? randomBytes(16).toString('hex');
-      const receipt = await control.submitPromptV2({
-        commandId: admittedCommandId, text, source: 'owner_admin_console',
-        expectedSessionGeneration: body.expectedSessionGeneration as string | undefined, requireIdle: body.requireIdle === true,
-        actorBrowserSession: createHmac('sha256', digestKey).update(session.id).digest('hex').slice(0, 24),
-      }).catch(async error => {
-        // A refused message leaves no trace in the conversation: this record is the only host evidence of it.
-        await audit.record({
-          requestId: request.id, browser: session.id, roleId: request.params.id,
-          action: 'session.submit_prompt', result: 'failed', errorCode: normalizeError(error).code,
-          bytes: Buffer.byteLength(text),
-        });
-        throw error;
-      });
-      await audit.record({
-        requestId: request.id, browser: session.id, roleId: request.params.id,
-        action: 'session.submit_prompt', result: receipt.state,
-        bytes: Buffer.byteLength(text),
-        digest: createHmac('sha256', digestKey).update(text).digest('hex').slice(0, 24),
-      });
-      reply.code(202);
-      return receipt;
-    }
-    if (body.expectedSessionGeneration !== undefined || body.requireIdle)
-      throw new FleetError('capability_unavailable', 'session-bound voice input is unavailable for this role');
-    const receipt = await control.sendText(text);
-    await audit.record({
+    const auditFields = {
       requestId: request.id, browser: session.id, roleId: request.params.id,
-      action: 'session.send_text', result: receipt.accepted ? 'accepted' : 'failed',
       bytes: Buffer.byteLength(text),
+    };
+    const result = await live.service.submit({
+      commandId: commandId ?? randomBytes(16).toString('hex'), text, source: 'owner_admin_console',
+      expectedSessionGeneration: body.expectedSessionGeneration as string | undefined, requireIdle: body.requireIdle === true,
+      actorBrowserSession: createHmac('sha256', digestKey).update(session.id).digest('hex').slice(0, 24),
+    }, { allowLegacy: true, beforeAdmission }).catch(async error => {
+      await audit.record({
+        ...auditFields, action: 'session.submit_prompt', result: 'failed', errorCode: normalizeError(error).code,
+      });
+      throw error;
+    });
+    await audit.record({
+      ...auditFields, action: result.action,
+      result: result.action === 'session.submit_prompt' ? result.receipt.state : result.receipt.accepted ? 'accepted' : 'failed',
       digest: createHmac('sha256', digestKey).update(text).digest('hex').slice(0, 24),
     });
-    return receipt;
+    live.checkResponse();
+    if (result.action === 'session.submit_prompt') reply.code(202);
+    return result.receipt;
   });
 
   app.post<{ Params: { id: string } }>('/api/v1/roles/:id/interrupt', async (request, reply) => {
     const session = auth.authenticate(request, true);
-    const body = request.body as { commandId?: unknown; expectedSessionGeneration?: unknown; promptId?: unknown } | undefined;
-    const commandId = typeof body?.commandId === 'string' && body.commandId.trim()
-      ? body.commandId : undefined;
-    const control = await services.session(request.params.id);
-    if (body?.expectedSessionGeneration !== undefined || body?.promptId !== undefined) {
-      if (!commandId || typeof body.expectedSessionGeneration !== 'string' || !body.expectedSessionGeneration.trim() || typeof body.promptId !== 'string' || !body.promptId.trim())
-        throw new FleetError('invalid_request', 'Targeted interrupt requires commandId, expectedSessionGeneration and promptId');
-      if (!control.interruptPromptV2) throw new FleetError('capability_unavailable', 'Targeted voice interrupt is unavailable');
-      const receipt = await control.interruptPromptV2({ commandId, expectedSessionGeneration: body.expectedSessionGeneration, promptId: body.promptId });
-      await audit.record({ requestId: request.id, browser: session.id, roleId: request.params.id, action: 'session.interrupt_voice', result: 'accepted' });
-      reply.code(202); return receipt;
-    }
-    if (commandId && control.interruptV2) {
-      const receipt = await control.interruptV2(commandId);
-      await audit.record({
-        requestId: request.id, browser: session.id, roleId: request.params.id,
-        action: 'session.interrupt', result: 'accepted',
-      });
+    const roleId=request.params.id;
+    const live=liveSession(roleId,session,'control');
+    const {action,receipt}=await live.service.interrupt((request.body??{}) as Record<string,unknown>,true);
+    if(action){
+      await audit.record({requestId:request.id,browser:session.id,roleId,action,result:'accepted'});
       reply.code(202);
-      return receipt;
     }
-    if (!control.interrupt) throw new FleetError('capability_unavailable', 'interrupt is unavailable');
-    return control.interrupt();
+    live.checkResponse();
+    return receipt;
   });
 
   app.post<{ Params: { id: string; permissionId: string } }>(
     '/api/v1/roles/:id/permissions/:permissionId', async request => {
       const session = auth.authenticate(request, true);
-      const control = await services.session(request.params.id);
-      const body = request.body as {
-        optionId?: unknown; commandId?: unknown; sessionGeneration?: unknown; feedback?: unknown;
-      };
-      // The words that go with a refusal the native prompt takes a message for; never logged.
-      const feedback = body?.feedback === undefined ? undefined : typeof body.feedback === 'string' && body.feedback.length <= 1000 ? body.feedback : null;
-      if (feedback === null) throw new FleetError('invalid_request', 'feedback must be text of at most 1000 characters');
-      const commandId = typeof body?.commandId === 'string' ? body.commandId.trim() : '';
-      const sessionGeneration = typeof body?.sessionGeneration === 'string'
-        ? body.sessionGeneration.trim() : '';
-      const optionId = String(body?.optionId ?? '');
-      if (control.respondPermissionV2) {
-        if (!commandId || !sessionGeneration || !optionId)
-          throw new FleetError('invalid_request',
-            'commandId, sessionGeneration and optionId are required');
-        const receipt = await control.respondPermissionV2({
-          commandId, permissionId: request.params.permissionId, optionId, sessionGeneration,
-          ...(feedback !== undefined ? { feedback } : {}),
-        });
-        await audit.record({
-          requestId: request.id, browser: session.id, roleId: request.params.id,
-          action: 'session.respond_permission', result: 'accepted',
-        });
-        return receipt;
-      }
-      if (!control.respondPermission)
-        throw new FleetError('capability_unavailable', 'permission response is unavailable');
-      return control.respondPermission({
-        permissionId: request.params.permissionId,
-        optionId,
-      });
+      const roleId=request.params.id;
+      const live=liveSession(roleId,session,'control');
+      const {action,receipt}=await live.service.permission(
+        request.params.permissionId,(request.body??{}) as Record<string,unknown>,true,
+      );
+      if(action)await audit.record({requestId:request.id,browser:session.id,roleId,action,result:'accepted'});
+      live.checkResponse();
+      return receipt;
     });
 
   // The Owner's one fixed action for a native Claude session: reload its Ours plugin into the installed release.
   // Not a command endpoint: nothing from the request reaches Claude but the decision to apply this update.
   app.post<{ Params: { id: string } }>('/api/v1/roles/:id/integration-update', async (request, reply) => {
     const session = auth.authenticate(request, true);
-    const body = request.body as { commandId?: unknown; sessionGeneration?: unknown };
-    const commandId = typeof body?.commandId === 'string' ? body.commandId.trim() : '';
-    const sessionGeneration = typeof body?.sessionGeneration === 'string' ? body.sessionGeneration.trim() : '';
-    if (!commandId || commandId.length > 200 || !sessionGeneration)
-      throw new FleetError('invalid_request', 'commandId and sessionGeneration are required');
-    const control = await services.session(request.params.id);
-    if (!control.applyIntegrationUpdate)
-      throw new FleetError('capability_unavailable', 'This session cannot apply an Ours update.');
-    const update = await control.applyIntegrationUpdate({ commandId, sessionGeneration });
+    const live=liveSession(request.params.id,session,'control');
+    const update=await live.service.updateIntegration((request.body??{}) as Record<string,unknown>);
     await audit.record({
       requestId: request.id, browser: session.id, roleId: request.params.id,
       action: 'session.apply_integration_update', result: update.state,
     });
+    live.checkResponse();
     return reply.code(202).send(update);
   });
 

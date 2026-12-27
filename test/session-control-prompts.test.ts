@@ -69,3 +69,15 @@ describe('Feed-reply admission', () => {
     });
   });
 });
+
+it('rechecks voice interrupt authority after supervisor discovery',async()=>{
+ const {adapter,commands}=supervisor(['targeted_voice_interrupt']);
+ await expect(adapter.interruptPromptV2({commandId:'command',expectedSessionGeneration:'generation',promptId:'voice'},()=>{throw Error('revoked');})).rejects.toThrow('revoked');
+ expect(commands.map(entry=>entry.command)).toEqual(['snapshot']);
+});
+
+it.each([{features:[]},{features:['generation_bound_prompts']}])('rechecks authority before a generation-bound submission after capability discovery (%j)',async ({features})=>{
+ const {adapter,commands}=supervisor(features);
+ await expect(adapter.submitPromptV2(prompt('g1'),()=>{throw Error('revoked');})).rejects.toThrow('revoked');
+ expect(commands.map(entry=>entry.command)).toEqual(features.length?['snapshot']:['snapshot','conversation_page']);
+});

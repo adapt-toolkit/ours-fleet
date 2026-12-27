@@ -81,7 +81,7 @@ export class NativeCorrespondence implements RoleSessionControl {
   }
   async conversationPage(request:{after?:string;limit?:number}={}){await this.sync();return {...this.store.page(request),snapshot:this.state()};}
   async conversationTail(request:{before?:string;limit?:number;signal?:AbortSignal}={}){await this.sync();return conversationTailPage(this.options.directory,request,this.state(),undefined,request.signal);}
-  async submitPromptV2(request:{commandId:string;text:string;actorBrowserSession:string;source:'owner_admin_console';expectedSessionGeneration?:string;requireIdle?:boolean}):Promise<PromptReceipt>{
+  async submitPromptV2(request:{commandId:string;text:string;actorBrowserSession:string;source:'owner_admin_console';expectedSessionGeneration?:string;requireIdle?:boolean},guard?:()=>void):Promise<PromptReceipt>{
     const run=async()=>{
       this.assertConnected();
       if(request.requireIdle)throw new FleetError('capability_unavailable','Native terminal idle state is controlled by its operator');
@@ -95,8 +95,8 @@ export class NativeCorrespondence implements RoleSessionControl {
         if(previous.status!=='sent')throw new FleetError('conflict','Mail delivery outcome is unknown. Check correspondence before sending a new message.');
         return previous.receipt;
       }
-      // Finish any concurrent history capture before admitting a send, so its outgoing row cannot race the receipt.
-
+      // The serialized send can outlive the caller’s authority.
+      guard?.();
       const promptId=randomUUID();
       const event=this.store.append({sessionGeneration:this.generation,kind:'prompt.admitted',promptId,commandId:request.commandId,source:'owner_admin_console',actor:{browserSession:request.actorBrowserSession},payload:{text:textBlock(request.text),queuedBehind:0}});
       const receipt:PromptReceipt={commandId:request.commandId,promptId,state:'queued',queuedBehind:0,acceptedAt:event.at,eventCursor:String(event.seq),sessionGeneration:this.generation};

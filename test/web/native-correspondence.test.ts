@@ -68,3 +68,19 @@ it('serves the unchanged App REST input and live conversation contracts for a na
   expect((await web.app.inject({method:'POST',url:`/api/v1/roles/${id}/interrupt`,payload:{}})).statusCode).toBe(409);
  }finally{abort.abort();await reader?.cancel().catch(()=>{});await web.close();control.close();rmSync(dir,{recursive:true,force:true});}
 },15000);
+
+it('rechecks authority inside the send queue before recording or delivering mail',async()=>{
+ const directory=mkdtempSync(join(tmpdir(),'native-mail-guard-'));
+ const send=vi.fn(async()=>({wire_id:'sent'}));
+ const c=new NativeCorrespondence({id:'role',cid:'a'.repeat(64),harness:'codex',directory,connected:()=>true,mailbox:{history:async()=>[],send}});
+ try{
+  let active=true;
+  const result=c.submitPromptV2({source:'owner_admin_console',commandId:'case',text:'Hi',actorBrowserSession:'browser'},()=>{
+   if(!active)throw Error('revoked');
+  });
+  active=false;
+  await expect(result).rejects.toThrow('revoked');
+  expect(send).not.toHaveBeenCalled();
+  expect((await c.conversationTail({})).events).toEqual([]);
+ }finally{c.close();rmSync(directory,{recursive:true,force:true});}
+});

@@ -320,31 +320,21 @@ export async function agentAction(
       return { state };
     }
   }
-  const control = await s.session(id);
-  guard();
   switch (action) {
     case 'session.interrupt':
-      if (!control.interruptV2) return fail();
-      await control.interruptV2(key);
-      return { state: 'accepted' };
+      await session.interrupt({commandId:key});
+      return {state:'accepted'};
     case 'session.update': {
-      if (!control.applyIntegrationUpdate) return fail();
-      const { state } = await control.applyIntegrationUpdate({
-        commandId,
-        sessionGeneration: token.parse(p.generation),
-      });
-      return { state };
+      const {state}=await session.updateIntegration({commandId,sessionGeneration:token.parse(p.generation)});
+      return {state};
     }
     case 'session.permission':
       requireTarget(a);
-      if (!control.respondPermissionV2 || id === 'Assistant') return fail();
-      await control.respondPermissionV2({
-        commandId,
-        sessionGeneration: token.parse(p.generation),
-        permissionId: token.parse(p.permissionId),
-        optionId: token.parse(p.optionId),
+      if(id==='Assistant')return fail();
+      await session.permission(token.parse(p.permissionId),{
+        commandId,sessionGeneration:token.parse(p.generation),optionId:token.parse(p.optionId),
       });
-      return { state: 'accepted' };
+      return {state:'accepted'};
     default:
       return fail();
   }

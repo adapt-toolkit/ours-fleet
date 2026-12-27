@@ -502,7 +502,7 @@ export class NativeClaudeConversation implements NativeConversationTransport{
   return this.fresh(state)&&versions.loaded&&versions.installed&&versions.loaded!==versions.installed?{state:'ready',...versions}:undefined;
  }
  /** The Owner's one fixed reload request. Repeating the same commandId returns its state; one request at a time. */
- async requestReload(commandId:string):Promise<NativeIntegrationUpdate>{
+ async requestReload(commandId:string,guard?:()=>void):Promise<NativeIntegrationUpdate>{
   if(typeof commandId!=='string'||!commandId.trim()||commandId.length>200)throw new FleetError('invalid_request','commandId is required');
   this.guard();mkdirSync(this.directory,{recursive:true,mode:0o700});
   return withFileLock(join(this.directory,'reload.lock'),async()=>{
@@ -516,6 +516,7 @@ export class NativeClaudeConversation implements NativeConversationTransport{
    if(current.state==='waiting'||current.state==='applying')throw new FleetError('stale_state','An Ours update is already being applied in this session.');
    if(current.state==='updated')throw new FleetError('stale_state','The Ours update was already applied in this session.');
    if(!current.loaded||!current.installed||current.loaded===current.installed)throw new FleetError('capability_unavailable','This Claude session has no Ours update it can apply now.');
+   guard?.();
    atomicPrivateWrite(this.reloadPath(),{commandId,from:current.loaded,expected:current.installed,at:Date.now()} satisfies ReloadRequest);
    return {state:'waiting',loaded:current.loaded,installed:current.installed,commandId};
   });
@@ -685,7 +686,7 @@ export class NativeClaudeConversation implements NativeConversationTransport{
   * reported as running; refused (requested:false) when nothing runs. The bridge directory belongs to one activation and
   * participation generation, so a new generation never sees an older request.
   */
- async interrupt(requestId:string):Promise<{requested:boolean}>{
+ async interrupt(requestId:string,guard?:()=>void):Promise<{requested:boolean}>{
   if(typeof requestId!=='string'||!/^[A-Za-z0-9_-]{8,200}$/.test(requestId))throw new FleetError('invalid_request','commandId is required');
   const state=this.snapshot();
   if(!this.fresh(state))throw new FleetError('capability_unavailable','The ours-fleet-native plugin is not running in this Claude session.');
@@ -693,6 +694,7 @@ export class NativeClaudeConversation implements NativeConversationTransport{
    throw new FleetError('capability_unavailable','This Claude session\'s Ours plugin cannot stop a turn yet. It can once the plugin is updated.');
   if(state.status==='idle'||!state.turnId)return {requested:false};
   this.guard();
+  guard?.();
   atomicPrivateWrite(this.interruptPath(),{requestId,turnId:state.turnId,at:Date.now()} satisfies InterruptRequest);
   return {requested:true};
  }

@@ -72,3 +72,15 @@ or restart a role.
 `applyRole` writes local role files synchronously and makes no supervisor call.
 It is a materialization primitive. Use the command functions above to start,
 stop or restart a role.
+
+## Command receipts after sign-out
+
+Update the App before enabling this Fleet version. If your browser session
+expires while Fleet is locating the agent, Fleet checks access again before
+dispatch. A response with `error.details.submitted: false` describes that
+attempt only. A refusal of a retry cannot rule out an earlier submission.
+
+If Fleet already issued the command when access expired, it withholds the
+receipt and sets `error.details.submitted: true`. Sign in again and check the
+conversation or the pending decision. Retrying the same input should reuse
+its original command ID. Sending it with a new ID can create a second message.

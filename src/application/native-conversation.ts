@@ -74,12 +74,12 @@ export interface NativeConversationTransport {read():Promise<NativeTranscript>;s
  /** Deliver the App's one decision for an answerable ask; refuses (stale_state) once it is no longer held for the App. */
  decide?(toolUseId:string,decision:'allow'|'deny',choice?:NativeChoice,expectedOffer?:string):Promise<void>;
  /** Request the one fixed reload of this session's plugins into the installed release (Owner action); idempotent per commandId. */
- requestReload?(commandId:string):Promise<NativeIntegrationUpdate>;
+ requestReload?(commandId:string,guard?:()=>void):Promise<NativeIntegrationUpdate>;
  /**
   * The App's one fixed interrupt: end the session's running turn, fenced to the exact turn observed now (never a later
   * one). requested:false when nothing runs. Never stops the session's process.
   */
- interrupt?(commandId:string):Promise<{requested:boolean}>;
+ interrupt?(commandId:string,guard?:()=>void):Promise<{requested:boolean}>;
  /** Ask the session to end itself the way the person would (Claude: the plugin runs built-in /exit). */
  finish?(requestId:string):Promise<void>;
  /** The session's reported failure for that Finish, `expired` when it was never handed over; undefined while pending. */
@@ -601,12 +601,12 @@ export class NativeConversation implements RoleSessionControl {
    * The Owner's one fixed action: reload this session's Ours plugin into the installed release (Claude's own
    * /reload-plugins, run by the session's plugin once it is idle). Bound to the session generation; no other command.
    */
-  async applyIntegrationUpdate(request:{commandId:string;sessionGeneration:string}){
+  async applyIntegrationUpdate(request:{commandId:string;sessionGeneration:string},guard?:()=>void){
     this.assertConnected();
     if(typeof request.commandId!=='string'||!request.commandId.trim())throw new FleetError('invalid_request','commandId is required');
     if(request.sessionGeneration!==this.generation)throw new FleetError('stale_state','Agent session changed. Reopen it to apply the update.');
     if(!this.options.native.requestReload)throw new FleetError('capability_unavailable','This session cannot apply an Ours update. It applies when the session next starts.');
-    const update=await this.options.native.requestReload(request.commandId);
+    const update=await this.options.native.requestReload(request.commandId,guard);
     this.nativeState={...this.nativeState,integrationUpdate:update};this.changed();
     return update;
   }
@@ -632,11 +632,11 @@ export class NativeConversation implements RoleSessionControl {
     }
   }
   /** Turn interrupt through the session's own channel (Claude's plugin, Codex's App Server); the process keeps running. */
-  async interruptV2(commandId:string){
+  async interruptV2(commandId:string,guard?:()=>void){
     this.assertConnected();
     if(typeof commandId!=='string'||!commandId.trim())throw new FleetError('invalid_request','commandId is required');
     if(!this.options.native.interrupt)throw new FleetError('capability_unavailable','This session cannot stop a turn from Ours.');
-    const result=await this.options.native.interrupt(commandId);
+    const result=await this.options.native.interrupt(commandId,guard);
     if(!result.requested)throw new FleetError('conflict','Nothing is running.');
     return {accepted:true as const,state:'requested' as const,commandId};
   }
@@ -753,7 +753,7 @@ export class NativeConversation implements RoleSessionControl {
   }
   async conversationPage(request:{after?:string;limit?:number}={}){await this.sync();return {...this.store.page(request),snapshot:this.state()};}
   async conversationTail(request:{before?:string;limit?:number;signal?:AbortSignal}={}){await this.sync();return conversationTailPage(this.options.directory,request,this.state(),undefined,request.signal);}
-  async submitPromptV2(request:{commandId:string;text:string;actorBrowserSession:string;source:'owner_admin_console';expectedSessionGeneration?:string;requireIdle?:boolean;expectedIdentityCid?:string;feedReply?:FeedReplyOrigin}):Promise<PromptReceipt>{
+  async submitPromptV2(request:{commandId:string;text:string;actorBrowserSession:string;source:'owner_admin_console';expectedSessionGeneration?:string;requireIdle?:boolean;expectedIdentityCid?:string;feedReply?:FeedReplyOrigin},guard?:()=>void):Promise<PromptReceipt>{
     if(this.options.readOnly)throw new FleetError('capability_unavailable',nativeTraits[this.options.harness].readOnly);
     await this.sync();
     const run=async()=>{
@@ -793,8 +793,8 @@ export class NativeConversation implements RoleSessionControl {
           if(date>chatActivityAt)chatActivityAt=date;
         }
       }
-      // Finish any concurrent history capture before admitting a send, so its outgoing row cannot race the receipt.
-
+      // The serialized send can outlive the caller’s authority.
+      guard?.();
       const promptId=randomUUID();
       const event=this.append({sessionGeneration:this.generation,kind:'prompt.admitted',promptId,commandId:request.commandId,source:'owner_admin_console',feedReply:request.feedReply,actor:{browserSession:request.actorBrowserSession},payload:{text:textBlock(request.text),queuedBehind:0}});
       const receipt:PromptReceipt={commandId:request.commandId,promptId,state:'queued',queuedBehind:0,acceptedAt:event.at,eventCursor:String(event.seq),sessionGeneration:this.generation};

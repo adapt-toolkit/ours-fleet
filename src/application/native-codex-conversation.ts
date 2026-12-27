@@ -197,13 +197,14 @@ export class NativeCodexConversation implements NativeConversationTransport {
   * End the thread's running turn: exactly the turn read as in progress now (an interrupt never reaches a later turn);
   * requested:false when no turn runs. The App Server ends it the way the terminal's own interrupt does.
   */
- async interrupt(_commandId:string):Promise<{requested:boolean}>{
+ async interrupt(_commandId:string,guard?:()=>void):Promise<{requested:boolean}>{
   this.guard();
   return withCodex(this.socket,async request=>{
    const loaded=await request('thread/read',{threadId:this.threadId,includeTurns:true}) as {thread:{turns:Array<{id?:string;status:string}>}};
    const running=[...loaded.thread.turns].reverse().find(turn=>turn.status==='inProgress'&&typeof turn.id==='string');
    if(!running)return {requested:false};
    this.guard();
+   guard?.();
    try{await request('turn/interrupt',{threadId:this.threadId,turnId:running.id});}
    catch(error){
     // The turn ended between the read and the request: nothing is running any more.

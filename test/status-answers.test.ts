@@ -318,6 +318,15 @@ describe('HTTP routes', () => {
       expect((await post(commentUrl, comment)).statusCode).toBe(409);
       expect((await post('/api/v1/statuses/st_missing0000/comment', comment)).statusCode).toBe(404);
       expect((await post('/api/v1/statuses/st_missing0000/answer/deliver', {})).statusCode).toBe(404);
+      writeFileSync(join(stateDir, '.ours-bridge', 'descriptor.json'), JSON.stringify({ cid: CID }));
+      control.describe = async () => {
+        auth.clearSessions();
+        return { features: ['identity_bound_prompts'] };
+      };
+      const rejected=await post(commentUrl,{...comment,commandId:'comment-after-logout'});
+      expect(rejected.statusCode).toBe(401);
+      expect(rejected.json().error.details).toMatchObject({submitted:false});
+      expect(admitted).toHaveLength(2);
     } finally { await server.app.close(); }
   });
 

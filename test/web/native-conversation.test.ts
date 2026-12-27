@@ -155,3 +155,17 @@ it('reimports only the missing suffix after a torn transcript batch',async()=>{
   expect(new Set(page.events.map(e=>e.seq)).size).toBe(20);
  }finally{c.close();rmSync(directory,{recursive:true,force:true});}
 });
+
+it('checks authority after syncing native history and before adding an input to the ledger',async()=>{
+ const directory=mkdtempSync(join(tmpdir(),'native-guard-'));
+ let active=true,submitted=0;
+ const native={read:async()=>{active=false;return {status:'idle' as const,messages:[],queued:[]};},submit:async()=>{submitted++;}};
+ const conversation=new NativeConversation({id:'role',cid:'a'.repeat(64),harness:'codex',directory,connected:()=>true,native});
+ try{
+  await expect(conversation.submitPromptV2({source:'owner_admin_console',commandId:'case',text:'Hi',actorBrowserSession:'browser'},()=>{
+   if(!active)throw Error('revoked');
+  })).rejects.toThrow('revoked');
+  expect(submitted).toBe(0);
+  expect((await conversation.conversationTail({})).events).toEqual([]);
+ }finally{conversation.close();rmSync(directory,{recursive:true,force:true});}
+});

@@ -122,8 +122,8 @@ const agentCases: TestCase[] = [
     receipt,
     true,
   ],
-  ['session.interrupt', 'control.interruptV2', [key], {}, receipt],
-  ['session.update', 'control.applyIntegrationUpdate', [command], { generation: 'g' }, receipt],
+  ['session.interrupt', 'control.interruptV2', [key, expect.any(Function)], {}, receipt],
+  ['session.update', 'control.applyIntegrationUpdate', [command, expect.any(Function)], { generation: 'g' }, receipt],
   [
     'session.native',
     'control.changeNativeSettings',

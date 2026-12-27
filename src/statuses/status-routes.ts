@@ -6,6 +6,8 @@ import { canonicalAddress, OURS_ADDRESS } from '../ours-address.js';
 import { FleetError } from '../application/errors.js';
 import type { AuditSink } from '../web/audit.js';
 import type { WebAuth } from '../web/auth.js';
+import { sessionAuthority } from '../web/session-authority.js';
+import { SessionManagement } from '../application/session-management.js';
 import type { WebServices } from '../web/server.js';
 import { matchesCard } from '../assistant-chat/notification-binding.js';
 import { openChat } from '../assistant-chat/store.js';
@@ -20,7 +22,9 @@ import { findDeliveredFile } from '../file-delivery/store.js';
 
 /** The managed runtime CID its supervisor recorded for the agent's bridge; undefined when the agent is gone. */
 
-export function deliveryPort(services: Pick<WebServices, 'repository' | 'session' | 'nativeParticipantCid'>) {
+export function deliveryPort(services: Pick<WebServices, 'repository' | 'session' | 'nativeParticipantCid'>,
+  // Stored answers were authorized at durable acceptance. Direct comments still require the browser grant.
+  guard:()=>void = ()=>{}) {
   return {
     async identityCid(roleId) {
       const role = await services.repository.get(roleId);
@@ -31,12 +35,7 @@ export function deliveryPort(services: Pick<WebServices, 'repository' | 'session
       return stateDir ? sessionIdentityCid(stateDir) : undefined;
     },
     async submit(roleId, prompt) {
-      const control = await services.session(roleId);
-      if (!control.submitPromptV2) throw new FleetError('capability_unavailable', 'this agent session cannot receive answers');
-      // Never admit without the receiving session's identity fence (managed supervisors and native participants).
-      if (!(await control.describe()).features.includes('identity_bound_prompts'))
-        throw new FleetError('capability_unavailable', 'this agent session cannot verify its identity at admission');
-      return control.submitPromptV2({ commandId: prompt.commandId, text: prompt.text, actorBrowserSession: prompt.actor,
+      return new SessionManagement(services,roleId,guard).submitBound({ commandId: prompt.commandId, text: prompt.text, actorBrowserSession: prompt.actor,
         expectedIdentityCid: prompt.identityCid, source: 'owner_admin_console', ...(prompt.feedReply ? { feedReply: prompt.feedReply } : {}) });
     },
   } satisfies AnswerDeliveryPort;
@@ -85,7 +84,8 @@ export function registerStatusAnswerRoutes(app: FastifyInstance, services: WebSe
       throw new FleetError('capability_unavailable', 'This status has no verifiable author session.');
     if (canonicalAddress(body.authorIdentityCid) !== canonicalAddress(author.identity_cid))
       throw new FleetError('conflict', 'This status has a different author. Reload the Feed card.');
-    const port = deliveryPort(services);
+    const authority=sessionAuthority(auth,session);
+    const port = deliveryPort(services,authority.guard);
     const bound = await port.identityCid(author.role);
     if (!bound || canonicalAddress(bound) !== canonicalAddress(author.identity_cid))
       throw new FleetError('conflict', 'This status author no longer has the same agent session.');
@@ -93,6 +93,7 @@ export function registerStatusAnswerRoutes(app: FastifyInstance, services: WebSe
       identityCid: canonicalAddress(author.identity_cid), feedReply: { statusId } });
     await audit.record({ requestId: request.id, browser: session.id, roleId: author.role,
       action: 'session.submit_prompt', result: receipt.state, bytes: Buffer.byteLength(body.text), digest: digest(body.text) });
+    authority.checkResponse();
     return reply.code(202).send(receipt);
   });
 

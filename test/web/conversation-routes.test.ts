@@ -1,4 +1,4 @@
-import { mkdtempSync } from 'node:fs';
+import { existsSync, mkdtempSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
@@ -80,7 +80,7 @@ const conversationControl = (onSubmit?: (request: any) => void) => {
   };
 };
 
-async function authenticated(control: unknown = conversationControl()) {
+async function authenticated(control: unknown = conversationControl(), onLookup?: (auth:WebAuth)=>void) {
   const dir = mkdtempSync(join(tmpdir(), 'ours-conv-web-'));
   const auth = new WebAuth(boundary.origin, boundary.host, Date.now, new TrustedDeviceStore(dir));
   const role = {
@@ -94,7 +94,7 @@ async function authenticated(control: unknown = conversationControl()) {
       async detail() { return { role, status: {}, capabilities: {} }; },
     },
     repository: { async get() { return role; }, stateDir: () => dir },
-    async session() { return control; },
+    async session() { onLookup?.(auth); return control; },
     logs: { source: () => ({ tail: async () => ({ records: [], truncated: false }) }) },
     commands: { async execute() { return {}; }, get() { return undefined; } },
     creation: {
@@ -115,7 +115,7 @@ async function authenticated(control: unknown = conversationControl()) {
   const cookie = ([] as string[]).concat(exchange.headers['set-cookie'] ?? [])
     .map(value => value.split(';')[0]).join('; ');
   const csrf = exchange.json().csrfToken as string;
-  return { server, cookie, csrf };
+  return { server, cookie, csrf, dir };
 }
 
 describe('conversation web routes', () => {
@@ -349,6 +349,118 @@ describe('conversation web routes', () => {
     await server.close();
   });
 
+  it.each([
+    ['interrupt', { commandId:'x' }, 'interruptV2'],
+    ['interrupt', { commandId:'x',expectedSessionGeneration:'gen',promptId:'voice' }, 'interruptPromptV2'],
+    ['permissions/pending', { commandId:'x',sessionGeneration:'gen',optionId:'allow' }, 'respondPermissionV2'],
+    ['integration-update', { commandId:'x',sessionGeneration:'gen' }, 'applyIntegrationUpdate'],
+  ] as const)('rejects %s if browser authorization is lost during lookup (%s)',async (route,payload,method)=>{
+    let issued=0;
+    const control={...conversationControl(),[method]:async()=>{++issued;return {accepted:true,state:'waiting'};}};
+    const {server,cookie,csrf}=await authenticated(control,auth=>auth.clearSessions());
+    try{
+      const answer=await server.app.inject({method:'POST',url:'/api/v1/roles/Alpha/'+route,headers:headers(cookie,csrf),payload});
+      expect(issued).toBe(0);
+      expect(answer.statusCode).toBe(401);
+      expect(answer.json().error.details?.submitted).toBe(false);
+      expect(answer.json().error.message).toContain('command was not submitted');
+    }finally{await server.close();}
+  });
+
+  it('retains the old permission endpoint only for unbound requests',async()=>{
+    let attempted=0;
+    const {server,cookie,csrf}=await authenticated({respondPermission:async()=>{attempted++;return {accepted:true};}});
+    const submit=(payload:Record<string,string>)=>server.app.inject({
+      method:'POST',url:'/api/v1/roles/Alpha/permissions/pending',headers:headers(cookie,csrf),payload,
+    });
+    try{
+      expect((await submit({optionId:'deny',sessionGeneration:'gen',commandId:'p'})).statusCode).toBe(409);
+      expect(attempted).toBe(0);
+      expect((await submit({optionId:'deny'})).statusCode).toBe(200);
+      expect(attempted).toBe(1);
+    }finally{await server.close();}
+  });
+
+  it('records a submitted interrupt without showing its receipt after browser logout',async()=>{
+    let issued=0;
+    const {server,cookie,csrf}=await authenticated({interruptV2:async()=>{
+      ++issued;
+      server.auth.clearSessions();
+      return {accepted:true,commandId:'private-receipt'};
+    }});
+    try{
+      const answer=await server.app.inject({method:'POST',url:'/api/v1/roles/Alpha/interrupt',headers:headers(cookie,csrf),payload:{commandId:'id'}});
+      expect(issued).toBe(1);
+      expect(answer.statusCode).toBe(401);
+      expect(answer.body).not.toContain('private-receipt');
+      expect(answer.json().error.details?.submitted).toBe(true);
+    }finally{await server.close();}
+  });
+
+  it.each(['legacy','v2'] as const)('checks browser authorization after finding the %s input target', async mode => {
+    let calls=0;
+    const accept=async()=>{ calls++;return {accepted:true,state:'queued'}; };
+    const {server,cookie,csrf}=await authenticated(mode==='legacy'?{sendText:accept}:{submitPromptV2:accept},
+      auth=>auth.clearSessions());
+    try{
+      const answer=await server.app.inject({method:'POST',url:'/api/v1/roles/Alpha/input',
+        headers:headers(cookie,csrf),payload:{text:'example'}});
+      expect(calls).toBe(0);
+      expect(answer.statusCode).toBe(401);
+      expect(answer.json().error.details?.submitted).toBe(false);
+    }finally{await server.close();}
+  });
+  it('does not store a small attachment after revocation during generation lookup',async()=>{
+    const control=conversationControl();
+    const {server,cookie,csrf,dir}=await authenticated({...control,conversationPage:async()=>{
+      server.auth.clearSessions();
+      return control.conversationPage();
+    }});
+    try{
+      const answer=await server.app.inject({method:'POST',url:'/api/v1/roles/Alpha/attachments',
+        headers:headers(cookie,csrf),payload:{expectedSessionGeneration:'gen',name:'test.txt',mimeType:'text/plain',data:'YQ=='}});
+      expect(answer.statusCode).toBe(401);
+      expect(answer.json().error.details?.submitted).toBe(false);
+      expect(existsSync(join(dir,'web-attachments'))).toBe(false);
+    }finally{await server.close();}
+  });
+  it('does not prepare attachment metadata until authorized admission and permits the same command after login',async()=>{
+    const control=conversationControl();
+    let calls=0;
+    const {server,cookie,csrf,dir}=await authenticated({...control,submitPromptV2:async(input:Parameters<typeof control.submitPromptV2>[0],admit:()=>void)=>{
+      if(!calls++)server.auth.clearSessions();
+      admit();
+      return control.submitPromptV2(input);
+    }});
+    try{
+      const upload=await server.app.inject({method:'POST',url:'/api/v1/roles/Alpha/attachments',
+        headers:headers(cookie,csrf),payload:{expectedSessionGeneration:'gen',name:'test.txt',mimeType:'text/plain',data:'YQ=='}});
+      const send=(cookie:string,csrf:string)=>server.app.inject({method:'POST',url:'/api/v1/roles/Alpha/input',
+        headers:headers(cookie,csrf),payload:{commandId:'same-command',text:'Hi',expectedSessionGeneration:'gen',attachments:[upload.json().id]}});
+      const answer=await send(cookie,csrf);
+      expect(answer.statusCode).toBe(401);
+      expect(existsSync(join(dir,'web-attachment-messages'))).toBe(false);
+      const login=await server.app.inject({method:'POST',url:'/api/v1/auth/exchange',
+        headers:{...boundary,authorization:`Bootstrap ${server.auth.mintBootstrap()}`}});
+      const again=await send(([] as string[]).concat(login.headers['set-cookie']??[]).map(v=>v.split(';')[0]).join('; '),login.json().csrfToken);
+      expect(again.statusCode).toBe(202);
+      expect(existsSync(join(dir,'web-attachment-messages'))).toBe(true);
+    }finally{await server.close();}
+  });
+  it('distinguishes an input accepted before logout from a rejected submission',async()=>{
+    let calls=0;
+    const {server,cookie,csrf}=await authenticated({
+      submitPromptV2:async()=>{calls++;server.auth.clearSessions();return {state:'queued',promptId:'private-id'};},
+    });
+    try{
+      const answer=await server.app.inject({method:'POST',url:'/api/v1/roles/Alpha/input',
+        headers:headers(cookie,csrf),payload:{text:'example'}});
+      expect(calls).toBe(1);
+      expect(answer.statusCode).toBe(401);
+      expect(answer.json().error.details?.submitted).toBe(true);
+      expect(answer.body).not.toContain('private-id');
+    }finally{await server.close();}
+  });
   it('accepts idempotent interrupts with 202', async () => {
     const { server, cookie, csrf } = await authenticated();
     const receipt = await server.app.inject({

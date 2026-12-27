@@ -21,8 +21,14 @@ vi.mock('../src/assistant-chat/agent-scope.js', async (original) => ({
   changeChatSettings: settings.change,
   agentChatSettings: settings.read,
 }));
+const owner = vi.hoisted(() => ({scope:'assistant',cid:'Assistant@' + 'a'.repeat(64)}));
+vi.mock('../src/assistant-chat/binding.js', async (original) => ({
+  ...(await original<typeof import('../src/assistant-chat/binding.js')>()),
+  chatConfig: () => owner,
+}));
 let root: string;
 beforeEach(() => {
+  owner.scope='assistant';
   root = mkdtempSync(join(tmpdir(), 'owner-private-'));
   vi.stubEnv('OURS_FLEET_HOME', root);
 });
@@ -166,6 +172,17 @@ it('answers only the exact current question and attributes it to the Assistant',
     ).rejects.toThrow();
   }
   expect(submitPromptV2).not.toHaveBeenCalled();
+  const changed = {
+    ...services,
+    nativeParticipantCid: async () => {
+      owner.scope='new-conversation';
+      return cid;
+    },
+  };
+  await expect(privateAction(changed,a,'c'.repeat(64),()=>{})).rejects.toMatchObject({code:'forbidden'});
+  expect(findStatus(card)?.answer).toBeUndefined();
+  expect(submitPromptV2).not.toHaveBeenCalled();
+  owner.scope=a.scope;
   const reply = await guard(a, services);
   expect(reply.state).toBe('succeeded');
   expect(await guard(a, services)).toEqual(reply);
@@ -359,4 +376,12 @@ it('allows a safe parameter correction after definite rejection only for the sam
   await expect(amend({ ...params, text: 'Changed.' })).rejects.toThrow();
   expect((await amend(params)).state).toBe('accepted');
   expect(submitPromptV2).toHaveBeenCalledOnce();
+});
+
+it('drops private input when the Owner conversation changes during lookup',async()=>{
+  const a=claim('session.send',{generation:'g1',text:'Save.'},'Send to Lyra: Save.');
+  const submitPromptV2=vi.fn(async()=>({state:'queued'}));
+  const service={session:async()=>{owner.scope='replacement';return {submitPromptV2};}} as unknown as WebServices;
+  await expect(privateAction(service,a,'test',()=>{})).rejects.toMatchObject({code:'forbidden'});
+  expect(submitPromptV2).not.toHaveBeenCalled();
 });

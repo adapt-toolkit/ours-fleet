@@ -1,8 +1,10 @@
 import { z } from 'zod';
+import { SessionManagement } from '../application/session-management.js';
 import { FleetError } from '../application/errors.js';
 import type { Admission, Outcome } from '../application/owner-operations.js';
 import { stateRoot } from '../paths.js';
 import { requireTarget } from './owner-consent.js';
+import { requireBoundOwner } from './owner-agents.js';
 import { transcriptAccess } from '../assistant-chat/binding.js';
 import {
   withAgentConversation,
@@ -109,15 +111,20 @@ export async function privateAction(
     const p = z.strictObject({ confirmation, text: body, generation: label }).parse(params);
     const access = transcriptAccess(target);
     if (!access()) return deny();
-    const controller = await s.session(target);
-    if (!controller.submitPromptV2 || !access()) return stale();
-    const receipt = await controller.submitPromptV2({
-      commandId: key,
-      text: p.text,
-      source: 'owner_admin_console',
-      actorBrowserSession: actor,
-      expectedSessionGeneration: p.generation,
+    const service = new SessionManagement(s, target, () => {
+      requireBoundOwner(a);
+      if (!access()) stale();
     });
+    const receipt = await service.submitBound(
+      {
+        commandId: key,
+        text: p.text,
+        source: 'owner_admin_console',
+        actorBrowserSession: actor,
+        expectedSessionGeneration: p.generation,
+      },
+      stale,
+    );
     return { state: 'accepted', roleId: target, code: receipt.state };
   }
   if (action === 'card.answer') {
@@ -137,6 +144,7 @@ export async function privateAction(
       return stale();
     const port = deliveryPort(s);
     if ((await port.identityCid(target)) !== card.author.identity_cid) return stale();
+    requireBoundOwner(a);
     const result = await new StatusAnswerService(port).answer(
       p.card,
       { submissionId: key, expectedRevision: p.revision, text: p.text, viaAssistant: true },

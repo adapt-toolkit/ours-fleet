@@ -1,3 +1,5 @@
+import { SessionManagement } from '../src/application/session-management.js';
+import { NativeConversation } from '../src/application/native-conversation.js';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { createServer } from 'node:http';
@@ -11,6 +13,7 @@ import { verifyCodexBinding, cancelCodexWakes, listLoadedCodexThreads, wakeCodex
 import {CodexApprovalHolder} from '../src/native-codex-approvals.js';
 import {FleetError} from '../src/application/errors.js';
 let binding: string;
+let onRead: (()=>void) | undefined;
 let modelListed=false;
 let writes:unknown[]=[];
 let settingReply: 'before'|'discovery'|'close'|'reject'|'timeout'|'ok';
@@ -24,6 +27,7 @@ let queue: Array<{ id: string; clientUserMessageId: string }>;
 let items: Array<{ item: { type: string; clientId?: string;id?:string;content?:unknown[];text?:string }; turnId: string }>;
 beforeEach(async () => {
   root = mkdtempSync(join(process.platform === 'darwin' ? '/private/tmp' : tmpdir(), 'ours-codex-queue-'));
+  onRead=undefined;
   vi.stubEnv('OURS_FLEET_HOME', root);
   modelListed=false;writes=[];settingReply='ok';
   socket = root + '/app.sock';
@@ -48,7 +52,7 @@ beforeEach(async () => {
         if(settingReply==='timeout')return;
         break;
       case 'thread/loaded/list': result = { data: ['eligible', 'unrelated'], nextCursor: null }; break;
-      case 'thread/read': result = { thread: { id: params.threadId, source: 'vscode',
+      case 'thread/read': onRead?.(); result = { thread: { id: params.threadId, source: 'vscode',
         name:'Research',cwd:'/work/ours',status: { type: turn.status==='inProgress'?'active':'idle',activeFlags:flags }, turns: [{ id: turn.id, status: turn.status, items:items.map(entry=>entry.item) }] } }; break;
       case 'mcpServer/tool/call':result={content:[{type:'text',text:binding}]};break;
       case 'thread/turns/list':result={data:[turn]};break;
@@ -272,4 +276,19 @@ it.each(['close','reject','before'] as const)('projects %s from native settings 
     await session.sync();
     expect(change().state).toBe(mode==='close'?'applied':'failed');
   }finally{session.close()}
+});
+
+it('drops an interrupt after browser logout during thread/read', async () => {
+  const native = new NativeCodexConversation(socket, 'eligible', 'cid', 'name', () => {});
+  const control = new NativeConversation({id:'role',cid:'a'.repeat(64),harness:'codex',directory:root,connected:()=>true,native});
+  let active=true;
+  const service=new SessionManagement({session:async()=>control},'role',()=>{
+    if(!active)throw new FleetError('unauthorized','expired',{details:{submitted:false}});
+  });
+  try {
+    onRead=()=>{active=false;};
+    await expect(service.interrupt({commandId:'owner-cancel'})).rejects.toMatchObject({code:'unauthorized',details:{submitted:false}});
+    expect(active).toBe(false);
+    expect(interrupts).toEqual([]);
+  } finally { control.close(); }
 });

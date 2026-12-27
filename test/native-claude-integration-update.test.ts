@@ -1,3 +1,7 @@
+import { SessionManagement } from '../src/application/session-management.js';
+import { NativeConversation } from '../src/application/native-conversation.js';
+import { FleetError } from '../src/application/errors.js';
+import { existsSync } from 'node:fs';
 /**
  * The Owner's one fixed "Apply Ours update" action for a native Claude session: offered only when the session's running
  * plugin has the reload control and reports an older version than the installed release; handed to that plugin once,
@@ -179,4 +183,34 @@ it('R16: claimed App input never waits on reload state, and a busy reload lock e
   expect(readFileSync(join(directory, 'reload.json'), 'utf8')).toBe(before);
   // With the lock free and time left, the request is handed over as usual.
   expect((await withDeadline(5_000).pulse(state(OLD) as any) as any).reload).toBe(true);
+});
+
+it('drops an update after browser logout while waiting for reload.lock', async () => {
+  const {withFileLock}=await import('../src/atomic-file.js');
+  report(OLD);
+  const native=bridge();
+  const control=new NativeConversation({id:'role',cid:'b'.repeat(64),harness:'claude',directory,connected:()=>true,native});
+  let active=true;
+  const service=new SessionManagement({session:async()=>control},'role',()=>{
+    if(!active)throw new FleetError('unauthorized','expired',{details:{submitted:false}});
+  });
+  try {
+    const sessionGeneration=(await control.conversationPage({limit:1})).snapshot.sessionGeneration;
+    let entered!:()=>void;
+    const pending=new Promise<void>(resolve=>{entered=resolve;});
+    const reload=native.requestReload.bind(native);
+    native.requestReload=(...args)=>{
+      const result=reload(...args);
+      entered();
+      return result;
+    };
+    let update!:Promise<unknown>;
+    await withFileLock(join(directory,'reload.lock'),async()=>{
+      update=service.updateIntegration({commandId:'upgrade',sessionGeneration});
+      await Promise.race([pending,update]);
+      active=false;
+    });
+    await expect(update).rejects.toMatchObject({code:'unauthorized',details:{submitted:false}});
+    expect(existsSync(join(directory,'reload.json'))).toBe(false);
+  } finally { control.close(); }
 });
