@@ -847,7 +847,7 @@ export async function buildWebServer(
   app.post('/api/v1/tasks', async (request, reply) => {
     auth.authenticate(request, true);
     const body = request.body as Record<string, unknown>;
-    const task=await taskApi(()=>createMission(requireTaskRooms(),body,request.headers['idempotency-key']));
+    const task=await taskApi(()=>createMission(requireTaskRooms(),body,request.headers['idempotency-key'],'web'));
     reply.code(201); return { task: wireTask(task) };
   });
   app.patch('/api/v1/tasks/:id/list', async request => {
@@ -1110,7 +1110,7 @@ export async function buildWebServer(
       auth.authenticate(request, true);
       const taskId = taskRef(request);
       const body = (request.body ?? {}) as { reason?: string; template?: string };
-      return wireTaskResult(await taskApi(()=>transitionTask(requireTaskRooms(),taskId,action,body,()=>reply.code(202))));
+      return wireTaskResult(await taskApi(()=>transitionTask(requireTaskRooms(),taskId,action,body,'web',()=>reply.code(202))));
     });
   }
 

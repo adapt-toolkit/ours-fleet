@@ -1,7 +1,8 @@
 import { SessionCatalog } from './session-catalog.js';
 import { reviewPrimaryRoom, taskReviewTarget, type RoomReviewRequest, type PrimaryRoomReview } from '../rooms-tasks/primary-room-review.js';
 import { requireManualLaunch } from './team-authority.js';
-import { canonicalAddress, samePrincipal } from '../ours-address.js';
+import { admitRoomOwner } from '../rooms-tasks/owner-admission.js';
+import { canonicalAddress } from '../ours-address.js';
 import { FleetConfigService } from '../web/fleet-config-service.js';
 import type { AddMemberRequest, MemberPreview } from '../rooms-tasks/add-member.js';
 import { TaskLayouts, assertLayoutOpenable, writeTaskBrief } from './task-layouts.js';
@@ -60,12 +61,8 @@ import { storedRoomLaunchPolicy, TASK_CANCELLABLE_STATES, TASK_TERMINAL_STATES }
 import { deriveTaskRoomName } from '../rooms-tasks/task-room-name.js';
 import { associateRoomNotifications } from '../notifications/mission-ownership.js';
 
-// Cowork 1.3.0+ stores this selector verbatim and matches future room commands.
-const OWNER_ROOM_COMMANDS = ['*'] as const;
-
 export type TaskRoomActor =
-  | { kind: 'local_control'; surface: 'cli' | 'web' }
-  | { kind: 'authenticated_owner'; surface: 'messenger'; cid: string }
+  | TaskDeletionActor
   | { kind: 'internal_worker'; surface: 'cli' };
 
 export interface TaskSettlementPlan {
@@ -170,6 +167,7 @@ export function resolveRoomLaunchPolicy(
 export interface TaskRoomServiceDeps {
   taskLayouts?: TaskLayouts;
   liveReadiness?: LiveReadinessDeps;
+  memberRecovery?: import('../rooms-tasks/recovery.js').TaskMemberRecoveryDeps;
   loadConfiguration?(path?: string): FleetConfig;
   cowork?(config: FleetConfig, options?: { timeoutMs: number }): CoworkAdapter;
   binPath?(): string;
@@ -190,6 +188,26 @@ export class TaskRoomApplicationService {
     private readonly configurationPath?: string,
     private readonly deps: TaskRoomServiceDeps = {},
   ) {}
+
+  async recoverTaskMembers(input: { actor: TaskRoomActor; taskId: string }) {
+    if (input.actor.kind !== 'local_control' || input.actor.surface !== 'cli')
+      throw new FleetError('forbidden', 'Member recovery requires the local CLI.');
+    requireManualLaunch();
+    // Resolve the task before touching Cowork. The domain re-reads it under
+    // the operation lock and checks ownership and liveness for every seat.
+    const task = readTask(input.taskId);
+    const { recoverTaskMembers } = await import('../rooms-tasks/recovery.js');
+    let cowork: CoworkAdapter | undefined;
+    if (!task.layout) {
+      const cfg = (this.deps.loadConfiguration ?? loadConfig)(this.configurationPath);
+      cowork = this.deps.cowork ? this.deps.cowork(cfg)
+        : createCoworkAdapter({ configPath: cfg.rooms?.cowork?.config });
+    }
+    return recoverTaskMembers({
+      taskId: task.task_id, binPath: (this.deps.binPath ?? getBinPath)(),
+      cowork, deps: this.deps.memberRecovery,
+    });
+  }
 
   async previewMember(
     taskId: string,
@@ -1052,36 +1070,23 @@ export class TaskRoomApplicationService {
     }
   }
 
-  /**
-   * Attempt registration before the Owner joins. A notification failure must not become a room saga error:
-   * admission continues and unassociated room messages may arrive as ordinary notifications.
-   */
-  private async associateRoomNotifications(room: RoomOrchestrationRecord): Promise<void> {
-    if (!room.task_id || !room.room_identity_cid) return;
-    try { await (this.deps.associateRoomNotifications ?? associateRoomNotifications)(room.task_id, room.room_identity_cid); }
-    catch {
-      console.warn('Mission room notification registration failed; continuing room admission with ordinary notifications');
-    }
-  }
-
-  private async setOwnerRoomCommands(cowork: CoworkAdapter, roomId: string, role: string): Promise<void> {
-    try {
-      await cowork.setRoleCommands(roomId, { role, commands: [...OWNER_ROOM_COMMANDS] });
-    } catch (error) {
-      setSagaError(roomId, error instanceof Error ? error.message : String(error),
-        'Ensure ours-cowork 1.3.0 or newer is running and available, then retry the originating task or room create command.',
-        'waiting_owner_authorization');
-      throw error;
-    }
-  }
-
-  private admitRoomOwner(cowork: CoworkAdapter, roomAddress: string, roomId: string, cfg: FleetConfig) {
-    const owner = cfg.rooms!.owner;
-    if (samePrincipal(roomAddress, owner.expected_cid))
-      return cowork.admitLocal(roomId, { identity: owner.expected_cid, role: owner.role });
-    if (!cfg.ownerInvite)
-      throw new ConfigError('rooms.owner: a cross-Principal Owner requires public_invite or public_invite_file');
-    return cowork.acceptInvite(roomId, cfg.ownerInvite, { role: owner.role, expected_cid: owner.expected_cid });
+  private ensureRoomOwner(
+    cowork: CoworkAdapter, cfg: FleetConfig, room: RoomOrchestrationRecord, roomCid: string,
+    existing?: { role: string; identity_cid: string }, onAuthorizationFailure?: () => void,
+  ) {
+    const { owner } = cfg.rooms!;
+    const taskId = room.task_id;
+    return admitRoomOwner(cowork, {
+      roomId: room.room_id, roomCid, admitted: !!existing,
+      owner: { cid: existing?.identity_cid ?? owner.expected_cid, role: existing?.role ?? owner.role, invite: cfg.ownerInvite },
+      register: taskId ? cid => (this.deps.associateRoomNotifications ?? associateRoomNotifications)(taskId, cid) : undefined,
+      authorizationFailed: error => {
+        onAuthorizationFailure?.();
+        setSagaError(room.room_id, error instanceof Error ? error.message : String(error),
+          'Ensure ours-cowork 1.3.0 or newer is running and available, then retry the originating task or room create command.',
+          'waiting_owner_authorization');
+      },
+    });
   }
 
   private async reconcileProvisioningOwner(cfg: FleetConfig, roomId: string): Promise<void> {
@@ -1106,7 +1111,7 @@ export class TaskRoomApplicationService {
       const ownerCid = canonicalAddress(room.owner_seat_cid);
       const ownerSeat = remote.seats.find(seat =>
         canonicalAddress(seat.identity_cid) === ownerCid && seat.seat_state !== 'removed');
-      if (ownerSeat) await this.setOwnerRoomCommands(cowork, roomId, ownerSeat.role);
+      if (ownerSeat) await this.ensureRoomOwner(cowork, cfg, room, remote.identity_cid, ownerSeat);
       if (room.saga.phase === 'attach_owner') advanceSaga(roomId, 'create_members', 3);
       return;
     }
@@ -1115,9 +1120,7 @@ export class TaskRoomApplicationService {
       throw new ConfigError('rooms.owner.expected_cid is required before continuing Owner-seat provisioning');
     const existing = (await cowork.getSeats(roomId))
       .find(seat => canonicalAddress(seat.identity_cid) === expected && seat.seat_state !== 'removed');
-    await this.setOwnerRoomCommands(cowork, roomId, existing?.role ?? cfg.rooms.owner.role);
-    if (!existing) await this.associateRoomNotifications(room);
-    const acceptedCid = existing?.identity_cid ?? (await this.admitRoomOwner(cowork, remote.identity_cid, roomId, cfg)).seat_cid;
+    const acceptedCid = await this.ensureRoomOwner(cowork, cfg, room, remote.identity_cid, existing);
     setOwnerSeat(roomId, acceptedCid, cfg.ownerInviteFingerprint ?? '');
     advanceSaga(roomId, 'create_members', 3);
   }
@@ -1567,12 +1570,13 @@ export class TaskRoomApplicationService {
     if (task.task_id) primary?.checkTask(room);
     if (attachOwner) {
       room = advanceSaga(room.room_id, 'attach_owner', 2);
-      await this.setOwnerRoomCommands(cowork, room.room_id, rooms.owner.role);
-      await this.associateRoomNotifications(room);
+      let authorizationFailed = false;
       try {
-        const accepted = await this.admitRoomOwner(cowork, room.room_identity_cid!, room.room_id, cfg);
-        room = setOwnerSeat(room.room_id, accepted.seat_cid, cfg.ownerInviteFingerprint ?? '');
+        const acceptedCid = await this.ensureRoomOwner(cowork, cfg, room, room.room_identity_cid!, undefined,
+          () => { authorizationFailed = true; });
+        room = setOwnerSeat(room.room_id, acceptedCid, cfg.ownerInviteFingerprint ?? '');
       } catch (error) {
+        if (authorizationFailed) throw error;
         const mismatch = error instanceof CoworkProtocolError && /CID|expected/i.test(error.message);
         setSagaError(room.room_id, error instanceof Error ? error.message : String(error),
           mismatch ? 'Verify rooms.owner.expected_cid and rotate the configured invite if necessary.'

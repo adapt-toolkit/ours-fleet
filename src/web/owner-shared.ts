@@ -2,7 +2,8 @@ import type { WebServices } from './server.js';
 import { EMPTY_TASK_LAYOUT } from '../rooms-tasks/empty-layout.js';
 import { FleetError } from '../application/errors.js';
 type Rooms = NonNullable<WebServices['taskRooms']>;
-export function createMission(api: Rooms, body: Record<string, unknown>, key: unknown) {
+type MissionSurface = 'web' | 'mcp';
+export function createMission(api: Rooms, body: Record<string, unknown>, key: unknown, surface: MissionSurface) {
   if (typeof body?.title !== 'string' || !body.title)
     throw new FleetError('invalid_request', 'title is required');
   // Omission selects a real built-in layout, never a legacy no-room task.
@@ -17,7 +18,7 @@ export function createMission(api: Rooms, body: Record<string, unknown>, key: un
       'tasks use room layouts; template and noRoom are not accepted',
     );
   return api.createTask({
-    actor: { kind: 'local_control', surface: 'web' },
+    actor: { kind: 'local_control', surface },
     title: body.title as string,
     brief: typeof body.brief === 'string' ? body.brief : undefined,
     backlog: body.backlog === true,
@@ -25,7 +26,7 @@ export function createMission(api: Rooms, body: Record<string, unknown>, key: un
     layout: body.layout === undefined ? EMPTY_TASK_LAYOUT : (body.layout as string),
     deferLayoutStart: true,
     idempotencyKey: typeof key === 'string' ? key : undefined,
-    origin: { type: 'web' },
+    origin: { type: surface },
   });
 }
 export async function transitionTask(
@@ -33,10 +34,11 @@ export async function transitionTask(
   taskId: string,
   action: 'start' | 'block' | 'unblock' | 'review' | 'finish' | 'cancel',
   body: { reason?: string },
+  surface: MissionSurface,
   pendingResponse: () => void,
   markChanged?: () => void,
 ) {
-  const input = { actor: { kind: 'local_control' as const, surface: 'web' as const }, taskId };
+  const input = { actor: { kind: 'local_control' as const, surface }, taskId };
   switch (action) {
     case 'start': {
       // A task's layout can be chosen or changed but never removed, so this check cannot go stale.

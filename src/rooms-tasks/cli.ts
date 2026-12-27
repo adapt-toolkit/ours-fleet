@@ -914,10 +914,9 @@ export function registerTaskCommands(parent: Command, cOpt: (cmd: Command) => Co
     .action(async (id: string, opts: { configuration?: string; json?: boolean }) => {
       id = cliTaskRef(id, opts.json);
       try {
-        const { recoverTaskMembers } = await import('./recovery.js');
-        const task = getTask(id), cfg = loadConfig(opts.configuration);
-        const members = await recoverTaskMembers({ taskId: id, binPath: getBinPath(),
-          cowork: task.layout ? undefined : createCoworkAdapter({ configPath: cfg.rooms?.cowork?.config }) });
+        const members = await taskRoomService(opts.configuration).recoverTaskMembers({
+          actor: { kind: 'local_control', surface: 'cli' }, taskId: id,
+        });
         if (opts.json) console.log(JSON.stringify({ schema_version: 1, task_id: id, members }, null, 2));
         else for (const member of members) console.log(`${member.name}: ${member.status}`);
       } catch (e) { if (opts.json) die(e); dieTaskRoom(e); }

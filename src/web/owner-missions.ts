@@ -17,7 +17,7 @@ import { mentions } from '../application/owner-source.js';
 import { memberSettingsMatch, sameMemberChoice } from '../application/owner-member-choice.js';
 import { ConsentMissing, requireChoice, requireTarget } from './owner-consent.js';
 
-const actor = { kind: 'local_control', surface: 'web' } as const;
+const actor = { kind: 'local_control', surface: 'mcp' } as const;
 const str = z.string().trim().min(1).max(256);
 // For display only. Approval never depends on reproducing this sentence.
 function brainSummary(choice: MemberPreview) {
@@ -129,7 +129,7 @@ export async function missionAction(
         })
         .strict()
         .parse(p);
-      const task = await createMission(api, { ...args, title: target, backlog: true }, key);
+      const task = await createMission(api, { ...args, title: target, backlog: true }, key, 'mcp');
       return { ...done, taskId: task.task_id };
     }
     case 'session.linkStatus': {
@@ -179,6 +179,7 @@ export async function missionAction(
         taskId,
         action.slice(5) as Parameters<typeof transitionTask>[2],
         { reason: z.string().optional().parse(p.reason) },
+        'mcp',
         () => {
           pending = true;
         },

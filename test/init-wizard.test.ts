@@ -825,6 +825,43 @@ describe('review and preflight safety', () => {
 });
 
 describe('locked replacement transaction', () => {
+  it('resumes first setup at every publication boundary without a second Assistant after a lost reply', async () => {
+    const config = join(root, 'fleet.yaml');
+    const chosen = answers();
+    const profile = vi.fn();
+    const run = (cut?: string) => {
+      const checkpoint = (step: string) => {
+        if (cut === step) throw Error('interrupted at ' + step);
+      };
+      return executeInitAnswers(chosen, config, {
+        async hostSetup() { checkpoint('host'); },
+        async publish(path, setup) {
+          const result = await publishSetup(path, setup, {
+            beforeStage: () => checkpoint('preflight'),
+            beforeArtifact: checkpoint,
+            beforePublish: checkpoint,
+            onFirstProfile: () => { checkpoint('profile'); profile(); },
+          });
+          checkpoint('reply');
+          return result;
+        },
+      });
+    };
+    for (const cut of ['host', 'preflight', 'stage', 'recovery', 'root', 'manifest', 'profile']) {
+      await expect(run(cut)).rejects.toThrow('interrupted at ' + cut);
+      expect(existsSync(config)).toBe(false);
+      expect(existsSync(splitRootFor(config))).toBe(false);
+    }
+    await expect(run('reply')).rejects.toThrow('interrupted at reply');
+    const visible = treeSnapshot(splitRootFor(config));
+    await run();
+    expect(treeSnapshot(splitRootFor(config))).toEqual(visible);
+    expect(profile).toHaveBeenCalledOnce();
+    const roles = loadConfig(config, { yamlMode: 'strict' }).roles;
+    expect(roles.map(role => role.name)).toEqual(['Assistant']);
+    expect(roles[0]).toMatchObject({ harness: chosen.models.coordination.harness, model: chosen.models.coordination.model });
+  }, 30000);
+
   it('serializes on the per-setup init lock', async () => {
     const config = join(root, 'fleet.yaml');
     const lock = join(root, '.fleet.init.lock');

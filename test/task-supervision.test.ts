@@ -8,7 +8,8 @@ import { createHash } from 'node:crypto';
 import { spawn } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { stringify } from 'yaml';
-import { createTask, startTask, updateTaskRoom, beginTaskDeletionIntent } from '../src/rooms-tasks/task-state.js';
+import { TaskRoomApplicationService } from '../src/application/task-room-service.js';
+import { tasksDir, createTask, startTask, updateTaskRoom, beginTaskDeletionIntent } from '../src/rooms-tasks/task-state.js';
 import { createRoomRecord, updateMemberSeats } from '../src/rooms-tasks/room-state.js';
 import { agentDir, stateRoot } from '../src/paths.js';
 import { prepareTempSupervisor, readTempSupervisor, makeTempSupervisorLauncher, reclaimStaleTempState, stopTempSupervisor, tempSupervisorLiveness, tempArchiveForLaunch, TEMP_STOP_REQUEST_FILE } from '../src/temp-lifecycle.js';
@@ -226,12 +227,21 @@ it('resumes proven members and resets a held circuit without changing launch/con
   const f = admittedFixture(), resume = vi.fn(async () => {});
   writeRestartLedger(f.dir, { version: 1, consecutiveImmediateFailures: 5, circuit: 'open',
     resumeDiscarded: false, nextDelayMs: 0, updatedAt: '' });
-  expect(await recoverTaskMembers({ taskId: f.task.task_id, binPath: '/fixture/fleet', cowork: f.cowork,
-    deps: { liveness: async () => 'stopped', resume } })).toEqual([{ name: f.name, status: 'resumed' }]);
+  const cowork = vi.fn(() => f.cowork as unknown as import('../src/rooms-tasks/cowork-adapter.js').CoworkAdapter);
+  const service = new TaskRoomApplicationService(undefined, {
+    loadConfiguration: () => ({ roles: [] } as unknown as import('../src/config.js').FleetConfig), cowork, binPath: () => '/fixture/fleet',
+    memberRecovery: { liveness: async () => 'stopped', resume },
+  });
+  const request = { actor: { kind: 'local_control', surface: 'cli' }, taskId: f.task.task_id } as const;
+  expect(await service.recoverTaskMembers(request)).toEqual([{ name: f.name, status: 'resumed' }]);
   expect(resume).toHaveBeenCalledWith(f.name, '/fixture/fleet');
   expect(readRestartLedger(f.dir).circuit).toBe('closed');
   expect(readTempSupervisor(f.dir)?.launchId).toBe(f.metadata.launchId);
   expect(readFileSync(join(f.dir, '.acp-session-id'), 'utf8')).toBe('stable-acp');
+  rmSync(join(tasksDir(), request.taskId + '.json'));
+  await expect(service.recoverTaskMembers(request)).rejects.toThrow('task not found');
+  expect(cowork).toHaveBeenCalledTimes(1);
+  expect(resume).toHaveBeenCalledTimes(1);
 });
 
 it('leaves running legacy members untouched, then adopts only proven stopped state', async () => {

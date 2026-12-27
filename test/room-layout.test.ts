@@ -281,6 +281,9 @@ it.each(['accepted', 'refused'])('waits for one notification registration attemp
   expect(f.cowork.acceptInvite).not.toHaveBeenCalled();
   expect(f.supervisor.assign).not.toHaveBeenCalled();
   settle(); await activation;
+  expect(f.cowork.setRoleCommands).toHaveBeenCalledWith('room-1', { role: 'Owner', commands: ['*'] });
+  expect(vi.mocked(f.cowork.setRoleCommands).mock.invocationCallOrder[0])
+    .toBeLessThan(vi.mocked(f.cowork.acceptInvite).mock.invocationCallOrder[0]);
   expect(engine().snapshot()).toMatchObject({ rooms: { product: { state: 'active', owner_ready: true, ready: ['architect', 'doctor'] } } });
   expect(engine().snapshot().uncertain).toBeUndefined();
   expect(f.cowork.acceptInvite).toHaveBeenCalledOnce();

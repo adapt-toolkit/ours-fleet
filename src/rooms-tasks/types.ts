@@ -41,7 +41,7 @@ export interface TaskMemberRole {
 }
 
 export interface TaskOrigin {
-  type: 'cli' | 'owner_channel' | 'web';
+  type: 'cli' | 'owner_channel' | 'web' | 'mcp';
   owner_cid?: string;
 }
 
@@ -68,7 +68,7 @@ export interface TaskTerminalIntent {
 
 /** Origin evidence for an accepted deletion; retained until the record is unlinked. */
 export type TaskDeletionActor =
-  | { kind: 'local_control'; surface: 'cli' | 'web' }
+  | { kind: 'local_control'; surface: 'cli' | 'web' | 'mcp' }
   | { kind: 'authenticated_owner'; surface: 'messenger'; cid: string };
 
 export type TaskDeletionMemberPhase =

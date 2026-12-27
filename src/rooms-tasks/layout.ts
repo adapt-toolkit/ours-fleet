@@ -1,3 +1,4 @@
+import { admitRoomOwner } from './owner-admission.js';
 import {instanceKey, reconcileTeamStep, stableRoomName} from './layout-recovery.js';
 import { canonicalAddress, samePrincipal } from '../ours-address.js';
 import { MemberNotStarted, type MemberReview } from './member-review.js';
@@ -273,19 +274,12 @@ export class RoomLayout {
       activation_requirements: !spec.members.length && s.owner ? [{ role: s.owner.role, count: 1 }]
         : [...new Set(spec.members.map(roleFor))].map(role => ({ role, count: spec.members.filter(m => roleFor(m) === role).length })),
     }), native => { room.native = native; s.order.push(key); });
-    if (s.owner && !room.owner_ready && this.beforeOwner) {
-      try { await this.beforeOwner(room.native!.identity_cid); }
-      catch { console.warn('Mission room notification registration failed; continuing room admission with ordinary notifications'); }
-    }
     if (s.owner && !room.owner_ready) await this.mutation(s, `owner:${key}`, async () => {
-      if (!room.owner_admitted && samePrincipal(room.native!.identity_cid, s.owner!.cid)) {
-        await this.cowork.admitLocal(room.native!.room_id, { identity: s.owner!.cid, role: s.owner!.role });
-      } else if(!room.owner_admitted) {
-        const invite = this.owner?.invite;
-        need(invite, 'a cross-Principal Owner requires an invite');
-        await this.cowork.acceptInvite(room.native!.room_id, invite, { role: s.owner!.role, expected_cid: s.owner!.cid });
-      }
-      await this.cowork.setRoleCommands(room.native!.room_id, { role: s.owner!.role, commands: ['*'] });
+      await admitRoomOwner(this.cowork, {
+        roomId: room.native!.room_id, roomCid: room.native!.identity_cid,
+        owner: { ...s.owner!, invite: this.owner?.invite },
+        admitted: room.owner_admitted, register: this.beforeOwner,
+      });
     }, () => { room.owner_ready = true; });
     for (const member of spec.members) {
       if (room.ready.includes(member)) continue;

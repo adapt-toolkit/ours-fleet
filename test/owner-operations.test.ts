@@ -343,6 +343,7 @@ it('moves one real mission with its key preserved and keeps progress under Assis
   expect(await run('task.create', 'Verify')).toEqual(task);
   const rows = api.listTasks();
   expect(rows).toHaveLength(1);
+  expect(rows[0].origin.type).toBe('mcp');
   const id = rows[0].task_id;
   const add = vi
     .spyOn(api, 'addMember')
