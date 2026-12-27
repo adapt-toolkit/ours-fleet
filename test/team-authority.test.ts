@@ -58,7 +58,7 @@ it.each([
 ] as const)(
   'rejects managed %s before configuration, reservation or effects',
   async (_, action) => {
-    await expect(action()).rejects.toThrow('approved Assistant team');
+    await expect(action()).rejects.toThrow('authenticated Fleet mission tools');
     expect(launch).not.toHaveBeenCalled();
   },
 );
@@ -66,7 +66,7 @@ it('rejects a managed supervisor request independently of CLI context and declar
   vi.mocked(verifiedFleetCaller).mockReturnValue(undefined);
   await expect(
     direct().createManaged({ name: 'Assistant' } as never, { ...args, surface: 'cli' }),
-  ).rejects.toThrow('approved Assistant team');
+  ).rejects.toThrow('authenticated Fleet mission tools');
   expect(launch).not.toHaveBeenCalled();
 });
 
@@ -90,7 +90,7 @@ it.each([
     });
     expect(r.status).toBe(1);
     expect(r.stderr).toContain(
-      'Agent launches require an approved Assistant team. Use the Assistant task tools.',
+      'Use the authenticated Fleet mission tools to launch agents.',
     );
     expect(r.stderr).not.toContain('Retry once');
   },
@@ -104,19 +104,44 @@ it('protects direct service launches when the SDK runs inside a managed process 
   const restart = vi.fn();
   const api = new sdk.RoleCommandService({} as never);
   const kernel = new sdk.RoleLifecycleService({ restart, ops: {} } as never);
-  await expect(direct().createDirect(args)).rejects.toThrow('approved Assistant team');
+  await expect(direct().createDirect(args)).rejects.toThrow('authenticated Fleet mission tools');
   await expect(direct().create({} as never, 'preview', 'key', 'browser')).rejects.toThrow(
-    'approved Assistant team',
+    'authenticated Fleet mission tools',
   );
   await expect(api.execute({ roleId: 'A', action: 'start' })).rejects.toThrow(
-    'approved Assistant team',
+    'authenticated Fleet mission tools',
   );
   await expect(api.executeBatch({ roleIds: [], action: 'start' })).rejects.toThrow(
-    'approved Assistant team',
+    'authenticated Fleet mission tools',
   );
   await expect(
     kernel.executeRestart({ roleIds: ['A'], mode: 'fresh', config: {} } as never),
-  ).rejects.toThrow('approved Assistant team');
+  ).rejects.toThrow('authenticated Fleet mission tools');
   expect(restart).not.toHaveBeenCalled();
   expect(launch).not.toHaveBeenCalled();
+});
+
+import { agentDir } from '../src/paths.js';
+import { mkdirSync, writeFileSync } from 'node:fs';
+import { withAgentLaunch, requireLocalLaunch } from '../src/application/team-authority.js';
+import { validManagedActor } from '../src/application/agent-actor.js';
+it('checks the actual workspace, lifetime, capability and generation inside an authenticated mission', async () => {
+  const role = 'Researcher';
+  const descriptor = { role, cid: role + '@' + 'a'.repeat(64), generation: 3, capability: 'local' };
+  const runtime = { ...descriptor, task: true, dir: agentDir(role, true) };
+  const file = join(runtime.dir, '.ours-bridge', 'descriptor.json');
+  mkdirSync(join(runtime.dir, '.ours-bridge'), { recursive: true });
+  writeFileSync(file, JSON.stringify(descriptor));
+  expect(validManagedActor({ ...descriptor, temporary: true })).toBe(true);
+  expect(validManagedActor({ ...descriptor, temporary: false })).toBe(false);
+  for (const bad of [{ dir: root }, { role: 'Other' }, { capability: 'fake' }])
+    expect(() => withAgentLaunch({ ...runtime, ...bad }, async () => {})).toThrow('forbidden');
+  await withAgentLaunch(runtime, async () => {
+    requireLocalLaunch();
+    await Promise.resolve();
+    requireLocalLaunch();
+    writeFileSync(file, JSON.stringify({ ...descriptor, generation: 4 }));
+    expect(() => requireLocalLaunch()).toThrow('forbidden');
+  });
+  expect(() => requireLocalLaunch()).toThrow('authenticated Fleet mission tools');
 });

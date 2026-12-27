@@ -42,7 +42,6 @@ it.each([
   { kind: 'single', model: 'other' },
   { kind: 'pair', seats: [] },
   { kind: 'external' },
-  { kind: 'custom', seats: seats.slice(0, 2) },
   ...[
     { key: '../web' },
     { purpose: 'owner' },
@@ -52,7 +51,6 @@ it.each([
     { brain: 'other' },
     { work: '' },
   ].map((change) => ({ kind: 'custom', seats: [{ ...seats[0], ...change }, ...seats.slice(1)] })),
-  { kind: 'custom', seats: [...seats.slice(0, 2), { ...seats[2], after: ['api'] }] },
 ])('rejects external seats, overrides and unsafe plans %#', (input) =>
   expect(() => teamLayout(input, 4)).toThrow(),
 );
@@ -99,7 +97,6 @@ it.each([
   { owner_channel: {} },
   { auth_proxy: {} },
   { oversee: [] },
-  { coordinator: 'Other' },
   { managed_cli: ['gh'] },
 ])('rejects unsafe template %#', (change) => {
   const input = fixture();
@@ -117,6 +114,18 @@ it('retains the original team during recovery when unrelated defaults change', (
   const input = fixture();
   const { plan, templates } = compileTeam(task, { kind: 'single' }, input);
   input.cfg.defaults = { worklog: { max_bytes: 2048 } };
-  expect(() => verifyTeam(task, plan, input)).toThrow('team_plan_changed');
+  expect(verifyTeam(task, plan, input).plan.seal).toBe(plan.seal);
   expect(verifyReturningSeat(task, plan, input, 'developer', templates).plan.seal).toBe(plan.seal);
+});
+
+it('accepts a single researcher and workspace defaults without imposing a coordinator or critic', () => {
+  const input = fixture();
+  input.cfg.agentTemplates!.Developer.coordinator = 'Other';
+  input.cfg.defaults = { env: { EXAMPLE: 'value' }, auth_proxy: {} } as never;
+  const seat = { key: 'analysis', purpose: 'research', work: 'Compare options', after: [] };
+  const compiled = compileTeam(task, { kind: 'custom', seats: [seat] }, input);
+  expect(compiled.source.rooms.task.members).toEqual(['analysis']);
+  expect(compiled.templates.Researcher.coordinator).toBe('Other');
+  expect(teamLayout({ kind: 'custom', seats: seats.slice(0, 2) }).seats).toHaveLength(2);
+  expect(() => teamLayout({ kind: 'custom', seats: [{ ...seat, env: {} }] })).toThrow();
 });

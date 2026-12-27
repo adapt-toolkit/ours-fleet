@@ -1,3 +1,4 @@
+import { agentActor } from '../application/agent-actor.js';
 import { isSessionBackend } from '../session/backends.js';
 import { canonicalAddress, principalCidOf, samePrincipal } from '../ours-address.js';
 import type { FileReferenceHandler } from '../file-delivery/reference.js';
@@ -364,17 +365,22 @@ export async function prepareManagedAgent(
     const endpoint = await startMcpEndpoint({
       currentTurn: () => currentPrompt?.(),
       messages: (turn,source) => observeMessages?.(turn,source),
-      teamInputs: role.name === 'Assistant' ? async (id,team,brains) => (await import('../application/team-launch.js')).taskTeamInputs(configPath,id,team,brains) : undefined,
+      managedRuntime: () => {
+        const bound = personalRuntime();
+        if (runtime.snapshot.generation !== generation || !['READY','SERVING'].includes(runtime.snapshot.phase)) return;
+        try { agentActor(bound); return bound; } catch { return; }
+      },
+      teamInputs: async (id,team,brains) => (await import('../application/team-launch.js')).taskTeamInputs(configPath,id,team,brains),
       teamStart: async (taskId, assertCurrent, expectedAssistantSeal) => {
         await (await import('../application/team-launch.js')).preflightTeam(taskId, configPath);
         const { TaskRoomApplicationService } = await import('../application/task-room-service.js');
         assertCurrent();
         const result = await new TaskRoomApplicationService(configPath).ensureTaskWork({
-          actor: { kind: 'internal_worker', surface: 'cli' }, taskId, deferLayoutStart: true, expectedAssistantSeal,
+          actor: agentActor(personalRuntime()), taskId, deferLayoutStart: true, expectedAssistantSeal,
         });
         return result.status;
       },
-      teamReadiness: role.name==='Assistant' ? async (brains) => (await import('../application/team-probes.js')).readTeamReadiness(configPath,brains) : undefined,
+      teamReadiness: async (brains) => (await import('../application/team-probes.js')).readTeamReadiness(configPath,brains),
       socket,
       capability,
       generation,

@@ -627,39 +627,29 @@ ours-fleet up
 
 ### Assistant teams
 
-**Launching teams after an update**
+Permanent and temporary agents can manage assigned mission work through
+`fleet_owner` and `fleet_assistant_task`. Fleet authenticates the agent through
+its workspace supervisor. Personal chat can be off. Neither a message nor a
+question-card response is required for a mission operation. Private and
+administrative actions keep their separate authorization requirements.
 
-Existing installations keep their chat setting. Assistant needs personal chat to
-launch a team from either the App or a verified private Telegram message. The
-agent CLI cannot start a team in its place. Check `ours-fleet assistant-chat status`.
-If the setting is already `on`, skip activation. If the source is the environment,
-remove the `OURS_FLEET_ASSISTANT_CHAT` override before changing the saved setting.
+Give each operation a stable `requestId`. For example, create a draft with
+`{"request":{"action":"create","requestId":"research-1","drafts":[{"title":"Research","brief":"Compare options"}]}}`.
+Use its returned `taskId` and `version` with a separate start request.
+Replay the same request after a lost response. Changing the payload under the
+same operation ID causes a conflict. An optional source serves only for audit.
 
-To opt in, the Owner runs `ours-fleet assistant-chat on`. When current work
-finishes, run `ours-fleet restart Assistant` and reload the App. Keep the name
-`Assistant` in the command so only that agent restarts. Agree on model choices in the original chat before starting work.
+Choose the smallest team that fits. Single, pair and team provide common
+layouts. A custom team may consist of a single researcher or coordinator.
+The default `tasks.team_limit` is four seats. Honor agreed Brain choices,
+effort and spending limits. Ask about new decisions or changes. Readiness
+diagnostics are optional. An `in_progress` response means the launch is queued.
 
-An update preserves a customized Coordinator. Merge the packaged instructions for
-acknowledging requests, reporting progress and using `fleet_assistant_task` into
-your copy of `roles/Coordinator.yaml` before using automatic launch. If you prefer
-to keep personal chat off, you can still start a mission manually in the App.
-
-Ask Assistant for the outcome in your personal chat. For work that takes time,
-Assistant acknowledges the task, says what it will do first and sends progress
-updates. It selects a Developer, adds a Critic for independent review and uses
-a LocalCoordinator for staged work. The default `tasks.team_limit` is four seats.
-
-Agree on model and effort choices with Assistant in the original chat. Assistant
-checks the active subscriptions and proposes an economical option if needed.
-It must ask before changing a choice or using a more expensive model. An
-unavailable subscription stops the launch. Once the issue is
-resolved, reply in the original conversation to continue the existing task.
-
-**Upgrading an existing Assistant**  Preview `ours-fleet migrate-role-defaults`.
-Use `--write` to adopt recognized defaults after review. Merge customized
-Coordinator instructions manually. Agent CLI launch and restart calls are
-restricted. The Owner can still manage existing agents through the App or CLI.
-See the Assistant teams section of `ours-fleet docs` for recovery steps.
+Preview `ours-fleet migrate-role-defaults` and use `--write` to update recognized
+defaults. Review customized Coordinator instructions manually. After a restart,
+continue the same task and check the existing room before retrying. Agent CLI
+launch restrictions remain in place. See the Assistant teams section of
+`ours-fleet docs` for recovery steps.
 
 ### Rooms and tasks
 

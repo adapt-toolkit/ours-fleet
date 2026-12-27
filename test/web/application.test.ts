@@ -508,7 +508,7 @@ roles: {}
       'brain', 'role', 'coordinator', 'approval', 'filesystem', 'monitorConfig',
     ]));
     await expect(direct.createManaged(caller, { name: 'ManagedParity', temp: true }))
-      .rejects.toThrow('approved Assistant team');
+      .rejects.toThrow('authenticated Fleet mission tools');
     expect(launches).toBe(1);
     const web = new RoleCreationService({ ...common,
       journalDir: join(root, '.ours-fleet', 'web-actions'), probeReady: async () => 'ready' });

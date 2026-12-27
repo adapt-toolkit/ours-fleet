@@ -18,6 +18,7 @@ export const teamBrains = z
     development: selection.optional(),
     critic: selection.optional(),
     coordination: selection.optional(),
+    research: selection.optional(),
   })
   .strict();
 export type TeamBrain = z.infer<typeof selection>;

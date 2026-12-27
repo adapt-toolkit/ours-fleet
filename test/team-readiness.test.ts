@@ -48,21 +48,21 @@ beforeEach(() => {
 });
 afterEach(() => vi.useRealTimers());
 
-it('shares a profile across four seats for <15 s and never across plans or a sign-in', async () => {
+it('shares only within a plan and profile, without a 15 second launch deadline', async () => {
   const { plan, health, offers, state, deps } = fixture();
   for (const [index, purpose] of [...purposes, 'development' as const].entries()) {
     const out = await plan.check(purpose, launch);
     expect(out.reason).toBe('ready');
     expect(JSON.stringify(out)).not.toMatch(/secret|sensitive|private-id|auth1/);
-    expect(health).toHaveBeenCalledTimes(index === 3 ? 2 : 1);
+    expect(health).toHaveBeenCalledTimes(1);
     await vi.advanceTimersByTimeAsync(5000);
   }
-  expect(offers).toHaveBeenCalledTimes(2);
+  expect(offers).toHaveBeenCalledTimes(1);
   await new TeamReadiness(deps).check('critic', launch);
-  expect(offers).toHaveBeenCalledTimes(3);
+  expect(offers).toHaveBeenCalledTimes(2);
   state.stamp = 'auth2';
   await plan.check('critic', launch);
-  expect(offers).toHaveBeenCalledTimes(4);
+  expect(offers).toHaveBeenCalledTimes(3);
 });
 it('display results live under 60 s and do not authorize a new plan', async () => {
   const { plan, health } = fixture();
@@ -98,8 +98,9 @@ it('blocks a profile change during discovery even if the provider responded succ
 it('checks actual effort and model availability independently of the adapter', async () => {
   const { offers, plan } = fixture();
   offers.mockResolvedValueOnce([{ id: 'sol', efforts: ['low'] }]).mockResolvedValueOnce([]);
-  expect((await plan.check('critic', launch)).reason).toBe('effort');
-  expect((await plan.check('critic', launch)).reason).toBe('model');
+  expect((await plan.check('critic')).reason).toBe('effort');
+  expect((await plan.check('critic')).reason).toBe('model');
+  offers.mockResolvedValue([]);
   expect((await plan.check('critic', launch)).reason).toBe('ready');
 });
 it('blocks logout and exhausted quota, then recovers with fresh data', async () => {
@@ -117,7 +118,7 @@ it('blocks logout and exhausted quota, then recovers with fresh data', async () 
 it('bounds each attempt to 5s with one retry after 2s and reports only the source and last success', async () => {
   const { plan, offers } = fixture();
   await plan.check('critic', launch);
-  await vi.advanceTimersByTimeAsync(15001);
+  await vi.advanceTimersByTimeAsync(60001);
   offers.mockImplementation(() => new Promise(() => {}));
   const pending = plan.check('critic', launch);
   await vi.advanceTimersByTimeAsync(6999);

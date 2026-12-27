@@ -182,6 +182,8 @@ const REPEATED_INTRO_ROLE: Readonly<Record<string, readonly string[]>> = {
 const TEMPLATE_QUESTION_ROLE: Readonly<Record<string, readonly string[]>> = {
   'roles/Coordinator.yaml': [
     'e4324d4cf5dd45793fc4e9d9e92ef9504ae7a822d0fd2c589ab831f3853d13ae',
+    // Stock charter before runtime-authenticated mission operations.
+    '422cc8a0e07a9a1d5c5ca974191ca1ff6650eaac411fa18b45311a0acfa1e881',
     // Previous stock charter required a separate team permissions screen.
     '0a09ce4ee778d772cbf8a6b52d7391a8eb67563f15b0b78eee6f119a631704e6',
   ],

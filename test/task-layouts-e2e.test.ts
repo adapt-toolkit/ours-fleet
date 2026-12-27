@@ -404,9 +404,104 @@ it('recovers the same request across an Assistant restart and two concurrent lau
     email='third@example.invalid';
     await expect(resume()).rejects.toThrow('intent_team_locked');
     expect(f.events.filter(e=>e.startsWith('assign '))).toHaveLength(2);
-    expect(check).toHaveBeenCalledTimes(3);
+    expect(check).toHaveBeenCalledTimes(2);
     setTaskReviewMarkdown(taskId,{markdown:'Verified',expectedMarkdown:'',author:{kind:'agent',role:'Developer',surface:'mcp'}});
     expect(getTaskReview(taskId)?.revision).toBe(1);
     expect(getTask(taskId).state).toBe('active');
   } finally { vi.unstubAllEnvs(); }
+}, 45000);
+
+import { Client } from '@modelcontextprotocol/sdk/client/index.js';
+import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js';
+import { startMcpEndpoint } from '../src/agent-ours/mcp-endpoint.js';
+import { agentActor } from '../src/application/agent-actor.js';
+import { listTasks } from '../src/rooms-tasks/task-state.js';
+
+it.each([false, true])('launches one room and one member via authenticated MCP without a chat (temporary=%s)', async temporary => {
+  const role = temporary ? 'Analyst' : 'Planner';
+  const dir = agentDir(role, temporary);
+  const config = join(root, 'fleet.yaml');
+  const f = fakes(), spawn = f.supervisor.spawn;
+  const runtime = {
+    role, dir, task: temporary, generation: 1, capability: 'local',
+    cid: role + '@' + 'a'.repeat(64),
+  };
+  const descriptor = join(dir, '.ours-bridge', 'descriptor.json');
+  const params = { socket: join(root, 'm.sock'), capability: runtime.capability, generation: runtime.generation };
+  mkdirSync(join(dir, '.ours-bridge'), { recursive: true });
+  writeFileSync(descriptor, JSON.stringify({ ...runtime, ...params }));
+  const probe = { check: async () => ({ reason: 'ready', checkedAt: Date.now() }) };
+  class Bound extends RoomLayoutService {
+    override open(id: string) {
+      f.setRunId(id);
+      return new RoomLayout(layoutRunPath(id), f.cowork, f.supervisor, undefined, undefined, teamGuard(id, config, probe));
+    }
+  }
+  const workers: string[] = [];
+  const layouts = new TaskLayouts(config, { service: new Bound(config), launch: async args => { workers.push(args.at(-1)!); } });
+  const app = new TaskRoomApplicationService(config, { taskLayouts: layouts });
+  const endpoint = await startMcpEndpoint({
+    ...params, runtime: { admit: async () => () => {} } as never,
+    client: {} as never, identities: { list: async () => [role] } as never,
+    remoteDaemonFiles: true, managedRuntime: () => runtime,
+    teamInputs: (_id, team, brains) => prepareTeamInputs(config, team, brains, undefined, async () => ({ email: 'proof@example.invalid' })),
+    teamStart: async (taskId, check, expectedAssistantSeal) => {
+      check();
+      return (await app.ensureTaskWork({ actor: agentActor(runtime), taskId, expectedAssistantSeal, deferLayoutStart: true })).status;
+    },
+  });
+  const client = new Client({ name: 'mission', version: '1' });
+  try {
+    for (const key of ['OPENAI_API_KEY', 'CODEX_API_KEY', 'CODEX_HOME']) vi.stubEnv(key, undefined);
+    const chosen = { harness: 'codex', session: 'acp', model: 'gpt-6.1-sol', effort: 'medium' } as const;
+    await publishSetup(config, generateSetup({ subscriptions: ['codex'], assignmentStrategy: 'one-model',
+      models: { development: chosen, review: chosen, coordination: chosen } }));
+    const doc = parse(readFileSync(config, 'utf8'));
+    doc.rooms = { owner: { expected_cid: 'owner@' + '0'.repeat(64) }, defaults: { attach_owner: false } };
+    writeFileSync(config, stringify(doc));
+    await client.connect(new StdioClientTransport({
+      command: process.execPath, args: [join(process.cwd(), 'dist/agent-ours/bridge.js')],
+      cwd: root, env: { HOME: root, FLEET_OURS_BRIDGE_DESCRIPTOR: descriptor }, stderr: 'pipe',
+    }));
+    const names = (await client.listTools()).tools.map(t => t.name);
+    expect(names).toContain('fleet_assistant_task');
+    expect(names).toContain('fleet_owner');
+    const invoke = async (request: unknown) => {
+      const result = await client.callTool({ name: 'fleet_assistant_task', arguments: { request } });
+      const text = (result.content as Array<{text:string}>)[0].text;
+      if (result.isError) throw Error(text);
+      return JSON.parse(text);
+    };
+    const create = { action: 'create', requestId: 'draft', drafts: [{ title: 'Research', brief: 'Compare the options' }] };
+    const [row] = await invoke(create);
+    const { taskId } = row;
+    expect(await invoke(create)).toEqual([row]);
+    expect(listTasks()).toHaveLength(1);
+    expect(getTask(taskId).origin).toEqual({ type: 'mcp', agent: role, identity_cid: runtime.cid });
+    f.supervisor.spawn = async (key, template, ...rest) => {
+      allocateLayoutMemberName('task-' + taskId, key, [{ label: template, source: 'template_ref' }]);
+      return spawn(key, template, ...rest);
+    };
+    const purpose = temporary ? 'research' : 'coordination';
+    const team = { kind: 'custom', seats: [{ key: 'lead', purpose, work: 'Compare alternatives', after: [] }] };
+    const start = { action: 'start', requestId: 'run', ...row, team };
+    const result = await invoke(start);
+    expect(result).toMatchObject({ taskId, seats: ['lead'], status: 'in_progress' });
+    expect(await invoke(start)).toEqual(result);
+    expect(workers).toHaveLength(1);
+    await app.runTaskLayoutOperation({ actor: { kind: 'internal_worker', surface: 'cli' }, taskId,
+      operation: 'start', operationId: workers[0] });
+    expect(await invoke(start)).toEqual(result);
+    expect(getTask(taskId).state).toBe('active');
+    expect(f.rooms.size).toBe(1);
+    expect(f.running.size).toBe(1);
+    expect(f.events.filter(e => e.startsWith('spawn '))).toHaveLength(1);
+    writeFileSync(descriptor, JSON.stringify({ ...runtime, ...params, generation: 2 }));
+    await expect(invoke(create)).rejects.toThrow('forbidden');
+    expect(listTasks()).toHaveLength(1);
+  } finally {
+    await client.close();
+    await endpoint.close();
+    vi.unstubAllEnvs();
+  }
 }, 45000);

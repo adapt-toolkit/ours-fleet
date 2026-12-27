@@ -11,11 +11,12 @@ import {
 import type { SubscriptionProvider } from '../subscriptions/store.js';
 
 export const TEAM_PURPOSES = ['development', 'critic', 'coordination'] as const;
-export type TeamPurpose = (typeof TEAM_PURPOSES)[number];
+export type TeamPurpose = (typeof TEAM_PURPOSES)[number] | 'research';
 export const roles = {
   development: 'Developer',
   critic: 'Critic',
   coordination: 'LocalCoordinator',
+  research: 'Researcher',
 } as const;
 export type RetainedModel = {
   sourceBrain?: string;
@@ -78,7 +79,7 @@ export function resolveTeamModel(
     const { effort, ...rest } = selected;
     return resolve('@choice:' + purpose, effort ? { ...rest, effort } : rest);
   }
-  const template = templates[roles[purpose]]?.brain;
+  const template = (templates[roles[purpose]] ?? (purpose === 'research' ? templates.Developer : undefined))?.brain;
   if (!template) return;
   return 'ref' in template ? named(template.ref) : resolve('@template:' + purpose, template.inline);
 }

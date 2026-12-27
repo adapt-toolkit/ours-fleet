@@ -1,6 +1,4 @@
 import { pinSelection } from './session-catalog.js';
-import { digest } from '../assistant-chat/store.js';
-import { ownerTelegramChannel } from '../web/telegram-routes.js';
 import { layoutSupervisorId } from '../rooms-tasks/layout-control.js';
 import { recordedMemberName } from '../rooms-tasks/task-state.js';
 import { RoomLayoutService } from '../rooms-tasks/layout-service.js';
@@ -117,7 +115,6 @@ function checkCredentials(role: ResolvedRole, profileId: string) {
   const provider = providerForHarness(role.harness);
   if (
     !provider ||
-    role.auth_proxy ||
     CONFLICTING_AUTH_ENV[provider].some((k) => role.env?.[k] || process.env[k]) ||
     byProvider[provider].settingsAuth(profileHome(provider, profileId)).length
   )
@@ -131,11 +128,6 @@ function validateLayout(
   configPath?: string,
   returning?: { key: string; templates: Record<string, AgentTemplateDefinition> },
 ) {
-  if (!returning && task.assistant_telegram_route !== undefined) {
-    const current = ownerTelegramChannel();
-    if (!current?.revision || digest(current) !== task.assistant_telegram_route)
-      return deny('telegram_route');
-  }
   const link = task.layout;
   if (
     !link ||
@@ -260,40 +252,9 @@ function inspect(id: string, state: RoomLayoutState, configPath?: string, return
     return deny('snapshot');
   return { task, ...compiled };
 }
-type Plan = NonNullable<TaskRecord['assistant_team']>;
-async function checkPending(
-  id: string,
-  plan: Plan,
-  pending: Plan['seats'],
-  probe: Probe,
-  configPath: string | undefined,
-  verify: () => Plan,
-) {
-  let oldest = Date.now();
-  for (const seat of pending) {
-    const result = await probe.check(seat.purpose, {
-      version: seat.version,
-      grant: seat.grant,
-      selection: seat.selection,
-      permitted: () => {
-        const latest = getTask(id);
-        return (
-          !latest.terminal_intent && !latest.deletion && latest.assistant_team?.seal === plan.seal
-        );
-      },
-      space: () => plan.seats.length <= (loadConfig(configPath).tasks?.team_limit ?? 4),
-    });
-    if (result.reason !== 'ready') return deny(seat.purpose + ':' + result.reason);
-    if (verify().seal !== plan.seal) return deny('changed');
-    oldest = Math.min(oldest, result.checkedAt);
-    if (!Number.isFinite(oldest) || Date.now() - oldest >= 15000 || Date.now() < result.checkedAt)
-      return deny('expired');
-  }
-  return oldest;
-}
-/** Give the Assistant an actionable refusal before it can announce a launch.
- * This never substitutes for the worker and supervisor checks. */
-export async function preflightTeam(id: string, configPath?: string, probe?: Probe) {
+// Validate local state before queuing. Each seat checks its own account when
+// dispatching. An unrelated pending seat cannot veto this launch.
+export async function preflightTeam(id: string, configPath?: string, _probe?: Probe) {
   const task = getTask(id);
   if (!task.assistant_intent) return deny('task');
   if (task.state === 'active' || task.state === 'review') return;
@@ -306,18 +267,8 @@ export async function preflightTeam(id: string, configPath?: string, probe?: Pro
     const state = new RoomLayoutService(configPath).open(runId, true).snapshot();
     return { ...inspect(id, state, configPath), state };
   };
-  const { state, plan: latest } = current();
+  const { plan: latest } = current();
   if (latest.seal !== plan.seal) return deny('changed');
-  const pending = plan.seats.filter((s) => !state?.participants[s.key].instance);
-  if (pending.length)
-    await checkPending(
-      id,
-      plan,
-      pending,
-      probe ?? createTeamReadiness(configPath),
-      configPath,
-      () => current().plan,
-    );
 }
 
 // A guard belongs to a single engine instance. Its probe cache cannot cross plans.
@@ -332,21 +283,16 @@ export function teamGuard(runId: string, configPath?: string, probe?: Probe) {
     if (!effect.startsWith('spawn:')) return;
     const { assertSelected } = pinSelection([...resolved.values()].map((role) => role.harness));
     const key = effect.slice(6);
-    if (!plan.seats.some((s) => s.key === key) || state.participants[key].instance)
-      return deny('seat');
-    probe ??= createTeamReadiness(configPath);
-    const pending = plan.seats.filter((s) => !state.participants[s.key].instance);
-    pending.sort((a, b) => Number(a.key === key) - Number(b.key === key));
-    const oldest = await checkPending(
-      id,
-      plan,
-      pending,
-      probe,
-      configPath,
-      () => inspect(id, state, configPath).plan,
-    );
-    // Waiting for the name and identity reservation can outlive the account
-    // check. Reuse its original deadline, never extend it on a retry.
+    const seat = plan.seats.find((s) => s.key === key);
+    if (!seat || state.participants[key].instance) return deny('seat');
+    const result = await (probe ??= createTeamReadiness(configPath, undefined, undefined, true)).check(seat.purpose, {
+      version: seat.version,
+      grant: seat.grant,
+      selection: seat.selection,
+      permitted: () => !getTask(id).terminal_intent,
+      space: () => plan.seats.length <= (loadConfig(configPath).tasks?.team_limit ?? 4),
+    });
+    if (result.reason !== 'ready') return deny(seat.purpose + ':' + result.reason);
     const recheck = () => {
       requireManualLaunch();
       if (
@@ -355,8 +301,6 @@ export function teamGuard(runId: string, configPath?: string, probe?: Probe) {
       )
         return deny('changed');
       assertSelected();
-      const now = Date.now();
-      if (now < oldest || now - oldest >= 15_000) return deny('expired');
     };
     recheck();
     return recheck;
@@ -437,7 +381,7 @@ export async function checkTeamSession(
     return { seat, seal: plan.seal, retained };
   };
   const { seat, seal, retained } = read();
-  const result = await (probe ?? createTeamReadiness(configPath)).check(seat.purpose, {
+  const result = await (probe ?? createTeamReadiness(configPath, undefined, undefined, true)).check(seat.purpose, {
     version: seat.version,
     grant: seat.grant,
     selection: seat.selection,
@@ -446,10 +390,5 @@ export async function checkTeamSession(
     space: () => !!getTask(id).assistant_team,
   });
   if (result.reason !== 'ready') return deny(seat.purpose + ':' + result.reason);
-  if (
-    read().seal !== seal ||
-    Date.now() - result.checkedAt >= 15000 ||
-    Date.now() < result.checkedAt
-  )
-    return deny('expired');
+  if (read().seal !== seal) return deny('changed');
 }

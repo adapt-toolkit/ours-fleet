@@ -33,8 +33,8 @@ export function teamUpgradeNotice(): string {
   const override = source === 'environment'
     ? ' The Owner must first remove the OURS_FLEET_ASSISTANT_CHAT override.'
     : '';
-  return `Assistant team launch requires personal chat (${mode}).`
-    + ' This also applies to private Telegram requests.' + override
+  return `Personal Assistant chat is off (${mode}).`
+    + ' Mission tools remain available without a personal chat or Telegram message.' + override
     + ' To enable it, the Owner can run ours-fleet assistant-chat on, then, after current work finishes,'
     + ' run ours-fleet restart Assistant and reload the App.';
 }
