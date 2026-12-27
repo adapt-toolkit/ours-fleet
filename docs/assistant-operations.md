@@ -75,3 +75,25 @@ Implement and verify agents, session choices, missions, team, moves and transiti
 | First setup, onboarding tour and local account state | guided flow, initial setup precedes Assistant availability | onboardingSetup and tour records | O, M, P for credentials | Never initialize twice |
 
 Only the actual secret input or use of a client-held credential belongs to the protected UI. Assistant should initiate supported flows, report safe status and identify the remaining step. Gaps above remain open for review. Client mechanics such as local drafts and file staging, audio capture, presence, stream subscriptions, transport renewal and tickets belong to that client. They convey no delegation.
+
+## Nightly changes for existing missions
+
+Use `fleet_owner` to preview and add one participant to an ordinary active room or the built-in Empty layout. Use the Role named by the Owner. If none was named, use the named Role in `config.get.templateRoles[agentTemplate]`. Ask which Role to use only when both are missing. A technical seat name is internal. Attaching an existing session still uses `session.attach`.
+
+- Sealed Assistant teams and custom layouts have fixed membership. Both surfaces return `fixed_membership` for a new addition. Existing receipts remain available.
+- The App and tool accept one seat per operation. The tool records one addition per Owner message, mission and template. A different slot or model cannot request a second copy of that template under the same message. Check the original receipt after a lost response. A second seat of the same template currently needs a separate Owner message. There is no batch quantity field.
+- Show a proposal made before the upgrade again before accepting a short confirmation. The choice fingerprint changed. A previous “yes” cannot approve the new preview.
+
+### Installed-package check
+
+In a disposable checkout with development dependencies installed, build the tarball and run the real HTTP and MCP clients against isolated state.
+
+```sh
+set -eu
+prefix=$(mktemp -d)
+npm pack --pack-destination "$prefix"
+npm install --prefix "$prefix" --ignore-scripts --no-audit --no-fund "$prefix"/*.tgz
+node test/member-tools.integration.mjs "$prefix"
+```
+
+The check uses synthetic authentication, Cowork and launch dependencies. It covers the installed bridge, tool registration, preview, admission, lost replies, retries and preserved seats. It does not launch a live model or connect to a real mission.
