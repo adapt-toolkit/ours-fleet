@@ -3,7 +3,10 @@ import {
   existsSync, writeFileSync, readFileSync, utimesSync, rmSync, mkdtempSync, mkdirSync,
 } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { join, resolve } from 'node:path';
+import { pathToFileURL } from 'node:url';
+import { spawnSync } from 'node:child_process';
+import { claimRunDirectory } from '../src/watchdog/run-directory.js';
 import { executeNotifierRun, executeWatchdogRun } from '../src/watchdog/run.js';
 import { acquireRunLock, listRuns, releaseRunLock, writeReport } from '../src/watchdog/store.js';
 import { errorReport } from '../src/watchdog/report.js';
@@ -75,6 +78,44 @@ function writeGoodReport(runDir: string): void {
 }
 
 describe('executeWatchdogRun', () => {
+  it('protects another session at the watchdog identity from both kinds of run', async () => {
+    const target = agentDir(wd.identity, true);
+    mkdirSync(target, { recursive: true });
+    const data = join(target, '.durable-session.json');
+    writeFileSync(data, 'saved');
+    let launches = 0;
+    const deps = baseDeps(fakeChild(async () => { launches++; }));
+    await expect(executeWatchdogRun(wd as never, deps as never)).rejects.toThrow(/ownership/);
+    await executeNotifierRun(wd as never, 'test', deps as never);
+    expect(launches).toBe(0);
+    expect(readFileSync(data, 'utf8')).toBe('saved');
+  });
+
+  it('requires a valid identity and a verified generation, including during cleanup', async () => {
+    await expect(claimRunDirectory(wd.name, '')).rejects.toThrow(/ownership/);
+    const claim = await claimRunDirectory(wd.name, wd.identity);
+    await expect(claimRunDirectory(wd.name, wd.identity)).rejects.toThrow(/ownership/);
+    await expect(claimRunDirectory(wd.name, 'AnotherRole')).rejects.toThrow(/ownership/);
+    const marker = join(agentDir(wd.identity, true), '.watchdog-run');
+    writeFileSync(marker, 'changed');
+    expect(() => claim.cleanup()).toThrow(/ownership/);
+    expect(readFileSync(marker, 'utf8')).toBe('changed');
+  });
+
+  it('accepts a watchdog child and reclaims only its abandoned generation', async () => {
+    const abandoned = await claimRunDirectory(wd.name, wd.identity);
+    const module = pathToFileURL(resolve('dist/watchdog/run-directory.js')).href;
+    const child = spawnSync(process.execPath, ['--input-type=module', '-e',
+      `import { bindRunDirectory } from ${JSON.stringify(module)}; bindRunDirectory(${JSON.stringify(wd.identity)});`],
+    { encoding: 'utf8' });
+    expect(child.status, child.stderr).toBe(0);
+    expect(abandoned.verify().pid).toBe(child.pid);
+    const current = await claimRunDirectory(wd.name, wd.identity);
+    expect(() => abandoned.cleanup()).toThrow(/ownership/);
+    current.cleanup();
+    expect(existsSync(agentDir(wd.identity, true))).toBe(false);
+  });
+
   it('prepares the run dir with contract briefing, manifest, role.yaml before launch', async () => {
     let seen: Record<string, string> = {};
     const launch = fakeChild(async runDir => {

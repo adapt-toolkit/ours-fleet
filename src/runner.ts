@@ -1671,13 +1671,16 @@ export async function runTemp(
   let result: AttemptResult | undefined;
   let failure: unknown;
   try {
-    for(let recoveryAttempt=0;;recoveryAttempt++) {
-      result = await attempt(name, { temp: true }, {
-        ...deps,
-        shouldStop: () => Boolean(signal) || (deps.shouldStop?.() ?? false),
-      });
-      if(result.exit.class==='clean'||result.retirementReason||signal||deps.shouldStop?.()||recoveryAttempt>=2)break;
-      await (deps.sleep??(ms=>new Promise(resolve=>setTimeout(resolve,ms))))(Math.min(5000,1000*(recoveryAttempt+1)));
+    const stopping = () => Boolean(signal) || (deps.shouldStop?.() ?? false)
+      || requestedTempStopReason(dir) === 'operator-stop';
+    for (let recoveryAttempt = 0; !stopping(); recoveryAttempt++) {
+      result = await attempt(name, { temp: true }, { ...deps, shouldStop: stopping });
+      // A requested close for an approved model transition can look clean.
+      // Exhaustion, retirement and shutdown always take precedence over retry.
+      if (result.retirementReason || stopping() || result.modelRecovery === 'hold'
+          || (result.exit.class === 'clean' && result.modelRecovery !== 'advance')
+          || recoveryAttempt >= 2) break;
+      await (deps.sleep ?? (ms => new Promise(resolve => setTimeout(resolve, ms))))(1000 * (recoveryAttempt + 1));
     }
   } catch (error) {
     failure = error;
