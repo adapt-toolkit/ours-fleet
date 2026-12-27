@@ -313,6 +313,69 @@ describe('simple Cowork room member startup', () => {
     } finally { check.mockRestore(); }
   });
 
+  it('reuses an approved composition across new room names but never a confirmation code', async () => {
+    const { h, app, request, confirm } = primaryRoom();
+    const shown = await confirm();
+    const accepted = { ...request, memberReview: { confirmation: shown.confirmation } };
+    const other = { ...request, name: 'Room two' };
+    vi.mocked(h.cowork.createRoom).mockRejectedValue(Error('reached Cowork'));
+    await expect(app.createRoom(accepted)).rejects.toThrow('reached Cowork');
+    await confirm({ ...other, memberReview: accepted.memberReview });
+    expect(h.cowork.createRoom).toHaveBeenCalledOnce();
+    await expect(app.createRoom(other)).rejects.toThrow('reached Cowork');
+    expect(h.cowork.createRoom).toHaveBeenCalledTimes(2);
+  });
+
+  it('reuses an approved composition on another task and on Start after room creation failed', async () => {
+    const { h, app, request } = primaryRoom();
+    const { listTasks } = await import('../src/rooms-tasks/task-state.js');
+    const create = (title: string, confirmation?: string, brief = 'brief') => app.createTask({
+      actor: request.actor, origin: { type: 'cli' }, title, brief, template: 'simple',
+      memberReview: { confirmation },
+    });
+    const first = await create('A').catch(e => e);
+    expect(first.name).toBe('RoomChoiceRequired');
+    await expect(create('B', first.confirmation)).rejects.toMatchObject({ name: 'RoomChoiceRequired' });
+    await expect(create('A', first.confirmation, 'edited')).rejects.toMatchObject({ name: 'RoomChoiceRequired' });
+    const shown = await create('A').catch(e => e);
+    expect(h.cowork.createRoom).not.toHaveBeenCalled();
+    vi.mocked(h.cowork.createRoom).mockRejectedValueOnce(Error('first room unavailable'))
+      .mockRejectedValueOnce(Error('second room unavailable'));
+    await expect(create('A', shown.confirmation)).rejects.toThrow('first room unavailable');
+    await expect(create('B')).rejects.toThrow('second room unavailable');
+    const a = listTasks().find(t => t.title === 'A')!;
+    expect(a.room_id).toBeUndefined();
+    const check = vi.spyOn(SessionCatalog.prototype, 'inline').mockResolvedValue(undefined);
+    try {
+      await expect(app.startTask({ actor: request.actor, taskId: a.task_id, memberReview: {} }))
+        .resolves.toMatchObject({ state: 'active' });
+      expect(mocks.spawnTemp).toHaveBeenCalledOnce();
+      expect(h.cowork.createRoom).toHaveBeenCalledTimes(3);
+    } finally { check.mockRestore(); }
+  });
+
+  it.each([
+    ['first-model', 'new-model'],
+    ['second, third', 'third, second'],
+    ['effort: low', 'effort: high'],
+    ['approval: ask', 'approval: auto'],
+    ['mission: work', 'mission: updated'],
+  ])('does not reuse an approved composition after changing %s', async (before, after) => {
+    const { h, app, request, confirm } = primaryRoom();
+    const path = join(root, 'fleet', 'agent_templates', 'Developer.yaml');
+    const source = readFileSync(path, 'utf8').replace('model: first-model',
+      'model: first-model, model_chain: [first-model, second, third], effort: low');
+    writeFileSync(path, source);
+    const shown = await confirm();
+    expect(shown.message).toContain('"first-model" → "second" → "third"');
+    vi.mocked(h.cowork.createRoom).mockRejectedValue(Error('reached Cowork'));
+    await expect(app.createRoom({ ...request, memberReview: { confirmation: shown.confirmation } }))
+      .rejects.toThrow('reached Cowork');
+    writeFileSync(path, source.replaceAll(before, after));
+    await confirm();
+    expect(h.cowork.createRoom).toHaveBeenCalledOnce();
+  });
+
   it('rejects a primary room confirmation after changing target, actor or model', async () => {
     const { h, app, request, confirm, change } = primaryRoom();
     const first = await confirm();
@@ -402,6 +465,9 @@ describe('simple Cowork room member startup', () => {
       expect(mocks.spawnTemp).toHaveBeenCalledOnce();
       expect(getTask(a.task_id).state).toBe('active');
       expect(getTask(b.task_id).state).toBe('backlog');
+      vi.mocked(h.cowork.createRoom).mockRejectedValueOnce(Error('reached second room'));
+      await expect(start(b.task_id)).rejects.toThrow('reached second room');
+      expect(h.cowork.createRoom).toHaveBeenCalledTimes(2);
     } finally { check.mockRestore(); }
   });
 

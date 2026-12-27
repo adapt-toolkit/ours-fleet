@@ -1536,7 +1536,7 @@ export class TaskRoomApplicationService {
     }
     unlockSnapshot?.();
     if (reusedRoom) return room;
-    if (task.task_id) await primary?.rememberTask(room);
+    if (task.task_id) primary?.checkTask(room);
     if (attachOwner) {
       room = advanceSaga(room.room_id, 'attach_owner', 2);
       await this.setOwnerRoomCommands(cowork, room.room_id, rooms.owner.role);

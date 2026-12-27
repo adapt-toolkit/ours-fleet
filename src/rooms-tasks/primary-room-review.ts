@@ -1,6 +1,6 @@
 import { memberSettings } from './member-review.js';
 import { randomBytes } from 'node:crypto';
-import { existsSync, mkdirSync, readFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, unlinkSync } from 'node:fs';
 import { join } from 'node:path';
 import { stateRoot } from '../paths.js';
 import { canonicalJson } from '../canonical-json.js';
@@ -61,7 +61,7 @@ export function taskReviewTarget(task: TaskRecord, room?: RoomOrchestrationRecor
 export type PrimaryRoomReview = NonNullable<Awaited<ReturnType<typeof reviewPrimaryRoom>>>;
 
 // Only a fresh manual action can use an approved selection. A stored choice
-// never authorizes a worker, a proxy, a different target or a different plan.
+// never authorizes a worker or a proxy. The command supplies the target.
 export async function reviewPrimaryRoom(input: {
   review?: RoomReviewRequest;
   actor: TaskRoomActor;
@@ -112,18 +112,18 @@ export async function reviewPrimaryRoom(input: {
   });
   const account = pinSelection(choices.map((c) => c.choice.harness));
   const plan = digest(unsealed(template));
-  const keyFor = (target: object) => digest({ actor, target, configuration: cfg.files[0] });
-  const selectionFor = (key: string) =>
-    digest({
-      key,
-      plan,
-      choices,
-      owner: cfg.rooms?.owner.expected_cid,
-      subscription: account.revision ?? null,
-    });
-  const key = keyFor(target);
-  const selection = selectionFor(key);
-  const binding = digest({ selection, action });
+  // The reusable preference contains no task, room or authorization to
+  // launch. Every code is separately bound to one exact manual command.
+  const scope = { actor, configuration: cfg.files[0] };
+  const selection = digest({
+    scope,
+    plan,
+    choices,
+    owner: cfg.rooms?.owner.expected_cid,
+    subscription: account.revision ?? null,
+  });
+  const key = digest({ scope, target });
+  const binding = digest({ key, selection, action });
   const assertCurrent = () => {
     manual();
     account.assertSelected();
@@ -131,23 +131,28 @@ export async function reviewPrimaryRoom(input: {
   };
   const root = join(stateRoot(), 'room-choices');
   mkdirSync(root, { recursive: true, mode: 0o700 });
-  const path = join(root, key + '.json');
-  const current = () => (existsSync(path) ? JSON.parse(readFileSync(path, 'utf8')) : {});
+  const path = join(root, 'pending-' + key + '.json');
+  const approval = join(root, 'approved-' + selection + '.json');
+  const approved = () =>
+    existsSync(approval) && JSON.parse(readFileSync(approval, 'utf8')).approved === selection;
   await withFileLock(path + '.lock', () => {
     assertCurrent();
-    const previous = current();
-    if (review.confirmation === undefined && previous.approved === selection) return;
+    if (review.confirmation === undefined && approved()) return;
     if (
       review.confirmation &&
-      previous.pending === digest({ binding, confirmation: review.confirmation })
+      existsSync(path) &&
+      JSON.parse(readFileSync(path, 'utf8')).pending ===
+        digest({ binding, confirmation: review.confirmation })
     ) {
-      replaceFileAtomically(path, JSON.stringify({ approved: selection }), 0o600);
+      // Consume first. If approval cannot be recorded, a new review is safe.
+      unlinkSync(path);
+      replaceFileAtomically(approval, JSON.stringify({ approved: selection }), 0o600);
       return;
     }
     const confirmation = randomBytes(12).toString('hex');
     replaceFileAtomically(
       path,
-      JSON.stringify({ approved: previous.approved, pending: digest({ binding, confirmation }) }),
+      JSON.stringify({ pending: digest({ binding, confirmation }) }),
       0o600,
     );
     throw new RoomChoiceRequired(
@@ -169,15 +174,13 @@ export async function reviewPrimaryRoom(input: {
   });
   const guard = () => {
     assertCurrent();
-    if (current().approved !== selection) throw Error('Room selection changed.');
+    if (!approved()) throw Error('Room selection changed.');
   };
   guard();
   let bound = false;
   return {
     guard,
-    // A task can be interrupted while admitting its Owner. Remember its choice
-    // under the newly published room generation for the next explicit Start.
-    async rememberTask(room: RoomOrchestrationRecord) {
+    checkTask(room: RoomOrchestrationRecord) {
       if (!room.task_id) return;
       guard();
       const task = getTask(room.task_id);
@@ -192,17 +195,6 @@ export async function reviewPrimaryRoom(input: {
         digest(unsealed(room.template_snapshot)) !== plan
       )
         throw Error('Task room changed.');
-      const next = keyFor(taskReviewTarget(task, room));
-      const destination = join(root, next + '.json');
-      await withFileLock(destination + '.lock', () => {
-        guard();
-        if (!existsSync(destination))
-          replaceFileAtomically(
-            destination,
-            JSON.stringify({ approved: selectionFor(next) }),
-            0o600,
-          );
-      });
     },
     bind(room: RoomOrchestrationRecord) {
       guard();
@@ -247,7 +239,8 @@ export async function reviewPrimaryRoom(input: {
             (target.operation === 'task.start' &&
               (target.task !== task.task_id ||
                 target.created !== task.created_at ||
-                (target.room && keyFor(taskReviewTarget(task, current)) !== key)))
+                (target.room &&
+                  digest({ scope, target: taskReviewTarget(task, current) }) !== key)))
           )
             throw Error('Task reservation changed.');
         }

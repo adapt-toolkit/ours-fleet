@@ -101,11 +101,14 @@ agent template, harness, session, model chain and effort before it creates
 the room. To accept, repeat the same command with the displayed
 `--confirm-members=<code>` on its first line. Keep the same brief and options.
 
-The code is single-use. A fresh explicit command from the same owner for
-the same target can reuse an unchanged approved choice without another code.
-Changing the model, fallback order, effort, subscription or target requires
-review. A background worker cannot approve a choice. Starting an already
-active task still checks its running members without creating replacements.
+The code is single-use and bound to this command, target and brief.
+A fresh explicit command from the same operator in the same configuration
+can reuse the approved team for another room or task. This also applies
+when you retry Start after room creation failed. Changing a role, permission,
+model, fallback order, effort or subscription requires review of the new choice.
+Each command still verifies its own task, room and membership before launch.
+A background worker cannot approve a choice or use a saved choice to launch.
+Starting an active task checks its running members without replacing them.
 New App missions use layouts and keep their existing Start action.
 
 ## Saved layouts
