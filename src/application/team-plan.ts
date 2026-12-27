@@ -238,6 +238,21 @@ function sealTeam(
     defaultsHash,
   });
 }
+export function pinnedTeam(
+  task: Origin,
+  plan: TeamPlan,
+  snapshot: Record<string, AgentTemplateDefinition>,
+) {
+  const { source } = teamLayout(plan.request, plan.seats.length);
+  const templates = structuredClone(snapshot);
+  for (const template of Object.values(templates)) delete template.cwd;
+  // The returning role's effective runtime fields are rechecked against its
+  // retained launch. Other changes to current defaults only govern new seats.
+  if (sealTeam(task, plan.request, plan.seats, templates, source, plan.defaultsHash) !== plan.seal)
+    return fail('changed');
+  return { source, templates, plan };
+}
+
 /** Reuse the exact saved definitions. Only the returning member needs a live grant.
  * Account identity is checked live against the digest sealed in the plan. */
 export function verifyReturningSeat(
@@ -249,13 +264,7 @@ export function verifyReturningSeat(
 ) {
   const seat = plan.seats.find((s) => s.key === key);
   if (!seat) return fail('seat');
-  const { source } = teamLayout(plan.request, plan.seats.length);
-  const templates = structuredClone(snapshot);
-  for (const template of Object.values(templates)) delete template.cwd;
-  // The returning role's effective runtime fields are rechecked against its
-  // retained launch. Other changes to current defaults only govern new seats.
-  if (sealTeam(task, plan.request, plan.seats, templates, source, plan.defaultsHash) !== plan.seal)
-    return fail('changed');
+  const { source, templates } = pinnedTeam(task, plan, snapshot);
   const brain = templates[roles[seat.purpose]]?.brain;
   if (!brain || !('inline' in brain)) return fail('changed');
   const retained = { sourceBrain: seat.sourceBrain, value: brain.inline, version: seat.version };

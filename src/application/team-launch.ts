@@ -11,7 +11,8 @@ import { loadConfig, type AgentTemplateDefinition, type ResolvedRole } from '../
 import { analyzeRolePermissions } from '../permissions.js';
 import { getTask } from '../rooms-tasks/task-state.js';
 import { assertWorkspacePresent, assertSafeAncestors } from '../rooms-tasks/workspace.js';
-import { layoutDefinitionHash } from '../rooms-tasks/layout-config.js';
+import { memberAddition } from '../rooms-tasks/add-member.js';
+import { layoutDefinitionHash, validLayoutKey } from '../rooms-tasks/layout-config.js';
 import type { RoomLayoutState } from '../rooms-tasks/layout.js';
 import type { TaskRecord } from '../rooms-tasks/types.js';
 import { CONFLICTING_AUTH_ENV, providerForHarness } from '../subscriptions/launch.js';
@@ -19,7 +20,7 @@ import { byProvider } from '../harness/subscription-profiles.js';
 import { profileHome } from '../subscriptions/store.js';
 import { FleetConfigService } from '../web/fleet-config-service.js';
 import { TaskLayouts, taskScopedDefinition } from './task-layouts.js';
-import { verifyReturningSeat, verifyTeam, type TeamInput } from './team-plan.js';
+import { pinnedTeam, verifyReturningSeat, verifyTeam, type TeamInput } from './team-plan.js';
 import { createTeamReadiness, teamSelection } from './team-probes.js';
 import { requireManualLaunch } from './team-authority.js';
 import { type TeamPurpose, type TeamBrains, type RetainedModel } from './team-models.js';
@@ -126,7 +127,7 @@ export function assistantLayout(task: TaskRecord, configPath?: string) {
 function validateLayout(
   task: TaskRecord,
   configPath?: string,
-  returning?: { key: string; templates: Record<string, AgentTemplateDefinition> },
+  returning?: { key?: string; templates: Record<string, AgentTemplateDefinition> },
 ) {
   const link = task.layout;
   if (
@@ -149,7 +150,9 @@ function validateLayout(
   assertWorkspacePresent(task.workspace, 'task', task.task_id);
   const input = launchInputs(configPath, task.assistant_team);
   const { source, templates, plan, retained } = returning
-    ? verifyReturningSeat(task, task.assistant_team, input, returning.key, returning.templates)
+    ? returning.key
+      ? verifyReturningSeat(task, task.assistant_team, input, returning.key, returning.templates)
+      : { ...pinnedTeam(task, task.assistant_team, returning.templates), retained: undefined }
     : { ...verifyTeam(task, task.assistant_team, input), retained: undefined };
   if (
     link.name !== 'assistant-' + plan.request.kind ||
@@ -160,7 +163,7 @@ function validateLayout(
   const configuration = new FleetConfigService({ configPath });
   for (const [name, template] of Object.entries(templates)) {
     template.cwd = task.workspace.path;
-    if (returning && source.participants[returning.key].agent_template !== name) continue;
+    if (returning && (!returning.key || source.participants[returning.key].agent_template !== name)) continue;
     const role = input.cfg.resolveAgentDefinition?.('TeamCheck_' + name, template);
     if (!role) return deny('permissions');
     const analysis = analyzeRolePermissions(role);
@@ -216,29 +219,53 @@ interface Probe {
     },
   ): Promise<{ reason: string; checkedAt: number }>;
 }
+// Runtime additions have their own launch receipt and review. The original
+// team seal continues to cover exactly the initial templates and room source.
 function inspect(id: string, state: RoomLayoutState, configPath?: string, returningKey?: string) {
   const task = getTask(id);
-  if (!task.assistant_intent || task.state === 'backlog' || state.closed || state.closing)
+  if (!task.assistant_intent || !task.assistant_team || task.state === 'backlog' ||
+      state.closed || state.closing || !state.agent_templates)
     return deny('task');
-  const returning =
-    returningKey && state.participants[returningKey]?.instance && state.agent_templates
-      ? { key: returningKey, templates: state.agent_templates }
-      : undefined;
+
+  const additions = Object.entries(state.additional_members ?? {});
+  const templates = { ...state.agent_templates };
+  const layouts = additions.length ? new TaskLayouts(configPath) : undefined;
+  for (const [key, added] of additions) {
+    if (!validLayoutKey(key) || Object.hasOwn(state.definition.participants, key) ||
+        added.room !== 'task' || added.role !== key || added.role === state.owner?.role ||
+        added.template !== 'added-' + key || !templates[added.template] ||
+        templates[added.template].cwd !== task.workspace?.path ||
+        !state.rooms.task?.native || !/^[a-f0-9]{64}$/.test(added.hash) ||
+        !['active', 'review'].includes(task.state)) return deny('snapshot');
+    const receipt = memberAddition(id, added.request_id, layouts, added.hash);
+    if (receipt.state === 'failed' || !receipt.roleId ||
+        receipt.roleId !== recordedMemberName(id, 'layout:task-' + id + ':' + key))
+      return deny('snapshot');
+    delete templates[added.template];
+  }
+  const returning = returningKey && state.participants[returningKey]?.instance &&
+      task.assistant_team.seats.some(s => s.key === returningKey)
+    ? { key: returningKey, templates }
+    : additions.length ? { templates } : undefined;
   const compiled = validateLayout(task, configPath, returning);
   const expected = taskScopedDefinition(compiled.source, task);
+  const base = expected.rooms.task;
+  const room = additions.length ? {
+    ...base,
+    members: [...base.members, ...additions.map(([key]) => key)],
+    roles: { ...base.roles, ...Object.fromEntries(additions.map(([key, m]) => [key, m.role])) },
+  } : base;
   if (
     !same(expected, state.definition) ||
-    Object.keys(state.rooms).some(
-      (k) => k !== 'task' || !same(state.rooms[k].spec, expected.rooms.task),
-    ) ||
+    Object.keys(state.rooms).some((k) => k !== 'task' || !same(state.rooms[k].spec, room)) ||
     state.controller !== layoutSupervisorId() ||
-    !same(state.agent_templates, compiled.templates) ||
-    Object.keys(state.additional_members ?? {}).length ||
-    Object.keys(state.participants).length !== compiled.plan.seats.length ||
-    compiled.plan.seats.some(({ key }) => {
+    !same(templates, compiled.templates) ||
+    Object.keys(state.participants).length !== room.members.length ||
+    room.members.some((key) => {
       const p = state.participants[key];
       return (
         !p?.owned ||
+        (additions.length > 0 && !p.instance && Object.hasOwn(state.definition.participants, key)) ||
         p.retired ||
         p.instance?.remote ||
         (p.instance &&
@@ -281,8 +308,11 @@ export function teamGuard(runId: string, configPath?: string, probe?: Probe) {
     if (!task.assistant_intent) return;
     const { plan, resolved } = inspect(id, state, configPath);
     if (!effect.startsWith('spawn:')) return;
-    const { assertSelected } = pinSelection([...resolved.values()].map((role) => role.harness));
     const key = effect.slice(6);
+    // RoomLayout enforces the addition's distinct live review guard. Its
+    // account selection and recovery are independent of the original seats.
+    if (Object.hasOwn(state.additional_members ?? {}, key)) return;
+    const { assertSelected } = pinSelection([...resolved.values()].map((role) => role.harness));
     const seat = plan.seats.find((s) => s.key === key);
     if (!seat || state.participants[key].instance) return deny('seat');
     const result = await (probe ??= createTeamReadiness(configPath, undefined, undefined, true)).check(seat.purpose, {
@@ -344,8 +374,9 @@ export async function checkTeamSession(
   probe?: Probe,
 ) {
   const id = owner.taskId;
-  if (!getTask(id).assistant_intent) return;
-  if (!owner.layout || !pin || pin.unmanaged?.length) return deny('binding');
+  const current = getTask(id);
+  if (!current.assistant_intent) return;
+  if (!owner.layout) return deny('binding');
   const { participant: key, runId } = owner.layout;
   if (
     runId !== 'task-' + id ||
@@ -354,6 +385,17 @@ export async function checkTeamSession(
     role.name !== recordedMemberName(id, 'layout:' + runId + ':' + key)
   )
     return deny('binding');
+  if (!current.assistant_team?.seats.some((s) => s.key === key)) {
+    const state = new RoomLayoutService(configPath).open(runId, true).snapshot();
+    inspect(id, state, configPath, key);
+    const added = state.additional_members?.[key];
+    const template = added && state.agent_templates?.[added.template];
+    if (!template) return deny('seat');
+    const expected = loadConfig(configPath).resolveAgentDefinition?.(role.name, template);
+    if (!expected || !same(runtimeFields(expected), runtimeFields(role))) return deny('role');
+    return;
+  }
+  if (!pin || pin.unmanaged?.length) return deny('binding');
   const read = () => {
     const state = new RoomLayoutService(configPath).open(runId, true).snapshot();
     const { task, templates, plan, source, retained } = inspect(id, state, configPath, key);
