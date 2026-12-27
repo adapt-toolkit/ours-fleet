@@ -10,10 +10,11 @@ import type { NativeParticipation } from './native-participation.js';
 // Desktop discovery can expose file paths. A read-only preview is not a writer.
 async function scanWriters(home: string, proc: string, desktopOnly: boolean) {
   const files = new Map<string, string>();
+  const desktop = new Set<string>();
   let complete = true;
   const uncertain = new Set<string>();
   const sessions = await realpath(join(home, 'sessions')).catch(() => undefined);
-  if (!sessions) return { files, complete: false, uncertain };
+  if (!sessions) return { files, desktop, complete: false, uncertain };
   const missing = (e: unknown) => ['ENOENT', 'ESRCH'].includes((e as NodeJS.ErrnoException).code ?? '');
   const pids = await readdir(proc).catch(() => { complete = false; return []; });
   for (const pid of pids) {
@@ -28,9 +29,10 @@ async function scanWriters(home: string, proc: string, desktopOnly: boolean) {
         if (!actual || Number(actual[1]) === uid) complete = false;
         continue;
       }
-      if (desktopOnly && !/\/(chatgpt|codex)\/resources\/codex$/i.test(await readlink(join(dir, 'exe')))) continue;
       const args = (await readFile(join(dir, 'cmdline'), 'utf8')).split('\0');
-      if (desktopOnly && !args.includes('app-server')) continue;
+      const isDesktop = args.includes('app-server') &&
+        /\/(chatgpt|codex)\/resources\/codex$/i.test(await readlink(join(dir,'exe')).catch(()=> ''));
+      if (desktopOnly && !isDesktop) continue;
       // The shared App Server already reports its loaded threads on the control socket.
       if (args[1] === 'app-server') {
         const index = args.findIndex(a => a === '--listen' || a.startsWith('--listen='));
@@ -46,12 +48,13 @@ async function scanWriters(home: string, proc: string, desktopOnly: boolean) {
         const match = /^(?:\d{4}\/\d\d\/\d\d\/)?rollout-[\dT:-]+-([a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12})\.jsonl$/.exec(relative(sessions, path));
         if (!match) continue;
         const flags = /^flags:\s+([0-7]+)/m.exec(await readFile(join(dir, 'fdinfo', fd), 'utf8').catch(() => ''));
+        if (isDesktop && (!flags || (parseInt(flags[1], 8) & 3) !== 0)) desktop.add(match[1]);
         if (!flags) uncertain.add(match[1]);
         else if ((parseInt(flags[1], 8) & 3) !== 0) files.set(match[1], path);
       }
     } catch (e) { if (!missing(e)) complete = false; }
   }
-  return { files, complete, uncertain };
+  return { files, desktop, complete, uncertain };
 }
 
 export async function desktopFiles(home: string, proc = '/proc') {
@@ -61,8 +64,9 @@ export async function desktopFiles(home: string, proc = '/proc') {
 export type CodexOwnership = 'free' | 'elsewhere' | 'unknown';
 
 export async function codexWriters(home: string, proc = '/proc') {
-  const { files, complete, uncertain } = await scanWriters(home, proc, false);
+  const { files, desktop, complete, uncertain } = await scanWriters(home, proc, false);
   return {
+    desktop: (id: string) => desktop.has(id),
     state(id: string): CodexOwnership {
       if (files.has(id)) return 'elsewhere';
       return complete && !uncertain.has(id) ? 'free' : 'unknown';
@@ -74,7 +78,7 @@ export async function codexOwnershipSnapshot(registry: NativeParticipation) {
   const grant = registry.authorization();
   const home = defaultCodexHome();
   if (process.platform !== 'linux' || grant?.codexHome !== home ||
-      grant.codexSocket !== defaultCodexSocket(home)) return { state: (_id: string) => 'unknown' as const };
+      grant.codexSocket !== defaultCodexSocket(home)) return { state: (_id: string) => 'unknown' as const, desktop: (_id: string) => false };
   return codexWriters(home);
 }
 

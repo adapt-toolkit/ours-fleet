@@ -14,7 +14,13 @@ import { codexArchived } from '../src/session-hidden.js';
 vi.mock('../src/codex-desktop.js', async importOriginal => ({
   ...await importOriginal<typeof import('../src/codex-desktop.js')>(),
   codexOwnership: async () => 'free' as const,
-  codexOwnershipSnapshot: async () => ({state: () => 'free' as const}),
+  codexOwnershipSnapshot: async () => ({
+    state:(id:string)=>desktop&&id===THREAD?'elsewhere' as const:'free' as const,
+    desktop:(id:string)=>desktop&&id===THREAD,
+  }),
+  discoverDesktop: async () => permission&&allowed&&desktop?[{
+    name:'desktop-'+THREAD,nativeId:THREAD,title:'Desktop',lastSeen:10000,activity:'idle',path:'/private',grant:'g'
+  }]:[],
 }));
 
 const THREAD = 'thread-0001-saved';
@@ -28,7 +34,7 @@ let turns: Array<{ id: string; status: string }>; let order: string[];
 beforeEach(async () => {
   root = mkdtempSync(join(process.platform === 'darwin' ? '/private/tmp' : tmpdir(), 'ours-codex-resume-'));
   vi.stubEnv('OURS_FLEET_HOME', root);
-  respond = undefined;
+  respond = undefined;desktop=false;allowed=true;permission=false;
   socket = root + '/app.sock';
   loaded = new Set(['running-thread']); rows = []; calls = []; joinsOnLoad = true; archiveKeepsLoaded = false; unarchiveFails = false;
   turns = []; order = []; archiveWasRecoverable = false;
@@ -82,7 +88,8 @@ afterEach(async () => {
 });
 
 const registry = () => ({
-  authorization: () => ({ grant: 'g', codexSocket: socket }),
+  authorization: () => ({ grant: 'g', codexSocket: socket,codexDesktop:permission }),
+  desktopAllowed: () => allowed,
   list: () => rows,
 }) as unknown as NativeParticipation;
 
@@ -447,4 +454,56 @@ it('reports truncation for a large message and limited history with a saved Code
  const page=await catalogue().transcript(THREAD,1);
  expect(page.truncated).toBe(true);
  expect(page.messages.map(m=>[m.id,m.text.length,m.truncated])).toEqual([['2',32768,true]]);
+});
+
+let desktop=false,allowed=true,permission=false;
+it('protects an open Desktop conversation without revealing its path, even if the id is known',async()=>{
+ desktop=true;
+ const service=catalogue();
+ const saved=(await service.inactive()).sessions[0];
+ expect(saved).toMatchObject({state:'elsewhere',input:'unavailable',unavailable:{history:{code:'external_history_unavailable'}}});
+ expect(saved).not.toHaveProperty('cwd');
+ expect(saved).not.toHaveProperty('activity');
+ const detail=(await service.session(THREAD)).session;
+ expect(detail).not.toHaveProperty('cwd');
+ expect(detail.unavailable?.history).toBeDefined();
+ await expect(service.transcript(THREAD,5)).rejects.toMatchObject({code:'capability_unavailable'});
+ desktop=false;
+ await expect(service.transcript(THREAD,5)).resolves.toEqual({messages:[]});
+});
+it('shows verified opt-in Desktop roles once in active with read-only controls until withdrawn',async()=>{
+ desktop=true;permission=true;
+ const service=catalogue();
+ const page=await service.active();
+ const item=page.sessions.find(row=>row.id===THREAD);
+ expect(item).toMatchObject({input:'unavailable',roleId:'desktop-'+THREAD,state:'active',reason:{code:'desktop_read_only'}});
+ expect((await service.inactive()).sessions.map(row=>row.id)).not.toContain(THREAD);
+ expect((await service.session(THREAD)).session).toEqual(item);
+ await expect(service.transcript(THREAD,5)).resolves.toEqual({messages:[]});
+ allowed=false;
+ expect((await service.active()).sessions.map(row=>row.id)).not.toContain(THREAD);
+ await expect(service.transcript(THREAD,5)).rejects.toMatchObject({code:'capability_unavailable'});
+});
+it('denies a Desktop read withdrawn during a thread response',async()=>{
+ desktop=true;permission=true;
+ respond=(method,p)=>{if(method==='thread/read'&&p.includeTurns)allowed=false;};
+ await expect(catalogue().transcript(THREAD,10)).rejects.toMatchObject({code:'capability_unavailable'});
+});
+it('explains withdrawal before activation and never waits for a new role',async()=>{
+ allowed=false;
+ loaded.add('shared-terminal');
+ const service=catalogue();
+ expect((await service.session('shared-terminal')).session).toMatchObject({input:'unavailable',reason:{code:'participation_withdrawn'}});
+ await expect(service.start('shared-terminal','withdrawn-01',undefined,true)).rejects.toMatchObject({
+   code:'capability_unavailable',options:{details:{reason:'participation_withdrawn'}},
+ });
+ expect(calls).not.toContain('thread/resume');
+});
+it('keeps history for a separate terminal without exposing its path or live activity',async()=>{
+ respond=method=>method==='thread/read'?{thread:{id:THREAD,source:'cli',cwd:'/private',turns:[]}}:undefined;
+ const service=new CodexSessionResume(join(root,'resumes'),async()=>registry(),undefined,undefined,async()=>'elsewhere');
+ const row=(await service.session(THREAD)).session;
+ expect(row.state).toBe('elsewhere');
+ expect(row).not.toHaveProperty('cwd');
+ await expect(service.transcript(THREAD,10)).resolves.toEqual({messages:[]});
 });

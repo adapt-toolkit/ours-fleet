@@ -26,6 +26,8 @@ it('lists a Desktop writer once, ignores history previews and drops it on close'
  expect((await desktopFiles(root,root)).size).toBe(0);
  for(const fd of ['2','3'])writeFileSync(join(dir,'fdinfo',fd),'flags: 02102002');
  expect(await desktopFiles(root,root)).toEqual(new Map([[id,path]]));
+ const {codexWriters}=await import('../src/codex-desktop.js');
+ expect((await codexWriters(root,root)).desktop(id)).toBe(true);
  expect((await desktopFiles(join(root,'other'),root)).size).toBe(0);
  writeFileSync(join(dir,'cmdline'),'codex\0app-server\0--listen\0unix://');
  expect((await desktopFiles(root,root)).size).toBe(0);
@@ -68,6 +70,7 @@ it('uses only writer evidence from the selected home for occupancy without makin
   expect((await codexWriters(root,root)).state(id)).toBe('elsewhere');
   expect((await codexWriters(join(root,'other'),root)).state(id)).toBe('free');
   expect((await desktopFiles(root,root)).size).toBe(0);
+  expect((await codexWriters(root,root)).desktop(id)).toBe(false);
   writeFileSync(join(dir,'fdinfo','2'),'not available');
   expect((await codexWriters(root,root)).state(id)).toBe('unknown');
   expect((await codexWriters(root,join(root,'missing'))).state(id)).toBe('unknown');

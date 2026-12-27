@@ -7,7 +7,7 @@ import {admitNativeResume,nativeReceiptPath,readNativeReceipt} from '../applicat
 import type { NativeParticipation } from '../native-participation.js';
 import { sharedCodexAccess, finishCodexThread, holdCodexThread, unarchiveCodexThread } from '../native-codex-wake.js';
 import { clearCodexArchived, codexArchived } from '../session-hidden.js';
-import { CodexSessionCatalogue } from './codex-session-catalogue.js';
+import { CodexSessionCatalogue,withdrawn } from './codex-session-catalogue.js';
 import { FleetError } from '../application/errors.js';
 
 export type CodexResumeReceipt = { id: string; requestId: string; state: 'starting' | 'ready' | 'failed'; settled: boolean; roleId?: string; error?: string };
@@ -98,7 +98,10 @@ export class CodexSessionResume {
         const current = registry.authorization();
         if (!grant || current?.grant !== grant || current.codexSocket !== socket)
           throw new FleetError('forbidden', 'Native session authorization changed.');
+        if(!registry.desktopAllowed(id))
+          throw new FleetError('capability_unavailable',withdrawn.message,{details:{reason:withdrawn.code}});
       };
+      verifyAccess();
       const participant = () => registry.list().find(row => row.harness === 'codex' && row.nativeId === id);
       let joined = participant();
       if (!joined) {
@@ -168,6 +171,7 @@ export class CodexSessionResume {
           ? `Codex could not open this session: ${(loadError as Error)?.message ?? loadError}`
           : 'Codex opened this session, but its Ours integration did not connect. Update Ours and try again.');
       }
+      verifyAccess();
       job.roleId = roleId;
       this.runtimes?.runtime(roleId, true, () => this.checkOwner(registry, id, true));
       update({ state: 'ready', settled: true, roleId });

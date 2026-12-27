@@ -4,7 +4,7 @@ import { isAbsolute, join, relative, sep } from 'node:path';
 import { FleetError } from '../application/errors.js';
 import type { CataloguePage, CatalogueSession } from '../application/native-session-service.js';
 import { lastMissionForNative } from '../application/session-missions.js';
-import { codexOwnershipSnapshot, desktopOpen, type CodexOwnership } from '../codex-desktop.js';
+import { codexOwnershipSnapshot, discoverDesktop, type CodexOwnership } from '../codex-desktop.js';
 import { managedSessionIds, type NativeParticipation } from '../native-participation.js';
 import {
   readCodexHistory,
@@ -78,6 +78,19 @@ function activation(
   return { state: active ? 'active' : 'inactive', input: 'resume' };
 }
 
+const externalHistory = {
+  code: 'external_history_unavailable',
+  message: 'Close this conversation in the other window before reading its history here.',
+};
+export const withdrawn = {
+  code: 'participation_withdrawn',
+  message: 'This conversation left Ours. Reconnect it from Codex before resuming here.',
+};
+const desktopOnly = {
+  code: 'desktop_read_only',
+  message: 'Reply to this conversation in Codex Desktop.',
+};
+
 /** Each operation uses one grant snapshot. No catalogue read calls thread/resume. */
 export class CodexSessionCatalogue {
   constructor(
@@ -140,15 +153,67 @@ export class CodexSessionCatalogue {
     return { ...row, ...activation(owner, true) };
   }
 
+  private async desktopRows(): Promise<CatalogueSession[]> {
+    if (!this.registry.authorization()?.codexDesktop) return [];
+    return (await discoverDesktop(this.registry))
+      .filter((row) => this.registry.desktopAllowed(row.nativeId) && !this.joined(row.nativeId))
+      .map((row) => ({
+        id: row.nativeId,
+        roleId: row.name,
+        title: row.title,
+        updatedAt: new Date(row.lastSeen).toISOString(),
+        activity: row.activity,
+        state: 'active',
+        input: 'unavailable',
+        reason: desktopOnly,
+      }));
+  }
+
+  private protect(row: CatalogueSession, desktop: boolean): CatalogueSession {
+    const allowed = this.registry.desktopAllowed(row.id);
+    if (desktop || row.state === 'elsewhere') {
+      // An occupancy signal does not grant access to Desktop data.
+      return {
+        id: row.id,
+        title: desktop ? 'Codex session' : row.title,
+        updatedAt: row.updatedAt,
+        state: 'elsewhere',
+        input: 'unavailable',
+        reason: allowed ? 'external_owner' : withdrawn,
+        ...(desktop ? { unavailable: { history: externalHistory } } : {}),
+      };
+    }
+    if (!allowed) {
+      const { confirmUnknownOwner, roleId, ...info } = row;
+      return { ...info, input: 'unavailable', reason: withdrawn };
+    }
+    return row;
+  }
+
+  private async checkHistory(id: string) {
+    const owners = await codexOwnershipSnapshot(this.registry);
+    if (!owners.desktop(id)) return;
+    if (
+      !this.registry.authorization()?.codexDesktop ||
+      !this.registry.desktopAllowed(id) ||
+      !(await this.desktopRows()).some((row) => row.id === id) ||
+      !this.registry.desktopAllowed(id)
+    )
+      throw new FleetError('capability_unavailable', externalHistory.message, {
+        details: { reason: externalHistory.code },
+      });
+  }
+
   async list(active: boolean, limit: number, cursor?: string): Promise<CataloguePage> {
     if (cursor !== undefined && (typeof cursor !== 'string' || !cursor || cursor.length > 2048))
       throw new FleetError('invalid_request', 'Invalid Codex catalogue cursor');
     return this.read(undefined, async (request, verify) => {
       const [owners, desktop] = await Promise.all([
         codexOwnershipSnapshot(this.registry),
-        desktopOpen(this.registry),
+        this.desktopRows(),
       ]);
       const loaded = new Set(active ? [] : await loadedThreads(request));
+      const visibleDesktop = new Map(desktop.map((row) => [row.id, row]));
       const sessions: CatalogueSession[] = [];
       const seen = new Set<string>();
       const managed = managedSessionIds();
@@ -156,7 +221,7 @@ export class CodexSessionCatalogue {
         nativeTraits.codex.validId.test(id) &&
         !loaded.has(id) &&
         !managed.has(id) &&
-        !desktop.has(id) &&
+        !visibleDesktop.has(id) &&
         !isNativeHidden('codex', id);
       let partial = false;
       let continuation;
@@ -229,7 +294,12 @@ export class CodexSessionCatalogue {
       return {
         ...continuation,
         ...(partial ? { partial: true, reason: 'partial_listing' as const } : {}),
-        sessions: sessions
+        sessions: [
+          ...(active && !cursor
+            ? desktop.filter((row) => this.registry.desktopAllowed(row.id))
+            : []),
+          ...sessions.map((row) => this.protect(row, owners.desktop(row.id))),
+        ]
           .filter(
             (row) =>
               !current.has(row.id) &&
@@ -243,6 +313,23 @@ export class CodexSessionCatalogue {
 
   async session(id: string) {
     return this.read(id, async (request) => {
+      const owners = await codexOwnershipSnapshot(this.registry);
+      if (owners.desktop(id)) {
+        const desktop = (await this.desktopRows()).find((row) => row.id === id);
+        if (desktop && this.registry.desktopAllowed(id)) return { session: desktop };
+        return {
+          session: this.protect(
+            {
+              id,
+              title: 'Codex session',
+              updatedAt: new Date(0).toISOString(),
+              state: 'elsewhere',
+              input: 'unavailable',
+            },
+            true,
+          ),
+        };
+      }
       const loaded = (await loadedThreads(request)).includes(id);
       const thread = (await readThread(request, id)) as Thread;
       verifyThread(thread, id);
@@ -255,12 +342,14 @@ export class CodexSessionCatalogue {
               ...activation(owner, false),
               ...(codexArchived(id) ? { reopenFailed: true as const } : {}),
             };
-      return { session };
+      return { session: this.protect(session, false) };
     });
   }
 
   async transcript(id: string, limit: number) {
     return this.read(id, async (request, verify, home) => {
+      await this.checkHistory(id);
+      verify();
       const fetch = async (includeTurns: boolean) => {
         const { thread } = (await request('thread/read', { threadId: id, includeTurns })) as {
           thread: Thread;
@@ -284,6 +373,7 @@ export class CodexSessionCatalogue {
           throw Error('History outside authorized root');
         verify();
         const saved = await readCodexHistory(path, id);
+        await this.checkHistory(id);
         return transcriptPage(saved.messages.reverse(), limit);
       }
       if (!Array.isArray(thread.turns)) throw Error('Missing history');
@@ -297,6 +387,7 @@ export class CodexSessionCatalogue {
           }
         }
       }
+      await this.checkHistory(id);
       return transcriptPage(messages(), limit);
     });
   }
