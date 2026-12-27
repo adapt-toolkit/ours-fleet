@@ -69,6 +69,7 @@ export interface ProvisionMembersInput {
   append?: boolean;
   /** Durable name allocation key for an appended member (`add:<requestId>`). */
   allocationKey?: string;
+  reviewedLaunch?: import('./reviewed-addition.js').ReviewedLaunch;
 }
 
 export interface StartupWaitPolicy {
@@ -123,8 +124,12 @@ interface RoomMemberSpawnResult {
 }
 
 async function spawnRoomMember(
-  options: SpawnOpts, binPath: string,
+  options: SpawnOpts, binPath: string, reviewedLaunch?: ProvisionMembersInput['reviewedLaunch'],
 ): Promise<RoomMemberSpawnResult> {
+  if (reviewedLaunch) return {
+    statePath: await reviewedLaunch(options),
+    creationActionId: options.creationActionId!,
+  };
   const stateDir = process.env[FLEET_PROXY_STATE_DIR_ENV];
   if (!stateDir) return {
     statePath: await spawnTemp(options, binPath),
@@ -474,7 +479,7 @@ async function launchMember(input: {
       surface: 'agent',
       creationActionId: actionId,
       roomMemberStartup: startup,
-    }, provision.binPath);
+    }, provision.binPath, provision.reviewedLaunch);
     const launchedDir = launched.statePath;
     effectiveActionId = launched.creationActionId;
     if (launched.creationActionId !== actionId) {

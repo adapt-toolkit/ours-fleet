@@ -491,10 +491,10 @@ async function spawnTempInner(
   if (role.coordinator) role.coordinator = currentAgentId(role.coordinator);
   onStage?.('writing_role');
   guard?.();
-  // A new layout seat needs no private launch descriptor until admission
-  // succeeds. Do not leave one behind (or replace a predecessor) on refusal.
-  if (!o.taskOwner?.layout) storeTemporaryLaunch(role, o.creationActionId ?? randomUUID());
-  storeRoomSecret(role);
+  // Publish room inputs only after the last pre-launch guard. The public
+  // role document never contains the invite, including during preparation.
+  const roomInput = role.roomMemberStartup ? { ...role } : undefined;
+  if (!o.taskOwner?.layout && !roomInput) storeTemporaryLaunch(role, o.creationActionId ?? randomUUID());
   if (role.roomMemberStartup) role.roomMemberStartup = { ...role.roomMemberStartup, invite: '' };
   const dir = applyRole(role, { temp: true, identityGuarantee: 'unverified', configPath: o.configPath });
   const provenance = buildProvenance({
@@ -563,7 +563,9 @@ async function spawnTempInner(
   onStage?.('starting_temp');
   guard?.();
   if (o.taskOwner || o.roomMemberStartup?.task_id) requireActiveTaskSupervisor(o.name, refuseBeforeLaunch);
-  if (o.taskOwner?.layout) storeTemporaryLaunch(role, o.taskOwner.creationActionId);
+  if (roomInput) storeRoomSecret(roomInput);
+  if (o.taskOwner?.layout || roomInput)
+    storeTemporaryLaunch(role, o.taskOwner?.creationActionId ?? o.creationActionId ?? randomUUID());
   enteredLauncher = true;
   await launch(binPath, ['_run-temp', o.name], dir);
   return dir;
