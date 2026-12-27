@@ -7,15 +7,23 @@ export type Locator = NonNullable<ReturnType<NativeParticipation['participant']>
 export type Grant = NonNullable<ReturnType<NativeParticipation['authorization']>>;
 
 export interface NativeCatalogueSources {
-  catalogue: import('./claude-session-catalogue.js').ClaudeSessionCatalogue;
-  claude: import('./claude-session-resume.js').ClaudeSessionResume;
-  codex: import('./codex-session-resume.js').CodexSessionResume;
+  native: import('../application/native-conversations.js').NativeConversations;
+  directory: string;
 }
 
+export type NativeSessionRuntime =
+  import('../application/native-session-service.js').NativeSessionDriver & {
+    finish(target: {
+      id: string;
+      role: string;
+      native: NativeCatalogueSources['native'];
+    }): import('../application/lifecycle-policy.js').NativeStopTarget['finish'];
+    adoptLegacy?(): Promise<void>;
+    close(): Promise<void>;
+  };
+
 export interface NativeSessionAdapter {
-  saved(
-    sources: NativeCatalogueSources,
-  ): import('../application/native-session-service.js').NativeSessionDriver;
+  saved(sources: NativeCatalogueSources): NativeSessionRuntime;
   binding(locator: Locator, grant: Grant): string | undefined;
   project(
     registry: NativeParticipation,

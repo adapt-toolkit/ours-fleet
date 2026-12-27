@@ -1,3 +1,5 @@
+import {finishClaude} from '../src/harness/claude-native-session.js';
+import {finishCodex} from '../src/harness/codex-native-session.js';
 import {it,expect,vi} from 'vitest';
 import {nativeStopResolver} from '../src/harness/native-lifecycle.js';
 
@@ -11,7 +13,7 @@ async function setup(harness:'claude'|'codex',hosted=false) {
     async initialize(){},list:()=>[row],
     async participation(){return {authorization:()=>grant}},
     async session(){return {finishNative:plugin}},
-  } as never,{finish:claude},{finish:codex});
+  } as never,{claude:{finish:finishClaude({finish:claude})},codex:{finish:finishCodex({finish:codex})}});
   const target=(await resolve('N'))!;
   return {grant,row,target,plugin,claude,codex};
 }
@@ -42,4 +44,24 @@ it.each(['grant','generation','cid','nativeId'] as const)('rejects a changed %s 
   });
   await expect(target.finish('finish-1234',target.verify)).rejects.toMatchObject({code:'stale_state'});
   expect(plugin).not.toHaveBeenCalled();
+});
+
+it('creates, stops and closes a third adapter using only common runtime context',async()=>{
+ const {createNativeRuntime}=await import('../src/harness/native-runtime.js');
+ const row={name:'N',nativeId:'native-N',cid:'N@one',harness:'sample',generation:'g1'};
+ const native={async initialize(){},list:()=>[row],async participation(){return {authorization:()=>({grant:'one'})}}};
+ const stop=vi.fn(async()=>({state:'succeeded' as const})),close=vi.fn(async()=>{}),adoptLegacy=vi.fn(async()=>{});
+ const saved=vi.fn(()=>({harness:'sample-cli',label:'Sample',states:['active' as const],
+    list:async()=>({sessions:[]}),resume:vi.fn(),receipt:vi.fn(),finish:()=>stop,close,adoptLegacy}));
+ const runtime=createNativeRuntime(native as never,{sample:{saved}});
+ try{
+  expect(saved).toHaveBeenCalledWith({native,directory:expect.any(String)});
+  expect(runtime.saved.routes().map(r=>r.key)).toEqual(['sample']);
+  await runtime.adoptLegacy();
+  expect(adoptLegacy).toHaveBeenCalledOnce();
+  const target=(await runtime.resolveNative('N'))!;
+  await target.finish('finish-1234',target.verify);
+  expect(stop).toHaveBeenCalledOnce();
+ }finally{await runtime.close();}
+ expect(close).toHaveBeenCalledOnce();
 });

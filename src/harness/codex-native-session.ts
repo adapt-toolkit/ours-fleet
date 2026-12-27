@@ -1,3 +1,7 @@
+import { CodexSessionResume } from './codex-session-resume.js';
+import { finishCodexThread } from '../native-codex-wake.js';
+import type { NativeSessionDriver } from '../application/native-session-service.js';
+import type { NativeSessionRuntime } from './native-session-adapter.js';
 import { limitOf } from './native-session-adapter.js';
 import { stat } from 'node:fs/promises';
 import { join } from 'node:path';
@@ -11,36 +15,69 @@ import { isNativeHidden } from '../session-hidden.js';
 import type { Grant, NativeSessionAdapter, Participant } from './native-session-adapter.js';
 import { nativeTraits } from './native-traits.js';
 
+/** A hosted Codex thread drops the hold before checking unload. External
+ * threads may be unloaded only through the authorized App Server socket. */
+export function finishCodex(
+  codex: Pick<CodexSessionResume, 'finish'>,
+): NativeSessionRuntime['finish'] {
+  return ({ id, native }) =>
+    async (_actionId, verify) => {
+      verify();
+      const hosted = await codex.finish(id);
+      if (hosted !== 'not_hosted') return hosted;
+      const registry = await native.participation();
+      verify();
+      const socket = registry.authorization()?.codexSocket;
+      if (!socket)
+        throw new FleetError('capability_unavailable', 'Finish this session in your terminal.');
+      return finishCodexThread(socket, id).catch(() => ({ state: 'uncertain' as const }));
+    };
+}
+
+export function codexDriver(codex: CodexSessionResume): NativeSessionDriver {
+  return {
+    harness: nativeTraits.codex.roleHarness,
+    label: 'Codex',
+    states: ['active', 'inactive'],
+    async list({ state = 'inactive', limit, cursor, view }) {
+      const size = limitOf(limit, 50, 100);
+      if (state === 'active') return codex.active(size, cursor);
+      if (state === 'inactive') {
+        const page = await codex.inactive(size, cursor);
+        if (view === '2') return page;
+        // Old tabs reject the entire page on any other state. Activation always
+        // performs its own fresh ownership check, even for these legacy rows.
+        return {
+          ...page,
+          sessions: page.sessions
+            .filter((row) => row.state !== 'elsewhere')
+            .map((row) => ({ ...row, state: 'inactive' as const })),
+        };
+      }
+      throw new FleetError('invalid_request', 'state must be active or inactive');
+    },
+    detail: (id) => codex.session(id),
+    transcript: (id, limit) => codex.transcript(id, limitOf(limit, 200, 200)),
+    resume: ({ id, requestId, guard, confirmUnknownOwner }) =>
+      confirmUnknownOwner
+        ? codex.start(id, requestId, guard, true)
+        : codex.start(id, requestId, guard),
+    receipt: (id, requestId) => codex.receipt(id, requestId),
+  };
+}
+
 export const codexSessionAdapter: NativeSessionAdapter = {
-  saved({ codex }) {
+  saved({ native, directory }) {
+    const codexResume = new CodexSessionResume(
+      join(directory, 'codex-resumes'),
+      () => native.participation(),
+      native,
+    );
+
     return {
-      harness: nativeTraits.codex.roleHarness,
-      label: 'Codex',
-      states: ['active', 'inactive'],
-      async list({ state = 'inactive', limit, cursor, view }) {
-        const size = limitOf(limit, 50, 100);
-        if (state === 'active') return codex.active(size, cursor);
-        if (state === 'inactive') {
-          const page = await codex.inactive(size, cursor);
-          if (view === '2') return page;
-          // Old tabs reject the entire page on any other state. Activation always
-          // performs its own fresh ownership check, even for these legacy rows.
-          return {
-            ...page,
-            sessions: page.sessions
-              .filter((row) => row.state !== 'elsewhere')
-              .map((row) => ({ ...row, state: 'inactive' as const })),
-          };
-        }
-        throw new FleetError('invalid_request', 'state must be active or inactive');
-      },
-      detail: (id) => codex.session(id),
-      transcript: (id, limit) => codex.transcript(id, limitOf(limit, 200, 200)),
-      resume: ({ id, requestId, guard, confirmUnknownOwner }) =>
-        confirmUnknownOwner
-          ? codex.start(id, requestId, guard, true)
-          : codex.start(id, requestId, guard),
-      receipt: (id, requestId) => codex.receipt(id, requestId),
+      ...codexDriver(codexResume),
+      finish: finishCodex(codexResume),
+      close: () => codexResume.close(),
     };
   },
   binding: (_locator, grant) => grant.codexSocket,

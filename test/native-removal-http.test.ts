@@ -1,3 +1,4 @@
+import {finishCodex} from '../src/harness/codex-native-session.js';
 import {it,expect,vi} from 'vitest';
 import {mkdtempSync,rmSync} from 'node:fs';
 import {tmpdir} from 'node:os';
@@ -32,7 +33,7 @@ it.each(['lag','replaced','retry','failed','uncertain'] as const)('native remove
   });
   const resolver=nativeStopResolver({
     async initialize(){},list,async participation(){return {authorization:()=>({grant:'test'})}},
-  } as never,{finish:async()=>{throw Error('unexpected driver')}},{finish});
+  } as never,{codex:{finish:finishCodex({finish})}});
   const repository={list:async()=>[],get:async()=>undefined} as never;
   const query=new FleetQueryService({repository,supervisor:{} as never,nativeParticipants:async()=>list()});
   const build=async()=>{

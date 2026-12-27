@@ -58,11 +58,12 @@ it('keeps the existing HTTP status for a driver that cannot resume here',async()
 });
 
 it('native-resume-replay retains both installed catalogues and their distinct native constraints',async()=>{
-  const {savedSessionService}=await import('../src/harness/native-lifecycle.js');
+  const {codexDriver}=await import('../src/harness/codex-native-session.js');
   const catalogue={active:vi.fn(async()=>({sessions:[]})),inactive:vi.fn(async()=>({sessions:[]})),transcript:vi.fn(async()=>({messages:[]}))};
   const claude={start:vi.fn(),receipt:vi.fn()};
   const codex={active:vi.fn(async()=>({sessions:[]})),transcript:vi.fn(async()=>({messages:[]})),inactive:vi.fn(async()=>({sessions:[]})),start:vi.fn(),receipt:vi.fn()};
-  const service=savedSessionService(catalogue as never,claude as never,codex as never);
+  const {claudeDriver}=await import('../src/harness/claude-native-session.js');
+  const service=new NativeSessionService({claude:claudeDriver(catalogue as never,claude as never),codex:codexDriver(codex as never)});
   const guard=vi.fn();
   await service.list('claude',{});
   expect(catalogue.active).toHaveBeenCalledOnce();
@@ -165,10 +166,10 @@ it('passes unknown safe driver reasons through separately for the page and each 
 });
 
 it('keeps the original inactive-only Codex page readable for old tabs and opts into all states with view=2',async()=>{
- const {savedSessionService}=await import('../src/harness/native-lifecycle.js');
+ const {codexDriver}=await import('../src/harness/codex-native-session.js');
  const rows=['inactive','unknown','elsewhere'].map(state=>({id:'thread-'+state,state,title:'Saved',updatedAt:'now',
    input:state==='elsewhere'?'unavailable':'resume',...(state==='unknown'?{confirmUnknownOwner:true}:{})}));
- const service=savedSessionService({} as never,{} as never,{inactive:async()=>({sessions:rows})} as never);
+ const service=new NativeSessionService({codex:codexDriver({inactive:async()=>({sessions:rows})} as never)});
  const app=Fastify();
  registerNativeSessionRoutes(app,{authenticate:()=>({})} as never,service);
  const url='/api/v1/native/codex/sessions?state=inactive&limit=50';
