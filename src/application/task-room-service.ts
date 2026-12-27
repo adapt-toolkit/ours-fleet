@@ -174,8 +174,7 @@ export interface TaskRoomServiceDeps {
   binPath?(): string;
   provisionMembers?: typeof provisionMembers;
   moveTaskToList?: typeof moveTaskToList;
-  workers?: TaskRoomWorkers;
-  launchDeletionWorker?(taskId: string): Promise<void>;
+  workers?: Partial<TaskRoomWorkers>;
   sleep?(ms: number): Promise<void>;
   now?(): number;
   /** Test seam: register a task room with the notification service before the Owner joins. */
@@ -801,7 +800,7 @@ export class TaskRoomApplicationService {
   }
 
   private workers() {
-    return this.deps.workers ?? taskRoomWorkers(this.configurationPath, this.deps.binPath?.());
+    return { ...taskRoomWorkers(this.configurationPath, this.deps.binPath?.()), ...this.deps.workers };
   }
 
   async launchTaskDeletionWorker(input: {
@@ -810,7 +809,7 @@ export class TaskRoomApplicationService {
     const { taskId } = input;
     const {pending,error} = await continueAccepted({
       waitMs: input.waitMs ?? 10_000, now: this.deps.now, sleep: this.deps.sleep,
-      launch: () => (this.deps.launchDeletionWorker ?? this.workers().settleTaskDeletion)(taskId),
+      launch: () => this.workers().settleTaskDeletion(taskId),
       observe: () => {
         try {
           const deletion = getDeletingTask(taskId).deletion;
@@ -827,16 +826,19 @@ export class TaskRoomApplicationService {
     return { deleted: !pending, pending, ...(error ? {error} : {}) };
   }
 
-  async launchRoomDeletionWorker(roomId: string, waitMs = 0, recoveryHint?: string) {
+  async launchRoomDeletionWorker(roomId: string, recorded: boolean, waitMs = 0, recoveryHint?: string) {
+    // Cowork can know a room that has never had a local record. Only a
+    // previously observed local record can prove completion by disappearing.
     const {pending,error} = await continueAccepted({
-      waitMs, now: this.deps.now, sleep: this.deps.sleep,
+      waitMs: recorded ? waitMs : 0, now: this.deps.now, sleep: this.deps.sleep,
       launch: () => this.workers().closeRoom(roomId),
       observe: () => {
+        if (!recorded) return { settled: false };
         const room = getRoomRecord(roomId);
         if (room && !room.close) throw new TaskStateError('No accepted room deletion.');
         return {settled: !room, error: room?.close?.error, error_at: room?.close?.error_at};
       },
-      recordFailure: message => recordManagedRoomCloseError(roomId, message,
+      recordFailure: message => !recorded ? Promise.resolve() : recordManagedRoomCloseError(roomId, message,
         recoveryHint ?? `External delete worker failed to start. Retry room delete ${roomId} ${roomId}.`),
     });
     return { deleted: !pending, pending, error };

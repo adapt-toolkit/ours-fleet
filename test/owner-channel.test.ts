@@ -1515,6 +1515,41 @@ describe('OwnerChannel deterministic command dispatch', () => {
     expect(String(sends[0].args?.text)).not.toContain('Restarting');
   });
 
+  it.each([false,true])('dispatches deletion of a Cowork-only room from Messenger (launch failure %s)',async failure=> {
+    const fleet = fakeFleet();
+    const fleetHome = mkdtempSync(join(tmpdir(), 'ours-owner-room-close-'));
+    dirs.push(fleetHome);
+    const previousHome = process.env.OURS_FLEET_HOME;
+    const previousProfile = process.env.OURS_CONFIG;
+    process.env.OURS_CONFIG = gatewayFixture(fleetHome).env.OURS_CONFIG;
+    process.env.OURS_FLEET_HOME = fleetHome;
+    const roomId = '01hzyk8m0000000000000000aa';
+    const configPath = join(fleetHome, 'fleet.yaml');
+    writeV2Fixture(configPath, 'rooms:\n  owner:\n    expected_cid: ' + OWNER_CID
+      + '\n  defaults:\n    attach_owner: false\n');
+    const { channel, client, queuePrompt } = setup(
+      [ownerMessage(591, 'wire-room-close', `/room close ${roomId} ${roomId}`)],
+      undefined,
+      { fleet, configPath },
+    );
+    if(failure)fleet.closeRoom.mockRejectedValueOnce(Error('failed to start'));
+    try{
+      await channel.drain();
+      expect(fleet.closeRoom).toHaveBeenCalledOnce();
+      expect(fleet.closeRoom).toHaveBeenCalledWith(roomId);
+      const texts=client.calls.filter(call=>call.name==='sendMessage').map(call=>String(call.args?.text));
+      expect(texts[0]).toContain('accepted');
+      expect(texts.join(' ')).not.toContain('Room deleted');
+      expect(texts.length).toBe(failure?2:1);
+      expect(queuePrompt).not.toHaveBeenCalled();
+    } finally {
+      if (previousProfile === undefined) delete process.env.OURS_CONFIG;
+      else process.env.OURS_CONFIG = previousProfile;
+      if (previousHome === undefined) delete process.env.OURS_FLEET_HOME;
+      else process.env.OURS_FLEET_HOME = previousHome;
+    }
+  });
+
   it('persists and acknowledges room-close acceptance before launching the external worker', async () => {
     const fleet = fakeFleet();
     const fleetHome = mkdtempSync(join(tmpdir(), 'ours-owner-room-close-'));

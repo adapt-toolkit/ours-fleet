@@ -534,8 +534,8 @@ async function launchTaskDeleteWorker(taskId: string, configPath?: string) {
   return { deleted: result.deleted, timedOut: result.pending };
 }
 
-async function launchRoomDeleteWorker(roomId: string, configPath?: string) {
-  const result = await taskRoomService(configPath).launchRoomDeletionWorker(roomId, PUBLIC_SETTLE_WAIT_MS);
+async function launchRoomDeleteWorker(roomId: string, recorded: boolean, configPath?: string) {
+  const result = await taskRoomService(configPath).launchRoomDeletionWorker(roomId, recorded, PUBLIC_SETTLE_WAIT_MS);
   const room = result.pending ? getRoomRecord(roomId) : undefined;
   if (room) recordFleetAuditPresentation({ kind: 'lifecycle_failure', resource: 'Room', id: roomId,
     label: room.room_name, state: room.state, category: result.error ? 'cleanup_failed' : 'cleanup_pending',
@@ -1611,22 +1611,23 @@ export function registerRoomCommands(parent: Command, cOpt: (cmd: Command) => Co
   ): Promise<void> => {
       try {
         if (id !== confirmId) throw taskRoomPublicError('room_confirmation_mismatch');
-        const previous = getRoomRecord(id);
-        await taskRoomService(opts.configuration).requestRoomDeletion({
+        const accepted = await taskRoomService(opts.configuration).requestRoomDeletion({
           actor: { kind: 'local_control', surface: 'cli' }, roomId: id,
         });
-        const closing = getRoomRecord(id);
-        const settled = await launchRoomDeleteWorker(id, opts.configuration);
+        const closing = accepted.room;
+        const settled = await launchRoomDeleteWorker(id, !!closing, opts.configuration);
         if (closing) auditRoom('delete', closing, closing.state,
           settled.deleted ? 'deleted' : 'closing');
         if (opts.json) {
-          console.log(JSON.stringify({ schema_version: 1, room_id: id, deleted: settled.deleted }, null, 2));
+          console.log(JSON.stringify({ schema_version: 1, room_id: id, deleted: settled.deleted,
+            ...(!closing ? { accepted: true, pending: true } : {}) }, null, 2));
           return;
         }
         if (settled.timedOut) {
           console.log(renderMarkdownFailure({
             kind: 'pending', subject: `room delete ${id} ${id}`,
-            detail: 'The deletion request was accepted and is still being settled.',
+            detail: closing ? 'The deletion request was accepted and is still being settled.'
+              : 'The deletion request was accepted. Cowork has not confirmed deletion.',
             action: `Run ours-fleet room delete ${id} ${id} again.`,
           }));
           return;

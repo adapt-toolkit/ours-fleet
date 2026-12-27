@@ -305,6 +305,19 @@ describe('room delete', () => {
     return room;
   }
 
+  it.each([false,true])('dispatches deletion of a Cowork-only room without claiming success (launch failure %s)', async failure=>{
+    expect(getRoomRecord(ROOM_ID)).toBeUndefined();
+    mocks.launchFleetWorker.mockImplementationOnce(async()=>{if(failure) throw Error('failed to start')});
+    const result=runRoom('delete',ROOM_ID,ROOM_ID);
+    if(failure)await expect(result).rejects.toThrow(ExitError);
+    else {
+      await result;
+      expect(out.join(' ')).toContain('accepted');
+    }
+    expect(mocks.launchFleetWorker).toHaveBeenCalledOnce();
+    expect(out.join(' ')).not.toContain('Room deleted');
+  });
+
   it('requires the room ID twice', async () => {
     await activeRoom();
     await expect(runRoom('delete', ROOM_ID)).rejects.toThrow("missing required argument 'confirm-id'");
@@ -1184,7 +1197,10 @@ describe('task finish', () => {
   it('the hidden worker durably records failures after terminal acceptance', async () => {
     mocks.deleteManagedRoom.mockRejectedValue(new Error('hidden worker failed'));
     const t = await activeTask();
+    beginFleetAuditCollection();
     await expect(run('finish', t.task_id)).rejects.toThrow(ExitError);
+    const events=consumeFleetAuditCollection().presentations ?? [];
+    expect(events.filter(event=>event.kind==='lifecycle_failure' && event.category==='settlement_failed')).toHaveLength(1);
     out = [];
     await expect(run('_settle', t.task_id)).rejects.toThrow(ExitError);
     expect(getTask(t.task_id)).toMatchObject({

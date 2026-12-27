@@ -84,3 +84,12 @@ If Fleet already issued the command when access expired, it withholds the
 receipt and sets `error.details.submitted: true`. Sign in again and check the
 conversation or the pending decision. Retrying the same input should reuse
 its original command ID. Sending it with a new ID can create a second message.
+
+## Room and task cleanup
+
+For a room listed only by Cowork, deletion starts a worker and reports the
+request as pending until deletion can be confirmed. Check the Cowork room
+list for the result. A failure to start the worker is reported immediately.
+
+The CLI now also sends one Owner notification when the worker itself reports
+a settlement or cleanup failure.

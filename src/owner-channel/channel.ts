@@ -1820,14 +1820,15 @@ export class OwnerChannel implements OwnerChannelHandle {
   ): Promise<void> {
     const app = new TaskRoomApplicationService(this.options.configPath, { workers: this.fleetOps });
     const actor = { kind: 'authenticated_owner' as const, surface: 'messenger' as const, cid: sender.id };
-    await app.requestRoomDeletion({ actor, roomId });
+    const accepted = await app.requestRoomDeletion({ actor, roomId });
     await this.send(sender.id, renderMarkdownFailure({
       kind: 'pending', subject: `/room delete ${roomId} ${roomId}`,
-      detail: 'The deletion request was accepted and is still being settled.',
+      detail: accepted.room ? 'The deletion request was accepted and is still being settled.'
+        : 'The deletion request was accepted. Cowork has not confirmed deletion.',
       action: `Run /room delete ${roomId} ${roomId} again if deletion remains pending.`,
     }), wireId);
     this.state.remember(wireId);
-    const result = await app.launchRoomDeletionWorker(roomId, 0,
+    const result = await app.launchRoomDeletionWorker(roomId, !!accepted.room, 0,
       `External delete worker failed to start. Retry /room delete ${roomId} ${roomId}.`);
     if (result.error) throw new Error(result.error);
   }
