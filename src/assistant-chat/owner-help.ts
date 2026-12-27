@@ -143,10 +143,10 @@ export const groups = {
     'task.block': 'Include reason.',
     'task.unblock': 'Clear block.',
     'task.review': 'Move to Review.',
-    'task.finish': 'Confirm the exact target. Follow the agreed acceptance criteria for this mission.',
-    'task.cancel': 'Use explicit confirmation.',
-    'task.delete': 'Use explicit confirmation. Removes mission and files.',
-    'task.files': 'Use explicit confirmation. Remove working directory of a Done mission.',
+    'task.finish': 'Use the mission key or ID when the agreed acceptance criteria are met.',
+    'task.cancel': 'Use the mission key or ID. Check task.get for pending settlement.',
+    'task.delete': 'Repeat the mission target in params.confirmation. Removes mission and files.',
+    'task.files': 'Repeat the mission target in params.confirmation. Remove the working directory of a Done mission.',
     'task.progress': 'One milestone in text.',
     'task.report': 'Use markdown and expectedMarkdown.',
     'member.preview':
@@ -157,8 +157,7 @@ export const groups = {
     'task.layout': 'Use layout and expectedLayout (null if none).',
     'task.rooms': 'Inspect members and readiness.',
     'room.open': 'Use room key in room.',
-    'room.close':
-      'Use the exact room key in room and confirmation equal to the named mission target.',
+    'room.close': 'Target the mission and use the exact room key in room.',
     'room.cleanup': 'Retry layout cleanup.',
   },
   organization: {

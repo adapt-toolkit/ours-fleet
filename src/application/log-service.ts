@@ -3,7 +3,7 @@ import { createHmac, randomBytes } from 'node:crypto';
 import { join } from 'node:path';
 import type { Exec } from '../exec.js';
 import { realExec } from '../exec.js';
-import { logsRoot } from '../paths.js';
+import { agentDir, logsRoot } from '../paths.js';
 import type { SupervisorBackend } from '../supervisor/types.js';
 import { ROLE_NAME_RE } from '../config.js';
 import { FleetError } from './errors.js';
@@ -73,6 +73,16 @@ export function compactMonitorStreamHiccups(records: LogRecord[]): LogRecord[] {
   return result;
 }
 
+export function roleLogArgs(backend: SupervisorBackend, roleId: string, follow: boolean, temporary = false) {
+  if (!ROLE_NAME_RE.test(roleId)) throw new FleetError('invalid_request', 'invalid role id');
+  // Both the Fleet parent and the detached temporary runner write this file.
+  // Backend logsArgs addresses a permanent role (or its tmux pane).
+  if (temporary) return {
+    cmd: 'tail', args: [...(follow ? ['-f'] : ['-n', '200']), join(agentDir(roleId, true), 'supervisor.log')],
+  };
+  return backend.logsArgs(roleId, follow);
+}
+
 export class StructuredLogService {
   private readonly cursorKey = randomBytes(32);
   constructor(
@@ -80,14 +90,14 @@ export class StructuredLogService {
     private readonly exec: Exec = realExec,
   ) {}
 
-  source(roleId: string): RoleLogSource {
+  source(roleId: string, temporary = false): RoleLogSource {
     if (!ROLE_NAME_RE.test(roleId)) throw new FleetError('invalid_request', 'invalid role id');
-    return { tail: (limit, cursor) => this.tail(roleId, limit, cursor) };
+    return { tail: (limit, cursor) => this.tail(roleId, temporary, limit, cursor) };
   }
 
-  private async tail(roleId: string, requested: number, cursor?: string): Promise<LogPage> {
+  private async tail(roleId: string, temporary: boolean, requested: number, cursor?: string): Promise<LogPage> {
     const limit = Math.min(Math.max(requested, 1), 1_000);
-    const source = this.backend.logsArgs(roleId, false);
+    const source = roleLogArgs(this.backend, roleId, false, temporary);
     const args = { cmd: source.cmd, args: [...source.args] };
     const count = args.args.indexOf('-n');
     if (count >= 0) args.args[count + 1] = String(limit);
