@@ -337,3 +337,12 @@ replayed. Only direct loopback HTTP origins (`127.0.0.1`) are supported;
 redirects, external hosts and forwarded requests are rejected. No cross-host
 support, discovery protocol, mission service, or room conversation limits are
 introduced.
+
+## Mission-owned runs
+
+Standalone layout commands cannot create or change a run named
+`task-<mission-id>` with a canonical mission ID. Use the mission's room
+controls to open or archive its rooms. Inspect the mission with
+`ours-fleet task show <mission-id>`. Read-only `layout status` remains available.
+If the mission record is missing or corrupt, preserve the run and mission
+files for manual review before attempting recovery.

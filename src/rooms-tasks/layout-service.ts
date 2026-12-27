@@ -146,6 +146,18 @@ export const layoutRunPath = (id: string): string => {
   const root = join(stateRoot(), 'layouts'); mkdirSync(root, { recursive: true, mode: 0o700 });
   assertLayoutFile(root, true); return join(root, id + '.json');
 };
+function taskLayoutOwner(id: string) {
+  return /^task-([0-9a-z]{9}[0-9a-f]{8})$/.exec(id)?.[1];
+}
+
+/** Standalone commands have no mission journal or task admission. */
+export function standaloneLayout(id: string | undefined, configPath?: string) {
+  const owner = id && taskLayoutOwner(id);
+  if (owner)
+    throw Error(`This layout belongs to a mission. Use its room controls. Inspect it with ours-fleet task show ${owner}. If the mission record is missing or corrupt, preserve the files for manual review.`);
+  return new RoomLayoutService(configPath);
+}
+
 export class RoomLayoutService {
   constructor(private configPath?: string) {}
   list(): Record<string, RoomLayoutDefinition> {
@@ -190,7 +202,7 @@ export class RoomLayoutService {
   }
   /** A task's layout rooms attempt notification registration before Owner admission. */
   private beforeOwner(id: string): ((roomCid: string) => Promise<void>) | undefined {
-    const taskId = /^task-([0-9a-z]{9}[0-9a-f]{8})$/.exec(id)?.[1];
+    const taskId = taskLayoutOwner(id);
     return taskId ? async roomCid => (await import('../notifications/mission-ownership.js')).associateRoomNotifications(taskId, roomCid) : undefined;
   }
   open(id: string, cleanup = false): RoomLayout {

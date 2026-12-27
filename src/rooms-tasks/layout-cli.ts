@@ -3,7 +3,7 @@ import { dirname, resolve } from 'node:path';
 import { LayoutBindingGrants } from './layout-binding-grants.js';
 import { Command } from 'commander';
 import { stringify } from 'yaml';
-import { RoomLayoutService } from './layout-service.js';
+import { RoomLayoutService, standaloneLayout } from './layout-service.js';
 import { layoutSupervisorId } from './layout-control.js';
 import { assertLayoutFile, readRoomLayout } from './layout-config.js';
 import { parseFleetDocument } from '../config-yaml.js';
@@ -69,21 +69,21 @@ export function registerLayoutCommands(parent: Command, cOpt: (cmd: Command) => 
   command('create <name>' , 'snapshot a layout without creating rooms or agents')
     .option('--id <id>', 'unique layout instance ID').option('--bindings <file>', 'YAML mapping participant keys to exact instance references')
     .action(action(async (name: string, opts: Options) => {
-      const service = new RoomLayoutService(opts.configuration);
+      const service = standaloneLayout(opts.id, opts.configuration);
       const created = await service.create(name, opts.bindings ? readLayoutBindings(opts.bindings) : {}, opts.id);
       emit({ id: created.id, state: created.state });
     }));
   command('status <id>', 'inspect room membership and agent instances').action(action((id: string, opts: Options) => emit({ id, state: new RoomLayoutService(opts.configuration).open(id, true).snapshot() })));
   command('open <id> <room>', 'open any declared room, reusing its participant instances')
     .action(action(async (id: string, room: string, opts: Options) => {
-      const engine = new RoomLayoutService(opts.configuration).open(id); await engine.activate(layoutSupervisorId(), room); emit({ id, state: engine.snapshot() });
+      const engine = standaloneLayout(id, opts.configuration).open(id); await engine.activate(layoutSupervisorId(), room); emit({ id, state: engine.snapshot() });
     }));
   command('close-room <id> <room>', 'archive one room, keeping agents available to other rooms')
     .action(action(async (id: string, room: string, opts: Options) => {
-      const engine = new RoomLayoutService(opts.configuration).open(id, true); await engine.closeRoom(layoutSupervisorId(), room); emit({ id, state: engine.snapshot() });
+      const engine = standaloneLayout(id, opts.configuration).open(id, true); await engine.closeRoom(layoutSupervisorId(), room); emit({ id, state: engine.snapshot() });
     }));
   command('close <id>', 'archive rooms and stop only agents created by this layout instance')
     .action(action(async (id: string, opts: Options) => {
-      const engine = new RoomLayoutService(opts.configuration).open(id, true); await engine.close(layoutSupervisorId()); emit({ id, state: engine.snapshot() });
+      const engine = standaloneLayout(id, opts.configuration).open(id, true); await engine.close(layoutSupervisorId()); emit({ id, state: engine.snapshot() });
     }));
 }
