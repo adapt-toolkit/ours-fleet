@@ -16,6 +16,11 @@ export interface SupervisorToolRequest {
   arguments?: Record<string, unknown>;
 }
 
+// The generic CLI/App bridge operates a named Ours identity. It does not
+// prove that the agent itself requested a mission, authored a contribution
+// or sent a personal reply. These tools run on the direct managed endpoint.
+const runtimeBound = (name: string) => /^fleet_(?:owner$|assistant_|agent_|task_|status_)/.test(name);
+
 /** CLI and REST use the same fixed-identity MCP server as the agent harness. */
 export class SupervisorOursTools {
   private async withClient<T>(role: string, work: (client: Client, identity: {
@@ -94,24 +99,28 @@ export class SupervisorOursTools {
   }
 
   list(role: string) {
-    return this.withClient(role, async (client, identity) => ({
-      agent: role, identity, ...(await client.listTools()),
-    }));
+    return this.withClient(role, async (client, identity) => {
+      const { tools, ...page } = await client.listTools();
+      return { agent: role, identity, ...page, tools: tools.filter(tool => !runtimeBound(tool.name)) };
+    });
   }
 
   call(role: string, request: SupervisorToolRequest, expected?: {address:string;generation:number}) {
-    if (request?.tool === 'fleet_owner') throw new FleetError('forbidden', 'only the personal Assistant may request Owner actions');
     if (!request || typeof request.tool !== 'string'
         || (request.arguments !== undefined && (!request.arguments || typeof request.arguments !== 'object' || Array.isArray(request.arguments))))
       throw new FleetError('invalid_request', 'tool and object arguments are required');
+    const name = request.tool;
+    if (runtimeBound(name))
+      throw new FleetError('forbidden', 'Use the authenticated agent runtime or the direct Fleet operation.');
+    const args = structuredClone(request.arguments ?? {});
     return this.withClient(role, async (client, identity, verify) => {
       if(expected && (expected.generation!==identity.generation || expected.address!==identity.address))
         throw new FleetError('stale_state','Agent identity changed');
       const { tools } = await client.listTools();
-      if (!tools.some(tool => tool.name === request.tool))
+      if (!tools.some(tool => tool.name === name))
         throw new FleetError('forbidden', 'tool is not exposed by the fixed-identity supervisor');
       await verify();
-      const result = await client.callTool({ name: request.tool, arguments: request.arguments ?? {} });
+      const result = await client.callTool({ name, arguments: args });
       return { agent: role, identity, result };
     });
   }

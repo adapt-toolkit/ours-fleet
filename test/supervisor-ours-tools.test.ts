@@ -4,6 +4,7 @@ import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { execFile } from 'node:child_process';
 import { socketPath } from '../src/socket-path.js';
+import { SupervisorOursTools } from '../src/application/supervisor-ours-tools.js';
 import { Wire } from '../src/agent-ours/wire.js';
 import { binderKey } from '../src/agent-ours/state.js';
 import { RoleControlServer } from '../src/session/control.js';
@@ -34,6 +35,7 @@ async function fixture(temporary = false) {
   const endpoint = await startMcpEndpoint({
     socket: socketPath(join(dir, '.ours-bridge', 'g7.sock')), capability: 'test-private-capability', generation: 7,
     runtime: { admit: async () => () => {} } as never,
+    managedRuntime: () => ({role: 'Alpha', dir, cid, generation: 7, capability: 'test-private-capability', task: false}),
     client: {
       currentIdentity: async () => { identityReads++; return liveIdentity; },
       listContacts: async () => { calls++; return { contacts: [], origins: {} }; },
@@ -138,6 +140,12 @@ it('REST uses the same real bridge, authenticates reads and requires CSRF for ca
   const tools = await server.app.inject({ method: 'GET', url: list, headers });
   expect(tools.statusCode, tools.body).toBe(200);
   expect(tools.json().identity.address).toBe(cid);
+  expect(tools.json().tools.map((value: {name:string}) => value.name)).not.toContain('fleet_owner');
+  for (const tool of ['fleet_owner', 'fleet_assistant_task', 'fleet_assistant_team_readiness']) {
+    const denied = await server.app.inject({ method:'POST', url:call,
+      headers: { ...headers, 'x-csrf-token': exchange.json().csrfToken }, payload: { tool } });
+    expect(denied.statusCode, denied.body).toBe(403);
+  }
   expect((await server.app.inject({ method: 'POST', url: call, headers, payload: { tool: 'list_contacts' } })).statusCode).toBe(403);
   expect(f.calls()).toBe(0);
   const accepted = await server.app.inject({ method: 'POST', url: call,
@@ -292,4 +300,12 @@ it.each(['identity', 'duplicate', 'descriptor'])('legacy selection %s change dur
   expect(result.code).toBe(1);
   expect(result.stderr).toContain('assignment changed');
   expect(f.calls()).toBe(0);
+});
+
+it('does not let the generic Ours proxy speak for a managed runtime', () => {
+  const api = new SupervisorOursTools();
+  for (const tool of ['fleet_owner', 'fleet_assistant_task', 'fleet_assistant_team_readiness',
+    'fleet_agent_reply_text', 'fleet_assistant_publish', 'fleet_task_progress_append', 'fleet_status_publish']) {
+    expect(() => api.call('Alpha', { tool })).toThrow(expect.objectContaining({ code: 'forbidden' }));
+  }
 });

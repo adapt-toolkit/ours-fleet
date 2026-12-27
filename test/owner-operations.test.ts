@@ -395,7 +395,7 @@ it('moves one real mission with its key preserved and keeps progress under Assis
   expect(api.getTask(id).task.brief).toEqual('New brief');
   expect((await run('task.progress', id, { text: 'Moved' })).state).toBe('succeeded');
   expect(api.getTask(id).task.progress?.at(-1)?.author.role).toBe('Assistant');
-  expect((await run('task.delete', id, { confirmation: id })).state).not.toBe('succeeded');
+  expect(await run('task.delete', id, { confirmation: 'different' })).toMatchObject({ state: 'rejected', code: 'forbidden' });
 });
 it('requires a stored reply before stopping Assistant and records exactly one command', async () => {
   const source = message(),
