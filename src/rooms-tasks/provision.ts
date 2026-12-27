@@ -70,6 +70,8 @@ export interface ProvisionMembersInput {
   append?: boolean;
   /** Durable name allocation key for an appended member (`add:<requestId>`). */
   allocationKey?: string;
+  retainOnly?: boolean;
+  primaryLaunch?: ReturnType<import('./primary-room-review.js').PrimaryRoomReview['bind']>;
   reviewedLaunch?: import('./reviewed-addition.js').ReviewedLaunch;
 }
 
@@ -652,6 +654,7 @@ async function provisionMembersUnlocked(input: ProvisionMembersInput): Promise<R
   const existing = getRoomRecord(roomId);
   if (!existing?.room_identity_cid)
     throw new Error(`room ${roomId} has no pinned room identity CID`);
+  input.primaryLaunch?.checkRoom(existing);
   if (existing.workspace) {
     validateWorkspace(existing.workspace, taskId ? 'task' : 'room', taskId ?? roomId);
     ensureWorkspace(existing.workspace);
@@ -703,10 +706,15 @@ async function provisionMembersUnlocked(input: ProvisionMembersInput): Promise<R
     sleep: input.startupWait?.sleep ?? (ms => new Promise(resolve => setTimeout(resolve, ms))),
   };
 
-  if (!input.append) advanceSaga(roomId, 'join_role_groups', 4);
+  if (!input.append) {
+    const joining = advanceSaga(roomId, 'join_role_groups', 4);
+    if (input.primaryLaunch) pendingAppend = joining;
+  }
   try {
     const initialRoom = await cowork.recoverRoom(roomId);
     checkAppend(pendingAppend);
+    if (input.primaryLaunch && (initialRoom.room_id !== roomId || initialRoom.identity_cid !== roomIdentityCid))
+      throw new AppendChanged();
     assertCoworkRoomPolicy(initialRoom, roomPolicy.anonymous);
     reconcileMemberSeats(roomId, members, initialRoom.seats, existing.owner_seat_cid);
     for (const member of members) {
@@ -725,6 +733,15 @@ async function provisionMembersUnlocked(input: ProvisionMembersInput): Promise<R
         provision: input, member, settings: settings.get(member.name)!, task, roomIdentityCid,
       })) continue;
 
+      if (input.retainOnly) throw Error('A retained member is missing. Review the current selection before replacement.');
+      if (input.primaryLaunch) {
+        pendingAppend = getRoomRecord(roomId);
+        input.primaryLaunch.checkRoom(pendingAppend);
+      }
+      const reviewedLaunch = input.primaryLaunch
+        ? input.primaryLaunch.launch(member.slot, member.name, (currentSeat.launch?.attempt ?? 0) + 1,
+          input.binPath, input.configPath)
+        : input.reviewedLaunch;
       const setting = settings.get(member.name)!;
       const env = { ...process.env, ...(cfg.defaults.env as Record<string, string> | undefined), ...setting.definition.env };
       const local = await readDefaultPrincipalCid(env) === principalCidOf(roomIdentityCid);
@@ -738,6 +755,7 @@ async function provisionMembersUnlocked(input: ProvisionMembersInput): Promise<R
           throw new Error('cannot verify room before failed-attempt invite cleanup');
         if (observed.seats.some(seat => seat.invite_id === previousInviteId && seat.seat_state !== 'removed'))
           throw new Error('failed-attempt invite has an admitted seat; reconcile before replacing the member');
+        checkAppend(pendingAppend);
         await cowork.revokeInvite(roomId, previousInviteId);
       }
 
@@ -770,7 +788,7 @@ async function provisionMembersUnlocked(input: ProvisionMembersInput): Promise<R
           updateMemberSeats(roomId, seats);
         }
         await launchMember({
-          provision: input,
+          provision: { ...input, reviewedLaunch },
           member,
           settings: setting,
           startup: {
@@ -815,7 +833,7 @@ async function provisionMembersUnlocked(input: ProvisionMembersInput): Promise<R
       }
     }
   } catch (error) {
-    if (error instanceof MemberNotStarted || error instanceof AppendChanged) throw error;
+    if ((error instanceof MemberNotStarted && input.append) || error instanceof AppendChanged) throw error;
     const reason = error instanceof Error ? error.message : String(error);
     setSagaError(roomId, reason,
       input.reviewedLaunch ? 'Inspect the existing member and its invitation before recovery.'

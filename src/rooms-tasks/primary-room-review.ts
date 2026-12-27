@@ -1,0 +1,289 @@
+import { memberSettings } from './member-review.js';
+import { randomBytes } from 'node:crypto';
+import { existsSync, mkdirSync, readFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { stateRoot } from '../paths.js';
+import { canonicalJson } from '../canonical-json.js';
+import { replaceFileAtomically, withFileLock } from '../atomic-file.js';
+import { pinSelection } from '../application/session-catalog.js';
+import { requireManualLaunch } from '../application/team-authority.js';
+import { FLEET_PROXY_CALLER_ENV, FLEET_PROXY_STATE_DIR_ENV } from '../fleet-proxy.js';
+import { configurationFingerprint } from '../application/creation-admission.js';
+import type { TaskRoomActor } from '../application/task-room-service.js';
+import type { FleetConfig, AgentTemplateDefinition } from '../config.js';
+import { getTask } from './task-state.js';
+import type { TaskRecord, TemplateSnapshot, RoomOrchestrationRecord } from './types.js';
+import { sha256Text } from './member-startup.js';
+import { readLaunchSnapshot } from './launch-snapshot.js';
+import { reviewedSeat } from './reviewed-addition.js';
+import type { MemberPreview } from './add-member.js';
+
+export interface RoomReviewRequest {
+  confirmation?: string;
+  /** Re-check the authenticated sender on the same connection at the effect boundary. */
+  assertOwner?: () => void;
+}
+
+export class RoomChoiceRequired extends Error {
+  readonly name = 'RoomChoiceRequired';
+  constructor(
+    readonly confirmation: string,
+    lines: string[],
+  ) {
+    super(
+      [
+        'Review the room members before starting.',
+        ...lines,
+        'To accept, repeat this command with --confirm-members=' + confirmation,
+      ].join('\n'),
+    );
+  }
+}
+
+const digest = (x: unknown) => sha256Text(canonicalJson(x));
+const publicValue = (x: string) => JSON.stringify(x).replace(/[\u202a-\u202e\u2066-\u2069]/gu, '');
+// The durable JSON representation omits optional undefined fields.
+function unsealed({ launch_snapshot_hash: _, ...plan }: TemplateSnapshot) {
+  return JSON.parse(JSON.stringify(plan));
+}
+
+export function taskReviewTarget(task: TaskRecord, room?: RoomOrchestrationRecord) {
+  return {
+    operation: 'task.start' as const,
+    task: task.task_id,
+    created: task.created_at,
+    room: room?.room_id,
+    cid: room?.room_identity_cid,
+    roomCreated: room?.created_at,
+  };
+}
+
+export type PrimaryRoomReview = NonNullable<Awaited<ReturnType<typeof reviewPrimaryRoom>>>;
+
+// Only a fresh manual action can use an approved selection. A stored choice
+// never authorizes a worker, a proxy, a different target or a different plan.
+export async function reviewPrimaryRoom(input: {
+  review?: RoomReviewRequest;
+  actor: TaskRoomActor;
+  cfg: FleetConfig;
+  template?: TemplateSnapshot;
+  definitions?: Record<string, AgentTemplateDefinition>;
+  target:
+    | ReturnType<typeof taskReviewTarget>
+    | { operation: 'task.create'; title: string; list: string }
+    | { operation: 'room.create'; name: string };
+  action: object;
+}) {
+  const { review, actor, cfg, template, target, action } = input;
+  if (!review || !template?.members.length) return;
+  const manual = () => {
+    requireManualLaunch(
+      !!process.env[FLEET_PROXY_STATE_DIR_ENV] ||
+        !!process.env[FLEET_PROXY_CALLER_ENV] ||
+        !(
+          (actor.kind === 'local_control' && actor.surface === 'cli') ||
+          (actor.kind === 'authenticated_owner' && !!actor.cid && !!review.assertOwner)
+        ),
+    );
+    review.assertOwner?.();
+  };
+  manual();
+  const version = configurationFingerprint(cfg.files);
+  const defs = template.launch_snapshot_hash
+    ? readLaunchSnapshot(template.launch_snapshot_hash)
+    : (input.definitions ?? cfg.agentTemplates);
+  // Some pre-snapshot rooms only have a per-slot template fingerprint.
+  // Keep the freshly reviewed matching material in this command alone.
+  const legacy = new Map<string, AgentTemplateDefinition>();
+  const choices = template.members.map((member) => {
+    const definition = defs?.[member.launch_definition_id ?? member.agent_template];
+    if (
+      !cfg.resolveAgentDefinition ||
+      !definition ||
+      member.agent_template_hash !== digest(definition)
+    )
+      throw Error('Review the current room member definitions before starting.');
+    if (!template.launch_snapshot_hash && !member.launch_definition_id && !input.definitions)
+      legacy.set(member.slot, structuredClone(definition));
+    const identity = 'RoomMember_' + member.slot;
+    const role = cfg.resolveAgentDefinition(identity, { ...definition, identity });
+    const choice = memberSettings(role);
+    return { slot: member.slot, choice };
+  });
+  const account = pinSelection(choices.map((c) => c.choice.harness));
+  const plan = digest(unsealed(template));
+  const keyFor = (target: object) => digest({ actor, target, configuration: cfg.files[0] });
+  const selectionFor = (key: string) =>
+    digest({
+      key,
+      plan,
+      choices,
+      owner: cfg.rooms?.owner.expected_cid,
+      subscription: account.revision ?? null,
+    });
+  const key = keyFor(target);
+  const selection = selectionFor(key);
+  const binding = digest({ selection, action });
+  const assertCurrent = () => {
+    manual();
+    account.assertSelected();
+    if (version !== configurationFingerprint(cfg.files)) throw Error('Room launch inputs changed.');
+  };
+  const root = join(stateRoot(), 'room-choices');
+  mkdirSync(root, { recursive: true, mode: 0o700 });
+  const path = join(root, key + '.json');
+  const current = () => (existsSync(path) ? JSON.parse(readFileSync(path, 'utf8')) : {});
+  await withFileLock(path + '.lock', () => {
+    assertCurrent();
+    const previous = current();
+    if (review.confirmation === undefined && previous.approved === selection) return;
+    if (
+      review.confirmation &&
+      previous.pending === digest({ binding, confirmation: review.confirmation })
+    ) {
+      replaceFileAtomically(path, JSON.stringify({ approved: selection }), 0o600);
+      return;
+    }
+    const confirmation = randomBytes(12).toString('hex');
+    replaceFileAtomically(
+      path,
+      JSON.stringify({ approved: previous.approved, pending: digest({ binding, confirmation }) }),
+      0o600,
+    );
+    throw new RoomChoiceRequired(
+      confirmation,
+      choices.map(({ choice }, i) => {
+        const m = template.members[i];
+        return [
+          publicValue(m.slot) + ' × ' + m.count,
+          publicValue(m.role_preset?.id ?? m.role_label ?? m.role),
+          publicValue(m.agent_template),
+          ...(m.brain_preset ? [publicValue(m.brain_preset.id)] : []),
+          publicValue(choice.harness),
+          publicValue(choice.session),
+          [choice.model ?? 'default model', ...choice.fallbacks].map(publicValue).join(' → '),
+          publicValue(choice.effort ?? 'default effort'),
+        ].join(' · ');
+      }),
+    );
+  });
+  const guard = () => {
+    assertCurrent();
+    if (current().approved !== selection) throw Error('Room selection changed.');
+  };
+  guard();
+  let bound = false;
+  return {
+    guard,
+    // A task can be interrupted while admitting its Owner. Remember its choice
+    // under the newly published room generation for the next explicit Start.
+    async rememberTask(room: RoomOrchestrationRecord) {
+      if (!room.task_id) return;
+      guard();
+      const task = getTask(room.task_id);
+      if (
+        !room.room_identity_cid ||
+        task.room_id !== room.room_id ||
+        task.room_identity_cid !== room.room_identity_cid ||
+        task.terminal_intent ||
+        task.deletion ||
+        task.assistant_intent ||
+        !room.template_snapshot ||
+        digest(unsealed(room.template_snapshot)) !== plan
+      )
+        throw Error('Task room changed.');
+      const next = keyFor(taskReviewTarget(task, room));
+      const destination = join(root, next + '.json');
+      await withFileLock(destination + '.lock', () => {
+        guard();
+        if (!existsSync(destination))
+          replaceFileAtomically(
+            destination,
+            JSON.stringify({ approved: selectionFor(next) }),
+            0o600,
+          );
+      });
+    },
+    bind(room: RoomOrchestrationRecord) {
+      guard();
+      if (
+        bound ||
+        !room.template_snapshot ||
+        (!room.template_snapshot.launch_snapshot_hash && legacy.size !== choices.length) ||
+        digest(unsealed(room.template_snapshot)) !== plan
+      )
+        throw Error('Room plan changed.');
+      bound = true;
+      const template = structuredClone(room.template_snapshot);
+      const used = new Set<string>();
+      // Provisioning acquires its locks asynchronously. A later owner of
+      // the same room ID must never receive this command's invitations.
+      const checkRoom = (current?: RoomOrchestrationRecord) => {
+        guard();
+        if (
+          !current ||
+          current.state !== 'provisioning' ||
+          current.close ||
+          current.room_id !== room.room_id ||
+          current.created_at !== room.created_at ||
+          !room.room_identity_cid ||
+          current.room_identity_cid !== room.room_identity_cid ||
+          current.task_id !== room.task_id ||
+          current.owner_seat_cid !== room.owner_seat_cid ||
+          !current.template_snapshot ||
+          canonicalJson(current.template_snapshot) !== canonicalJson(template)
+        )
+          throw Error('Room reservation changed.');
+        if (room.task_id) {
+          const task = getTask(room.task_id);
+          if (
+            task.room_id !== current.room_id ||
+            task.room_identity_cid !== current.room_identity_cid ||
+            task.deletion ||
+            task.terminal_intent ||
+            task.assistant_intent ||
+            task.layout ||
+            task.state !== 'provisioning' ||
+            (target.operation === 'task.start' &&
+              (target.task !== task.task_id ||
+                target.created !== task.created_at ||
+                (target.room && keyFor(taskReviewTarget(task, current)) !== key)))
+          )
+            throw Error('Task reservation changed.');
+        }
+      };
+      const launch = (
+        slot: string,
+        roleId: string,
+        attempt: number,
+        binPath: string,
+        configPath?: string,
+      ) => {
+        guard();
+        const index = choices.findIndex((c) => c.slot === slot);
+        if (index < 0 || used.has(roleId) || !room.room_identity_cid)
+          throw Error('Unexpected room member.');
+        used.add(roleId);
+        const preview: MemberPreview = { ...choices[index].choice, previewHash: selection };
+        return reviewedSeat({
+          mode: 'primary',
+          legacyDefinition: legacy.get(slot),
+          index,
+          attempt,
+          template,
+          roleId,
+          preview,
+          binPath,
+          configPath,
+          taskId: room.task_id,
+          roomId: room.room_id,
+          surface: actor.kind === 'local_control' ? 'cli' : 'web',
+          guard,
+          assertReservation: guard,
+          original: room,
+        });
+      };
+      return { checkRoom, launch };
+    },
+  };
+}

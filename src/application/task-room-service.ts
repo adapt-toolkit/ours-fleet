@@ -1,3 +1,4 @@
+import { reviewPrimaryRoom, taskReviewTarget, type RoomReviewRequest, type PrimaryRoomReview } from '../rooms-tasks/primary-room-review.js';
 import { requireManualLaunch } from './team-authority.js';
 import { canonicalAddress, samePrincipal } from '../ours-address.js';
 import { FleetConfigService } from '../web/fleet-config-service.js';
@@ -128,6 +129,7 @@ export class TaskRoomApplicationError extends Error {
 }
 
 export interface CreateTaskRequest {
+  memberReview?: RoomReviewRequest;
   actor: TaskRoomActor;
   title: string;
   brief?: string;
@@ -146,6 +148,7 @@ export interface CreateTaskRequest {
   deferLayoutStart?: boolean;
 }
 export interface CreateRoomRequest {
+  memberReview?: RoomReviewRequest;
   actor: TaskRoomActor;
   name: string;
   template?: string;
@@ -439,6 +442,12 @@ export class TaskRoomApplicationService {
       launchDefinitions = preparedPlan.launchDefinitions;
     }
     const brief = request.briefFile ? readFileSync(request.briefFile, 'utf8') : request.brief;
+    const primary = request.backlog || request.noRoom ? undefined : await reviewPrimaryRoom({
+      review: request.memberReview, actor: request.actor, cfg,
+      template: preparedPlan?.snapshot, definitions: launchDefinitions,
+      target: { operation: 'task.create', title: request.title, list: request.list ?? 'default' },
+      action: { brief, roomPolicy, key: request.idempotencyKey },
+    });
     const unlock = preparedPlan ? acquireLaunchSnapshotLock() : undefined;
     let sealedHash: string | undefined;
     let task: TaskRecord;
@@ -477,7 +486,7 @@ export class TaskRoomApplicationService {
       try {
         const room = await this.provisionRoom(cfg, task, template!, created => {
           task = updateTaskRoom(task.task_id, created.room_id, created.room_identity_cid!);
-        }, launchDefinitions, roomPolicy);
+        }, launchDefinitions, roomPolicy, primary);
         task = readTask(task.task_id);
         void room;
       } catch (error) {
@@ -501,6 +510,7 @@ export class TaskRoomApplicationService {
     const cfg = (this.deps.loadConfiguration ?? loadConfig)(this.configurationPath);
     const brief = request.briefFile ? readFileSync(request.briefFile, 'utf8') : request.brief;
     let template: TemplateSnapshot | undefined;
+    let definitions: Record<string, import('../config.js').AgentTemplateDefinition> | undefined;
     if (request.template) {
       const definition = resolveTemplate(request.template, cfg.roomTemplates ?? {});
       if (!definition) throw new TaskRoomApplicationError(
@@ -508,19 +518,22 @@ export class TaskRoomApplicationService {
       if (request.members && Object.keys(request.members).length) {
         const prepared = prepareExecutionPlan(definition, cfg, request.members);
         template = prepared.snapshot;
-        const roomPolicy = resolveRoomLaunchPolicy(template, request.anonymous);
-        return this.provisionRoom(cfg, { title: request.name, brief, goal: request.goal },
-          template, () => {}, prepared.launchDefinitions, roomPolicy);
-      }
-      template = snapshotTemplate(definition, cfg.agentTemplates);
+        definitions = prepared.launchDefinitions;
+      } else template = snapshotTemplate(definition, cfg.agentTemplates);
     }
     const roomPolicy = resolveRoomLaunchPolicy(template, request.anonymous);
+    const primary = await reviewPrimaryRoom({
+      review: request.memberReview, actor: request.actor, cfg, template, definitions,
+      target: { operation: 'room.create', name: request.name },
+      action: { brief, goal: request.goal, roomPolicy },
+    });
     return this.provisionRoom(cfg, {
       title: request.name, brief, goal: request.goal,
-    }, template, () => {}, undefined, roomPolicy);
+    }, template, () => {}, definitions, roomPolicy, primary);
   }
 
   async startTask(input: {
+    memberReview?: RoomReviewRequest;
     actor: TaskRoomActor; taskId: string; template?: string; members?: MemberOverrides; anonymous?: boolean; deferLayoutStart?: boolean;
   }): Promise<TaskRecord> {
     const result = await this.ensureTaskWork(input);
@@ -1211,6 +1224,7 @@ export class TaskRoomApplicationService {
 
   async ensureTaskWork(input: {
     expectedAssistantSeal?: string;
+    memberReview?: RoomReviewRequest;
     actor: TaskRoomActor; taskId: string; template?: string; members?: MemberOverrides; anonymous?: boolean; deferLayoutStart?: boolean;
   }): Promise<{ task: TaskRecord; status: 'ready' | 'already_active' | 'in_progress' }> {
     requireManualLaunch();
@@ -1322,6 +1336,16 @@ export class TaskRoomApplicationService {
       throw new TaskRoomApplicationError('template_mismatch', 'template mismatch', {
         requested: `${snapshot.name}@${snapshot.version}`, room: task.room_id,
         provisioned: `${room.template_snapshot.name}@${room.template_snapshot.version}` });
+    // Already supervised members have their own launch proof. Let retention
+    // verify it; that path is never a grant to launch a replacement.
+    const retainOnly = Boolean(room && room.member_seats.length > 0 &&
+      room.member_seats.length === snapshot.members.reduce((n, m) => n + m.count, 0) &&
+      room.member_seats.every(s => s.seat_state === 'active' || s.launch?.state === 'launched'));
+    const primary = retainOnly ? undefined : await reviewPrimaryRoom({
+      review: input.memberReview, actor: input.actor, cfg, template:snapshot, definitions:launchDefinitions,
+      target: taskReviewTarget(task,room),
+      action: { title:task.title, brief:task.brief, roomPolicy },
+    });
     if (preparedPlan && !task.room_id) {
       const unlock = acquireLaunchSnapshotLock();
       let sealed: TemplateSnapshot | undefined;
@@ -1349,7 +1373,7 @@ export class TaskRoomApplicationService {
       try {
         await this.provisionRoom(cfg, task, snapshot, created => {
           task = updateTaskRoom(task.task_id, created.room_id, created.room_identity_cid!);
-        }, launchDefinitions, roomPolicy);
+        }, launchDefinitions, roomPolicy, primary);
         task = readTask(task.task_id);
       } catch (error) {
         if (error instanceof CoworkUnavailableError)
@@ -1380,6 +1404,7 @@ export class TaskRoomApplicationService {
           throw new ConfigError('rooms: configuration is required before creating or querying rooms');
         const cowork = this.deps.cowork ? this.deps.cowork(cfg) : createCoworkAdapter({ configPath: cfg.rooms.cowork?.config });
         await (this.deps.provisionMembers ?? provisionMembers)({ configPath: this.configurationPath, cfg, cowork, roomId: room.room_id,
+          primaryLaunch: primary?.bind(room), retainOnly,
           taskId: task.task_id, template: snapshot, binPath: (this.deps.binPath ?? getBinPath)(),
           brief: task.brief, goal: task.title });
         task = readTask(task.task_id);
@@ -1430,6 +1455,7 @@ export class TaskRoomApplicationService {
     onCreated: (room: RoomOrchestrationRecord) => void,
     launchDefinitions?: Record<string, import('../config.js').AgentTemplateDefinition>,
     policy: RoomLaunchPolicy = resolveRoomLaunchPolicy(template, undefined),
+    primary?: PrimaryRoomReview,
   ): Promise<RoomOrchestrationRecord> {
     const rooms = cfg.rooms;
     if (!rooms) throw new ConfigError('rooms: configuration is required');
@@ -1483,6 +1509,7 @@ export class TaskRoomApplicationService {
         if (attachOwner) requiredRoles.set(rooms.owner.role, 1);
         for (const member of launchTemplate?.members ?? [])
           requiredRoles.set(member.role, (requiredRoles.get(member.role) ?? 0) + member.count);
+        primary?.guard();
         const created = await cowork.createRoom({
           room_name: roomName, goal: task.goal?.trim() || task.title,
           briefing: task.brief?.trim() || launchTemplate?.contract?.trim() || task.goal?.trim() || task.title,
@@ -1509,6 +1536,7 @@ export class TaskRoomApplicationService {
     }
     unlockSnapshot?.();
     if (reusedRoom) return room;
+    if (task.task_id) await primary?.rememberTask(room);
     if (attachOwner) {
       room = advanceSaga(room.room_id, 'attach_owner', 2);
       await this.setOwnerRoomCommands(cowork, room.room_id, rooms.owner.role);
@@ -1533,6 +1561,7 @@ export class TaskRoomApplicationService {
       room = await (this.deps.provisionMembers ?? provisionMembers)({
         configPath: this.configurationPath, cfg, cowork, roomId: room.room_id, taskId: task.task_id, template: launchTemplate,
         binPath: (this.deps.binPath ?? getBinPath)(), brief: task.brief,
+        primaryLaunch: primary?.bind(room),
         goal: task.task_id ? task.title : task.goal,
       });
     } catch (error) {

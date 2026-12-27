@@ -1,5 +1,5 @@
 import { FLEET_PROXY_CALLER_ENV, FLEET_PROXY_STATE_DIR_ENV } from '../fleet-proxy.js';
-import { MemberNotStarted, type MemberReview } from './member-review.js';
+import { memberSettings, MemberNotStarted, type MemberReview } from './member-review.js';
 import { reviewedAddition } from './reviewed-addition.js';
 import { requireManualLaunch } from '../application/team-authority.js';
 import { publishFleetResourceCommit } from '../application/resource-observer.js';
@@ -167,15 +167,8 @@ export function planMember(taskId: string, r: Selection, cfg: FleetConfig, layou
       },
     );
     if (!resolved) throw Error('missing role');
-    const { harness, session, model, effort, model_chain } = resolved;
-    const choice = {
-      harness,
-      session,
-      model: model_chain?.[0] ?? model ?? null,
-      fallbacks: model_chain?.slice(1) ?? [],
-      effort: effort ?? null,
-    };
-    const account = pinSelection([harness]);
+    const choice = memberSettings(resolved);
+    const account = pinSelection([choice.harness]);
     const previewHash = createHash('sha256')
       .update(
         canonicalJson({

@@ -1,3 +1,4 @@
+import { RoomChoiceRequired } from '../src/rooms-tasks/primary-room-review.js';
 import { describe, expect, it, vi, beforeEach, afterEach } from 'vitest';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -1038,6 +1039,30 @@ describe('owner-channel room subcommands', () => {
     await dispatchOwnerCommand('/room show nonexistent', ctx);
     expect(ctx.replies).toHaveLength(1);
     expect(ctx.replies[0]).toContain('⚠️');
+  });
+
+  it('displays the exact room selection and forwards its confirmation separately from the command text', async () => {
+    const code = 'a'.repeat(24);
+    const {createTask: persist} = await import('../src/rooms-tasks/task-state.js');
+    const task = persist({title:'Work',origin:{type:'cli'},start:false});
+    const room = createRoomRecord({room_id:'room-selected',room_name:'Reviewed'});
+    const ask = new RoomChoiceRequired(code, ['Developer · acp · first-model → backup · high']);
+    const createRoom = vi.fn(async () => room).mockRejectedValueOnce(ask);
+    const startTask = vi.fn(async () => task).mockRejectedValueOnce(ask);
+    const createTask = vi.fn(async () => task).mockRejectedValueOnce(ask);
+    const ctx = context({ createRoom, startTask, createTask });
+    for (const command of ['/room create --template=team Reviewed', '/task create Work', '/task start '+task.task_id]) {
+      await dispatchOwnerCommand(command,ctx);
+      expect(ctx.replies.at(-1)).toContain('first-model → backup');
+      expect(ctx.replies.at(-1)).toContain('--confirm-members='+code);
+      await dispatchOwnerCommand(command+' --confirm-members='+code,ctx);
+    }
+    const memberReview = { confirmation: code };
+    expect(createRoom).toHaveBeenLastCalledWith(expect.objectContaining({memberReview,name:'Reviewed'}));
+    expect(startTask).toHaveBeenLastCalledWith(task.task_id,code);
+    expect(createTask).toHaveBeenLastCalledWith(expect.objectContaining({memberReview,title:'Work'}));
+    await dispatchOwnerCommand('/task start '+task.task_id+' --confirm-members='+code+' --confirm-members='+code,ctx);
+    expect(startTask).toHaveBeenCalledTimes(2);
   });
 
   it('/room create creates a room', async () => {

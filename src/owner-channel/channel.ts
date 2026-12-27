@@ -1515,6 +1515,11 @@ export class OwnerChannel implements OwnerChannelHandle {
         return;
       }
     }
+    const memberReview = (confirmation?: string) => ({
+      confirmation, assertOwner: () => {
+        if (this.stopping || !this.isEffectiveOwner(sender.id)) throw Error('Owner authorization changed.');
+      },
+    });
     const provisioningCommand = async <T>(run: () => Promise<T>): Promise<T> => {
       beginFleetAuditCollection();
       setFleetAuditLifecycleCheckpoint(events => this.notifyFleetLifecycle(events));
@@ -1551,7 +1556,7 @@ export class OwnerChannel implements OwnerChannelHandle {
       createTask: input => provisioningCommand(async () => {
         const service = new TaskRoomApplicationService(this.options.configPath);
         const task = await service.createTask({
-          ...input,
+          ...input, memberReview: memberReview(input.memberReview?.confirmation),
           actor: { kind: 'authenticated_owner', surface: 'messenger', cid: sender.id },
         });
         if (!input.backlog && !input.noRoom && task.room_id) {
@@ -1561,9 +1566,10 @@ export class OwnerChannel implements OwnerChannelHandle {
         }
         return task;
       }),
-      startTask: taskId => provisioningCommand(async () => {
+      startTask: (taskId, confirmation) => provisioningCommand(async () => {
         const service = new TaskRoomApplicationService(this.options.configPath);
         const task = await service.startTask({
+          memberReview: memberReview(confirmation),
           actor: { kind: 'authenticated_owner', surface: 'messenger', cid: sender.id }, taskId,
         });
         // A zero-duration observation repairs a ready notice after a crash or
@@ -1612,7 +1618,7 @@ export class OwnerChannel implements OwnerChannelHandle {
       getTemplateQuery: name => new TaskRoomApplicationService(this.options.configPath).getTemplate(name),
       createRoom: input => provisioningCommand(() =>
         new TaskRoomApplicationService(this.options.configPath).createRoom({
-          ...input, actor: { kind: 'authenticated_owner', surface: 'messenger', cid: sender.id },
+          ...input, memberReview: memberReview(input.memberReview?.confirmation), actor: { kind: 'authenticated_owner', surface: 'messenger', cid: sender.id },
         })),
       recentEvents: limit => this.options.session.eventsSince(0).slice(-limit),
       readWorklogTail: maxChars => this.readWorklogTail(maxChars),

@@ -1,3 +1,4 @@
+import * as reviews from '../src/rooms-tasks/primary-room-review.js';
 import { ensureFleetParent } from '../src/supervisor/fleet.js';
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
@@ -209,6 +210,16 @@ beforeEach(() => {
   vi.spyOn(process.stderr, 'write').mockImplementation((line: unknown) => { out.push(String(line)); return true; });
   exitSpy = vi.spyOn(process, 'exit').mockImplementation((() => { throw new ExitError(); }) as never);
 
+  // The lifecycle fixtures model a user who accepts the displayed selection.
+  // Exercise the real preview and consume its real code before mocked Cowork.
+  const review = reviews.reviewPrimaryRoom;
+  vi.spyOn(reviews, 'reviewPrimaryRoom').mockImplementation(async input => {
+    try { return await review(input); }
+    catch (error) {
+      if (!(error instanceof reviews.RoomChoiceRequired) || input.review?.confirmation) throw error;
+      return review({...input,review:{...input.review,confirmation:error.confirmation}});
+    }
+  });
   mocks.liveReadiness.mockReset().mockResolvedValue(undefined);
   mocks.createRoom.mockReset().mockResolvedValue({ room_id: ROOM_ID, identity_cid: 'c'.repeat(64) });
   mocks.acceptInvite.mockReset().mockResolvedValue({ seat_cid: 'a'.repeat(64) });
@@ -716,6 +727,27 @@ afterEach(() => {
 });
 
 // ── task work ────────────────────────────────────────────────────────────
+
+describe('manual room selection at the CLI', () => {
+  it.each(['start','work','create','room'])('waits for the displayed choices on %s', async mode => {
+    vi.mocked(reviews.reviewPrimaryRoom).mockRestore();
+    const task = backlogTask();
+    const command = (...extra:string[]) => mode==='room'
+      ? runRoom('create','--name','Selection','--template','single',...extra)
+      : mode==='create' ? run('create','--title','Selection','--template','single',...extra)
+      : run(mode,task.task_id,'--template','single',...extra);
+    await expect(command()).rejects.toThrow(ExitError);
+    const code=out.join('\n').match(/--confirm-members=([a-f0-9]{24})/)?.[1];
+    expect(code).toBeTruthy();
+    expect(mocks.createRoom).not.toHaveBeenCalled();
+    expect(mocks.provisionMembers).not.toHaveBeenCalled();
+    await command('--confirm-members='+code);
+    expect(mocks.createRoom).toHaveBeenCalledOnce();
+    expect(mocks.provisionMembers).toHaveBeenCalledOnce();
+    const admission = mocks.provisionMembers.mock.calls[0][0].primaryLaunch;
+    expect(admission).toEqual({ checkRoom: expect.any(Function), launch: expect.any(Function) });
+  });
+});
 
 describe('task title to Cowork room naming', () => {
   const unicodeTitle = 'Fix inconsistent local/UTC chat timestamps in messenger-server';

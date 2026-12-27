@@ -1,3 +1,4 @@
+import { RoomChoiceRequired } from './primary-room-review.js';
 import { canonicalAddress, OURS_ADDRESS } from '../ours-address.js';
 import type { Command } from 'commander';
 import { readFileSync } from 'node:fs';
@@ -211,7 +212,7 @@ function classifyTaskRoomFailure(e: unknown): {
 } {
   if (e instanceof TaskRoomApplicationError)
     e = taskRoomPublicError(e.code as TaskRoomPublicErrorCode, e.fields);
-  if (e instanceof AgentLaunchDenied || e instanceof TaskRoomPublicError || e instanceof TaskListError || e instanceof ConfigError)
+  if (e instanceof RoomChoiceRequired || e instanceof AgentLaunchDenied || e instanceof TaskRoomPublicError || e instanceof TaskListError || e instanceof ConfigError)
     return { class: 'validation', effect: 'not_started' };
   if (e instanceof TaskStateError) {
     const known = /^task not found: [A-Za-z0-9_-]{1,128}$/u.test(e.message)
@@ -265,7 +266,7 @@ function cliTaskRef(ref: string, json?: boolean): string {
 }
 
 function dieTaskRoom(e: unknown): never {
-  if (e instanceof AgentLaunchDenied) return die(e);
+  if (e instanceof RoomChoiceRequired || e instanceof AgentLaunchDenied) return die(e);
   if (e instanceof TaskRoomApplicationError)
     e = taskRoomPublicError(e.code as TaskRoomPublicErrorCode, e.fields);
   if (e instanceof TaskRoomPublicError) {
@@ -767,6 +768,7 @@ export function registerTaskCommands(parent: Command, cOpt: (cmd: Command) => Co
     .option('--no-anonymous', 'explicitly disable template anonymous mode')
     .option('--idempotency-key <key>', 'idempotency key')
     .option('--list <name>', 'task list (default: default)')
+    .option('--confirm-members <code>', 'accept the displayed room member selection')
     .option('--members-file <path>', 'typed YAML member overrides')
     .option('--member <slot>', 'begin a typed member override block')
     .option('--agent-template <id>', 'Agent Template for the current member block')
@@ -792,6 +794,7 @@ export function registerTaskCommands(parent: Command, cOpt: (cmd: Command) => Co
           actor: { kind: 'local_control', surface: 'cli' }, title: opts.title,
           brief: opts.brief, briefFile: opts.briefFile, template: opts.template,
           backlog: opts.backlog, noRoom: opts.room === false,
+          memberReview: { confirmation: command.opts().confirmMembers },
           anonymous: cliAnonymousOverride(commandArgv(command)),
           idempotencyKey: opts.idempotencyKey, origin: { type: 'cli' },
           list: opts.list,
@@ -1006,6 +1009,7 @@ export function registerTaskCommands(parent: Command, cOpt: (cmd: Command) => Co
     .option('--template <name>', 'room template')
     .option('--anonymous', 'create an anonymous Cowork room')
     .option('--no-anonymous', 'explicitly disable template anonymous mode')
+    .option('--confirm-members <code>', 'accept the displayed room member selection')
     .option('--members-file <path>', 'typed YAML member overrides')
     .option('--member <slot>', 'begin a typed member override block')
     .option('--agent-template <id>', 'Agent Template for current member')
@@ -1026,6 +1030,7 @@ export function registerTaskCommands(parent: Command, cOpt: (cmd: Command) => Co
         const t = await service.startTask({
           actor: { kind: 'local_control', surface: 'cli' }, taskId: id,
           template: opts.template, members: cliMemberOverrides(opts.membersFile, commandArgv(command)),
+          memberReview: { confirmation: command.opts().confirmMembers },
           anonymous: cliAnonymousOverride(commandArgv(command)),
         });
         const provisioning = service.taskProvisioningOutcome(t.task_id);
@@ -1403,6 +1408,7 @@ export function registerTaskCommands(parent: Command, cOpt: (cmd: Command) => Co
     .option('--template <name>', 'room template')
     .option('--anonymous', 'create an anonymous Cowork room')
     .option('--no-anonymous', 'explicitly disable template anonymous mode')
+    .option('--confirm-members <code>', 'accept the displayed room member selection')
     .option('--members-file <path>', 'typed YAML member overrides')
     .option('--member <slot>', 'begin a typed member override block')
     .option('--agent-template <id>', 'Agent Template for current member')
@@ -1424,6 +1430,7 @@ export function registerTaskCommands(parent: Command, cOpt: (cmd: Command) => Co
         const result = await taskRoomService(opts.configuration).ensureTaskWork({
           actor: { kind: 'local_control', surface: 'cli' }, taskId: id, template: opts.template,
           members: cliMemberOverrides(opts.membersFile, commandArgv(command)),
+          memberReview: { confirmation: command.opts().confirmMembers },
           anonymous: cliAnonymousOverride(commandArgv(command)),
         });
         const t = result.task;
@@ -1517,6 +1524,7 @@ export function registerRoomCommands(parent: Command, cOpt: (cmd: Command) => Co
     .option('--goal <text>', 'room goal')
     .option('--brief <text>', 'room briefing')
     .option('--brief-file <path>', 'room briefing from file')
+    .option('--confirm-members <code>', 'accept the displayed room member selection')
     .option('--members-file <path>', 'typed YAML member overrides')
     .option('--member <slot>', 'begin a typed member override block')
     .option('--agent-template <id>', 'Agent Template for current member')
@@ -1539,6 +1547,7 @@ export function registerRoomCommands(parent: Command, cOpt: (cmd: Command) => Co
           actor: { kind: 'local_control', surface: 'cli' }, name: opts.name,
           template: opts.template, goal: opts.goal, brief: opts.brief, briefFile: opts.briefFile,
           members: cliMemberOverrides(opts.membersFile, commandArgv(command)),
+          memberReview: { confirmation: command.opts().confirmMembers },
           anonymous: cliAnonymousOverride(commandArgv(command)),
         });
 

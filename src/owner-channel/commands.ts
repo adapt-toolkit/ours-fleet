@@ -1,3 +1,4 @@
+import { RoomChoiceRequired } from '../rooms-tasks/primary-room-review.js';
 import type { TaskReadinessIssue } from '../rooms-tasks/live-readiness.js';
 import { execFile, spawn } from 'node:child_process';
 
@@ -83,7 +84,7 @@ export interface OwnerCommandContext {
   /** Persist terminal intent, acknowledge it, then launch the external settle worker. */
   terminalTask(taskId: string, kind: TaskTerminalIntent['kind'], outcome?: TaskOutcome): Promise<void>;
   createTask(input: Omit<CreateTaskRequest, 'actor'>): Promise<TaskRecord>;
-  startTask(taskId: string): Promise<TaskProvisioningOutcome | TaskRecord>;
+  startTask(taskId: string, confirmation?: string): Promise<TaskProvisioningOutcome | TaskRecord>;
   observeTaskReadiness?(taskId: string): Promise<{ state: 'ready' } | TaskReadinessIssue>;
   taskProvisioningOutcome?(taskId: string): TaskProvisioningOutcome;
   listTasks(filter?: { state?: TaskState | TaskState[]; list?: string }): TaskRecord[];
@@ -139,6 +140,17 @@ export interface OwnerTypedCommandDefinition {
 
 /** A malformed invocation; the dispatcher answers it with annotated help. */
 class OwnerCommandUsageError extends Error {}
+
+function takeConfirmation(tokens: string[]) {
+  const prefix = '--confirm-members=';
+  const options = tokens.filter(t => t.startsWith('--confirm-members'));
+  if (!options.length) return;
+  if (options.length !== 1 || !options[0].startsWith(prefix)
+      || !/^[a-f0-9]{24}$/u.test(options[0].slice(prefix.length)))
+    throw new OwnerCommandUsageError('Use the confirmation code shown with the room members.');
+  tokens.splice(tokens.indexOf(options[0]), 1);
+  return options[0].slice(prefix.length);
+}
 
 // An ID is opaque catalogue data passed to configureModel, never shell text.
 const MODEL_CONTROL = /[\u0000-\u001f\u007f-\u009f]/;
@@ -426,6 +438,7 @@ export const ownerCommands: OwnerCommand[] = [
       const firstLineTokens = argLines[0].trim().split(/\s+/);
       const sub = firstLineTokens[0];
       const rest = firstLineTokens.slice(1);
+      const confirmation = sub === 'create' || sub === 'start' ? takeConfirmation(rest) : undefined;
       const trailingLines = argLines.slice(1).join('\n').trim() || undefined;
 
       const showTask = async (id: string) => {
@@ -464,6 +477,7 @@ export const ownerCommands: OwnerCommand[] = [
             if (!titleParts.length) throw new OwnerCommandUsageError('usage: /task create [--backlog] [--template=<name>|--no-room] <title>');
             const t = await ctx.createTask({
               title: titleParts.join(' '), origin: { type: 'owner_channel' },
+              ...(confirmation ? { memberReview: { confirmation } } : {}),
               backlog, template, noRoom, brief: trailingLines, list,
             });
             const provisioning = !backlog && !noRoom && t.room_id
@@ -566,7 +580,8 @@ export const ownerCommands: OwnerCommand[] = [
           }
           case 'start': {
             if (!rest[0]) throw new OwnerCommandUsageError('usage: /task start <id>');
-            const started = await ctx.startTask(ownerTaskRef(rest[0]));
+            const ref = ownerTaskRef(rest[0]);
+            const started = await (confirmation ? ctx.startTask(ref, confirmation) : ctx.startTask(ref));
             await ctx.reply('kind' in started
               ? taskProvisioningAction(started) : taskAction('Task started', started));
             break;
@@ -615,7 +630,7 @@ export const ownerCommands: OwnerCommand[] = [
             await showTask(ownerTaskRef(sub));
         }
       } catch (e) {
-        if (e instanceof OwnerCommandUsageError) throw e;
+        if (e instanceof RoomChoiceRequired || e instanceof OwnerCommandUsageError) throw e;
         const failure = ownerTaskFailure(e);
         await ctx.reply(renderMarkdownFailure({
           kind: failure.kind,
@@ -648,6 +663,7 @@ export const ownerCommands: OwnerCommand[] = [
       const firstLineTokens = argLines[0].trim().split(/\s+/);
       const sub = firstLineTokens[0];
       const rest = firstLineTokens.slice(1);
+      const confirmation = sub === 'create' || sub === 'start' ? takeConfirmation(rest) : undefined;
       const roomTrailingLines = argLines.slice(1).join('\n').trim() || undefined;
 
       const showRoom = async (id: string) => {
@@ -683,7 +699,7 @@ export const ownerCommands: OwnerCommand[] = [
             if (!nameParts.length) throw new OwnerCommandUsageError('usage: /room create --template=<name> <room name>');
             let r;
             try { r = await ctx.createRoom({ name: nameParts.join(' '), template: templateName,
-              goal: roomTrailingLines }); }
+              ...(confirmation ? { memberReview: { confirmation } } : {}), goal: roomTrailingLines }); }
             catch (error) {
               if (error instanceof TaskRoomApplicationError && error.code === 'template_not_found')
                 throw new OwnerCommandUsageError(`unknown template: ${templateName}`);
@@ -730,7 +746,7 @@ export const ownerCommands: OwnerCommand[] = [
             await showRoom(sub);
         }
       } catch (e) {
-        if (e instanceof OwnerCommandUsageError) throw e;
+        if (e instanceof RoomChoiceRequired || e instanceof OwnerCommandUsageError) throw e;
         const failure = ownerRoomFailure(e);
         await ctx.reply(renderMarkdownFailure({
           kind: failure.kind,
@@ -882,6 +898,8 @@ export async function dispatchOwnerCommand(
   try {
     await command.execute(ctx, args);
   } catch (error) {
+    if (error instanceof RoomChoiceRequired)
+      return ctx.reply(error.message.split('\n').map(line => markdownCode(line)).join('\n'));
     if (error instanceof OwnerCommandUsageError)
       return ctx.reply(renderMarkdownFailure({
         kind: 'usage', subject: token, detail: error.message,

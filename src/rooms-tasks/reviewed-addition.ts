@@ -20,17 +20,50 @@ export function reviewedAddition(
     template: TemplateSnapshot;
   },
 ): ReviewedLaunch {
-  const { taskId, roomId, roleId, binPath, configPath, guard } = input;
+  const [slot] = input.template.members;
+  if (input.template.members.length !== 1 || slot.count !== 1 || !slot.launch_definition_id)
+    throw Error('A sealed single member selection is required.');
+  return reviewedSeat({
+    ...input,
+    mode: 'append',
+    index: 0,
+    attempt: 1,
+    surface: 'web',
+    original: getRoomRecord(input.roomId)!,
+  });
+}
+
+// Both manual paths consume exactly one recorded launch intent. Initial seats
+// belong to a provisioning room; additions must belong to an active task.
+export function reviewedSeat(
+  input: MemberReview & {
+    mode: 'primary' | 'append';
+    legacyDefinition?: import('../config.js').AgentTemplateDefinition;
+    index: number;
+    attempt: number;
+    original: import('./types.js').RoomOrchestrationRecord;
+    surface: 'cli' | 'web';
+    taskId?: string;
+    roomId: string;
+    configPath?: string;
+    binPath: string;
+    template: TemplateSnapshot;
+  },
+): ReviewedLaunch {
+  const { taskId, roomId, roleId, binPath, configPath, guard, original } = input;
+  const primary = input.mode === 'primary';
   const { template, preview } = structuredClone({
     template: input.template,
     preview: input.preview,
   });
-  const original = getRoomRecord(roomId)!;
-  const [slot] = template.members;
+  const slot = template.members[input.index];
   const snapshot = template.launch_snapshot_hash;
-  if (!snapshot || template.members.length !== 1 || slot.count !== 1 || !slot.launch_definition_id)
-    throw Error('A sealed single member selection is required.');
-  const definition = readLaunchSnapshot(snapshot)[slot.launch_definition_id];
+  if (!slot) throw Error('A reviewed member selection is required.');
+  const definition = snapshot
+    ? readLaunchSnapshot(snapshot)[slot.launch_definition_id ?? slot.agent_template]
+    : primary && !slot.launch_definition_id
+      ? structuredClone(input.legacyDefinition)
+      : undefined;
   if (!definition || sha256Text(canonicalJson(definition)) !== slot.agent_template_hash)
     throw Error('The sealed member definition changed.');
   if (original.workspace) definition.cwd = original.workspace.path;
@@ -57,29 +90,37 @@ export function reviewedAddition(
         !!process.env[FLEET_PROXY_STATE_DIR_ENV] || !!process.env[FLEET_PROXY_CALLER_ENV],
       );
       guard();
-      const task = getTask(taskId),
+      const task = taskId ? getTask(taskId) : undefined,
         room = getRoomRecord(roomId);
       const seat = room?.member_seats.find((s) => s.role_name === roleId);
       const launch = seat?.launch;
       if (
         JSON.stringify(room) !== reserved ||
-        task.assistant_intent ||
-        task.layout ||
-        task.room_id !== roomId ||
-        task.deletion ||
-        task.terminal_intent ||
-        !['active', 'review'].includes(task.state) ||
-        room?.state !== 'active' ||
+        (!task && !primary) ||
+        (task &&
+          (task.assistant_intent ||
+            task.layout ||
+            task.room_id !== roomId ||
+            task.deletion ||
+            task.terminal_intent ||
+            room?.room_identity_cid !== task.room_identity_cid ||
+            (primary
+              ? task.state !== 'provisioning'
+              : !['active', 'review'].includes(task.state)))) ||
+        room?.state !== (primary ? 'provisioning' : 'active') ||
+        room.created_at !== original.created_at ||
         room.close ||
         room.task_id !== taskId ||
-        room.room_identity_cid !== task.room_identity_cid ||
         room.room_identity_cid !== original.room_identity_cid ||
         (room.owner_seat_cid ?? null) !== startup.owner_seat_cid ||
         storedRoomLaunchPolicy(room.room_policy).anonymous !== startup.anonymous ||
         JSON.stringify(room.workspace) !== JSON.stringify(original.workspace) ||
-        !room.additional_member_templates?.some(
-          (t) => canonicalJson(t) === canonicalJson(template),
-        ) ||
+        (primary
+          ? !room.template_snapshot ||
+            canonicalJson(room.template_snapshot) !== canonicalJson(template)
+          : !room.additional_member_templates?.some(
+              (t) => canonicalJson(t) === canonicalJson(template),
+            )) ||
         !seat ||
         seat.retirement ||
         seat.slot !== slot.slot ||
@@ -92,7 +133,7 @@ export function reviewedAddition(
         startup.role !== slot.role ||
         startup.identity_name !== roleId ||
         launch?.state !== 'intent' ||
-        launch.attempt !== 1 ||
+        launch.attempt !== input.attempt ||
         launch.action_id !== creationActionId ||
         launch.agent_fingerprint !== fingerprint ||
         launch.agent_template !== slot.agent_template ||
@@ -113,7 +154,7 @@ export function reviewedAddition(
           creationActionId,
           roomMemberStartup: startup,
           agentDefinition: definition,
-          surface: 'web',
+          surface: input.surface,
           loopSource: slot.loop_source,
           ...(slot.loop_source === 'cli' && !definition.loops ? { noLoops: true } : {}),
         },

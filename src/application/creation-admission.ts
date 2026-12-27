@@ -12,7 +12,7 @@ export interface CreationAccess {
   directWarning?: (message: string) => void;
 }
 
-function fingerprint(files: string[]) {
+export function configurationFingerprint(files: string[]) {
   const hash = createHash('sha256');
   for (const file of files) {
     const stat = statSync(file);
@@ -36,13 +36,13 @@ export async function reviewCreation(
     ...files,
     ...[options.loopsFile, options.isolationFile].filter((f): f is string => !!f),
   ];
-  const version = fingerprint(sources);
+  const version = configurationFingerprint(sources);
   const cwd = options.cwd && realpathSync(options.cwd);
   const assertCurrent = () => {
     guard?.();
     assertSelected();
     try {
-      if (version === fingerprint(sources) && (!options.cwd || cwd === realpathSync(options.cwd)))
+      if (version === configurationFingerprint(sources) && (!options.cwd || cwd === realpathSync(options.cwd)))
         return;
     } catch {
       /* Missing inputs invalidate approval too. */

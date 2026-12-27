@@ -92,6 +92,22 @@ require a separate room-opening action.
 Layout YAML may also describe a single Owner room using `participants: {}` and
 `members: []`. Other layouts continue to require valid participant references.
 
+## Starting a room from a legacy template
+
+The CLI commands `task create`, `task start`, `task work` and `room create`
+and the corresponding Owner commands can still use room templates. When
+there is no matching approved choice, Fleet lists each slot, count, role,
+agent template, harness, session, model chain and effort before it creates
+the room. To accept, repeat the same command with the displayed
+`--confirm-members=<code>` on its first line. Keep the same brief and options.
+
+The code is single-use. A fresh explicit command from the same owner for
+the same target can reuse an unchanged approved choice without another code.
+Changing the model, fallback order, effort, subscription or target requires
+review. A background worker cannot approve a choice. Starting an already
+active task still checks its running members without creating replacements.
+New App missions use layouts and keep their existing Start action.
+
 ## Saved layouts
 
 Place a layout at `fleet/room_layouts/<name>.yaml` beside the split configuration

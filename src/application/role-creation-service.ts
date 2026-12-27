@@ -1,4 +1,4 @@
-import { MemberCheckExpired } from '../rooms-tasks/member-review.js';
+import { MemberCheckExpired, memberSettings } from '../rooms-tasks/member-review.js';
 import { PreLaunchRefusal, denyManagedLaunch, requireManualLaunch } from './team-authority.js';
 import { createHash, randomUUID } from 'node:crypto';
 import { mkdirSync, readFileSync, readdirSync, realpathSync, statSync } from 'node:fs';
@@ -46,13 +46,13 @@ export async function createReviewedRoomMember(
     requireManualLaunch(!!options.callerRole || !!process.env[FLEET_PROXY_STATE_DIR_ENV]);
     guard();
     const role = spawnDryRun(options).resolvedRole;
-    const { harness, session, model, model_chain, effort } = role;
+    const current = memberSettings(role);
     if (
-      harness !== shown.harness ||
-      session !== shown.session ||
-      (model_chain?.[0] ?? model ?? null) !== shown.model ||
-      JSON.stringify(model_chain?.slice(1) ?? []) !== JSON.stringify(shown.fallbacks) ||
-      (effort ?? null) !== shown.effort
+      current.harness !== shown.harness ||
+      current.session !== shown.session ||
+      current.model !== shown.model ||
+      JSON.stringify(current.fallbacks) !== JSON.stringify(shown.fallbacks) ||
+      current.effort !== shown.effort
     )
       throw new FleetError('stale_state', 'The member settings changed before launch.');
     const since = Date.now();

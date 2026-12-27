@@ -1,5 +1,20 @@
 import type { MemberPreview } from './add-member.js';
 
+// Use the same public projection for additions, initial seats and the final
+// comparison against the real temporary spawn. Never expose the resolved role.
+export function memberSettings(
+  role: import('../config.js').ResolvedRole,
+): Omit<MemberPreview, 'previewHash'> {
+  const { harness, session, model, model_chain, effort } = role;
+  return {
+    harness,
+    session,
+    model: model_chain?.[0] ?? model ?? null,
+    fallbacks: model_chain?.slice(1) ?? [],
+    effort: effort ?? null,
+  };
+}
+
 export interface MemberReview {
   roleId: string;
   preview: MemberPreview;
