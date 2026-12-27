@@ -391,11 +391,12 @@ describe('lifecycle-guard-replay-reset',()=>{
     await vi.waitFor(()=>expect(s.get(actionId)?.completedAt).toBeTruthy());
     expect(s.get(actionId)?.state).toBe(mode==='new'?'succeeded':'uncertain');
   });
-  it('permits a confirmed fresh restart after a backend switch',async()=>{
+  it('accepts a fresh restart after a backend switch but rejects a contradictory target',async()=>{
     changeBackend();
     const s=service();
-    await expect(s.execute({...request,action:'restart_fresh'})).rejects.toMatchObject({code:'invalid_request'});
-    await s.execute({...request,action:'restart_fresh',confirmation:'Perm'});
+    await expect(s.execute({...request,action:'restart_fresh',confirmation:'Other'})).rejects.toMatchObject({code:'invalid_request'});
+    expect(restart).not.toHaveBeenCalled();
+    await s.execute({...request,action:'restart_fresh'});
     await vi.waitFor(()=>expect(s.get(actionId)?.state).toBe('uncertain'));
     expect(restart).toHaveBeenCalledTimes(1);
     expect(restart.mock.calls[0][3]).toBe('fresh');

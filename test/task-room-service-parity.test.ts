@@ -1149,9 +1149,7 @@ describe('pre-upgrade task create/start surface parity', () => {
       description: 'Members', contract: 'Contract', members: [
         { slot: 'dev', role: 'Developer', count: 1, agent_template: 'Dev' },
       ] };
-    const cfg = { ...config(), roomTemplates: { members: memberTemplate }, agentTemplates: {
-      Dev: { role: { inline: {} }, brain: { inline: { harness: 'codex' } } },
-    } } as FleetConfig;
+    const cfg = { ...config(), roomTemplates: { members: memberTemplate } };
     const h = cowork();
     const provision = vi.fn(async ({ roomId }: { roomId: string }) => getRoomRecord(roomId)!);
     const app = new TaskRoomApplicationService(undefined, { loadConfiguration: () => cfg,
