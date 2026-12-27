@@ -63,7 +63,7 @@ import type { RoleRemovalService } from '../application/role-removal-service.js'
 import type { SessionRemovalService } from '../application/session-removal.js';
 import { ROLE_NAME_RE } from '../config.js';
 import type { TaskRoomApplicationService } from '../application/task-room-service.js';
-import { scheduleAssociationReconcile, sessionLookupFrom } from '../application/session-missions.js';
+import { scheduleAssociationReconcile } from '../application/session-missions.js';
 import { workingFilesSummary } from '../rooms-tasks/workspace-removal.js';
 import type { RoomLayoutDefinitions } from '../application/room-layout-definitions.js';
 import type { PresetProvenance } from '../application/preset-provenance.js';
@@ -1004,7 +1004,8 @@ export async function buildWebServer(
   // Attach/detach an existing session or agent to a mission, whatever started it. The same identity takes or leaves
   // the mission room's seat; nothing is recreated or restarted. A failed room operation answers with its error and
   // leaves the session where it was.
-  const sessionMissions = () => requireTaskRooms().sessionMissions(sessionLookupFrom(() => services.query.list(true)));
+  const sessionMissions = (guard?: () => void) =>
+    SessionManagement.associations(requireTaskRooms(), () => services.query.list(true), guard);
   const associationResult = (receipt: Awaited<ReturnType<ReturnType<typeof sessionMissions>['attach']>>) => {
     publishFleetResourceCommit(stateRoot());
     if (receipt.state === 'failed') {
@@ -1026,24 +1027,28 @@ export async function buildWebServer(
   if (typeof services.taskRooms?.sessionMissions === 'function')
     reconcileSoon = scheduleAssociationReconcile(() => sessionMissions().reconcile()).soon;
   app.post('/api/v1/tasks/:id/sessions', async request => {
-    auth.authenticate(request, true);
+    const { guard } = creationAccess(auth.authenticate(request, true));
     const body = (request.body ?? {}) as { requestId?: unknown; roleId?: unknown };
     if (typeof body.requestId !== 'string' || typeof body.roleId !== 'string')
       throw new FleetError('invalid_request', 'requestId and roleId are required');
     const taskId = taskRef(request);
-    return associationResult(await taskApi(() => sessionMissions().attach({ requestId: body.requestId as string, roleId: body.roleId as string, taskId })));
+    const result = await taskApi(() => sessionMissions(guard).attach({ requestId: body.requestId as string, roleId: body.roleId as string, taskId }));
+    guard();
+    return associationResult(result);
   });
   app.delete('/api/v1/tasks/:id/sessions/:roleId', async request => {
-    auth.authenticate(request, true);
+    const { guard } = creationAccess(auth.authenticate(request, true));
     const body = (request.body ?? {}) as { requestId?: unknown };
     if (typeof body.requestId !== 'string') throw new FleetError('invalid_request', 'requestId is required');
     const { roleId } = request.params as { roleId: string };
     const taskId = taskRef(request);
-    return associationResult(await taskApi(() => sessionMissions().detach({ requestId: body.requestId as string, roleId, taskId })));
+    const result = await taskApi(() => sessionMissions(guard).detach({ requestId: body.requestId as string, roleId, taskId }));
+    guard();
+    return associationResult(result);
   });
   app.get('/api/v1/session-associations/:requestId', async request => {
-    auth.authenticate(request);
-    return sessionMissions().receipt((request.params as { requestId: string }).requestId);
+    const { guard } = creationAccess(auth.authenticate(request));
+    return sessionMissions(guard).receipt((request.params as { requestId: string }).requestId);
   });
   app.patch('/api/v1/tasks/:id/layout', async request => {
     const session = auth.authenticate(request, true);

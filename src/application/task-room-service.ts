@@ -295,8 +295,10 @@ export class TaskRoomApplicationService {
    * Attach/detach of an existing session or agent: the mission room is the task's room, or its layout's mission room.
    * The same Cowork connection the task's rooms use seats or removes that same identity.
    */
-  sessionMissions(lookup: SessionMissionDeps['lookup']): SessionMissionService {
+  sessionMissions(lookup: SessionMissionDeps['lookup'], guard?: () => void): SessionMissionService {
     return new SessionMissionService({
+      guard,
+      recordedRoomCid: id => getRoomRecord(id)?.room_identity_cid,
       cowork: () => {
         const cfg = (this.deps.loadConfiguration ?? loadConfig)(this.configurationPath);
         if (!cfg.rooms) throw new FleetError('capability_unavailable', 'Rooms are not configured on this host.');

@@ -76,7 +76,8 @@ import {
 import { renderAgentConfiguration, type AgentLaunchConfiguration } from '../lifecycle-summary.js';
 import { withFileLock } from '../atomic-file.js';
 import { stateRoot } from '../paths.js';
-import { readAssociation, sessionLookupFrom, type AssociationReceipt } from '../application/session-missions.js';
+import { SessionManagement } from '../application/session-management.js';
+import { readAssociation, type AssociationReceipt } from '../application/session-missions.js';
 
 type TaskRoomPublicErrorCode =
   | 'task_confirmation_mismatch' | 'room_confirmation_mismatch'
@@ -1773,7 +1774,7 @@ type SessionRows = (configuration?: string) => Promise<Array<{ role: import('../
 export function registerSessionCommands(parent: Command, cOpt: (cmd: Command) => Command, rows: SessionRows): void {
   const sessionCmd = parent.command('session').description('attach a session to a mission, or detach it');
   const service = (configuration?: string) =>
-    taskRoomService(configuration).sessionMissions(sessionLookupFrom(() => rows(configuration)));
+    SessionManagement.associations(taskRoomService(configuration), () => rows(configuration));
   const report = (receipt: Omit<AssociationReceipt, 'hash'>, json?: boolean) => {
     if (json) { console.log(JSON.stringify({ schema_version: 1, receipt }, null, 2)); }
     else if (receipt.state === 'succeeded') {

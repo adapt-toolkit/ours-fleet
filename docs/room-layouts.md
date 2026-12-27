@@ -97,13 +97,15 @@ Layout YAML may also describe a single Owner room using `participants: {}` and
 The CLI commands `task create`, `task start`, `task work` and `room create`
 and the corresponding Owner commands can still use room templates. When
 there is no matching approved choice, Fleet lists each slot, count, role,
-agent template, harness, session, model chain and effort before it creates
+agent template, harness, session, model chain, effort and effective approval
+and filesystem permissions (including inherited defaults) before it creates
 the room. To accept, repeat the same command with the displayed
 `--confirm-members=<code>` on its first line. Keep the same brief and options.
 
 The code is single-use and bound to this command, target and brief.
 A fresh explicit command from the same operator in the same configuration
-can reuse the approved team for another room or task. This also applies
+can reuse the approved team across task and room commands. The effective
+loop schedule must match even if it came from a different source. This also applies
 when you retry Start after room creation failed. Changing a role, permission,
 model, fallback order, effort or subscription requires review of the new choice.
 Each command still verifies its own task, room and membership before launch.

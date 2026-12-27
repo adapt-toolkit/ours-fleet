@@ -33,7 +33,7 @@ import type { SessionCatalog } from './session-catalog.js';
 export async function createReviewedRoomMember(
   options: SpawnOpts,
   binPath: string,
-  shown: import('../rooms-tasks/add-member.js').MemberPreview,
+  shown: import('../rooms-tasks/member-review.js').MemberReview['preview'],
   guard: () => void,
   refuse: (cause: Error) => never,
 ) {
@@ -52,7 +52,9 @@ export async function createReviewedRoomMember(
       current.session !== shown.session ||
       current.model !== shown.model ||
       JSON.stringify(current.fallbacks) !== JSON.stringify(shown.fallbacks) ||
-      current.effort !== shown.effort
+      current.effort !== shown.effort ||
+      (shown.permissions && (role.permissions.approval !== shown.permissions.approval ||
+        role.permissions.filesystem !== shown.permissions.filesystem))
     )
       throw new FleetError('stale_state', 'The member settings changed before launch.');
     const since = Date.now();

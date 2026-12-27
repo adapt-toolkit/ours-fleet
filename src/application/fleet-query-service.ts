@@ -1,5 +1,5 @@
 import { tempSupervisorLiveness } from '../temp-lifecycle.js';
-import { missionView } from './session-missions.js';
+import { missionView, sessionTarget } from './session-missions.js';
 import { getTask } from '../rooms-tasks/task-state.js';
 import { canonicalAddress, OURS_ADDRESS } from '../ours-address.js';
 import { lstatSync, readFileSync } from 'node:fs';
@@ -112,7 +112,7 @@ export class FleetQueryService {
       .filter(role => !(role.durableSession && isRoleHidden(role.id)));
     const managed = await Promise.all(roles.map(async role => {
       const status = await this.status(role);
-      const linked=withMission({role}).role;
+      const linked=withMission({role, status}).role;
       return { role:linked, status, capabilities: roleCapabilities(linked, status, this.options.capabilityContext) };
     }));
     const native = includeTemporary ? await this.nativeRows() : [];
@@ -133,7 +133,7 @@ export class FleetQueryService {
     }
     if (!role) throw new FleetError('role_not_found', `no such role '${id}'`, { provesOffline: false });
     const status = await this.status(role);
-    const linked=withMission({role}).role;
+    const linked=withMission({role, status}).role;
     return {role:linked,status,capabilities:roleCapabilities(linked,status,this.options.capabilityContext)};
   }
 
@@ -292,10 +292,10 @@ function nativeParticipantView(row: {harness: 'claude' | 'codex'; cid: string; n
  * A member its mission created keeps its fixed taskId. Any other session or agent is in a mission only through a
  * confirmed attachment; a failed or unsettled one never lists it there.
  */
-function withMission<T extends { role: RoleRecord }>(row: T): T {
+function withMission<T extends { role: RoleRecord; status: RoleStatus }>(row: T): T {
   if (row.role.taskId) return { ...row, role: { ...row.role, missionOwned: true } };
   try {
-    const view = missionView(row.role.id, taskId => { try { return getTask(taskId).state; } catch { return undefined; } });
+    const view = missionView(row.role.id, taskId => { try { return getTask(taskId).state; } catch { return undefined; } }, sessionTarget(row));
     return Object.keys(view).length ? { ...row, role: { ...row.role, ...view } } : row;
   } catch { return row; } // an unreadable link cannot place a session in a mission
 }

@@ -17,7 +17,7 @@ export function memberSettings(
 
 export interface MemberReview {
   roleId: string;
-  preview: MemberPreview;
+  preview: MemberPreview & { permissions?: import('../config.js').CommonPermissions };
   guard(): void;
   assertReservation(): void;
 }

@@ -1,7 +1,7 @@
 import { appendTaskProgress, setTaskReviewMarkdown } from '../rooms-tasks/task-review.js';
 import { z } from 'zod';
 import { FleetError } from '../application/errors.js';
-import { sessionLookupFrom } from '../application/session-missions.js';
+import { SessionManagement } from '../application/session-management.js';
 import { resolveTaskRef } from '../rooms-tasks/task-state.js';
 import type { TaskRecord } from '../rooms-tasks/types.js';
 import {
@@ -67,7 +67,7 @@ export async function missionAction(
   } = a;
   const api = s.taskRooms;
   if (!api) throw new FleetError('capability_unavailable', 'Missions unavailable');
-  const associations = () => api.sessionMissions(sessionLookupFrom(() => s.query.list(true)));
+  const associations = () => SessionManagement.associations(api, () => s.query.list(true), () => requireBoundOwner(a));
   switch (action) {
     case 'tasks':
       return { ...done, tasks: api.listTasks({ list: str.optional().parse(p.list) }).map(summary) };

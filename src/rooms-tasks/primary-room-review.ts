@@ -16,7 +16,8 @@ import type { TaskRecord, TemplateSnapshot, RoomOrchestrationRecord } from './ty
 import { sha256Text } from './member-startup.js';
 import { readLaunchSnapshot } from './launch-snapshot.js';
 import { reviewedSeat } from './reviewed-addition.js';
-import type { MemberPreview } from './add-member.js';
+import type { MemberReview } from './member-review.js';
+import { canonicalAgentLoops, resolveAgentLoops } from '../loops/config.js';
 
 export interface RoomReviewRequest {
   confirmation?: string;
@@ -108,7 +109,23 @@ export async function reviewPrimaryRoom(input: {
     const identity = 'RoomMember_' + member.slot;
     const role = cfg.resolveAgentDefinition(identity, { ...definition, identity });
     const choice = memberSettings(role);
-    return { slot: member.slot, choice };
+    const { approval, filesystem } = role.permissions;
+    // Task plans seal per-slot lookup keys and canonicalize loops. Standalone
+    // rooms may still have the original template form. Compare the effective
+    // definition including its schedule, never storage keys or display data.
+    const { loops, ...base } = definition;
+    const schedule = loops ? canonicalAgentLoops(resolveAgentLoops(loops, role, member.slot)) : {};
+    return {
+      slot: member.slot,
+      count: member.count,
+      role: member.role,
+      template: member.agent_template,
+      rolePreset: member.role_preset ?? null,
+      brainPreset: member.brain_preset ?? null,
+      definition: digest({ base, schedule }),
+      choice,
+      permissions: { approval, filesystem },
+    };
   });
   const account = pinSelection(choices.map((c) => c.choice.harness));
   const plan = digest(unsealed(template));
@@ -117,13 +134,18 @@ export async function reviewPrimaryRoom(input: {
   const scope = { actor, configuration: cfg.files[0] };
   const selection = digest({
     scope,
-    plan,
+    template: {
+      name: template.name,
+      version: template.version,
+      room: template.room ?? null,
+      contract: template.contract ?? null,
+    },
     choices,
     owner: cfg.rooms?.owner.expected_cid,
     subscription: account.revision ?? null,
   });
   const key = digest({ scope, target });
-  const binding = digest({ key, selection, action });
+  const binding = digest({ key, selection, plan, action });
   const assertCurrent = () => {
     manual();
     account.assertSelected();
@@ -157,7 +179,7 @@ export async function reviewPrimaryRoom(input: {
     );
     throw new RoomChoiceRequired(
       confirmation,
-      choices.map(({ choice }, i) => {
+      choices.map(({ choice, permissions }, i) => {
         const m = template.members[i];
         return [
           publicValue(m.slot) + ' × ' + m.count,
@@ -168,6 +190,8 @@ export async function reviewPrimaryRoom(input: {
           publicValue(choice.session),
           [choice.model ?? 'default model', ...choice.fallbacks].map(publicValue).join(' → '),
           publicValue(choice.effort ?? 'default effort'),
+          'approval ' + permissions.approval,
+          'filesystem ' + permissions.filesystem,
         ].join(' · ');
       }),
     );
@@ -257,7 +281,11 @@ export async function reviewPrimaryRoom(input: {
         if (index < 0 || used.has(roleId) || !room.room_identity_cid)
           throw Error('Unexpected room member.');
         used.add(roleId);
-        const preview: MemberPreview = { ...choices[index].choice, previewHash: selection };
+        const preview: MemberReview['preview'] = {
+          ...choices[index].choice,
+          permissions: choices[index].permissions,
+          previewHash: selection,
+        };
         return reviewedSeat({
           mode: 'primary',
           legacyDefinition: legacy.get(slot),

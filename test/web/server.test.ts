@@ -96,6 +96,61 @@ async function authenticated(overrides: Record<string, unknown> = {}) {
 }
 
 describe('secure local web host', () => {
+  it.each(['attach', 'detach'])('prevents a room %s after browser logout during lookup', async mode => {
+    const { SessionMissionService, readAssociation } = await import('../../src/application/session-missions.js');
+    const before = process.env.OURS_FLEET_HOME;
+    const home = mkdtempSync(join(tmpdir(), 'mission-auth-'));
+    process.env.OURS_FLEET_HOME = home;
+    const cid = 'Alpha@' + 'a'.repeat(64);
+    const admit = vi.fn(async () => { seated = true; });
+    const remove = vi.fn(async () => { seated = false; });
+    let seated = false;
+    let logout: (() => Promise<void>) | undefined;
+    const { server, cookie, csrf } = await authenticated({
+      query: { list: async () => {
+        if (logout) await logout();
+        return [{ role: { id: 'Alpha' }, status: { identityCid: cid } }];
+      } },
+      taskRooms: {
+        sessionMissions: (lookup: import('../../src/application/session-missions.js').SessionMissionDeps['lookup'], guard?: () => void) =>
+          new SessionMissionService({
+            lookup, guard,
+            task: task_id => ({ task_id, state: 'active', created_at: 'fixed' } as any),
+            room: () => ({ roomId: 'target', identityCid: 'room@' + 'a'.repeat(64) }),
+            cowork: () => ({
+              getSeats: async () => seated ? [{ identity_cid: cid, seat_state: 'active' }] : [],
+              admitLocal: admit, removeParticipant: remove,
+            } as any),
+          }),
+      },
+    });
+    try {
+      const headers = { host: boundary.host, origin: boundary.origin, cookie, 'x-csrf-token': csrf };
+      const url = '/api/v1/tasks/target/sessions';
+      const attach = () => server.app.inject({ method: 'POST', url, headers,
+        payload: { roleId: 'Alpha', requestId: 'attach-live' } });
+      if (mode === 'detach') expect((await attach()).statusCode).toBe(200);
+      const revoke = vi.fn(async () => {
+        logout = undefined;
+        expect((await server.app.inject({ method: 'POST', url: '/api/v1/auth/logout', headers })).statusCode).toBe(200);
+      });
+      logout = revoke;
+      const response = mode === 'attach' ? await attach() : await server.app.inject({
+        method: 'DELETE', url: url + '/Alpha', headers, payload: { requestId: 'detach-live' },
+      });
+      expect(revoke).toHaveBeenCalledOnce();
+      expect(response.statusCode).toBe(401);
+      expect(admit).toHaveBeenCalledTimes(mode === 'attach' ? 0 : 1);
+      expect(remove).not.toHaveBeenCalled();
+      expect(readAssociation('Alpha')?.state).toBe(mode === 'attach' ? undefined : 'attached');
+    } finally {
+      await server.close();
+      if (before === undefined) delete process.env.OURS_FLEET_HOME;
+      else process.env.OURS_FLEET_HOME = before;
+      rmSync(home, { recursive: true, force: true });
+    }
+  });
+
   it('uploads actual files for the selected generation and expands verified IDs on input', async () => {
     const dir=mkdtempSync(join(tmpdir(),'fleet-upload-route-'));const calls:any[]=[];let generation='g1', rotate=false;
     const control={conversationPage:async()=>{

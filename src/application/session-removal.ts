@@ -36,7 +36,7 @@ export interface SessionRemovalDeps {
   /** A retry may only inspect the Stop journal, never submit another Finish. */
   observeFinish?(roleId:string,actionId:string,guard?:()=>void,native?:NativeRemovalTarget): Promise<Outcome>;
   /** Detach from a mission (SessionMissionService.detach); absent when rooms are not configured. */
-  detach?(input: { requestId: string; roleId: string; taskId: string }): Promise<Omit<AssociationReceipt, 'hash'>>;
+  detach?(input: { requestId: string; roleId: string; taskId: string }, guard?: () => void): Promise<Omit<AssociationReceipt, 'hash'>>;
   /** End a live native registration if one is left, keeping the session's identity and keys. */
   forgetNative?(harness: 'claude' | 'codex', nativeId: string,expected?:NativeRemovalTarget): Promise<void>;
   /** A durable Ours session whose saved state is gone can no longer be restored. */
@@ -195,7 +195,7 @@ export class SessionRemovalService {
     for (const link of links) {
       guard?.();
       if (!this.deps.detach) throw new FleetError('capability_unavailable', `${name} is in a mission and missions are unavailable. Nothing was removed.`);
-      const receipt = await this.deps.detach({ requestId: `remove-${randomUUID().replaceAll('-', '')}`.slice(0, 80), roleId: link.roleId, taskId: link.taskId });
+      const receipt = await this.deps.detach({ requestId: `remove-${randomUUID().replaceAll('-', '')}`.slice(0, 80), roleId: link.roleId, taskId: link.taskId }, guard);
       if (receipt.state === 'succeeded') continue;
       const code = (receipt.error?.code ?? 'backend_failure') as ConstructorParameters<typeof FleetError>[0];
       throw new FleetError(code, `Couldn't detach ${name} from its mission${receipt.error?.message ? `: ${receipt.error.message}` : ''}. Nothing was removed.`,

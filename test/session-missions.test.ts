@@ -64,6 +64,173 @@ function service(cowork: CoworkAdapter, tasks: Record<string, Partial<TaskRecord
 const active = (id: string) => (id === 'task-1' || id === 'task-2' ? 'active' : 'done');
 
 describe('session missions', () => {
+  function recordedLink() {
+    const room = fakeRoom();
+    const row: any = {
+      role: { id: 'Alpha', durableSession: true, lifetime: 'permanent', config: { name: 'Alpha', harness: 'codex' } },
+      status: { identityCid: SESSION, supervisor: { liveness: 'stopped' }, session: { generation: 'g1', sessionId: 'original' } },
+    };
+    let deleted = false;
+    const target = { roomId: '01ROOM', identityCid: ROOM };
+    let selected: typeof target | undefined = target;
+    const removed: string[][] = [];
+    const remove = room.cowork.removeParticipant!;
+    room.cowork.removeParticipant = async (id, cid) => {
+      removed.push([id, cid]);
+      return remove(id, cid);
+    };
+    const svc = new SessionMissionService({
+      cowork: () => room.cowork,
+      lookup: sessionLookupFrom(async () => [row]),
+      task: task_id => {
+        if (deleted && task_id === 'a') throw Error('task not found');
+        return { task_id, created_at: 'then', state: selected ? 'active' : 'done' } as TaskRecord;
+      },
+      room: task => task.task_id === 'a' ? selected : target,
+    });
+    const input = { roleId: 'Alpha', taskId: 'a', requestId: 'attach-old' };
+    const change = (how: string) => {
+      if (how === 'deleted') deleted = true;
+      if (how === 'closed') selected = undefined;
+      if (how === 'reordered') selected = { roomId: 'other', identityCid: 'other@' + P };
+      if (how === 'missing') delete row.status.identityCid;
+      if (how === 'recreated') row.status.identityCid = 'replacement@' + P;
+    };
+    return { svc, row, room, input, removed, change };
+  }
+
+  for (const action of ['detach', 'remove']) {
+    it.each(['deleted', 'closed', 'reordered', 'missing', 'recreated'])(
+      action + ' clears only the recorded seat after the mission or session is %s', async how => {
+        const { svc, row, room, input, removed, change } = recordedLink();
+        expect(await svc.attach(input)).toMatchObject({ state: 'succeeded' });
+        change(how);
+        room.seats.push({ ...room.seats[0], identity_cid: 'replacement@' + P });
+        if (action === 'remove') {
+          const { SessionRemovalService } = await import('../src/application/session-removal.js');
+          const removal = new SessionRemovalService({
+            rows: async () => [row], finish: async () => { throw Error('Already stopped'); },
+            detach: request => svc.detach(request),
+          } as import('../src/application/session-removal.js').SessionRemovalDeps);
+          await expect(removal.removeRole('Alpha')).resolves.toMatchObject({ removed: true });
+        } else {
+          await expect(svc.detach({ ...input, requestId: 'detach-old' })).resolves.toMatchObject({ state: 'succeeded' });
+        }
+        expect(removed).toEqual([['01ROOM', SESSION]]);
+        expect(room.seats.map(s => s.identity_cid)).toEqual(['replacement@' + P]);
+        expect(readAssociation('Alpha')).toBeUndefined();
+        if (action === 'detach' && how === 'recreated')
+          expect(await svc.attach({ ...input, taskId: 'b', requestId: 'attach-new' })).toMatchObject({ state: 'succeeded' });
+      },
+    );
+  }
+
+  it.each(['deleted', 'closed', 'reordered'])('settles an interrupted leave after the mission is %s', async how => {
+    const { svc, room, input, change } = recordedLink();
+    await svc.attach(input);
+    const read = room.cowork.getSeats;
+    room.cowork.getSeats = async () => { throw Error('lost response'); };
+    expect(await svc.detach({ ...input, requestId: 'detach-old' })).toMatchObject({ state: 'running' });
+    change(how);
+    room.cowork.getSeats = read;
+    await svc.reconcile();
+    expect(svc.receipt('detach-old').state).toBe('succeeded');
+    expect(readAssociation('Alpha')).toBeUndefined();
+  });
+
+  function liveSession() {
+    const room = fakeRoom();
+    const row = {
+      role: { id: 'existing', nativeParticipation: { harness: 'codex', cid: SESSION, nativeId: 'original', generation: 'g1' } },
+      status: { identityCid: SESSION, session: { generation: 'g1', sessionId: 'thread', pid: 24, permissionMode: 'ask' } },
+    };
+    const task = { task_id: 'task-1', created_at: 'then', state: 'active', room_id: '01ROOM' } as TaskRecord;
+    const target = { roomId: '01ROOM', identityCid: ROOM };
+    let allowed = true;
+    const svc = new SessionMissionService({
+      cowork: () => room.cowork,
+      lookup: sessionLookupFrom(async () => [row as never]),
+      task: () => task,
+      room: () => target,
+      guard() { if (!allowed) throw Error('Access changed'); },
+    });
+    const input = { roleId: row.role.id, taskId: task.task_id, requestId: 'new-attach' };
+    return { room, row, task, target, revoke: () => { allowed = false; }, svc, input };
+  }
+
+  it.each(['owner','generation','room','task','thread'])('rechecks %s after reading the seats and before admission', async change => {
+    const { room, row, task, target, revoke, svc, input } = liveSession();
+    const read = room.cowork.getSeats;
+    room.cowork.getSeats = async (...args) => {
+      const seats = await read(...args);
+      if (change === 'owner') revoke();
+      if (change === 'generation') row.role.nativeParticipation.generation = 'g2';
+      if (change === 'room') target.identityCid = 'other@' + P;
+      if (change === 'task') task.state = 'done';
+      if (change === 'thread') row.role.nativeParticipation.nativeId = 'different';
+      return seats;
+    };
+    expect(await svc.attach(input)).toMatchObject({ state: 'failed' });
+    expect(room.calls).toEqual(['getSeats']);
+    expect(readAssociation(input.roleId)).toBeUndefined();
+  });
+
+  it.each(['owner','room'])('does not detach a previous link after a change of %s', async change => {
+    const { room, target, revoke, svc, input } = liveSession();
+    expect(await svc.attach(input)).toMatchObject({ state: 'succeeded' });
+    if (change === 'owner') revoke();
+    if (change === 'room') target.identityCid = 'other@' + P;
+    expect(await svc.detach({ ...input, requestId: 'new-detach' })).toMatchObject({ state: 'failed' });
+    expect(room.calls).not.toContain('remove');
+    expect(readAssociation(input.roleId)?.state).toBe('attached');
+  });
+
+  it('keeps the previous link off the replacement session and refuses a false successful reattach', async () => {
+    const { row, svc, input, room } = liveSession();
+    await svc.attach(input);
+    row.role.nativeParticipation.nativeId = 'new-thread';
+    const current = await sessionLookupFrom(async () => [row as never])(input.roleId);
+    expect(missionView(input.roleId, active, current)).toEqual({});
+    expect(await svc.attach({ ...input, requestId: 'attach-again' })).toMatchObject({
+      state: 'failed', error: { code: 'conflict' },
+    });
+    expect(room.calls.filter(call => call.startsWith('admit'))).toHaveLength(1);
+    expect(room.calls).not.toContain('remove');
+  });
+
+  it.each(['generation','identity','thread'])('fences a change of %s during detach but permits a fresh request', async change => {
+    const { row, svc, input, room } = liveSession();
+    await svc.attach(input);
+    let count = 0;
+    const changing = new SessionMissionService({
+      cowork: () => room.cowork,
+      lookup: sessionLookupFrom(async () => {
+        if (++count === 2) {
+          if (change === 'generation') row.role.nativeParticipation.generation = 'g2';
+          if (change === 'identity') row.status.identityCid = 'new@' + P;
+          if (change === 'thread') row.role.nativeParticipation.nativeId = 'replacement';
+        }
+        return [row as never];
+      }),
+      task: task_id => ({ task_id, created_at: 'then', state: 'active' } as TaskRecord),
+      room: () => ({ roomId: '01ROOM', identityCid: ROOM }),
+    });
+    expect(await changing.detach({ ...input, requestId: 'stale-request' })).toMatchObject({ state: 'failed' });
+    expect(room.calls).not.toContain('remove');
+    expect(await svc.detach({ ...input, requestId: 'fresh-request' })).toMatchObject({ state: 'succeeded' });
+    expect(room.calls.filter(call => call === 'remove')).toHaveLength(1);
+  });
+
+  it('associates an existing session without changing its process, owner, conversation or permissions', async () => {
+    const { room, row, svc, input } = liveSession();
+    const original = structuredClone(row);
+    expect(await svc.attach(input)).toMatchObject({ state: 'succeeded' });
+    expect(row).toEqual(original);
+    expect(await svc.detach({ ...input, requestId: 'new-detach' })).toMatchObject({ state: 'succeeded' });
+    expect(row).toEqual(original);
+    expect(room.seats).toEqual([]);
+  });
+
   it('attaches the same identity live and lists it under the mission only once seated', async () => {
     const room = fakeRoom();
     const receipt = await service(room.cowork).attach({ requestId: 'req-attach-1', roleId: 'claude-1432', taskId: 'task-1' });

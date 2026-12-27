@@ -313,6 +313,56 @@ describe('simple Cowork room member startup', () => {
     } finally { check.mockRestore(); }
   });
 
+  it.each([
+    ['allow', 'workspace'],
+    ['ask', 'read-only'],
+  ])('reviews inherited permissions again before %s and %s', async (approval, filesystem) => {
+    const { h, app, request, confirm } = primaryRoom();
+    const template = join(root, 'fleet', 'agent_templates', 'Developer.yaml');
+    writeFileSync(template, readFileSync(template, 'utf8').replace(/^permissions:.*$/mu, ''));
+    const config = join(root, 'fleet.yaml');
+    const { parse, stringify } = await import('yaml');
+    const original = parse(readFileSync(config, 'utf8'));
+    const set = (approval: string, filesystem: string) => writeFileSync(config, stringify({
+      ...original, defaults: { ...original.defaults, permissions: { approval, filesystem } },
+    }));
+    set('ask', 'workspace');
+    const shown = await confirm();
+    vi.mocked(h.cowork.createRoom).mockRejectedValue(Error('reached Cowork'));
+    await expect(app.createRoom({ ...request, memberReview: { confirmation: shown.confirmation } }))
+      .rejects.toThrow('reached Cowork');
+    set(approval, filesystem);
+    const changed = await confirm();
+    expect(changed.message).toContain('approval ' + approval);
+    expect(changed.message).toContain('filesystem ' + filesystem);
+    expect(shown.message).toContain('approval ask');
+    expect(shown.message).toContain('filesystem workspace');
+    expect(h.cowork.createRoom).toHaveBeenCalledOnce();
+    expect(mocks.spawnTemp).not.toHaveBeenCalled();
+  });
+
+  it.each([false, true])('shares the effective team across task and room commands (loops=%s)', async loops => {
+    const { h, app, request, confirm } = primaryRoom();
+    const path = join(root, 'fleet', 'agent_templates', 'Developer.yaml');
+    const source = readFileSync(path, 'utf8');
+    const schedule = (interval: string) =>
+      'loops: { progress: { interval: ' + interval + ', prompt: private-loop-text } }\n';
+    if (loops) writeFileSync(path, source + schedule('1m'));
+    const create = (confirmation?: string) => app.createTask({
+      actor: request.actor, origin: { type: 'cli' }, title: 'A', template: 'simple',
+      memberReview: { confirmation },
+    });
+    const first = await create().catch(e => e);
+    expect(first.name).toBe('RoomChoiceRequired');
+    expect(first.message).not.toContain('private-loop-text');
+    vi.mocked(h.cowork.createRoom).mockRejectedValue(Error('reached Cowork'));
+    await expect(create(first.confirmation)).rejects.toThrow('reached Cowork');
+    await expect(app.createRoom(request)).rejects.toThrow('reached Cowork');
+    writeFileSync(path, source + schedule('2m'));
+    await confirm();
+    expect(h.cowork.createRoom).toHaveBeenCalledTimes(2);
+  });
+
   it('reuses an approved composition across new room names but never a confirmation code', async () => {
     const { h, app, request, confirm } = primaryRoom();
     const shown = await confirm();

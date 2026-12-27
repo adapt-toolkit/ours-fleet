@@ -38,7 +38,7 @@ import { RoleCommandService } from '../application/role-command-service.js';
 import { RoleCreationService } from '../application/role-creation-service.js';
 import { RoleRemovalService } from '../application/role-removal-service.js';
 import { SessionRemovalService } from '../application/session-removal.js';
-import { sessionLookupFrom } from '../application/session-missions.js';
+import { SessionManagement } from '../application/session-management.js';
 import { FleetError } from '../application/errors.js';
 import { controlRequest, controlSocketPath } from '../session/control.js';
 import { pickBackend } from '../supervisor/index.js';
@@ -294,7 +294,7 @@ export async function startWebConsole(options: StartWebOptions): Promise<Running
     rows: () => query.list(true),
     finish: commands.finishForRemoval.bind(commands),
     observeFinish: commands.observeRemovalFinish.bind(commands),
-    detach: input => taskRooms.sessionMissions(sessionLookupFrom(() => query.list(true))).detach(input),
+    detach: (input, guard) => SessionManagement.associations(taskRooms, () => query.list(true), guard).detach(input),
     forgetNative: async (harness, nativeId, expected) => { if (existsSync(nativeParticipationRoot())) await (await native.participation()).forget(harness, nativeId, expected); },
     managedStateExists: roleId => existsSync(join(tmpRoot(), roleId)) || existsSync(join(agentsRoot(), roleId)),
   });

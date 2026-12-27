@@ -1,3 +1,4 @@
+import { sessionLookupFrom } from './session-missions.js';
 import {
   profileModel,
   view,
@@ -66,6 +67,16 @@ function request(input: Input) {
 /** One authorized target per request. Never pass the authority callback across
  * the control socket. Recheck after lookup and at the final adapter call. */
 export class SessionManagement {
+  /** A link grants membership only. It never gives a mission control over
+   * the session process, so this path needs no session control socket. */
+  static associations(
+    rooms: Pick<import('./task-room-service.js').TaskRoomApplicationService, 'sessionMissions'>,
+    rows: Parameters<typeof sessionLookupFrom>[0],
+    guard?: () => void,
+  ) {
+    return rooms.sessionMissions(sessionLookupFrom(rows), guard);
+  }
+
   constructor(
     private readonly deps: Dependencies,
     private readonly id: string,

@@ -26,6 +26,10 @@ export interface SessionAssociation {
   cid: string;
   taskId: string;
   roomId: string;
+  // Optional on links from before task/room fencing. Never bind a durable
+  // link to a worker PID or a process generation: normal restarts keep it.
+  roomCid?: string;
+  taskCreated?: string;
   state: AssociationState;
   requestId: string;
   updatedAt: string;
@@ -57,24 +61,46 @@ export interface SessionLookup {
   cid?: string;
   /** Set for members a mission created itself (taskOwner/layout); those are never attached or detached. */
   missionOwner?: string;
+  /** Volatile evidence used only while one command is in flight. */
+  generation?: string;
+  conversation?: string;
   native?: { harness: 'claude' | 'codex'; nativeId: string };
 }
-/** One lookup for every caller (App routes, CLI, Assistant): the roles listing, native sessions included. */
-export function sessionLookupFrom(rows: () => Promise<Array<{ role: RoleRecord; status: { identityCid?: string } }>>) {
-  return async (roleId: string): Promise<SessionLookup | undefined> => {
-    const row = (await rows()).find(item => item.role.id === roleId);
-    if (!row) return undefined;
-    return {
-      roleId, name: row.role.config?.name ?? roleId,
-      cid: row.status.identityCid ?? row.role.nativeParticipation?.cid,
-      ...(row.role.missionOwned && row.role.taskId ? { missionOwner: row.role.taskId } : {}),
-      ...((row.role.nativeParticipation?.harness === 'claude' || row.role.nativeParticipation?.harness === 'codex')
-        && row.role.nativeParticipation.nativeId
-        ? { native: { harness: row.role.nativeParticipation.harness, nativeId: row.role.nativeParticipation.nativeId } } : {}),
-    };
+type SessionRow = {
+  role: RoleRecord;
+  status: { identityCid?: string; session?: { generation?: string; sessionId?: string } };
+};
+export function sessionTarget({role, status}: SessionRow): SessionLookup {
+  const native = role.nativeParticipation;
+  return {
+    roleId: role.id, name: role.config?.name ?? role.id,
+    generation: native?.generation ?? status.session?.generation,
+    conversation: status.session?.sessionId,
+    cid: status.identityCid ?? native?.cid,
+    ...(role.missionOwned && role.taskId ? { missionOwner: role.taskId } : {}),
+    ...(native?.nativeId ? { native: { harness: native.harness, nativeId: native.nativeId } } : {}),
   };
 }
+
+/** One lookup for every caller (App routes, CLI, Assistant): the roles listing, native sessions included. */
+export function sessionLookupFrom(rows: () => Promise<SessionRow[]>) {
+  return async (roleId: string): Promise<SessionLookup | undefined> => {
+    const row = (await rows()).find(item => item.role.id === roleId);
+    return row && sessionTarget(row);
+  };
+}
+
+// A restarted worker keeps its link. A different identity or native thread
+// reusing the display name must not inherit it.
+function sameSession(link: SessionAssociation, session: SessionLookup) {
+  return link.roleId === session.roleId && !session.missionOwner
+    && (!session.cid || canonicalAddress(session.cid) === link.cid)
+    && link.native?.harness === session.native?.harness
+    && link.native?.nativeId === session.native?.nativeId;
+}
 export interface SessionMissionDeps {
+  guard?: () => void;
+  recordedRoomCid?: (roomId: string) => string | undefined;
   cowork: () => CoworkAdapter;
   lookup: (roleId: string) => Promise<SessionLookup | undefined>;
   task: (taskId: string) => TaskRecord;
@@ -140,9 +166,10 @@ export function listAssociations(): SessionAssociation[] {
  * The listing view: `taskId` only for a confirmed seat in a mission that is still Active or In review. A mission that
  * ended returns the session to Sessions (its link stays as history).
  */
-export function missionView(roleId: string, taskState: (taskId: string) => string | undefined):
+export function missionView(roleId: string, taskState: (taskId: string) => string | undefined, session?: SessionLookup):
   { taskId?: string; missionAssociation?: MissionAssociationView; lastMissionId?: string } {
   const link = readAssociation(roleId);
+  if (link && session && !sameSession(link, session)) return {};
   const last = lastMission(roleId);
   if (!link) return last ? { lastMissionId: last } : {};
   const state = taskState(link.taskId);
@@ -173,6 +200,7 @@ export class SessionMissionService {
   receipt(requestId: string): Omit<AssociationReceipt, 'hash'> {
     if (!REQUEST_ID.test(requestId)) throw new FleetError('invalid_request', 'invalid request ID');
     const receipt = readJson<AssociationReceipt>(receiptPath(requestId));
+    this.deps.guard?.();
     if (!receipt) throw new FleetError('resource_not_found', 'No such attach or detach request');
     const { hash: _hash, ...view } = receipt;
     return view;
@@ -188,6 +216,7 @@ export class SessionMissionService {
     return withFileLock(path + '.lock', async () => {
       const prior = readJson<AssociationReceipt>(path);
       if (prior) {
+        this.deps.guard?.();
         if (prior.hash !== hash) throw new FleetError('idempotency_conflict', 'This request ID was used for a different operation');
         const { hash: _h, ...view } = prior;
         return view;
@@ -199,6 +228,7 @@ export class SessionMissionService {
         write(path, receipt);
       };
       try {
+        this.deps.guard?.();
         await work(record);
         if (receipt.state === 'running') record({ state: 'succeeded' });
       } catch (error) {
@@ -218,6 +248,50 @@ export class SessionMissionService {
     if (link.native && NATIVE_ID.test(link.native.nativeId)) write(nativeHistoryPath(link.native.harness, link.native.nativeId), entry);
   }
 
+  // Leaving, compensating and reconciling always concern the seat we
+  // recorded. A layout can select a different room or disappear altogether.
+  private checkRecordedRoom(link: SessionAssociation) {
+    if (!link.roomCid) return; // older links have no room identity to compare
+    const assertKnown = (cid?: string) => {
+      if (cid && canonicalAddress(cid) !== link.roomCid)
+        throw new FleetError('conflict', 'The recorded room was replaced.');
+    };
+    assertKnown(this.deps.recordedRoomCid?.(link.roomId));
+    let selected;
+    try { selected = this.deps.room(this.deps.task(link.taskId)); }
+    catch { return; } // the mission is no longer available
+    if (selected?.roomId === link.roomId) assertKnown(selected.identityCid);
+  }
+
+  private checkMission(link: SessionAssociation) {
+    const task = this.deps.task(link.taskId);
+    const room = this.deps.room(task);
+    if (task.task_id !== link.taskId || (link.taskCreated && task.created_at !== link.taskCreated)
+        || !ACTIVE_STATES.has(task.state) || task.deletion || task.terminal_intent
+        || room?.roomId !== link.roomId || (link.roomCid && (!room.identityCid || canonicalAddress(room.identityCid) !== link.roomCid)))
+      throw new FleetError('conflict', 'The mission or room changed. Check the current mission before continuing.');
+  }
+
+  private async checkTarget(link: SessionAssociation, expected: SessionLookup | undefined, joining = true) {
+    const current = await this.deps.lookup(link.roleId);
+    this.deps.guard?.();
+    if (joining) {
+      this.checkMission(link);
+      if (!current?.cid || !sameSession(link, current))
+        throw new FleetError('conflict', 'The session identity changed. Check the current session before continuing.');
+    } else {
+      this.checkRecordedRoom(link);
+    }
+    // A replacement session may explicitly release an obsolete link. Its
+    // own identity is never the removal target. Compare the two observations
+    // of this request, not the current process with the one that joined.
+    if (current?.roleId !== expected?.roleId || current?.missionOwner !== expected?.missionOwner
+        || current?.cid !== expected?.cid || current?.native?.harness !== expected?.native?.harness
+        || current?.native?.nativeId !== expected?.native?.nativeId
+        || current?.generation !== expected?.generation || current?.conversation !== expected?.conversation)
+      throw new FleetError('conflict', 'The session changed during this request.');
+  }
+
   private seated(seats: Awaited<ReturnType<CoworkAdapter['getSeats']>>, cid: string) {
     return seats.some(seat => canonicalAddress(seat.identity_cid) === cid && seat.seat_state === 'active');
   }
@@ -229,6 +303,7 @@ export class SessionMissionService {
    */
   private async settleLink(current: SessionAssociation): Promise<SessionAssociation | undefined> {
     if (current.state === 'attached') return current;
+    try { this.checkRecordedRoom(current); } catch { return current; }
     const cowork = this.deps.cowork();
     if (current.state === 'unwinding') {
       try { await removeSeat(cowork, current.roomId, current.cid); }
@@ -256,9 +331,11 @@ export class SessionMissionService {
       const task = this.deps.task(input.taskId);
       if (!ACTIVE_STATES.has(task.state))
         throw new FleetError('conflict', `${task.key ?? task.title} is no longer active. Choose another mission.`);
-      const room = this.deps.room(task);
+      const taskCreated = task.created_at;
+      const room = structuredClone(this.deps.room(task));
       if (!room) throw new FleetError('prerequisite_unavailable', `${task.key ?? task.title} has no room to join yet.`);
-      const session = await this.deps.lookup(input.roleId);
+      const session = structuredClone(await this.deps.lookup(input.roleId));
+      this.deps.guard?.();
       if (!session) throw new FleetError('role_not_found', 'This session is no longer available.');
       if (session.missionOwner)
         throw new FleetError('conflict', `${session.name} was created by its mission and already belongs to it.`);
@@ -282,16 +359,25 @@ export class SessionMissionService {
           if (other && ACTIVE_STATES.has(other.state))
             throw new FleetError('conflict', `${session.name} is already in ${other.key ?? other.title}.`, { details: { taskId: other.task_id } });
         }
-        if (current?.taskId === input.taskId && current.state === 'attached') return;
+        if (current?.taskId === input.taskId && current.state === 'attached') {
+          await this.checkTarget(current, session);
+          return;
+        }
         const link: SessionAssociation = {
           version: 1, roleId: input.roleId, cid, taskId: input.taskId, roomId: room.roomId,
+          taskCreated, ...(room.identityCid ? { roomCid: canonicalAddress(room.identityCid) } : {}),
           state: 'joining', requestId: input.requestId, updatedAt: this.now(),
           ...(session.native ? { native: session.native } : {}),
         };
-        write(associationPath(input.roleId), link);
+        this.deps.guard?.();
+        this.checkMission(link);
         const cowork = this.deps.cowork();
+        write(associationPath(input.roleId), link);
         let preexisting: boolean;
-        try { preexisting = this.seated(await cowork.getSeats(room.roomId), cid); }
+        try {
+          preexisting = this.seated(await cowork.getSeats(room.roomId), cid);
+          await this.checkTarget(link, session);
+        }
         catch (error) { rmSync(associationPath(input.roleId), { force: true }); throw error; } // nothing changed yet
         if (preexisting) {
           // Already seated: nothing to admit, and a failure never removes a seat this attach did not create.
@@ -310,6 +396,7 @@ export class SessionMissionService {
           // `unwinding` (never listed as attached) so the possible orphan seat is retried; the record is never
           // deleted before the room has answered.
           try {
+            this.checkRecordedRoom(link);
             await removeSeat(cowork, room.roomId, cid);
             record({ compensation: 'removed' });
             rmSync(associationPath(input.roleId), { force: true });
@@ -330,6 +417,8 @@ export class SessionMissionService {
   /** Leaves the room from now on; the room keeps what the session already posted. */
   async detach(input: { requestId: string; roleId: string; taskId: string }) {
     return this.once(input.requestId, 'detach', input.roleId, input.taskId, async record => {
+      const session = structuredClone(await this.deps.lookup(input.roleId));
+      this.deps.guard?.();
       await withFileLock(associationPath(input.roleId) + '.lock', async () => {
         let current = readAssociation(input.roleId);
         if (current && current.taskId === input.taskId && (current.state === 'joining' || current.state === 'unwinding')) {
@@ -338,11 +427,11 @@ export class SessionMissionService {
             throw new FleetError('conflict', 'This session is still joining or leaving the room. Try again shortly.');
         }
         if (!current || current.taskId !== input.taskId) {
-          const session = await this.deps.lookup(input.roleId);
           if (session?.missionOwner === input.taskId)
             throw new FleetError('conflict', `${session.name} was created by its mission and can't be detached from it.`);
           throw new FleetError('conflict', 'This session is not attached to that mission.');
         }
+        await this.checkTarget(current, session, false);
         const leaving: SessionAssociation = { ...current, state: 'leaving', requestId: input.requestId, updatedAt: this.now() };
         delete leaving.error;
         write(associationPath(input.roleId), leaving);
