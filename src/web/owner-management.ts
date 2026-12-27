@@ -5,10 +5,35 @@ import { FleetError } from '../application/errors.js';
 import { digest } from '../assistant-chat/store.js';
 import { mentions } from '../application/owner-source.js';
 import { WATCHDOG_DEFAULT_INTERVAL_MS } from '../watchdog/config.js';
+import { requireBoundOwner } from './owner-agents.js';
 import { requireChoice, requireTarget } from './owner-consent.js';
 import type { WebServices } from './server.js';
 import { SessionCatalog, pinSelection } from '../application/session-catalog.js';
 import type { DraftNode } from './topology-draft-store.js';
+import type { ConfigPreviewResult } from './fleet-config-service.js';
+
+// Adapter check names and details can contain private text. Only expose known categories.
+const checkCategories = new Set([
+  'install', 'service', 'service definitions', 'node', 'cloudflared', 'config', 'roles', 'yaml',
+  'brain catalog', 'daemon recovery', 'cowork', 'rooms', 'template', 'ours daemon', 'linger',
+  'user bus', 'permissions', 'unattended floor', 'managed CLI setup', 'auth proxy secrets',
+  'auth proxy', 'isolation', 'hermes runtime', 'acp', 'codex native', 'codex ACP runtime',
+  'codex-app-server', 'codex', 'claude', 'hermes',
+]);
+function checkSummary({ preflight, blockedBy = [] }: ConfigPreviewResult) {
+  const warnings = new Set<string>();
+  for (const check of preflight.checks) {
+    if (check.ok || blockedBy.some(reason => reason === check.name)) continue;
+    const category = check.name.split(':', 1)[0]!;
+    warnings.add(checkCategories.has(category) ? category : 'other');
+  }
+  return {
+    preflight: preflight.ok,
+    canSave: !blockedBy.length,
+    ...(blockedBy.length ? { reason: blockedBy[0] } : {}),
+    warnings: [...warnings],
+  };
+}
 
 const token = z.string().trim().min(1).max(256);
 const done = { state: 'succeeded' };
@@ -94,15 +119,15 @@ async function configuration(s: WebServices, a: Admission, changed: () => void):
       previewHash,
       revision,
       valid: preview.valid,
-      preflight: preview.preflight.ok,
+      ...checkSummary(preview),
       restart: preview.impact.required,
       roles: preview.impact.roles,
     };
-  if (p.previewHash !== previewHash || !preview.preflight.ok) return stale();
-  const result = await service.write(revision, model);
+  if (p.previewHash !== previewHash) return stale();
+  const result = await service.write(revision, model, () => requireBoundOwner(a));
   changed();
   s.events?.publish('configuration.changed', { revision: result.newRevision });
-  return { ...done, revision: result.newRevision };
+  return { ...done, revision: result.newRevision, preflight: result.preflight.ok };
 }
 
 const nodeId = z.string().regex(/^(agent|watchdog|loop):[A-Za-z0-9_-]{1,64}$/);
@@ -261,14 +286,14 @@ export async function management(
       ...done,
       previewHash: signature,
       valid: preview.valid,
-      preflight: preview.preflight.ok,
+      ...checkSummary(preview),
       restart: preview.impact.required,
       affected: [...new Set([...preview.impact.roles, ...(schedule?.agents ?? [])])],
       schedule,
       agent: agentEffect(entry, preview.normalizedModel),
       links: current.draft.drafts.edges.filter((e) => e.from === target).map((e) => e.to),
     };
-  if (action !== 'topology.promote' || previewHash !== signature || !preview.preflight.ok)
+  if (action !== 'topology.promote' || previewHash !== signature)
     return stale();
   requireTarget(a);
   if (schedule) requireSchedule(a, schedule);
@@ -281,9 +306,12 @@ export async function management(
     verified = choice.assertSelected;
   }
   fence();
-  const result = await service.promote(input, fence);
+  const result = await service.promote(input, () => {
+    fence();
+    requireBoundOwner(a);
+  });
   changed();
   s.events?.publish('configuration.changed', { revision: result.newRevision });
   s.events?.publish('topology.draft.changed', { revision: result.draftRevision });
-  return { ...done, revision: result.newRevision, pending: !result.draftsCleared };
+  return { ...done, revision: result.newRevision, preflight: result.preflight.ok, pending: !result.draftsCleared };
 }

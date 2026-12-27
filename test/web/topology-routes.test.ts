@@ -3,6 +3,8 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
+import '../../src/harness/claude-code.js';
+import { getAdapter } from '../../src/harness/registry.js';
 import { AuditSink } from '../../src/web/audit.js';
 import { WebAuth } from '../../src/web/auth.js';
 import { TrustedDeviceStore } from '../../src/web/device-store.js';
@@ -153,6 +155,32 @@ describe('topology draft and promote routes', () => {
     });
     expect(invalid.statusCode).toBe(400);
     expect(invalid.json().error.message).toMatch(/may not store field "env"/);
+  });
+
+  it('refuses newly unsupported permissions on both save and promote without leaking adapter details', async () => {
+    const { server, cookie, csrf } = await authenticated();
+    const headers = { host: boundary.host, origin: boundary.origin, cookie, 'x-csrf-token': csrf };
+    await drafts.write(drafts.read().revision,
+      sketch([{ id: 'agent:Reviewer', kind: 'agent', fields: { mission: 'Review' } }]));
+    const { revision, model } = configuration.read();
+    model.agents.Reviewer = { role: { inline: { mission: 'Review' } }, brain: { inline: { harness: 'claude-code' } } };
+    const draftRevision = drafts.read().revision;
+    const spy = vi.spyOn(getAdapter('claude-code'), 'effectivePermissions').mockReturnValue({
+      supported: false, reason: 'sensitive adapter details',
+    });
+    try {
+      for (const [url, payload] of [
+        ['/api/v1/configuration/save', { revision, model }],
+        ['/api/v1/topology/promote', { ids: ['agent:Reviewer'], configRevision: revision, draftRevision }],
+      ] as const) {
+        const response = await server.app.inject({ method: 'POST', url, headers, payload });
+        expect(response.statusCode).toBe(400);
+        expect(response.json().error.message).toMatch(/permissions for Reviewer/);
+        expect(response.body).not.toContain('sensitive adapter details');
+        expect(configuration.read().revision).toBe(revision);
+        expect(drafts.read().revision).toBe(draftRevision);
+      }
+    } finally { spy.mockRestore(); }
   });
 
   it('adds a sketch to the configuration without launching anything', async () => {

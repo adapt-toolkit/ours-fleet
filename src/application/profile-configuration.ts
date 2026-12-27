@@ -13,7 +13,7 @@ export interface ProfileConfiguration {
   write(
     baseRevision: string,
     input: unknown,
-    beforePublish?: () => void,
+    beforePublish: () => void,
     afterPublish?: () => void,
   ): Promise<{ newRevision: string }>;
 }

@@ -35,7 +35,7 @@ it('configuration-diff-admission keeps old models on unrelated edits without dis
   const { revision, model } = service.read(true);
   model.agents.Alpha.coordinator = 'Alpha';
   await service.preview(revision, model);
-  await service.write(revision, model);
+  await service.write(revision, model, () => {});
   expect(codexModels).not.toHaveBeenCalled();
   expect(claudeModels).not.toHaveBeenCalled();
 });
@@ -52,7 +52,7 @@ it.each(['agent', 'template', 'preset'])(
     await expect(service.preview(revision, model)).rejects.toMatchObject({
       code: 'invalid_request',
     });
-    await expect(service.write(revision, model)).rejects.toMatchObject({ code: 'invalid_request' });
+    await expect(service.write(revision, model, () => {})).rejects.toMatchObject({ code: 'invalid_request' });
     expect(service.read().revision).toBe(revision);
     expect(codexModels).toHaveBeenCalledTimes(2);
     expect(claudeModels).not.toHaveBeenCalled();
@@ -87,7 +87,7 @@ it('configuration-diff-admission binds the selected profile before waiting for t
   model.agents.Alpha.brain = { inline: { harness: 'codex', model: offered, effort: 'high' } };
   let pending!: Promise<unknown>;
   await withFileLock(splitRootFor(configPath) + '.web-edit.lock', async () => {
-    pending = service.write(revision, model);
+    pending = service.write(revision, model, () => {});
     await updateSubscriptionState((s) => {
       s.providers.codex.profiles.push({ id: 'new', label: 'New', createdAt: '' });
       s.providers.codex.activeProfileId = 'new';
@@ -107,7 +107,7 @@ it('configuration-diff-admission checks effort and every fallback on changed pre
     { model: 'gpt-6-astra', model_chain: [offered] },
   ]) {
     model.brains!.New = { harness: 'codex', model: offered, ...patch };
-    await expect(service.write(revision, model)).rejects.toMatchObject({ code: 'invalid_request' });
+    await expect(service.write(revision, model, () => {})).rejects.toMatchObject({ code: 'invalid_request' });
     expect(service.read().revision).toBe(revision);
   }
 });
@@ -128,7 +128,7 @@ it('configuration-diff-admission approves the same valid choice once per harness
   model.brains!.New = { harness: 'codex', model: offered, effort: 'high' };
   model.agents.Alpha.brain = { ref: 'New' };
   model.agent_templates.Agent.brain = { ref: 'New' };
-  await service.write(revision, model);
+  await service.write(revision, model, () => {});
   expect(service.read(true).model.brains!.New).toMatchObject({ model: offered, effort: 'high' });
   expect(codexModels).toHaveBeenCalledOnce();
   expect(claudeModels).not.toHaveBeenCalled();
@@ -157,7 +157,7 @@ it.each([
   if (mode === 'rename-brain') {
     const prior = service.read(true);
     prior.model.agents.Alpha.brain = { ref: 'Old' };
-    await service.write(prior.revision, prior.model);
+    await service.write(prior.revision, prior.model, () => {});
   }
   const { revision, model } = service.read(true);
   if (mode === 'rename-brain') {
@@ -185,7 +185,7 @@ it.each([
       brain: { ref: mode === 'reference' ? 'Default' : 'Old' },
     };
   await service.preview(revision, model);
-  await service.write(revision, model);
+  await service.write(revision, model, () => {});
   expect(codexModels).not.toHaveBeenCalled();
   expect(claudeModels).not.toHaveBeenCalled();
 });
@@ -204,7 +204,7 @@ it('does not exempt a changed Brain under a new name or a watchdog that unlinks 
       },
     },
   };
-  await service.write(first.revision, first.model);
+  await service.write(first.revision, first.model, () => {});
   const { revision, model } = service.read(true);
   const update = (model.manifest.watchdogs as any).W.agent;
   update.brain = { inline: model.brains!.Existing };
@@ -216,7 +216,7 @@ it('does not exempt a changed Brain under a new name or a watchdog that unlinks 
   update.brain = { ref: 'Moved' };
   model.brains!.Moved = { ...model.brains!.Existing, model: 'gpt-5.5' };
   delete model.brains!.Existing;
-  await expect(service.write(revision, model)).rejects.toMatchObject({
+  await expect(service.write(revision, model, () => {})).rejects.toMatchObject({
     code: 'invalid_request',
     message: expect.stringMatching(/brain:Moved/),
   });
@@ -230,7 +230,7 @@ it('does not authorize an explicit inline copy just because a different role use
     role: { inline: { mission: 'Review' } },
     brain: { inline: { harness: 'codex', session: 'acp', model: 'gpt-5.5' } },
   };
-  await expect(service.write(revision, model)).rejects.toMatchObject({
+  await expect(service.write(revision, model, () => {})).rejects.toMatchObject({
     code: 'invalid_request',
     message: expect.stringMatching(/agent:Beta.*unavailable/),
   });
@@ -241,10 +241,10 @@ it('allows adapter-managed defaults with declared efforts and rejects unknown ef
   const service = new FleetConfigService({ configPath, catalog: new SessionCatalog({}) });
   const { revision, model } = service.read(true);
   model.brains!.Automatic = { harness: 'claude-code', model: null, effort: 'high' };
-  await service.write(revision, model);
+  await service.write(revision, model, () => {});
   const updated = service.read(true);
   updated.model.brains!.Automatic.effort = 'DO-NOT-PRINT';
-  const failure = await service.write(updated.revision, updated.model).catch((e) => e);
+  const failure = await service.write(updated.revision, updated.model, () => {}).catch((e) => e);
   expect(failure).toMatchObject({
     code: 'invalid_request',
     message: expect.stringMatching(/brain:Automatic.*effort/),
@@ -261,7 +261,7 @@ it('reports discovery failure separately from an unsupported choice and omits th
   });
   const { revision, model } = service.read(true);
   model.brains!.New = { harness: 'codex', model: offered, effort: 'medium' };
-  const failure = await service.write(revision, model).catch((e) => e);
+  const failure = await service.write(revision, model, () => {}).catch((e) => e);
   expect(failure).toMatchObject({
     code: 'prerequisite_unavailable',
     message: expect.stringMatching(/brain:New.*retry/i),
@@ -280,11 +280,11 @@ it('rechecks a new explicit choice after unlinking a saved Brain', async () => {
     effort: 'medium',
   };
   first.model.agents.Alpha.brain = { ref: 'Existing' };
-  await service.write(first.revision, first.model);
+  await service.write(first.revision, first.model, () => {});
   const next = service.read(true);
   next.model.agents.Alpha.brain = { inline: next.model.brains!.Existing };
   codexModels.mockResolvedValueOnce({ state: 'known', models: [] });
-  await expect(service.write(next.revision, next.model)).rejects.toMatchObject({
+  await expect(service.write(next.revision, next.model, () => {})).rejects.toMatchObject({
     code: 'invalid_request',
   });
   expect(service.read().revision).toBe(next.revision);

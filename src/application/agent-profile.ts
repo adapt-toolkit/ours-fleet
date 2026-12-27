@@ -2,6 +2,7 @@ import { startsNewConversation } from '../harness/registry.js';
 import { currentPermission, savedPermission } from '../permission-status.js';
 import { SessionCatalog, type CatalogDependencies } from './session-catalog.js';
 import { checkChoice, type Change, type Settings } from '../session/model-settings.js';
+import { ConfigurationPolicyError } from './configuration-policy.js';
 import { FleetError } from './errors.js';
 import { digest } from '../assistant-chat/store.js';
 import { instructionsPending, pendingReplacement } from '../assistant-chat/session-binding.js';
@@ -199,6 +200,7 @@ export async function saveAgentSettings(
     };
     context.checkPublished();
   } catch (error) {
+    if (error instanceof ConfigurationPolicyError) throw error;
     if (error instanceof FleetError && ['unauthorized', 'forbidden'].includes(error.code))
       throw error;
     if (error instanceof FleetError && ['stale_state', 'conflict'].includes(error.code))

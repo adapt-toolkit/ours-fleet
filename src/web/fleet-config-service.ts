@@ -1,5 +1,6 @@
 import { SessionCatalog } from '../application/session-catalog.js';
 import { selectionSnapshot } from '../application/account-selection.js';
+import { ConfigurationPolicyError, newConfigurationIssues } from '../application/configuration-policy.js';
 import { configurationAdmission } from '../application/configuration-admission.js';
 import { createHash } from 'node:crypto';
 import {
@@ -43,6 +44,7 @@ export interface RestartImpact {
 }
 
 export interface ConfigPreviewResult {
+  blockedBy?: Array<ReturnType<typeof newConfigurationIssues>[number]['reason']>;
   valid: true; revision: string; normalizedModel: EditableFleetModel;
   diff: string; redactions: string[]; impact: RestartImpact; preflight: PrereqReport;
 }
@@ -122,9 +124,14 @@ export class FleetConfigService {
     const staged = stageProposal(this.path, current, proposal);
     try {
       const proposed = loadConfig(staged.manifest, { yamlMode: 'strict' });
-      const assertSelected = await configurationAdmission(this.catalog, loadConfig(this.path, { yamlMode: 'strict' }), proposed, selection, currentModel, next);
-      const preflight = await this.preflight(staged.manifest);
-      return {preflight,assertSelected};
+      const before = loadConfig(this.path, { yamlMode: 'strict' });
+      const assertSelected = await configurationAdmission(this.catalog, before, proposed, selection, currentModel, next);
+      const issues = newConfigurationIssues(before, proposed);
+      const report = await this.preflight(staged.manifest);
+      const preflight = issues.length ? { ...report, ok: false, checks: [
+        ...report.checks, ...issues.map(issue => ({ name: issue.reason, detail: issue.message, ok: false })),
+      ] } : report;
+      return {preflight,assertSelected,issues};
     } catch (error) {
       throw safeError(error, [...sensitiveValues(next), ...sourceSensitiveValues(current)]);
     } finally { staged.remove(); }
@@ -138,13 +145,15 @@ export class FleetConfigService {
     const next = restoreRedactions(assertModel(input), currentModel,
       new Set(redactModel(currentModel).paths));
     const proposal = renderProposal(current, next);
-    const {preflight,assertSelected} = await this.validate(current,currentModel,next,proposal,selection);
+    const {preflight,assertSelected,issues} = await this.validate(current,currentModel,next,proposal,selection);
     assertSelected();
     const redacted = redactModel(next);
-    return result(current, currentModel, next, proposal, redacted, preflight);
+    const preview = result(current, currentModel, next, proposal, redacted, preflight);
+    if (issues.length) preview.blockedBy = [...new Set(issues.map(issue => issue.reason))];
+    return preview;
   }
 
-  async write(baseRevision: string, input: unknown, beforePublish?: () => void, afterPublish?:()=>void): Promise<ConfigWriteResult> {
+  async write(baseRevision: string, input: unknown, beforePublish: () => void, afterPublish?:()=>void): Promise<ConfigWriteResult> {
     const selection = selectionSnapshot();
     return withFileLock(`${splitRootFor(this.path)}.web-edit.lock`, async () => {
       const current = readSources(this.path);
@@ -154,10 +163,11 @@ export class FleetConfigService {
         new Set(redactModel(currentModel).paths));
       const proposal = renderProposal(current, next);
       const changed = changedDocuments(current, proposal);
-      const {preflight,assertSelected} = await this.validate(current,currentModel,next,proposal,selection);
+      const {preflight,assertSelected,issues} = await this.validate(current,currentModel,next,proposal,selection);
       assertRevision(baseRevision, readSources(this.path));
       assertSelected();
-      beforePublish?.();
+      if (issues.length) throw new ConfigurationPolicyError(issues[0]);
+      beforePublish();
       if (!changed.length) {
         afterPublish?.();
         const redacted = redactModel(next);

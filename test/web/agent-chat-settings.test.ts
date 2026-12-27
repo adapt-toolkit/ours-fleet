@@ -32,7 +32,7 @@ it('isolates personal choices and restart receipts by agent and incarnation', as
   for (const role of ['Analyst', 'Reader']) initial.model.agents[role].brain = { ref: 'shared' };
   for (const harness of ['codex', 'claude-code'])
     vi.spyOn(getAdapter(harness), 'checkPrereqs').mockResolvedValue({ ok: true, checks: [] });
-  await configuration.write(initial.revision, initial.model);
+  await configuration.write(initial.revision, initial.model, () => {});
   const before = configuration.read(true);
   const check = vi.fn(async () => ({ health: { state: 'ok' } }));
   const receipts = new Map();

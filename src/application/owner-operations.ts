@@ -11,6 +11,7 @@ import type { ChatBinding } from '../assistant-chat/binding.js';
 import { AssistantIntents } from './assistant-intents.js';
 import type { TelegramDelivery } from './telegram-deliveries.js';
 import { WorkspaceDeviceStore } from '../web/workspace-devices.js';
+import { ConfigurationPolicyError } from './configuration-policy.js';
 import { FleetError } from './errors.js';
 
 import { checkPrivateRequest, isPrivate, privateActions } from './owner-private.js';
@@ -428,6 +429,7 @@ export function ownerFailure(error: unknown, read = false): Outcome {
     };
   }
   const reason =
+    error instanceof ConfigurationPolicyError ? String(error.details?.reason) :
     error instanceof FleetError &&
     'field' in error &&
     ['request', 'consequence', 'target', 'choice'].includes(String(error.field))

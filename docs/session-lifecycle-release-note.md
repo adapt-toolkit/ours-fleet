@@ -12,6 +12,8 @@ Follow [Offline replacement of Fleet v1 state](self-reminders.md#offline-replace
 Keep the verified backup. Once new writes begin, restoring the old files
 could erase later changes.
 
+Fleet rejects changes that introduce unsupported permissions, credentials alongside an auth proxy, or a missing default room template. Host health warnings still allow saving.
+
 Use the new CLI's `ours-fleet continuation-check` before updating. Review
 roles marked `unverified` for missing, incompatible or incomplete session
 records. Fleet preserves the existing conversation when it cannot verify
