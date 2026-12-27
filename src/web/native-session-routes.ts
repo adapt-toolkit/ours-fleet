@@ -19,7 +19,7 @@ export function registerNativeSessionRoutes(app:FastifyInstance,auth:WebAuth,ser
   });
   for(const {key,detail,transcript} of service.routes()){
     const prefix=`/api/v1/native/${key}/sessions`;
-    app.get<{Querystring:{state?:string;limit?:string;cursor?:string}}>(prefix,(request,reply)=>{
+    app.get<{Querystring:{view?:string;state?:string;limit?:string;cursor?:string}}>(prefix,(request,reply)=>{
       auth.authenticate(request);
       return supported(reply,()=>service.list(key,request.query));
     });

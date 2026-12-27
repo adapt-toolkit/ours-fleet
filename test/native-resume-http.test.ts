@@ -163,3 +163,21 @@ it('passes unknown safe driver reasons through separately for the page and each 
  expect(result.sessions[0].capabilities.activate).toEqual({available:false,reason:activate});
  expect(result.sessions[0]).not.toHaveProperty('unavailable');
 });
+
+it('keeps the original inactive-only Codex page readable for old tabs and opts into all states with view=2',async()=>{
+ const {savedSessionService}=await import('../src/harness/native-lifecycle.js');
+ const rows=['inactive','unknown','elsewhere'].map(state=>({id:'thread-'+state,state,title:'Saved',updatedAt:'now',
+   input:state==='elsewhere'?'unavailable':'resume',...(state==='unknown'?{confirmUnknownOwner:true}:{})}));
+ const service=savedSessionService({} as never,{} as never,{inactive:async()=>({sessions:rows})} as never);
+ const app=Fastify();
+ registerNativeSessionRoutes(app,{authenticate:()=>({})} as never,service);
+ const url='/api/v1/native/codex/sessions?state=inactive&limit=50';
+ try{
+   const before=(await app.inject({url})).json();
+   expect(before.sessions.map((r:any)=>[r.id,r.state])).toEqual([['thread-inactive','inactive'],['thread-unknown','inactive']]);
+   const after=(await app.inject({url:url+'&view=2'})).json();
+   expect(after.sessions.map((r:any)=>r.state)).toEqual(['inactive','unknown','elsewhere']);
+   expect(after.sessions[1].warning.message).toBeTruthy();
+   expect(after.sessions[2].capabilities.activate.available).toBe(false);
+ }finally{await app.close();}
+});

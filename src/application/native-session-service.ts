@@ -1,6 +1,6 @@
 import { FleetError } from './errors.js';
 
-type ListQuery = { state?: string; limit?: string; cursor?: string };
+type ListQuery = { view?: string; state?: string; limit?: string; cursor?: string };
 type ResumeInput = {
   id: string;
   requestId: unknown;

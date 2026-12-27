@@ -17,10 +17,21 @@ export const codexSessionAdapter: NativeSessionAdapter = {
       harness: nativeTraits.codex.roleHarness,
       label: 'Codex',
       states: ['active', 'inactive'],
-      async list({ state = 'inactive', limit, cursor }) {
+      async list({ state = 'inactive', limit, cursor, view }) {
         const size = limitOf(limit, 50, 100);
         if (state === 'active') return codex.active(size, cursor);
-        if (state === 'inactive') return codex.inactive(size, cursor);
+        if (state === 'inactive') {
+          const page = await codex.inactive(size, cursor);
+          if (view === '2') return page;
+          // Old tabs reject the entire page on any other state. Activation always
+          // performs its own fresh ownership check, even for these legacy rows.
+          return {
+            ...page,
+            sessions: page.sessions
+              .filter((row) => row.state !== 'elsewhere')
+              .map((row) => ({ ...row, state: 'inactive' as const })),
+          };
+        }
         throw new FleetError('invalid_request', 'state must be active or inactive');
       },
       detail: (id) => codex.session(id),
