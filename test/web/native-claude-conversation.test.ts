@@ -238,3 +238,21 @@ it('ties Claude output to the App input it follows by the transcript parent chai
   expect(of('a3')?.replyTo).toBeUndefined();
  }finally{rmSync(dir,{recursive:true,force:true});}
 });
+
+it('correlates saved Codex replies only when exactly one input contributed, including hidden inputs',async()=>{
+ const dir=mkdtempSync(join(tmpdir(),'codex-fallback-')),path=join(dir,'history.jsonl');
+ try{
+  const item=(type:string,id:string,extra:object={})=>({type:'event_msg',payload:{type:'item_completed',thread_id:'thread',turn_id:'t',
+   item:{type,id,content:[{type:'text',text:id}],...extra}}});
+  const input=item('UserMessage','u',{client_id:'app'});
+  const rows=[{type:'session_meta',payload:{id:'thread'}},input,input,item('AgentMessage','answer')];
+  const save=()=>writeFileSync(path,rows.map(r=>JSON.stringify(r)).join('\n')+'\n');
+  save();
+  expect((await readCodexHistory(path,'thread')).messages[1]).toMatchObject({replyTo:'app'});
+  rows.push(item('UserMessage','hidden',{display:{mode:'hide'}})); save();
+  const result=await readCodexHistory(path,'thread');
+  expect(result.messages).toHaveLength(2);
+  expect(result.messages[1]).toMatchObject({chatActivityUnverified:true});
+  expect(result.messages[1]).not.toHaveProperty('replyTo');
+ }finally{rmSync(dir,{recursive:true,force:true});}
+});

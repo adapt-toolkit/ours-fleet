@@ -359,6 +359,7 @@ export function generateBriefing(role: ResolvedRole, v: BriefingVocab, opts: Bri
     L.push('Your existing OS sandbox remains the executor and ordinary CLI validation still applies.');
     L.push('Reads, help, validation failures, retries, and command invocations are silent in the');
     L.push('Owner channel. Only confirmed Agent, Task, and Room lifecycle changes are announced.');
+    L.push('Use fleet_owner help with target agents for privacy.get and privacy.change, including your own chat mode.');
     L.push('For a separate permanent or temporary agent use fleet_owner under your own identity.');
     L.push('Use help with target agents, then choices with target fleet. Follow standing Brain and');
     L.push('spending instructions. Select a supported model, effort and initial permission pair.');

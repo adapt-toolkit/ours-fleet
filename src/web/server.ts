@@ -218,7 +218,7 @@ export async function buildWebServer(
     reply.code(statusFor(fleetError.code)).send({ error: fleetError.toJSON() });
   });
 
-  registerAgentPrivacy(app,auth);
+  registerAgentPrivacy(app,auth,services);
   function liveSession(id: string, session: ReturnType<typeof auth.authenticate>, scope:'transcript'|'control'|'input'='transcript') {
     // A turn interrupt, an approval or a plugin reload does not expose a transcript.
     const allowed = scope==='control' ? ()=>true : transcriptAccess(id);

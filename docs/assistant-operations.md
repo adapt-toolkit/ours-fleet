@@ -78,7 +78,7 @@ Use `privacy.get` for the current scope and sequence metadata. Inspection accept
 | Initiate and check login, cancel login | `login.start`, `login.status`, `login.cancel` | SubscriptionService | B + P | Input code and authorization link only on protected screen |
 | Begin or cancel bot setup, pairing or device linking | `setup.begin`, `setup.status`, `setup.cancel` | Telegram connector and workspace enrollment | B + P | Show exact next step, credentials never returned to Assistant |
 | Sign out, revoke paired device or disconnect route | `device.logout`, `device.revoke`, `route.delete` | WebAuth, WorkspaceDeviceStore and Telegram routes | B | Exact target, preserve unrelated devices |
-| Disable or enable personal chat for a specific agent | `privacy.get`, `privacy.change` for the named agent with current instance and revision | changeChatSettings and mode policy | B | No implicit access or reading |
+| Disable or enable personal chat for a specific agent | `privacy.get`, `privacy.change` for the named agent with current instance and revision | applyChatMode and mode policy | A | `enable`, `pause`, `resume` or `legacy` may resume the same conversation. Check application and read back the effective mode. New history recovery remains B. No implicit access or reading |
 | Mark contributions, review, progress, messages read | `chat.inspect`, `chat.seen` for named personal chat ranges, remaining surfaces pending | contribution and chat stores | B | No automatic marking on inspection |
 | First setup, onboarding tour and local account state | guided flow, initial setup precedes Assistant availability | onboardingSetup and tour records | B + P | Never initialize twice |
 

@@ -18,11 +18,10 @@ import { canonicalAddress, OURS_ADDRESS } from '../ours-address.js';
 import { activateChat, chatConfig, type ManagedRuntime } from './binding.js';
 import { agentPolicy, agentProofPath as pathFor, modeToken } from './agent-policy.js';
 import { retireChatExemption } from './population.js';
-import { verifiedFleetCaller } from '../fleet-caller.js';
 import { publishFleetResourceCommit } from '../application/resource-observer.js';
 import { FleetError } from '../application/errors.js';
 import { continuesChat } from './predecessor.js';
-import { chatPreference } from './mode.js';
+import { chatPreference, assistantSelection, setChatPreference } from './mode.js';
 
 // This context is supplied only by the owner of the supervised child. A
 // matching name, environment variable or descriptor on its own is insufficient.
@@ -314,7 +313,6 @@ export function publicAgentChat(state: AgentChatState) {
 // chat content closed but must not prevent the Owner from diagnosing a failure.
 function modeTarget(roleId: string) {
   try {
-    if (roleId === 'Assistant') return deny();
     const member = catalogMember(roleId);
     let damaged = false;
     try {
@@ -335,6 +333,12 @@ function modeTarget(roleId: string) {
 }
 
 function selectablePolicy(member: FleetMember) {
+  if(member.name==='Assistant'){
+    const pref=assistantSelection();
+    const mode=pref.mode==='on'?'personal':pref.mode==='pause'||(pref.mode==='default'&&chatConfig())?'paused':'legacy';
+    const policy:ReturnType<typeof agentPolicy>={mode,revision:modeToken(member,pref.revision),afterWorker:pref.afterWorker};
+    return {policy,broken:pref.source==='invalid'};
+  }
   try {
     return { policy: agentPolicy(member), broken: false };
   } catch {
@@ -350,7 +354,7 @@ function selectablePolicy(member: FleetMember) {
 export function agentChatSettings(roleId: string) {
   const { member, instance, damaged } = modeTarget(roleId);
   const { policy, broken } = selectablePolicy(member);
-  const unknown = broken || (!!member.chatEnrollmentUnknown && policy.revision === 'initial');
+  const unknown = broken || (roleId!=='Assistant' && !!member.chatEnrollmentUnknown && policy.revision === 'initial');
   const state = resolveAgentChat(roleId);
   return {
     ...(!unknown && policy.mode === 'legacy'
@@ -362,7 +366,9 @@ export function agentChatSettings(roleId: string) {
     selected: unknown ? 'unconfirmed' : policy.mode,
     restartRequired:
       !!member.generation &&
-      (unknown || damaged || policy.mode === 'legacy' || state.mode === 'pending'),
+      (unknown || damaged || policy.afterWorker===member.generation ||
+       (roleId!=='Assistant' && policy.mode==='legacy' && previous(member)?.mode!=='legacy') ||
+       state.mode==='pending' || state.mode==='unavailable'),
   };
 }
 export function changeChatSettings(roleId: string, input: unknown) {
@@ -375,8 +381,6 @@ function changeAgentPolicy(
   expected: unknown,
   inspect: () => { member: FleetMember; instance: string; damaged?: boolean },
 ) {
-  if (verifiedFleetCaller())
-    throw new FleetError('forbidden', 'Only the Owner may change chat mode');
   const conflict = () =>
     new FleetError('conflict', 'Check the agent, current chat mode and confirmation');
   const initial = inspect();
@@ -385,7 +389,6 @@ function changeAgentPolicy(
     const request = expected as Record<string, unknown> | null;
     const { policy: old, broken } = selectablePolicy(member);
     if (
-      roleId === 'Assistant' ||
       member.name !== roleId ||
       member.incarnation !== initial.member.incarnation ||
       !request ||
@@ -395,6 +398,19 @@ function changeAgentPolicy(
       throw conflict();
     if ((damaged || broken) && !['recover', 'enable', 'legacy'].includes(String(request.action)))
       throw conflict();
+    // A previous attempt can save the selection and lose the resume receipt.
+    // Reuse the verified selection. applyChatMode checks the live worker again.
+    const selected = !broken && !damaged &&
+      !(roleId !== 'Assistant' && member.chatEnrollmentUnknown && old.revision === 'initial');
+    if (selected && (
+      (old.mode === 'personal' && (request.action === 'enable' || request.action === 'resume')) ||
+      (old.mode === 'paused' && request.action === 'pause') ||
+      (old.mode === 'legacy' && request.action === 'legacy' && request.confirmPrivateTranscript === true)
+    )) {
+      if (member.generation && request.action === 'enable' && request.acknowledgeRestart !== true)
+        throw conflict();
+      return;
+    }
     const next: ReturnType<typeof agentPolicy> = { ...old, revision: randomUUID() };
     switch (request.action) {
       case 'recover':
@@ -437,6 +453,17 @@ function changeAgentPolicy(
         break;
       default:
         throw new FleetError('invalid_request', 'Unknown chat action');
+    }
+    if (roleId==='Assistant') {
+      if (request.action==='recover') throw conflict();
+      if (chatPreference().source==='environment')
+        throw new FleetError('conflict','OURS_FLEET_ASSISTANT_CHAT overrides the saved mode.');
+      setChatPreference(next.mode==='personal'?'on':next.mode==='paused'?'pause':'legacy',true,()=>{
+        if (selectablePolicy(member).policy.revision!==old.revision)throw conflict();
+        return request.action==='enable'||request.action==='legacy'?member.generation:old.afterWorker;
+      });
+      publishFleetResourceCommit(stateRoot());
+      return;
     }
     if (request.action === 'enable' || request.action === 'recover')
       retireChatExemption(roleId, resolveConfigPath(member.dir, member.configPath));

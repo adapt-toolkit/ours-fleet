@@ -1,7 +1,11 @@
+import { publishStatus } from '../src/statuses/status-store.js';
+import { buildWebServer } from '../src/web/server.js';
+import { WebAuth } from '../src/web/auth.js';
+import { TrustedDeviceStore } from '../src/web/device-store.js';
 import { SessionManagement } from '../src/application/session-management.js';
 import { NativeConversation } from '../src/application/native-conversation.js';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, rmSync } from 'node:fs';
 import { createServer } from 'node:http';
 import { once } from 'node:events';
 import { tmpdir } from 'node:os';
@@ -19,7 +23,7 @@ let writes:unknown[]=[];
 let settingReply: 'before'|'discovery'|'close'|'reject'|'timeout'|'ok';
 let root: string, socket: string;
 let server: ReturnType<typeof createServer>, websocket: WebSocketServer;
-let loseAck: boolean, dispatched: boolean, additions: number;
+let rejectStart: boolean, loseAck: boolean, dispatched: boolean, additions: number;
 let supportsQueue: boolean;
 let started: any[], steered: any[], flags:string[], rejectSteer:boolean;
 let turn: { id: string; status: string }; let interrupts: Array<{ threadId: string; turnId: string }>; let endOnInterrupt: boolean;
@@ -31,7 +35,7 @@ beforeEach(async () => {
   vi.stubEnv('OURS_FLEET_HOME', root);
   modelListed=false;writes=[];settingReply='ok';
   socket = root + '/app.sock';
-  loseAck = false; dispatched = false; additions = 0; queue = []; items = [];
+  rejectStart = false; loseAck = false; dispatched = false; additions = 0; queue = []; items = [];
   binding='Bound to "name" (cid, type test)';
   supportsQueue = true; started=[]; steered=[]; flags=[]; rejectSteer=false;
   turn = { id: 'turn-1', status: 'inProgress' }; interrupts = []; endOnInterrupt = false;
@@ -57,6 +61,7 @@ beforeEach(async () => {
       case 'mcpServer/tool/call':result={content:[{type:'text',text:binding}]};break;
       case 'thread/turns/list':result={data:[turn]};break;
       case 'turn/start':
+        if(rejectStart){ws.send(JSON.stringify({id,error:{message:'Refused start'}}));return;}
         started.push(params);
         turn={id:'new-turn',status:'inProgress'};
         items.push({turnId:turn.id,item:{id:'app-input',type:'userMessage',clientId:params.clientUserMessageId,content:params.input}});
@@ -135,7 +140,7 @@ it('does not requeue an acknowledged wake when the notification cursor retries',
 it('reads the native thread item envelope as Human history without taking terminal ownership',async()=>{
  items=[{turnId:'one',item:{type:'userMessage',id:'u',content:[{type:'text',text:'remember blue'}]}},{turnId:'one',item:{type:'agentMessage',id:'a',text:'remembered'}},{turnId:'one',item:{type:'reasoning',id:'hidden',text:'private'}}];
  const native=new NativeCodexConversation(socket,'eligible','cid','name',()=>{});
- expect(await native.read()).toEqual({status:'busy',queued:[],finished:[],messages:[{id:'u',role:'user',text:'remember blue'},{id:'a',role:'assistant',text:'remembered'}]});
+ expect(await native.read()).toEqual({feedReplies:true,status:'busy',queued:[],finished:[],messages:[{id:'u',role:'user',text:'remember blue'},{id:'a',role:'assistant',text:'remembered'}]});
 });
 
 it('ties a turn\'s output to its App input only when the turn holds exactly that one input',async()=>{
@@ -291,4 +296,119 @@ it('drops an interrupt after browser logout during thread/read', async () => {
     expect(active).toBe(false);
     expect(interrupts).toEqual([]);
   } finally { control.close(); }
+});
+
+async function feedFixture() {
+  const cid='name@'+'a'.repeat(64);
+  binding='Bound to "name" ('+cid+', type test)';
+  const connect=(activationGeneration='one')=>new NativeConversation({
+    id:'name',cid,directory:join(root,'conv'),harness:'codex',connected:()=>true,activationGeneration,
+    native:new NativeCodexConversation(socket,'eligible',cid,'name',()=>{}),identityFence:async(_cid,work)=>work(),
+  });
+  let session=connect();
+  const question=publishStatus({role:'name',identityCid:cid},{kind:'question',title:'Which branch?',body:'',interaction:{mode:'text'}}).status;
+  const boundary={origin:'http://127.0.0.1:49273',host:'127.0.0.1:49273'};
+  mkdirSync(join(root,'auth'),{recursive:true});
+  const auth=new WebAuth(boundary.origin,boundary.host,Date.now,new TrustedDeviceStore(join(root,'auth')));
+  const web=await buildWebServer({repository:{get:async()=>undefined},session:async()=>session,nativeParticipantCid:async()=>cid} as any,boundary,{auth});
+  const headers={host:boundary.host,origin:boundary.origin};
+  const exchange=await web.app.inject({method:'POST',url:'/api/v1/auth/exchange',headers:{...headers,authorization:'Bootstrap '+auth.bootstrapSecret}});
+  const cookie=([] as string[]).concat(exchange.headers['set-cookie']??[]).map(v=>v.split(';')[0]).join('; ');
+  const post=(path:string,payload:object)=>web.app.inject({method:'POST',url:'/api/v1/statuses/'+question.status_id+path,
+    headers:{...headers,cookie,'x-csrf-token':exchange.json().csrfToken},payload});
+  return {
+    id:question.status_id,close:()=>web.app.close(),reopen:(generation?:string)=>{session=connect(generation);},
+    page:()=>session.conversationPage(),
+    answer:async()=> (await post('/answer',{expectedRevision:1,submissionId:'sub-0001',text:'main',surface:'feed'})).json().status.answer.delivery,
+    retry:async()=> (await post('/answer/deliver',{})).json().status.answer.delivery,
+    ask:()=>post('/comment',{commandId:'comment-0001',authorIdentityCid:cid,text:'How did it go?'}),
+  };
+}
+
+it('routes Feed answer and Ask agent to the bound Codex thread, preserving attribution after reopen',async()=>{
+  turn.status='completed';
+  const feed=await feedFixture();
+  try{
+    const delivery=await feed.answer();
+    expect(delivery).toMatchObject({state:'delivered'});
+    expect(started).toMatchObject([{threadId:'eligible',input:[{text:expect.stringContaining('main')}]}]);
+    feed.reopen();
+    items.push({turnId:turn.id,item:{id:'response',type:'agentMessage',text:'Done'}});
+    expect((await feed.page()).events).toContainEqual(expect.objectContaining({messageId:'native:response',promptId:delivery.prompt_id,feedReply:{statusId:feed.id}}));
+    expect((await feed.ask()).statusCode).toBe(202);
+    expect(steered).toMatchObject([{threadId:'eligible',expectedTurnId:'new-turn'}]);
+    items.push({turnId:turn.id,item:{id:'second',type:'userMessage',clientId:steered[0].clientUserMessageId,content:steered[0].input}});
+    expect((await feed.page()).events.at(-1)).toMatchObject({messageId:'native:response',chatActivityUnverified:true});
+  }finally{await feed.close();}
+});
+
+it('delivers an answer held by an older Codex connection only on explicit retry', async () => {
+  turn.status = 'completed';
+  const read = NativeCodexConversation.prototype.read;
+  const previous = vi.spyOn(NativeCodexConversation.prototype, 'read').mockImplementation(async function (this: NativeCodexConversation, path) {
+    return { ...await read.call(this, path), feedReplies: false };
+  });
+  const feed = await feedFixture();
+  try {
+    expect(await feed.answer()).toMatchObject({
+      state: 'not_delivered', reason: expect.stringContaining('Feed replies are unavailable'),
+    });
+    previous.mockRestore();
+    feed.reopen();
+    await feed.page();
+    expect(started).toHaveLength(0);
+    expect(await feed.retry()).toMatchObject({state: 'delivered'});
+    expect(await feed.retry()).toMatchObject({state: 'delivered'});
+    expect(started).toHaveLength(1);
+    expect(steered).toHaveLength(0);
+  } finally { previous.mockRestore(); await feed.close(); }
+});
+
+it('allows exactly one retry after proven rejection, including a saved answer after reconnect',async()=>{
+  turn.status='completed';
+  const feed=await feedFixture();
+  try{
+    rejectStart=true;
+    expect(await feed.answer()).toMatchObject({state:'not_delivered',reason:expect.stringContaining('Refused start')});
+    rejectStart=false;
+    feed.reopen('different');
+    expect(await feed.retry()).toMatchObject({state:'not_delivered'});
+    feed.reopen();
+    expect(await feed.retry()).toMatchObject({state:'delivered'});
+    expect(await feed.retry()).toMatchObject({state:'delivered'});
+    expect(started).toHaveLength(1);
+    expect(steered).toHaveLength(0);
+    expect((await feed.page()).events.filter(event=>event.kind==='prompt.admitted')).toHaveLength(1);
+  }finally{await feed.close();}
+});
+
+it('never replays an unconfirmed start, and reconciles the exact client id from history',async()=>{
+  turn.status='completed';loseAck=true;
+  const feed=await feedFixture();
+  try{
+    expect(await feed.answer()).toMatchObject({state:'not_delivered'});
+    expect(started).toHaveLength(1);
+    const saved=items.splice(0);
+    feed.reopen();
+    expect(await feed.retry()).toMatchObject({state:'not_delivered',reason:expect.stringContaining('unknown')});
+    items.push(...saved);
+    expect(await feed.retry()).toMatchObject({state:'delivered'});
+    expect(started).toHaveLength(1);
+    expect(steered).toHaveLength(0);
+  }finally{await feed.close();}
+});
+
+it('rechecks native binding before accepting Feed input and queues only once while approval is pending',async()=>{
+  flags=['waitingOnApproval'];
+  const feed=await feedFixture();
+  try{
+    const previous=binding; binding='Bound to "other" (other, type test)';
+    expect((await feed.ask()).statusCode).toBe(409);
+    expect(additions).toBe(0);
+    binding=previous;
+    expect((await feed.ask()).statusCode).toBe(202);
+    expect((await feed.ask()).statusCode).toBe(202);
+    expect(additions).toBe(1);
+    expect(steered).toHaveLength(0);
+  }finally{await feed.close();}
 });

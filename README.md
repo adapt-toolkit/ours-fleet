@@ -2153,6 +2153,10 @@ With a manually configured `OURS_NOTIFICATIONS_ORIGIN` and `OURS_NOTIFICATIONS_P
 
 New CLI setups and first-time setup from an App that advertises personal chat enable it before the first managed Assistant start. Use a matching App with personal chat support. Older App setup requests and existing workspaces without a saved choice keep their previous behavior. Setup never replaces an existing Assistant state, a saved mode or an environment override.
 
+Any authenticated Fleet agent, including a mission participant, can change personal chat mode in the same workspace. Use `fleet_owner` with `privacy.get` for the target agent, then `privacy.change` with a distinct `requestId` and `params` containing the returned `instance`, `revision` and an `action` of `enable`, `pause`, `resume` or `legacy`. Legacy exposes session activity in the App. This operation grants no access to message bodies or credentials. Starting a new history is a separate recovery operation.
+
+Fleet saves the choice for a stopped agent. A required restart immediately interrupts current work and resumes the same conversation. Check `application` for `applied`, `saved` or `needs_recovery`. After a disconnect, check the receipt and read the actual mode before retrying with the original ID and parameters. If a saved choice still requires a restart, submit that mode again with the current instance and revision and a new request ID. The managed `ours-fleet assistant-chat` command uses this same route for Assistant.
+
 To enable personal chat on an existing installation, update the App and Fleet together. Run the installer from a terminal outside Fleet after agents finish current work. Updating a running manager interrupts all its agents. Wait for services to resume on the new version and check `ours-fleet service check`. The following commands run as the user who owns Fleet, with the same Fleet home as the services.
 
 ```sh

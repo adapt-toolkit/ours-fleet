@@ -70,7 +70,13 @@ export interface NativeTranscript {status:'idle'|'busy'|'waiting'|'unavailable';
  * the reload control, so the update applies when the session next starts.
  */
 export interface NativeIntegrationUpdate {state:'ready'|'waiting'|'applying'|'updated'|'failed'|'next_start';loaded?:string;installed?:string;commandId?:string}
-export interface NativeConversationTransport {read():Promise<NativeTranscript>;submit(text:string,clientId:string,feedReply?:{origin:FeedReplyOrigin;chatActivityAt:string;promptId:string}):Promise<void>;
+export interface NativeFeedInput {
+ origin:FeedReplyOrigin;chatActivityAt:string;promptId:string;
+ guard?:()=>void;
+ /** Only if the adapter can prove that no input was accepted. Silence leaves an uncertain intent. */
+ notSent?:()=>void;
+}
+export interface NativeConversationTransport {read():Promise<NativeTranscript>;submit(text:string,clientId:string,feedReply?:NativeFeedInput):Promise<void>;
  /** Deliver the App's one decision for an answerable ask; refuses (stale_state) once it is no longer held for the App. */
  decide?(toolUseId:string,decision:'allow'|'deny',choice?:NativeChoice,expectedOffer?:string):Promise<void>;
  /** Request the one fixed reload of this session's plugins into the installed release (Owner action); idempotent per commandId. */
@@ -124,7 +130,7 @@ const terminalText=({name,ended}:NativePermissionPolicy)=>({
  unconfirmed:`the App's decision was sent to ${name}, but ${name} did not confirm applying it before the connection ended`,
  ended,
  refuse:`Approve or deny this in the ${name} terminal; the App cannot answer it.`});
-type Command = {digest:string;receipt:PromptReceipt;status:'intent'|'sent';clientId:string;feedReply?:FeedReplyOrigin};
+type Command = {digest:string;receipt:PromptReceipt;status:'intent'|'sent'|'not_sent';clientId:string;feedReply?:FeedReplyOrigin};
 // The persisted ledger sequence stays ordered across restarts, including same-millisecond sends.
 const byAdmission=(a:Command,b:Command)=>Number(a.receipt.eventCursor)-Number(b.receipt.eventCursor);
 const textBlock = (text:string) => ({type:'text' as const,text,bytes:Buffer.byteLength(text)});
@@ -330,7 +336,7 @@ export class NativeConversation implements RoleSessionControl {
   private assertConnected(){if(this.disposed||!this.options.connected())throw new FleetError('role_not_found','Native participant is disconnected');}
   private state():ConversationObservationState{
     // Waiting: admitted but its native input not seen yet. Active: the native session accepted it and is answering.
-    const open=[...this.commands.values()].filter(c=>!this.completed.has(c.receipt.promptId));
+    const open=[...this.commands.values()].filter(c=>c.status!=='not_sent'&&!this.completed.has(c.receipt.promptId));
     const active=open.filter(c=>this.started.has(c.receipt.promptId));
     // A persisted intent protects against duplicate sends. Only native acknowledgement makes it queued.
     const unconfirmedPromptIds=open.filter(c=>c.status==='intent'&&!this.started.has(c.receipt.promptId)).map(c=>c.receipt.promptId);
@@ -687,7 +693,7 @@ export class NativeConversation implements RoleSessionControl {
       this.assertConnected();
       const snapshot=await this.options.native.read();
       this.assertConnected();this.nativeState=snapshot;
-      const open=[...this.commands.values()].filter(c=>!this.completed.has(c.receipt.promptId))
+      const open=[...this.commands.values()].filter(c=>c.status!=='not_sent'&&!this.completed.has(c.receipt.promptId))
         .sort(byAdmission);
       const start=(command:Command)=>{
         if(this.started.has(command.receipt.promptId))return;
@@ -696,7 +702,7 @@ export class NativeConversation implements RoleSessionControl {
       };
       for(const command of open){
         const observed=snapshot.messages.some(m=>m.clientId===command.clientId);
-        if(command.status==='intent'&&(observed||snapshot.queued.includes(command.clientId))){
+        if(command.status==='intent'&&(observed||snapshot.queued.includes(command.clientId)||snapshot.finished?.some(item=>item.clientId===command.clientId))){
           command.status='sent';atomicPrivateWrite(this.commandPath(command.receipt.commandId),command);
         }
         // The native session accepted this exact input (its correlated user message): started, once. Journaled before
@@ -712,8 +718,8 @@ export class NativeConversation implements RoleSessionControl {
         const messageId=`native:${message.id}`;
         const payload={role:message.role,content:textBlock(message.text)};
         // Output of an App prompt's own native turn carries that prompt's id (apps count only their own prompt's reply).
-        const replyTo=message.role==='assistant'&&!message.promptId&&message.replyTo?this.commands.get(message.replyTo)?.receipt.promptId:undefined;
-        const attribution={feedReply:message.feedReply,promptId:message.promptId??replyTo,chatActivityUnverified:message.chatActivityUnverified};
+        const replyTo=message.role==='assistant'&&!message.promptId&&message.replyTo?this.commands.get(message.replyTo):undefined;
+        const attribution={feedReply:message.feedReply??replyTo?.feedReply,promptId:message.promptId??replyTo?.receipt.promptId,chatActivityUnverified:message.chatActivityUnverified};
         const digest=JSON.stringify({payload,...attribution});if((pending.get(messageId)??this.seen.get(messageId))===digest)continue;
         const at=times.get(messageId)??this.times.get(messageId)??this.nativeAt(lastAt,message.at);
         times.set(messageId,at);
@@ -761,7 +767,8 @@ export class NativeConversation implements RoleSessionControl {
       this.assertConnected();
       // Never wait for an external roster while holding session or grant locks.
       if (this.options.beforeInput && request.commandId) {
-        replayOnly = existsSync(this.commandPath(request.commandId));
+        const path=this.commandPath(request.commandId);
+        replayOnly = existsSync(path) && (!request.feedReply || JSON.parse(readFileSync(path,'utf8')).status!=='not_sent');
         if (!replayOnly) {
           await this.options.beforeInput();
           this.assertConnected();
@@ -785,11 +792,14 @@ export class NativeConversation implements RoleSessionControl {
       if(!request.commandId||!request.text.trim())throw new FleetError('invalid_request','A command ID and nonempty message are required');
       const digest=ConversationEventStore.bodyDigest(request.text);
       const path=this.commandPath(request.commandId);
+      let retry:PromptReceipt|undefined;
       if(existsSync(path)){
         const previous=JSON.parse(readFileSync(path,'utf8')) as Command;
         if(previous.digest!==digest||previous.feedReply?.statusId!==request.feedReply?.statusId)throw new FleetError('idempotency_conflict','Command ID was already used for a different prompt');
-        if(previous.status!=='sent')throw new FleetError('conflict','Native input outcome is unknown. Check the terminal before sending a new command.');
-        return previous.receipt;
+        if(previous.status==='sent')return previous.receipt;
+        if(!request.feedReply||previous.status!=='not_sent')throw new FleetError('conflict','Native input outcome is unknown. Check the terminal before sending a new command.');
+        if(previous.receipt.sessionGeneration!==this.generation)throw new FleetError('stale_state','Participant generation changed');
+        retry=previous.receipt;
       }
       if(this.nativeState.status==='unavailable')throw new FleetError('capability_unavailable',nativeTraits[this.options.harness].unavailable);
       if(request.feedReply&&(!request.expectedIdentityCid||!this.nativeState.feedReplies))
@@ -806,15 +816,18 @@ export class NativeConversation implements RoleSessionControl {
       if (replayOnly) throw new FleetError('conflict', 'Native input outcome is unknown. Check the conversation before sending a new command.');
       // The serialized send can outlive the caller’s authority.
       guard?.();
-      const promptId=randomUUID();
-      const event=this.append({sessionGeneration:this.generation,kind:'prompt.admitted',promptId,commandId:request.commandId,source:'owner_admin_console',feedReply:request.feedReply,actor:{browserSession:request.actorBrowserSession},payload:{text:textBlock(request.text),queuedBehind:0}});
-      const receipt:PromptReceipt={commandId:request.commandId,promptId,state:'queued',queuedBehind:0,acceptedAt:event.at,eventCursor:String(event.seq),sessionGeneration:this.generation};
+      const receipt=retry??(():PromptReceipt=>{
+        const promptId=randomUUID();
+        const event=this.append({sessionGeneration:this.generation,kind:'prompt.admitted',promptId,commandId:request.commandId,source:'owner_admin_console',feedReply:request.feedReply,actor:{browserSession:request.actorBrowserSession},payload:{text:textBlock(request.text),queuedBehind:0}});
+        return {commandId:request.commandId,promptId,state:'queued',queuedBehind:0,acceptedAt:event.at,eventCursor:String(event.seq),sessionGeneration:this.generation};
+      })();
       const clientId=`ours-fleet-human:${this.options.cid}:${request.commandId}`;
       const command:Command={digest,receipt,status:'intent',clientId,feedReply:request.feedReply};
       atomicPrivateWrite(path,command);this.commands.set(clientId,command);
       try{
         this.assertConnected();await this.options.native.submit(request.text,clientId,
-          request.feedReply?{origin:request.feedReply,chatActivityAt,promptId}:undefined);
+          request.feedReply?{origin:request.feedReply,chatActivityAt,promptId:receipt.promptId,guard,
+            notSent:()=>{command.status='not_sent';atomicPrivateWrite(path,command);}}:undefined);
         command.status='sent';atomicPrivateWrite(path,command);
         this.changed();return receipt;
       }catch(error){this.failed=true;this.changed();throw error;}

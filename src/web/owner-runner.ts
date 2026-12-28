@@ -64,7 +64,7 @@ export async function executeOwner(s: WebServices, a: Admission, auth?: WebAuth)
     if (stored?.memberAddition) return memberOutcome(s, a, stored.result);
     const previous = stored?.result;
     if (!previous) return { state: 'unknown' };
-    if (typeof previous.actionId === 'string') {
+    if (!previous.application && typeof previous.actionId === 'string') {
       const command=s.commands.get(previous.actionId);
       if(command)return {...previous,...restartSummary(previous.actionId,command)};
       const receipt = s.creation.get(previous.actionId);
@@ -114,9 +114,9 @@ export async function executeOwner(s: WebServices, a: Admission, auth?: WebAuth)
   const result = await runOnce(a, perform);
   await s.audit?.record({
     requestId: String(result.receipt),
-    ...(action === 'agent.create' ? {
+    ...(action === 'agent.create' || action === 'privacy.change' ? {
       actorRole: a.actor?.role,
-      roleId: typeof result.roleId === 'string' ? result.roleId : undefined,
+      roleId: action === 'privacy.change' ? target : typeof result.roleId === 'string' ? result.roleId : undefined,
     } : {}),
     action: (a.actor ? 'agent.' : 'assistant.') + action,
     result: result.state,

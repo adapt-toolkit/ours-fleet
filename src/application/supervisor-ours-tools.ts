@@ -109,6 +109,32 @@ export class SupervisorOursTools {
     }
   }
 
+  /** Only the CLI's authenticated actor can use this fixed mode operation.
+   * Keep generic named tool proxies closed to all runtime-bound tools. */
+  assistantChat(mode: string, requestId: string) {
+    const caller = verifiedFleetCaller();
+    if (!caller) throw new FleetError('forbidden', 'Authenticated agent required.');
+    if (!['on', 'pause', 'legacy', 'status'].includes(mode))
+      throw new FleetError('invalid_request', 'Expected on, pause, legacy or status');
+    return this.withClient(caller.caller, async (client, _identity, verify) => {
+      const invoke = async (action: 'privacy.get'|'privacy.change', params: object) => {
+        await verify();
+        const result = await client.callTool({ name: 'fleet_owner', arguments: {
+          request: { action, target: 'Assistant', params, requestId },
+        } });
+        const text = Array.isArray(result.content) && result.content[0]?.text;
+        if (result.isError || typeof text !== 'string')
+          throw new FleetError('control_unavailable','Check the current mode before retrying.');
+        return JSON.parse(text) as { state:string; mode?:string; selected?:string; revision?:string;
+          instance?:string; restartRequired?:boolean; application?:string; code?:string };
+      };
+      const current = await invoke('privacy.get', {});
+      if (current.state !== 'succeeded' || mode === 'status') return current;
+      const action = mode==='on' ? current.selected==='paused'?'resume':'enable' : mode;
+      return invoke('privacy.change', {action, instance:current.instance, revision:current.revision});
+    });
+  }
+
   list(role: string) {
     return this.withClient(role, async (client, identity) => {
       const { tools, ...page } = await client.listTools();

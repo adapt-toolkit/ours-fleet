@@ -1,5 +1,5 @@
 import { canonicalAddress, samePrincipal, OURS_ADDRESS } from '../ours-address.js';
-import type { AgentHistoryQuery } from './correspondence.js';
+import { sdkHistoryQuery, type AgentHistoryQuery } from './correspondence.js';
 import type { OursClient } from '@ours.network/sdk/client';
 import { RuntimeJournal, type RuntimeState, type Phase } from './state.js';
 
@@ -304,7 +304,7 @@ export class AgentOursRuntime {
   }
   async readHistory(request: AgentHistoryQuery):Promise<unknown> {
     const release=await this.admit();
-    try { const data=await this.deps.client.listHistory(request); await this.verify(); return {identity:{name:this.state.name,address:this.state.cid,generation:this.state.generation},...data}; }
+    try { const data=await this.deps.client.listHistory(sdkHistoryQuery(request)); await this.verify(); return {identity:{name:this.state.name,address:this.state.cid,generation:this.state.generation},...data}; }
     finally {release();}
   }
   async startHarness<T>(start: () => Promise<T>): Promise<T> {

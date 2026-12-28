@@ -1,6 +1,6 @@
-import {readCodexHistory, visibleCodexMessage, type CodexMessageItem as Item} from '../native-codex-history.js';
+import {codexReply,readCodexHistory, visibleCodexMessage, type CodexMessageItem as Item} from '../native-codex-history.js';
 import {CodexRequestError,withCodex,verifyCodexBinding,codexActivity} from '../native-codex-wake.js';
-import type {NativeConversationTransport,NativeMessage,NativeTool} from './native-conversation.js';
+import type {NativeConversationTransport,NativeFeedInput,NativeMessage,NativeTool} from './native-conversation.js';
 import {FleetError} from './errors.js';
 import {decideCodexApproval,readCodexApprovals,readCodexSettings} from '../native-codex-approvals.js';
 import {toolTitle,withCodexLive,withCodexLiveTools} from '../native-codex-live.js';
@@ -146,7 +146,7 @@ export class NativeCodexConversation implements NativeConversationTransport {
  async read(desktopPath?:string){
   this.guard();
   return withCodex(this.socket,async request=>{
-   let loaded:{thread:{status:{type:string};path?:string;turns:Array<{id?:string;status:string;startedAt?:number;items:Item[]}>}};
+   let loaded:{thread:{id:string;status:{type:string};path?:string;turns:Array<{id?:string;status:string;startedAt?:number;items:Item[]}>}};
    let fallback:Awaited<ReturnType<typeof readCodexHistory>>|undefined;
    try{loaded=await request('thread/read',{threadId:this.threadId,includeTurns:true}) as typeof loaded;}
    catch(error){
@@ -155,17 +155,19 @@ export class NativeCodexConversation implements NativeConversationTransport {
      if(!loaded.thread.path)throw new FleetError('capability_unavailable','Native history path is unavailable');
      fallback=await readCodexHistory(loaded.thread.path,this.threadId);
    }
-   const messages:NativeMessage[]=[];const tools:NativeTool[]=[];const replyByTurn=new Map<string,string>();let cursor:string|null=null;
+   if(loaded.thread.id!==this.threadId)throw new FleetError('role_not_found','Codex thread changed');
+   const messages:NativeMessage[]=[];const tools:NativeTool[]=[];const replyByTurn=new Map<string,ReturnType<typeof codexReply>>();let cursor:string|null=null;
    for(const turn of loaded.thread.turns){
     // The turn's output belongs to its input only when the turn holds exactly one input and it is an App one.
     const inputs=turn.items.filter(item=>item.type==='userMessage');
-    const replyTo=inputs.length===1&&inputs[0]!.clientId?inputs[0]!.clientId:undefined;
-    if(turn.id&&replyTo)replyByTurn.set(turn.id,replyTo);
+    const reply=codexReply(inputs.map(item=>item.clientId));
+    const {replyTo}=reply;
+    if(turn.id)replyByTurn.set(turn.id,reply);
     for(const item of turn.items){
      const tool=item.type!=='userMessage'&&item.type!=='agentMessage'&&item.id?toolItem(item as Record<string,unknown>):undefined;
      if(tool){tools.push({id:item.id!,title:toolTitle(tool.title),...(tool.status?{status:tool.status}:{}),kind:item.type,...codexToolFields(item as Record<string,unknown>),...(replyTo?{replyTo}:{})});continue;}
      const message=visibleCodexMessage(item,turn.startedAt);
-     if(message)messages.push({...message,clientId:item.clientId,...(item.type==='agentMessage'&&replyTo?{replyTo}:{})});
+     if(message)messages.push({...message,clientId:item.clientId,...(item.type==='agentMessage'?reply:{})});
     }
    }
    const queued:string[]=[];cursor=null;
@@ -184,9 +186,9 @@ export class NativeCodexConversation implements NativeConversationTransport {
    // subscription. A live row belongs to the turn Codex streamed it in (never to whichever turn runs now): it answers
    // that turn's App input when persisted history shows that turn with exactly one.
    const persisted=fallback?.messages??messages;
-   const shown=this.approvals?withCodexLive(this.approvals,this.threadId,persisted,(id,text,turnId):NativeMessage=>{const replyTo=replyByTurn.get(turnId);return {id,role:'assistant',text,...(replyTo?{replyTo}:{})};}):persisted;
-   const shownTools=this.approvals?withCodexLiveTools(this.approvals,this.threadId,tools,(tool,turnId):NativeTool=>{const replyTo=replyByTurn.get(turnId);return {...tool,...(replyTo?{replyTo}:{})};}):tools;
-   return {messages:shown,...(shownTools.length?{tools:shownTools}:{}),queued,finished:fallback?.finished??finished,status:loaded.thread.status.type==='idle'?'idle' as const:'busy' as const,...this.permissions(),...this.settings(models,profiles)};
+   const shown=this.approvals?withCodexLive(this.approvals,this.threadId,persisted,(id,text,turnId):NativeMessage=>({id,role:'assistant',text,...(replyByTurn.get(turnId)??{chatActivityUnverified:true})})):persisted;
+   const shownTools=this.approvals?withCodexLiveTools(this.approvals,this.threadId,tools,(tool,turnId):NativeTool=>{const replyTo=replyByTurn.get(turnId)?.replyTo;return {...tool,...(replyTo?{replyTo}:{})};}):tools;
+   return {feedReplies:true,messages:shown,...(shownTools.length?{tools:shownTools}:{}),queued,finished:fallback?.finished??finished,status:loaded.thread.status.type==='idle'?'idle' as const:'busy' as const,...this.permissions(),...this.settings(models,profiles)};
   });
  }
  /**
@@ -211,9 +213,21 @@ export class NativeCodexConversation implements NativeConversationTransport {
    return {requested:true};
   });
  }
- async submit(text:string,clientId:string){
-  this.guard();
-  await withCodex(this.socket,async request=>{
+ async submit(text:string,clientId:string,feed?:NativeFeedInput){
+  let attempted=false;
+  try{
+   this.guard();
+   await withCodex(this.socket,async request=>{
+   const send=async(method:'turn/start'|'turn/steer'|'thread/queue/add',params:object)=>{
+    feed?.guard?.();
+    attempted=true;
+    const result=await request(method,params) as {turn?:{id:string};turnId?:string;queuedSubmission?:{id:string;clientUserMessageId?:string}};
+    if(!feed)return;
+    const entry=result?.queuedSubmission;
+    const acknowledged=method==='turn/start'?result?.turn?.id:method==='turn/steer'?result?.turnId===expectedTurnId:
+      entry?.id&&entry.clientUserMessageId===clientId;
+    if(!acknowledged)throw new CodexRequestError('unconfirmed','Codex did not confirm the submitted input.');
+   };
    const threadId=this.threadId;
    const {thread}=await request('thread/read',{threadId,includeTurns:false}) as {thread:{id:string;status:{type:string;activeFlags?:string[]}}};
    if(thread.id!==threadId||thread.status.type==='notLoaded')throw new FleetError('role_not_found','Native runtime is unloaded');
@@ -240,27 +254,32 @@ export class NativeCodexConversation implements NativeConversationTransport {
    // A passive native queue can stay undrained without a foreground client.
    // Starting an idle thread is an explicit user action. Never replay a lost response.
    if(thread.status.type==='idle'){
-    await request('turn/start',params);
+    await send('turn/start',params);
     return;
    }
    if(expectedTurnId){
     // A lost acknowledgement must never trigger a second submission.
-    try{await request('turn/steer',{...params,expectedTurnId});return;}
+    try{await send('turn/steer',{...params,expectedTurnId});return;}
     catch(error){
      // The server explicitly rejected the steer because the observed turn ended.
-     if(!(error instanceof Error)||error.message!=='no active turn to steer')throw error;
+     if(!(error instanceof CodexRequestError)||error.delivery!=='rejected'||error.message!=='no active turn to steer')throw error;
+     attempted=false;
      const latest=await request('thread/read',{threadId,includeTurns:false}) as {thread:typeof thread};
      if(latest.thread.id!==threadId||latest.thread.status.type==='notLoaded')throw new FleetError('role_not_found','Native runtime is unloaded');
      this.guard();
      if(!await verifyCodexBinding(this.socket,threadId,this.cid,this.name))throw new FleetError('conflict','Native Ours identity changed');
      this.guard();
      if(latest.thread.status.type==='idle'){
-      await request('turn/start',params);
+      await send('turn/start',params);
       return;
      }
     }
    }
-   await request('thread/queue/add',params);
-  });
+   await send('thread/queue/add',params);
+   });
+  }catch(error){
+   if(!attempted||(error instanceof CodexRequestError&&error.delivery!=='unconfirmed'))feed?.notSent?.();
+   throw error;
+  }
  }
 }

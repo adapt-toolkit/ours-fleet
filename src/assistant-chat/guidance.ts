@@ -1,4 +1,4 @@
-import { creationRoute, existingMissionRoute } from './owner-help.js';
+import { creationRoute, existingMissionRoute, modeRoute } from './owner-help.js';
 import { basename } from 'node:path';
 import { supportsPersonalTools } from './agent-policy.js';
 import { agentDir } from '../paths.js';
@@ -7,11 +7,11 @@ import { teamUpgradeNotice } from './mode.js';
 // A resumed Assistant may still have the briefing from before personal chat was enabled.
 export function personalChatGuidance(stateDir: string, enrolled=false): string {
   const assistant = stateDir === agentDir('Assistant');
-  const assigned = creationRoute + existingMissionRoute + ' For assigned mission work use fleet_owner or fleet_assistant_task with a stable requestId. '
+  const assigned = creationRoute + modeRoute + existingMissionRoute + ' For assigned mission work use fleet_owner or fleet_assistant_task with a stable requestId. '
     + 'Use your own agent identity and existing Brain and spending instructions. No Owner message is required for ordinary mission operations. ';
   if (!assistant && !enrolled && !supportsPersonalTools(basename(stateDir), stateDir)) return assigned;
   const notice = assistant && teamUpgradeNotice();
-  const missions = creationRoute + 'Use fleet_owner for mission actions or fleet_assistant_task for delegated work. Act under your own Fleet identity. '
+  const missions = creationRoute + modeRoute + 'Use fleet_owner for mission actions or fleet_assistant_task for delegated work. Act under your own Fleet identity. '
     + 'Use a distinct requestId per operation and reuse it for the same retry. A chat message, reservation or current turn source is unnecessary. '
     + 'Create the drafts together, keep each taskId and version, and start or continue the same task. '
     + 'Choose the smallest sufficient team and never ask for a room template. Custom teams can have one coordinator or researcher. '

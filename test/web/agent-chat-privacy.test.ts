@@ -208,24 +208,22 @@ it('rechecks access when an old conversation frame resumes after backpressure', 
   expect(closed).toHaveBeenCalled();
   writer.close();
 });
-it('prevents a verified managed caller from enabling legacy access to private activity', async () => {
+it('allows authenticated managed mode changes and still checks the current revision', async () => {
   const caller = await import('../../src/fleet-caller.js');
   const { setChatPreference, chatPreference } = await import('../../src/assistant-chat/mode.js');
   const { agentChatSettings, changeChatSettings } =
     await import('../../src/assistant-chat/agent-scope.js');
   await add();
-  const initial = agentChatSettings('A'),
-    assistant = chatPreference();
+  const initial = agentChatSettings('A');
   const mock = vi
     .spyOn(caller, 'verifiedFleetCaller')
     .mockReturnValue({ caller: 'A', stateDir: agentDir('A') });
   try {
-    expect(() => setChatPreference('legacy', true)).toThrow(/Owner/);
-    expect(() =>
-      changeChatSettings('A', { ...initial, action: 'legacy', confirmPrivateTranscript: true }),
-    ).toThrow(/Owner/);
-    expect(chatPreference()).toEqual(assistant);
-    expect(agentChatSettings('A')).toEqual(initial);
+    setChatPreference('legacy', true);
+    expect(chatPreference().mode).toBe('legacy');
+    const change = { ...initial, action: 'legacy', confirmPrivateTranscript: true };
+    expect(changeChatSettings('A', change).selected).toBe('legacy');
+    expect(() => changeChatSettings('A', change)).toThrow(/current chat mode/);
   } finally {
     mock.mockRestore();
   }

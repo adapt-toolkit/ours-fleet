@@ -1,3 +1,5 @@
+import { applyChatMode } from '../application/chat-mode.js';
+import { chatConfig,chatEnabled } from '../assistant-chat/binding.js';
 import { z } from 'zod';
 import { SessionManagement } from '../application/session-management.js';
 import { FleetError } from '../application/errors.js';
@@ -74,9 +76,13 @@ export async function privateAction(
   changed: () => void,
 ): Promise<Outcome> {
   const { target, action, params } = a.input;
-  if (target.toLowerCase() === 'assistant') deny();
+  const assistant=target.toLowerCase()==='assistant';
+  if (assistant && action!=='privacy.get' && action!=='privacy.change') deny();
   if (action === 'privacy.get') {
     const { mode, revision, instance, selected, restartRequired } = agentChatSettings(target);
+    const personal = a.actor?.workspaceOwner && a.actor.personalScope && chatEnabled() && chatConfig();
+    if (assistant || (a.actor && (!personal || personal.cid!==a.cid || personal.scope!==a.actor.personalScope)))
+      return {state:'succeeded',mode,revision,instance,selected,restartRequired};
     return withAgentConversation(target, (state) => ({
       state: 'succeeded',
       mode,
@@ -104,6 +110,11 @@ export async function privateAction(
         acknowledgeRestart: z.literal(true).optional(),
       })
       .parse(params);
+    if (a.actor) {
+      if (input.action==='recover') return deny();
+      return applyChatMode(s.commands,target,{ ...input, acknowledgeRestart:true, confirmPrivateTranscript:true },
+        key,{role:a.actor.role,cid:a.cid,guard:()=>requireBoundOwner(a)},changed);
+    }
     const result = changeChatSettings(target, {
       ...input, acknowledgeRestart:true,
       ...(input.action === 'legacy' ? {confirmPrivateTranscript:true} : {}),

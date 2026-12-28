@@ -128,11 +128,11 @@ export class FleetNotificationProducer {
   }
   private flush(): void {
     if (this.stopped) return;
-    this.cleanup ??= drainNotificationTargetCleanup(this.config,undefined,undefined,{beforeDelete:async(target)=>{
+    this.cleanup ??= drainNotificationTargetCleanup(async target => {
       const name=notificationAgentId(target);
-      if(!name || !/^[A-Za-z0-9_-]+$/.test(name))return false;
+      if(!name || !/^[A-Za-z0-9_-]+$/.test(name))return;
       // A recreated or retained role still has a valid target. Filesystem errors cannot prove removal.
-      for(const root of this.roots){try{lstatSync(join(root,name));return false;}catch(error){if((error as NodeJS.ErrnoException).code!=='ENOENT')throw error;}}
+      for(const root of this.roots){try{lstatSync(join(root,name));return;}catch(error){if((error as NodeJS.ErrnoException).code!=='ENOENT')throw error;}}
       for(const root of this.roots){
         const roleDir=join(root,name),queue=this.queues.get(roleDir);
         if(queue){await queue.retire();this.queues.delete(roleDir);}
@@ -144,8 +144,7 @@ export class FleetNotificationProducer {
           }
         }
       }
-      return true;
-    }}).catch(()=>{}).finally(()=>{this.cleanup=undefined;
+    }).catch(()=>{}).finally(()=>{this.cleanup=undefined;
       try{if(hasPendingNotificationTargetCleanup())this.resume(3000);}catch{}
     });
     if (this.discoveryNeeded) {

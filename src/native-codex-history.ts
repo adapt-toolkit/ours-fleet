@@ -3,11 +3,18 @@ import {constants} from 'node:fs';
 import {createInterface} from 'node:readline';
 import type {NativeMessage,NativeTranscript} from './application/native-conversation.js';
 
+// A steer can add another input to the same turn. Never guess which input an answer belongs to.
+export function codexReply(inputs:(string|undefined)[]):Pick<NativeMessage,'replyTo'|'chatActivityUnverified'>{
+ if(inputs.length===1&&inputs[0])return {replyTo:inputs[0]};
+ return !inputs.length||inputs.some(Boolean)?{chatActivityUnverified:true}:{};
+}
+
 /** Read only the file named by thread/read, and verify its embedded thread ID. */
 export async function readCodexHistory(path:string,threadId:string){
  const file=await open(path,constants.O_RDONLY|constants.O_NOFOLLOW);
  const messages=new Map<string,NativeMessage>();
- const clients=new Map<string,string[]>();
+ const inputs=new Map<string,Map<string,string|undefined>>();
+ const answerTurns=new Map<string,string>();
  const outcomes=new Map<string,'completed'|'cancelled'|'failed'>();
  try{
   const stat=await file.stat();if(!stat.isFile()||stat.uid!==process.getuid?.())throw Error('Native history must be a regular file owned by this user');
@@ -24,14 +31,21 @@ export async function readCodexHistory(path:string,threadId:string){
    if(p.type!=='item_completed')continue;
    const item=p.item;
    if(p.thread_id!==threadId||!item?.id||!['UserMessage','AgentMessage'].includes(item.type))continue;
+   if(item.type==='UserMessage'&&p.turn_id){
+    const turn=inputs.get(p.turn_id)??new Map<string,string|undefined>();
+    turn.set(item.id,item.client_id);inputs.set(p.turn_id,turn);
+   }
+   if(item.moderation||item.display?.mode==='hide'||item.display?.mode==='block')continue;
    const text=(item.content??[]).filter((b:any)=>b.type==='text'||b.type==='Text').map((b:any)=>b.text??'').join('\n');
    if(!text)continue;
    messages.set(item.id,{id:item.id,role:item.type==='UserMessage'?'user':'assistant',text,clientId:item.client_id,at:row.timestamp});
-   if(item.type==='UserMessage'&&item.client_id)clients.set(p.turn_id,[...(clients.get(p.turn_id)??[]),item.client_id]);
+   if(item.type==='AgentMessage')answerTurns.set(item.id,p.turn_id);
   }
   if(first)throw Error('Native history has no session metadata');
   const finished:NonNullable<NativeTranscript['finished']>=[];
-  for(const [turn,outcome] of outcomes)for(const clientId of clients.get(turn)??[])finished.push({clientId,outcome});
+  for(const [turn,outcome] of outcomes)for(const clientId of inputs.get(turn)?.values()??[])if(clientId)finished.push({clientId,outcome});
+  const replies=new Map([...inputs].map(([turn,ids])=>[turn,codexReply([...ids.values()])]));
+  for(const [id,turn] of answerTurns)Object.assign(messages.get(id)!,replies.get(turn)??{chatActivityUnverified:true});
   return {messages:[...messages.values()],finished};
  }finally{await file.close().catch(()=>{});}
 }

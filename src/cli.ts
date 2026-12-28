@@ -204,6 +204,13 @@ program.command('assistant-chat <mode>')
   .option('--confirm-private-transcript', 'allow legacy access to internal session activity')
   .action(async (mode: string, opts: { confirmPrivateTranscript?: boolean }) => {
     try {
+      if (verifiedFleetCaller()) {
+        const result = await new SupervisorOursTools().assistantChat(mode,randomUUID());
+        const summary = result.application ?? (result.restartRequired ? 'needs_recovery' : result.mode);
+        console.log('Assistant chat setting: '+(result.selected??result.code??'unknown')+' ('+(summary??result.state)+').');
+        if (result.state!=='succeeded') throw Error('Check the current Assistant session before retrying.');
+        return;
+      }
       const { chatPreference, setChatPreference } = await import('./assistant-chat/mode.js');
       if (mode !== 'status') setChatPreference(mode, opts.confirmPrivateTranscript);
       const preference = chatPreference();

@@ -121,7 +121,7 @@ export type Operation = z.infer<typeof request>;
 // The runtime supplies the actor. A work request cannot grant itself access
 // to device, account, private chat or host administration operations.
 export const workActions = [
-  'help', 'receipt', 'choices', 'agent.preview', 'agent.create', 'tasks', 'task.get', 'task.rooms', 'lists', 'list.suggest',
+  'help', 'receipt', 'privacy.get', 'privacy.change', 'choices', 'agent.preview', 'agent.create', 'tasks', 'task.get', 'task.rooms', 'lists', 'list.suggest',
   'templates', 'layouts', 'layout.validate', 'member.get', 'member.preview', 'session.linkStatus',
   'task.create', 'task.edit', 'task.move', 'task.start', 'task.block', 'task.unblock',
   'task.review', 'task.finish', 'task.cancel', 'task.delete', 'task.files', 'task.progress',
@@ -187,6 +187,8 @@ export function isAgentPermission({action, target, params}: Operation) {
 
 export function workRequest(input: Operation) {
   const { action, params } = input;
+  // Recovery creates a new history and remains a private administrative operation.
+  if (action === 'privacy.change' && params.action === 'recover') return false;
   if (action === 'receipt') return params.administration !== true;
   if (action === 'agent.create') {
     const r = creationRequest(params);
@@ -293,7 +295,8 @@ export class OwnerTickets {
     const { role, cid, generation, temporary, workspaceOwner } = workActor(runtime);
     if (!canPerformWork(input, workspaceOwner)) return deny();
     const personal = isAgentPermission(input);
-    const personalScope = personal ? verifiedChatBinding(runtime)?.scope : undefined;
+    const personalScope = personal || (workspaceOwner && input.action==='privacy.get')
+      ? verifiedChatBinding(runtime)?.scope : undefined;
     if (personal && (!workspaceOwner || !personalScope)) return deny();
     const actor = { role, temporary, task: runtime.task, ...(workspaceOwner ? { workspaceOwner: true } : {}),
       ...(personalScope ? { personalScope } : {}) };
@@ -431,6 +434,10 @@ export async function runOnce(
     });
     result = { receipt: key, state: value.state };
     if (input.action === 'chat.inspect') privateView = value;
+    if (input.action === 'privacy.change') {
+      if (value.application) result.application = value.application;
+      if (value.conversation) result.conversation = value.conversation;
+    }
     if (input.action === 'agent.delete' && Array.isArray(value.dependents) &&
         value.dependents.every(id => typeof id === 'string' && ROLE_NAME_RE.test(id)))
       result.dependents = value.dependents;

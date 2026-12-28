@@ -1250,7 +1250,7 @@ it('covers every Owner action without message linkage and checks role, binding a
   // Classify new action names here explicitly. Narrower parameter-dependent
   // boundaries (permission controls, identity reuse, admin receipts) have
   // separate positive and negative tests.
-  const mission = `help receipt choices agent.preview agent.create tasks task.get task.rooms lists list.suggest
+  const mission = `help receipt privacy.get privacy.change choices agent.preview agent.create tasks task.get task.rooms lists list.suggest
     templates layouts layout.validate member.get member.preview session.linkStatus
     task.create task.edit task.move task.start task.block task.unblock task.review
     task.finish task.cancel task.delete task.files task.progress task.report task.layout
@@ -1262,11 +1262,11 @@ it('covers every Owner action without message linkage and checks role, binding a
     session.hide session.hideNative list.create list.prefix list.rename list.delete
     layout.save layout.delete`.split(/\s+/);
   const personal = `session.permission setup.status config.get config.preview topology.get
-    topology.preview telegram.get login.status contact.list privacy.get profiles devices
+    topology.preview telegram.get login.status contact.list profiles devices
     config.save topology.draft topology.promote bot.edit contact.invite contact.accept
     setup.begin setup.cancel bot.delete route.edit route.delete channel.set channel.clear
     telegram.status login.start login.cancel device.logout contact.remove contact.send
-    chat.inspect chat.seen card.answer session.send privacy.change profile.check
+    chat.inspect chat.seen card.answer session.send profile.check
     profile.probe profile.use profile.rename profile.delete device.revoke`.split(/\s+/);
   expect(actions.filter(isWorkAction).sort()).toEqual(mission.sort());
   expect(actions.filter(isWorkspaceAction).sort()).toEqual([...mission,...workspace].sort());
@@ -1332,7 +1332,7 @@ it.each([false, true])('exposes new agent creation through authenticated MCP (mi
     }));
     const tool = (await client.listTools()).tools.find(t=>t.name==='fleet_owner')!;
     const schema = JSON.stringify(tool.inputSchema);
-    for (const action of ['agent.preview','agent.create']) expect(schema).toContain(action);
+    for (const action of ['agent.preview','agent.create','privacy.get','privacy.change']) expect(schema).toContain(action);
     for (const action of ['agent.save','agent.delete','agent.restart','chat.inspect','profile.use'])
       expect(schema).not.toContain(action);
     const invoke = async (request:unknown) => {

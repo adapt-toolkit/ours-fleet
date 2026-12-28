@@ -60,7 +60,7 @@ export function boundOwner(a: Admission) {
   }
   if (a.actor) {
     if (!validManagedActor({ ...a.actor, cid: a.cid, generation: a.generation })) return false;
-    if (!a.actor.workspaceOwner && !['agent.preview', 'agent.create', 'receipt'].includes(a.input.action)) return true;
+    if (!a.actor.workspaceOwner && !['agent.preview', 'agent.create', 'privacy.get', 'privacy.change', 'receipt'].includes(a.input.action)) return true;
     if (!!a.actor.workspaceOwner !== workspaceAssistant(a.actor)) return false;
     const expected = workScope(a.actor.role, a.actor.temporary, a.cid, !!a.actor.workspaceOwner);
     return expected.scope === a.scope && expected.owner === a.owner;

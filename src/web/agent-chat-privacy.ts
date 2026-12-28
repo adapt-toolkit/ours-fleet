@@ -1,8 +1,11 @@
+import { randomUUID } from 'node:crypto';
+import { applyChatMode } from '../application/chat-mode.js';
+import type { WebServices } from './server.js';
+import { sessionAuthority } from './session-authority.js';
 import type { FastifyInstance, FastifyRequest } from 'fastify';
 import { FleetError } from '../application/errors.js';
 import {
   agentChatSettings,
-  changeChatSettings,
   resolveAgentChat,
   publicAgentChat,
 } from '../assistant-chat/agent-scope.js';
@@ -47,15 +50,17 @@ function hidden(request: FastifyRequest) {
   return true;
 }
 
-export function registerAgentPrivacy(app: FastifyInstance, auth: WebAuth) {
+export function registerAgentPrivacy(app: FastifyInstance, auth: WebAuth, services: Pick<WebServices,'commands'>) {
   const path = '/api/v1/agents/:id/personal/mode';
   app.get<{ Params: { id: string } }>(path, async (request) => {
     auth.authenticate(request);
     return agentChatSettings(request.params.id);
   });
   app.post<{ Params: { id: string } }>(path, async (request) => {
-    auth.authenticate(request, true);
-    return changeChatSettings(request.params.id, request.body);
+    const authority=sessionAuthority(auth,auth.authenticate(request,true));
+    const result=await applyChatMode(services.commands,request.params.id,request.body,randomUUID(),authority,()=>{});
+    authority.checkResponse();
+    return { ...agentChatSettings(request.params.id), application:result.application };
   });
   const checks = new WeakMap<FastifyRequest, () => boolean>();
   app.addHook('preHandler', async (request) => {

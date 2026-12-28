@@ -1,6 +1,6 @@
 import { participantDirectory } from './session/native-directory.js';
 import { canonicalAddress, principalCidOf } from './ours-address.js';
-import type { AgentHistoryQuery } from './agent-ours/correspondence.js';
+import { sdkHistoryQuery, type AgentHistoryQuery } from './agent-ours/correspondence.js';
 import { createHash, randomUUID } from 'node:crypto';
 import { mkdirSync, readFileSync, readdirSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
@@ -400,7 +400,7 @@ export class NativeParticipation {
     const {nativeClientFor}:typeof import('@ours.network/mcp/dist/types/native-session.d.ts')=await import(nativeModule);
     const client=await nativeClientFor(this.profile,row.nativeId,process.env,{activation:row.activation,existing:true});
     const verify=async()=>{const identity=await client.currentIdentity();if(canonicalAddress(identity.address)!==row.cid||identity.name!==row.name||this.authorization()?.grant!==grant.grant||this.participant(name)?.generation!==row.generation||!this.participant(name))throw Error('Native identity changed');};
-    try{await verify();const data=request?await client.listHistory(request):await client.listContacts();await verify();return {identity:{name,address:row.cid,principalCid:principalCidOf(row.cid),generation:row.generation??row.grant},...data};}
+    try{await verify();const data=request?await client.listHistory(sdkHistoryQuery(request)):await client.listContacts();await verify();return {identity:{name,address:row.cid,principalCid:principalCidOf(row.cid),generation:row.generation??row.grant},...data};}
     finally{await client.close();}
   }
 
