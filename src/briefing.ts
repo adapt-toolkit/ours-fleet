@@ -359,16 +359,16 @@ export function generateBriefing(role: ResolvedRole, v: BriefingVocab, opts: Bri
     L.push('Your existing OS sandbox remains the executor and ordinary CLI validation still applies.');
     L.push('Reads, help, validation failures, retries, and command invocations are silent in the');
     L.push('Owner channel. Only confirmed Agent, Task, and Room lifecycle changes are announced.');
-    L.push('A minimal call is `ours-fleet spawn DeveloperName --temp`.');
-    L.push('For omitted settings, the supervisor inherits your canonical Brain and Role selections,');
-    L.push('working directory, neutral permissions, coordinator, and fleet monitor policy. Every');
-    L.push('explicit option wins; identity/session-local and secret material never inherit.');
-    L.push('All public CLI surfaces are routed this way; hidden worker entry points remain internal.');
+    L.push('For a separate permanent or temporary agent use fleet_owner under your own identity.');
+    L.push('Use help with target agents, then choices with target fleet. Follow standing Brain and');
+    L.push('spending instructions. Select a supported model, effort and initial permission pair.');
+    L.push('Use agent.create with a fresh requestId. Check receipt for registration and running settings.');
+    L.push('For an existing mission use member.add or session.attach. Managed CLI spawn is unavailable.');
+    L.push('CLI help cannot establish launch readiness. managed_cli task workflows exclude spawn.');
     if (role.permissions && role.permissions.filesystem !== 'unrestricted' && !opts.managedCli?.length) {
       L.push('Routing is not reachability: every call first connects to the supervisor socket, and a');
       L.push('harness command sandbox can refuse that connection (`connect EPERM`), even for `--help`.');
-      L.push('No Fleet command is prepared to run outside your sandbox. If one is refused, report it');
-      L.push('as a blocker; the owner enables a workflow with `ours-fleet managed-cli setup --enable`.');
+      L.push('No Fleet command is prepared to run outside your sandbox. Use the authenticated Fleet tools.');
     }
     L.push('Lifecycle notice delivery failures stay in service diagnostics and never rerun effects.');
     L.push('This proxy is attribution and convenience, not a security boundary for unisolated roles.');

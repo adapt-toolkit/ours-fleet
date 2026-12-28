@@ -4,6 +4,10 @@ const probeTerms = Object.entries(usageProbes).map(([provider, terms]) =>
   `${byProvider[provider as keyof typeof usageProbes].label} only. Follow standing spending instructions for a paid ${terms.model} probe up to ${terms.currency} ${terms.maxBudget} and ask only if the decision is new.`
 ).join(' ');
 
+export const creationRoute =
+  'For a separate agent use fleet_owner under your own identity. Use help with target agents and choices with target fleet. '
+  + 'Use agent.create with a new requestId and an adapter-supported permission choice. Check receipt for registration and actual running settings. ';
+
 export const existingMissionRoute =
   'For an existing mission use fleet_owner with member.add to create a new participant, or session.attach for an existing session. Do not start another team.';
 
@@ -16,7 +20,7 @@ export const groups = {
     'config.preview':
       'Use configurationRevision from choices as revision. Target tasks for team_limit or default_room_template, or an agent for coordinator and permissions (approval, filesystem).' + previewAdvice,
     'config.save':
-      'Provide revision and changes. Optional previewHash pins a selection. Agent permissions require the bound App Assistant and a different target agent. Saving does not restart the agent.',
+      'Provide revision and changes. Optional previewHash pins a selection. Changing existing agent permissions requires the bound App Assistant and a different target agent. Saving does not restart the agent.',
     'topology.get':
       'Use fleet. Returns positions, node IDs, link endpoints, revision and configRevision without prompt or path values.',
     'topology.draft':
@@ -88,9 +92,9 @@ export const groups = {
     agents: 'Use target fleet. Returns role IDs including temporary sessions.',
     choices: 'Use target fleet. Lists saved roles, brains, templates and active harness choices.',
     'agent.preview':
-      'Use the exact new name as target. params.request has name, lifetime (permanent or temporary), role {ref}, brain {ref} or {inline:{harness,session,model,effort}}, permissions {approval,filesystem}, openAfterCreate:false. Optional cwd, coordinator, monitor.',
+      'Use the exact new name as target. params.request has name, lifetime (permanent or temporary), role {ref} or {inline:{mission,persona,bio}}, brain {ref} or {inline:{harness,session,model,effort}}, permissions {approval,filesystem}, openAfterCreate:false. Optional cwd, coordinator, monitor. Set coordinator to your own role ID for the new agent to contact you.',
     'agent.create':
-      'Use the fields in agent.preview. Preview is optional. Include previewHash to pin the selection. Elevated permissions and existing or unverified identities require the personal App Assistant. Choose reuseExistingIdentityAcknowledged or unverifiedIdentityAcknowledged only when applicable.',
+      'Use the fields in agent.preview and a new requestId. Choose a model, effort and permission pair from choices for that harness, including full access if supported. Follow standing model and cost instructions. Preview is optional. Include params.previewHash to pin the selection. Check receipt with the returned receipt ID for state, registered, running and observed settings. A temporary agent is independent of missions. Use member.add for mission participants. Only the personal App Assistant can acknowledge existing or unverified identities via reuseExistingIdentityAcknowledged or unverifiedIdentityAcknowledged.',
     'agent.start': 'Exact role ID.',
     'agent.stop': 'Exact role ID.',
     'agent.restart':

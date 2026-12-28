@@ -340,7 +340,7 @@ export async function spawnPermanent(
       // a missing role identity before starting its harness.
       creation.onStage?.('checking_identity');
       creation.guard?.();
-      const assignment = await preparePermanentAssignment(prepared.role,creation.guard);
+      const assignment = await preparePermanentAssignment(prepared.role, creation.guard, creation.beforeReuse);
       const guarantee = { state: assignment, evidence: assignment === 'verified' ? 'verified' as const : 'missing' as const };
       creation.onStage?.('checking_identity', { result: guarantee.evidence, guarantee: guarantee.state });
       creation.guard?.();

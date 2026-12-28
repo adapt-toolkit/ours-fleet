@@ -14,7 +14,7 @@ export class PreLaunchRefusal extends Error {
 
 export class AgentLaunchDenied extends Error {
   constructor() {
-    super('Use the authenticated Fleet mission tools to launch agents.');
+    super('Use fleet_owner agent.create for a separate agent. Use the authenticated Fleet mission tools to launch agents.');
   }
 }
 
@@ -28,19 +28,24 @@ export function inManagedEnvironment(): boolean {
   return !!process.env[FLEET_PROXY_STATE_DIR_ENV] || !!process.env[FLEET_PROXY_CALLER_ENV];
 }
 
-const launch = new AsyncLocalStorage<() => void>();
+const launch = new AsyncLocalStorage<() => ReturnType<typeof agentActor>>();
+
+/** Provenance is derived from the redeemed ticket, never from creation parameters. */
+export function launchCallerRole(): string | undefined {
+  return launch.getStore()?.().role;
+}
 
 /** Carry the verified MCP runtime through nested application and launcher
  * checks. A caller argument or CLI environment variable is never a credential. */
 export function withAgentLaunch<T>(runtime: ManagedRuntime, work: () => Promise<T>): Promise<T> {
-  const check = () => { agentActor(runtime); };
+  const check = () => agentActor(runtime);
   check();
   return launch.run(check, work);
 }
 
 export function requireManualLaunch(managed = false): void {
   const check = launch.getStore();
-  if (check) return check();
+  if (check) { check(); return; }
   if (managed || verifiedFleetCaller()) denyManagedLaunch();
 }
 

@@ -566,7 +566,10 @@ describe('supervisor-owned provisioning', () => {
  it('checks assignment before service registration and leaves creation to the supervisor',async()=>{
   const {d,calls}=fakeDeps();const create=vi.fn();
   await spawnPermanent({name:'Fresh',bio:'public',persona:'contract'},d,{identityProvisioner:{exists:async()=>false,create}});
-  expect(create).not.toHaveBeenCalled();expect(preparePermanentAssignment).toHaveBeenCalledWith(expect.objectContaining({identity:'Fresh',bio:'public',persona:'contract'}),undefined);
+  expect(create).not.toHaveBeenCalled();
+  expect(preparePermanentAssignment).toHaveBeenCalledWith(
+    expect.objectContaining({identity:'Fresh',bio:'public',persona:'contract'}), undefined, undefined,
+  );
   expect(calls).toContainEqual(['install','Fresh']);
   expect(readFileSync(join(agentDir('Fresh'),'briefing.md'),'utf8')).not.toMatch(/choose_identity|create_identity/);
  });

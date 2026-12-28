@@ -267,6 +267,9 @@ it('verifies a permanent assignment when the daemon emits uppercase Principal CI
   const first = await prepareManagedAgent(role, stateDir, false);
   const address = first.runtime.snapshot.cid;
   await first.close(true);
+  await expect(preparePermanentAssignment(role, undefined, () => {
+    throw Error('reuse not authorized');
+  })).rejects.toThrow('reuse not authorized');
   expect(await preparePermanentAssignment(role)).toBe('verified');
   const restarted = await prepareManagedAgent(role, stateDir, false);
   expect(restarted.runtime.snapshot.cid).toBe(address);

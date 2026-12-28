@@ -121,7 +121,7 @@ export type Operation = z.infer<typeof request>;
 // The runtime supplies the actor. A work request cannot grant itself access
 // to device, account, private chat or host administration operations.
 export const workActions = [
-  'help', 'receipt', 'choices', 'tasks', 'task.get', 'task.rooms', 'lists', 'list.suggest',
+  'help', 'receipt', 'choices', 'agent.preview', 'agent.create', 'tasks', 'task.get', 'task.rooms', 'lists', 'list.suggest',
   'templates', 'layouts', 'layout.validate', 'member.get', 'member.preview', 'session.linkStatus',
   'task.create', 'task.edit', 'task.move', 'task.start', 'task.block', 'task.unblock',
   'task.review', 'task.finish', 'task.cancel', 'task.delete', 'task.files', 'task.progress',
@@ -135,8 +135,8 @@ export function isWorkAction(action: string) {
 // These are ordinary workspace operations for the verified permanent
 // Assistant. Mission membership never confers workspace-wide powers.
 const workspaceActions = new Set<Operation['action']>([
-  'agents', 'agent.preview', 'agent.removal', 'agent.settings', 'live.settings',
-  'agent.create', 'agent.start', 'agent.stop', 'agent.restart', 'agent.fresh',
+  'agents', 'agent.removal', 'agent.settings', 'live.settings',
+  'agent.start', 'agent.stop', 'agent.restart', 'agent.fresh',
   'agent.cancelFresh', 'agent.delete', 'agent.save', 'agent.apply', 'live.change',
   'session.interrupt', 'session.command', 'session.update', 'session.resume', 'session.native',
   'session.removed', 'session.restore', 'session.hide', 'session.hideNative',
@@ -164,7 +164,8 @@ function creationRequest(params: Operation['params']) {
   return params.request as Partial<import('./role-creation-service.js').CreateRoleSessionRequest> | undefined;
 }
 
-// Only the permanent, personally bound Assistant can manage agent permissions.
+// Selecting initial permissions belongs to creation. Changing an existing agent
+// still requires the permanent, personally bound Assistant.
 // Identity reuse and mixed configuration edits retain protected admission.
 export function isAgentPermission({action, target, params}: Operation) {
   switch (action) {
@@ -174,12 +175,6 @@ export function isAgentPermission({action, target, params}: Operation) {
     case 'live.change': return params.kind === 'permission';
     case 'session.native':
       return params.field === 'approvals' || params.field === 'sandbox' || params.field === 'profile';
-    case 'agent.create': {
-      const r = creationRequest(params);
-      return !r?.reuseExistingIdentityAcknowledged && !r?.unverifiedIdentityAcknowledged &&
-        (r?.permissions?.approval === 'allow' || r?.permissions?.filesystem === 'unrestricted' ||
-          r?.highRiskAcknowledged === true);
-    }
     case 'config.preview':
     case 'config.save': {
       const changes = params.changes;
@@ -193,13 +188,13 @@ export function isAgentPermission({action, target, params}: Operation) {
 export function workRequest(input: Operation) {
   const { action, params } = input;
   if (action === 'receipt') return params.administration !== true;
-  if (isWorkAction(action) || isAgentPermission(input)) return true;
-  if (!workspaceActions.has(action)) return false;
-  if (action === 'session.native') return params.field === 'model' || params.field === 'effort';
   if (action === 'agent.create') {
     const r = creationRequest(params);
     return !r?.reuseExistingIdentityAcknowledged && !r?.unverifiedIdentityAcknowledged;
   }
+  if (isWorkAction(action) || isAgentPermission(input)) return true;
+  if (!workspaceActions.has(action)) return false;
+  if (action === 'session.native') return params.field === 'model' || params.field === 'effort';
   return true;
 }
 
@@ -223,7 +218,7 @@ export const workspaceOperation = z.union([
 export const workOperation = z.union([
   request.extend({ action: z.enum(workActions.filter(readOnly)) }),
   request.extend({ action: z.enum(workActions.filter(action => !readOnly(action))), requestId }),
-]);
+]).refine(workRequest, 'Protected operation');
 
 export type Admission = {
   actor?: { role: string; temporary: boolean; task: boolean; assignedTaskId?: string; workspaceOwner?: boolean; personalScope?: string };
@@ -468,6 +463,8 @@ export async function runOnce(
 // Emit only known reason codes, never a provider diagnostic, role document,
 // prompt text, login code, private pathname or transport error.
 const choices = {
+  name_taken: 'An identity already exists with this name. Choose a different name.',
+  identity_check_unavailable: 'Identity verification is unavailable. Retry when the service recovers.',
   identity_exists: 'Local identity exists. To reuse it set params.request.reuseExistingIdentityAcknowledged=true.',
   identity_unverified: 'Local identity could not be verified. To proceed set params.request.unverifiedIdentityAcknowledged=true.',
   app_not_open: 'Open the personal App on a device.',

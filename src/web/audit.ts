@@ -9,6 +9,7 @@ export interface AuditEvent {
   requestId?: string;
   browser?: string;
   roleId?: string;
+  actorRole?: string;
   action: string;
   result: string;
   errorCode?: string;
@@ -32,7 +33,7 @@ export class AuditSink {
     const safe: AuditEvent = {
       at: event.at ?? new Date().toISOString(),
       requestId: event.requestId, browser: event.browser?.slice(0, 12),
-      roleId: event.roleId, action: safeLine(event.action, 128),
+      roleId: event.roleId, actorRole: event.actorRole, action: safeLine(event.action, 128),
       result: safeLine(event.result, 128), errorCode: event.errorCode,
       latencyMs: event.latencyMs, bytes: event.bytes, digest: event.digest,
     };

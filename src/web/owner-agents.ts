@@ -60,9 +60,9 @@ export function boundOwner(a: Admission) {
   }
   if (a.actor) {
     if (!validManagedActor({ ...a.actor, cid: a.cid, generation: a.generation })) return false;
-    if (!a.actor.workspaceOwner) return true;
-    if (!workspaceAssistant(a.actor)) return false;
-    const expected = workScope(a.actor.role, a.actor.temporary, a.cid, true);
+    if (!a.actor.workspaceOwner && !['agent.preview', 'agent.create', 'receipt'].includes(a.input.action)) return true;
+    if (!!a.actor.workspaceOwner !== workspaceAssistant(a.actor)) return false;
+    const expected = workScope(a.actor.role, a.actor.temporary, a.cid, !!a.actor.workspaceOwner);
     return expected.scope === a.scope && expected.owner === a.owner;
   }
   const current = chatConfig();
@@ -192,6 +192,7 @@ export async function agentAction(
         request.highRiskAcknowledged = true;
       // The actual create rechecks at admission, including after a prior preview.
       const preview = await s.creation.preview(request,{catalog,guard,checkAccount:action === 'agent.preview'});
+      guard();
       const {
         name,
         harness,
@@ -206,6 +207,8 @@ export async function agentAction(
         identity: preview.identityBootstrap.existingIdentity,
         blockers: preview.prerequisites.length,
       };
+      if (request.permissions.approval !== permissions.approval ||
+          request.permissions.filesystem !== permissions.filesystem) forbid();
       if (action === 'agent.preview')
         return {
           ...done,
@@ -221,19 +224,15 @@ export async function agentAction(
         };
       if (p.previewHash !== undefined && p.previewHash !== preview.previewHash)
         throw new FleetError('stale_state', 'Preview changed');
-      if (risks.elevated) {
-        if ((a.actor && !isAgentPermission(a.input)) ||
-            request.permissions.approval !== permissions.approval ||
-            request.permissions.filesystem !== permissions.filesystem) forbid();
-        checkTarget(a);
-      }
+      checkTarget(a);
       if (risks.identity !== 'missing') {
+        if (a.actor && !a.actor.workspaceOwner)
+          throw new OwnerChoiceError(risks.identity === 'unknown' ? 'identity_check_unavailable' : 'name_taken');
         if (risks.identity === 'unknown') {
           if (a.actor || !request.unverifiedIdentityAcknowledged) throw new OwnerChoiceError('identity_unverified');
         } else if (a.actor || !request.reuseExistingIdentityAcknowledged) {
           throw new OwnerChoiceError('identity_exists');
         }
-        checkTarget(a);
       }
       const created = await s.creation.create(
         request,

@@ -1,5 +1,5 @@
 import { MemberCheckExpired, memberSettings } from '../rooms-tasks/member-review.js';
-import { PreLaunchRefusal, denyManagedLaunch, localLaunchGuard, requireLocalLaunch } from './team-authority.js';
+import { PreLaunchRefusal, denyManagedLaunch, launchCallerRole, localLaunchGuard, requireLocalLaunch } from './team-authority.js';
 import { createHash, randomUUID } from 'node:crypto';
 import { mkdirSync, readFileSync, readdirSync, realpathSync, statSync } from 'node:fs';
 import { isAbsolute, relative } from 'node:path';
@@ -318,7 +318,11 @@ export class RoleCreationService {
     const {assertCurrent,revision,version}=await reviewCreation(opts,resolved,cfg.files,{catalog:this.options.catalog,...access});
     assertCurrent();
     const warnings: string[] = [];
-    const policy=getAdapter(effective.harness).creationWarnings?.(resolved);
+    const adapter = getAdapter(effective.harness);
+    const translation = adapter.translatePermissions(effective.permissions);
+    if (!translation.supported || (effective.permissions.filesystem === 'read-only' && !translation.exact))
+      throw new FleetError('invalid_request', 'Choose supported permissions for this harness.');
+    const policy = adapter.creationWarnings?.(resolved);
     if (effective.permissions.approval === 'allow')
       warnings.push(policy?.elevated ?? 'approval=allow maps to an elevated native permission mode');
     if (effective.permissions.filesystem === 'unrestricted')
@@ -425,6 +429,8 @@ export class RoleCreationService {
       guard();
       const latestIdentity = await this.checkIdentity(action.roleId);
       guard();
+      if (latestIdentity === 'unknown' && !preview.request.unverifiedIdentityAcknowledged)
+        throw new FleetError('prerequisite_unavailable', 'Identity verification became unavailable.');
       if (
         latestIdentity === 'verified'
         && preview.identityBootstrap.existingIdentity !== 'verified'
@@ -437,6 +443,11 @@ export class RoleCreationService {
       }
       const creation: CreationDeps = {
         guard,
+        // The daemon may have acquired this name between inventory and reservation.
+        beforeReuse: () => {
+          if (!preview.request.reuseExistingIdentityAcknowledged)
+            throw new FleetError('stale_state', 'Identity appeared before assignment.');
+        },
         // Permanent identity infrastructure is reconciled before launch. A
         // temporary identity must still be created by its eventual connector
         // session because that exact lease owns cleanup.
@@ -446,6 +457,11 @@ export class RoleCreationService {
         onStage: (stage, evidence) => this.coreStage(action, stage, evidence),
       };
       const options = this.spawnOptions(preview.request, action.actionId);
+      const caller = launchCallerRole();
+      if (caller) {
+        options.callerRole = caller;
+        options.surface = 'agent';
+      }
       await launchReviewed(options, this.target(options), creation);
       this.stage(action, 'launched', 'launch accepted; readiness not yet confirmed');
       this.stage(

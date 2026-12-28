@@ -127,19 +127,19 @@ it('rejects generation replacement and post-admission substitution', () => {
   writeFileSync(join(binding.runtime.dir, '.ours-bridge', 'descriptor.json'), '{}');
   expect(() => claims.take(next)).toThrow();
 });
-async function ownerEndpoint(managed = false) {
-  const dir = join(binding.runtime.dir, '.ours-bridge');
+async function ownerEndpoint(managed = false, runtime = binding.runtime) {
+  const dir = join(runtime.dir, '.ours-bridge');
   const desc = join(dir, 'descriptor.json');
   const params = { socket: socketPath(join(dir, 'g2.sock')), generation: 2, capability: 'test' };
-  writeFileSync(desc, JSON.stringify({ ...params, cid: binding.cid, role: 'Assistant' }));
+  writeFileSync(desc, JSON.stringify({ ...params, cid: runtime.cid, role: runtime.role }));
   const endpoint = await startMcpEndpoint({
     ...params,
     runtime: { admit: async () => () => {} } as never,
     client: {} as never,
     identities: { list: async () => ['Assistant'] } as never,
     remoteDaemonFiles: true,
-    personal: () => managed ? verifiedChatBinding(binding.runtime) : binding,
-    managedRuntime: managed ? () => binding.runtime : undefined,
+    personal: () => managed ? verifiedChatBinding(runtime) : binding,
+    managedRuntime: managed ? () => runtime : undefined,
     teamInputs: () => {
       throw Error('unused');
     },
@@ -699,7 +699,7 @@ it('refuses administrative actions, forged actors and caller-supplied workspace 
   const role='Other', dir=agentDir(role), runtime={...binding.runtime,role,dir,cid:role+'@'+'a'.repeat(64)};
   mkdirSync(join(dir,'.ours-bridge'),{recursive:true});
   writeFileSync(join(dir,'.ours-bridge','descriptor.json'),JSON.stringify(runtime));
-  for (const action of ['agent.create','agent.delete','session.command','session.interrupt','live.change','list.delete','layout.save'] as const)
+  for (const action of ['agent.save','agent.delete','session.command','session.interrupt','live.change','list.delete','layout.save'] as const)
     expect(() => tickets.offerWork(runtime, {...raw,action})).toThrow('forbidden');
   for (const field of ['actor','scope','owner','cid','generation'])
     expect(() => tickets.offerWork(binding.runtime, { ...raw, [field]:'supplied' })).toThrow();
@@ -978,7 +978,7 @@ it('keeps App missions and workspace work available to a verified permanent Assi
     expect((await read('help','sessions')).actions).not.toHaveProperty(['session.permission']);
     for (const extra of [
       { requestId: undefined }, { action:'chat.inspect' },
-      { action:'agent.create', params: {request:{highRiskAcknowledged:true}} },
+      { action:'agent.create', params: {request:{reuseExistingIdentityAcknowledged:true}} },
       { action:'session.native', params: {field:'sandbox'} },
       { action:'receipt', params: {administration:true} },
     ]) expect((await invoke({...restart, ...extra})).isError).toBe(true);
@@ -1132,7 +1132,6 @@ it('limits permission operations to the current authenticated personal Assistant
   for (const request of [
     edit, {...edit,action:'session.permission'},
     ...['approvals','profile','sandbox'].map(field=>({...edit,action:'session.native' as const,params:{field}})),
-    {...edit,action:'agent.create',params:{request:createRequest}},
     {...edit,action:'config.save',params:{changes:{permissions}}},
   ] as const) {
     expect(()=>tickets.offerWork(runtime,request)).toThrow('forbidden');
@@ -1251,13 +1250,13 @@ it('covers every Owner action without message linkage and checks role, binding a
   // Classify new action names here explicitly. Narrower parameter-dependent
   // boundaries (permission controls, identity reuse, admin receipts) have
   // separate positive and negative tests.
-  const mission = `help receipt choices tasks task.get task.rooms lists list.suggest
+  const mission = `help receipt choices agent.preview agent.create tasks task.get task.rooms lists list.suggest
     templates layouts layout.validate member.get member.preview session.linkStatus
     task.create task.edit task.move task.start task.block task.unblock task.review
     task.finish task.cancel task.delete task.files task.progress task.report task.layout
     room.open room.close room.cleanup member.add session.attach session.detach`.split(/\s+/);
-  const workspace = `agents agent.preview agent.removal agent.settings live.settings
-    agent.create agent.start agent.stop agent.restart agent.fresh agent.cancelFresh
+  const workspace = `agents agent.removal agent.settings live.settings
+    agent.start agent.stop agent.restart agent.fresh agent.cancelFresh
     agent.delete agent.save agent.apply live.change session.interrupt session.command
     session.update session.resume session.native session.removed session.restore
     session.hide session.hideNative list.create list.prefix list.rename list.delete
@@ -1308,4 +1307,153 @@ it('protects agent.save permission changes, including attempts to change Assista
   const denied={...change,target:'Assistant'};
   const result=await executeOwner({} as never,tickets.take(tickets.offerWork(binding.runtime,denied))!);
   expect(result).toMatchObject({state:'rejected',code:'forbidden'});
+});
+
+it.each([false, true])('exposes new agent creation through authenticated MCP (mission=%s)', async task => {
+  const role = task ? 'MissionMaker' : 'PermanentMaker';
+  const runtime = {...binding.runtime, role, task, dir:agentDir(role,task), cid:role+'@'+'a'.repeat(64)};
+  mkdirSync(join(runtime.dir,'.ours-bridge'),{recursive:true});
+  vi.stubEnv('OURS_FLEET_ASSISTANT_CHAT','pause');
+  const { endpoint, desc } = await ownerEndpoint(true,runtime);
+  const preview = vi.fn(async request => ({
+    effective:request, prerequisites:[], identityBootstrap:{existingIdentity:'missing'},previewHash:'selection',
+  }));
+  const create = vi.fn(async request => ({state:'validating',actionId:'action-'+request.name,roleId:request.name}));
+  const services = {creation:{preview,create},audit:{record:vi.fn()}};
+  const web = await startWebControlServer({
+    onRevokeAll() {},
+    onOwnerTicket:(ticket,signature,read)=>ownerTicket(services as never,ticket,signature,read),
+  });
+  const client = new Client({name:'creation',version:'1'});
+  try {
+    await client.connect(new StdioClientTransport({
+      command:process.execPath,args:[resolve('dist/agent-ours/bridge.js')],cwd:home,
+      env:{FLEET_OURS_BRIDGE_DESCRIPTOR:desc},stderr:'pipe',
+    }));
+    const tool = (await client.listTools()).tools.find(t=>t.name==='fleet_owner')!;
+    const schema = JSON.stringify(tool.inputSchema);
+    for (const action of ['agent.preview','agent.create']) expect(schema).toContain(action);
+    for (const action of ['agent.save','agent.delete','agent.restart','chat.inspect','profile.use'])
+      expect(schema).not.toContain(action);
+    const invoke = async (request:unknown) => {
+      const result = await client.callTool({name:'fleet_owner',arguments:{request}});
+      expect(result.isError).not.toBe(true);
+      return JSON.parse((result.content as Array<{text:string}>)[0].text);
+    };
+    const help = await invoke({action:'help',target:'agents',params:{}});
+    expect(help.actions).toHaveProperty(['agent.create']);
+    expect(help.actions).toHaveProperty(['agent.preview']);
+    expect(help.actions).not.toHaveProperty(['agent.delete']);
+    for (const [approval,filesystem] of [['auto','workspace'],['allow','unrestricted']]) {
+      const target = 'New'+approval;
+      const request = {name:target,lifetime:'permanent',permissions:{approval,filesystem},
+        role:{ref:'Developer'},brain:{inline:{harness:'claude-code',session:'acp',model:'claude-sonnet-5-6',effort:'high'}},
+        openAfterCreate:false};
+      const input = {action:'agent.create',target,params:{request},requestId:target};
+      const result = await invoke(input);
+      expect(result).toMatchObject({roleId:target,actionId:'action-'+target});
+      expect(await invoke(input)).toEqual(result);
+      expect(await invoke({...input,params:{request:{...request,lifetime:'temporary'}}}))
+        .toMatchObject({state:'rejected',code:'idempotency_conflict'});
+      expect(create).toHaveBeenLastCalledWith(expect.objectContaining(request), 'selection',
+        result.receipt, expect.any(String),expect.objectContaining({checkAccount:true}));
+      for (const flag of ['reuseExistingIdentityAcknowledged','unverifiedIdentityAcknowledged']) {
+        const denied = await client.callTool({name:'fleet_owner',arguments:{request:{
+          ...input,requestId:flag,params:{request:{...request,[flag]:true}},
+        }}});
+        expect(denied.isError).toBe(true);
+      }
+    }
+    expect(create).toHaveBeenCalledTimes(2);
+    expect(services.audit.record).toHaveBeenCalledWith(expect.objectContaining({actorRole:role}));
+  } finally {
+    await client.close();
+    await web.close();
+    await endpoint.close();
+  }
+}, 20000);
+
+it('rechecks the creator, workspace and identity without extending personal-only reuse to work tickets', async () => {
+  const tickets = new OwnerTickets();
+  const role = 'Maker', dir = agentDir(role);
+  const runtime = {...binding.runtime, role, dir, cid:role+'@'+'a'.repeat(64)};
+  const file = join(dir,'.ours-bridge','descriptor.json');
+  mkdirSync(join(dir,'.ours-bridge'),{recursive:true});
+  writeFileSync(file,JSON.stringify(runtime));
+  const input = {action:'agent.create' as const, target:'Atlas', params:{request:createRequest}, requestId:'new'};
+  const admit = (requestId:string) => tickets.take(tickets.offerWork(runtime,{...input,requestId}))!;
+  const preview = vi.fn(async () => ({
+    effective:createRequest, prerequisites:[], identityBootstrap:{existingIdentity:'missing'},
+  }));
+  const create = vi.fn();
+  const services = {creation:{preview,create}} as never;
+  for (const field of ['owner','scope','cid','generation']) {
+    const claim = {...admit(field),[field]:field==='generation'?3:'b'.repeat(64)};
+    expect(await executeOwner(services,claim)).toMatchObject({state:'rejected',code:'forbidden'});
+  }
+  expect(preview).not.toHaveBeenCalled();
+  for (const [existingIdentity,reason] of [['verified','name_taken'],['unknown','identity_check_unavailable']]) {
+    preview.mockResolvedValueOnce({effective:createRequest, prerequisites:[],identityBootstrap:{existingIdentity}});
+    const result = await executeOwner(services,admit(reason));
+    expect(result).toMatchObject({state:'rejected',reason});
+    expect(JSON.stringify(result)).not.toContain('Acknowledged');
+  }
+  expect(create).not.toHaveBeenCalled();
+  preview.mockImplementationOnce(async () => {
+    writeFileSync(file,JSON.stringify({...runtime,generation:3}));
+    return {effective:createRequest, prerequisites:[], identityBootstrap:{existingIdentity:'missing'}};
+  });
+  expect(await executeOwner(services,admit('rotation'))).toMatchObject({state:'rejected',code:'forbidden'});
+  expect(create).not.toHaveBeenCalled();
+  const request = {...createRequest,reuseExistingIdentityAcknowledged:true};
+  preview.mockResolvedValueOnce({effective:createRequest,prerequisites:[],identityBootstrap:{existingIdentity:'verified'}});
+  create.mockResolvedValueOnce({state:'validating',actionId:'approved',roleId:'Atlas'});
+  const personal = tickets.take(tickets.offer(binding,{...input,params:{request}}))!;
+  expect(await executeOwner(services,personal)).toMatchObject({actionId:'approved'});
+  expect(create).toHaveBeenCalledOnce();
+});
+
+it('reads only the creator’s current registration and safe settings, even if a name is recycled', async () => {
+  const { writeMember, memberKey } = await import('../src/supervisor/catalog.js');
+  const role = 'Maker', dir = agentDir(role);
+  const runtime = {...binding.runtime, role, dir, cid:role+'@'+'a'.repeat(64)};
+  mkdirSync(join(dir,'.ours-bridge'),{recursive:true});
+  writeFileSync(join(dir,'.ours-bridge','descriptor.json'),JSON.stringify(runtime));
+  const tickets = new OwnerTickets();
+  const input = {action:'agent.create' as const,target:'Atlas',params:{request:createRequest},requestId:'new'};
+  const creator = tickets.take(tickets.offerWork(runtime,input))!;
+  const stored = await runOnce(creator, async () => ({state:'validating',actionId:'abc',roleId:'Atlas'}));
+  const receipt = {action:'receipt' as const, target:String(stored.receipt), params:{}};
+  const claim = tickets.take(tickets.offerWork(runtime,receipt))!;
+  const child = agentDir('Atlas');
+  mkdirSync(child,{recursive:true});
+  const provenance = (creationActionId:string) => writeFileSync(join(child,'creation.json'),
+    JSON.stringify({creationActionId,role:'Atlas',lifetime:'permanent'}));
+  const record = {version:1, key:memberKey('Atlas','permanent'), name:'Atlas', kind:'permanent',
+    dir:child, desired:'running', incarnation:'a'.repeat(36), generation:'first'} as const;
+  const live = {alive:true,runningHarness:'claude-code',runtimeModel:{value:'actual'},launchModel:'initial',
+    reasoningEffort:{value:'high'},permissionMode:{nativeMode:'auto'},confirmed:['permissions'],pid:123,
+    messages:['private-text'],cwd:'/private-path'};
+  const snapshot = vi.fn(async () => live);
+  const services = {commands:{get:()=>undefined},creation:{get:()=>({
+    actionId:'abc',roleId:'Atlas',lifetime:'permanent',state:'session_reachable',stages:['private-text'],
+  })},session:async()=>({snapshot})} as never;
+  const read = () => executeOwner(services,claim);
+  const other = tickets.take(tickets.offerWork(binding.runtime,receipt))!;
+  await expect(executeOwner(services,other)).rejects.toThrow('forbidden');
+  expect(await read()).toMatchObject({registered:false});
+  provenance('abc');
+  writeMember(record);
+  const result = await read();
+  expect(result).toMatchObject({registered:true,running:true,harness:'claude-code',model:'actual',
+    launchModel:'initial',effort:'high',permission:'auto',permissionConfirmed:true});
+  expect(JSON.stringify(result)).not.toMatch(/private|pid|stages/);
+  snapshot.mockImplementationOnce(async () => {
+    writeMember({...record,generation:'second'});
+    return live;
+  });
+  expect(await read()).toMatchObject({observation:'unconfirmed'});
+  provenance('different');
+  expect(await read()).toMatchObject({registered:false});
+  expect(snapshot).toHaveBeenCalledTimes(2);
 });

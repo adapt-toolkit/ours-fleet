@@ -379,6 +379,11 @@ describe('generateBriefing', () => {
     expect(b).toContain('### Managed fleet commands');
     expect(b).toContain('This managed role has a supervisor-scoped ours-fleet proxy');
     expect(b).not.toContain('This ACP role');
+    expect(b).toContain('agent.create with a fresh requestId');
+    expect(b).toContain('Check receipt');
+    expect(b).toContain('member.add or session.attach');
+    expect(b).not.toContain('ours-fleet spawn');
+    expect(b).not.toContain('managed-cli setup --enable');
   });
 
   it('documents native admin-console authority for a room member', () => {

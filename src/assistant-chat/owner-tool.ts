@@ -1,5 +1,5 @@
 import { z } from 'zod';
-import { existingMissionRoute } from './owner-help.js';
+import { creationRoute, existingMissionRoute } from './owner-help.js';
 import { createHmac } from 'node:crypto';
 import type { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { choiceMessage, assistantOperation, isAgentPermission, reads, workOperation, workspaceOperation, workActor, workRequest, type OwnerTickets } from '../application/owner-operations.js';
@@ -92,9 +92,8 @@ export function registerOwnerTool(
       description: 'Authenticated Fleet work. Use request {action,target,params,requestId}. '
         + 'Every change needs requestId. Source is optional audit metadata for all operations. Give each new operation a distinct ID, including repeated actions after state changes. Retry with the identical ID and parameters. Check receipts and actual state after uncertainty. '
         + 'Use standing model and cost preferences. Ask only for a new decision. '
-        + existingMissionRoute + ' Use help with target missions, sessions or organization.'
-        + (workspace ? ' Use help with target agents for workspace actions. Previews are optional.' : '')
-        + (administrative ? ' Agent permissions and administration require the live personal App binding. Use help with target configuration, accounts or private. Use params.administration=true for administrative receipts. Access private content or send externally only on Owner instructions. Keep private results in the authenticated App. Never forward secrets.' : ''),
+        + creationRoute + existingMissionRoute + ' Use help with target missions, sessions or organization.'
+        + (administrative ? ' Permission changes on existing agents and administration require the live personal App binding. Use help with target configuration, accounts or private. Use params.administration=true for administrative receipts. Access private content or send externally only on Owner instructions. Keep private results in the authenticated App. Never forward secrets.' : ''),
       inputSchema: {
         request: administrative ? assistantOperation : workspace ? workspaceOperation : workOperation,
       },

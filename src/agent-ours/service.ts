@@ -491,6 +491,7 @@ export async function prepareManagedAgent(
 export async function preparePermanentAssignment(
   role: ResolvedRole,
   guard?:()=>void,
+  beforeReuse?: () => void,
 ): Promise<'verified' | 'unverified'> {
   const profile = readClientProfile({ ...process.env, ...role.env });
   if (!profile) throw Error('MANAGED_OURS_REQUIRES_EXPLICIT_DAEMON_PROFILE');
@@ -509,6 +510,7 @@ export async function preparePermanentAssignment(
       row = rows.find((r) => r.name === role.identity);
     guard?.();
     if (!row) return 'unverified';
+    beforeReuse?.();
     if (row.type !== 'agent' || row.principal !== 'default' || row.temporary)
       throw Error('PERMANENT_ASSIGNMENT_NOT_AN_AGENT');
     const address = canonicalAddress(`${row.name}@${row.principalCid}`);

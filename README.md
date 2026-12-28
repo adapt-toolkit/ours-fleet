@@ -140,15 +140,14 @@ ours-fleet spawn Coder --brain codex-fleet --role developer \
   --approval ask --filesystem workspace --coordinator Assistant
 ```
 
-Inside a managed role, `ours-fleet spawn` is transparently routed through
-that role's live supervisor. `ours-fleet spawn DeveloperX --temp` is the
-minimal form: omitted Brain/Role selections, cwd, coordinator, neutral permissions,
-and fleet monitor policy inherit from the caller. Identity, environment, owner routing,
-room startup, and sensitive inline Brain values do not. Explicit flags win. After
-creation succeeds, fleet can deterministically notify
-the caller's owner channel with the caller and spawned-role details. This is an
-honest-actor convenience and attribution path, not a security boundary; host
-shells and deliberately bypassed absolute binaries retain direct behavior.
+A managed Fleet agent creates a separate permanent or temporary agent under its
+own identity with `fleet_owner`. Use `help` with target `agents` and `choices` with
+target `fleet`. Choose a fresh name, Role, Brain, model, effort and a permission
+pair supported by the adapter. Follow standing model and spending instructions.
+Use `agent.create` with a distinct `requestId`. Check `receipt` for registration
+and actual running settings. For an existing mission use `member.add` or
+`session.attach`. Managed CLI launch is unavailable. CLI help cannot establish
+launch readiness and the managed task workflow excludes `spawn`.
 
 ## Local HTTP service
 

@@ -494,3 +494,38 @@ it('preserves direct SDK creation callbacks and rechecks admission before starti
     inline.mockRestore();
   }
 });
+
+it('stops a reviewed launch if identity inventory becomes unavailable', async () => {
+  const service = createService();
+  identity.mockResolvedValueOnce(false).mockRejectedValueOnce(Error('inventory unavailable'));
+  const action = await service.create(request, undefined, key, 'actor');
+  await vi.waitFor(() => expect(service.get(action.actionId)).toMatchObject({
+    state: 'failed', error: { code: 'prerequisite_unavailable' },
+  }));
+  expect(launch).not.toHaveBeenCalled();
+});
+
+it('refuses a new identity collision inside the permanent role reservation', async () => {
+  const service = createService();
+  vi.mocked(preparePermanentAssignment).mockImplementationOnce(async (_role, _guard, beforeReuse) => {
+    beforeReuse?.();
+    return 'verified';
+  });
+  const action = await service.create({ ...request, lifetime: 'permanent' }, undefined, key, 'actor');
+  await vi.waitFor(() => expect(service.get(action.actionId)).toMatchObject({
+    state: 'failed', error: { code: 'stale_state' },
+  }));
+  expect(install).not.toHaveBeenCalled();
+  expect(existsSync(join(root, 'fleet', 'agents', 'Analyst.yaml'))).toBe(false);
+});
+
+it('rejects a read-only request when the adapter can only approximate it', async () => {
+  const { getAdapter } = await import('../src/harness/registry.js');
+  const adapter = getAdapter('codex');
+  const translated = adapter.translatePermissions({approval:'ask',filesystem:'read-only'});
+  const policy = vi.spyOn(adapter,'translatePermissions').mockReturnValue({...translated,exact:false});
+  try {
+    await expect(createService().preview({...request,permissions:{approval:'ask',filesystem:'read-only'}}))
+      .rejects.toMatchObject({code:'invalid_request'});
+  } finally { policy.mockRestore(); }
+});

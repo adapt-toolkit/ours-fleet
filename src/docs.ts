@@ -262,11 +262,17 @@ closes the role. Unreachable, malformed, or
 valid-but-empty daemon indexes are ambiguous and reset closure debounce rather
 than becoming cleanup authority.
 
-Inside a managed role, public \`ours-fleet\` commands cross an authenticated
-supervisor attribution boundary before Commander parsing. The original CLI remains
-the executor inside the role's existing OS sandbox, and ordinary CLI validation is
-the source of truth. Hidden worker entry points remain internal; public lifecycle and
-operator commands are not restricted by the proxy.
+A managed Fleet agent creates a separate permanent or temporary agent under its
+own identity with \`fleet_owner\`. Use \`help\` with target \`agents\` and \`choices\` with
+target \`fleet\`. Choose a fresh name, Role, Brain, model, effort and a permission
+pair supported by the adapter. Follow standing model and spending instructions.
+Use \`agent.create\` with a distinct \`requestId\`. Check \`receipt\` for registration
+and actual running settings. For an existing mission use \`member.add\` or
+\`session.attach\`. Managed CLI launch is unavailable. CLI help cannot establish
+launch readiness and the managed task workflow excludes \`spawn\`.
+
+Managed CLI commands connect to the supervisor for attribution before
+Commander parsing. The CLI runs inside the existing command sandbox.
 
 ### Fleet commands from a command sandbox (\`managed_cli\`)
 
@@ -359,10 +365,6 @@ never recursively announced, and never reruns or blindly retries an effect.
 Room participant summaries describe creation and activation. Fleet has no public
 post-create Room membership mutation, so it does not claim a separate membership event.
 
-Omitted Brain and Role selections, working directory, coordinator, neutral permissions,
-and fleet monitor policy inherit from the calling Agent. Explicit options always win.
-Identity, mission/profile text, environment, owner routing, auth proxy, room startup,
-isolation, worklog, and sensitive inline Brain values never inherit implicitly.
 This automatic proxy is a convenience and
 attribution mechanism, not an isolation boundary: an unrestricted role can still
 invoke another binary path directly. Host/operator shells keep the ordinary direct

@@ -15,7 +15,7 @@ A supervisor issues a short-lived single-use ticket. Web checks the current runt
 * **B** requires the permanent Assistant bound to the personal App chat in this workspace. The Assistant cannot change its own permissions. The same binding protects account, private chat, configuration and topology operations.
 * **P** indicates a step performed by the Owner’s browser or client, such as using a credential.
 
-For a new agent specify the role, brain, model and permissions. An existing or unverified identity requires the corresponding choice. Previews are optional. A supplied hash pins that selection. Configuration revisions, pending request IDs, generations and reservation checks prevent changes from reaching a replaced target. Contradictory legacy target fields are rejected.
+For a new agent specify the role, brain, model and permissions. Any authenticated agent can select supported initial permissions, including full access. Only the personal App Assistant can acknowledge an existing or unverified identity. The creator can check its receipt for current registration and running settings. Previews are optional. A supplied hash pins that selection. Configuration revisions, pending request IDs, generations and reservation checks prevent changes from reaching a replaced target. Contradictory legacy target fields are rejected.
 
 For a running agent use `live.settings` and change one advertised field with `live.change`. Pass kind, value, generation and revision. For a pending decision set `params.pendingPermissions=true` on the read, then use `session.permission` with generation, permissionId and optionId. The App keeps the private details. Check the observed result before reporting success.
 
@@ -24,8 +24,8 @@ For direct room creation the chosen composition takes effect in one command. Fle
 | App action | Assistant operation | Shared implementation | Authority | Check |
 |---|---|---|---|---|
 | Inspect agents, status and available presets | `agents`, `choices` | FleetQueryService, harnessCapabilities, creation capabilities | W for agents, A for choices | Temporary included, no private paths, missing account |
-| Preview permanent or temporary agent | `agent.preview` | RoleCreationService.preview | W | Hash, permissions, identity warnings, no launch |
-| Create permanent or temporary agent | `agent.create` | RoleCreationService.create/get | W, B for elevated permissions, B for identity reuse or unverified identity | Stale preview, identity conflict, duplicate, cold restart |
+| Preview permanent or temporary agent | `agent.preview` | RoleCreationService.preview | A | Hash, permissions, identity warnings, no launch |
+| Create permanent or temporary agent | `agent.create` | RoleCreationService.create/get | A, B for identity reuse or unverified identity | Stale preview, identity conflict, duplicate, cold restart |
 | Cancel a pending new conversation | `agent.cancelFresh` | RoleCommandService.execute/get | W | Match the current replacement ID under lock, leave the running process alone |
 | Start, stop, resume restart, clean restart | `agent.start`, `agent.stop`, `agent.restart`, `agent.fresh` | RoleCommandService.execute/get, nativeLifecycle.stop | W | Busy or stale state, one restart after lost reply |
 | Preview and delete configured role | `agent.removal`, `agent.delete` | RoleRemovalService.previewWeb/remove | W with exact target | Reject changed identity and protected role |

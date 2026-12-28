@@ -7,11 +7,11 @@ The integration registers all 104 App actions. The remaining name, `binding.cont
 | Action | Registered | Direct test evidence | End-to-end | Live |
 |---|---|---|---|---|
 | `agent.apply` | Yes | Handler and service refusal | — | — |
-| `agent.create` | Yes | Creation service, local stubs, both lifetimes | — | — |
+| `agent.create` | Yes | Authenticated permanent and mission MCP, creation service, local stubs, both lifetimes | — | — |
 | `agent.delete` | Yes | Handler, dependent agents and target mismatch | — | — |
 | `agent.cancelFresh` | Yes | Exact pending request and service refusal | — | — |
 | `agent.fresh` | Yes | Handler and service refusal | — | — |
-| `agent.preview` | Yes | Creation service, both lifetimes | — | — |
+| `agent.preview` | Yes | Authenticated permanent and mission MCP, creation service, both lifetimes | — | — |
 | `agent.removal` | Yes | Handler and service refusal | — | — |
 | `agent.restart` | Yes | MCP to stub command, retry and acknowledgement | — | — |
 | `agent.save` | Yes | Handler and service refusal | — | — |

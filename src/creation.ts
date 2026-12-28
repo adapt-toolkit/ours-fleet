@@ -66,6 +66,8 @@ export interface CreationDeps {
   identityRegistry?: IdentityRegistry;
   /** Verify/create the ours identity. Injectable so tests need no daemon. */
   identityProvisioner?: IdentityProvisioner;
+  /** Recheck a reviewed identity decision before pinning an existing agent. */
+  beforeReuse?(): void;
   /** Descriptive progress around the existing transaction; never a second workflow. */
   guard?(): void;
   /** Report a definite veto before launcher entry to the originating operation. */
@@ -512,7 +514,7 @@ export interface CreationProvenance {
   /** Additive correlation for non-CLI creation surfaces; never contains request data. */
   surface?: 'cli' | 'web' | 'agent';
   creationActionId?: string;
-  /** Managed role which requested creation through its supervisor proxy. */
+  /** Authenticated managed role that requested creation. */
   callerRole?: string;
   /** Effective settings, each tagged with where its value came from. */
   settings: Record<string, ProvenanceEntry>;

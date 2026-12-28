@@ -28,6 +28,7 @@ import type { WebAuth } from './auth.js';
 import {restartSummary} from '../application/lifecycle-summary.js';
 import { agentAction, boundOwner } from './owner-agents.js';
 import { memberStatus, missionAction } from './owner-missions.js';
+import { creationReceipt } from './owner-creation-receipt.js';
 import { redeem } from './owner-bridge.js';
 
 // The generic journal is not proof of access to the member's original room.
@@ -67,7 +68,7 @@ export async function executeOwner(s: WebServices, a: Admission, auth?: WebAuth)
       const command=s.commands.get(previous.actionId);
       if(command)return {...previous,...restartSummary(previous.actionId,command)};
       const receipt = s.creation.get(previous.actionId);
-      if (receipt) return { ...previous, state: receipt.state };
+      if (receipt) return creationReceipt(s, a, previous, receipt);
     }
     return previous;
   }
@@ -113,6 +114,10 @@ export async function executeOwner(s: WebServices, a: Admission, auth?: WebAuth)
   const result = await runOnce(a, perform);
   await s.audit?.record({
     requestId: String(result.receipt),
+    ...(action === 'agent.create' ? {
+      actorRole: a.actor?.role,
+      roleId: typeof result.roleId === 'string' ? result.roleId : undefined,
+    } : {}),
     action: (a.actor ? 'agent.' : 'assistant.') + action,
     result: result.state,
   });
@@ -123,7 +128,7 @@ export async function executeOwner(s: WebServices, a: Admission, auth?: WebAuth)
   // to a revoked chat, and never turn a dispatched action into a refusal.
   if (action === 'member.add') return memberOutcome(s, a, result);
   if (result.activeDeviceIds && !boundOwner(a)) return {state:'rejected',code:'forbidden'};
-  if ((!a.actor || isAgentPermission(a.input) || ['live.change', 'session.command', 'session.native'].includes(action)) &&
+  if ((!a.actor || isAgentPermission(a.input) || ['agent.create', 'live.change', 'session.command', 'session.native'].includes(action)) &&
       result.state !== 'rejected' && !boundOwner(a))
     return { state: 'uncertain', code: 'unconfirmed' };
   return result;
