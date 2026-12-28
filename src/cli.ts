@@ -1950,6 +1950,20 @@ async function runFleetCli(): Promise<void> {
     }
     await parseFleetCli(); return;
   }
+  // A managed harness may start its stdio MCP before the runner binds
+  // control. Wait only for a missing socket, never retry an audit request.
+  if (process.argv.length === 4 && process.argv[2] === 'participation' && process.argv[3] === 'mcp') {
+    const path = controlSocketPath(stateDir);
+    const deadline = performance.now() + 6_000;
+    while (performance.now() < deadline) {
+      try {
+        if (lstatSync(path, { throwIfNoEntry: false })) break;
+      } catch {
+        break; // Let controlRequest report the original access or path error.
+      }
+      await new Promise(resolve => setTimeout(resolve, 50));
+    }
+  }
   const requestId = randomUUID();
   let attempt: FleetAuditAttempt;
   const begun = await controlRequest(stateDir, {
