@@ -12,7 +12,7 @@ import { registerFileReferenceRoutes } from './file-references.js';
 import { registerNativeSessionRoutes } from './native-session-routes.js';
 import type {NativeSessionService} from '../application/native-session-service.js';
 import {channelReads} from './channel-reads.js';
-import { registerChannels,channelAccess } from './channels.js';
+import { registerChannels,channelAccess,channelToolIdentity } from './channels.js';
 import { registerAgentProfile } from './agent-profile.js';
 import { RuntimeActivity, publicActivity } from './runtime-activity.js';
 import { FleetResourceViews, ResourceBindingError, guardResourcePayload, currentResourcePayload, canonicalResourceDescriptor, type ResourceDescriptor } from './resource-views.js';
@@ -1319,9 +1319,13 @@ export async function buildWebServer(
     auth.authenticate(request);
     return oursTools.list(request.params.id);
   });
-  app.post<{ Params: { id: string }; Body: SupervisorToolRequest }>('/api/v1/roles/:id/ours/call', async request => {
+  app.post<{ Params: { id: string }; Body: SupervisorToolRequest & {channelRevision?:string} }>('/api/v1/roles/:id/ours/call', async request => {
     const session = auth.authenticate(request, true);
-    const result = await oursTools.call(request.params.id, request.body);
+    const id = request.params.id;
+    const revision = request.body?.channelRevision;
+    const result = revision === undefined ? await oursTools.call(id, request.body) :
+      await oursTools.call(id, {tool:request.body.tool, arguments:request.body.arguments},
+        channelToolIdentity(id, revision, request.body.tool));
     await audit.record({ requestId: request.id, browser: session.id,
       action: 'ours.call', result: result.result.isError === true ? 'tool_error' : 'succeeded' });
     return result;

@@ -14,6 +14,8 @@ import { ROLE_NAME_RE } from '../config.js';
 import { legacySupervisorIdentity } from './legacy-supervisor-identity.js';
 import { FleetError } from './errors.js';
 
+export interface SupervisorToolIdentity { address:string; generation:number; assertCurrent?: () => void }
+
 export interface SupervisorToolRequest {
   tool: string;
   arguments?: Record<string, unknown>;
@@ -142,7 +144,7 @@ export class SupervisorOursTools {
     });
   }
 
-  call(role: string, request: SupervisorToolRequest, expected?: {address:string;generation:number}) {
+  call(role: string, request: SupervisorToolRequest, expected?: SupervisorToolIdentity) {
     if (!request || typeof request.tool !== 'string'
         || (request.arguments !== undefined && (!request.arguments || typeof request.arguments !== 'object' || Array.isArray(request.arguments))))
       throw new FleetError('invalid_request', 'tool and object arguments are required');
@@ -157,6 +159,7 @@ export class SupervisorOursTools {
       if (!tools.some(tool => tool.name === name))
         throw new FleetError('forbidden', 'tool is not exposed by the fixed-identity supervisor');
       await verify();
+      expected?.assertCurrent?.();
       const result = await client.callTool({ name, arguments: args });
       return { agent: role, identity, result };
     });

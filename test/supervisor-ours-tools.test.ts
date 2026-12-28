@@ -148,6 +148,11 @@ it('REST uses the same real bridge, authenticates reads and requires CSRF for ca
   }
   expect((await server.app.inject({ method: 'POST', url: call, headers, payload: { tool: 'list_contacts' } })).statusCode).toBe(403);
   expect(f.calls()).toBe(0);
+  const stale = await server.app.inject({method:'POST',url:call,
+    headers: {...headers,'x-csrf-token':exchange.json().csrfToken},
+    payload: {tool:'generate_invite',channelRevision:'stale'}});
+  expect(stale.statusCode).toBe(409);
+  expect(f.calls()).toBe(0);
   const accepted = await server.app.inject({ method: 'POST', url: call,
     headers: { ...headers, 'x-csrf-token': exchange.json().csrfToken }, payload: { tool: 'list_contacts' } });
   expect(accepted.statusCode, accepted.body).toBe(200);

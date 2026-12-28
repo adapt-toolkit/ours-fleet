@@ -3,7 +3,7 @@ import { channelReads } from './channel-reads.js';
 import { listMembers } from '../supervisor/catalog.js';
 import type { FastifyInstance, FastifyRequest } from 'fastify';
 
-import { profileContext } from '../assistant-chat/agent-scope.js';
+import { channelContext } from '../assistant-chat/channel-context.js';
 import { digest } from '../assistant-chat/store.js';
 import {
   type Source,
@@ -44,9 +44,10 @@ function sourceIndex() {
   const sources: Source[] = [];
   let incomplete = false;
   for (const role of roles) {
-    if (role.kind !== 'permanent' || role.retiring || role.taskOwner || role.launchId) continue;
+    if (role.retiring || (role.kind !== 'permanent' && role.kind !== 'task')) continue;
     try {
-      sources.push(source(profileContext(role.name, cache)));
+      const current = channelContext(role.name, cache);
+      if (current && current.member.key === role.key) sources.push(source(current));
     } catch {
       incomplete = true;
     }
@@ -60,6 +61,20 @@ function sourceIndex() {
 export function channelAccess() {
   const revision = digest(sourceIndex());
   return guardResourcePayload({ revision }, () => digest(sourceIndex()) === revision);
+}
+
+// Agent operations share the existing supervisor dispatcher. Bind a
+// channel-originated request through discovery and the last await before use.
+export function channelToolIdentity(id: string, revision: string, tool: string) {
+  if (!['generate_invite', 'remove_contact'].includes(tool)) throw changed();
+  const current = requireSource(id, revision);
+  return {
+    address: current.owner.cid,
+    generation: current.generation,
+    assertCurrent: () => {
+      requireSource(id, revision);
+    },
+  };
 }
 
 export function registerChannels(
@@ -93,8 +108,8 @@ export function registerChannels(
         const fresh = new Map();
         for (const entry of result.items) {
           try {
-            if (source(profileContext(entry.roleId, fresh)).revision !== entry.revision)
-              throw changed();
+            const context = channelContext(entry.roleId, fresh);
+            if (!context || source(context).revision !== entry.revision) throw changed();
           } catch {
             throw changed();
           }

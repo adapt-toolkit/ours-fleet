@@ -166,8 +166,8 @@ it('recovers the same task launch after real process signals and rejects an over
   }
 }, 25_000);
 
-function admittedFixture() {
-  const f = fixture(), cid = 'MEMBERCID', daemon = readClientProfile(process.env).expectedInstanceId;
+function admittedFixture(cid = 'MEMBERCID') {
+  const f = fixture(), daemon = readClientProfile(process.env).expectedInstanceId;
   updateMemberSeats(f.room.room_id, [{ role_name: f.name, identity_cid: cid, slot: 'developer', cowork_role: 'Developer',
     seat_state: 'active', invite_id: 'invite', launch: { state: 'launched', action_id: 'task-action',
       launch_id: f.metadata.launchId, attempt: 1, updated_at: '' } }]);
@@ -375,4 +375,63 @@ it.each(['systemd-persistent', 'launchd-persistent', 'unknown'])('rejects unsupp
   await expect(retireTaskMemberService(f.name, f.metadata.taskOwner!, exec)).rejects.toThrow('TEMP_SUPERVISOR_KIND_UNSUPPORTED');
   expect(attempt).not.toHaveBeenCalled(); expect(exec).not.toHaveBeenCalled();
   expect(existsSync(join(f.dir, TEMP_STOP_REQUEST_FILE))).toBe(false);
+});
+
+it('binds channel pages to a live mission seat without granting a personal profile', async () => {
+  const { default: fastify } = await import('fastify');
+  const { registerChannels, channelToolIdentity } = await import('../src/web/channels.js');
+  const { profileContext } = await import('../src/assistant-chat/agent-scope.js');
+  const { registerMember, writeMember } = await import('../src/supervisor/catalog.js');
+  const { writeV2Fixture } = await import('./v2-fixture.js');
+  const address = 'TaskDeveloper@' + 'a'.repeat(64);
+  const f = admittedFixture(address);
+  writeV2Fixture(join(root, 'fleet.yaml'), { defaults:{harness:'codex',session:'acp'}, roles:{ Other:{} } });
+  const {member} = await registerMember({dir:f.dir, kind:'task', name:f.name, taskOwner:f.metadata.taskOwner, launchId:f.metadata.launchId});
+  member.generation = 'live';
+  writeMember(member);
+  const file = join(f.privateDir, 'state.json');
+  const state = JSON.parse(readFileSync(file, 'utf8'));
+  state.phase = 'SERVING';
+  state.room.seat = 'invite';
+  writeFileSync(file, JSON.stringify(state));
+  mkdirSync(join(f.dir,'.ours-bridge'));
+  writeFileSync(join(f.dir,'.ours-bridge','descriptor.json'),JSON.stringify({
+    role:f.name, identity:f.name, cid:address, generation:1, capability:'fixture',
+  }));
+  const identity = {name:f.name,address,generation:1,instance:'instance'};
+  const principalCid = 'c'.repeat(64), peer = 'Peer@'+principalCid;
+  const contacts = [{remote:'Peer',type:'human',address:peer,principalCid,at:''}];
+  const control = {
+    agentContacts:vi.fn(), channelContacts:async()=>({identity,contacts}),
+    agentHistory:vi.fn(async()=>({identity,items:[],next_cursor:null})),
+  };
+  const app = fastify();
+  registerChannels(app, {authenticate:vi.fn()} as any, {session:async()=>control} as any);
+  const get = (path:string) => app.inject({url:'/api/v1/channels/'+path});
+  try {
+    expect(()=>profileContext(f.name)).toThrow();
+    const index = (await get('sources')).json();
+    expect(index.sources).toMatchObject([{roleId:f.name,mission:expect.stringContaining('Durable'),address}]);
+    expect(index.incomplete).toBe(false);
+    const {revision} = index.sources[0];
+    const operation = channelToolIdentity(f.name,revision,'remove_contact');
+    expect(operation).toMatchObject({address,generation:1});
+    expect(()=>channelToolIdentity(f.name,revision,'send_message')).toThrow();
+    const page = f.name+'/contacts?revision='+revision;
+    const history = f.name+'/history?revision='+revision+'&peer='+encodeURIComponent(peer);
+    expect((await get(page)).json().items).toMatchObject([{peer}]);
+    expect((await get(history)).statusCode).toBe(200);
+    writeMember({...member, generation:'restarted'});
+    expect(operation.assertCurrent).toThrow();
+    expect((await get(page)).statusCode).toBeGreaterThanOrEqual(400);
+    writeMember({...member, launchId:'replaced'});
+    expect((await get('sources')).json().sources).toEqual([]);
+    writeMember(member);
+    control.agentHistory.mockImplementationOnce(async()=>{
+      beginTaskDeletionIntent(f.task.task_id,{kind:'local_control',surface:'cli'});
+      return {identity,items:[],next_cursor:null};
+    });
+    expect((await get(history)).statusCode).toBeGreaterThanOrEqual(400);
+    expect((await get('sources')).json()).toMatchObject({sources:[],incomplete:false});
+  } finally { await app.close(); }
 });

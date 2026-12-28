@@ -90,8 +90,7 @@ type ConfigCache = Map<string, ReturnType<typeof loadConfig> | null>;
 export function agentModeRevision(roleId: string) {
   return agentPolicy(catalogMember(roleId)).revision;
 }
-function permanent(roleId: string, cache?: ConfigCache) {
-  const member = catalogMember(roleId);
+function memberConfig(member: FleetMember, cache?: ConfigCache) {
   const path = resolveConfigPath(member.dir, member.configPath) ?? defaultConfigPath();
   let config = cache?.get(path);
   if (config === undefined) {
@@ -104,6 +103,11 @@ function permanent(roleId: string, cache?: ConfigCache) {
     cache?.set(path, config);
   }
   if (!config) return deny();
+  return config;
+}
+function permanent(roleId: string, cache?: ConfigCache) {
+  const member = catalogMember(roleId);
+  const config = memberConfig(member, cache);
   const role = config.roles.find((r) => r.name === roleId);
   if (
     !Object.hasOwn(config.agentDefinitions ?? {}, roleId) ||
@@ -162,6 +166,10 @@ function evidence({ member, role }: ReturnType<typeof permanent>) {
     credential = digest(d.capability);
   }
   return { instance: journal.instance, cid, generation, credential, action:journal.action, dir, daemon, name };
+}
+
+export function channelOwnerAddress(member: FleetMember, cache?: ConfigCache) {
+  return memberConfig(member, cache).rooms?.owner.expected_cid;
 }
 
 export function profileContext(roleId:string, cache?:ConfigCache){

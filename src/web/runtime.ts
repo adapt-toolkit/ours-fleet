@@ -5,7 +5,7 @@ import { captureChatPopulation } from '../assistant-chat/population.js';
 import { initializePersonalChat } from '../assistant-chat/mode.js';
 import { telegramTargetResolver } from './telegram-target.js';
 import { NativeConversations } from '../application/native-conversations.js';
-import { SupervisorOursTools, type SupervisorToolRequest } from '../application/supervisor-ours-tools.js';
+import { SupervisorOursTools, type SupervisorToolRequest, type SupervisorToolIdentity } from '../application/supervisor-ours-tools.js';
 import { nativeParticipationRoot } from '../native-participation.js';
 import { ConversationRoleObserver, type ConversationRoleState } from '../application/conversation-role-observer.js';
 import { replaceFileAtomically } from '../atomic-file.js';
@@ -105,7 +105,7 @@ export function runtimeOursTools(
         if (!await repository.get(roleId)) { const registry = await native.oursTools(roleId); if (registry) return registry.listOursTools(roleId); }
         return supervisorTools.list(roleId);
       },
-      async call(roleId: string, request: SupervisorToolRequest, expected?: {address:string;generation:number}) {
+      async call(roleId: string, request: SupervisorToolRequest, expected?: SupervisorToolIdentity) {
         if (!await repository.get(roleId)) {
           if (expected) throw new FleetError('forbidden','Native dispatch cannot verify the requested sender');
           const registry = await native.oursTools(roleId);

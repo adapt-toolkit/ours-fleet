@@ -22,8 +22,8 @@ function readProof(path: string): string {
 }
 
 /** An admitted task member must resume its retained instance, never allocate a successor. */
-function assertRetainedRuntime(role: ResolvedRole, action: string, cid: string, launch?: string, session?: string): void {
-  const profile = readClientProfile({ ...process.env, ...role.env });
+function retainedRuntime(role: ResolvedRole, action: string, cid: string, env: NodeJS.ProcessEnv, launch?: string, session?: string) {
+  const profile = readClientProfile({ ...env, ...role.env });
   if (!profile) throw Error('TASK_RUNTIME_PROFILE_MISSING');
   const dir = join(privateRuntimeRoot(), binderKey(profile.expectedInstanceId, role.identity));
   const instance = JSON.parse(readProof(join(dir, 'instance.json')));
@@ -43,10 +43,17 @@ function assertRetainedRuntime(role: ResolvedRole, action: string, cid: string, 
       || ['QUIESCING', 'TERMINAL_INTENT', 'RELEASED', 'CLEANUP_PENDING', 'FAILED'].includes(state.phase)
       || (launch && launch !== instance.instance) || (session && session !== retainedSession))
     throw Error('TASK_RETAINED_RUNTIME_MISMATCH');
+  return state;
 }
 
 /** Read-only ownership fence: absence/mismatch never permits a new identity or launch. */
 export function taskSupervisorMayRun(name: string): boolean {
+  return !!taskOwnership(name, process.env);
+}
+
+// Provisioning can precede a published identity. Never use launch eligibility
+// alone to authorize correspondence for an existing participant.
+export function taskOwnership(name: string, env: NodeJS.ProcessEnv) {
   assertMemberNotPermanent(name);
   const dir = agentDir(name, true);
   readProof(join(dir, '.temp-supervisor.json'));
@@ -84,9 +91,9 @@ export function taskSupervisorMayRun(name: string): boolean {
         || (member.instance && member.instance.temporary !== true)) throw Error('TASK_LAYOUT_PARTICIPANT_MISMATCH');
     if (task.deletion || task.terminal_intent || state.closed || state.closing || member.retired
         || !['provisioning', 'active', 'review'].includes(task.state)) return false;
-    if (member.instance) assertRetainedRuntime(role, owner.creationActionId, member.instance.cid,
-      member.instance.launch, member.instance.session);
-    return true;
+    const retained = member.instance ? retainedRuntime(role, owner.creationActionId, member.instance.cid,
+      env, member.instance.launch, member.instance.session) : undefined;
+    return { role, supervisor, task, state: member.instance?.agent === name ? retained : undefined };
   }
   if (!owner.roomId || !owner.roomIdentityCid) throw Error('TASK_SUPERVISOR_OWNER_MISSING');
   const room = getRoomRecord(owner.roomId);
@@ -108,8 +115,9 @@ export function taskSupervisorMayRun(name: string): boolean {
   if (task.workspace && (role.cwd !== task.workspace.path
       || JSON.stringify(startup.workspace) !== JSON.stringify(task.workspace)
       || JSON.stringify(room.workspace) !== JSON.stringify(task.workspace))) throw Error('TASK_WORKSPACE_MISMATCH');
-  if (seat.identity_cid) assertRetainedRuntime(role, owner.creationActionId, seat.identity_cid);
-  return true;
+  const state = seat.identity_cid ? retainedRuntime(role, owner.creationActionId, seat.identity_cid, env) : undefined;
+  const admitted = seat.seat_state === 'active' && seat.launch.state === 'launched' && seat.launch.launch_id === supervisor.launchId;
+  return { role, supervisor, task, state: admitted ? state : undefined };
 }
 
 /** Resolve the externally recorded CID/action for explicit terminal retirement.

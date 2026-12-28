@@ -3,7 +3,8 @@ import { FleetError } from '../application/errors.js';
 import { canonicalAddress, OURS_ADDRESS } from '../ours-address.js';
 import { digest } from './store.js';
 import { profileContext, resolveAgentChat } from './agent-scope.js';
-type Context = ReturnType<typeof profileContext>;
+import { channelContext } from './channel-context.js';
+type Context = NonNullable<ReturnType<typeof channelContext>>;
 export type Source = {
   roleId: string;
   address: string;
@@ -11,6 +12,7 @@ export type Source = {
   revision: string;
   available: boolean;
   stopped?: boolean;
+  mission?: string;
 };
 export const unavailable = () =>
   new FleetError('prerequisite_unavailable', 'Channel directory unavailable.');
@@ -36,13 +38,16 @@ export function source(c: Context): Source {
     instance: digest(JSON.stringify([c.member.incarnation, c.owner.instance, addressKey])),
     revision: digest(JSON.stringify([c.revision, c.ownerAddress])),
     available: c.online,
+    ...('mission' in c ? { mission: c.mission } : {}),
     ...(c.member.desired === 'stopped' ? { stopped: true } : {}),
   };
 }
 export function requireSource(id: string, revision: string) {
   let context: Context;
   try {
-    context = profileContext(id);
+    const resolved = channelContext(id);
+    if (!resolved) throw changed();
+    context = resolved;
   } catch {
     throw changed();
   }
@@ -282,6 +287,7 @@ export function channelTarget(
   )
     throw changed();
   const context = requireSource(id, ref.revision);
+  if (context.member.kind !== 'permanent') throw changed();
   const current = source(context);
   const chat = resolveAgentChat(id, true);
   if (
