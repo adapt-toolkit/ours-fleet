@@ -6,7 +6,7 @@ const probeTerms = Object.entries(usageProbes).map(([provider, terms]) =>
 
 export const creationRoute =
   'For a separate agent use fleet_owner under your own identity. Use help with target agents and choices with target fleet. '
-  + 'Use agent.create with a new requestId and an adapter-supported permission choice. Check receipt for registration and actual running settings. ';
+  + 'Use agent.create with a new requestId and an access mode supported by the adapter. Check receipt for registration and actual running settings. ';
 
 export const existingMissionRoute =
   'For an existing mission use fleet_owner with member.add to create a new participant, or session.attach for an existing session. Do not start another team.';
