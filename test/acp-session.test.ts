@@ -1743,3 +1743,24 @@ it.each(['refused', 'timeout'])('reports a live mode change that was %s without 
     expect(session.snapshot().confirmed?.includes('permissions')).toBe(result === 'refused');
   } finally { await session.close(); }
 });
+
+it('reports busy without changing session access during a running turn', async () => {
+  const session = await start('ask', {
+    modeId: 'default',
+    confirmPermissionMode: nativeMode => ({ nativeMode, fleetMode: 'ask' }),
+    env: { ACP_FIXTURE_CONFIG_OPTIONS: JSON.stringify([{
+      id: 'mode', name: 'Mode', category: 'mode', type: 'select', currentValue: 'default',
+      options: ['default', 'plan'].map(value => ({ value, name: value })),
+    }]) },
+  });
+  try {
+    const turn = session.submitPrompt('block 1500');
+    await waitForRunning(session);
+    expect(session.snapshot().readiness).toBe('running');
+    const { generation, revision } = await session.configureModel();
+    const result = await session.configureModel({ generation, revision, kind: 'permission', value: 'plan' });
+    expect(result.error).toBe('busy');
+    await turn;
+    expect((await session.configureModel()).fields.find(f => f.kind === 'permission')?.value).toBe('default');
+  } finally { await session.close(); }
+});

@@ -1,7 +1,7 @@
 import { publicAdapterCheckCategories } from '../harness/registry.js';
 import { profileHarnesses } from '../harness/subscription-profiles.js';
 import { z } from 'zod';
-import { type Admission, type Outcome } from '../application/owner-operations.js';
+import { isAgentPermission, type Admission, type Outcome } from '../application/owner-operations.js';
 import { FleetError } from '../application/errors.js';
 import { digest } from '../assistant-chat/store.js';
 import { WATCHDOG_DEFAULT_INTERVAL_MS } from '../watchdog/config.js';
@@ -102,9 +102,7 @@ async function configuration(s: WebServices, a: Admission, changed: () => void):
   } else {
     if (!Object.hasOwn(model.agents, target)) return unavailable();
     const changes = agentSettings.parse(p.changes);
-    if (changes.permissions) {
-      if (target.toLowerCase() === 'assistant') deny();
-    }
+    if (changes.permissions && target.toLowerCase() === 'assistant' && !isAgentPermission(a.input)) deny();
     Object.assign(model.agents[target]!, changes);
   }
   const preview = await service.preview(revision, model);

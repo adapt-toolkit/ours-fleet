@@ -59,7 +59,7 @@ export async function personalModelSettings(
     if (!live.fields.some((field) => field.options.length)) return unavailable('discovery_failed');
   }
 
-  const permission = id !== 'Assistant' && live?.fields.find(f => f.kind === 'permission' && f.scope === 'session');
+  const permission = live?.fields.find(f => f.kind === 'permission' && f.scope === 'session');
   if (permission && live) {
     const {generation, revision} = live;
     bindMode?.(async value => {

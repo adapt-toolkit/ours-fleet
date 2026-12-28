@@ -1148,6 +1148,30 @@ it('limits permission operations to the current authenticated personal Assistant
   expect(await executeOwner({} as never,claim)).toMatchObject({state:'rejected',code:'forbidden'});
 });
 
+it('applies a bound Assistant live.change to its own session without opening other permission operations', async () => {
+  const tickets = new OwnerTickets();
+  const target = 'Assistant', value = 'read-only';
+  const selection = { ...change, value };
+  const configureModel = vi.fn(async () => ({
+    generation: selection.generation, revision: 'updated',
+    fields: [{ kind: 'permission', value, scope: 'session', options: [{ value }] }],
+  }));
+  const session = vi.fn(async () => ({ configureModel }));
+  const run = (action: string, requestId: string, params: object) => executeOwner(
+    { session } as never,
+    tickets.take(tickets.offerWork(binding.runtime, { action, requestId, target, params }))!,
+  );
+  const params = { ...selection, confirmation: target, confirmValue: value };
+  expect(await run('live.change', 'wrong-value', { ...params, confirmValue: 'agent' })).toMatchObject({ state: 'rejected' });
+  expect(await run('session.native', 'native-self', { field: 'sandbox', value })).toMatchObject({ state: 'rejected' });
+  expect(session).not.toHaveBeenCalled();
+  expect(await run('live.change', 'self-live', params)).toMatchObject({ state: 'succeeded' });
+  expect(session).toHaveBeenCalledWith(target);
+  expect(configureModel.mock.calls[0]?.[0]).toEqual(selection);
+  expect(await run('live.change', 'self-live', params)).toMatchObject({ state: 'succeeded' });
+  expect(configureModel).toHaveBeenCalledOnce();
+});
+
 it('checks structured permission changes and keeps receipts across rotation without a message', async () => {
   const tickets = new OwnerTickets();
   const settings = {generation:'live',revision:'new',fields:[
@@ -1159,7 +1183,7 @@ it('checks structured permission changes and keeps receipts across rotation with
   for (const [index,input] of [
     {...edit,params:{...edit.params,confirmation:'Other'}},
     {...edit,params:{...edit.params,confirmValue:'other'}},
-    {...edit,target:'Assistant',params:{...edit.params,confirmation:'Assistant'}},
+    {...edit,target:'Assistant',params:{...edit.params,confirmation:'Atlas'}},
   ].entries()) expect(await run({...input,requestId:'bad-'+index})).toMatchObject({state:'rejected'});
   expect(configureModel).not.toHaveBeenCalled();
   expect(await run(edit)).toMatchObject({state:'succeeded'});
@@ -1296,17 +1320,14 @@ it('covers every Owner action without message linkage and checks role, binding a
   }
 }, 30_000);
 
-it('protects agent.save permission changes, including attempts to change Assistant itself',async()=>{
-  const {isAgentPermission}=await import('../src/application/owner-operations.js');
-  const tickets=new OwnerTickets();
-  const params={revision:'r',harness:'codex',model:'test',effort:null};
-  const base={action:'agent.save' as const,target:'Atlas',params,requestId:'save-policy'};
-  expect(isAgentPermission(base)).toBe(false);
-  const change={...base,params:{...params,permissions}};
-  expect(isAgentPermission(change)).toBe(true);
-  const denied={...change,target:'Assistant'};
-  const result=await executeOwner({} as never,tickets.take(tickets.offerWork(binding.runtime,denied))!);
-  expect(result).toMatchObject({state:'rejected',code:'forbidden'});
+it('requires a current personal binding to save Assistant permissions', async () => {
+  const tickets = new OwnerTickets();
+  const params = {revision:'r',harness:'codex',model:'test',effort:null, permissions};
+  const input = {action:'agent.save', target:'Assistant', params, requestId:'save-policy'};
+  const ticket = tickets.offerWork(binding.runtime, input);
+  vi.stubEnv('OURS_FLEET_ASSISTANT_CHAT','legacy');
+  expect(() => tickets.take(ticket)).toThrow('forbidden');
+  expect(() => tickets.offerWork(binding.runtime, input)).toThrow('forbidden');
 });
 
 it.each([false, true])('exposes new agent creation through authenticated MCP (mission=%s)', async task => {

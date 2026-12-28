@@ -23,7 +23,7 @@ export const groups = {
     'config.preview':
       'Use configurationRevision from choices as revision. Target tasks for team_limit or default_room_template, or an agent for coordinator and permissions (approval, filesystem).' + previewAdvice,
     'config.save':
-      'Provide revision and changes. Optional previewHash pins a selection. Changing existing agent permissions requires the bound App Assistant and a different target agent. Saving does not restart the agent.',
+      'Provide revision and changes. Optional previewHash pins a selection. Changing existing agent permissions requires the bound App Assistant. For Assistant, change permissions alone. Saving does not restart the agent.',
     'topology.get':
       'Use fleet. Returns positions, node IDs, link endpoints, revision and configRevision without prompt or path values.',
     'topology.draft':
@@ -112,11 +112,11 @@ export const groups = {
     'agent.settings':
       'Read saved and running choices, revision and whether restart requires fresh context.',
     'agent.save':
-      'Use revision, harness, model and effort (string or null). Optional permissions {approval, filesystem} from choices saves access with the model for another agent. Requires the personally bound Assistant. Omit to keep existing access.',
+      'Use revision, harness, model and effort (string or null). Optional permissions {approval, filesystem} from choices set access on the next start, including for Assistant. Requires the personally bound Assistant. Omit to keep existing access.',
     'agent.apply':
       'Use the current revision and fresh boolean.',
     'live.settings': 'Read available runtime choices, generation and revision. With params.pendingPermissions=true the bound App Assistant reads only pending permission IDs, generation and options. Details stay in the App.',
-    'live.change': 'Set one advertised field via kind, value, generation and revision from live.settings. Permission changes require the bound App Assistant. Session only.',
+    'live.change': 'Set one advertised field via kind, value, generation and revision from live.settings. Permission changes require the bound App Assistant. Session only. If busy, nothing changed. Use the App when idle or agent.save for the next start.',
     receipt:
       'Target receipt ID. For administrative receipts set params.administration=true. Inspect actual state if missing or pending, never repeat an unknown action.',
   },

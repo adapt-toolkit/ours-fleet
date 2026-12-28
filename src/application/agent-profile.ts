@@ -187,12 +187,17 @@ export async function saveAgentSettings(
       agent.permissions = policy;
     }
   }
-  const inline: Record<string, unknown> = changing ? {} : { ...brain };
-  if (role.model !== model) delete inline.model_chain;
-  Object.assign(inline, { harness, session: 'acp', model });
-  if (effort) inline.effort = effort;
-  else delete inline.effort;
-  agent.brain = { inline };
+  // A permission-only save must keep following the shared Brain.
+  const permissionsOnly = input.permissions !== undefined && !changing &&
+    role.model === model && (role.effort ?? null) === (effort ?? null);
+  if (!permissionsOnly) {
+    const inline: Record<string, unknown> = changing ? {} : { ...brain };
+    if (role.model !== model) delete inline.model_chain;
+    Object.assign(inline, { harness, session: 'acp', model });
+    if (effort) inline.effort = effort;
+    else delete inline.effort;
+    agent.brain = { inline };
+  }
   guard();
   if (configuration.read().revision !== baseRevision || selectionRevision() !== accounts)
     throw stale();

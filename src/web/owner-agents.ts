@@ -87,7 +87,10 @@ export async function agentAction(
   const guard = () => requireBoundOwner(a);
   const confirmPermission = (value: string) => {
     checkTarget(a);
-    if (id.toLowerCase() === 'assistant' || (p.confirmValue !== undefined && p.confirmValue !== value)) forbid();
+    // Only the session's advertised live choices are editable on Assistant.
+    // Native controls and pending permission decisions remain separate.
+    if (id.toLowerCase() === 'assistant' && !(action === 'live.change' && id === 'Assistant')) forbid();
+    if (p.confirmValue !== undefined && p.confirmValue !== value) forbid();
   };
   const commandId = key;
   const session = new SessionManagement(s,id,guard);
@@ -280,7 +283,7 @@ export async function agentAction(
       const choice = saved.parse(p);
       if (choice.permissions) {
         checkTarget(a);
-        if (id.toLowerCase() === 'assistant' || !isAgentPermission(a.input)) forbid();
+        if (!isAgentPermission(a.input)) forbid();
       }
       const result = await session.save(choice, markChanged);
       return { ...done, revision: result.revision, saved: result.saved };

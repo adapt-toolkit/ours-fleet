@@ -50,7 +50,7 @@ export function registerAssistantSettings(
   registerModelSettings(app, route + '/model-settings', (req, change) => {
     const { scope, session } = target(req, !!change);
     return session.model(change, { kind: 'profile', scope });
-  });
+  }, targetRole);
   app.post(route + '/restart', async (req, reply) => {
     const { scope, id, session } = target(req, true);
     const receipt = await session.apply(req.body as Restart, (key) => receiptKey(scope, id, key));

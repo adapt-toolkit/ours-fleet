@@ -7,7 +7,10 @@ import { tmpdir } from 'node:os';
 import { offeredClaudeModels } from '../../src/harness/claude-models.js';
 import { getAdapter } from '../../src/harness/registry.js';
 import { bindAssistantSession } from '../../src/assistant-chat/session-binding.js';
-import { activateChat } from '../../src/assistant-chat/binding.js';
+import { agentAction } from '../../src/web/owner-agents.js';
+import { executeOwner } from '../../src/web/owner-runner.js';
+import { appOwner, OwnerTickets } from '../../src/application/owner-operations.js';
+import { activateChat, chatConfig } from '../../src/assistant-chat/binding.js';
 import { agentDir } from '../../src/paths.js';
 import { generateSetup, publishSetup } from '../../src/init-wizard.js';
 import { splitRootFor } from '../../src/config.js';
@@ -94,7 +97,7 @@ async function fixture(readOnly=false,afterSave?:()=>Promise<void>){
   const initialConfig=configuration.read(true).revision;
   const revision=(await get()).json().revision;
   describe.mockClear();
-  return {auth,describe,replaceBinding,initialConfig,configuration,get,post,revision,execute,check,brain,split:splitRootFor(configPath),live,adapter,configureModel,codexModels,claudeModels};
+  return {runtime,auth,describe,replaceBinding,initialConfig,configuration,get,post,revision,execute,check,brain,split:splitRootFor(configPath),live,adapter,configureModel,codexModels,claudeModels};
 }
 it('cancels a scoped pending replacement using only the opaque request token',async()=>{
   const {requestFreshSession}=await import('../../src/assistant-chat/session-binding.js');
@@ -585,4 +588,95 @@ it('does not silently override an explicit native mode',async()=>{
   const result=await post({...brain,revision,permissions:{approval:'allow',filesystem:'unrestricted'}});
   expect(result.statusCode,result.body).toBe(400);
   expect((await get()).json().revision).toBe(revision);
+});
+
+it('offers the bound Codex session access choices in Assistant chat and applies only a confirmed selection', async () => {
+  const { get, post, configureModel, adapter, execute, configuration, initialConfig } = await fixture();
+  const options = ['read-only', 'workspace-write', 'agent', 'agent-full-access'].map(value => ({ value }));
+  let value = 'agent-full-access';
+  const read = () => settingsSnapshot('codex-session', {
+    fields: [...adapter.fields, { kind: 'permission', scope: 'session', effect: 'immediate', value, options }],
+  });
+  const apply = vi.fn();
+  configureModel.mockImplementation(async (change?: { value: string }) => {
+    if (change) {
+      apply(change);
+      value = change.value;
+    }
+    return read();
+  });
+  const path = '/model-settings';
+  const { scope, cid } = chatConfig()!;
+  const liveSettings = () => agentAction(
+    { session: async () => ({ configureModel }) } as never,
+    { input: { action: 'live.settings', target: 'Assistant', params: {} },
+      scope, cid, generation: 3, owner: appOwner(cid) },
+    'assistant-read', vi.fn(),
+  );
+  const live = read();
+  expect(await liveSettings()).toMatchObject({ state: 'succeeded', ...live });
+  const report = (await get(path)).json();
+  expect(report.fields).toContainEqual(live.fields.at(-1));
+  const change = { generation: report.generation, revision: report.revision, kind: 'permission', value: 'workspace-write' };
+  const request = { change, confirmation: 'Assistant', confirmValue: change.value };
+  for (const body of [{ ...request, confirmation: 'Reader' }, { ...request, confirmValue: 'agent' }])
+    expect((await post(body, path)).statusCode).toBe(403);
+  expect((await post({ ...request, scopeToken: 'stale' }, path)).statusCode).toBe(409);
+  expect((await post({ ...request, change: { ...change, revision: 'old' } }, path)).json().error).toBe('stale');
+  expect(apply).not.toHaveBeenCalled();
+  const applied = await post(request, path);
+  expect(applied.statusCode, applied.body).toBe(200);
+  expect(applied.json().error).toBeUndefined();
+  expect(await liveSettings()).toMatchObject({ state: 'succeeded', ...read() });
+  expect(applied.json().fields).toContainEqual({ ...live.fields.at(-1), value: change.value });
+  expect((await post(request, path)).json().error).toBe('stale');
+  expect(apply.mock.calls).toEqual([[{ ...change, generation: live.generation, revision: live.revision }]]);
+  expect(configuration.read(true).revision).toBe(initialConfig);
+  expect(execute).not.toHaveBeenCalled();
+});
+
+it('keeps a shared Brain reference when only permissions change', async () => {
+  const { get, post, configuration, brain, execute } = await fixture();
+  const doc = configuration.read(true);
+  doc.model.brains = { ...doc.model.brains, shared: brain };
+  doc.model.agents.Assistant.brain = { ref: 'shared' };
+  await configuration.write(doc.revision, doc.model, () => {});
+  const before = configuration.read(true);
+  const { revision, saved } = (await get()).json();
+  const permissions = { approval: 'ask', filesystem: 'read-only' };
+  const result = await post({ revision, ...saved, permissions });
+  expect(result.statusCode, result.body).toBe(200);
+  expect(result.json().saved.permissions).toMatchObject(permissions);
+  const after = configuration.read(true);
+  expect(after.model.agents.Assistant.brain).toEqual({ ref: 'shared' });
+  expect(after.model.brains).toEqual(before.model.brains);
+  expect(execute).not.toHaveBeenCalled();
+});
+
+it('saves Assistant next-start permissions through bound agent.save and config.save without restarting', async () => {
+  const f = await fixture();
+  const tickets = new OwnerTickets();
+  const services = {
+    configuration: f.configuration, codexModels: f.codexModels, claudeModels: f.claudeModels,
+    subscriptions: {check: f.check, list: async () => [{provider:'codex',activeProfileId:'test'}]},
+    session: async () => ({ describe: f.describe, configureModel: f.configureModel }),
+  };
+  const run = (action: string, params: object) => executeOwner(services as never, tickets.take(
+    tickets.offerWork(f.runtime, { action, target:'Assistant', params, requestId:action + '-self' }),
+  )!);
+  const permissions = { approval:'ask', filesystem:'read-only' };
+  const {revision, saved} = (await f.get()).json();
+  const choice = await run('agent.save', { revision, ...saved, permissions });
+  expect(choice).toMatchObject({state:'succeeded'});
+  expect((await f.get()).json().saved.permissions).toMatchObject(permissions);
+  const config = f.configuration.read(true);
+  const next = {approval:'auto',filesystem:'workspace'};
+  const params = {revision:config.revision, changes:{permissions:next}, confirmation:'Assistant'};
+  const preview = await run('config.preview', params);
+  expect(preview).toMatchObject({state:'succeeded',valid:true});
+  expect(await run('config.save',{...params,previewHash:preview.previewHash})).toMatchObject({state:'succeeded'});
+  expect((await f.get()).json().saved.permissions).toMatchObject(next);
+  expect(f.configuration.read(true).model.agents.Assistant.brain).toEqual(config.model.agents.Assistant.brain);
+  expect(f.execute).not.toHaveBeenCalled();
+  expect(f.configureModel).not.toHaveBeenCalled();
 });
