@@ -1154,7 +1154,7 @@ it('applies a bound Assistant live.change to its own session without opening oth
   const selection = { ...change, value };
   const configureModel = vi.fn(async () => ({
     generation: selection.generation, revision: 'updated',
-    fields: [{ kind: 'permission', value, scope: 'session', options: [{ value }] }],
+    fields: [{ kind: 'permission', value, scope: 'session', effect: 'next_turn', options: [{ value }] }],
   }));
   const session = vi.fn(async () => ({ configureModel }));
   const run = (action: string, requestId: string, params: object) => executeOwner(
@@ -1165,17 +1165,19 @@ it('applies a bound Assistant live.change to its own session without opening oth
   expect(await run('live.change', 'wrong-value', { ...params, confirmValue: 'agent' })).toMatchObject({ state: 'rejected' });
   expect(await run('session.native', 'native-self', { field: 'sandbox', value })).toMatchObject({ state: 'rejected' });
   expect(session).not.toHaveBeenCalled();
-  expect(await run('live.change', 'self-live', params)).toMatchObject({ state: 'succeeded' });
+  const receipt = await run('live.change', 'self-live', params);
+  expect(receipt).toMatchObject({ state: 'succeeded', effect: 'next_turn' });
+  expect(receipt).not.toHaveProperty('fields');
   expect(session).toHaveBeenCalledWith(target);
   expect(configureModel.mock.calls[0]?.[0]).toEqual(selection);
-  expect(await run('live.change', 'self-live', params)).toMatchObject({ state: 'succeeded' });
+  expect(await run('live.change', 'self-live', params)).toEqual(receipt);
   expect(configureModel).toHaveBeenCalledOnce();
 });
 
 it('checks structured permission changes and keeps receipts across rotation without a message', async () => {
   const tickets = new OwnerTickets();
   const settings = {generation:'live',revision:'new',fields:[
-    {kind:'permission',value:change.value,options:[{value:change.value}]}]};
+    {kind:'permission',value:change.value,effect:'immediate',options:[{value:change.value}]}]};
   const configureModel = vi.fn(async () => settings);
   const run = (input:typeof edit, runtime=binding.runtime) => executeOwner(
     {session:async()=>({configureModel})} as never,
@@ -1190,7 +1192,7 @@ it('checks structured permission changes and keeps receipts across rotation with
   expect(configureModel.mock.calls[0]?.[0]).toEqual(change);
   const next={...binding.runtime,generation:3};
   writeFileSync(join(next.dir,'.ours-bridge','descriptor.json'), JSON.stringify(next));
-  expect(await run(edit,next)).toMatchObject({state:'succeeded'});
+  expect(await run(edit,next)).toMatchObject({state:'succeeded',effect:'immediate'});
   expect(configureModel).toHaveBeenCalledOnce();
   configureModel.mockResolvedValueOnce({...settings,generation:'other'});
   const mismatch={...edit,requestId:'mismatch'};

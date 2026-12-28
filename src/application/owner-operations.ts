@@ -433,6 +433,10 @@ export async function runOnce(
       changed = true;
     });
     result = { receipt: key, state: value.state };
+    // Keep only the normalized timing, never the permission value or menu.
+    if (input.action === 'live.change' && value.state === 'succeeded' &&
+        (value.effect === 'immediate' || value.effect === 'next_turn'))
+      result.effect = value.effect;
     if (input.action === 'chat.inspect') privateView = value;
     if (input.action === 'privacy.change') {
       if (value.application) result.application = value.application;

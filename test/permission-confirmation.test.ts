@@ -1,3 +1,4 @@
+import { RoleTurnArbiter } from '../src/session/arbiter.js';
 import { afterEach, expect, it } from 'vitest';
 import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -17,6 +18,8 @@ function trace() {
   return readFileSync(join(dir, 'observed'), 'utf8');
 }
 async function start(opts: {
+  active?: boolean;
+  custom?: boolean;
   resumed?: string;
   defaultMode?: string;
   approval?: 'ask' | 'auto' | 'allow' | 'deny';
@@ -64,6 +67,7 @@ async function start(opts: {
     name: 'Test',
     harness: opts.codex ? 'codex' : 'claude-code',
     session: 'acp',
+    ...(opts.custom ? { session_options: { acp: { command: ['external'] } } } : {}),
     permissionsDeclared: !opts.override,
     approvalSource:opts.approval?'explicit':'builtin',
     permissions: { approval: opts.approval ?? 'ask', filesystem: opts.readonly ? 'read-only' : 'workspace' },
@@ -246,4 +250,53 @@ it('commits a confirmed replacement when the caller permits fallback and the ada
   } finally {
     await ready.close();
   }
+});
+
+it.each([
+  {codex:false,initial:'default',value:'plan',effect:'immediate'},
+  {codex:true,initial:'workspace-write',value:'read-only',effect:'next_turn'},
+])('confirms the pinned mode handler during a turn without conflating configured and active access ($effect)', async ({codex,initial,value,effect}) => {
+  const session = new RoleTurnArbiter(await start({codex,active:true}));
+  try {
+    const configure = session.configureModel!;
+    const {generation,revision} = await configure();
+    const turn = await session.queuePrompt('hold');
+    for(let i=0;i<100 && !trace().includes('prompt '+initial);i++) await new Promise(resolve=>setTimeout(resolve,10));
+    expect(trace()).toContain('prompt '+initial);
+    expect(session.snapshot().readiness).toBe('running');
+    const change={generation,revision,kind:'permission' as const,value};
+    const queued = await session.queuePrompt('next');
+    for(const kind of ['model','effort'] as const)
+      expect((await configure({...change,kind})).error).toBe('busy');
+    expect((await configure({...change,generation:'other'})).error).toBe('stale');
+    const result=await configure(change);
+    expect(result.error).toBeUndefined();
+    expect(result.fields.find(f=>f.kind==='permission')).toMatchObject({effect,value});
+    expect(session.snapshot().readiness).toBe('running');
+    expect(session.snapshot().permissionMode?.nativeMode).toBe(codex ? initial : value);
+    expect((await configure(change)).error).toBe('stale');
+    if(!codex) expect(trace()).toContain('native '+value);
+    expect((await turn.completion).accepted).toBe(true);
+    expect((await queued.completion).accepted).toBe(true);
+    expect(trace()).toContain('prompt '+value);
+    expect(session.snapshot().permissionMode?.nativeMode).toBe(value);
+    expect((await configure()).revision).toBe(result.revision);
+  } finally {await session.close();}
+});
+
+it.each([true,false])('does not infer active support from the harness of a custom command (codex=%s)', async codex=>{
+  const session=await start({codex,custom:true});
+  try {
+    expect(session.capabilities.activePermissionEffect).toBeUndefined();
+    expect((await session.configureModel!()).fields.find(f=>f.kind==='permission')?.effect).toBeUndefined();
+  } finally {await session.close();}
+});
+it('does not retain launch approval after leaving the full-access Codex sandbox',async()=>{
+  const session=await start({codex:true,approval:'allow'});
+  try {
+    const {generation,revision}=await session.configureModel!();
+    const result=await session.configureModel!({generation,revision,kind:'permission',value:'read-only'});
+    expect(result.error).toBeUndefined();
+    expect(session.snapshot().permissionMode).toMatchObject({nativeMode:'read-only',fleetMode:'auto'});
+  } finally {await session.close();}
 });

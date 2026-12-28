@@ -1,3 +1,4 @@
+import { RoleTurnArbiter } from '../src/session/arbiter.js';
 import {
   existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync,
 } from 'node:fs';
@@ -24,6 +25,7 @@ afterEach(() => {
 async function start(
   approval: 'ask' | 'allow' | 'deny' = 'allow',
   extra: {
+    activePermissionEffect?: 'immediate' | 'next_turn';
     requireMode?: boolean;
     permissionTimeoutMs?: number;
     inheritEnvironment?: boolean;
@@ -51,6 +53,7 @@ async function start(
       approval, filesystem: 'workspace', unattended: extra.unattended ?? 'deny',
     },
     modeId: extra.modeId,
+    activePermissionEffect: extra.activePermissionEffect,
     requireMode: extra.requireMode,
     permissionTimeoutMs: extra.permissionTimeoutMs,
     inheritEnvironment: extra.inheritEnvironment,
@@ -1763,4 +1766,81 @@ it('reports busy without changing session access during a running turn', async (
     await turn;
     expect((await session.configureModel()).fields.find(f => f.kind === 'permission')?.value).toBe('default');
   } finally { await session.close(); }
+});
+
+const modeOptions = {
+  modeId:'default', activePermissionEffect:'immediate' as const,
+  confirmPermissionMode: (nativeMode:string)=>({ nativeMode, fleetMode:'ask' as const }),
+  env:{ ACP_FIXTURE_CONFIG_OPTIONS: JSON.stringify([{
+    id:'mode', name:'Mode', category:'mode', type:'select', currentValue:'default',
+    options:['default','plan'].map(value => ({value, name:value})),
+  }]) },
+};
+it('preserves a conflicting independent mode update over the outstanding request reply', async () => {
+  const session = await start('ask', {...modeOptions,
+    env:{...modeOptions.env, ACP_FIXTURE_MODE_EDIT:'self-change'}});
+  try {
+    const turn = session.submitPrompt('block 650');
+    await waitForRunning(session);
+    const {generation,revision} = await session.configureModel();
+    const result = await session.configureModel({generation,revision,kind:'permission',value:'plan'});
+    expect(result.error).toBe('unconfirmed');
+    await turn;
+    expect(result.fields[0].value).toBe('default');
+    expect(session.snapshot().permissionMode?.nativeMode).toBe('default');
+  } finally { await session.close(); }
+});
+
+it('rejects overlapping edits during active work and ignores a timed-out reply',async()=>{
+  const session = new RoleTurnArbiter(await start('ask',{...modeOptions,permissionTimeoutMs:150,
+    env:{...modeOptions.env, ACP_FIXTURE_MODE_EDIT:'timeout'}}));
+  try {
+    const {generation,revision}=await session.configureModel!();
+    const prompt=await session.queuePrompt('permission');
+    await vi.waitFor(()=>expect(session.snapshot().readiness).toBe('awaiting_permission'));
+    const id=session.snapshot().pendingPermissionId!;
+    const change={generation,revision,kind:'permission' as const,value:'plan'};
+    const first=session.configureModel!(change);
+    expect((await session.configureModel!(change)).error).toBe('busy');
+    expect((await first).error).toBe('unconfirmed');
+    await new Promise(resolve=>setTimeout(resolve,300));
+    expect((await session.configureModel!()).fields[0].value).toBeUndefined();
+    expect(session.respondPermission(id,'reject')).toBe(true);
+    await prompt.completion;
+  } finally { await session.close(); }
+});
+
+it('keeps an existing permission request independent and answerable after a live edit', async () => {
+  const session=new RoleTurnArbiter(await start('ask',modeOptions));
+  try {
+    const {generation,revision}=await session.configureModel!();
+    const prompt=await session.queuePrompt('permission');
+    await vi.waitFor(()=>expect(session.snapshot().readiness).toBe('awaiting_permission'));
+    const id=session.snapshot().pendingPermissionId!;
+    const changed=await session.configureModel!({generation,revision,kind:'permission',value:'plan'});
+    expect(changed.error).toBeUndefined();
+    expect(session.snapshot()).toMatchObject({pendingPermissionIds:[id],readiness:'awaiting_permission',permissionMode:{nativeMode:'plan'}});
+    expect(session.respondPermission(id,'reject')).toBe(true);
+    expect((await prompt.completion).accepted).toBe(true);
+  }finally{await session.close();}
+});
+it('expires an edit waiting behind admission without writing after the caller received busy',async()=>{
+  const inner=await start('ask',modeOptions);
+  const session=new RoleTurnArbiter(inner);
+  let release!:()=>void;
+  const held=new Promise<void>(resolve=>{release=resolve});
+  const queue=inner.queuePrompt.bind(inner);
+  vi.spyOn(inner,'queuePrompt').mockImplementationOnce(async(...args)=>{await held;return queue(...args)});
+  try {
+    const {generation,revision}=await session.configureModel!();
+    const stalled=session.queuePrompt('hold');
+    vi.useFakeTimers({toFake:['setTimeout','clearTimeout']});
+    const result=session.configureModel!({generation,revision,kind:'permission',value:'plan'});
+    await vi.advanceTimersByTimeAsync(3100);
+    expect((await result).error).toBe('busy');
+    vi.useRealTimers();
+    release();
+    await (await stalled).completion;
+    expect((await session.configureModel!()).revision).toBe(revision);
+  }finally{vi.useRealTimers();release();await session.close();}
 });

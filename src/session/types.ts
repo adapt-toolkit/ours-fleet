@@ -299,6 +299,8 @@ export interface SessionActivity {
 
 /** Provider-neutral behavior exposed by a session transport. */
 export interface AgentSessionCapabilities {
+  /** Absent means the transport cannot safely change permissions during work. */
+  activePermissionEffect?: import('./model-settings.js').ActivePermissionEffect;
   streaming: boolean;
   durableConversation: boolean;
   promptInput: boolean;

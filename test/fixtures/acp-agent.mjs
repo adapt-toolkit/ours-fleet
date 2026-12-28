@@ -345,6 +345,7 @@ createInterface({ input: process.stdin }).on('line', line => {
     case 'session/set_config_option': {
       const edit = message.params.configId === 'mode' && message.params.value === 'plan'
         ? process.env.ACP_FIXTURE_MODE_EDIT : undefined;
+      if (edit === 'self-change') update({ sessionUpdate: 'current_mode_update', currentModeId: 'default' });
       if (edit === 'timeout') {
         setTimeout(() => send({ jsonrpc:'2.0', id:message.id, result:{configOptions:
           fixtureConfigOptions.map(option=>({...option, currentValue:'plan'}))} }), 300);

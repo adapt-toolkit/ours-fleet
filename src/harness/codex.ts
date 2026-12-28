@@ -125,7 +125,10 @@ function acpRuntimeSandbox(role: ResolvedRole): string {
 }
 
 function codexAcpMode(role: ResolvedRole, nativeMode: string) {
-  if (role.session_options?.acp?.command == null && canOverrideBundledAcpApproval()) {
+  // The app-server proxy replaces approvalPolicy only on the launch sandbox.
+  // Switching to another sandbox also switches to its native approval policy.
+  if (role.session_options?.acp?.command == null && canOverrideBundledAcpApproval()
+      && acpModePermissions(nativeMode).sandbox === acpRuntimeSandbox(role)) {
     const approval = approvalPolicy(role) ?? 'on-request';
     return { fleetMode: fleetModeForApproval(approval), nativeMode };
   }
@@ -398,7 +401,7 @@ export function makeCodexAdapter(
         return {
           ...neutral,
           ...(permissionMetadataSource
-            ? { adapterState: { permissionMetadataSource } } : {}),
+            ? { adapterState: { permissionMetadataSource, activePermissionEffect: 'next_turn' } } : {}),
         };
       },
       sessionConfigSelections: role => [

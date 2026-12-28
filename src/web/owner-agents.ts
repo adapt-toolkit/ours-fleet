@@ -379,9 +379,12 @@ export async function agentAction(
         state: action === 'live.change' && settings.error === 'unconfirmed' ? 'uncertain' : 'rejected',
         code: settings.error,
       };
-      if (change?.kind === 'permission' && (settings.generation !== change.generation ||
-          settings.fields.find(field => field.kind === 'permission')?.value !== change.value))
-        return {state:'uncertain', code:'unconfirmed'};
+      if (change?.kind === 'permission') {
+        const field = settings.fields.find(field => field.kind === 'permission');
+        if (settings.generation !== change.generation || field?.value !== change.value)
+          return {state:'uncertain', code:'unconfirmed'};
+        return { ...done, ...settings, effect: field.effect };
+      }
       return { ...done, ...settings };
     }
     case 'session.native': {

@@ -116,7 +116,7 @@ export const groups = {
     'agent.apply':
       'Use the current revision and fresh boolean.',
     'live.settings': 'Read available runtime choices, generation and revision. With params.pendingPermissions=true the bound App Assistant reads only pending permission IDs, generation and options. Details stay in the App.',
-    'live.change': 'Set one advertised field via kind, value, generation and revision from live.settings. Permission changes require the bound App Assistant. Session only. If busy, nothing changed. Use the App when idle or agent.save for the next start.',
+    'live.change': 'Set one advertised field via kind, value, generation and revision from live.settings. Permission changes require the bound App Assistant. Session only. Report the receipt effect. If missing, check live.settings before describing the timing. immediate covers current work, next_turn leaves work in progress under its previous access. Pending questions require a separate answer. Never stop work automatically. If busy, nothing changed. Use the App when idle or agent.save for the next start.',
     receipt:
       'Target receipt ID. For administrative receipts set params.administration=true. Inspect actual state if missing or pending, never repeat an unknown action.',
   },

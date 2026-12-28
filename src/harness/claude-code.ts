@@ -261,10 +261,12 @@ export function makeClaudeCodeAdapter(
         const configured = role.session_options?.acp?.command;
         if (Array.isArray(configured)) return { argv: [...configured], env: prep.env };
         if (typeof configured === 'string') return { argv: ['sh', '-c', configured], env: prep.env };
-        const { argv, bundled } = resolveBundledAcpAgent(
+        const { argv, bundled, version } = resolveBundledAcpAgent(
           '@agentclientprotocol/claude-agent-acp', 'claude-agent-acp', 'claude-agent-acp');
         return {
           argv, env: prep.env,
+          ...(bundled && version === '0.103.0'
+            ? { adapterState: { activePermissionEffect: 'immediate' } } : {}),
           ...(role.session === 'acp' && bundled ? { localCommands: ['clear', 'compact'] as const } : {}),
         };
       },

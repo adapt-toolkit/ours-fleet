@@ -2,7 +2,7 @@ import { admitPrompt, conversationSource, ownerRecovery, OwnerSteers, recipientG
 import type { LocalPromptCommand } from './conversation-types.js';
 import {currentPermission} from '../permission-status.js';
 import {selectedModel} from './selected-model.js';
-import {SETTING_TIMEOUT_MS,boundedSetting,settingsSnapshot,changeSettings,type Change,type Settings} from './model-settings.js';
+import {SETTING_TIMEOUT_MS,settingBusy,type ActivePermissionEffect,boundedSetting,settingsSnapshot,changeSettings,type Change,type Settings} from './model-settings.js';
 import { choices } from '../harness/model-options.js';
 import {acpSettings} from '../harness/acp-settings.js';
 import { TurnMessages, type MessageSource } from './message-activity.js';
@@ -198,6 +198,7 @@ export interface AcpSessionOptions {
   /** Startup is separate from the shorter interactive settings timeout. */
   permissionTimeoutMs?: number;
   permissionHint?: string;
+  activePermissionEffect?: ActivePermissionEffect;
   /** Require a mode readback before readiness, then follow live mode updates. */
   confirmPermissionMode?: (mode: string) => SessionSnapshot['permissionMode'];
   /**
@@ -324,7 +325,8 @@ export class AcpSession implements AgentSession {
     return result.configOptions;
   }
   private advertisedModes?: acp.SessionModeState | null;
-  private editingMode = false;
+  private editingMode?: Promise<void>;
+  private turnMode?: SessionSnapshot['permissionMode'];
 
   private permissionField(): Settings['fields'] {
     const confirm = this.options.confirmPermissionMode;
@@ -338,7 +340,7 @@ export class AcpSession implements AgentSession {
       catch { return false; }
     });
     if (!options.length) return [];
-    return [{kind:'permission', value:this.observedMode?.nativeMode, options, scope:'session', effect:'immediate'}];
+    return [{kind:'permission', value:this.observedMode?.nativeMode, options, scope:'session', effect:this.capabilities.activePermissionEffect}];
   }
 
   async configureModel(change?: Change,guard?:()=>void): Promise<Settings> {
@@ -354,12 +356,14 @@ export class AcpSession implements AgentSession {
         apply: async (kind, value) => {
           guard?.();
           if (kind === 'permission') {
-            this.editingMode = true;
+            let release!: () => void;
+            this.editingMode = new Promise<void>(resolve => { release = resolve; });
             epoch = ++this.selectionEpoch;
             try {
               await this.confirmMode(this.advertisedModes, value);
             } finally {
-              this.editingMode = false;
+              this.editingMode = undefined;
+              release();
               this.observation.publish();
             }
           } else await models.apply(kind, value);
@@ -370,7 +374,10 @@ export class AcpSession implements AgentSession {
     const adapter = describe();
     if (!change) return { ...settingsSnapshot(this.sessionGeneration, adapter), warning: this.modelWarning };
     const apply = async () => {
-      const next = await changeSettings(this.sessionGeneration, adapter, change, this.editingMode || this.snapshot().readiness !== 'idle');
+      const next = await changeSettings(this.sessionGeneration, adapter, change, settingBusy(
+        change, this.snapshot(), this.capabilities.activePermissionEffect,
+        !!this.editingMode || this.closing, this.queueDepth > 0,
+      ));
       if (next.error && change.kind === 'permission')
         return { ...settingsSnapshot(this.sessionGeneration, describe()), error:next.error };
       if (!next.error) {
@@ -464,7 +471,10 @@ export class AcpSession implements AgentSession {
     this.child = child;
     this.connection = connection;
     this.pid = child.pid ?? -1;
-    this.capabilities = sessionBackendCapabilities('acp', options.harness);
+    this.capabilities = {
+      ...sessionBackendCapabilities('acp', options.harness),
+      activePermissionEffect: options.confirmPermissionMode ? options.activePermissionEffect : undefined,
+    };
     this.events = new SessionEvents(join(options.stateDir, '.session-events.jsonl'));
     this.conversation = new ConversationEventStore(join(options.stateDir, '.conversation'), {
       roleId: options.name, log: line => options.log(`[${options.name}] ${line}`),
@@ -646,6 +656,7 @@ export class AcpSession implements AgentSession {
   private holdSteeringOccupancy(): void {
     if (this.closing || !this.isAlive()) return;
     const started = !this.steeringOccupied;
+    if (started && !this.activeTurn && !this.steeringEndUnobserved) this.turnMode = this.observedMode;
     this.steeringOccupied = true;
     this.steeringEndUnobserved = false;
     this.refreshSteeringOccupancy();
@@ -689,7 +700,7 @@ export class AcpSession implements AgentSession {
     const confirmed:NonNullable<SessionSnapshot['confirmed']>=[];
     if(this.runtimeModel) confirmed.push('model');
     if(this.reasoningEffort) confirmed.push('effort');
-    if(this.observedMode) confirmed.push('permissions');
+    if(this.options.confirmPermissionMode && this.currentPermissionMode()) confirmed.push('permissions');
     return {
       generation:this.sessionGeneration,confirmed,
       backend: 'acp',
@@ -1615,6 +1626,10 @@ export class AcpSession implements AgentSession {
   }
 
   private currentPermissionMode() {
+    // Configured access may already have changed while the in-flight turn
+    // (including steered messages) retains its original sandbox and approvals.
+    if (this.capabilities.activePermissionEffect === 'next_turn' &&
+        (this.activeTurn || this.steeringOccupied || this.steeringEndUnobserved)) return this.turnMode;
     return this.options.confirmPermissionMode ? this.observedMode : this.options.permissionMode;
   }
 
@@ -1670,7 +1685,8 @@ export class AcpSession implements AgentSession {
         { sessionId, configId: option.id, value: expected }, request) as {configOptions: acp.SessionConfigOption[]};
       const readback = this.modeOption(result.configOptions ?? []);
       if (readback?.id !== option.id || typeof readback.currentValue !== 'string') return;
-      if (this.sessionId === sessionId && !this.closing && !abort.signal.aborted)
+      // An independent mode event can supersede an in-flight reply.
+      if (!conflict && this.sessionId === sessionId && !this.closing && !abort.signal.aborted)
         this.captureRuntimeMetadata(result.configOptions);
       return readback.currentValue;
     };
@@ -1680,7 +1696,7 @@ export class AcpSession implements AgentSession {
     } catch (error) {
       if (change) {
         if (!abort.signal.aborted && typeof (error as {code?:unknown})?.code === 'number') throw error;
-        this.observedMode = undefined;
+        if (!conflict) this.observedMode = undefined;
       }
       const why = error instanceof Error && error.message === 'timeout' ? 'timed out' :
         !this.isAlive() ? 'interrupted' : 'refused';
@@ -1689,7 +1705,7 @@ export class AcpSession implements AgentSession {
       clearTimeout(timer);
       this.modeListener = undefined;
     }
-    if (change && (!actual || (conflict && actual === expected))) this.observedMode = undefined;
+    if (change && !actual && !conflict) this.observedMode = undefined;
     if (this.closing || !this.isAlive() || sessionId !== this.sessionId || conflict || actual !== expected)
       throw Error(`ACP permission mode '${expected}' not confirmed. ${hint}`);
     this.observeMode(actual);
@@ -1858,10 +1874,14 @@ export class AcpSession implements AgentSession {
         ...feedReplyFields(member.origin),
       });
     };
+    // An already admitted queued turn can reach dispatch during a mode edit.
+    // Wait for its bounded readback before capturing the new turn's policy.
+    while (this.editingMode) await this.editingMode;
     // Not handed to the adapter and not closed: the members stay admitted, and
     // the next session generation dispatches them again.
     if (!this.sessionId || !this.isAlive())
       return turnResult(false, 'failed', this.lastError ?? 'ACP session is offline');
+    this.turnMode = this.observedMode;
     this.readiness = 'running';
     this.steeringEndUnobserved = false;
     this.managedTurnCount++;

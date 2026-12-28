@@ -19,6 +19,21 @@ export type Settings = {
   warning?: 'saved_unavailable' | 'saved_unconfirmed' | 'choose_model';
   error?: 'busy' | 'stale' | 'unsupported' | 'rejected' | 'offline' | 'unconfirmed' | 'restart_required' | 'discovery_failed' | 'account_unavailable';
 };
+export type ActivePermissionEffect = 'immediate' | 'next_turn';
+
+/** Shared by the admission boundary and transports also used without an arbiter. */
+export function settingBusy(
+  change: Change,
+  state: Pick<import('./types.js').SessionSnapshot, 'alive' | 'readiness'>,
+  effect: ActivePermissionEffect | undefined,
+  blocked: boolean,
+  queued: boolean,
+): boolean {
+  if (blocked || !state.alive) return true;
+  if (state.readiness === 'idle' && !queued) return false;
+  if (state.readiness !== 'idle' && state.readiness !== 'running' && state.readiness !== 'awaiting_permission') return true;
+  return change.kind !== 'permission' || (effect !== 'immediate' && effect !== 'next_turn');
+}
 export type Adapter = { fields: Setting[]; apply: (k: Kind, v: string) => Promise<Adapter> };
 export type Configure = (change?: Change, guard?:()=>void) => Promise<Settings>;
 export function settingsSnapshot(generation: string, adapter: Pick<Adapter, 'fields'>): Settings {

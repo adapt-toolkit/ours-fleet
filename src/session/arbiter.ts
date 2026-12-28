@@ -1,3 +1,4 @@
+import { SETTING_TIMEOUT_MS, settingBusy, type Settings } from './model-settings.js';
 import type {
   ConversationHandlePage, ExitRecord, InterruptOutcome, PromptOrigin, QueuedPrompt, SessionEvent,
   AgentSession, SessionSnapshot,
@@ -106,6 +107,7 @@ export class RoleTurnArbiter implements AgentSession {
   private waiting = 0;
   /** Terminal results of prompts this arbiter admitted and that have not settled yet. */
   private readonly live = new Map<string, Promise<TurnResult>>();
+  private configuring = false;
   private stopping = false;
   private retiring = false;
   /** Bumped by `retireStalledAdmission`; every claim carries the one it was made under. */
@@ -118,12 +120,30 @@ export class RoleTurnArbiter implements AgentSession {
     if (session.configureModel) this.configureModel = (change,guard) => {
       guard?.();
       if (!change) return session.configureModel!();
-      return this.exclusive(async () => {
-        if(this.retiring || this.stopping || this.unsettled>0 || session.snapshot().readiness!=='idle'
-           || (session.conversationSnapshot?.().queueDepth ?? 0)>0)
-          return {...await session.configureModel!(),error:'busy' as const};
+      // A caller that timed out waiting for admission must never write later.
+      // Once admitted, the adapter owns cancellation and confirmation.
+      const busy = async (): Promise<Settings> => ({ ...await session.configureModel!(), error: 'busy' });
+      if (this.configuring) return busy();
+      this.configuring = true;
+      const deadline = performance.now() + SETTING_TIMEOUT_MS;
+      let expired = false;
+      let timer: ReturnType<typeof setTimeout>;
+      const waiting = new Promise<Settings>(resolve => {
+        timer = setTimeout(() => { expired = true; resolve(busy()); }, SETTING_TIMEOUT_MS);
+      });
+      const operation = this.exclusive(async () => {
+        clearTimeout(timer);
+        if (expired) return waiting;
+        if (performance.now() >= deadline) return busy();
         guard?.();
-        return session.configureModel!(change,guard);
+        if (settingBusy(change, session.snapshot(), session.capabilities?.activePermissionEffect,
+          this.retiring || this.stopping,
+          this.unsettled > 0 || (session.conversationSnapshot?.().queueDepth ?? 0) > 0)) return busy();
+        return session.configureModel!(change, guard);
+      });
+      return Promise.race([operation, waiting]).finally(() => {
+        this.configuring = false;
+        clearTimeout(timer);
       });
     };
     this.backend = session.backend;

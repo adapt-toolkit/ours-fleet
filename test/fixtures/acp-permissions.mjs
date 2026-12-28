@@ -145,6 +145,11 @@ for await (const line of createInterface({ input: process.stdin })) {
     }
     if (method === 'session/prompt') {
       log('prompt ' + current());
+      // Let the pinned mode handler receive a request during an outstanding prompt.
+      if (fixture.active && params.prompt[0]?.text === 'hold') {
+        setTimeout(() => send({ id, result: { stopReason: 'end_turn' } }), 1100);
+        continue;
+      }
       if (fixture.reconfigured)
         update({
           sessionId,

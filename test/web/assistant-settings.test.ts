@@ -595,7 +595,7 @@ it('offers the bound Codex session access choices in Assistant chat and applies 
   const options = ['read-only', 'workspace-write', 'agent', 'agent-full-access'].map(value => ({ value }));
   let value = 'agent-full-access';
   const read = () => settingsSnapshot('codex-session', {
-    fields: [...adapter.fields, { kind: 'permission', scope: 'session', effect: 'immediate', value, options }],
+    fields: [...adapter.fields, { kind: 'permission', scope: 'session', effect: 'next_turn', value, options }],
   });
   const apply = vi.fn();
   configureModel.mockImplementation(async (change?: { value: string }) => {
