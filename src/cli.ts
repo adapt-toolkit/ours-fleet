@@ -26,7 +26,7 @@ import { Command, Option } from 'commander';
 import { VERSION } from './version.js';
 import { INIT_COMPLETION_GUIDANCE } from './init-guidance.js';
 import { migrateLegacyStarterPresets, migratePackagedRoleDefaults } from './preset-migration.js';
-import { initializePersonalChat, teamUpgradeNotice } from './assistant-chat/mode.js';
+import { teamUpgradeNotice } from './assistant-chat/mode.js';
 import { ASSISTANT_AGENT, AssistantMigrationError, PREVIOUS_AGENT, migrateToAssistant } from './assistant-migration.js';
 import { enterExternalWorker, ExternalWorkerFencedError, FLEET_EXTERNAL_WORKER_ENV, fleetAdmissionFence } from './external-worker-fence.js';
 import {
@@ -200,9 +200,8 @@ program.hook('preAction', (_program, action) => {
 const collect = (value: string, previous: string[]) => [...previous, value];
 
 program.command('assistant-chat <mode>')
-  .description('personal Assistant conversation: on, pause, legacy or status')
-  .option('--confirm-private-transcript', 'allow legacy access to internal session activity')
-  .action(async (mode: string, opts: { confirmPrivateTranscript?: boolean }) => {
+  .description('personal Assistant conversation: on, pause or status')
+  .action(async (mode: string) => {
     try {
       if (verifiedFleetCaller()) {
         const result = await new SupervisorOursTools().assistantChat(mode,randomUUID());
@@ -212,12 +211,11 @@ program.command('assistant-chat <mode>')
         return;
       }
       const { chatPreference, setChatPreference } = await import('./assistant-chat/mode.js');
-      if (mode !== 'status') setChatPreference(mode, opts.confirmPrivateTranscript);
+      if (mode !== 'status') setChatPreference(mode);
       const preference = chatPreference();
       console.log(`Assistant chat setting: ${preference.mode} (source: ${preference.source}).`);
       if (preference.source === 'invalid') console.warn('Cannot read the saved preference. Personal delivery is paused.');
-      if (preference.mode === 'legacy') console.warn('Warning: legacy exposes the private session transcript.');
-      if (mode === 'on' || mode === 'legacy')
+      if (mode === 'on')
         console.log('After current work finishes, run ours-fleet restart Assistant and reload the App.');
       if (mode === 'pause') console.log('Personal delivery paused. Previously activated history stays readable. In-flight work may finish.');
     } catch (error) { die(error); }
@@ -1479,7 +1477,7 @@ cOpt(program.command('init').description('add missing Fleet defaults while prese
           for (const d of [agentsRoot(), tmpRoot(), logsRoot()]) mkdirSync(d, { recursive: true });
           for (const message of await pickBackend().init(binPath)) console.log(message);
         },
-        publish: (path: string, setup: Parameters<typeof publishSetup>[1]) => publishSetup(path, setup, { onFirstProfile: initializePersonalChat }),
+        publish: (path: string, setup: Parameters<typeof publishSetup>[1]) => publishSetup(path, setup),
       };
       const result = opts.settings
         ? await executeInitAnswers(readInitSettings(opts.settings), configuration, initDeps)

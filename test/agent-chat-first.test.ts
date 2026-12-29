@@ -5,7 +5,6 @@ import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
 import { provision } from './agent-chat-fixture.js';
-import { captureChatPopulation } from '../src/assistant-chat/population.js';
 import { applyRole } from '../src/ops.js';
 import { loadConfig } from '../src/config.js';
 import { defaultConfigPath, stateRoot } from '../src/paths.js';
@@ -17,8 +16,7 @@ import { queueOwner, drainOwner } from '../src/assistant-chat/delivery.js';
 import { batchContentBlocks } from '../src/session/acp.js';
 import { nativeBatchAdditionalContext } from '../src/session/codex-app-server.js';
 
-it('writes publication rules before an identity or personal bridge exists, only for the new permanent role', () => {
-  captureChatPopulation();
+it('writes publication rules for every persistent role before an identity or personal bridge exists', () => {
   const path = defaultConfigPath();
   writeV2Fixture(path, {
     defaults: { harness: 'codex', session: 'acp' },
@@ -27,7 +25,7 @@ it('writes publication rules before an identity or personal bridge exists, only 
   const config = loadConfig(path);
   for (const [name, temp, wanted] of [
     ['NewAgent', false, true],
-    ['Existing', false, false],
+    ['Existing', false, true],
     ['NewAgent', true, false],
   ] as const) {
     const dir = applyRole(

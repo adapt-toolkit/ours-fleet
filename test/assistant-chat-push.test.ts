@@ -49,7 +49,7 @@ it('pauses between deliveries if the operator switches mode during a send',async
  try {
   for(const key of ['a','b'])publish(b,{request_key:key,text:'private'});
   await drainChatPush(s,config,async()=>{
-   vi.stubEnv('OURS_FLEET_ASSISTANT_CHAT',undefined);
+   vi.stubEnv('OURS_FLEET_ASSISTANT_CHAT','pause');
    return Response.json({id:'ok'});
   });
   expect(s.pending(b.scope,'push')).toHaveLength(1);

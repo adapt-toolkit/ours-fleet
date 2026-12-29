@@ -46,10 +46,8 @@ it.each(['malformed complete', 'older partial'])('isolates a %s preview and deli
     // The original baseline is retained even after a later snapshot was sent.
     // Switching A must invalidate it before a browser can request the old text.
     vi.stubEnv('OURS_FLEET_HOME',root);
-    const { captureChatPopulation } = await import('../../src/assistant-chat/population.js');
     const { registerMember } = await import('../../src/supervisor/catalog.js');
     const { agentDir } = await import('../../src/paths.js');
-    captureChatPopulation();
     await registerMember({name:'A',kind:'permanent',dir:agentDir('A')});
     const late=await fetch(address+'/api/v1/previews?ids=A,B',{headers:{'X-Resource-Connection':connection.connectionId,'X-Resource-View':'previews','X-Resource-Epoch':'1','X-Resource-Baseline':binding.baselineId}});
     expect(await late.text()).not.toContain('A initial');

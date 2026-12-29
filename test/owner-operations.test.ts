@@ -74,7 +74,7 @@ it('rechecks the personal binding at redemption without consulting a message', (
   const tickets = new OwnerTickets();
   const ticket=tickets.offer(binding,call('audit'));
   expect(()=>tickets.offer({...binding,agentFence:f=>f()},call('audit'))).toThrow();
-  vi.stubEnv('OURS_FLEET_ASSISTANT_CHAT','legacy');
+  vi.stubEnv('OURS_FLEET_ASSISTANT_CHAT','pause');
   expect(()=>tickets.take(ticket)).toThrow('forbidden');
   expect(tickets.take(ticket)).toBeUndefined();
 });
@@ -680,7 +680,7 @@ it('accounts for every action in the inventory separately from verification dept
   );
   const rows = Array.from(coverage.matchAll(/^\| `([.\w]+)` \| (Yes|No|Internal) \|/gm));
   expect(rows.filter(m=>m[2]==='Internal').map(m=>m[1])).toEqual(['binding.control']);
-  expect(rows.filter(m=>m[2]==='Yes')).toHaveLength(104);
+  expect(rows.filter(m=>m[2]==='Yes')).toHaveLength(105);
   expect(rows.filter(m=>m[2]==='No')).toHaveLength(0);
   expect(rows.map((m) => m[1]).sort()).toEqual([...names].sort());
   expect(
@@ -944,7 +944,7 @@ it('publishes the request ID contract and keeps private and identity requests on
 }, 20_000);
 
 it('keeps App missions and workspace work available to a verified permanent Assistant with chat off', async () => {
-  vi.stubEnv('OURS_FLEET_ASSISTANT_CHAT', 'legacy');
+  vi.stubEnv('OURS_FLEET_ASSISTANT_CHAT', 'pause');
   writeV2Fixture(join(home, 'fleet.yaml'), {});
   const api = new TaskRoomApplicationService();
   const task = await api.createTask({ actor: { kind: 'local_control', surface: 'web' },
@@ -1006,7 +1006,7 @@ it('replays a pre-upgrade Assistant work receipt in legacy and paused modes with
   const run = vi.fn(async () => ({state:'succeeded'}));
   const result = await runOnce({...original, owner, scope:binding.scope}, run);
   const pending = tickets.offerWork(binding.runtime, restart);
-  vi.stubEnv('OURS_FLEET_ASSISTANT_CHAT','legacy');
+  vi.stubEnv('OURS_FLEET_ASSISTANT_CHAT','pause');
   const grant = tickets.take(pending)!;
   for (const mode of ['legacy','pause','1']) {
     vi.stubEnv('OURS_FLEET_ASSISTANT_CHAT', mode);
@@ -1139,13 +1139,13 @@ it('limits permission operations to the current authenticated personal Assistant
     expect(()=>tickets.offerWork({...binding.runtime,task:true},request)).toThrow('forbidden');
     expect(()=>tickets.offerWork(binding.runtime,{...request,requestId:undefined})).toThrow();
     const ticket = tickets.offerWork(binding.runtime,request);
-    vi.stubEnv('OURS_FLEET_ASSISTANT_CHAT','legacy');
+    vi.stubEnv('OURS_FLEET_ASSISTANT_CHAT','pause');
     expect(()=>tickets.take(ticket)).toThrow('forbidden');
     expect(()=>tickets.offerWork(binding.runtime,request)).toThrow('forbidden');
     vi.stubEnv('OURS_FLEET_ASSISTANT_CHAT','1');
   }
   const claim=tickets.take(tickets.offerWork(binding.runtime,edit))!;
-  vi.stubEnv('OURS_FLEET_ASSISTANT_CHAT','legacy');
+  vi.stubEnv('OURS_FLEET_ASSISTANT_CHAT','pause');
   expect(await executeOwner({} as never,claim)).toMatchObject({state:'rejected',code:'forbidden'});
 });
 
@@ -1243,7 +1243,7 @@ it('allows permission-only configuration with a pinned preview and protects mixe
 });
 
 it('allows reversible session management without a message only for the permanent workspace Assistant', async () => {
-  vi.stubEnv('OURS_FLEET_ASSISTANT_CHAT','legacy');
+  vi.stubEnv('OURS_FLEET_ASSISTANT_CHAT','pause');
   const tickets = new OwnerTickets();
   const sessionRemoval = {
     removeRole:vi.fn(async()=>({removed:true})), removeNative:vi.fn(async()=>({removed:true})),
@@ -1284,7 +1284,7 @@ it('covers every Owner action without message linkage and checks role, binding a
     room.open room.close room.cleanup member.add session.attach session.detach`.split(/\s+/);
   const workspace = `agents agent.removal agent.settings live.settings
     agent.start agent.stop agent.restart agent.fresh agent.cancelFresh
-    agent.delete agent.save agent.apply live.change session.interrupt session.command
+    agent.delete agent.save agent.rename agent.apply live.change session.interrupt session.command
     session.update session.resume session.native session.removed session.restore
     session.hide session.hideNative list.create list.prefix list.rename list.delete
     layout.save layout.delete`.split(/\s+/);
@@ -1328,7 +1328,7 @@ it('requires a current personal binding to save Assistant permissions', async ()
   const params = {revision:'r',harness:'codex',model:'test',effort:null, permissions};
   const input = {action:'agent.save', target:'Assistant', params, requestId:'save-policy'};
   const ticket = tickets.offerWork(binding.runtime, input);
-  vi.stubEnv('OURS_FLEET_ASSISTANT_CHAT','legacy');
+  vi.stubEnv('OURS_FLEET_ASSISTANT_CHAT','pause');
   expect(() => tickets.take(ticket)).toThrow('forbidden');
   expect(() => tickets.offerWork(binding.runtime, input)).toThrow('forbidden');
 });

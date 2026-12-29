@@ -7,7 +7,6 @@ import { writeV2Fixture } from '../v2-fixture.js';
 import { buildWebServer } from '../../src/web/server.js';
 import { WebAuth } from '../../src/web/auth.js';
 import { TrustedDeviceStore } from '../../src/web/device-store.js';
-import { captureChatPopulation } from '../../src/assistant-chat/population.js';
 import { agentDir, defaultConfigPath } from '../../src/paths.js';
 import { registerMember } from '../../src/supervisor/catalog.js';
 const boundary = { origin: 'http://127.0.0.1:49271', host: '127.0.0.1:49271' };
@@ -27,7 +26,6 @@ beforeEach(async () => {
   vi.stubEnv('OURS_FLEET_HOME', home);
   read.mockClear();
   attach.mockClear();
-  captureChatPopulation();
   writeV2Fixture(defaultConfigPath(), { roles: { A: { harness: 'codex', session: 'acp' } } });
   const dir = agentDir('A');
   mkdirSync(join(dir, '.conversation'), { recursive: true });
@@ -142,7 +140,7 @@ it('does not disclose a late legacy output after enrollment', async () => {
 it('does not change mode for an unauthenticated caller or without owner CSRF', async () => {
   await add();
   const path = '/agents/A/personal/mode';
-  const body = { action: 'legacy', confirmPrivateTranscript: true };
+  const body = { action: 'enable', acknowledgeRestart: true };
   expect((await request(path, 'POST', body, boundary)).statusCode).toBe(401);
   expect(
     (await request(path, 'POST', body, { ...boundary, cookie: headers.cookie })).statusCode,
@@ -150,38 +148,26 @@ it('does not change mode for an unauthenticated caller or without owner CSRF', a
   expect((await request('/roles/A/output')).statusCode).toBe(403);
 });
 
-it('requires explicit consent and exact revisions and hides a running journal before restart', async () => {
+it('never shows the journal of an agent from before personal chat and asks for one restart', async () => {
   const { writeMember } = await import('../../src/supervisor/catalog.js');
   const { randomUUID } = await import('node:crypto');
   const { member } = await add();
   // A pre-enrollment member has neither a private scope nor a scoped reply grant.
-  const legacy = { ...member, personalScope: undefined, personalText: undefined, generation: randomUUID() };
-  expect(() => writeMember({ ...legacy, personalText: true })).toThrow('FLEET_MEMBER_INVALID_RECORD');
-  writeMember(legacy);
+  const old = { ...member, personalScope: undefined, personalText: undefined, generation: randomUUID() };
+  expect(() => writeMember({ ...old, personalText: true })).toThrow('FLEET_MEMBER_INVALID_RECORD');
+  writeMember(old);
   const path = '/agents/A/personal/mode';
   const settings = await request(path);
-  expect(settings.statusCode).toBe(200);
-  const previous = settings.json();
-  expect(previous.mode).toBe('legacy');
-  expect(previous.restartRequired).toBe(true);
-  expect((await request('/roles/A/output')).body).toContain(marker);
-  const body = { action: 'enable', revision: previous.revision, instance: previous.instance };
-  expect((await request(path, 'POST', body)).statusCode).toBe(409);
-  const submit = () => request(path, 'POST', { ...body, acknowledgeRestart: true });
-  const answers = await Promise.all([submit(), submit()]);
-  expect(answers.map((x) => x.statusCode).sort()).toEqual([200, 409]);
-  const updated = answers.find((x) => x.statusCode === 200)!.json();
-  expect(updated.mode).toBe('pending');
+  expect(settings.json()).toMatchObject({ mode: 'pending', selected: 'personal', restartRequired: true });
+  expect((await request('/roles/A/output')).statusCode).toBe(403);
+  const { revision, instance } = settings.json();
+  expect((await request(path, 'POST', { action: 'enable', revision, instance })).statusCode).toBe(409);
+  for (const action of ['legacy', 'other'])
+    expect((await request(path, 'POST', { action, revision, instance, confirmPrivateTranscript: true, acknowledgeRestart: true })).statusCode).toBeGreaterThanOrEqual(400);
   const list = await request('/roles');
   expect(list.json().roles[0].agentChat).toEqual({ mode: 'pending' });
   expect(list.body).not.toContain(member.incarnation);
   expect((await request('/roles/A/output')).statusCode).toBe(403);
-  const revert = { action: 'legacy', revision: updated.revision, instance: updated.instance };
-  expect((await request(path, 'POST', revert)).statusCode).toBe(409);
-  expect(
-    (await request(path, 'POST', { ...revert, confirmPrivateTranscript: true })).statusCode,
-  ).toBe(200);
-  expect((await request('/roles/A/output')).body).toContain(marker);
 });
 
 it('rechecks access when an old conversation frame resumes after backpressure', async () => {
@@ -219,10 +205,11 @@ it('allows authenticated managed mode changes and still checks the current revis
     .spyOn(caller, 'verifiedFleetCaller')
     .mockReturnValue({ caller: 'A', stateDir: agentDir('A') });
   try {
-    setChatPreference('legacy', true);
-    expect(chatPreference().mode).toBe('legacy');
-    const change = { ...initial, action: 'legacy', confirmPrivateTranscript: true };
-    expect(changeChatSettings('A', change).selected).toBe('legacy');
+    expect(() => setChatPreference('legacy')).toThrow();
+    setChatPreference('pause');
+    expect(chatPreference().mode).toBe('pause');
+    const change = { ...initial, action: 'pause' };
+    expect(changeChatSettings('A', change).selected).toBe('paused');
     expect(() => changeChatSettings('A', change)).toThrow(/current chat mode/);
   } finally {
     mock.mockRestore();

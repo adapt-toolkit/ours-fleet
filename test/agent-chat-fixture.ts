@@ -9,7 +9,6 @@ import { writeV2Fixture } from './v2-fixture.js';
 import { agentDir, defaultConfigPath, stateRoot } from '../src/paths.js';
 import { binderKey } from '../src/agent-ours/state.js';
 import { registerMember, writeMember } from '../src/supervisor/catalog.js';
-import { captureChatPopulation } from '../src/assistant-chat/population.js';
 import { activateAgentChat } from '../src/assistant-chat/agent-scope.js';
 
 const daemon = '11111111-1111-1111-1111-111111111111';
@@ -79,7 +78,6 @@ async function ready(id = name, address = cid, generation = 1, instance: string 
 }
 
 export async function provision() {
-  captureChatPopulation();
   configure('Assistant', 'Existing', name, 'Reader');
   const first = await ready(),
     second = await ready('Reader', agentId('Reader') + '@' + 'b'.repeat(64));

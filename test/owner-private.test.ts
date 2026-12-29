@@ -168,20 +168,20 @@ it('answers only the exact current question and attributes it to the Assistant',
   expect(submitPromptV2.mock.calls[0][0].text).toContain('via Assistant');
 });
 
-it('requires a target, exact revision and explicit transcript consequence for privacy changes', async () => {
+it('requires a target and an exact revision for privacy changes and has no way back to the work log', async () => {
   settings.read.mockReturnValue({
     mode: 'personal',
     selected: 'personal',
     revision: 'r1',
     instance: 'i1',
   });
-  settings.change.mockReturnValue({ selected: 'legacy', revision: 'r2' });
+  settings.change.mockReturnValue({ selected: 'paused', revision: 'r2' });
   const params = {
     revision: 'r1',
     instance: 'i1',
-    action: 'legacy',
+    action: 'pause',
   };
-  const action = claim('privacy.change', params, 'Lyra legacy confirmPrivateTranscript');
+  const action = claim('privacy.change', params, 'Lyra pause');
   const services = {} as WebServices;
   const verdict = await privateAction(
     services,
@@ -190,8 +190,9 @@ it('requires a target, exact revision and explicit transcript consequence for pr
     () => {},
   );
   expect(verdict).toMatchObject({ scope, revision: 'r1', instance: 'i1' });
-  expect(await guard(action)).toMatchObject({ state: 'succeeded', code: 'legacy', revision: 'r2' });
+  expect(await guard(action)).toMatchObject({ state: 'succeeded', code: 'paused', revision: 'r2' });
   expect(settings.change).toHaveBeenCalledWith('Lyra', expect.objectContaining(params));
+  await expect(guard(claim('privacy.change', { ...params, action: 'legacy' }, 'Lyra'))).rejects.toThrow();
 });
 it('keeps private MCP data out of normalized ACP and native Codex tool traces', async () => {
   const { normalizeSessionUpdate } = await import('../src/session/conversation-normalizer.js');

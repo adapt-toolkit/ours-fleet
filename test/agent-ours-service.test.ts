@@ -166,13 +166,10 @@ it.each(['ordinary','template','custom path','corrupt proof'])('starts a registe
   const { writeV2Fixture } = await import('./v2-fixture.js');
   const { registerMember, writeMember } = await import('../src/supervisor/catalog.js');
   const { defaultConfigPath,agentDir } = await import('../src/paths.js');
-  const { captureChatPopulation } = await import('../src/assistant-chat/population.js');
   const { managedChatMember,resolveAgentChat } = await import('../src/assistant-chat/agent-scope.js');
   const { findRole,loadConfig } = await import('../src/config.js');
   const { randomUUID } = await import('node:crypto');
-  captureChatPopulation();
   const config=variant==='custom path'?join(root,'custom.yaml'):defaultConfigPath();
-  if (variant==='custom path') captureChatPopulation(config);
   writeV2Fixture(config,{roles:{Agent:{harness:'codex',session:'acp'}}});
   if(variant==='template'){
     const file=join(root,'fleet','agents','Agent.yaml');
@@ -447,11 +444,9 @@ it.each(['Assistant','Agent'])('retains the chat over a real permanent RELEASED 
   const { writeV2Fixture } = await import('./v2-fixture.js');
   const { registerMember, writeMember } = await import('../src/supervisor/catalog.js');
   const { defaultConfigPath,agentDir,stateRoot } = await import('../src/paths.js');
-  const { captureChatPopulation } = await import('../src/assistant-chat/population.js');
   const { managedChatMember,resolveAgentChat } = await import('../src/assistant-chat/agent-scope.js');
   const { findRole,loadConfig } = await import('../src/config.js');
   const { randomUUID } = await import('node:crypto');
-  captureChatPopulation();
   const config=defaultConfigPath();
   writeV2Fixture(config,{roles:{[name]:{harness:'codex',session:'acp'}}});
   role=findRole(loadConfig(config),name);

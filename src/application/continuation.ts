@@ -18,7 +18,7 @@ export function launchBriefing(role:ResolvedRole, dir:string, opts:{
     stateDir:dir,worklogPath:join(dir,'WORKLOG.md'),routinesPath:join(dir,'ROUTINES.md'),briefingBody,
     identityGuarantee:opts.identityGuarantee,temporaryIdentity:opts.temp===true,
     personalConversation:!opts.temp && !role.roomMemberStartup && isSessionBackend(role.session)
-      && personalBriefing(role.name,dir,opts.configPath),
+      && personalBriefing(role.name,dir),
     managedCli:managedCliBriefing(role,opts.configPath,opts.temp===true),
   });
 }

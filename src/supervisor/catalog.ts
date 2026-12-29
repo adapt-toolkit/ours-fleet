@@ -7,7 +7,6 @@ import { realExec, type Exec } from '../exec.js';
 import type { TaskSupervisorOwner } from '../temp-lifecycle.js';
 import { assertSafeAncestors } from '../rooms-tasks/workspace.js';
 import type { Liveness } from './types.js';
-import { newPersonalAgent } from '../assistant-chat/population.js';
 import { assertFleetAdmission } from '../external-worker-fence.js';
 
 export interface FleetMember {
@@ -134,14 +133,10 @@ export async function registerMember(input: MemberRegistration, options: { initi
       delete member.personalText;
       delete member.chatEnrollmentUnknown;
       if (member.kind === 'permanent') {
-        try {
-          if (newPersonalAgent(member.name, resolveConfigPath(member.dir, member.configPath))) {
-            member.personalScope = 'ap_' + randomUUID();
-            if (member.name !== 'Assistant') member.personalText = true;
-          }
-        } catch {
-          member.chatEnrollmentUnknown = true;
-          console.warn('Personal chat awaiting confirmation because the original agent list cannot be read.');
+        // Every persistent agent talks to the owner in its personal chat. Assistant keeps its own scope file.
+        if (member.name !== 'Assistant') {
+          member.personalScope = 'ap_' + randomUUID();
+          member.personalText = true;
         }
       }
     }

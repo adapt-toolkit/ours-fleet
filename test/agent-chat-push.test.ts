@@ -86,7 +86,7 @@ import { ConversationEventStore } from '../src/session/conversation-store.js';
 import { FleetNotificationProducer } from '../src/notifications/fleet-producer.js';
 import { agentsRoot, agentDir } from '../src/paths.js';
 import { join } from 'node:path';
-it('drops queued and late journal completions on switching to personal mode', async () => {
+it('never notifies from the journal of a persistent agent, even before its first personal chat', async () => {
   const { home, ready } = await provision();
   const id = 'Existing';
   await ready(id, agentId(id) + '@' + 'a'.repeat(64));
@@ -115,18 +115,6 @@ it('drops queued and late journal completions on switching to personal mode', as
     admit('late');
     producer.poll();
     await producer.drain();
-    await vi.waitFor(async () => {
-      producer.poll();
-      await producer.drain();
-      expect(send).toHaveBeenCalled();
-    });
-    changeChatSettings(id, {
-      ...agentChatSettings(id),
-      action: 'enable',
-      acknowledgeRestart: true,
-    });
-    send.mockClear();
-    send.mockImplementation(async () => Response.json({ id: 'accepted' }));
     complete('late');
     admit('after');
     complete('after');

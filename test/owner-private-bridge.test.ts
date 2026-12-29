@@ -135,7 +135,7 @@ it('inspects an isolated conversation over MCP, marks only the requested prefix 
   }
 }, 30000);
 
-it.each([false,true])('changes mode as the actual work actor and resumes the same conversation (mission=%s)',async task=>{
+it.each([false,true])('pauses and resumes as the actual work actor, without a restart or another history (mission=%s)',async task=>{
   const {first,second,ready}=await provision();
   const {activateAgentChat,resolveAgentChat}=await import('../src/assistant-chat/agent-scope.js');
   const {OwnerTickets}=await import('../src/application/owner-operations.js');
@@ -161,21 +161,20 @@ it.each([false,true])('changes mode as the actual work actor and resumes the sam
   expect(current).toMatchObject({selected:'personal',mode:'personal'});
   for(const field of ['scope','unread','recent','questions','cid','firstUnread'])expect(current).not.toHaveProperty(field);
   expect(await executeOwner(services,{...claim('privacy.get'),scope:'other'})).toMatchObject({state:'rejected'});
-  const change=claim('privacy.change',{action:'legacy',instance:current.instance,revision:current.revision},'switch1');
+  const change=claim('privacy.change',{action:'pause',instance:current.instance,revision:current.revision},'switch1');
   expect(await executeOwner(services,{...change,cid:agentId('other') + '@'+'a'.repeat(64)})).toMatchObject({state:'rejected'});
   const result=await executeOwner(services,change);
-  expect(result).toMatchObject({state:'succeeded',code:'legacy',application:'applied',conversation:'resumed'});
+  expect(result).toMatchObject({state:'succeeded',code:'paused',application:'applied'});
   expect(await executeOwner(services,change)).toEqual(result);
-  expect(resume).toHaveBeenCalledTimes(1);
-  expect(resume).toHaveBeenCalledWith(expect.objectContaining({roleIds:[target],action:'restart_resume'}));
   expect(record).toHaveBeenCalledWith(expect.objectContaining({actorRole:'Reader',roleId:target}));
-  const legacy=await read();
-  expect(legacy).toMatchObject({mode:'legacy',selected:'legacy',restartRequired:false});
-  expect(await executeOwner(services,claim('privacy.change',{action:'enable',instance:current.instance,revision:current.revision},'stale'))).toMatchObject({state:'rejected'});
-  const restored=await executeOwner(services,claim('privacy.change',{action:'enable',instance:legacy.instance,revision:legacy.revision},'switch2'));
-  expect(restored).toMatchObject({state:'succeeded',code:'personal',application:'applied',conversation:'resumed'});
+  const paused=await read();
+  expect(paused).toMatchObject({mode:'paused',selected:'paused',restartRequired:false});
+  expect(await executeOwner(services,claim('privacy.change',{action:'legacy',instance:paused.instance,revision:paused.revision},'log'))).toMatchObject({state:'rejected'});
+  expect(await executeOwner(services,claim('privacy.change',{action:'resume',instance:current.instance,revision:current.revision},'stale'))).toMatchObject({state:'rejected'});
+  const restored=await executeOwner(services,claim('privacy.change',{action:'resume',instance:paused.instance,revision:paused.revision},'switch2'));
+  expect(restored).toMatchObject({state:'succeeded',code:'personal',application:'applied'});
   expect(resolveAgentChat(target,true).binding?.scope).toEqual(before.scope);
-  expect(resume).toHaveBeenCalledTimes(2);
+  expect(resume).not.toHaveBeenCalled();
   for(const action of ['chat.inspect','chat.seen','session.send','agent.restart'] as const)
     expect(()=>tickets.offerWork(actor,{action,target,params:{},requestId:'private'})).toThrow();
 });
@@ -198,30 +197,26 @@ it('applies Assistant mode as an ordinary agent without the personal channel and
   const run=(action:'privacy.get'|'privacy.change',params:Record<string,unknown>={},requestId?:string)=>
     executeOwner(services,tickets.take(tickets.offerWork(second.runtime,{action,target,params,requestId}))!);
   const initial=await run('privacy.get');
-  const result=await run('privacy.change',{action:'enable',instance:initial.instance,revision:initial.revision},'on');
-  expect(result).toMatchObject({state:'succeeded',application:'applied',code:'personal'});
-  const current=await run('privacy.get');
-  expect(current).toMatchObject({mode:'personal',selected:'personal'});
+  expect(initial).toMatchObject({mode:'pending',selected:'personal',restartRequired:true});
   resume.mockRejectedValueOnce(Error('lost receipt'));
-  const params={action:'legacy',instance:current.instance,revision:current.revision};
-  const failed=await run('privacy.change',params,'off');
-  expect(failed).toMatchObject({state:'uncertain',application:'needs_recovery',code:'legacy'});
-  expect(await run('privacy.change',params,'off')).toEqual(failed);
+  const params={action:'enable',instance:initial.instance,revision:initial.revision};
+  const failed=await run('privacy.change',params,'on');
+  expect(failed).toMatchObject({state:'uncertain',application:'needs_recovery',code:'personal'});
+  expect(await run('privacy.change',params,'on')).toEqual(failed);
   const pending=await run('privacy.get');
-  expect(pending).toMatchObject({selected:'legacy',restartRequired:true});
-  expect(await run('privacy.change',params,'off-stale')).toMatchObject({state:'rejected'});
-  const retry={action:'legacy',instance:pending.instance,revision:pending.revision};
-  const applied=await run('privacy.change',retry,'off-retry');
+  expect(pending).toMatchObject({selected:'personal',restartRequired:true});
+  const retry={action:'enable',instance:pending.instance,revision:pending.revision};
+  const applied=await run('privacy.change',retry,'on-retry');
   expect(applied).toMatchObject({state:'succeeded',application:'applied',conversation:'resumed',revision:pending.revision});
-  expect(await run('privacy.change',params,'off')).toEqual(failed);
-  expect(await run('privacy.change',retry,'off-retry')).toEqual(applied);
+  expect(await run('privacy.change',params,'on')).toEqual(failed);
+  expect(await run('privacy.change',retry,'on-retry')).toEqual(applied);
   const latest=await run('privacy.get');
-  expect(latest).toMatchObject({selected:'legacy',restartRequired:false,revision:pending.revision});
+  expect(latest).toMatchObject({mode:'personal',selected:'personal',restartRequired:false,revision:pending.revision});
   expect(await run('privacy.change',retry,'stale-instance')).toMatchObject({state:'rejected'});
   expect(await run('privacy.change',{...retry,instance:latest.instance},'already')).toMatchObject({
     state:'succeeded',application:'applied',revision:pending.revision,
   });
-  expect(resume).toHaveBeenCalledTimes(3);
+  expect(resume).toHaveBeenCalledTimes(2);
 });
 
 it('records a durable notice before self restart and never counts a fresh conversation as resumed',async()=>{
@@ -229,10 +224,13 @@ it('records a durable notice before self restart and never counts a fresh conver
   const {OwnerTickets}=await import('../src/application/owner-operations.js');
   const {executeOwner}=await import('../src/web/owner-runner.js');
   const {listAuthorStatuses}=await import('../src/statuses/status-store.js');
+  const {agentProofPath}=await import('../src/assistant-chat/agent-policy.js');
+  writeFileSync(agentProofPath(first.member)+'.mode',JSON.stringify({mode:'personal',revision:'waiting',
+    incarnation:first.member.incarnation,afterWorker:first.member.generation}));
   const tickets=new OwnerTickets();
   const {instance,revision}=agentChatSettings('Analyst');
   const change=tickets.take(tickets.offerWork(first.runtime,{
-    action:'privacy.change',target:'Analyst',params:{instance,revision,action:'legacy'},requestId:'self',
+    action:'privacy.change',target:'Analyst',params:{instance,revision,action:'enable'},requestId:'self',
   }))!;
   let notice=false;
   const services={commands:{executeBatch:async ({action,actionId,guard})=>{
@@ -272,7 +270,7 @@ it('uses the audited CLI caller’s own MCP endpoint when changing Assistant mod
   try{
     const tools=new SupervisorOursTools();
     expect(await tools.assistantChat('on','cli-one')).toMatchObject({state:'succeeded',code:'personal',application:'saved'});
-    expect(await tools.assistantChat('legacy','cli-two')).toMatchObject({state:'succeeded',code:'legacy',application:'saved'});
+    expect(await tools.assistantChat('pause','cli-two')).toMatchObject({state:'succeeded',code:'paused',application:'saved'});
     writeMember(member);
     resume.mockRejectedValueOnce(Error('lost receipt'));
     const pending=await tools.assistantChat('on','cli-first-attempt');

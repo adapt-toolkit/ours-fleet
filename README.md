@@ -2150,13 +2150,15 @@ With a manually configured `OURS_NOTIFICATIONS_ORIGIN` and `OURS_NOTIFICATIONS_P
 
 ### Switch the managed Assistant conversation
 
-New CLI setups and first-time setup from an App that advertises personal chat enable it before the first managed Assistant start. Use a matching App with personal chat support. Older App setup requests and existing workspaces without a saved choice keep their previous behavior. Setup never replaces an existing Assistant state, a saved mode or an environment override.
+The owner talks to every persistent agent, including Assistant, in its personal chat. It holds the owner's messages and what the agent publishes: answers, files and cards. Startup messages, tool activity and reasoning stay in Fleet's internal session records and are never shown there. Temporary, native and mission sessions keep their session view.
 
-Any authenticated Fleet agent, including a mission participant, can change personal chat mode in the same workspace. Use `fleet_owner` with `privacy.get` for the target agent, then `privacy.change` with a distinct `requestId` and `params` containing the returned `instance`, `revision` and an `action` of `enable`, `pause`, `resume` or `legacy`. Legacy exposes session activity in the App. This operation grants no access to message bodies or credentials. Starting a new history is a separate recovery operation.
+First setup in the App is the beginning of that chat. The Assistant's introduction and the owner's answers are saved on the host before the Assistant starts, and the first start continues the same history. No model reads them or runs before the owner confirms.
+
+Any authenticated Fleet agent, including a mission participant, can change personal chat mode in the same workspace. Use `fleet_owner` with `privacy.get` for the target agent, then `privacy.change` with a distinct `requestId` and `params` containing the returned `instance`, `revision` and an `action` of `pause` or `resume`, or `enable` when the agent still needs a restart. This operation grants no access to message bodies or credentials. Starting a new history is a separate recovery operation.
 
 Fleet saves the choice for a stopped agent. A required restart immediately interrupts current work and resumes the same conversation. Check `application` for `applied`, `saved` or `needs_recovery`. After a disconnect, check the receipt and read the actual mode before retrying with the original ID and parameters. If a saved choice still requires a restart, submit that mode again with the current instance and revision and a new request ID. The managed `ours-fleet assistant-chat` command uses this same route for Assistant.
 
-To enable personal chat on an existing installation, update the App and Fleet together. Run the installer from a terminal outside Fleet after agents finish current work. Updating a running manager interrupts all its agents. Wait for services to resume on the new version and check `ours-fleet service check`. The following commands run as the user who owns Fleet, with the same Fleet home as the services.
+An agent that was started by a release without personal chat needs one restart. Until then its chat in the App says so and offers the restart. A saved `legacy` mode, which once showed the session activity, now means personal chat. Update the App and Fleet together, from a terminal outside Fleet and after agents finish current work: updating a running manager interrupts all its agents. Wait for services to resume on the new version and check `ours-fleet service check`. The following commands run as the user who owns Fleet, with the same Fleet home as the services.
 
 ```sh
 ours-fleet assistant-chat on
@@ -2164,8 +2166,7 @@ ours-fleet restart Assistant
 ours-fleet assistant-chat status
 ```
 
-The setting persists in `~/.ours-fleet/assistant-chat-mode.json` under the Fleet home. The web service and manager read it directly. Restarting just Assistant loads publication tools and supplies the new instructions. An adapter that cannot resume may start a new conversation. Reload the App after Assistant is ready. The status command reports the setting and its source. Verify delivery in the App. Before first activation the original chat remains available. Do not remove the identity marker or personal database.
+The setting persists in `~/.ours-fleet/assistant-chat-mode.json` under the Fleet home. The web service and manager read it directly. Restarting just Assistant loads publication tools and supplies the new instructions. An adapter that cannot resume may start a new conversation. Reload the App after Assistant is ready. The status command reports the setting and its source. Verify delivery in the App. Do not remove the identity marker or personal database.
 
 * `ours-fleet assistant-chat pause` pauses personal delivery. In-flight work may finish. After activation personal history stays readable. Use `on` and restart Assistant to restore delivery for the same identity. The adapter determines whether the session resumes.
-* **Privacy warning.** `ours-fleet assistant-chat legacy --confirm-private-transcript` exposes internal session activity. Use only if that exposure is acceptable, then restart Assistant and reload the App. This preserves personal history.
-* For deployments with an explicit `OURS_FLEET_ASSISTANT_CHAT` environment override, `1` enables personal delivery and `legacy` exposes internal activity. All other values pause delivery. The override takes precedence over the saved setting and must be consistent across processes. Remove it from all processes before using the commands to change modes.
+* For deployments with an explicit `OURS_FLEET_ASSISTANT_CHAT` environment override, `1` enables personal delivery. Other values pause it. The override takes precedence over the saved setting and must be consistent across processes. Remove it from all processes before using the commands to change modes.

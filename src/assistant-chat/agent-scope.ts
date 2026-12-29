@@ -18,7 +18,6 @@ import { binderKey, type RuntimeState } from '../agent-ours/state.js';
 import { canonicalAddress, OURS_ADDRESS } from '../ours-address.js';
 import { activateChat, chatConfig, type ManagedRuntime } from './binding.js';
 import { agentPolicy, agentProofPath as pathFor, modeToken } from './agent-policy.js';
-import { retireChatExemption } from './population.js';
 import { publishFleetResourceCommit } from '../application/resource-observer.js';
 import { FleetError } from '../application/errors.js';
 import { continuesChat } from './predecessor.js';
@@ -35,7 +34,7 @@ export interface AgentScope {
   generation: number;
 }
 export type AgentChatState =
-  | { mode: 'legacy' | 'pending' | 'unavailable'; binding?: never }
+  | { mode: 'pending' | 'unavailable'; binding?: never }
   | { mode: 'personal' | 'paused'; binding: AgentScope };
 type Proof = AgentScope & {
   version: 1;
@@ -242,7 +241,6 @@ export function activateAgentChat(runtime: ManagedRuntime, launch: FleetMember) 
     let mode: Proof['mode'] = agentPolicy(member).mode;
     if (member.name === 'Assistant') {
       const setting = chatPreference().mode;
-      if (setting === 'legacy' || setting === 'default') return;
       if (setting === 'pause' && !same && !successor) return;
       const config = activateChat(runtime, member.incarnation + ':' + instance,
         successor ? {owner:member.incarnation + ':' + old.instance, scope:old.scope} : undefined);
@@ -275,25 +273,20 @@ export function resolveAgentChat(
     const current = permanent(roleId, cache),
       { member } = current;
     const policy = agentPolicy(member);
-    if (member.chatEnrollmentUnknown && policy.revision === 'initial') return { mode: 'pending' };
-    if (roleId !== 'Assistant' && policy.mode === 'legacy') return { mode: 'legacy' };
     const proof = previous(member);
-    let mode: Proof['mode'] = policy.mode;
+    let mode: 'personal' | 'paused' = policy.mode;
     if (
       roleId !== 'Assistant' &&
       (proof?.mode === 'legacy' || (policy.afterWorker && proof?.worker === policy.afterWorker))
     )
       return { mode: 'pending' };
     if (roleId === 'Assistant') {
-      const pref = chatPreference().mode;
-      if (pref === 'legacy' || (pref === 'default' && !chatConfig())) return { mode: 'legacy' };
-      mode = pref === 'on' ? 'personal' : 'paused';
+      mode = chatPreference().mode === 'on' ? 'personal' : 'paused';
       const stored = chatConfig();
       if (!stored) return { mode: 'pending' };
       if (proof && (stored.scope !== proof.scope || stored.cid !== proof.cid))
         return { mode: 'unavailable' };
     }
-    if (mode === 'legacy') return { mode };
     if (!proof) return { mode: 'pending' };
     const { instance, cid, generation, credential } = evidence(current);
     if (requireLive && (!credential || member.desired !== 'running'))
@@ -349,7 +342,7 @@ function modeTarget(roleId: string) {
 function selectablePolicy(member: FleetMember) {
   if(member.name==='Assistant'){
     const pref=assistantSelection();
-    const mode=pref.mode==='on'?'personal':pref.mode==='pause'||(pref.mode==='default'&&chatConfig())?'paused':'legacy';
+    const mode=pref.mode==='on'?'personal':'paused';
     const policy:ReturnType<typeof agentPolicy>={mode,revision:modeToken(member,pref.revision),afterWorker:pref.afterWorker};
     return {policy,broken:pref.source==='invalid'};
   }
@@ -368,20 +361,16 @@ function selectablePolicy(member: FleetMember) {
 export function agentChatSettings(roleId: string) {
   const { member, instance, damaged } = modeTarget(roleId);
   const { policy, broken } = selectablePolicy(member);
-  const unknown = broken || (roleId!=='Assistant' && !!member.chatEnrollmentUnknown && policy.revision === 'initial');
   const state = resolveAgentChat(roleId);
   return {
-    ...(!unknown && policy.mode === 'legacy'
-      ? { mode: 'legacy' as const }
-      : publicAgentChat(state)),
+    ...publicAgentChat(state),
     instance,
     revision: policy.revision,
     ...(damaged ? { recoveryAvailable: true } : {}),
-    selected: unknown ? 'unconfirmed' : policy.mode,
+    selected: broken ? 'unconfirmed' : policy.mode,
     restartRequired:
       !!member.generation &&
-      (unknown || damaged || policy.afterWorker===member.generation ||
-       (roleId!=='Assistant' && policy.mode==='legacy' && previous(member)?.mode!=='legacy') ||
+      (broken || damaged || policy.afterWorker===member.generation ||
        state.mode==='pending' || state.mode==='unavailable'),
   };
 }
@@ -410,16 +399,14 @@ function changeAgentPolicy(
       request.revision !== old.revision
     )
       throw conflict();
-    if ((damaged || broken) && !['recover', 'enable', 'legacy'].includes(String(request.action)))
+    if ((damaged || broken) && !['recover', 'enable'].includes(String(request.action)))
       throw conflict();
     // A previous attempt can save the selection and lose the resume receipt.
     // Reuse the verified selection. applyChatMode checks the live worker again.
-    const selected = !broken && !damaged &&
-      !(roleId !== 'Assistant' && member.chatEnrollmentUnknown && old.revision === 'initial');
+    const selected = !broken && !damaged;
     if (selected && (
       (old.mode === 'personal' && (request.action === 'enable' || request.action === 'resume')) ||
-      (old.mode === 'paused' && request.action === 'pause') ||
-      (old.mode === 'legacy' && request.action === 'legacy' && request.confirmPrivateTranscript === true)
+      (old.mode === 'paused' && request.action === 'pause')
     )) {
       if (member.generation && request.action === 'enable' && request.acknowledgeRestart !== true)
         throw conflict();
@@ -440,7 +427,7 @@ function changeAgentPolicy(
         break;
       case 'enable':
         if (
-          (!broken && old.mode !== 'legacy') ||
+          !broken ||
           (member.generation && request.acknowledgeRestart !== true)
         )
           throw conflict();
@@ -455,16 +442,6 @@ function changeAgentPolicy(
         if (old.mode !== 'paused') throw conflict();
         next.mode = 'personal';
         break;
-      case 'legacy':
-        if (
-          (old.mode === 'legacy' &&
-            !(member.chatEnrollmentUnknown && old.revision === 'initial')) ||
-          request.confirmPrivateTranscript !== true
-        )
-          throw conflict();
-        next.mode = 'legacy';
-        delete next.afterWorker;
-        break;
       default:
         throw new FleetError('invalid_request', 'Unknown chat action');
     }
@@ -472,15 +449,13 @@ function changeAgentPolicy(
       if (request.action==='recover') throw conflict();
       if (chatPreference().source==='environment')
         throw new FleetError('conflict','OURS_FLEET_ASSISTANT_CHAT overrides the saved mode.');
-      setChatPreference(next.mode==='personal'?'on':next.mode==='paused'?'pause':'legacy',true,()=>{
+      setChatPreference(next.mode==='personal'?'on':'pause',()=>{
         if (selectablePolicy(member).policy.revision!==old.revision)throw conflict();
-        return request.action==='enable'||request.action==='legacy'?member.generation:old.afterWorker;
+        return request.action==='enable'?member.generation:old.afterWorker;
       });
       publishFleetResourceCommit(stateRoot());
       return;
     }
-    if (request.action === 'enable' || request.action === 'recover')
-      retireChatExemption(roleId, resolveConfigPath(member.dir, member.configPath));
     if (broken) {
       const file = pathFor(member) + '.mode';
       replaceFileAtomically(

@@ -98,8 +98,8 @@ export class SupervisorOursTools {
   assistantChat(mode: string, requestId: string) {
     const caller = verifiedFleetCaller();
     if (!caller) throw new FleetError('forbidden', 'Authenticated agent required.');
-    if (!['on', 'pause', 'legacy', 'status'].includes(mode))
-      throw new FleetError('invalid_request', 'Expected on, pause, legacy or status');
+    if (!['on', 'pause', 'status'].includes(mode))
+      throw new FleetError('invalid_request', 'Expected on, pause or status');
     return this.withClient(caller.caller, async (client, _identity, verify) => {
       const invoke = async (action: 'privacy.get'|'privacy.change', params: object) => {
         await verify();

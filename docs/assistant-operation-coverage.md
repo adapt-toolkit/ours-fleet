@@ -1,8 +1,8 @@
 # Assistant operation coverage
 
-The [App inventory](assistant-operations.md) names 105 distinct actions. The table counts a name once even if two screens use it. It excludes the separate help and receipt utilities, existing chat and task tools, and flows without an action name.
+The [App inventory](assistant-operations.md) names 106 distinct actions. The table counts a name once even if two screens use it. It excludes the separate help and receipt utilities, existing chat and task tools, and flows without an action name.
 
-The integration registers all 104 App actions. The remaining name, `binding.control`, is an internal Fleet transport with no App caller. Registration measures dispatch coverage only. Each registered action has a handler and parameter help. The registration check does not exercise the handler. Direct evidence comes from the relevant `test/owner-*.test.ts` suites and `test/web/subscription-routes.test.ts`. Handler checks use service doubles to check arguments and errors. A dash means no dedicated evidence recorded for that layer. The transport test for restart uses a stub command. A full end-to-end pass requires a real request from the client through the Assistant tool to a verified domain result. The isolated mission test calls the real MCP client, supervisor bridge, Web control server, task store and deletion worker. It excludes browser input and model interpretation. The isolated chat test uses the same transport, synthetic registered roles, the real conversation store and chat policy. No row claims live validation.
+The integration registers all 105 App actions. The remaining name, `binding.control`, is an internal Fleet transport with no App caller. Registration measures dispatch coverage only. Each registered action has a handler and parameter help. The registration check does not exercise the handler. Direct evidence comes from the relevant `test/owner-*.test.ts` suites and `test/web/subscription-routes.test.ts`. Handler checks use service doubles to check arguments and errors. A dash means no dedicated evidence recorded for that layer. The transport test for restart uses a stub command. A full end-to-end pass requires a real request from the client through the Assistant tool to a verified domain result. The isolated mission test calls the real MCP client, supervisor bridge, Web control server, task store and deletion worker. It excludes browser input and model interpretation. The isolated chat test uses the same transport, synthetic registered roles, the real conversation store and chat policy. No row claims live validation.
 
 | Action | Registered | Direct test evidence | End-to-end | Live |
 |---|---|---|---|---|
@@ -13,6 +13,7 @@ The integration registers all 104 App actions. The remaining name, `binding.cont
 | `agent.fresh` | Yes | Handler and service refusal | — | — |
 | `agent.preview` | Yes | Authenticated permanent and mission MCP, creation service, both lifetimes | — | — |
 | `agent.removal` | Yes | Handler and service refusal | — | — |
+| `agent.rename` | Yes | Rename by saved agent ID with a daemon double, name rules, chat and role unchanged | — | — |
 | `agent.restart` | Yes | MCP to stub command, retry and acknowledgement | — | — |
 | `agent.save` | Yes | Handler and service refusal | — | — |
 | `agent.settings` | Yes | Handler and service refusal | — | — |

@@ -6,6 +6,7 @@ import { gzip } from 'node:zlib';
 import { promisify } from 'node:util';
 import type { RoleRecord } from '../application/types.js';
 import { createWelcomeFeed } from '../statuses/welcome-feed.js';
+import { setupName, setupSaved } from '../assistant-chat/setup.js';
 import { registerTelegramRoutes, type TelegramRoutes } from './telegram-routes.js';
 import { setupTourLanguage, applyTourTransition, beginOnboardingSetup, onboardingTour, readOnboardingTour, reservedTourTransition, reserveTourTransition, startOnboardingTour, updateOnboardingTour } from '../application/onboarding-tour.js';
 import { registerFileReferenceRoutes } from './file-references.js';
@@ -126,7 +127,7 @@ export interface WebServices {
   telegram?: TelegramRoutes;
   subscriptions?: SubscriptionService;
   /** First-time setup from the packaged presets; the account App supplies only the model choices. */
-  onboardingSetup?(answers: InitAnswers, personalChat: boolean, assertCurrent:()=>void): Promise<void>;
+  onboardingSetup?(answers: InitAnswers, assertCurrent:()=>void): Promise<void>;
   /** The Codex models the runtime that sessions will use offers the active account. Absent: this server cannot tell, and filters nothing. */
   codexModels?(): Promise<OfferedModels>;
   /** The models the installed Claude Code offers the active account. Absent: only the maintained list is known. */
@@ -413,8 +414,9 @@ export async function buildWebServer(
       if(onboardingConfigured())throw new FleetError('conflict','Fleet is already set up; change its models in the configuration');
       // Recoverable enrollment: this account is fresh before setup runs, so an interrupted setup never reads as existing.
       assertCurrent();
+      const assistantName=setupName();
       beginOnboardingSetup();
-      try{await setup({...answers,...(assistantPermissions ? {assistantPermissions} : {})}, (request.body as {personalChat?:unknown}).personalChat === true,assertCurrent);}
+      try{await setup({...answers,...(assistantPermissions ? {assistantPermissions} : {}),...(assistantName ? {assistantName} : {})},assertCurrent);}
       catch(error){
         if(error instanceof FleetError)throw error;
         if(error instanceof Error && error.cause instanceof FleetError)throw error.cause;
@@ -439,6 +441,7 @@ export async function buildWebServer(
         createWelcomeFeed();
         startOnboardingTour(new Date(), undefined, true);
       } else startOnboardingTour(new Date(), tourLanguage);
+      try{setupSaved();}catch{/* The choices are saved. The conversation only lacks this line. */}
       return {configured:true};
     });
     onboardingSetupQueue=run.catch(()=>{});

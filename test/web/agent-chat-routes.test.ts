@@ -287,6 +287,6 @@ it('lets the bound Assistant discover pending decision IDs and answer without an
   expect(accepted).not.toHaveBeenCalled();
   expect(await answer(pending!.permissionId,pending!.generation)).toMatchObject({state:'accepted'});
   expect(accepted).toHaveBeenCalledOnce();
-  vi.stubEnv('OURS_FLEET_ASSISTANT_CHAT','legacy');
+  vi.stubEnv('OURS_FLEET_ASSISTANT_CHAT','pause');
   expect(()=>tickets.offerWork(runtime,read)).toThrow('forbidden');
 });

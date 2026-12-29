@@ -347,7 +347,7 @@ export async function prepareManagedAgent(
     const personalRuntime = () => {
       const assignment = taskToolBinding(role, stateDir, runtime.snapshot.cid);
       return {
-        role: role.name, dir: stateDir, cid: runtime.snapshot.cid ?? '', generation, capability,
+        role: role.name, name: runtime.agentName, dir: stateDir, cid: runtime.snapshot.cid ?? '', generation, capability,
         task: !!assignment, assignment, appResultChannel:()=>appResultChannel?.(), promptIds:()=>currentPrompt?.()??[],
       };
     };

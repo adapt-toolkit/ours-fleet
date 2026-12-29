@@ -8,6 +8,7 @@ import { SessionManagement, modelChange } from '../application/session-managemen
 import { z } from 'zod';
 import { FleetError } from '../application/errors.js';
 import { OwnerChoiceError, appOwner, isAgentPermission, workspaceAssistant, workScope, type Admission, type Outcome } from '../application/owner-operations.js';
+import { renamePersistentAgent } from '../application/agent-name.js';
 import { SessionCatalog } from '../application/session-catalog.js';
 import { chatEnabled, chatConfig, transcriptAccess } from '../assistant-chat/binding.js';
 import type { CreateRoleSessionRequest } from '../application/role-creation-service.js';
@@ -287,6 +288,11 @@ export async function agentAction(
       }
       const result = await session.save(choice, markChanged);
       return { ...done, revision: result.revision, saved: result.saved };
+    }
+    case 'agent.rename': {
+      const result = await renamePersistentAgent(id, z.strictObject({ name: z.string() }).parse(p).name, guard);
+      markChanged();
+      return { ...done, ...result };
     }
     case 'agent.apply': {
       if (p.fresh === true) checkTarget(a);

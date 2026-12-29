@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto';
+import { currentAgentName, renamePersistentAgent } from '../application/agent-name.js';
 import { applyChatMode } from '../application/chat-mode.js';
 import type { WebServices } from './server.js';
 import { sessionAuthority } from './session-authority.js';
@@ -24,10 +25,11 @@ export function withChatModes<T extends { role: { id: string } }>(rows: T[]) {
   const cache: Parameters<typeof resolveAgentChat>[2] = new Map();
   return rows.map((row) => {
     const id = row.role?.id;
-    if (id === 'Assistant') return row;
     if (!id || !privateTranscriptBlocked(id)) return row;
-    const chat = publicAgentChat(resolveAgentChat(id, false, cache));
-    return { ...row, agentChat: chat.mode === 'legacy' ? { mode: 'unavailable' } : chat };
+    const agentName = currentAgentName(id);
+    const named = agentName ? { ...row, agentName } : row;
+    if (id === 'Assistant') return named;
+    return { ...named, agentChat: publicAgentChat(resolveAgentChat(id, false, cache)) };
   });
 }
 export function livePersonalScope(roleId: string) {
@@ -50,7 +52,14 @@ function hidden(request: FastifyRequest) {
   return true;
 }
 
-export function registerAgentPrivacy(app: FastifyInstance, auth: WebAuth, services: Pick<WebServices,'commands'>) {
+export function registerAgentPrivacy(app: FastifyInstance, auth: WebAuth, services: Pick<WebServices,'commands'|'audit'>) {
+  app.post<{ Params: { id: string } }>('/api/v1/agents/:id/name', async (request) => {
+    const authority = sessionAuthority(auth, auth.authenticate(request, true));
+    const { id } = request.params;
+    const result = await renamePersistentAgent(id, (request.body as { name?: unknown } | null)?.name, authority.guard);
+    await services.audit?.record({ requestId: request.id, roleId: id, action: 'agent.rename', result: 'succeeded' });
+    return result;
+  });
   const path = '/api/v1/agents/:id/personal/mode';
   app.get<{ Params: { id: string } }>(path, async (request) => {
     auth.authenticate(request);

@@ -68,6 +68,7 @@ export const writes = [
   'agent.cancelFresh',
   'agent.delete',
   'agent.save',
+  'agent.rename',
   'agent.apply',
   'session.hide',
   'session.hideNative',
@@ -137,7 +138,7 @@ export function isWorkAction(action: string) {
 const workspaceActions = new Set<Operation['action']>([
   'agents', 'agent.removal', 'agent.settings', 'live.settings',
   'agent.start', 'agent.stop', 'agent.restart', 'agent.fresh',
-  'agent.cancelFresh', 'agent.delete', 'agent.save', 'agent.apply', 'live.change',
+  'agent.cancelFresh', 'agent.delete', 'agent.save', 'agent.rename', 'agent.apply', 'live.change',
   'session.interrupt', 'session.command', 'session.update', 'session.resume', 'session.native',
   'session.removed', 'session.restore', 'session.hide', 'session.hideNative',
   'list.create', 'list.prefix', 'list.rename', 'list.delete', 'layout.save', 'layout.delete',

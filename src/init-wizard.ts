@@ -30,6 +30,8 @@ export { setupPermissions };
 
 export interface InitAnswers {
   assistantPermissions?: CommonPermissions;
+  /** First display name of the Assistant. The configured agent stays `Assistant`. */
+  assistantName?: string;
   subscriptions: Subscription[];
   assignmentStrategy: AssignmentStrategy;
   models: Record<WorkKind, PurposeChoice>;
@@ -313,6 +315,8 @@ export function generateSetup(answers: InitAnswers): GeneratedSetup {
     if (!/^permissions: .*$/m.test(assistant)) throw new Error('Missing Assistant permission preset');
     assistant = assistant.replace(/^permissions: .*$/m, `permissions: { approval: ${access.approval}, filesystem: ${access.filesystem} }`);
   }
+  if (answers.assistantName && answers.assistantName !== 'Assistant')
+    assistant += `identity: ${JSON.stringify(answers.assistantName)}\n`;
   files.set('agents/Assistant.yaml', assistant);
   for (const name of ['single', 'pair', 'team', 'engineering']) {
     files.set(`room_templates/${name}.yaml`, preset(`room_templates/${name}.yaml`));
@@ -534,7 +538,6 @@ export async function publishSetup(
   configuration: string, setup: GeneratedSetup,
   hooks: {
     beforeStage?(): void;
-    onFirstProfile?(): void;
     beforeArtifact?(entry: 'stage' | 'recovery'): void;
     beforePublish?(entry: 'root' | 'manifest'): void;
   } = {},
@@ -552,13 +555,6 @@ export async function publishSetup(
     const { manifestExisted, rootExisted } = locked;
     const originalRoot = rootExisted ? inode(splitRoot) : undefined;
     const originalManifest = manifestExisted ? inode(configPath) : undefined;
-    // A tunnel creates only a minimal manifest and an empty agents directory.
-    // Reinitializing any other retained setup must preserve its chat behavior.
-    const firstProfile = hooks.onFirstProfile && ((!manifestExisted && !rootExisted)
-      || (manifestExisted && rootExisted
-        && readFileSync(configPath,'utf8') === 'api_version: ours.network/fleet/v2\n'
-        && readdirSync(splitRoot).join() === 'agents'
-        && readdirSync(join(splitRoot,'agents')).length === 0));
     canonicalSetup = preserveExistingSetup(configPath, canonicalSetup);
 
     const nonce = `${new Date().toISOString().replace(/[^0-9]/g, '')}-${process.pid}-${randomUUID()}`;
@@ -599,8 +595,6 @@ export async function publishSetup(
       hooks.beforePublish?.('manifest');
       if (existsSync(configPath)) throw new Error(`refusing to overwrite unproven path during publication: ${configPath}`);
       if (inode(stageManifest) !== manifestProof) throw new Error(`staged manifest changed before publication: ${stageManifest}`);
-      // A runner can observe the profile as soon as the manifest becomes visible.
-      if (firstProfile) hooks.onFirstProfile?.();
       renameSync(stageManifest, configPath); publishedManifest = manifestProof;
       fsyncPath(parent);
       validateStaged(configPath);
