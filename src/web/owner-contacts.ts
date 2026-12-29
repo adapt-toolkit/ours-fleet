@@ -76,10 +76,10 @@ export async function contacts(
     .parse(params);
   if ((p.sender !== undefined && p.sender !== identity.address) || p.generation !== identity.generation)
     return stale();
-  // Resolve once against the pinned sender. An optional address cannot
-  // disambiguate a duplicate display name or contradict the chosen peer.
+  // Resolve once against the pinned sender. A peer is always a name and a contact always an
+  // address; with both, the address cannot settle a duplicate name or contradict the chosen peer.
   const matches = contacts.filter(c => p.peer
-    ? c.name === p.peer || c.address === p.peer
+    ? c.name === p.peer
     : c.address === p.contact);
   if (matches.length !== 1) return stale();
   const contact = matches[0]!.address;

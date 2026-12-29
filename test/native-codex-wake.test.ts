@@ -37,7 +37,7 @@ beforeEach(async () => {
   modelListed=false;writes=[];settingReply='ok';
   socket = root + '/app.sock';
   rejectStart = false; loseAck = false; dispatched = false; additions = 0; queue = []; items = [];
-  binding='Bound to "name" (cid, type test)';
+  binding='cid';
   supportsQueue = true; started=[]; steered=[]; flags=[]; rejectSteer=false;
   turn = { id: 'turn-1', status: 'inProgress' }; interrupts = []; endOnInterrupt = false;
   server = createServer();
@@ -59,7 +59,9 @@ beforeEach(async () => {
       case 'thread/loaded/list': result = { data: ['eligible', 'unrelated'], nextCursor: null }; break;
       case 'thread/read': onRead?.(); result = { thread: { id: params.threadId, source: 'vscode',
         name:'Research',cwd:'/work/ours',status: { type: turn.status==='inProgress'?'active':'idle',activeFlags:flags }, turns: [{ id: turn.id, status: turn.status, items:items.map(entry=>entry.item) }] } }; break;
-      case 'mcpServer/tool/call':result={content:[{type:'text',text:binding}]};break;
+      case 'mcpServer/tool/call':// The label repeats another address: only the structured one counts.
+        result={content:[{type:'text',text:`Bound to "x" (${agentId('Decoy')}@${'d'.repeat(64)}, type agent)`}],
+          ...(binding&&{structuredContent:{name:'x',address:binding}})};break;
       case 'thread/turns/list':result={data:[turn]};break;
       case 'turn/start':
         if(rejectStart){ws.send(JSON.stringify({id,error:{message:'Refused start'}}));return;}
@@ -209,12 +211,17 @@ it('never falls back to queue after losing the acknowledgement of an idle turn',
  expect(additions).toBe(0);
 });
 
-it('matches the bound address, ignoring the name and the hex case of the CID in the MCP display',async()=>{
+it('matches the structured bound address, ignoring the displayed text and the hex case of the CID',async()=>{
  const cid=agentId('Session') + '@'+'af'.repeat(32);
- binding='Bound to "Renamed" ('+agentId('Session')+'@'+'AF'.repeat(32)+', type agent, principal "Fixture").';
+ binding=agentId('Session')+'@'+'AF'.repeat(32);
  expect(await verifyCodexBinding(socket,'eligible',cid)).toBe(true);
  expect(await verifyCodexBinding(socket,'eligible',agentId('Other')+'@'+'af'.repeat(32))).toBe(false);
  expect(await verifyCodexBinding(socket,'eligible',agentId('Session')+'@'+'ab'.repeat(32))).toBe(false);
+ // An address that only the text shows is not a binding.
+ expect(await verifyCodexBinding(socket,'eligible',agentId('Decoy')+'@'+'d'.repeat(64))).toBe(false);
+ const bound=binding;binding='';
+ expect(await verifyCodexBinding(socket,'eligible',agentId('Decoy')+'@'+'d'.repeat(64))).toBe(false);
+ binding=bound;
  const native=new NativeCodexConversation(socket,'eligible',cid,()=>{});
  turn.status='completed';
  await native.submit('start','client');
@@ -300,7 +307,7 @@ it('drops an interrupt after browser logout during thread/read', async () => {
 
 async function feedFixture() {
   const cid=agentId('name') + '@'+'a'.repeat(64);
-  binding='Bound to "name" ('+cid+', type test)';
+  binding=cid;
   const connect=(activationGeneration='one')=>new NativeConversation({
     id:'name',cid,directory:join(root,'conv'),harness:'codex',connected:()=>true,activationGeneration,
     native:new NativeCodexConversation(socket,'eligible',cid,()=>{}),identityFence:async(_cid,work)=>work(),
@@ -402,7 +409,7 @@ it('rechecks native binding before accepting Feed input and queues only once whi
   flags=['waitingOnApproval'];
   const feed=await feedFixture();
   try{
-    const previous=binding; binding='Bound to "other" (other, type test)';
+    const previous=binding; binding='other';
     expect((await feed.ask()).statusCode).toBe(409);
     expect(additions).toBe(0);
     binding=previous;

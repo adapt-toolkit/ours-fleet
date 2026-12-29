@@ -178,19 +178,14 @@ export async function inspectCodexThread(path: string, threadId: string): Promis
   return withCodex(path, request => inspectThread(request, threadId));
 }
 
-// The name comes first and is at most 64 characters, so it can never contain a whole address.
-const boundAddress = /^Bound to "[^\n]{1,128}" \(([^\s,]+), type /u;
-
 /** Read-only verification through the target runtime's actual MCP connection. Only the address counts. */
 export async function verifyCodexBinding(path: string, threadId: string, address: string): Promise<boolean> {
   return withCodex(path, async request => {
     const result = await request('mcpServer/tool/call', {
       threadId, server: 'ours', tool: 'current_identity', arguments: {},
-    }) as { isError?: boolean; content?: Array<{ type: string; text?: string }> };
-    return !result.isError && !!result.content?.some(item => {
-      const bound = item.type === 'text' ? item.text?.match(boundAddress)?.[1] : undefined;
-      return !!bound && canonicalAddress(bound) === canonicalAddress(address);
-    });
+    }) as { isError?: boolean; structuredContent?: { address?: unknown } | null };
+    const bound = result.isError ? undefined : result.structuredContent?.address;
+    return typeof bound === 'string' && canonicalAddress(bound) === canonicalAddress(address);
   });
 }
 

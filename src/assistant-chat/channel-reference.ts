@@ -53,18 +53,6 @@ export function requireSource(id: string, revision: string) {
   if (!current.available || current.revision !== revision) throw changed();
   return context;
 }
-// A page has 50 contacts and at most 128 KiB, so a long bio is cut here.
-function shortBio(value: unknown) {
-  if (typeof value !== 'string') return '';
-  const size = (text: string) => Buffer.byteLength(JSON.stringify(text));
-  if (size(value) <= 1200) return value;
-  let text = '';
-  for (const char of value.slice(0, 1200)) {
-    if (size(text + char) > 1190) break;
-    text += char;
-  }
-  return text + '…';
-}
 export function validated(data: unknown, context: Context) {
   const { identity, contacts } = data as {
     identity?: Record<string, unknown>;
@@ -115,10 +103,10 @@ export function validated(data: unknown, context: Context) {
     result.push({
       peer,
       name,
-      // What the contact called itself when it was added, its principal and its public bio.
+      // What the contact called itself when it was added, and its principal. Its public bio can
+      // be long and is not part of this list: GET /roles/:id/contacts has it in full.
       introducedAs: text(row.introducedAs, 256),
       principalName: text(row.principalName, 256),
-      bio: shortBio(row.bio),
       at,
       type: row.type,
     });

@@ -132,12 +132,32 @@ it('protects the real Web runtime boundary and refuses native dispatch without a
 it('uses exact addresses even when contact names overlap and parses room labels containing colons', async () => {
   const short=fixture();
   short.rows.push({...row,name:'Bob Smith',address:agentId('Other') + '@'+'c'.repeat(64)});
-  expect((await short.ask('contact.remove','',{...params,peer:contact})).state).toBe('succeeded');
+  const {peer:_,...byAddress}=params;
+  expect((await short.ask('contact.remove','',byAddress)).state).toBe('succeeded');
   expect(short.call).toHaveBeenCalledOnce();
   const room=fixture();
   const peer='cowork:MSN-8 Ours App: Project';
   room.rows[0]={...row,name:peer};
   expect((await room.ask('contact.send','From Alice to '+peer+': Hello!',{...params,peer,text:'Hello!'})).state).toBe('accepted');
+});
+
+it('never reads a peer as an address or a contact as a name, even when one is named like the other', async () => {
+  const other = agentId('Other') + '@' + 'c'.repeat(64);
+  const { peer: _, ...byAddress } = params;
+  const send = { text: 'Hello!' };
+  const named = fixture();
+  named.rows.push({ ...row, name: contact, address: other });
+  // The alias of the second contact is the address of the first one.
+  await named.ask('contact.send', '', { generation: 2, peer: contact, ...send });
+  expect(named.call.mock.calls[0][1].arguments.address).toBe(other);
+  const addressed = fixture();
+  addressed.rows.push({ ...row, name: contact, address: other });
+  await addressed.ask('contact.send', '', { ...byAddress, ...send });
+  expect(addressed.call.mock.calls[0][1].arguments.address).toBe(contact);
+  const alone = fixture();
+  expect((await alone.ask('contact.send', '', { generation: 2, peer: contact, ...send })).state).toBe('rejected');
+  expect((await alone.ask('contact.send', '', { ...params, peer: contact, ...send }, 'second')).state).toBe('rejected');
+  expect(alone.call).not.toHaveBeenCalled();
 });
 
 it('resolves an exact peer without exposing addresses and refuses collisions and stale generations', async () => {

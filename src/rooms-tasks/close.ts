@@ -122,10 +122,10 @@ async function withIdentityClient<T>(work: (client: OursClient) => Promise<T>): 
 function listedIdentity(
   rows: Awaited<ReturnType<OursClient['listIdentities']>>, seat: RoomMemberSeat,
 ): Awaited<ReturnType<OursClient['listIdentities']>>[number] | undefined {
-  // The saved address decides. A member without one is looked for by the name it is created with.
+  // Only the saved address decides: another agent may have taken the name since.
+  // A member without one is looked for by the name it is created with.
   const address = seat.identity_cid && canonicalAddress(seat.identity_cid);
-  return (address && rows.find(row => canonicalAddress(row.address) === address))
-    || rows.find(row => row.name === seat.role_name);
+  return rows.find(row => address ? canonicalAddress(row.address) === address : row.name === seat.role_name);
 }
 
 /** Report whether any daemon identity — under any name — carries this exact CID. */
@@ -186,11 +186,6 @@ export async function removeExactMemberIdentity(seat: RoomMemberSeat): Promise<v
     if (!seat.identity_cid) {
       throw new Error(
         `room member '${seat.role_name}' exists without a recorded authenticated CID; identity absence is not proven; refusing removal`,
-      );
-    }
-    if (canonicalAddress(before.address) !== canonicalAddress(seat.identity_cid)) {
-      throw new Error(
-        `room member '${seat.role_name}' identity absence is not proven: CID mismatch: recorded ${seat.identity_cid}, found ${before.address}`,
       );
     }
     await releaseRetainedMemberRuntime(seat);

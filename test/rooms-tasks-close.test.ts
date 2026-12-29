@@ -127,7 +127,8 @@ describe('deterministic managed room close', () => {
   });
 
   it.each(['same-name', 'unavailable'])('refuses failed-before-state retirement when absence is not proven: %s', async mode => {
-    updateMemberSeats(ROOM_ID, [{ role_name: 'member-1', identity_cid: CID, slot: 'dev', cowork_role: 'Developer', seat_state: 'pending',
+    // Without a recorded address only the name can show that the agent may still exist.
+    updateMemberSeats(ROOM_ID, [{ role_name: 'member-1', ...(mode === 'unavailable' && { identity_cid: CID }), slot: 'dev', cowork_role: 'Developer', seat_state: 'pending',
       launch: { state: 'failed', attempt: 1, action_id: 'failed-action', updated_at: '2026-08-24T00:00:00.000Z' } }]);
     if (mode === 'unavailable') sdk.listIdentities.mockRejectedValue(new Error('daemon unavailable'));
     else sdk.listIdentities.mockResolvedValue([{ id: agentId('other'), name: 'member-1', principalCid: 'cd'.repeat(32), address: agentId('other') + '@' + 'cd'.repeat(32) }]);
@@ -191,9 +192,9 @@ describe('deterministic managed room close', () => {
     expect(cowork.closeRoom).not.toHaveBeenCalled();
   });
 
-  it('refuses never-launched cleanup when the same name has a different CID', async () => {
+  it('refuses never-launched cleanup by name alone', async () => {
     updateMemberSeats(ROOM_ID, [{
-      role_name: 'member-1', identity_cid: CID, slot: 'dev',
+      role_name: 'member-1', slot: 'dev',
       cowork_role: 'Developer', seat_state: 'pending',
       launch: { state: 'pending', attempt: 0, updated_at: '2026-08-24T00:00:00.000Z' },
     }]);
@@ -203,7 +204,7 @@ describe('deterministic managed room close', () => {
     const cowork = { closeRoom: vi.fn(async () => undefined) };
 
     await expect(closeManagedRoom({ roomId: ROOM_ID, cowork }))
-      .rejects.toThrow(/CID mismatch/);
+      .rejects.toThrow(/absence is not proven/);
     expect(sdk.removeIdentity).not.toHaveBeenCalled();
     expect(cowork.closeRoom).not.toHaveBeenCalled();
     expect(getRoomRecord(ROOM_ID)!.member_seats[0].retirement).toBeUndefined();
@@ -306,16 +307,36 @@ describe('deterministic managed room close', () => {
     expect(f.cowork.closeRoom).toHaveBeenCalledTimes(1);
   });
 
-  it('refuses to remove a same-name identity whose CID is not the room-owned CID', async () => {
+  it('completes retirement and leaves another agent that took the name of an absent member', async () => {
     const f = fixture();
     delete f.deps.removeIdentity;
     sdk.listIdentities.mockResolvedValue([{
-      id: agentId('other'), name: 'member-1', principalCid: 'cd'.repeat(32), address: agentId('other') + '@' + 'cd'.repeat(32), type: 'agent', temporary: true, temp: null, session: null,
+      id: agentId('other'), name: 'member-1', principalCid, address: agentId('other') + '@' + principalCid, type: 'agent', temporary: true, temp: null, session: null,
     }]);
-    await expect(closeManagedRoom({ roomId: ROOM_ID, cowork: f.cowork, deps: f.deps }))
-      .rejects.toThrow(/CID mismatch/);
+    const closed = await closeManagedRoom({ roomId: ROOM_ID, cowork: f.cowork, deps: f.deps });
+    expect(closed.member_seats[0].retirement?.phase).toBe('identity_absent');
     expect(sdk.removeIdentity).not.toHaveBeenCalled();
-    expect(getRoomRecord(ROOM_ID)!.member_seats[0].retirement?.phase).toBe('archive_secured');
+  });
+
+  it('removes a renamed member by its recorded address and leaves the agent that took its name', async () => {
+    const f = fixture();
+    delete f.deps.removeIdentity;
+    const other = { id: agentId('other'), name: 'member-1', principalCid, address: agentId('other') + '@' + principalCid, type: 'agent' };
+    sdk.listIdentities
+      .mockResolvedValueOnce([other, { id: agentId('member-1'), name: 'renamed', principalCid, address: agentId('member-1') + '@' + principalCid.toUpperCase(), type: 'agent' }])
+      .mockResolvedValue([other]);
+    const closed = await closeManagedRoom({ roomId: ROOM_ID, cowork: f.cowork, deps: f.deps });
+    expect(closed.state).toBe('closed');
+    expect(sdk.removeIdentity.mock.calls).toEqual([[{ id: agentId('member-1') }]]);
+  });
+
+  it('refuses to remove an identity by name alone', async () => {
+    updateMemberSeats(ROOM_ID, [{ role_name: 'member-1', slot: 'dev', cowork_role: 'Developer', seat_state: 'active' }]);
+    const f = fixture();
+    delete f.deps.removeIdentity;
+    sdk.listIdentities.mockResolvedValue([{ id: agentId('member-1'), name: 'member-1', principalCid, address: CID, type: 'agent' }]);
+    await expect(closeManagedRoom({ roomId: ROOM_ID, cowork: f.cowork, deps: f.deps })).rejects.toThrow(/absence is not proven/);
+    expect(sdk.removeIdentity).not.toHaveBeenCalled();
   });
 
   it('accepts NO_SUCH_IDENTITY only after the exact recorded CID was observed and absence confirmed', async () => {

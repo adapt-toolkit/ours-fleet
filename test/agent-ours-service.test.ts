@@ -13,6 +13,7 @@ import {
   storeRoomSecret,
   privateRuntimeRoot,
   readRoomReadiness,
+  readDefaultPrincipalCid,
 } from '../src/agent-ours/service.js';
 const principalCid = 'a'.repeat(64);
 const roomAddress = agentId('cowork:room') + '@' + 'b'.repeat(64);
@@ -31,6 +32,7 @@ const daemon = vi.hoisted(() => ({
   localAdmissions: 0,
   profileWrites: [] as string[],
   failPersona: false,
+  principals: [] as unknown[],
 }));
 vi.mock('@ours.network/sdk/client', async (importOriginal) => ({
   ...await importOriginal<typeof import('@ours.network/sdk/client')>(),
@@ -38,6 +40,7 @@ vi.mock('@ours.network/sdk/client', async (importOriginal) => ({
     let local: string | undefined;
     const current = () => daemon.rows.get(daemon.owners.get(opts.leaseToken) ?? local);
     return {
+      listPrincipals: async () => daemon.principals,
       listIdentities: async () =>
         [...daemon.rows.values()].map(row => ({ ...row, principalCid: row.principalCid.toUpperCase() })),
       createIdentity: async (args: any) => create(args, false),
@@ -149,6 +152,14 @@ beforeEach(() => {
 afterEach(() => {
   delete process.env.OURS_FLEET_HOME;
   rmSync(root, { recursive: true, force: true });
+});
+it('reads the default principal by its mark, not by its name', async () => {
+  const other = { handle: 'other', name: 'default', cid: 'E'.repeat(64), default: false, routable: true, identities: 0 };
+  const env = { OURS_CONFIG: role.env!.OURS_CONFIG };
+  daemon.principals = [other, { handle: 'default', name: 'alice@host', cid: 'AB'.repeat(32), default: true, routable: true, identities: 1 }];
+  expect(await readDefaultPrincipalCid(env)).toBe('ab'.repeat(32));
+  daemon.principals = [other];
+  await expect(readDefaultPrincipalCid(env)).rejects.toThrow('DEFAULT_PRINCIPAL_UNAVAILABLE');
 });
 it.each(['ordinary','template','custom path','corrupt proof'])('starts a registered permanent member with %s and isolates chat failures', async variant => {
   await import('../src/harness/codex.js');

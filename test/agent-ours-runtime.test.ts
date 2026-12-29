@@ -276,14 +276,17 @@ it('malformed release response retains cleanup pending', async () => {
 it('later room admission preserves serving instance and does not rewrite startup room', async () => {
   const f = fixture({ temporary: true });
   try {
-    f.deps.client.addContact = async () => ({ address: 'ROOM2' }) as any;
+    // The SDK writes the principal CID in upper case, the room record keeps it in lower case.
+    const room = (name: string, cid: string) => agentId(name) + '@' + cid;
+    f.deps.client.addContact = async () => ({ address: room('ROOM2', 'AB'.repeat(32)) }) as any;
     await f.runtime.prepare(); await f.runtime.startHarness(async () => {});
     const before = f.runtime.snapshot;
-    await f.runtime.joinAdditionalRoom('private-invite', 'ROOM2');
+    await f.runtime.joinAdditionalRoom('private-invite', room('ROOM2', 'ab'.repeat(32)));
     expect(f.runtime.snapshot).toEqual(before);
-    await expect(f.runtime.joinAdditionalRoom('private-invite', 'WRONG')).rejects.toThrow('CID_MISMATCH');
+    for (const wrong of [room('OTHER', 'ab'.repeat(32)), room('ROOM2', 'cd'.repeat(32))])
+      await expect(f.runtime.joinAdditionalRoom('private-invite', wrong)).rejects.toThrow('CID_MISMATCH');
     await f.runtime.terminal();
-    await expect(f.runtime.joinAdditionalRoom('private-invite', 'ROOM2')).rejects.toThrow('NOT_READY');
+    await expect(f.runtime.joinAdditionalRoom('private-invite', room('ROOM2', 'ab'.repeat(32)))).rejects.toThrow('NOT_READY');
   } finally { f.cleanup(); }
 });
 

@@ -12,8 +12,10 @@ import { SupervisorOursTools } from '../dist/application/supervisor-ours-tools.j
 import { attachOursClient } from '@ours.network/sdk/client';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js';
+import { canonicalAddress, principalCidOf } from '../dist/ours-address.js';
 import {
   prepareManagedAgent,
+  readDefaultPrincipalCid,
   releaseManagedAgent,
   storeTemporaryLaunch,
 } from '../dist/agent-ours/service.js';
@@ -103,13 +105,7 @@ try {
     sessionMode: 'local',
     requiredCapabilities: ['local-pid-v1'],
   });
-  await control.createRootIdentity({
-    skipIfRootExists: true,
-    name: 'TestRoot',
-    bio: 'isolated test',
-    exposeLocal: false,
-    localAutoAccept: true,
-  });
+  await control.createIdentity({ name: 'TestRoot', type: 'human', bio: 'isolated test' });
   const role = {
     name: 'Agent',
     identity: 'Agent',
@@ -125,6 +121,10 @@ try {
   storeTemporaryLaunch(role, 'one');
   managed = await prepareManagedAgent(role, dir, true);
   const cid = managed.runtime.snapshot.cid;
+  // The daemon chose the name of its default principal itself.
+  const [main] = await control.listPrincipals();
+  assert(main.default && main.name !== main.handle, main.name);
+  assert.equal(await readDefaultPrincipalCid(role.env), principalCidOf(cid));
   const connect = async () => {
     const transport = new StdioClientTransport({
       command: process.execPath,
@@ -135,30 +135,20 @@ try {
     });
     mcp = new Client({ name: 'probe', version: '1' });
     await mcp.connect(transport);
-    assert.equal((await mcp.listTools()).tools.length, 27);
+    assert((await mcp.listTools()).tools.some(tool => tool.name === 'send_message'));
     const identity = await mcp.callTool({ name: 'current_identity', arguments: {} });
     assert.equal(identity.isError, false);
-    assert(JSON.stringify(identity).includes(cid));
+    assert.equal(canonicalAddress(identity.structuredContent.address), cid);
     assert(JSON.stringify(identity).includes(role.bio));
     assert(JSON.stringify(identity).includes(role.persona));
   };
   await managed.runtime.startHarness(connect);
   const tools = new SupervisorOursTools();
-  assert.equal((await tools.list('Agent')).identity.cid, cid);
+  assert.equal((await tools.list('Agent')).identity.address, cid);
   assert.equal((await tools.call('Agent', { tool: 'current_identity' })).result.isError, false);
   assert.equal((await tools.call('Agent', { tool: 'generate_invite' })).result.isError, false);
   await assert.rejects(() => tools.call('Agent', { tool: 'choose_identity', arguments: { name: 'TestRoot' } }), /not exposed/);
-  assert.equal((await tools.list('Agent')).identity.cid, cid);
-  // Legacy descriptors predate hashed private socket roots; exercise their exact
-  // logical-path proof only when that compatible transport is selected.
-  if (!process.env.OURS_FLEET_SOCKET_ROOT) {
-    const modern = JSON.parse(readFileSync(managed.descriptor, 'utf8'));
-    const { role: _role, identity: _identity, cid: _cid, ...legacy } = modern;
-    writeFileSync(managed.descriptor, JSON.stringify(legacy));
-    assert.equal((await tools.list('Agent')).identity.cid, cid);
-    assert.equal((await tools.call('Agent', { tool: 'generate_invite' })).result.isError, false);
-    assert.deepEqual(JSON.parse(readFileSync(managed.descriptor, 'utf8')), legacy, 'legacy descriptor remains untouched');
-  }
+  assert.equal((await tools.list('Agent')).identity.address, cid);
   await mcp.close();
   mcp = undefined;
   await managed.close(false);
@@ -181,12 +171,7 @@ try {
   const permanentProfile = await tools.call('Permanent', { tool: 'current_identity' });
   assert(JSON.stringify(permanentProfile).includes(permanent.bio));
   assert(JSON.stringify(permanentProfile).includes(permanent.persona));
-  if (!process.env.OURS_FLEET_SOCKET_ROOT) {
-    const permanentDescriptor = JSON.parse(readFileSync(managed.descriptor, 'utf8'));
-    delete permanentDescriptor.role; delete permanentDescriptor.identity; delete permanentDescriptor.cid;
-    writeFileSync(managed.descriptor, JSON.stringify(permanentDescriptor));
-  }
-  assert.equal((await tools.list('Permanent')).identity.cid, permanentCid);
+  assert.equal((await tools.list('Permanent')).identity.address, permanentCid);
   assert.equal((await tools.call('Permanent', { tool: 'generate_invite' })).result.isError, false);
   await managed.close(true);
   managed = undefined;

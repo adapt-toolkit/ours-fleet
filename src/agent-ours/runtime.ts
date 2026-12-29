@@ -266,7 +266,7 @@ export class AgentOursRuntime {
     const release = await this.admit();
     try {
       const contact = await this.deps.client.addContact({ invite });
-      if (contact.address !== expectedRoomCid) throw Error('ADDITIONAL_ROOM_CID_MISMATCH');
+      if (canonicalAddress(contact.address) !== canonicalAddress(expectedRoomCid)) throw Error('ADDITIONAL_ROOM_CID_MISMATCH');
       await this.verify();
     } finally { release(); }
   }

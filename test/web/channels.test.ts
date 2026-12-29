@@ -15,7 +15,7 @@ const contact = (remote: string, type = 'human', principalCid = cid) => ({
   introducedAs: remote,
   principalName: 'fixture@host',
   principalCid,
-  bio: '',
+  bio: 'A long public text',
   address: agentId(remote) + '@' + principalCid,
   type,
 });
@@ -179,7 +179,7 @@ it('limits discovery to the active authenticated source and rechecks revisions o
     expect(
       [...page.json().items, ...newer.json().items, ...end.json().items].find((r) => r.peer === one.address),
     ).toEqual({
-      peer: one.address, name: 'Friend', introducedAs: 'Zoë', principalName: 'fixture@host', bio: '', at: stamp, type: 'human',
+      peer: one.address, name: 'Friend', introducedAs: 'Zoë', principalName: 'fixture@host', at: stamp, type: 'human',
     });
     channelContacts.mockResolvedValueOnce({ identity, contacts: [...contacts, { ...contact('x'), address: 'Zoë@' + cid }] });
     const malformed = await read(a);
