@@ -34,8 +34,8 @@ export async function sealedDevice(origin: string, code: Code, path = 'sealed') 
   return {
     request: call,
     /** Links this key; like the App, everything after it goes through a new connection. */
-    async pair(label: string) {
-      const response = await call('/fleet/api/v1/devices/pair', { method: 'POST', body: JSON.stringify({ enrollment: code.enrollment, workspaceId: code.workspaceId, label }) });
+    async pair(label: string, enrollment = code.enrollment) {
+      const response = await call('/fleet/api/v1/devices/pair', { method: 'POST', body: JSON.stringify({ enrollment, workspaceId: code.workspaceId, label }) });
       await connection?.close(); connection = undefined;
       return response;
     },

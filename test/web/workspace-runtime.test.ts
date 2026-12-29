@@ -57,14 +57,23 @@ it.each(['https://app.ours.network','https://app.ours-tunnel.com'].flatMap(appOr
   expect(listeners.length).toBeGreaterThanOrEqual(2);expect(listeners).toContain(bound.port);
   const before=observed.length;
   for(const listener of listeners)for(const Host of [host,'127.0.0.1:'+listener,'localhost'])
-   for(const headers of [{},{Origin:appOrigin},{Origin:'https://'+host},{'Sec-Fetch-Site':'none'},{Authorization:'Bearer '+code.hostKey},{'X-Ours-Gateway':'x'.repeat(43)},{Cookie:'ofs_session=x','X-Forwarded-For':'127.0.0.1'}])
-    for(const [method,path] of [['GET','/'],['GET','/fleet'],['GET','/fleet/api/v1/devices'],['GET','/api/v1/devices'],['GET','/api/v1/meta'],['POST','/api/v1/auth/bootstrap'],['POST','/api/v1/auth/anonymous'],['POST','/fleet/api/v1/devices/pair'],['POST','/fleet/api/v1/devices/enroll'],['POST','/fleet/api/v1/devices/refresh'],['GET','/messenger/api/identity'],['POST','/messenger/api/contacts/add']]) {
+   for(const headers of [{},{Origin:appOrigin},{Origin:'https://'+host},{'Sec-Fetch-Site':'none'},{Authorization:'Bearer '+code.hostKey},{'X-Ours-Gateway':'x'.repeat(43)},{Cookie:'ofs_session=x','X-Forwarded-For':'127.0.0.1'},{'CF-Connecting-IP':'192.0.2.1','CF-Ray':'x','CDN-Loop':'cloudflare',Authorization:'Bearer '+'b'.repeat(43)}])
+    for(const [method,path] of [['GET','/'],['GET','/fleet'],['GET','/fleet/api/v1/devices'],['GET','/api/v1/devices'],['GET','/api/v1/meta'],['POST','/api/v1/auth/bootstrap'],['POST','/api/v1/auth/anonymous'],['POST','/fleet/api/v1/devices/pair'],['POST','/fleet/api/v1/devices/enroll'],['POST','/fleet/api/v1/devices/refresh'],['GET','/messenger/api/identity'],['POST','/messenger/api/contacts/add'],['POST','/api/v1/layout-bindings/binding/control']]) {
      const response=await browserRequest(`http://127.0.0.1:${listener}${path}`,{method,headers:{Host,...headers as Record<string,string>,'Content-Type':'application/json'},...(method==='POST'?{body:JSON.stringify({...code,label:'x'})}:{})}).catch(()=>undefined);
      // The transport's own inner port speaks no HTTP at all; everything that does answers with a refusal.
-     if(response)expect([400,403,404,426],`${listener} ${method} ${path} ${JSON.stringify(headers)}`).toContain(response.status);
+     if(response)expect([400,401,403,404,426],`${listener} ${method} ${path} ${JSON.stringify(headers)}`).toContain(response.status);
      const text=await response?.text() ?? '';expect(text).not.toContain(code.enrollment);expect(text).not.toContain('"devices"');
     }
   expect(observed.length).toBe(before);
+  // A key nobody linked gets a channel that can only ask for a link; Fleet and the services never hear of it.
+  const stranger=await sealedDevice(origin,code);
+  for(const [method,path] of [['GET','/fleet/api/v1/devices'],['GET','/fleet/api/v1/devices/current'],['POST','/fleet/api/v1/devices/link'],['GET','/fleet/api/v1/meta'],['GET','/fleet/api/v1/roles'],['GET','/messenger/api/identity'],['POST','/messenger/api/contacts/add'],['GET','/notifications/api/v1/summary'],['GET','/cowork/api/x'],['GET','/daemon/voice/credentials'],['GET','/fleet/api/v1/devices/pair'],['POST','/fleet/api/v1/devices/pair/'],['POST','/fleet/api/v1/devices/../devices/pair']]) {
+   const response=await stranger.request(path,{method,...(method==='POST'?{body:'{}'}:{})});
+   expect(response.status,`${method} ${path}`).toBe(401);expect(await response.text()).not.toContain('devices');
+  }
+  expect((await stranger.pair('Wrong code','w'.repeat(43))).status).toBe(403);
+  expect((await requestWebControl('list-devices') as {devices:unknown[]}).devices).toEqual([]);
+  expect(observed.length).toBe(before);await stranger.close();
   // The same code still links a device through the sealed channel: no readable attempt spent it.
   const device=await sealedDevice(origin,code);
   expect((await device.pair('Browser fixture')).status).toBe(200);
