@@ -23,8 +23,8 @@ retain their separate lifetimes.
 `GET /api/v1/roles/:id/conversation/events?expectedGeneration=GENERATION&after=CURSOR`
 uses the existing Fleet route boundary, including `/fleet/api/v1/...` through the
 prefix gateway. Use authenticated `fetch`, then read the response body. Cookies
-work for standalone and same-origin frame access; the hosted App sends its current
-workspace access bearer in `Authorization`. Query parameters are data, never
+work for standalone and same-origin frame access; a hosted App's request is
+authenticated by the sealed channel it arrives in. Query parameters are data, never
 credentials. `after` is a nonnegative safe integer; generation is required.
 No new WebSocket path, controller lease, notification acknowledgement, work
 submission, or read receipt is introduced.
@@ -135,15 +135,11 @@ Comment-only/blank SSE frames are transport activity and publish no domain recor
 
 ## Authentication, fallback and filesystem assumptions
 
-The stream is bound to its **opening** credential deadline. Rotating access lasts
-at most five minutes; it is not renewable in place. On `auth-expired`, obtain the
-renewed access credential and reconnect using only same-generation certified
-coverage. Count this normal auth reconnect separately from degraded operation.
-Fixed credentials use their device/sunset deadline. Cookie idle expiry is checked
+The stream is bound to the session that opened it. A linked device has no deadline:
+its streams end when it is removed. Cookie idle expiry is checked
 without updating lastSeenAt, including the exact 30-minute boundary; ordinary
 requests still update activity. Absolute expiry and revocation also end streams.
-The terminal resync uses `capability:"auth-expired"`, with retry `"authenticate"`
-for rotating credentials or `"reauthenticate"` for cookies/fixed credentials.
+The terminal resync uses `capability:"auth-expired"` with retry `"reauthenticate"`.
 Actions after expiry must reauthenticate; heartbeats cannot refresh session policy.
 
 `conversation_live_complete` describes current intersection of healthy role
