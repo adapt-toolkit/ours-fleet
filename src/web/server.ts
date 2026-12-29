@@ -334,7 +334,7 @@ export async function buildWebServer(
   app.post('/api/v1/devices/refresh',async (request,reply) => {
     reply.header('Cache-Control','no-store');
     // Optional: account servers from before receipts send none.
-    const receipt=(request.body as Record<string, unknown>).receipt;
+    const receipt=(request.body as Record<string, unknown> | null | undefined)?.receipt;
     return auth.refreshWorkspace(request,refreshInput(request,'refreshToken'),typeof receipt==='string' ? receipt : undefined);
   });
   app.post('/api/v1/devices/exchange',async (request,reply) => {

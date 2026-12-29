@@ -64,6 +64,8 @@ it('serves rotating workspace credentials to the account server only, through th
   expect((await call(api+'/devices/refresh',{headers:page(link.accessToken),body:{refreshToken:link.refreshToken}})).status).toBe(403);
   expect((await call(api+'/devices/refresh',{body:{refreshToken:link.accessToken}})).status).toBe(401);
   expect((await call(api+'/devices/refresh',{body:{}})).status).toBe(400);
+  expect((await call(api+'/devices/refresh',{method:'POST'})).status).toBe(400);
+  expect((await call(api+'/devices/refresh',{body:null})).status).toBe(400);
   // The link is intact after every refused attempt.
   expect((await call(api+'/devices',{headers:page(link.accessToken)})).body.devices.filter((device:{revokedAt:number|null})=>device.revokedAt===null)).toHaveLength(1);
 
