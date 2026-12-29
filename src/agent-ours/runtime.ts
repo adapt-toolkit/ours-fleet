@@ -275,7 +275,11 @@ export class AgentOursRuntime {
     try { const data=await this.deps.client.listContacts(); await this.verify(); return {identity:{name:this.name,address:this.state.cid,generation:this.state.generation},...data}; }
     finally {release();}
   }
-  /** Project only remote humans and agents. Never publish the daemon identity list. */
+  /**
+   * Every external contact is a channel, whatever its type: the person's Messenger on another computer
+   * is an `application`. External means another principal than those of this daemon. Never publish the
+   * daemon identity list.
+   */
   async readChannelContacts() {
     const release = await this.admit();
     try {
@@ -288,15 +292,15 @@ export class AgentOursRuntime {
         if (!OURS_ADDRESS.test(address)) throw Error('INVALID_LOCAL_IDENTITY');
         return canonicalAddress(address);
       }));
+      const own = new Set([...local].map(principalCidOf));
       if (!this.state.cid || !local.has(canonicalAddress(this.state.cid))) throw Error('IDENTITY_CHANGED');
       const { contacts } = await client.listContacts();
       await this.verify();
       let incomplete=false;
       const remote = contacts.filter(row => {
         if (!row || typeof row.address!=='string') {incomplete=true;return false;}
-        if (!['agent', 'human'].includes(row.type)) return false;
         if (!OURS_ADDRESS.test(row.address)) {incomplete=true;return false;}
-        return !local.has(canonicalAddress(row.address));
+        return !own.has(principalCidOf(row.address));
       });
       return {
         identity: { name: this.name, address: this.state.cid, generation: this.state.generation,

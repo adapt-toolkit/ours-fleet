@@ -23,14 +23,17 @@ const one = contact('Zoë'),
   two = contact('zoë', 'agent');
 const stamp = '2026-01-02T03:04:05.000Z';
 
-it('reads external contacts and actor-specific activity only, without channel mutations or history access', async () => {
-  const internal = contact('Worker', 'agent'),
+it('reads every external contact and actor-specific activity only, without channel mutations or history access', async () => {
+  // Another computer's Messenger and room are applications; a local agent, Messenger and room share this principal.
+  const own = 'a'.repeat(64),
+    messenger = { ...contact('messenger', 'application'), name: 'Nina Petrova', introducedAs: 'Nina Petrova' },
     room = contact('Room', 'application');
-  const records = [one, two, internal, room, { ...contact('invalid'), address: 'not an address' }];
+  const internal = [contact('Worker', 'agent', own), contact('Local Messenger', 'application', own), contact('Local room', 'application', own), contact('Removed worker', 'agent', own)];
+  const records = [one, two, messenger, room, ...internal, { ...contact('invalid'), address: 'not an address' }];
   const client = {
     listIdentities: async () => [
       { name: 'Analyst', address: agentId('Analyst') + '@' + 'a'.repeat(64) },
-      { name: 'Worker', address: agentId('Worker') + '@' + cid },
+      { name: 'Worker', address: internal[0]!.address },
     ],
     listContacts: async () => ({ contacts: records }),
     getContactActivity: async () => ({
@@ -58,9 +61,11 @@ it('reads external contacts and actor-specific activity only, without channel mu
   expect(result.contacts.map((c: any) => [c.address, c.at])).toEqual([
     [one.address, stamp],
     [two.address, null],
+    [messenger.address, null],
+    [room.address, stamp],
   ]);
-  expect(JSON.stringify(result)).not.toContain('Worker');
-  expect(JSON.stringify(result)).not.toContain('Room');
+  expect(result.contacts.find((c: any) => c.address === messenger.address)).toMatchObject({ name: 'Nina Petrova', type: 'application' });
+  for (const row of internal) expect(JSON.stringify(result)).not.toContain(row.address);
   expect(release).toHaveBeenCalledOnce();
 });
 
@@ -208,5 +213,26 @@ it('limits discovery to the active authenticated source and rechecks revisions o
     expect(control.agentHistory).not.toHaveBeenCalled();
   } finally {
     await server.close();
+  }
+});
+
+it('lists and opens the remote Messenger of a person like any other external channel, and never a local identity', async () => {
+  const { fixture } = await import('./channel-fixture.js');
+  const f = await fixture();
+  try {
+    const messenger = contact('messenger', 'application'), room = contact('Room', 'application');
+    const local = contact('Local Messenger', 'application', f.s.address.split('@')[1]);
+    f.a.channelContacts.mockResolvedValue({ identity: f.a.identity, contacts: [messenger, room, one, local] } as any);
+    const listed = await f.get(f.s.roleId + '/contacts?revision=' + f.s.revision);
+    expect(listed.statusCode).toBe(200);
+    expect(listed.json().items.map((r: any) => [r.peer, r.type]).sort()).toEqual(
+      [[messenger.address, 'application'], [room.address, 'application'], [one.address, 'human']].sort(),
+    );
+    const read = await f.read(f.s, messenger.address);
+    expect(read.statusCode).toBe(200);
+    expect(read.json().items).toHaveLength(1);
+    expect((await f.read(f.s, local.address)).statusCode).toBe(409);
+  } finally {
+    await f.server.close();
   }
 });
