@@ -35,7 +35,9 @@ export const setupIntro = [
   'I can work with your files when you allow it, remind you about things and follow up without being asked. I also look after your other agents and what they work on.',
   'You decide what I can access and when I ask first.\n\nWhat would you like to call me?',
 ];
-const askBrain = (name: string) => `${name === 'Assistant' ? 'Assistant it is.' : `${name} it is. Nice to meet you.`} You can rename me at any time.\n\nTo think and answer, I use an AI subscription of yours. Let’s check which one I can use on this computer, and then choose a model.`;
+/** What a new Assistant is called until its Owner chooses a name. The App's `ASSISTANT_NAME` matches it. */
+export const ASSISTANT_NAME = 'Assistant';
+const askBrain = (name: string) => `${name === ASSISTANT_NAME ? `${name} it is.` : `${name} it is. Nice to meet you.`} You can rename me at any time.\n\nTo think and answer, I use an AI subscription of yours. Let’s check which one I can use on this computer, and then choose a model.`;
 const askAccess = 'Good choice. And when should I check with you before I change something on this computer?';
 const savedText = 'Your choices are saved. I’m starting now.';
 // A short overview, not a tour. The Assistant explains any of it on request, with its own skill.
