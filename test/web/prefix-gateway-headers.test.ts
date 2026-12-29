@@ -8,13 +8,14 @@ import { createPrefixGateway } from '../../src/web/prefix-gateway.js';
 import { WebAuth } from '../../src/web/auth.js';
 import { WorkspaceDeviceStore } from '../../src/web/workspace-devices.js';
 import { TrustedDeviceStore } from '../../src/web/device-store.js';
+import { PEER, pair, peer } from './device-fixture.js';
 
 for (const status of [200, 401, 502]) {
-  it(`forwards upstream ${status} headers and exact App CORS before the first service body byte`, async () => {
+  it(`forwards upstream ${status} headers before the first service body byte`, async () => {
     const dir = mkdtempSync(join(tmpdir(), 'gateway-response-headers-'));
     const appOrigin = 'https://app.ours.network', store = new WorkspaceDeviceStore(dir);
     const auth = new WebAuth('http://localhost', 'localhost', Date.now, new TrustedDeviceStore(join(dir, 'trusted')), undefined, store, appOrigin);
-    const link = store.mint(), device = store.enroll(link.enrollment, link.workspaceId, 'fixture');
+    const device = pair(store);
     let upstreamResponse: ServerResponse | undefined, wroteBody = false;
     const backend = createServer((_req, res) => {
       upstreamResponse = res;
@@ -23,27 +24,20 @@ for (const status of [200, 401, 502]) {
     });
     backend.listen(0, '127.0.0.1'); await once(backend, 'listening');
     const upstreamOrigin = `http://127.0.0.1:${(backend.address() as { port: number }).port}`;
-    const gateway = createPrefixGateway({ auth, fleetOrigin: upstreamOrigin, services: [{ prefix: '/messenger', origin: upstreamOrigin }] });
+    const gateway = createPrefixGateway({ auth, peer: peer(auth), fleetOrigin: upstreamOrigin, services: [{ prefix: '/messenger', origin: upstreamOrigin }] });
     gateway.server.listen(0, '127.0.0.1'); await once(gateway.server, 'listening');
     const origin = `http://127.0.0.1:${(gateway.server.address() as { port: number }).port}`;
-    auth.setBoundary(origin, new URL(origin).host);
+    auth.setBoundary(upstreamOrigin, new URL(upstreamOrigin).host);
     const controller = new AbortController(), deadline = setTimeout(() => controller.abort(), 1500);
     try {
       const response = await fetch(origin + '/messenger/api/events', {
-        headers: { origin: appOrigin, authorization: 'Bearer ' + device.token, 'sec-fetch-site': 'cross-site' }, signal: controller.signal,
+        headers: { [PEER]: device.publicKey }, signal: controller.signal,
       });
       expect(wroteBody).toBe(false);
       expect(response.status).toBe(status);
-      expect(response.headers.get('access-control-allow-origin')).toBe(appOrigin);
-      expect(response.headers.get('vary')).toBe('Origin');
-      expect(response.headers.get('access-control-expose-headers')).toContain('X-Resource-Producer');
-      expect(response.headers.get('access-control-expose-headers')).toContain('X-Resource-Baseline');
-      const preflight = await fetch(origin + '/messenger/api/contacts', { method: 'OPTIONS', headers: { origin: appOrigin,
-        'access-control-request-method': 'GET', 'access-control-request-headers': 'x-resource-connection,x-resource-view,x-resource-epoch,x-resource-baseline' } });
-      expect(preflight.status).toBe(204);
-      expect(preflight.headers.get('access-control-allow-headers')).toContain('X-Resource-Baseline');
+      expect(response.headers.get('access-control-allow-origin')).toBeNull();
       expect(response.headers.get('x-ours-workspace-auth')).toBe(status === 401 ? 'service' : null);
-      expect(store.authenticate(device.token).id).toBe(device.device.id);
+      expect(store.valid(device.device.id)).toBe(true);
       if (status === 200) {
         wroteBody = true; upstreamResponse!.write('event: sync_required\ndata: {}\n\n');
         const reader = response.body!.getReader();
@@ -61,10 +55,10 @@ for (const status of [200, 401, 502]) {
   });
 }
 
-it('forwards resource binding headers and expires neutral streams without touching cookie idle activity', async () => {
+it('forwards resource binding headers and keeps a neutral stream open until its device is removed', async () => {
   const dir = mkdtempSync(join(tmpdir(), 'gateway-neutral-'));
-  let now = Date.now();
-  const auth = new WebAuth('http://localhost', 'localhost', () => now, new TrustedDeviceStore(join(dir, 'trusted')), { version: 1, mode: 'none' });
+  let now = Date.now(); const store = new WorkspaceDeviceStore(dir, () => now);
+  const auth = new WebAuth('http://localhost', 'localhost', () => now, new TrustedDeviceStore(join(dir, 'trusted')), undefined, store, 'https://app.ours.network');
   const backend = createServer((req, res) => {
     expect(req.headers['x-resource-baseline']).toBe('baseline');
     res.writeHead(200, { 'content-type': 'text/event-stream', 'X-Resource-Producer': 'generation', 'X-Resource-Revision': '7',
@@ -72,23 +66,22 @@ it('forwards resource binding headers and expires neutral streams without touchi
   });
   backend.listen(0, '127.0.0.1'); await once(backend, 'listening');
   const upstream = `http://127.0.0.1:${(backend.address() as { port: number }).port}`;
-  const gateway = createPrefixGateway({ auth, fleetOrigin: upstream, services: [{ prefix: '/notifications', origin: upstream }] });
+  const gateway = createPrefixGateway({ auth, peer: peer(auth), fleetOrigin: upstream, services: [{ prefix: '/notifications', origin: upstream }] });
   gateway.server.listen(0, '127.0.0.1'); await once(gateway.server, 'listening');
   const origin = `http://127.0.0.1:${(gateway.server.address() as { port: number }).port}`;
-  auth.setBoundary(origin, new URL(origin).host);
-  const session = auth.anonymous({ headers: { host: new URL(origin).host, origin } } as any);
+  auth.setBoundary(upstream, new URL(upstream).host);
+  const { publicKey, device } = pair(store);
   const controller = new AbortController();
   try {
     const response = await fetch(origin + '/notifications/api/v1/events?resources=1', {
-      headers: { cookie: `ofs_session=${session.id}`, 'X-Resource-Baseline': 'baseline' }, signal: controller.signal,
+      headers: { [PEER]: publicKey, 'X-Resource-Baseline': 'baseline' }, signal: controller.signal,
     });
     expect(response.status).toBe(200); expect(response.headers.get('x-resource-producer')).toBe('generation');
-    const openedAt = session.lastSeenAt;
-    now += 1000; await new Promise(resolve => setTimeout(resolve, 1100));
-    expect(session.lastSeenAt).toBe(openedAt);
-    now += 30 * 60_000;
-    const deadline = setTimeout(() => controller.abort(Error('neutral stream failed to expire')), 2500);
-    try { await expect(response.body!.getReader().read()).rejects.not.toThrow('neutral stream failed to expire'); }
+    const reading = response.body!.getReader().read(); let settled = false; void reading.catch(() => {}).finally(() => { settled = true; });
+    now += 400 * 86_400_000; await new Promise(resolve => setTimeout(resolve, 1100)); expect(settled).toBe(false);
+    auth.revokeWorkspaceDevice(device.id);
+    const deadline = setTimeout(() => controller.abort(Error('neutral stream outlived its device')), 2500);
+    try { await expect(reading).rejects.not.toThrow('neutral stream outlived its device'); }
     finally { clearTimeout(deadline); }
   } finally {
     controller.abort(); await gateway.close(); auth.shutdown(); backend.closeAllConnections();

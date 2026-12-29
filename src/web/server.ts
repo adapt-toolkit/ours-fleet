@@ -41,6 +41,7 @@ import Fastify, { type FastifyInstance, type FastifyRequest } from 'fastify';
 import fastifyWebsocket from '@fastify/websocket';
 import type { WebSocket } from 'ws';
 import { createHmac, randomBytes } from 'node:crypto';
+import type { IncomingMessage } from 'node:http';
 import {statusFor} from './error-status.js';
 import { FleetError, normalizeError } from '../application/errors.js';
 import type { FleetQueryService } from '../application/fleet-query-service.js';
@@ -144,10 +145,19 @@ export interface WebServer {
   close(): Promise<void>;
 }
 
+/** Long enough for a device to receive the answer to its own removal. */
+const OWN_REMOVAL_GRACE_MS = 500;
+
 export async function buildWebServer(
   services: WebServices,
   boundary: { origin: string; host: string },
-  options: { auth?: WebAuth } = {},
+  options: {
+    auth?: WebAuth;
+    /** Which requests this listener takes at all, whatever they are; the workspace gateway is its only caller. */
+    admit?(request: IncomingMessage): boolean;
+    /** The code that links another device, made for the device or console session that asks. */
+    linkCode?(issuer: string): Record<string, unknown>;
+  } = {},
 ): Promise<WebServer> {
   const app = Fastify({
     trustProxy: false, bodyLimit: 512 * 1024, logger: false,
@@ -173,14 +183,7 @@ export async function buildWebServer(
     // Fleet serves an API only: nothing it returns may run, load or be framed as a page.
     reply.header('Content-Security-Policy', "default-src 'none'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'");
     if (request.url.startsWith('/api/')) reply.header('Cache-Control', 'no-store');
-    if (auth.appOrigin && request.headers.origin === auth.appOrigin && request.url.startsWith('/api/')) {
-      reply.header('Access-Control-Allow-Origin',auth.appOrigin).header('Vary','Origin');
-      reply.header('Access-Control-Allow-Methods','GET,POST,PUT,PATCH,DELETE,OPTIONS');
-      // The App binds resource reads by these headers; it must be able to send and read them cross-origin.
-      reply.header('Access-Control-Expose-Headers','X-Ours-Workspace-Auth, X-Ours-Request-Id, X-Resource-Producer, X-Resource-Revision, X-Resource-Source-Generation, X-Resource-Source-Position, X-Resource-Connection, X-Resource-View, X-Resource-Epoch, X-Resource-Baseline');
-      reply.header('Access-Control-Allow-Headers','Authorization,Content-Type,X-CSRF-Token,Idempotency-Key,X-Ours-Messenger-CSRF,X-Resource-Connection,X-Resource-View,X-Resource-Epoch,X-Resource-Baseline');
-      if (request.method === 'OPTIONS') {auth.validateBoundary(request,false);return reply.code(204).send();}
-    }
+    if (options.admit && !options.admit(request.raw)) throw new FleetError('forbidden', 'this workspace answers through its sealed channel only');
     auth.validateBoundary(request, false);
   });
 
@@ -319,48 +322,28 @@ export async function buildWebServer(
   });
 
   app.get('/api/v1/workspace/identity',async () => auth.workspaceIdentity());
-  app.post('/api/v1/devices/enroll',async (request,reply) => {
-    reply.header('Cache-Control','no-store');
-    const input=request.body as { enrollment: string; workspaceId: string; label: string; credential?: unknown };
-    if (!input) throw new FleetError('invalid_request','device enrollment body required');
-    return auth.enrollWorkspace(request,input);
-  });
-  // Refresh credentials travel between the account server and this host; these routes refuse browsers.
-  const refreshInput=(request: { body: unknown }, name: 'refreshToken' | 'refreshHash') => {
-    const value=(request.body as Record<string, unknown> | null)?.[name];
-    if (typeof value!=='string') throw new FleetError('invalid_request',`${name} is required`);
-    return value;
-  };
-  app.post('/api/v1/devices/refresh',async (request,reply) => {
-    reply.header('Cache-Control','no-store');
-    // Optional: account servers from before receipts send none.
-    const receipt=(request.body as Record<string, unknown> | null | undefined)?.receipt;
-    return auth.refreshWorkspace(request,refreshInput(request,'refreshToken'),typeof receipt==='string' ? receipt : undefined);
-  });
-  app.post('/api/v1/devices/exchange',async (request,reply) => {
-    reply.header('Cache-Control','no-store');
-    return auth.exchangeWorkspace(request);
-  });
-  app.post('/api/v1/devices/revoke',async request => ({revoked:auth.revokeWorkspaceRefresh(request,refreshInput(request,'refreshHash'))}));
+  // A device is linked by the gateway, which knows the key its channel proved; see prefix-gateway.ts.
   app.post('/api/v1/devices/link',async (request,reply) => {
-    const proof=(request.body as Record<string, unknown> | null)?.refreshToken;
-    if (proof!==undefined) {
-      reply.header('Cache-Control','no-store');
-      const {enrollment,enrollmentExpiresAt,...credentials}=auth.linkWorkspaceDevice(request,refreshInput(request,'refreshToken'));
-      return {...credentials,code:{version:1,origin:auth.origin,enrollment,workspaceId:credentials.workspaceId,expiresAt:enrollmentExpiresAt}};
-    }
     const session=auth.authenticate(request,true);
-    // A short-lived access credential must not be able to create a lasting one.
-    if (session.rotating) throw new FleetError('forbidden','linking another device requires this link\'s refresh credential');
-    return {version:1,origin:auth.origin,...auth.workspaceEnrollment(session.id)};
+    reply.header('Cache-Control','no-store');
+    if (!options.linkCode) throw new FleetError('capability_unavailable','workspace device access is not configured');
+    return options.linkCode(session.id);
   });
-  app.get('/api/v1/devices/current',async request => {
-    const session=auth.authenticate(request);
+  const ownDevice=(session: { id: string }) => {
     if (!session.id.startsWith('workspace:')) throw new FleetError('resource_not_found','no workspace device');
-    return {deviceId:session.id.slice(10),authorizedUntil:session.absoluteExpiresAt};
-  });
+    return session.id.slice(10);
+  };
+  app.get('/api/v1/devices/current',async request => ({deviceId:ownDevice(auth.authenticate(request))}));
   app.get('/api/v1/devices',async request => {auth.authenticate(request);return {devices:auth.listWorkspaceDevices()};});
-  app.delete<{Params:{id:string}}>('/api/v1/devices/:id',async request => {auth.authenticate(request,true);auth.revokeWorkspaceDevice(request.params.id);return {revoked:true};});
+  app.delete<{Params:{id:string}}>('/api/v1/devices/:id',async (request,reply) => {
+    const session=auth.authenticate(request,true),id=request.params.id==='current' ? ownDevice(session) : request.params.id;
+    if (session.id!==`workspace:${id}`) {const revoked=auth.revokeWorkspaceDevice(id);if(!revoked)throw new FleetError('resource_not_found','this device is not linked');return {revoked};}
+    // A device removing itself loses its channel with its link. The link ends now; the channel
+    // stays only long enough to carry this answer, so the device knows it was heard.
+    const revoked=auth.retireWorkspaceDevice(id);
+    reply.raw.once('close',()=>setTimeout(()=>auth.endWorkspaceDevice(id),OWN_REMOVAL_GRACE_MS));
+    return {revoked};
+  });
 
   app.get('/api/v1/meta', async request => {
     auth.authenticate(request);
@@ -1811,23 +1794,18 @@ export async function buildWebServer(
     const close = () => { if (ended) return; ended = true; unbind?.(); if (heartbeat) clearInterval(heartbeat); follow?.close(); reply.raw.end(); };
     const write = (value: unknown) => { if (!ended && (!allowed() || !reply.raw.write(JSON.stringify(value) + '\n'))) close(); };
     reply.raw.once('close', close);
-    // A voice session outlives one access credential; its page renews this stream by name.
-    const renewal = browser.rotating ? randomBytes(32).toString('base64url') : undefined;
-    unbind = auth.bindTransport(browser, close, renewal);
+    unbind = auth.bindTransport(browser, close);
     try {
       follow = await control.followConversation({
         after: page.nextCursor,
-        onPage: current => { if (current.snapshot.sessionGeneration !== generation) { write({ error: 'Agent session changed. Start live voice again.' }); close(); } else write({ ready: true, ...(renewal ? { renewal } : {}) }); },
+        onPage: current => { if (current.snapshot.sessionGeneration !== generation) { write({ error: 'Agent session changed. Start live voice again.' }); close(); } else write({ ready: true }); },
         onEvent: event => { if (event.sessionGeneration !== generation) { write({ error: 'Agent session changed. Start live voice again.' }); close(); } },
         onClose: () => close(),
       });
       if (ended) follow.close();
-      // A renewable stream is ended by its own deadline and by revocation, not by the first credential's expiry.
-      else heartbeat = setInterval(() => { try { if (!renewal) auth.authenticate(request); write({ heartbeat: true }); } catch { close(); } }, 10_000);
+      else heartbeat = setInterval(() => { try { auth.authenticate(request); write({ heartbeat: true }); } catch { close(); } }, 10_000);
     } catch { write({ error: 'Agent controller connection failed.' }); close(); }
   });
-
-  app.post<{ Params: { id: string } }>('/api/v1/transports/:id/renew', async request => auth.renewTransport(request, request.params.id));
 
   app.post('/api/v1/ws-tickets', async request => {
     const body = request.body as {

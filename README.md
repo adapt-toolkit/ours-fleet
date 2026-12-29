@@ -152,12 +152,13 @@ launch readiness and the managed task workflow excludes `spawn`.
 ## Local HTTP service
 
 Fleet is an HTTP backend. It serves no pages, bundles no frontend and opens no
-browser: every screen belongs to the App, which calls this API with a device
-credential. Any address outside `/api/` answers JSON `404`.
+browser: every screen belongs to the App, which calls this API inside a sealed
+channel to a linked device. Any address outside `/api/` answers JSON `404`.
 
 ```sh
 ours-fleet setup-tunnel <encoded-v2-grant> # App command; prints QR and connection code
 ours-fleet link-device                 # connect another browser or device
+ours-fleet devices                     # list linked devices; --remove <id> ends one
 # choose a free port for an isolated test:
 ours-fleet web serve --port 0
 # nginx/TLS terminates at the declared origin; fleet remains loopback-bound
@@ -175,11 +176,9 @@ login persistence requires linger; the installer reports when it is missing but
 never enables it or requests root privileges.
 
 Use `ours-fleet web revoke-all` to revoke every linked device and active
-session. Only a domain-separated SHA-256 device-secret hash and bounded
-timestamps are stored in the owner-private fleet state directory (`0700`
-directory, `0600` atomic file). App browser links use 5-minute access
-credentials and rotating refresh credentials; see
-[workspace onboarding](docs/workspace-onboarding.md#browser-link-credentials). The link and revoke controls use an
+session. A linked device is its public key in the owner-private fleet state
+directory (`0700` directory, `0600` files); it does not expire. See
+[linked devices](docs/workspace-onboarding.md#linked-devices). The link and revoke controls use an
 owner-private Unix socket; local processes running as the same OS user are
 therefore inside the trust boundary.
 

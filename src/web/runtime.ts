@@ -8,8 +8,11 @@ import { nativeParticipationRoot } from '../native-participation.js';
 import { ConversationRoleObserver, type ConversationRoleState } from '../application/conversation-role-observer.js';
 import { replaceFileAtomically } from '../atomic-file.js';
 import {validateAccountBasePath,validateAccountOrigin} from '../account-origin.js';
-import { startWorkspaceTunnel } from './workspace-tunnel.js';
+import { startWorkspaceTunnel, type WorkspaceTunnel } from './workspace-tunnel.js';
 import {createPrefixGateway,type ServiceTarget} from './prefix-gateway.js';
+import { createWorkspaceEndpoint } from './workspace-endpoint.js';
+import { createHostKey, createSealedEndpoint, hostPublicKey, type SealedEndpoint, type SealedPeer } from '../sealed/index.js';
+import { randomBytes, timingSafeEqual } from 'node:crypto';
 import {readClientProfile} from '../client-profile.js';
 import {readPrivateFile} from '@ours.network/sdk/connector';
 import { LayoutBindingGrants } from '../rooms-tasks/layout-binding-grants.js';
@@ -132,11 +135,12 @@ export async function startWebConsole(options: StartWebOptions): Promise<Running
   const bindingFile=resolve(stateRoot(),'workspace','binding.json');
   let appOrigin:string|undefined,accountBasePath:'/nightly'|undefined;
   try {if(existsSync(bindingFile)){const binding=JSON.parse(readFileSync(bindingFile,'utf8'));appOrigin=validateAccountOrigin(binding.appOrigin);accountBasePath=validateAccountBasePath(binding.accountBasePath)||undefined;}}catch(error){lock.release();throw error;}
+  const devices = new WorkspaceDeviceStore(webDir);
   const auth = new WebAuth(
     publicOrigin?.origin ?? `http://127.0.0.1:${requestedPort}`,
     publicOrigin?.host ?? `127.0.0.1:${requestedPort}`,
     Date.now, new TrustedDeviceStore(webDir),
-    access, new WorkspaceDeviceStore(webDir),appOrigin,accountBasePath,
+    access, devices,appOrigin,accountBasePath,
   );
   const backend = pickBackend();
   const repository = new RoleRepository({
@@ -261,6 +265,16 @@ export async function startWebConsole(options: StartWebOptions): Promise<Running
     configPath: options.configPath, ops, sessions: sessionRemoval,
     currentControlRole: process.env.OURS_FLEET_PROXY_CALLER,
   });
+  // In a workspace the tunnel's far side is not trusted, and it may point the tunnel at any port here.
+  // So Fleet's own listener takes requests only from this process's gateway, which names them with
+  // this value, and the gateway serves only the inside of sealed channels.
+  const passage = randomBytes(32).toString('base64url'), fleetHeaders = { 'x-ours-gateway': passage };
+  const admitted = (value: unknown) => typeof value === 'string' && value.length === passage.length && timingSafeEqual(Buffer.from(value), Buffer.from(passage));
+  const hostKey = workspaceGateway ? devices.hostKey(createHostKey) : undefined;
+  const linkCode = (issuer: string | null = null) => {
+    if (!hostKey) throw new FleetError('capability_unavailable', 'connect this computer to a workspace first: ours-fleet setup-tunnel');
+    return { version: 2, origin: auth.origin, hostKey: hostPublicKey(hostKey), ...auth.workspaceEnrollment(issuer) };
+  };
   let server: WebServer;
   let services: WebServices;
   try {
@@ -312,7 +326,7 @@ export async function startWebConsole(options: StartWebOptions): Promise<Running
       throw new FleetError('capability_unavailable', 'role session backend is unavailable');
     },
     };
-    server = await buildWebServer(services, { origin: `http://127.0.0.1:${requestedPort}`, host: `127.0.0.1:${requestedPort}` }, { auth });
+    server = await buildWebServer(services, { origin: `http://127.0.0.1:${requestedPort}`, host: `127.0.0.1:${requestedPort}` }, { auth, linkCode, ...(workspaceGateway ? { admit: request => admitted(request.headers['x-ours-gateway']) } : {}) });
   } catch (error) {
     lock.release();
     throw error;
@@ -324,25 +338,32 @@ export async function startWebConsole(options: StartWebOptions): Promise<Running
   const localHost = `127.0.0.1:${actual.port}`;
   const browserOrigin = publicOrigin?.origin ?? `http://${localHost}`;
   const browserHost = publicOrigin?.host ?? localHost;
-  let gateway:ReturnType<typeof createPrefixGateway>|undefined;
+  let gateway:ReturnType<typeof createPrefixGateway>|undefined,sealed:SealedEndpoint|undefined,endpoint:ReturnType<typeof createWorkspaceEndpoint>|undefined;
+  // Everything a tunnel can reach goes first, then the channels in it, then what served them.
+  const closeGateway=async()=>{await endpoint?.close();await sealed?.close();await gateway?.close();};
   if(workspaceGateway)try{
     const profile=readClientProfile(),provider=new URL(profile.serverUrl),credential=readPrivateFile(profile.credentialPath,4096).toString('utf8').trim();
     const basePath=provider.pathname.replace(/\/$/,'');
-    const services:ServiceTarget[]=['daemon','cowork','messenger','notifications'].map(name=>({prefix:'/'+name,origin:provider.origin,upstreamPrefix:basePath+'/'+name,stripBrowserContext:true,headers:{'X-Ours-Api-Token':credential,...(name==='messenger'?{Origin:provider.origin,'X-Ours-Messenger-CSRF':'1'}:name==='cowork'?{Origin:provider.origin}:{})},
-      // The App reports a visible page to the notification service, so an open app is not sent a push.
-      ...(name==='notifications'?{deviceSocketPaths:['/api/v1/presence']}:{})}));
-    gateway=createPrefixGateway({auth:server.auth,fleetOrigin:address,services,audit});
-    const listen = (port:number) => new Promise<void>((resolve,reject)=>{gateway!.server.once('error',reject);gateway!.server.listen(port,bind,()=>{gateway!.server.off('error',reject);resolve();});});
+    const services:ServiceTarget[]=['daemon','cowork','messenger','notifications'].map(name=>({prefix:'/'+name,origin:provider.origin,upstreamPrefix:basePath+'/'+name,headers:{'X-Ours-Api-Token':credential,...(name==='messenger'?{Origin:provider.origin,'X-Ours-Messenger-CSRF':'1'}:name==='cowork'?{Origin:provider.origin}:{})}}));
+    gateway=createPrefixGateway({auth:server.auth,fleetOrigin:address,services,audit,fleetHeaders,peer:request=>(request.socket as Partial<{sealed:SealedPeer}>).sealed});
+    sealed=await createSealedEndpoint({
+      hostKey:hostKey!,server:gateway.server,
+      // A key without a link gets a connection that can only ask for one.
+      authorize:publicKey=>{const device=auth.identifyWorkspaceDevice(publicKey);return device?{deviceId:device.id}:'pairing';},
+    });
+    auth.onDeviceEnded(id=>sealed!.closeDevice(id));
+    endpoint=createWorkspaceEndpoint({auth:server.auth,fleetOrigin:address,fleetHeaders,upgrade:(request,socket,head)=>sealed!.handleUpgrade(request,socket,head)});
+    const listen = (port:number) => new Promise<void>((resolve,reject)=>{endpoint!.server.once('error',reject);endpoint!.server.listen(port,bind,()=>{endpoint!.server.off('error',reject);resolve();});});
     try { await listen(requestedPort); }
     catch(error) {
       const selection=resolve(webDir,'port-selection.json');
       if((error as NodeJS.ErrnoException).code!=='EADDRINUSE' || !existsSync(selection) || JSON.parse(readPrivateFile(selection,4096).toString()).expiresAt<=Date.now())throw error;
       await listen(0);
     }
-    const bound=gateway.server.address();if(!bound || typeof bound==='string')throw Error('Workspace listener did not bind');
+    const bound=endpoint.server.address();if(!bound || typeof bound==='string')throw Error('Workspace listener did not bind');
     requestedPort=bound.port;
     replaceFileAtomically(resolve(webDir,'workspace-port.json'),JSON.stringify({port:requestedPort})+'\n',0o600);
-  }catch(error){await gateway?.close().catch(()=>{});await server.close();lock.release();throw error;}
+  }catch(error){await closeGateway().catch(()=>{});await server.close();lock.release();throw error;}
   server.auth.setBoundary(browserOrigin, browserHost, publicOrigin ? {
     // nginx's safe default uses the loopback upstream as Host. The declared
     // browser Origin remains mandatory for auth/mutations and WebSocket hello,
@@ -351,26 +372,28 @@ export async function startWebConsole(options: StartWebOptions): Promise<Running
   } : {
     hosts: [`localhost:${actual.port}`], origins: [`http://localhost:${actual.port}`],
   });
-  let control: WebControlServer | undefined;
+  let control: WebControlServer | undefined, tunnel: WorkspaceTunnel | undefined;
   try {
     if (options.control !== false) control = await startWebControlServer({
       dir: webDir,
       async onOwnerTicket(ticket,proof,read){
         return (await import('./owner-runner.js')).ownerTicket(services,ticket,proof,read,auth);
       },
-      onLinkDevice() { return {version:1,origin:browserOrigin,...server.auth.workspaceEnrollment()}; },
+      onLinkDevice() { return linkCode(); },
+      onListDevices() { return { devices: server.auth.listWorkspaceDevices() }; },
+      onRemoveDevice(id) { return { removed: server.auth.revokeWorkspaceDevice(id) }; },
+      onReopenTunnel() { tunnel?.reopen(); },
       onRevokeAll() { server.auth.revokeAllTrustedDevices(); },
     });
   } catch (error) {
-    await gateway?.close();
+    await closeGateway();
     await server.close();
     lock.release();
     throw error;
   }
-  let stopTunnel:()=>Promise<void>;
-  try { stopTunnel=await startWorkspaceTunnel(browserOrigin); }
+  try { tunnel=await startWorkspaceTunnel(browserOrigin,requestedPort); }
   catch(error) {
-    try { await control?.close(); await gateway?.close(); await server.close(); }
+    try { await control?.close(); await closeGateway(); await server.close(); }
     finally { lock.release(); }
     throw error;
   }
@@ -388,7 +411,7 @@ export async function startWebConsole(options: StartWebOptions): Promise<Running
     async close() {
       clearInterval(nativeExpiry);
       native.close();
-      try { await runtime.close(); await stopTunnel(); await notifications?.close(); await control?.close(); await gateway?.close(); await server.close(); }
+      try { await runtime.close(); await tunnel?.close(); await notifications?.close(); await control?.close(); await closeGateway(); await server.close(); }
       finally { lock.release(); }
     },
   };

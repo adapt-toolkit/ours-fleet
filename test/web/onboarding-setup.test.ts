@@ -15,6 +15,7 @@ import { FleetConfigService } from '../../src/web/fleet-config-service.js';
 import { ensureMinimalSetup } from '../../src/minimal-setup.js';
 import { splitRootFor } from '../../src/config.js';
 import { WorkspaceDeviceStore } from '../../src/web/workspace-devices.js';
+import { pair } from './device-fixture.js';
 import { executeInitAnswers, publishSetup } from '../../src/init-wizard.js';
 import '../../src/harness/claude-code.js';
 import '../../src/harness/codex.js';
@@ -256,7 +257,7 @@ describe('first-time setup through the API', () => {
     } finally { await server.close(); }
   });
 
-  it('accepts setup from the account App origin only with a valid workspace device credential', async () => {
+  it('accepts setup only from a device whose link still stands', async () => {
     const configPath = join(mkdtempSync(join(root, 'config-')), 'fleet.yaml');
     await ensureMinimalSetup(configPath);
     const dir = mkdtempSync(join(root, 'web-'));
@@ -272,22 +273,20 @@ describe('first-time setup through the API', () => {
       },
     } as any, boundary, { auth });
     try {
-      const issue = () => { const link = store.mint(); return store.enroll(link.enrollment, link.workspaceId, 'device'); };
-      const device = issue(), revoked = issue();
-      auth.revokeWorkspaceDevice(revoked.device.id);
+      const device = auth.deviceToken(pair(store).device.id), removed = pair(store).device.id, revoked = auth.deviceToken(removed);
+      auth.revokeWorkspaceDevice(removed);
       const setup = (extra: Record<string, string>) => server.app.inject({
         method: 'POST', url: '/api/v1/onboarding/setup',
-        headers: { host: boundary.host, 'sec-fetch-site': 'cross-site', 'content-type': 'application/json', ...extra },
+        headers: { host: boundary.host, 'content-type': 'application/json', ...extra },
         payload: { models: { coordination: sol, development: sol, review: sol } },
       });
       expect((await setup({ origin: appOrigin })).statusCode).toBeGreaterThanOrEqual(401);
-      expect((await setup({ origin: appOrigin, authorization: `Bearer ${revoked.token}` })).statusCode).toBe(401);
-      expect((await setup({ origin: 'https://attacker.invalid', authorization: `Bearer ${device.token}` })).statusCode).toBe(403);
+      expect((await setup({ origin: appOrigin, authorization: `Bearer ${revoked}` })).statusCode).toBe(401);
+      expect((await setup({ origin: appOrigin, authorization: `Bearer ${device}`, 'cf-ray': '1' })).statusCode).toBe(403);
       expect(hostSetups).toBe(0);
       expect(configuration.read(false).model.agents.Assistant).toBeUndefined();
-      const done = await setup({ origin: appOrigin, authorization: `Bearer ${device.token}` });
+      const done = await setup({ origin: appOrigin, authorization: `Bearer ${device}` });
       expect(done.statusCode).toBe(200);
-      expect(done.headers['access-control-allow-origin']).toBe(appOrigin);
       expect(hostSetups).toBe(1);
       expect(configuration.read(false).model.agents.Assistant).toBeDefined();
     } finally { await server.close(); }

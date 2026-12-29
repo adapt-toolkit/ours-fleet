@@ -185,6 +185,7 @@ browser; every screen is in the App.
 npm i -g @ours.network/fleet
 ours-fleet setup-tunnel --file /private/setup.txt # connect host; prints QR and connection code
 ours-fleet link-device                 # connect another browser or device
+ours-fleet devices                     # list linked devices; --remove <id> ends one
 \`\`\`
 
 The service listens on \`http://127.0.0.1:49271/\` and is installed as an
@@ -197,6 +198,9 @@ ours-fleet web revoke-all              # revoke every device and active session
 ours-fleet web uninstall
 ours-fleet web serve --port 0          # isolated foreground/testing mode
 \`\`\`
+
+On a computer connected to a workspace, this address answers only the App's sealed
+channel; a linked device has no end date and lasts until it is removed.
 
 The service is IPv4-loopback-only by default. Both \`localhost\` and
 \`127.0.0.1\` are accepted locally. For an nginx/TLS reverse proxy, keep the

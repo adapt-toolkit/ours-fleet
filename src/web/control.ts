@@ -5,7 +5,7 @@ import { join } from 'node:path';
 import { FleetError, safeLine } from '../application/errors.js';
 import { stateRoot } from '../paths.js';
 
-export type WebControlCommand = 'revoke-all' | 'link-device';
+export type WebControlCommand = 'revoke-all' | 'link-device' | 'list-devices' | 'reopen-tunnel';
 
 export const webControlPath = (dir = join(stateRoot(), 'web')) => privateSocketPath(join(dir, 'control.sock'));
 
@@ -18,6 +18,9 @@ export async function startWebControlServer(options: {
   dir?: string;
   onOwnerTicket?(ticket: string, proof:string,read:boolean): Promise<Record<string,unknown>>;
   onLinkDevice?(): Record<string, unknown> | Promise<Record<string, unknown>>;
+  onListDevices?(): Record<string, unknown>;
+  onRemoveDevice?(id: string): Record<string, unknown>;
+  onReopenTunnel?(): void;
   onRevokeAll(): void | Promise<void>;
   now?: () => number;
   rateLimit?: number;
@@ -55,6 +58,13 @@ export async function startWebControlServer(options: {
             catch{throw new FleetError('rejected','Owner action unconfirmed. Inspect state before retrying.')}
           }
           else if (parsed.command === 'link-device' && options.onLinkDevice) result = await options.onLinkDevice();
+          else if (parsed.command === 'list-devices' && options.onListDevices) result = options.onListDevices();
+          else if (parsed.command === 'remove-device' && options.onRemoveDevice) {
+            const { id } = parsed as { id?: unknown };
+            if (typeof id !== 'string' || !/^[\w-]{43}$/.test(id)) throw new FleetError('invalid_request', 'device ID is not valid');
+            result = options.onRemoveDevice(id);
+          }
+          else if (parsed.command === 'reopen-tunnel' && options.onReopenTunnel) options.onReopenTunnel();
           else if (parsed.command === 'revoke-all') await options.onRevokeAll();
           else throw new FleetError('invalid_request', 'unknown local web control command');
           socket.end(JSON.stringify({ ok: true, result }) + '\n');
@@ -81,7 +91,7 @@ export async function startWebControlServer(options: {
 }
 
 export async function requestWebControl(
-  command: WebControlCommand | {command:'owner-ticket';ticket:string;proof:string;read?:boolean},
+  command: WebControlCommand | {command:'remove-device';id:string} | {command:'owner-ticket';ticket:string;proof:string;read?:boolean},
   path = webControlPath(),
   timeoutMs = 5_000,
 ): Promise<Record<string,unknown> | void> {
