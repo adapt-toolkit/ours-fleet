@@ -1,3 +1,4 @@
+import { agentId } from './fixtures/agent-id.mjs';
 import { spawn, type ChildProcess } from 'node:child_process';
 import { createServer, connect } from 'node:net';
 import {
@@ -222,7 +223,7 @@ describe.skipIf(!enabled)('real process room close', () => {
       'roles: {}',
       'rooms:',
       '  owner:',
-      `    expected_cid: owner@${'a'.repeat(64)}`,
+      `    expected_cid: ${agentId('owner')}@${'a'.repeat(64)}`,
       '  defaults:',
       '    attach_owner: false',
       '  cowork:',

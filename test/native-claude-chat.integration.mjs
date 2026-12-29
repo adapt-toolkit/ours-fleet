@@ -150,15 +150,21 @@ try {
   }, 'Ours daemon did not start', 20_000);
   copyFileSync(join(state, 'daemon-token'), credentialPath);
   writeFileSync(profileFile, JSON.stringify({ serverUrl, endpoint: serverUrl + '/daemon', expectedInstanceId, credentialPath }), { mode: 0o600 });
-  // The host's one Assistant: an ordinary identity in the default Principal of this daemon. Nothing about it is
-  // configured for terminal sessions; they find it in the daemon's inventory.
+  // The host's Assistant: the agent whose address Fleet saved when it created it. Nothing about it is configured
+  // for terminal sessions, and its name does not matter: it is renamed here before any session joins.
   const { attachOursClient } = await import('@ours.network/sdk');
   assistantClient = await attachOursClient({ endpoint: serverUrl + '/daemon', expectedInstanceId, credentialPath, sessionMode: 'external', leaseToken: randomUUID() });
   const { info: assistantInfo } = await assistantClient.createIdentity({ name: 'Assistant', type: 'agent' });
   const assistantCid = assistantInfo.address;
+  const { saveAddress } = await import('../dist/agent-ours/saved-identity.js');
+  const { binderKey } = await import('../dist/agent-ours/state.js');
+  const savedDir = join(root, '.ours-fleet', 'private-ours', binderKey(expectedInstanceId, 'Assistant'));
+  mkdirSync(savedDir, { recursive: true, mode: 0o700 });
+  saveAddress(savedDir, expectedInstanceId, 'Assistant', assistantCid);
+  await assistantClient.renameAgent({ id: assistantInfo.id, newName: 'Brian' });
   assert.equal(assistantInfo.principal, 'default');
   const probeText = 'NATIVE_TO_ASSISTANT_' + randomUUID();
-  scripts.IDENTITY_PROBE[2].input = { contact: assistantCid, text: probeText };
+  scripts.IDENTITY_PROBE[2].input = { address: assistantCid, text: probeText };
   await fleetCli('participation', 'enable', '--authorize-registration-and-wake');
   assert.equal(existsSync(join(root, '.ours-fleet', 'native-participation')) && execFileSync('sh', ['-c',
     `find ${JSON.stringify(join(root, '.ours-fleet', 'native-participation'))} -name coordinator.json | wc -l`], { encoding: 'utf8' }).trim(), '0',
@@ -364,7 +370,7 @@ try {
   assert.ok(told.includes(`already bound to its own persistent Ours identity \\"${roleId}\\"`) || told.includes(`already bound to its own persistent Ours identity \"${roleId}\"`),
     'the first App turn carries the verified identity context');
   assert.ok(told.includes(assistantCid),
-    `and the host Assistant found in the daemon inventory: ${told.slice(told.indexOf('already bound'), told.indexOf('already bound') + 600)}`);
+    `and the renamed host Assistant found by its saved address: ${told.slice(told.indexOf('already bound'), told.indexOf('already bound') + 600)}`);
   const probeFrom = model.calls.length;
   await answering(roleId, () => 'allow_once', () => appTurn(roleId, 'IDENTITY_PROBE', false));
   const results = new Map();

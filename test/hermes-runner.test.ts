@@ -1,3 +1,4 @@
+import { agentId } from './fixtures/agent-id.mjs';
 import { managedStartupPrompt, managedTaskPrompt } from '../src/startup-prompt.js';
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -162,6 +163,6 @@ describe('Hermes through the production runner', () => {
 vi.mock('../src/agent-ours/service.js', async importOriginal => ({
  ...await importOriginal(),
  preparePermanentAssignment: vi.fn(async () => 'verified'),
- prepareManagedAgent: async () => ({descriptor:'/test/descriptor',privatePaths:[],runtime:{startHarness:async start=>start(),admit:async()=>()=>{}},close:async()=>{}}),
+ prepareManagedAgent: async () => ({descriptor:'/test/descriptor',privatePaths:[],runtime:{snapshot:{cid:agentId('AssignedIdentity')+'@'+'a'.repeat(64)},agentName:'AssignedIdentity',startHarness:async (start:()=>Promise<unknown>)=>start(),admit:async()=>()=>{}},close:async()=>{}}),
  releaseManagedAgent:async()=>{},
 }));

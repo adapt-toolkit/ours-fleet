@@ -1,3 +1,4 @@
+import { agentId } from './fixtures/agent-id.mjs';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -25,7 +26,7 @@ function fixture() {
     ensureSessionIdentity: async ({ sessionHandle, persistent }: { sessionHandle: string; persistent: boolean }) => {
       expect(persistent).toBe(true);
       const name = 'session-' + sessionHandle.slice(2, 26);
-      const value = { name, type: 'agent', principal: 'default', principalCid, address: `${name}@${principalCid}`, temporary: false };
+      const value = { name, type: 'agent', principal: 'default', principalCid, address: `${agentId(name)}@${principalCid}`, temporary: false };
       bound.set(session, value); return value;
     },
     close: async () => { stall.closeEntered?.(); if (stall.closeGate) await stall.closeGate; },

@@ -1,3 +1,4 @@
+import { readChannelAddress, saveChannelAddress } from './channel-identity.js';
 import { CommandDelivery } from './command-delivery.js';
 import { createHash } from 'node:crypto';
 import { existsSync, readFileSync } from 'node:fs';
@@ -345,6 +346,14 @@ export class OwnerChannel implements OwnerChannelHandle {
       options.log(`[${options.role}] owner lifecycle outbox corrupt; lifecycle delivery disabled`);
   }
 
+  /** The configured name finds the channel's Ours agent once; its saved address does afterwards, so it can be renamed. */
+  private async bindIdentity(): Promise<void> {
+    const { stateDir, config } = this.options;
+    await this.client.bindIdentity(config.identity, readChannelAddress(stateDir, config.identity));
+    const bound = this.client.boundIdentityCid?.();
+    if (bound) saveChannelAddress(stateDir, config.identity, bound);
+  }
+
   async start(): Promise<void> {
     this.stopping = false;
     this.shutdownDegraded = false;
@@ -359,7 +368,7 @@ export class OwnerChannel implements OwnerChannelHandle {
       const bindStartedAt = now();
       for (;;) {
         try {
-          await this.client.bindIdentity(this.options.config.identity);
+          await this.bindIdentity();
           await this.registerTypedCommands();
           break;
         } catch (error) {
@@ -612,7 +621,7 @@ export class OwnerChannel implements OwnerChannelHandle {
         await this.recoveryStage('start', this.client.start(), deadlineAt);
         if (superseded()) throw new Error('owner recovery epoch superseded');
         await this.recoveryStage(
-          'bind', this.client.bindIdentity(this.options.config.identity), deadlineAt);
+          'bind', this.bindIdentity(), deadlineAt);
         if (superseded()) throw new Error('owner recovery epoch superseded');
         await this.recoveryStage('register_commands', this.registerTypedCommands(), deadlineAt);
         if (superseded()) throw new Error('owner recovery epoch superseded');
@@ -720,7 +729,7 @@ export class OwnerChannel implements OwnerChannelHandle {
         if (Buffer.byteLength(request.invite) > 48 * 1024)
           throw new Error('invite exceeds 49152 bytes');
         this.assertLabel(request.name);
-        let added: { display: string; address: string };
+        let added: { contactName: string; address: string };
         try {
           added = await this.client.addContact({
             invite: request.invite, ...(request.name ? { name: request.name } : {}),
@@ -730,7 +739,7 @@ export class OwnerChannel implements OwnerChannelHandle {
           // the control response, CLI stderr, or supervisor logs.
           throw new Error('the ours daemon could not accept the contact invite');
         }
-        const contact = this.contact(added.address, added.display, 'pending');
+        const contact = this.contact(added.address, added.contactName, 'pending');
         return { action: request.action, status: 'pending', ...(contact ? { contact } : {}) };
       }
       case 'owner_list':
@@ -821,7 +830,7 @@ export class OwnerChannel implements OwnerChannelHandle {
 
   private assertCid(cid: string): void {
     if (typeof cid !== 'string' || !OURS_ADDRESS.test(cid))
-      throw new Error('contact must be an address of the form name@<64-hex principal CID>');
+      throw new Error('contact must be an Ours address of the form <agent ID>@<principal CID>');
   }
 
   private assertLabel(label: string | undefined): void {
@@ -1647,7 +1656,7 @@ export class OwnerChannel implements OwnerChannelHandle {
         await mkdir(directory, { recursive: true, mode: 0o700 });
         try {
           await writeFile(path, html, { flag: 'wx', mode: 0o600 });
-          await this.client.sendFile({ contact: sender.id, path, filename, replyToWireId: wireId });
+          await this.client.sendFile({ address: sender.id, path, filename, replyToWireId: wireId });
         } finally { await rm(directory, { recursive: true, force: true }); }
       },
     };
@@ -1702,7 +1711,7 @@ export class OwnerChannel implements OwnerChannelHandle {
     const sender = this.sender(message);
     try {
       await this.handleTypedCommand(payload.command, payload.arguments, {
-        sender_cid: message.from.id, sender_identity: message.from.identity,
+        sender_cid: message.from.id, sender_agent_id: message.from.agent_id,
         sender_name: sender.name, request_wire_id: wireId,
       });
     } catch (error) {
@@ -1716,7 +1725,7 @@ export class OwnerChannel implements OwnerChannelHandle {
   private async handleTypedCommand(
     name: string, input: unknown, context: Readonly<OursCommandContext>,
   ): Promise<null> {
-    const sender = { id: context.sender_identity ? `${context.sender_identity}@${context.sender_cid}` : '', name: context.sender_name };
+    const sender = { id: context.sender_agent_id ? canonicalAddress(`${context.sender_agent_id}@${context.sender_cid}`) : '', name: context.sender_name };
     const wireId = context.request_wire_id;
     if (!this.isEffectiveOwner(sender.id)) {
       this.options.log(
@@ -2057,7 +2066,7 @@ export class OwnerChannel implements OwnerChannelHandle {
         if (caption) await this.send(contact, caption, replyTo);
         for (const file of admitted) {
           await this.client.sendFile({
-            contact, path: file.path, filename: file.filename,
+            address: contact, path: file.path, filename: file.filename,
             ...(replyTo ? { replyToWireId: replyTo } : {}),
           });
         }
@@ -2409,7 +2418,7 @@ export class OwnerChannel implements OwnerChannelHandle {
       // send_file is the only delivery route an agent is given: a tool call either
       // delivers or reports an error, where a file written to disk does neither.
       'To send the owner a file — now or later in this turn — call ours `send_file`:',
-      `contact: ${this.options.config.identity}`,
+      this.relayTarget(),
       'and the path of the finished file. Fleet routes it to the authenticated owner.',
       'A file written anywhere else is not delivered and nothing will report that it was not.',
       'Use descriptive unique filenames. Send nothing the owner did not request or should not receive.',
@@ -2427,7 +2436,7 @@ export class OwnerChannel implements OwnerChannelHandle {
       'Fleet extracts and routes your final assistant response deterministically; do not send the final through ours.',
       ...(this.options.config.agent ? [
         'For any non-final message you want the owner to see—an update, blocker, suggestion, or later proactive note—call ours send_message with:',
-        `contact: ${this.options.config.identity}`,
+        this.relayTarget(),
         'and the message text. Do not add a task ID, request ID, reply reference, phase, or routing command.',
         'Fleet accepts this relay only from your configured authenticated agent CID and forwards every accepted message as a new owner-channel message.',
       ] : [
@@ -2436,7 +2445,7 @@ export class OwnerChannel implements OwnerChannelHandle {
       // send_file is the only delivery route an agent is given: a tool call either
       // delivers or reports an error, where a file written to disk does neither.
       'To send the owner a file — now or later in this turn — call ours `send_file`:',
-      `contact: ${this.options.config.identity}`,
+      this.relayTarget(),
       'and the path of the finished file. Fleet routes it to the authenticated owner.',
       'A file written anywhere else is not delivered and nothing will report that it was not.',
       'Use descriptive unique filenames. Send nothing the owner did not request or should not receive.',
@@ -2454,13 +2463,19 @@ export class OwnerChannel implements OwnerChannelHandle {
     return createHash('sha256').update(wireId).digest('hex');
   }
 
+  /** How the managed agent names this channel in its Ours tools: by address, which a rename does not change. */
+  private relayTarget(): string {
+    const address = this.client.boundIdentityCid?.();
+    return address ? `address: ${address}` : `contact: ${this.options.config.identity}`;
+  }
+
   ownerChannelCid(): string | undefined {
     return this.ready && !this.stopping ? this.client.boundIdentityCid?.() : undefined;
   }
 
   private send(contact: string, text: string, replyTo?: string): Promise<void> {
     return this.client.sendMessage({
-      contact, text, ...(replyTo ? { replyToWireId: replyTo } : {}),
+      address: contact, text, ...(replyTo ? { replyToWireId: replyTo } : {}),
     });
   }
 
@@ -2470,7 +2485,7 @@ export class OwnerChannel implements OwnerChannelHandle {
       .sort((a, b) => a.name.localeCompare(b.name));
     for (const entry of entries) {
       await this.client.sendFile({
-        contact,
+        address: contact,
         path: join(outbox, entry.name),
         filename: entry.name,
         replyToWireId: replyTo,
@@ -2528,7 +2543,7 @@ export class OwnerChannel implements OwnerChannelHandle {
           state, 'OWNER_WATCH_CONNECTING', { reconnected: attempts > 0 });
         attempts++;
         for await (const _event of this.client.watchNotifications(
-          this.options.config.identity, { since: 0, signal: ctrl.signal },
+          { since: 0, signal: ctrl.signal },
         )) {
           if (this.stopping || generation !== this.watchGeneration) return;
           state = this.writeWatchState(

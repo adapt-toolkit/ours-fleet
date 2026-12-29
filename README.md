@@ -522,7 +522,7 @@ Canonical Agent document (\`~/fleet/agents/Name.yaml\`):
 ```yaml
 role: { ref: RoleID }
 brain: { ref: BrainID }                  # Brain owns harness/model/session/reasoning
-identity: "Display Name"                # ours identity to bind (default: Name)
+identity: "Display Name"                # first name of its ours identity (default: Name)
 cwd: ${work_root}/repo                   # where the harness process runs
 coordinator: Assistant            # announce target on boot
 ```
@@ -530,7 +530,7 @@ coordinator: Assistant            # announce target on boot
 Additional operational field inventory (schematic, not one YAML document):
 
 ```text
-    identity: "Display Name"            # ours identity to bind (default: Name)
+    identity: "Display Name"            # first name of its ours identity (default: Name)
     cwd: ${work_root}/repo              # where the harness process runs
     coordinator: Assistant       # announce target on boot
     monitor:
@@ -544,7 +544,7 @@ Additional operational field inventory (schematic, not one YAML document):
     owner_channel:                      # optional trusted owner ingress; requires a managed session
       identity: "Name Owner Channel"     # dedicated identity; fleet creates it with safe local defaults
       owners: [owner-contact-cid]        # authenticated ours contact IDs, never display names
-      agent: agent-name@principal-cid           # exact agent address allowed to relay messages/files outward
+      agent: <agent ID>@<principal CID> # exact agent address allowed to relay messages/files outward
       interrupt: false                  # false queues; true cancels current work first
       comments: true                    # relay live "🟡 Live update:" structured commentary (default true);
                                         #   restart baseline for /comments on|off
@@ -784,10 +784,9 @@ that names it `Assistant` moves an existing one, with its data, through
 
 The migration does this:
 
-- **Identity:** the Ours identity keeps its principal key, CID, history and files, and its
-  address becomes `Assistant@<same CID>`. The old address is retired: it stays reserved and
-  never routes again, and peers are not told. Contacts made under it no longer reach it.
-  New contacts use the new address.
+- **Identity:** the Ours identity is not touched. Its agent ID, address, contacts and name
+  stay as they are; Fleet finds it by its saved address. Rename it in the Ours App if you
+  want contacts who accept a new invite to see another name.
 - **Fleet state:** runtime state, the App chat ledger, reminders, Owner feed statuses, the
   supervisor member, the terminal-session coordinator and managed-CLI holders all move to
   `Assistant`.
@@ -1264,8 +1263,8 @@ ours-fleet owner-channel contact add Coordinator --invite-file ./invite.txt --na
 ours-fleet owner-channel contact add Coordinator --invite-stdin
 
 ours-fleet owner-channel owner list Coordinator
-ours-fleet owner-channel owner authorize Coordinator <name@principalCid>
-ours-fleet owner-channel owner revoke Coordinator <name@principalCid>
+ours-fleet owner-channel owner authorize Coordinator <agentId@principalCid>
+ours-fleet owner-channel owner revoke Coordinator <agentId@principalCid>
 ```
 
 Pairing is deliberately two-step. `contact add` accepts an invite and reports a

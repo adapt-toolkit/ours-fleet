@@ -1,3 +1,4 @@
+import { assistantAddress } from './agent-contact.js';
 import { canonicalAddress } from '../ours-address.js';
 import { digest } from '../assistant-chat/store.js';
 import { ownerTelegramChannel } from '../web/telegram-routes.js';
@@ -25,10 +26,11 @@ export class TelegramDeliveries {
   constructor(
     private readonly selected: typeof ownerTelegramChannel = ownerTelegramChannel,
     private readonly lookup?: Parameters<typeof telegramOwnerSource>[2],
+    private readonly assistant: () => string | undefined = assistantAddress,
   ) {}
   accept(result: unknown, recipient: string, turn?: readonly string[]) {
     const owner = this.selected();
-    if (!owner?.revision || !/^Assistant@[a-fA-F0-9]{64}$/.test(recipient)) return;
+    if (!owner?.revision || canonicalAddress(recipient) !== this.assistant()) return;
     const rows = (result as { messages?: unknown[] })?.messages;
     if (!Array.isArray(rows)) return;
     for (const row of rows) {
@@ -67,7 +69,7 @@ export class TelegramDeliveries {
       return this.received.get(wireId) === row && !!owner && row.routeVersion === digest(owner);
     };
     if (!current()) return;
-    const proof = await telegramOwnerSource(row, this.selected, this.lookup);
+    const proof = await telegramOwnerSource(row, this.selected, this.lookup, this.assistant);
     if (!proof || proof.routeVersion !== row.routeVersion || !current()) return;
     const sourceId = 'tg1_' + proof.key;
     const id = proof.edited ? 'tg1_' + proof.deliveryKey : sourceId;

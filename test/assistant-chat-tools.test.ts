@@ -1,3 +1,4 @@
+import { agentId } from './fixtures/agent-id.mjs';
 import { registerTeamTools } from '../src/assistant-chat/team-tools.js';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
@@ -10,7 +11,7 @@ import { stageBytes, loadFile, removeFile, sweepFiles, stageFromBridge } from '.
 import { publish } from '../src/assistant-chat/tools.js';
 
 let home:string,runtime:ManagedRuntime;
-const cid='Assistant@'+'a'.repeat(64);
+const cid=agentId('Assistant') + '@'+'a'.repeat(64);
 beforeEach(()=>{
  home=mkdtempSync(join(tmpdir(),'chat-tools-'));vi.stubEnv('OURS_FLEET_ASSISTANT_CHAT','1');vi.stubEnv('OURS_FLEET_HOME',home);
  const dir=agentDir('Assistant');mkdirSync(join(dir,'.ours-bridge'),{recursive:true});
@@ -39,7 +40,7 @@ it('ignores an obsolete display name for Assistant notifications without changin
 it('requires explicit activation and checks the live bridge generation on every publication',()=>{
  expect(verifiedChatBinding(runtime)).toBeUndefined();
  const binding=enable();
- for(const bad of [{role:'other'},{dir:agentDir('Assistant',true)},{task:true},{cid:'Other@'+'a'.repeat(64)},{generation:3},{capability:'other'}])
+ for(const bad of [{role:'other'},{dir:agentDir('Assistant',true)},{task:true},{cid:agentId('Other') + '@'+'a'.repeat(64)},{generation:3},{capability:'other'}])
   expect(verifiedChatBinding({...runtime,...bad})).toBeUndefined();
  writeFileSync(join(runtime.dir,'.ours-bridge','descriptor.json'),'{}');
  expect(()=>publish(binding,{request_key:'k',text:'Hi'})).toThrow(/forbidden/);

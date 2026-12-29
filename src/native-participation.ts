@@ -1,5 +1,6 @@
 import { participantDirectory } from './session/native-directory.js';
-import { canonicalAddress, principalCidOf } from './ours-address.js';
+import { agentIdOf, canonicalAddress, principalCidOf } from './ours-address.js';
+import { savedAgentAddress } from './agent-ours/saved-identity.js';
 import { sdkHistoryQuery, type AgentHistoryQuery } from './agent-ours/correspondence.js';
 import { createHash, randomUUID } from 'node:crypto';
 import { mkdirSync, readFileSync, readdirSync, rmSync } from 'node:fs';
@@ -57,7 +58,10 @@ type Authorization = { codexDesktop?: boolean; codexSocket?: string; codexHome?:
 type Session = {
   harness: NativeHarness;
   nativeId: string;
+  /** Fleet's ID for the participant: the Ours name it first joined with. */
   name: string;
+  /** The agent's current Ours name. */
+  label?: string;
   grant: string;
   codexSocket?: string;
   cid?: string;
@@ -73,29 +77,29 @@ type Watcher = ProcessIncarnation & { pid: number; token: string };
 type SessionClient = Pick<OursClient, 'listIdentities' | 'currentIdentity' | 'ensureSessionIdentity' |
   'readNotificationPage' | 'close'>;
 type OwnerSelection = { activation?: string; existing?: boolean };
-type Participant = { harness: NativeHarness; name: string; cid: string; generation?: string };
+type Participant = { harness: NativeHarness; name: string; label: string; cid: string; generation?: string };
 type BoundIdentity = NonNullable<Awaited<ReturnType<typeof boundIdentity>>>;
 
-/** The one host identity terminal sessions report to. */
-export const ASSISTANT_IDENTITY = 'Assistant';
-export interface AssistantContact { name: string; cid: string }
+/** The Fleet agent terminal sessions report to. */
+export const ASSISTANT_AGENT = 'Assistant';
+export interface AssistantContact { name: string; address: string }
 export class AssistantLookupError extends Error {
-  constructor(readonly code: 'assistant_absent' | 'assistant_ambiguous', message: string) { super(message); }
+  constructor(readonly code: 'assistant_absent', message: string) { super(message); }
 }
 
 /**
- * The Assistant in the selected daemon's own identity inventory: the single permanent agent identity named
- * `Assistant` in the calling session's principal. Nothing is configured, cached or derived from Fleet's files; an
- * absent or ambiguous Assistant is reported, never invented.
+ * The host Assistant: the agent whose address Fleet saved for its Assistant on this daemon, in the calling
+ * session's principal. Its current name is only reported, so a renamed Assistant is still found, and another
+ * agent called Assistant never stands in for it.
  */
-export async function hostAssistant(client: Pick<OursClient, 'listIdentities'>, self: BoundIdentity): Promise<AssistantContact> {
-  const rows = (await client.listIdentities()).filter(row => row.name === ASSISTANT_IDENTITY && row.type === 'agent'
-    && !row.temporary && row.principal === self.principal && row.principalCid.toLowerCase() === self.principalCid.toLowerCase());
-  if (rows.length === 0) throw new AssistantLookupError('assistant_absent',
-    `No identity named ${ASSISTANT_IDENTITY} exists in this session's principal on the selected Ours daemon; nothing was sent.`);
-  if (rows.length > 1) throw new AssistantLookupError('assistant_ambiguous', `More than one identity named ${ASSISTANT_IDENTITY} is in this session's principal; nothing was sent.`);
-  // The address exactly as the daemon reports it (its principal CID case kept), ready for send_message.
-  return { name: rows[0].name, cid: `${rows[0].name}@${rows[0].principalCid}` };
+export async function hostAssistant(client: Pick<OursClient, 'listIdentities'>, self: BoundIdentity,
+  saved: string | undefined): Promise<AssistantContact> {
+  const row = saved && (await client.listIdentities()).find(row => canonicalAddress(row.address) === saved && row.type === 'agent'
+    && !row.temporary && row.principal === self.principal && row.principalCid === self.principalCid);
+  if (!row) throw new AssistantLookupError('assistant_absent',
+    `Fleet has no ${ASSISTANT_AGENT} in this session's principal on the selected Ours daemon; nothing was sent.`);
+  // The address exactly as the daemon reports it, ready for send_message.
+  return { name: row.name, address: row.address };
 }
 
 const nativeModule = '@ours.network/mcp/dist/native-session.js';
@@ -161,6 +165,10 @@ export class NativeParticipation {
     private readonly endOwner = nativeEnd,
   ) {}
 
+  private savedAssistant(): string | undefined {
+    return savedAgentAddress(this.profile.expectedInstanceId, ASSISTANT_AGENT);
+  }
+
   /** A managed agent's own session: never a terminal session, whatever was registered earlier. */
   managed(session: string): boolean {
     return this.managedSessions().has(session);
@@ -197,7 +205,7 @@ export class NativeParticipation {
    */
   assistant(harness: NativeHarness, session: string, from?: { activation?: string }): Promise<{ self: Participant; assistant: AssistantContact }> {
     return this.withVerifiedSession(harness, session, async (self, client, identity) =>
-      ({ self, assistant: await hostAssistant(client, identity) }), from);
+      ({ self, assistant: await hostAssistant(client, identity, this.savedAssistant()) }), from);
   }
 
   /**
@@ -225,10 +233,10 @@ export class NativeParticipation {
       const client = await this.connect(this.profile, session, { activation: row!.activation, existing: true });
       try {
         const identity = await boundIdentity(client);
-        if (!identity || canonicalAddress(identity.address) !== row!.cid || identity.name !== row!.name)
+        if (!identity || canonicalAddress(identity.address) !== row!.cid)
           refuse('this terminal session is no longer bound to its participant identity; nothing was done');
         // Commit directly after the live check: nothing is awaited in between (cleanup comes after the commit).
-        return await commit({ harness, name: row!.name, cid: row!.cid!, generation: row!.generation }, client, identity!);
+        return await commit({ harness, name: row!.name, label: identity!.name, cid: row!.cid!, generation: row!.generation }, client, identity!);
       } finally {
         await client.close();
       }
@@ -279,7 +287,7 @@ export class NativeParticipation {
     if (!activation) return undefined;
     let found;
     try { found = await this.withVerifiedSession('claude', session, async (self, client, identity) =>
-      ({ self, assistant: await hostAssistant(client, identity).catch(() => undefined) }), { activation }); }
+      ({ self, assistant: await hostAssistant(client, identity, this.savedAssistant()).catch(() => undefined) }), { activation }); }
     catch { return undefined; }
     const { self, assistant } = found;
     const marker = join(this.profileDirectory, `identity-notice-${key('claude', session)}.json`);
@@ -287,9 +295,9 @@ export class NativeParticipation {
     if (told?.activation === activation && told.generation === self.generation && told.cid === self.cid) return undefined;
     atomicPrivateWrite(marker, { activation, generation: self.generation, cid: self.cid });
     const contact = assistant
-      ? ` The host Assistant is "${assistant.name}" (${assistant.cid}); reach it with your Ours MCP send_message.`
+      ? ` The host Assistant is "${assistant.name}" (${assistant.address}); reach it with your Ours MCP send_message.`
       : '';
-    return `Ours: this Claude session is already bound to its own persistent Ours identity "${self.name}" (${self.cid}, `
+    return `Ours: this Claude session is already bound to its own persistent Ours identity "${self.label}" (${self.cid}, `
       + 'principal default, type agent), assigned by Ours Fleet for this exact session. Use it as it is: do not create, '
       + 'choose or bind another identity (temporary or not) to act for this session. Your Ours MCP tools act as this '
       + `identity.${contact}`;
@@ -310,7 +318,7 @@ export class NativeParticipation {
     }
   }
 
-  list(): Array<{ harness: NativeHarness; cid: string; name: string; nativeId: string; lastSeen: number; generation?: string; title?:string; cwd?:string; activity?:NativeActivity }> {
+  list(): Array<{ harness: NativeHarness; cid: string; name: string; label: string; nativeId: string; lastSeen: number; generation?: string; title?:string; cwd?:string; activity?:NativeActivity }> {
     const grant = this.authorization();
     if (!grant) return [];
     const managed = this.managedSessions();
@@ -324,7 +332,7 @@ export class NativeParticipation {
         if (!seen || Date.now() - seen >= 90_000) return [];
         const metadata=read<{title?:string;cwd?:string;activity?:NativeActivity;observedAt?:number}>(this.sessionPath(row.harness,row.nativeId)+'.metadata');
         const activity=metadata?.observedAt && Date.now()-metadata.observedAt<15000 ? metadata.activity : undefined;
-        return [{ harness: row.harness, cid: row.cid, name: row.name, nativeId: row.nativeId, lastSeen: seen, generation: row.generation,
+        return [{ harness: row.harness, cid: row.cid, name: row.name, label: row.label ?? row.name, nativeId: row.nativeId, lastSeen: seen, generation: row.generation,
           ...(metadata?.title!==undefined?{title:metadata.title}:{}),...(metadata?.cwd!==undefined?{cwd:metadata.cwd}:{}),...(activity?{activity}:{}) }];
       });
   }
@@ -363,7 +371,7 @@ export class NativeParticipation {
 
   /**
    * Adopt one legacy Claude registration for the process Claude's own roster reports for that session. The proof is
-   * the same value that process's hooks, plugin bridge and MCP server derive, and the existing participant name and
+   * the same value that process's hooks, plugin bridge and MCP server derive, and the existing participant
    * address must still be the session's live binding; anything else leaves the registration untouched.
    */
   async adoptLegacyClaude(session: string, pid: number,
@@ -399,7 +407,7 @@ export class NativeParticipation {
     if(!row?.cid||!grant)throw Error('Native participant is disconnected');
     const {nativeClientFor}:typeof import('@ours.network/mcp/dist/types/native-session.d.ts')=await import(nativeModule);
     const client=await nativeClientFor(this.profile,row.nativeId,process.env,{activation:row.activation,existing:true});
-    const verify=async()=>{const identity=await client.currentIdentity();if(canonicalAddress(identity.address)!==row.cid||identity.name!==row.name||this.authorization()?.grant!==grant.grant||this.participant(name)?.generation!==row.generation||!this.participant(name))throw Error('Native identity changed');};
+    const verify=async()=>{const identity=await client.currentIdentity();if(canonicalAddress(identity.address)!==row.cid||this.authorization()?.grant!==grant.grant||this.participant(name)?.generation!==row.generation||!this.participant(name))throw Error('Native identity changed');};
     try{await verify();const data=request?await client.listHistory(sdkHistoryQuery(request)):await client.listContacts();await verify();return {identity:{name,address:row.cid,principalCid:principalCidOf(row.cid),generation:row.generation??row.grant},...data};}
     finally{await client.close();}
   }
@@ -419,7 +427,7 @@ export class NativeParticipation {
     const verify=async()=>{
       const identity=await boundIdentity(client);
       const current=this.participant(name);
-      if(!identity||canonicalAddress(identity.address)!==row.cid||identity.name!==row.name||this.authorization()?.grant!==grant.grant||!current||current.generation!==row.generation)
+      if(!identity||canonicalAddress(identity.address)!==row.cid||this.authorization()?.grant!==grant.grant||!current||current.generation!==row.generation)
         throw new FleetError('conflict','The terminal session is no longer bound to this participant\'s Ours identity, or its participation was withdrawn; nothing was run.');
     };
     const [{createManagedOursMcpServer},{InMemoryTransport},{Client}]=await Promise.all([
@@ -588,7 +596,7 @@ export class NativeParticipation {
   }
 
   async start(harness: NativeHarness, session: string,
-    verify?: (cid: string, name: string) => Promise<boolean>, activation?: string): Promise<boolean> {
+    verify?: (address: string) => Promise<boolean>, activation?: string): Promise<boolean> {
     if (harness === 'claude' && !activation) return false;
     const grant = this.authorization();
     if (!grant || (harness === 'codex' && !grant.codexSocket)) return false;
@@ -604,10 +612,10 @@ export class NativeParticipation {
       const client = await this.connect(this.profile, session, { activation });
       try {
         const current = await boundIdentity(client);
-        if (previous?.cid && (!current || canonicalAddress(current.address) !== previous.cid || current.name !== previous.name))
+        if (previous?.cid && (!current || canonicalAddress(current.address) !== previous.cid))
           return false;
         // A pre-upgrade Fleet lease can be promoted only after the exact
-        // existing participant name/address was verified above.
+        // existing participant address was verified above.
         if (current?.temporary && !previous?.cid) return false;
         if (this.authorization()?.grant !== grant.grant) return false;
         const pending: Session = previous ?? {
@@ -618,23 +626,24 @@ export class NativeParticipation {
         if (!previous) atomicPrivateWrite(path, pending);
         const { keepNativeSessionIdentity }: typeof import('@ours.network/mcp/dist/types/native-session.d.ts') = await import(nativeModule);
         const identity = await keepNativeSessionIdentity(client, this.profile, harness === 'claude' ? 'claude-code' : 'codex', session);
-        const joined = { ...pending, name: identity.name, cid: canonicalAddress(identity.address),
+        // The name this session joined with stays its Fleet ID; a later rename changes only the label.
+        const joined = { ...pending, name: pending.name || identity.name, label: identity.name, cid: canonicalAddress(identity.address),
           activation: pending.activation ?? activation,
           // An existing registration keeps its generation, including none: a session joined before generations keeps
           // its plugin bridge where its running watcher writes. Only a new registration gets a fresh one.
           ...(previous ? (previous.generation ? { generation: previous.generation } : {}) : { generation: pending.generation ?? randomUUID() }) };
         let verified = true;
-        try { verified = !verify || await verify(identity.address, identity.name); }
+        try { verified = !verify || await verify(identity.address); }
         catch { verified = false; }
         if (this.authorization()?.grant !== grant.grant || !verified) {
           atomicPrivateWrite(path, { ...joined, closed: true });
           await this.endOwner(this.profile, session, joined.activation);
-          await this.visibility.remove(joined.name);
+          await this.visibility.remove(agentIdOf(joined.cid)!);
           rmSync(path, { force: true });
           if (!verified) console.error('Native participation declined: target MCP identity could not be verified.');
           return false;
         }
-        await this.visibility.add(joined.name);
+        await this.visibility.add(agentIdOf(joined.cid)!);
         atomicPrivateWrite(path, { ...joined, lastSeen: Date.now() });
         return true;
       } finally {
@@ -685,7 +694,7 @@ export class NativeParticipation {
         } catch (error) { queueFailure = error; }
       }
       await this.endOwner(this.profile, session, row.activation);
-      if (row.name) await this.visibility.remove(row.name);
+      if (row.cid) await this.visibility.remove(agentIdOf(row.cid)!);
       if (queueFailure) throw queueFailure;
       if (withdraw) atomicPrivateWrite(path, { ...row, closed: true, withdrawn: true });
       else {
@@ -705,7 +714,7 @@ export class NativeParticipation {
     if (!client) return;
     try {
       const current = await boundIdentity(client);
-      if (current?.temporary && current.name === row.name && canonicalAddress(current.address) === row.cid) {
+      if (current?.temporary && canonicalAddress(current.address) === row.cid) {
         const { keepNativeSessionIdentity }: typeof import('@ours.network/mcp/dist/types/native-session.d.ts') = await import(nativeModule);
         await keepNativeSessionIdentity(client, this.profile, row.harness === 'claude' ? 'claude-code' : 'codex', row.nativeId);
       }
@@ -722,7 +731,7 @@ export class NativeParticipation {
       if (row) await this.preserveLegacyParticipant(row);
       const { retireInactiveNativeSession }: typeof import('@ours.network/mcp/dist/types/native-session.d.ts') = await import(nativeModule);
       await retireInactiveNativeSession(this.profile, session, verifyInactive);
-      if (row?.name) await this.visibility.remove(row.name);
+      if (row?.cid) await this.visibility.remove(agentIdOf(row.cid)!);
       rmSync(path, { force: true });
       rmSync(path + '.metadata', { force: true });
     });
@@ -743,11 +752,11 @@ export class NativeParticipation {
     const client = await this.connect(this.profile, session, { activation: row.activation, existing: true });
     try {
       const identity = await boundIdentity(client);
-      if (!identity || canonicalAddress(identity.address) !== row.cid || identity.name !== row.name) {
+      if (!identity || canonicalAddress(identity.address) !== row.cid) {
         await this.leave(harness, session, false, row.grant, row.activation, row.generation);
         return 'end';
       }
-      const page = await client.readNotificationPage(row.name, {
+      const page = await client.readNotificationPage(identity.id, {
         since: row.cursor, signal, requestTimeoutMs: 50_000,
       });
       return withFileLock(`${path}.lock`, async () => {
@@ -763,11 +772,11 @@ export class NativeParticipation {
         const accepted = hasMail && await withFileLock(this.authorizationLock, async () => {
           if (current.grant !== this.authorization()?.grant) return false;
           const binding = await boundIdentity(client);
-          return !!binding && canonicalAddress(binding.address) === row.cid && binding.name === row.name
+          return !!binding && canonicalAddress(binding.address) === row.cid
             && await wake(`ours-fleet:${row.grant}:${session}:${row.cursor}:${pendingCursor}`);
         });
         atomicPrivateWrite(path, {
-          ...current, lastSeen: Date.now(), pendingCursor: accepted ? undefined : pendingCursor,
+          ...current, label: identity.name, lastSeen: Date.now(), pendingCursor: accepted ? undefined : pendingCursor,
           cursor: hasMail ? accepted ? pendingCursor! : row.cursor : page.cursor,
         });
         return accepted ? 'wake' : 'wait';

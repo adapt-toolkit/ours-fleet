@@ -1,3 +1,4 @@
+import { agentId } from './fixtures/agent-id.mjs';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { createHash } from 'node:crypto';
 import { existsSync, mkdtempSync, rmSync } from 'node:fs';
@@ -23,7 +24,7 @@ function registry(harness: NativeHarness) {
     name: 'session-first',
     nativeId: '11111111-1111-4111-8111-111111111111',
     harness,
-    cid: 'session-first@' + 'f'.repeat(64),
+    cid: agentId('session-first') + '@' + 'f'.repeat(64),
     generation: 'first',
     lastSeen: 123,
   };

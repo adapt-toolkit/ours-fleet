@@ -1,3 +1,4 @@
+import { agentId } from './fixtures/agent-id.mjs';
 import { chmodSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -5,10 +6,8 @@ import { afterEach, describe, expect, it } from 'vitest';
 
 import { OwnerAuthorizationState } from '../src/owner-channel/state.js';
 
-// Owners are Ours addresses: name@<64-hex principal CID>.
-const A = 'alice@' + 'A'.repeat(64);
-const B = 'bob@' + 'B'.repeat(64);
-const C = 'carol@' + 'C'.repeat(64);
+// Owners are Ours addresses: <agent ID>@<principal CID>. Sorted, as the state lists them.
+const [A, B, C] = ['alice', 'bob', 'carol'].map(name => agentId(name) + '@' + 'A'.repeat(64)).sort() as [string, string, string];
 const dirs: string[] = [];
 const setup = (baseline = [A, B]) => {
   const dir = mkdtempSync(join(tmpdir(), 'ours-owner-auth-'));
@@ -52,8 +51,8 @@ describe('OwnerAuthorizationState', () => {
   });
 
   it('canonicalizes hex case in authorization decisions so casing cannot bypass revocation', () => {
-    const upper = 'owner@' + 'AB'.repeat(32);
-    const lower = 'owner@' + 'ab'.repeat(32);
+    const upper = agentId('owner') + '@' + 'AB'.repeat(32);
+    const lower = agentId('owner') + '@' + 'ab'.repeat(32);
     const { path, state } = setup([lower, B]);
     // A case variant of an effective owner is the same owner, not a new one.
     expect(() => state.authorize(upper)).toThrow(/already authorized/);

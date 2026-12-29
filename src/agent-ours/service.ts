@@ -1,6 +1,6 @@
 import { agentActor } from '../application/agent-actor.js';
 import { isSessionBackend } from '../session/backends.js';
-import { canonicalAddress, principalCidOf, samePrincipal } from '../ours-address.js';
+import { agentIdOf, canonicalAddress, principalCidOf, samePrincipal } from '../ours-address.js';
 import type { FileReferenceHandler } from '../file-delivery/reference.js';
 import type { AgentSession } from '../session/types.js';
 import type { ReminderToolBackend } from '../reminders/tools.js';
@@ -14,6 +14,7 @@ import { randomBytes, randomUUID } from 'node:crypto';
 import { existsSync, lstatSync, mkdirSync, readFileSync, unlinkSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { attachOursClient } from '@ours.network/sdk/client';
+import { readSavedAddress, saveAddress } from './saved-identity.js';
 import { ApplicationIdentityStore } from '@ours.network/mcp/application-identities';
 import { assertSafeAncestors } from '../rooms-tasks/workspace.js';
 import { readClientProfile } from '../client-profile.js';
@@ -94,10 +95,10 @@ export function taskToolBinding(role: ResolvedRole, stateDir: string, cid: strin
   return { taskId, role: role.name, ...(cid ? { identityCid: cid } : {}), taskOwned: !!owned };
 }
 /** Every agent may publish statuses; the mission binding is added only when the supervisor launched it for a task. */
-export function statusToolBinding(role: ResolvedRole, stateDir: string, cid: string | undefined): StatusToolBinding {
+export function statusToolBinding(role: ResolvedRole, stateDir: string, cid: string | undefined, agentName = role.identity): StatusToolBinding {
   const task = taskToolBinding(role, stateDir, cid);
   return {
-    role: role.name, ...(cid ? { identityCid: cid } : {}), ...(role.identity ? { displayName: role.identity } : {}), ...(task ? { task } : {}),
+    role: role.name, ...(cid ? { identityCid: cid } : {}), ...(agentName ? { displayName: agentName } : {}), ...(task ? { task } : {}),
     // Only files this agent itself delivered in its current conversation incarnation resolve.
     attachment: async id => {
       const { record } = await readDeliveredFile(stateDir, id);
@@ -168,7 +169,7 @@ export async function prepareManagedAgent(
   const profile = readClientProfile({ ...process.env, ...role.env });
   if (!profile) throw Error('MANAGED_OURS_REQUIRES_EXPLICIT_DAEMON_PROFILE');
   const root = privateRuntimeRoot(),
-    key = binderKey(profile.expectedInstanceId, role.identity),
+    key = binderKey(profile.expectedInstanceId, role.name),
     dir = join(root, key);
   mkdirSync(dir, { recursive: true, mode: 0o700 });
   const instancePath = join(dir, 'instance.json');
@@ -208,7 +209,7 @@ export async function prepareManagedAgent(
   const controller = await RuntimeController.acquire(
     root,
     profile.expectedInstanceId,
-    role.identity,
+    role.name,
     instance,
   );
   let closeClient: (() => Promise<void>) | undefined;
@@ -251,24 +252,17 @@ export async function prepareManagedAgent(
       requiredCapabilities: ['external-sessions-v1'],
     });
     closeClient = () => client.close();
-    const pinPath = join(dir, 'identity-pin.json');
-    const pin = existsSync(pinPath) ? JSON.parse(readFileSync(pinPath, 'utf8')) : undefined;
-    if (
-      pin &&
-      (pin.daemon !== profile.expectedInstanceId ||
-        pin.name !== role.identity ||
-        typeof pin.cid !== 'string')
-    )
-      throw Error('INVALID_IDENTITY_PIN');
+    const saved = readSavedAddress(dir, profile.expectedInstanceId, role.name);
     const runtime = new AgentOursRuntime(
       {
         instance,
         generation,
         daemon: profile.expectedInstanceId,
-        name: role.identity,
+        name: role.name,
+        firstName: role.identity,
         lifetime: temporary ? 'temporary' : 'permanent',
         action: launch?.action ?? prior?.action ?? randomUUID(),
-        expectedCid: pin && canonicalAddress(pin.cid),
+        expectedCid: saved,
         allowCreate: true,
         bio: role.bio,
         persona: role.persona,
@@ -336,17 +330,12 @@ export async function prepareManagedAgent(
         { room: startup.room_id, invite: startup.invite_id, cid: runtime.snapshot.cid, generation },
       );
     }
-    if (!pin)
-      atomicPrivateWrite(pinPath, {
-        daemon: profile.expectedInstanceId,
-        name: role.identity,
-        cid: runtime.snapshot.cid,
-      });
+    if (!saved) saveAddress(dir, profile.expectedInstanceId, role.name, runtime.snapshot.cid!);
     const identities = new ApplicationIdentityStore(
       { instanceId: profile.expectedInstanceId },
       { path: join(dir, 'application.json') },
     );
-    await identities.add(role.identity);
+    await identities.add(agentIdOf(runtime.snapshot.cid)!);
     const bridgeDir = join(stateDir, '.ours-bridge');
     mkdirSync(bridgeDir, { recursive: true, mode: 0o700 });
     const capability = randomBytes(32).toString('hex'),
@@ -396,7 +385,7 @@ export async function prepareManagedAgent(
       reminders: () => reminders,
       task: () => taskToolBinding(role, stateDir, runtime.snapshot.cid),
       status: () => {
-        const base=statusToolBinding(role,stateDir,runtime.snapshot.cid),bound=personal();
+        const base=statusToolBinding(role,stateDir,runtime.snapshot.cid,runtime.agentName),bound=personal();
         if(!bound)return base;
         return {...base,personal:bound,attachment:async id=>{
           const s=openChat(stateRoot());
@@ -425,7 +414,7 @@ export async function prepareManagedAgent(
     });
     partialEndpoint = endpoint;
     const descriptor = join(bridgeDir, 'descriptor.json');
-    atomicPrivateWrite(descriptor, { socket, capability, generation, role: role.name, identity: role.identity, cid: runtime.snapshot.cid,
+    atomicPrivateWrite(descriptor, { socket, capability, generation, role: role.name, identity: role.identity, name: runtime.agentName, cid: runtime.snapshot.cid,
       address: runtime.snapshot.cid, principalCid: principalCidOf(runtime.snapshot.cid!) });
     if (chatMember && !temporary && !role.roomMemberStartup && isSessionBackend(role.session)) {
       try {
@@ -507,30 +496,18 @@ export async function preparePermanentAssignment(
   try {
     guard?.();
     const rows = await client.listIdentities(),
-      row = rows.find((r) => r.name === role.identity);
+      dir = join(privateRuntimeRoot(), binderKey(profile.expectedInstanceId, role.name)),
+      saved = readSavedAddress(dir, profile.expectedInstanceId, role.name),
+      row = rows.find((r) => saved ? canonicalAddress(r.address) === saved : r.name === role.identity);
     guard?.();
     if (!row) return 'unverified';
     beforeReuse?.();
     if (row.type !== 'agent' || row.principal !== 'default' || row.temporary)
       throw Error('PERMANENT_ASSIGNMENT_NOT_AN_AGENT');
-    const address = canonicalAddress(`${row.name}@${row.principalCid}`);
-    const dir = join(privateRuntimeRoot(), binderKey(profile.expectedInstanceId, role.identity));
-    mkdirSync(dir, { recursive: true, mode: 0o700 });
-    const path = join(dir, 'identity-pin.json');
-    if (existsSync(path)) {
-      const old = JSON.parse(readFileSync(path, 'utf8'));
-      if (
-        typeof old.cid !== 'string' || canonicalAddress(old.cid) !== address ||
-        old.daemon !== profile.expectedInstanceId ||
-        old.name !== role.identity
-      )
-        throw Error('PERMANENT_ASSIGNMENT_PIN_MISMATCH');
-    } else
-      atomicPrivateWrite(path, {
-        daemon: profile.expectedInstanceId,
-        name: role.identity,
-        cid: address,
-      });
+    if (!saved) {
+      mkdirSync(dir, { recursive: true, mode: 0o700 });
+      saveAddress(dir, profile.expectedInstanceId, role.name, row.address);
+    }
     return 'verified';
   } finally {
     try { await client.releaseLease(); } finally { await client.close(); }
@@ -558,7 +535,7 @@ export async function releaseManagedAgent(role: ResolvedRole, expected?: { cid: 
   const profile = readClientProfile({ ...process.env, ...role.env });
   if (!profile) throw Error('MANAGED_OURS_REQUIRES_EXPLICIT_DAEMON_PROFILE');
   const root = privateRuntimeRoot(),
-    dir = join(root, binderKey(profile.expectedInstanceId, role.identity));
+    dir = join(root, binderKey(profile.expectedInstanceId, role.name));
   if (!existsSync(join(dir, 'instance.json'))) {
     if (expected) throw Error('MEMBER_RUNTIME_RETIREMENT_MISSING');
     return;
@@ -578,12 +555,12 @@ export async function releaseManagedAgent(role: ResolvedRole, expected?: { cid: 
   const controller = await RuntimeController.acquire(
     root,
     profile.expectedInstanceId,
-    role.identity,
+    role.name,
     instance.instance,
   );
   try {
     const state = controller.journal.read();
-    if (expected && (!state || state.name !== role.identity || state.daemon !== profile.expectedInstanceId
+    if (expected && (!state || state.name !== role.name || state.daemon !== profile.expectedInstanceId
         || state.instance !== instance.instance || state.lifetime !== 'temporary' || instance.temporary !== true
         || state.cid !== expected.cid || state.action !== expected.action))
       throw Error('MEMBER_RUNTIME_RETIREMENT_MISMATCH');
@@ -606,6 +583,7 @@ export async function releaseManagedAgent(role: ResolvedRole, expected?: { cid: 
           generation: state.generation,
           daemon: state.daemon,
           name: state.name,
+          firstName: role.identity,
           lifetime: state.lifetime,
           action: state.action,
           allowCreate: false,

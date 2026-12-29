@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { createHash } from 'node:crypto';
+import { agentId } from './fixtures/agent-id.mjs';
 import { currentAgentId } from '../src/agent-renames.js';
 import { join } from 'node:path';
 import { bootstrapPresets } from '../src/preset-bootstrap.js';
@@ -20,24 +21,11 @@ import '../src/harness/claude-code.js';
 
 const DAEMON = '11111111-1111-1111-1111-111111111111';
 const P = 'a'.repeat(64);
-const OLD = `FleetCoordinator@${P}`, NEW = `Assistant@${P}`;
+const ADDRESS = `${agentId('FleetCoordinator')}@${P}`;
 let root: string, config: string, home: string;
 const previousHome = process.env.OURS_FLEET_HOME;
 
-/** The daemon side, as the SDK's renameStableIdentity behaves. */
-function daemon(names = ['FleetCoordinator', 'Worker']) {
-  const state = { names: new Set(names), renames: 0, closed: 0 };
-  const client = async () => ({
-    listIdentities: async () => [...state.names].map(name => ({ name, principalCid: P })),
-    renameStableIdentity: async ({ name, newName }: { name?: string; newName: string }) => {
-      if (!state.names.has(name!)) throw Object.assign(new Error('no such identity'), { code: 'NO_SUCH_IDENTITY' });
-      state.names.delete(name!); state.names.add(newName); state.renames += 1;
-      return { name: newName, principalCid: P, address: `${newName}@${P}`, renamed: true };
-    },
-    close: async () => { state.closed += 1; },
-  });
-  return { state, hooks: { client, lockTimeoutMs: 50 } satisfies AssistantMigrationHooks };
-}
+const hooks = { lockTimeoutMs: 50 } satisfies AssistantMigrationHooks;
 
 const sha = (v: string) => createHash('sha256').update(v).digest('hex');
 const json = (path: string) => JSON.parse(readFileSync(path, 'utf8'));
@@ -68,13 +56,13 @@ function previousHost() {
   const runtime = join(fleet, 'private-ours', binderKey(DAEMON, 'FleetCoordinator'));
   writeJson(join(runtime, 'instance.json'), { instance: 'i-1', role: 'FleetCoordinator', temporary: false });
   writeJson(join(runtime, 'owner.json'), { instance: 'i-1', token: 'secret-token' });
-  writeJson(join(runtime, 'identity-pin.json'), { daemon: DAEMON, name: 'FleetCoordinator', cid: OLD });
-  writeJson(join(runtime, 'state.json'), { version: 1, instance: 'i-1', generation: 3, daemon: DAEMON, name: 'FleetCoordinator', cid: OLD, lifetime: 'permanent', action: 'a', phase: 'RELEASED', revision: 7, updatedAt: 'x', room: { id: 'r', cid: 'c', seat: 's', agentCid: OLD, action: 'a' } });
+  writeJson(join(runtime, 'identity-pin.json'), { daemon: DAEMON, name: 'FleetCoordinator', cid: ADDRESS });
+  writeJson(join(runtime, 'state.json'), { version: 1, instance: 'i-1', generation: 3, daemon: DAEMON, name: 'FleetCoordinator', cid: ADDRESS, lifetime: 'permanent', action: 'a', phase: 'RELEASED', revision: 7, updatedAt: 'x', room: { id: 'r', cid: 'c', seat: 's', agentCid: ADDRESS, action: 'a' } });
   const agent = join(fleet, 'agents', 'FleetCoordinator');
   mkdirSync(join(agent, '.ours-bridge'), { recursive: true });
   writeFileSync(join(agent, '.identity'), 'FleetCoordinator\n', { mode: 0o600 });
-  writeJson(join(agent, '.ours-bridge', 'descriptor.json'), { role: 'FleetCoordinator', identity: 'FleetCoordinator', cid: OLD, address: OLD, principalCid: P });
-  writeJson(join(agent, '.permission-bindings.json'), { g1: { identityCid: OLD, role: 'FleetCoordinator', displayName: 'FleetCoordinator', at: 'x' } });
+  writeJson(join(agent, '.ours-bridge', 'descriptor.json'), { role: 'FleetCoordinator', identity: 'FleetCoordinator', cid: ADDRESS, address: ADDRESS, principalCid: P });
+  writeJson(join(agent, '.permission-bindings.json'), { g1: { identityCid: ADDRESS, role: 'FleetCoordinator', displayName: 'FleetCoordinator', at: 'x' } });
   mkdirSync(join(agent, '.conversation'));
   const session = '0f0f0f0f-1111-2222-3333-444444444444';
   writeFileSync(join(agent, '.session-id'), session + '\n', { mode: 0o600 });
@@ -84,12 +72,12 @@ function previousHost() {
   const claude = join(fleet, 'subscriptions', 'claude', 'p-1', 'projects', agent.replace(/[^a-zA-Z0-9]/g, '-'));
   mkdirSync(claude, { recursive: true });
   writeFileSync(join(claude, `${session}.jsonl`), '{"type":"user"}\n');
-  writeJson(join(fleet, 'layouts', 'run-1.json'), { participants: { coordinator: { owned: false, instance: { supervisor: 'sv', launch: 'l1', cid: OLD, session: 's', agent: 'FleetCoordinator' } } }, agent_templates: { x: { coordinator: 'FleetCoordinator' } } });
-  writeJson(join(fleet, 'layout-bindings', 'b1.json'), { version: 1, digest: 'd', instance: { supervisor: 'sv', launch: 'l1', cid: OLD, session: 's', agent: 'FleetCoordinator' }, daemonInstanceId: DAEMON });
+  writeJson(join(fleet, 'layouts', 'run-1.json'), { participants: { coordinator: { owned: false, instance: { supervisor: 'sv', launch: 'l1', cid: ADDRESS, session: 's', agent: 'FleetCoordinator' } } }, agent_templates: { x: { coordinator: 'FleetCoordinator' } } });
+  writeJson(join(fleet, 'layout-bindings', 'b1.json'), { version: 1, digest: 'd', instance: { supervisor: 'sv', launch: 'l1', cid: ADDRESS, session: 's', agent: 'FleetCoordinator' }, daemonInstanceId: DAEMON });
   writeJson(join(fleet, 'web', 'notification-outboxes', `${sha(agent)}.json`), { queue: [] });
   writeFileSync(join(agent, '.conversation', 'events-000001.jsonl'),
     '{"schemaVersion":1,"roleId":"FleetCoordinator","eventId":"e1","seq":1,"kind":"prompt.admitted","text":"hello"}\n', { mode: 0o600 });
-  writeJson(join(fleet, 'statuses', OLD, 'st_1.json'), { status_id: 'st_1', author: { identity_cid: OLD, role: 'FleetCoordinator', display_name: 'FleetCoordinator' }, body: 'kept' });
+  writeJson(join(fleet, 'statuses', ADDRESS, 'st_1.json'), { status_id: 'st_1', author: { identity_cid: ADDRESS, role: 'FleetCoordinator', display_name: 'FleetCoordinator' }, body: 'kept' });
   writeJson(join(fleet, 'supervisor', 'members', 'permanent-FleetCoordinator.json'), { version: 1, key: 'permanent-FleetCoordinator', name: 'FleetCoordinator', kind: 'permanent', dir: agent, desired: 'running', incarnation: '0123456789abcdef0123456789abcdef0123', pid: 4242 });
   writeJson(join(fleet, 'native-participation', 'p1', 'coordinator.json'), { agent: 'FleetCoordinator' });
   writeJson(join(fleet, 'managed-cli', 'registry.json'), { files: { '/x': { holders: ['FleetCoordinator', 'Docs'] } } });
@@ -103,13 +91,13 @@ function expectMigrated(fleet: string, split: string) {
   expect(existsSync(join(fleet, 'private-ours', binderKey(DAEMON, 'FleetCoordinator')))).toBe(false);
   expect(json(join(runtime, 'instance.json'))).toEqual({ instance: 'i-1', role: 'Assistant', temporary: false });
   expect(json(join(runtime, 'owner.json'))).toEqual({ instance: 'i-1', token: 'secret-token' });
-  expect(json(join(runtime, 'identity-pin.json'))).toEqual({ daemon: DAEMON, name: 'Assistant', cid: NEW });
-  expect(json(join(runtime, 'state.json'))).toMatchObject({ name: 'Assistant', cid: NEW, generation: 3, revision: 7, room: { agentCid: NEW } });
+  expect(json(join(runtime, 'identity-pin.json'))).toEqual({ daemon: DAEMON, name: 'Assistant', cid: ADDRESS });
+  expect(json(join(runtime, 'state.json'))).toMatchObject({ name: 'Assistant', cid: ADDRESS, generation: 3, revision: 7, room: { agentCid: ADDRESS } });
   const agent = join(fleet, 'agents', 'Assistant');
   expect(existsSync(join(fleet, 'agents', 'FleetCoordinator'))).toBe(false);
   expect(readFileSync(join(agent, '.identity'), 'utf8')).toBe('Assistant\n');
-  expect(json(join(agent, '.ours-bridge', 'descriptor.json'))).toEqual({ role: 'Assistant', identity: 'Assistant', cid: NEW, address: NEW, principalCid: P });
-  expect(json(join(agent, '.permission-bindings.json')).g1).toMatchObject({ identityCid: NEW, role: 'Assistant' });
+  expect(json(join(agent, '.ours-bridge', 'descriptor.json'))).toEqual({ role: 'Assistant', identity: 'Assistant', cid: ADDRESS, address: ADDRESS, principalCid: P });
+  expect(json(join(agent, '.permission-bindings.json')).g1).toMatchObject({ identityCid: ADDRESS, role: 'Assistant' });
   // The chat ledger is historical and byte-identical.
   expect(readFileSync(join(agent, '.conversation', 'events-000001.jsonl'), 'utf8')).toContain('"roleId":"FleetCoordinator","eventId":"e1"');
   // Path-keyed continuity: the current delivered-file store and Claude transcripts exist under both keys.
@@ -120,14 +108,13 @@ function expectMigrated(fleet: string, split: string) {
   const projects = join(fleet, 'subscriptions', 'claude', 'p-1', 'projects');
   for (const dir of [oldAgent, agent])
     expect(readFileSync(join(projects, dir.replace(/[^a-zA-Z0-9]/g, '-'), `${session}.jsonl`), 'utf8')).toBe('{"type":"user"}\n');
-  expect(json(join(fleet, 'layouts', 'run-1.json'))).toEqual({ participants: { coordinator: { owned: false, instance: { supervisor: 'sv', launch: 'l1', cid: NEW, session: 's', agent: 'Assistant' } } }, agent_templates: { x: { coordinator: 'FleetCoordinator' } } });
-  expect(json(join(fleet, 'layout-bindings', 'b1.json')).instance).toMatchObject({ cid: NEW, agent: 'Assistant' });
+  expect(json(join(fleet, 'layouts', 'run-1.json'))).toEqual({ participants: { coordinator: { owned: false, instance: { supervisor: 'sv', launch: 'l1', cid: ADDRESS, session: 's', agent: 'Assistant' } } }, agent_templates: { x: { coordinator: 'FleetCoordinator' } } });
+  expect(json(join(fleet, 'layout-bindings', 'b1.json')).instance).toMatchObject({ cid: ADDRESS, agent: 'Assistant' });
   expect(json(join(fleet, 'agent-renames.json'))).toEqual({ version: 1, renames: { FleetCoordinator: 'Assistant' } });
   expect(currentAgentId('FleetCoordinator')).toBe('Assistant');
   expect(currentAgentId('Docs')).toBe('Docs');
   expect(existsSync(join(fleet, 'web', 'notification-outboxes', `${sha(oldAgent)}.json`))).toBe(true); // retired, kept
-  expect(json(join(fleet, 'statuses', NEW, 'st_1.json'))).toMatchObject({ author: { identity_cid: NEW, role: 'Assistant' }, body: 'kept' });
-  expect(existsSync(join(fleet, 'statuses', OLD))).toBe(false);
+  expect(json(join(fleet, 'statuses', ADDRESS, 'st_1.json'))).toMatchObject({ author: { identity_cid: ADDRESS, role: 'Assistant' }, body: 'kept' });
   expect(json(join(fleet, 'supervisor', 'members', 'permanent-Assistant.json'))).toMatchObject({ key: 'permanent-Assistant', name: 'Assistant', dir: agent, desired: 'running' });
   expect(json(join(fleet, 'supervisor', 'members', 'permanent-Assistant.json')).pid).toBeUndefined();
   expect(existsSync(join(fleet, 'supervisor', 'members', 'permanent-FleetCoordinator.json'))).toBe(false);
@@ -157,34 +144,29 @@ afterEach(() => {
 });
 
 describe('migrate-assistant', () => {
-  it('dry-runs without changing anything, then migrates every Fleet store and the identity', async () => {
+  it('dry-runs without changing anything, then migrates every Fleet store, keeping the address', async () => {
     const { fleet, split } = previousHost();
-    const { state, hooks } = daemon();
     const before = readFileSync(join(split, 'agents', 'FleetCoordinator.yaml'), 'utf8');
     const dry = await migrateToAssistant(config, {}, hooks);
     expect(dry.state).toBe('planned');
-    expect(state.renames).toBe(0);
     expect(readFileSync(join(split, 'agents', 'FleetCoordinator.yaml'), 'utf8')).toBe(before);
 
     const done = await migrateToAssistant(config, { write: true }, hooks);
-    expect(done).toMatchObject({ state: 'migrated', address: NEW });
+    expect(done).toMatchObject({ state: 'migrated' });
     expect(done.notes!.join('\n')).toMatch(/Copied the delivered-file store[\s\S]*Copied Claude transcripts[\s\S]*Retired the notification outbox/);
-    expect(state.names).toEqual(new Set(['Assistant', 'Worker']));
     expectMigrated(fleet, split);
     // The recovery backup holds the pre-migration copies.
     expect(readFileSync(join(done.backupPath!, 'configuration', 'fleet', 'agents', 'FleetCoordinator.yaml'), 'utf8')).toBe(before);
     expect(json(join(done.backupPath!, 'state', 'private-ours', binderKey(DAEMON, 'FleetCoordinator'), 'identity-pin.json')).name).toBe('FleetCoordinator');
     // Idempotent.
     expect((await migrateToAssistant(config, { write: true }, hooks)).state).toBe('current');
-    expect(state.renames).toBe(1);
     // Role defaults then adopt the renamed packaged text.
     expect(() => migratePackagedRoleDefaults(config)).not.toThrow();
   });
 
-  it.each(['identity', 'runtime', 'agent-state', 'fleet-state', 'configuration'] as const)(
+  it.each(['runtime', 'agent-state', 'fleet-state', 'configuration'] as const)(
     'an interruption after the %s step is finished by running it again', async step => {
       const { fleet, split } = previousHost();
-      const { state, hooks } = daemon();
       await expect(migrateToAssistant(config, { write: true }, {
         ...hooks, afterStep: s => { if (s === step) throw new Error('crash'); },
       })).rejects.toThrow('crash');
@@ -199,30 +181,11 @@ describe('migrate-assistant', () => {
       const done = await migrateToAssistant(config, { write: true }, hooks);
       expect(() => assertFleetAdmission('test')).not.toThrow();
       expect(done.state).toBe('migrated');
-      expect(state.renames).toBe(1);
       expectMigrated(fleet, split);
     });
 
-  it('keeps the stored form of each address, changing only the name', async () => {
-    const { fleet, runtime, agent } = previousHost();
-    const { hooks } = daemon();
-    const U = P.toUpperCase(), OLD_U = `FleetCoordinator@${U}`;
-    writeJson(join(runtime, 'identity-pin.json'), { daemon: DAEMON, name: 'FleetCoordinator', cid: OLD_U });
-    writeJson(join(agent, '.ours-bridge', 'descriptor.json'), { role: 'FleetCoordinator', identity: 'FleetCoordinator', cid: OLD_U, address: OLD, principalCid: U });
-    renameSync(join(fleet, 'statuses', OLD), join(fleet, 'statuses', OLD_U));
-    writeJson(join(fleet, 'statuses', OLD_U, 'st_1.json'), { status_id: 'st_1', author: { identity_cid: OLD_U, role: 'FleetCoordinator' }, body: 'kept' });
-    writeJson(join(fleet, 'layout-bindings', 'b1.json'), { version: 1, digest: 'd', instance: { supervisor: 'sv', launch: 'l1', cid: OLD_U, session: 's', agent: 'FleetCoordinator' }, daemonInstanceId: DAEMON });
-    await migrateToAssistant(config, { write: true }, hooks);
-    expect(json(join(fleet, 'private-ours', binderKey(DAEMON, 'Assistant'), 'identity-pin.json')).cid).toBe(`Assistant@${U}`);
-    expect(json(join(fleet, 'agents', 'Assistant', '.ours-bridge', 'descriptor.json'))).toMatchObject({ cid: `Assistant@${U}`, address: NEW });
-    expect(readdirSync(join(fleet, 'statuses'))).toEqual([`Assistant@${U}`]);
-    expect(json(join(fleet, 'statuses', `Assistant@${U}`, 'st_1.json')).author).toEqual({ identity_cid: `Assistant@${U}`, role: 'Assistant' });
-    expect(json(join(fleet, 'layout-bindings', 'b1.json')).instance.cid).toBe(`Assistant@${U}`);
-  });
-
   it('an interruption after publishing the Assistant member record, before retiring the old one, is finished by running it again', async () => {
     const { fleet, split, agent } = previousHost();
-    const { state, hooks } = daemon();
     const members = join(fleet, 'supervisor', 'members');
     await expect(migrateToAssistant(config, { write: true }, {
       ...hooks, midStep: point => { if (point === 'member-published') throw new Error('crash'); },
@@ -233,7 +196,6 @@ describe('migrate-assistant', () => {
     expect(() => assertFleetAdmission('test')).toThrow(/FLEET_MAINTENANCE_FENCED/);
     const done = await migrateToAssistant(config, { write: true }, hooks);
     expect(done.state).toBe('migrated');
-    expect(state.renames).toBe(1);
     expect(readdirSync(members)).toEqual(['permanent-Assistant.json']);
     expect(json(join(members, 'permanent-Assistant.json'))).toEqual({ version: 1, key: 'permanent-Assistant', name: 'Assistant', kind: 'permanent', dir: join(fleet, 'agents', 'Assistant'), desired: 'running', incarnation: '0123456789abcdef0123456789abcdef0123' });
     expectMigrated(fleet, split);
@@ -243,7 +205,6 @@ describe('migrate-assistant', () => {
 
   it('a resumed run still refuses an Assistant member record that is not its own', async () => {
     const { fleet } = previousHost();
-    const { hooks } = daemon();
     const members = join(fleet, 'supervisor', 'members');
     await expect(migrateToAssistant(config, { write: true }, {
       ...hooks, midStep: point => { if (point === 'member-published') throw new Error('crash'); },
@@ -256,28 +217,12 @@ describe('migrate-assistant', () => {
     expect(existsSync(join(fleet, 'assistant-migration.json'))).toBe(true);
   });
 
-  it('finishes when the daemon renamed the identity but the journal did not record it', async () => {
-    const { fleet, split } = previousHost();
-    const { state, hooks } = daemon(['Assistant', 'Worker']); // the rename committed, then Fleet crashed
-    writeJson(join(fleet, 'assistant-migration.json'), { version: 1, configPath: config, daemon: DAEMON, done: [], backup: join(fleet, 'b'), notes: [] });
-    expect((await migrateToAssistant(config, { write: true }, hooks)).state).toBe('migrated');
-    expect(state.renames).toBe(0);
-    expectMigrated(fleet, split);
-  });
-
   it('refuses while Fleet runs, on collisions and for a custom identity, changing nothing', async () => {
     const { fleet, split } = previousHost();
-    const { state, hooks } = daemon();
     const web = acquireWebServerLock(join(fleet, 'web'));
     await expect(migrateToAssistant(config, { write: true }, hooks)).rejects.toThrow(/ASSISTANT_MIGRATION_SERVICES_RUNNING: the Fleet web service/);
     web.release();
     expect(existsSync(join(fleet, 'assistant-migration.json'))).toBe(false);
-    expect(state.renames).toBe(0);
-
-    const other = daemon(['FleetCoordinator', 'Assistant']);
-    await expect(migrateToAssistant(config, { write: true }, other.hooks)).rejects.toThrow(/ASSISTANT_COLLISION/);
-    expect(other.state.renames).toBe(0);
-    rmSync(join(fleet, 'assistant-migration.json'));
 
     mkdirSync(join(fleet, 'agents', 'Assistant'));
     await expect(migrateToAssistant(config, {}, hooks)).rejects.toThrow(/ASSISTANT_COLLISION: .*agents\/Assistant already exists/);
@@ -290,15 +235,12 @@ describe('migrate-assistant', () => {
     const file = join(split, 'agents', 'FleetCoordinator.yaml');
     writeFileSync(file, readFileSync(file, 'utf8') + 'identity: MyCoordinator\n', { mode: 0o600 });
     await expect(migrateToAssistant(config, {}, hooks)).rejects.toThrow(/ASSISTANT_CUSTOM_IDENTITY/);
-    expect(state.renames).toBe(0);
     expect(existsSync(join(fleet, 'agents', 'FleetCoordinator'))).toBe(true);
   });
 
   it('refuses while a temporary member or a detached worker runs, and fences new workers out while it writes', async () => {
     const { fleet } = previousHost();
-    const { state, hooks } = daemon();
     const unchanged = () => {
-      expect(state.renames).toBe(0);
       expect(existsSync(join(fleet, 'assistant-migration.json'))).toBe(false);
       expect(existsSync(join(fleet, 'agents', 'FleetCoordinator'))).toBe(true);
       expect(existsSync(join(fleet, 'supervisor', 'external-workers.fence'))).toBe(false);
@@ -328,7 +270,6 @@ describe('migrate-assistant', () => {
     leave();
     rmSync(join(fleet, 'supervisor', 'external-workers.fence'));
     await migrateToAssistant(config, { write: true }, hooks);
-    expect(state.renames).toBe(1);
     expect(existsSync(join(fleet, 'supervisor', 'external-workers.fence'))).toBe(false);
     expect(readdirSync(join(fleet, 'supervisor', 'external-workers'))).toEqual([]);
   });
@@ -351,9 +292,9 @@ describe('migrate-assistant', () => {
 
   it('reports a configuration without the previous coordinator as current or absent', async () => {
     bootstrapPresets(config);
-    expect((await migrateToAssistant(config, { write: true }, daemon().hooks)).state).toBe('current');
+    expect((await migrateToAssistant(config, { write: true }, hooks)).state).toBe('current');
     rmSync(join(splitRootFor(config), 'agents', 'Assistant.yaml'));
-    expect((await migrateToAssistant(config, { write: true }, daemon().hooks)).state).toBe('absent');
+    expect((await migrateToAssistant(config, { write: true }, hooks)).state).toBe('absent');
   });
 
   it('role-default adoption refuses to add an empty Assistant beside the previous coordinator', () => {
@@ -362,19 +303,15 @@ describe('migrate-assistant', () => {
   });
 });
 
-it('keeps the feed and bindings of a distinct identity differing only by name case', async () => {
+it('keeps the feed and bindings of other agents', async () => {
   const { fleet, agent } = previousHost();
-  const other = 'fleetcoordinator@' + P.toUpperCase();
-  const { hooks } = daemon(['FleetCoordinator', 'fleetcoordinator']);
-  const statuses = join(fleet, 'statuses');
-  renameSync(join(statuses, OLD), join(statuses, other));
-  const file = join(statuses, other, 'st_1.json');
-  const status = { author: { role: 'fleetcoordinator', identity_cid: other }, body: 'separate' };
+  const other = `${agentId('Docs')}@${P}`;
+  const file = join(fleet, 'statuses', other, 'st_2.json');
+  const status = { author: { role: 'Docs', identity_cid: other }, body: 'separate' };
   writeJson(file, status);
-  const binding = { role: 'fleetcoordinator', identityCid: other };
+  const binding = { role: 'Docs', identityCid: other };
   writeJson(join(agent, '.permission-bindings.json'), { other: binding });
   await migrateToAssistant(config, { write: true }, hooks);
-  expect(existsSync(file)).toBe(true);
   expect(json(file)).toEqual(status);
   expect(json(join(fleet, 'agents', 'Assistant', '.permission-bindings.json')).other).toEqual(binding);
 });

@@ -1,3 +1,4 @@
+import { agentId } from './fixtures/agent-id.mjs';
 import { it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
@@ -40,7 +41,7 @@ async function fixture(effect: string, after: boolean) {
           supervisor: 'host',
           agent: key,
           temporary: true,
-          cid: key + principal,
+          cid: agentId(key) + principal,
           launch: 'launch-' + key,
           session: 'session-' + key,
         };
@@ -61,7 +62,7 @@ async function fixture(effect: string, after: boolean) {
         const r = {
           ...input,
           identity_name: 'Room',
-          identity_cid: 'Room' + principal,
+          identity_cid: agentId('Room') + principal,
           room_id: 'id',
           state: 'active',
           seats: [],
@@ -83,7 +84,7 @@ async function fixture(effect: string, after: boolean) {
       join(home, 'layout.json'),
       cowork as never,
       supervisor as never,
-      { cid: 'owner' + principal, role: 'Owner' },
+      { cid: agentId('owner') + principal, role: 'Owner' },
       undefined,
       async () => {},
     );
@@ -130,7 +131,7 @@ it.each(['duplicate', 'briefing', 'anonymous', 'foreign'])(
     if (reason === 'briefing') room.briefing = 'changed';
     if (reason === 'anonymous') room.anonymous = true;
     if (reason === 'foreign')
-      room.seats.push({ identity_cid: 'other' + principal, role: 'dev', seat_state: 'active' });
+      room.seats.push({ identity_cid: agentId('other') + principal, role: 'dev', seat_state: 'active' });
     await expect(f.run()).rejects.toThrow();
     expect(f.engine().snapshot().uncertain).toBe('create:task');
     expect(f.sent.size).toBe(0);
@@ -154,7 +155,7 @@ it('returns a durable admission receipt and refuses an unknown outcome after sup
       stopping: () => false,
       retire: async () => {},
       runtime: {
-        snapshot: { instance: 'launch', cid: 'dev' + principal },
+        snapshot: { instance: 'launch', cid: agentId('dev') + principal },
         admit: async () => () => {},
       } as never,
       session: { snapshot: () => ({ alive: true, sessionId: 'session' }), queuePrompt } as never,

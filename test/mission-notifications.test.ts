@@ -1,3 +1,4 @@
+import { agentId } from './fixtures/agent-id.mjs';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { afterEach, beforeEach, expect, it } from 'vitest';
@@ -9,7 +10,7 @@ import {
 import { appendTaskProgress, setTaskReviewMarkdown, taskContributionSummary } from '../src/rooms-tasks/task-review.js';
 import { missionCleanupDir, pendingMissionCleanups } from '../src/rooms-tasks/notification-manifest.js';
 
-const ROOM = 'cowork:one@' + 'a'.repeat(64), LAYOUT = 'cowork:two@' + 'a'.repeat(64);
+const ROOM = agentId('cowork:one') + '@' + 'a'.repeat(64), LAYOUT = agentId('cowork:two') + '@' + 'a'.repeat(64);
 const author = { kind: 'agent', role: 'dev-1', surface: 'mcp' } as const;
 let previous: string | undefined;
 beforeEach(() => {

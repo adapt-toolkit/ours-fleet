@@ -1,3 +1,4 @@
+import { agentId } from './fixtures/agent-id.mjs';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -8,7 +9,7 @@ import { findStatus, markStatusSeen, publishStatus, recordAnswer, recordPermissi
 import { readFileSync, writeFileSync, readdirSync } from 'node:fs';
 import { createTask, updateTaskMembers } from '../src/rooms-tasks/task-state.js';
 
-const AGENT = 'agent@' + 'a'.repeat(64), MEMBER = 'member@' + 'b'.repeat(64), OUTSIDER = 'outsider@' + 'c'.repeat(64);
+const AGENT = agentId('agent') + '@' + 'a'.repeat(64), MEMBER = agentId('member') + '@' + 'b'.repeat(64), OUTSIDER = agentId('outsider') + '@' + 'c'.repeat(64);
 const at = (minute: number) => new Date(Date.UTC(2026, 11, 3, 12, minute));
 let previous: string | undefined, root: string;
 beforeEach(() => { previous = process.env.OURS_FLEET_HOME; root = mkdtempSync(join(tmpdir(), 'status-eligible-')); process.env.OURS_FLEET_HOME = root; });

@@ -36,8 +36,7 @@ async function verifyIdentity(name: string, cid: string, env: NodeJS.ProcessEnv)
     credentialPath: profile.credentialPath, sessionMode: 'external', env: {}, leaseToken: `task-migration-${randomUUID()}` });
   try {
     const identities = await client.listIdentities();
-    const found = identities.find(value => value.name === name);
-    if (!found || canonicalAddress(`${found.name}@${found.principalCid}`) !== canonicalAddress(cid))
+    if (!identities.some(value => canonicalAddress(value.address) === canonicalAddress(cid)))
       throw Error('LEGACY_TASK_MEMBER_IDENTITY_MISMATCH');
   } finally { try { await client.releaseLease(); } finally { await client.close(); } }
 }

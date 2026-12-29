@@ -67,7 +67,7 @@ if (process.argv[2] === 'parent') {
   const configPath = join(fleetHome, 'fleet.yaml'), members = new Map(), observed = new Map();
   let daemon, parent, control, daemonExit, parentExit, daemonOutput = '', cowork;
   const children = new Set(), messages = [], rooms = new Map();
-  let releaseFaultToken, releaseFaultHits = 0, removeFaultName, scanFault = false, scanFaultHits = 0, roomDeleteFault = false, identityCreates = 0, admissionCalls = 0;
+  let releaseFaultToken, releaseFaultHits = 0, removeFaultAgent, scanFault = false, scanFaultHits = 0, roomDeleteFault = false, identityCreates = 0, admissionCalls = 0;
   const options = { endpoint, expectedInstanceId: daemonId, credentialPath: credential, sessionMode: 'external', env: {} };
   const watchdog = setTimeout(() => { parent?.kill('SIGKILL'); daemon?.kill('SIGKILL'); for (const pid of children) { try { process.kill(-pid, 'SIGKILL'); } catch {} } process.exit(124); }, 240000);
   const runtimeRoot = join(stateRoot(), 'private-ours');
@@ -148,7 +148,7 @@ if (process.argv[2] === 'parent') {
     await acceptTaskDeletion(f.taskId, { kind: 'local_control', surface: 'cli' });
     const settle = () => settleTaskDeletion({ taskId: f.taskId, cowork: () => createCoworkAdapter() });
     if (scanRetry) {
-      removeFaultName = f.name;
+      removeFaultAgent = (await control.listIdentities()).find(row => row.name === f.name).id;
       await assert.rejects(settle(), /listIdentities/); assert.equal(scanFaultHits, 1);
       assert.equal(runtime(f.name).phase, 'RELEASED');
       assert(!(await control.listIdentities()).some(row => row.name === f.name));
@@ -205,8 +205,8 @@ if (process.argv[2] === 'parent') {
               releaseFaultToken = undefined; releaseFaultHits++;
               reply.resume(); reply.on('end', () => { res.writeHead(503); res.end('fixture lost terminal acknowledgement'); }); return;
             }
-            if (req.url.endsWith('/removeIdentity') && removeFaultName && JSON.parse(requestBody).name === removeFaultName) {
-              removeFaultName = undefined; scanFault = true;
+            if (req.url.endsWith('/removeIdentity') && removeFaultAgent && JSON.parse(requestBody).id === removeFaultAgent) {
+              removeFaultAgent = undefined; scanFault = true;
             }
             res.writeHead(reply.statusCode, reply.headers); reply.pipe(res);
           });
@@ -227,7 +227,7 @@ if (process.argv[2] === 'parent') {
         }
         assert(room);
         const member = (await control.listIdentities()).find(row => row.name === room.member);
-        const address = member ? canonicalAddress(`${member.name}@${member.principalCid}`) : undefined;
+        const address = member ? canonicalAddress(member.address) : undefined;
         if (rpc.method === 'room.admit-local') {
           assert.equal(canonicalAddress(rpc.params.identity), address);
           assert.equal(rpc.params.role, 'Developer');
@@ -239,7 +239,7 @@ if (process.argv[2] === 'parent') {
         assert.equal(rpc.method, 'room.show');
         const cid = address === room.admitted ? address : undefined;
         res.setHeader('content-type', 'application/json'); res.end(JSON.stringify({ version: 1, id: rpc.id, result: {
-          room_id: rpc.params.room_id, identity_name: 'IsolatedRoom', identity_cid: identity.info.principalCid, room_name: 'Fixture', state: room.closed ? 'closed' : 'active',
+          room_id: rpc.params.room_id, identity_name: 'IsolatedRoom', identity_agent_id: identity.info.id, identity_cid: identity.info.principalCid, room_name: 'Fixture', state: room.closed ? 'closed' : 'active',
           seats: cid ? [{ identity: cid, display_name: room.member, invite_id: 'local:original-seat', role: 'Developer', state: 'active' }] : [],
           role_briefings: {}, anonymous: false,
         } }));

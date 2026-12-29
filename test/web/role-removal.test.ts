@@ -1,3 +1,4 @@
+import { agentId } from '../fixtures/agent-id.mjs';
 import { fleetHostBackend } from '../../src/supervisor/fleet.js';
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -79,7 +80,7 @@ describe('safe web role removal', () => {
     const {workScope}=await import('../../src/application/owner-operations.js');
     const {SessionRemovalService}=await import('../../src/application/session-removal.js');
     const {isRoleHidden}=await import('../../src/session-hidden.js');
-    const dir=agentDir('Assistant'),cid='Assistant@'+'a'.repeat(64);
+    const dir=agentDir('Assistant'),cid=agentId('Assistant') + '@'+'a'.repeat(64);
     mkdirSync(join(dir,'.ours-bridge'),{recursive:true});
     writeFileSync(join(dir,'.ours-bridge','descriptor.json'),JSON.stringify({role:'Assistant',cid,generation:1,capability:'local'}));
     const {scope}=activateChat({role:'Assistant',dir,cid,generation:1,task:false,capability:'local',promptIds:()=>[]});

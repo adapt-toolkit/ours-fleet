@@ -1,3 +1,4 @@
+import { agentId } from './fixtures/agent-id.mjs';
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
@@ -8,7 +9,7 @@ import {
   statusesDir, StatusError, STATUS_BODY_MAX_BYTES,
 } from '../src/statuses/status-store.js';
 
-const A = 'Helper@' + 'a1'.repeat(32), B = 'Dev@' + 'b2'.repeat(32);
+const A = agentId('Helper') + '@' + 'a1'.repeat(32), B = agentId('Dev') + '@' + 'b2'.repeat(32);
 const standalone = { identityCid: A, role: 'helper', displayName: 'Helper' };
 const missionAgent = { identityCid: B, role: 'dev-1', taskId: 'task_T1' };
 const update = (extra: Record<string, unknown> = {}) => ({ kind: 'update', title: 'Build finished', body: 'All **green**.', ...extra });

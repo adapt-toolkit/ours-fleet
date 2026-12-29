@@ -1,3 +1,4 @@
+import { agentId } from './fixtures/agent-id.mjs';
 import { expect, afterEach, beforeEach, it, vi } from 'vitest';
 import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -8,7 +9,7 @@ import { activateChat, chatConfig, verifiedChatBinding, type ManagedRuntime } fr
 import { publish, registerChatTools } from '../src/assistant-chat/tools.js';
 import { publishStatus, editLinked, recordAnswer, findStatus, closeStatus, statusSeen, recoverPersonalCards } from '../src/statuses/status-store.js';
 import { StatusAnswerService } from '../src/statuses/status-answers.js';
-let home: string, runtime: ManagedRuntime; const cid = 'Assistant@' + 'a'.repeat(64);
+let home: string, runtime: ManagedRuntime; const cid = agentId('Assistant') + '@' + 'a'.repeat(64);
 beforeEach(() => {
   home = mkdtempSync(join(tmpdir(), 'zzpc-')); vi.stubEnv('OURS_FLEET_ASSISTANT_CHAT','1');vi.stubEnv('OURS_FLEET_HOME', home);
   const dir = agentDir('Assistant'); mkdirSync(join(dir, '.ours-bridge'), { recursive: true });
@@ -68,7 +69,7 @@ it('E edits growth', () => {
 it('G close hides unseen alert; H cid change; I start without db', () => {
   const a = enable(), s = publishStatus(a, { ...upd('al'), kind: 'alert' }).status;
   closeStatus(a,s.status_id,'done');expect(statusSeen(findStatus(s.status_id)!)).toBe(false);
-  const old = chatConfig()!; const c2 = 'Assistant@' + 'b'.repeat(64);
+  const old = chatConfig()!; const c2 = agentId('Assistant') + '@' + 'b'.repeat(64);
   writeFileSync(join(runtime.dir, '.ours-bridge', 'descriptor.json'), JSON.stringify({ cid: c2, generation: 2, capability: 'test' }));
   activateChat({...runtime,cid:c2});expect(readFileSync(join(runtime.dir,'.personal-chat.json'),'utf8')).toContain(old.scope);
   rmSync(db());expect(()=>activateChat({...runtime,cid:c2})).not.toThrow();

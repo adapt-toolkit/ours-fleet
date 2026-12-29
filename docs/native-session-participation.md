@@ -4,7 +4,7 @@ This experiment enrolls ordinary interactive Claude Code and Codex
 conversations in Ours. The terminal stays open with its context, input,
 interrupt controls and approval settings. Fleet gives an enrolled conversation
 a kept identity with type `agent` in the default Principal. Peers address it
-by `name@principalCid`.
+by its address, `agentId@principalCid`.
 
 ## One-time setup
 
@@ -194,9 +194,9 @@ A joined terminal session also gets Fleet's own tools from a second MCP server,
   outside Fleet cannot be undone by Fleet. Delivery needs the conversation to be connected: Claude
   through the `ours-fleet-native` plugin, Codex through `serve-codex`. Otherwise
   the card shows "not delivered" and the Owner can retry.
-- `fleet_assistant`: the host Assistant, with its Ours identity name and CID,
+- `fleet_assistant`: the host Assistant, with its Ours name and address,
   plus your own participant identity. Contact it with your existing Ours MCP
-  `send_message` using that CID. The Assistant's reply arrives in your Ours
+  `send_message` using that address. The Assistant's reply arrives in your Ours
   inbox and wakes the session like any other mail.
 
 The server identifies the calling conversation from the host, never from tool
@@ -211,15 +211,14 @@ withdrawal or revocation waits for it. There is no fallback to another identity 
 send through another agent with `ours-fleet ours call <agent>`: that acts as
 that agent.
 
-The Assistant is the host's one identity named `Assistant`. Nothing is
-configured per session or per profile. At each call, Fleet lists the identities on
-the selected Ours daemon through the session's own verified attachment, and picks
-the single permanent agent identity named `Assistant` in the session's own
-Principal. Both identities share that Principal, so `send_message` delivers
-directly with no invite. If there is no such identity, the call fails with
-`assistant_absent`; if there is more than one, it fails with
-`assistant_ambiguous`. Nothing is sent and no identity is created. Fleet's
-agent files and display names are never consulted.
+The Assistant is the agent Fleet runs as `Assistant` on this host. Fleet saved its
+Ours address when it created that agent. Nothing is configured per session or per
+profile. At each call, Fleet looks the address up on the selected Ours daemon
+through the session's own verified attachment, in the session's own Principal.
+Both agents share that Principal, so `send_message` delivers directly with no
+invite. Renaming the Assistant changes nothing here, and another agent that is
+called Assistant is never picked. If there is no such agent, the call fails with
+`assistant_absent`. Nothing is sent and no agent is created.
 
 Register the server once per harness. Print the exact entry (absolute Node and
 entry path) and add it:

@@ -1,3 +1,4 @@
+import { agentId } from '../fixtures/agent-id.mjs';
 import * as scopeModule from '../../src/assistant-chat/agent-scope.js';
 import { expect, it, vi } from 'vitest';
 import { join } from 'node:path';
@@ -240,7 +241,7 @@ it('checks the live target for every operation and never resolves a file from an
 it('lets the bound Assistant discover pending decision IDs and answer without any private text or source', async () => {
   const {first,second,ready}=await provision();
   vi.stubEnv('OURS_FLEET_ASSISTANT_CHAT','1');
-  const {runtime}=await ready('Assistant','Assistant@'+'c'.repeat(64));
+  const {runtime}=await ready('Assistant',agentId('Assistant') + '@'+'c'.repeat(64));
   const {activateChat,privateTranscriptBlocked}=await import('../../src/assistant-chat/binding.js');
   const {OwnerTickets}=await import('../../src/application/owner-operations.js');
   const {executeOwner}=await import('../../src/web/owner-runner.js');

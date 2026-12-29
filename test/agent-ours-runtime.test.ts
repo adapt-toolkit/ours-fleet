@@ -1,3 +1,4 @@
+import { agentId } from './fixtures/agent-id.mjs';
 import { describe, it, expect } from 'vitest';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -8,7 +9,7 @@ import { RuntimeJournal } from '../src/agent-ours/state.js';
 import type { OursClient } from '@ours.network/sdk/client';
 
 const principalCid = 'a'.repeat(64);
-const address = `Agent@${principalCid}`;
+const address = `${agentId('Agent')}@${principalCid}`;
 
 function fixture(options: { temporary?: boolean; releaseFails?: boolean } = {}) {
   const root = mkdtempSync(join(tmpdir(), 'fleet-runtime-test-'));
@@ -21,6 +22,7 @@ function fixture(options: { temporary?: boolean; releaseFails?: boolean } = {}) 
     generation: 1,
     daemon: 'daemon',
     name: 'Agent',
+    firstName: 'Agent',
     lifetime: options.temporary ? ('temporary' as const) : ('permanent' as const),
     action: 'action',
     allowCreate: true,
@@ -79,9 +81,33 @@ describe('supervisor identity runtime', () => {
     const f=fixture();let contacts=0,history=0,consume=0;
     Object.assign(f.deps.client,{listContacts:async()=>{contacts++;return {contacts:[{name:'Peer',container_id:'P'}]};},listHistory:async(q:unknown)=>{history++;return {items:[],next_cursor:null,query:q};},getMessages:async()=>{consume++;}});
     try{await f.runtime.prepare();expect(await f.runtime.readContacts()).toMatchObject({identity:{name:'Agent',address},contacts:[{name:'Peer'}]});expect(await f.runtime.readHistory({peer_cid:'P'})).toMatchObject({items:[],query:{peer_cid:'P'}});expect([contacts,history,consume]).toEqual([1,1,0]);
-    Object.assign(f.deps.client,{currentIdentity:async()=>({name:'Wrong',address:'Wrong@' + principalCid,temporary:false})});
+    Object.assign(f.deps.client,{currentIdentity:async()=>({name:'Wrong',address:agentId('Wrong') + '@' + principalCid,temporary:false})});
     await expect(f.runtime.readContacts()).rejects.toThrow();expect(contacts).toBe(1);
     }finally{f.cleanup();}
+  });
+  it('keeps serving an agent that was renamed, and selects it by its saved address after a restart', async () => {
+    const f = fixture();
+    const renamed = { id: agentId('Agent'), name: 'Brian', address, type: 'agent', principal: 'default', principalCid, temporary: false };
+    const chosen: unknown[] = [];
+    try {
+      await f.runtime.prepare();
+      Object.assign(f.deps.client, {
+        currentIdentity: async () => renamed,
+        listContacts: async () => ({ contacts: [] }),
+        // Another agent now carries the old name; the saved address must win.
+        listIdentities: async () => [{ ...renamed, id: agentId('Other'), name: 'Agent', address: `${agentId('Other')}@${principalCid}` }, renamed],
+        chooseIdentity: async (args: unknown) => { chosen.push(args); },
+      });
+      expect(await f.runtime.readContacts()).toMatchObject({ identity: { name: 'Brian', address } });
+      f.events.length = 0;
+      // A permanent agent starts with a fresh journal; only the saved address is carried over.
+      const next = new AgentOursRuntime({ ...f.assignment, generation: 2, expectedCid: address, allowCreate: false },
+        { ...f.deps, journal: new RuntimeJournal(join(f.root, 'next')) });
+      await next.prepare();
+      expect(chosen).toEqual([{ id: agentId('Agent'), force: false }]);
+      expect(next.agentName).toBe('Brian');
+      expect(f.events).not.toContain('create');
+    } finally { f.cleanup(); }
   });
   it('does not start harness before room established; pending retries only observation', async () => {
     const f = fixture({ temporary: true });

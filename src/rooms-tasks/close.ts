@@ -120,17 +120,19 @@ async function withIdentityClient<T>(work: (client: OursClient) => Promise<T>): 
 }
 
 function listedIdentity(
-  rows: Awaited<ReturnType<OursClient['listIdentities']>>, name: string,
-): { name: string; cid: string } | undefined {
-  const row = rows.find(candidate => candidate.name === name);
-  return row && { name: row.name, cid: canonicalAddress(`${row.name}@${row.principalCid}`) };
+  rows: Awaited<ReturnType<OursClient['listIdentities']>>, seat: RoomMemberSeat,
+): Awaited<ReturnType<OursClient['listIdentities']>>[number] | undefined {
+  // The saved address decides. A member without one is looked for by the name it is created with.
+  const address = seat.identity_cid && canonicalAddress(seat.identity_cid);
+  return (address && rows.find(row => canonicalAddress(row.address) === address))
+    || rows.find(row => row.name === seat.role_name);
 }
 
 /** Report whether any daemon identity — under any name — carries this exact CID. */
 export async function identityCidPresent(cid: string): Promise<boolean> {
   return withIdentityClient(async client => {
     const rows = await client.listIdentities();
-    return rows.some(row => canonicalAddress(`${row.name}@${row.principalCid}`) === canonicalAddress(cid));
+    return rows.some(row => canonicalAddress(row.address) === canonicalAddress(cid));
   });
 }
 
@@ -172,11 +174,8 @@ async function releaseRetainedMemberRuntime(seat: RoomMemberSeat): Promise<void>
 export async function removeExactMemberIdentity(seat: RoomMemberSeat): Promise<void> {
   assertMemberNotPermanent(seat.role_name);
   await withIdentityClient(async client => {
-    const rows = await client.listIdentities();
-    const before = listedIdentity(rows, seat.role_name);
+    const before = listedIdentity(await client.listIdentities(), seat);
     if (!before) {
-      if (rows.some(row => row.name === seat.role_name || (seat.identity_cid && canonicalAddress(`${row.name}@${row.principalCid}`) === canonicalAddress(seat.identity_cid))))
-        throw new Error(`room member '${seat.role_name}' identity absence is not proven`);
       // A terminal release can remove the SDK identity before its response is
       // recorded. Finish the exact retained launch's release journal on retry.
       if (existsSync(agentDir(seat.role_name, true)) || (seat.launch?.launch_id
@@ -189,25 +188,23 @@ export async function removeExactMemberIdentity(seat: RoomMemberSeat): Promise<v
         `room member '${seat.role_name}' exists without a recorded authenticated CID; identity absence is not proven; refusing removal`,
       );
     }
-    if (canonicalAddress(before.cid) !== canonicalAddress(seat.identity_cid)) {
+    if (canonicalAddress(before.address) !== canonicalAddress(seat.identity_cid)) {
       throw new Error(
-        `room member '${seat.role_name}' identity absence is not proven: CID mismatch: recorded ${seat.identity_cid}, found ${before.cid ?? 'none'}`,
+        `room member '${seat.role_name}' identity absence is not proven: CID mismatch: recorded ${seat.identity_cid}, found ${before.address}`,
       );
     }
     await releaseRetainedMemberRuntime(seat);
     try {
       assertMemberNotPermanent(seat.role_name);
-      await client.removeIdentity({ name: seat.role_name });
+      await client.removeIdentity({ id: before.id });
     } catch (error) {
       const code = error instanceof Error && error.name === 'OursError'
         ? (error as Error & { code?: string }).code
         : undefined;
       if (code !== 'NO_SUCH_IDENTITY') throw error;
-      const after = listedIdentity(await client.listIdentities(), seat.role_name);
-      if (after) throw error;
+      if (listedIdentity(await client.listIdentities(), seat)) throw error;
     }
-    const after = await client.listIdentities();
-    if (after.some(row => row.name === seat.role_name || (seat.identity_cid && canonicalAddress(`${row.name}@${row.principalCid}`) === canonicalAddress(seat.identity_cid)))) {
+    if (listedIdentity(await client.listIdentities(), seat)) {
       throw new Error(`room member '${seat.role_name}' identity still exists after remove_identity`);
     }
   });
@@ -215,9 +212,7 @@ export async function removeExactMemberIdentity(seat: RoomMemberSeat): Promise<v
 
 export async function assertMemberIdentityAbsent(seat: RoomMemberSeat): Promise<void> {
   await withIdentityClient(async client => {
-    const rows = await client.listIdentities();
-    if (rows.some(row => row.name === seat.role_name ||
-        (seat.identity_cid && canonicalAddress(`${row.name}@${row.principalCid}`) === canonicalAddress(seat.identity_cid)))) {
+    if (listedIdentity(await client.listIdentities(), seat)) {
       throw new Error(`room member '${seat.role_name}' identity absence is not proven; refusing retirement`);
     }
   });

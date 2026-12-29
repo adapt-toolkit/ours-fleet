@@ -1,3 +1,4 @@
+import { agentId } from './fixtures/agent-id.mjs';
 import '../src/harness/codex.js';
 import '../src/harness/claude-code.js';
 import { afterEach, beforeEach, it, expect, vi } from 'vitest';
@@ -48,7 +49,7 @@ beforeEach(async () => {
   );
   const doc = parse(readFileSync(config, 'utf8'));
   doc.rooms = {
-    owner: { expected_cid: 'owner@' + '0'.repeat(64) },
+    owner: { expected_cid: agentId('owner') + '@' + '0'.repeat(64) },
     defaults: { attach_owner: false },
   };
   writeFileSync(config, stringify(doc));

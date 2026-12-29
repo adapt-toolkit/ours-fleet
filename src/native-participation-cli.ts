@@ -166,10 +166,10 @@ async function watch(store: NativeParticipation, host: NativeHarness, session: s
   await store.watch(host, session, async () => {
     const socket = grant.codexSocket;
     if (host === 'codex' && (!socket || await inspectCodexThread(socket, session) === 'absent')) return;
-    let binding: { cid: string; name: string } | undefined;
-    if (!await store.start(host, session, host === 'codex' && socket ? async (cid, name) => {
-      binding = { cid, name };
-      return verifyCodexBinding(socket, session, cid, name);
+    let binding: string | undefined;
+    if (!await store.start(host, session, host === 'codex' && socket ? async address => {
+      binding = address;
+      return verifyCodexBinding(socket, session, address);
     } : undefined, activation)) return;
     const generation = store.runtimeGeneration(host, session);
     // Approval requests this Codex thread raises are held for one App decision while this worker runs.
@@ -196,7 +196,7 @@ async function watch(store: NativeParticipation, host: NativeHarness, session: s
         }
         const result = await store.poll(host, session,
           host === 'codex' && socket ? async wakeId => {
-            if (!binding || !await verifyCodexBinding(socket, session, binding.cid, binding.name))
+            if (!binding || !await verifyCodexBinding(socket, session, binding))
               throw new Error('The target Codex runtime no longer has the authorized Ours identity.');
             return wakeCodexThread(socket, session, wakeId);
           } : async () => true, signal, activation, generation);

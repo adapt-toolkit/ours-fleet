@@ -1,3 +1,4 @@
+import { agentId } from './fixtures/agent-id.mjs';
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -309,8 +310,8 @@ it('pins room owner attachment and preserves the invite only in memory', async (
 });
 
 describe('Owner address equality', () => {
-  const cid = 'Owner@' + 'abcdef01'.repeat(8);
-  const upperCid = 'Owner@' + 'ABCDEF01'.repeat(8);
+  const cid = agentId('Owner') + '@' + 'abcdef01'.repeat(8);
+  const upperCid = agentId('Owner') + '@' + 'ABCDEF01'.repeat(8);
   function ownerFixture(configured: string, native: string, role = 'Owner', seatState = 'active') {
     const f = fixture();
     f.cowork.acceptInvite = vi.fn(async (id) => {
@@ -322,7 +323,7 @@ describe('Owner address equality', () => {
     const engine = () => new RoomLayout(f.file, f.cowork, f.supervisor, owner);
     return { ...f, engine };
   }
-  it.each([[cid, upperCid], [upperCid, cid], [cid, 'Owner@' + 'AbCdEf01'.repeat(8)]])
+  it.each([[cid, upperCid], [upperCid, cid], [cid, agentId('Owner') + '@' + 'AbCdEf01'.repeat(8)]])
     ('admits equivalent CID casing and reopens without admission or assignment replay', async (configured, native) => {
       const f = ownerFixture(configured, native);
       await f.engine().create(scopedDefinition(), 'operator');
@@ -333,7 +334,7 @@ describe('Owner address equality', () => {
       expect(f.supervisor.assign).toHaveBeenCalledTimes(2);
     });
   it.each([
-    ['different identity', 'owner@' + 'abcdef01'.repeat(8), 'Owner', 'active'],
+    ['different identity', agentId('owner') + '@' + 'abcdef01'.repeat(8), 'Owner', 'active'],
     ['different role', upperCid, 'owner', 'active'],
     ['removed seat', upperCid, 'Owner', 'removed'],
   ])('rejects %s before assignment', async (_label, native, role, state) => {

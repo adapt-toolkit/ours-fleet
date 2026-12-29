@@ -1,3 +1,4 @@
+import { agentId } from '../fixtures/agent-id.mjs';
 import { mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
@@ -59,7 +60,7 @@ describe('subscription routes', () => {
   it('binds the private setup button and its single confirmation to the issuing browser', async () => {
     vi.stubEnv('OURS_FLEET_ASSISTANT_CHAT', '1');
     const { server, subscriptions, cookie, csrf } = await authenticated();
-    const dir = agentDir('Assistant'), cid = 'Assistant@' + 'a'.repeat(64);
+    const dir = agentDir('Assistant'), cid = agentId('Assistant') + '@' + 'a'.repeat(64);
     try {
       mkdirSync(join(dir, '.ours-bridge'), { recursive: true });
       writeFileSync(join(dir, '.ours-bridge', 'descriptor.json'), JSON.stringify({ role:'Assistant', cid, generation: 2, capability: 'test' }));
@@ -112,7 +113,7 @@ describe('subscription routes', () => {
   it('delivers delegated sign-in only to the selected authenticated browser', async () => {
     vi.stubEnv('OURS_FLEET_ASSISTANT_CHAT', '1');
     const { server, subscriptions, cookie, csrf } = await authenticated();
-    const dir = agentDir('Assistant'), cid = 'Assistant@' + 'a'.repeat(64);
+    const dir = agentDir('Assistant'), cid = agentId('Assistant') + '@' + 'a'.repeat(64);
     try {
       mkdirSync(join(dir, '.ours-bridge'), { recursive: true });
       writeFileSync(join(dir, '.ours-bridge', 'descriptor.json'), JSON.stringify({ role:'Assistant', cid, generation: 2, capability: 'test' }));

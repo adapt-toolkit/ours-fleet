@@ -1,3 +1,4 @@
+import { agentId } from './fixtures/agent-id.mjs';
 import { beforeEach, afterEach, expect, it } from 'vitest';
 import { mkdirSync, mkdtempSync, writeFileSync, readFileSync, rmSync, cpSync } from 'node:fs';
 import { join, dirname } from 'node:path';
@@ -9,7 +10,7 @@ import { openChat, digest } from '../src/assistant-chat/store.js';
 import { binderKey } from '../src/agent-ours/state.js';
 import { repair } from '../scripts/repair-assistant-history.mjs';
 let base: string, root: string, before: string, vault: string;
-const cid = 'Assistant@' + 'a'.repeat(64),
+const cid = agentId('Assistant') + '@' + 'a'.repeat(64),
   daemon = randomUUID(),
   inc = randomUUID();
 const old = 'ap_' + randomUUID(),

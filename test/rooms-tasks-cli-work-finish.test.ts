@@ -1,3 +1,4 @@
+import { agentId } from './fixtures/agent-id.mjs';
 import { ensureFleetParent } from '../src/supervisor/fleet.js';
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
@@ -183,7 +184,7 @@ function writeCustomTemplate(include = true, anonymous = false): void {
   writeV2Fixture(cfgPath,
     'roles: {}\n'
     + 'rooms:\n'
-    + '  owner:\n    expected_cid: owner@' + 'a'.repeat(64) + '\n'
+    + '  owner:\n    expected_cid: ' + agentId('owner') + '@' + 'a'.repeat(64) + '\n'
     + '  defaults:\n    attach_owner: false\n'
     + (include ? [
       'room_templates:',
@@ -209,7 +210,7 @@ beforeEach(() => {
   writeV2Fixture(cfgPath,
     'roles: {}\n'
     + 'rooms:\n'
-    + '  owner:\n    expected_cid: owner@' + 'a'.repeat(64) + '\n'
+    + '  owner:\n    expected_cid: ' + agentId('owner') + '@' + 'a'.repeat(64) + '\n'
     + '  defaults:\n    attach_owner: false\n'
     + STANDARD_TEMPLATES_YAML);
   out = [];
@@ -686,7 +687,7 @@ describe('task provisioning command outcomes', () => {
     writeV2Fixture(cfgPath,
       'roles: {}\n'
       + 'rooms:\n'
-      + '  owner:\n    expected_cid: owner@' + 'a'.repeat(64) + '\n'
+      + '  owner:\n    expected_cid: ' + agentId('owner') + '@' + 'a'.repeat(64) + '\n'
       + '    public_invite: repaired-invite\n'
       + '  defaults:\n    attach_owner: true\n'
       + [

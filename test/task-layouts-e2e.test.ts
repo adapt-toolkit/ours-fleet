@@ -2,6 +2,7 @@
  * and on-disk state. Only Cowork and the agent supervisor are in-memory fakes, so
  * no live rooms, agents, daemons or gateways are touched. Detached workers run
  * in-process through the same `task _layout` entry used by the CLI worker. */
+import { agentId } from './fixtures/agent-id.mjs';
 import { it, expect, beforeEach, afterEach } from 'vitest';
 import { existsSync, writeFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -59,7 +60,7 @@ function fakes() {
 it('launches a reviewed CLI template as one mission with its sealed slots and anonymous room rules', async () => {
   const config = join(root, 'fleet.yaml');
   writeV2Fixture(config, {
-    roles: {}, rooms: { owner: { role: 'Owner', expected_cid: 'owner@' + 'a'.repeat(64) }, defaults: { attach_owner: false } },
+    roles: {}, rooms: { owner: { role: 'Owner', expected_cid: agentId('owner') + '@' + 'a'.repeat(64) }, defaults: { attach_owner: false } },
     room_templates: { pair: {
       version: 1, description: 'Pair', contract: 'Review each other.', room: { anonymous: true },
       members: [{ slot: 'dev', role: 'Developer', agent_template: 'Agent', count: 2 }],
@@ -123,7 +124,7 @@ it('launches a reviewed CLI template as one mission with its sealed slots and an
 it('observes a layout mission from its native seats without a legacy room or any new work', async () => {
   const config = join(root, 'fleet.yaml');
   writeV2Fixture(config, { roles: {}, rooms: {
-    owner: { expected_cid: 'owner@' + '0'.repeat(64) }, defaults: { attach_owner: false },
+    owner: { expected_cid: agentId('owner') + '@' + '0'.repeat(64) }, defaults: { attach_owner: false },
   } });
   mkdirSync(join(root, 'fleet', 'room_layouts'), { mode: 0o700 });
   await new RoomLayoutDefinitions(config).save('project', 'absent', {
@@ -157,7 +158,7 @@ it('observes a layout mission from its native seats without a legacy room or any
 it('recovers an ordinary mission after spawn before the room is recorded without launching twice', async () => {
   const config = join(root, 'fleet.yaml');
   writeV2Fixture(config, { roles: {}, rooms: {
-    owner: { expected_cid: 'owner@' + '0'.repeat(64) }, defaults: { attach_owner: false },
+    owner: { expected_cid: agentId('owner') + '@' + '0'.repeat(64) }, defaults: { attach_owner: false },
   } });
   mkdirSync(join(root, 'fleet', 'room_layouts'), { mode: 0o700 });
   await new RoomLayoutDefinitions(config).save('project', 'absent', {
@@ -198,7 +199,7 @@ it('recovers an ordinary mission after spawn before the room is recorded without
 
 it('authors a layout and preserves manual room recovery for a retained pre-autostart task, including cleanup', async () => {
   const config = join(root, 'fleet.yaml');
-  writeV2Fixture(config, { roles: {}, rooms: { owner: { expected_cid: 'owner@' + '0'.repeat(64) }, defaults: { attach_owner: false } } });
+  writeV2Fixture(config, { roles: {}, rooms: { owner: { expected_cid: agentId('owner') + '@' + '0'.repeat(64) }, defaults: { attach_owner: false } } });
   mkdirSync(join(root, 'fleet', 'room_layouts'), { mode: 0o700 });
   const f = fakes();
   // The real #199 service, with the engine bound to the in-memory Cowork and supervisor.
@@ -337,11 +338,11 @@ it('recovers the same request across an Assistant restart and two concurrent lau
     const chosen={harness:'codex',session:'acp',model:'gpt-6.1-sol',effort:'medium'} as const;
     await publishSetup(config,generateSetup({subscriptions:['codex'],assignmentStrategy:'one-model',models:{development:chosen,review:chosen,coordination:chosen}}));
     const doc=parse(readFileSync(config,'utf8'));
-    doc.rooms={owner:{expected_cid:'owner@'+'0'.repeat(64)},defaults:{attach_owner:false}};
+    doc.rooms={owner:{expected_cid:agentId('owner') + '@'+'0'.repeat(64)},defaults:{attach_owner:false}};
     writeFileSync(config,stringify(doc));
     let email='proof@example.invalid';
     const inputs=()=>prepareTeamInputs(config,{kind:'pair'}, {},undefined,async()=>({email}));
-    const dir=agentDir('Assistant'),cid='Assistant@'+'a'.repeat(64);
+    const dir=agentDir('Assistant'),cid=agentId('Assistant') + '@'+'a'.repeat(64);
     mkdirSync(join(dir,'.ours-bridge'),{recursive:true});
     function connect(generation:number){
       const runtime={dir,cid,task:false,role:'Assistant',generation,capability:'local',promptIds:()=>['prompt']};
@@ -433,7 +434,7 @@ it.each([false, true])('launches one room and one member via authenticated MCP w
   const f = fakes(), spawn = f.supervisor.spawn;
   const runtime = {
     role, dir, task: temporary, generation: 1, capability: 'local',
-    cid: role + '@' + 'a'.repeat(64),
+    cid: agentId(role) + '@' + 'a'.repeat(64),
   };
   const descriptor = join(dir, '.ours-bridge', 'descriptor.json');
   const params = { socket: join(root, 'm.sock'), capability: runtime.capability, generation: runtime.generation };
@@ -466,7 +467,7 @@ it.each([false, true])('launches one room and one member via authenticated MCP w
     await publishSetup(config, generateSetup({ subscriptions: ['codex'], assignmentStrategy: 'one-model',
       models: { development: chosen, review: chosen, coordination: chosen } }));
     const doc = parse(readFileSync(config, 'utf8'));
-    doc.rooms = { owner: { expected_cid: 'owner@' + '0'.repeat(64) }, defaults: { attach_owner: false } };
+    doc.rooms = { owner: { expected_cid: agentId('owner') + '@' + '0'.repeat(64) }, defaults: { attach_owner: false } };
     writeFileSync(config, stringify(doc));
     await client.connect(new StdioClientTransport({
       command: process.execPath, args: [join(process.cwd(), 'dist/agent-ours/bridge.js')],

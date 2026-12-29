@@ -1,3 +1,4 @@
+import { agentId } from './fixtures/agent-id.mjs';
 import {afterEach,beforeEach,expect,it} from 'vitest';
 import {mkdtempSync,rmSync} from 'node:fs';
 import {join} from 'node:path';
@@ -107,7 +108,7 @@ it.each(['claude','codex'] as const)('does not apply an old %s choice after the 
     {choices:[{kind:'grantTurn'}]})};
  const snapshot:any={status:'waiting',messages:[],queued:[],permissions:{asks:[ask],outcomes:[],answers:true}};
  const sent:string[]=[];
- const c=new NativeConversation({id:'worker',cid:'worker@'+'a'.repeat(64),harness,directory,
+ const c=new NativeConversation({id:'worker',cid:agentId('worker') + '@'+'a'.repeat(64),harness,directory,
   connected:()=>true,permissionStatuses:true,permissionsHosted:()=>false,
   native:{read:async()=>snapshot,submit:async()=>{},decide:async id=>{sent.push(id);}}});
  try{
@@ -127,7 +128,7 @@ it('admits only one concurrent answer to a held request and allows retry after a
   asks:[{toolUseId:'held',tool:'Write',title:'Write',at:1,answerable:true}]}};
  let calls=0,release!:()=>void;
  const wait=new Promise<void>(resolve=>{release=resolve;});
- const c=new NativeConversation({id:'worker',cid:'worker@'+'a'.repeat(64),harness:'claude',directory,
+ const c=new NativeConversation({id:'worker',cid:agentId('worker') + '@'+'a'.repeat(64),harness:'claude',directory,
   connected:()=>true,permissionStatuses:true,permissionsHosted:()=>false,
   native:{read:async()=>snapshot,submit:async()=>{},decide:async()=>{
     if(++calls===1){await wait;throw Error('refused');}
@@ -147,7 +148,7 @@ it('admits only one concurrent answer to a held request and allows retry after a
 });
 
 it('the App answers with a received suggestion or a note, only where this exact request offers it',async()=>{
- const cid='session-abc@'+'f'.repeat(64);
+ const cid=agentId('session-abc') + '@'+'f'.repeat(64);
  const snapshot:any={status:'waiting',messages:[],queued:[],finished:[],permissions:{asks:[],outcomes:[],answers:true}};
  const decided:any[]=[];
  const c=new NativeConversation({id:'session-abc',cid,harness:'claude',activationGeneration:'0b6f6a0e-5f5e-4a57-9d3b-2c1f7e9c1a11',directory,

@@ -1,3 +1,4 @@
+import { agentId } from './fixtures/agent-id.mjs';
 import {readFileSync} from 'node:fs';
 import {ReminderStore} from '../src/reminders/store.js';
 import { controlSocketPath } from '../src/session/control.js';
@@ -986,7 +987,7 @@ describe('doctor rooms-tasks checks', () => {
     'ours daemon': { stdout: JSON.stringify({ state: 'running' }), stderr: '', code: 0 },
     'loginctl show-user': { stdout: 'Linger=yes', stderr: '', code: 0 },
   };
-  const OWNER_ADDRESS = 'Owner@' + 'a'.repeat(64);
+  const OWNER_ADDRESS = agentId('Owner') + '@' + 'a'.repeat(64);
   const run = (opts: Parameters<typeof doctor>[0] = {}) =>
     doctor(opts, execWith(HEALTHY_HOST), 'linux', stubFetch());
   const writeCfg = (yaml: string) => writeV2Fixture(join(dir, 'fleet.yaml'), yaml);
@@ -1002,7 +1003,7 @@ describe('doctor rooms-tasks checks', () => {
     const cid = rep.checks.find(c => c.name === 'rooms: owner address')!;
     expect(cid).toBeTruthy();
     expect(cid.ok).toBe(true);
-    expect(cid.detail).toContain('valid identity address');
+    expect(cid.detail).toContain('valid Ours address');
   });
 
   it('checks invite presence (not configured)', async () => {

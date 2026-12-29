@@ -7,8 +7,20 @@ import { FleetError } from './errors.js';
 
 export interface AgentContact { agent: string; name: string; cid: string }
 
+/** The address saved for one of this host's agents, whatever it is called now; undefined when it has none yet. */
+export function savedAddress(agent: string): string | undefined {
+  try { return managedAgentContact(agent).cid; } catch { return undefined; }
+}
+export const assistantAddress = () => savedAddress('Assistant');
+
+/** For instructions that name an agent to write to: its address, which a rename does not change. */
+export function addressNote(agent: string): string {
+  const address = savedAddress(agent);
+  return address ? ` (address \`${address}\`)` : '';
+}
+
 /**
- * The Ours identity a managed agent's supervisor recorded for it (`.ours-bridge/descriptor.json` and `.identity`).
+ * The Ours identity a managed agent's supervisor recorded for it (`.ours-bridge/descriptor.json`).
  * Read-only: exactly one permanent-or-temporary agent with that ID must exist and its metadata must agree. Nothing is
  * guessed from display names, and nothing here grants access to the agent's endpoint (socket and capability are not read).
  */
@@ -19,13 +31,10 @@ export function managedAgentContact(agent: string): AgentContact {
   if (candidates.length === 0) throw new FleetError('role_not_found', `agent '${agent}' has no recorded Ours identity on this host`);
   if (candidates.length > 1) throw new FleetError('conflict', `agent '${agent}' is ambiguous (both a permanent and a temporary agent)`);
   const dir = candidates[0];
-  let descriptor: Record<string, unknown>, identity: string;
-  try {
-    descriptor = JSON.parse(readFileSync(join(dir, '.ours-bridge', 'descriptor.json'), 'utf8'));
-    identity = readFileSync(join(dir, '.identity'), 'utf8').trim();
-  } catch { throw new FleetError('capability_unavailable', `agent '${agent}' identity metadata cannot be read`); }
-  if (!descriptor || descriptor.role !== agent || descriptor.identity !== identity || !identity
-      || typeof descriptor.cid !== 'string' || !OURS_ADDRESS.test(descriptor.cid) || descriptor.cid.slice(0, descriptor.cid.lastIndexOf('@')) !== identity)
+  let descriptor: Record<string, unknown>;
+  try { descriptor = JSON.parse(readFileSync(join(dir, '.ours-bridge', 'descriptor.json'), 'utf8')); }
+  catch { throw new FleetError('capability_unavailable', `agent '${agent}' identity metadata cannot be read`); }
+  if (!descriptor || descriptor.role !== agent || typeof descriptor.cid !== 'string' || !OURS_ADDRESS.test(descriptor.cid))
     throw new FleetError('capability_unavailable', `agent '${agent}' identity metadata is unavailable or mismatched`);
-  return { agent, name: identity, cid: canonicalAddress(descriptor.cid) };
+  return { agent, name: typeof descriptor.name === 'string' ? descriptor.name : agent, cid: canonicalAddress(descriptor.cid) };
 }

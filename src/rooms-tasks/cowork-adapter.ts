@@ -225,7 +225,7 @@ function projectRoom(value: unknown, operation: string): CoworkRoomInfo {
     identity_name: string(room.identity_name, operation, 'room.identity_name'),
     // Cowork reserves an empty CID only for its durable packet_pending
     // recovery sentinel; list/show must preserve that recoverable state.
-    identity_cid: room.identity_cid ? address(`${room.identity_name}@${room.identity_cid}`, operation, 'room address') : '',
+    identity_cid: room.identity_cid ? address(`${room.identity_agent_id}@${room.identity_cid}`, operation, 'room address') : '',
     room_name: string(room.room_name, operation, 'room.room_name'),
     state: roomState(room.state, operation),
     anonymous: room.anonymous === undefined ? false : boolean(room.anonymous, operation, 'room.anonymous'),

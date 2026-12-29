@@ -134,7 +134,7 @@ export interface SelectedDaemonHealthSnapshot {
 
 export interface SelectedDaemonHealthLease {
   sample(): Promise<SelectedDaemonHealthSnapshot>;
-  presence(name: string, snapshot: SelectedDaemonHealthSnapshot): IdentityPresence;
+  presence(agentId: string, snapshot: SelectedDaemonHealthSnapshot): IdentityPresence;
   release(): void;
 }
 
@@ -230,8 +230,8 @@ export function acquireSelectedDaemonHealth(
   let released = false;
   return {
     sample: () => released ? Promise.resolve(unavailableHealth('HEALTH_OWNER_RELEASED')) : retained.sample(),
-    presence: (name, snapshot) => snapshot.generation.state === 'ready'
-      ? classifyIdentityPresence(name, snapshot.identities)
+    presence: (agentId, snapshot) => snapshot.generation.state === 'ready'
+      ? classifyIdentityPresence(agentId, snapshot.identities)
       : { state: 'unknown', detail: 'selected daemon unavailable' },
     release: () => {
       if (released) return;

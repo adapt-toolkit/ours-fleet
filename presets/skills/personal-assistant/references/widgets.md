@@ -17,7 +17,7 @@ Choose the user's requested language; use their conversation language otherwise.
 ## Discover and send
 
 Use the existing approved route/contact. Do not ask for bot credentials or invent
-chat, topic or recipient bindings. Read `list_contact_commands({contact})` for
+chat, topic or recipient bindings. Read `list_contact_commands({address})` for
 the actual route. Remote commands are catalog entries, not new MCP tools.
 If `telegram_widget_send` is absent, explain that concrete availability blocker;
 do not disguise a text JSON envelope as a widget or deploy/re-pair the connector.
@@ -26,7 +26,7 @@ The verified connector contract uses:
 
 ```javascript
 send_command({
-  contact: approvedRoute,
+  address: approvedRoute,
   command: "telegram_widget_send",
   arguments: {
     request_id: stableRequestId,
@@ -87,7 +87,7 @@ Update an existing card with:
 
 ```javascript
 send_command({
-  contact: approvedRoute,
+  address: approvedRoute,
   command: "telegram_widget_update",
   arguments: {widget_ref: savedRef, chat_data: JSON.stringify(nextState)}
 })

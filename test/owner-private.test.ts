@@ -6,6 +6,7 @@ vi.mock('../src/application/owner-operations.js',async original=>({
   appOwner:()=>'c'.repeat(64),
   workScope:()=>({owner:'synthetic',scope:'one'}),
 }));
+import { agentId } from './fixtures/agent-id.mjs';
 import { it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { mkdtempSync, readFileSync, readdirSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
@@ -17,7 +18,7 @@ import { openChat } from '../src/assistant-chat/store.js';
 import { publishStatus, findStatus } from '../src/statuses/status-store.js';
 import type { WebServices } from '../src/web/server.js';
 
-const cid = 'Lyra@' + 'e'.repeat(64);
+const cid = agentId('Lyra') + '@' + 'e'.repeat(64);
 const scope = 'ap_' + '2'.repeat(36);
 const settings = vi.hoisted(() => ({ change: vi.fn(), read: vi.fn() }));
 vi.mock('../src/assistant-chat/agent-scope.js', async (original) => ({
@@ -27,7 +28,7 @@ vi.mock('../src/assistant-chat/agent-scope.js', async (original) => ({
   changeChatSettings: settings.change,
   agentChatSettings: settings.read,
 }));
-const owner = vi.hoisted(() => ({scope:'assistant',cid:'Assistant@' + 'a'.repeat(64)}));
+const owner = vi.hoisted(() => ({scope:'assistant',cid:'a5515'.padEnd(32,'0') + '@' + 'a'.repeat(64)}));
 vi.mock('../src/assistant-chat/binding.js', async (original) => ({
   ...(await original<typeof import('../src/assistant-chat/binding.js')>()),
   chatConfig: () => owner, chatEnabled:()=>true,
@@ -54,7 +55,7 @@ function claim(
   return {
     input,
     scope: 'assistant',
-    cid: 'Assistant@' + 'a'.repeat(64),
+    cid: owner.cid,
     generation: 1,
     owner: 'c'.repeat(64),
 

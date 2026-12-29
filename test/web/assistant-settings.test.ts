@@ -1,3 +1,4 @@
+import { agentId } from '../fixtures/agent-id.mjs';
 import '../../src/harness/codex.js';
 import '../../src/harness/claude-code.js';
 import { afterEach, expect, it, vi } from 'vitest';
@@ -45,7 +46,7 @@ async function fixture(readOnly=false,afterSave?:()=>Promise<void>){
   const configuration=new FleetConfigService({configPath,catalog:new SessionCatalog({
     codexModels:()=>codexModels(),claudeModels:()=>claudeModels(),
   })});
-  const runtime={role:'Assistant',dir,cid:'Assistant@'+'a'.repeat(64),generation:3,capability:'isolated',task:false};
+  const runtime={role:'Assistant',dir,cid:agentId('Assistant') + '@'+'a'.repeat(64),generation:3,capability:'isolated',task:false};
   mkdirSync(join(dir,'.ours-bridge'),{recursive:true});
   writeFileSync(join(dir,'.ours-bridge','descriptor.json'),JSON.stringify(runtime));
   writeFileSync(join(dir,'.booted'),'previous');
@@ -70,7 +71,7 @@ async function fixture(readOnly=false,afterSave?:()=>Promise<void>){
   const claudeModels=vi.fn(async()=>({state:'known',models:[{id:'claude-test',label:'Claude Test',efforts:['high']}]}));
   const describe = vi.fn(async()=>({snapshot:live,features:['model_settings_v1']}));
   const replaceBinding = () => {
-    const next = {...runtime,cid:'Assistant@'+'b'.repeat(64)};
+    const next = {...runtime,cid:agentId('Assistant') + '@'+'b'.repeat(64)};
     writeFileSync(join(dir,'.ours-bridge','descriptor.json'),JSON.stringify(next));
     activateChat(next);
   };

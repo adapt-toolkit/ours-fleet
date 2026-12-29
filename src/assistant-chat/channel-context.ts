@@ -29,8 +29,7 @@ export function channelContext(id: string, cache?: Parameters<typeof profileCont
     !Number.isSafeInteger(state.generation) ||
     state.generation < 1 ||
     !state.cid ||
-    !OURS_ADDRESS.test(state.cid) ||
-    state.cid.slice(0, state.cid.lastIndexOf('@')) !== role.identity
+    !OURS_ADDRESS.test(state.cid)
   )
     return;
 
@@ -52,7 +51,6 @@ export function channelContext(id: string, cache?: Parameters<typeof profileCont
   const cid = canonicalAddress(state.cid);
   if (
     bridge.role !== id ||
-    bridge.identity !== role.identity ||
     bridge.generation !== state.generation ||
     !bridge.capability ||
     typeof bridge.capability !== 'string' ||

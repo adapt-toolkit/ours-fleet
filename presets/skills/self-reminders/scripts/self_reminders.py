@@ -40,10 +40,11 @@ def private_file(path, create=False):
 def normalize_address(address):
     if not isinstance(address, str):
         raise ValueError('invalid owning-agent address')
-    name, separator, principal_cid = address.rpartition('@')
-    if not separator or not name.strip() or not re.fullmatch(r'[A-Fa-f0-9]{64}', principal_cid):
+    # An Ours address is <agent ID>@<principal CID>; it has no name in it.
+    agent_id, _, principal_cid = address.partition('@')
+    if not re.fullmatch(r'[a-f0-9]{32}', agent_id) or not re.fullmatch(r'[A-Fa-f0-9]{64}', principal_cid):
         raise ValueError('invalid owning-agent address')
-    return f'{name}@{principal_cid.lower()}'
+    return f'{agent_id}@{principal_cid.lower()}'
 
 
 def load_config(path):

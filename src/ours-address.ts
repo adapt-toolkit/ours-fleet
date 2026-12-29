@@ -1,8 +1,19 @@
-/** An Ours address has a case-sensitive identity name and a hexadecimal Principal CID. */
-export const OURS_ADDRESS = /^[^\p{Cc}\p{Cf}\p{Cs}\p{Zl}\p{Zp}/\\]{1,64}@[a-f0-9]{64}$/iu;
+import { parseAddress } from '@ours.network/sdk/agents';
+
+/**
+ * An Ours address is `<agentId>@<principal CID>`: 32 lowercase hexadecimal characters, then 64. It never
+ * contains a name, so it stays the same when the agent is renamed. Fleet stores it in canonical form, with
+ * the CID in lower case.
+ */
+export const OURS_ADDRESS = /^[a-f0-9]{32}@[a-fA-F0-9]{64}$/;
 
 export function principalCidOf(address: string): string {
   return address.slice(address.lastIndexOf('@') + 1).toLowerCase();
+}
+
+/** The agent's ID, or undefined when the value is not an address. */
+export function agentIdOf(address: string | undefined): string | undefined {
+  return address === undefined ? undefined : parseAddress(address)?.agentId;
 }
 
 export function canonicalAddress(address: string): string {

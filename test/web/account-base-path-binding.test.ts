@@ -1,3 +1,4 @@
+import { agentId } from '../fixtures/agent-id.mjs';
 import {it,expect,vi,afterEach} from 'vitest';
 import {createServer} from 'node:http';
 import {mkdtempSync,readFileSync,rmSync,writeFileSync} from 'node:fs';
@@ -19,7 +20,7 @@ async function fixture(){
  for(const key of ['OURS_PORT','OURS_STATE_DIR','OURS_API_TOKEN','OURS_DAEMON_ID','OURS_DAEMON_URL','OURS_DAEMON_CREDENTIAL_PATH','OURS_ACCOUNT_ORIGIN','OURS_ACCOUNT_BASE_PATH'])delete process.env[key];
  process.env.OURS_FLEET_HOME=dir;
  const calls:string[]=[];
- const provider=createServer((req,res)=>{calls.push(req.url ?? '');res.setHeader('Content-Type','application/json');res.end(JSON.stringify(req.url==='/messenger/api/identity'?{address:'messenger@'+'a'.repeat(64),principal:'default'}:{}));});
+ const provider=createServer((req,res)=>{calls.push(req.url ?? '');res.setHeader('Content-Type','application/json');res.end(JSON.stringify(req.url==='/messenger/api/identity'?{address:agentId('messenger') + '@'+'a'.repeat(64),principal:'default'}:{}));});
  provider.listen(0,'127.0.0.1');await once(provider,'listening');const providerOrigin='http://127.0.0.1:'+(provider.address() as {port:number}).port;
  const profile=join(dir,'profile.json'),credential=join(dir,'server-credential');writeFileSync(credential,'fixture-server-credential-32-characters\n',{mode:0o600});writeFileSync(profile,JSON.stringify({serverUrl:providerOrigin,endpoint:providerOrigin+'/daemon',expectedInstanceId:'12345678-1234-1234-1234-123456789abc',credentialPath:credential}),{mode:0o600});process.env.OURS_CONFIG=profile;
  const config=join(dir,'fleet.yaml');await ensureMinimalSetup(config);

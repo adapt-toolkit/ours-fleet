@@ -1,3 +1,4 @@
+import { agentId } from '../fixtures/agent-id.mjs';
 import {afterEach,describe,expect,it} from 'vitest';
 import {createServer,type Server} from 'node:http';
 import {once} from 'node:events';
@@ -10,7 +11,7 @@ import {ensureMinimalSetup} from '../../src/minimal-setup.js';
 import {checkWorkspaceConfiguration,enrollWorkspace,type WorkspacePayload} from '../../src/workspace-enrollment.js';
 import {WebAccessStore} from '../../src/web/access.js';
 
-const previous='messenger@'+'a'.repeat(64),current='messenger@'+'d'.repeat(64);
+const previous=agentId('messenger') + '@'+'a'.repeat(64),current=agentId('messenger') + '@'+'d'.repeat(64);
 const undo:Array<()=>Promise<void>|void>=[];
 afterEach(async()=>{for(const step of undo.splice(0).reverse())await step();});
 
@@ -86,7 +87,7 @@ describe('tunnel setup on a host that kept a generated configuration',()=>{
  });
 
  it.each([['a generated configuration whose enrollment state is gone',previous],['a matching configured Owner',current]])('records nothing when the Messenger identity changes during setup (%s)',async(_name,configured)=>{
-  const h=await host(current,'messenger@'+'e'.repeat(64));writeGenerated(h.config,generated(configured));const before=readFileSync(h.config,'utf8');
+  const h=await host(current,agentId('messenger') + '@'+'e'.repeat(64));writeGenerated(h.config,generated(configured));const before=readFileSync(h.config,'utf8');
   await expect(enrollWorkspace(h.payload,h.config,{preserveProfile:true})).rejects.toThrow('Messenger identity changed');
   expect(h.enrollments).toHaveLength(0);expect(readFileSync(h.config,'utf8')).toBe(before);expect(existsSync(h.invite)).toBe(false);expect(existsSync(join(h.workspace,'binding.json'))).toBe(false);
  });

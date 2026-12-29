@@ -1,3 +1,4 @@
+import { agentId } from '../fixtures/agent-id.mjs';
 import { Writable } from 'node:stream';
 import { describe, expect, it, vi } from 'vitest';
 import { encodeConversationRecord, ConversationStreamDecoder } from '../../src/web/conversation-stream-codec.js';
@@ -139,7 +140,7 @@ it('closes an existing legacy Assistant stream when personal history becomes act
     await expect.poll(()=>f.follow?.controller).toBe(false);
     const dir=join(home,'.ours-fleet','agents','Assistant');
     mkdirSync(dir,{recursive:true});
-    writeFileSync(join(dir,'.personal-chat.json'),JSON.stringify({scope:'ap_'+'a'.repeat(36),cid:'Assistant@'+'a'.repeat(64),since:1}));
+    writeFileSync(join(dir,'.personal-chat.json'),JSON.stringify({scope:'ap_'+'a'.repeat(36),cid:agentId('Assistant') + '@'+'a'.repeat(64),since:1}));
     f.follow!.onState({sessionGeneration:'g',stateRevision:2,ledgerBarrier:1} as any);
     expect(f.closed).toBe(1);
   } finally {

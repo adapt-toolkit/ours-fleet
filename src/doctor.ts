@@ -240,7 +240,7 @@ export async function doctor(
     const ownerAddressValid = OURS_ADDRESS.test(rooms.owner.expected_cid);
     checks.push({
       name: 'rooms: owner address', ok: ownerAddressValid,
-      detail: ownerAddressValid ? 'valid identity address' : 'expected an identity address of the form name@principalCid',
+      detail: ownerAddressValid ? 'valid Ours address' : 'expected an Ours address of the form <agent ID>@<principal CID>',
     });
 
     // Invite presence (never content)

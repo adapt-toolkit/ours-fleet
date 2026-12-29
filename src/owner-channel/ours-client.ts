@@ -1,4 +1,4 @@
-import { canonicalAddress } from '../ours-address.js';
+import { agentIdOf, canonicalAddress } from '../ours-address.js';
 import { randomUUID } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
 import { extname, join } from 'node:path';
@@ -40,7 +40,7 @@ export type OursJsonValue = null | boolean | number | string | OursJsonValue[]
   | { [key: string]: OursJsonValue };
 export interface OursCommandContext {
   readonly sender_cid: string;
-  readonly sender_identity: string;
+  readonly sender_agent_id: string;
   readonly sender_name: string;
   readonly request_wire_id: string;
 }
@@ -138,7 +138,8 @@ export interface OursOps {
   /** Prepare the transport. Must be called before any operation. */
   start(): Promise<void>;
   /** Bind this session's identity. Throws `BOUND_ELSEWHERE` when it is held live. */
-  bindIdentity(name: string): Promise<void>;
+  /** Bind the agent with `savedAddress` when the daemon has it, whatever it is called now; otherwise the one named `name`. */
+  bindIdentity(name: string, savedAddress?: string): Promise<void>;
   /** CID returned by the current successful mailbox binding; absent while unbound. */
   boundIdentityCid?(): string | undefined;
   /** Replace the bound identity's advertised typed-command catalog and handlers. */
@@ -150,7 +151,6 @@ export interface OursOps {
   getMessages(limit: number): Promise<OursMessagesPayload>;
   getHistoryItem(wireId: string): Promise<OursHistoryMessage | null>;
   watchNotifications(
-    identity: string,
     options?: { since?: number | 'tip'; signal?: AbortSignal },
   ): AsyncGenerator<OursNotificationEvent, void, undefined>;
   listIncomingFiles(): Promise<OursIncomingFile[]>;
@@ -162,9 +162,9 @@ export interface OursOps {
    * enforces it (`writeRecoveredAttachment`).
    */
   fetchFile(wireId: string): Promise<Uint8Array>;
-  sendMessage(a: { contact: string; text: string; replyToWireId?: string }): Promise<void>;
+  sendMessage(a: { address: string; text: string; replyToWireId?: string }): Promise<void>;
   sendFile(
-    a: { contact: string; path: string; filename: string; replyToWireId?: string },
+    a: { address: string; path: string; filename: string; replyToWireId?: string },
   ): Promise<void>;
   /** Dispose transport; terminal release is default and rejects if cleanup is incomplete. */
   close(options?: { releaseLease?: boolean }): Promise<void>;
@@ -236,12 +236,14 @@ export class OursSdkClient implements OursOps {
     this.terminalReleasePending = true;
   }
 
-  async bindIdentity(name: string): Promise<void> {
+  async bindIdentity(name: string, savedAddress?: string): Promise<void> {
     // force is pinned off: the owner channel never evicts another live session
     // from an identity, it waits for the bounded handoff window and then fails.
     this.boundCid = undefined;
-    const result = await this.ops().chooseIdentity({ name, force: false });
-    this.boundCid = canonicalAddress(`${result.name}@${result.principalCid}`);
+    const saved = savedAddress === undefined ? undefined
+      : (await this.ops().listIdentities()).find(row => canonicalAddress(row.address) === canonicalAddress(savedAddress));
+    const result = await this.ops().chooseIdentity({ ...(saved ? { id: saved.id } : { name }), force: false });
+    this.boundCid = canonicalAddress(result.address);
   }
 
   boundIdentityCid(): string | undefined { return this.boundCid; }
@@ -275,10 +277,11 @@ export class OursSdkClient implements OursOps {
   }
 
   watchNotifications(
-    identity: string,
     options?: { since?: number | 'tip'; signal?: AbortSignal },
   ): AsyncGenerator<OursNotificationEvent, void, undefined> {
-    return this.ops().watchNotifications(identity, {
+    const agentId = agentIdOf(this.boundCid);
+    if (!agentId) throw new Error('the owner channel has no bound Ours agent');
+    return this.ops().watchNotifications(agentId, {
       ...options,
       requestTimeoutMs: this.deps.notificationRequestDeadlineMs ?? NOTIFICATION_REQUEST_DEADLINE_MS,
     });
@@ -304,9 +307,9 @@ export class OursSdkClient implements OursOps {
     return this.ops().fetchFile(wireId);
   }
 
-  async sendMessage(a: { contact: string; text: string; replyToWireId?: string }): Promise<void> {
+  async sendMessage(a: { address: string; text: string; replyToWireId?: string }): Promise<void> {
     const verdict = await this.ops().sendMessage({
-      contact: a.contact, text: a.text,
+      address: a.address, text: a.text,
       ...(a.replyToWireId ? { reply_to_wire_id: a.replyToWireId } : {}),
     });
     if (verdict.kind === 'refused')
@@ -314,7 +317,7 @@ export class OursSdkClient implements OursOps {
   }
 
   async sendFile(
-    a: { contact: string; path: string; filename: string; replyToWireId?: string },
+    a: { address: string; path: string; filename: string; replyToWireId?: string },
   ): Promise<void> {
     // The shared daemon may be owned by a different OS process/user and must
     // never be expected to open fleet-private outbox paths. SDK 2 stages bytes
@@ -324,7 +327,7 @@ export class OursSdkClient implements OursOps {
       filename: a.filename, mime: mimeFromFilename(a.filename),
     });
     const verdict = await this.ops().sendFile({
-      contact: a.contact, upload_id: staged.upload_id, filename: a.filename,
+      address: a.address, upload_id: staged.upload_id, filename: a.filename,
       ...(a.replyToWireId ? { reply_to_wire_id: a.replyToWireId } : {}),
     });
     if (verdict.kind === 'refused')

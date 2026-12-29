@@ -1551,8 +1551,8 @@ ours-fleet owner-channel contact list <Role>
 ours-fleet owner-channel contact invite <Role> [--name <label>]
 ours-fleet owner-channel contact add <Role> (--invite-file <path> | --invite-stdin) [--name <label>]
 ours-fleet owner-channel owner list <Role>
-ours-fleet owner-channel owner authorize <Role> <name@principalCid>
-ours-fleet owner-channel owner revoke <Role> <name@principalCid>
+ours-fleet owner-channel owner authorize <Role> <agentId@principalCid>
+ours-fleet owner-channel owner revoke <Role> <agentId@principalCid>
 \`\`\`
 
 Contact establishment and owner authorization are separate security steps.

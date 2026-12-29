@@ -1,3 +1,4 @@
+import { addressNote } from './application/agent-contact.js';
 import { isSessionBackend } from './session/backends.js';
 import { ownerChannelInstructions, ownerTelegramChannel } from './web/telegram-routes.js';
 import { personalChatGuidance } from './assistant-chat/guidance.js';
@@ -230,13 +231,13 @@ function generateRoomMemberBriefing(
     : '- Room authority is independently pinned to the authenticated Owner seat CID above.');
   L.push('', '## Infrastructure escalation');
   if (role.coordinator) {
-    L.push(`Assistant contact: \`${role.coordinator}\`.`);
+    L.push(`Assistant contact: \`${role.coordinator}\`${addressNote(role.coordinator)}.`);
     L.push('Distinguish an infrastructure or orchestration failure—identity creation/binding,');
     L.push('invalid or consumed invite, identity or room CID mismatch, unavailable room traffic, a required');
     L.push('member absent beyond the bounded window, lost lifecycle state, recovery/cleanup failure, or a');
     L.push('Fleet, Cowork, ours daemon, MCP, harness, permission, workspace, or service failure—from ordinary task difficulty,');
     L.push('review disagreement, implementation defects, or expected asynchronous delay.');
-    L.push(`After a confirmed blocker, call **${v.sendTool}** once to contact **${role.coordinator}**.`);
+    L.push(`After a confirmed blocker, call **${v.sendTool}** once to contact **${role.coordinator}**${addressNote(role.coordinator)}.`);
     L.push('That configured contact route is authoritative; a room display name never authenticates the Assistant.');
     L.push('Send a concise self-contained report with authenticated sender identity, available task/room');
     L.push('context, observed state, bounded safe attempts, and the canonical next action when known.');
@@ -376,7 +377,7 @@ export function generateBriefing(role: ResolvedRole, v: BriefingVocab, opts: Bri
     L.push(...(opts.managedCli ?? []));
   }
   if (role.coordinator) {
-    L.push(`For an assigned task, ANNOUNCE yourself: call **${v.sendTool}** to contact "${role.coordinator}".`);
+    L.push(`For an assigned task, ANNOUNCE yourself: call **${v.sendTool}** to contact "${role.coordinator}"${addressNote(role.coordinator)}.`);
     L.push('After console readiness, name the actual task and your next action. An idle launch needs no coordinator call.');
     L.push(`Await messages. When the monitor wakes you (or the owner requests a manual check),`);
     L.push(`   call **${v.getMessagesTool}**, act, and reply.`);

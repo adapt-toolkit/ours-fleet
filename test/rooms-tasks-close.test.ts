@@ -1,4 +1,5 @@
 vi.mock('../src/client-profile.js', () => ({ readClientProfile: () => ({ serverUrl: 'http://gateway.test', endpoint: 'http://gateway.test/daemon', expectedInstanceId: '11111111-2222-3333-4444-555555555555', credentialPath: '/fixture/credential' }) }));
+import { agentId } from './fixtures/agent-id.mjs';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync, readFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -24,7 +25,7 @@ import {
 
 const ROOM_ID = '01hzyk8m0000000000000000aa';
 const principalCid = 'ab'.repeat(32);
-const CID = `member-1@${principalCid}`;
+const CID = `${agentId('member-1')}@${principalCid}`;
 
 let root: string;
 let previousHome: string | undefined;
@@ -78,7 +79,7 @@ describe('deterministic managed room close', () => {
     mkdirSync(permanent, { recursive: true });
     writeFileSync(join(permanent, '.identity'), 'member-1\n');
     writeFileSync(join(permanent, '.session-id'), 'permanent-conversation\n');
-    sdk.listIdentities.mockResolvedValue([{ name: 'member-1', principalCid }]);
+    sdk.listIdentities.mockResolvedValue([{ id: agentId('member-1'), name: 'member-1', principalCid, address: agentId('member-1') + '@' + principalCid }]);
     const cowork = { closeRoom: vi.fn(async () => undefined) };
     await expect(closeManagedRoom({ roomId: ROOM_ID, cowork })).rejects.toThrow(/permanent agent/);
     expect(sdk.removeIdentity).not.toHaveBeenCalled();
@@ -129,7 +130,7 @@ describe('deterministic managed room close', () => {
     updateMemberSeats(ROOM_ID, [{ role_name: 'member-1', identity_cid: CID, slot: 'dev', cowork_role: 'Developer', seat_state: 'pending',
       launch: { state: 'failed', attempt: 1, action_id: 'failed-action', updated_at: '2026-08-24T00:00:00.000Z' } }]);
     if (mode === 'unavailable') sdk.listIdentities.mockRejectedValue(new Error('daemon unavailable'));
-    else sdk.listIdentities.mockResolvedValue([{ name: 'member-1', principalCid: 'cd'.repeat(32) }]);
+    else sdk.listIdentities.mockResolvedValue([{ id: agentId('other'), name: 'member-1', principalCid: 'cd'.repeat(32), address: agentId('other') + '@' + 'cd'.repeat(32) }]);
     const cowork = { closeRoom: vi.fn(async () => undefined) };
     await expect(closeManagedRoom({ roomId: ROOM_ID, cowork })).rejects.toThrow(/absence|unavailable/);
     expect(cowork.closeRoom).not.toHaveBeenCalled();
@@ -162,7 +163,7 @@ describe('deterministic managed room close', () => {
       launch: { state: 'pending', attempt: 0, updated_at: '2026-08-24T00:00:00.000Z' },
     }]);
     sdk.listIdentities.mockResolvedValueOnce([{
-      name: 'member-1', principalCid, type: 'agent', temporary: true, temp: null, session: null,
+      id: agentId('member-1'), name: 'member-1', principalCid, address: agentId('member-1') + '@' + principalCid, type: 'agent', temporary: true, temp: null, session: null,
     }]).mockResolvedValue([]);
     const cowork = { closeRoom: vi.fn(async () => undefined) };
 
@@ -172,7 +173,7 @@ describe('deterministic managed room close', () => {
       seat_state: 'removed',
       retirement: { phase: 'identity_absent', launch_id: 'never-launched' },
     });
-    expect(sdk.removeIdentity).toHaveBeenCalledWith({ name: 'member-1' });
+    expect(sdk.removeIdentity).toHaveBeenCalledWith({ id: agentId('member-1') });
   });
 
   it('fails closed when a never-launched identity unexpectedly has Fleet temp state', async () => {
@@ -197,7 +198,7 @@ describe('deterministic managed room close', () => {
       launch: { state: 'pending', attempt: 0, updated_at: '2026-08-24T00:00:00.000Z' },
     }]);
     sdk.listIdentities.mockResolvedValue([{
-      name: 'member-1', principalCid: 'cd'.repeat(32), type: 'agent', temporary: true, temp: null, session: null,
+      id: agentId('other'), name: 'member-1', principalCid: 'cd'.repeat(32), address: agentId('other') + '@' + 'cd'.repeat(32), type: 'agent', temporary: true, temp: null, session: null,
     }]);
     const cowork = { closeRoom: vi.fn(async () => undefined) };
 
@@ -309,7 +310,7 @@ describe('deterministic managed room close', () => {
     const f = fixture();
     delete f.deps.removeIdentity;
     sdk.listIdentities.mockResolvedValue([{
-      name: 'member-1', principalCid: 'cd'.repeat(32), type: 'agent', temporary: true, temp: null, session: null,
+      id: agentId('other'), name: 'member-1', principalCid: 'cd'.repeat(32), address: agentId('other') + '@' + 'cd'.repeat(32), type: 'agent', temporary: true, temp: null, session: null,
     }]);
     await expect(closeManagedRoom({ roomId: ROOM_ID, cowork: f.cowork, deps: f.deps }))
       .rejects.toThrow(/CID mismatch/);
@@ -322,16 +323,16 @@ describe('deterministic managed room close', () => {
     delete f.deps.removeIdentity;
     sdk.listIdentities
       .mockResolvedValueOnce([{
-        name: 'member-1', principalCid, type: 'agent', temporary: true, temp: null, session: null,
+        id: agentId('member-1'), name: 'member-1', principalCid, address: agentId('member-1') + '@' + principalCid, type: 'agent', temporary: true, temp: null, session: null,
       }])
-      .mockResolvedValue([{ name: 'member-2', principalCid, type: 'agent', temporary: true }]);
+      .mockResolvedValue([{ id: agentId('member-2'), name: 'member-2', principalCid, address: agentId('member-2') + '@' + principalCid, type: 'agent', temporary: true }]);
     sdk.removeIdentity.mockRejectedValue(
       Object.assign(new Error('gone concurrently'), { name: 'OursError', code: 'NO_SUCH_IDENTITY' }),
     );
 
     const closed = await closeManagedRoom({ roomId: ROOM_ID, cowork: f.cowork, deps: f.deps });
     expect(closed.state).toBe('closed');
-    expect(sdk.removeIdentity).toHaveBeenCalledWith({ name: 'member-1' });
+    expect(sdk.removeIdentity).toHaveBeenCalledWith({ id: agentId('member-1') });
     expect(sdk.listIdentities).toHaveBeenCalledTimes(3);
   });
 

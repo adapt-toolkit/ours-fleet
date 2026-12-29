@@ -1,3 +1,4 @@
+import { agentId } from '../fixtures/agent-id.mjs';
 import { expect, it } from 'vitest';
 import { join } from 'node:path';
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
@@ -10,7 +11,7 @@ import { defaultConfigPath } from '../../src/paths.js';
 
 it('ignores preserved Assistant aliases and retires read and write routes', async () => {
   const { home, ready } = await provision();
-  const agent = await ready('Assistant', 'Assistant@' + 'c'.repeat(64));
+  const agent = await ready('Assistant', agentId('Assistant') + '@' + 'c'.repeat(64));
   const path = agentProofPath(agent.member) + '.display';
   const config = readFileSync(defaultConfigPath(), 'utf8');
   const boundary = { origin: 'http://127.0.0.1:49273', host: '127.0.0.1:49273' };

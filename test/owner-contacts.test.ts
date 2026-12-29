@@ -1,3 +1,4 @@
+import { agentId } from './fixtures/agent-id.mjs';
 import { personalFixture } from './owner-fixture.js';
 import { it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { mkdtempSync, rmSync } from 'node:fs';
@@ -16,15 +17,14 @@ afterEach(() => {
   vi.unstubAllEnvs();
   rmSync(root, { recursive: true, force: true });
 });
-const sender = 'Alice@' + 'a'.repeat(64),
-  contact = 'Bob@' + 'b'.repeat(64);
+const sender = agentId('Alice') + '@' + 'a'.repeat(64),
+  contact = agentId('Bob') + '@' + 'b'.repeat(64);
 const identity = { name: 'Alice', address: sender, generation: 2 };
 const row = {
   name: 'Bob',
-  remote: 'Bob',
   address: contact,
   type: 'human',
-  principalCid: 'b'.repeat(64),
+  
 };
 const params = { confirmation: 'Alice', sender, generation: 2, contact, peer: 'Bob' };
 let sourceId = 0;
@@ -80,7 +80,7 @@ it('pins the named sender and sends the exact message to the unambiguous canonic
   expect(call).toHaveBeenCalledOnce();
   expect(call.mock.calls[0][1]).toEqual({
     tool: 'send_message',
-    arguments: { contact, text: 'Hello!' },
+    arguments: { address: contact, text: 'Hello!' },
   });
 });
 it('does not send on a changed contact, sender, generation, missing peer, substituted body or ambiguity', async () => {
@@ -100,9 +100,8 @@ it('does not send on a changed contact, sender, generation, missing peer, substi
   }
   rows.push({
     ...row,
-    address: 'Other@' + 'c'.repeat(64),
-    remote: 'Other',
-    principalCid: 'c'.repeat(64),
+    address: agentId('Other') + '@' + 'c'.repeat(64),
+    
   });
   expect((await ask('contact.send', 'Alice Bob: Hello!', p)).state).toBe('rejected');
   expect(call).not.toHaveBeenCalled();
@@ -110,7 +109,7 @@ it('does not send on a changed contact, sender, generation, missing peer, substi
 it('removes just the confirmed address and checks the updated list', async () => {
   const { ask, call, agentContacts } = fixture();
   expect((await ask('contact.remove', 'Remove Bob from Alice', params)).state).toBe('succeeded');
-  expect(call.mock.calls[0][1]).toEqual({ tool: 'remove_contact', arguments: { contact } });
+  expect(call.mock.calls[0][1]).toEqual({ tool: 'remove_contact', arguments: { address: contact } });
   expect(agentContacts).toHaveBeenCalledTimes(2);
 });
 it('protects the real Web runtime boundary and refuses native dispatch without an identity fence', async () => {
@@ -132,7 +131,7 @@ it('protects the real Web runtime boundary and refuses native dispatch without a
 });
 it('uses exact addresses even when contact names overlap and parses room labels containing colons', async () => {
   const short=fixture();
-  short.rows.push({...row,name:'Bob Smith',address:'Other@'+'c'.repeat(64),remote:'Other',principalCid:'c'.repeat(64)});
+  short.rows.push({...row,name:'Bob Smith',address:agentId('Other') + '@'+'c'.repeat(64)});
   expect((await short.ask('contact.remove','',{...params,peer:contact})).state).toBe('succeeded');
   expect(short.call).toHaveBeenCalledOnce();
   const room=fixture();
@@ -145,7 +144,7 @@ it('resolves an exact peer without exposing addresses and refuses collisions and
   for (const action of ['contact.send','contact.remove']) {
     const { ask,call,rows }=fixture();
     const p={generation:2,peer:'Bob',...(action==='contact.send'?{text:'hello'}:{})};
-    rows.push({...row,address:'Other@'+'c'.repeat(64),remote:'Other',principalCid:'c'.repeat(64)});
+    rows.push({...row,address:agentId('Other') + '@'+'c'.repeat(64)});
     const ambiguous=await ask(action,'',p,action+'-ambiguous');
     expect(ambiguous.state).toBe('rejected');
     expect(JSON.stringify(ambiguous)).not.toContain('@');
@@ -154,6 +153,6 @@ it('resolves an exact peer without exposing addresses and refuses collisions and
     expect((await ask(action,'',{...p,peer:'bob'},action+'-case')).state).toBe('rejected');
     expect(call).not.toHaveBeenCalled();
     expect((await ask(action,'',p)).state).toBe(action==='contact.send'?'accepted':'succeeded');
-    expect(call.mock.calls[0][1].arguments.contact).toBe(contact);
+    expect(call.mock.calls[0][1].arguments.address).toBe(contact);
   }
 });

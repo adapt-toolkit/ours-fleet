@@ -1,4 +1,5 @@
 vi.mock('../src/client-profile.js', () => ({ readClientProfile: () => ({ serverUrl: 'http://gateway.test', endpoint: 'http://gateway.test/daemon', expectedInstanceId: '11111111-2222-3333-4444-555555555555', credentialPath: '/fixture/credential' }) }));
+import { agentId } from './fixtures/agent-id.mjs';
 import { beforeEach, afterEach, expect, it, vi } from 'vitest';
 import { mkdtempSync, mkdirSync, writeFileSync, rmSync, existsSync } from 'node:fs';
 import { join } from 'node:path';
@@ -112,7 +113,7 @@ it('refuses a launch changed during the daemon absence check', async () => {
 });
 it('keeps a different named identity in the same Principal during retirement', async () => {
   const seats = getRoomRecord(roomId)!.member_seats;
-  seats[0].identity_cid = 'member-1@' + 'ab'.repeat(32);
+  seats[0].identity_cid = agentId('member-1') + '@' + 'ab'.repeat(32);
   updateMemberSeats(roomId, seats);
   mocks.listIdentities.mockResolvedValue([{ name: 'other-name', principalCid: 'ab'.repeat(32) }]);
   await expect(closeManagedRoom({ roomId, cowork })).resolves.toMatchObject({ state: 'closed' });

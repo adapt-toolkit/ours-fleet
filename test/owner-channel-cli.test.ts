@@ -1,3 +1,4 @@
+import { agentId } from './fixtures/agent-id.mjs';
 import { execFile, spawn } from 'node:child_process';
 import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -10,8 +11,8 @@ import type { SessionHandle } from '../src/session/types.js';
 import { writeV2Fixture } from './v2-fixture.js';
 
 const CLI = resolve('dist/cli.js');
-const A = 'a@' + 'a'.repeat(64);
-const B = 'b@' + 'b'.repeat(64);
+const A = agentId('a') + '@' + 'a'.repeat(64);
+const B = agentId('b') + '@' + 'b'.repeat(64);
 const REQUEST = 'c'.repeat(64);
 const TASK = 'd'.repeat(64);
 // These cases intentionally launch 10+ separate CLI processes. Under a
@@ -227,7 +228,7 @@ describe('owner-channel CLI', () => {
       'owner-channel', 'owner', 'authorize', 'PhoneRole', '../not-a-cid',
     ]);
     expect(invalid.code).toBe(1);
-    expect(invalid.stderr).toContain('contact must be an identity address');
+    expect(invalid.stderr).toContain('contact must be an Ours address');
     expect(manage).not.toHaveBeenCalled();
 
     const valid = await run(['owner-channel', 'owner', 'authorize', 'PhoneRole', B]);
@@ -333,7 +334,7 @@ describe('owner-channel CLI', () => {
     expect((await run(['owner-channel', 'contact', 'list', 'Plain'])).stderr).toMatch(/no owner_channel/);
     expect((await run(['owner-channel', 'contact', 'list', 'PhoneRole'])).stderr).toMatch(/stopped.*control socket/);
     expect((await run(['owner-channel', 'owner', 'authorize', 'PhoneRole', 'not-a-cid'])).stderr)
-      .toMatch(/identity address/);
+      .toMatch(/Ours address/);
     expect((await runStdin([
       'owner-channel', 'update', 'PhoneRole', 'bad', '--phase', 'working', '--message-stdin',
     ], 'safe update')).stderr).toMatch(/64 lowercase/);

@@ -1,3 +1,4 @@
+import { agentId } from '../fixtures/agent-id.mjs';
 import {it,expect,vi,afterEach} from 'vitest';
 import {createServer} from 'node:http';
 import {once} from 'node:events';
@@ -8,7 +9,7 @@ import {writeV2Fixture} from '../v2-fixture.js';
 import {decodeWorkspacePayload,enrollWorkspace,type WorkspacePayload} from '../../src/workspace-enrollment.js';
 import {WebAccessStore} from '../../src/web/access.js';
 it.each([true,false])('existing host preserves its profile and verifies the default Principal (%s)',async(supported)=>{
- const dir=mkdtempSync(join(tmpdir(),'fleet-existing-')),prior={...process.env};const received:Array<Record<string,unknown>>=[];const owner='messenger@'+'a'.repeat(64);
+ const dir=mkdtempSync(join(tmpdir(),'fleet-existing-')),prior={...process.env};const received:Array<Record<string,unknown>>=[];const owner=agentId('messenger') + '@'+'a'.repeat(64);
  const server=createServer(async(req,res)=>{res.setHeader('Content-Type','application/json');if(req.method==='GET'){res.end(JSON.stringify({address:owner,principal:supported?'default':'other'}));return;}const chunks:Buffer[]=[];for await(const chunk of req)chunks.push(chunk);received.push({url:req.url,...JSON.parse(Buffer.concat(chunks).toString())});res.end(JSON.stringify({ok:true}));});server.listen(0,'127.0.0.1');await once(server,'listening');
  try{
   for(const key of ['OURS_PORT','OURS_STATE_DIR','OURS_API_TOKEN','OURS_DAEMON_ID','OURS_DAEMON_URL','OURS_DAEMON_CREDENTIAL_PATH'])delete process.env[key];process.env.OURS_FLEET_HOME=dir;
@@ -43,7 +44,7 @@ it.each(['fullName','name','surname'])('rejects malformed optional profile %s',(
 });
 
 it.each([true,false])('fresh optional profile requires the default Principal before connector writes (%s)',async(supported)=>{
- const dir=mkdtempSync(join(tmpdir(),'fleet-optional-')),prior={...process.env},owner='messenger@'+'a'.repeat(64);const received:Array<Record<string,unknown>>=[];
+ const dir=mkdtempSync(join(tmpdir(),'fleet-optional-')),prior={...process.env},owner=agentId('messenger') + '@'+'a'.repeat(64);const received:Array<Record<string,unknown>>=[];
  const server=createServer(async(req,res)=>{res.setHeader('Content-Type','application/json');if(req.method==='GET'){res.end(JSON.stringify({address:owner,principal:supported?'default':'other'}));return;}const chunks:Buffer[]=[];for await(const chunk of req)chunks.push(chunk);received.push({url:req.url,...JSON.parse(Buffer.concat(chunks).toString())});res.end(JSON.stringify({ok:true}));});server.listen(0,'127.0.0.1');await once(server,'listening');
  try{
   for(const key of ['OURS_PORT','OURS_STATE_DIR','OURS_API_TOKEN','OURS_DAEMON_ID','OURS_DAEMON_URL','OURS_DAEMON_CREDENTIAL_PATH'])delete process.env[key];process.env.OURS_FLEET_HOME=dir;

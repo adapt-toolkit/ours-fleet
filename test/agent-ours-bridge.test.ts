@@ -1,3 +1,4 @@
+import { agentId } from './fixtures/agent-id.mjs';
 import { it, expect } from 'vitest';
 import { mkdtempSync, writeFileSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -23,7 +24,7 @@ it('real stdio bridge preserves MCP discovery and streams files in bridge cwd; E
     getMessages: async () => {
       if (switchDuringRead) turn = ['turn'];
       return { messages:[{ direction:'in', message_kind:'text', text:'Telegram',
-        wire_id:'a'.repeat(64), from:{address:'Outsider@'+'b'.repeat(64)} }], remaining:0 };
+        wire_id:'a'.repeat(64), from:{address:agentId('Outsider') + '@'+'b'.repeat(64)} }], remaining:0 };
     },
     uploadFile: async (body: ReadableStream<Uint8Array>, meta: any) => {
       expect(Buffer.from(await new Response(body).arrayBuffer())).toEqual(payload);
@@ -45,7 +46,7 @@ it('real stdio bridge preserves MCP discovery and streams files in bridge cwd; E
     capability: 'test-capability',
     generation: 1,
     runtime: { admit: async () => () => {}, get snapshot(){
-      return {cid:'Agent@'+'c'.repeat(64),phase:'READY',generation};
+      return {cid:agentId('Agent') + '@'+'c'.repeat(64),phase:'READY',generation};
     } } as unknown as AgentOursRuntime,
     currentTurn: () => turn,
     messages: (_turn,source) => { observations.push(source); },
@@ -161,7 +162,7 @@ it('serves self-reminder tools on the fixed-identity bridge, scoped to the bound
     expect(JSON.parse(unbound.content[0].text).error).toBe('reminders_unavailable');
     let changed = 0;
     backend = {
-      store: new ReminderStore(root, { role: 'Agent', lifetime: 'temporary', instance: 'i', cid: 'Agent@' + 'e'.repeat(64), action: 'a' }, () => Date.parse('2027-01-01T00:00:00Z')),
+      store: new ReminderStore(root, { role: 'Agent', lifetime: 'temporary', instance: 'i', cid: agentId('Agent') + '@' + 'e'.repeat(64), action: 'a' }, () => Date.parse('2027-01-01T00:00:00Z')),
       changed: () => { changed++; },
     };
     const created = await client.callTool({ name: 'fleet_reminder_create', arguments: { ...create, local_time: '2027-01-20T16:00' } }) as any;

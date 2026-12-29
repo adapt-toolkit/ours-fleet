@@ -1,3 +1,4 @@
+import { addressNote } from '../application/agent-contact.js';
 import { formatDuration } from '../duration.js';
 import type { ResolvedWatchdog } from './config.js';
 import type { BriefingVocab } from '../harness/types.js';
@@ -147,7 +148,7 @@ export function generateWatchdogBriefing(opts: WatchdogBriefingOpts): string {
     'the suppression digest in watch.json is authoritative: alert only on findings that are new ' +
     '(role not in digest.open), escalated (higher severity than the digest entry), or past ' +
     'realert_after; send one resolved notice when a digest-open role is now healthy; ONE message ' +
-    `per run listing all qualifying findings, sent with **${v.sendTool}** to "${wd.coordinator}"; ` +
+    `per run listing all qualifying findings, sent with **${v.sendTool}** to "${wd.coordinator}"${addressNote(wd.coordinator)}; ` +
     'set alerted:true and add an alerts[] entry for each. If nothing qualifies, send nothing.',
   );
 
@@ -232,7 +233,7 @@ export function generateNotifierBriefing(opts: NotifierBriefingOpts): string {
   L.push(...bindSection('## Bind your identity', wd, v, guarantee));
 
   L.push('', '## Send the message');
-  L.push(`Send exactly this message to ${wd.coordinator} using **${v.sendTool}**:`);
+  L.push(`Send exactly this message to ${wd.coordinator}${addressNote(wd.coordinator)} using **${v.sendTool}**:`);
   L.push('');
   L.push(text);
 

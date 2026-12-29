@@ -1,6 +1,6 @@
 /** Read-only operations exposed by the identity-owning supervisor. */
-export interface AgentHistoryQuery { peer_cid: string; peer_identity?: string; limit?: number; before_seq?: number }
-// SDK history matches stored hexadecimal CIDs exactly. Identity names are case-sensitive.
+export interface AgentHistoryQuery { peer_cid: string; peer_agent_id?: string; limit?: number; before_seq?: number }
+// SDK history matches stored hexadecimal CIDs exactly.
 export function sdkHistoryQuery(query: AgentHistoryQuery): AgentHistoryQuery {
   return { ...query, peer_cid: query.peer_cid.toUpperCase() };
 }

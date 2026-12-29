@@ -1,4 +1,4 @@
-import { canonicalAddress, samePrincipal, OURS_ADDRESS } from '../ours-address.js';
+import { canonicalAddress, principalCidOf, samePrincipal, OURS_ADDRESS } from '../ours-address.js';
 import { sdkHistoryQuery, type AgentHistoryQuery } from './correspondence.js';
 import type { OursClient } from '@ours.network/sdk/client';
 import { RuntimeJournal, type RuntimeState, type Phase } from './state.js';
@@ -7,7 +7,10 @@ export interface AssignedIdentity {
   instance: string;
   generation: number;
   daemon: string;
+  /** The Fleet agent ID. */
   name: string;
+  /** The name a new Ours agent is created with. Afterwards the name the SDK reports counts. */
+  firstName: string;
   lifetime: 'permanent' | 'temporary';
   action: string;
   expectedCid?: string;
@@ -41,10 +44,12 @@ export class AgentOursRuntime {
   private drain?: () => void;
   private accepting = false;
   private state: RuntimeState;
+  private name: string;
   constructor(
     readonly assignment: AssignedIdentity,
     private readonly deps: RuntimeDependencies,
   ) {
+    this.name = assignment.firstName;
     const existing = deps.journal.read();
     if (existing) {
       if (
@@ -83,6 +88,10 @@ export class AgentOursRuntime {
   get snapshot(): Readonly<RuntimeState> {
     return structuredClone(this.state);
   }
+  /** The agent's current name, as the SDK last reported it. */
+  get agentName(): string {
+    return this.name;
+  }
   private transition(phase: Phase, patch: Partial<RuntimeState> = {}): void {
     this.deps.assertFence();
     this.deps.journal.commit({ ...this.state, ...patch, phase }, this.state.revision);
@@ -95,11 +104,12 @@ export class AgentOursRuntime {
     const actual = await this.deps.client.currentIdentity();
     if (
       canonicalAddress(actual.address) !== this.state.cid ||
-      actual.name !== this.state.name || actual.principal !== 'default' || actual.type !== 'agent' ||
+      actual.principal !== 'default' || actual.type !== 'agent' ||
       actual.temporary !== (this.state.lifetime === 'temporary')
     )
       throw Error('IDENTITY_PROOF_MISMATCH');
     this.deps.assertFence();
+    this.name = actual.name;
     return actual;
   }
   async prepare(room?: RoomAdmission, timeoutMs = 30_000): Promise<void> {
@@ -114,26 +124,27 @@ export class AgentOursRuntime {
       // An existing PREPARING journal is an uncertain create, never evidence of absence.
       if (this.state.phase === 'RECOVERING') throw Error('UNCERTAIN_PROVISIONING');
       const rows = await this.deps.client.listIdentities();
-      const row = rows.find((r) => r.name === this.state.name);
-      if (row) {
+      const { expectedCid } = this.assignment;
+      if (expectedCid) {
+        // Created earlier: the saved address selects it, whatever it is called now.
+        const row = rows.find((r) => canonicalAddress(r.address) === expectedCid);
+        if (!row) throw Error('IDENTITY_ABSENT');
         if (
           this.state.lifetime === 'temporary' ||
-          !this.assignment.expectedCid ||
-          canonicalAddress(`${row.name}@${row.principalCid}`) !== this.assignment.expectedCid ||
           row.principal !== 'default' || row.type !== 'agent' ||
           row.temporary
         )
           throw Error('IDENTITY_COLLISION');
         this.transition('RECOVERING');
-        await this.deps.client.chooseIdentity({ name: this.state.name, force: false });
-        this.transition('OWNED', { cid: canonicalAddress(`${row.name}@${row.principalCid}`) });
+        await this.deps.client.chooseIdentity({ id: row.id, force: false });
+        this.transition('OWNED', { cid: expectedCid });
       } else {
-        if (!this.assignment.allowCreate || this.assignment.expectedCid)
-          throw Error('IDENTITY_ABSENT');
+        if (rows.some((r) => r.name === this.assignment.firstName)) throw Error('IDENTITY_COLLISION');
+        if (!this.assignment.allowCreate) throw Error('IDENTITY_ABSENT');
         // Persist uncertainty before the non-idempotent call. Crash recovery requires owner proof.
         this.transition('RECOVERING');
         // An agent in the default principal: Fleet never passes `principal`.
-        const args = { name: this.state.name, type: 'agent', bio: this.assignment.bio ?? '' };
+        const args = { name: this.assignment.firstName, type: 'agent', bio: this.assignment.bio ?? '' };
         const created =
           this.state.lifetime === 'temporary'
             ? await this.deps.client.createTemporaryIdentity(args)
@@ -261,7 +272,7 @@ export class AgentOursRuntime {
   }
   async readContacts():Promise<unknown> {
     const release=await this.admit();
-    try { const data=await this.deps.client.listContacts(); await this.verify(); return {identity:{name:this.state.name,address:this.state.cid,generation:this.state.generation},...data}; }
+    try { const data=await this.deps.client.listContacts(); await this.verify(); return {identity:{name:this.name,address:this.state.cid,generation:this.state.generation},...data}; }
     finally {release();}
   }
   /** Project only remote humans and agents. Never publish the daemon identity list. */
@@ -273,9 +284,8 @@ export class AgentOursRuntime {
       // empty history, distinct from a missing or unavailable timestamp.
       const snapshot = await client.getContactActivity().catch(() => undefined);
       const identities = await client.listIdentities();
-      const local = new Set(identities.map(({ name, principalCid }) => {
-        const address = name + '@' + principalCid;
-        if (!OURS_ADDRESS.test(address) || address!==address.normalize('NFC') || ['.','..'].includes(name)) throw Error('INVALID_LOCAL_IDENTITY');
+      const local = new Set(identities.map(({ address }) => {
+        if (!OURS_ADDRESS.test(address)) throw Error('INVALID_LOCAL_IDENTITY');
         return canonicalAddress(address);
       }));
       if (!this.state.cid || !local.has(canonicalAddress(this.state.cid))) throw Error('IDENTITY_CHANGED');
@@ -285,26 +295,24 @@ export class AgentOursRuntime {
       const remote = contacts.filter(row => {
         if (!row || typeof row.address!=='string') {incomplete=true;return false;}
         if (!['agent', 'human'].includes(row.type)) return false;
-        if (!OURS_ADDRESS.test(row.address) ||
-            canonicalAddress(row.address) !== canonicalAddress(row.remote + '@' + row.principalCid))
-          {incomplete=true;return false;}
+        if (!OURS_ADDRESS.test(row.address)) {incomplete=true;return false;}
         return !local.has(canonicalAddress(row.address));
       });
       return {
-        identity: { name: this.state.name, address: this.state.cid, generation: this.state.generation,
+        identity: { name: this.name, address: this.state.cid, generation: this.state.generation,
           instance: this.state.instance },
         incomplete,
-        contacts: remote.map(({ address, name, principalCid, remote, type }) => {
+        contacts: remote.map(({ address, name, introducedAs, principalName, type, bio }) => {
           const value = snapshot?.activity[address];
           const at = value && 'at' in value ? value.at : null;
-          return { name, principalCid, remote, type, address, at };
+          return { name, introducedAs, principalName, principalCid: principalCidOf(address), type, bio, address, at };
         }),
       };
     } finally { release(); }
   }
   async readHistory(request: AgentHistoryQuery):Promise<unknown> {
     const release=await this.admit();
-    try { const data=await this.deps.client.listHistory(sdkHistoryQuery(request)); await this.verify(); return {identity:{name:this.state.name,address:this.state.cid,generation:this.state.generation},...data}; }
+    try { const data=await this.deps.client.listHistory(sdkHistoryQuery(request)); await this.verify(); return {identity:{name:this.name,address:this.state.cid,generation:this.state.generation},...data}; }
     finally {release();}
   }
   async startHarness<T>(start: () => Promise<T>): Promise<T> {

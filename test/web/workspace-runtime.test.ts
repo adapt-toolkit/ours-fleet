@@ -1,3 +1,4 @@
+import { agentId } from '../fixtures/agent-id.mjs';
 import {it,expect} from 'vitest';
 import {createServer,request} from 'node:http';
 import {mkdtempSync,mkdirSync,writeFileSync,readFileSync,rmSync} from 'node:fs';
@@ -15,7 +16,7 @@ async function browserRequest(url:string,options:{method?:string;headers?:Record
 it.each(['https://app.ours.network','https://app.ours-tunnel.com'].flatMap(appOrigin=>[false,true].map(occupied=>({appOrigin,occupied}))))('runs $appOrigin native workspace gateway (occupied preferred port: $occupied)',async({appOrigin,occupied})=>{
  const dir=mkdtempSync(join(tmpdir(),'workspace-runtime-')),previous={...process.env};let running:Awaited<ReturnType<typeof startWebConsole>>|undefined;
  const observed:Array<Record<string,unknown>>=[];
- const provider=createServer((req,res)=>{observed.push({url:req.url,authorization:req.headers.authorization,token:req.headers['x-ours-api-token'],origin:req.headers.origin,csrf:req.headers['x-ours-messenger-csrf']});res.setHeader('Content-Type','application/json');res.end(JSON.stringify(req.url==='/messenger/api/identity'?{address:'messenger@'+'a'.repeat(64),principal:'default'}:{workspace:'fixture'}));});
+ const provider=createServer((req,res)=>{observed.push({url:req.url,authorization:req.headers.authorization,token:req.headers['x-ours-api-token'],origin:req.headers.origin,csrf:req.headers['x-ours-messenger-csrf']});res.setHeader('Content-Type','application/json');res.end(JSON.stringify(req.url==='/messenger/api/identity'?{address:agentId('messenger') + '@'+'a'.repeat(64),principal:'default'}:{workspace:'fixture'}));});
  provider.listen(0,'127.0.0.1');await once(provider,'listening');const providerOrigin='http://127.0.0.1:'+(provider.address() as {port:number}).port;
  const reservation=createServer();reservation.listen(0,'127.0.0.1');await once(reservation,'listening');const port=(reservation.address() as {port:number}).port;if(!occupied)await new Promise<void>(r=>reservation.close(()=>r()));
  try{

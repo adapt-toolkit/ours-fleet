@@ -1,3 +1,4 @@
+import { agentId } from '../fixtures/agent-id.mjs';
 import { expect, it } from 'vitest';
 import { AgentOursRuntime } from '../../src/agent-ours/runtime.js';
 import type { AgentHistoryQuery } from '../../src/agent-ours/correspondence.js';
@@ -9,12 +10,12 @@ it('reads both directions in Channels and agent contacts without folding identit
     const peers = contacts.map((contact, i) => ({...contact, type: i ? 'agent' : 'human'}));
     f.a.channelContacts.mockResolvedValue({identity: f.a.identity, contacts: peers});
     const rows = [7, 6, 5, 4, 3, 2, 1].map(seq => ({
-      ...row(seq, peers[seq === 3 || seq === 6 ? 1 : 0].remote),
+      ...row(seq, peers[seq === 3 || seq === 6 ? 1 : 0].name),
       direction: [7, 6, 5, 4].includes(seq) ? 'out' : 'in',
     }));
     const client = {
       listHistory: async (q: AgentHistoryQuery) => ({
-        items: rows.filter(r => q.peer_cid === cid.toUpperCase() && q.peer_identity === r.peer_identity),
+        items: rows.filter(r => q.peer_cid === cid.toUpperCase() && q.peer_agent_id === r.peer_agent_id),
         next_cursor: null,
       }),
     };
@@ -26,10 +27,10 @@ it('reads both directions in Channels and agent contacts without folding identit
     });
     f.a.agentHistory.mockImplementation(q => runtime.readHistory(q));
     for (const peer of peers) {
-      const expected = rows.filter(r => r.peer_identity === peer.remote).map(r => [r.seq, r.direction]);
+      const expected = rows.filter(r => r.peer_agent_id === agentId(peer.name)).map(r => [r.seq, r.direction]);
       const channel = await f.read(f.s, peer.address);
       const contact = await f.server.app.inject({
-        url: '/api/v1/roles/Analyst/messages?peer_cid=' + cid + '&peer_identity=' + encodeURIComponent(peer.remote),
+        url: '/api/v1/roles/Analyst/messages?peer_cid=' + cid + '&peer_agent_id=' + agentId(peer.name),
         headers: f.headers,
       });
       for (const result of [channel, contact]) {

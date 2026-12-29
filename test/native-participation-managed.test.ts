@@ -1,3 +1,4 @@
+import { agentId } from './fixtures/agent-id.mjs';
 import {afterEach,expect,it} from 'vitest';
 import {mkdirSync,mkdtempSync,readdirSync,readFileSync,rmSync,writeFileSync} from 'node:fs';
 import {join} from 'node:path';
@@ -19,7 +20,7 @@ function fixture(managed:Set<string>){
  let current='';
  const connect=async(_profile:unknown,session:string)=>{current=session;return {
   currentIdentity:async()=>{const value=bound.get(current);if(!value)throw Object.assign(Error('not bound'),{code:'NOT_BOUND'});return value;},
-  ensureSessionIdentity:async({sessionHandle,persistent}:{sessionHandle:string;persistent:boolean})=>{expect(persistent).toBe(true);calls.push('keep');const name='session-'+sessionHandle.slice(2,26);const value={name,type:'agent',principal:'default',principalCid,address:`${name}@${principalCid}`,temporary:false};bound.set(session,value);return value;},
+  ensureSessionIdentity:async({sessionHandle,persistent}:{sessionHandle:string;persistent:boolean})=>{expect(persistent).toBe(true);calls.push('keep');const name='session-'+sessionHandle.slice(2,26);const value={name,type:'agent',principal:'default',principalCid,address:`${agentId(name)}@${principalCid}`,temporary:false};bound.set(session,value);return value;},
   readNotificationPage:async()=>({items:[],cursor:0}),
   close:async()=>{},
  } as any;};

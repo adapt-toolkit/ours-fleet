@@ -1,4 +1,5 @@
 import { canonicalAddress } from '../ours-address.js';
+import { assistantAddress } from './agent-contact.js';
 import { digest } from '../assistant-chat/store.js';
 import {
   connectorEndpoint,
@@ -30,13 +31,14 @@ export async function telegramOwnerSource(
   incoming: { sender: string; recipient: string; wireId: string },
   selected: () => OwnerTelegramChannel | undefined = ownerTelegramChannel,
   lookup: (route: string, wireId: string) => Promise<unknown> = fetchEvidence,
+  assistant: () => string | undefined = assistantAddress,
 ) {
   try {
     const owner = selected();
     if (
       !owner?.revision ||
       canonicalAddress(owner.address) !== canonicalAddress(incoming.sender) ||
-      !/^Assistant@[a-fA-F0-9]{64}$/.test(incoming.recipient) ||
+      canonicalAddress(incoming.recipient) !== assistant() ||
       !/^[a-f0-9]{64}$/i.test(incoming.wireId)
     )
       return;

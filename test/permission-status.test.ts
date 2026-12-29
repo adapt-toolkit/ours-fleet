@@ -1,3 +1,4 @@
+import { agentId } from './fixtures/agent-id.mjs';
 import { chmodSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { randomUUID } from 'node:crypto';
 import { tmpdir } from 'node:os';
@@ -14,7 +15,7 @@ import {
   recordPermissionRequest, recordPermissionResolution, statusAwaitsOwner, statusesDir, statusSeen, StatusError,
 } from '../src/statuses/status-store.js';
 
-const CID = 'Developer@' + 'a'.repeat(64);
+const CID = agentId('Developer') + '@' + 'a'.repeat(64);
 const author = { identityCid: CID, role: 'dev-1', displayName: 'Researcher', taskId: 'task_T' };
 const options = [{ optionId: 'allow_once', name: 'Allow once', kind: 'allow_once' }, { optionId: 'reject_once', name: 'Deny', kind: 'reject_once' }];
 
@@ -178,7 +179,7 @@ describe('permission projection in the runner', () => {
   });
 
   it('R2b: a pending request recorded under the role\'s earlier identity is ended when the role restarts with a new identity', () => {
-    const r = role(), generation = randomUUID(), permissionId = randomUUID(), NEW = 'DeveloperReplacement@' + 'a'.repeat(64);
+    const r = role(), generation = randomUUID(), permissionId = randomUUID(), NEW = agentId('DeveloperReplacement') + '@' + 'a'.repeat(64);
     try {
       r.start(generation);
       r.append(generation, requestedEvent(permissionId));

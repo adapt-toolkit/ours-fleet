@@ -1,3 +1,4 @@
+import { agentId } from './fixtures/agent-id.mjs';
 import { bindAssistantSession } from '../src/assistant-chat/session-binding.js';
 import { fleetHostBackend } from '../src/supervisor/fleet.js';
 import { preparePermanentAssignment } from '../src/agent-ours/service.js';
@@ -244,7 +245,7 @@ describe('up / down / restart', () => {
     'refuses a revoked %s before the assignment can publish a restart or installation', async action => {
       writeCfg({ A: {
         harness: 'fake', session: 'acp', identity: 'RoleIdentity',
-        owner_channel: { identity: 'RoleOwner', owners: ['owner@' + 'a'.repeat(64)] },
+        owner_channel: { identity: 'RoleOwner', owners: [agentId('owner') + '@' + 'a'.repeat(64)] },
       } });
       const { calls, backend } = fakeBackend();
       const { d } = deps(backend);
@@ -286,7 +287,7 @@ describe('up / down / restart', () => {
     writeCfg({ A: {
       harness: 'fake', session: 'acp', identity: 'RoleIdentity', bio: 'Role bio',
       persona: 'Role persona',
-      owner_channel: { identity: 'RoleOwner', owners: ['owner@aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa'] },
+      owner_channel: { identity: 'RoleOwner', owners: [agentId('owner') + '@aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa'] },
     } });
     const present = new Set<string>();
     const created: Array<{ name: string; profile: Record<string, unknown> }> = [];

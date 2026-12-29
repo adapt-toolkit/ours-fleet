@@ -1295,14 +1295,14 @@ export function resolveOwnerChannelConfig(
       || merged.owners.some(owner => typeof owner !== 'string' || !owner.trim()))
     throw new ConfigError(`${file}: role '${name}' owner_channel.owners must be a non-empty list of contact addresses`);
   if (merged.owners.some(owner => !OURS_ADDRESS.test(owner.trim())))
-    throw new ConfigError(`${file}: role '${name}' owner_channel.owners must contain addresses of the form name@<64-hex principal CID>`);
+    throw new ConfigError(`${file}: role '${name}' owner_channel.owners must contain addresses of the form <agent ID>@<principal CID>`);
   const owners = merged.owners.map(owner => canonicalAddress(owner.trim()));
   if (new Set(owners).size !== owners.length)
     throw new ConfigError(`${file}: role '${name}' owner_channel.owners must not contain duplicates`);
   if (merged.agent !== undefined
       && (typeof merged.agent !== 'string' || !OURS_ADDRESS.test(merged.agent.trim())))
     throw new ConfigError(
-      `${file}: role '${name}' owner_channel.agent must be an address of the form name@<64-hex principal CID>`);
+      `${file}: role '${name}' owner_channel.agent must be an address of the form <agent ID>@<principal CID>`);
   const agent = merged.agent === undefined ? undefined : canonicalAddress(merged.agent.trim());
   if (agent && owners.includes(agent))
     throw new ConfigError(

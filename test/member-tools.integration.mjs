@@ -1,5 +1,6 @@
 // Run with an isolated prefix containing the packed Fleet and its dependencies.
 // This uses the installed bridge and server. No user identity, real room or model.
+import { agentId } from './fixtures/agent-id.mjs';
 import assert from 'node:assert/strict';
 import { mkdtempSync, mkdirSync, rmSync, writeFileSync, realpathSync } from 'node:fs';
 import { join } from 'node:path';
@@ -46,7 +47,7 @@ try {
   const { AuditSink } = await load('web/audit');
   const { WebAuth } = await load('web/auth');
   const { TrustedDeviceStore } = await load('web/device-store');
-  const owner = { role: 'Owner', cid: 'owner@' + 'a'.repeat(64), invite: 'fixture-owner-invite' };
+  const owner = { role: 'Owner', cid: agentId('owner') + '@' + 'a'.repeat(64), invite: 'fixture-owner-invite' };
   const config = join(root, 'fleet.yaml');
   const write = (file, body) => writeFileSync(file, JSON.stringify(body), { mode: 0o600 });
   write(config, {
@@ -228,7 +229,7 @@ try {
   const original = structuredClone(seats);
   async function connect(role) {
     const dir = agentDir(role),
-      cid = role + '@' + 'a'.repeat(64);
+      cid = agentId(role) + '@' + 'a'.repeat(64);
     const bridge = join(dir, '.ours-bridge');
     mkdirSync(bridge, { recursive: true, mode: 0o700 });
     const desc = join(bridge, 'descriptor.json');

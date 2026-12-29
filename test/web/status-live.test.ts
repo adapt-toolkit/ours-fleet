@@ -1,3 +1,4 @@
+import { agentId } from '../fixtures/agent-id.mjs';
 import { afterEach, expect, it } from 'vitest';
 import { mkdirSync, mkdtempSync, rmSync } from 'node:fs';
 import { resolve, join } from 'node:path';
@@ -11,7 +12,7 @@ import { writeV2Fixture } from '../v2-fixture.js';
 
 const clean: Array<() => void | Promise<void>> = [];
 afterEach(async () => { for (const fn of clean.splice(0).reverse()) await fn(); });
-const DEV = 'dev@' + 'd'.repeat(64);
+const DEV = agentId('dev') + '@' + 'd'.repeat(64);
 
 /** A real web server with one resource-events connection. */
 async function live() {

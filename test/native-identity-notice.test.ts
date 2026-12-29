@@ -1,3 +1,4 @@
+import { agentId } from './fixtures/agent-id.mjs';
 import {afterEach,expect,it} from 'vitest';
 import {mkdtempSync,rmSync} from 'node:fs';
 import {join} from 'node:path';
@@ -15,7 +16,7 @@ function fixture(){
  const bound=new Map<string,any>();let current='';
  const connect=async(_p:unknown,id:string)=>{current=id;return {
   currentIdentity:async()=>{const v=bound.get(current);if(!v)throw Object.assign(Error('not bound'),{code:'NOT_BOUND'});return v;},
-  ensureSessionIdentity:async({sessionHandle}:{sessionHandle:string})=>{const name='session-'+sessionHandle.slice(2,26);const v={name,type:'agent',principal:'default',principalCid,address:`${name}@${principalCid}`,temporary:false};bound.set(id,v);return v;},
+  ensureSessionIdentity:async({sessionHandle}:{sessionHandle:string})=>{const name='session-'+sessionHandle.slice(2,26);const v={name,type:'agent',principal:'default',principalCid,address:`${agentId(name)}@${principalCid}`,temporary:false};bound.set(id,v);return v;},
   close:async()=>{},
  } as any;};
  const registry=new NativeParticipation({expectedInstanceId:'00000000-0000-4000-8000-000000000000'} as any,directory,connect,{add:async()=>{},remove:async()=>{}} as any,()=>new Set(),async()=>{});
@@ -35,7 +36,7 @@ it('tells the model its own verified persistent Ours identity once per activatio
  expect(await registry.identityNotice(session,'act-2')).toBeUndefined();
  // A rebound session (its live binding is no longer the participant) is told nothing.
  const fresh=fixture();await fresh.registry.authorize();await fresh.registry.start('claude',session,undefined,'act-1');
- fresh.bound.set(session,{...fresh.bound.get(session),name:'someone-else'});
+ fresh.bound.set(session,{...fresh.bound.get(session),id:agentId('someone-else'),name:'someone-else',address:agentId('someone-else')+'@'+'c'.repeat(64)});
  expect(await fresh.registry.identityNotice(session,'act-1')).toBeUndefined();
  void bound;
 });
