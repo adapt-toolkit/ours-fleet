@@ -1298,7 +1298,7 @@ it('covers every Owner action without message linkage and checks role, binding a
   expect(actions.filter(isWorkAction).sort()).toEqual(mission.sort());
   expect(actions.filter(isWorkspaceAction).sort()).toEqual([...mission,...workspace].sort());
   expect(actions.filter(action=>!isWorkspaceAction(action)).sort()).toEqual(personal.sort());
-  expect(new Set(actions).size).toBe(106);
+  expect(new Set(actions).size).toBe(107);
   for (const action of actions) {
     const write = (writes as readonly string[]).includes(action);
     const input={action,target:'Atlas',params:{},...(write?{requestId:action}:{})};

@@ -35,9 +35,10 @@ async function start(
     cancelTerminateGraceMs?: number;
     afterToolBoundaryTimeoutMs?: number;
     unattended?: 'deny' | 'wait';
-    confirmPermissionMode?: (value: string) => { fleetMode: 'ask' | 'allow'; nativeMode: string };
+    confirmPermissionMode?: (value: string) => { fleetMode: 'ask' | 'auto' | 'allow'; nativeMode: string };
     permissionMode?: { fleetMode: 'ask' | 'auto' | 'allow'; nativeMode: string };
     configSelections?: Array<{ configId: string; value: string }>;
+    accessModes?: AcpSessionOptions['accessModes'];
   } = {},
 ) {
   const stateDir = mkdtempSync(join(tmpdir(), 'ours-fleet-acp-'));
@@ -59,6 +60,7 @@ async function start(
     inheritEnvironment: extra.inheritEnvironment,
     validateStartupResponse: extra.validateStartupResponse,
     configSelections: extra.configSelections,
+    accessModes: extra.accessModes,
     permissionMode: extra.permissionMode,
     confirmPermissionMode: extra.confirmPermissionMode,
     log: extra.log ?? (() => {}),
@@ -1718,6 +1720,23 @@ it.each([false, true])('exposes and verifies only supported live permission choi
     expect(session.snapshot().permissionMode?.nativeMode).toBe(ignored ? 'default' : edit.value);
     if (!ignored) expect((await session.configureModel(edit)).error).toBe('stale');
   } finally { await session.close(); }
+});
+
+it('offers one live mode for each access choice and keeps the mode a session is already in', async () => {
+  const fleet = { default: 'ask', plan: 'ask', acceptEdits: 'auto', auto: 'auto', bypassPermissions: 'allow' } as const;
+  for (const [current, values] of [['default', ['default', 'auto', 'bypassPermissions']], ['acceptEdits', ['default', 'acceptEdits', 'bypassPermissions']]] as const) {
+    const session = await start('ask', {
+      modeId: current, accessModes: { ask: ['default'], auto: ['auto'], allow: ['bypassPermissions'] },
+      confirmPermissionMode: nativeMode => ({ nativeMode, fleetMode: fleet[nativeMode as keyof typeof fleet] }),
+      env: { ACP_FIXTURE_CONFIG_OPTIONS: JSON.stringify([{ id: 'mode', name: 'Mode', category: 'mode', type: 'select', currentValue: current,
+        options: Object.keys(fleet).map(value => ({ value, name: value })) }]) },
+    });
+    try {
+      const { fields: [field] } = await session.configureModel();
+      expect(field).toMatchObject({ value: current,
+        options: values.map((value, i) => ({ value, label: ['Ask before changes', 'Auto', 'Allow'][i] })) });
+    } finally { await session.close(); }
+  }
 });
 
 it.each(['refused', 'timeout'])('reports a live mode change that was %s without guessing the active mode', async result => {

@@ -165,8 +165,9 @@ describe('spawnPermanent', () => {
     const { registerMember } = await import('../src/supervisor/catalog.js');
     const pending = await registerMember({ name:'Worker', kind:'permanent', dir:agentDir('Worker') });
     expect(pending.member.personalScope).toMatch(/^ap_/);
+    // Every permanent agent has a personal chat, also one configured before this start.
     const existing = await registerMember({ name:'Coord', kind:'permanent', dir:agentDir('Coord') });
-    expect(existing.member.personalScope).toBeUndefined();
+    expect(existing.member.personalScope).toMatch(/^ap_/);
     expect(readFileSync(join(agentDir('Worker'), 'briefing.md'), 'utf8')).toContain('do stuff');
   });
 

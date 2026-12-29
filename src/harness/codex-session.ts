@@ -87,6 +87,7 @@ export class CodexAgentSessionAdapter implements AgentSessionAdapter {
       modeId: this.strategy.permissionModeId(role),
       activePermissionEffect: acpAdapterState(launch.adapterState).activePermissionEffect,
       confirmPermissionMode: mode => this.strategy.observedMode(role, mode),
+      accessModes: {ask:['workspace-write'], auto:['agent'], allow:['agent-full-access']},
       mcpServers: options.managedOurs ? [...(this.strategy.mcpServers(role) ?? []).filter(s => s.name !== 'ours'), options.managedOurs.server] : this.strategy.mcpServers(role),
       inheritEnvironment: options.managedOurs ? false : undefined,
       sessionMeta: this.strategy.sessionMeta(role, prep),

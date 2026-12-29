@@ -1,7 +1,8 @@
 import type { CommonPermissions } from '../config.js';
+import { accessLabels, type PermissionMode } from '../permission-labels.js';
 import { getAdapter } from '../harness/registry.js';
 
-export type PermissionMode = 'ask' | 'auto' | 'allow';
+export type { PermissionMode };
 export type PermissionChoice = CommonPermissions & {
   id: PermissionMode; label: string; description: string; warnings: string[];
 };
@@ -9,13 +10,14 @@ export type PermissionChoice = CommonPermissions & {
 // The three product modes for setup, agent creation, settings and changing harness.
 // Each adapter translates the pair to its own policy; its flags never reach the owner.
 const modes = [
-  { id: 'ask', approval: 'ask', filesystem: 'workspace', label: 'Ask before changes',
+  { id: 'ask', approval: 'ask', filesystem: 'workspace',
     description: 'Asks you before making changes.' },
-  { id: 'auto', approval: 'auto', filesystem: 'workspace', label: 'Auto',
+  { id: 'auto', approval: 'auto', filesystem: 'workspace',
     description: 'Handles routine steps without asking and decides when to check with you.' },
-  { id: 'allow', approval: 'allow', filesystem: 'unrestricted', label: 'Allow',
+  { id: 'allow', approval: 'allow', filesystem: 'unrestricted',
     description: 'Never asks. Can change any file on this computer and run any command.' },
 ] as const;
+const labels = new Map(accessLabels);
 
 export function permissionChoices(harness: string): PermissionChoice[] {
   const adapter = getAdapter(harness);
@@ -25,7 +27,7 @@ export function permissionChoices(harness: string): PermissionChoice[] {
     // Say in plain words when the adapter only approximates the workspace boundary.
     const warnings = !translation.exact && mode.filesystem === 'workspace'
       ? ['This tool may not fully limit changes to the working folder.'] : [];
-    return [{ ...mode, warnings }];
+    return [{ ...mode, label: labels.get(mode.id)!, warnings }];
   });
 }
 

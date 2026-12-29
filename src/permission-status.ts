@@ -1,8 +1,9 @@
 import type {ResolvedRole} from './config.js';
 import type {SessionSnapshot} from './session/types.js';
+import type {PermissionMode} from './permission-labels.js';
 import {describePermissionMode,effectivePermissionMode} from './permissions.js';
 
-type Mode = { nativeMode:string; description?:string };
+type Mode = { nativeMode:string; description?:string; access?:PermissionMode };
 export type PermissionStatus = {
   current?:Mode & {confirmed:boolean};
   saved?:Partial<Mode> & {
@@ -12,11 +13,11 @@ export type PermissionStatus = {
   };
 };
 
-function mode(harness:string|undefined,value:{nativeMode:string}):Mode|undefined {
+function mode(harness:string|undefined,value:{nativeMode:string;fleetMode?:PermissionMode}):Mode|undefined {
   const nativeMode=value.nativeMode;
   if(typeof nativeMode!=='string' || !/^[a-zA-Z0-9][a-zA-Z0-9._-]{0,80}$/.test(nativeMode))return;
   const description=harness ? describePermissionMode(harness,{nativeMode}) : undefined;
-  return {nativeMode,...(description ? {description}:{})};
+  return {nativeMode,...(value.fleetMode?{access:value.fleetMode}:{}),...(description ? {description}:{})};
 }
 
 /** The live adapter can predate an edit. Never use saved settings as an observation. */
