@@ -181,7 +181,7 @@ export function registerChatRoutes(app:FastifyInstance,services:WebServices,auth
   if(answer.action==='name')answer.name=await checkNewAgentName(answer.name);
   // The Assistant may have started while this request waited. Check the conversation again.
   const b=currentBinding(request,true);
-  return {scopeToken:b.scope,setup:project(b,s=>answerSetup(s,b.scope,answer))};
+  return {scopeToken:b.scope,setup:project(b,s=>answerSetup(s,b.scope,answer,assistantConfigured()))};
  });
 
  const guarded=new WeakMap<FastifyRequest,()=>boolean>();

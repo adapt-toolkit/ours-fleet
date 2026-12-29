@@ -30,7 +30,7 @@ async function computer() {
   const own = mkdtempSync(join(tmpdir(), 'setup-chat-'));
   vi.stubEnv('OURS_FLEET_HOME', own);
   await ensureMinimalSetup(defaultConfigPath());
-  let online = false;
+  let online = false, during: () => unknown = () => {};
   const start = vi.fn();
   const auth = new WebAuth(boundary.origin, boundary.host, Date.now, new TrustedDeviceStore(join(own, 'web')));
   const server = await buildWebServer({
@@ -38,8 +38,11 @@ async function computer() {
     configuration: new FleetConfigService({ configPath: defaultConfigPath() }),
     commands: { execute: start, executeBatch: start },
     session: async () => ({ submitPromptV2: start, describe: async () => ({ features: online ? ['identity_bound_prompts'] : [] }) }),
-    onboardingSetup: async (answers: any) => {
-      await executeInitAnswers(answers, defaultConfigPath(), { async hostSetup() {}, publish: publishSetup });
+    onboardingSetup: async (answers: any, assertCurrent: () => void) => {
+      await executeInitAnswers(answers, defaultConfigPath(), {
+        async hostSetup() { await during(); },
+        publish: (path, setup) => publishSetup(path, setup, { beforeStage: assertCurrent, beforePublish: assertCurrent }),
+      });
     },
   } as any, boundary, { auth });
   const exchange = await server.app.inject({ method: 'POST', url: '/api/v1/auth/exchange',
@@ -50,11 +53,13 @@ async function computer() {
   return {
     home: own, start,
     online(value: boolean) { online = value; },
+    /** Something that happens while the computer is being prepared, just before its configuration is written. */
+    whilePreparing(work: () => unknown) { during = work; },
     get: async (path: string) => (await server.app.inject({ method: 'GET', url: base + path, headers })).json(),
     post: (path: string, payload: object) => server.app.inject({ method: 'POST', url: base + path, headers, payload }),
-    save: () => server.app.inject({ method: 'POST', url: '/api/v1/onboarding/setup', headers,
+    save: (extra: object = {}, coordination: object = brain) => server.app.inject({ method: 'POST', url: '/api/v1/onboarding/setup', headers,
       payload: { welcomeFeed: true, assistantPermissions: { approval: 'auto', filesystem: 'workspace' },
-        models: { coordination: brain, development: brain, review: brain } } }),
+        models: { coordination, development: brain, review: brain }, ...extra } }),
   };
 }
 /** What the supervised Assistant does on launch, before its model runs. */
@@ -97,7 +102,7 @@ describe('the first conversation with Assistant', () => {
     // A message written before the start waits for the Assistant.
     expect((await host.post('/messages', { scopeToken, key: 'early', text: 'Remind me about the report' })).statusCode).toBe(200);
     expect((await answer({ action: 'ready' })).statusCode).toBe(409);
-    expect((await host.save()).statusCode).toBe(200);
+    expect((await host.save({ conversation: scopeToken })).statusCode).toBe(200);
     expect((await answer({ ...chosen, key: 'k9', brain: { ...brain, effort: 'high' } })).statusCode).toBe(409);
     // Nothing up to here started an agent or gave a model anything to read.
     expect(host.start).not.toHaveBeenCalled();
@@ -150,6 +155,96 @@ describe('the first conversation with Assistant', () => {
     const page = await host.get('/messages?scopeToken=' + scopeToken);
     expect(page.items.filter((row: any) => row.side === 'owner').map((row: any) => row.text)).toEqual(['Assistant', 'One', 'Allow', 'Two']);
     expect((await host.post('/setup', { scopeToken: 'ap_other', action: 'ready' })).statusCode).toBe(409);
+  });
+
+  const high = { ...brain, effort: 'high' };
+  const ownerLines = async (host: Awaited<ReturnType<typeof computer>>, scope: string) =>
+    (await host.get('/messages?scopeToken=' + scope)).items.filter((row: any) => row.side === 'owner').map((row: any) => row.text);
+  const permissions = () => (loadConfig(defaultConfigPath()).roles[0] as any).permissions;
+
+  it('ignores a request that arrives again after newer answers, also after the store was reopened', async () => {
+    const host = await computer();
+    const { scopeToken } = (await host.post('/setup', { action: 'open' })).json();
+    const answer = async (body: object) => host.post('/setup', { scopeToken, ...body });
+    const first = [
+      { action: 'name', key: 'n1', name: 'Mila' },
+      { action: 'brain', key: 'b1', brain, text: 'One' },
+      { action: 'access', key: 'a1', access: 'allow' },
+    ];
+    for (const body of first) await answer(body);
+    await answer({ action: 'name', key: 'n2', name: 'Nova' });
+    // The same choice again says nothing new, but its request is remembered too.
+    await answer({ action: 'access', key: 'a2', access: 'allow' });
+    await answer({ action: 'brain', key: 'b2', brain: high, text: 'Two' });
+    await answer({ action: 'access', key: 'a3', access: 'ask' });
+    const now = { name: 'Nova', brain: high, brainText: 'Two', access: 'ask' };
+    const said = await ownerLines(host, scopeToken);
+    expect(said).toEqual(['Mila', 'One', 'Allow', 'Nova', 'Two', 'Ask before changes']);
+    // Every request opens the chat store anew, so nothing here depends on memory.
+    for (const body of [...first, { action: 'access', key: 'a2', access: 'allow' }]) {
+      const late = await answer(body);
+      expect([late.statusCode, late.json().setup]).toEqual([200, now]);
+    }
+    for (const changed of [{ ...first[0], name: 'Max' }, { ...first[1], brain: high }, { ...first[1], text: 'Other' }, { ...first[2], access: 'auto' },
+      { action: 'name', key: 'a1', name: 'Max' }])
+      expect((await answer(changed)).statusCode).toBe(409);
+    // An answer cannot take the key of an ordinary message either.
+    await host.post('/messages', { scopeToken, key: 'm1', text: 'Hello' });
+    expect((await answer({ action: 'access', key: 'm1', access: 'auto' })).statusCode).toBe(409);
+    expect((await host.get('/capabilities')).setup).toEqual(now);
+    expect(await ownerLines(host, scopeToken)).toEqual([...said, 'Hello']);
+
+    // The same requests stay harmless once the choices are saved.
+    expect((await host.save({ conversation: scopeToken, assistantPermissions: { approval: 'ask', filesystem: 'workspace' } }, high)).statusCode).toBe(200);
+    expect((await answer(first[2])).json().setup).toEqual({ ...now, saved: true });
+    expect((await answer({ action: 'access', key: 'a9', access: 'allow' })).statusCode).toBe(409);
+    expect(permissions()).toMatchObject({ approval: 'ask' });
+  });
+
+  it('saves only the choices the conversation shows when two tabs answer in turn', async () => {
+    const host = await computer();
+    const { scopeToken } = (await host.post('/setup', { action: 'open' })).json();
+    const answer = (body: object) => host.post('/setup', { scopeToken, ...body });
+    const conversation = scopeToken, ask = { approval: 'ask', filesystem: 'workspace' };
+    await answer({ action: 'name', key: 'n', name: 'Mila' });
+    await answer({ action: 'brain', key: 'b', brain, text: 'One' });
+    // Nothing is saved before every question is answered.
+    expect((await host.save({ conversation })).json().error.code).toBe('stale_state');
+    await answer({ action: 'access', key: 'tab-a', access: 'auto' });
+    await answer({ action: 'access', key: 'tab-b', access: 'ask' });
+    const stale = await host.save({ conversation });
+    expect([stale.statusCode, stale.json().error.code]).toEqual([409, 'stale_state']);
+    expect((await host.save({ conversation, assistantPermissions: ask }, high)).statusCode).toBe(409);
+    expect((await host.save({ conversation: 'ap_other', assistantPermissions: ask })).statusCode).toBe(409);
+    // The other tab answers while this computer is already being prepared.
+    for (const late of [{ action: 'access', key: 'late-1', access: 'allow' }, { action: 'name', key: 'late-2', name: 'Nova' }]) {
+      host.whilePreparing(async () => { expect((await answer(late)).statusCode).toBe(200); });
+      expect((await host.save({ conversation, assistantPermissions: ask })).json().error.code).toBe('stale_state');
+      host.whilePreparing(() => {});
+      await answer({ action: 'access', key: late.key + '-back', access: 'ask' });
+    }
+    expect((await host.get('/capabilities')).setup).toEqual({ name: 'Nova', brain, brainText: 'One', access: 'ask' });
+    expect(loadConfig(defaultConfigPath()).roles).toEqual([]);
+
+    expect((await host.save({ conversation, assistantPermissions: ask })).statusCode).toBe(200);
+    expect(loadConfig(defaultConfigPath()).roles).toEqual([expect.objectContaining({ name: 'Assistant', identity: 'Nova' })]);
+    expect(permissions()).toMatchObject(ask);
+    expect((await host.get('/capabilities')).setup).toMatchObject({ access: 'ask', saved: true });
+    expect(host.start).not.toHaveBeenCalled();
+  });
+
+  it('says what is in use when a client without the conversation chose something else', async () => {
+    const host = await computer();
+    const { scopeToken } = (await host.post('/setup', { action: 'open' })).json();
+    const answer = (body: object) => host.post('/setup', { scopeToken, ...body });
+    await answer({ action: 'name', key: 'n', name: 'Mila' });
+    await answer({ action: 'brain', key: 'b', brain: high, text: 'Two' });
+    await answer({ action: 'access', key: 'a', access: 'ask' });
+    expect((await host.save()).statusCode).toBe(200);
+    expect((await host.get('/capabilities')).setup).toMatchObject({ brain, access: 'auto', saved: true });
+    const page = await host.get('/messages?scopeToken=' + scopeToken);
+    expect(page.items.slice(-2).map((row: any) => row.text)).toEqual([
+      'Setup was finished in another window with these choices: gpt-6.1-sol · medium, Auto.', expect.stringContaining('saved')]);
   });
 
   it('keeps two computers apart', async () => {

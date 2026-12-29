@@ -102,7 +102,8 @@ export class ChatStore {
  /** Record a setup line inside the caller's transaction. It is already read, waits for no reply and notifies nobody. */
  note(scope:Scope,side:Command['side'],key:string,text:string){
   if(!/^[a-zA-Z0-9._:-]{1,128}$/.test(key)||!text.trim()||Buffer.byteLength(text)>4096)throw Error('invalid_request');
-  if(this.db.prepare('SELECT 1 FROM requests WHERE scope=? AND side=? AND key=?').get(scope,side,key))return;
+  // The setup record decides what is a repetition. A key used by any other message is a conflict.
+  if(this.db.prepare('SELECT 1 FROM requests WHERE scope=? AND side=? AND key=?').get(scope,side,key))throw Error('idempotency_conflict');
   const id=opaque(),seq=this.reserve();
   this.db.prepare('INSERT INTO entries(id,scope,seq,side,text,files,at,seen) VALUES (?,?,?,?,?,?,?,1)').run(id,scope,seq,side,text,'[]',Date.now());
   this.db.prepare('INSERT INTO requests VALUES(?,?,?,?,?)').run(scope,side,key,digest({text,files:[]}),JSON.stringify({message_id:id,seq}));

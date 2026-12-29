@@ -2,9 +2,10 @@ import { existsSync } from 'node:fs';
 import { randomUUID } from 'node:crypto';
 import { join } from 'node:path';
 import { stateRoot } from '../paths.js';
+import type { CommonPermissions } from '../config.js';
 import { permissionChoices, type PermissionMode } from '../application/permission-choices.js';
 import { movePeriod } from './restore-period.js';
-import { openChat, type ChatStore } from './store.js';
+import { digest, openChat, type ChatStore } from './store.js';
 
 /**
  * First setup is the beginning of the owner's conversation with the Assistant. Its messages and
@@ -24,11 +25,13 @@ interface SetupRecord {
   brain?: SetupBrain;
   brainText?: string;
   access?: PermissionMode;
+  /** Every accepted answer, by its request key: a digest of what it said. */
+  answers?: Record<string, string>;
   /** The host saved the choices. */
   saved?: true;
   ready?: true;
 }
-export type SetupView = Omit<SetupRecord, 'id' | 'scope' | 'bound'>;
+export type SetupView = Omit<SetupRecord, 'id' | 'scope' | 'bound' | 'answers'>;
 
 export const setupIntro = [
   'Hi, I’m your personal Assistant. I live on this computer and work for you whenever it’s awake and connected.',
@@ -74,10 +77,20 @@ function withRecord<T>(work: (s: ChatStore, record: SetupRecord) => T): T | unde
 export function setupScope(): string | undefined {
   return withRecord((_s, record) => record.bound ? undefined : record.scope);
 }
-/** The name chosen for an Assistant that has not started yet. */
-export function setupName(): string | undefined {
-  return withRecord((_s, record) => record.bound ? undefined : record.name);
+/** What the owner has chosen so far for an Assistant that has not started yet. */
+export interface SetupChoices { scope: string; name?: string; brain?: SetupBrain; access?: PermissionMode }
+export function setupChoices(): SetupChoices | undefined {
+  return withRecord((_s, { bound, scope, name, brain, access }) => bound ? undefined : { scope, name, brain, access });
 }
+/** The access choice behind a saved permission pair, if it is one of the three. */
+const accessOf = (harness: string, permissions?: Partial<CommonPermissions>) =>
+  permissionChoices(harness).find(c => c.approval === permissions?.approval && c.filesystem === permissions?.filesystem);
+/** Whether these are the choices the conversation shows. A setup may publish nothing else in its name. */
+export function sameChoices(choices: SetupChoices | undefined, brain: SetupBrain, permissions?: Partial<CommonPermissions>): boolean {
+  return !!choices?.brain && !!choices.access && sameBrain(choices.brain, brain)
+    && accessOf(brain.harness, permissions)?.id === choices.access;
+}
+const sameBrain = (a: SetupBrain, b: SetupBrain) => a.harness === b.harness && a.model === b.model && (a.effort ?? null) === (b.effort ?? null);
 /** Called while the Assistant's address is bound to `scope`, under its configuration lock. */
 export function bindSetup(scope: string) {
   withRecord((s, open) => {
@@ -90,7 +103,7 @@ export function bindSetup(scope: string) {
     });
   });
 }
-const view = ({ id: _id, scope: _scope, bound: _bound, ...rest }: SetupRecord): SetupView =>
+const view = ({ id: _id, scope: _scope, bound: _bound, answers: _answers, ...rest }: SetupRecord): SetupView =>
   rest;
 export function setupView(s: ChatStore, scope: string): SetupView | undefined {
   const record = read(s);
@@ -114,21 +127,29 @@ export type SetupAnswer =
   | { action: 'name'; key: string; name: string }
   | { action: 'brain'; key: string; brain: SetupBrain; text: string }
   | { action: 'access'; key: string; access: PermissionMode }
-  | { action: 'saved' }
   | { action: 'ready' };
 
 /**
- * Record one answer together with the Assistant's next message. Everything is one transaction,
- * and repeating an answer after a lost reply, or from a second device, changes nothing.
+ * Record one answer together with the Assistant's next message, in one transaction. A repeated
+ * request returns the current choices and changes nothing, however late it arrives: a newer
+ * answer always stands. `closed` refuses new answers once the computer has its configuration.
  */
-export function answerSetup(s: ChatStore, scope: string, answer: SetupAnswer): SetupView {
+export function answerSetup(s: ChatStore, scope: string, answer: SetupAnswer, closed = false): SetupView {
   return s.transaction(() => {
     const record = read(s);
     if (record?.scope !== scope) throw Error('not_found');
+    if ('key' in answer) {
+      const { key, ...said } = answer, hash = digest(said), prior = record.answers?.[key];
+      if (prior !== undefined) {
+        if (prior !== hash) throw Error('idempotency_conflict');
+        return view(record);
+      }
+      if (record.saved || closed) throw Error('setup_saved');
+      record.answers = { ...record.answers, [key]: hash };
+    }
     const say = (side: 'owner' | 'assistant', key: string, text: string) => s.note(scope, side, key, text);
     switch (answer.action) {
       case 'name': {
-        if (record.saved) throw Error('setup_saved');
         if (record.name === answer.name) break;
         say('owner', answer.key, answer.name);
         say('assistant', answer.key + ':next', askBrain(answer.name));
@@ -136,9 +157,9 @@ export function answerSetup(s: ChatStore, scope: string, answer: SetupAnswer): S
         break;
       }
       case 'brain': {
-        if (record.saved || !record.name) throw Error(record.saved ? 'setup_saved' : 'invalid_request');
+        if (!record.name) throw Error('invalid_request');
         const { brain, text, key } = answer;
-        const same = record.brain && !record.access && JSON.stringify(record.brain) === JSON.stringify(brain);
+        const same = record.brain && !record.access && sameBrain(record.brain, brain);
         if (same) break;
         say('owner', key, text);
         say('assistant', key + ':next', askAccess);
@@ -148,7 +169,7 @@ export function answerSetup(s: ChatStore, scope: string, answer: SetupAnswer): S
         break;
       }
       case 'access': {
-        if (record.saved || !record.brain) throw Error(record.saved ? 'setup_saved' : 'invalid_request');
+        if (!record.brain) throw Error('invalid_request');
         if (record.access === answer.access) break;
         const choice = permissionChoices(record.brain.harness).find(item => item.id === answer.access);
         if (!choice) throw Error('invalid_request');
@@ -156,11 +177,6 @@ export function answerSetup(s: ChatStore, scope: string, answer: SetupAnswer): S
         record.access = choice.id;
         break;
       }
-      case 'saved':
-        if (record.saved) break;
-        say('assistant', `${record.id}:saved`, savedText);
-        record.saved = true;
-        break;
       case 'ready':
         if (record.ready) break;
         if (!record.bound) throw Error('invalid_request');
@@ -172,7 +188,26 @@ export function answerSetup(s: ChatStore, scope: string, answer: SetupAnswer): S
   });
 }
 
-/** The host saved the choices. Clients that set up without the conversation have nothing to record. */
-export function setupSaved() {
-  withRecord((s, record) => { if (!record.bound) answerSetup(s, record.scope, { action: 'saved' }); });
+/**
+ * The host saved these choices. A client that sets up without the conversation may have chosen
+ * something else than an answer above. The conversation then says what is really in use.
+ */
+export function setupSaved(brain: SetupBrain, permissions?: Partial<CommonPermissions>) {
+  withRecord((s, open) => {
+    if (open.bound) return;
+    s.transaction(() => {
+      const record = read(s)!;
+      if (record.saved) return;
+      const say = (key: string, text: string) => s.note(record.scope, 'assistant', `${record.id}:${key}`, text);
+      if ((record.brain || record.access) && !sameChoices(record, brain, permissions)) {
+        const access = accessOf(brain.harness, permissions);
+        record.brain = { harness: brain.harness, model: brain.model, effort: brain.effort ?? null };
+        record.brainText = [brain.model, brain.effort].filter(Boolean).join(' · ');
+        if (access) record.access = access.id; else delete record.access;
+        say('elsewhere', `Setup was finished in another window with these choices: ${[record.brainText, access?.label].filter(Boolean).join(', ')}.`);
+      }
+      say('saved', savedText);
+      save(s, { ...record, saved: true });
+    });
+  });
 }
