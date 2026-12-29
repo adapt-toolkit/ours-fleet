@@ -638,8 +638,9 @@ function markLocked(current: StatusRecord, revision: number, deferIndex=false) {
   return { status: updated, seen: statusSeen(updated), changed: true };
 }
 
-/** An update of the Assistant's lesson about the Feed: its skill publishes it with a `lesson:` request key. */
-export const lessonUpdate = (status: StatusRecord) => status.kind === 'update' && !!status.request_key?.startsWith('lesson:');
+/** The update of the Assistant's own lesson about the Feed, published in its personal chat under the key its skill names. */
+export const lessonUpdate = (status: StatusRecord) => status.kind === 'update' && !!status.personal
+  && status.author.role === 'Assistant' && /^lesson:[^:]+:update$/.test(status.request_key ?? '');
 // The caller commits the matching chat flags together after the durable files.
 // A crash between these steps is repaired by recoverPersonalCards.
 export function markPersonalCardsSeen(cid:string,scope:string,ids:string[]){

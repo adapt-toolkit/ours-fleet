@@ -14,6 +14,14 @@ import { listFeed } from '../src/statuses/status-feed.js';
 
 const cid = agentId('Assistant') + '@' + 'a'.repeat(64);
 let home: string, runtime: ManagedRuntime;
+/** Another permanent agent with its own personal chat. */
+function writer() {
+  const dir = agentDir('Writer'), own = agentId('Writer') + '@' + 'a'.repeat(64);
+  mkdirSync(join(dir, '.ours-bridge'), { recursive: true });
+  const run = { role: 'Writer', dir, cid: own, generation: 1, capability: 'w', task: false };
+  writeFileSync(join(dir, '.ours-bridge', 'descriptor.json'), JSON.stringify(run));
+  return { identityCid: own, role: 'Writer', personal: { cid: own, scope: 'ap_writer', since: 0, generation: 1, runtime: run, agentFence: (work: () => unknown) => work() } as any };
+}
 beforeEach(() => {
   home = mkdtempSync(join(tmpdir(), 'lesson-'));
   vi.stubEnv('OURS_FLEET_HOME', home);
@@ -35,7 +43,10 @@ type Text = { title: string; body: string };
 const update = (id: string, text?: Text) => ({ ...card('update'), ...text, request_key: `lesson:${id}:update` });
 const question = (id: string, text?: Text) =>
   ({ ...card('question'), ...text, request_key: `lesson:${id}:question`, interaction: { mode: 'single', options } });
-const author = () => { activateChat(runtime); return { identityCid: cid, role: 'Assistant', personal: verifiedChatBinding(runtime)! }; };
+const author = () => { activateChat(runtime); 
+  // The Owner may call it anything: its role stays the same.
+  return { identityCid: cid, role: 'Assistant', displayName: 'Nova', personal: verifiedChatBinding(runtime)! };
+};
 const waiting = () => listFeed({ kind: 'global' }, { eligible: true }).items.map(item => item.status_id);
 /** The Assistant's own tools, as its session calls them. */
 async function call(who: ReturnType<typeof author>, name: string, args: object) {
@@ -114,8 +125,23 @@ it('gives both steps again on a new request, also in another language', async ()
 
 it('leaves every other update as it was: reading it in the chat is enough', async () => {
   const who = author();
-  const { status_id } = await publish(who, { kind: 'update', title: 'Hello', body: 'Text', request_key: 'u' });
-  readChat(who);
-  expect(await read(who, status_id)).not.toHaveProperty('seen');
+  for (const request_key of ['u', 'lesson:notes', 'lesson::update', 'lesson:feed-1:updated', 'my-lesson:feed-1:update']) {
+    const { status_id } = await publish(who, { kind: 'update', title: 'Hello', body: 'Text', request_key });
+    readChat(who);
+    expect(await read(who, status_id)).not.toHaveProperty('seen');
+  }
   expect(waiting()).toEqual([]);
+});
+
+it('keeps the exception to the Assistant itself: the same key changes nothing for others', async () => {
+  const other = writer(), { status_id } = await publish(other, update('feed-1'));
+  expect(waiting()).toEqual([status_id]);
+  markPersonalCardsSeen(other.identityCid, other.personal.scope, [status_id]);
+  expect(waiting()).toEqual([]);
+  expect(await read(other, status_id)).not.toHaveProperty('seen');
+  // A session or mission author has no personal chat, whatever it is called.
+  const native = { identityCid: agentId('Native') + '@' + 'a'.repeat(64), role: 'Assistant' } as any;
+  const card = await publish(native, update('feed-1'));
+  expect(card).not.toHaveProperty('seen');
+  expect(await read(native, card.status_id)).not.toHaveProperty('seen');
 });
