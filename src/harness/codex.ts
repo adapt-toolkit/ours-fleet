@@ -20,7 +20,7 @@ import type { AcpSessionTransport } from './acp-session-transport.js';
 import type { CodexAppServerSessionTransport } from './codex-session.js';
 import { CODEX_REASONING_EFFORTS, isCodexReasoningEffort } from './codex-reasoning.js';
 import { packagedModelCatalog } from '../application/model-catalog.js';
-import { redactLogLine } from '../application/log-service.js';
+import { MODEL_LIST_REASONS } from '../subscriptions/cli.js';
 import { createCodexModelDiscovery } from './codex-models.js';
 
 interface CodexOptions {
@@ -435,9 +435,11 @@ export function makeCodexAdapter(
         if (!deps.codexModels) return {models};
         const result = await probe(deps.codexModels, 9_000, 'Codex model discovery');
         // A slow first start goes on in the background within its own limit, and the next report has its answer.
-        const offered = typeof result === 'string' ? { state: 'unknown' as const, reason: result,
-          ...(result.endsWith(' timed out') ? { problem: 'timeout' as const, pending: true as const } : { problem: 'stopped' as const }) }
-          : result.state === 'known' ? result : { ...result, reason: redactLogLine(result.reason).text };
+        const pending = typeof result === 'string' && result.endsWith(' timed out');
+        const problem = typeof result === 'string' ? (pending ? 'timeout' : 'stopped')
+          : result.state === 'unknown' ? (result.problem ?? 'refused') : undefined;
+        const offered = typeof result === 'object' && result.state === 'known' ? result
+          : { state: 'unknown' as const, reason: MODEL_LIST_REASONS[problem!], problem: problem!, ...(pending ? { pending: true as const } : {}) };
         const discovery = offered.state === 'known' ? { state: 'known' as const } : offered;
         if (offered.state === 'known') {
           models = models.map(model => offered.models.includes(model.id) ? model
@@ -463,7 +465,7 @@ export function makeCodexAdapter(
       const answer = await createCodexModelDiscovery()();
       return answer.state === 'known'
         ? { name: 'models', ok: true, detail: `Codex offers ${answer.models.length} models to the active account` }
-        : { name: 'models', ok: false, detail: `no model list: ${redactLogLine(answer.reason).text}` };
+        : { name: 'models', ok: false, detail: `no model list: ${MODEL_LIST_REASONS[answer.problem ?? 'refused']}` };
     },
 
     async checkPrereqs() {

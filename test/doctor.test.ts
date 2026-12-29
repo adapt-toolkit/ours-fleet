@@ -279,11 +279,11 @@ describe('doctor', () => {
 
   it('asks Codex for its models only when Codex is checked explicitly, and says why there are none', async () => {
     const saved = process.env.CODEX_PATH;
-    process.env.CODEX_PATH = join(dir, 'missing-codex');
+    process.env.CODEX_PATH = join(dir, 'SYNTHETICVALUE-codex');
     try {
       const models = (rep: Awaited<ReturnType<typeof doctor>>) => rep.checks.filter(check => check.name === 'codex: models');
       expect(models(await doctor({ harness: 'codex' }, execWith({})))).toEqual([
-        { name: 'codex: models', ok: false, detail: expect.stringMatching(/^no model list: .*missing-codex/) }]);
+        { name: 'codex: models', ok: false, detail: 'no model list: the Codex program is missing or cannot start' }]);
       expect(models(await doctor({}, execWith({})))).toEqual([]);
     } finally { if (saved === undefined) delete process.env.CODEX_PATH; else process.env.CODEX_PATH = saved; }
   });

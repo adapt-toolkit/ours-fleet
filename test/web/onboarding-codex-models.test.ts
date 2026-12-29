@@ -12,7 +12,7 @@ import { harnessCapabilities } from '../../src/application/harness-capabilities.
 import { ensureMinimalSetup } from '../../src/minimal-setup.js';
 import { createCodexModelDiscovery } from '../../src/harness/codex-models.js';
 import { codexOfferedModels, codexTeamModels } from '../../src/harness/codex-subscription-cli.js';
-import type { OfferedModels } from '../../src/subscriptions/cli.js';
+import { MODEL_LIST_REASONS, type OfferedModels } from '../../src/subscriptions/cli.js';
 import '../../src/harness/claude-code.js';
 import '../../src/harness/codex.js';
 
@@ -96,7 +96,7 @@ describe('Codex models offered during onboarding', () => {
     const web = await webConsole(() => ({ state: 'unknown', reason: 'model/list timed out' }));
     try {
       expect(await web.codex()).toEqual([]);
-      expect((await web.report()).codexModels).toEqual({ state: 'unknown', reason: 'model/list timed out' });
+      expect((await web.report()).codexModels).toEqual({ state: 'unknown', reason: MODEL_LIST_REASONS.refused, problem: 'refused' });
       expect((await web.setup('gpt-6-sol')).statusCode).toBe(400);
       expect(web.setups()).toBe(0);
     } finally { await web.server.app.close(); }
@@ -115,7 +115,7 @@ describe('Codex models offered during onboarding', () => {
     };
     try {
       const slow = await read();
-      expect(slow.discovery).toEqual({ state: 'unknown', reason: 'Codex model discovery timed out', problem: 'timeout', pending: true });
+      expect(slow.discovery).toEqual({ state: 'unknown', reason: MODEL_LIST_REASONS.timeout, problem: 'timeout', pending: true });
       expect(slow.models.some(model => model.available)).toBe(false);
       answer({ state: 'known', models: ['gpt-6-sol'] });
       const ready = await read();
@@ -124,10 +124,20 @@ describe('Codex models offered during onboarding', () => {
       expect(asked).toBe(1);
     } finally { vi.useRealTimers(); }
   });
-  it('names the problem and keeps secrets out of its reason', async () => {
-    const web = await webConsole(() => ({ state: 'unknown', reason: 'refused, access_token=abc123', problem: 'refused' }));
+  it('names the problem in its own words and reports nothing the provider said', async () => {
+    for (const said of ['Incorrect API key provided: sk-proj-SYNTHETICVALUE', 'Failed request. Bearer SYNTHETICVALUE', '/home/SYNTHETICVALUE/.codex/auth.json'])
+      for (const problem of ['program', 'timeout', 'stopped', 'refused', undefined] as const) {
+        const answer = { state: 'unknown' as const, reason: said, ...(problem ? { problem } : {}), detail: said };
+        const report = await harnessCapabilities({ harnesses: ['codex'], checkReadiness: false, codexModels: async () => answer });
+        const known = problem ?? 'refused';
+        expect(report.harnesses[0]!.discovery).toEqual({ state: 'unknown', reason: MODEL_LIST_REASONS[known], problem: known });
+        expect(JSON.stringify(report)).not.toContain('SYNTHETICVALUE');
+      }
+    const web = await webConsole(() => ({ state: 'unknown', reason: 'Failed request. Bearer SYNTHETICVALUE', problem: 'refused' }));
     try {
-      expect((await web.report()).codexModels).toEqual({ state: 'unknown', reason: 'refused, access_token=[REDACTED]', problem: 'refused' });
+      const report = await web.report();
+      expect(report.codexModels).toEqual({ state: 'unknown', reason: MODEL_LIST_REASONS.refused, problem: 'refused' });
+      expect(JSON.stringify(report)).not.toContain('SYNTHETICVALUE');
     } finally { await web.server.app.close(); }
   });
   it('follows the account when another one is signed in', async () => {
