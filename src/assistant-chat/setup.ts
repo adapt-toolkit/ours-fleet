@@ -32,7 +32,7 @@ export type SetupView = Omit<SetupRecord, 'id' | 'scope' | 'bound'>;
 
 export const setupIntro = [
   'Hi, I’m your personal Assistant. I live on this computer and work for you whenever it’s awake and connected.',
-  'I can help with your files and information when you allow it, remind you about things and follow up without being asked. I also look after Ours for you: your agents, their missions and the other sessions on this computer.',
+  'I can work with your files when you allow it, remind you about things and follow up without being asked. I also look after your other agents and what they work on.',
   'You decide what I can access and when I ask first.\n\nWhat would you like to call me?',
 ];
 const askBrain = (name: string) => `${name === 'Assistant' ? 'Assistant it is.' : `${name} it is. Nice to meet you.`} You can rename me at any time.\n\nTo think and answer, I use an AI subscription of yours. Let’s check which one I can use on this computer, and then choose a model.`;
