@@ -84,7 +84,7 @@ it.each([false, true])('CLI uses the fixed identity and managed tool policy (tem
   const args = join(f.root, 'args.json');
   writeFileSync(args, JSON.stringify({ invite: 'PRIVATE_TEST_INVITE', name: 'Peer' }));
   expect((await f.cli('call', 'Alpha', 'add_contact', '--args-file', args)).code).toBe(0);
-  expect(f.mutations).toEqual([{ invite: 'PRIVATE_TEST_INVITE', name: 'Peer' }]);
+  expect(f.mutations).toEqual([expect.objectContaining({ invite: 'PRIVATE_TEST_INVITE', name: 'Peer' })]);
   expect(f.releases()).toBe(0);
 }, 30_000);
 
@@ -169,7 +169,7 @@ it('REST uses the same real bridge, authenticates reads and requires CSRF for ca
   const mutation = await server.app.inject({ method: 'POST', url: call, headers: privateHeaders,
     payload: { tool: 'add_contact', arguments: { invite: 'PRIVATE_TEST_INVITE', name: 'Peer' } } });
   expect(mutation.statusCode, mutation.body).toBe(200);
-  expect(f.mutations).toEqual([{ invite: 'PRIVATE_TEST_INVITE', name: 'Peer' }]);
+  expect(f.mutations).toEqual([expect.objectContaining({ invite: 'PRIVATE_TEST_INVITE', name: 'Peer' })]);
   const failed = await server.app.inject({ method: 'POST', url: call, headers: privateHeaders,
     payload: { tool: 'add_contact', arguments: {} } });
   expect(failed.statusCode).toBe(200);

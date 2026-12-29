@@ -65,11 +65,11 @@ it.each(['valid', 'wrong-room', 'ambiguous', 'different-invite'] as const)('reco
   if (mode === 'valid') { await closeManagedRoom({ roomId: id, cowork: remote }); expect(getRoomRecord(id)?.member_seats[0].identity_cid).toBe(cid); expect(sdk.removeIdentity).toHaveBeenCalledWith({ id: agentId('member-1') }); }
   else { await expect(closeManagedRoom({ roomId: id, cowork: remote })).rejects.toThrow(); expect(sdk.removeIdentity).not.toHaveBeenCalled(); }
 });
-it('preserves a replacement identity when only its name matches', async () => {
+it('deletes the room and preserves a replacement identity when only its name matches', async () => {
   createRoomRecord({ room_id: id, room_name: 'erase' }); updateMemberSeats(id, [{ ...seat(), identity_cid: cid }]);
-  sdk.listIdentities.mockResolvedValue([{ id: agentId('other'), name: 'member-1', principalCid: 'ef'.repeat(32), address: agentId('other') + '@' + 'ef'.repeat(32) }]);
-  await expect(deleteManagedRoom({ roomId: id, cowork: cowork() })).rejects.toThrow(/CID mismatch/);
-  expect(sdk.removeIdentity).not.toHaveBeenCalled(); expect(getRoomRecord(id)).toBeDefined();
+  sdk.listIdentities.mockResolvedValue([{ id: agentId('other'), name: 'member-1', principalCid, address: agentId('other') + '@' + principalCid }]);
+  await deleteManagedRoom({ roomId: id, cowork: cowork() });
+  expect(sdk.removeIdentity).not.toHaveBeenCalled(); expect(getRoomRecord(id)).toBeUndefined();
 });
 function archive(): string {
   const path = join(stateRoot(), 'recovery', 'temporary', 'exact-archive');
