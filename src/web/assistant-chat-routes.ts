@@ -31,8 +31,6 @@ const answers=z.discriminatedUnion('action',[
  z.object({action:z.literal('brain'),key:label,text:label,brain:z.strictObject({harness:label,model:label,effort:label.nullable()})}),
  z.object({action:z.literal('access'),key:label,access:z.enum(['ask','auto','allow'])}),
  z.object({action:z.literal('ready')}),
- z.object({action:z.literal('guide'),step:z.number().int().positive()}),
- z.object({action:z.literal('finish')}),
 ]);
 function setupAnswer(body:unknown):SetupAnswer{
  const parsed=answers.safeParse(body);

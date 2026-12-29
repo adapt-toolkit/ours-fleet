@@ -79,7 +79,7 @@ describe('the first conversation with Assistant', () => {
     expect(visits.map(v => v.json().scopeToken)).toEqual([scopeToken, scopeToken, scopeToken]);
     const messages = '/messages?scopeToken=' + scopeToken;
     expect((await host.get(messages)).items).toHaveLength(3);
-    expect(await host.get('/capabilities')).toMatchObject({ mode: 'personal', scopeToken, canSend: true, online: false, setup: { guideSteps: 3 } });
+    expect(await host.get('/capabilities')).toMatchObject({ mode: 'personal', scopeToken, canSend: true, online: false, setup: {} });
 
     const answer = (body: object) => host.post('/setup', { scopeToken, ...body });
     expect((await answer({ action: 'brain', key: 'k0', brain, text: 'Codex' })).statusCode).toBe(400);
@@ -116,15 +116,13 @@ describe('the first conversation with Assistant', () => {
     host.online(true);
     expect((await host.get(messages)).items).toEqual(before.items);
     await Promise.all([answer({ action: 'ready' }), answer({ action: 'ready' })]);
-    for (const step of [1, 1, 2, 3]) expect((await answer({ action: 'guide', step })).statusCode).toBe(200);
-    expect((await host.get(messages)).setup).toMatchObject({ ready: true, guide: 3 });
-    await answer({ action: 'finish' });
     // Restarting the Assistant changes neither the conversation nor its lines.
     expect(launch(2).scope).toBe(scopeToken);
     const after = await host.get(messages);
     expect(after.setup).toBeUndefined();
     expect(after.items.slice(0, before.items.length)).toEqual(before.items);
-    expect(after.items).toHaveLength(before.items.length + 1 + 6 + 1);
+    expect(after.items).toHaveLength(before.items.length + 1);
+    expect(after.items.at(-1).text).toMatch(/^I’m online\./);
     expect(new Set(after.items.map((row: any) => row.id)).size).toBe(after.items.length);
 
     // Only the owner's real message reaches the model, and only once. Setup lines notify nobody.
@@ -144,7 +142,6 @@ describe('the first conversation with Assistant', () => {
     const { scopeToken } = (await host.post('/setup', { action: 'open' })).json();
     const answer = (body: object) => host.post('/setup', { scopeToken, ...body });
     expect((await answer({ action: 'access', key: 'a', access: 'ask' })).statusCode).toBe(400);
-    expect((await answer({ action: 'guide', step: 1 })).statusCode).toBe(400);
     await answer({ action: 'name', key: '0', name: 'Assistant' });
     await answer({ action: 'brain', key: '1', brain, text: 'One' });
     await answer({ action: 'access', key: '2', access: 'allow' });
@@ -152,7 +149,7 @@ describe('the first conversation with Assistant', () => {
     expect(changed.json().setup.access).toBeUndefined();
     const page = await host.get('/messages?scopeToken=' + scopeToken);
     expect(page.items.filter((row: any) => row.side === 'owner').map((row: any) => row.text)).toEqual(['Assistant', 'One', 'Allow', 'Two']);
-    expect((await host.post('/setup', { scopeToken: 'ap_other', action: 'finish' })).statusCode).toBe(409);
+    expect((await host.post('/setup', { scopeToken: 'ap_other', action: 'ready' })).statusCode).toBe(409);
   });
 
   it('keeps two computers apart', async () => {

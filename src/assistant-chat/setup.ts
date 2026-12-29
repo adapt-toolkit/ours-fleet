@@ -27,10 +27,8 @@ interface SetupRecord {
   /** The host saved the choices. */
   saved?: true;
   ready?: true;
-  /** Steps of the optional introduction the owner has opened, or its end. */
-  guide?: number | 'done';
 }
-export type SetupView = Omit<SetupRecord, 'id' | 'scope' | 'bound'> & { guideSteps: number };
+export type SetupView = Omit<SetupRecord, 'id' | 'scope' | 'bound'>;
 
 export const setupIntro = [
   'Hi, I’m your personal Assistant. I live on this computer and work for you whenever it’s awake and connected.',
@@ -40,14 +38,17 @@ export const setupIntro = [
 const askBrain = (name: string) => `${name === 'Assistant' ? 'Assistant it is.' : `${name} it is. Nice to meet you.`} You can rename me at any time.\n\nTo think and answer, I use an AI subscription of yours. Let’s check which one I can use on this computer, and then choose a model.`;
 const askAccess = 'Good choice. And when should I check with you before I change something on this computer?';
 const savedText = 'Your choices are saved. I’m starting now.';
-const readyText = 'I’m online. Write to me here whenever you need something, or let me show you around first.';
-export const setupGuide = [
-  '**Agents and missions**\n\nAn agent is a helper with its own job and its own chat. When something takes more than one of them, I put a team together and we call it a mission. You don’t have to set any of this up: tell me what you want done, and I’ll suggest who should do it.',
-  '**Channels**\n\nChannels are for people and agents outside this computer. You connect once with an invitation, and then you write to each other directly. Nothing appears there until you have such a contact.',
-  '**Updates**\n\nWhen an agent finishes something, has a question or needs your permission, it appears in your Feed. The Ours logo at the top left opens it. I can also alert you on this device while Ours is closed.',
-];
-const guideEnd = 'That’s all you need to know. What would you like to do first?';
-const guideReplies = ['Show me around', 'Next', 'Next'];
+// A short overview, not a tour. The Assistant explains any of it on request, with its own skill.
+const readyText = `I’m online. Here is what you can use me for:
+
+- **Everyday help:** questions, files and work on this computer.
+- **Reminders and follow-ups:** I write to you when it’s time.
+- **Feed:** updates and questions from all your agents in one place.
+- **Your Claude Code and Codex sessions:** follow and answer them from anywhere.
+- **Missions:** several agents working on one goal.
+- **Channels:** people and agents on other computers.
+
+Tell me what you need. If something here is new to you, ask, and I’ll explain it or show you with a small example.`;
 
 const table = 'CREATE TABLE IF NOT EXISTS first_setup(id INTEGER PRIMARY KEY CHECK(id=1), record TEXT NOT NULL)';
 function read(s: ChatStore): SetupRecord | undefined {
@@ -88,10 +89,10 @@ export function bindSetup(scope: string) {
   });
 }
 const view = ({ id: _id, scope: _scope, bound: _bound, ...rest }: SetupRecord): SetupView =>
-  ({ ...rest, guideSteps: setupGuide.length });
+  rest;
 export function setupView(s: ChatStore, scope: string): SetupView | undefined {
   const record = read(s);
-  return record?.scope === scope && record.guide !== 'done' ? view(record) : undefined;
+  return record?.scope === scope && !record.ready ? view(record) : undefined;
 }
 
 /** Start the conversation, or continue the one that another tab or device already opened. */
@@ -112,9 +113,7 @@ export type SetupAnswer =
   | { action: 'brain'; key: string; brain: SetupBrain; text: string }
   | { action: 'access'; key: string; access: PermissionMode }
   | { action: 'saved' }
-  | { action: 'ready' }
-  | { action: 'guide'; step: number }
-  | { action: 'finish' };
+  | { action: 'ready' };
 
 /**
  * Record one answer together with the Assistant's next message. Everything is one transaction,
@@ -165,24 +164,6 @@ export function answerSetup(s: ChatStore, scope: string, answer: SetupAnswer): S
         if (!record.bound) throw Error('invalid_request');
         say('assistant', `${record.id}:ready`, readyText);
         record.saved = record.ready = true;
-        break;
-      case 'guide': {
-        const { step } = answer;
-        const opened = record.guide ?? 0;
-        if (!record.ready || !setupGuide[step - 1]) throw Error('invalid_request');
-        if (opened === 'done' || opened >= step) break;
-        if (step !== opened + 1) throw Error('invalid_request');
-        say('owner', `${record.id}:guide:${step}`, guideReplies[step - 1]);
-        say('assistant', `${record.id}:guide:${step}`, setupGuide[step - 1]);
-        record.guide = step;
-        break;
-      }
-      case 'finish':
-        if (record.guide === 'done') break;
-        if (!record.ready) throw Error('invalid_request');
-        // Closing the offer unread leaves no trace; finishing the introduction ends with a question.
-        if (record.guide === setupGuide.length) say('assistant', `${record.id}:guide:end`, guideEnd);
-        record.guide = 'done';
     }
     save(s, record);
     return view(record);
