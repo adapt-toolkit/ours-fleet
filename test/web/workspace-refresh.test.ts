@@ -299,6 +299,17 @@ describe('a browser that lost its newest cookies',()=>{
     expect(()=>store.refresh(unused.refreshToken)).toThrow(WorkspaceRefreshReuseError);
     store.close();
   });
+  it('never issues a withdrawn answer again: two cookie generations in turn end the link',()=>{
+    const world=open(),{store}=world,page=browser(world);
+    const older=page.renew(),old=page.renew(),newest=page.renew();
+    const first=store.refresh(old.refreshToken,newest.receipt),second=store.refresh(older.refreshToken,newest.receipt);
+    expect(second.refreshToken).not.toBe(first.refreshToken);
+    expect(store.refresh(older.refreshToken,newest.receipt).refreshToken).toBe(second.refreshToken);
+    expect(()=>store.refresh(old.refreshToken,newest.receipt)).toThrow(WorkspaceRefreshReuseError);
+    expect(page.valid()).toBe(false);
+    expect(()=>store.authenticate(second.accessToken)).toThrow(WorkspaceDeviceAuthError);
+    store.close();
+  });
   it('a spent cookie alone, or with any other receipt, is still a replay',()=>{
     const cases: [string, (page: ReturnType<typeof browser>, other: ReturnType<typeof browser>) => string | undefined][]=[
       ['none',()=>undefined],['empty',()=>''],['malformed',page=>page.chain.at(-1)!.receipt+'x'],

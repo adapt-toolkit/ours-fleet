@@ -197,9 +197,11 @@ export class WorkspaceDeviceStore {
       const next=REFRESH_PREFIX+this.derive('ours.fleet.workspace-recovery.v1',device.id,refreshToken,String(proven.hash));
       if(proven.consumedAt===null) return this.advance(device,proven,next,false,now);
       const after=this.db.prepare('SELECT * FROM refresh_tokens WHERE parent=?').get(String(proven.hash));
-      if(after && after.confirmedAt===null && after.consumedAt===null) {
-        if(after.hash===hash(next)) return this.again(device,after,next,now);
-        // An answer nobody used. It is withdrawn: it has no successor, so it is a replay if it ever comes back.
+      const unused=after && after.confirmedAt===null && after.consumedAt===null;
+      if(unused && after.hash===hash(next)) return this.again(device,after,next,now);
+      // An answer nobody used is withdrawn: it has no successor, so it is a replay if it ever comes
+      // back, and so is the older cookie that would produce it again.
+      if(unused && !this.db.prepare('SELECT 1 FROM refresh_tokens WHERE hash=?').get(hash(next))) {
         if(Number(after.expiresAt)<=now) throw new WorkspaceDeviceAuthError();
         this.db.prepare('UPDATE refresh_tokens SET consumedAt=?,parent=NULL WHERE hash=?').run(now,String(after.hash));
         this.db.prepare('DELETE FROM access_tokens WHERE refresh=?').run(String(after.hash));
