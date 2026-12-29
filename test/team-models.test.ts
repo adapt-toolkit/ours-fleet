@@ -55,3 +55,11 @@ it('restores sealed model definitions with the same profile even when presets ch
   ).toBeUndefined();
   expect(recover({ ...changed, workspaceId: 'other' }, prior.brain)).toBeUndefined();
 });
+
+it('does not borrow the personal Brain for a mission role with no model yet', () => {
+  const pending = { ...config, brains: { coordination: preset }, templates: { Developer: {}, Critic: {}, LocalCoordinator: {} } };
+  expect(resolveTeamModel(pending, 'development')).toBeUndefined();
+  expect(resolveTeamModel(pending, 'critic')).toBeUndefined();
+  expect(resolveTeamModel(pending, 'coordination')).toBeUndefined();
+  expect(resolveTeamModel(pending, 'development', preset)?.value).toEqual(preset);
+});

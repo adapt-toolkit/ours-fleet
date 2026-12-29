@@ -1,3 +1,5 @@
+import { APP_GUIDE_URL } from './app-guide.js';
+
 /**
  * Stable, AI-friendly CLI and configuration reference.
  *
@@ -852,7 +854,7 @@ Full contract: \`docs/task-progress-review.md\` in the package.
 ### ours app help
 
 Questions about using the ours app are answered from the public user guide at
-\`https://app.ours.network/llms.txt\` (source: ours-app \`web/public/llms.txt\`). Every
+\`${APP_GUIDE_URL}\` (source: ours-app \`web/public/llms.txt\`). Every
 Fleet-generated briefing carries an "ours app help" section with that pointer; if
 the guide cannot be fetched, say so and answer only from what can be verified.
 Rewriting a briefing does not change a running conversation: \`restart\` may
@@ -942,7 +944,7 @@ Guided demo task for USER. Produce a short personalized getting-started guide an
 one-page quick reference to the ours app that the user keeps, while the user learns
 how a team task works. Everything is local: no external accounts, services,
 publishing or production changes.
-Source of truth: https://app.ours.network/llms.txt. Fetch it; if it is unavailable, say
+Source of truth: ${APP_GUIDE_URL}. Fetch it; if it is unavailable, say
 so in the room and use only what the user confirms seeing. Personalization: GOALS.
 The user reads and writes in this room. Write to the user in plain language.
 

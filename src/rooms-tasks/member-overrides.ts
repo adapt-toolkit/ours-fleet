@@ -1,3 +1,4 @@
+import { configuredAgentTemplate } from '../config.js';
 import { createHash } from 'node:crypto';
 import { lstatSync, readFileSync } from 'node:fs';
 import { parseFleetDocument } from '../config-yaml.js';
@@ -164,16 +165,17 @@ export function prepareExecutionPlan(
     if (Object.keys(permissions).length) definition.permissions = permissions;
     if (input.cwd) definition.cwd = input.cwd;
     if (input.model || input.effort) {
-      const brain = 'inline' in definition.brain ? structuredClone(definition.brain.inline) : {};
+      const brain = definition.brain && 'inline' in definition.brain ? structuredClone(definition.brain.inline) : {};
       if (input.model) brain.model = input.model;
       if (input.effort) brain.effort = input.effort;
       definition.brain = { inline: brain };
     }
+    configuredAgentTemplate(definition, member.slot);
     definition = validateEffectiveAgentTemplate(definition, member.slot);
     {
       if (!cfg.resolveAgentDefinition) throw new Error('configuration has no effective Agent resolver');
       const role = cfg.resolveAgentDefinition(`RoomMember_${member.slot}`, {
-        ...definition, identity: `RoomMember_${member.slot}`,
+        ...configuredAgentTemplate(definition, member.slot), identity: `RoomMember_${member.slot}`,
       });
       if (definition.loops !== undefined)
         definition.loops = canonicalAgentLoops(resolveAgentLoops(

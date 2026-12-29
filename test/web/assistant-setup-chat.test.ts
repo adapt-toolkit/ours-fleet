@@ -127,7 +127,9 @@ describe('the first conversation with Assistant', () => {
     expect(after.setup).toBeUndefined();
     expect(after.items.slice(0, before.items.length)).toEqual(before.items);
     expect(after.items).toHaveLength(before.items.length + 1);
-    expect(after.items.at(-1).text).toMatch(/^I’m online\./);
+    expect(after.items.at(-1).text).toMatch(/^I’m ready to help\./);
+    expect(after.items.at(-1).text).toContain('Since this is your first time using the Ours app');
+    expect(after.items.at(-1).text).toContain('Would you like me to explain one of these');
     expect(new Set(after.items.map((row: any) => row.id)).size).toBe(after.items.length);
 
     // Only the owner's real message reaches the model, and only once. Setup lines notify nobody.

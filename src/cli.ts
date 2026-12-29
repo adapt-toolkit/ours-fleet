@@ -1,4 +1,5 @@
 #!/usr/bin/env node
+import { configuredAgentTemplate } from './config.js';
 import { OURS_ADDRESS } from './ours-address.js';
 import './runtime-security.js';
 import { completeTunnelSetup } from './tunnel-setup-completion.js';
@@ -374,7 +375,7 @@ cOpt(program.command('permission-check').description('list permission mode compa
         console.log('agent', role.name, permissionCompatibility(role) ?? 'no static warning');
       for (const [id, template] of Object.entries(cfg.agentTemplates ?? {})) {
         try {
-          const role = cfg.resolveAgentDefinition!('CheckPermission', template);
+          const role = cfg.resolveAgentDefinition!('CheckPermission', configuredAgentTemplate(template, id));
           console.log('template', id, permissionCompatibility(role) ?? 'no static warning');
         } catch { console.log('template', id, 'unverified. Check the template configuration.'); }
       }

@@ -9,18 +9,25 @@ Onboarding, Settings and agent launch flows use that one source. Hermes models
 come from the provider configured in the role home, so Hermes lists none and
 sets no effort.
 
-Setup no longer installs a Brain per model and effort. It creates three
-editable purpose Brains from the choices made during setup:
+First-use App setup creates only the personal Assistant's explicitly chosen
+`coordination` Brain and access. It leaves mission-role templates without Brain
+bindings. Choose the required models when creating the first mission, either in
+the team model dialog or with the Assistant. Saved mission choices are reused;
+they do not change the personal Assistant's model.
 
-| Brain | Used by |
+The interactive CLI init wizard also supports explicitly choosing all three
+purpose Brains:
+
+| Brain | Used by explicit full-team CLI setup |
 | --- | --- |
 | `development` | Developer, Engineer |
 | `critic` | Critic |
 | `coordination` | LocalCoordinator, Assistant |
 
-Users change these or add more in Settings > Brains. An agent can also be
+Users change Brains or add more in Settings > Brains. An agent can also be
 launched with a one-off harness, model and effort; that choice is kept with the
-agent and saves no Brain.
+agent and saves no Brain. An inert template may be incomplete in settings; an
+actual agent launch requires a selected Brain.
 
 Existing installations keep every Brain file and reference. The values of the
 Brain presets earlier releases generated per model and effort are frozen in

@@ -38,6 +38,30 @@ afterEach(() => {
 });
 
 describe('first-time setup through the API', () => {
+  it('publishes a usable personal Assistant without choosing future mission models', async () => {
+    const configPath = join(mkdtempSync(join(root, 'personal-only-')), 'fleet.yaml');
+    await ensureMinimalSetup(configPath);
+    const dir = join(root, 'personal-web');
+    const configuration = new FleetConfigService({ configPath });
+    const auth = new WebAuth(boundary.origin, boundary.host, Date.now, new TrustedDeviceStore(dir));
+    const server = await buildWebServer({ audit: new AuditSink(join(dir, 'audit')), configuration,
+      onboardingSetup: async (answers: Parameters<typeof executeInitAnswers>[0]) => {
+        await executeInitAnswers(answers, configPath, { async hostSetup() {}, publish: (path, setup) => publishSetup(path, setup) });
+      },
+    } as any, boundary, { auth });
+    try {
+      const exchange = await server.app.inject({ method: 'POST', url: '/api/v1/auth/exchange', headers: { ...headers, authorization: `Bootstrap ${server.auth.bootstrapSecret}` } });
+      const cookie = ([] as string[]).concat(exchange.headers['set-cookie'] ?? []).map(v => v.split(';')[0]).join('; ');
+      const response = await server.app.inject({ method: 'POST', url: '/api/v1/onboarding/setup', headers: { ...headers, cookie, 'x-csrf-token': exchange.json().csrfToken, 'content-type': 'application/json' }, payload: { models: { coordination: sol } } });
+      expect(response.statusCode, response.body).toBe(200);
+      const saved = configuration.read(true).model;
+      expect(Object.keys(saved.brains)).toEqual(['coordination']);
+      expect(saved.agents.Assistant.brain).toEqual({ ref: 'coordination' });
+      for (const id of ['Developer', 'Critic', 'LocalCoordinator', 'Engineer'])
+        expect(saved.agent_templates[id].brain).toBeUndefined();
+    } finally { await server.close(); }
+  });
+
   it('turns the minimal tunnel setup into a configured Fleet from the chosen models, once', async () => {
     const configPath = join(mkdtempSync(join(root, 'config-')), 'fleet.yaml');
     await ensureMinimalSetup(configPath);

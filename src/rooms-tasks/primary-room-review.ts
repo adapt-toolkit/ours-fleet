@@ -1,3 +1,4 @@
+import { configuredAgentTemplate } from '../config.js';
 import { memberSettings } from './member-review.js';
 import { canonicalJson } from '../canonical-json.js';
 import { pinSelection } from '../application/session-catalog.js';
@@ -87,7 +88,7 @@ export async function reviewPrimaryRoom(input: {
     if (!template.launch_snapshot_hash && !member.launch_definition_id && !input.definitions)
       legacy.set(member.slot, structuredClone(definition));
     const identity = 'RoomMember_' + member.slot;
-    const role = cfg.resolveAgentDefinition(identity, { ...definition, identity });
+    const role = cfg.resolveAgentDefinition(identity, { ...configuredAgentTemplate(definition, member.slot), identity });
     const choice = memberSettings(role);
     const { approval, filesystem } = role.permissions;
     // Task plans seal per-slot lookup keys and canonicalize loops. Standalone

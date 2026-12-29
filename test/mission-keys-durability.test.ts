@@ -81,7 +81,7 @@ function layoutTask(layoutName = 'work', state = 'backlog') {
 
 it('a layout launch never spawns while its allocation is not known durable, first attempt or retry', async () => {
   const { task, runId, path } = layoutTask();
-  const supervisor = new NativeLayoutSupervisor(undefined, runId, { Agent: {} as never });
+  const supervisor = new NativeLayoutSupervisor(undefined, runId, { Agent: { brain: { inline: { harness: 'codex' } } } as never });
   const labels = [{ label: 'Architect', source: 'template_ref' as const }];
   seam.failSync = true;
   await expect(supervisor.spawn('arch', 'Agent', undefined, labels)).rejects.toThrow(/EIO/);

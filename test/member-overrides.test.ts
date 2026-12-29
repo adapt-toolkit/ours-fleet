@@ -25,6 +25,14 @@ const cfg = { roles: [], vars: {}, defaults: {}, files: [], startStaggerMs: 0, d
 describe('typed room member overrides', () => {
   const roots: string[] = [];
   afterEach(() => { for (const root of roots.splice(0)) rmSync(root, { recursive: true, force: true }); });
+  it('requires an explicit model for an unconfigured mission template, then accepts the selected Brain', () => {
+    const pending = { ...cfg, agentTemplates: { Dev: { role: cfg.agentTemplates!.Dev.role } } };
+    expect(() => prepareExecutionPlan(template, pending)).toThrow('Choose a Brain for dev before starting it');
+    const plan = prepareExecutionPlan(template, pending, { dev: { brain: 'Fast' } });
+    expect(plan.launchDefinitions['dev:Dev'].brain).toEqual({ inline: cfg.brainPresets!.Fast });
+    expect(pending.agentTemplates.Dev).not.toHaveProperty('brain');
+  });
+
   it('resolves Brain and Role presets inline with immutable provenance', () => {
     const plan = prepareExecutionPlan(template, cfg, { dev: { brain: 'Fast', role: 'Reviewer' } });
     expect(plan.launchDefinitions['dev:Dev']).toMatchObject({

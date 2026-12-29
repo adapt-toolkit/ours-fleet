@@ -599,6 +599,18 @@ describe('deterministic default mapping', () => {
     expect(() => generateSetup(answers(['codex'], 'invented'))).toThrow(/does not support effort 'invented'/);
   });
 
+  it('keeps mission templates unconfigured when only the personal Assistant model is chosen', () => {
+    const generated = generateSetup({ ...answers(['codex'], 'high'), models: {
+      coordination: model('codex', 'gpt-5.6-sol'),
+    } });
+    expect([...generated.files.keys()].filter(name => name.startsWith('brains/'))).toEqual(['brains/coordination.yaml']);
+    expect(generated.files.get('agents/Assistant.yaml')).toContain('brain: { ref: coordination }');
+    for (const id of ['Developer', 'Engineer', 'Critic', 'LocalCoordinator']) {
+      expect(generated.files.get(`agent_templates/${id}.yaml`)).toBeDefined();
+      expect(generated.files.get(`agent_templates/${id}.yaml`)).not.toContain('brain:');
+    }
+  });
+
   it('generates exactly the three purpose Brains and no other Brain (no combinatorial catalog)', () => {
     const generated = generateSetup(answers(['codex'], 'high'));
     expect([...generated.files.keys()].filter(name => name.startsWith('brains/')).sort()).toEqual([

@@ -442,8 +442,11 @@ export async function buildWebServer(
       const published=configuration.read(true).model,brains=published.brains ?? {};
       const brainOf=(holder:Record<string,unknown>|undefined)=>brains[String((holder?.brain as {ref?:unknown}|undefined)?.ref ?? '')];
       const assigned:Record<WorkKind,Record<string,unknown>|undefined>={coordination:brainOf(published.agents.Assistant),development:brainOf(published.agent_templates?.Developer),review:brainOf(published.agent_templates?.Critic)};
-      for(const work of ONBOARDING_WORK)if(assigned[work]?.harness!==models[work].harness || assigned[work]?.model!==models[work].model || assigned[work]?.session!==models[work].session || (assigned[work]?.effort ?? null)!==models[work].effort)
-        throw new FleetError('conflict','Fleet was set up with different models; review its configuration');
+      for(const work of ONBOARDING_WORK) {
+        const chosen = models[work];
+        if (chosen && (assigned[work]?.harness!==chosen.harness || assigned[work]?.model!==chosen.model || assigned[work]?.session!==chosen.session || (assigned[work]?.effort ?? null)!==chosen.effort))
+          throw new FleetError('conflict','Fleet was set up with different models; review its configuration');
+      }
       if (assistantPermissions) {
         const actual = published.agents.Assistant.permissions as InitAnswers['assistantPermissions'];
         if (actual?.approval !== assistantPermissions.approval || actual?.filesystem !== assistantPermissions.filesystem)

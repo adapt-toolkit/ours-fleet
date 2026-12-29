@@ -1,3 +1,4 @@
+import { configuredAgentTemplate } from '../config.js';
 import { MemberNotStarted, type MemberReview } from './member-review.js';
 import type { SpawnOpts } from '../spawn.js';
 import { canonicalJson } from '../canonical-json.js';
@@ -150,7 +151,7 @@ export function reviewedSeat(
           configPath,
           creationActionId,
           roomMemberStartup: startup,
-          agentDefinition: definition,
+          agentDefinition: configuredAgentTemplate(definition, roleId),
           surface: input.surface,
           loopSource: slot.loop_source,
           ...(slot.loop_source === 'cli' && !definition.loops ? { noLoops: true } : {}),

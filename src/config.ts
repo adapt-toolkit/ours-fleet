@@ -316,7 +316,18 @@ export interface AgentDefinition {
 }
 
 /** Inert, reusable launch definition. It never owns an identity or runtime state. */
-export type AgentTemplateDefinition = Omit<AgentDefinition, 'identity'>;
+export type AgentTemplateDefinition = Omit<AgentDefinition, 'identity' | 'brain'> & {
+  /** An inert template may wait for a model choice. A launched Agent may not. */
+  brain?: AgentSelection;
+};
+
+/** Templates can be incomplete in settings; every actual launch needs an explicit Brain. */
+export function configuredAgentTemplate(
+  definition: AgentTemplateDefinition, id: string,
+): Omit<AgentDefinition, 'identity'> {
+  if (!definition.brain) throw new ConfigError(`Choose a Brain for ${id} before starting it`);
+  return { ...definition, brain: definition.brain };
+}
 
 /** Explicit persistent instance reusing an inert template. */
 export interface AgentTemplateInstance {
@@ -824,15 +835,16 @@ function composeSplitRoles(
   const canonicalTemplates = new Map<string, { file: string; value: Record<string, unknown> }>();
   for (const [id, template] of agentTemplates) {
     const value = assertBareKeys(template.value, AGENT_KEYS, `${template.file}: agent template '${id}'`);
-    if (!('role' in value) || !('brain' in value))
-      throw new ConfigError(`${template.file}: agent template '${id}' requires role and brain`);
+    if (!('role' in value))
+      throw new ConfigError(`${template.file}: agent template '${id}' requires role`);
     const forbidden = TEMPLATE_FORBIDDEN_KEYS.filter(key => Object.hasOwn(value, key));
     if (forbidden.length)
       schemaError(template.file, `/agent_templates/${id}/${forbidden[0]}`, 'templates cannot own instance identity');
     const templateRole = selection(value.role, 'role', template.file, roles, ROLE_PRESET_KEYS);
-    const templateBrain = selection(value.brain, 'brain', template.file, brains, BRAIN_PRESET_KEYS);
+    const templateBrain = value.brain === undefined ? undefined
+      : selection(value.brain, 'brain', template.file, brains, BRAIN_PRESET_KEYS);
     validateRoleValue(templateRole.value, templateRole.file, templateRole.pointer);
-    validateBrainValue(templateBrain.value, templateBrain.file, templateBrain.pointer);
+    if (templateBrain) validateBrainValue(templateBrain.value, templateBrain.file, templateBrain.pointer);
     validateAgentScalars(
       Object.fromEntries(Object.entries(value).filter(([key]) => key !== 'role' && key !== 'brain')),
       template.file, id,
@@ -845,7 +857,7 @@ function composeSplitRoles(
     ) as Record<string, unknown>;
     templateSink[id] = {
       role: { inline: deepSubStrict(templateRole.value, vars, templateRole.file, templateRole.pointer) },
-      brain: { inline: deepSubStrict(templateBrain.value, vars, templateBrain.file, templateBrain.pointer) },
+      ...(templateBrain ? { brain: { inline: deepSubStrict(templateBrain.value, vars, templateBrain.file, templateBrain.pointer) } } : {}),
       ...operational,
     } as AgentTemplateDefinition;
   }

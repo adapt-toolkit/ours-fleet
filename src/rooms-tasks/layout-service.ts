@@ -1,3 +1,4 @@
+import { configuredAgentTemplate } from '../config.js';
 import { randomUUID } from 'node:crypto';
 import { existsSync, mkdirSync, readdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
@@ -86,7 +87,7 @@ export class NativeLayoutSupervisor implements LayoutSupervisor {
       recheck();
       agentDefinition=seatTemplate(task,key,definition,true);
     }
-    const options: import('../spawn.js').SpawnOpts = { name, temp: true, configPath: this.configPath, agentDefinition,
+    const options: import('../spawn.js').SpawnOpts = { name, temp: true, configPath: this.configPath, agentDefinition: agentDefinition ? configuredAgentTemplate(agentDefinition, template) : undefined,
       ...(task ? { taskOwner: { taskId: task.task_id, layout: { runId: this.runId, participant: key },
         creationActionId: `${this.runId}:${key}` } } : {}),
       creationActionId: `${this.runId}:${key}`, surface: review ? 'web' : 'cli' };
@@ -174,7 +175,7 @@ export class RoomLayoutService {
     return layouts;
   }
   /** Reads only the named file, so an unrelated broken layout cannot block this one. */
-  definition(name: string): RoomLayoutDefinition {
+  definition(name: string, requireModels = false): RoomLayoutDefinition {
     if (name === EMPTY_TASK_LAYOUT) return emptyTaskLayout();
     if (!validLayoutKey(name)) throw Error(`room layout not found: ${name}`);
     const root = join(splitRootFor(this.configPath ?? defaultConfigPath()), 'room_layouts');
@@ -183,9 +184,12 @@ export class RoomLayoutService {
     if (!files.length) throw Error(`room layout not found: ${name}`);
     const def = readRoomLayout(join(root, files[0]));
     const cfg = loadConfig(this.configPath);
-    for (const participant of Object.values(def.participants))
-      if (participant.agent_template && !cfg.agentTemplates?.[participant.agent_template])
-        throw Error(`room layout ${name}: agent template not found: ${participant.agent_template}`);
+    for (const participant of Object.values(def.participants)) {
+      if (!participant.agent_template) continue;
+      const template = cfg.agentTemplates?.[participant.agent_template];
+      if (!template) throw Error(`room layout ${name}: agent template not found: ${participant.agent_template}`);
+      if (requireModels) configuredAgentTemplate(template, participant.agent_template);
+    }
     return def;
   }
   supervisor(id = 'inspect', templates: Record<string, AgentTemplateDefinition> = {}): NativeLayoutSupervisor {
@@ -228,6 +232,7 @@ export class RoomLayoutService {
       if (bindings[key] || !participant.agent_template) continue;
       const template = (scope.templates ?? cfg.agentTemplates)?.[participant.agent_template];
       if (!template) throw Error(`agent template not found: ${participant.agent_template}`);
+      configuredAgentTemplate(template, participant.agent_template);
       templates[participant.agent_template] = { ...structuredClone(template), ...(scope.cwd && !(scope.roleLabels && template.cwd) ? { cwd: scope.cwd } : {}) };
       const roleRef = (scope.roleLabels ?? cfg.agentTemplateRoleRefs)?.[participant.agent_template];
       if (roleRef) roleLabels[participant.agent_template] = roleRef;
