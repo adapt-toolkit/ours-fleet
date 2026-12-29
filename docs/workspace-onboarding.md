@@ -66,10 +66,27 @@ use (it is presented itself, or an access credential issued with it
 authenticates a request), presenting the spent credential again returns the
 same successor and extends nothing: a lost answer, a closed tab or a restart all
 converge on one value. Once the successor is in use, the spent credential is a
-replay: the link, every credential of it and every link issued from it are
-revoked, and their open transports close. This differs from revoking on the
+replay: the link, every credential of it and every link issued from it since
+the replayed credential was given out are revoked, and their open transports
+close. Links issued earlier stay, because that credential did not exist yet. This differs from revoking on the
 first repeat; it is deliberate, so that an answer lost on the way does not cost
 the user their link.
+
+A browser can lose more than an answer. It writes new cookies to disk with a
+delay, so one that is killed soon after a renewal starts again with an earlier
+cookie, although it had used the later one. Every answer with a refresh
+credential therefore carries a `receipt`, derived on this host from that
+credential and not stored here. The App stores it in this browser before it uses
+the answer's access credential, and returns it with the next `devices/refresh`.
+An unexpired earlier credential together with the receipt of a later credential
+of the same link stands in for that later one, under the same rules: unspent, it
+rotates; spent with a successor nobody used, that successor is given again or
+replaced, without a longer life; anything else is a replay. Neither works alone: a copied spent credential is still a replay, and a
+receipt without a cookie of the link is nothing. The stand-in spends the later
+credential, so whoever else holds it is a replay on their next refresh.
+Receipts are optional. An App or account server that sends none, and a host that
+issues none, work as described above without them. A link code still needs the
+current credential.
 
 An access credential cannot create a link code: `devices/link` needs the link's
 current refresh credential, which the account server sends only after a recent

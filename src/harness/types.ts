@@ -169,6 +169,8 @@ export interface HarnessAdapter {
   /** A persistent role retains its workspace, but each launch creates a distinct conversation. */
   conversationStart?: 'always-new';
   checkPrereqs(): Promise<PrereqReport>;
+  /** Ask the runtime that sessions use which models the active account has. For an explicit doctor check. */
+  checkModels?(): Promise<PrereqCheck>;
   /** Models and efforts this adapter supports. Optional for test adapters. */
   modelCapabilities?(): HarnessModelCapabilities;
   modelSettings?: HarnessModelPolicy;

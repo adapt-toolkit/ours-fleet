@@ -615,6 +615,9 @@ export async function doctor(
     try {
       const rep = await getAdapter(h).checkPrereqs();
       checks.push(...rep.checks.map(c => ({ ...c, name: `${h}: ${c.name}` })));
+      // It starts the runtime, so only a question about this harness asks for it.
+      const models = opts.harness ? await getAdapter(h).checkModels?.() : undefined;
+      if (models) checks.push({ ...models, name: `${h}: ${models.name}` });
     } catch (e) {
       checks.push({ name: h, ok: false, detail: (e as Error).message });
     }

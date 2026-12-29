@@ -1,7 +1,7 @@
 import { permissionChoices, type PermissionChoice } from './permission-choices.js';
 import { getAdapter, knownAdapters, productionAdapters } from '../harness/registry.js';
 import type { PrereqCheck } from '../harness/types.js';
-import type { OfferedModels } from '../subscriptions/cli.js';
+import type { ModelListProblem, OfferedModels } from '../subscriptions/cli.js';
 
 /**
  * A selectable model. `efforts: null` means the efforts are unknown (a model the
@@ -27,7 +27,8 @@ export interface HarnessCapability {
   customModels: boolean;
   models: CapabilityModel[];
   discoveryHint?: string;
-  discovery?: { state: 'known' } | { state: 'unknown'; reason: string };
+  /** `pending`: the runtime has not answered yet and is still being asked; read the report again. */
+  discovery?: { state: 'known' } | { state: 'unknown'; reason: string; problem?: ModelListProblem; pending?: true };
 }
 
 /** A missing harness or one whose installation could not be verified. */

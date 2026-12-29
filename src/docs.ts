@@ -857,6 +857,13 @@ Questions about using the ours app are answered from the public user guide at
 \`${APP_GUIDE_URL}\` (source: ours-app \`web/public/llms.txt\`). Every
 Fleet-generated briefing carries an "ours app help" section with that pointer; if
 the guide cannot be fetched, say so and answer only from what can be verified.
+
+Words: "principal" is the precise technical term for the identity that owns the agents
+of one Ours installation; its CID is the part of an address after \`@\`. Protocol, API,
+CLI options and IDs keep that word. The app currently labels it "workspace": a name such
+as \`alex@laptop\`, "By workspace", "Workspace name" and "Workspace ID". Explain it to
+people in those words. It is not a person's account, and not an agent's work folder.
+
 Rewriting a briefing does not change a running conversation: \`restart\` may
 resume context, so tell a continuing agent once to reread the changed section (or choose
 \`force-restart\` for a fresh context).

@@ -33,7 +33,21 @@ export function profileEnv(homeVar: string, profileId: string, home: string, bas
 }
 
 /** What a Codex runtime offers the account it is signed in to. An empty list is an answer; unknown is not. */
-export type OfferedModels = { state: 'known'; models: string[] } | { state: 'unknown'; reason: string };
+export type OfferedModels = { state: 'known'; models: string[] } | { state: 'unknown'; reason: string; problem?: ModelListProblem };
+
+/** Why there is no list: the program cannot run, it was too slow, it ended early, or it refused the question. */
+export type ModelListProblem = 'program' | 'timeout' | 'stopped' | 'refused';
+
+/**
+ * What Fleet reports for each problem. The runtime's own words stay inside: an error from a provider
+ * can repeat credentials or private paths, and no pattern recognises all of them.
+ */
+export const MODEL_LIST_REASONS: Record<ModelListProblem, string> = {
+  program: 'the Codex program is missing or cannot start',
+  timeout: 'Codex did not answer in time',
+  stopped: 'Codex stopped before it answered',
+  refused: 'Codex refused the request; check that it is signed in',
+};
 
 export interface UsageWindow {
   id: string;

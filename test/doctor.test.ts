@@ -277,6 +277,17 @@ describe('doctor', () => {
     expect(mac.checks.some(c => c.name === 'linger')).toBe(false);
   });
 
+  it('asks Codex for its models only when Codex is checked explicitly, and says why there are none', async () => {
+    const saved = process.env.CODEX_PATH;
+    process.env.CODEX_PATH = join(dir, 'SYNTHETICVALUE-codex');
+    try {
+      const models = (rep: Awaited<ReturnType<typeof doctor>>) => rep.checks.filter(check => check.name === 'codex: models');
+      expect(models(await doctor({ harness: 'codex' }, execWith({})))).toEqual([
+        { name: 'codex: models', ok: false, detail: 'no model list: the Codex program is missing or cannot start' }]);
+      expect(models(await doctor({}, execWith({})))).toEqual([]);
+    } finally { if (saved === undefined) delete process.env.CODEX_PATH; else process.env.CODEX_PATH = saved; }
+  });
+
   it('unknown --harness surfaces as a failed check, not a crash', async () => {
     const rep = await doctor({ harness: 'nope' }, execWith({
       'tmux -V': { stdout: 'tmux 3.6', stderr: '', code: 0 },

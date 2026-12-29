@@ -25,13 +25,15 @@ export const REFRESH_IDLE_TTL = 7 * 86_400_000;
 
 /** How long after this store first runs rotating credentials the earlier fixed bearer is still accepted. */
 export const LEGACY_BEARER_WINDOW = 30 * 86_400_000;
-const ACCESS_PREFIX = 'owa.', REFRESH_PREFIX = 'owr.';
+const ACCESS_PREFIX = 'owa.', REFRESH_PREFIX = 'owr.', RECEIPT_PREFIX = 'owc.';
 const refreshShaped = (value: unknown): value is string => typeof value === 'string' && value.startsWith(REFRESH_PREFIX) && value.length <= 128;
 export interface WorkspaceDevice { id: string; label: string; createdAt: number; lastUsedAt: number; expiresAt: number; revokedAt: number | null }
 export interface WorkspaceCredentials {
   device: WorkspaceDevice; workspaceId: string;
   accessToken: string; accessExpiresAt: number;
   refreshToken: string; refreshExpiresAt: number; familyExpiresAt: number;
+  /** Shows later that this answer reached the browser; see refresh(). Worth nothing without a refresh credential of the link. */
+  receipt: string;
 }
 /** An authenticated device and the moment the presented credential stops authorizing anything. */
 export type AuthenticatedWorkspaceDevice = WorkspaceDevice & { authorizedUntil: number; rotating: boolean };
@@ -116,7 +118,21 @@ export class WorkspaceDeviceStore {
     this.db.prepare('DELETE FROM access_tokens WHERE expiresAt<=?').run(now);
     this.db.prepare('DELETE FROM refresh_tokens WHERE deviceId IN (SELECT id FROM devices WHERE revokedAt IS NOT NULL OR expiresAt<=?)').run(now);
     this.db.prepare('INSERT INTO access_tokens VALUES(?,?,?,?)').run(hash(accessToken),device.id,accessExpiresAt,hash(refreshToken));
-    return {device,workspaceId:this.workspaceId,accessToken,accessExpiresAt,refreshToken,refreshExpiresAt,familyExpiresAt};
+    return {device,workspaceId:this.workspaceId,accessToken,accessExpiresAt,refreshToken,refreshExpiresAt,familyExpiresAt,receipt:this.receipt(device.id,hash(refreshToken))};
+  }
+  private derive(label: string, ...values: string[]): string {
+    return createHmac('sha256',this.rotationKey).update([label,...values].join('\0')).digest('base64url');
+  }
+  private receipt(deviceId: string, refreshHash: string): string {
+    return RECEIPT_PREFIX+this.derive('ours.fleet.workspace-receipt.v1',deviceId,refreshHash);
+  }
+  /** The credential a receipt was issued with, if it came after the given one in the same link. */
+  private receipted(deviceId: string, from: string, receipt: string | undefined): Record<string, unknown> | undefined {
+    if(typeof receipt!=='string' || receipt.length!==RECEIPT_PREFIX.length+43) return undefined;
+    const shown=Buffer.from(hash(receipt)),next=this.db.prepare('SELECT * FROM refresh_tokens WHERE parent=?');
+    for(let row=next.get(from);row;row=next.get(String(row.hash)))
+      if(row.deviceId===deviceId && timingSafeEqual(Buffer.from(hash(this.receipt(deviceId,String(row.hash)))),shown)) return row;
+    return undefined;
   }
   private live(id: string, now: number): LiveDevice | undefined {
     const row=this.db.prepare('SELECT * FROM devices WHERE id=? AND revokedAt IS NULL AND expiresAt>?').get(id,now);
@@ -131,10 +147,17 @@ export class WorkspaceDeviceStore {
    * successor is seen in use (presented itself, or an access credential issued with it
    * authenticates), the spent credential is answered again with the same successor: a lost
    * answer, a closed tab or a restart converge on one value and extend nothing. Once the successor
-   * is in use, the spent credential is a replay and ends the link and the links it issued.
+   * is in use, the spent credential is a replay and ends the link and the links issued from it
+   * since that credential was given out.
+   *
+   * A browser can also lose its newest cookies: it writes them to disk with a delay, so one that is
+   * killed starts again with an earlier refresh credential of its link. It then shows the receipt it
+   * stored with the newest answer it used. An unexpired earlier credential together with the receipt
+   * of a later one stands in for that later one, under the same rules as if that one had been
+   * presented. Neither is accepted alone, so a copied spent credential is still a replay.
    */
-  refresh(refreshToken: string): WorkspaceCredentials {
-    const outcome=this.transaction(() => this.rotate(refreshToken,false));
+  refresh(refreshToken: string, receipt?: string): WorkspaceCredentials {
+    const outcome=this.transaction(() => this.rotate(refreshToken,false,receipt));
     if(Array.isArray(outcome)) throw new WorkspaceRefreshReuseError(outcome);
     return outcome;
   }
@@ -158,27 +181,51 @@ export class WorkspaceDeviceStore {
     return outcome;
   }
   /** Inside a transaction. Returns new credentials, or the devices ended by a replay. `strict` allows no repeat and confirms the successor. */
-  private rotate(refreshToken: string, strict: boolean): WorkspaceCredentials | string[] {
+  private rotate(refreshToken: string, strict: boolean, receipt?: string): WorkspaceCredentials | string[] {
     if(!refreshShaped(refreshToken)) throw new WorkspaceDeviceAuthError();
     const now=this.now(),key=hash(refreshToken);
     const row=this.db.prepare('SELECT * FROM refresh_tokens WHERE hash=?').get(key);
     const device=row && this.live(String(row.deviceId),now);
     if(!row || !device || device.familyExpiresAt===null) throw new WorkspaceDeviceAuthError();
-    const next=REFRESH_PREFIX+createHmac('sha256',this.rotationKey).update(`ours.fleet.workspace-refresh.v1\0${device.id}\0${refreshToken}`).digest('base64url');
-    if(row.consumedAt===null) {
-      if(Number(row.expiresAt)<=now) throw new WorkspaceDeviceAuthError();
-      const expiresAt=now+REFRESH_IDLE_TTL;
-      this.db.prepare('UPDATE refresh_tokens SET consumedAt=?,confirmedAt=coalesce(confirmedAt,?) WHERE hash=?').run(now,now,key);
-      this.db.prepare('INSERT INTO refresh_tokens VALUES(?,?,?,?,NULL,?,?)').run(hash(next),device.id,now,expiresAt,strict ? now : null,key);
-      // A valid rotation also moves live links created under the old fixed cap.
-      // Keep familyExpiresAt numeric for older clients. Null denotes a legacy bearer.
-      this.db.prepare('UPDATE devices SET expiresAt=?,familyExpiresAt=?,lastUsedAt=? WHERE id=?').run(expiresAt,expiresAt,now,device.id);
-      return this.grant(this.device(device,{expiresAt,lastUsedAt:now}),expiresAt,next,expiresAt,now);
-    }
+    if(row.consumedAt===null) return this.advance(device,row,REFRESH_PREFIX+this.derive('ours.fleet.workspace-refresh.v1',device.id,refreshToken),strict,now);
     const successor=this.db.prepare('SELECT * FROM refresh_tokens WHERE parent=?').get(key);
-    if(strict || !successor || successor.confirmedAt!==null || successor.consumedAt!==null) return this.revokeRows(device.id,now,true);
+    const repeat=REFRESH_PREFIX+this.derive('ours.fleet.workspace-refresh.v1',device.id,refreshToken);
+    if(!strict && successor && successor.confirmedAt===null && successor.consumedAt===null && successor.hash===hash(repeat)) return this.again(device,successor,repeat,now);
+    const proven=strict || Number(row.expiresAt)<=now ? undefined : this.receipted(device.id,key,receipt);
+    if(proven) {
+      // Derived from the presented credential too: this store alone cannot produce it.
+      const next=REFRESH_PREFIX+this.derive('ours.fleet.workspace-recovery.v1',device.id,refreshToken,String(proven.hash));
+      if(proven.consumedAt===null) return this.advance(device,proven,next,false,now);
+      const after=this.db.prepare('SELECT * FROM refresh_tokens WHERE parent=?').get(String(proven.hash));
+      const unused=after && after.confirmedAt===null && after.consumedAt===null;
+      if(unused && after.hash===hash(next)) return this.again(device,after,next,now);
+      // An answer nobody used is withdrawn: it has no successor, so it is a replay if it ever comes
+      // back, and so is the older cookie that would produce it again.
+      if(unused && !this.db.prepare('SELECT 1 FROM refresh_tokens WHERE hash=?').get(hash(next))) {
+        if(Number(after.expiresAt)<=now) throw new WorkspaceDeviceAuthError();
+        this.db.prepare('UPDATE refresh_tokens SET consumedAt=?,parent=NULL WHERE hash=?').run(now,String(after.hash));
+        this.db.prepare('DELETE FROM access_tokens WHERE refresh=?').run(String(after.hash));
+        this.db.prepare('INSERT INTO refresh_tokens VALUES(?,?,?,?,NULL,NULL,?)').run(hash(next),device.id,now,Number(after.expiresAt),String(proven.hash));
+        return this.grant(this.device(device),device.familyExpiresAt,next,Number(after.expiresAt),now);
+      }
+    }
+    return this.revokeRows(device.id,now,Number(row.issuedAt));
+  }
+  /** Spend a current refresh credential: its successor moves the link's deadline. */
+  private advance(device: LiveDevice, row: Record<string, unknown>, next: string, strict: boolean, now: number): WorkspaceCredentials {
+    if(Number(row.expiresAt)<=now) throw new WorkspaceDeviceAuthError();
+    const key=String(row.hash),expiresAt=now+REFRESH_IDLE_TTL;
+    this.db.prepare('UPDATE refresh_tokens SET consumedAt=?,confirmedAt=coalesce(confirmedAt,?) WHERE hash=?').run(now,now,key);
+    this.db.prepare('INSERT INTO refresh_tokens VALUES(?,?,?,?,NULL,?,?)').run(hash(next),device.id,now,expiresAt,strict ? now : null,key);
+    // A valid rotation also moves live links created under the old fixed cap.
+    // Keep familyExpiresAt numeric for older clients. Null denotes a legacy bearer.
+    this.db.prepare('UPDATE devices SET expiresAt=?,familyExpiresAt=?,lastUsedAt=? WHERE id=?').run(expiresAt,expiresAt,now,device.id);
+    return this.grant(this.device(device,{expiresAt,lastUsedAt:now}),expiresAt,next,expiresAt,now);
+  }
+  /** The same successor once more; no deadline moves. */
+  private again(device: LiveDevice, successor: Record<string, unknown>, refreshToken: string, now: number): WorkspaceCredentials {
     if(Number(successor.expiresAt)<=now) throw new WorkspaceDeviceAuthError();
-    return this.grant(this.device(device),device.familyExpiresAt,next,Number(successor.expiresAt),now);
+    return this.grant(this.device(device),device.familyExpiresAt!,refreshToken,Number(successor.expiresAt),now);
   }
   /**
    * One-time move of a fixed bearer to rotating credentials. The device keeps its identity, the
@@ -223,16 +270,20 @@ export class WorkspaceDeviceStore {
     if(!row) return undefined;
     this.revoke(String(row.deviceId)); return String(row.deviceId);
   }
-  /** Inside a transaction. With cascade, links issued from this one end too. Returns every device ended. */
-  private revokeRows(id: string, now: number, cascade = false): string[] {
-    const ended: string[]=[],pending=[id];
+  /**
+   * Inside a transaction. `issuedSince` also ends the links issued from this one from that moment on,
+   * directly or through another link, live or not: a replayed credential may have made them. A link
+   * made before the credential existed cannot come from it and stays. Returns every device ended.
+   */
+  private revokeRows(id: string, now: number, issuedSince?: number): string[] {
+    const ended: string[]=[],seen=new Set<string>(),pending=[id];
     while(pending.length) {
-      const current=pending.pop()!; if(ended.includes(current)) continue; ended.push(current);
-      this.db.prepare('UPDATE devices SET revokedAt=? WHERE id=? AND revokedAt IS NULL').run(now,current);
+      const current=pending.pop()!; if(seen.has(current)) continue; seen.add(current);
+      if(this.db.prepare('UPDATE devices SET revokedAt=? WHERE id=? AND revokedAt IS NULL').run(now,current).changes) ended.push(current);
       this.db.prepare('DELETE FROM enrollments WHERE issuer=?').run(current);
       this.db.prepare('DELETE FROM access_tokens WHERE deviceId=?').run(current);
       this.db.prepare('DELETE FROM refresh_tokens WHERE deviceId=?').run(current);
-      if(cascade) for(const child of this.db.prepare('SELECT id FROM devices WHERE issuer=? AND revokedAt IS NULL').all(current)) pending.push(String(child.id));
+      if(issuedSince!==undefined) for(const child of this.db.prepare('SELECT id FROM devices WHERE issuer=? AND createdAt>=?').all(current,issuedSince)) pending.push(String(child.id));
     }
     return ended;
   }

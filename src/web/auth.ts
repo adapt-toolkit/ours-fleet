@@ -305,9 +305,9 @@ export class WebAuth {
     if (request.headers.origin !== undefined || Object.keys(request.headers).some(name => name.startsWith('sec-fetch-')) || request.headers.cookie !== undefined)
       throw new FleetError('forbidden','this endpoint does not accept browser requests');
   }
-  refreshWorkspace(request: FastifyRequest, refreshToken: string) {
+  refreshWorkspace(request: FastifyRequest, refreshToken: string, receipt?: string) {
     this.machineOnly(request); this.consumeRate('workspace-refresh',240,60000);
-    try { return this.requireWorkspaceDevices().refresh(refreshToken); }
+    try { return this.requireWorkspaceDevices().refresh(refreshToken,receipt); }
     catch (error) {
       if (error instanceof WorkspaceRefreshReuseError) for (const id of error.revoked) this.removeSession(`workspace:${id}`);
       throw error;

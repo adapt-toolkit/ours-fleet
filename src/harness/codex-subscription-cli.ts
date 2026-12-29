@@ -1,5 +1,5 @@
 import { spawn, type ChildProcessWithoutNullStreams } from 'node:child_process';
-import type { OfferedModels, UsageWindow } from '../subscriptions/cli.js';
+import type { ModelListProblem, OfferedModels, UsageWindow } from '../subscriptions/cli.js';
 
 /** Minimal stdio JSON-RPC client for `codex app-server` (the supported transport). */
 export class CodexAppServer {
@@ -85,7 +85,7 @@ interface ModelPage { data?: unknown; nextCursor?: unknown }
  * Ask this Codex executable, with this profile's environment, which models it offers (`model/list`,
  * the call the ACP adapter itself uses). Nothing is inferred when it does not answer.
  */
-export async function codexOfferedModels(bin: string, env: NodeJS.ProcessEnv, budgetMs = 30_000): Promise<OfferedModels> {
+export async function codexOfferedModels(bin: string, env: NodeJS.ProcessEnv, budgetMs = 45_000): Promise<OfferedModels> {
   const result = await discoverCodexModels(bin, env, budgetMs);
   return result.state === 'known' ? { state: 'known', models: result.models.map(row => row.id) } : result;
 }
@@ -106,7 +106,7 @@ async function discoverCodexModels(bin: string, env: NodeJS.ProcessEnv, budgetMs
       let cursor: string | null = null;
       while (Date.now() < deadline) {
         const answer: ModelPage | undefined = await server.call<ModelPage | undefined>('model/list', { cursor, limit: null }, left());
-        if (!Array.isArray(answer?.data)) return { state: 'unknown', reason: 'Codex did not return a model list' } as const;
+        if (!Array.isArray(answer?.data)) return { state: 'unknown', reason: 'Codex did not return a model list', problem: 'refused' } as const;
         for (const model of answer.data as Array<{ id?: unknown; hidden?: unknown; supportedReasoningEfforts?: unknown }>) {
           if (!model || typeof model.id !== 'string' || !model.id || model.hidden === true) continue;
           const efforts = Array.isArray(model.supportedReasoningEfforts)
@@ -117,11 +117,18 @@ async function discoverCodexModels(bin: string, env: NodeJS.ProcessEnv, budgetMs
         cursor = typeof answer.nextCursor === 'string' && answer.nextCursor ? answer.nextCursor : null;
         if (!cursor) return { state: 'known', models: [...models].map(([id, efforts]) => ({ id, efforts })) } as const;
       }
-      return { state: 'unknown', reason: 'Codex did not finish listing its models in time' } as const;
+      return { state: 'unknown', reason: 'Codex did not finish listing its models in time', problem: 'timeout' } as const;
     }, left());
   } catch (error) {
-    return { state: 'unknown', reason: error instanceof Error ? error.message : String(error) } as const;
+    const reason = error instanceof Error ? error.message : String(error);
+    return { state: 'unknown', reason, problem: listProblem(error, reason) } as const;
   }
+}
+
+function listProblem(error: unknown, reason: string): ModelListProblem {
+  if ((error as { syscall?: unknown })?.syscall?.toString().startsWith('spawn')) return 'program';
+  if (reason.endsWith(' timed out')) return 'timeout';
+  return reason === 'codex app-server exited' ? 'stopped' : 'refused';
 }
 
 interface CodexWindow { usedPercent?: number; windowDurationMins?: number | null; resetsAt?: number | null }

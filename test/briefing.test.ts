@@ -92,6 +92,7 @@ describe('generateBriefing', () => {
     for (const [branch, text] of Object.entries(branches)) {
       expect(text.match(/## ours app help/g), branch).toHaveLength(1);
       expect(text, branch).toContain(`first fetch ${APP_GUIDE_URL}`);
+      expect(text, branch).toMatch(/says "workspace" where tools and docs say "principal"/);
       expect(text, branch).toMatch(/never invent controls/);
     }
     expect(APP_GUIDE_URL).toBe(appGuideUrl(VERSION));

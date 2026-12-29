@@ -64,6 +64,8 @@ it('serves rotating workspace credentials to the account server only, through th
   expect((await call(api+'/devices/refresh',{headers:page(link.accessToken),body:{refreshToken:link.refreshToken}})).status).toBe(403);
   expect((await call(api+'/devices/refresh',{body:{refreshToken:link.accessToken}})).status).toBe(401);
   expect((await call(api+'/devices/refresh',{body:{}})).status).toBe(400);
+  expect((await call(api+'/devices/refresh',{method:'POST'})).status).toBe(400);
+  expect((await call(api+'/devices/refresh',{body:null})).status).toBe(400);
   // The link is intact after every refused attempt.
   expect((await call(api+'/devices',{headers:page(link.accessToken)})).body.devices.filter((device:{revokedAt:number|null})=>device.revokedAt===null)).toHaveLength(1);
 
@@ -92,6 +94,17 @@ it('serves rotating workspace credentials to the account server only, through th
   }
   expect((await call(api+'/devices/refresh',{body:{refreshToken:rotated.body.refreshToken}})).status).toBe(401);
   expect((await call(api+'/devices/refresh',{body:{refreshToken:child.refreshToken}})).status).toBe(401);
+
+  // A browser that lost its newest cookie shows the receipt it stored with it; a malformed one is ignored.
+  const lossy=(await call(api+'/devices/enroll',{body:{...(await code()),label:'Lossy',credential:2}})).body as typeof link&{receipt:string};
+  const kept=await call(api+'/devices/refresh',{body:{refreshToken:lossy.refreshToken,receipt:7}});
+  expect(kept.status,kept.text).toBe(200);expect(kept.body.receipt).toMatch(/^owc\.[\w-]{43}$/);
+  expect((await call(api+'/devices',{headers:page(kept.body.accessToken)})).status).toBe(200);
+  const recovered=await call(api+'/devices/refresh',{body:{refreshToken:lossy.refreshToken,receipt:kept.body.receipt}});
+  expect(recovered.status,recovered.text).toBe(200);expect(recovered.body.device.id).toBe(lossy.device.id);
+  expect((await call(api+'/devices/refresh',{headers:page(recovered.body.accessToken),body:{refreshToken:lossy.refreshToken,receipt:kept.body.receipt}})).status).toBe(403);
+  expect((await call(api+'/devices/refresh',{body:{refreshToken:kept.body.refreshToken}})).status).toBe(401);
+  expect((await call(api+'/devices',{headers:page(recovered.body.accessToken)})).status).toBe(401);
 
   // Sign-out names the link by the hash of its refresh credential; a page cannot, and a hash cannot refresh.
   const third=(await call(api+'/devices/enroll',{body:{...(await code()),label:'Third',credential:2}})).body as typeof link;

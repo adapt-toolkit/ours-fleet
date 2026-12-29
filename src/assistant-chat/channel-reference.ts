@@ -1,6 +1,6 @@
 import type { RoleSessionControl } from '../application/session-control.js';
 import { FleetError } from '../application/errors.js';
-import { canonicalAddress, OURS_ADDRESS } from '../ours-address.js';
+import { canonicalAddress, OURS_ADDRESS, samePrincipal } from '../ours-address.js';
 import { digest } from './store.js';
 import { profileContext, resolveAgentChat } from './agent-scope.js';
 import { channelContext } from './channel-context.js';
@@ -74,7 +74,6 @@ export function validated(data: unknown, context: Context) {
       incomplete = true;
       continue;
     }
-    if (row.type !== 'human' && row.type !== 'agent') continue;
     let peer: string;
     try {
       peer = address(row.address);
@@ -82,11 +81,7 @@ export function validated(data: unknown, context: Context) {
       incomplete = true;
       continue;
     }
-    if (
-      peer === context.owner.cid ||
-      peer === (context.ownerAddress && canonicalAddress(context.ownerAddress))
-    )
-      continue;
+    if (samePrincipal(peer, context.owner.cid)) continue;
     if (seen.has(peer)) {
       incomplete = true;
       continue;
@@ -108,7 +103,7 @@ export function validated(data: unknown, context: Context) {
       introducedAs: text(row.introducedAs, 256),
       principalName: text(row.principalName, 256),
       at,
-      type: row.type,
+      type: text(row.type, 64),
     });
   }
   // The App sorts the completed source by activity. A new message must
