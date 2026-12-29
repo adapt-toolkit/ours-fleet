@@ -39,9 +39,36 @@ const listen = async (server: { listen(port: number, host: string): unknown }) =
   return ((server as unknown as Server).address() as AddressInfo).port;
 };
 
+/**
+ * What a relay can read of a WebSocket: one direction, after the HTTP head, unmasked. Browsers mask
+ * all they send, so a search in the raw bytes would miss even ordinary text.
+ */
+function readable(bytes: Buffer): string {
+  const parts: Buffer[] = [];
+  let at = bytes.indexOf('\r\n\r\n') + 4;
+  while (at + 2 <= bytes.length) {
+    const masked = (bytes[at + 1]! & 0x80) !== 0;
+    let length = bytes[at + 1]! & 0x7f;
+    let start = at + 2;
+    if (length === 126) {
+      length = bytes.readUInt16BE(start);
+      start += 2;
+    } else if (length === 127) {
+      length = Number(bytes.readBigUInt64BE(start));
+      start += 8;
+    }
+    const mask = masked ? bytes.subarray(start, (start += 4)) : undefined;
+    const data = Buffer.from(bytes.subarray(start, start + length));
+    if (mask) data.forEach((byte, i) => (data[i] = byte ^ mask[i % 4]!));
+    parts.push(data);
+    at = start + length;
+  }
+  return Buffer.concat(parts).toString('latin1');
+}
+
 /** A plain TCP relay in the place of Cloudflare: it records everything and can change it. */
 async function relay(target: number) {
-  const seen: Buffer[] = [];
+  const toDevice: Buffer[] = [];
   const toHost: Buffer[] = [];
   const sockets = new Set<Socket>();
   const state = { tamper: false };
@@ -57,13 +84,12 @@ async function relay(target: number) {
       });
     }
     client.on('data', (data) => {
-      seen.push(data);
-      toHost.push(data);
+      toHost.push(Buffer.from(data));
       if (state.tamper) data[data.length - 1]! ^= 1;
       host.write(data);
     });
     host.on('data', (data) => {
-      seen.push(data);
+      toDevice.push(data);
       client.write(data);
     });
   });
@@ -72,7 +98,7 @@ async function relay(target: number) {
     for (const socket of sockets) socket.destroy();
     server.close();
   });
-  return { port, seen, toHost, state, cut: () => sockets.forEach((socket) => socket.destroy()) };
+  return { port, toDevice, toHost, state, cut: () => sockets.forEach((socket) => socket.destroy()) };
 }
 
 async function host(
@@ -168,9 +194,14 @@ describe('sealed endpoint', () => {
       body: 'BODY-MARKER',
     });
     expect(target.opened).toEqual(['phone']);
-    const wire = Buffer.concat(way.seen).toString('latin1');
-    expect(wire.length).toBeGreaterThan(500);
-    expect(wire).not.toContain('MARKER');
+    for (const part of [way.toHost, way.toDevice]) {
+      const text = readable(Buffer.concat(part));
+      // The handshake names itself in plain text: this search finds what is readable.
+      expect(text).toContain('/noise');
+      expect(text.length).toBeGreaterThan(500);
+      expect(text).not.toContain('MARKER');
+      expect(text).not.toContain('HTTP/1.1');
+    }
   });
 
   it('tells an unknown key that it is refused and never reaches the server', async () => {
