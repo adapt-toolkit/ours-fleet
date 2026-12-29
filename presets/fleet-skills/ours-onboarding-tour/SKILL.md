@@ -21,17 +21,23 @@ Everything with an effect outside this chat is a practice that the owner chooses
 
 What to explain: every agent posts its updates, questions and alerts to one place, the Feed, so nobody has to read each chat. It holds only what is still new or needs an answer. Sessions in a terminal or a desktop app can post there too when asked: "Send statuses in the Ours Feed".
 
-Practice, two steps:
+Practice: first a real update, then a real question. Pick one lesson ID for this request, such as `feed-` and the current date and time, and use it for both cards. Use exactly the texts below, translated into the owner's language.
 
-1. Pick a lesson ID for this request, such as `feed-` and the current date and time. Publish one real card with `fleet_status_publish`, kind `question`, and `request_key` `lesson:<lesson ID>`. Use exactly this content, translated into the owner's language:
+1. **The update.** Publish it with `fleet_status_publish`, kind `update`, and `request_key` `lesson:<lesson ID>:update`:
+   - title: `Your agents post to the Feed`
+   - body: `The Feed collects updates, questions and alerts from all your agents, so you don't have to open every chat. An update leaves the Feed once you have seen it there. A question stays until you answer it.`
+
+   Confirm with `fleet_status_get` that the card is active and not seen yet. Only then say where it is: the Ours logo has a colored ring while something is waiting, and selecting it opens the Feed. On a phone the logo is next to your own name at the top of this chat. On a computer it is at the top of the sidebar. The logo is also at the top of every menu. Ask the owner to open the card there and to write to you when they have seen it. Then stop and wait. Reading this card in the chat does not take it out of the Feed.
+2. **The question.** When the owner is back, or wants to go on, read the update with `fleet_status_get`. `seen` tells you whether they opened it in the Feed. If they did not find it, help with that first. Then publish a second card, kind `question`, with `request_key` `lesson:<lesson ID>:question`:
    - title: `This is what a question looks like`
-   - body: `Your agents post updates, questions and alerts here. A question stays in the Feed until you answer it. Pick one to see what happens next.`
+   - body: `An agent asks here when it needs a decision from you. Pick an answer to see what happens next.`
    - interaction: `single`, options `works` "Got it" and `more` "Tell me more"
-2. Confirm with `fleet_status_get` that the card is active. Only then say where it is: the Ours logo has a colored ring while something is waiting, and selecting it opens the Feed. On a phone the logo is next to your own name at the top of this chat. On a computer it is at the top of the sidebar. The logo is also at the top of every menu.
+
+   Confirm it with `fleet_status_get` too, and say that it waits in the same place until they answer.
 
 Their answer arrives here as a message. Continue from it: say that this is how any agent gets a reply, and answer "Tell me more" with one more detail, such as permission requests or notifications.
 
-If publishing is interrupted or its result is unclear, repeat it with the same lesson ID and exactly the same text: that returns the same card, never a second one. If the key is reported as already used, the card is already there. A new request for the lesson gets a new lesson ID. Never use kind `update` for this practice: an update that is visible in this chat already counts as read, and the owner would find an empty Feed. If they answer in this chat instead, that is fine too. Close a lesson card the owner abandoned with `fleet_status_close`.
+If publishing is interrupted or its result is unclear, repeat that card with the same `request_key` and exactly the same text: that returns the same card, never a second one. If the key is reported as already used, the card is already there. A new request for the lesson gets a new lesson ID and both cards again. If the owner answers in this chat instead, that is fine too. Close a lesson question the owner abandoned with `fleet_status_close`.
 
 ## Claude Code and Codex sessions
 

@@ -8,7 +8,8 @@ import { agentDir, stateRoot } from '../src/paths.js';
 import { packagedPresetRoot } from '../src/preset-bootstrap.js';
 import { openChat } from '../src/assistant-chat/store.js';
 import { activateChat, verifiedChatBinding, type ManagedRuntime } from '../src/assistant-chat/binding.js';
-import { answerPrompt, findStatus, markStatusSeen, publishStatus, recordAnswer } from '../src/statuses/status-store.js';
+import { answerPrompt, markPersonalCardsSeen, markStatusesSeen, recordAnswer } from '../src/statuses/status-store.js';
+import { registerStatusTools } from '../src/statuses/status-tools.js';
 import { listFeed } from '../src/statuses/status-feed.js';
 
 const cid = agentId('Assistant') + '@' + 'a'.repeat(64);
@@ -24,42 +25,97 @@ beforeEach(() => {
 afterEach(() => { vi.unstubAllEnvs(); rmSync(home, { recursive: true, force: true }); });
 
 const skill = readFileSync(join(packagedPresetRoot(), 'fleet-skills', 'ours-onboarding-tour', 'SKILL.md'), 'utf8');
-const field = (name: string) => new RegExp(`- ${name}: \`([^\`]+)\``).exec(skill)![1];
+const card = (kind: 'update' | 'question') => {
+  const part = skill.slice(skill.indexOf(`kind \`${kind}\``));
+  const field = (name: string) => new RegExp(`- ${name}: \`([^\`]+)\``).exec(part)![1];
+  return { kind, title: field('title'), body: field('body') };
+};
 const options = [...skill.matchAll(/`(works|more)` "([^"]+)"/g)].map(([, id, label]) => ({ id, label }));
-const lesson = (id: string, text: { title: string; body: string } = { title: field('title'), body: field('body') }) =>
-  ({ kind: 'question', ...text, request_key: `lesson:${id}`, interaction: { mode: 'single', options } });
+type Text = { title: string; body: string };
+const update = (id: string, text?: Text) => ({ ...card('update'), ...text, request_key: `lesson:${id}:update` });
+const question = (id: string, text?: Text) =>
+  ({ ...card('question'), ...text, request_key: `lesson:${id}:question`, interaction: { mode: 'single', options } });
 const author = () => { activateChat(runtime); return { identityCid: cid, role: 'Assistant', personal: verifiedChatBinding(runtime)! }; };
 const waiting = () => listFeed({ kind: 'global' }, { eligible: true }).items.map(item => item.status_id);
-
-it('publishes one real card that stays in the Feed after it was read in the chat, and continues from the answer', () => {
-  const who = author();
-  const { status } = publishStatus(who, lesson('feed-1'));
-  // The first reply was lost: the same lesson returns the same card.
-  expect(publishStatus(who, lesson('feed-1'))).toMatchObject({ replayed: true, status: { status_id: status.status_id } });
+/** The Assistant's own tools, as its session calls them. */
+async function call(who: ReturnType<typeof author>, name: string, args: object) {
+  const tools: Record<string, (args: object, extra: object) => Promise<any>> = {};
+  registerStatusTools({ registerTool: (id: string, _config: object, run: any) => { tools[id] = run; } } as any,
+    () => ({ ...who, attachment: async () => { throw Error('none'); } }), async () => () => {}, { personal: true });
+  const { isError, structuredContent } = await tools[name](args, {});
+  expect(isError).toBe(false);
+  return structuredContent;
+}
+const publish = async (who: ReturnType<typeof author>, input: object) => (await call(who, 'fleet_status_publish', input)).status;
+const read = async (who: ReturnType<typeof author>, id: string) => (await call(who, 'fleet_status_get', { status_id: id })).status;
+/** The owner has the chat open, so everything in it is marked as read. */
+function readChat({ personal: { scope } }: ReturnType<typeof author>) {
   const s = openChat(stateRoot());
-  try { expect(s.page(who.personal.scope, {}).items.filter(row => row.statusId)).toHaveLength(1); } finally { s.close(); }
-  markStatusSeen(status.status_id, 1);
-  expect(waiting()).toEqual([status.status_id]);
+  try {
+    s.seen(scope, s.page(scope, {}).items.map(row => row.id), undefined, ids => markPersonalCardsSeen(cid, scope, ids));
+    expect(s.summary(scope).unread).toBe(0);
+  } finally { s.close(); }
+}
+const openFeed = () => markStatusesSeen(listFeed({ kind: 'global' }, { eligible: true }).items.map(({ status_id, revision }) => ({ status_id, revision })));
 
-  const { status: answered } = recordAnswer(status.status_id, { expectedRevision: 1, submissionId: 'submission-1', selection: ['more'] });
+it('teaches with an update that waits in the Feed, then with a question, and continues from the answer', async () => {
+  const who = author();
+  expect(options).toHaveLength(2);
+  const first = await publish(who, update('feed-1'));
+  readChat(who);
+  expect(waiting()).toEqual([first.status_id]);
+  expect(await read(who, first.status_id)).toMatchObject({ state: 'active', seen: false });
+  // Only opening it in the Feed counts, and the Assistant can tell.
+  openFeed();
+  expect((await read(who, first.status_id)).seen).toBe(true);
+  expect(waiting()).toEqual([]);
+
+  const second = await publish(who, question('feed-1'));
+  expect(second.status_id).not.toBe(first.status_id);
+  readChat(who);
+  openFeed();
+  expect(waiting()).toEqual([second.status_id]);
+  const { status: answered } = recordAnswer(second.status_id, { expectedRevision: 1, submissionId: 'submission-1', selection: ['more'] });
   expect(answerPrompt(answered, answered.answer!)).toContain('Tell me more');
   expect(waiting()).toEqual([]);
 });
 
-it('gives the full lesson again on a new request, also in another language', () => {
+it('repeats an interrupted step without a second card', async () => {
   const who = author();
-  const first = publishStatus(who, lesson('feed-1')).status;
-  recordAnswer(first.status_id, { expectedRevision: 1, submissionId: 'submission-1', selection: ['works'] });
-  const again = publishStatus(who, lesson('feed-2')).status;
-  const german = publishStatus(who, lesson('feed-3', { title: 'So sieht eine Frage aus', body: 'Wähle eine Antwort.' })).status;
-  expect(new Set([first.status_id, again.status_id, german.status_id]).size).toBe(3);
-  expect(waiting()).toEqual([again.status_id, german.status_id]);
-  expect(findStatus(again.status_id)).toMatchObject({ title: first.title, body: first.body, state: 'active' });
+  const cards: string[] = [];
+  for (const input of [update('feed-1'), question('feed-1')]) {
+    const { status_id } = await publish(who, input);
+    readChat(who);
+    expect(await call(who, 'fleet_status_publish', input)).toMatchObject({ replayed: true, status: { status_id } });
+    cards.push(status_id);
+  }
+  expect(waiting()).toEqual(cards);
+  const s = openChat(stateRoot());
+  try { expect(s.page(who.personal.scope, {}).items.filter(row => row.statusId)).toHaveLength(2); } finally { s.close(); }
 });
 
-it('would leave an empty Feed with an ordinary update, which the skill therefore rules out', () => {
-  const update = publishStatus(author(), { kind: 'update', title: 'Hello', body: 'Text', request_key: 'u' }).status;
-  markStatusSeen(update.status_id, 1);
+it('gives both steps again on a new request, also in another language', async () => {
+  const who = author();
+  const run = async (id: string, texts?: [Text, Text]) => {
+    const one = await publish(who, update(id, texts?.[0]));
+    readChat(who);
+    expect(waiting()).toEqual([one.status_id]);
+    openFeed();
+    const two = await publish(who, question(id, texts?.[1]));
+    expect(waiting()).toEqual([two.status_id]);
+    recordAnswer(two.status_id, { expectedRevision: 1, submissionId: 'submission-' + id, selection: ['works'] });
+    expect(waiting()).toEqual([]);
+    return [one.status_id, two.status_id];
+  };
+  const all = [await run('feed-1'), await run('feed-2'),
+    await run('feed-3', [{ title: 'Hier melden sich deine Agenten', body: 'Das ist der Feed.' }, { title: 'So sieht eine Frage aus', body: 'Wähle eine Antwort.' }])].flat();
+  expect(new Set(all).size).toBe(6);
+});
+
+it('leaves every other update as it was: reading it in the chat is enough', async () => {
+  const who = author();
+  const { status_id } = await publish(who, { kind: 'update', title: 'Hello', body: 'Text', request_key: 'u' });
+  readChat(who);
+  expect(await read(who, status_id)).not.toHaveProperty('seen');
   expect(waiting()).toEqual([]);
-  expect(skill).toContain('Never use kind `update` for this practice');
 });

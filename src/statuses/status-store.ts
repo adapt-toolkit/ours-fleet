@@ -638,6 +638,8 @@ function markLocked(current: StatusRecord, revision: number, deferIndex=false) {
   return { status: updated, seen: statusSeen(updated), changed: true };
 }
 
+/** An update of the Assistant's lesson about the Feed: its skill publishes it with a `lesson:` request key. */
+export const lessonUpdate = (status: StatusRecord) => status.kind === 'update' && !!status.request_key?.startsWith('lesson:');
 // The caller commits the matching chat flags together after the durable files.
 // A crash between these steps is repaired by recoverPersonalCards.
 export function markPersonalCardsSeen(cid:string,scope:string,ids:string[]){
@@ -650,6 +652,8 @@ export function markPersonalCardsSeen(cid:string,scope:string,ids:string[]){
       if(!existsSync(path))continue;
       const card=readStatus(path);
       if(card.status_id!==id||card.author.identity_cid!==cid||card.personal?.scope!==scope)throw Error('not_found');
+      // This lesson is about finding an update in the Feed. Reading it in the chat must not take it out of there.
+      if(lessonUpdate(card))continue;
       markLocked(card,card.revision,true);
     }
   });
