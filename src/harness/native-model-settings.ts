@@ -15,11 +15,7 @@ export function nativeFieldOptions(state: NativeTranscript, field: keyof NativeS
   const { settings, settingsOptions: options } = state;
   if (field === 'effort') return settings?.model ? (options?.effort?.[settings.model] ?? []) : [];
   if (field === 'model') return options?.model ?? [];
-  if (!settings?.[field]) {
-    const other = field === 'sandbox' ? 'profile' : field === 'profile' ? 'sandbox' : undefined;
-    if (!other || !settings?.[other] || !options?.[other]?.length) return [];
-  }
-  return options?.[field] ?? [];
+  return settings?.[field] ? (options?.[field] ?? []) : [];
 }
 interface Target {
   generation: string;

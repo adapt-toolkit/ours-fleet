@@ -136,8 +136,8 @@ const agentCases: TestCase[] = [
   [
     'session.native',
     'control.changeNativeSettings',
-    [{ ...command, sandbox: 'workspace-write' }, expect.any(Function)],
-    { generation: 'g', confirmation, field: 'sandbox', value: 'workspace-write', confirmValue: 'workspace-write' },
+    [{ ...command, access: 'auto' }, expect.any(Function)],
+    { generation: 'g', confirmation, field: 'access', value: 'auto', confirmValue: 'auto' },
     receipt,
     true,
   ],

@@ -145,7 +145,7 @@ it('rechecks authority after describe and never sends the guard through the cont
   expect(request).toHaveBeenCalledWith(root, { command: 'model_settings', change: model }, 5000);
 });
 
-it.each(['profile', 'approvals', 'sandbox'])(
+it.each(['access'])(
   'requires the named target and chosen value for %s',
   async (field) => {
     const session = vi.fn();
@@ -387,7 +387,7 @@ it.each([false, true])(
         return 'unconfirmed' as const;
       },
     );
-    let report: Record<string, unknown> = { settings: { sandbox: 'readOnly' }, settingsAt: 1 };
+    let report: Record<string, unknown> = { settings: { access: 'ask' }, settingsAt: 1 };
     const session = new NativeConversation({
       id: 'Atlas',
       cid: agentId('Atlas') + '@' + 'a'.repeat(64),
@@ -403,7 +403,7 @@ it.each([false, true])(
           queued: [],
           finished: [],
           ...report,
-          settingsOptions: { sandbox: [{ value: 'readOnly' }, { value: 'dangerFullAccess' }] },
+          settingsOptions: { access: [{ value: 'ask' }, { value: 'allow' }] },
         }),
       },
     });
@@ -435,7 +435,7 @@ it.each([false, true])(
       const payload = {
         commandId: 'command-01',
         sessionGeneration: snapshot().sessionGeneration,
-        sandbox: 'dangerFullAccess',
+        access: 'allow',
       };
       const result = await web.app.inject({
         method: 'POST',
@@ -453,7 +453,7 @@ it.each([false, true])(
           retryable: false,
           details: { submitted: true },
         });
-        expect(result.body).not.toContain('dangerFullAccess');
+        expect(result.body).not.toContain('"allow"');
       } else
         expect(result.json()).toMatchObject({ state: 'unconfirmed', commandId: payload.commandId });
       if (!revoke) {
@@ -475,7 +475,7 @@ it.each([false, true])(
       report = { settingsAt: Date.now() + 1, settings: { model: 'unrelated' } };
       await session.sync();
       expect(snapshot().nativeSettingsChange?.state).toBe('unconfirmed');
-      report = { settingsAt: Date.now() + 2, settings: { sandbox: 'dangerFullAccess' } };
+      report = { settingsAt: Date.now() + 2, settings: { access: 'allow' } };
       await session.sync();
       expect(snapshot().nativeSettingsChange?.state).toBe('applied');
     } finally {
@@ -503,7 +503,7 @@ it('does not retry or report rejection after an uncertain native permission upda
       action: 'session.native',requestId:'native-uncertain',
       target: 'Atlas',
       source: 'message',
-      params: { field: 'approvals', generation: 'g', value: 'never', confirmation: 'Atlas' },
+      params: { field: 'access', generation: 'g', value: 'allow', confirmation: 'Atlas' },
     },
   } as unknown as Admission;
   const result = await executeOwner(services, admission);

@@ -1,3 +1,4 @@
+import type {PermissionMode} from '../permission-labels.js';
 import type {NativeChoice, NativeCommandRun, NativeSavedDefault as ClaudeSavedDefault} from '../session/native-requests.js';
 import { commandArguments } from '../session/command-arguments.js';
 import {createHash} from 'node:crypto';
@@ -162,6 +163,9 @@ export function claudeCommandReport(state:Pick<ClaudePulse,'settings'|'commandSu
  return {...(state.settings&&validClaudeSettings(state.settings)?{settings:state.settings}:{}),commands,omittedNames,
   runs:state.commandSupport===true&&validCommandResults(state.commandResults)};
 }
+/** Claude's own permission modes as the owner's access choices. A mode added later shows as custom. */
+const CLAUDE_ACCESS:Record<string,PermissionMode>={default:'ask',plan:'ask',acceptEdits:'auto',auto:'auto',dontAsk:'auto',bypassPermissions:'allow'};
+const claudeSettings=({mode,...settings}:NonNullable<ClaudePulse['settings']>)=>({...settings,...(mode?{access:CLAUDE_ACCESS[mode]??'custom'}:{})});
 const loggedOmissions=new Set<string>();
 /** Name the commands a session's report left out, once per distinct set, so a blank `/` entry can be diagnosed. */
 function logOmitted(session:string,names:string[]){
@@ -394,7 +398,7 @@ export class NativeClaudeConversation implements NativeConversationTransport{
    ...(bridged?(()=>{const update=this.integrationUpdate(state);return update?{integrationUpdate:update}:{};})():{}),
    ...(bridged&&this.fresh(state)?(()=>{const report=claudeCommandReport(state);
     if(report.runs)logOmitted(this.nativeId,report.omittedNames);
-    return {...(report.settings?{settings:{...report.settings}}:{}),
+    return {...(report.settings?{settings:claudeSettings(report.settings)}:{}),
      ...(report.runs?{commands:claudeRemoteCommands(report.commands),commandRuns:this.commandRuns(state),
       ...(report.omittedNames.length?{commandsOmitted:report.omittedNames.length}:{})}:{})};})():{})};
  }

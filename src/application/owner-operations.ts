@@ -175,7 +175,7 @@ export function isAgentPermission({action, target, params}: Operation) {
     case 'session.permission': return true;
     case 'live.change': return params.kind === 'permission';
     case 'session.native':
-      return params.field === 'approvals' || params.field === 'sandbox' || params.field === 'profile';
+      return params.field === 'access';
     case 'config.preview':
     case 'config.save': {
       const changes = params.changes;

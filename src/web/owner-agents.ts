@@ -394,7 +394,7 @@ export async function agentAction(
       return { ...done, ...settings };
     }
     case 'session.native': {
-      const field = z.enum(['model', 'effort', 'approvals', 'sandbox', 'profile']).parse(p.field);
+      const field = z.enum(['model', 'effort', 'access']).parse(p.field);
       const value = token.parse(p.value);
       const permission = isAgentPermission(a.input);
       if (permission) confirmPermission(value);

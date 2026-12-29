@@ -928,7 +928,7 @@ it('publishes the request ID contract and keeps private and identity requests on
       params:{generation:'live',permissionId:'pending',optionId:'deny',confirmValue:'deny',confirmation:'Atlas'}};
     expect(JSON.stringify((await callTool(decision)).content)).toContain('accepted');
     expect(respondPermissionV2).toHaveBeenCalledOnce();
-    for (const [field,value] of [['approvals','on-request'],['sandbox','workspace-write'],['profile','workspace']]) {
+    for (const [field,value] of [['access','auto']]) {
       const native = {action:'session.native',target:'Atlas',requestId:'native-'+field,
         params:{generation:'live',confirmation:'Atlas',field,value,confirmValue:value}};
       expect(JSON.stringify((await callTool(native)).content)).toContain('accepted');
@@ -980,7 +980,7 @@ it('keeps App missions and workspace work available to a verified permanent Assi
     for (const extra of [
       { requestId: undefined }, { action:'chat.inspect' },
       { action:'agent.create', params: {request:{reuseExistingIdentityAcknowledged:true}} },
-      { action:'session.native', params: {field:'sandbox'} },
+      { action:'session.native', params: {field:'access'} },
       { action:'receipt', params: {administration:true} },
     ]) expect((await invoke({...restart, ...extra})).isError).toBe(true);
     for (const mode of ['legacy','pause','1']) {
@@ -1132,7 +1132,7 @@ it('limits permission operations to the current authenticated personal Assistant
   writeFileSync(join(dir,'.ours-bridge','descriptor.json'),JSON.stringify(runtime));
   for (const request of [
     edit, {...edit,action:'session.permission'},
-    ...['approvals','profile','sandbox'].map(field=>({...edit,action:'session.native' as const,params:{field}})),
+    {...edit,action:'session.native' as const,params:{field:'access'}},
     {...edit,action:'config.save',params:{changes:{permissions}}},
   ] as const) {
     expect(()=>tickets.offerWork(runtime,request)).toThrow('forbidden');
@@ -1164,7 +1164,7 @@ it('applies a bound Assistant live.change to its own session without opening oth
   );
   const params = { ...selection, confirmation: target, confirmValue: value };
   expect(await run('live.change', 'wrong-value', { ...params, confirmValue: 'agent' })).toMatchObject({ state: 'rejected' });
-  expect(await run('session.native', 'native-self', { field: 'sandbox', value })).toMatchObject({ state: 'rejected' });
+  expect(await run('session.native', 'native-self', { field: 'access', value })).toMatchObject({ state: 'rejected' });
   expect(session).not.toHaveBeenCalled();
   const receipt = await run('live.change', 'self-live', params);
   expect(receipt).toMatchObject({ state: 'succeeded', effect: 'next_turn' });

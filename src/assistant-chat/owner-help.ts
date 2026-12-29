@@ -134,7 +134,7 @@ export const groups = {
     'session.permission':
       'Use the bound App Assistant and generation, permissionId and optionId from live.settings with pendingPermissions=true. Inspect private details in the App.',
     'session.native':
-      'Use generation, field and value. Approvals, sandbox and permission profiles require the bound App Assistant.',
+      'Use generation, field (model, effort or access) and value. Access is ask, auto or allow and requires the bound App Assistant.',
     'session.command':
       'Choose a supported native command that fulfills the request. The Owner need not name the slash command. Use generation, command and optional args (up to 2000 characters). For model or effort use the advertised choices.',
     'session.attach': 'Mission key and roleId. Add an existing session without restarting it.',

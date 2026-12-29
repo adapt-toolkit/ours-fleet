@@ -49,7 +49,7 @@ type Dependencies = ProfileServices & {
 };
 type Input = Record<string, unknown>;
 type Prompt = Parameters<NonNullable<RoleSessionControl['submitPromptV2']>>[0];
-const limits = { model: 200, effort: 32, approvals: 64, sandbox: 64, profile: 200 };
+const limits = { model: 200, effort: 32, access: 16 };
 
 export function modelChange(value: unknown): Change {
   const c = value as Change;
