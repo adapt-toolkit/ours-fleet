@@ -21,7 +21,7 @@ Everything with an effect outside this chat is a practice that the owner chooses
 
 What to explain: every agent posts its updates, questions and alerts to one place, the Feed, so nobody has to read each chat. It holds only what is still new or needs an answer. Sessions in a terminal or a desktop app can post there too when asked: "Send statuses in the Ours Feed".
 
-Practice: first a real update, then a real question. Pick one lesson ID for this request, such as `feed-` and the current date and time, and use it for both cards. Use exactly the texts below, translated into the owner's language.
+Practice: first a real update, then a real question. Pick one lesson ID for this request, `feed-` and the current date and time without colons, such as `feed-20261229T112400Z`, and use it for both cards. Use exactly the texts below, translated into the owner's language.
 
 1. **The update.** Publish it with `fleet_status_publish`, kind `update`, and `request_key` `lesson:<lesson ID>:update`:
    - title: `Your agents post to the Feed`

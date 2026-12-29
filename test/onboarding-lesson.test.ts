@@ -43,7 +43,8 @@ type Text = { title: string; body: string };
 const update = (id: string, text?: Text) => ({ ...card('update'), ...text, request_key: `lesson:${id}:update` });
 const question = (id: string, text?: Text) =>
   ({ ...card('question'), ...text, request_key: `lesson:${id}:question`, interaction: { mode: 'single', options } });
-const author = () => { activateChat(runtime); 
+const author = () => {
+  activateChat(runtime);
   // The Owner may call it anything: its role stays the same.
   return { identityCid: cid, role: 'Assistant', displayName: 'Nova', personal: verifiedChatBinding(runtime)! };
 };
@@ -72,7 +73,7 @@ const openFeed = () => markStatusesSeen(listFeed({ kind: 'global' }, { eligible:
 it('teaches with an update that waits in the Feed, then with a question, and continues from the answer', async () => {
   const who = author();
   expect(options).toHaveLength(2);
-  const first = await publish(who, update('feed-1'));
+  const first = await publish(who, update('feed-20261229T112400Z'));
   readChat(who);
   expect(waiting()).toEqual([first.status_id]);
   expect(await read(who, first.status_id)).toMatchObject({ state: 'active', seen: false });
