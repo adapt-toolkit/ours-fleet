@@ -341,7 +341,7 @@ export class TaskRoomApplicationService {
     if (request.template || request.noRoom || request.members || request.anonymous !== undefined)
       throw new FleetError('invalid_request', 'a layout task cannot be combined with a room template, no-room mode, member overrides or anonymity');
     let layout: { name: string; definition_hash: string };
-    try { layout = this.layouts().resolve(request.layout!); }
+    try { layout = this.layouts().resolve(request.layout!, !request.backlog); }
     catch (error) { throw new FleetError('invalid_request', (error as Error).message, { details: { layout: request.layout! } }); }
     const brief = request.briefFile ? readFileSync(request.briefFile, 'utf8') : request.brief;
     const task = await withTaskListsLock(() => persistTask({
@@ -366,7 +366,7 @@ export class TaskRoomApplicationService {
       else if (templateMission(task)) {
         if (layoutDefinitionHash(templateSource(task.execution_plan!)) !== task.layout!.definition_hash)
           throw new FleetError('conflict', 'The saved mission plan changed.');
-      } else if (!this.layouts().runExists(task.layout!) && this.layouts().resolve(task.layout!.name).definition_hash !== task.layout!.definition_hash)
+      } else if (!this.layouts().runExists(task.layout!) && this.layouts().resolve(task.layout!.name, true).definition_hash !== task.layout!.definition_hash)
         throw new FleetError('conflict', `room layout ${task.layout!.name} changed after it was chosen for this task; choose it again on the task page to use the edited version`);
       task = transitionTask(task.task_id, task.assistant_team?.seal);
       if (task.state === 'active' || task.state === 'review') return { task, status: 'already_active' };

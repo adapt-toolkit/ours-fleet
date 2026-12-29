@@ -1,3 +1,4 @@
+import { parse as parseYaml, stringify } from 'yaml';
 /** Real HTTP/task/layout persistence; only Cowork transport and agent runtime are faked. */
 import { agentId } from './fixtures/agent-id.mjs';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
@@ -1010,4 +1011,29 @@ it('explains fixed mission membership for an arbitrary named layout before resol
     expect(add.body).toMatchObject({accepted:false,error:{reason:'fixed_membership',message:preview.body.error.message}});
     expect(f.supervisor.spawn).not.toHaveBeenCalled();
   }finally{await f.server.close()}
+});
+
+
+it.each([false, true])('keeps an unconfigured team editable until models or layout are changed (empty=%s)', async empty => {
+  const f = await fixture();
+  try {
+    const path = join(root, 'fleet', 'agent_templates', 'Agent.yaml');
+    const original = readFileSync(path, 'utf8');
+    const pending = parseYaml(original); delete pending.brain;
+    writeFileSync(path, stringify(pending));
+    const definition = { version: 1, participants: { worker: { agent_template: 'Agent' } }, rooms: { main: { goal: 'Work', members: ['worker'] } } };
+    expect((await f.call('PUT', '/api/v1/room-layouts/later', { revision: 'absent', definition })).status).toBe(200);
+    const created = await f.call('POST', '/api/v1/tasks', { title: 'Choose models later', layout: 'later', backlog: true });
+    expect(created.status).toBe(201);
+    const id = created.body.task.task_id;
+    const refused = await f.call('POST', `/api/v1/tasks/${id}/start`);
+    expect(refused.status).toBeGreaterThanOrEqual(400);
+    expect(f.app.getTask(id).task.state).toBe('backlog');
+    expect(f.rooms.size).toBe(0); expect(f.supervisor.spawn).not.toHaveBeenCalled();
+    if (empty) expect((await f.call('PATCH', `/api/v1/tasks/${id}/layout`, { layout: EMPTY_TASK_LAYOUT, expectedLayout: 'later' })).status).toBe(200);
+    else writeFileSync(path, original);
+    expect((await f.call('POST', `/api/v1/tasks/${id}/start`)).status).toBe(202);
+    expect(f.app.getTask(id).task.state).toBe('active');
+    expect(f.supervisor.spawn).toHaveBeenCalledTimes(empty ? 0 : 1);
+  } finally { await f.server.close(); }
 });

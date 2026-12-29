@@ -175,7 +175,7 @@ export class RoomLayoutService {
     return layouts;
   }
   /** Reads only the named file, so an unrelated broken layout cannot block this one. */
-  definition(name: string): RoomLayoutDefinition {
+  definition(name: string, requireModels = false): RoomLayoutDefinition {
     if (name === EMPTY_TASK_LAYOUT) return emptyTaskLayout();
     if (!validLayoutKey(name)) throw Error(`room layout not found: ${name}`);
     const root = join(splitRootFor(this.configPath ?? defaultConfigPath()), 'room_layouts');
@@ -184,9 +184,12 @@ export class RoomLayoutService {
     if (!files.length) throw Error(`room layout not found: ${name}`);
     const def = readRoomLayout(join(root, files[0]));
     const cfg = loadConfig(this.configPath);
-    for (const participant of Object.values(def.participants))
-      if (participant.agent_template && !cfg.agentTemplates?.[participant.agent_template])
-        throw Error(`room layout ${name}: agent template not found: ${participant.agent_template}`);
+    for (const participant of Object.values(def.participants)) {
+      if (!participant.agent_template) continue;
+      const template = cfg.agentTemplates?.[participant.agent_template];
+      if (!template) throw Error(`room layout ${name}: agent template not found: ${participant.agent_template}`);
+      if (requireModels) configuredAgentTemplate(template, participant.agent_template);
+    }
     return def;
   }
   supervisor(id = 'inspect', templates: Record<string, AgentTemplateDefinition> = {}): NativeLayoutSupervisor {

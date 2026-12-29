@@ -134,8 +134,8 @@ export class TaskLayouts {
   }
 
   /** Resolve a layout for task creation: it must exist, parse and reference known Agent Templates. */
-  resolve(name: string): { name: string; definition_hash: string } {
-    return { name, definition_hash: layoutDefinitionHash(this.service().definition(name)) };
+  resolve(name: string, requireModels = false): { name: string; definition_hash: string } {
+    return { name, definition_hash: layoutDefinitionHash(this.service().definition(name, requireModels)) };
   }
 
   runExists(link: TaskLayoutLink): boolean { return existsSync(layoutRunPath(link.run_id)); }
