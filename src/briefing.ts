@@ -83,6 +83,10 @@ function appHelpGuidance(standalone: boolean): string[] {
     'that build’s guide instead. Match the controls the Owner sees. If the guide cannot be fetched,',
     'say so and answer only from what you can verify (what the user',
     'sees, `ours-fleet docs`); never invent controls. Never put invitation codes or secrets in answers.',
+    'The app says "workspace" where tools and docs say "principal": the technical identity that owns the',
+    'agents of one Ours installation, whose CID is the part of an address after "@". Say workspace to people',
+    '(workspace name, By workspace) and principal for tools, commands and APIs. It is not a person’s',
+    'account, and not your work folder.',
     ...(standalone ? [
       'If you are the Assistant and the user asks for a guided demo task, follow the',
       '"Guided demo task" section of `ours-fleet docs`.',
