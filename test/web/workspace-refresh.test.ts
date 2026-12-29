@@ -247,6 +247,143 @@ describe('workspace refresh rotation',()=>{
   });
 });
 
+describe('a browser that lost its newest cookies',()=>{
+  const day=86_400_000;
+  /** Renewals as the App makes them: the receipt is stored, then the new access is used. */
+  function browser({store,link,clock}: ReturnType<typeof open>) {
+    const issued=link(),chain=[issued];
+    const renew=(from=chain.at(-1)!,receipt?: string)=>{
+      const next=store.refresh(from.refreshToken,receipt);clock.now+=400;store.authenticate(next.accessToken);clock.now+=60_000;chain.push(next);return next;
+    };
+    return {issued,chain,renew,valid:()=>store.valid(issued.device.id)};
+  }
+  it('goes on with an earlier cookie and the newest receipt, one or several renewals back',()=>{
+    for(const lost of [1,2,5]) {
+      const world=open(),{store}=world,page=browser(world);
+      for(let i=0;i<6;i++)page.renew();
+      const newest=page.chain.at(-1)!,old=page.chain.at(-1-lost)!;
+      const back=page.renew(old,newest.receipt);
+      expect(back.refreshToken).not.toBe(newest.refreshToken);
+      // An ordinary renewal follows, and the same loss can be survived again with the newer receipt only.
+      page.renew(back);
+      expect(store.authenticate(page.renew(old,page.chain.at(-1)!.receipt).accessToken).id).toBe(page.issued.device.id);
+      // Whoever still holds the credential that was stood in for is a replay.
+      expect(()=>store.refresh(newest.refreshToken)).toThrow(WorkspaceRefreshReuseError);
+      expect(page.valid()).toBe(false);
+      store.close();
+    }
+  });
+  it('repeats a lost recovery answer, across a host restart, without a longer life',()=>{
+    const world=open(),{store,clock,reopen}=world,page=browser(world);
+    page.renew();const newest=page.renew(),old=page.chain[1];
+    const first=store.refresh(old.refreshToken,newest.receipt);
+    clock.now+=3*day;store.close();
+    const restarted=reopen(),again=restarted.refresh(old.refreshToken,newest.receipt);
+    expect([again.refreshToken,again.receipt,again.refreshExpiresAt]).toEqual([first.refreshToken,first.receipt,first.refreshExpiresAt]);
+    // Its receipt was stored and its access used, then the cookie was lost once more.
+    clock.now+=1000;restarted.authenticate(again.accessToken);
+    expect(()=>restarted.refresh(old.refreshToken,newest.receipt)).toThrow(WorkspaceRefreshReuseError);
+    expect(restarted.valid(page.issued.device.id)).toBe(false);
+    restarted.close();
+  });
+  it('replaces a renewal nobody used, and a holder of that answer is a replay',()=>{
+    const world=open(),{store,clock}=world,page=browser(world);
+    const old=page.renew(),newest=page.renew();
+    // The next renewal reached the host only; then the browser was killed with the older cookie on disk.
+    const unused=store.refresh(newest.refreshToken);clock.now+=1000;
+    const back=store.refresh(old.refreshToken,newest.receipt);
+    expect(back.refreshToken).not.toBe(unused.refreshToken);
+    expect(back.refreshExpiresAt).toBe(unused.refreshExpiresAt);
+    expect(()=>store.authenticate(unused.accessToken)).toThrow(WorkspaceDeviceAuthError);
+    expect(store.authenticate(back.accessToken).id).toBe(page.issued.device.id);
+    expect(()=>store.refresh(unused.refreshToken)).toThrow(WorkspaceRefreshReuseError);
+    store.close();
+  });
+  it('a spent cookie alone, or with any other receipt, is still a replay',()=>{
+    const cases: [string, (page: ReturnType<typeof browser>, other: ReturnType<typeof browser>) => string | undefined][]=[
+      ['none',()=>undefined],['empty',()=>''],['malformed',page=>page.chain.at(-1)!.receipt+'x'],
+      ['its own',page=>page.chain[1].receipt],['an earlier one',page=>page.chain[0].receipt],
+      ['a spent one',page=>page.chain[2].receipt],['of another link',(_page,other)=>other.chain.at(-1)!.receipt],
+      ['the refresh credential',page=>page.chain.at(-1)!.refreshToken],
+    ];
+    for(const [name,receipt] of cases) {
+      const world=open(),{store}=world,page=browser(world),other=browser(world);
+      for(let i=0;i<3;i++){page.renew();other.renew();}
+      expect(()=>store.refresh(page.chain[1].refreshToken,receipt(page,other)),name).toThrow(WorkspaceRefreshReuseError);
+      expect([page.valid(),other.valid()],name).toEqual([false,true]);
+      store.close();
+    }
+  });
+  it('a receipt alone is no credential, and a current cookie needs none',()=>{
+    const world=open(),{store}=world,page=browser(world);
+    page.renew();
+    const newest=page.chain.at(-1)!;
+    expect(()=>store.refresh(newest.receipt,newest.receipt)).toThrow(WorkspaceDeviceAuthError);
+    expect(()=>store.authenticate(newest.receipt)).toThrow(WorkspaceDeviceAuthError);
+    expect(()=>store.link(newest.receipt)).toThrow(WorkspaceDeviceAuthError);
+    expect(page.valid()).toBe(true);
+    for(const receipt of [undefined,page.chain[0].receipt,'owc.'+'x'.repeat(43)])page.renew(page.chain.at(-1),receipt);
+    expect(page.valid()).toBe(true);
+    store.close();
+  });
+  it('ends exactly with the earlier cookie\'s own life and with the link\'s',()=>{
+    for(const [late,kept] of [[-1,true],[0,false]] as const) {
+      const world=open(),{store,clock}=world,page=browser(world);
+      const old=page.renew();
+      for(let i=0;i<3;i++){clock.now+=2*day;page.renew();}
+      clock.now=old.refreshExpiresAt+late;
+      const attempt=()=>store.refresh(old.refreshToken,page.chain.at(-1)!.receipt);
+      if(kept)expect(attempt().device.id).toBe(page.issued.device.id);
+      else expect(attempt).toThrow(WorkspaceRefreshReuseError);
+      expect(page.valid()).toBe(kept);
+      store.close();
+    }
+    const world=open(),{store,clock}=world,page=browser(world);
+    const old=page.renew(),newest=page.renew();
+    clock.now=newest.refreshExpiresAt;
+    expect(()=>store.refresh(old.refreshToken,newest.receipt)).toThrow(WorkspaceDeviceAuthError);
+    store.close();
+  });
+  it('revives nothing after a revocation, and gives no link code for a spent cookie',()=>{
+    const world=open(),{store}=world,page=browser(world);
+    const old=page.renew(),newest=page.renew();
+    expect(store.revokeByRefreshHash(sha(old.refreshToken))).toBe(page.issued.device.id);
+    expect(()=>store.refresh(old.refreshToken,newest.receipt)).toThrow(WorkspaceDeviceAuthError);
+    const second=browser(world),spent=second.renew();second.renew();
+    expect(()=>store.link(spent.refreshToken)).toThrow(WorkspaceRefreshReuseError);
+    store.close();
+  });
+  it('survives a loss right after a link code only when that answer had arrived',()=>{
+    for(const arrived of [true,false]) {
+      const world=open(),{store,clock}=world,page=browser(world);
+      const before=page.renew();
+      const minted=store.link(before.refreshToken);clock.now+=1000;
+      const phone=store.enroll(minted.enrollment,minted.workspaceId,'phone',true);clock.now+=1000;
+      const attempt=()=>store.refresh(before.refreshToken,(arrived ? minted : before).receipt);
+      if(arrived)expect(store.authenticate(attempt().accessToken).id).toBe(page.issued.device.id);
+      else expect(attempt).toThrow(WorkspaceRefreshReuseError);
+      expect([page.valid(),store.valid(phone.device.id)]).toEqual([arrived,arrived]);
+      store.close();
+    }
+  });
+  it('a whole copied profile is found when the other holder comes back',()=>{
+    const world=open(),{store,clock}=world,page=browser(world);
+    const old=page.renew(),newest=page.renew();
+    // The copy uses old cookie and receipt, and makes a link for someone else.
+    const copy=store.refresh(old.refreshToken,newest.receipt);clock.now+=1000;store.authenticate(copy.accessToken);
+    const minted=store.link(copy.refreshToken),child=store.enroll(minted.enrollment,minted.workspaceId,'not the owner',true);
+    expect(()=>store.refresh(newest.refreshToken,newest.receipt)).toThrow(WorkspaceRefreshReuseError);
+    expect([page.valid(),store.valid(child.device.id)]).toEqual([false,false]);
+    store.close();
+  });
+  it('receipts are not stored on the host',()=>{
+    const world=open(),page=browser(world);
+    page.renew();
+    for(const value of page.chain){expect(value.receipt).toMatch(/^owc\.[\w-]{43}$/);expect(disk(world.dir)).not.toContain(value.receipt.slice(4));}
+    world.store.close();
+  });
+});
+
 describe('fixed bearer transition',()=>{
   it('exchanges a fixed bearer once, keeping the device and retiring the old token',()=>{
     const {store,clock}=open();

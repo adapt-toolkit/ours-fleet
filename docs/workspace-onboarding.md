@@ -72,6 +72,22 @@ close. Links issued earlier stay, because that credential did not exist yet. Thi
 first repeat; it is deliberate, so that an answer lost on the way does not cost
 the user their link.
 
+A browser can lose more than an answer. It writes new cookies to disk with a
+delay, so one that is killed soon after a renewal starts again with an earlier
+cookie, although it had used the later one. Every answer with a refresh
+credential therefore carries a `receipt`, derived on this host from that
+credential and not stored here. The App stores it in this browser before it uses
+the answer's access credential, and returns it with the next `devices/refresh`.
+An unexpired earlier credential together with the receipt of a later credential
+of the same link stands in for that later one, under the same rules: unspent, it
+rotates; spent with a successor nobody used, that successor is given again or
+replaced, without a longer life; anything else is a replay. Neither works alone: a copied spent credential is still a replay, and a
+receipt without a cookie of the link is nothing. The stand-in spends the later
+credential, so whoever else holds it is a replay on their next refresh.
+Receipts are optional. An App or account server that sends none, and a host that
+issues none, work as described above without them. A link code still needs the
+current credential.
+
 An access credential cannot create a link code: `devices/link` needs the link's
 current refresh credential, which the account server sends only after a recent
 reauthentication of the owning account. That requirement stops a copied access
