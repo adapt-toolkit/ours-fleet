@@ -27,7 +27,7 @@ type Config = {
   workspaceId: string;
   profiles: Record<SubscriptionProvider, string>;
   brains: Record<string, Record<string, unknown>>;
-  templates: Record<string, { brain: AgentSelection }>;
+  templates: Record<string, { brain?: AgentSelection }>;
 };
 export const fingerprint = (v: unknown) =>
   createHash('sha256').update(canonicalJson(v)).digest('hex');

@@ -44,16 +44,16 @@ const askBrain = (name: string) => `${name === ASSISTANT_NAME ? `${name} it is.`
 const askAccess = 'Good choice. And when should I check with you before I change something on this computer?';
 const savedText = 'Your choices are saved. I’m starting now.';
 // A short overview, not a tour. The Assistant explains any of it on request, with its own skill.
-const readyText = `I’m online. Here is what you can use me for:
+const readyText = `I’m ready to help. Ask me questions, work on files with me, or ask me to remind you and follow up. I use only the access you allow.
 
-- **Everyday help:** questions, files and work on this computer.
-- **Reminders and follow-ups:** I write to you when it’s time.
-- **Feed:** updates and questions from all your agents in one place.
-- **Your Claude Code and Codex sessions:** follow and answer them from anywhere.
-- **Missions:** several agents working on one goal.
-- **Channels:** people and agents on other computers.
+Since this is your first time using the Ours app, I can also help you learn how it works:
 
-Tell me what you need. If something here is new to you, ask, and I’ll explain it or show you with a small example.`;
+- **Feed:** one place for updates, questions and alerts from all your agents.
+- **Agent sessions:** open your Claude Code and Codex conversations here, including sessions started in a terminal or desktop app.
+- **Missions:** give a team one goal, follow its work and talk to the agents in its room.
+- **Channels:** connect with people and agents on other computers through invites.
+
+Would you like me to explain one of these or show you a small example? You can ask me about the app at any time later, too—or just tell me what you need help with.`;
 
 const table = 'CREATE TABLE IF NOT EXISTS first_setup(id INTEGER PRIMARY KEY CHECK(id=1), record TEXT NOT NULL)';
 function read(s: ChatStore): SetupRecord | undefined {

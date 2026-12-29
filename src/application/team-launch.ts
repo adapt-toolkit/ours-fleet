@@ -1,3 +1,4 @@
+import { configuredAgentTemplate } from '../config.js';
 import { pinSelection } from './session-catalog.js';
 import { layoutSupervisorId } from '../rooms-tasks/layout-control.js';
 import { recordedMemberName } from '../rooms-tasks/task-state.js';
@@ -164,7 +165,7 @@ function validateLayout(
   for (const [name, template] of Object.entries(templates)) {
     template.cwd = task.workspace.path;
     if (returning && (!returning.key || source.participants[returning.key].agent_template !== name)) continue;
-    const role = input.cfg.resolveAgentDefinition?.('TeamCheck_' + name, template);
+    const role = input.cfg.resolveAgentDefinition?.('TeamCheck_' + name, configuredAgentTemplate(template, name));
     if (!role) return deny('permissions');
     const analysis = analyzeRolePermissions(role);
     if (
@@ -391,7 +392,7 @@ export async function checkTeamSession(
     const added = state.additional_members?.[key];
     const template = added && state.agent_templates?.[added.template];
     if (!template) return deny('seat');
-    const expected = loadConfig(configPath).resolveAgentDefinition?.(role.name, template);
+    const expected = loadConfig(configPath).resolveAgentDefinition?.(role.name, configuredAgentTemplate(template, role.name));
     if (!expected || !same(runtimeFields(expected), runtimeFields(role))) return deny('role');
     return;
   }
@@ -403,7 +404,7 @@ export async function checkTeamSession(
     if (!seat) return deny('seat');
     const template = templates[source.participants[key].agent_template!];
     const actual = seatTemplate(task, key, template);
-    const expected = loadConfig(configPath).resolveAgentDefinition?.(role.name, actual);
+    const expected = loadConfig(configPath).resolveAgentDefinition?.(role.name, configuredAgentTemplate(actual, role.name));
     if (!expected || !same(runtimeFields(expected), runtimeFields(role))) return deny('role');
     const choice = teamSelection(
       new FleetConfigService({ configPath }),

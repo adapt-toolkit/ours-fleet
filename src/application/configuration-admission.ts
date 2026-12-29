@@ -24,7 +24,7 @@ function choices(config: FleetConfig) {
   for (const watchdog of config.watchdogs) add('watchdog:' + watchdog.name, watchdog.resolvedAgent);
   for (const [id, brain] of Object.entries(config.brainPresets ?? {})) add('brain:' + id, brain);
   for (const [id, template] of Object.entries(config.agentTemplates ?? {})) {
-    if ('inline' in template.brain) add('template:' + id, template.brain.inline);
+    if (template.brain && 'inline' in template.brain) add('template:' + id, template.brain.inline);
   }
   return values;
 }

@@ -1,3 +1,4 @@
+import { configuredAgentTemplate } from '../config.js';
 import { randomUUID } from 'node:crypto';
 import { existsSync, mkdirSync, readdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
@@ -86,7 +87,7 @@ export class NativeLayoutSupervisor implements LayoutSupervisor {
       recheck();
       agentDefinition=seatTemplate(task,key,definition,true);
     }
-    const options: import('../spawn.js').SpawnOpts = { name, temp: true, configPath: this.configPath, agentDefinition,
+    const options: import('../spawn.js').SpawnOpts = { name, temp: true, configPath: this.configPath, agentDefinition: agentDefinition ? configuredAgentTemplate(agentDefinition, template) : undefined,
       ...(task ? { taskOwner: { taskId: task.task_id, layout: { runId: this.runId, participant: key },
         creationActionId: `${this.runId}:${key}` } } : {}),
       creationActionId: `${this.runId}:${key}`, surface: review ? 'web' : 'cli' };
@@ -228,6 +229,7 @@ export class RoomLayoutService {
       if (bindings[key] || !participant.agent_template) continue;
       const template = (scope.templates ?? cfg.agentTemplates)?.[participant.agent_template];
       if (!template) throw Error(`agent template not found: ${participant.agent_template}`);
+      configuredAgentTemplate(template, participant.agent_template);
       templates[participant.agent_template] = { ...structuredClone(template), ...(scope.cwd && !(scope.roleLabels && template.cwd) ? { cwd: scope.cwd } : {}) };
       const roleRef = (scope.roleLabels ?? cfg.agentTemplateRoleRefs)?.[participant.agent_template];
       if (roleRef) roleLabels[participant.agent_template] = roleRef;

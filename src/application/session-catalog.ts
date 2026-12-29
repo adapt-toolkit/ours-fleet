@@ -176,6 +176,8 @@ export class SessionCatalog {
     const request = body as
       { selectionRevision?: unknown; models?: Record<string, unknown> } | undefined;
     const requested = request?.models;
+    if (!!requested?.development !== !!requested?.review)
+      throw new FleetError('invalid_request', 'Choose both Developer and Critic models, or leave mission models for later');
     // Older clients have no revision. Pin their selection from request admission.
     const revision =
       request?.selectionRevision === undefined ? selectionRevision() : request.selectionRevision;
@@ -193,6 +195,7 @@ export class SessionCatalog {
     const models = {} as InitAnswers['models'];
     for (const work of ONBOARDING_WORK) {
       const choice = requested?.[work];
+      if (work !== 'coordination' && choice === undefined) continue;
       const label = PURPOSE_BRAINS[work].label;
       if (!choice || typeof choice !== 'object' || !('effort' in choice))
         throw new FleetError(

@@ -35,7 +35,7 @@ export interface InitAnswers {
   assistantName?: string;
   subscriptions: Subscription[];
   assignmentStrategy: AssignmentStrategy;
-  models: Record<WorkKind, PurposeChoice>;
+  models: Partial<Record<WorkKind, PurposeChoice>> & { coordination: PurposeChoice };
 }
 
 export interface Choice<T> { label: string; value: T }
@@ -213,7 +213,7 @@ export function formatSetupSummary(answers: InitAnswers, configuration: string):
     : configExists ? 'only the manifest exists'
       : rootExists ? 'only the split configuration directory exists' : 'neither target exists';
   const friendly = (work: WorkKind) => {
-    const choice = answers.models[work];
+    const choice = answers.models[work]!;
     return `${PURPOSE_BRAINS[work].label} Brain (${PURPOSE_BRAINS[work].id}): ${labelOf(choice)} (${
       subscriptionFor(choice) === 'codex' ? 'Codex' : 'Claude'}, ${choice.model}), effort ${choice.effort ?? 'none (model has no effort setting)'}`;
   };
@@ -223,7 +223,7 @@ export function formatSetupSummary(answers: InitAnswers, configuration: string):
     `  Split configuration: ${splitRoot}`,
     `  Existing state: ${existing}`,
     `  Model assignment: ${answers.assignmentStrategy === 'one-model' ? 'one model for every job' : 'different models by job'}`,
-    ...WORK_KINDS.map(work => `  ${friendly(work)}`),
+    ...WORK_KINDS.filter(work => answers.models[work]).map(work => `  ${friendly(work)}`),
     '  Availability: catalog support is not a recommendation or entitlement claim',
     '  Entitlement check: run ours-fleet doctor for Codex; Claude is validated when a role launches',
     '  Automatic model fallback: none (no model_chain is generated)',
@@ -232,7 +232,9 @@ export function formatSetupSummary(answers: InitAnswers, configuration: string):
     '  Team: LocalCoordinator + Developer + Critic',
     '  Gated engineering: Engineer (gate pipeline) + independent Critic',
     '  Assistant: Coordination Brain',
-    '  Brains: three editable purpose Brains (development, critic, coordination); change them or add more in Settings > Brains',
+    answers.models.development && answers.models.review
+      ? '  Brains: three editable purpose Brains (development, critic, coordination); change them or add more in Settings > Brains'
+      : '  Brains: personal Assistant only; choose mission models when you need a team',
     '',
     'After the final Yes, Fleet performs host service setup before publishing the complete configuration.',
     'A hard termination after that Yes can leave host integration or private stage/recovery evidence to inspect.',
@@ -272,9 +274,13 @@ export function generateSetup(answers: InitAnswers): GeneratedSetup {
     '  permissions: { approval: ask, filesystem: workspace }',
     '',
   ].join('\n'));
+  if (!answers.models.coordination) throw new Error('Choose a model for the personal Assistant');
+  if (!!answers.models.development !== !!answers.models.review)
+    throw new Error('Choose both Developer and Critic models, or leave mission models for later');
   for (const work of WORK_KINDS) {
     const proposed = answers.models?.[work];
-    if (!proposed || !answers.subscriptions.includes(subscriptionFor(proposed)))
+    if (!proposed) continue;
+    if (!answers.subscriptions.includes(subscriptionFor(proposed)))
       throw new Error(`${work} uses a model outside the selected subscriptions`);
     const matches = supported.filter(model => model.harness === proposed.harness
       && model.session === proposed.session && model.model === proposed.model);
@@ -289,8 +295,7 @@ export function generateSetup(answers: InitAnswers): GeneratedSetup {
     files.set(`brains/${PURPOSE_BRAINS[work].id}.yaml`, purposeBrainYaml(work, proposed));
   }
   if (answers.assignmentStrategy === 'one-model') {
-    const tuples = new Set(WORK_KINDS.map(work => {
-      const model = answers.models[work];
+    const tuples = new Set(Object.values(answers.models).map(model => {
       return `${model.harness}\0${model.session}\0${model.model}`;
     }));
     if (tuples.size !== 1)
@@ -301,7 +306,9 @@ export function generateSetup(answers: InitAnswers): GeneratedSetup {
     if (role === 'Coordinator') continue;
     files.set(`agent_templates/${role}.yaml`, [
       `role: { ref: ${role} }`,
-      `brain: { ref: ${PURPOSE_BRAINS[ROLE_WORK[role]].id} }`,
+      // First use configures only the personal Assistant, never future mission models.
+      ...(answers.models.development && answers.models.review
+        ? [`brain: { ref: ${PURPOSE_BRAINS[ROLE_WORK[role]].id} }`] : []),
       'coordinator: Assistant',
       // Temporary default while the product is being tested: prepared agents work without asking.
       'permissions: { approval: allow, filesystem: unrestricted }',
@@ -339,13 +346,14 @@ export class SetupRestoredError extends Error {}
 export function purposeBrainConflicts(configuration: string, answers: InitAnswers): string[] {
   const brains = join(splitRootFor(resolve(configuration)), 'brains');
   return WORK_KINDS.flatMap(work => {
+    const wanted = answers.models[work];
+    if (!wanted) return [];
     const { id } = PURPOSE_BRAINS[work];
     const path = join(brains, `${id}.yaml`);
     if (!existsSync(path)) return [];
     let value: Record<string, unknown>;
     try { value = (parseYaml(readFileSync(path, 'utf8')) ?? {}) as Record<string, unknown>; }
     catch { return [`brains/${id}.yaml exists and cannot be read`]; }
-    const wanted = answers.models[work];
     const same = value.harness === wanted.harness && (value.session ?? 'acp') === wanted.session
       && value.model === wanted.model && (value.effort ?? null) === wanted.effort;
     return same ? [] : [`brains/${id}.yaml already exists with different settings`];
