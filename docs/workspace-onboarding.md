@@ -37,11 +37,11 @@ the code on its way could put another computer in its place.
 
 Linking is between the browser and this computer, inside a sealed channel:
 
-1. The browser makes its own key pair. The private key cannot be read out, not
-   even by the page; the browser keeps it and only signs with it. Script running
-   in the App's page can still use it while the page is open.
-2. It opens the channel. This computer proves the key named in the code; a
-   browser that meets any other key sends nothing.
+1. The browser makes its own key pair. The bytes of the private key cannot be
+   exported. Code running in the App's page, which is trusted, can still use the
+   key and pass the key object on.
+2. It opens the channel. This computer proves the key named in the code. With any
+   other key the handshake fails, and no code or workspace request is sent.
 3. It presents the code. This computer stores the device's public key. An answer
    lost on the way is asked for again: the same key and code give the same device.
 
@@ -54,8 +54,10 @@ ours-fleet devices --remove <id>   # end one device's access
 ours-fleet web revoke-all          # end every device and session
 ```
 
-Devices in the App does the same, and signing out removes this browser's own
-link. A removal closes that device's open requests, streams and sockets at once;
+Devices in the App does the same. Signing out asks this computer to remove the
+browser's own link. If the computer is offline or the browser's storage fails, the
+link can remain: the App then says so, and the link is removed on the computer with
+the command above. A removal closes that device's open requests, streams and sockets at once;
 other devices continue. The account server takes no part and cannot recover,
 replace or create a link.
 
@@ -84,8 +86,9 @@ every second where it leads. When it is confirmed to lead anywhere else, Fleet
 stops the connector and does not start it again by itself. Check the tunnel in
 the App or in Cloudflare, then run `ours-fleet web restart`. If the connector does
 not answer the question, the tunnel stays open, one line is logged and Fleet keeps
-asking. Another service on this computer could be reachable for about a second
-before the stop; services that listen locally should not rely on that alone.
+asking. Until the stop, another service on this computer may be reachable: about a
+second when the connector answers, and without a limit while it does not. Do not
+rely on this check to protect services that listen locally.
 
 ### Updating from a version with renewed links
 
