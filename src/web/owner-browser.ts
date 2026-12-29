@@ -10,6 +10,8 @@ import { checkTarget } from './owner-consent.js';
 type Lease = Pick<BrowserSession, 'id' | 'absoluteExpiresAt'> & { workspace?: string };
 // A lease comes only from the authenticated personal App routes. Never
 // expose a browser cookie, access token or login code through MCP.
+/** How long after its last request a device counts as having the App open. */
+const OPEN_MS = 5 * 60_000;
 const sessions = new WeakMap<WebAuth, Map<string, Lease & {scope:string}>>();
 export function bindAppBrowser(auth: WebAuth, scope: string, session: Lease) {
   const index = sessions.get(auth) ?? new Map<string, Lease & {scope:string}>();
@@ -17,7 +19,8 @@ export function bindAppBrowser(auth: WebAuth, scope: string, session: Lease) {
   for (const [id,lease] of index) if (!auth.sessionValid(lease)) index.delete(id);
   if (index.size >= 2048 && !index.has(session.id)) return;
   const workspace = session.workspace ?? (prior?.scope === scope ? prior.workspace : undefined);
-  index.set(session.id, {id:session.id,absoluteExpiresAt:session.absoluteExpiresAt,scope,workspace});
+  // A linked device keeps its access while the App is closed; only one in use now counts as open.
+  index.set(session.id, {id:session.id,absoluteExpiresAt:Math.min(session.absoluteExpiresAt,Date.now()+OPEN_MS),scope,workspace});
   sessions.set(auth,index);
 }
 function denied(): never {

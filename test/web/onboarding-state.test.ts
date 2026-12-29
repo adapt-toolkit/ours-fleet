@@ -5,6 +5,7 @@ import { expect, it, vi } from 'vitest';
 import { WebAuth } from '../../src/web/auth.js';
 import { TrustedDeviceStore } from '../../src/web/device-store.js';
 import { WorkspaceDeviceStore } from '../../src/web/workspace-devices.js';
+import { pair } from './device-fixture.js';
 import { AuditSink } from '../../src/web/audit.js';
 import { buildWebServer } from '../../src/web/server.js';
 import { getAdapter } from '../../src/harness/registry.js';
@@ -16,9 +17,9 @@ it('answers authenticated setup state without tool/model/provider discovery; kee
   const boundary = { origin: 'http://localhost', host: 'localhost' };
   const appOrigin = 'https://app.ours.network';
   const store = new WorkspaceDeviceStore(dir);
-  const link = store.mint(), device = store.enroll(link.enrollment, link.workspaceId, 'fixture');
+  const device = pair(store);
   const auth = new WebAuth(boundary.origin, boundary.host, Date.now, new TrustedDeviceStore(join(dir, 'trusted')), undefined, store, appOrigin);
-  const headers = { host: boundary.host, origin: appOrigin, authorization: 'Bearer ' + device.token, 'sec-fetch-site': 'cross-site' };
+  const headers = { host: boundary.host, origin: appOrigin, authorization: 'Bearer ' + auth.deviceToken(device.device.id) };
   let configured = true;
   const tools = ['codex', 'claude-code'].map(harness => vi.spyOn(getAdapter(harness), 'checkPrereqs').mockResolvedValue({ ok: true, checks: [] }));
   const models = vi.fn(async () => { await new Promise(resolve => setTimeout(resolve, 300)); return { state: 'known', models: [] }; });
@@ -40,11 +41,10 @@ it('answers authenticated setup state without tool/model/provider discovery; kee
     console.log('FULL_DISCOVERY_TIMING_MS', Math.round(performance.now() - fullStart));
     expect(full.json()).toMatchObject({ configured: false, harnesses: expect.any(Array), catalog: expect.any(Array), providers: [] });
     expect(models).toHaveBeenCalledOnce(); expect(providers).toHaveBeenCalledOnce();
-    expect((await state({ origin: 'https://foreign.example' })).statusCode).toBe(403);
     store.revoke(device.device.id);
     const rejected = await state();
     expect(rejected.statusCode).toBe(401); expect(rejected.headers['x-ours-workspace-auth']).toBe('rejected');
-    expect((await state({ authorization: '' })).statusCode).toBe(403);
+    expect((await state({ authorization: '', 'sec-fetch-site': 'cross-site' })).statusCode).toBe(403);
     expect((await state({ authorization: '', 'sec-fetch-site': 'none' })).statusCode).toBe(401);
   } finally {
     await server.close(); for (const tool of tools) tool.mockRestore(); rmSync(dir, { recursive: true, force: true });

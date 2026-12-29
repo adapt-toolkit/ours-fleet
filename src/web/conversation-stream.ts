@@ -100,7 +100,7 @@ export function registerConversationStream(app: FastifyInstance, services: WebSe
     const resync=(reason:string,retry=true)=>writer.send('resync',{reason,retry,capability:'degraded'});
     const valid=()=>{
       if(!allowed()){close();return false;}
-      if(auth.sessionValid(browser))return true;writer.send('resync',{reason:'auth-expired',retry:browser.rotating?'authenticate':'reauthenticate',capability:'auth-expired'});close();return false;};
+      if(auth.sessionValid(browser))return true;writer.send('resync',{reason:'auth-expired',retry:'reauthenticate',capability:'auth-expired'});close();return false;};
     const stopFollow=()=>{epoch++;abort.abort();abort=new AbortController();follow?.close();follow=undefined;};
     const open=async()=>{
       const current=++epoch, signal=abort.signal;
@@ -145,7 +145,7 @@ export function registerConversationStream(app: FastifyInstance, services: WebSe
     for(const [name,value] of Object.entries(reply.getHeaders()))if(value!==undefined)reply.raw.setHeader(name,Array.isArray(value)?value:String(value));
     reply.raw.writeHead(200,{'Content-Type':'text/event-stream; charset=utf-8','Cache-Control':'no-store','X-Accel-Buffering':'no'});
     reply.raw.flushHeaders();reply.raw.once('close',close);connections.add(close);
-    binding=auth.bindTransport(browser,()=>{writer.send('resync',{reason:'auth-expired',capability:'auth-expired',retry:browser.rotating?'authenticate':'reauthenticate'});close();});
+    binding=auth.bindTransport(browser,()=>{writer.send('resync',{reason:'auth-expired',capability:'auth-expired',retry:'reauthenticate'});close();});
     try {
       // Factory callbacks can be synchronous; defer handling until the owner can be borrowed.
       owner=services.observeRole(request.params.id,state=>queueMicrotask(()=>changed(state)));

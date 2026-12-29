@@ -85,6 +85,7 @@ import { inManagedEnvironment } from './application/team-authority.js';
 import { isSessionBackend } from './session/backends.js';
 import { startWebConsole } from './web/runtime.js';
 import { requestWebControl, webControlPath } from './web/control.js';
+import type { WorkspaceDevice } from './web/workspace-devices.js';
 import { WebServiceManager } from './web/service.js';
 import { WebAccessStore, passwordAccess, validatePublicOrigin } from './web/access.js';
 import {
@@ -1750,6 +1751,8 @@ async function finishWorkspaceService(pending: PendingTunnelSetup, configuration
       if(record){pending={...pending,confirmedPort:undefined,requestedPorts:[...(pending.requestedPorts ?? []),bound.port]};savePendingTunnelSetup(pending);}
       // The single-use challenge binds the workspace here; it is consumed only once the target is configured.
       await configureWorkspacePort(pending,pending.hostWorkspaceId,bound.port);
+      // The connector refuses to run while its tunnel still leads to this host's earlier address.
+      await requestWebControl('reopen-tunnel');
       if(record) savePendingTunnelSetup({...pending,confirmedPort:bound.port});
     } else if(requiredPort!==undefined && bound.port!==requiredPort)throw Error(`The setup window has expired and the tunnel points at port ${requiredPort}, but this host could only bind port ${bound.port}. Free port ${requiredPort} on this host`);
     rmSync(joinPath(stateRoot(),'web','port-selection.json'),{force:true});
@@ -1780,6 +1783,25 @@ program.command('link-device').description('create a single-use workspace device
       process.stdout.write(await QRCode.toString(code,{type:'terminal',small:true}));
       process.stdout.write('\n'+code+'\n');
     } catch(e) { die(e); }
+  });
+
+program.command('devices').description('list the devices linked to this workspace, or remove one')
+  .option('--remove <id>', 'end this device\'s access now and close everything it has open')
+  .option('--json', 'print the list as JSON')
+  .action(async (opts: { remove?: string; json?: boolean }) => {
+    try {
+      if (opts.remove !== undefined) {
+        const result = await requestWebControl({ command: 'remove-device', id: opts.remove });
+        if (!result?.removed) throw new Error('No linked device has this ID. Run ours-fleet devices to see them.');
+        process.stdout.write('Device removed. To use it again, link it with a new code.\n');
+        return;
+      }
+      const devices = ((await requestWebControl('list-devices'))?.devices ?? []) as WorkspaceDevice[];
+      const linked = devices.filter(device => device.revokedAt === null);
+      if (opts.json) { process.stdout.write(JSON.stringify(linked) + '\n'); return; }
+      if (!linked.length) { process.stdout.write('No linked devices. Run ours-fleet link-device to add one.\n'); return; }
+      for (const device of linked) process.stdout.write(`${device.id}  ${device.label}  last used ${new Date(device.lastUsedAt).toISOString()}\n`);
+    } catch (e) { die(e); }
   });
 
 webCommand.command('revoke-all').description('revoke all trusted browsers and active web sessions')
