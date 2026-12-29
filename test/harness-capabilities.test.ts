@@ -1,3 +1,4 @@
+import { MODEL_LIST_REASONS } from '../src/subscriptions/cli.js';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -66,8 +67,10 @@ describe('adapter-owned model capabilities', () => {
   it('marks Codex models unavailable with the reason when the account cannot be asked', async () => {
     const report = await facts(async () => ({ state: 'unknown', reason: 'codex app-server exited' }));
     const codex = report.harnesses[0];
-    expect(codex.discovery).toEqual({ state: 'unknown', reason: 'codex app-server exited' });
-    expect(codex.models.every(model => !model.available && model.reason?.includes('codex app-server exited'))).toBe(true);
+    // The runtime's own words can repeat private values: only Fleet's text for the problem is reported.
+    expect(codex.discovery).toEqual({ state: 'unknown', problem: 'refused', reason: MODEL_LIST_REASONS.refused });
+    expect(codex.models.every(model => !model.available && model.reason?.includes(MODEL_LIST_REASONS.refused))).toBe(true);
+    expect(JSON.stringify(report)).not.toContain('codex app-server exited');
     expect(validateBrainChoice(report, { harness: 'codex', model: 'gpt-6.1-sol', effort: 'high' }))
       .toMatchObject({ ok: false, code: 'model_unavailable' });
   });
@@ -204,7 +207,7 @@ describe('web harness discovery deadlines', () => {
     await vi.advanceTimersByTimeAsync(15_000);
     const result = await Promise.race([pending, Promise.resolve(undefined)]);
     expect(result?.harnesses[0].discovery?.state).toBe('known');
-    expect(result?.harnesses[1].discovery).toMatchObject({ state: 'unknown', reason: expect.stringMatching(/timed out/) });
+    expect(result?.harnesses[1].discovery).toMatchObject({ state: 'unknown', problem: 'timeout', reason: MODEL_LIST_REASONS.timeout, pending: true });
     expect(result?.harnesses[1].models.every(model => !model.available)).toBe(true);
   });
 
