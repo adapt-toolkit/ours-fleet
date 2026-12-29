@@ -1,3 +1,5 @@
+import { appGuideUrl } from '../src/app-guide.js';
+import { VERSION } from '../src/version.js';
 import { describe, it, expect } from 'vitest';
 import { APP_GUIDE_URL, generateBriefing } from '../src/briefing.js';
 import { livenessNote, oversightTaxonomy, oversightTaxonomyLines } from '../src/session/control.js';
@@ -92,7 +94,7 @@ describe('generateBriefing', () => {
       expect(text, branch).toContain(`first fetch ${APP_GUIDE_URL}`);
       expect(text, branch).toMatch(/never invent controls/);
     }
-    expect(APP_GUIDE_URL).toBe('https://app.ours.network/llms.txt');
+    expect(APP_GUIDE_URL).toBe(appGuideUrl(VERSION));
     expect(branches.standalone).toContain('"Guided demo task" section of `ours-fleet docs`');
     expect(branches.roomMember).not.toContain('Guided demo task');
   });

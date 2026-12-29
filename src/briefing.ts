@@ -1,3 +1,5 @@
+import { APP_GUIDE_URL } from './app-guide.js';
+export { APP_GUIDE_URL } from './app-guide.js';
 import { addressNote } from './application/agent-contact.js';
 import { isSessionBackend } from './session/backends.js';
 import { ownerChannelInstructions, ownerTelegramChannel } from './web/telegram-routes.js';
@@ -71,16 +73,15 @@ function ownerAttentionGuidance(role: ResolvedRole): string[] {
   ];
 }
 
-/** Public, deployed app help; its source is ours-app `web/public/llms.txt`. */
-export const APP_GUIDE_URL = 'https://app.ours.network/llms.txt';
-
 /** Every role answers app questions from the public guide; standalone roles also learn the demo recipe. */
 function appHelpGuidance(standalone: boolean): string[] {
   return [
     '', '## ours app help',
     'For questions about using the ours app (where something is, how to invite, accept, create, review,',
     `finish or delete), first fetch ${APP_GUIDE_URL} and answer from it, naming the exact path and`,
-    'labels. If it cannot be fetched, say so and answer only from what you can verify (what the user',
+    'labels. This guide follows the Fleet release channel; if the Owner uses another app build, read',
+    'that build’s guide instead. Match the controls the Owner sees. If the guide cannot be fetched,',
+    'say so and answer only from what you can verify (what the user',
     'sees, `ours-fleet docs`); never invent controls. Never put invitation codes or secrets in answers.',
     ...(standalone ? [
       'If you are the Assistant and the user asks for a guided demo task, follow the',
