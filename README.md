@@ -2012,7 +2012,7 @@ and member status and choose supported recovery. These checks do not restart age
 recreate identities, redeem invites, or rewrite lifecycle state. Temporary room agents
 remain transient across host reboot; retained launch records do not restore them.
 
-See [models, efforts and Brains](presets/README.md) for the adapter model catalog, the three purpose Brains setup creates, and runtime requirements.
+See [models, efforts and Brains](presets/README.md) for the adapter model catalog, personal-only first-use setup and explicit mission Brain selection, and runtime requirements.
 
 ### YAML room layouts
 
