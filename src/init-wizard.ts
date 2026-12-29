@@ -1,3 +1,4 @@
+import { ASSISTANT_NAME } from './assistant-chat/setup.js';
 import {
   chmodSync, closeSync, constants, existsSync, fsyncSync, lstatSync, mkdirSync,
   openSync, readFileSync, readdirSync, renameSync, rmSync, statSync,
@@ -315,8 +316,9 @@ export function generateSetup(answers: InitAnswers): GeneratedSetup {
     if (!/^permissions: .*$/m.test(assistant)) throw new Error('Missing Assistant permission preset');
     assistant = assistant.replace(/^permissions: .*$/m, `permissions: { approval: ${access.approval}, filesystem: ${access.filesystem} }`);
   }
-  if (answers.assistantName && answers.assistantName !== 'Assistant')
-    assistant += `identity: ${JSON.stringify(answers.assistantName)}\n`;
+  // Only the display name of a new Assistant. An existing agent file is never rewritten.
+  if (answers.assistantName !== 'Assistant')
+    assistant += `identity: ${JSON.stringify(answers.assistantName ?? ASSISTANT_NAME)}\n`;
   files.set('agents/Assistant.yaml', assistant);
   for (const name of ['single', 'pair', 'team', 'engineering']) {
     files.set(`room_templates/${name}.yaml`, preset(`room_templates/${name}.yaml`));
