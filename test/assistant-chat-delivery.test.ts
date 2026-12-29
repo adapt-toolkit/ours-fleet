@@ -49,14 +49,16 @@ it('persists authenticated input before admission, isolates scope and denies raw
   expect((await app.inject({method:'POST',url:'/api/v1/roles/Assistant/live-presence',headers,payload:{expectedSessionGeneration:'g1'}})).statusCode).toBe(403);
   expect((await get('/api/v1/previews?ids=Assistant')).body).not.toContain('PRIVATE-TRACE');
   expect((await get(url)).body).not.toContain('PRIVATE-TRACE');
-  vi.stubEnv('OURS_FLEET_ASSISTANT_CHAT',undefined);
+  vi.stubEnv('OURS_FLEET_ASSISTANT_CHAT','pause');
   expect(verifiedChatBinding(runtime)).toBeUndefined();
   expect((await get('/api/v1/assistant-chat/capabilities')).json()).toMatchObject({mode:'read_only',scopeToken:b.scope,canSend:false});
   expect((await get(url)).json().items).toHaveLength(1);
   expect((await get('/api/v1/roles/Assistant/conversation')).statusCode).toBe(403);
   expect((await app.inject({method:'POST',url,headers,payload})).statusCode).toBe(403);
+  // A choice of the removed work log view from an earlier release means personal chat.
   vi.stubEnv('OURS_FLEET_ASSISTANT_CHAT','legacy');
-  expect((await get('/api/v1/assistant-chat/capabilities')).json().mode).toBe('legacy');
+  expect((await get('/api/v1/assistant-chat/capabilities')).json().mode).toBe('personal');
+  expect((await get('/api/v1/roles/Assistant/conversation')).statusCode).toBe(403);
   vi.stubEnv('OURS_FLEET_ASSISTANT_CHAT','1');
   expect(enable().scope).toBe(b.scope);
   expect((await get(url)).json().items).toHaveLength(1);

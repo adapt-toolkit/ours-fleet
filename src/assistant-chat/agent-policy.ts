@@ -1,12 +1,11 @@
 import { createHash } from 'node:crypto';
 import { existsSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { newPersonalAgent } from './population.js';
-import { agentDir, stateRoot, resolveConfigPath } from '../paths.js';
+import { agentDir, stateRoot } from '../paths.js';
 import { memberKey, readMember, type FleetMember } from '../supervisor/catalog.js';
 
 type Selection = {
-  mode: 'personal' | 'paused' | 'legacy';
+  mode: 'personal' | 'paused';
   revision: string;
   afterWorker?: string;
   recoveryScope?: string;
@@ -17,7 +16,7 @@ const policyPath = (member: FleetMember) => agentProofPath(member) + '.mode';
 export function agentPolicy(member: FleetMember): Selection {
   const path = policyPath(member);
   if (!existsSync(path))
-    return { mode: member.personalScope ? 'personal' : 'legacy', revision: 'initial' };
+    return { mode: 'personal', revision: 'initial' };
   const value = JSON.parse(readFileSync(path, 'utf8'));
   if (
     value.incarnation !== member.incarnation ||
@@ -28,24 +27,19 @@ export function agentPolicy(member: FleetMember): Selection {
     (value.afterWorker !== undefined && typeof value.afterWorker !== 'string')
   )
     throw Error('Unable to confirm chat selection');
-  return value;
+  // Earlier releases could show the work log instead. The personal chat is now the only view.
+  return value.mode === 'legacy' ? { ...value, mode: 'personal' } : value;
 }
 
-// A cheap, synchronous policy check at each frame and at the HTTP response
-// boundary. Never reopen the journal because the live proof was lost.
-export function legacyRevision(roleId: string): string | undefined {
+// A cheap, synchronous check at each frame and at the HTTP response boundary.
+// Only sessions outside the persistent agents have a readable transcript.
+export function transcriptOwner(roleId: string): string | undefined {
   if (!/^[A-Za-z0-9_-]{1,160}$/.test(roleId)) return 'unmanaged';
   try {
     const member = readMember(memberKey(roleId, 'permanent'));
     if (!member) return 'unmanaged';
-    const policy = agentPolicy(member);
-    if (
-      member.retiring ||
-      (member.chatEnrollmentUnknown === true && policy.revision === 'initial') ||
-      policy.mode !== 'legacy'
-    )
-      return;
-    return modeToken(member, policy.revision);
+    if (member.retiring || !(member.taskOwner || member.launchId)) return;
+    return modeToken(member, 'mission');
   } catch {
     return;
   }
@@ -65,11 +59,9 @@ export function supportsPersonalTools(id: string, dir: string) {
     const member = readMember(memberKey(id, 'permanent'));
     if (!member || member.dir !== dir || member.retiring || member.taskOwner || member.launchId)
       return false;
-    const selected = agentPolicy(member);
     return (
-      selected.mode !== 'legacy' &&
       !!member.generation &&
-      selected.afterWorker !== member.generation &&
+      agentPolicy(member).afterWorker !== member.generation &&
       existsSync(agentProofPath(member))
     );
   } catch {
@@ -80,11 +72,11 @@ export function supportsPersonalTools(id: string, dir: string) {
 // applyRole writes the briefing before registerMember creates the worker and
 // before its descriptor exists. Use the same enrollment decision, for text
 // only. Runtime credentials and actual publication still require live proof.
-export function personalBriefing(id: string, dir: string, config?: string) {
+export function personalBriefing(id: string, dir: string) {
   if (id === 'Assistant' || dir !== agentDir(id)) return false;
   try {
     const member = readMember(memberKey(id, 'permanent'));
-    if (!member) return newPersonalAgent(id, resolveConfigPath(dir, config));
+    if (!member) return true;
     return (
       member.dir === dir &&
       !member.retiring &&

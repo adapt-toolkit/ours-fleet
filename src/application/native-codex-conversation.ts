@@ -5,24 +5,17 @@ import {FleetError} from './errors.js';
 import {decideCodexApproval,readCodexApprovals,readCodexSettings} from '../native-codex-approvals.js';
 import {toolTitle,withCodexLive,withCodexLiveTools} from '../native-codex-live.js';
 import {codexToolFields,toolItem} from '../session/codex-app-server.js';
+import {accessLabels,type PermissionMode} from '../permission-labels.js';
 import type {NativeChoice} from '../session/native-requests.js';
 
 type CodexModel={model:string;displayName?:string;hidden?:boolean;supportedReasoningEfforts?:Array<{reasoningEffort:string;description?:string}>};
 /** The model catalogue is re-read at most this often (`model/list`); settings themselves are never cached here. */
 const MODELS_MS=300_000;
-/**
- * The approval policies and sandbox modes the App Server protocol (v2) accepts in thread/settings/update, identical in
- * Codex 0.162.1 and 0.166.0: these are the protocol's own variants, not a catalogue of ours. A granular approval policy
- * (experimental) is shown but not offered; the external sandbox is not offered.
- */
-export const CODEX_APPROVAL_POLICIES=['untrusted','on-request','never'] as const;
-export const CODEX_SANDBOX_MODES=['readOnly','workspaceWrite','dangerFullAccess'] as const;
-/** Each offered sandbox mode with its fields explicit, as the protocol's generated types require. */
-const CODEX_SANDBOX_POLICY:Record<typeof CODEX_SANDBOX_MODES[number],object>={
- readOnly:{type:'readOnly',networkAccess:false},
- workspaceWrite:{type:'workspaceWrite',writableRoots:[],networkAccess:false,excludeTmpdirEnvVar:false,excludeSlashTmp:false},
- dangerFullAccess:{type:'dangerFullAccess'}};
-
+/** Each access choice as this thread's approval policy and sandbox, with the sandbox fields the protocol requires. */
+const CODEX_ACCESS:Record<PermissionMode,{approvalPolicy:string;sandboxPolicy:{type:string}&Record<string,unknown>}>={
+ ask:{approvalPolicy:'untrusted',sandboxPolicy:{type:'workspaceWrite',writableRoots:[],networkAccess:false,excludeTmpdirEnvVar:false,excludeSlashTmp:false}},
+ auto:{approvalPolicy:'on-request',sandboxPolicy:{type:'workspaceWrite',writableRoots:[],networkAccess:false,excludeTmpdirEnvVar:false,excludeSlashTmp:false}},
+ allow:{approvalPolicy:'never',sandboxPolicy:{type:'dangerFullAccess'}}};
 
 /**
  * Human input may join the exact active turn. The native terminal remains the controlling client
@@ -32,20 +25,6 @@ export class NativeCodexConversation implements NativeConversationTransport {
  /** approvals: the directory where Fleet's worker holds this thread's approval requests for one App decision. */
  constructor(private socket:string,private threadId:string,private cid:string,private guard:()=>void,private approvals?:string){}
  private models?:{at:number;data:CodexModel[]};
- private profiles?:{at:number;cwd?:string;data:Array<{id:string;description?:string}>};
- /** The permission profiles this thread may switch to (`permissionProfile/list`, allowed ones only); empty when unavailable. */
- private async allowedProfiles(request:(method:string,params:object)=>Promise<unknown>){
-  const cwd=this.approvals?readCodexSettings(this.approvals)?.cwd:undefined;
-  if(this.profiles&&this.profiles.cwd===cwd&&Date.now()-this.profiles.at<MODELS_MS)return this.profiles.data;
-  const data:Array<{id:string;description?:string}>=[];
-  let cursor:string|null=null;
-  do{const page=await request('permissionProfile/list',{cursor,limit:100,...(cwd?{cwd}:{})}) as {data?:Array<{id?:unknown;description?:unknown;allowed?:unknown}>;nextCursor?:string|null};
-   for(const p of page.data??[])if(p?.allowed===true&&typeof p.id==='string'&&p.id&&p.id.length<=200)
-    data.push({id:p.id,...(typeof p.description==='string'&&p.description?{description:p.description.slice(0,300)}:{})});
-   cursor=page.nextCursor??null;}while(cursor&&data.length<100);
-  this.profiles={at:Date.now(),...(cwd?{cwd}:{}),data};
-  return data;
- }
  /** The running Codex's model catalogue (`model/list`, visible models), re-read every few minutes; empty when unavailable. */
  private async catalogue(request:(method:string,params:object)=>Promise<unknown>):Promise<CodexModel[]>{
   if(this.models&&Date.now()-this.models.at<MODELS_MS)return this.models.data;
@@ -61,30 +40,26 @@ export class NativeCodexConversation implements NativeConversationTransport {
   * The thread's settings as Codex last reported them to Fleet's worker (resume response, then thread/settings/updated),
   * and the options the running Codex offers (its model catalogue, and that model's efforts). Only while the worker runs.
   */
- private settings(models:CodexModel[],profiles:Array<{id:string;description?:string}>=[]){
+ private settings(models:CodexModel[]){
   if(!this.approvals||!readCodexApprovals(this.approvals).answers)return {};
   const reported=readCodexSettings(this.approvals);
   if(!reported)return {};
   const {model,effort,approvalPolicy,sandbox,profile,at}=reported;
-  // The active one is a value the App can show among its options: an allowed profile, or a protocol sandbox mode.
-  const permissionsShown=profile?profiles.some(p=>p.id===profile):!!sandbox&&(CODEX_SANDBOX_MODES as readonly string[]).includes(sandbox);
-  // A named profile stands in for the sandbox: one or the other is shown, never both. Both option lists are offered
-  // (the App switches between them as one change); the profiles are only those Codex allows here.
-  return {settings:{...(model?{model}:{}),...(effort?{effort}:{}),...(approvalPolicy?{approvals:approvalPolicy}:{}),...(profile?{profile}:sandbox?{sandbox}:{})},settingsAt:at,
+  // Anything else the terminal can choose (a named profile, read-only, a granular policy) is shown as custom.
+  const access=!profile&&accessLabels.find(([mode])=>CODEX_ACCESS[mode].approvalPolicy===approvalPolicy&&CODEX_ACCESS[mode].sandboxPolicy.type===sandbox)?.[0];
+  const known=!!(approvalPolicy||profile||sandbox);
+  return {settings:{...(model?{model}:{}),...(effort?{effort}:{}),...(known?{access:access||'custom'}:{})},settingsAt:at,
    settingsOptions:{
     ...(models.length?{model:models.map(m=>({value:m.model,...(m.displayName?{label:m.displayName}:{})})),
      effort:Object.fromEntries(models.map(m=>[m.model,(m.supportedReasoningEfforts??[]).filter(e=>typeof e?.reasoningEffort==='string').map(e=>({value:e.reasoningEffort}))]))}:{}),
-    // Offered only while the session reports a value the App can show among them (a granular policy is not).
-    ...(approvalPolicy&&(CODEX_APPROVAL_POLICIES as readonly string[]).includes(approvalPolicy)?{approvals:CODEX_APPROVAL_POLICIES.map(value=>({value}))}:{}),
-    ...(permissionsShown?{sandbox:CODEX_SANDBOX_MODES.map(value=>({value}))}:{}),
-    ...(permissionsShown&&profiles.length?{profile:profiles.map(p=>({value:p.id,...(p.description?{label:p.description}:{})}))}:{})}};
+    ...(known?{access:accessLabels.map(([value,label])=>({value,label}))}:{})}};
  }
  /**
   * Change this thread's model or effort for its next turns (`thread/settings/update`: scoped to this thread, never the
   * person's defaults). Only values the running Codex lists. Its empty reply only acknowledges the request; the change is
   * applied when Codex reports it (thread/settings/updated, recorded by Fleet's worker).
   */
- async updateSettings(_commandId:string,change:{model?:string;effort?:string;approvals?:string;sandbox?:string;profile?:string},guard?:()=>void){
+ async updateSettings(_commandId:string,change:{model?:string;effort?:string;access?:string},guard?:()=>void){
   this.guard();
   if(!this.approvals||!readCodexApprovals(this.approvals).answers)
    throw new FleetError('capability_unavailable','Ours isn\'t connected to this Codex session\'s settings right now. Change it in the Codex terminal.');
@@ -95,19 +70,13 @@ export class NativeCodexConversation implements NativeConversationTransport {
    if(change.model!==undefined&&!model)throw new FleetError('invalid_request','This Codex session doesn\'t offer that model.');
    if(change.effort!==undefined&&!(model?.supportedReasoningEfforts??[]).some(e=>e.reasoningEffort===change.effort))
     throw new FleetError('invalid_request','That effort isn\'t available for this model.');
-   if(change.approvals!==undefined&&!(CODEX_APPROVAL_POLICIES as readonly string[]).includes(change.approvals))
-    throw new FleetError('invalid_request','Codex doesn\'t offer that approval policy here.');
-   if(change.sandbox!==undefined&&!(CODEX_SANDBOX_MODES as readonly string[]).includes(change.sandbox))
-    throw new FleetError('invalid_request','Codex doesn\'t offer that sandbox here.');
-   if(change.profile!==undefined&&!(await this.allowedProfiles(request)).some(p=>p.id===change.profile))
-    throw new FleetError('invalid_request','Codex didn\'t allow this profile.');
+   const access=change.access===undefined?undefined:Object.hasOwn(CODEX_ACCESS,change.access)?CODEX_ACCESS[change.access as PermissionMode]:null;
+   if(access===null)throw new FleetError('invalid_request','Choose Ask before changes, Auto or Allow.');
    this.guard();
    guard?.();
-   // A sandbox mode is sent with its fields explicit (the protocol's own defaults: no extra writable roots, no network).
-   // Only a change of the sandbox itself sends it: a model, effort, approval or profile change never touches it.
+   // Only an access change sends the approval policy and sandbox, always together: no other change touches them.
    return request('thread/settings/update',{threadId:this.threadId,...(change.model!==undefined?{model:change.model}:{}),...(change.effort!==undefined?{effort:change.effort}:{}),
-    ...(change.approvals!==undefined?{approvalPolicy:change.approvals}:{}),...(change.sandbox!==undefined?{sandboxPolicy:CODEX_SANDBOX_POLICY[change.sandbox as typeof CODEX_SANDBOX_MODES[number]]}:{}),
-    ...(change.profile!==undefined?{permissions:change.profile}:{})})
+    ...access})
     .then(() => undefined)
     .catch(error => {
       if (error instanceof CodexRequestError && error.delivery === 'unconfirmed') return 'unconfirmed' as const;
@@ -181,14 +150,13 @@ export class NativeCodexConversation implements NativeConversationTransport {
    if(loaded.thread.status.type==='notLoaded')throw new FleetError('role_not_found','Native runtime is unloaded');
    const connected=!!this.approvals&&readCodexApprovals(this.approvals).answers;
    const models=connected?await this.catalogue(request).catch(()=>[]):[];
-   const profiles=connected?await this.allowedProfiles(request).catch(()=>[]):[];
    // Agent messages and tool calls Codex is still streaming (thread/read holds only persisted ones), from the worker's own
    // subscription. A live row belongs to the turn Codex streamed it in (never to whichever turn runs now): it answers
    // that turn's App input when persisted history shows that turn with exactly one.
    const persisted=fallback?.messages??messages;
    const shown=this.approvals?withCodexLive(this.approvals,this.threadId,persisted,(id,text,turnId):NativeMessage=>({id,role:'assistant',text,...(replyByTurn.get(turnId)??{chatActivityUnverified:true})})):persisted;
    const shownTools=this.approvals?withCodexLiveTools(this.approvals,this.threadId,tools,(tool,turnId):NativeTool=>{const replyTo=replyByTurn.get(turnId)?.replyTo;return {...tool,...(replyTo?{replyTo}:{})};}):tools;
-   return {feedReplies:true,messages:shown,...(shownTools.length?{tools:shownTools}:{}),queued,finished:fallback?.finished??finished,status:loaded.thread.status.type==='idle'?'idle' as const:'busy' as const,...this.permissions(),...this.settings(models,profiles)};
+   return {feedReplies:true,messages:shown,...(shownTools.length?{tools:shownTools}:{}),queued,finished:fallback?.finished??finished,status:loaded.thread.status.type==='idle'?'idle' as const:'busy' as const,...this.permissions(),...this.settings(models)};
   });
  }
  /**

@@ -14,7 +14,6 @@ import {
   unregisterMember,
   writeMember,
 } from '../src/supervisor/catalog.js';
-import { captureChatPopulation } from '../src/assistant-chat/population.js';
 import {
   activateAgentChat,
   publicAgentChat,
@@ -88,18 +87,15 @@ async function ready(id = name, address = cid, generation = 1, instance: string 
   return { member, runtime, descriptor, vault, state };
 }
 const add = () => {
-  captureChatPopulation();
   configure('Assistant', 'Existing', name);
 };
 const resolve = () => resolveAgentChat(name);
 
-it('preserves registered and configured agents during an interrupted upgrade and never reclassifies them', async () => {
+it('gives every persistent agent a personal chat, including those registered before the upgrade', async () => {
   await register('Existing');
-  captureChatPopulation();
   add();
   await register();
-  captureChatPopulation();
-  expect(resolveAgentChat('Existing').mode).toBe('legacy');
+  expect(resolveAgentChat('Existing').mode).toBe('pending');
   expect(resolve().mode).toBe('pending');
   expect(await register()).toEqual(readMember('permanent-' + name));
   const { member, runtime } = await ready();
@@ -114,15 +110,6 @@ it('preserves registered and configured agents during an interrupted upgrade and
   for (const secret of [home, cid, runtime.capability, daemon]) expect(view).not.toContain(secret);
 });
 
-it('keeps an ambiguous first registration in legacy and protects an unbound new agent', async () => {
-  await register('Existing');
-  expect(resolveAgentChat('Existing').mode).toBe('legacy');
-  add();
-  await register();
-  expect(resolve().mode).toBe('pending');
-  expect(await register()).toMatchObject({ kind: 'permanent' });
-  expect(resolve().mode).toBe('pending');
-});
 
 it('preserves the scope over a restart but fences stale runtimes, replaced identities and same-name successors', async () => {
   add();
@@ -214,7 +201,7 @@ it('retains the original Assistant scope and explicit preference without replaci
   vi.stubEnv('OURS_FLEET_ASSISTANT_CHAT', 'pause');
   expect(resolveAgentChat(assistant).mode).toBe('paused');
   vi.stubEnv('OURS_FLEET_ASSISTANT_CHAT', 'legacy');
-  expect(resolveAgentChat(assistant).mode).toBe('legacy');
+  expect(resolveAgentChat(assistant).mode).toBe('personal');
   expect(readFileSync(file)).toEqual(bytes);
 });
 
@@ -251,60 +238,21 @@ it('never gives a same-CID replacement Assistant a retired personal scope', asyn
   expect(replacement.scope).not.toBe(initial.scope);
 });
 
-it('keeps the existing choice across registration rollback', async () => {
-  captureChatPopulation();
-  const first = await register('Existing');
-  await unregisterMember(first.key);
-  expect((await register('Existing')).personalScope).toBeUndefined();
-  expect(resolveAgentChat('Existing').mode).toBe('legacy');
-});
-it('recognizes the first agent added to a manifest without an agents directory', async () => {
-  rmSync(join(home, 'fleet', 'agents'), { recursive: true });
-  captureChatPopulation();
-  configure(name);
-  captureChatPopulation();
-  expect((await register()).personalScope).toMatch(/^ap_/);
-});
-it('survives a broken population snapshot without enabling any newly discovered role', async () => {
-  captureChatPopulation();
-  const dir = join(stateRoot(), 'supervisor', 'chat-population');
-  const file = join(
-    dir,
-    readdirSync(dir).find((n) => n.endsWith('.json'))!,
-  );
-  writeFileSync(file, '{');
-  expect(() => captureChatPopulation()).not.toThrow();
-  configure('Existing', name);
-  const discovered = await register();
-  expect(discovered.personalScope).toBeUndefined();
-  expect(discovered.chatEnrollmentUnknown).toBe(true);
-  expect(resolve().mode).toBe('pending');
-});
-
-it('defers the migration boundary until a legacy manifest can be read',async()=>{
- writeFileSync(defaultConfigPath(),'roles:\n  Analyst: {}\n');
- captureChatPopulation();
- configure(name);
- captureChatPopulation();
- expect((await register()).personalScope).toBeUndefined();
- expect(resolve().mode).toBe('legacy');
-});
-it('requires a new managed worker after enabling an existing agent and keeps paused history separate', async()=>{
+it('needs one restart after an earlier release showed the work log, and keeps paused history separate', async()=>{
  const {agentChatSettings,changeChatSettings}=await import('../src/assistant-chat/agent-scope.js');
  const {privateTranscriptBlocked}=await import('../src/assistant-chat/binding.js');
- captureChatPopulation();
  const id='Existing', address=agentId(id)+'@'+'a'.repeat(64);
  const first=await ready(id,address);
- activateAgentChat(first.runtime,first.member);
+ const {agentProofPath}=await import('../src/assistant-chat/agent-policy.js');
+ mkdirSync(join(stateRoot(),'assistant-chat','agents'),{recursive:true});
+ record(agentProofPath(first.member)+'.mode',{mode:'legacy',revision:'old',incarnation:first.member.incarnation});
  const initial=agentChatSettings(id);
- expect(initial.mode).toBe('legacy');
- expect(privateTranscriptBlocked(id)).toBe(false);
- const start={instance:initial.instance,revision:initial.revision,action:'enable',acknowledgeRestart:true};
- expect(changeChatSettings(id,start).mode).toBe('pending');
- expect(()=>changeChatSettings(id,start)).toThrow();
+ expect(initial).toMatchObject({mode:'pending',selected:'personal',restartRequired:true});
  expect(privateTranscriptBlocked(id)).toBe(true);
- activateAgentChat(first.runtime,first.member);
- expect(resolveAgentChat(id).mode).toBe('pending');
+ const start={instance:initial.instance,revision:initial.revision,action:'enable'};
+ expect(()=>changeChatSettings(id,start)).toThrow();
+ expect(changeChatSettings(id,{...start,acknowledgeRestart:true}).mode).toBe('pending');
+ expect(()=>changeChatSettings(id,{...start,action:'legacy',confirmPrivateTranscript:true})).toThrow();
  const resumed=await ready(id,address,2,first.state.instance);
  activateAgentChat(resumed.runtime,resumed.member);
  const active=agentChatSettings(id);
@@ -349,23 +297,19 @@ it.each(['pin','profile','yaml','mode','proof'])('keeps explicit versioned Owner
  writeFileSync(file,'{broken');
  const original=agentChatSettings(name);
  expect(privateTranscriptBlocked(name)).toBe(true);
- expect(()=>changeChatSettings(name,{...original,action:'legacy'})).toThrow();
+ expect(()=>changeChatSettings(name,{...original,action:'legacy',confirmPrivateTranscript:true})).toThrow();
+ expect(privateTranscriptBlocked(name)).toBe(true);
  if(broken==='mode'){
   writeFileSync(file,'{modified');
-  expect(()=>changeChatSettings(name,{...original,action:'legacy',confirmPrivateTranscript:true})).toThrow();
+  expect(()=>changeChatSettings(name,{...original,action:'enable',acknowledgeRestart:true})).toThrow();
  }
- const request={...agentChatSettings(name),action:'legacy',confirmPrivateTranscript:true};
- const after=changeChatSettings(name,request);
- expect(after.mode).toBe('legacy');
- expect(privateTranscriptBlocked(name)).toBe(false);
- expect(()=>changeChatSettings(name,request)).toThrow();
- expect(()=>changeChatSettings(name,{...after,action:'enable',acknowledgeRestart:true})).not.toThrow();
+ if(broken==='mode'||broken==='proof')
+  expect(()=>changeChatSettings(name,{...agentChatSettings(name),action:broken==='mode'?'enable':'recover',confirmNewHistory:true,acknowledgeRestart:true})).not.toThrow();
  expect(privateTranscriptBlocked(name)).toBe(true);
 });
 it('does not silently expose the log of a previously opted-in role after re-registration',async()=>{
  const {agentChatSettings,changeChatSettings}=await import('../src/assistant-chat/agent-scope.js');
  const {privateTranscriptBlocked}=await import('../src/assistant-chat/binding.js');
- captureChatPopulation();
  const id='Existing',first=await register(id);
  changeChatSettings(id,{...agentChatSettings(id),action:'enable'});
  await unregisterMember(first.key);
@@ -377,7 +321,7 @@ it('does not silently expose the log of a previously opted-in role after re-regi
 it('loads each configuration once per directory projection and rechecks on the next projection',async()=>{
  const config=await import('../src/config.js');
  const {withChatModes}=await import('../src/web/agent-chat-privacy.js');
- captureChatPopulation();configure('Analyst','Writer');
+ configure('Analyst','Writer');
  await register('Analyst');await register('Writer');
  const spy=vi.spyOn(config,'loadConfig');
  try{

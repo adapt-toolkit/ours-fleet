@@ -102,22 +102,20 @@ export async function privateAction(
     const input = z
       .strictObject({
         confirmation,
-        action: z.enum(['enable', 'pause', 'resume', 'recover', 'legacy']),
+        action: z.enum(['enable', 'pause', 'resume', 'recover']),
         instance: label,
         revision: label,
-        confirmPrivateTranscript: z.literal(true).optional(),
         confirmNewHistory: z.literal(true).optional(),
         acknowledgeRestart: z.literal(true).optional(),
       })
       .parse(params);
     if (a.actor) {
       if (input.action==='recover') return deny();
-      return applyChatMode(s.commands,target,{ ...input, acknowledgeRestart:true, confirmPrivateTranscript:true },
+      return applyChatMode(s.commands,target,{ ...input, acknowledgeRestart:true },
         key,{role:a.actor.role,cid:a.cid,guard:()=>requireBoundOwner(a)},changed);
     }
     const result = changeChatSettings(target, {
       ...input, acknowledgeRestart:true,
-      ...(input.action === 'legacy' ? {confirmPrivateTranscript:true} : {}),
       ...(input.action === 'recover' ? {confirmNewHistory:true} : {}),
     });
     return { state: 'succeeded', code: result.selected, revision: result.revision };

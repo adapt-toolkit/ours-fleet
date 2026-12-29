@@ -90,7 +90,7 @@ export class ChatStore {
    }
    attach?.(id);
    const payload=owner?{commandId:'assistant:'+id,text:prompt??text,...(reference?{reference}:{})}:{
-    eventId:'assistant:'+id,delivery:'push-only',title:input.agentId??'Assistant',body:pushLabel('message'),
+    eventId:'assistant:'+id,delivery:'push-only',title:input.agentName??input.agentId??'Assistant',body:pushLabel('message'),
     target:{kind:'agent',agentId:input.agentId??'Assistant'},anchor:{kind:'fleet-message',messageId:id}
    };
    this.db.prepare('INSERT INTO jobs(id,scope,kind,payload,recipient) VALUES(?,?,?,?,?)').run(id,scope,owner?(reference?'channel_owner':'owner'):'push',JSON.stringify(payload),owner?null:currentRecipient());
@@ -98,6 +98,16 @@ export class ChatStore {
    this.changed(scope,id);
    return receipt;
   });
+ }
+ /** Record a setup line inside the caller's transaction. It is already read, waits for no reply and notifies nobody. */
+ note(scope:Scope,side:Command['side'],key:string,text:string){
+  if(!/^[a-zA-Z0-9._:-]{1,128}$/.test(key)||!text.trim()||Buffer.byteLength(text)>4096)throw Error('invalid_request');
+  // The setup record decides what is a repetition. A key used by any other message is a conflict.
+  if(this.db.prepare('SELECT 1 FROM requests WHERE scope=? AND side=? AND key=?').get(scope,side,key))throw Error('idempotency_conflict');
+  const id=opaque(),seq=this.reserve();
+  this.db.prepare('INSERT INTO entries(id,scope,seq,side,text,files,at,seen) VALUES (?,?,?,?,?,?,?,1)').run(id,scope,seq,side,text,'[]',Date.now());
+  this.db.prepare('INSERT INTO requests VALUES(?,?,?,?,?)').run(scope,side,key,digest({text,files:[]}),JSON.stringify({message_id:id,seq}));
+  this.changed(scope,id);
  }
  discussions(scope:Scope,ids:string[]){
   const result=new Map<string,import('./channel-reference.js').ChannelReference>();

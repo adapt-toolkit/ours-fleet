@@ -7,7 +7,7 @@ import { TaskReviewError } from '../rooms-tasks/task-review.js';
 import { TaskStateError } from '../rooms-tasks/task-state.js';
 import { PUBLISHABLE_STATUS_KINDS } from './status-kinds.js';
 import {
-  closeStatus, findStatus, publishStatus, StatusError, STATUS_ATTACHMENTS_MAX, STATUS_BODY_MAX_BYTES, STATUS_TITLE_MAX,
+  closeStatus, findStatus, lessonUpdate, publishStatus, statusSeen, StatusError, STATUS_ATTACHMENTS_MAX, STATUS_BODY_MAX_BYTES, STATUS_TITLE_MAX,
   type StatusAttachment, type StatusAuthorBinding, type StatusRecord,
 } from './status-store.js';
 
@@ -57,7 +57,8 @@ const publicStatus = (status: StatusRecord) => {
     const { delivery_actor: _actor, ...answer } = visible.answer;
     visible.answer = answer;
   }
-  return {...visible,...(_personal?{personalMessageId:_personal.id}:{})};
+  // The owner agreed to open a lesson's card, so only that one tells whether they did.
+  return {...visible,...(_personal?{personalMessageId:_personal.id}:{}),...(lessonUpdate(status)?{seen:statusSeen(status)}:{})};
 };
 
 /**

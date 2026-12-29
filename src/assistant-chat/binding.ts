@@ -4,12 +4,13 @@ import { randomUUID } from 'node:crypto';
 import { agentDir, stateRoot } from '../paths.js';
 import { canonicalAddress, OURS_ADDRESS } from '../ours-address.js';
 import { replaceFileAtomically, withSynchronousFileLock } from '../atomic-file.js';
-import { legacyRevision } from './agent-policy.js';
+import { transcriptOwner } from './agent-policy.js';
 import { chatPreference } from './mode.js';
 import { openChat } from './store.js';
+import { bindSetup, setupScope } from './setup.js';
 
 export interface ManagedRuntime {
- role:string; dir:string; cid:string; generation:number; capability:string; task:boolean;
+ role:string; name?:string; dir:string; cid:string; generation:number; capability:string; task:boolean;
  assignment?: import('../rooms-tasks/task-tools.js').TaskToolBinding;
  greetingKey?:string;
  promptId?:()=>string|undefined;
@@ -32,16 +33,20 @@ export interface ChatBinding extends ChatConfig {
 const configPath=()=>join(agentDir('Assistant'),'.personal-chat.json');
 export const chatEnabled=()=>chatPreference().mode==='on';
 export function chatConfig():ChatConfig|undefined{
- if(chatPreference().mode==='legacy')return;
  return storedConfig();
 }
-// Existing legacy streams can outlive a change of mode or Assistant restart.
+/** The conversation the App opens: during first setup it exists before the Assistant has an address. */
+export function assistantConversation():ChatConfig|undefined{
+ assertChatReady();
+ const scope=setupScope();
+ return scope?{scope,cid:'',since:0}:chatConfig();
+}
+// Existing streams can outlive an Assistant restart.
 export function privateTranscriptBlocked(role: string) {
  return !transcriptRevision(role);
 }
 export function transcriptRevision(role: string) {
- if(role!=='Assistant')return legacyRevision(role);
- try{return chatConfig()?undefined:'assistant-legacy'}catch{return undefined}
+ return role==='Assistant'?undefined:transcriptOwner(role);
 }
 export function transcriptAccess(role:string) {
  const revision=transcriptRevision(role);
@@ -87,12 +92,15 @@ export function activateChat(runtime:ManagedRuntime, owner?:string, predecessor?
     previous.scope === predecessor.scope && current?.scope === predecessor.scope;
   if(current?.cid===cid && (!previous || (previous.owner===owner && previous.scope===current.scope) || continuation)) {
    if(owner && !previous) openChat(stateRoot()).close();
+   bindSetup(current.scope);
    return stamp(current);
   }
   openChat(stateRoot()).close();
   const archives=current?[...(current.archives??[]),{scope:current.scope,cid:current.cid,since:current.since}]:[];
-  const config={scope:'ap_'+randomUUID(),cid,since:Date.now(),archives};
+  // First setup already opened this conversation. The Assistant continues it under the same id.
+  const config={scope:setupScope()??'ap_'+randomUUID(),cid,since:Date.now(),archives};
   replaceFileAtomically(configPath(),JSON.stringify(config),0o600,{}, {durable:true});
+  bindSetup(config.scope);
   return stamp(config);
  });
 }

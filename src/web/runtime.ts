@@ -1,8 +1,6 @@
 import {createNativeRuntime} from '../harness/native-runtime.js';
 import {nativeMembershipMonitor} from '../application/native-membership.js';
 import { isSessionBackend } from '../session/backends.js';
-import { captureChatPopulation } from '../assistant-chat/population.js';
-import { initializePersonalChat } from '../assistant-chat/mode.js';
 import { telegramTargetResolver } from './telegram-target.js';
 import { NativeConversations } from '../application/native-conversations.js';
 import { SupervisorOursTools, type SupervisorToolRequest, type SupervisorToolIdentity } from '../application/supervisor-ours-tools.js';
@@ -117,7 +115,6 @@ export function runtimeOursTools(
 }
 
 export async function startWebConsole(options: StartWebOptions): Promise<RunningWebConsole> {
-  captureChatPopulation(options.configPath);
   const notificationConfig = producerConfig(process.env, undefined, options.log);
   let requestedPort = options.port ?? 49_271;
   if (!Number.isInteger(requestedPort) || requestedPort < 0 || requestedPort > 65_535)
@@ -277,13 +274,13 @@ export async function startWebConsole(options: StartWebOptions): Promise<Running
     presetProvenance: new PresetProvenance(options.configPath),
     topology: readTopology, topologyDrafts, topologyPromote,
     // Same boundary as `ours-fleet init --settings`: existing files are preserved, missing defaults are added.
-    onboardingSetup: async (answers, personalChat, assertCurrent) => {
+    onboardingSetup: async (answers, assertCurrent) => {
       await executeInitAnswers(answers, configuration.path, {
         async hostSetup() {
           for (const directory of [agentsRoot(), tmpRoot(), logsRoot()]) mkdirSync(directory, { recursive: true });
           await pickBackend().init(options.binPath);
         },
-        publish: (path, setup) => publishSetup(path, setup, { beforeStage: assertCurrent, beforePublish: assertCurrent, onFirstProfile: personalChat ? initializePersonalChat : undefined }),
+        publish: (path, setup) => publishSetup(path, setup, { beforeStage: assertCurrent, beforePublish: assertCurrent }),
       });
     },
     codexModels,

@@ -21,7 +21,7 @@ let binding: string;
 let onRead: (()=>void) | undefined;
 let modelListed=false;
 let writes:unknown[]=[];
-let settingReply: 'before'|'discovery'|'close'|'reject'|'timeout'|'ok';
+let settingReply: 'before'|'close'|'reject'|'timeout'|'ok';
 let root: string, socket: string;
 let server: ReturnType<typeof createServer>, websocket: WebSocketServer;
 let rejectStart: boolean, loseAck: boolean, dispatched: boolean, additions: number;
@@ -49,7 +49,6 @@ beforeEach(async () => {
     switch (method) {
       case 'initialize': if(settingReply==='before'){ws.close();return} expect(params.capabilities.experimentalApi).toBe(true); break;
       case 'model/list': modelListed=true;result={data:[{model:'fixture-model'}]};break;
-      case 'permissionProfile/list':if(settingReply==='discovery'){ws.close();return}result={data:[{id:'safe-team',allowed:true}]};break;
       case 'thread/settings/update':
         writes.push(params);
         if(settingReply==='reject'){ws.send(JSON.stringify({id,error:{message:'Codex App Server disconnected.'}}));return}
@@ -244,17 +243,17 @@ it('rechecks authority after Codex discovery and before the thread update',async
   expect(writes).toEqual([{threadId:'eligible',model:'fixture-model'}]);
 });
 
-it.each(['before','discovery','reject','close','timeout'] as const)('classifies a profile update when the provider responds with %s',async mode=>{
+it.each(['before','reject','close','timeout'] as const)('classifies an access update when the provider responds with %s',async mode=>{
   settingReply=mode;
   const holder = new CodexApprovalHolder(join(root,'fixture-approvals'));
   holder.connected();
   const native = new NativeCodexConversation(socket,'eligible','cid',()=>{},holder.directory);
-  const request = native.updateSettings('change-permissions',{profile:'safe-team'});
+  const request = native.updateSettings('change-permissions',{access:'ask'});
   if(mode==='close'||mode==='timeout')await expect(request).resolves.toBe('unconfirmed');
   else await expect(request).rejects.toMatchObject({
     code:'rejected',details:{delivery:mode==='reject'?'rejected':'not_sent'},
   });
-  expect(writes).toEqual(mode==='before'||mode==='discovery'?[]:[{threadId:'eligible',permissions:'safe-team'}]);
+  expect(writes).toEqual(mode==='before'?[]:[{threadId:'eligible',approvalPolicy:'untrusted',sandboxPolicy:expect.objectContaining({type:'workspaceWrite'})}]);
 },8000);
 
 it.each(['close','reject','before'] as const)('projects %s from native settings to live settings and reconciles only a fresh model report',async mode=>{

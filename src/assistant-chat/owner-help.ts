@@ -58,7 +58,7 @@ export const groups = {
     'chat.seen':
       'Use the agent, scope and through sequence number to mark the requested range read.',
     'session.send':
-      'Target a legacy agent. Supply generation and text. Never include secrets.',
+      'Target a temporary session. Persistent agents are reached in their personal chat. Supply generation and text. Never include secrets.',
     'card.answer':
       'Use author role, card ID, revision and complete text. The recipient sees attribution via Assistant. Never include secrets.',
   },
@@ -91,7 +91,7 @@ export const groups = {
     'privacy.get':
       'Target an agent in this Fleet. Returns mode, selected mode, revision, instance and restart requirement. Private history access is separate.',
     'privacy.change':
-      'Use the same target and params {instance, revision, action} from privacy.get. Choose enable, pause, resume or legacy. Legacy exposes the session journal. A required restart interrupts current work immediately and resumes the same conversation. If a saved choice still requires a restart, use fresh instance and revision values and a new requestId to apply it. Check application (saved, applied or needs_recovery) and read back with privacy.get. Recover starts a new history and requires separate administrative access.',
+      'Use the same target and params {instance, revision, action} from privacy.get. Choose pause or resume, or enable when an agent still needs its one restart. A required restart interrupts current work immediately and resumes the same conversation. If a saved choice still requires a restart, use fresh instance and revision values and a new requestId to apply it. Check application (saved, applied or needs_recovery) and read back with privacy.get. Recover starts a new history and requires separate administrative access.',
     agents: 'Use target fleet. Returns role IDs including temporary sessions.',
     choices: 'Use target fleet. Lists saved roles, brains, templates and active harness choices.',
     'agent.preview':
@@ -113,6 +113,8 @@ export const groups = {
       'Read saved and running choices, revision and whether restart requires fresh context.',
     'agent.save':
       'Use revision, harness, model and effort (string or null). Optional permissions {approval, filesystem} from choices set access on the next start, including for Assistant. Requires the personally bound Assistant. Omit to keep existing access.',
+    'agent.rename':
+      'Target the role ID of a persistent agent, including Assistant, with params {name}. Changes only its name. Role ID, address, history, schedules and channels stay, nothing restarts, and contacts keep the name they already have. Always address agents by role ID.',
     'agent.apply':
       'Use the current revision and fresh boolean.',
     'live.settings': 'Read available runtime choices, generation and revision. With params.pendingPermissions=true the bound App Assistant reads only pending permission IDs, generation and options. Details stay in the App.',
@@ -132,7 +134,7 @@ export const groups = {
     'session.permission':
       'Use the bound App Assistant and generation, permissionId and optionId from live.settings with pendingPermissions=true. Inspect private details in the App.',
     'session.native':
-      'Use generation, field and value. Approvals, sandbox and permission profiles require the bound App Assistant.',
+      'Use generation, field (model, effort or access) and value. Access is ask, auto or allow and requires the bound App Assistant.',
     'session.command':
       'Choose a supported native command that fulfills the request. The Owner need not name the slash command. Use generation, command and optional args (up to 2000 characters). For model or effort use the advertised choices.',
     'session.attach': 'Mission key and roleId. Add an existing session without restarting it.',

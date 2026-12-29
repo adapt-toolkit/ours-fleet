@@ -444,12 +444,8 @@ export interface ConversationObservationState extends ConversationSnapshot, Obse
   nativeSettings?: {
     model?: NativeSessionSetting;
     effort?: NativeSessionSetting & { observed?: true };
-    mode?: NativeSessionSetting;
-    /** Codex: the thread's approval policy and sandbox mode (protocol names). */
-    approvals?: NativeSessionSetting;
-    sandbox?: NativeSessionSetting & { switchTo?: NativeSettingSwitch };
-    /** Codex: the active named permissions profile, shown in place of the sandbox (options: allowed profiles). */
-    profile?: NativeSessionSetting & { switchTo?: NativeSettingSwitch };
+    /** The access choice (ask, auto, allow), or custom for a policy set in the terminal that matches none of them. */
+    access?: NativeSessionSetting;
   };
   /**
    * The App's latest settings change for a native session. `applying` until the session reports its settings again:
@@ -458,7 +454,7 @@ export interface ConversationObservationState extends ConversationSnapshot, Obse
    * alone is never `applied`.
    */
   nativeSettingsChange?: {
-    commandId: string; fields: { model?: string; effort?: string; approvals?: string; sandbox?: string; profile?: string };
+    commandId: string; fields: { model?: string; effort?: string; access?: string };
     state: 'applying' | 'applied' | 'kept' | 'failed' | 'unconfirmed'; reason?: string;
     /** Waiting has ended. The previous request must not be sent automatically. */
     canChoose?: true;
@@ -482,12 +478,6 @@ export interface ConversationObservationState extends ConversationSnapshot, Obse
     prior?: string;
     after?: string;
   }>;
-}
-
-/** Codex: the other of sandbox/profile, offered from the active one only when both are available (one replaces the other). */
-export interface NativeSettingSwitch {
-  field: 'sandbox' | 'profile';
-  options: Array<{ value: string; label?: string }>;
 }
 
 export interface NativeSessionSetting {

@@ -130,13 +130,13 @@ describe('managed readiness and deferred work', () => {
         expect(text).not.toContain('Silent turns are allowed.');
       }
       expect(managedStartupPrompt(agentDir('Assistant', true), 'fresh')).not.toContain('fleet_assistant_publish');
-      for (const mode of [undefined, 'pause', 'legacy']) {
+      for (const mode of ['pause', 'invalid']) {
         vi.stubEnv('OURS_FLEET_ASSISTANT_CHAT', mode);
         expect(managedStartupPrompt(dir, 'resume')).not.toContain('fleet_assistant_publish');
         expect(briefing()).not.toContain('fleet_assistant_publish');
         expect(briefing()).not.toContain('fleet_assistant_stage_file');
         for (const text of [briefing(), managedStartupPrompt(dir, 'resume'), managedStartupPrompt(dir, 'fresh')]) {
-          expect(text).toContain('Personal Assistant chat is off');
+          expect(text).toContain('Personal Assistant chat is paused');
           expect(text).toContain('privacy.get');
           expect(text).toContain('privacy.change');
           expect(text).toContain('Telegram');

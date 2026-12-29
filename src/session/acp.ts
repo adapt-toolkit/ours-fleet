@@ -4,6 +4,7 @@ import {currentPermission} from '../permission-status.js';
 import {selectedModel} from './selected-model.js';
 import {SETTING_TIMEOUT_MS,settingBusy,type ActivePermissionEffect,boundedSetting,settingsSnapshot,changeSettings,type Change,type Settings} from './model-settings.js';
 import { choices } from '../harness/model-options.js';
+import { accessLabels, type PermissionMode } from '../permission-labels.js';
 import {acpSettings} from '../harness/acp-settings.js';
 import { TurnMessages, type MessageSource } from './message-activity.js';
 import { ConversationObservation } from './conversation-observation.js';
@@ -201,6 +202,8 @@ export interface AcpSessionOptions {
   activePermissionEffect?: ActivePermissionEffect;
   /** Require a mode readback before readiness, then follow live mode updates. */
   confirmPermissionMode?: (mode: string) => SessionSnapshot['permissionMode'];
+  /** Native modes that stand for each access choice, preferred first. Other modes are not offered. */
+  accessModes?: Readonly<Record<PermissionMode, readonly string[]>>;
   /**
    * Validate initialize and session/new reports before persistence or readiness.
    * Throw/reject to fail startup. Not called for session/load or session/resume.
@@ -339,8 +342,17 @@ export class AcpSession implements AgentSession {
       try { return confirm(value)?.nativeMode === value; }
       catch { return false; }
     });
+    const {accessModes} = this.options, observed = this.observedMode;
+    if (accessModes) {
+      // One native mode per product choice. A session already in another mode of that choice keeps it.
+      options.splice(0, options.length, ...accessLabels.flatMap(([mode, label]) => {
+        const value = observed?.fleetMode === mode && options.some(o => o.value === observed.nativeMode) ? observed.nativeMode
+          : accessModes[mode].find(id => options.some(o => o.value === id) && confirm(id)?.fleetMode === mode);
+        return value ? [{value, label}] : [];
+      }));
+    }
     if (!options.length) return [];
-    return [{kind:'permission', value:this.observedMode?.nativeMode, options, scope:'session', effect:this.capabilities.activePermissionEffect}];
+    return [{kind:'permission', value:observed?.nativeMode, options, scope:'session', effect:this.capabilities.activePermissionEffect}];
   }
 
   async configureModel(change?: Change,guard?:()=>void): Promise<Settings> {

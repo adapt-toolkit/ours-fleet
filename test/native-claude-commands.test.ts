@@ -41,7 +41,7 @@ it('lists only App-runnable commands: /model and /effort marked as also saving t
 it('reports the session\'s settings and runnable commands, read-only', async () => {
   report();
   const read = await bridge().read();
-  expect(read.settings).toEqual({ model: 'claude-opus-5-5', mode: 'acceptEdits', effort: 'high' });
+  expect(read.settings).toEqual({ model: 'claude-opus-5-5', access: 'auto', effort: 'high' });
   expect(read.commands?.map(c => c.name)).toEqual(['compact', 'model', 'effort', 'deploy-notes', 'lint:fix']);
   expect(read.commandRuns).toEqual([]);
 });
@@ -107,7 +107,7 @@ it('a malformed listed command is left out alone: the settings, the other comman
     // One odd user or MCP command once blanked the model, effort and mode and every command (Owner #1442).
     report({ commands: [...COMMANDS, { name: 'bad name', description: 'x', source: 'mcp' }, { name: 'tidy', description: 'x', source: 'plugin', plugin: '' }] });
     const read = await bridge().read();
-    expect(read.settings).toEqual({ model: 'claude-opus-5-5', mode: 'acceptEdits', effort: 'high' });
+    expect(read.settings).toEqual({ model: 'claude-opus-5-5', access: 'auto', effort: 'high' });
     expect(read.commands?.map(c => c.name)).toEqual(['compact', 'model', 'effort', 'deploy-notes', 'lint:fix']);
     expect(read.commandsOmitted).toBe(2);
     expect(await bridge().runCommand('run-compact-5', 'compact')).toMatchObject({ state: 'waiting' });
@@ -145,12 +145,12 @@ it('the conversation shows the reported settings read-only and the runnable comm
   const runs: Array<[string, string, string | undefined]> = [];
   const c = new NativeConversation({ id: 'session-abc', cid: agentId('session-abc') + '@' + 'f'.repeat(64), harness: 'claude', directory, connected: () => true,
     native: { submit: async () => {},
-      read: async () => ({ status: 'idle', messages: [], queued: [], finished: [], settings: { model: 'claude-opus-5-5', mode: 'default', effort: 'high' },
+      read: async () => ({ status: 'idle', messages: [], queued: [], finished: [], settings: { model: 'claude-opus-5-5', access: 'ask', effort: 'high' },
         commands: [{ name: 'compact', description: 'Compact the conversation', source: 'builtin' }], commandRuns: [], commandsOmitted: 2 }),
       runCommand: async (runId, command, args) => { runs.push([runId, command, args]); return { runId, command, state: 'waiting', at: 1 }; } } });
   try {
     const { snapshot } = await c.conversationPage({ limit: 10 });
-    expect(snapshot.nativeSettings).toEqual({ model: { value: 'claude-opus-5-5' }, effort: { value: 'high', observed: true }, mode: { value: 'default' } });
+    expect(snapshot.nativeSettings).toEqual({ model: { value: 'claude-opus-5-5' }, effort: { value: 'high', observed: true }, access: { value: 'ask' } });
     expect(snapshot.commands).toEqual([{ name: 'compact', description: { type: 'text', text: 'Compact the conversation', bytes: 24 }, native: true, source: 'builtin' }]);
     expect(snapshot.nativeCommandsOmitted).toBe(2);
     await expect(c.runNativeCommand({ commandId: 'run-c-0001', sessionGeneration: 'other', command: 'compact' })).rejects.toMatchObject({ code: 'stale_state' });

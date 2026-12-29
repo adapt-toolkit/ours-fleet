@@ -185,9 +185,12 @@ it('installs Fleet\'s own onboarding guide for the Assistant from its own preset
   expect(Object.keys(JSON.parse(readFileSync(join(SKILLS, 'SOURCE.json'), 'utf8')).files).some(f => f.startsWith('ours-onboarding-tour/'))).toBe(false);
   expect(FLEET_ROLE_SKILLS).toEqual({ Assistant: ['ours-onboarding-tour'] });
   const guide = readFileSync(join(FLEET, 'ours-onboarding-tour', 'SKILL.md'), 'utf8');
-  // The guide answers the App's own kickoff and choice lines, and holds trials to read-back evidence.
-  for (const line of ['[Ours onboarding tour · <language>]', 'Show me:', 'Let me try:', 'Next topic:', 'End the tour.', 'fleet_status_get', 'Never post the example from the Assistant', 'matching update is unread', 'Only the author', 'Never spawn another session', 'Never announce a tour', 'ours-fleet send'])
-    expect(guide).toContain(line);
+  // It is found for plain questions in any language, and still answers the lines older apps send.
+  const description = /^description: (.*)$/m.exec(guide)![1];
+  for (const words of ['what you or Ours can do', 'where to find it', 'as often as they ask', 'in any language']) expect(description).toContain(words);
+  for (const line of ['[Ours onboarding tour · <language>]', 'Show me:', 'Next topic:', 'End the tour.']) expect(guide).toContain(line);
+  // The retired guide: examples owned by the app, and missions created through the CLI.
+  expect(guide).not.toMatch(/ours-fleet task create|Never post the example|the app owns/);
   for (const [harness, base] of [['claude', '.claude/skills'], ['codex', '.agents/skills']] as const) {
     const home = join(dir, harness);
     mkdirSync(home);

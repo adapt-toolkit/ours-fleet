@@ -42,7 +42,12 @@ async function fixture(readOnly=false,afterSave?:()=>Promise<void>){
   const brain={harness:'codex',session:'acp',model:'gpt-6.1-sol',effort:'medium'} as const;
   await publishSetup(configPath,generateSetup({subscriptions:['codex'],assignmentStrategy:'one-model',
     models:{development:brain,review:brain,coordination:brain},
-    ...(readOnly?{assistantPermissions:{approval:'ask',filesystem:'read-only'}}:{})}));
+    ...(readOnly?{assistantPermissions:{approval:'ask',filesystem:'workspace'}}:{})}));
+  // Saved by an earlier release, which also offered read-only access.
+  if(readOnly){
+    const file=join(home,'fleet','agents','Assistant.yaml');
+    writeFileSync(file,readFileSync(file,'utf8').replace(/filesystem: workspace/,'filesystem: read-only'));
+  }
   const configuration=new FleetConfigService({configPath,catalog:new SessionCatalog({
     codexModels:()=>codexModels(),claudeModels:()=>claudeModels(),
   })});
@@ -169,7 +174,7 @@ it('rejects unsafe permissions, unavailable choices, stale scope and disconnecte
   const result=await post({revision,...brain,effort:'high'});
   expect(result.statusCode,result.body).toBe(200);
   expect(result.json().fresh).toBe(false);
-  for (const mode of ['pause','legacy']){
+  for (const mode of ['pause','invalid']){
     vi.stubEnv('OURS_FLEET_ASSISTANT_CHAT',mode);
     expect((await post({revision:result.json().revision,...brain})).statusCode).toBeGreaterThanOrEqual(400);
   }
@@ -644,7 +649,7 @@ it('keeps a shared Brain reference when only permissions change', async () => {
   await configuration.write(doc.revision, doc.model, () => {});
   const before = configuration.read(true);
   const { revision, saved } = (await get()).json();
-  const permissions = { approval: 'ask', filesystem: 'read-only' };
+  const permissions = { approval: 'auto', filesystem: 'workspace' };
   const result = await post({ revision, ...saved, permissions });
   expect(result.statusCode, result.body).toBe(200);
   expect(result.json().saved.permissions).toMatchObject(permissions);
@@ -665,7 +670,7 @@ it('saves Assistant next-start permissions through bound agent.save and config.s
   const run = (action: string, params: object) => executeOwner(services as never, tickets.take(
     tickets.offerWork(f.runtime, { action, target:'Assistant', params, requestId:action + '-self' }),
   )!);
-  const permissions = { approval:'ask', filesystem:'read-only' };
+  const permissions = { approval:'auto', filesystem:'workspace' };
   const {revision, saved} = (await f.get()).json();
   const choice = await run('agent.save', { revision, ...saved, permissions });
   expect(choice).toMatchObject({state:'succeeded'});

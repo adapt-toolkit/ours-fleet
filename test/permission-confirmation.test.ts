@@ -253,8 +253,8 @@ it('commits a confirmed replacement when the caller permits fallback and the ada
 });
 
 it.each([
-  {codex:false,initial:'default',value:'plan',effect:'immediate'},
-  {codex:true,initial:'workspace-write',value:'read-only',effect:'next_turn'},
+  {codex:false,initial:'default',value:'bypassPermissions',effect:'immediate'},
+  {codex:true,initial:'workspace-write',value:'agent-full-access',effect:'next_turn'},
 ])('confirms the pinned mode handler during a turn without conflating configured and active access ($effect)', async ({codex,initial,value,effect}) => {
   const session = new RoleTurnArbiter(await start({codex,active:true}));
   try {
@@ -295,8 +295,8 @@ it('does not retain launch approval after leaving the full-access Codex sandbox'
   const session=await start({codex:true,approval:'allow'});
   try {
     const {generation,revision}=await session.configureModel!();
-    const result=await session.configureModel!({generation,revision,kind:'permission',value:'read-only'});
+    const result=await session.configureModel!({generation,revision,kind:'permission',value:'agent'});
     expect(result.error).toBeUndefined();
-    expect(session.snapshot().permissionMode).toMatchObject({nativeMode:'read-only',fleetMode:'auto'});
+    expect(session.snapshot().permissionMode).toMatchObject({nativeMode:'agent',fleetMode:'auto'});
   } finally {await session.close();}
 });

@@ -5,7 +5,9 @@ import {guardResourcePayload,currentResourcePayload} from './resource-views.js';
 import { registerAssistantSettings } from './assistant-settings.js';
 import type { FastifyInstance, FastifyRequest } from 'fastify';
 import { agentDir, stateRoot } from '../paths.js';
-import { chatEnabled, chatConfig, type ChatConfig } from '../assistant-chat/binding.js';
+import { z } from 'zod';
+import { assistantConversation, chatEnabled, chatConfig, type ChatConfig } from '../assistant-chat/binding.js';
+import { answerSetup, openFirstSetup, setupView, type SetupAnswer } from '../assistant-chat/setup.js';
 import { openChat, type ChatStore } from '../assistant-chat/store.js';
 import { loadFile, removeFile, stageBytes } from '../assistant-chat/files.js';
 import {channelTarget,verifyChannelReference,reopenReference} from '../assistant-chat/channel-reference.js';
@@ -16,12 +18,25 @@ import { sessionIdentityCid } from '../statuses/status-ledger.js';
 import { publicStatus } from '../statuses/status-routes.js';
 import {statusFor} from './error-status.js';
 import { FleetError } from '../application/errors.js';
+import { checkNewAgentName } from '../application/agent-name.js';
 import type { WebAuth, BrowserSession } from './auth.js';
 import { bindAppBrowser } from './owner-browser.js';
 import type { WebServices } from './server.js';
 import { MAX_ATTACHMENT_BODY } from './agent-attachments.js';
 
 const base='/api/v1/assistant-chat';
+const label=z.string().trim().min(1).max(200);
+const answers=z.discriminatedUnion('action',[
+ z.object({action:z.literal('name'),key:label,name:z.string()}),
+ z.object({action:z.literal('brain'),key:label,text:label,brain:z.strictObject({harness:label,model:label,effort:label.nullable()})}),
+ z.object({action:z.literal('access'),key:label,access:z.enum(['ask','auto','allow'])}),
+ z.object({action:z.literal('ready')}),
+]);
+function setupAnswer(body:unknown):SetupAnswer{
+ const parsed=answers.safeParse(body);
+ if(!parsed.success)throw new FleetError('invalid_request','Unknown setup answer');
+ return parsed.data;
+}
 function project<T>(b:ChatConfig,work:(s:ChatStore,b:ChatConfig)=>T):T{
  const s=openChat(stateRoot());
  try{return work(s,b)}catch(e){
@@ -29,20 +44,21 @@ function project<T>(b:ChatConfig,work:(s:ChatStore,b:ChatConfig)=>T):T{
   const code=(e as Error).message;
   if(['not_found','file_not_found'].includes(code))throw new FleetError('resource_not_found','Message or file unavailable');
   if(['delivery_pending','file_unavailable','idempotency_conflict'].includes(code))throw new FleetError('conflict',code);
+  if(code==='setup_saved')throw new FleetError('conflict','These choices are already saved');
   if(['invalid_request','invalid_file','invalid_files','file_quota_exceeded','invalid_file_size','prompt_too_large'].includes(code))
    throw new FleetError('invalid_request',code);
   throw new FleetError('capability_unavailable','Personal conversation storage unavailable');
  }finally{s.close()}
 }
 export function chatSummary(){
- const b=chatConfig();
+ const b=assistantConversation();
  return b?project(b,s=>({...s.summary(b.scope),scopeToken:b.scope})):{unread:0,cursor:'0'};
 }
 // Snapshot only the scopes the current owner can read. A queued SSE frame is
 // checked again immediately before it is sent, including after a mode change.
 export function agentChatSummaries(){
  const targets:{roleId:string;scope:string;mode:'personal'|'paused'}[]=[];
- const assistant=chatConfig();
+ const assistant=assistantConversation();
  if(assistant)targets.push({roleId:'Assistant',scope:assistant.scope,mode:chatEnabled()?'personal':'paused'});
  const cache=new Map();
  for(const key of listMemberKeys()){
@@ -61,7 +77,7 @@ export function agentChatSummaries(){
    const fresh=new Map();
    return targets.every(({roleId,scope,mode})=>{
     if(roleId==='Assistant'){
-     try{return chatConfig()?.scope===scope&&chatEnabled()===(mode==='personal')}catch{return false}
+     try{return assistantConversation()?.scope===scope&&chatEnabled()===(mode==='personal')}catch{return false}
     }
     const now=resolveAgentChat(roleId,false,fresh);
     return now.mode===mode&&now.binding?.scope===scope;
@@ -78,6 +94,15 @@ export function chatPreview(){
 }
 export function registerChatRoutes(app:FastifyInstance,services:WebServices,auth:WebAuth,bounded=channelReads()){
  const browser=new WeakMap<FastifyRequest,BrowserSession>();
+ const assistantConfigured=()=>{
+  try{return !!services.configuration?.read(false).model.agents.Assistant}catch{return false}
+ };
+ async function assistantOnline(){
+  try{
+   const control=await services.session('Assistant');
+   return !!control.submitPromptV2&&(await control.describe()).features.includes('identity_bound_prompts');
+  }catch{return false} // Stopped sessions keep their durable queue.
+ }
  const profileReplies=new WeakMap<FastifyRequest,()=>void>();
  function current(request:FastifyRequest,write=false){
   browser.set(request,auth.authenticate(request,write));
@@ -91,13 +116,13 @@ export function registerChatRoutes(app:FastifyInstance,services:WebServices,auth
   else if(!auth.sessionValid(session))throw new FleetError('unauthorized','Session has expired');
  }
  function currentBinding(request:FastifyRequest,write:boolean){
-  const b=chatConfig();
+  const b=assistantConversation();
   if(!b)throw new FleetError('capability_unavailable','Personal conversation unavailable');
   if(write&&!chatEnabled())throw new FleetError('forbidden','Personal conversation is read only');
   const body=request.body as {scopeToken?:string}|undefined;
   const expected=write?body?.scopeToken:(request.query as {scopeToken?:string}).scopeToken;
   if((write||expected!==undefined)&&expected!==b.scope)throw new FleetError('conflict','Conversation changed');
-  const cid=sessionIdentityCid(agentDir('Assistant'));
+  const cid=b.cid&&sessionIdentityCid(agentDir('Assistant'));
   if(cid&&cid!==b.cid)throw new FleetError('forbidden','Assistant identity changed');
   const lease=browser.get(request);
   if (lease && chatEnabled()) {
@@ -113,7 +138,9 @@ export function registerChatRoutes(app:FastifyInstance,services:WebServices,auth
  }
  registerAssistantSettings(app,services,(request,write=false)=>{
   settingsAccess(request,write);
-  return currentBinding(request,write);
+  const b=currentBinding(request,write);
+  if(!b.cid)throw new FleetError('capability_unavailable','Finish setting up Assistant first');
+  return b;
  },profileReplies);
  app.post(base+'/device-action',async(req,reply)=>{
    const b=current(req,true);
@@ -127,17 +154,34 @@ export function registerChatRoutes(app:FastifyInstance,services:WebServices,auth
  });
  app.get(base+'/capabilities',async request=>{
   auth.authenticate(request);
-  if(!chatConfig())return {mode:'legacy'};
+  // A new computer has no conversation yet. A configured Assistant opens its own on the next start.
+  if(!assistantConversation())return {mode:assistantConfigured()?'pending':'setup',canSend:false,canUpload:false};
   const b=current(request);
-  try{chatSummary()}catch{return {mode:'read_only',canSend:false,canUpload:false,reason:'storage_unavailable'}}
+  let setup:ReturnType<typeof setupView>;
+  try{chatSummary();setup=project(b,s=>setupView(s,b.scope))}catch{return {mode:'read_only',canSend:false,canUpload:false,reason:'storage_unavailable'}}
   if(!chatEnabled())return {mode:'read_only',scopeToken:b.scope,canSend:false,canUpload:false,online:false};
-  let online=false;
-  try{
-   const control=await services.session('Assistant');
-   online=!!control.submitPromptV2&&(await control.describe()).features.includes('identity_bound_prompts');
-  }catch{/* Stopped sessions keep their durable queue. */}
-  return {mode:'personal',scopeToken:b.scope,canSend:true,canUpload:true,online,
+  const online=!!b.cid&&await assistantOnline();
+  return {mode:'personal',scopeToken:b.scope,canSend:true,canUpload:true,online,...(setup?{setup}:{}),
     ...(b.restoredFrom ? {restoredFrom:b.restoredFrom} : {})};
+ });
+ // The first conversation: setup answers and the Assistant's lines are kept like any other message.
+ app.post(base+'/setup',async request=>{
+  const body=(request.body??{}) as Record<string,unknown>;
+  if(body.action==='open'){
+   browser.set(request,auth.authenticate(request,true));
+   if(assistantConfigured())throw new FleetError('conflict','Assistant is already set up');
+   const s=openChat(stateRoot());
+   try{const scope=openFirstSetup(s);return {scopeToken:scope,setup:setupView(s,scope)}}
+   finally{s.close()}
+  }
+  current(request,true);
+  if(body.action==='ready'&&!(assistantConversation()?.cid&&await assistantOnline()))
+   throw new FleetError('conflict','Assistant is not online yet');
+  const answer=setupAnswer(body);
+  if(answer.action==='name')answer.name=await checkNewAgentName(answer.name);
+  // The Assistant may have started while this request waited. Check the conversation again.
+  const b=currentBinding(request,true);
+  return {scopeToken:b.scope,setup:project(b,s=>answerSetup(s,b.scope,answer,assistantConfigured()))};
  });
 
  const guarded=new WeakMap<FastifyRequest,()=>boolean>();
@@ -233,7 +277,8 @@ export function registerChatRoutes(app:FastifyInstance,services:WebServices,auth
     limit:q.limit===undefined?undefined:Number(q.limit),unread:q.unread==='true'}):s.changes(b.scope,q.after);
    const linked=s.discussions(b.scope,page.items.filter(r=>r.side==='owner').map(r=>r.id));
    const deviceAction=routeBase===base&&chatEnabled()?pendingSetup(auth,browser.get(request)!.id,b.scope):undefined;
-   return {...page,scopeToken:b.scope,deviceAction,items:page.items.map(row=>{
+   const setup=routeBase===base?setupView(s,b.scope):undefined;
+   return {...page,scopeToken:b.scope,deviceAction,setup,items:page.items.map(row=>{
     if(linked.has(row.id))return {...row,discussion:true};
     if(!row.statusId)return row;
     const card=findStatus(row.statusId);

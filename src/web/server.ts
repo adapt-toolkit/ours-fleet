@@ -6,6 +6,7 @@ import { gzip } from 'node:zlib';
 import { promisify } from 'node:util';
 import type { RoleRecord } from '../application/types.js';
 import { createWelcomeFeed } from '../statuses/welcome-feed.js';
+import { sameChoices, setupChoices, setupSaved } from '../assistant-chat/setup.js';
 import { registerTelegramRoutes, type TelegramRoutes } from './telegram-routes.js';
 import { setupTourLanguage, applyTourTransition, beginOnboardingSetup, onboardingTour, readOnboardingTour, reservedTourTransition, reserveTourTransition, startOnboardingTour, updateOnboardingTour } from '../application/onboarding-tour.js';
 import { registerFileReferenceRoutes } from './file-references.js';
@@ -126,7 +127,7 @@ export interface WebServices {
   telegram?: TelegramRoutes;
   subscriptions?: SubscriptionService;
   /** First-time setup from the packaged presets; the account App supplies only the model choices. */
-  onboardingSetup?(answers: InitAnswers, personalChat: boolean, assertCurrent:()=>void): Promise<void>;
+  onboardingSetup?(answers: InitAnswers, assertCurrent:()=>void): Promise<void>;
   /** The Codex models the runtime that sessions will use offers the active account. Absent: this server cannot tell, and filters nothing. */
   codexModels?(): Promise<OfferedModels>;
   /** The models the installed Claude Code offers the active account. Absent: only the maintained list is known. */
@@ -408,13 +409,27 @@ export async function buildWebServer(
       throw new FleetError('invalid_request', (error as Error).message);
     }
     const configuration=services.configuration,setup=services.onboardingSetup;
+    // The App names the conversation its owner sees. Only the choices shown there may be saved in its name.
+    const conversation = (request.body as { conversation?: unknown }).conversation;
+    const chosen = () => {
+      const choices = setupChoices();
+      if (conversation !== undefined && (choices?.scope !== conversation || !sameChoices(choices, models.coordination, assistantPermissions)))
+        throw new FleetError('stale_state', 'The choices changed in another tab or on another device. Check them and start again.');
+      return choices;
+    };
     // One setup at a time: the first-time check and the publication it guards must not interleave.
     const run=onboardingSetupQueue.then(async()=>{
       if(onboardingConfigured())throw new FleetError('conflict','Fleet is already set up; change its models in the configuration');
       // Recoverable enrollment: this account is fresh before setup runs, so an interrupted setup never reads as existing.
       assertCurrent();
+      const assistantName=chosen()?.name;
+      // Checked again right before the configuration is written, which nothing can interrupt.
+      const unchanged=()=>{
+        assertCurrent();
+        if(chosen()?.name!==assistantName)throw new FleetError('stale_state','The name changed in another tab or on another device. Check it and start again.');
+      };
       beginOnboardingSetup();
-      try{await setup({...answers,...(assistantPermissions ? {assistantPermissions} : {})}, (request.body as {personalChat?:unknown}).personalChat === true,assertCurrent);}
+      try{await setup({...answers,...(assistantPermissions ? {assistantPermissions} : {}),...(assistantName ? {assistantName} : {})},unchanged);}
       catch(error){
         if(error instanceof FleetError)throw error;
         if(error instanceof Error && error.cause instanceof FleetError)throw error.cause;
@@ -439,6 +454,7 @@ export async function buildWebServer(
         createWelcomeFeed();
         startOnboardingTour(new Date(), undefined, true);
       } else startOnboardingTour(new Date(), tourLanguage);
+      try{setupSaved(models.coordination,published.agents.Assistant.permissions as InitAnswers['assistantPermissions']);}catch{/* The choices are saved. The conversation only lacks this line. */}
       return {configured:true};
     });
     onboardingSetupQueue=run.catch(()=>{});

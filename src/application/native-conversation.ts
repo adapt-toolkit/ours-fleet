@@ -53,7 +53,7 @@ export interface NativeTranscript {status:'idle'|'busy'|'waiting'|'unavailable';
  /** The installed Ours integration update for this session (see NativeIntegrationUpdate); absent when none applies. */
  integrationUpdate?:NativeIntegrationUpdate;
  /** The session's own settings as it reports them now (read-only unless the transport can change them). */
- settings?:{model?:string;mode?:string;effort?:string;approvals?:string;sandbox?:string;profile?:string};
+ settings?:{model?:string;effort?:string;access?:string};
  /** Slash commands the App may run in the session through its own command path, and the App's runs with their outcome. */
  commands?:Array<{name:string;description:string;source:string;plugin?:string;scope?:'session_and_default'}>;
  commandRuns?:NativeCommandRun[];
@@ -61,7 +61,7 @@ export interface NativeTranscript {status:'idle'|'busy'|'waiting'|'unavailable';
  commandsOmitted?:number;
  /** When the session last reported its settings (ms), and the values it offers for each, where it can change them. */
  settingsAt?:number;
- settingsOptions?:{model?:Array<{value:string;label?:string}>;effort?:Record<string,Array<{value:string;label?:string}>>;approvals?:Array<{value:string;label?:string}>;sandbox?:Array<{value:string;label?:string}>;profile?:Array<{value:string;label?:string}>}}
+ settingsOptions?:{model?:Array<{value:string;label?:string}>;effort?:Record<string,Array<{value:string;label?:string}>>;access?:Array<{value:string;label?:string}>}}
 /**
  * The Ours integration update as the App may act on it. ready: a newer release is installed and this session's running
  * plugin can reload into it (Owner action). waiting: requested, handed over once the session is idle. applying: handed
@@ -95,11 +95,10 @@ export interface NativeConversationTransport {read():Promise<NativeTranscript>;s
  /** Change the session's own model or effort for this session only; applied only once the session reports it. */
  updateSettings?(commandId:string,change:NativeSettingsFields,guard?:()=>void):Promise<void | 'unconfirmed'>}
 /** The settings an App change can name (Codex: model, effort, approval policy, sandbox). */
-export type NativeSettingsFields={model?:string;effort?:string;approvals?:string;sandbox?:string;profile?:string};
+export type NativeSettingsFields={model?:string;effort?:string;access?:string};
 type SettingReceipt = NonNullable<ConversationObservationState['nativeSettingsChange']>;
 type SettingField = keyof NativeSettingsFields;
-const settingGroup = (field:SettingField) => field === 'profile' ? 'sandbox' : field;
-const SETTING_FIELDS=['model','effort','approvals','sandbox','profile'] as const;
+const SETTING_FIELDS=['model','effort','access'] as const;
 type NativeRequest={commandId:string;sessionGeneration:string;command:string;args?:string};
 interface Options {beforeInput?:()=>Promise<void>|undefined;readOnly?:boolean;id:string;cid:string;harness:NativeHarness;directory:string;activationGeneration?:string;connected():boolean;native:NativeConversationTransport;correspondence?:(request?:AgentHistoryQuery)=>Promise<unknown>;
  /**
@@ -360,20 +359,14 @@ export class NativeConversation implements RoleSessionControl {
     // Editable only where the transport can change it and the session lists the values it accepts.
     const editable=!!this.options.native.updateSettings && !this.options.readOnly;
     const choices=(field:keyof NativeSettingsFields)=>editable?nativeFieldOptions(this.nativeState,field):[];
-    const models=choices('model'), efforts=choices('effort');
+    const models=choices('model'), efforts=choices('effort'), access=choices('access');
     const nativeSettings={...(settings?.model?{model:{value:settings.model,...(models.length?{editable:true as const,options:models}:{})}}:{}),
       ...(settings?.effort?{effort:{value:settings.effort,...(nativeTraits[this.options.harness].observedEffort?{observed:true as const}:{}),...(efforts.length?{editable:true as const,options:efforts}:{})}}:{}),
-      ...(settings?.mode?{mode:{value:settings.mode}}:{}),
-      ...(['approvals','sandbox','profile'] as const).reduce((all,field)=>{
-        const value=settings?.[field],options=choices(field);
-        // Sandbox and profile are one choice: the active one offers the other when the session lists both.
-        const other=field==='sandbox'?'profile':field==='profile'?'sandbox':undefined;
-        const alternate=other&&options.length?choices(other):[];
-        return value?{...all,[field]:{value,...(options.length?{editable:true as const,options}:{}),...(other&&alternate.length?{switchTo:{field:other,options:alternate}}:{})}}:all;},{})};
+      ...(settings?.access?{access:{value:settings.access,...(access.length?{editable:true as const,options:access}:{})}}:{})};
     const change=this.settleSettingsChange();
     for (const field of SETTING_FIELDS) {
       const shown = (nativeSettings as ConversationObservationState['nativeSettings'])?.[field];
-      if (shown && this.unresolved.has(settingGroup(field))) shown.unconfirmed = true;
+      if (shown && this.unresolved.has(field)) shown.unconfirmed = true;
     }
     return {commands:this.options.native.runCommand&&!this.options.readOnly?(commands??[]).map(c=>({name:c.name,description:textBlock(c.description),native:true as const,source:c.source,
       ...(c.scope?{scope:c.scope,inputHint:c.name==='model'?'<model>':'<level>'}:{})})):[],
@@ -400,12 +393,10 @@ export class NativeConversation implements RoleSessionControl {
     if (!change) return;
     const {settings,settingsAt} = this.nativeState;
     const field = SETTING_FIELDS.find(key => change.fields[key] !== undefined)!;
-    const group = settingGroup(field);
     const fresh = settingsAt !== undefined && settingsAt > change.at;
     const value = settings?.[field];
-    const other = field === 'sandbox' ? 'profile' : field === 'profile' ? 'sandbox' : undefined;
-    const reported = value !== undefined || (other && settings?.[other] !== undefined);
-    const prior = this.unresolved.get(group);
+    const reported = value !== undefined;
+    const prior = this.unresolved.get(field);
     // Observation time, not the first UI read, defines the confirmation window.
     const timely = fresh && settingsAt - change.at < NATIVE_SETTINGS_CONFIRM_MS;
     if (!change.sending && (!change.canChoose || timely) && (change.state === 'applying' || change.state === 'unconfirmed')) {
@@ -418,11 +409,11 @@ export class NativeConversation implements RoleSessionControl {
           (matches || prior === undefined)) {
         change.state = matches ? 'applied' : 'kept';
         delete change.canChoose;
-        this.unresolved.delete(group);
+        this.unresolved.delete(field);
       } else if (expired || obsolete) {
         change.state = 'unconfirmed';
         change.canChoose = true;
-        this.unresolved.set(group,change.at);
+        this.unresolved.set(field,change.at);
       }
     }
     // A terminal report after expiry describes the current field, not
@@ -430,13 +421,13 @@ export class NativeConversation implements RoleSessionControl {
     const observed = (key:SettingField, since:number) =>
       settingsAt !== undefined && settingsAt > since &&
       (key !== 'effort' || !!settings?.model) &&
-      SETTING_FIELDS.some(k=>settingGroup(k)===key && settings?.[k] !== undefined);
+      settings?.[key] !== undefined;
     for (const [key, since] of this.unresolved) {
-      if ((key !== group || change.canChoose || change.state === 'failed') && observed(key,since))
+      if ((key !== field || change.canChoose || change.state === 'failed') && observed(key,since))
         this.unresolved.delete(key);
     }
     const {at:_at,sending:_sending,effortModel:_model,...shown}=change;
-    if (change.canChoose && observed(group,change.at)) shown.currentObserved=true;
+    if (change.canChoose && observed(field,change.at)) shown.currentObserved=true;
     return shown;
   }
   async nativeSettingsStatus(commandId:string) {
@@ -478,7 +469,7 @@ export class NativeConversation implements RoleSessionControl {
     if (current) this.earlier.set(current.commandId,current);
     const observed = this.nativeState.settingsAt;
     if (observed !== undefined && Math.abs(Date.now()-observed) < NATIVE_SETTINGS_CONFIRM_MS &&
-        this.nativeState.settings?.[field] === fields[field] && !this.unresolved.has(settingGroup(field))) {
+        this.nativeState.settings?.[field] === fields[field] && !this.unresolved.has(field)) {
       this.settingsChange={commandId:request.commandId,fields,state:'applied',at:Date.now(),sending:false};
       this.changed();
       return this.settleSettingsChange()!;

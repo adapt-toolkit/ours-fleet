@@ -53,6 +53,7 @@ export class ClaudeCodeAgentSessionAdapter implements AgentSessionAdapter {
       permissionHint: this.strategy.permissionHint(role),
       activePermissionEffect: acpAdapterState(launch.adapterState).activePermissionEffect,
       confirmPermissionMode: mode => this.strategy.observedMode(role, mode),
+      accessModes: {ask:['default'], auto:['auto','acceptEdits'], allow:['bypassPermissions']},
       mcpServers: options.managedOurs ? [...(this.strategy.mcpServers(role) ?? []).filter(s => s.name !== 'ours'), options.managedOurs.server] : this.strategy.mcpServers(role),
       inheritEnvironment: options.managedOurs ? false : undefined,
       resumeMeta:this.strategy.resumeMeta?.(role),

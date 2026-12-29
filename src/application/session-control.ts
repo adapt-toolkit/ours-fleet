@@ -106,7 +106,7 @@ export interface RoleSessionControl {
    * settled only by the session's reported settings (`nativeSettingsChange`).
    */
   nativeSettingsStatus?(commandId: string): Promise<Pick<ConversationObservationState,'nativeSettings'|'nativeSettingsChange'> & {sessionGeneration:string;known:boolean}>;
-  changeNativeSettings?(request: { commandId: string; sessionGeneration: string; model?: string; effort?: string; approvals?: string; sandbox?: string; profile?: string }, guard?:()=>void): Promise<NonNullable<ConversationObservationState['nativeSettingsChange']>>;
+  changeNativeSettings?(request: { commandId: string; sessionGeneration: string; model?: string; effort?: string; access?: string }, guard?:()=>void): Promise<NonNullable<ConversationObservationState['nativeSettingsChange']>>;
   runNativeCommand?(request: { commandId: string; sessionGeneration: string; command: string; args?: string }, guard?:()=>void, deps?:import('./harness-capabilities.js').HarnessCapabilityDeps): Promise<NonNullable<ConversationObservationState['nativeCommandRuns']>[number]>;
   /**
    * Open a live follow on the role's ledger. `onPage` receives the initial

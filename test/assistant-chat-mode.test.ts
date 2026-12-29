@@ -5,8 +5,6 @@ import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { existsSync, readFileSync, unlinkSync, mkdirSync, mkdtempSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
-import { initializePersonalChat } from '../src/assistant-chat/mode.js';
-import { generateSetup, publishSetup, readInitSettings } from '../src/init-wizard.js';
 import { realExec } from '../src/exec.js';
 import { agentDir, stateRoot } from '../src/paths.js';
 import { activateChat, chatConfig, chatEnabled, verifiedChatBinding } from '../src/assistant-chat/binding.js';
@@ -40,10 +38,10 @@ it('enables a newly installed Assistant without a mode command and leaves subseq
   const setup = async () => expect((await run('init','--settings',settings)).code).toBe(0);
   await setup();
   expect(chatEnabled()).toBe(true);
-  expect((await command('status')).stdout).toContain('on (source: file)');
+  expect((await command('status')).stdout).toContain('on (source: default)');
   expect(managedStartupPrompt(agentDir('Assistant'), 'fresh')).toContain('fleet_assistant_publish');
-  for (const mode of ['pause', 'legacy', 'on']) {
-    expect((await command(mode, ...(mode === 'legacy' ? ['--confirm-private-transcript'] : []))).code).toBe(0);
+  for (const mode of ['pause', 'on']) {
+    expect((await command(mode)).code).toBe(0);
     const before = readFileSync(file(),'utf8');
     await setup();
     expect(readFileSync(file(),'utf8')).toBe(before);
@@ -51,35 +49,24 @@ it('enables a newly installed Assistant without a mode command and leaves subseq
   unlinkSync(file());
   await setup();
   expect(existsSync(file())).toBe(false);
-  expect(chatEnabled()).toBe(false);
+  expect(chatEnabled()).toBe(true);
 }, 60_000);
 
-it.each(['paused', 'invalid', 'override', 'existing-state'])('does not replace %s during initial configuration',async kind=>{
-  if (kind === 'override') vi.stubEnv('OURS_FLEET_ASSISTANT_CHAT','legacy');
+it.each([['paused',false],['invalid',false],['override',false],['existing-state',true],['old-work-log',true]])('keeps the owner choice with %s during initial configuration',async (kind,enabled)=>{
+  if (kind === 'override') vi.stubEnv('OURS_FLEET_ASSISTANT_CHAT','0');
   if (kind === 'existing-state') mkdirSync(agentDir('Assistant'),{recursive:true});
-  if (kind === 'paused' || kind === 'invalid') {
+  if (kind === 'paused' || kind === 'invalid' || kind === 'old-work-log') {
     mkdirSync(stateRoot(),{recursive:true});
-    writeFileSync(file(),kind === 'paused' ? '{"version":1,"mode":"pause"}' : '{');
+    writeFileSync(file(),kind === 'paused' ? '{"version":1,"mode":"pause"}' : kind === 'invalid' ? '{' : '{"version":1,"mode":"legacy"}');
   }
   const old=existsSync(file())?readFileSync(file(),'utf8'):undefined;
   expect((await run('init','--settings',settingsPath())).code).toBe(0);
   expect(existsSync(file())?readFileSync(file(),'utf8'):undefined).toBe(old);
-  expect(chatEnabled()).toBe(false);
+  expect(chatEnabled()).toBe(enabled);
 }, 20_000);
 
-it('retries a failed first publication without selecting personal mode on a retained manifest', async()=>{
-  const config=join(home,'fleet.yaml'), setup=generateSetup(readInitSettings(settingsPath()));
-  const options={onFirstProfile(){expect(existsSync(config)).toBe(false); initializePersonalChat();}};
-  await expect(publishSetup(config,setup,{...options,beforePublish:target=>{if(target==='manifest')throw Error('interrupted');}})).rejects.toThrow(/interrupted/);
-  expect(existsSync(file())).toBe(false);
-  await publishSetup(config,setup,options);
+it('the operator can pause and resume, and the work log is no longer available', async () => {
   expect(chatEnabled()).toBe(true);
-  unlinkSync(file());
-  await publishSetup(config,setup,options);
-  expect(existsSync(file())).toBe(false);
-});
-it('the operator can opt in, retain the mode across setup, pause, and explicitly return to legacy', async () => {
-  expect(chatEnabled()).toBe(false);
   expect((await command('status')).stdout).toContain('default');
   expect((await command('on')).code).toBe(0);
   expect(statSync(file()).mode & 0o777).toBe(0o600);
@@ -104,8 +91,6 @@ it('the operator can opt in, retain the mode across setup, pause, and explicitly
   expect(verifiedChatBinding(runtime)).toBeUndefined();
   expect((await command('legacy')).code).not.toBe(0);
   expect(chatConfig()?.scope).toBe(scope);
-  expect((await command('legacy','--confirm-private-transcript')).code).toBe(0);
-  expect(chatConfig()).toBeUndefined();
   writeFileSync(file(),'{');
   expect(chatEnabled()).toBe(false);
   expect(chatConfig()?.scope).toBe(scope);

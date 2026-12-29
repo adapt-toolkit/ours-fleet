@@ -672,14 +672,15 @@ it('upgrades the stock coordinator from revision 16 and reports customized instr
     expect(run.status, run.stderr).toBe(0);
     return run.stdout;
   };
-  const report = preview();
+  expect(preview()).not.toContain('Personal Assistant chat');
+  const report = preview('pause');
   expect(report).toContain('Preserve customized ' + role);
   expect(report).toContain('Customized Coordinator kept at ' + role);
-  expect(report).toContain('Personal Assistant chat is off (default).');
+  expect(report).toContain('Personal Assistant chat is paused.');
   expect(report).toContain('ours-fleet assistant-chat on');
   expect(report).toContain('ours-fleet restart Assistant');
   expect(preview('1')).not.toContain('requires personal chat');
-  expect(preview('legacy')).toContain('OURS_FLEET_ASSISTANT_CHAT');
+  expect(preview('legacy')).not.toContain('Personal Assistant chat');
   expect(readFileSync(role,'utf8')).toBe(custom);
   writeFileSync(role,old);
   expect(migratePackagedRoleDefaults(config).replacements).toContain(role);

@@ -1,28 +1,33 @@
 import type { CommonPermissions } from '../config.js';
+import { accessLabels, type PermissionMode } from '../permission-labels.js';
 import { getAdapter } from '../harness/registry.js';
 
-export type PermissionChoice = CommonPermissions & { label: string; warnings: string[] };
+export type { PermissionMode };
+export type PermissionChoice = CommonPermissions & {
+  id: PermissionMode; label: string; description: string; warnings: string[];
+};
 
-// The same portable presets are used for setup, creation and changing harness.
-// Never offer read-only when the adapter can only approximate it.
-const presets = [
-  { approval: 'ask', filesystem: 'workspace', label: 'Ask · Workspace' },
-  { approval: 'ask', filesystem: 'read-only', label: 'Ask · Read only' },
-  { approval: 'auto', filesystem: 'workspace', label: 'Auto · Workspace' },
-  { approval: 'allow', filesystem: 'unrestricted', label: 'Allow · Full access' },
+// The three product modes for setup, agent creation, settings and changing harness.
+// Each adapter translates the pair to its own policy; its flags never reach the owner.
+const modes = [
+  { id: 'ask', approval: 'ask', filesystem: 'workspace',
+    description: 'Asks you before making changes.' },
+  { id: 'auto', approval: 'auto', filesystem: 'workspace',
+    description: 'Handles routine steps without asking and decides when to check with you.' },
+  { id: 'allow', approval: 'allow', filesystem: 'unrestricted',
+    description: 'Never asks. Can change any file on this computer and run any command.' },
 ] as const;
+const labels = new Map(accessLabels);
 
 export function permissionChoices(harness: string): PermissionChoice[] {
   const adapter = getAdapter(harness);
-  return presets.flatMap(({ approval, filesystem, label }) => {
-    const translation = adapter.translatePermissions({ approval, filesystem });
-    if (!translation.supported || (filesystem === 'read-only' && !translation.exact)) return [];
-    const warnings = [...translation.warnings];
-    if (approval === 'allow')
-      warnings.unshift('Full access can change files outside the workspace and run commands without asking.');
-    if (approval === 'auto')
-      warnings.unshift('Auto can approve changes without asking you.');
-    return [{ approval, filesystem, label, warnings }];
+  return modes.flatMap(mode => {
+    const translation = adapter.translatePermissions({ approval: mode.approval, filesystem: mode.filesystem });
+    if (!translation.supported) return [];
+    // Say in plain words when the adapter only approximates the workspace boundary.
+    const warnings = !translation.exact && mode.filesystem === 'workspace'
+      ? ['This tool may not fully limit changes to the working folder.'] : [];
+    return [{ ...mode, label: labels.get(mode.id)!, warnings }];
   });
 }
 

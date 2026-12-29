@@ -9,8 +9,8 @@ import { StatusError } from './status-store.js';
 // Workspace updates have no agent identity, conversation, push event or reply target.
 // Each receipt is independent so two linked devices can advance concurrently.
 const messages = [
-  ['Welcome to your Ours Feed', 'Your agents post updates here. You can answer questions and review permission requests without opening each chat.\n\nA green ring around the Ours logo at the top left means there’s more to see. Select the logo to catch up.'],
-  ['Stay in the loop', 'With push notifications enabled, important updates reach you even when Ours is closed.\n\nNeed help? Open **Assistant** in Chats and ask “What can I do in this workspace?”'],
+  ['Welcome to your Ours Feed', 'Your agents post updates here. You can answer questions and review permission requests without opening each chat.\n\nA colored ring around the Ours logo means there’s more to see. Select the logo to catch up.'],
+  ['Stay in the loop', 'With push notifications enabled, important updates reach you even when Ours is closed.\n\nNeed help? Ask your Assistant “What can I do in this workspace?”'],
 ] as const;
 function location() {
   const key = createHash('sha256').update(tourWorkspace()).digest('hex');
