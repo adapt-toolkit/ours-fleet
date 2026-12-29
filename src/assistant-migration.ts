@@ -2,12 +2,10 @@
  * `ours-fleet migrate-assistant`: the default coordinator Agent `FleetCoordinator` becomes `Assistant`,
  * keeping its data.
  *
- * The Ours identity keeps its principal key and CID; only the name part of its address changes
- * (FleetCoordinator@P -> Assistant@P), through the SDK's stable-name rename, which keeps the identity's
- * history, unread and files and retires the old name (it never routes again; peers are not told). Fleet then
- * moves or rewrites everything it keeps under the old role ID, identity name or address, and renames the Agent
- * in the configuration. Nothing is deleted and nothing is created empty: a refusal changes nothing, and every
- * rewritten file is first copied into a private recovery backup.
+ * Fleet moves or rewrites everything it keeps under the old agent ID and renames the Agent in the
+ * configuration. Its Ours address has no name in it, so it is the same afterwards, and the Ours agent keeps the
+ * name it has. Nothing is deleted and nothing is created empty: a refusal changes nothing, and every rewritten
+ * file is first copied into a private recovery backup.
  *
  * Offline only. The migration holds the same locks the supervisor, the web service and the Agent's own runtime
  * take, so it refuses while any of them runs and none of them can start until it finishes. A journal makes an
@@ -20,7 +18,6 @@ import {
 } from 'node:fs';
 import { createHash, randomUUID } from 'node:crypto';
 import { dirname, join, relative } from 'node:path';
-import { attachOursClient } from '@ours.network/sdk/client';
 import { agentDir, home, logsRoot, stateRoot, tmpRoot, watchdogsRoot } from './paths.js';
 import { splitRootFor } from './config.js';
 import { parseFleetDocument } from './config-yaml.js';
@@ -31,7 +28,6 @@ import { acquireOwnerBinderLease, type OwnerBinderLease } from './owner-channel/
 import { acquireWebServerLock, type WebServerLock } from './web/lock.js';
 import { catalogRoot, listMemberKeys, memberKey, memberPath, readMember } from './supervisor/catalog.js';
 import { assistantMigrationJournalPath, fenceExternalWorkers } from './external-worker-fence.js';
-import { canonicalAddress } from './ours-address.js';
 import { statusesDir } from './statuses/status-store.js';
 import { nativeParticipationRoot } from './native-participation.js';
 import { readClientProfile } from './client-profile.js';
@@ -42,28 +38,18 @@ import { recordAgentRename } from './agent-renames.js';
 
 export const PREVIOUS_AGENT = 'FleetCoordinator';
 export const ASSISTANT_AGENT = 'Assistant';
-const STEPS = ['identity', 'runtime', 'agent-state', 'fleet-state', 'configuration'] as const;
+const STEPS = ['runtime', 'agent-state', 'fleet-state', 'configuration'] as const;
 type Step = typeof STEPS[number];
 
 export class AssistantMigrationError extends Error {
   constructor(readonly code: string, message: string) { super(`${code}: ${message}`); }
 }
-/**
- * The Assistant address for a stored previous-coordinator address: only the name changes,
- * so the principal CID keeps the exact form (case) the store held and strict comparisons
- * elsewhere still match.
- */
-// Identity names are case-sensitive. Only the principal suffix has interchangeable casing.
-const matchesAddress = (value: unknown, expected: string): value is string =>
-  typeof value === 'string' && canonicalAddress(value) === canonicalAddress(expected);
-const renamedAddress = (address: string): string => `${ASSISTANT_AGENT}${address.slice(address.lastIndexOf('@'))}`;
 const refuse = (code: string, message: string): never => { throw new AssistantMigrationError(code, message); };
 
 interface Journal {
   version: 1;
   configPath: string;
   daemon: string;
-  principalCid?: string;
   done: Step[];
   backup: string;
   /** What the migration kept, copied or retired, for the report. */
@@ -74,17 +60,9 @@ export interface AssistantMigrationResult {
   write: boolean;
   actions: string[];
   backupPath?: string;
-  address?: string;
   notes?: string[];
 }
-interface StableRenameClient {
-  renameStableIdentity(args: { name?: string; newName: string }): Promise<{ name: string; principalCid: string; address: string; renamed: boolean }>;
-  listIdentities(): Promise<Array<{ name: string; principalCid: string }>>;
-  close(): Promise<void>;
-}
 export interface AssistantMigrationHooks {
-  /** Test seam: replaces the daemon client. */
-  client?: () => Promise<StableRenameClient>;
   /** Test seam: called after each committed step (crash injection). */
   afterStep?: (step: Step) => void;
   /** Test seam: called inside a step between two of its writes (crash injection). */
@@ -201,7 +179,7 @@ async function quiesce(daemon: string, timeoutMs: number): Promise<() => void> {
 
 // ----- planning ------------------------------------------------------------------------------------------
 function plan(root: string, daemon: string): string[] {
-  const actions = [`Rename Ours identity ${PREVIOUS_AGENT} to ${ASSISTANT_AGENT} (same principal CID, history and files; the old address is retired)`];
+  const actions: string[] = [];
   const runtime = join(privateRuntimeRoot(), binderKey(daemon, PREVIOUS_AGENT));
   if (existsSync(runtime)) actions.push(`Move ${runtime} -> ${join(privateRuntimeRoot(), binderKey(daemon, ASSISTANT_AGENT))}`);
   if (existsSync(agentDir(PREVIOUS_AGENT))) actions.push(`Move ${agentDir(PREVIOUS_AGENT)} -> ${agentDir(ASSISTANT_AGENT)}`);
@@ -228,42 +206,7 @@ function preflight(configPath: string, root: string, daemon: string, journal: Jo
 }
 
 // ----- steps -----------------------------------------------------------------------------------------------
-async function renameIdentity(journal: Journal, hooks: AssistantMigrationHooks, root: string): Promise<void> {
-  // The Agent's own durable owner token, when it has one, so a lease its stopped runtime still holds is ours.
-  const owner = join(privateRuntimeRoot(), binderKey(journal.daemon, PREVIOUS_AGENT), 'owner.json');
-  const token = existsSync(owner) ? (() => { try { return readJson<{ token?: unknown }>(owner).token; } catch { return undefined; } })() : undefined;
-  const connect = async (asOwner: boolean): Promise<StableRenameClient> => {
-    if (hooks.client) return hooks.client();
-    const profile = agentProfile(root);
-    return await attachOursClient({
-      endpoint: profile.endpoint, expectedInstanceId: profile.expectedInstanceId, credentialPath: profile.credentialPath,
-      requiredCapabilities: ['identity-stable-rename-v1'],
-      ...(asOwner && typeof token === 'string' ? { sessionMode: 'external' as const, leaseToken: token } : {}),
-    }) as unknown as StableRenameClient;
-  };
-  let client = await connect(true);
-  try {
-    const rows = await client.listIdentities();
-    const next = rows.find(row => row.name === ASSISTANT_AGENT), previous = rows.find(row => row.name === PREVIOUS_AGENT);
-    // Renamed by an earlier, interrupted run of this journal.
-    if (next && !previous) { journal.principalCid = next.principalCid.toLowerCase(); atomicPrivateWrite(journalPath(), journal); return; }
-    if (next && previous) refuse('ASSISTANT_COLLISION', `the Ours daemon already has an identity '${ASSISTANT_AGENT}'; nothing was changed`);
-    if (!previous) refuse('ASSISTANT_MIGRATION_NO_IDENTITY', `the Ours daemon has no identity '${PREVIOUS_AGENT}'`);
-    let result;
-    try { result = await client.renameStableIdentity({ name: PREVIOUS_AGENT, newName: ASSISTANT_AGENT }); }
-    catch (error) {
-      // A retired owner token cannot act; with no live owner left, an ordinary local caller may.
-      if ((error as { code?: string }).code !== 'BINDING_REASSIGNED' || hooks.client) throw error;
-      await client.close(); client = await connect(false);
-      result = await client.renameStableIdentity({ name: PREVIOUS_AGENT, newName: ASSISTANT_AGENT });
-    }
-    journal.principalCid = result.principalCid.toLowerCase();
-    atomicPrivateWrite(journalPath(), journal);
-  } finally { await client.close(); }
-}
-
 function moveRuntime(journal: Journal): void {
-  const P = journal.principalCid!;
   const from = join(privateRuntimeRoot(), binderKey(journal.daemon, PREVIOUS_AGENT));
   const to = join(privateRuntimeRoot(), binderKey(journal.daemon, ASSISTANT_AGENT));
   if (existsSync(from)) backup(journal, from, stateRoot());
@@ -275,28 +218,22 @@ function moveRuntime(journal: Journal): void {
   const movedLock = join(to, '.owner-channel-binder.lock');
   try { if (readJson<{ pid?: number }>(join(movedLock, 'owner.json')).pid === process.pid) rmSync(movedLock, { recursive: true, force: true }); }
   catch { /* no lease moved */ }
-  const oldAddress = (cid: unknown) => matchesAddress(cid, `${PREVIOUS_AGENT}@${P}`);
   rewriteJson(journal, join(to, 'instance.json'), v => v.role === PREVIOUS_AGENT ? (v.role = ASSISTANT_AGENT, true) : false);
   rewriteJson(journal, join(to, 'identity-pin.json'), v => {
     if (v.name !== PREVIOUS_AGENT) return false;
-    v.name = ASSISTANT_AGENT; if (oldAddress(v.cid)) v.cid = renamedAddress(v.cid as string); return true;
+    v.name = ASSISTANT_AGENT; return true;
   });
   rewriteJson(journal, join(to, 'state.json'), v => {
     if (v.name !== PREVIOUS_AGENT) return false;
-    v.name = ASSISTANT_AGENT; if (oldAddress(v.cid)) v.cid = renamedAddress(v.cid as string);
-    for (const key of ['room', 'admissionIntent']) if (isMap(v[key]) && oldAddress((v[key] as Record<string, unknown>).agentCid))
-      (v[key] as Record<string, unknown>).agentCid = renamedAddress((v[key] as Record<string, unknown>).agentCid as string);
+    v.name = ASSISTANT_AGENT;
     return true;
   });
 }
 
 function moveAgentState(journal: Journal): void {
-  const P = journal.principalCid!;
   const from = agentDir(PREVIOUS_AGENT), to = agentDir(ASSISTANT_AGENT);
   move(from, to);
   if (!existsSync(to)) return;
-  const oldAddress = `${PREVIOUS_AGENT}@${P}`;
-  const isOld = (cid: unknown) => matchesAddress(cid, oldAddress);
   const identity = join(to, '.identity');
   const identityText = existsSync(identity) ? readFileSync(identity, 'utf8') : '';
   if (identityText.trim() === PREVIOUS_AGENT) {
@@ -306,14 +243,12 @@ function moveAgentState(journal: Journal): void {
   rewriteJson(journal, join(to, '.ours-bridge', 'descriptor.json'), v => {
     let changed = false;
     for (const key of ['role', 'identity']) if (v[key] === PREVIOUS_AGENT) { v[key] = ASSISTANT_AGENT; changed = true; }
-    for (const key of ['cid', 'address']) if (isOld(v[key])) { v[key] = renamedAddress(v[key] as string); changed = true; }
     return changed;
   });
   rewriteJson(journal, join(to, '.permission-bindings.json'), v => {
     let changed = false;
     for (const binding of Object.values(v)) if (isMap(binding)) {
       if (binding.role === PREVIOUS_AGENT) { binding.role = ASSISTANT_AGENT; changed = true; }
-      if (isOld(binding.identityCid)) { binding.identityCid = renamedAddress(binding.identityCid as string); changed = true; }
     }
     return changed;
   });
@@ -383,26 +318,16 @@ function claudeProjectRoots(): string[] {
 }
 
 function moveFleetState(journal: Journal, hooks: AssistantMigrationHooks): void {
-  const P = journal.principalCid!;
-  const oldAddress = `${PREVIOUS_AGENT}@${P}`, newAddress = `${ASSISTANT_AGENT}@${P}`;
-  // Owner feed statuses: the directory is the author's address (its stored form is kept).
+  // Owner feed statuses are kept by the author's address, which stays; they name the author's agent ID.
   const statuses = statusesDir();
-  const named = (address: string) => existsSync(statuses) ? readdirSync(statuses).find(n => matchesAddress(n, address)) : undefined;
-  const fromStatuses = named(oldAddress);
-  if (fromStatuses) move(join(statuses, fromStatuses), join(statuses, renamedAddress(fromStatuses)));
-  const movedStatuses = named(newAddress);
-  const toStatuses = join(statuses, movedStatuses ?? newAddress);
-  if (movedStatuses) for (const name of readdirSync(toStatuses).filter(n => n.endsWith('.json'))) {
-    rewriteJson(journal, join(toStatuses, name), v => {
-      if (!isMap(v.author)) return false;
-      let changed = false;
-      if (v.author.role === PREVIOUS_AGENT) { v.author.role = ASSISTANT_AGENT; changed = true; }
-      if (matchesAddress(v.author.identity_cid, oldAddress)) { v.author.identity_cid = renamedAddress(v.author.identity_cid); changed = true; }
-      if (v.author.display_name === PREVIOUS_AGENT) { v.author.display_name = ASSISTANT_AGENT; changed = true; }
-      return changed;
-    });
+  if (existsSync(statuses)) for (const author of readdirSync(statuses, { withFileTypes: true })) {
+    if (!author.isDirectory() || author.name.startsWith('.')) continue;
+    for (const name of readdirSync(join(statuses, author.name)).filter(n => n.endsWith('.json')))
+      rewriteJson(journal, join(statuses, author.name, name), v => {
+        if (!isMap(v.author) || v.author.role !== PREVIOUS_AGENT) return false;
+        v.author.role = ASSISTANT_AGENT; return true;
+      });
   }
-  rmSync(join(statuses, '.locks', oldAddress), { recursive: true, force: true });
   // Supervisor member record.
   const fromMember = join(catalogRoot(), `${memberKey(PREVIOUS_AGENT, 'permanent')}.json`);
   const toMember = join(catalogRoot(), `${memberKey(ASSISTANT_AGENT, 'permanent')}.json`);
@@ -452,7 +377,6 @@ function moveFleetState(journal: Journal, hooks: AssistantMigrationHooks): void 
       if (!isMap(node)) return;
       if (typeof node.supervisor === 'string' && typeof node.launch === 'string' && node.agent === PREVIOUS_AGENT) {
         node.agent = ASSISTANT_AGENT; changed = true;
-        if (matchesAddress(node.cid, oldAddress)) node.cid = renamedAddress(node.cid);
       }
       for (const [key, child] of Object.entries(node)) if (key !== 'agent_templates' && key !== 'definitions') walk(child);
     };
@@ -556,7 +480,6 @@ export async function migrateToAssistant(configuration: string, options: { write
     };
     if (!journal) { mkdirSync(active.backup, { recursive: true, mode: 0o700 }); atomicPrivateWrite(journalPath(), active); }
     const run: Record<Step, () => Promise<void> | void> = {
-      identity: () => renameIdentity(active, hooks, root),
       runtime: () => moveRuntime(active),
       'agent-state': () => moveAgentState(active),
       'fleet-state': () => moveFleetState(active, hooks),
@@ -570,6 +493,6 @@ export async function migrateToAssistant(configuration: string, options: { write
       hooks.afterStep?.(step);
     }
     rmSync(journalPath());
-    return { state: 'migrated', write: true, actions, backupPath: active.backup, address: `${ASSISTANT_AGENT}@${active.principalCid}`, notes: active.notes };
+    return { state: 'migrated', write: true, actions, backupPath: active.backup, notes: active.notes };
   } finally { release(); }
 }

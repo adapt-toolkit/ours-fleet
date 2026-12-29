@@ -1,3 +1,4 @@
+import { agentId } from './fixtures/agent-id.mjs';
 import { mkdtempSync, readFileSync, statSync } from 'node:fs';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
@@ -11,7 +12,7 @@ import { createTask, getTask, contributionUnread } from '../src/rooms-tasks/task
 import { appendTaskProgress, setTaskReviewMarkdown } from '../src/rooms-tasks/task-review.js';
 import { listTaskContributions } from '../src/rooms-tasks/task-contributions.js';
 
-const author = { identityCid: 'dev@' + 'a'.repeat(64), role: 'Developer' };
+const author = { identityCid: agentId('dev') + '@' + 'a'.repeat(64), role: 'Developer' };
 const channel = { route: 'dm', revision: 'r.1', since: '2025-01-01', workspace: 'https://app.test/nightly/workspace/w' };
 const question = { kind: 'question', title: 'Choose', body: 'details', interaction: { mode: 'single', options: [{id:'yes',label:'Deploy',recommended:true},{id:'no',label:'Wait'}] }, request_key: 'one' };
 const sent: string[] = [];

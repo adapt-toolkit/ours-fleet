@@ -1,3 +1,4 @@
+import { agentId } from './fixtures/agent-id.mjs';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -9,8 +10,8 @@ import type { CoworkAdapter, CoworkSeatInfo } from '../src/rooms-tasks/cowork-ad
 import type { TaskRecord } from '../src/rooms-tasks/types.js';
 
 const P = 'a'.repeat(64), OTHER = 'b'.repeat(64);
-const SESSION = `claude-1432@${P}`;
-const ROOM = `cowork:01ROOM@${P}`;
+const SESSION = `${agentId('claude-1432')}@${P}`;
+const ROOM = `${agentId('cowork:01ROOM')}@${P}`;
 
 let home: string;
 beforeEach(() => { home = mkdtempSync(join(tmpdir(), 'fleet-session-missions-')); process.env.OURS_FLEET_HOME = home; });
@@ -92,9 +93,9 @@ describe('session missions', () => {
     const change = (how: string) => {
       if (how === 'deleted') deleted = true;
       if (how === 'closed') selected = undefined;
-      if (how === 'reordered') selected = { roomId: 'other', identityCid: 'other@' + P };
+      if (how === 'reordered') selected = { roomId: 'other', identityCid: agentId('other') + '@' + P };
       if (how === 'missing') delete row.status.identityCid;
-      if (how === 'recreated') row.status.identityCid = 'replacement@' + P;
+      if (how === 'recreated') row.status.identityCid = agentId('replacement') + '@' + P;
     };
     return { svc, row, room, input, removed, change };
   }
@@ -118,7 +119,7 @@ describe('session missions', () => {
         const { svc, row, room, input, removed, change } = recordedLink();
         expect(await svc.attach(input)).toMatchObject({ state: 'succeeded' });
         change(how);
-        room.seats.push({ ...room.seats[0], identity_cid: 'replacement@' + P });
+        room.seats.push({ ...room.seats[0], identity_cid: agentId('replacement') + '@' + P });
         if (action === 'remove') {
           const { SessionRemovalService } = await import('../src/application/session-removal.js');
           const removal = new SessionRemovalService({
@@ -130,7 +131,7 @@ describe('session missions', () => {
           await expect(svc.detach({ ...input, requestId: 'detach-old' })).resolves.toMatchObject({ state: 'succeeded' });
         }
         expect(removed).toEqual([['01ROOM', SESSION]]);
-        expect(room.seats.map(s => s.identity_cid)).toEqual(['replacement@' + P]);
+        expect(room.seats.map(s => s.identity_cid)).toEqual([agentId('replacement') + '@' + P]);
         expect(readAssociation('Alpha')).toBeUndefined();
         if (action === 'detach' && how === 'recreated')
           expect(await svc.attach({ ...input, taskId: 'b', requestId: 'attach-new' })).toMatchObject({ state: 'succeeded' });
@@ -178,7 +179,7 @@ describe('session missions', () => {
       const seats = await read(...args);
       if (change === 'owner') revoke();
       if (change === 'generation') row.role.nativeParticipation.generation = 'g2';
-      if (change === 'room') target.identityCid = 'other@' + P;
+      if (change === 'room') target.identityCid = agentId('other') + '@' + P;
       if (change === 'task') task.state = 'done';
       if (change === 'thread') row.role.nativeParticipation.nativeId = 'different';
       return seats;
@@ -192,7 +193,7 @@ describe('session missions', () => {
     const { room, target, revoke, svc, input } = liveSession();
     expect(await svc.attach(input)).toMatchObject({ state: 'succeeded' });
     if (change === 'owner') revoke();
-    if (change === 'room') target.identityCid = 'other@' + P;
+    if (change === 'room') target.identityCid = agentId('other') + '@' + P;
     expect(await svc.detach({ ...input, requestId: 'new-detach' })).toMatchObject({ state: 'failed' });
     expect(room.calls).not.toContain('remove');
     expect(readAssociation(input.roleId)?.state).toBe('attached');
@@ -220,7 +221,7 @@ describe('session missions', () => {
       lookup: sessionLookupFrom(async () => {
         if (++count === 2) {
           if (change === 'generation') row.role.nativeParticipation.generation = 'g2';
-          if (change === 'identity') row.status.identityCid = 'new@' + P;
+          if (change === 'identity') row.status.identityCid = agentId('new') + '@' + P;
           if (change === 'thread') row.role.nativeParticipation.nativeId = 'replacement';
         }
         return [row as never];
@@ -327,7 +328,7 @@ describe('session missions', () => {
       .toMatchObject({ state: 'failed', error: { message: 'MSN-3 is no longer active. Choose another mission.' } });
     expect(await service(fakeRoom().cowork, {}, { missionOwner: 'task-1' }).attach({ requestId: 'req-attach-11', roleId: 'claude-1432', taskId: 'task-1' }))
       .toMatchObject({ state: 'failed', error: { code: 'conflict' } });
-    expect(await service(fakeRoom().cowork, {}, { cid: `claude-1432@${OTHER}` }).attach({ requestId: 'req-attach-12', roleId: 'claude-1432', taskId: 'task-1' }))
+    expect(await service(fakeRoom().cowork, {}, { cid: `${agentId('claude-1432')}@${OTHER}` }).attach({ requestId: 'req-attach-12', roleId: 'claude-1432', taskId: 'task-1' }))
       .toMatchObject({ state: 'failed', error: { code: 'capability_unavailable' } });
   });
 

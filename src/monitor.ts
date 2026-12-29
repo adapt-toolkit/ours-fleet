@@ -33,7 +33,7 @@ export interface FetchResponse {
   json(): Promise<{
     cursor?: number;
     events?: NotifyEvent[];
-    identities?: Array<string | { name?: unknown; temporary?: unknown; stale?: unknown }>;
+    identities?: Array<{ id?: unknown; temporary?: unknown; stale?: unknown }>;
   }>;
 }
 export type FetchLike = (
@@ -44,14 +44,14 @@ export interface MonitorPageClient {
   /** Body-free snapshot; never consumes messages or changes read status. */
   unread(): Promise<{ identities: Array<Record<string, unknown>> }>;
   readNotificationPage(
-    identity: string,
+    agentId: string,
     options?: { since?: number | 'tip'; signal?: AbortSignal; requestTimeoutMs?: number },
   ): Promise<{ cursor: number; events: Array<Record<string, unknown>> }>;
   close(): Promise<void>;
 }
 
 export interface IdentityProbeClient {
-  identities(): Promise<Array<string | { name?: unknown; temporary?: unknown; stale?: unknown }>>;
+  identities(): Promise<Array<{ id?: unknown; temporary?: unknown; stale?: unknown }>>;
   close(): Promise<void>;
 }
 
@@ -164,7 +164,7 @@ export type IdentityPresence =
  * valid but missing identity, which made a closed temp identity look healthy.
  */
 export async function probeIdentityPresence(
-  name: string, fetch: FetchLike, env: NodeJS.ProcessEnv, deps: IdentityProbeDeps = {},
+  agentId: string, fetch: FetchLike, env: NodeJS.ProcessEnv, deps: IdentityProbeDeps = {},
 ): Promise<IdentityPresence> {
   let client: IdentityProbeClient | undefined;
   try {
@@ -175,35 +175,24 @@ export async function probeIdentityPresence(
       sessionMode: 'external', leaseToken: randomUUID(), env: {},
     };
     client = await (deps.attachClient?.(options) ?? attachOursClient(options));
-    return classifyIdentityPresence(name, await client.identities());
+    return classifyIdentityPresence(agentId, await client.identities());
   } catch {
     return { state: 'unknown', detail: 'gateway identity index unavailable; check the shared client profile and issued credential' };
   } finally { await client?.close().catch(() => undefined); }
 }
 
-export function classifyIdentityPresence(name: string, identities: unknown): IdentityPresence {
+export function classifyIdentityPresence(agentId: string, identities: unknown): IdentityPresence {
   if (!Array.isArray(identities))
     return { state: 'unknown', detail: 'identity index response is malformed' };
-  // An initialized daemon normally has named identities. During daemon
-  // restart, however, the authenticated endpoint can briefly serve a valid
-  // but empty index while state is still loading. Empty is therefore not
-  // enough authority to retire a live temporary role.
+  // An initialized daemon normally has identities. During daemon restart,
+  // however, the authenticated endpoint can briefly serve a valid but empty
+  // index while state is still loading. Empty is therefore not enough
+  // authority to retire a live temporary role.
   if (identities.length === 0)
     return { state: 'unknown', detail: 'identity index is temporarily empty' };
-  const found = identities.find(identity =>
-    (typeof identity === 'string'
-      ? identity
-      : identity && typeof identity === 'object'
-        ? (identity as { name?: unknown }).name
-        : undefined) === name);
-  if (!found) return { state: 'absent' };
-  return typeof found === 'string'
-    ? { state: 'present', temporary: false, stale: false }
-    : {
-      state: 'present',
-      temporary: (found as { temporary?: unknown }).temporary === true,
-      stale: (found as { stale?: unknown }).stale === true,
-    };
+  const found = identities.find(identity => identity?.id === agentId);
+  return found ? { state: 'present', temporary: found.temporary === true, stale: found.stale === true }
+    : { state: 'absent' };
 }
 
 /** Keep only the events whose type the role asked to wake on. */
@@ -417,8 +406,8 @@ function stillInComposer(pane: string, line: string): boolean {
 
 export interface MonitorOpts {
   name: string;
-  /** Ours identity whose notification stream is authoritative (may differ from role name). */
-  identity?: string;
+  /** Agent ID of the Ours agent whose notification stream is authoritative. */
+  agentId: string;
   agentDir: string;
   cfg: MonitorConfig;
   deps: MonitorDeps;
@@ -433,7 +422,7 @@ export interface MonitorHandle {
 
 export class Monitor {
   private readonly name: string;
-  private readonly identity: string;
+  private readonly agentId: string;
   private readonly cfg: MonitorConfig;
   private readonly deps: MonitorDeps;
   private readonly profile: ExplicitClientProfile;
@@ -460,7 +449,7 @@ export class Monitor {
 
   constructor(o: MonitorOpts) {
     this.name = o.name;
-    this.identity = o.identity ?? o.name;
+    this.agentId = o.agentId;
     this.cfg = o.cfg;
     this.deps = o.deps;
     this.profile = readClientProfile(o.deps.env);
@@ -517,7 +506,7 @@ export class Monitor {
         try {
           const body = await this.readInitialUnread();
           if (!Array.isArray(body.identities)) throw new Error('unread summary is malformed');
-          const row = body.identities.find(row => row.name === this.identity);
+          const row = body.identities.find(row => row.id === this.agentId);
           if (row && (!Number.isSafeInteger(row.count) || Number(row.count) < 0
               || !Number.isSafeInteger(row.files) || Number(row.files) < 0))
             throw new Error('unread identity summary is malformed');
@@ -665,7 +654,7 @@ export class Monitor {
     const timer = this.deps.timers.set(() => { timedOut = true; ctrl.abort(); }, timeoutMs);
     try {
       const client = await this.profileClient();
-        const page = await client.readNotificationPage(this.identity, {
+        const page = await client.readNotificationPage(this.agentId, {
           since: since === 'tip' ? 'tip' : Number.parseInt(since, 10),
           signal: ctrl.signal,
           requestTimeoutMs: timeoutMs,
@@ -760,9 +749,9 @@ export class Monitor {
     try {
       if (existsSync(this.statePath)) {
         const state = JSON.parse(readFileSync(this.statePath, 'utf8')) as {
-          identity?: string; profileKey?: string; deliveredCursor?: number;
+          agentId?: string; profileKey?: string; deliveredCursor?: number;
         };
-        if ((state.identity !== undefined && state.identity !== this.identity)
+        if ((state.agentId !== undefined && state.agentId !== this.agentId)
             || (state.profileKey !== undefined && state.profileKey !== this.profileKey))
           return null;
         if (typeof state.deliveredCursor === 'number') {
@@ -783,7 +772,7 @@ export class Monitor {
       const tmp = `${this.statePath}.${process.pid}.tmp`;
       writeFileSync(tmp, JSON.stringify({
         version: 1,
-        identity: this.identity,
+        agentId: this.agentId,
         profileKey: this.profileKey,
         observedCursor: this.cursor,
         deliveredCursor: this.deliveredCursor,

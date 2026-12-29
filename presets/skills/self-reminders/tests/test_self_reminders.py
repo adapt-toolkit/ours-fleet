@@ -113,7 +113,7 @@ class Reminders(unittest.TestCase):
     def test_setup_and_real_adapter_boundary_without_messaging(self):
         agent = self.root / 'agent'
         (agent / '.ours-bridge').mkdir(parents=True)
-        address = 'TestAgent@' + 'a' * 64
+        address = '1' * 32 + '@' + 'a' * 64
         (agent / '.ours-bridge/descriptor.json').write_text(json.dumps({'role': 'TestAgent', 'address': address}))
         module = self.root / 'control.mjs'
         captured = self.root / 'captured.json'
@@ -151,7 +151,7 @@ class Reminders(unittest.TestCase):
         self.assertEqual(actual['command'], 'submit_prompt')
         self.assertIn('example-event', actual['text'])
         self.assertIn('does not send any message', actual['text'])
-        cfg['expected_agent_address'] = 'testAgent@' + 'a' * 64
+        cfg['expected_agent_address'] = '2' * 32 + '@' + 'a' * 64
         payload['config'] = cfg
         captured.unlink()
         run = subprocess.run(['node', str(SCRIPTS / 'fleet_wake.mjs')], input=json.dumps(payload),

@@ -1,3 +1,4 @@
+import { agentId } from './fixtures/agent-id.mjs';
 import { afterEach, beforeEach, it, expect, vi } from 'vitest';
 import { mkdtempSync, mkdirSync, writeFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -17,7 +18,7 @@ beforeEach(() => {
   vi.stubEnv('OURS_FLEET_ASSISTANT_CHAT', '1');
   vi.stubEnv('OURS_FLEET_HOME', home);
   const dir = agentDir('Assistant'),
-    cid = 'Assistant@' + 'a'.repeat(64);
+    cid = agentId('Assistant') + '@' + 'a'.repeat(64);
   mkdirSync(join(dir, '.ours-bridge'), { recursive: true });
   writeFileSync(
     join(dir, '.ours-bridge', 'descriptor.json'),
@@ -625,7 +626,7 @@ it('does not expose fleet_owner to a new personal agent even with team callbacks
   mkdirSync(dir, { recursive: true, mode: 0o700 });
   const descriptor = join(dir, 'descriptor.json');
   const params = { socket: socketPath(join(dir, 'g2.sock')), generation: 2, capability: 'test' };
-  const cid = role + '@' + 'a'.repeat(64);
+  const cid = agentId(role) + '@' + 'a'.repeat(64);
   writeFileSync(descriptor, JSON.stringify({ ...params, cid, role }), { mode: 0o600 });
   const endpoint = await startMcpEndpoint({
     ...params,
@@ -696,7 +697,7 @@ it('refuses administrative actions, forged actors and caller-supplied workspace 
     expect(() => tickets.offerWork(binding.runtime, { ...raw, action })).toThrow('forbidden');
   for (const request of [{reuseExistingIdentityAcknowledged:true},{unverifiedIdentityAcknowledged:true}])
     expect(() => tickets.offerWork(binding.runtime,{...raw,action:'agent.create',params:{request}})).toThrow('forbidden');
-  const role='Other', dir=agentDir(role), runtime={...binding.runtime,role,dir,cid:role+'@'+'a'.repeat(64)};
+  const role='Other', dir=agentDir(role), runtime={...binding.runtime,role,dir,cid:agentId(role)+'@'+'a'.repeat(64)};
   mkdirSync(join(dir,'.ours-bridge'),{recursive:true});
   writeFileSync(join(dir,'.ours-bridge','descriptor.json'),JSON.stringify(runtime));
   for (const action of ['agent.save','agent.delete','session.command','session.interrupt','live.change','list.delete','layout.save'] as const)
@@ -746,7 +747,7 @@ it.each([false, true])('runs managed MCP work without a chat or message and dedu
   vi.stubEnv('HOME', home);
   vi.stubEnv('OURS_FLEET_ASSISTANT_CHAT', '0');
   const role = temporary ? 'AnalystTmp' : 'Analyst';
-  const cid = role + '@' + 'b'.repeat(64);
+  const cid = agentId(role) + '@' + 'b'.repeat(64);
   const dir = agentDir(role, temporary);
   const bridge = join(dir, '.ours-bridge');
   mkdirSync(bridge, { recursive: true, mode: 0o700 });
@@ -1126,7 +1127,7 @@ const createRequest = {name:'Atlas', permissions, brain:{ref:'brain'}, role:{ref
 
 it('limits permission operations to the current authenticated personal Assistant', async () => {
   const tickets = new OwnerTickets();
-  const role='Other', dir=agentDir(role), runtime={...binding.runtime,role,dir,cid:role+'@'+'a'.repeat(64)};
+  const role='Other', dir=agentDir(role), runtime={...binding.runtime,role,dir,cid:agentId(role)+'@'+'a'.repeat(64)};
   mkdirSync(join(dir,'.ours-bridge'),{recursive:true});
   writeFileSync(join(dir,'.ours-bridge','descriptor.json'),JSON.stringify(runtime));
   for (const request of [
@@ -1334,7 +1335,7 @@ it('requires a current personal binding to save Assistant permissions', async ()
 
 it.each([false, true])('exposes new agent creation through authenticated MCP (mission=%s)', async task => {
   const role = task ? 'MissionMaker' : 'PermanentMaker';
-  const runtime = {...binding.runtime, role, task, dir:agentDir(role,task), cid:role+'@'+'a'.repeat(64)};
+  const runtime = {...binding.runtime, role, task, dir:agentDir(role,task), cid:agentId(role)+'@'+'a'.repeat(64)};
   mkdirSync(join(runtime.dir,'.ours-bridge'),{recursive:true});
   vi.stubEnv('OURS_FLEET_ASSISTANT_CHAT','pause');
   const { endpoint, desc } = await ownerEndpoint(true,runtime);
@@ -1399,7 +1400,7 @@ it.each([false, true])('exposes new agent creation through authenticated MCP (mi
 it('rechecks the creator, workspace and identity without extending personal-only reuse to work tickets', async () => {
   const tickets = new OwnerTickets();
   const role = 'Maker', dir = agentDir(role);
-  const runtime = {...binding.runtime, role, dir, cid:role+'@'+'a'.repeat(64)};
+  const runtime = {...binding.runtime, role, dir, cid:agentId(role)+'@'+'a'.repeat(64)};
   const file = join(dir,'.ours-bridge','descriptor.json');
   mkdirSync(join(dir,'.ours-bridge'),{recursive:true});
   writeFileSync(file,JSON.stringify(runtime));
@@ -1439,7 +1440,7 @@ it('rechecks the creator, workspace and identity without extending personal-only
 it('reads only the creator’s current registration and safe settings, even if a name is recycled', async () => {
   const { writeMember, memberKey } = await import('../src/supervisor/catalog.js');
   const role = 'Maker', dir = agentDir(role);
-  const runtime = {...binding.runtime, role, dir, cid:role+'@'+'a'.repeat(64)};
+  const runtime = {...binding.runtime, role, dir, cid:agentId(role)+'@'+'a'.repeat(64)};
   mkdirSync(join(dir,'.ours-bridge'),{recursive:true});
   writeFileSync(join(dir,'.ours-bridge','descriptor.json'),JSON.stringify(runtime));
   const tickets = new OwnerTickets();

@@ -70,7 +70,6 @@ function period(root, daemon) {
       proof.version === 1 &&
       proof.incarnation === inc &&
       OURS_ADDRESS.test(cid) &&
-      cid.startsWith('Assistant@') &&
       uuid.test(instance) &&
       scope?.startsWith('ap_') &&
       uuid.test(scope.slice(3)) &&

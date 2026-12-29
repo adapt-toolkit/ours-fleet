@@ -1,3 +1,4 @@
+import { agentId } from './fixtures/agent-id.mjs';
 import '../src/harness/codex.js';
 import '../src/harness/claude-code.js';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
@@ -92,7 +93,7 @@ it('the operator can opt in, retain the mode across setup, pause, and explicitly
     expect(chatEnabled()).toBe(true);
   }
   mkdirSync(join(dir,'.ours-bridge'),{recursive:true});
-  const runtime = {role:'Assistant',dir,cid:'Assistant@'+'a'.repeat(64),generation:3,capability:'isolated',task:false};
+  const runtime = {role:'Assistant',dir,cid:agentId('Assistant') + '@'+'a'.repeat(64),generation:3,capability:'isolated',task:false};
   writeFileSync(join(dir,'.ours-bridge','descriptor.json'),JSON.stringify(runtime));
   const {scope} = activateChat(runtime);
   const input = {request_key:'first',text:'visible'};

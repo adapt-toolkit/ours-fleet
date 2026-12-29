@@ -1,3 +1,4 @@
+import { agentId } from './fixtures/agent-id.mjs';
 import { it, expect, vi } from 'vitest';
 import { join, resolve } from 'node:path';
 import { mkdirSync, writeFileSync } from 'node:fs';
@@ -26,7 +27,7 @@ it('inspects an isolated conversation over MCP, marks only the requested prefix 
     ...params,
     role: 'Assistant',
     dir,
-    cid: 'Assistant@' + 'a'.repeat(64),
+    cid: agentId('Assistant') + '@' + 'a'.repeat(64),
     task: false,
     appResultChannel: () => channel,
   };
@@ -161,7 +162,7 @@ it.each([false,true])('changes mode as the actual work actor and resumes the sam
   for(const field of ['scope','unread','recent','questions','cid','firstUnread'])expect(current).not.toHaveProperty(field);
   expect(await executeOwner(services,{...claim('privacy.get'),scope:'other'})).toMatchObject({state:'rejected'});
   const change=claim('privacy.change',{action:'legacy',instance:current.instance,revision:current.revision},'switch1');
-  expect(await executeOwner(services,{...change,cid:'other@'+'a'.repeat(64)})).toMatchObject({state:'rejected'});
+  expect(await executeOwner(services,{...change,cid:agentId('other') + '@'+'a'.repeat(64)})).toMatchObject({state:'rejected'});
   const result=await executeOwner(services,change);
   expect(result).toMatchObject({state:'succeeded',code:'legacy',application:'applied',conversation:'resumed'});
   expect(await executeOwner(services,change)).toEqual(result);
@@ -184,7 +185,7 @@ it('applies Assistant mode as an ordinary agent without the personal channel and
   const {OwnerTickets}=await import('../src/application/owner-operations.js');
   const {executeOwner}=await import('../src/web/owner-runner.js');
   const {activateAgentChat}=await import('../src/assistant-chat/agent-scope.js');
-  const target='Assistant',cid=target+'@'+'d'.repeat(64);
+  const target='Assistant',cid=agentId(target)+'@'+'d'.repeat(64);
   const old=await ready(target,cid);
   const tickets=new OwnerTickets();
   const resume=vi.fn(async ({action,actionId,guard})=>{
@@ -247,7 +248,7 @@ it('uses the audited CLI caller’s own MCP endpoint when changing Assistant mod
   const {second,ready}=await provision();
   const {SupervisorOursTools}=await import(resolve('dist/application/supervisor-ours-tools.js'));
   const caller=await import(resolve('dist/fleet-caller.js'));
-  const {member,state}=await ready('Assistant','Assistant@'+'d'.repeat(64));
+  const {member,state}=await ready('Assistant',agentId('Assistant') + '@'+'d'.repeat(64));
   const {writeMember}=await import('../src/supervisor/catalog.js');
   writeMember({...member,desired:'stopped',generation:undefined});
   const runtime=second.runtime;

@@ -1,3 +1,4 @@
+import { agentId } from '../fixtures/agent-id.mjs';
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync, readFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -101,7 +102,7 @@ describe('secure local web host', () => {
     const before = process.env.OURS_FLEET_HOME;
     const home = mkdtempSync(join(tmpdir(), 'mission-auth-'));
     process.env.OURS_FLEET_HOME = home;
-    const cid = 'Alpha@' + 'a'.repeat(64);
+    const cid = agentId('Alpha') + '@' + 'a'.repeat(64);
     const admit = vi.fn(async () => { seated = true; });
     const remove = vi.fn(async () => { seated = false; });
     let seated = false;
@@ -116,7 +117,7 @@ describe('secure local web host', () => {
           new SessionMissionService({
             lookup, guard,
             task: task_id => ({ task_id, state: 'active', created_at: 'fixed' } as any),
-            room: () => ({ roomId: 'target', identityCid: 'room@' + 'a'.repeat(64) }),
+            room: () => ({ roomId: 'target', identityCid: agentId('room') + '@' + 'a'.repeat(64) }),
             cowork: () => ({
               getSeats: async () => seated ? [{ identity_cid: cid, seat_state: 'active' }] : [],
               admitLocal: admit, removeParticipant: remove,

@@ -178,21 +178,14 @@ export async function inspectCodexThread(path: string, threadId: string): Promis
   return withCodex(path, request => inspectThread(request, threadId));
 }
 
-/** Read-only verification through the target runtime's actual MCP connection. */
-export async function verifyCodexBinding(path: string, threadId: string, cid: string, name: string): Promise<boolean> {
+/** Read-only verification through the target runtime's actual MCP connection. Only the address counts. */
+export async function verifyCodexBinding(path: string, threadId: string, address: string): Promise<boolean> {
   return withCodex(path, async request => {
     const result = await request('mcpServer/tool/call', {
       threadId, server: 'ours', tool: 'current_identity', arguments: {},
-    }) as { isError?: boolean; content?: Array<{ type: string; text?: string }> };
-    const prefix = `Bound to "${name}" (`;
-    const expected = canonicalAddress(cid);
-    return !result.isError && !!result.content?.some(item => {
-      if (item.type !== 'text' || !item.text?.startsWith(prefix)) return false;
-      // The MCP display may uppercase the principal hex. The identity name is case-sensitive.
-      const end = prefix.length + expected.length;
-      return item.text.startsWith(', type ', end)
-        && canonicalAddress(item.text.slice(prefix.length, end)) === expected;
-    });
+    }) as { isError?: boolean; structuredContent?: { address?: unknown } | null };
+    const bound = result.isError ? undefined : result.structuredContent?.address;
+    return typeof bound === 'string' && canonicalAddress(bound) === canonicalAddress(address);
   });
 }
 

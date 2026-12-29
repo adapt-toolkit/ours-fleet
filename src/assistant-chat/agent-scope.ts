@@ -6,6 +6,7 @@ import { join } from 'node:path';
 import { replaceFileAtomically, withSynchronousFileLock } from '../atomic-file.js';
 import { agentDir, defaultConfigPath, resolveConfigPath, stateRoot } from '../paths.js';
 import {
+  listMemberKeys,
   managedMemberEnvironment,
   memberKey,
   readMember,
@@ -122,7 +123,7 @@ function evidence({ member, role }: ReturnType<typeof permanent>) {
   const profile = readClientProfile({ ...managedMemberEnvironment(member), ...role.env });
   if (!profile) return deny();
   const daemon = profile.expectedInstanceId,
-    name = role.identity;
+    name = role.name;
   const dir = join(stateRoot(), 'private-ours', binderKey(daemon, name));
   const pin = read(join(dir, 'identity-pin.json'));
   const owner = read(join(dir, 'instance.json'));
@@ -156,7 +157,6 @@ function evidence({ member, role }: ReturnType<typeof permanent>) {
     const d = read(join(member.dir, '.ours-bridge', 'descriptor.json'));
     if (
       d.role !== member.name ||
-      d.identity !== name ||
       d.generation !== generation ||
       typeof d.capability !== 'string' ||
       !d.capability ||
@@ -183,16 +183,22 @@ export function profileContext(roleId:string, cache?:ConfigCache){
 
 }
 
-// A sender's display name is not proof of membership. Match the complete
-// authenticated Ours address to the registered identity and live generation.
+// A sender's name is not proof of membership. Match the authenticated Ours
+// address to the registered agent and its live generation.
 export function verifiedMessagePeer(sender: string): boolean {
   if (!OURS_ADDRESS.test(sender)) return false;
-  try {
-    const current = permanent(sender.slice(0, sender.lastIndexOf('@')));
-    const proof = evidence(current);
-    return current.member.desired === 'running' && !!proof.credential &&
-      canonicalAddress(sender) === proof.cid;
-  } catch { return false; }
+  const address = canonicalAddress(sender);
+  const cache: ConfigCache = new Map();
+  return listMemberKeys().some((key) => {
+    try {
+      const member = readMember(key);
+      if (member?.kind !== 'permanent' || member.desired !== 'running') return false;
+      // The bridge descriptor only selects a candidate; the evidence proves it.
+      if (canonicalAddress(read(join(member.dir, '.ours-bridge', 'descriptor.json')).cid) !== address) return false;
+      const proof = evidence(permanent(member.name, cache));
+      return !!proof.credential && proof.cid === address;
+    } catch { return false; }
+  });
 }
 
 export function activateAgentChat(runtime: ManagedRuntime, launch: FleetMember) {

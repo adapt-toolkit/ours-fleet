@@ -900,10 +900,11 @@ def source_reader(cfg):
 def normalize_address(address):
     if not isinstance(address, str):
         raise ValueError('exact identity address required')
-    name, separator, principal_cid = address.rpartition('@')
-    if not separator or not name.strip() or not re.fullmatch(r'[A-Fa-f0-9]{64}', principal_cid):
+    # An Ours address is <agent ID>@<principal CID>; it has no name in it.
+    agent_id, _, principal_cid = address.partition('@')
+    if not re.fullmatch(r'[a-f0-9]{32}', agent_id) or not re.fullmatch(r'[A-Fa-f0-9]{64}', principal_cid):
         raise ValueError('exact identity address required')
-    return f'{name}@{principal_cid.lower()}'
+    return f'{agent_id}@{principal_cid.lower()}'
 
 
 def load_config(path):
@@ -971,7 +972,7 @@ def fleet_sender(cfg, text):
     fd, name = tempfile.mkstemp(prefix='.send-', dir=Path(cfg['database']).parent)
     try:
         with os.fdopen(fd, 'w') as f:
-            json.dump({'contact': cfg['route']['contact_address'], 'text': text}, f)
+            json.dump({'address': cfg['route']['contact_address'], 'text': text}, f)
         r = subprocess.run([cfg['fleet_cli'], 'ours', 'call', cfg['agent'], 'send_message', '--args-file', name],
             text=True, capture_output=True, timeout=25)
         if r.returncode != 0:

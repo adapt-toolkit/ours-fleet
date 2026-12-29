@@ -1,3 +1,4 @@
+import { agentId } from './fixtures/agent-id.mjs';
 import { afterEach, beforeEach, it, expect, vi } from 'vitest';
 import { mkdtempSync, mkdirSync, writeFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -25,7 +26,7 @@ beforeEach(() => {
   vi.stubEnv('OURS_FLEET_ASSISTANT_CHAT', '1');
   vi.stubEnv('OURS_FLEET_HOME', home);
   const dir = agentDir('Assistant'),
-    cid = 'Assistant@' + 'a'.repeat(64);
+    cid = agentId('Assistant') + '@' + 'a'.repeat(64);
   mkdirSync(join(dir, '.ours-bridge'), { recursive: true });
   writeFileSync(
     join(dir, '.ours-bridge', 'descriptor.json'),
@@ -402,7 +403,7 @@ it('scopes operations to the workspace and bridge identity across generations', 
   writeFileSync(descriptor, JSON.stringify(binding.runtime));
   expect(await tool().invoke(create)).toEqual([row]);
   await expect(new AssistantIntents(former).create(message(), [draft])).rejects.toThrow('forbidden');
-  binding.runtime.cid = 'Other@' + 'b'.repeat(64);
+  binding.runtime.cid = agentId('Other') + '@' + 'b'.repeat(64);
   writeFileSync(descriptor, JSON.stringify(binding.runtime));
   const other = tool();
   const [second] = await other.invoke(create);

@@ -1,3 +1,4 @@
+import { agentId } from '../fixtures/agent-id.mjs';
 import {it,expect,vi,afterEach} from 'vitest';
 import {createServer} from 'node:http';
 import {existsSync,mkdtempSync,readFileSync,rmSync,writeFileSync} from 'node:fs';
@@ -27,7 +28,7 @@ function isolatedHome(){
 it('refuses a binding without a recorded account origin everywhere, changing nothing',async()=>{
  const home=isolatedHome();
  const calls:string[]=[];
- const provider=createServer((req,res)=>{calls.push(req.url ?? '');res.setHeader('Content-Type','application/json');res.end(JSON.stringify(req.url==='/messenger/api/identity'?{address:'messenger@'+'a'.repeat(64),principal:'default'}:{workspace:'fixture'}));});
+ const provider=createServer((req,res)=>{calls.push(req.url ?? '');res.setHeader('Content-Type','application/json');res.end(JSON.stringify(req.url==='/messenger/api/identity'?{address:agentId('messenger') + '@'+'a'.repeat(64),principal:'default'}:{workspace:'fixture'}));});
  provider.listen(0,'127.0.0.1');await once(provider,'listening');const providerOrigin='http://127.0.0.1:'+(provider.address() as {port:number}).port;
  try{
   const profile=join(home.dir,'profile.json'),credential=join(home.dir,'server-credential');writeFileSync(credential,'fixture-server-credential-32-characters\n',{mode:0o600});writeFileSync(profile,JSON.stringify({serverUrl:providerOrigin,endpoint:providerOrigin+'/daemon',expectedInstanceId:'12345678-1234-1234-1234-123456789abc',credentialPath:credential}),{mode:0o600});process.env.OURS_CONFIG=profile;
@@ -51,7 +52,7 @@ it('enrollment never overwrites a binding changed by another writer while it run
  const home=isolatedHome();
  let gate:{url:string;open:Promise<void>;used?:boolean}|undefined;
  const calls:string[]=[];
- const provider=createServer(async(req,res)=>{const url=req.url ?? '';calls.push(url);if(gate?.url===url && !gate.used){gate.used=true;await gate.open;}res.setHeader('Content-Type','application/json');res.end(JSON.stringify(url==='/messenger/api/identity'?{address:'messenger@'+'a'.repeat(64),principal:'default'}:{workspace:'fixture'}));});
+ const provider=createServer(async(req,res)=>{const url=req.url ?? '';calls.push(url);if(gate?.url===url && !gate.used){gate.used=true;await gate.open;}res.setHeader('Content-Type','application/json');res.end(JSON.stringify(url==='/messenger/api/identity'?{address:agentId('messenger') + '@'+'a'.repeat(64),principal:'default'}:{workspace:'fixture'}));});
  provider.listen(0,'127.0.0.1');await once(provider,'listening');const providerOrigin='http://127.0.0.1:'+(provider.address() as {port:number}).port;
  try{
   const profile=join(home.dir,'profile.json'),credential=join(home.dir,'server-credential');writeFileSync(credential,'fixture-server-credential-32-characters\n',{mode:0o600});writeFileSync(profile,JSON.stringify({serverUrl:providerOrigin,endpoint:providerOrigin+'/daemon',expectedInstanceId:'12345678-1234-1234-1234-123456789abc',credentialPath:credential}),{mode:0o600});process.env.OURS_CONFIG=profile;

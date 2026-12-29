@@ -1,3 +1,4 @@
+import { agentId } from './fixtures/agent-id.mjs';
 import { existsSync, mkdirSync, mkdtempSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { afterEach, beforeEach, expect, it } from 'vitest';
@@ -9,7 +10,7 @@ import { listFeed, markFeedItemSeen } from '../src/statuses/status-feed.js';
 import { publishStatus, recordAnswer, statusesDir, StatusError } from '../src/statuses/status-store.js';
 const recordAnswerFor = (id: string) => recordAnswer(id, { expectedRevision: 1, submissionId: 'sub-0001', text: 'yes' });
 
-const DEV = 'dev@' + 'd'.repeat(64), HELPER = 'helper@' + 'e'.repeat(64);
+const DEV = agentId('dev') + '@' + 'd'.repeat(64), HELPER = agentId('helper') + '@' + 'e'.repeat(64);
 let previous: string | undefined;
 beforeEach(() => {
   previous = process.env.OURS_FLEET_HOME;

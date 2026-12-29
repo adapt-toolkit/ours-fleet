@@ -23,9 +23,7 @@ export const pageSize = 50;
 function address(value: unknown) {
   if (
     typeof value !== 'string' ||
-    !OURS_ADDRESS.test(value) ||
-    value !== value.normalize('NFC') ||
-    ['.', '..'].includes(value.slice(0, value.lastIndexOf('@')))
+    !OURS_ADDRESS.test(value)
   )
     throw changed();
   return canonicalAddress(value);
@@ -62,7 +60,6 @@ export function validated(data: unknown, context: Context) {
   };
   if (
     !identity ||
-    identity.name !== context.role.identity ||
     identity.instance !== context.owner.instance ||
     address(identity.address) !== context.owner.cid ||
     identity.generation !== context.generation
@@ -86,14 +83,6 @@ export function validated(data: unknown, context: Context) {
       continue;
     }
     if (
-      typeof row.remote !== 'string' ||
-      typeof row.principalCid !== 'string' ||
-      canonicalAddress(row.remote + '@' + row.principalCid) !== peer
-    ) {
-      incomplete = true;
-      continue;
-    }
-    if (
       peer === context.owner.cid ||
       peer === (context.ownerAddress && canonicalAddress(context.ownerAddress))
     )
@@ -103,14 +92,24 @@ export function validated(data: unknown, context: Context) {
       continue;
     }
     seen.add(peer);
-    const name = typeof row.name === 'string' && row.name.length <= 256 ? row.name : row.remote;
+    const name = typeof row.name === 'string' && row.name.length <= 256 ? row.name : peer;
     const at =
       row.at === ''
         ? ''
         : typeof row.at === 'string' && row.at.length < 64 && Number.isFinite(Date.parse(row.at))
           ? row.at
           : null;
-    result.push({ peer, name, at, type: row.type });
+    const text = (value: unknown, max: number) => (typeof value === 'string' && value.length <= max ? value : '');
+    result.push({
+      peer,
+      name,
+      // What the contact called itself when it was added, and its principal. Its public bio can
+      // be long and is not part of this list: GET /roles/:id/contacts has it in full.
+      introducedAs: text(row.introducedAs, 256),
+      principalName: text(row.principalName, 256),
+      at,
+      type: row.type,
+    });
   }
   // The App sorts the completed source by activity. A new message must
   // never move a peer across a wire page boundary during enumeration.
@@ -150,7 +149,7 @@ export function thread(query: HistoryQuery) {
   const at = peer.lastIndexOf('@');
   const request = {
     peer_cid: peer.slice(at + 1),
-    peer_identity: peer.slice(0, at),
+    peer_agent_id: peer.slice(0, at),
     limit: preview || exact ? 1 : pageSize,
     ...(exact ? { before_seq: exact + 1 } : {}),
     ...(before ? { before_seq: before } : {}),
@@ -168,7 +167,6 @@ export function projectHistory(raw: unknown, c: Context, selection: ReturnType<t
   const { peer, request, preview, token } = selection;
   if (
     !identity ||
-    identity.name !== c.role.identity ||
     identity.generation !== c.generation ||
     address(identity.address) !== c.owner.cid ||
     !Array.isArray(items) ||
@@ -182,8 +180,8 @@ export function projectHistory(raw: unknown, c: Context, selection: ReturnType<t
     const { seq, date, direction } = row;
     if (
       !other ||
-      other.identity !== request.peer_identity ||
-      row.peer_identity !== request.peer_identity ||
+      other.agent_id !== request.peer_agent_id ||
+      row.peer_agent_id !== request.peer_agent_id ||
       typeof other.id !== 'string' ||
       other.id.toLowerCase() !== request.peer_cid ||
       address(other.address) !== peer ||

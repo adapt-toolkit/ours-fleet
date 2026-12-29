@@ -4,6 +4,7 @@
  * conversation shows it, then the persisted message under the same id (never both), pairing one-to-one and never by
  * guess; nothing crosses threads or connections; every record is bounded.
  */
+import { agentId } from './fixtures/agent-id.mjs';
 import { afterEach, beforeEach, expect, it } from 'vitest';
 import { existsSync, mkdirSync, mkdtempSync, rmSync } from 'node:fs';
 import { createServer } from 'node:http';
@@ -67,7 +68,7 @@ it('shows streamed agent text before the turn ends, then the persisted message u
   const worker = observeCodexApprovals(socket, 'thread-1', holder, controller.signal).finally(() => holder.end());
   // The worker's own connection is the one that rejoined the thread; reads open connections of their own.
   await until(() => !!subscriber && readCodexApprovals(directory).answers);
-  const native = new NativeCodexConversation(socket, 'thread-1', 'cid', 'name', () => {}, holder.directory);
+  const native = new NativeCodexConversation(socket, 'thread-1', 'cid', () => {}, holder.directory);
   turns = [{ id: 'turn-1', status: 'inProgress', items: [user('item-1', 'explain', 'client-1')] }];
   notify('turn/started', { threadId: 'thread-1', turn: { id: 'turn-1' } });
   notify('item/started', { threadId: 'thread-1', turnId: 'turn-1', item: { type: 'agentMessage', id: 'msg_a', text: '' } });
@@ -229,7 +230,7 @@ it('shows a tool call while it runs and then its persisted form under the same p
   const holder = new CodexApprovalHolder(directory);
   const worker = observeCodexApprovals(socket, 'thread-1', holder, controller.signal).finally(() => holder.end());
   await until(() => !!subscriber && readCodexApprovals(directory).answers);
-  const native = new NativeCodexConversation(socket, 'thread-1', 'cid', 'name', () => {}, holder.directory);
+  const native = new NativeCodexConversation(socket, 'thread-1', 'cid', () => {}, holder.directory);
   turns = [{ id: 'turn-2', status: 'inProgress', items: [user('item-1', 'build it', 'client-2')] }];
   notify('turn/started', { threadId: 'thread-1', turn: { id: 'turn-2' } });
   notify('item/started', { threadId: 'thread-1', turnId: 'turn-2', item: { type: 'commandExecution', id: 'call_1', command: 'npm run build', cwd: '/w', status: 'inProgress' } });
@@ -289,7 +290,7 @@ it('appends one tool row per provider id and a change of the same call as its up
   process.env.OURS_FLEET_HOME = home;
   let transcript: NativeTranscript = { status: 'busy', messages: [], queued: [], finished: [],
     tools: [{ id: 'call_1', title: 'npm test', status: 'inProgress', kind: 'commandExecution' }] };
-  const conversation = () => new NativeConversation({ id: 'session-t', cid: 'session-t@' + 'e'.repeat(64), harness: 'codex', directory: home,
+  const conversation = () => new NativeConversation({ id: 'session-t', cid: agentId('session-t') + '@' + 'e'.repeat(64), harness: 'codex', directory: home,
     connected: () => true, native: { submit: async () => {}, read: async () => transcript } } as any);
   const rows = (page: { events: Array<{ kind: string; toolCallId?: string; payload: any }> }) =>
     page.events.filter(e => e.kind === 'tool.upsert').map(e => [e.toolCallId, e.payload.status]);
@@ -312,7 +313,7 @@ it('attributes a live row to the turn Codex streamed it in, never to a later run
   const holder = new CodexApprovalHolder(directory);
   const worker = observeCodexApprovals(socket, 'thread-1', holder, controller.signal).finally(() => holder.end());
   await until(() => !!subscriber && readCodexApprovals(directory).answers);
-  const native = new NativeCodexConversation(socket, 'thread-1', 'cid', 'name', () => {}, holder.directory);
+  const native = new NativeCodexConversation(socket, 'thread-1', 'cid', () => {}, holder.directory);
   notify('turn/started', { threadId: 'thread-1', turn: { id: 'turn-1' } });
   notify('item/started', { threadId: 'thread-1', turnId: 'turn-1', item: { type: 'agentMessage', id: 'msg_a', text: '' } });
   notify('item/completed', { threadId: 'thread-1', turnId: 'turn-1', item: { type: 'agentMessage', id: 'msg_a', text: 'First reply.' } });

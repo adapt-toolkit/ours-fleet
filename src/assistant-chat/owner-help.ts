@@ -43,9 +43,9 @@ export const groups = {
     'contact.list':
       'Target the named agent. Optional offset. Returns generation and page counts. Only a personal App turn shows addresses and untrusted labels.',
     'contact.send':
-      'Target the sending agent. Use generation, text and exact unique peer name or contact (full address). Optional sender and contact must match.',
+      'Target the sending agent. Use generation, text and either peer (exact unique contact name) or contact (address). Optional sender and contact must match.',
     'contact.remove':
-      'Target the sending agent. Use generation and exact unique peer name or contact (full address). Removal can discard undelivered messages or affect room membership.',
+      'Target the sending agent. Use generation and either peer (exact unique contact name) or contact (address). Removal can discard undelivered messages or affect room membership.',
     'telegram.get': 'Target telegram. Filter by exact bot or route to get its revision. Names and handlers stay in the personal App. Never ask for tokens or chat material.',
     'telegram.status': 'Target the route. Use enabled and revision (route revision to enable, deliveryRevision to disable). Disable a prior route first. Select deviceId when App workspaces differ.',
     'bot.delete': 'Use the bot name and revision. Disconnect its chats first.',

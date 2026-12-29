@@ -3,6 +3,7 @@
  * plugin's `$.command.run`: only listed, App-runnable commands; handed to the plugin once; the outcome is the plugin's
  * report, never the acceptance (LC #1235, Designer contract 2c).
  */
+import { agentId } from './fixtures/agent-id.mjs';
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -142,7 +143,7 @@ it('the conversation shows the reported settings read-only and the runnable comm
   const previous = process.env.OURS_FLEET_HOME;
   process.env.OURS_FLEET_HOME = directory;
   const runs: Array<[string, string, string | undefined]> = [];
-  const c = new NativeConversation({ id: 'session-abc', cid: 'session-abc@' + 'f'.repeat(64), harness: 'claude', directory, connected: () => true,
+  const c = new NativeConversation({ id: 'session-abc', cid: agentId('session-abc') + '@' + 'f'.repeat(64), harness: 'claude', directory, connected: () => true,
     native: { submit: async () => {},
       read: async () => ({ status: 'idle', messages: [], queued: [], finished: [], settings: { model: 'claude-opus-5-5', mode: 'default', effort: 'high' },
         commands: [{ name: 'compact', description: 'Compact the conversation', source: 'builtin' }], commandRuns: [], commandsOmitted: 2 }),

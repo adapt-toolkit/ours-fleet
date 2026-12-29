@@ -1,3 +1,4 @@
+import { agentId } from '../fixtures/agent-id.mjs';
 import { it, expect, vi } from 'vitest';
 import { join } from 'node:path';
 import { provision } from '../agent-chat-fixture.js';
@@ -10,10 +11,12 @@ import { AgentOursRuntime } from '../../src/agent-ours/runtime.js';
 
 const cid = 'c'.repeat(64);
 const contact = (remote: string, type = 'human', principalCid = cid) => ({
-  remote,
   name: 'Friend',
+  introducedAs: remote,
+  principalName: 'fixture@host',
   principalCid,
-  address: remote + '@' + principalCid,
+  bio: 'A long public text',
+  address: agentId(remote) + '@' + principalCid,
   type,
 });
 const one = contact('Zoë'),
@@ -26,8 +29,8 @@ it('reads external contacts and actor-specific activity only, without channel mu
   const records = [one, two, internal, room, { ...contact('invalid'), address: 'not an address' }];
   const client = {
     listIdentities: async () => [
-      { name: 'Analyst', principalCid: 'a'.repeat(64) },
-      { name: 'Worker', principalCid: cid },
+      { name: 'Analyst', address: agentId('Analyst') + '@' + 'a'.repeat(64) },
+      { name: 'Worker', address: agentId('Worker') + '@' + cid },
     ],
     listContacts: async () => ({ contacts: records }),
     getContactActivity: async () => ({
@@ -43,7 +46,7 @@ it('reads external contacts and actor-specific activity only, without channel mu
     deps: { client },
     state: {
       name: 'Analyst',
-      cid: 'Analyst@' + 'a'.repeat(64),
+      cid: agentId('Analyst') + '@' + 'a'.repeat(64),
       generation: 1,
       instance: 'instance',
     },
@@ -138,8 +141,8 @@ it('limits discovery to the active authenticated source and rechecks revisions o
     const read = (target: any, suffix = '') =>
       get(target.roleId + '/contacts?revision=' + target.revision + suffix, headers);
     expect((await read(b)).statusCode).toBe(503);
-    await ready('Existing', 'Existing@' + 'd'.repeat(64));
-    await ready('Assistant', 'Assistant@' + 'e'.repeat(64));
+    await ready('Existing', agentId('Existing') + '@' + 'd'.repeat(64));
+    await ready('Assistant', agentId('Assistant') + '@' + 'e'.repeat(64));
     const stuck = (await get('sources', headers))
       .json()
       .sources.filter((r: any) => r.roleId !== 'Analyst');
@@ -158,7 +161,9 @@ it('limits discovery to the active authenticated source and rechecks revisions o
     const page = await read(a);
     expect(page.statusCode).toBe(200);
     expect(page.json().items).toHaveLength(50);
-    expect(page.json().items[0]).toMatchObject({ peer: one.address, at: stamp });
+    // Pages are ordered by address, which carries no name.
+    const ordered = contacts.map((c) => c.address).sort();
+    expect(page.json().items.map((r: any) => r.peer)).toEqual(ordered.slice(0, 50));
     const next = '&cursor=' + page.json().nextCursor;
     expect((await read(a, next)).json().items).toHaveLength(50);
     expect((await read(a, next + 'x')).statusCode).toBe(409);
@@ -171,7 +176,12 @@ it('limits discovery to the active authenticated source and rechecks revisions o
       new Set([...page.json().items, ...newer.json().items, ...end.json().items].map((r) => r.peer))
         .size,
     ).toBe(120);
-    channelContacts.mockResolvedValueOnce({ identity, contacts: [...contacts, contact('..')] });
+    expect(
+      [...page.json().items, ...newer.json().items, ...end.json().items].find((r) => r.peer === one.address),
+    ).toEqual({
+      peer: one.address, name: 'Friend', introducedAs: 'Zoë', principalName: 'fixture@host', at: stamp, type: 'human',
+    });
+    channelContacts.mockResolvedValueOnce({ identity, contacts: [...contacts, { ...contact('x'), address: 'Zoë@' + cid }] });
     const malformed = await read(a);
     expect(malformed.statusCode).toBe(200);
     expect(malformed.json().incomplete).toBe(true);

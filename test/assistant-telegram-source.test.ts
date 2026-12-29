@@ -1,3 +1,5 @@
+import { canonicalAddress } from '../src/ours-address.js';
+import { agentId } from './fixtures/agent-id.mjs';
 import { it, expect, vi } from 'vitest';
 import { telegramOwnerSource } from '../src/application/assistant-telegram-source.js';
 
@@ -6,13 +8,13 @@ const channel = {
   bot: 'work',
   chatId: '42',
   revision: 'inc.1',
-  address: 'tg-personal@' + 'B'.repeat(64),
+  address: agentId('tg-personal') + '@' + 'B'.repeat(64),
   title: 'Owner',
   setAt: '2026-01-01T00:00:00.000Z',
 };
 const incoming = {
   sender: channel.address,
-  recipient: 'Assistant@' + 'A'.repeat(64),
+  recipient: agentId('Assistant') + '@' + 'A'.repeat(64),
   wireId: 'C'.repeat(64),
 };
 const receipt = {
@@ -26,33 +28,36 @@ const receipt = {
   edited: false,
   date: Date.parse('2026-02-01') / 1000,
 };
+const assistant = () => canonicalAddress(incoming.recipient);
+const source = (...[row, selected, lookup]: Parameters<typeof telegramOwnerSource>) =>
+  telegramOwnerSource(row, selected, lookup, assistant);
 const read = (value: unknown) => vi.fn(async () => value);
 it('uses only the verified route, with the original id for edits and a separate delivery key', async () => {
   const lookup = read(receipt);
-  const source = await telegramOwnerSource(incoming, () => channel, lookup);
+  const first = await source(incoming, () => channel, lookup);
   expect(lookup).toHaveBeenCalledWith(channel.route, incoming.wireId);
-  expect(source?.edited).toBe(false);
-  const edit = await telegramOwnerSource(
+  expect(first?.edited).toBe(false);
+  const edit = await source(
     { ...incoming, wireId: 'D'.repeat(64) },
     () => channel,
     read({ ...receipt, edited: true, updateId: 10 }),
   );
   expect(edit?.edited).toBe(true);
-  expect(source?.key).toBe(edit?.key);
-  expect(source?.deliveryKey).not.toBe(edit?.deliveryKey);
+  expect(first?.key).toBe(edit?.key);
+  expect(first?.deliveryKey).not.toBe(edit?.deliveryKey);
   expect(JSON.stringify(edit)).not.toContain('tg-personal');
 });
 it('rejects forged envelopes, another recipient and an unpinned legacy primary', async () => {
   const lookup = read(receipt);
   expect(
-    await telegramOwnerSource({ ...incoming, sender: 'other' }, () => channel, lookup),
+    await source({ ...incoming, sender: 'other' }, () => channel, lookup),
   ).toBeUndefined();
   expect(
-    await telegramOwnerSource(incoming, () => ({ ...channel, revision: undefined }), lookup),
+    await source(incoming, () => ({ ...channel, revision: undefined }), lookup),
   ).toBeUndefined();
   expect(lookup).not.toHaveBeenCalled();
   expect(
-    await telegramOwnerSource({ ...incoming, recipient: 'Other' }, () => channel, lookup),
+    await source({ ...incoming, recipient: 'Other' }, () => channel, lookup),
   ).toBeUndefined();
 });
 it.each([
@@ -66,13 +71,13 @@ it.each([
   { route: 'other' },
 ])('refuses altered connector evidence %j', async (change) => {
   expect(
-    await telegramOwnerSource(incoming, () => channel, read({ ...receipt, ...change })),
+    await source(incoming, () => channel, read({ ...receipt, ...change })),
   ).toBeUndefined();
 });
 it('does not trust an unavailable connector or a primary switched during lookup', async () => {
   let selected = true;
   expect(
-    await telegramOwnerSource(
+    await source(
       incoming,
       () => (selected ? channel : undefined),
       async () => {
@@ -82,7 +87,7 @@ it('does not trust an unavailable connector or a primary switched during lookup'
     ),
   ).toBeUndefined();
   expect(
-    await telegramOwnerSource(
+    await source(
       incoming,
       () => channel,
       async () => {
@@ -102,7 +107,7 @@ const payload = {
 it('requires a message delivered by the bound mailbox and rechecks the primary before each operation', async () => {
   let selected = true;
   const lookup = vi.fn(async () => receipt);
-  const tracker = new TelegramDeliveries(() => (selected ? channel : undefined), lookup);
+  const tracker = new TelegramDeliveries(() => (selected ? channel : undefined), lookup, assistant);
   const id = () => tracker.resolve(incoming.wireId, incoming.recipient);
   expect(await id()).toBeUndefined();
   tracker.accept(
@@ -118,7 +123,7 @@ it('requires a message delivered by the bound mailbox and rechecks the primary b
   expect(await id()).toBeUndefined();
   expect(lookup).not.toHaveBeenCalled();
   tracker.accept({ messages: [payload] }, incoming.recipient);
-  expect(await tracker.resolve(incoming.wireId, 'Assistant@' + 'F'.repeat(64))).toBeUndefined();
+  expect(await tracker.resolve(incoming.wireId, agentId('Assistant') + '@' + 'F'.repeat(64))).toBeUndefined();
   const result = await id();
   expect(result?.sourceId).toBe(result?.id);
   expect(result?.sourceId).toMatch(/^tg1_[a-f0-9]{64}$/);
@@ -133,6 +138,7 @@ it('keeps message identity stable for a later edit and never treats the edit as 
   const tracker = new TelegramDeliveries(
     () => channel,
     async (_route, wire) => (wire === edited ? { ...receipt, edited: true, updateId: 9 } : receipt),
+    assistant,
   );
   tracker.accept({ messages: [payload, { ...payload, wire_id: edited }] }, incoming.recipient);
   const one = await tracker.resolve(incoming.wireId, incoming.recipient);
@@ -146,6 +152,7 @@ it('attributes inbox activity to the original turn even when prompt strings repe
   const tracker = new TelegramDeliveries(
     () => channel,
     async () => receipt,
+    assistant,
   );
   const turn = ['same'];
   tracker.accept({ messages: [payload] }, incoming.recipient, turn);

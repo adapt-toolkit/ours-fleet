@@ -1,3 +1,4 @@
+import { agentId } from './fixtures/agent-id.mjs';
 import { createServer } from 'node:http';
 import { once } from 'node:events';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
@@ -19,7 +20,7 @@ import {
 
 // Evidence-preservation fixtures: unavailable ownership, bootstrap, association and cleanup evidence is never read as
 // absent, never overwritten, and never completes a barrier. Loopback fakes only; no provider or network.
-const TASK = '0mvrpv4kt1f567911', ROOM = 'cowork:one@' + 'a'.repeat(64), OTHER = 'cowork:two@' + 'a'.repeat(64);
+const TASK = '0mvrpv4kt1f567911', ROOM = agentId('cowork:one') + '@' + 'a'.repeat(64), OTHER = agentId('cowork:two') + '@' + 'a'.repeat(64);
 const config = { origin: 'http://127.0.0.1:1', token: 'x'.repeat(40) };
 let previous: string | undefined;
 const cleanup: Array<() => Promise<void> | void> = [];

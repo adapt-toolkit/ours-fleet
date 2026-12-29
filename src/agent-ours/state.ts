@@ -27,7 +27,9 @@ export interface RuntimeState {
   instance: string;
   generation: number;
   daemon: string;
+  /** The Fleet agent ID, which keys this runtime. The Ours agent's own name can change. */
   name: string;
+  /** The Ours address of the agent. */
   cid?: string;
   lifetime: 'permanent' | 'temporary';
   action: string;
@@ -74,9 +76,9 @@ export function atomicPrivateWrite(path: string, value: unknown): void {
     closeSync(parent);
   }
 }
-export function binderKey(daemon: string, identity: string): string {
+export function binderKey(daemon: string, agent: string): string {
   return createHash('sha256')
-    .update(JSON.stringify([daemon, identity]))
+    .update(JSON.stringify([daemon, agent]))
     .digest('hex');
 }
 /** Supervisor-owned durable state; retained across harness reconnects. */

@@ -2,6 +2,7 @@
  * Native turn interrupt and Finish through the session's own channel: never a process stop or signal; a Finish is
  * confirmed only by real session-end evidence (the SessionEnd hook's end marker, newer than the request).
  */
+import { agentId } from '../fixtures/agent-id.mjs';
 import {afterEach,beforeEach,expect,it} from 'vitest';
 import {readdirSync,mkdirSync,mkdtempSync,rmSync,writeFileSync} from 'node:fs';
 import {join} from 'node:path';
@@ -9,7 +10,7 @@ import {tmpdir} from 'node:os';
 import {NativeConversation,type NativeConversationTransport} from '../../src/application/native-conversation.js';
 import {NativeClaudeConversation,claudeEndedPath,recordClaudeSessionEnd} from '../../src/application/native-claude-conversation.js';
 
-const cid='session-abc@'+'f'.repeat(64);
+const cid=agentId('session-abc') + '@'+'f'.repeat(64);
 let previous:string|undefined,root:string,directory:string;
 beforeEach(()=>{previous=process.env.OURS_FLEET_HOME;root=mkdtempSync(join(tmpdir(),'native-life-'));process.env.OURS_FLEET_HOME=root;directory=mkdtempSync(join(root,'conv-'));});
 afterEach(()=>{if(previous===undefined)delete process.env.OURS_FLEET_HOME;else process.env.OURS_FLEET_HOME=previous;rmSync(root,{recursive:true,force:true});});

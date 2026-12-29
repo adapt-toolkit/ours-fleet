@@ -1,3 +1,4 @@
+import { agentId } from './fixtures/agent-id.mjs';
 import { publishStatus } from '../src/statuses/status-store.js';
 import { buildWebServer } from '../src/web/server.js';
 import { WebAuth } from '../src/web/auth.js';
@@ -36,7 +37,7 @@ beforeEach(async () => {
   modelListed=false;writes=[];settingReply='ok';
   socket = root + '/app.sock';
   rejectStart = false; loseAck = false; dispatched = false; additions = 0; queue = []; items = [];
-  binding='Bound to "name" (cid, type test)';
+  binding='cid';
   supportsQueue = true; started=[]; steered=[]; flags=[]; rejectSteer=false;
   turn = { id: 'turn-1', status: 'inProgress' }; interrupts = []; endOnInterrupt = false;
   server = createServer();
@@ -58,7 +59,9 @@ beforeEach(async () => {
       case 'thread/loaded/list': result = { data: ['eligible', 'unrelated'], nextCursor: null }; break;
       case 'thread/read': onRead?.(); result = { thread: { id: params.threadId, source: 'vscode',
         name:'Research',cwd:'/work/ours',status: { type: turn.status==='inProgress'?'active':'idle',activeFlags:flags }, turns: [{ id: turn.id, status: turn.status, items:items.map(entry=>entry.item) }] } }; break;
-      case 'mcpServer/tool/call':result={content:[{type:'text',text:binding}]};break;
+      case 'mcpServer/tool/call':// The label repeats another address: only the structured one counts.
+        result={content:[{type:'text',text:`Bound to "x" (${agentId('Decoy')}@${'d'.repeat(64)}, type agent)`}],
+          ...(binding&&{structuredContent:{name:'x',address:binding}})};break;
       case 'thread/turns/list':result={data:[turn]};break;
       case 'turn/start':
         if(rejectStart){ws.send(JSON.stringify({id,error:{message:'Refused start'}}));return;}
@@ -139,12 +142,12 @@ it('does not requeue an acknowledged wake when the notification cursor retries',
 
 it('reads the native thread item envelope as Human history without taking terminal ownership',async()=>{
  items=[{turnId:'one',item:{type:'userMessage',id:'u',content:[{type:'text',text:'remember blue'}]}},{turnId:'one',item:{type:'agentMessage',id:'a',text:'remembered'}},{turnId:'one',item:{type:'reasoning',id:'hidden',text:'private'}}];
- const native=new NativeCodexConversation(socket,'eligible','cid','name',()=>{});
+ const native=new NativeCodexConversation(socket,'eligible','cid',()=>{});
  expect(await native.read()).toEqual({feedReplies:true,status:'busy',queued:[],finished:[],messages:[{id:'u',role:'user',text:'remember blue'},{id:'a',role:'assistant',text:'remembered'}]});
 });
 
 it('ties a turn\'s output to its App input only when the turn holds exactly that one input',async()=>{
- const native=new NativeCodexConversation(socket,'eligible','cid','name',()=>{});
+ const native=new NativeCodexConversation(socket,'eligible','cid',()=>{});
  items=[{turnId:'one',item:{type:'userMessage',id:'u',clientId:'tour',content:[{type:'text',text:'say hello'}]}},{turnId:'one',item:{type:'agentMessage',id:'a',text:'Hello!'}}];
  expect((await native.read()).messages).toEqual([{id:'u',role:'user',text:'say hello',clientId:'tour'},{id:'a',role:'assistant',text:'Hello!',replyTo:'tour'}]);
  // Another input in the same turn (typed in the terminal): the output can't be told apart, so it is not attributed.
@@ -153,7 +156,7 @@ it('ties a turn\'s output to its App input only when the turn holds exactly that
 });
 
 it('interrupts exactly the turn running now, and nothing when no turn runs', async () => {
-  const native = new NativeCodexConversation(socket, 'eligible', 'cid', 'name', () => {});
+  const native = new NativeCodexConversation(socket, 'eligible', 'cid', () => {});
   expect(await native.interrupt('cmd-1')).toEqual({ requested: true });
   expect(interrupts).toEqual([{ threadId: 'eligible', turnId: 'turn-1' }]);
   turn = { id: 'turn-1', status: 'completed' };
@@ -163,13 +166,13 @@ it('interrupts exactly the turn running now, and nothing when no turn runs', asy
 
 it('a turn that ended between the read and the interrupt is reported as nothing running', async () => {
   endOnInterrupt = true;
-  const native = new NativeCodexConversation(socket, 'eligible', 'cid', 'name', () => {});
+  const native = new NativeCodexConversation(socket, 'eligible', 'cid', () => {});
   expect(await native.interrupt('cmd-3')).toEqual({ requested: false });
   expect(interrupts).toEqual([]);
 });
 
 it('injects App text into exactly the active turn and never resends an uncertain steer',async()=>{
- const native=new NativeCodexConversation(socket,'eligible','cid','name',()=>{});
+ const native=new NativeCodexConversation(socket,'eligible','cid',()=>{});
  await native.submit('adjust course','human-1');
  expect(steered).toEqual([{threadId:'eligible',expectedTurnId:'turn-1',clientUserMessageId:'human-1',input:[{type:'text',text:'adjust course',text_elements:[]}]}]);
  rejectSteer=true;
@@ -177,7 +180,7 @@ it('injects App text into exactly the active turn and never resends an uncertain
  expect(additions).toBe(0);
 });
 it('queues during approval but directly starts an idle thread and correlates its input',async()=>{
- const native=new NativeCodexConversation(socket,'eligible','cid','name',()=>{});
+ const native=new NativeCodexConversation(socket,'eligible','cid',()=>{});
  const metadata=vi.fn();
  flags=['waitingOnApproval'];
  await listLoadedCodexThreads(socket,metadata);
@@ -195,31 +198,35 @@ it('queues during approval but directly starts an idle thread and correlates its
 
 it('falls back to queue admission only after an explicit end of turn rejection',async()=>{
  endOnInterrupt=true;
- await new NativeCodexConversation(socket,'eligible','cid','name',()=>{}).submit('follow up','human');
+ await new NativeCodexConversation(socket,'eligible','cid',()=>{}).submit('follow up','human');
  expect(steered).toHaveLength(1);
  expect(queue.map(q=>q.clientUserMessageId)).toEqual(['human']);
 });
 
 it('never falls back to queue after losing the acknowledgement of an idle turn',async()=>{
  turn.status='completed';loseAck=true;
- const native=new NativeCodexConversation(socket,'eligible','cid','name',()=>{});
+ const native=new NativeCodexConversation(socket,'eligible','cid',()=>{});
  await expect(native.submit('only once','human')).rejects.toThrow(/disconnected/);
  expect(started).toHaveLength(1);
  expect(additions).toBe(0);
 });
 
-it('matches only the exact session name and principal, ignoring hex case in the MCP display',async()=>{
- const cid='Session@'+'af'.repeat(32);
- binding='Bound to "Session" (Session@'+'AF'.repeat(32)+', type agent, principal "Fixture").';
- expect(await verifyCodexBinding(socket,'eligible',cid,'Session')).toBe(true);
- expect(await verifyCodexBinding(socket,'eligible',cid,'session')).toBe(false);
- expect(await verifyCodexBinding(socket,'eligible',cid.toLowerCase(),'Session')).toBe(false);
- expect(await verifyCodexBinding(socket,'eligible','Session@'+'ab'.repeat(32),'Session')).toBe(false);
- const native=new NativeCodexConversation(socket,'eligible',cid,'Session',()=>{});
+it('matches the structured bound address, ignoring the displayed text and the hex case of the CID',async()=>{
+ const cid=agentId('Session') + '@'+'af'.repeat(32);
+ binding=agentId('Session')+'@'+'AF'.repeat(32);
+ expect(await verifyCodexBinding(socket,'eligible',cid)).toBe(true);
+ expect(await verifyCodexBinding(socket,'eligible',agentId('Other')+'@'+'af'.repeat(32))).toBe(false);
+ expect(await verifyCodexBinding(socket,'eligible',agentId('Session')+'@'+'ab'.repeat(32))).toBe(false);
+ // An address that only the text shows is not a binding.
+ expect(await verifyCodexBinding(socket,'eligible',agentId('Decoy')+'@'+'d'.repeat(64))).toBe(false);
+ const bound=binding;binding='';
+ expect(await verifyCodexBinding(socket,'eligible',agentId('Decoy')+'@'+'d'.repeat(64))).toBe(false);
+ binding=bound;
+ const native=new NativeCodexConversation(socket,'eligible',cid,()=>{});
  turn.status='completed';
  await native.submit('start','client');
  expect(started).toHaveLength(1);
- binding=binding.replace('Session@','Other@');
+ binding=binding.replace(agentId('Session'),agentId('Other'));
  await expect(native.submit('refuse','another')).rejects.toThrow('identity changed');
  expect(steered).toHaveLength(0);
  expect(additions).toBe(0);
@@ -228,7 +235,7 @@ it('matches only the exact session name and principal, ignoring hex case in the 
 it('rechecks authority after Codex discovery and before the thread update',async()=>{
   const holder = new CodexApprovalHolder(join(root,'fixture-approvals'));
   holder.connected();
-  const c = new NativeCodexConversation(socket,'eligible','cid','name',()=>{},holder.directory);
+  const c = new NativeCodexConversation(socket,'eligible','cid',()=>{},holder.directory);
   const guard = ()=>{if(modelListed)throw new FleetError('unauthorized','expired')};
   await expect(c.updateSettings('change-model-1',{model:'fixture-model'},guard)).rejects.toMatchObject({code:'unauthorized'});
   expect(modelListed).toBe(true);
@@ -241,7 +248,7 @@ it.each(['before','discovery','reject','close','timeout'] as const)('classifies 
   settingReply=mode;
   const holder = new CodexApprovalHolder(join(root,'fixture-approvals'));
   holder.connected();
-  const native = new NativeCodexConversation(socket,'eligible','cid','name',()=>{},holder.directory);
+  const native = new NativeCodexConversation(socket,'eligible','cid',()=>{},holder.directory);
   const request = native.updateSettings('change-permissions',{profile:'safe-team'});
   if(mode==='close'||mode==='timeout')await expect(request).resolves.toBe('unconfirmed');
   else await expect(request).rejects.toMatchObject({
@@ -254,9 +261,9 @@ it.each(['close','reject','before'] as const)('projects %s from native settings 
   const {NativeConversation}=await import('../src/application/native-conversation.js');
   const holder = new CodexApprovalHolder(join(root,'fixture-approvals'));
   holder.connected();
-  const native = new NativeCodexConversation(socket,'eligible','cid','name',()=>{},holder.directory);
+  const native = new NativeCodexConversation(socket,'eligible','cid',()=>{},holder.directory);
   let report={settingsAt:1,settings:{model:'old'}};
-  const session=new NativeConversation({id:'Test',cid:'Test@'+'a'.repeat(64),directory:join(root,'conv'),harness:'codex',connected:()=>true,
+  const session=new NativeConversation({id:'Test',cid:agentId('Test') + '@'+'a'.repeat(64),directory:join(root,'conv'),harness:'codex',connected:()=>true,
     native:{submit:async()=>{},updateSettings:native.updateSettings.bind(native),
       read:async()=>({status:'idle',messages:[],queued:[],finished:[],...report,settingsOptions:{model:[{value:'fixture-model'}]}})}});
   try{
@@ -284,7 +291,7 @@ it.each(['close','reject','before'] as const)('projects %s from native settings 
 });
 
 it('drops an interrupt after browser logout during thread/read', async () => {
-  const native = new NativeCodexConversation(socket, 'eligible', 'cid', 'name', () => {});
+  const native = new NativeCodexConversation(socket, 'eligible', 'cid', () => {});
   const control = new NativeConversation({id:'role',cid:'a'.repeat(64),harness:'codex',directory:root,connected:()=>true,native});
   let active=true;
   const service=new SessionManagement({session:async()=>control},'role',()=>{
@@ -299,11 +306,11 @@ it('drops an interrupt after browser logout during thread/read', async () => {
 });
 
 async function feedFixture() {
-  const cid='name@'+'a'.repeat(64);
-  binding='Bound to "name" ('+cid+', type test)';
+  const cid=agentId('name') + '@'+'a'.repeat(64);
+  binding=cid;
   const connect=(activationGeneration='one')=>new NativeConversation({
     id:'name',cid,directory:join(root,'conv'),harness:'codex',connected:()=>true,activationGeneration,
-    native:new NativeCodexConversation(socket,'eligible',cid,'name',()=>{}),identityFence:async(_cid,work)=>work(),
+    native:new NativeCodexConversation(socket,'eligible',cid,()=>{}),identityFence:async(_cid,work)=>work(),
   });
   let session=connect();
   const question=publishStatus({role:'name',identityCid:cid},{kind:'question',title:'Which branch?',body:'',interaction:{mode:'text'}}).status;
@@ -402,7 +409,7 @@ it('rechecks native binding before accepting Feed input and queues only once whi
   flags=['waitingOnApproval'];
   const feed=await feedFixture();
   try{
-    const previous=binding; binding='Bound to "other" (other, type test)';
+    const previous=binding; binding='other';
     expect((await feed.ask()).statusCode).toBe(409);
     expect(additions).toBe(0);
     binding=previous;

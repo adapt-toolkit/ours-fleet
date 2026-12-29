@@ -1,3 +1,4 @@
+import { agentId } from './fixtures/agent-id.mjs';
 import '../src/harness/codex.js';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { randomUUID } from 'node:crypto';
@@ -24,7 +25,7 @@ import { verifiedChatBinding } from '../src/assistant-chat/binding.js';
 const daemon = '11111111-1111-1111-1111-111111111111';
 let home: string;
 const name = 'Analyst';
-const cid = name + '@' + 'a'.repeat(64);
+const cid = agentId(name) + '@' + 'a'.repeat(64);
 const record = (path: string, value: unknown) =>
   writeFileSync(path, JSON.stringify(value), { mode: 0o600 });
 const configure = (...names: string[]) =>
@@ -132,7 +133,7 @@ it('preserves the scope over a restart but fences stale runtimes, replaced ident
   activateAgentChat(restart.runtime, restart.member);
   expect(resolve().binding).toEqual({ ...original, generation: 2 });
   expect(() => activateAgentChat(first.runtime, first.member)).toThrow();
-  const replacement = await ready(name, name + '@' + 'b'.repeat(64), 3, first.state.instance);
+  const replacement = await ready(name, agentId(name) + '@' + 'b'.repeat(64), 3, first.state.instance);
   expect(resolve().binding).toBeUndefined();
   activateAgentChat(replacement.runtime, replacement.member);
   const changed = resolve().binding!;
@@ -202,7 +203,7 @@ it('does not enroll unmanaged names, tasks, templates or external runtimes', asy
 it('retains the original Assistant scope and explicit preference without replacing the file', async () => {
   vi.stubEnv('OURS_FLEET_ASSISTANT_CHAT', '1');
   const assistant = 'Assistant',
-    address = assistant + '@' + 'c'.repeat(64);
+    address = agentId(assistant) + '@' + 'c'.repeat(64);
   const { runtime, member } = await ready(assistant, address);
   const file = join(member.dir, '.personal-chat.json');
   const scope = 'ap_' + randomUUID();
@@ -231,14 +232,14 @@ it('keeps stopped history available from retained proof, with no live bridge or 
 
 it('preserves paused Assistant startup before the first activation', async () => {
   vi.stubEnv('OURS_FLEET_ASSISTANT_CHAT', 'pause');
-  const { member, runtime } = await ready('Assistant', 'Assistant@' + 'a'.repeat(64));
+  const { member, runtime } = await ready('Assistant', agentId('Assistant') + '@' + 'a'.repeat(64));
   activateAgentChat(runtime, member);
   expect(resolveAgentChat('Assistant').binding).toBeUndefined();
 });
 
 it('never gives a same-CID replacement Assistant a retired personal scope', async () => {
   vi.stubEnv('OURS_FLEET_ASSISTANT_CHAT', '1');
-  const address = 'Assistant@' + 'b'.repeat(64);
+  const address = agentId('Assistant') + '@' + 'b'.repeat(64);
   const first = await ready('Assistant', address);
   activateAgentChat(first.runtime, first.member);
   const initial = resolveAgentChat('Assistant').binding!;
@@ -292,7 +293,7 @@ it('requires a new managed worker after enabling an existing agent and keeps pau
  const {agentChatSettings,changeChatSettings}=await import('../src/assistant-chat/agent-scope.js');
  const {privateTranscriptBlocked}=await import('../src/assistant-chat/binding.js');
  captureChatPopulation();
- const id='Existing', address=id+'@'+'a'.repeat(64);
+ const id='Existing', address=agentId(id)+'@'+'a'.repeat(64);
  const first=await ready(id,address);
  activateAgentChat(first.runtime,first.member);
  const initial=agentChatSettings(id);
@@ -398,7 +399,7 @@ it.each(['missing','cycle','other principal','wrong daemon','not released','temp
   const dir=join(first.vault,'retired-'+prev);
   mkdirSync(dir);
   record(join(dir,'state.json'),{...first.state,phase:issue==='not released'?'SERVING':'RELEASED',
-    cid:issue==='other principal'?name+'@'+'b'.repeat(64):cid,daemon:issue==='wrong daemon'?randomUUID():daemon});
+    cid:issue==='other principal'?agentId(name)+'@'+'b'.repeat(64):cid,daemon:issue==='wrong daemon'?randomUUID():daemon});
   if(issue!=='missing')record(join(dir,'instance.json'),{role:issue==='wrong role'?'Reader':name,temporary:issue==='temporary',instance:prev});
   record(join(second.vault,'instance.json'),{role:name,temporary:false,instance:second.state.instance,
     predecessor:issue==='cycle'?second.state.instance:prev});

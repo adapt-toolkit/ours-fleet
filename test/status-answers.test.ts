@@ -1,3 +1,4 @@
+import { agentId } from './fixtures/agent-id.mjs';
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -14,7 +15,7 @@ import { buildWebServer } from '../src/web/server.js';
 import { WebAuth } from '../src/web/auth.js';
 import { TrustedDeviceStore } from '../src/web/device-store.js';
 
-const CID = 'cid@' + 'c'.repeat(64);
+const CID = agentId('cid') + '@' + 'c'.repeat(64);
 const agent = { identityCid: CID, role: 'dev-1' };
 const choice = () => publishStatus(agent, {
   kind: 'question', title: 'Deploy now?', body: '',
@@ -114,7 +115,7 @@ describe('delivery to the originating agent', () => {
   });
 
   it('never delivers to a different identity or a removed agent, and never retries on its own', async () => {
-    const q1 = choice(), reused = session({ cid: 'other@' + 'c'.repeat(64) });
+    const q1 = choice(), reused = session({ cid: agentId('other') + '@' + 'c'.repeat(64) });
     const a1 = await new StatusAnswerService(reused.port).answer(q1.status_id, { expectedRevision: 1, submissionId: 'sub-0001', selection: ['yes'] }, 'b');
     expect(a1.answer!.delivery).toMatchObject({ state: 'not_delivered', reason: 'agent identity changed' });
     const q2 = choice(), gone = session({ cid: undefined });
@@ -237,7 +238,7 @@ describe('races (Critic 2.3 R1/R2)', () => {
     const services = {
       repository: { get: async () => ({ id: 'dev-1' }), stateDir: () => stateDir },
       // The session lookup happens after the descriptor check; the role is rebound in that window.
-      session: async () => { bind('other@' + 'c'.repeat(64)); return {
+      session: async () => { bind(agentId('other') + '@' + 'c'.repeat(64)); return {
         describe: async () => ({ features: ['identity_bound_prompts'] }),
         submitPromptV2: async (prompt: { commandId: string; expectedIdentityCid?: string }) => {
           // The receiving supervisor's own fence, as RoleControlServer applies it.
@@ -335,7 +336,7 @@ describe('HTTP routes', () => {
       const comment = { commandId: 'comment-0001', text: 'Follow-up question', authorIdentityCid: CID };
       expect((await post(commentUrl, comment, { ...headers, 'x-csrf-token': 'wrong' })).statusCode).toBe(403);
       expect((await post(commentUrl, { ...comment, role: 'someone-else' })).statusCode).toBe(400);
-      expect((await post(commentUrl, { ...comment, authorIdentityCid: 'other@' + 'c'.repeat(64) })).statusCode).toBe(409);
+      expect((await post(commentUrl, { ...comment, authorIdentityCid: agentId('other') + '@' + 'c'.repeat(64) })).statusCode).toBe(409);
       const accepted = await post(commentUrl, comment);
       expect(accepted.statusCode).toBe(202);
       expect(accepted.json()).toMatchObject({ commandId: comment.commandId, promptId: 'prompt-2' });
@@ -344,7 +345,7 @@ describe('HTTP routes', () => {
       expect(findStatus(about.status_id)?.answer).toBeUndefined();
       // A role whose session now carries another identity never receives the answer.
       const q2 = choice();
-      writeFileSync(join(stateDir, '.ours-bridge', 'descriptor.json'), JSON.stringify({ cid: 'other@' + 'c'.repeat(64) }));
+      writeFileSync(join(stateDir, '.ours-bridge', 'descriptor.json'), JSON.stringify({ cid: agentId('other') + '@' + 'c'.repeat(64) }));
       const other = await post(`/api/v1/statuses/${q2.status_id}/answer`, { ...body, submissionId: 'sub-0009' });
       expect(other.json().status.answer.delivery).toMatchObject({ state: 'not_delivered', reason: 'agent identity changed' });
       expect(admitted).toHaveLength(2);
@@ -367,7 +368,7 @@ describe('HTTP routes', () => {
     const dir = join(root, 'agent');
     mkdirSync(join(dir, '.ours-bridge'), { recursive: true });
     expect(sessionIdentityCid(dir)).toBeUndefined();
-    writeFileSync(join(dir, '.ours-bridge', 'descriptor.json'), JSON.stringify({ cid: 'Dev@' + 'AB'.repeat(32) }));
-    expect(sessionIdentityCid(dir)).toBe('Dev@' + 'ab'.repeat(32));
+    writeFileSync(join(dir, '.ours-bridge', 'descriptor.json'), JSON.stringify({ cid: agentId('Dev') + '@' + 'AB'.repeat(32) }));
+    expect(sessionIdentityCid(dir)).toBe(agentId('Dev') + '@' + 'ab'.repeat(32));
   });
 });

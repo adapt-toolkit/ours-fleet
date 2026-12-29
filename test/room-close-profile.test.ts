@@ -1,3 +1,4 @@
+import { agentId } from './fixtures/agent-id.mjs';
 import { afterEach, expect, test, vi } from 'vitest';
 import { createServer, type Server } from 'node:http';
 import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from 'node:fs';
@@ -22,7 +23,7 @@ async function fixture(wrongInstance = false) {
   roots.push(root);
   const id = '11111111-2222-3333-4444-555555555555';
   const principalCid = 'ab'.repeat(32);
-  const cid = `member@${principalCid}`;
+  const cid = `${agentId('member')}@${principalCid}`;
   const requests: { path: string; credential?: string }[] = [];
   const apiHeaders: { mode?: string; lease?: string }[] = [];
   let present = true;
@@ -34,7 +35,7 @@ async function fixture(wrongInstance = false) {
     }
     apiHeaders.push({mode:req.headers['x-ours-session-mode'] as string,lease:req.headers['x-ours-lease-token'] as string});
     if (req.headers['x-ours-api-token'] !== 'fixture-issued') { res.statusCode = 401; return res.end('{}'); }
-    if (req.url === '/base/daemon/api/v1/listIdentities') return res.end(JSON.stringify(present ? [{ name: 'member', principalCid, principal: 'default', type: 'agent', temporary: false, temp: null, session: null }] : []));
+    if (req.url === '/base/daemon/api/v1/listIdentities') return res.end(JSON.stringify(present ? [{ id: agentId('member'), name: 'member', principalCid, address: agentId('member') + '@' + principalCid, principal: 'default', type: 'agent', temporary: false, temp: null, session: null }] : []));
     if (req.url === '/base/daemon/api/v1/removeIdentity') { present = false; return res.end(JSON.stringify({})); }
     if (req.url === '/base/daemon/api/v1/releaseLease') return res.end(JSON.stringify([]));
     res.statusCode = 404; res.end('{}');

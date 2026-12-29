@@ -1,3 +1,4 @@
+import { agentId } from '../fixtures/agent-id.mjs';
 import { it, expect, vi } from 'vitest';
 import { provision } from '../agent-chat-fixture.js';
 import { activityFromSnapshot, publicActivity } from '../../src/web/runtime-activity.js';
@@ -14,7 +15,7 @@ const row = (address: string) => ({
 it('requires a current agent identity or matching connector proof for every delivered message', async () => {
   const { first, second } = await provision();
   const peer = row(second.runtime.cid),
-    other = row('Peer@' + 'b'.repeat(64));
+    other = row(agentId('Peer') + '@' + 'b'.repeat(64));
   const recipient = first.runtime.cid;
   const verify = vi.fn(async () => false);
   const source = (...messages: unknown[]) =>

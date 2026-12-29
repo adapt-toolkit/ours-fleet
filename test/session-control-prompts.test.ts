@@ -1,3 +1,4 @@
+import { agentId } from './fixtures/agent-id.mjs';
 import { describe, expect, it } from 'vitest';
 import { RoleSessionControlAdapter } from '../src/application/session-control.js';
 
@@ -55,7 +56,7 @@ describe('generation-bound prompts', () => {
 });
 
 describe('Feed-reply admission', () => {
-  const request = { ...prompt(), expectedIdentityCid: 'dev@' + 'a'.repeat(64), feedReply: { statusId: 'st_feed00001' } };
+  const request = { ...prompt(), expectedIdentityCid: agentId('dev') + '@' + 'a'.repeat(64), feedReply: { statusId: 'st_feed00001' } };
   it('refuses an older supervisor instead of making an ordinary prompt', async () => {
     const { adapter, commands } = supervisor(['identity_bound_prompts']);
     await expect(adapter.submitPromptV2(request)).rejects.toMatchObject({ code: 'capability_unavailable' });

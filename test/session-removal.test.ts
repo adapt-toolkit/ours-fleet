@@ -1,3 +1,4 @@
+import { agentId } from './fixtures/agent-id.mjs';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { createHash } from 'node:crypto';
@@ -19,7 +20,7 @@ const sha = (value: string) => createHash('sha256').update(value).digest('hex');
 const associations = () => join(home, '.ours-fleet', 'session-associations');
 function link(roleId: string, native?: { harness: 'claude' | 'codex'; nativeId: string }) {
   mkdirSync(join(associations(), 'links'), { recursive: true });
-  writeFileSync(join(associations(), 'links', `${sha(`role:${roleId}`)}.json`), JSON.stringify({ version: 1, roleId, cid: `${roleId}@${P}`,
+  writeFileSync(join(associations(), 'links', `${sha(`role:${roleId}`)}.json`), JSON.stringify({ version: 1, roleId, cid: `${agentId(roleId)}@${P}`,
     taskId: 'task-1', roomId: '01ROOM', state: 'attached', requestId: 'req-attach-1', updatedAt: 'x', ...(native ? { native } : {}) }));
 }
 function history(native: { harness: 'claude' | 'codex'; nativeId: string }) {
@@ -27,7 +28,7 @@ function history(native: { harness: 'claude' | 'codex'; nativeId: string }) {
   writeFileSync(join(associations(), 'history', `${sha(`native:${native.harness}:${native.nativeId}`)}.json`), JSON.stringify({ taskId: 'task-1', at: 'x' }));
 }
 const nativeRow = (id: string, harness: 'claude' | 'codex', nativeId: string) => ({
-  role: { id, config: { name: 'Terminal work', harness: 'claude-code' }, nativeParticipation: { harness, cid: `${id}@${P}`, nativeId } },
+  role: { id, config: { name: 'Terminal work', harness: 'claude-code' }, nativeParticipation: { harness, cid: `${agentId(id)}@${P}`, nativeId } },
   status: { supervisor: { liveness: 'unknown' } },
 }) as never;
 const durableRow = (id: string, liveness: string) => ({
@@ -65,7 +66,7 @@ describe('session removal (hide, reversible)', () => {
     expect(await service.removeRole('claude-terminal-1', 'remove-action-1')).toEqual({ removed: true, key: nativeSessionKey('claude', CLAUDE), restorable: true });
     expect(calls).toEqual(['finish:claude-terminal-1', 'detach:claude-terminal-1:task-1', `forget:claude:${CLAUDE}`]);
     expect(isNativeHidden('claude', CLAUDE)).toBe(true);
-    expect(hiddenSession(nativeSessionKey('claude', CLAUDE))).toMatchObject({ origin: 'native', harness: 'claude', name: 'Terminal work', nativeId: CLAUDE, cid: `claude-terminal-1@${P}` });
+    expect(hiddenSession(nativeSessionKey('claude', CLAUDE))).toMatchObject({ origin: 'native', harness: 'claude', name: 'Terminal work', nativeId: CLAUDE, cid: `${agentId('claude-terminal-1')}@${P}` });
     expect(lastMissionForNative('claude', CLAUDE)).toBe('task-1'); // history kept
     expect(service.list()).toEqual([expect.objectContaining({ key: nativeSessionKey('claude', CLAUDE), name: 'Terminal work', harness: 'claude', restorable: true })]);
     expect(service.restore(nativeSessionKey('claude', CLAUDE))).toMatchObject({ restored: true, key: nativeSessionKey('claude', CLAUDE), nativeId: CLAUDE });
@@ -133,7 +134,7 @@ describe('session removal (hide, reversible)', () => {
   it('hidden sessions are left out of the session listing until Restore', async () => {
     const { FleetQueryService } = await import('../src/application/fleet-query-service.js');
     const query = new FleetQueryService({ repository: { list: async () => [] } as never, supervisor: {} as never,
-      nativeParticipants: async () => [{ harness: 'claude' as const, cid: `claude-terminal-4@${P}`, name: 'claude-terminal-4', nativeId: CLAUDE, lastSeen: Date.now() }] });
+      nativeParticipants: async () => [{ harness: 'claude' as const, cid: `${agentId('claude-terminal-4')}@${P}`, name: 'claude-terminal-4', nativeId: CLAUDE, lastSeen: Date.now() }] });
     const { service } = fixture([]);
     await service.removeNative('claude', CLAUDE);
     expect(await query.list(true)).toEqual([]);

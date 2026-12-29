@@ -15,10 +15,8 @@ const schema = z.object({
   contacts: z.array(
     z.object({
       name: label,
-      remote: label,
       address,
       type: label,
-      principalCid: z.string().regex(/^[a-f0-9]{64}$/i),
     }),
   ),
 });
@@ -41,8 +39,6 @@ export async function contacts(
     requireBoundOwner(a);
     if (!controller.agentContacts) return stale();
     const { identity, contacts } = schema.parse(await controller.agentContacts());
-    if (contacts.some((c) => c.address !== canonicalAddress(c.remote + '@' + c.principalCid)))
-      return stale();
     return { identity, contacts };
   };
   const { identity, contacts } = await read();
@@ -80,10 +76,10 @@ export async function contacts(
     .parse(params);
   if ((p.sender !== undefined && p.sender !== identity.address) || p.generation !== identity.generation)
     return stale();
-  // Resolve once against the pinned sender. An optional address cannot
-  // disambiguate a duplicate display name or contradict the chosen peer.
+  // Resolve once against the pinned sender. A peer is always a name and a contact always an
+  // address; with both, the address cannot settle a duplicate name or contradict the chosen peer.
   const matches = contacts.filter(c => p.peer
-    ? c.name === p.peer || c.address === p.peer
+    ? c.name === p.peer
     : c.address === p.contact);
   if (matches.length !== 1) return stale();
   const contact = matches[0]!.address;
@@ -93,8 +89,8 @@ export async function contacts(
   // Fix both the MCP tool and the sender before any external effect.
   const request =
     action === 'contact.send'
-      ? { tool: 'send_message', arguments: { contact, text: params.text } }
-      : { tool: 'remove_contact', arguments: { contact } };
+      ? { tool: 'send_message', arguments: { address: contact, text: params.text } }
+      : { tool: 'remove_contact', arguments: { address: contact } };
   const result = await api.call(target, request, identity);
   changed();
   if (

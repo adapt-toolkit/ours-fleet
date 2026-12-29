@@ -1,3 +1,4 @@
+import { agentId } from '../fixtures/agent-id.mjs';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import { RoleControlServer } from '../../src/session/control.js';
@@ -70,7 +71,7 @@ describe('authoritative session liveness precedence', () => {
       repository: { stateDir: () => undefined } as never, supervisor,
     });
     const stateDir = mkdtempSync(join(tmpdir(), 'owner-cid-query-'));
-    let cid = 'Role-owner@' + 'B'.repeat(64);
+    let cid = agentId('Role-owner') + '@' + 'B'.repeat(64);
     const live = new FleetQueryService({
       repository: { stateDir: () => stateDir } as never, supervisor,
       control: async () => ({ ok: true, result: {
@@ -80,7 +81,7 @@ describe('authoritative session liveness precedence', () => {
     });
     const record = { ...role(), configuredBackend: backend };
     const observed = await live.status(record);
-    expect(observed.session.ownerChannelCid).toBe('Role-owner@' + 'b'.repeat(64));
+    expect(observed.session.ownerChannelCid).toBe(agentId('Role-owner') + '@' + 'b'.repeat(64));
     expect(observed.session.activity.activeToolCalls).toBe(1);
     cid = 'Role-owner';
     expect((await live.status(record)).session.ownerChannelCid).toBeUndefined();

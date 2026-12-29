@@ -1,3 +1,4 @@
+import { agentId } from '../fixtures/agent-id.mjs';
 import {expect,it,vi} from 'vitest';
 import {mkdtempSync,rmSync} from 'node:fs';
 import {join} from 'node:path';
@@ -10,7 +11,7 @@ it('serves the App agent tools for a native participant over its own bound ident
  let bound:any; let closes=0;
  const client:any={
   currentIdentity:async()=>{if(!bound)throw Object.assign(Error('not bound'),{code:'NOT_BOUND'});return bound;},
-  ensureSessionIdentity:async({sessionHandle,persistent}:{sessionHandle:string;persistent:boolean})=>{expect(persistent).toBe(true);const name='session-'+sessionHandle.slice(2,26);bound={name,type:'agent',principal:'default',principalCid,address:`${name}@${principalCid}`,temporary:false};return bound;},
+  ensureSessionIdentity:async({sessionHandle,persistent}:{sessionHandle:string;persistent:boolean})=>{expect(persistent).toBe(true);const name='session-'+sessionHandle.slice(2,26);bound={name,type:'agent',principal:'default',principalCid,address:`${agentId(name)}@${principalCid}`,temporary:false};return bound;},
   close:async()=>{closes++;},
  };
  const visibility:any={add:async()=>{},remove:async()=>{}};
@@ -28,7 +29,7 @@ it('serves the App agent tools for a native participant over its own bound ident
    await expect(registry.listOursTools(name)).rejects.toMatchObject({code:'forbidden'});
    await expect(registry.callOursTool(name,{tool:'list_contacts'})).rejects.toMatchObject({code:'forbidden'});
   } finally { vi.unstubAllEnvs(); }
-  bound={...bound,address:`other@${principalCid}`};
+  bound={...bound,address:`${agentId('other')}@${principalCid}`};
   await expect(registry.callOursTool(name,{tool:'list_contacts'})).rejects.toMatchObject({code:'conflict'});
   expect(closes).toBeGreaterThanOrEqual(3);
   await expect(registry.listOursTools('fleet-claude-missing')).rejects.toMatchObject({code:'role_not_found'});

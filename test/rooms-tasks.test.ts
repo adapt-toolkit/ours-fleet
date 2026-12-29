@@ -1,3 +1,4 @@
+import { agentId } from './fixtures/agent-id.mjs';
 import { describe, it, expect, beforeEach, afterEach } from 'vitest';
 import { mkdtempSync, mkdirSync, writeFileSync, rmSync, existsSync, readFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -649,7 +650,7 @@ describe('room-state', () => {
 // ── Config validation ──────────────────────────────────────────────────────
 
 describe('config validation', () => {
-  const OWNER_ADDRESS = 'Owner@' + 'a'.repeat(64);
+  const OWNER_ADDRESS = agentId('Owner') + '@' + 'a'.repeat(64);
   const vars: Record<string, string> = {};
 
   describe('validateRoomsConfig', () => {
@@ -675,7 +676,7 @@ describe('config validation', () => {
     it('rejects invalid expected_cid format', () => {
       expect(() => validateRoomsConfig({
         owner: { expected_cid: 'short' },
-      }, vars, 'test')).toThrow(/must be an identity address/);
+      }, vars, 'test')).toThrow(/must be an Ours address/);
     });
 
     it('rejects missing expected_cid', () => {
@@ -685,7 +686,7 @@ describe('config validation', () => {
     });
 
     it('lowercases CID', () => {
-      const upperCid = 'Owner@' + 'A'.repeat(64);
+      const upperCid = agentId('Owner') + '@' + 'A'.repeat(64);
       const cfg = validateRoomsConfig({
         owner: { expected_cid: upperCid },
       }, vars, 'test');

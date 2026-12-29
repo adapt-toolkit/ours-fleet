@@ -1,3 +1,4 @@
+import { agentId } from './fixtures/agent-id.mjs';
 import {finishCodex} from '../src/harness/codex-native-session.js';
 import {it,expect,vi} from 'vitest';
 import {mkdtempSync,rmSync} from 'node:fs';
@@ -18,7 +19,7 @@ it.each(['lag','replaced','retry','failed','uncertain'] as const)('native remove
   const configPath=join(root,'fleet.yaml');
   writeV2Fixture(configPath,{roles:{Perm:{}}});
   const nativeId='thread-registered',harness='codex' as const;
-  const row={name:'N',nativeId,cid:'N@'+'a'.repeat(64),generation:'old',harness,lastSeen:Date.now()};
+  const row={name:'N',nativeId,cid:agentId('N') + '@'+'a'.repeat(64),generation:'old',harness,lastSeen:Date.now()};
   let present=true;
   const list=()=>present?[{...row}]:[];
   const forgetNative=vi.fn(async()=>{

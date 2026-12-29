@@ -1,4 +1,5 @@
 /** Real HTTP/task/layout persistence; only Cowork transport and agent runtime are faked. */
+import { agentId } from './fixtures/agent-id.mjs';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { mkdtempSync, mkdirSync, rmSync, writeFileSync, readFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -20,7 +21,7 @@ import { stateRoot } from '../src/paths.js';
 import { layoutOwnedMemberName } from '../src/rooms-tasks/layout-member-retirement.js';
 
 const boundary = { origin: 'http://127.0.0.1:49271', host: '127.0.0.1:49271' };
-const owner = { cid: 'owner@' + 'a'.repeat(64), role: 'Owner', invite: 'fixture-owner-invite' };
+const owner = { cid: agentId('owner') + '@' + 'a'.repeat(64), role: 'Owner', invite: 'fixture-owner-invite' };
 let root: string, previous: string | undefined;
 beforeEach(() => { previous = process.env.OURS_FLEET_HOME; root = mkdtempSync(join(tmpdir(), 'empty-layout-')); process.env.OURS_FLEET_HOME = root; });
 afterEach(() => { if (previous === undefined) delete process.env.OURS_FLEET_HOME; else process.env.OURS_FLEET_HOME = previous; rmSync(root, { recursive: true, force: true }); });
@@ -507,7 +508,7 @@ async function memberTickets(app:TaskRoomApplicationService) {
   const { agentDir } = await import('../src/paths.js');
   vi.stubEnv('OURS_FLEET_ASSISTANT_CHAT', '1');
   const runtime = {
-    role:'Assistant',dir:agentDir('Assistant'),cid:'Assistant@' + 'a'.repeat(64),
+    role:'Assistant',dir:agentDir('Assistant'),cid:agentId('Assistant') + '@' + 'a'.repeat(64),
     generation:2,capability:'test',task:false,
   };
   mkdirSync(join(runtime.dir,'.ours-bridge'),{recursive:true});

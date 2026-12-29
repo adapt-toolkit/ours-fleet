@@ -25,7 +25,7 @@ function readProof(path: string): string {
 function retainedRuntime(role: ResolvedRole, action: string, cid: string, env: NodeJS.ProcessEnv, launch?: string, session?: string) {
   const profile = readClientProfile({ ...env, ...role.env });
   if (!profile) throw Error('TASK_RUNTIME_PROFILE_MISSING');
-  const dir = join(privateRuntimeRoot(), binderKey(profile.expectedInstanceId, role.identity));
+  const dir = join(privateRuntimeRoot(), binderKey(profile.expectedInstanceId, role.name));
   const instance = JSON.parse(readProof(join(dir, 'instance.json')));
   const owner = JSON.parse(readProof(join(dir, 'owner.json')));
   const pin = JSON.parse(readProof(join(dir, 'identity-pin.json')));
@@ -37,8 +37,8 @@ function retainedRuntime(role: ResolvedRole, action: string, cid: string, env: N
   if (creation.role !== role.name || creation.identity !== role.identity || creation.action !== action
       || !state || instance.role !== role.name || instance.temporary !== true || !instance.instance
       || owner.instance !== instance.instance || typeof owner.token !== 'string' || !owner.token
-      || pin.daemon !== profile.expectedInstanceId || pin.name !== role.identity || pin.cid !== cid
-      || state.daemon !== profile.expectedInstanceId || state.name !== role.identity || state.cid !== cid
+      || pin.daemon !== profile.expectedInstanceId || pin.name !== role.name || pin.cid !== cid
+      || state.daemon !== profile.expectedInstanceId || state.name !== role.name || state.cid !== cid
       || state.instance !== instance.instance || state.lifetime !== 'temporary' || state.action !== action
       || ['QUIESCING', 'TERMINAL_INTENT', 'RELEASED', 'CLEANUP_PENDING', 'FAILED'].includes(state.phase)
       || (launch && launch !== instance.instance) || (session && session !== retainedSession))

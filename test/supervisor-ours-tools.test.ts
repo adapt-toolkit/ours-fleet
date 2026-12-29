@@ -1,3 +1,4 @@
+import { agentId } from './fixtures/agent-id.mjs';
 import { afterEach, expect, it, vi } from 'vitest';
 import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -13,7 +14,7 @@ import { startMcpEndpoint } from '../src/agent-ours/mcp-endpoint.js';
 const cleanups: (() => Promise<unknown> | void)[] = [];
 afterEach(async () => { for (const cleanup of cleanups.reverse()) await cleanup(); cleanups.length = 0; });
 const principalCid = 'a'.repeat(64);
-const cid = `AlphaIdentity@${principalCid}`;
+const cid = `${agentId('AlphaIdentity')}@${principalCid}`;
 async function fixture(temporary = false) {
   const root = mkdtempSync(join(tmpdir(), 'fleet-tools-'));
   cleanups.push(() => rmSync(root, { recursive: true, force: true }));
@@ -39,7 +40,7 @@ async function fixture(temporary = false) {
     client: {
       currentIdentity: async () => { identityReads++; return liveIdentity; },
       listContacts: async () => { calls++; return { contacts: [], origins: {} }; },
-      addContact: async (args: unknown) => { mutations.push(args); return { display: 'Peer', name: 'Peer', remote: 'Peer', type: 'agent', principalCid: 'b'.repeat(64), address: 'Peer@' + 'b'.repeat(64) }; },
+      addContact: async (args: unknown) => { mutations.push(args); return { contactName: 'Peer', agentName: 'Peer', type: 'agent', principalCid: 'b'.repeat(64), address: agentId('Peer') + '@' + 'b'.repeat(64) }; },
       releaseLease: async () => { releases++; },
     } as never,
     identities: { list: async () => ['AlphaIdentity'] } as never,
@@ -48,7 +49,7 @@ async function fixture(temporary = false) {
   cleanups.push(() => endpoint.close());
   const descriptor = join(dir, '.ours-bridge', 'descriptor.json');
   const metadata = { socket: socketPath(join(dir, '.ours-bridge', 'g7.sock')), capability: 'test-private-capability', generation: 7,
-    role: 'Alpha', identity: 'AlphaIdentity', cid };
+    role: 'Alpha', identity: 'AlphaIdentity', name: 'AlphaIdentity', cid };
   writeFileSync(descriptor, JSON.stringify(metadata));
   const cliEnv: NodeJS.ProcessEnv = {};
   const cli = (...args: string[]) => new Promise<{ code: number; stdout: string; stderr: string }>(done => {
@@ -83,7 +84,7 @@ it.each([false, true])('CLI uses the fixed identity and managed tool policy (tem
   const args = join(f.root, 'args.json');
   writeFileSync(args, JSON.stringify({ invite: 'PRIVATE_TEST_INVITE', name: 'Peer' }));
   expect((await f.cli('call', 'Alpha', 'add_contact', '--args-file', args)).code).toBe(0);
-  expect(f.mutations).toEqual([{ invite: 'PRIVATE_TEST_INVITE', name: 'Peer' }]);
+  expect(f.mutations).toEqual([expect.objectContaining({ invite: 'PRIVATE_TEST_INVITE', name: 'Peer' })]);
   expect(f.releases()).toBe(0);
 }, 30_000);
 
@@ -99,7 +100,7 @@ it('CLI scrubs malformed private inputs and fails closed on metadata mismatch/am
   const corrupt = await f.cli('tools', 'Alpha');
   expect(corrupt.code).toBe(1);
   expect(corrupt.stdout + corrupt.stderr).not.toContain('FAKE');
-  writeFileSync(f.descriptor, JSON.stringify({ ...f.metadata, identity: 'Other' }));
+  writeFileSync(f.descriptor, JSON.stringify({ ...f.metadata, role: 'Other' }));
   expect((await f.cli('tools', 'Alpha')).stderr).toContain('mismatched');
   writeFileSync(f.descriptor, JSON.stringify({ ...f.metadata, generation: 8 }));
   const stale = await f.cli('tools', 'Alpha');
@@ -168,7 +169,7 @@ it('REST uses the same real bridge, authenticates reads and requires CSRF for ca
   const mutation = await server.app.inject({ method: 'POST', url: call, headers: privateHeaders,
     payload: { tool: 'add_contact', arguments: { invite: 'PRIVATE_TEST_INVITE', name: 'Peer' } } });
   expect(mutation.statusCode, mutation.body).toBe(200);
-  expect(f.mutations).toEqual([{ invite: 'PRIVATE_TEST_INVITE', name: 'Peer' }]);
+  expect(f.mutations).toEqual([expect.objectContaining({ invite: 'PRIVATE_TEST_INVITE', name: 'Peer' })]);
   const failed = await server.app.inject({ method: 'POST', url: call, headers: privateHeaders,
     payload: { tool: 'add_contact', arguments: {} } });
   expect(failed.statusCode).toBe(200);
@@ -224,110 +225,6 @@ it.each(['other role', 'other lifetime'])('managed CLI cannot send through a dif
   expect(f.calls()).toBe(0);
   expect(f.identityReads()).toBe(0);
 }, 20_000);
-
-function makeLegacy(f: Awaited<ReturnType<typeof fixture>>, temporary = false, daemon = 'daemon-A') {
-  const dir = join(f.root, '.ours-fleet', 'private-ours', binderKey(daemon, 'AlphaIdentity'));
-  mkdirSync(dir, { recursive: true });
-  const state = { version: 1, instance: 'instance-A', generation: 7, daemon, name: 'AlphaIdentity',
-    cid, lifetime: temporary ? 'temporary' : 'permanent', action: 'action-A', phase: 'SERVING' };
-  const instance = { instance: 'instance-A', role: 'Alpha', temporary };
-  const pin = { daemon, name: 'AlphaIdentity', cid };
-  writeFileSync(join(dir, 'state.json'), JSON.stringify(state));
-  writeFileSync(join(dir, 'instance.json'), JSON.stringify(instance));
-  writeFileSync(join(dir, 'identity-pin.json'), JSON.stringify(pin));
-  const { role, identity, cid: unused, ...descriptor } = f.metadata;
-  writeFileSync(f.descriptor, JSON.stringify(descriptor));
-  return { dir, state, instance, pin, descriptor };
-}
-
-it.each([false, true])('legacy supervisor remains live and its descriptor unchanged (temporary=%s)', async temporary => {
-  const f = await fixture(temporary);
-  const legacy = makeLegacy(f, temporary);
-  const before = readFileSync(f.descriptor, 'utf8');
-  expect((await f.cli('tools', 'Alpha')).code).toBe(0);
-  const args = join(f.root, 'args.json');
-  writeFileSync(args, JSON.stringify({ invite: 'PRIVATE_TEST_INVITE' }));
-  const result = await f.cli('call', 'Alpha', 'add_contact', '--args-file', args);
-  expect(result.code, result.stderr).toBe(0);
-  expect(f.mutations).toHaveLength(1);
-  expect(readFileSync(f.descriptor, 'utf8')).toBe(before);
-  expect(JSON.parse(readFileSync(join(legacy.dir, 'state.json'), 'utf8'))).toEqual(legacy.state);
-  expect(f.releases()).toBe(0);
-}, 20_000);
-
-it.each([false, true])('legacy supervisor binding does not depend on identity profile text (temporary=%s)', async temporary => {
-  const f = await fixture(temporary);
-  makeLegacy(f, temporary);
-  // The supervisor's binding stays authoritative as identity profile text changes.
-  for (const change of [{ type: 'application' }, { bio: '' }, { bio: 'Описание', persona: 'роль' }]) {
-    Object.assign(f.liveIdentity, change);
-    const result = await f.cli('call', 'Alpha', 'list_contacts');
-    expect(result.code, result.stderr).toBe(0);
-  }
-  const args = join(f.root, 'args.json');
-  writeFileSync(args, JSON.stringify({ invite: 'PRIVATE_TEST_INVITE' }));
-  expect((await f.cli('call', 'Alpha', 'add_contact', '--args-file', args)).code).toBe(0);
-  expect(f.mutations).toHaveLength(1);
-  expect(f.identityReads()).toBe(0);
-  expect(f.calls()).toBe(3);
-}, 20_000);
-
-it('legacy journals reject invalid, ambiguous and changing ownership; partial metadata never falls back', async () => {
-  const f = await fixture();
-  const legacy = makeLegacy(f);
-  for (const change of [{ phase: 'RECOVERING' }, { phase: 'RELEASED' }, { generation: 8 }, { cid: 'B'.repeat(64) }, { instance: 'different' }, { lifetime: 'temporary' }, { daemon: 'other' }]) {
-    writeFileSync(join(legacy.dir, 'state.json'), JSON.stringify({ ...legacy.state, ...change }));
-    expect((await f.cli('call', 'Alpha', 'list_contacts')).code).toBe(1);
-  }
-  writeFileSync(join(legacy.dir, 'state.json'), JSON.stringify(legacy.state));
-  for (const patch of [{ role: 'Alpha' }, { role: null }, { identity: 'Wrong', cid, role: 'Alpha' }, { generation: 0 }, { generation: 1.5 }]) {
-    writeFileSync(f.descriptor, JSON.stringify({ ...legacy.descriptor, ...patch }));
-    expect((await f.cli('call', 'Alpha', 'list_contacts')).code).toBe(1);
-  }
-  writeFileSync(f.descriptor, JSON.stringify(legacy.descriptor));
-  f.setDiscoveryHook(() => { writeFileSync(join(legacy.dir, 'state.json'), JSON.stringify({ ...legacy.state, action: 'new-action' })); });
-  expect((await f.cli('call', 'Alpha', 'list_contacts')).code).toBe(1);
-  f.setDiscoveryHook(() => {});
-  writeFileSync(join(legacy.dir, 'state.json'), JSON.stringify(legacy.state));
-  makeLegacy(f, false, 'daemon-B');
-  expect((await f.cli('call', 'Alpha', 'list_contacts')).code).toBe(1);
-  expect(f.calls()).toBe(0);
-}, 30_000);
-
-
-it('valid legacy journal A cannot authorize another live supervisor socket at the same generation', async () => {
-  const a = await fixture();
-  const b = await fixture();
-  b.liveIdentity.cid = 'B'.repeat(64);
-  b.liveIdentity.name = 'Other';
-  const legacy = makeLegacy(a);
-  writeFileSync(a.descriptor, JSON.stringify({ ...legacy.descriptor,
-    socket: b.metadata.socket, capability: b.metadata.capability }));
-  const result = await a.cli('call', 'Alpha', 'list_contacts');
-  expect(result.code).toBe(1);
-  expect(result.stderr).toContain('socket does not match');
-  expect(a.calls()).toBe(0);
-  expect(b.calls()).toBe(0);
-});
-
-
-it.each(['identity', 'duplicate', 'descriptor'])('legacy selection %s change during discovery fails before mutation', async change => {
-  const f = await fixture();
-  const legacy = makeLegacy(f);
-  f.setDiscoveryHook(() => {
-    if (change === 'identity') writeFileSync(join(f.dir, '.identity'), 'Other');
-    else if (change === 'descriptor') writeFileSync(f.descriptor, JSON.stringify({ ...legacy.descriptor, capability: 'new-capability' }));
-    else {
-      const second = join(f.root, '.ours-fleet', 'tmp', 'Alpha', '.ours-bridge');
-      mkdirSync(second, { recursive: true });
-      writeFileSync(join(second, 'descriptor.json'), JSON.stringify(legacy.descriptor));
-    }
-  });
-  const result = await f.cli('call', 'Alpha', 'list_contacts');
-  expect(result.code).toBe(1);
-  expect(result.stderr).toContain('assignment changed');
-  expect(f.calls()).toBe(0);
-});
 
 it('does not let the generic Ours proxy speak for a managed runtime', () => {
   const api = new SupervisorOursTools();

@@ -1,3 +1,4 @@
+import { agentId } from './fixtures/agent-id.mjs';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -8,7 +9,7 @@ import {
   closeStatus, findStatus, markStatusSeen, pendingStatusNotifications, publishStatus, recordAnswer,
 } from '../src/statuses/status-store.js';
 
-const CID = 'cid@' + 'a'.repeat(64);
+const CID = agentId('cid') + '@' + 'a'.repeat(64);
 const agent = { identityCid: CID, role: 'dev-1', displayName: 'Researcher', taskId: 'task_T' };
 const question = (title = 'Deploy now?') => ({ kind: 'question', title, body: '## Context\n\nStaging is green.', interaction: { mode: 'text' } });
 const events = (id: string) => findStatus(id)!.notification_events ?? [];

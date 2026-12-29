@@ -113,7 +113,6 @@ export const codexSessionAdapter: NativeSessionAdapter = {
         grant.codexSocket,
         row.nativeId,
         row.cid,
-        row.name,
         guard,
         join(directory, 'codex-approvals'),
       ),
@@ -150,7 +149,6 @@ export class CodexDesktopSessions {
       grant.codexSocket,
       row.nativeId,
       '',
-      row.name,
       guard,
     );
     let cachedRead: { version: string; data: Awaited<ReturnType<typeof source.read>> } | undefined;

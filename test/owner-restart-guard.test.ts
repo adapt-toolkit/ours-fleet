@@ -1,3 +1,4 @@
+import { agentId } from './fixtures/agent-id.mjs';
 import {it,expect,vi,afterEach} from 'vitest';
 import {mkdtempSync,mkdirSync,rmSync,writeFileSync} from 'node:fs';
 import {join} from 'node:path';
@@ -14,7 +15,7 @@ it('rechecks the initiating sender against the active authorization source after
   root=mkdtempSync(join(tmpdir(),'owner-restart-'));
   vi.stubEnv('OURS_FLEET_HOME',root);
   const config=join(root,'fleet.yaml');
-  const owner='Owner@'+'a'.repeat(64), backup='Backup@'+'b'.repeat(64), agent='Local@'+'c'.repeat(64);
+  const owner=agentId('Owner') + '@'+'a'.repeat(64), backup=agentId('Backup') + '@'+'b'.repeat(64), agent=agentId('Local') + '@'+'c'.repeat(64);
   const digest=createHash('sha256').update(canonicalAddress(owner)).digest('hex');
   const d=agentDir('A');
   mkdirSync(d,{recursive:true});

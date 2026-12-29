@@ -1,4 +1,6 @@
 import { PreLaunchRefusal } from './application/team-authority.js';
+import { agentIdOf } from './ours-address.js';
+import { readChannelAddress } from './owner-channel/channel-identity.js';
 import { preparePermanentAssignment } from './agent-ours/service.js';
 import { existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
@@ -7,7 +9,7 @@ import {
   attachOursClient, type AttachOursClientOptions, type OursClient,
 } from '@ours.network/sdk/client';
 import { replaceFileAtomically, withFileLock, type LockDeps } from './atomic-file.js';
-import { stateRoot } from './paths.js';
+import { agentDir, stateRoot } from './paths.js';
 import { readClientProfile } from './client-profile.js';
 import { buildInfo, UNKNOWN_BUILD } from './provenance.js';
 import type { ResolvedRole } from './config.js';
@@ -245,8 +247,11 @@ function readdirSyncSafe(dir: string): string[] {
  * Its absence is reported rather than papered over.
  */
 export interface IdentityProvisioner {
-  /** Does this identity exist? `unknown` when the daemon could not be asked. */
-  exists(name: string): Promise<boolean | 'unknown'>;
+  /**
+   * Does this identity exist? `unknown` when the daemon could not be asked. One created earlier is found by its
+   * saved address, whatever it is called now.
+   */
+  exists(name: string, savedAddress?: string): Promise<boolean | 'unknown'>;
   /** Create it, publishing bio/persona through the same path. Absent = cannot. */
   create?(name: string, profile: IdentityProvisionProfile): Promise<void>;
   /**
@@ -288,7 +293,7 @@ export async function reconcilePermanentRoleIdentities(
     const channelIdentity = role.owner_channel.identity;
     const channel = await ensureIdentity(channelIdentity, {
       bio: `Authenticated owner channel for the ours-fleet ${role.name} role.`,
-    }, provisioner, log,guard);
+    }, provisioner, log,guard, readChannelAddress(agentDir(role.name), channelIdentity));
     requireGuaranteedIdentity(role, channelIdentity, channel);
   }
   return guarantee;
@@ -308,6 +313,7 @@ export async function ensureIdentity(
   provisioner: IdentityProvisioner | undefined,
   log: (line: string) => void = () => {},
   guard?:()=>void,
+  savedAddress?: string,
 ): Promise<IdentityGuarantee> {
   if (!provisioner)
     return {
@@ -316,7 +322,7 @@ export async function ensureIdentity(
     };
 
   let present: boolean | 'unknown';
-  try { present = await provisioner.exists(name); }
+  try { present = await provisioner.exists(name, savedAddress); }
   catch (e) {
     present = 'unknown';
     log(`identity '${name}': could not be verified (${(e as Error).message})`);
@@ -388,12 +394,14 @@ export function daemonIdentityProvisioner(
     });
   };
   const provisioner: IdentityProvisioner = {
-    async exists(name: string) {
+    async exists(name: string, savedAddress?: string) {
       try {
         const client = await connect(`ours-fleet-identity-preflight-${process.pid}`);
         const identities = await client.identities();
         if (!Array.isArray(identities)) return 'unknown';
-        const existing = identities.find(identity => identity.name === name);
+        const savedId = agentIdOf(savedAddress);
+        const existing = (savedId && identities.find(identity => identity.id === savedId))
+          || identities.find(identity => identity.name === name);
         if (!existing) return false;
         // A session-owned temporary identity cannot satisfy a permanent role
         // invariant. Report it as absent so create() can reject the collision

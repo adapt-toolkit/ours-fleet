@@ -307,7 +307,7 @@ async function manageOwnerChannel(
 }
 
 function assertContactCid(cid: string): void {
-  if (!OURS_ADDRESS.test(cid)) throw new Error('contact must be an identity address of the form name@principalCid');
+  if (!OURS_ADDRESS.test(cid)) throw new Error('contact must be an Ours address of the form <agent ID>@<principal CID>');
 }
 
 function renderSessionEvent(event: SessionEvent): void {
@@ -1539,7 +1539,7 @@ cOpt(program.command('migrate-role-defaults')
   });
 
 cOpt(program.command('migrate-assistant')
-  .description(`dry-run renaming the default coordinator Agent ${PREVIOUS_AGENT} to ${ASSISTANT_AGENT}, keeping its identity's keys, history and data; add --write (with Fleet stopped) to apply`)
+  .description(`dry-run renaming the default coordinator Agent ${PREVIOUS_AGENT} to ${ASSISTANT_AGENT}, keeping its data; add --write (with Fleet stopped) to apply`)
   .option('--write', 'apply it; refuses while the supervisor, web, watchdogs or the Agent run')
   .option('--json', 'print one JSON report'))
   .action(async (opts: { configuration?: string; write?: boolean; json?: boolean }) => {
@@ -1548,7 +1548,7 @@ cOpt(program.command('migrate-assistant')
       if (opts.json) { console.log(JSON.stringify({ version: 1, ...result })); return; }
       if (result.state === 'current') { console.log(`Already migrated: the coordinator Agent is ${ASSISTANT_AGENT}.`); return; }
       if (result.state === 'absent') { console.log(`No ${PREVIOUS_AGENT} Agent; nothing to migrate.`); return; }
-      console.log(result.write ? `Migrated ${PREVIOUS_AGENT} to ${ASSISTANT_AGENT} (${result.address}).` : 'Dry run only; no files were changed.');
+      console.log(result.write ? `Migrated ${PREVIOUS_AGENT} to ${ASSISTANT_AGENT}.` : 'Dry run only; no files were changed.');
       for (const action of result.actions) console.log(action);
       for (const note of result.notes ?? []) console.log(`Note: ${note}`);
       if (result.backupPath) console.log(`Recovery backup: ${result.backupPath}`);

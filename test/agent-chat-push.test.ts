@@ -1,3 +1,4 @@
+import { agentId } from './fixtures/agent-id.mjs';
 import { it, expect, vi } from 'vitest';
 import { provision } from './agent-chat-fixture.js';
 import {
@@ -88,7 +89,7 @@ import { join } from 'node:path';
 it('drops queued and late journal completions on switching to personal mode', async () => {
   const { home, ready } = await provision();
   const id = 'Existing';
-  await ready(id, id + '@' + 'a'.repeat(64));
+  await ready(id, agentId(id) + '@' + 'a'.repeat(64));
   const send = vi.fn(async () => new Response('', { status: 503 }));
   vi.stubGlobal('fetch', send);
   const producer = new FleetNotificationProducer([agentsRoot()], join(home, 'queues'), config);

@@ -3,6 +3,7 @@
  * own report (Codex `thread/settings/updated` or the resume response, recorded by Fleet's worker), never by the
  * update's acknowledgement (LC #1235, Designer contract 2b).
  */
+import { agentId } from './fixtures/agent-id.mjs';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -39,7 +40,7 @@ const OPTIONS = { model: [{ value: 'gpt-5.5-codex', label: 'GPT-5.5 Codex' }, { 
 
 function codex(report: () => Partial<NativeTranscript>, updateSettings?: import('../src/application/native-conversation.js').NativeConversationTransport['updateSettings']) {
   const directory = mkdtempSync(join(root, 'conv-'));
-  return new NativeConversation({ id: 'codex-a', cid: 'codex-a@' + 'e'.repeat(64), harness: 'codex', directory, connected: () => true,
+  return new NativeConversation({ id: 'codex-a', cid: agentId('codex-a') + '@' + 'e'.repeat(64), harness: 'codex', directory, connected: () => true,
     native: { submit: async () => {}, read: async () => ({ status: 'idle', messages: [], queued: [], finished: [], ...report() }),
       ...(updateSettings ? { updateSettings } : {}) } });
 }
@@ -154,7 +155,7 @@ it('sandbox and profile switch as one change: the active one offers the other on
 it('Codex lists both sandbox modes and allowed profiles whichever is active, only when the active one can be shown', () => {
   const holder = new CodexApprovalHolder(join(root, 'approvals-switch'));
   holder.connected(); // This settings-only fixture represents an established provider subscription.
-  const conv = new NativeCodexConversation(join(root, 'no-socket'), 'thread', 'cid', 'name', () => {}, holder.directory);
+  const conv = new NativeCodexConversation(join(root, 'no-socket'), 'thread', 'cid', () => {}, holder.directory);
   const options = (profiles: Array<{ id: string; description?: string }>) =>
     (conv as unknown as { settings(m: [], p: typeof profiles): { settings?: object; settingsOptions?: Record<string, Array<{ value: string }>> } })
       .settings([], profiles);
@@ -199,7 +200,7 @@ it('native-field-parity rejects unoffered and concurrent choices, and binds retr
 it('native-field-parity verifies a builtin choice and rechecks access after discovery',async()=>{
   const {FleetError}=await import('../src/application/errors.js');
   const runCommand=vi.fn(async(runId:string,command:string,args?:string)=>({runId,command,args,state:'waiting' as const,at:1}));
-  const c=new NativeConversation({id:'Claude',cid:'Claude@'+'a'.repeat(64),directory:root,harness:'claude',connected:()=>true,
+  const c=new NativeConversation({id:'Claude',cid:agentId('Claude') + '@'+'a'.repeat(64),directory:root,harness:'claude',connected:()=>true,
     native:{submit:async()=>{},runCommand,read:async()=>({status:'idle',messages:[],queued:[],finished:[],
       commands:[{name:'effort',source:'builtin',description:'level',scope:'session_and_default'}],settings:{model:'sample',effort:'low'}})}});
   let valid=true;
@@ -230,7 +231,7 @@ it('native-field-parity verifies a builtin choice and rechecks access after disc
 it('does not apply an effort after the model changes during transport discovery',async()=>{
   let model='gpt-5.5-codex';
   let sent=false;
-  const c=new NativeConversation({id:'Codex',cid:'Codex@'+'a'.repeat(64),directory:root,harness:'codex',connected:()=>true,
+  const c=new NativeConversation({id:'Codex',cid:agentId('Codex') + '@'+'a'.repeat(64),directory:root,harness:'codex',connected:()=>true,
     native:{submit:async()=>{},read:async()=>({status:'idle',messages:[],queued:[],finished:[],
       settings:{model,effort:'low'},settingsOptions:OPTIONS}),
       updateSettings:async(_id,_fields,guard)=>{

@@ -1,3 +1,4 @@
+import { agentId } from './fixtures/agent-id.mjs';
 import { mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -8,7 +9,7 @@ import {
   OwnerTaskState, ownerTaskDigest,
 } from '../src/owner-channel/tasks.js';
 
-const OWNER = 'owner@' + 'a'.repeat(64);
+const OWNER = agentId('owner') + '@' + 'a'.repeat(64);
 const REQUEST = 'b'.repeat(64);
 const dirs: string[] = [];
 
@@ -101,11 +102,11 @@ describe('OwnerTaskState', () => {
   it('caps total open routes independently of the per-owner cap', () => {
     const { state } = make();
     for (let i = 0; i < OWNER_TASK_MAX_OPEN; i++) {
-      const contact = `owner-${i}@${'a'.repeat(64)}`;
+      const contact = `${agentId(`owner-${i}`)}@${'a'.repeat(64)}`;
       state.open({ requestId: REQUEST, contact, wireId: `wire-${i}` }, 1_000);
     }
     expect(() => state.open({
-      requestId: REQUEST, contact: `owner-over-cap@${'a'.repeat(64)}`, wireId: 'over-cap',
+      requestId: REQUEST, contact: `${agentId('owner-over-cap')}@${'a'.repeat(64)}`, wireId: 'over-cap',
     }, 1_000)).toThrow(/32 open tasks/);
   });
 });

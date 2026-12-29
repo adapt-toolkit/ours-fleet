@@ -14,7 +14,7 @@ export const NATIVE_FLEET_INSTRUCTIONS = [
   'Keep ordinary progress, answers and decisions in this native conversation; do not proactively replace chat with statuses',
   'or assume the user watches the App. Use fleet_status_publish (update, alert or question) and confirm its returned ID here.',
   'An answer to a question can arrive in this connected conversation and is readable with fleet_status_get.',
-  'To reach the host Assistant, call fleet_assistant for its CID, then use your Ours MCP send_message; replies arrive',
+  'To reach the host Assistant, call fleet_assistant for its address, then use your Ours MCP send_message; replies arrive',
   'in your Ours inbox. Never use',
   'another agent\'s endpoint (for example `ours-fleet ours call <agent>`) to publish or send on your behalf.',
 ].join(' ');
@@ -57,7 +57,7 @@ export function createNativeFleetMcpServer(registry: NativeParticipation, env: N
     const self = await participant(extra);
     return {
       // The participant name is unique per session and routes an Owner's answer back to this conversation only.
-      role: self.name, identityCid: self.cid, displayName: self.name,
+      role: self.name, identityCid: self.cid, displayName: self.label,
       attachment: async () => { throw new Error('a terminal session has no Fleet file context for attachments'); },
       // Re-verified and held across the store write: a withdrawal, rebind or revocation that completed meanwhile
       // refuses the call before anything is written; one that starts meanwhile waits until the write is done.
@@ -70,8 +70,8 @@ export function createNativeFleetMcpServer(registry: NativeParticipation, env: N
   }, async () => () => {}, { native: true });
 
   server.registerTool('fleet_assistant', {
-    description: 'Find the host Assistant: the identity named Assistant in your own principal on this host\'s Ours daemon, '
-      + 'plus your own participant identity. Contact it with your Ours MCP send_message using the returned CID; its reply '
+    description: 'Find the host Assistant: the agent Fleet runs as its Assistant in your own principal on this host\'s Ours daemon, '
+      + 'plus your own participant identity. Contact it with your Ours MCP send_message using the returned address; its reply '
       + 'arrives in your Ours inbox and wakes this session.',
     inputSchema: {},
   }, async (_args, extra) => {
@@ -90,8 +90,8 @@ export function createNativeFleetMcpServer(registry: NativeParticipation, env: N
     const { self, assistant } = found;
     const value = {
       assistant,
-      you: { name: self.name, cid: self.cid, harness: self.harness },
-      contact: `Use your Ours MCP send_message with contact "${assistant.cid}". Replies arrive in your Ours inbox (get_messages) and wake this session.`,
+      you: { name: self.label, address: self.cid, harness: self.harness },
+      contact: `Use your Ours MCP send_message with address "${assistant.address}". Replies arrive in your Ours inbox (get_messages) and wake this session.`,
     };
     return { content: [{ type: 'text' as const, text: JSON.stringify(value) }], structuredContent: value };
   });

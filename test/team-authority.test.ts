@@ -1,3 +1,4 @@
+import { agentId } from './fixtures/agent-id.mjs';
 import { it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -127,7 +128,7 @@ import { withAgentLaunch, requireLocalLaunch } from '../src/application/team-aut
 import { validManagedActor } from '../src/application/agent-actor.js';
 it('checks the actual workspace, lifetime, capability and generation inside an authenticated mission', async () => {
   const role = 'Researcher';
-  const descriptor = { role, cid: role + '@' + 'a'.repeat(64), generation: 3, capability: 'local' };
+  const descriptor = { role, cid: agentId(role) + '@' + 'a'.repeat(64), generation: 3, capability: 'local' };
   const runtime = { ...descriptor, task: true, dir: agentDir(role, true) };
   const file = join(runtime.dir, '.ours-bridge', 'descriptor.json');
   mkdirSync(join(runtime.dir, '.ours-bridge'), { recursive: true });

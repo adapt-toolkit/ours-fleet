@@ -1,5 +1,4 @@
 import { canonicalAddress, OURS_ADDRESS, principalCidOf } from '../ours-address.js';
-import { socketPath } from '../socket-path.js';
 import { createHash } from 'node:crypto';
 import { existsSync, readFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
@@ -11,7 +10,6 @@ import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js';
 import { agentDir } from '../paths.js';
 import { ROLE_NAME_RE } from '../config.js';
-import { legacySupervisorIdentity } from './legacy-supervisor-identity.js';
 import { FleetError } from './errors.js';
 
 export interface SupervisorToolIdentity { address:string; generation:number; assertCurrent?: () => void }
@@ -48,30 +46,21 @@ export class SupervisorOursTools {
     if (caller && resolve(caller.stateDir) !== resolve(selected.dir))
       throw new FleetError('forbidden', 'Use your own authenticated Ours identity.');
     let descriptor: Record<string, any>;
-    let identityName: string;
     try {
       descriptor = JSON.parse(readFileSync(selected.path, 'utf8'));
-      identityName = readFileSync(join(selected.dir, '.identity'), 'utf8').trim();
       if (!descriptor || typeof descriptor !== 'object') throw new Error();
     } catch {
       throw new FleetError('capability_unavailable', 'supervisor identity metadata cannot be read');
     }
-    const legacy = ['role', 'identity', 'cid'].every(key => descriptor[key] === undefined);
-    const identity = legacy
-      ? legacySupervisorIdentity(role, identityName, selected.temporary, descriptor.generation)
-      : { name: identityName, cid: descriptor.cid as string, generation: descriptor.generation as number };
-    const legacySocket = join(selected.dir, '.ours-bridge', `g${descriptor.generation}.sock`);
-    if (legacy && descriptor.socket !== legacySocket && descriptor.socket !== socketPath(legacySocket))
-      throw new FleetError('capability_unavailable', 'legacy supervisor socket does not match the selected agent');
-    if ((!legacy && (descriptor.role !== role || descriptor.identity !== identityName))
-        || !OURS_ADDRESS.test(identity.cid ?? '') || !Number.isSafeInteger(descriptor.generation) || descriptor.generation < 1)
+    if (descriptor.role !== role
+        || !OURS_ADDRESS.test(descriptor.cid ?? '') || !Number.isSafeInteger(descriptor.generation) || descriptor.generation < 1)
       throw new FleetError('capability_unavailable', 'supervisor identity metadata is unavailable or mismatched');
+    const cid = descriptor.cid as string;
     const verifySelection = () => {
       try {
         const current = findCandidates();
         const freshDescriptor = JSON.parse(readFileSync(selected.path, 'utf8'));
         if (current.length !== 1 || current[0].path !== selected.path
-            || readFileSync(join(selected.dir, '.identity'), 'utf8').trim() !== identityName
             || ['role', 'identity', 'cid', 'socket', 'capability', 'generation']
               .some(key => freshDescriptor[key] !== descriptor[key])) throw new Error();
       } catch {
@@ -90,16 +79,9 @@ export class SupervisorOursTools {
     });
     try {
       await client.connect(transport);
-      const verify = async () => {
-        if (!legacy) { verifySelection(); return; }
-        // The supervisor owns the binding. The authenticated bridge and pinned local
-        // assignment are authoritative; current_identity is display text, not a protocol.
-        const fresh = legacySupervisorIdentity(role, identityName, selected.temporary, descriptor.generation);
-        if (!('proof' in identity) || fresh.proof !== identity.proof) throw new FleetError('capability_unavailable', 'legacy supervisor identity changed');
-        verifySelection();
-      };
+      const verify = async () => { verifySelection(); };
       await verify();
-      return await work(client, { name: identity.name, address: canonicalAddress(identity.cid), principalCid: principalCidOf(identity.cid), generation: identity.generation }, verify);
+      return await work(client, { name: descriptor.name ?? role, address: canonicalAddress(cid), principalCid: principalCidOf(cid), generation: descriptor.generation }, verify);
     } catch (error) {
       if (error instanceof FleetError) throw error;
       // Do not leak arguments, invites, capabilities, or raw transport errors.

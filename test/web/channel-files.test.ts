@@ -1,10 +1,11 @@
+import { agentId } from '../fixtures/agent-id.mjs';
 import { it, expect } from 'vitest';
 import { writeMember } from '../../src/supervisor/catalog.js';
-import { fixture, cid, remote, peer, contacts, row } from './channel-fixture.js';
+import { fixture, cid, remote, peer, contacts, row, rowOf } from './channel-fixture.js';
 it('pins history and cursors to one source and verified peer, including case twins and identical sequence numbers', async () => {
   const { a, s, t, read, server } = await fixture();
   try {
-    expect((await read(s, 'other@' + cid)).statusCode).toBe(409);
+    expect((await read(s, agentId('other') + '@' + cid)).statusCode).toBe(409);
     expect(a.agentHistory).not.toHaveBeenCalled();
     a.agentHistory.mockResolvedValueOnce({
       identity: a.identity,
@@ -16,7 +17,7 @@ it('pins history and cursors to one source and verified peer, including case twi
     expect(a.agentHistory).toHaveBeenCalledWith(
       {
         peer_cid: cid,
-        peer_identity: remote,
+        peer_agent_id: agentId(remote),
         limit: 50,
       },
       expect.any(AbortSignal),
@@ -33,7 +34,7 @@ it('pins history and cursors to one source and verified peer, including case twi
     expect(a.agentHistory).toHaveBeenLastCalledWith(
       {
         peer_cid: cid,
-        peer_identity: remote,
+        peer_agent_id: agentId(remote),
         limit: 1,
       },
       expect.any(AbortSignal),
@@ -47,7 +48,7 @@ it('refuses mismatched, reordered and late responses after contact loss or sourc
   try {
     for (const data of [
       { items: [row(4, 'zoë')] },
-      { items: [{ ...row(4), peer_identity: 'zoë' }] },
+      { items: [{ ...row(4), peer_agent_id: agentId('zoë') }] },
       { items: [{ ...row(4), peer: { ...row(4).peer, id: 'b'.repeat(64) } }] },
       { items: [row(1), row(2)] },
       { identity: { ...a.identity, generation: 2 } },
@@ -130,8 +131,8 @@ it('batches twenty latest previews between two directory proofs, prioritizing an
     const peers = Array.from({ length: 20 }, (_, i) => 'p' + i);
     const records = peers.map((name) => ({
       name,
-      remote: name,
-      address: name + '@' + cid,
+      introducedAs: name,
+      address: agentId(name) + '@' + cid,
       principalCid: cid,
       type: 'human',
     }));
@@ -141,8 +142,8 @@ it('batches twenty latest previews between two directory proofs, prioritizing an
       return { identity: a.identity, contacts: [...contacts, ...records] };
     });
     a.agentHistory.mockImplementation(async (q) => {
-      calls.push(q.peer_identity);
-      return { identity: a.identity, items: [row(1, q.peer_identity)], next_cursor: null };
+      calls.push(q.peer_agent_id);
+      return { identity: a.identity, items: [rowOf(1, q.peer_agent_id)], next_cursor: null };
     });
     const batch = (subset: typeof records) =>
       read(
@@ -169,7 +170,7 @@ it('batches twenty latest previews between two directory proofs, prioritizing an
       read(),
     ]);
     expect(results.every((r) => r.statusCode === 200)).toBe(true);
-    expect(calls.indexOf(remote)).toBeLessThan(calls.indexOf('p2'));
+    expect(calls.indexOf(agentId(remote))).toBeLessThan(calls.indexOf(agentId('p2')));
     expect((await read(s, peer, '&preview=batch&peer=bad%40' + cid)).statusCode).toBe(409);
   } finally {
     await server.close();
@@ -183,7 +184,7 @@ it('rechecks a discussion from an old page without opening unrelated history', a
     expect(reply.statusCode).toBe(200);
     expect(reply.json().items.map((item: any) => item.seq)).toEqual([4]);
     expect(a.agentHistory).toHaveBeenLastCalledWith(
-      { peer_cid: cid, peer_identity: remote, limit: 1, before_seq: 5 },
+      { peer_cid: cid, peer_agent_id: agentId(remote), limit: 1, before_seq: 5 },
       expect.any(AbortSignal),
     );
     for (const suffix of [

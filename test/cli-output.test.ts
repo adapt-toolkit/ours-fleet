@@ -1,3 +1,4 @@
+import { agentId } from './fixtures/agent-id.mjs';
 import { execFile } from 'node:child_process';
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -116,7 +117,7 @@ it('admits only configured oversight targets through the audited CLI, including 
     await start('Other');
     await start('Assistant');
     writeFileSync(join(agentDir('Assistant'),'.personal-chat.json'),JSON.stringify({
-      scope:'ap_00000000-0000-0000-0000-000000000001',cid:'Assistant@'+'a'.repeat(64),since:1,
+      scope:'ap_00000000-0000-0000-0000-000000000001',cid:agentId('Assistant') + '@'+'a'.repeat(64),since:1,
     }));
     const inspect = async (caller:string, temp:boolean) => {
       const peek = await run(caller,temp,'peek','Ward');

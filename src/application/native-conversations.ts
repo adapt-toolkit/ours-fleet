@@ -173,21 +173,7 @@ export class NativeConversations {
     },1000);timer.unref();
     return {snapshot:()=>({...state}),subscribe(fn){listeners.add(fn);return {snapshot:{...state},unsubscribe:()=>{listeners.delete(fn);}};},dispose(){clearInterval(timer);listeners.clear();}};
   }
-  /** The participant's CID only when its session is live-bound to it now; undefined when disconnected or rebound. */
-  /** The session's own Ours identity, verified against its live binding: its identity name and bare CID. */
-  /**
-   * The session's own Ours identity, verified against its live binding. The registry keeps the full address
-   * (`name@principalCid`); it is returned as is, with its Principal CID separately. Undefined unless the address is a
-   * well-formed Ours address whose identity name is the verified one.
-   */
-  async verifiedIdentity(id:string):Promise<{name:string;address:string;principalCid:string}|undefined>{
-    await this.initialize();const locator=this.registry?.participant(id);if(!locator||!this.registry)return undefined;
-    try{
-      const self=await this.registry.verifiedSession(locator.harness,locator.nativeId);
-      if(!OURS_ADDRESS.test(self.cid)||self.cid.slice(0,self.cid.lastIndexOf('@'))!==self.name)return undefined;
-      return {name:self.name,address:self.cid,principalCid:principalCidOf(self.cid)};
-    }catch{return undefined;}
-  }
+  /** The participant's address only when its session is live-bound to it now; undefined when disconnected or rebound. */
   async verifiedCid(id:string){
     await this.initialize();const locator=this.registry?.participant(id);if(!locator||!this.registry)return undefined;
     try{return (await this.registry.verifiedSession(locator.harness,locator.nativeId)).cid;}catch{return undefined;}

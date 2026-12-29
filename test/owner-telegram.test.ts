@@ -1,3 +1,4 @@
+import { agentId } from './fixtures/agent-id.mjs';
 import { personalFixture } from './owner-fixture.js';
 import { afterEach, beforeEach, it, expect, vi } from 'vitest';
 import { mkdtempSync, rmSync } from 'node:fs';
@@ -48,7 +49,7 @@ beforeEach(() => {
     if (method === 'GET' && path === '/connections')
       return Response.json({
         ok: true,
-        connections: chats.map((c) => ({ name: c.route, revision: 'r1', cid: 'a'.repeat(64) })),
+        connections: chats.map((c) => ({ name: c.route, revision: 'r1', cid: 'a'.repeat(64), address: agentId(c.route) + '@' + 'a'.repeat(64) })),
       });
     return Response.json({ ok: true, secret: 'secret-response' });
   });

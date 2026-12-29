@@ -3,6 +3,9 @@
  * identity, host Assistant discovery from the daemon inventory, refusal without side effects, and Owner answer delivery back to the
  * same native conversation. Real MCP server/client over an in-memory transport; the Ours daemon is a fake client.
  */
+import { binderKey } from '../src/agent-ours/state.js';
+import { saveAddress } from '../src/agent-ours/saved-identity.js';
+import { agentId } from './fixtures/agent-id.mjs';
 import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -22,11 +25,17 @@ import { claudeHandoff } from '../src/native-participation-cli.js';
 import { telegramTargetResolver } from '../src/web/telegram-target.js';
 
 const principalCid = 'a'.repeat(64);
-const OTHER_AGENT = 'OtherAgent@' + '8'.repeat(64);
+const OTHER_AGENT = agentId('OtherAgent') + '@' + '8'.repeat(64);
 const PROFILE = { expectedInstanceId: '00000000-0000-4000-8000-000000000000' };
-const ASSISTANT = `Assistant@${principalCid}`;
+const ASSISTANT = `${agentId('Assistant')}@${principalCid}`;
 const row = (name: string, extra: Record<string, unknown> = {}) =>
-  ({ name, type: 'agent', principal: 'default', principalCid, exposed: true, temporary: false, temp: null, session: null, ...extra });
+  ({ id: agentId(name), name, address: `${agentId(name)}@${principalCid}`, type: 'agent', principal: 'default', principalCid, exposed: true, temporary: false, temp: null, session: null, ...extra });
+/** The record Fleet writes when it creates its Assistant on this daemon. */
+const saveAssistant = () => {
+  const dir = join(home, '.ours-fleet', 'private-ours', binderKey(PROFILE.expectedInstanceId, 'Assistant'));
+  mkdirSync(dir, { recursive: true });
+  saveAddress(dir, PROFILE.expectedInstanceId, 'Assistant', ASSISTANT);
+};
 const CLAUDE_1 = '11111111-1111-4111-8111-111111111111', CLAUDE_2 = '22222222-2222-4222-8222-222222222222';
 const CODEX = '33333333-3333-4333-8333-333333333333', MANAGED = '99999999-9999-4999-8999-999999999999';
 const update = { kind: 'update', title: 'Build finished', body: 'All green.' };
@@ -60,7 +69,7 @@ function fixture() {
     ensureSessionIdentity: async ({ sessionHandle, persistent }: { sessionHandle: string; persistent: boolean }) => {
       expect(persistent).toBe(true);
       const name = 'session-' + sessionHandle.slice(2, 26);
-      const value = { name, type: 'agent', principal: 'default', principalCid, address: `${name}@${principalCid}`, temporary: false };
+      const value = { name, type: 'agent', principal: 'default', principalCid, address: `${agentId(name)}@${principalCid}`, temporary: false };
       bound.set(session, value); return value;
     },
     readNotificationPage: async () => ({ events: [], cursor: 0 }),
@@ -181,7 +190,7 @@ describe('native participant Fleet MCP', () => {
     await expectRefused({ CLAUDE_CODE_SESSION_ID: CLAUDE_2 }); // grant revoked
   });
 
-  it('finds the host Assistant in the selected daemon inventory with no coordinator configuration', async () => {
+  it('finds the host Assistant by its saved address, whatever it is called', async () => {
     const { registry, inventory, profiles } = fixture();
     await registry.authorize();
     await registry.start('claude', CLAUDE_1, undefined, CLAUDE_1);
@@ -193,23 +202,21 @@ describe('native participant Fleet MCP', () => {
       const absent = await mcp.call('fleet_assistant');
       expect(err(absent)).toBe('assistant_absent');
       expect(absent.content[0].text).not.toMatch(/participation coordinator|configure/i);
-      // Lookalikes never qualify: another principal, a temporary identity, a non-agent, a different name.
-      inventory.push(row('Assistant', { principal: 'work', principalCid: 'b'.repeat(64) }), row('Assistant', { temporary: true }),
-        row('Assistant', { type: 'human' }), row('assistant'), row('FleetCoordinator'));
+      // An agent that is merely called Assistant never qualifies, saved record or not.
+      inventory.push(row('Other', { name: 'Assistant' }));
       expect(err(await mcp.call('fleet_assistant'))).toBe('assistant_absent');
-      // Exactly one Assistant in the session's own principal: found, same principal as the caller.
-      inventory.push(row('Assistant'));
+      saveAssistant();
+      expect(err(await mcp.call('fleet_assistant'))).toBe('assistant_absent');
+      // The saved address in the session's own principal is found, also after a rename.
+      inventory.push(row('Assistant', { name: 'Ada' }));
       const found = (await mcp.call('fleet_assistant')).structuredContent;
       const me = registry.list()[0];
-      expect(found).toMatchObject({ assistant: { name: 'Assistant', cid: ASSISTANT }, you: { name: me.name, cid: me.cid, harness: 'claude' } });
-      expect(found.assistant.cid.split('@')[1]).toBe(me.cid.split('@')[1]);
+      expect(found).toMatchObject({ assistant: { name: 'Ada', address: ASSISTANT }, you: { name: me.name, address: me.cid, harness: 'claude' } });
+      expect(found.assistant.address.split('@')[1]).toBe(me.cid.split('@')[1]);
       expect(found.contact).toContain(ASSISTANT);
       // Every lookup went to the registry's selected host profile.
       expect(profiles.length).toBeGreaterThan(0);
       for (const profile of profiles) expect(profile).toBe(registry['profile']);
-      // Two in the same principal is ambiguous; nothing is picked.
-      inventory.push(row('Assistant'));
-      expect(err(await mcp.call('fleet_assistant'))).toBe('assistant_ambiguous');
     } finally { await mcp.close(); }
     // A session that is not a verified participant learns nothing.
     const other = await connectAs(registry, { CLAUDE_CODE_SESSION_ID: CLAUDE_2 });
@@ -221,6 +228,7 @@ describe('native participant Fleet MCP', () => {
     await registry.authorize();
     await registry.start('claude', CLAUDE_1, undefined, CLAUDE_1);
     inventory.push(row('Assistant'));
+    saveAssistant();
     const notice = await registry.identityNotice(CLAUDE_1, CLAUDE_1);
     expect(notice).toContain(`The host Assistant is "Assistant" (${ASSISTANT})`);
     expect(notice).not.toMatch(/coordinator/i);
@@ -411,7 +419,7 @@ describe('native participant Fleet MCP', () => {
     } finally { conversation.close(); }
   });
 
-  it('resolves a joined session as a Telegram target from the registry\'s own name@CID address (producer to resolver)', async () => {
+  it('resolves a joined session as a Telegram target from the registry\'s own address (producer to resolver)', async () => {
     const { registry, bound } = fixture();
     await registry.authorize();
     expect(await registry.start('claude', CLAUDE_1, undefined, CLAUDE_1)).toBe(true);
@@ -419,21 +427,21 @@ describe('native participant Fleet MCP', () => {
     const original = bound.get(CLAUDE_1), { name, address } = original;
     // The producer's actual representation, written by the real join: the full Ours address, never a bare CID.
     expect(me.cid).toBe(address);
-    expect(me.cid).toBe(`${name}@${principalCid}`);
+    expect(me.cid).toBe(`${agentId(name)}@${principalCid}`);
     expect(me.cid).not.toMatch(/^[A-Fa-f0-9]{64}$/);
-    // The production consumer chain: NativeConversations.verifiedIdentity over that registry, then the Telegram resolver.
+    // The production consumer chain: NativeConversations.verifiedCid over that registry, then the Telegram resolver.
     const conversations = new NativeConversations();
     (conversations as any).registry = registry;
     const resolve = telegramTargetResolver(conversations, () => { throw Error('not an agent target'); });
-    const expected = { kind: 'session', id: me.name, peerName: name, peerCid: principalCid.toUpperCase(), label: me.title || 'Claude Code session' };
+    const expected = { kind: 'session', id: me.name, peerAgentId: agentId(name), peerCid: principalCid.toUpperCase(), label: me.title || 'Claude Code session' };
     expect(await resolve({ kind: 'session', id: me.name })).toEqual(expected);
 
     // The daemon reports the same address with an upper-case Principal CID: still the same participant.
-    bound.set(CLAUDE_1, { ...original, address: `${name}@${principalCid.toUpperCase()}` });
+    bound.set(CLAUDE_1, { ...original, address: `${agentId(name)}@${principalCid.toUpperCase()}` });
     expect(await resolve({ kind: 'session', id: me.name })).toEqual(expected);
 
     // Rebound to another identity while the registry row stays: retryable refusal, never the recorded or another CID.
-    bound.set(CLAUDE_1, { ...original, address: 'another-agent@' + '8'.repeat(64) });
+    bound.set(CLAUDE_1, { ...original, address: agentId('another-agent') + '@' + '8'.repeat(64) });
     await expect(resolve({ kind: 'session', id: me.name })).rejects.toMatchObject({ code: 'capability_unavailable' });
     bound.delete(CLAUDE_1);
     await expect(resolve({ kind: 'session', id: me.name })).rejects.toMatchObject({ code: 'capability_unavailable' });

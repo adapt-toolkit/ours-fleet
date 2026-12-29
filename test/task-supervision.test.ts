@@ -1,3 +1,4 @@
+import { agentId } from './fixtures/agent-id.mjs';
 import { writeManagedRecovery } from '../src/managed-recovery.js';
 import { fleetHostBackend } from '../src/supervisor/fleet.js';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
@@ -383,7 +384,7 @@ it('binds channel pages to a live mission seat without granting a personal profi
   const { profileContext } = await import('../src/assistant-chat/agent-scope.js');
   const { registerMember, writeMember } = await import('../src/supervisor/catalog.js');
   const { writeV2Fixture } = await import('./v2-fixture.js');
-  const address = 'TaskDeveloper@' + 'a'.repeat(64);
+  const address = agentId('TaskDeveloper') + '@' + 'a'.repeat(64);
   const f = admittedFixture(address);
   writeV2Fixture(join(root, 'fleet.yaml'), { defaults:{harness:'codex',session:'acp'}, roles:{ Other:{} } });
   const {member} = await registerMember({dir:f.dir, kind:'task', name:f.name, taskOwner:f.metadata.taskOwner, launchId:f.metadata.launchId});
@@ -399,8 +400,8 @@ it('binds channel pages to a live mission seat without granting a personal profi
     role:f.name, identity:f.name, cid:address, generation:1, capability:'fixture',
   }));
   const identity = {name:f.name,address,generation:1,instance:'instance'};
-  const principalCid = 'c'.repeat(64), peer = 'Peer@'+principalCid;
-  const contacts = [{remote:'Peer',type:'human',address:peer,principalCid,at:''}];
+  const principalCid = 'c'.repeat(64), peer = agentId('Peer') + '@'+principalCid;
+  const contacts = [{type:'human',address:peer,principalCid,at:''}];
   const control = {
     agentContacts:vi.fn(), channelContacts:async()=>({identity,contacts}),
     agentHistory:vi.fn(async()=>({identity,items:[],next_cursor:null})),

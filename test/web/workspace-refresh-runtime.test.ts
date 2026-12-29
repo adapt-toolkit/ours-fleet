@@ -1,3 +1,4 @@
+import { agentId } from '../fixtures/agent-id.mjs';
 import {it,expect} from 'vitest';
 import {createServer,request} from 'node:http';
 import {createHash} from 'node:crypto';
@@ -20,7 +21,7 @@ async function call(url:string,options:{method?:string;headers?:Record<string,st
 const page=(token:string)=>({Origin:appOrigin,'Sec-Fetch-Site':'cross-site','Sec-Fetch-Mode':'cors',Authorization:'Bearer '+token});
 it('serves rotating workspace credentials to the account server only, through the real gateway',async()=>{
  const dir=mkdtempSync(join(tmpdir(),'workspace-refresh-runtime-')),previous={...process.env};let running:Awaited<ReturnType<typeof startWebConsole>>|undefined;
- const provider=createServer((req,res)=>{res.setHeader('Content-Type','application/json');res.end(JSON.stringify(req.url==='/messenger/api/identity'?{address:'messenger@'+'a'.repeat(64),principal:'default'}:{workspace:'fixture'}));});
+ const provider=createServer((req,res)=>{res.setHeader('Content-Type','application/json');res.end(JSON.stringify(req.url==='/messenger/api/identity'?{address:agentId('messenger') + '@'+'a'.repeat(64),principal:'default'}:{workspace:'fixture'}));});
  provider.listen(0,'127.0.0.1');await once(provider,'listening');const providerOrigin='http://127.0.0.1:'+(provider.address() as {port:number}).port;
  try{
   for(const key of ['OURS_PORT','OURS_STATE_DIR','OURS_API_TOKEN','OURS_DAEMON_ID','OURS_DAEMON_URL','OURS_DAEMON_CREDENTIAL_PATH'])delete process.env[key];

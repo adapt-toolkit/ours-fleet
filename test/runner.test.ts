@@ -1,3 +1,4 @@
+import { agentId } from './fixtures/agent-id.mjs';
 import {bindAssistantSession} from '../src/assistant-chat/session-binding.js';
 import {applyRole} from '../src/ops.js';
 import {loadConfig} from '../src/config.js';
@@ -54,14 +55,14 @@ vi.mock('../src/agent-ours/service.js', async importOriginal => ({
   ...await importOriginal<typeof import('../src/agent-ours/service.js')>(),
   prepareManagedAgent: async () => ({
     descriptor: '/test/managed-descriptor.json', privatePaths: [],
-    runtime: { startHarness: async (start: () => Promise<unknown>) => start(), admit: async () => () => {} },
+    runtime: { snapshot: { cid: agentId('T') + '@' + 'a'.repeat(64) }, agentName: 'T', startHarness: async (start: () => Promise<unknown>) => start(), admit: async () => () => {} },
     close: async () => {},
   }),
   releaseManagedAgent: async () => {},
   preparePermanentAssignment: async () => 'verified',
 }));
 
-const ownerAddress = `owner@${'a'.repeat(64)}`;
+const ownerAddress = `${agentId('owner')}@${'a'.repeat(64)}`;
 
 let dir: string;
 let savedProfile: string | undefined;
@@ -133,7 +134,7 @@ function fakeWorld(opts: { exitCode?: string; lifeChecks?: number; exitDelayMs?:
     }) },
     prepareAgentOurs: async () => ({
       descriptor: '/test/managed-descriptor.json', privatePaths: [],
-      runtime: { startHarness: async (start: () => Promise<unknown>) => start(), admit: async () => { managedRecoveries.push('verify'); await opts.recoveryGate; return () => {}; } },
+      runtime: { snapshot: { cid: agentId('T') + '@' + 'a'.repeat(64) }, agentName: 'T', startHarness: async (start: () => Promise<unknown>) => start(), admit: async () => { managedRecoveries.push('verify'); await opts.recoveryGate; return () => {}; } },
       close: async () => {},
     }) as unknown as Awaited<ReturnType<RunnerDeps['prepareAgentOurs']>>,
     releaseAgentOurs: async () => {},
@@ -274,7 +275,7 @@ describe('managed fleet child environment', () => {
     let handler: any;
     deps.prepareAgentOurs = async () => {
       const service = await prepare();
-      Object.assign(service.runtime, { snapshot: { instance: 'launch', cid: 'cid' } });
+      Object.assign(service.runtime, { snapshot: { instance: 'launch', cid: agentId('T') + '@' + 'a'.repeat(64) } });
       service.close = async terminal => { closed.push(terminal); if (closed.length > 1) throw Error('double close'); };
       return service;
     };
@@ -419,10 +420,10 @@ describe('managed fleet child environment', () => {
   it('records the statuses its bound identity authored in its own conversation, and only those', async () => {
     writeCfg({ A: { harness: 'fake', session: 'acp' } });
     const d = agentDir('A'); mkdirSync(join(d, '.ours-bridge'), { recursive: true });
-    const CID = `A@${'c'.repeat(64)}`;
+    const CID = `${agentId('A')}@${'c'.repeat(64)}`;
     writeFileSync(join(d, '.ours-bridge', 'descriptor.json'), JSON.stringify({ cid: CID }));
     const own = publishStatus({ identityCid: CID, role: 'A' }, { kind: 'update', title: 'Mine', body: '' }).status;
-    publishStatus({ identityCid: `B@${'e'.repeat(64)}`, role: 'B' }, { kind: 'update', title: 'Not mine', body: '' });
+    publishStatus({ identityCid: `${agentId('B')}@${'e'.repeat(64)}`, role: 'B' }, { kind: 'update', title: 'Not mine', body: '' });
     const { deps } = fakeWorld({ exitCode: '0', exitFile: join(d, '.exit-status') });
     const recorded: Array<[string, string]> = [];
     const startSession = deps.startAgentSession;
@@ -442,7 +443,7 @@ describe('managed fleet child environment', () => {
   it('projects its own harness permission requests, with its task binding, into permission statuses', async () => {
     writeCfg({ A: { harness: 'fake', session: 'acp' } });
     const d = agentDir('A'); mkdirSync(join(d, '.ours-bridge'), { recursive: true });
-    const CID = `A@${'c'.repeat(64)}`;
+    const CID = `${agentId('A')}@${'c'.repeat(64)}`;
     writeFileSync(join(d, '.ours-bridge', 'descriptor.json'), JSON.stringify({ cid: CID }));
     const { deps } = fakeWorld({ exitCode: '0', exitFile: join(d, '.exit-status') });
     const generation = '2b5f0c7e-1d1a-4e8b-9f3c-6a7d8e9f0a1b', permissionId = '9c1e4f2a-3b5d-4c6e-8f7a-1b2c3d4e5f60';
@@ -750,7 +751,7 @@ describe('daemon generation recovery integration', () => {
       version: async () => { reads++; return { name: 'ours', pid: 1, stateDir: dir, startup: {
         version: 1, pid: 1, bootId: 'shared', phase: 'ready', startedAt: 1, updatedAt: 1,
       } }; },
-      identities: async () => [{ name: 'A' }], close: async () => {},
+      identities: async () => [{ id: agentId('A'), name: 'A' }], close: async () => {},
     }) as never);
     // Remove the legacy fixture probes: exercise default runOnce wiring exactly
     // as a real supervisor does, retaining only the fake agent/session boundary.
@@ -1517,7 +1518,7 @@ describe('runOnce ACP startup outcome', () => {
     runnerDeps.shouldStop = () => stopSupervisor;
     runnerDeps.fetch = async () => ({
       status: 200, ok: true,
-      json: async () => ({ identities: [{ name: 'T', temporary: true }] }),
+      json: async () => ({ identities: [{ id: agentId('T'), name: 'T', temporary: true }] }),
     });
     runnerDeps.createMonitor = opts => ({
       prime: async () => {},
@@ -1717,7 +1718,7 @@ describe('runOnce ACP startup outcome', () => {
   function scheduleService(lifetime:'temporary'|'permanent'){
     return async()=>({
       descriptor:'/test/managed-descriptor.json',privatePaths:[],
-      runtime:{snapshot:{lifetime,instance:'stable',action:'a',cid:'Fixture@'+'A'.repeat(64)},
+      runtime:{snapshot:{lifetime,instance:'stable',action:'a',cid:agentId('Fixture') + '@'+'A'.repeat(64)},
         startHarness:async(start:()=>Promise<unknown>)=>start(),admit:async()=>()=>{}},
       setReminders:()=>{},close:async()=>{},
     }) as unknown as Awaited<ReturnType<RunnerDeps['prepareAgentOurs']>>;
@@ -2125,7 +2126,7 @@ describe('temporary identity retirement', () => {
     world.deps.fetch = async url => {
       expect(url).toContain('/identities');
       const identities = probes++ === 0
-        ? [{ name: 'T', temporary: true }] : [{ name: 'Other' }];
+        ? [{ id: agentId('T'), name: 'T', temporary: true }] : [{ id: agentId('Other'), name: 'Other' }];
       return { status: 200, ok: true, json: async () => ({ identities }) };
     };
 
@@ -2146,7 +2147,7 @@ describe('temporary identity retirement', () => {
       const read = reads++;
       if (read === 1) { await world.deps.sleep(6000); absentAt = world.deps.now(); }
       return { status: 200, ok: true, json: async () => ({
-        identities: [{ name: read === 0 ? 'T' : 'Other' }],
+        identities: [{ id: agentId(read === 0 ? 'T' : 'Other') }],
       }) };
     };
     const result = await runOnce('T', { temp: true }, world.deps);
@@ -2182,8 +2183,8 @@ describe('temporary identity retirement', () => {
     world.deps.fetch = async () => {
       const probe = probes++;
       const identities = probe < 20
-        ? [{ name: 'Other' }]
-        : probe === 20 ? [{ name: 'T', temporary: true }] : [{ name: 'Other' }];
+        ? [{ id: agentId('Other'), name: 'Other' }]
+        : probe === 20 ? [{ id: agentId('T'), name: 'T', temporary: true }] : [{ id: agentId('Other'), name: 'Other' }];
       return { status: 200, ok: true, json: async () => ({ identities }) };
     };
 
@@ -2201,7 +2202,7 @@ describe('temporary identity retirement', () => {
     let probes = 0;
     world.deps.fetch = async () => {
       probes++;
-      return { status: 200, ok: true, json: async () => ({ identities: [{ name: 'Other' }] }) };
+      return { status: 200, ok: true, json: async () => ({ identities: [{ id: agentId('Other'), name: 'Other' }] }) };
     };
 
     const result = await runOnce('T', { temp: true }, world.deps);
@@ -2216,7 +2217,7 @@ describe('temporary identity retirement', () => {
     const world = fakeWorld({ lifeChecks: 40, exitCode: '0', exitFile: join(d, '.exit-status') });
     let probes = 0;
     world.deps.fetch = async () => {
-      const identities = probes++ === 0 ? [{ name: 'T', temporary: true }] : [];
+      const identities = probes++ === 0 ? [{ id: agentId('T'), name: 'T', temporary: true }] : [];
       return { status: 200, ok: true, json: async () => ({ identities }) };
     };
 
@@ -2385,7 +2386,7 @@ describe('runTemp', () => {
     deps.fetch = async () => ({
       status: 200, ok: true,
       json: async () => ({ identities: probes++ === 0
-        ? [{ name: 'Closed', temporary: true }] : [{ name: 'Other' }] }),
+        ? [{ id: agentId('T'), name: 'Closed', temporary: true }] : [{ id: agentId('Other'), name: 'Other' }] }),
     });
 
     await runTemp('Closed', deps);
@@ -2747,7 +2748,7 @@ describe('restart-loop containment', () => {
 });
 
 describe('built-in self-reminders in the runner', () => {
-  const runtime = { lifetime: 'temporary' as const, instance: 'reminder-instance', cid: `Reminder@${'d'.repeat(64)}`, action: 'reminder-action' };
+  const runtime = { lifetime: 'temporary' as const, instance: 'reminder-instance', cid: `${agentId('Reminder')}@${'d'.repeat(64)}`, action: 'reminder-action' };
 
   /** A temp role with one reminder already due when the runner starts. */
   function reminderWorld(name: string, opts: { startup?: TurnResult; permanent?: { instance: string; seed: boolean } } = {}) {

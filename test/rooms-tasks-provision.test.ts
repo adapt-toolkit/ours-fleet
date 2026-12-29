@@ -1,3 +1,4 @@
+import { agentId } from './fixtures/agent-id.mjs';
 import { SessionCatalog } from '../src/application/session-catalog.js';
 import { TaskRoomApplicationService } from '../src/application/task-room-service.js';
 import { stateRoot } from '../src/paths.js';
@@ -72,7 +73,7 @@ let previousProxyStateDir: string | undefined;
 let previousProxyCaller: string | undefined;
 let acceptSpawn: ((opts: Record<string, any>) => void) | undefined;
 
-const ROOM_ADDRESS = 'cowork:room@' + 'a'.repeat(64);
+const ROOM_ADDRESS = agentId('cowork:room') + '@' + 'a'.repeat(64);
 
 const caller = {
   name: 'Coordinator', harness: 'codex', session: 'acp', identity: 'Coordinator',
@@ -259,7 +260,7 @@ describe('simple Cowork room member startup', () => {
   function primaryRoom() {
     const file = join(root, 'fleet.yaml');
     writeV2Fixture(file, {
-      roles: {}, rooms: { owner: { role: 'Owner', expected_cid: 'owner@' + 'a'.repeat(64) }, defaults: { attach_owner: false } },
+      roles: {}, rooms: { owner: { role: 'Owner', expected_cid: agentId('owner') + '@' + 'a'.repeat(64) }, defaults: { attach_owner: false } },
       room_templates: { simple: { version: 1, description: 'Room', members: template(1).members } },
     });
     const path = join(root, 'fleet', 'agent_templates', 'Developer.yaml');
@@ -405,7 +406,7 @@ describe('simple Cowork room member startup', () => {
   it.each(['recover', 'issue'])('stops primary admission when the room changes during %s', async phase => {
     const { h, app, request } = primaryRoom();
     const { setRoomIdentity } = await import('../src/rooms-tasks/room-state.js');
-    const changed = 'room@' + 'b'.repeat(64);
+    const changed = agentId('room') + '@' + 'b'.repeat(64);
     if (phase === 'recover') {
       const recover = vi.mocked(h.cowork.recoverRoom).getMockImplementation()!;
       vi.mocked(h.cowork.recoverRoom).mockImplementationOnce(async (...args) => {
@@ -435,7 +436,7 @@ describe('simple Cowork room member startup', () => {
       if (!owner) throw Error('revoked');
     });
     const direct = {
-      ...request, actor: {kind: 'authenticated_owner', surface: 'messenger', cid:'owner@'+'a'.repeat(64)} as const,
+      ...request, actor: {kind: 'authenticated_owner', surface: 'messenger', cid:agentId('owner') + '@'+'a'.repeat(64)} as const,
       memberReview: {assertOwner},
     };
     await expect(app.createRoom({...direct,memberReview:undefined})).rejects.toThrow();
@@ -1144,7 +1145,7 @@ describe('simple Cowork room member startup', () => {
     acceptSpawn = (spawn: Record<string, any>) => {
       const startup = spawn.roomMemberStartup;
       const readyRoot = join(privateRuntimeRoot(), 'room-inputs');
-      const address = `${startup.identity_name}@${'b'.repeat(64)}`;
+      const address = `${agentId(startup.identity_name)}@${'b'.repeat(64)}`;
       mkdirSync(readyRoot, { recursive: true });
       atomicPrivateWrite(join(readyRoot, binderKey(startup.room_identity_cid, spawn.name) + '.ready.json'),
         { room: startup.room_id, invite: startup.invite_id, cid: address, generation: 1 });

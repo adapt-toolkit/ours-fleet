@@ -1,5 +1,5 @@
 {
-  "description": "Assistant skills based on the recorded ours-skills revision. Fleet omits obsolete migration instructions in the reminder skill, setup and integration references.",
+  "description": "Assistant skills based on the recorded ours-skills revision. Fleet omits obsolete migration instructions in the reminder skill, setup and integration references, and selects contacts by agent address instead of name.",
   "repository": "https://github.com/adapt-toolkit/ours-skills",
   "commit": "3c92a5144e05f6ee3e0d539f76fa3aa49f082648",
   "paths": [
@@ -11,7 +11,7 @@
     "personal-assistant/SKILL.md": "e8d38e2a461a3e9dc2a5727c40ec269aec66ffb99f035b0769350b7c46350b45",
     "personal-assistant/agents/openai.yaml": "14c3533bd34003de553bfce1d3f60edc5c49d504610fa4d0a0adf73144515761",
     "personal-assistant/assets/activation.template.json": "56ac7f7cdc722a49febaaf6f160da6f5693f48ee6fcb8e264ec8c9bf8f2c32c2",
-    "personal-assistant/assets/reminder-host.template.json": "54169652b740c955aabc07d1b440326c496511664b1fefb466320e1d441f8d1e",
+    "personal-assistant/assets/reminder-host.template.json": "1e938ebc9fb5f57e0313fc28d2338257852306927af6884c272999215fe55499",
     "personal-assistant/assets/reminders.service.template": "d47c0e3f7e022af0bcec64fdf5701e8fb943a0d427d4e641fc7dcd631de61fe0",
     "personal-assistant/references/contextual.md": "c110c76b4f3a43ad288a9b9181364c9c58385ed93c4c358dadb3a095552045d3",
     "personal-assistant/references/notes-activation.md": "f970ea7398d884e21daeff630d4a62c05d53e070a584c069b4971f7f3b17fe8c",
@@ -26,9 +26,9 @@
     "personal-assistant/references/storage.md": "4992fd400e13c008fa4a94ca5df35ec85c074384959197b94f549fcec15c614f",
     "personal-assistant/references/task-review.md": "48e4a0f258c2b9a22eca48883caa86d5fa1da83ee026043bc9350efbaa563903",
     "personal-assistant/references/task-triggers.md": "4738a8e71713d0f96200a77a9463821b1fb2d94948f00b8a7f9b680bf6494883",
-    "personal-assistant/references/telegram.md": "2fe10c77c8302b21c5d46745f731b6ac9caad1fcf509c50e7cf671c90311af61",
+    "personal-assistant/references/telegram.md": "d5e3c8f792048da9b72fb3d66ef3b3243e55e837f48d686db904ae570ae17f5c",
     "personal-assistant/references/trial.md": "146b908c7866483e67ae8870a2cd5e32ebb51ba49d24b069e12e947d735bff86",
-    "personal-assistant/references/widgets.md": "e09d14b81db6a8e0cc5360da42ba111f8699b07234afff926e9df9b5ee06aea4",
+    "personal-assistant/references/widgets.md": "7e29aff04a1b54983f43256884045e402498f3780c039200ebf8c385c0bb3595",
     "personal-assistant/scripts/context_budget.py": "7f302734c38454572054e65d6337b5fe24140b137944109f117cbd857ef9b20f",
     "personal-assistant/scripts/fleet_due.mjs": "d34e2749b0f705386605892a4ee689a7ec62401062a69272e67cb5374c1a68c5",
     "personal-assistant/scripts/intake_tools.py": "152b71a7347e9aa5ec7884abf8239abb23e30627e12e739c1e6a996f05fe23fc",
@@ -39,7 +39,7 @@
     "personal-assistant/scripts/note_store.py": "e7f7f1c64cffe31bafb16af1a2ea453a624c02b9523638ded3457a47c22e5927",
     "personal-assistant/scripts/notes_activation.py": "0da9048f6ae57e093d7b45f8774a372eb0fc301e1583f0a4316b58a458d88e00",
     "personal-assistant/scripts/preference_tools.py": "5ea4b8bd6cef3be068dac8a398a3f179e7d2119cf0d2b9d35d6ca84fe0b3e416",
-    "personal-assistant/scripts/reminder_tools.py": "8e674724c300b8372cd315c6cab30cb9699faa03b75e780adc7d4707ad5e473f",
+    "personal-assistant/scripts/reminder_tools.py": "3ed652d6f9290b4a79dc841d71ae9bbad2f38b90c3080ecb9a7c2a8629062f98",
     "personal-assistant/scripts/return_intake.py": "b31428070e270114685673790c5f156ddccea9778a2ddbe196baaaa5bd12d5fc",
     "personal-assistant/scripts/return_tools.py": "e603e38e9423ce35cec9021dc042fceeb78aa89a6a094961941a1b9679643b03",
     "personal-assistant/scripts/schedule_journal.py": "e5228737d47123596ea4791ed52e2763d0c70a6301f3447fd1f8e81bd4a0ec76",
@@ -54,8 +54,8 @@
     "self-reminders/SKILL.md": "a8fff7d7fbfda13fe11ca922294df60b31a9d389c017c59acb13ee5fea27c4ba",
     "self-reminders/references/setup.md": "7fee72a9141a624f8d228d18da7949d38a08cce385e201f75fd8fa3d1b2777c2",
     "self-reminders/scripts/fleet_wake.mjs": "0f666d0538b70e32572d2a6a42e6340f0beaaa99154fa8d2614312663b86b92e",
-    "self-reminders/scripts/self_reminders.py": "e67e3e3ac7d939d2221ae4bc1bab5e9fc224775b5fad32d60968ea1f7cdcf513",
+    "self-reminders/scripts/self_reminders.py": "76da810911ec21446298ac1ffe961a72f370b43c6e6b5fb843ef3ab0ccd23926",
     "self-reminders/scripts/setup.py": "12aaee7e2aa489c2bfcf781c29f5d6fcf8181d7fbc785f7673c9ea8ae073e50c",
-    "self-reminders/tests/test_self_reminders.py": "ae82914e4918e9ee2cab165324ccfa5f3e20dab69445dbc8db5532f14f549186"
+    "self-reminders/tests/test_self_reminders.py": "2d7deb34ea7cad86a64c67062b17abd365b70e2ea8afff4bf8a6ddde41a0e74b"
   }
 }

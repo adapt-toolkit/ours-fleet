@@ -1,3 +1,4 @@
+import { agentId } from '../fixtures/agent-id.mjs';
 import {afterEach,beforeEach,expect,it} from 'vitest';
 import {mkdtempSync,rmSync} from 'node:fs';
 import {join} from 'node:path';
@@ -5,7 +6,7 @@ import {tmpdir} from 'node:os';
 import {NativeConversation} from '../../src/application/native-conversation.js';
 import {findStatus,permissionStatusId} from '../../src/statuses/status-store.js';
 
-const cid='session-abc@'+'f'.repeat(64);
+const cid=agentId('session-abc') + '@'+'f'.repeat(64);
 let previous:string|undefined,root:string,directory:string;
 beforeEach(()=>{previous=process.env.OURS_FLEET_HOME;root=mkdtempSync(join(tmpdir(),'native-perm-'));process.env.OURS_FLEET_HOME=root;directory=mkdtempSync(join(root,'conv-'));});
 afterEach(()=>{if(previous===undefined)delete process.env.OURS_FLEET_HOME;else process.env.OURS_FLEET_HOME=previous;rmSync(root,{recursive:true,force:true});});
@@ -137,7 +138,7 @@ it('ends a card left open by an abruptly ended Fleet once the same identity open
  const old=permissionStatusId(cid,`native-conversation:${cid}:gen-one`,'claude-toolu_before_crash');
  expect(findStatus(old)).toMatchObject({state:'active'});
  // Another identity's open card is untouched by this identity's new generation.
- const otherCid='session-xyz@'+'e'.repeat(64);
+ const otherCid=agentId('session-xyz') + '@'+'e'.repeat(64);
  const {recordPermissionRequest}=await import('../../src/statuses/status-store.js');
  recordPermissionRequest({identityCid:otherCid,role:'session-xyz'},{sessionGeneration:`native-conversation:${otherCid}:gen-x`,permissionId:'claude-toolu_other',options:[{optionId:'allow_once',name:'Allow',kind:'allow_once'}],requestedAt:new Date().toISOString()});
  const c=new NativeConversation({id:'session-abc',cid,harness:'claude',activationGeneration:'gen-two',directory:join(root,'gen-two'),

@@ -1,3 +1,4 @@
+import { agentId } from './fixtures/agent-id.mjs';
 import { digest } from '../src/assistant-chat/store.js';
 import { personalFixture } from './owner-fixture.js';
 import { it, expect, vi, beforeEach, afterEach } from 'vitest';
@@ -20,7 +21,7 @@ afterEach(() => {
   vi.unstubAllEnvs();
   rmSync(root, { recursive: true, force: true });
 });
-const sender = 'Alice@' + 'a'.repeat(64),
+const sender = agentId('Alice') + '@' + 'a'.repeat(64),
   generation = 2;
 function fixture() {
   const personal=personalFixture();

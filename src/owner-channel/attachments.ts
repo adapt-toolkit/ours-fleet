@@ -10,9 +10,9 @@ import { OURS_ADDRESS, type OwnerAttachmentConfig } from '../config.js';
 import type { OursIncomingFile, OursRetrievedFiles } from './ours-client.js';
 
 const WIRE = /^[A-Fa-f0-9]{64}$/;
-/** Authenticated sender/owner key: an Ours address `name@<principal CID>`. */
+/** Authenticated sender/owner key: an Ours address `<agentId>@<principalCid>`. */
 const CID = OURS_ADDRESS;
-/** The authenticated sender of a typed file row: `name@<principal CID>`. */
+/** The authenticated sender of a typed file row: `<agentId>@<principalCid>`. */
 function senderAddress(from: Record<string, unknown> | undefined): string {
   return typeof from?.address === 'string' ? from.address : '';
 }

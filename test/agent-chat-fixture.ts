@@ -1,3 +1,4 @@
+import { agentId } from './fixtures/agent-id.mjs';
 import '../src/harness/codex.js';
 import { afterEach, beforeEach, vi } from 'vitest';
 import { randomUUID } from 'node:crypto';
@@ -14,7 +15,7 @@ import { activateAgentChat } from '../src/assistant-chat/agent-scope.js';
 const daemon = '11111111-1111-1111-1111-111111111111';
 let home: string;
 const name = 'Analyst';
-const cid = name + '@' + 'a'.repeat(64);
+const cid = agentId(name) + '@' + 'a'.repeat(64);
 const record = (path: string, value: unknown) =>
   writeFileSync(path, JSON.stringify(value), { mode: 0o600 });
 const configure = (...names: string[]) =>
@@ -81,7 +82,7 @@ export async function provision() {
   captureChatPopulation();
   configure('Assistant', 'Existing', name, 'Reader');
   const first = await ready(),
-    second = await ready('Reader', 'Reader@' + 'b'.repeat(64));
+    second = await ready('Reader', agentId('Reader') + '@' + 'b'.repeat(64));
   for (const { runtime, member } of [first, second]) activateAgentChat(runtime, member);
   return { home, first, second, ready };
 }

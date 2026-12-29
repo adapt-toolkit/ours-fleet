@@ -30,7 +30,7 @@ const CODEX_SANDBOX_POLICY:Record<typeof CODEX_SANDBOX_MODES[number],object>={
  */
 export class NativeCodexConversation implements NativeConversationTransport {
  /** approvals: the directory where Fleet's worker holds this thread's approval requests for one App decision. */
- constructor(private socket:string,private threadId:string,private cid:string,private name:string,private guard:()=>void,private approvals?:string){}
+ constructor(private socket:string,private threadId:string,private cid:string,private guard:()=>void,private approvals?:string){}
  private models?:{at:number;data:CodexModel[]};
  private profiles?:{at:number;cwd?:string;data:Array<{id:string;description?:string}>};
  /** The permission profiles this thread may switch to (`permissionProfile/list`, allowed ones only); empty when unavailable. */
@@ -249,7 +249,7 @@ export class NativeCodexConversation implements NativeConversationTransport {
     }
    }
    this.guard();
-   if(!await verifyCodexBinding(this.socket,threadId,this.cid,this.name))throw new FleetError('conflict','Native Ours identity changed');
+   if(!await verifyCodexBinding(this.socket,threadId,this.cid))throw new FleetError('conflict','Native Ours identity changed');
    this.guard();
    // A passive native queue can stay undrained without a foreground client.
    // Starting an idle thread is an explicit user action. Never replay a lost response.
@@ -267,7 +267,7 @@ export class NativeCodexConversation implements NativeConversationTransport {
      const latest=await request('thread/read',{threadId,includeTurns:false}) as {thread:typeof thread};
      if(latest.thread.id!==threadId||latest.thread.status.type==='notLoaded')throw new FleetError('role_not_found','Native runtime is unloaded');
      this.guard();
-     if(!await verifyCodexBinding(this.socket,threadId,this.cid,this.name))throw new FleetError('conflict','Native Ours identity changed');
+     if(!await verifyCodexBinding(this.socket,threadId,this.cid))throw new FleetError('conflict','Native Ours identity changed');
      this.guard();
      if(latest.thread.status.type==='idle'){
       await send('turn/start',params);

@@ -1,3 +1,4 @@
+import { agentId } from './fixtures/agent-id.mjs';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { EventEmitter } from 'node:events';
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
@@ -10,9 +11,9 @@ import {
   createCoworkAdapter,
 } from '../src/rooms-tasks/cowork-adapter.js';
 
-const ROOM_ADDRESS = 'cowork:01ABCDEF0123456789ABCDEFGH@' + 'a'.repeat(64);
-const OWNER_ADDRESS = 'owner@' + 'b'.repeat(64);
-const AGENT_ADDRESS = 'developer-1@' + 'c'.repeat(64);
+const ROOM_ADDRESS = agentId('cowork:01ABCDEF0123456789ABCDEFGH') + '@' + 'a'.repeat(64);
+const OWNER_ADDRESS = agentId('owner') + '@' + 'b'.repeat(64);
+const AGENT_ADDRESS = agentId('developer-1') + '@' + 'c'.repeat(64);
 const roots: string[] = [];
 const servers: Server[] = [];
 
@@ -28,6 +29,7 @@ function room(overrides: Record<string, unknown> = {}) {
     room_id: '01ABCDEF0123456789ABCDEFGH',
     room_name: 'Release room',
     identity_name: 'cowork:01ABCDEF0123456789ABCDEFGH',
+    identity_agent_id: agentId('cowork:01ABCDEF0123456789ABCDEFGH'),
     identity_cid: 'A'.repeat(64),
     state: 'provisioning',
     anonymous: false,
@@ -313,7 +315,7 @@ describe('Cowork gateway adapter', () => {
     await expect(createCoworkAdapter({ env: { OURS_CONFIG: profilePath } }).acceptInvite(
       '01ABCDEF0123456789ABCDEFGH',
       'invite',
-      { role: 'Owner', expected_cid: 'other@' + 'd'.repeat(64) },
+      { role: 'Owner', expected_cid: agentId('other') + '@' + 'd'.repeat(64) },
     )).rejects.toMatchObject<CoworkProtocolError>({ code: 'invalid_state' });
   });
 
@@ -332,6 +334,6 @@ describe('Cowork gateway adapter', () => {
     expect(await adapter.removeParticipant!('01ABCDEF0123456789ABCDEFGH', AGENT_ADDRESS)).toEqual({ removed: true });
     expect(calls.at(-1)).toEqual({ method: 'room.participant.remove',
       params: { room_id: '01ABCDEF0123456789ABCDEFGH', participant: 'p-agent' } });
-    expect(await adapter.removeParticipant!('01ABCDEF0123456789ABCDEFGH', 'nobody@' + 'd'.repeat(64))).toEqual({ removed: false });
+    expect(await adapter.removeParticipant!('01ABCDEF0123456789ABCDEFGH', agentId('nobody') + '@' + 'd'.repeat(64))).toEqual({ removed: false });
   });
 });

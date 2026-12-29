@@ -74,7 +74,7 @@ const WIRE_ROUTE_LIMIT = 512;
 const PROACTIVE_SEND_LIMIT = 2_048;
 const PROACTIVE_MIN_INTERVAL_MS = 30_000;
 const HEX_64_LOWER = /^[a-f0-9]{64}$/;
-/** Authenticated sender/owner key: an Ours address `name@<principal CID>`. */
+/** Authenticated sender/owner key: an Ours address `<agentId>@<principalCid>`. */
 const CID = OURS_ADDRESS;
 
 /**

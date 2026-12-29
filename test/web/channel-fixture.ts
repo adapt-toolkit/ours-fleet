@@ -1,3 +1,4 @@
+import { agentId } from '../fixtures/agent-id.mjs';
 import { activateAgentChat } from '../../src/assistant-chat/agent-scope.js';
 import { vi } from 'vitest';
 import { provision } from '../agent-chat-fixture.js';
@@ -8,17 +9,18 @@ import { join } from 'node:path';
 
 const cid = 'c'.repeat(64),
   remote = 'Zoë',
-  peer = remote + '@' + cid;
+  peer = agentId(remote) + '@' + cid;
 const contacts = [remote, 'zoë'].map((name) => ({
   name,
-  remote: name,
-  address: name + '@' + cid,
+  introducedAs: name,
+  address: agentId(name) + '@' + cid,
   principalCid: cid,
   type: 'human',
 }));
-const row = (seq: number, name = remote) => ({
-  peer: { identity: name, id: cid, address: name + '@' + cid },
-  peer_identity: name,
+const row = (seq: number, name = remote) => rowOf(seq, agentId(name));
+const rowOf = (seq: number, id: string) => ({
+  peer: { agent_id: id, id: cid, address: id + '@' + cid },
+  peer_agent_id: id,
   seq,
   date: '2026-01-01T00:00:00.000Z',
   direction: 'in',
@@ -29,7 +31,7 @@ const row = (seq: number, name = remote) => ({
 });
 export async function fixture(assistant = false) {
   const { home, first, second, ready } = await provision();
-  const user = assistant ? await ready('Assistant', 'Assistant@' + 'e'.repeat(64)) : first;
+  const user = assistant ? await ready('Assistant', agentId('Assistant') + '@' + 'e'.repeat(64)) : first;
   if (assistant) {
     vi.stubEnv('OURS_FLEET_ASSISTANT_CHAT', '1');
     activateAgentChat(user.runtime, user.member);
@@ -51,7 +53,7 @@ export async function fixture(assistant = false) {
     const channelContacts = vi.fn(async () => ({ identity, contacts }));
     const agentHistory = vi.fn(async (q: any): Promise<any> => ({
       identity,
-      items: [row((q.before_seq || 99) - 1, q.peer_identity)],
+      items: [rowOf((q.before_seq || 99) - 1, q.peer_agent_id)],
       next_cursor: null,
     }));
     return { identity, agentContacts: vi.fn(), agentHistory, channelContacts };
@@ -100,4 +102,4 @@ export async function fixture(assistant = false) {
     headers: { ...headers, 'x-csrf-token': login.json().csrfToken },
   };
 }
-export { cid, remote, peer, contacts, row };
+export { cid, remote, peer, contacts, row, rowOf };

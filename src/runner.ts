@@ -1,3 +1,4 @@
+import { agentIdOf } from './ours-address.js';
 import { denyManagedLaunch } from './application/team-authority.js';
 import { requirePermissionPolicy } from './permissions.js';
 import { resolveConfigPath } from './paths.js';
@@ -771,7 +772,7 @@ export async function runOnce(
   const monitorOwner = role.monitor?.mode === 'fleet' ? 'fleet' : 'native';
   const resetMonitorCursor = recordMonitorOwner(dir, monitorOwner);
   const monitor = monitorOwner === 'fleet' ? deps.createMonitor({
-    name, identity: role.identity, agentDir: dir, cfg: role.monitor,
+    name, agentId: agentIdOf(managedService.runtime.snapshot.cid)!, agentDir: dir, cfg: role.monitor,
     deps: resolvedMonitorDeps,
   }) : null;
   // Injected legacy probes keep their test/embedding contract. Production uses
@@ -891,7 +892,7 @@ export async function runOnce(
       const cid = sessionIdentityCid(dir);
       if (!cid) return undefined;
       const task = taskToolBinding(role, dir, cid);
-      return { identityCid: cid, role: role.name, ...(role.identity ? { displayName: role.identity } : {}), ...(task ? { taskId: task.taskId } : {}) };
+      return { identityCid: cid, role: role.name, displayName: managedService.runtime.agentName, ...(task ? { taskId: task.taskId } : {}) };
     } }, line => deps.log(`[${name}] ${line}`));
     unsubscribeRecovery = () => { unsubscribeFailure(); unsubscribeStartup?.(); unsubscribeTelemetry?.(); unsubscribeContinuity?.(); permissions.stop(); };
     if (role.owner_channel) {
@@ -1247,10 +1248,11 @@ export async function runOnce(
     }
     if (temp && now >= nextIdentityPollAt) {
       nextIdentityPollAt = now + TEMP_IDENTITY_POLL_MS;
+      const agentId = agentIdOf(managedService.runtime.snapshot.cid)!;
       const presence = selectedHealth
-        ? selectedHealth.presence(role.identity, await selectedHealth.sample())
+        ? selectedHealth.presence(agentId, await selectedHealth.sample())
         : await probeIdentityPresence(
-          role.identity, deps.fetch, resolvedMonitorDeps.env, deps.identityProbeDeps);
+          agentId, deps.fetch, resolvedMonitorDeps.env, deps.identityProbeDeps);
       const identityObservedAt = deps.now();
       if (presence.state === 'present') {
         identityObserved = true;

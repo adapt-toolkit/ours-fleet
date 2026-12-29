@@ -1,3 +1,4 @@
+import { agentId } from './fixtures/agent-id.mjs';
 import { createHash } from 'node:crypto';
 import {
   chmodSync, copyFileSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync,
@@ -23,9 +24,9 @@ import { OwnerConversationState } from '../src/owner-channel/state.js';
 import type { QueuedPrompt, SessionHandle, TurnResult } from '../src/session/types.js';
 import { fixtureContact, fixturePeer, historyFile, historyMessage, incomingMessage } from './owner-history-fixtures.js';
 
-const OWNER = 'owner@' + 'A'.repeat(64);
-const OTHER = 'other@' + 'B'.repeat(64);
-const AGENT = 'agent@' + 'C'.repeat(64);
+const OWNER = agentId('owner') + '@' + 'A'.repeat(64);
+const OTHER = agentId('other') + '@' + 'B'.repeat(64);
+const AGENT = agentId('agent') + '@' + 'C'.repeat(64);
 const FILE_WIRE = '1'.repeat(64);
 const CAPTION_WIRE = '2'.repeat(64);
 const dirs: string[] = [];
@@ -84,8 +85,7 @@ class AttachmentClient implements OursOps {
     this.record('getHistoryItem', { wireId });
     return this.messageHistory.get(wireId) ?? null;
   }
-  async *watchNotifications(
-    _identity: string, options?: { since?: number | 'tip'; signal?: AbortSignal },
+  async *watchNotifications( options?: { since?: number | 'tip'; signal?: AbortSignal },
   ) {
     await new Promise<void>(resolve => {
       if (options?.signal?.aborted) resolve();
@@ -113,11 +113,11 @@ class AttachmentClient implements OursOps {
     this.record('fetchFile', { wireId });
     return readFileSync(String(this.retrieved.get(wireId)?.path));
   }
-  async sendMessage(a: { contact: string; text: string; replyToWireId?: string }) {
+  async sendMessage(a: { address: string; text: string; replyToWireId?: string }) {
     this.record('sendMessage', { ...a });
     if (a.text === this.failText) throw new Error('transport unavailable');
   }
-  async sendFile(a: { contact: string; path: string; filename: string; replyToWireId?: string }) {
+  async sendFile(a: { address: string; path: string; filename: string; replyToWireId?: string }) {
     this.record('sendFile', { ...a });
     if (this.failFile) throw new Error('file transport unavailable');
   }
@@ -244,7 +244,7 @@ describe('owner-channel attachment ingress', () => {
 
     status.finish({ accepted: true, outcome: 'completed', succeeded: true, output: 'Reviewed.' });
     await vi.waitFor(() => expect(status.client.calls).toContainEqual({ name: 'sendMessage', args: {
-      contact: OWNER, text: 'Reviewed.', replyToWireId: FILE_WIRE,
+      address: OWNER, text: 'Reviewed.', replyToWireId: FILE_WIRE,
     } }));
     await vi.waitFor(() => expect(() => lstatSync(admittedPath!)).toThrow());
     expect(readFileSync(join(status.dir, '.owner-channel-state.json'), 'utf8')).not.toContain('hello');
@@ -298,7 +298,7 @@ describe('owner-channel attachment ingress', () => {
     await oversized.channel.drain();
     expect(oversized.client.calls.some(call => ['getFiles', 'fetchFile'].includes(call.name))).toBe(false);
     expect(oversized.client.calls.find(call => call.name === 'sendMessage')?.args)
-      .toMatchObject({ contact: OWNER, replyToWireId: FILE_WIRE });
+      .toMatchObject({ address: OWNER, replyToWireId: FILE_WIRE });
     await oversized.channel.close();
 
     const overCount = await setup();
@@ -348,15 +348,15 @@ describe('owner-channel attachment ingress', () => {
 
     expect(status.queuePrompt).not.toHaveBeenCalled();
     expect(status.client.calls).toContainEqual({ name: 'sendMessage', args: {
-      contact: OWNER, text: 'Attached report.', replyToWireId: ownerWire,
+      address: OWNER, text: 'Attached report.', replyToWireId: ownerWire,
     } });
     expect(status.client.calls).toContainEqual({ name: 'sendFile', args: {
-      contact: OWNER, path: expect.any(String), filename: 'report.txt',
+      address: OWNER, path: expect.any(String), filename: 'report.txt',
       replyToWireId: ownerWire,
     } });
     expect(status.client.calls.filter(call =>
       call.args?.text === 'Attached report.' || call.name === 'sendFile')
-      .every(call => call.args?.contact === OWNER)).toBe(true);
+      .every(call => call.args?.address === OWNER)).toBe(true);
     await status.channel.close();
   });
 
@@ -396,7 +396,7 @@ describe('owner-channel attachment ingress', () => {
     await status.channel.drain();
 
     expect(status.client.calls.find(call => call.name === 'sendFile')?.args).toMatchObject({
-      contact: OWNER, filename: 'response.txt', replyToWireId: FILE_WIRE,
+      address: OWNER, filename: 'response.txt', replyToWireId: FILE_WIRE,
     });
     await status.channel.close();
   });
@@ -420,7 +420,7 @@ describe('owner-channel attachment ingress', () => {
     await status.channel.drain();
 
     expect(status.client.calls.find(call => call.name === 'sendFile')?.args).toMatchObject({
-      contact: OTHER, filename: 'idea.txt',
+      address: OTHER, filename: 'idea.txt',
     });
     expect(status.client.calls.find(call => call.name === 'sendFile')?.args)
       .not.toHaveProperty('replyToWireId');
@@ -441,7 +441,7 @@ describe('owner-channel attachment ingress', () => {
     expect(status.client.calls.some(call => call.name === 'sendFile')).toBe(false);
     expect(status.client.calls.filter(call => call.name === 'sendMessage')).toEqual([{
       name: 'sendMessage', args: {
-        contact: AGENT, text: expect.stringContaining('queued'), replyToWireId: FILE_WIRE,
+        address: AGENT, text: expect.stringContaining('queued'), replyToWireId: FILE_WIRE,
       },
     }]);
     expect(status.logs.join('\n')).toContain('no authenticated owner route matches the source wire');
@@ -481,12 +481,12 @@ describe('owner-channel attachment ingress', () => {
     expect(status.client.calls.some(call => call.args?.text === 'Do not emit me alone.')).toBe(false);
     expect(status.client.calls.some(call => call.name === 'sendFile')).toBe(false);
     expect(status.client.calls).toContainEqual({ name: 'sendMessage', args: {
-      contact: AGENT, text: expect.stringContaining('not relayed'),
+      address: AGENT, text: expect.stringContaining('not relayed'),
       replyToWireId: CAPTION_WIRE,
     } });
     status.client.batches.push([caption], []);
     await status.channel.drain();
-    expect(status.client.calls.filter(call => call.args?.contact === AGENT
+    expect(status.client.calls.filter(call => call.args?.address === AGENT
       && String(call.args?.text).includes('not relayed'))).toHaveLength(1);
     expect(status.client.calls.some(call => call.args?.text === 'Do not emit me alone.')).toBe(false);
     await status.channel.close();
@@ -535,10 +535,10 @@ describe('owner-channel attachment ingress', () => {
       name: 'fetchFile', args: { wireId: FILE_WIRE },
     });
     expect(status.client.calls).toContainEqual({ name: 'sendMessage', args: {
-      contact: OWNER, text: 'Recovered caption.', replyToWireId: ownerWire,
+      address: OWNER, text: 'Recovered caption.', replyToWireId: ownerWire,
     } });
     expect(status.client.calls.find(call => call.name === 'sendFile')?.args)
-      .toMatchObject({ contact: OWNER, filename: 'recovered.txt', replyToWireId: ownerWire });
+      .toMatchObject({ address: OWNER, filename: 'recovered.txt', replyToWireId: ownerWire });
     expect(JSON.parse(readFileSync(join(dir,
       '.owner-channel-attachment-recovery.json'), 'utf8')).pending).toEqual([]);
     await status.channel.close();
@@ -577,7 +577,7 @@ describe('owner-channel attachment ingress', () => {
       .toHaveLength(1);
     expect(status.client.calls.filter(call => call.name === 'sendFile')).toHaveLength(1);
     expect(status.client.calls).toContainEqual({ name: 'sendMessage', args: {
-      contact: AGENT, text: expect.stringContaining('uncertain'), replyToWireId: CAPTION_WIRE,
+      address: AGENT, text: expect.stringContaining('uncertain'), replyToWireId: CAPTION_WIRE,
     } });
     const conversation = JSON.parse(readFileSync(join(status.dir,
       '.owner-channel-conversations.json'), 'utf8'));
@@ -714,10 +714,10 @@ describe('managed-agent attachment egress', () => {
     const sends = status.client.calls.filter(call => call.name === 'sendFile');
     expect(sends).toHaveLength(3);
     expect(sends.map(call => call.args?.filename)).toEqual(['notes.md', 'page.html', 'attachment.bin']);
-    expect(sends.every(call => call.args?.contact === OWNER
+    expect(sends.every(call => call.args?.address === OWNER
       && call.args?.replyToWireId === ownerWire)).toBe(true);
     expect(status.client.calls).toContainEqual({ name: 'sendMessage', args: {
-      contact: OWNER, text: 'Requested artifacts', replyToWireId: ownerWire,
+      address: OWNER, text: 'Requested artifacts', replyToWireId: ownerWire,
     } });
     expect(status.logs.join('\n')).not.toMatch(/# Notes|<h1>|notes\.md|page\.html/);
     await status.channel.close();

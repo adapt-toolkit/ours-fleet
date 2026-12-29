@@ -24,7 +24,7 @@ if (process.argv[2] === 'member') {
     credentialPath: f.credential, sessionMode: 'external', leaseToken: f.owner, env: {} });
   const prior = controller.journal.read();
   const runtime = new AgentOursRuntime({ instance: f.instance, generation, daemon: f.daemon,
-    name: f.name, lifetime: 'temporary', action: f.action, expectedCid: prior?.cid, allowCreate: !prior },
+    name: f.name, firstName: f.name, lifetime: 'temporary', action: f.action, expectedCid: prior?.cid, allowCreate: !prior },
   { journal: controller.journal, client, assertFence: controller.assertFence, now: Date.now, sleep: pause });
   let redeemed = 0;
   await runtime.prepare({ id: 'isolated-room', cid: f.roomCid, seat: 'original-seat', action: 'original-invite',
@@ -81,7 +81,7 @@ if (process.argv[2] === 'member') {
     await startDaemon(); copyFileSync(join(daemonState, 'daemon-token'), credential);
     const options = { endpoint, expectedInstanceId: daemonId, credentialPath: credential, sessionMode: 'external', env: {} };
     control = await attachOursClient({ ...options, leaseToken: randomUUID() });
-    await control.createPrincipal({ name: 'room-fixture' });
+    await control.createPrincipal({ handle: 'room-fixture' });
     const roomIdentity = await control.createIdentity({ name: 'IsolatedTaskRoom', type: 'application', principal: 'room-fixture' });
     const invite = await control.generateInvite({ mode: 'one_time' });
     const session = join(host, 'conversation'); writeFileSync(session, 'original-task-conversation', { mode: 0o600 });
@@ -98,7 +98,7 @@ if (process.argv[2] === 'member') {
     const stopMember = async command => { const exited = once(member, 'exit');
       if (command === 'SIGKILL') member.kill(command); else member.send(command); await exited; };
     await stopMember('suspend');
-    assert((await control.listIdentities()).some(row => row.name === f.name && canonicalAddress(`${row.name}@${row.principalCid}`) === first.cid));
+    assert((await control.listIdentities()).some(row => row.name === f.name && canonicalAddress(row.address) === first.cid));
     const second = await startMember(); assert.equal(second.cid, first.cid); assert.equal(second.redeemed, 0);
     assert.equal(second.session, first.session); assert.equal(second.instance, first.instance); assert.equal(second.generation, 2);
     await stopMember('SIGKILL');
@@ -108,7 +108,7 @@ if (process.argv[2] === 'member') {
     const third = await startMember(); assert.equal(third.cid, first.cid); assert.equal(third.redeemed, 0);
     assert.deepEqual(third.room, first.room); assert.equal(third.session, first.session); assert.equal(third.generation, 3);
     await stopMember('terminal');
-    assert(!(await control.listIdentities()).some(row => row.name === f.name || canonicalAddress(`${row.name}@${row.principalCid}`) === first.cid));
+    assert(!(await control.listIdentities()).some(row => row.name === f.name || canonicalAddress(row.address) === first.cid));
     const state = JSON.parse(readFileSync(join(runtimeRoot, binderKey(daemonId, f.name), 'state.json'), 'utf8'));
     assert.equal(state.phase, 'RELEASED');
     console.log('PASS: isolated real daemon; suspend, SIGKILL, daemon restart preserve owner/CID/conversation/contact admission; terminal release removes exact member.');

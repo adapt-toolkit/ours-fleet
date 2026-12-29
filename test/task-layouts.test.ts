@@ -1,3 +1,4 @@
+import { agentId } from './fixtures/agent-id.mjs';
 import { it, expect, vi, beforeEach, afterEach, describe } from 'vitest';
 import { execFileSync } from 'node:child_process';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
@@ -20,7 +21,7 @@ beforeEach(() => {
   previous = process.env.OURS_FLEET_HOME;
   root = mkdtempSync(join(tmpdir(), 'task-layouts-')); process.env.OURS_FLEET_HOME = root;
   config = join(root, 'fleet.yaml');
-  writeV2Fixture(config, { roles: {}, rooms: { owner: { expected_cid: 'owner@' + '0'.repeat(64) }, defaults: { attach_owner: false } } });
+  writeV2Fixture(config, { roles: {}, rooms: { owner: { expected_cid: agentId('owner') + '@' + '0'.repeat(64) }, defaults: { attach_owner: false } } });
   layoutsDir = join(root, 'fleet', 'room_layouts'); mkdirSync(layoutsDir, { mode: 0o700 });
 });
 afterEach(() => {
@@ -365,7 +366,7 @@ describe('choosing a Backlog task\'s room layout', () => {
   const actor = { kind: 'local_control' as const, surface: 'web' as const };
   const snapshotDir = () => join(root, '.ours-fleet', 'launch-snapshots');
   beforeEach(() => {
-    writeV2Fixture(config, { roles: {}, rooms: { owner: { expected_cid: 'owner@' + '0'.repeat(64) }, defaults: { attach_owner: false } },
+    writeV2Fixture(config, { roles: {}, rooms: { owner: { expected_cid: agentId('owner') + '@' + '0'.repeat(64) }, defaults: { attach_owner: false } },
       room_templates: { solo: { version: 1, description: 'one agent', members: [{ slot: 'agent', role: 'Agent', count: 1, agent_template: 'Agent' }] } } } as any);
     writeLayout('work'); writeLayout('other', { ...LAYOUT, description: 'Other' });
   });

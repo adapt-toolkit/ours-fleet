@@ -1,3 +1,4 @@
+import { agentId } from '../fixtures/agent-id.mjs';
 import {expect,it} from 'vitest';
 import {mkdtempSync,writeFileSync,rmSync,readFileSync} from 'node:fs';
 import {tmpdir} from 'node:os';
@@ -74,7 +75,7 @@ it('accepts App input while the plugin watcher heartbeat is fresh, without a rec
 
 it('refuses a stale App generation after the same persistent identity resumes', async () => {
  const root = mkdtempSync(join(tmpdir(), 'claude-activation-'));
- const cid = 'kept@' + 'a'.repeat(64);
+ const cid = agentId('kept') + '@' + 'a'.repeat(64);
  const make = (generation: string) => new NativeConversation({
   id: 'kept', cid, harness: 'claude', activationGeneration: generation, directory: join(root, generation),
   connected: () => true, native: {
@@ -197,7 +198,7 @@ it('retains unreported Feed output across activation without promoting it to ord
   // Claude kept its answer. The process exits before reporting any of the quiet UUIDs.
   write([priorRow,...following]);
   await resumed.pulse({...state,lastMessageId:quiet,chatActivityAt:after});
-  conversation=new NativeConversation({id:'role',cid:'role@'+'a'.repeat(64),harness:'claude',directory:ledger,connected:()=>true,native:resumed});
+  conversation=new NativeConversation({id:'role',cid:agentId('role') + '@'+'a'.repeat(64),harness:'claude',directory:ledger,connected:()=>true,native:resumed});
   const signal=new AbortController().signal;
   const snapshot=await conversation.conversationPage({limit:100});
   const retained=snapshot.events.find(event=>event.messageId==='native:'+quiet);

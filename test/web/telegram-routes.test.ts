@@ -3,6 +3,7 @@
  * the token passed once and never returned, and the Owner's primary channel limited to a private chat that delivers to
  * Assistant and was paired from Telegram. The connector is a fake on loopback.
  */
+import { agentId } from '../fixtures/agent-id.mjs';
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { createServer, type Server } from 'node:http';
 import { once } from 'node:events';
@@ -39,7 +40,7 @@ beforeEach(async () => {
     seen.push({ method: req.method!, path: req.url!, body });
     const send = (status: number, value: unknown) => { res.writeHead(status, { 'content-type': 'application/json' }); res.end(JSON.stringify(value)); };
     if (req.method === 'GET' && req.url === '/bots') return send(200, { ok: true, bots: [{ name: 'ours', username: 'OursBot', polling: true, healthy: !!chats[0]?.revision, error: 'token_rejected', tokenMasked: 'leak', chats }] });
-    if (req.method === 'GET' && req.url === '/connections') return send(200, { ok: true, connections: chats.map(c => ({ name: c.route, cid: 'B'.repeat(64) })) });
+    if (req.method === 'GET' && req.url === '/connections') return send(200, { ok: true, connections: chats.map(c => ({ name: c.route, address: agentId(c.route) + '@' + 'B'.repeat(64) })) });
     if (req.method === 'POST' && req.url === '/bots' && body.name === 'conflicting')
       return send(409, { ok: false, error: 'invalid: ' + TOKEN, botToken: TOKEN, detail: 'PRIVATE_DIAGNOSTIC', tokenMasked:'leak' });
     if (req.method === 'POST' && req.url === '/bots') return send(201, { ok: true, name: body.name, username: 'OursBot' });
@@ -73,7 +74,7 @@ it('lists, adds, pairs and chooses the primary channel only as an authenticated 
       resolveTarget: async (target: { kind: string; id: string }) => {
         resolved.push(target);
         if (target.id === 'ghost') throw new FleetError('role_not_found', 'no identity');
-        return { ...target, peerCid: CID, peerName: target.id, label: target.id };
+        return { ...target, peerCid: CID, peerAgentId: agentId(target.id), label: target.id };
       },
     },
   } as any, boundary, { auth });
@@ -141,7 +142,7 @@ it('lists, adds, pairs and chooses the primary channel only as an authenticated 
     // Pairing: the connector receives Fleet's resolved identity, not anything the request claimed about it.
     const pairing = await call('POST', '/api/v1/telegram/pairings', { bot: 'ours', target: { kind: 'agent', id: 'Assistant', peerCid: 'F'.repeat(64) } });
     expect(pairing.statusCode).toBe(201);
-    expect(seen.at(-1)!.body).toEqual({ botName: 'ours', target: { kind: 'agent', id: 'Assistant', peerCid: CID, peerName: 'Assistant', label: 'Assistant' } });
+    expect(seen.at(-1)!.body).toEqual({ botName: 'ours', target: { kind: 'agent', id: 'Assistant', peerCid: CID, peerAgentId: agentId('Assistant'), label: 'Assistant' } });
     expect((await call('POST', '/api/v1/telegram/pairings', { bot: 'ours', target: { kind: 'session', id: 'ghost' } })).statusCode).toBe(404);
     expect((await call('POST', '/api/v1/telegram/pairings', { bot: 'ours', target: { kind: 'room', id: 'x' } })).statusCode).toBe(400);
     // Confirm passes replace only when explicitly true; a needed replacement is a conflict.
@@ -161,7 +162,7 @@ it('lists, adds, pairs and chooses the primary channel only as an authenticated 
     expect(movedStale.json().error.message).toBe('This chat changed while you were changing it. Check it again.');
     const moved = await call('PATCH', '/api/v1/telegram/connections/tg-group', { target: { kind: 'agent', id: 'Developer' }, expectedRevision: 'i1.3' });
     expect(moved.statusCode).toBe(200);
-    expect(seen.at(-1)!.body).toEqual({ target: { kind: 'agent', id: 'Developer', peerCid: CID, peerName: 'Developer', label: 'Developer' }, expectedRevision: 'i1.3' });
+    expect(seen.at(-1)!.body).toEqual({ target: { kind: 'agent', id: 'Developer', peerCid: CID, peerAgentId: agentId('Developer'), label: 'Developer' }, expectedRevision: 'i1.3' });
     expect((await call('DELETE', '/api/v1/telegram/connections/tg-group')).statusCode).toBe(400);
     expect((await call('DELETE', '/api/v1/telegram/connections/tg-group?expectedRevision=i1.3')).statusCode).toBe(409);
     expect((await call('DELETE', '/api/v1/telegram/connections/tg-group?expectedRevision=i1.4')).statusCode).toBe(200);
@@ -174,7 +175,7 @@ it('lists, adds, pairs and chooses the primary channel only as an authenticated 
     expect(ownerTelegramChannel()).toBeUndefined();
     const chosen = await call('PUT', '/api/v1/telegram/owner-channel', { route: 'tg-dm' });
     expect(chosen.statusCode).toBe(200);
-    expect(ownerTelegramChannel()).toMatchObject({ route: 'tg-dm', bot: 'ours', chatId: '42', address: `tg-dm@${'B'.repeat(64)}` });
+    expect(ownerTelegramChannel()).toMatchObject({ route: 'tg-dm', bot: 'ours', chatId: '42', address: `${agentId('tg-dm')}@${'B'.repeat(64)}` });
     // No running Assistant in this test: the choice stands, and the response says Assistant was not told yet.
     expect(chosen.json().assistantNotified).toBe(false);
     // A pairing can never replace the primary channel's chat: refused before reaching the connector's confirm, and

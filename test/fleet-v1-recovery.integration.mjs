@@ -170,7 +170,7 @@ try {
   const monitorDir=join(fleetState,'monitor');mkdirSync(monitorDir,{mode:0o700});
   const monitorDeliveries=[];
   monitor=createMonitor({
-    name:'RecoveryMonitor',identity:'RecoveryRoot',agentDir:monitorDir,
+    name:'RecoveryMonitor',agentId:created.info.id,agentDir:monitorDir,
     cfg:{mode:'fleet',enabled:true,wake_sources:['message_received','file_received','local_contact_request','pending_message'],batch_ms:0,inject:'notification',interrupt:false},
     deps:{
       fetch:async()=>{throw new Error('explicit monitor must not use legacy fetch');},
@@ -212,7 +212,7 @@ try {
   assert.equal((lost.stdout+lost.stderr+resumed.stdout+resumed.stderr).includes(rotatedToken),false);
 
   const notificationText='credential refresh notification';
-  const notification=await sibling.sendMessage({contact:created.info.address,text:notificationText});
+  const notification=await sibling.sendMessage({ address: created.info.address,text:notificationText});
   assert.equal(notification.sent,true,'fixture notification was sent');
   await monitorRun;
   assert.equal(monitorDeliveries.length,1,'built monitor receives a notification after file publication');

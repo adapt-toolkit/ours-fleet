@@ -1,3 +1,4 @@
+import { agentId } from './fixtures/agent-id.mjs';
 import { it, expect, vi } from 'vitest';
 import { provision } from './agent-chat-fixture.js';
 import {
@@ -61,7 +62,7 @@ it('retains the owner queue on pause, isolates the recipient and records a silen
     await drainOwner(s, initial, port);
     expect(submit).not.toHaveBeenCalled();
     changeChatSettings(role, { ...agentChatSettings(role), action: 'resume' });
-    await drainOwner(s, { ...initial, cid: 'Reader@' + 'b'.repeat(64) }, port);
+    await drainOwner(s, { ...initial, cid: agentId('Reader') + '@' + 'b'.repeat(64) }, port);
     expect(submit).not.toHaveBeenCalled();
     await drainOwner(s, initial, port);
     expect(submit).toHaveBeenCalledWith(

@@ -105,7 +105,7 @@ export function validateRoomsConfig(
   const expectedCid = raw.owner.expected_cid as string | undefined;
   if (!expectedCid) throw new RoomsTasksConfigError(path, 'rooms.owner.expected_cid: required');
   if (!OURS_ADDRESS.test(expectedCid))
-    throw new RoomsTasksConfigError(path, 'rooms.owner.expected_cid: must be an identity address of the form name@principalCid');
+    throw new RoomsTasksConfigError(path, 'rooms.owner.expected_cid: must be an Ours address of the form <agent ID>@<principal CID>');
   const ownerRole = (raw.owner.role as string | undefined) ?? 'Owner';
   const invite = resolveInvite(raw.owner, vars, path, deferredInviteFile);
 

@@ -1,3 +1,4 @@
+import { agentId } from './fixtures/agent-id.mjs';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -22,7 +23,7 @@ it('shares a sequential probe chain across roles and stops after the final relea
   let closes = 0;
   const deps = { attachClient: async () => ({
     version: async () => { reads++; return info(); },
-    identities: async () => [{ name: 'Root' }, { name: 'T', temporary: true }],
+    identities: async () => [{ id: agentId('Root'), name: 'Root' }, { id: agentId('T'), name: 'Renamed', temporary: true }],
     close: async () => { closes++; },
   }) };
   const leases = Array.from({ length: 12 }, () => acquireSelectedDaemonHealth(env, deps as never));
@@ -30,8 +31,8 @@ it('shares a sequential probe chain across roles and stops after the final relea
     const snapshots = await Promise.all(leases.map(lease => lease.sample()));
     expect(reads).toBe(1);
     expect(snapshots[0].generation.state).toBe('ready');
-    expect(leases[0].presence('T', snapshots[0])).toEqual({ state: 'present', temporary: true, stale: false });
-    expect(leases[0].presence('missing', snapshots[0])).toEqual({ state: 'absent' });
+    expect(leases[0].presence(agentId('T'), snapshots[0])).toEqual({ state: 'present', temporary: true, stale: false });
+    expect(leases[0].presence(agentId('missing'), snapshots[0])).toEqual({ state: 'absent' });
     leases.slice(1).forEach(lease => lease.release());
     await vi.advanceTimersByTimeAsync(2000);
     expect(reads).toBe(2);
@@ -51,12 +52,12 @@ it('does not turn a wrong generation or failed probe into authoritative absence'
   try {
     let sample = await lease.sample();
     expect(sample.generation).toEqual({ state: 'unavailable', reason: 'DAEMON_GENERATION_MISMATCH' });
-    expect(lease.presence('T', sample).state).toBe('unknown');
+    expect(lease.presence(agentId('T'), sample).state).toBe('unknown');
     fail = true;
     await vi.advanceTimersByTimeAsync(2000);
     sample = await lease.sample();
     expect(sample.generation.state).toBe('unavailable');
-    expect(lease.presence('T', sample).state).toBe('unknown');
+    expect(lease.presence(agentId('T'), sample).state).toBe('unknown');
   } finally { lease.release(); }
 });
 
@@ -125,11 +126,11 @@ it('refreshes an overdue snapshot before exposing absence after an event-loop su
     identities: async () => [{ name: 'Other' }], close: async () => {},
   }) } as never);
   try {
-    expect(lease.presence('T', await lease.sample()).state).toBe('absent');
+    expect(lease.presence(agentId('T'), await lease.sample()).state).toBe('absent');
     vi.setSystemTime(Date.now() + 5000); // Advance wall time without running queued timers.
     const resumed = await lease.sample();
     expect(reads).toBe(2);
-    expect(lease.presence('T', resumed).state).toBe('unknown');
+    expect(lease.presence(agentId('T'), resumed).state).toBe('unknown');
   } finally { lease.release(); }
 });
 

@@ -6,6 +6,7 @@ vi.mock('../src/application/owner-operations.js',async original=>({
   appOwner:()=>undefined,
   workScope:()=>({owner:'synthetic',scope:'one'}),
 }));
+import { agentId } from './fixtures/agent-id.mjs';
 import { afterEach, beforeEach, it, expect, vi } from 'vitest';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -225,7 +226,7 @@ it('records the actual outcome if browser access is revoked after dispatch', asy
   });
   const session = new NativeConversation({
     id: 'Claude',
-    cid: 'Claude@' + 'a'.repeat(64),
+    cid: agentId('Claude') + '@' + 'a'.repeat(64),
     directory: root,
     harness: 'claude',
     connected: () => true,
@@ -389,7 +390,7 @@ it.each([false, true])(
     let report: Record<string, unknown> = { settings: { sandbox: 'readOnly' }, settingsAt: 1 };
     const session = new NativeConversation({
       id: 'Atlas',
-      cid: 'Atlas@' + 'a'.repeat(64),
+      cid: agentId('Atlas') + '@' + 'a'.repeat(64),
       directory: root,
       harness: 'codex',
       connected: () => true,

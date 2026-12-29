@@ -5,14 +5,14 @@ import type {
 /** Named peer as returned by the Principal SDK. */
 export function fixturePeer(address: string, name?: string) {
   const split = address.lastIndexOf('@');
-  const identity = split < 0 ? '' : address.slice(0, split);
-  return { id: split < 0 ? '' : address.slice(split + 1), name: name ?? identity,
-    identity, type: 'human', address: split < 0 ? '' : address };
+  const agent_id = split < 0 ? '' : address.slice(0, split);
+  return { id: split < 0 ? '' : address.slice(split + 1), name: name ?? agent_id,
+    agent_id, type: 'human', address: split < 0 ? '' : address };
 }
 
 export function fixtureContact(address: string, name: string) {
   const peer = fixturePeer(address, name);
-  return { name, principalCid: peer.id, remote: peer.identity, type: peer.type, address };
+  return { name, introducedAs: name, principalName: 'fixture@host', principalCid: peer.id, agentId: peer.agent_id, type: peer.type, bio: '', address };
 }
 
 /** Complete a deliberately partial test message as an inbound history row. */
@@ -25,7 +25,7 @@ export function historyMessage(value: unknown, defaultSeq = 1): OursHistoryMessa
   const text = String(row.text ?? row.body ?? '');
   return {
     seq, msg_id: Number(row.msg_id ?? seq), wire_id: String(row.wire_id ?? `wire-${seq}`),
-    from: peer, peer, peer_identity: peer.identity,
+    from: peer, peer, peer_agent_id: peer.agent_id,
     direction: 'in', text, body: text, occurred_at_ms: Number(row.occurred_at_ms ?? seq), date,
     message_kind: row.message_kind === 'command' || row.message_kind === 'command_result'
       ? row.message_kind : 'text',
@@ -40,7 +40,7 @@ export function incomingMessage(value: unknown, defaultSeq = 1): OursIncomingMes
   const item = historyMessage(value, defaultSeq);
   return {
     seq: item.seq, msg_id: item.msg_id, wire_id: item.wire_id, from: item.from,
-    message_kind: item.message_kind, peer_identity: item.peer_identity,
+    message_kind: item.message_kind, peer_agent_id: item.peer_agent_id,
     occurred_at_ms: item.occurred_at_ms, date: item.date, encryption: item.encryption,
     inbox_state: 'unread', status: 'unread', reply_to: item.reply_to,
   };
@@ -55,7 +55,7 @@ export function historyFile(value: unknown, defaultSeq = 1): OursHistoryFile {
   const status = row.status === 'unread' ? 'unread' : 'read';
   return {
     seq, file_id: Number(row.file_id ?? seq), wire_id: String(row.wire_id ?? `file-${seq}`),
-    from: peer, peer, peer_identity: peer.identity, direction: 'in',
+    from: peer, peer, peer_agent_id: peer.agent_id, direction: 'in',
     filename: String(row.filename ?? 'file.bin'), mime: String(row.mime ?? 'application/octet-stream'),
     size: Number(row.size ?? row.byte_length ?? 0), byte_length: Number(row.byte_length ?? row.size ?? 0),
     sha256: String(row.sha256 ?? ''), occurred_at_ms: Number(row.occurred_at_ms ?? seq),

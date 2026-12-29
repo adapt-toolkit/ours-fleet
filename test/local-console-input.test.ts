@@ -1,3 +1,4 @@
+import { agentId } from './fixtures/agent-id.mjs';
 import { spawn } from 'node:child_process';
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -213,12 +214,12 @@ describe.each(['acp', 'codex'])('local console through %s', backend => {
     const store = new ConversationEventStore(join(dir, '.conversation'), { roleId: 'A' });
     const text = 'private answer';
     store.append({ kind: 'prompt.admitted', source: 'owner_admin_console', commandId: 'bound',
-      recipientDigest: ConversationEventStore.bodyDigest('Agent@' + 'a'.repeat(64)),
+      recipientDigest: ConversationEventStore.bodyDigest(agentId('Agent') + '@' + 'a'.repeat(64)),
       feedReply: { statusId: 'card' }, sessionGeneration: 'old', promptId: 'pending',
       payload: { text: { type: 'text', text, bytes: text.length }, queuedBehind: 0 } });
     store.close();
     mkdirSync(join(dir, '.ours-bridge'));
-    writeFileSync(join(dir, '.ours-bridge', 'descriptor.json'), JSON.stringify({ cid: 'Other@' + 'b'.repeat(64) }));
+    writeFileSync(join(dir, '.ours-bridge', 'descriptor.json'), JSON.stringify({ cid: agentId('Other') + '@' + 'b'.repeat(64) }));
     const { session, events, transport } = await start(dir, backend);
     session.activateRecoveredPrompts();
     await expect.poll(() => events().some(e => e.kind === 'turn.completed')).toBe(true);

@@ -52,7 +52,7 @@ export const OWNER_TASK_REPORT_MIN_INTERVAL_MS = 5_000;
 const MAX_TOMBSTONES = 256;
 const TOMBSTONE_TTL_MS = 30 * 24 * 60 * 60 * 1_000;
 const HEX_64 = /^[a-f0-9]{64}$/;
-/** Authenticated sender/owner key: an Ours address `name@<principal CID>`. */
+/** Authenticated sender/owner key: an Ours address `<agentId>@<principalCid>`. */
 const CID = OURS_ADDRESS;
 
 /**

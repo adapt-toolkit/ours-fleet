@@ -1,3 +1,4 @@
+import { agentId } from './fixtures/agent-id.mjs';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { chmodSync, existsSync, readFileSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -691,7 +692,7 @@ describe('pre-upgrade task create/start surface parity', () => {
     ['waiting_owner_invite', true],
     ['owner_cid_mismatch', false],
   ] as const)('keeps detached provisioning for %s through the internal Owner-seat path', async (detail, existing) => {
-    const expected = 'owner@' + 'a'.repeat(64);
+    const expected = agentId('owner') + '@' + 'a'.repeat(64);
     const cfg = { ...config(), ownerInvite: 'repaired-invite', ownerInviteFingerprint: 'fingerprint',
       rooms: { owner: { role: 'Owner', expected_cid: expected }, defaults: { attach_owner: false } } } as FleetConfig;
     const template = snapshotTemplate(definition, cfg.agentTemplates);
@@ -734,7 +735,7 @@ describe('pre-upgrade task create/start surface parity', () => {
     ['an explicit authorization blocker', true],
     ['a phase-only attach_owner crash', false],
   ] as const)('uses public task start to resume %s', async (_case, withDetail) => {
-    const expected = 'owner@' + 'e'.repeat(64);
+    const expected = agentId('owner') + '@' + 'e'.repeat(64);
     const cfg = { ...config(), ownerInvite: 'repaired-invite', ownerInviteFingerprint: 'fingerprint',
       rooms: { owner: { role: 'Owner', expected_cid: expected }, defaults: { attach_owner: true } } } as FleetConfig;
     const template = snapshotTemplate(definition, cfg.agentTemplates);
@@ -775,7 +776,7 @@ describe('pre-upgrade task create/start surface parity', () => {
   });
 
   it('persists Owner role commands before accepting the Owner invite', async () => {
-    const expected = 'owner@' + 'b'.repeat(64);
+    const expected = agentId('owner') + '@' + 'b'.repeat(64);
     const events: string[] = [];
     const h = cowork();
     h.adapter.setRoleCommands = vi.fn(async () => { events.push('policy'); });
@@ -802,7 +803,7 @@ describe('pre-upgrade task create/start surface parity', () => {
 
   it.each(['pending', 'active'] as const)(
     'replays wildcard policy for a durable %s Owner without changing other grants', async (seatState) => {
-      const expected = 'owner@' + 'd'.repeat(64);
+      const expected = agentId('owner') + '@' + 'd'.repeat(64);
       const cfg = { ...config(), rooms: { owner: { role: 'ChangedConfig', expected_cid: expected },
         defaults: { attach_owner: false } } } as FleetConfig;
       const template = snapshotTemplate(definition, cfg.agentTemplates);
@@ -863,7 +864,7 @@ describe('pre-upgrade task create/start surface parity', () => {
   });
 
   it('fails before Owner invite acceptance when role-command policy persistence fails', async () => {
-    const expected = 'owner@' + 'c'.repeat(64);
+    const expected = agentId('owner') + '@' + 'c'.repeat(64);
     const h = cowork();
     h.adapter.setRoleCommands = vi.fn(async () => { throw new Error('policy disk unavailable'); });
     const cfg = { ...config(), ownerInvite: 'invite',
@@ -882,7 +883,7 @@ describe('pre-upgrade task create/start surface parity', () => {
   });
 
   it('keeps unsupported wildcard authorization resumable with upgrade guidance', async () => {
-    const expected = 'owner@' + 'c'.repeat(64);
+    const expected = agentId('owner') + '@' + 'c'.repeat(64);
     const h = cowork();
     h.adapter.setRoleCommands = vi.fn(async () => {
       throw new CoworkProtocolError('room.command.role.set', 'Invalid command selector', 'invalid_request');
@@ -909,7 +910,7 @@ describe('pre-upgrade task create/start surface parity', () => {
   });
 
   it.each([false, true])('retains upgrade guidance on recovery and resumes after repair (pinned=%s)', async pinned => {
-    const expected = 'owner@' + 'f'.repeat(64);
+    const expected = agentId('owner') + '@' + 'f'.repeat(64);
     const cfg = { ...config(), ownerInvite: 'invite', rooms: {
       owner: { role: 'Owner', expected_cid: expected }, defaults: { attach_owner: true },
     } } as FleetConfig;
@@ -1253,11 +1254,11 @@ it('task health rejects persisted records changed while probing and sanitizes un
 });
 
 it.each([403, 503, 'unreachable'] as const)('continues Owner admission and provisioning after notification registration %s; success still precedes the invite', async status => {
-  const ownerAddress = 'owner@' + 'b'.repeat(64);
+  const ownerAddress = agentId('owner') + '@' + 'b'.repeat(64);
   const cfg = { ...config(), ownerInvite: 'OWNER-INVITE', rooms: { owner: { role: 'Owner', expected_cid: ownerAddress }, defaults: { attach_owner: true } } } as FleetConfig;
   const h = cowork();
-  const roomCid = 'cowork:room@' + 'a'.repeat(64);
-  const admittedRoomAddress = 'cowork:admitted@' + 'a'.repeat(64);
+  const roomCid = agentId('cowork:room') + '@' + 'a'.repeat(64);
+  const admittedRoomAddress = agentId('cowork:admitted') + '@' + 'a'.repeat(64);
   h.createRoom.mockResolvedValue({ room_id: 'room-shared', identity_name: 'Room', identity_cid: roomCid });
   vi.mocked(h.adapter.acceptInvite).mockResolvedValue({ seat_cid: ownerAddress, seat_state: 'active' });
   const request = vi.fn(async () => { if (status === 'unreachable') throw Error('unreachable'); return new Response('{}', { status }); });
