@@ -33,7 +33,10 @@ export function profileEnv(homeVar: string, profileId: string, home: string, bas
 }
 
 /** What a Codex runtime offers the account it is signed in to. An empty list is an answer; unknown is not. */
-export type OfferedModels = { state: 'known'; models: string[] } | { state: 'unknown'; reason: string };
+export type OfferedModels = { state: 'known'; models: string[] } | { state: 'unknown'; reason: string; problem?: ModelListProblem };
+
+/** Why there is no list: the program cannot run, it was too slow, it ended early, or it refused the question. */
+export type ModelListProblem = 'program' | 'timeout' | 'stopped' | 'refused';
 
 export interface UsageWindow {
   id: string;

@@ -20,6 +20,8 @@ import type { AcpSessionTransport } from './acp-session-transport.js';
 import type { CodexAppServerSessionTransport } from './codex-session.js';
 import { CODEX_REASONING_EFFORTS, isCodexReasoningEffort } from './codex-reasoning.js';
 import { packagedModelCatalog } from '../application/model-catalog.js';
+import { redactLogLine } from '../application/log-service.js';
+import { createCodexModelDiscovery } from './codex-models.js';
 
 interface CodexOptions {
   launcher?: string;
@@ -432,8 +434,11 @@ export function makeCodexAdapter(
       async discover(deps, models, probe) {
         if (!deps.codexModels) return {models};
         const result = await probe(deps.codexModels, 9_000, 'Codex model discovery');
-        const offered = typeof result === 'string' ? { state: 'unknown' as const, reason: result } : result;
-        const discovery = offered.state === 'known' ? { state: 'known' as const } : { state: 'unknown' as const, reason: offered.reason };
+        // A slow first start goes on in the background within its own limit, and the next report has its answer.
+        const offered = typeof result === 'string' ? { state: 'unknown' as const, reason: result,
+          ...(result.endsWith(' timed out') ? { problem: 'timeout' as const, pending: true as const } : { problem: 'stopped' as const }) }
+          : result.state === 'known' ? result : { ...result, reason: redactLogLine(result.reason).text };
+        const discovery = offered.state === 'known' ? { state: 'known' as const } : offered;
         if (offered.state === 'known') {
           models = models.map(model => offered.models.includes(model.id) ? model
             : { ...model, available: false, reason: 'The active Codex account does not offer this model.' });
@@ -453,6 +458,13 @@ export function makeCodexAdapter(
       modelRequired: false,
       customModels: true,
     }),
+
+    async checkModels() {
+      const answer = await createCodexModelDiscovery()();
+      return answer.state === 'known'
+        ? { name: 'models', ok: true, detail: `Codex offers ${answer.models.length} models to the active account` }
+        : { name: 'models', ok: false, detail: `no model list: ${redactLogLine(answer.reason).text}` };
+    },
 
     async checkPrereqs() {
       const [r, hasOursCodex, plugins] = await Promise.all([

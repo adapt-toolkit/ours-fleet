@@ -1646,7 +1646,7 @@ sharing an identical `cwd` could have their resumes cross — give them distinct
 working directories if that matters. MCP and monitor wiring is provided by
 [`@ours.network/codex`](https://www.npmjs.com/package/@ours.network/codex);
 the core ours skill discovers fleet behavior through `ours-fleet docs`.
-`ours-fleet doctor --harness codex` verifies the CLI, ours plugin, and enhanced launcher/fallback.
+`ours-fleet doctor --harness codex` verifies the CLI, ours plugin, and enhanced launcher/fallback. It also asks the Codex program that sessions use for the models of the active account, and gives the reason when there is no list.
 
 ## Learn more
 

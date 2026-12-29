@@ -45,7 +45,7 @@ export function createCodexModelDiscovery(overrides: Partial<CodexModelDiscovery
       env = profileEnv(HOME_ENV.codex, profileId, profile);
       key = [runtime.executable, runtime.version, profileId, signInStamp(profile)].join('\n');
     } catch (error) {
-      return { state: 'unknown', reason: error instanceof Error ? error.message : String(error) };
+      return { state: 'unknown', reason: error instanceof Error ? error.message : String(error), problem: 'program' };
     }
     if (cached && cached.key === key && cached.until > deps.now()) return cached.value;
     if (pending?.key === key) return pending.answer;

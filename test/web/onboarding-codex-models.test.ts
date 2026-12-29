@@ -1,13 +1,14 @@
 import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { updateSubscriptionState } from '../../src/subscriptions/store.js';
 import { WebAuth } from '../../src/web/auth.js';
 import { AuditSink } from '../../src/web/audit.js';
 import { TrustedDeviceStore } from '../../src/web/device-store.js';
 import { buildWebServer } from '../../src/web/server.js';
 import { FleetConfigService } from '../../src/web/fleet-config-service.js';
+import { harnessCapabilities } from '../../src/application/harness-capabilities.js';
 import { ensureMinimalSetup } from '../../src/minimal-setup.js';
 import { createCodexModelDiscovery } from '../../src/harness/codex-models.js';
 import { codexOfferedModels, codexTeamModels } from '../../src/harness/codex-subscription-cli.js';
@@ -100,6 +101,35 @@ describe('Codex models offered during onboarding', () => {
       expect(web.setups()).toBe(0);
     } finally { await web.server.app.close(); }
   });
+  it('says that a slow runtime is still being asked, then offers its models without another question', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    let asked = 0, answer = (_: OfferedModels) => {};
+    const discover = createCodexModelDiscovery({
+      runtime: async () => ({ executable: '/host/codex', version: '0.166.0' }),
+      ask: () => { asked++; return new Promise(resolve => { answer = resolve; }); },
+    });
+    const read = async () => {
+      const report = harnessCapabilities({ harnesses: ['codex'], checkReadiness: false, codexModels: discover });
+      await vi.advanceTimersByTimeAsync(9_000);
+      return (await report).harnesses[0];
+    };
+    try {
+      const slow = await read();
+      expect(slow.discovery).toEqual({ state: 'unknown', reason: 'Codex model discovery timed out', problem: 'timeout', pending: true });
+      expect(slow.models.some(model => model.available)).toBe(false);
+      answer({ state: 'known', models: ['gpt-6-sol'] });
+      const ready = await read();
+      expect(ready.discovery).toEqual({ state: 'known' });
+      expect(ready.models.filter(model => model.available).map(model => model.id)).toEqual(['gpt-6-sol']);
+      expect(asked).toBe(1);
+    } finally { vi.useRealTimers(); }
+  });
+  it('names the problem and keeps secrets out of its reason', async () => {
+    const web = await webConsole(() => ({ state: 'unknown', reason: 'refused, access_token=abc123', problem: 'refused' }));
+    try {
+      expect((await web.report()).codexModels).toEqual({ state: 'unknown', reason: 'refused, access_token=[REDACTED]', problem: 'refused' });
+    } finally { await web.server.app.close(); }
+  });
   it('follows the account when another one is signed in', async () => {
     let models = ['gpt-6.1-sol'];
     const web = await webConsole(() => ({ state: 'known', models }));
@@ -153,7 +183,7 @@ describe('asking the selected runtime for the account', () => {
     now += 11_000;
     expect(await discover()).toEqual({ state: 'known', models: [] });
     const broken = createCodexModelDiscovery({ runtime: async () => { throw new Error('Cannot read Codex version'); }, ask: async () => ({ state: 'known', models: ['x'] }), now: () => 0 });
-    expect(await broken()).toEqual({ state: 'unknown', reason: 'Cannot read Codex version' });
+    expect(await broken()).toEqual({ state: 'unknown', reason: 'Cannot read Codex version', problem: 'program' });
   });
 
   /** A stand-in `codex app-server` that answers model/list with the given pages. */
@@ -181,7 +211,7 @@ require('node:readline').createInterface({ input: process.stdin }).on('line', li
     chmodSync(silent, 0o700);
     const gone = async (pid: number) => { for (let i = 0; i < 50; i++) { try { process.kill(pid, 0); } catch { return true; } await new Promise(resolve => setTimeout(resolve, 100)); } return false; };
     const started = Date.now();
-    expect(await codexOfferedModels(silent, process.env, 1_500)).toEqual({ state: 'unknown', reason: 'initialize timed out' });
+    expect(await codexOfferedModels(silent, process.env, 1_500)).toEqual({ state: 'unknown', reason: 'initialize timed out', problem: 'timeout' });
     expect(Date.now() - started).toBeLessThan(10_000);
     expect(await gone(Number(readFileSync(pidFile, 'utf8')))).toBe(true);
     expect((await codexOfferedModels(appServer({ '': { data: [{ id: 'a' }], nextCursor: 'loop' }, loop: { data: [{ id: 'b' }], nextCursor: 'loop' } }), process.env, 1_000)).state).toBe('unknown');
@@ -198,8 +228,8 @@ require('node:readline').createInterface({ input: process.stdin }).on('line', li
   });
   it('keeps an empty list as an answer and a missing or broken answer as unknown', async () => {
     expect(await codexOfferedModels(appServer({ '': { data: [], nextCursor: null } }), process.env)).toEqual({ state: 'known', models: [] });
-    expect(await codexOfferedModels(appServer({ '': { models: [] } }), process.env)).toEqual({ state: 'unknown', reason: 'Codex did not return a model list' });
-    expect((await codexOfferedModels(appServer({ '': 'exit' }), process.env)).state).toBe('unknown');
-    expect((await codexOfferedModels(join(root, 'missing-codex'), process.env)).state).toBe('unknown');
+    expect(await codexOfferedModels(appServer({ '': { models: [] } }), process.env)).toEqual({ state: 'unknown', reason: 'Codex did not return a model list', problem: 'refused' });
+    expect(await codexOfferedModels(appServer({ '': 'exit' }), process.env)).toMatchObject({ state: 'unknown', problem: 'stopped' });
+    expect(await codexOfferedModels(join(root, 'missing-codex'), process.env)).toMatchObject({ state: 'unknown', problem: 'program' });
   });
 });
