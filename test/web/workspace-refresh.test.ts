@@ -161,6 +161,27 @@ describe('workspace refresh rotation',()=>{
     expect(store.authenticate(unrelated.accessToken).id).toBe(unrelated.device.id);
     store.close();
   });
+  it('a replay ends the links made since its credential was given out, also behind a revoked one, and keeps earlier ones',()=>{
+    const {store,link,clock}=open();
+    const parent=link();
+    const first=store.link(parent.refreshToken),phone=store.enroll(first.enrollment,first.workspaceId,'phone',true),ofPhone=link(phone.device.id);
+    clock.now+=1000;
+    const replayed=store.refresh(first.refreshToken);
+    // The same millisecond counts as after.
+    const same=link(parent.device.id);
+    clock.now+=1000;
+    const middle=link(parent.device.id),behind=link(middle.device.id),phoneLater=link(phone.device.id);
+    store.revoke(middle.device.id);
+    expect(store.valid(behind.device.id)).toBe(true);
+    store.authenticate(store.refresh(replayed.refreshToken).accessToken);
+    let error: unknown;
+    try {store.refresh(replayed.refreshToken);} catch(caught) {error=caught;}
+    expect(error).toBeInstanceOf(WorkspaceRefreshReuseError);
+    expect((error as WorkspaceRefreshReuseError).revoked.sort()).toEqual([parent,same,behind].map(value=>value.device.id).sort());
+    expect([phone,ofPhone,phoneLater].map(value=>store.valid(value.device.id))).toEqual([true,true,true]);
+    expect(store.refresh(phone.refreshToken).device.id).toBe(phone.device.id);
+    store.close();
+  });
   it('revokes by the hash of any credential of a link, spent or current',()=>{
     const {store,link}=open();
     const issued=link(),other=link();

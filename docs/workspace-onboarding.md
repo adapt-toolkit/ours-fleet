@@ -66,8 +66,9 @@ use (it is presented itself, or an access credential issued with it
 authenticates a request), presenting the spent credential again returns the
 same successor and extends nothing: a lost answer, a closed tab or a restart all
 converge on one value. Once the successor is in use, the spent credential is a
-replay: the link, every credential of it and every link issued from it are
-revoked, and their open transports close. This differs from revoking on the
+replay: the link, every credential of it and every link issued from it since
+the replayed credential was given out are revoked, and their open transports
+close. Links issued earlier stay, because that credential did not exist yet. This differs from revoking on the
 first repeat; it is deliberate, so that an answer lost on the way does not cost
 the user their link.
 

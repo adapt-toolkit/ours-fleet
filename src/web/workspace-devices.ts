@@ -131,7 +131,8 @@ export class WorkspaceDeviceStore {
    * successor is seen in use (presented itself, or an access credential issued with it
    * authenticates), the spent credential is answered again with the same successor: a lost
    * answer, a closed tab or a restart converge on one value and extend nothing. Once the successor
-   * is in use, the spent credential is a replay and ends the link and the links it issued.
+   * is in use, the spent credential is a replay and ends the link and the links issued from it
+   * since that credential was given out.
    */
   refresh(refreshToken: string): WorkspaceCredentials {
     const outcome=this.transaction(() => this.rotate(refreshToken,false));
@@ -176,7 +177,7 @@ export class WorkspaceDeviceStore {
       return this.grant(this.device(device,{expiresAt,lastUsedAt:now}),expiresAt,next,expiresAt,now);
     }
     const successor=this.db.prepare('SELECT * FROM refresh_tokens WHERE parent=?').get(key);
-    if(strict || !successor || successor.confirmedAt!==null || successor.consumedAt!==null) return this.revokeRows(device.id,now,true);
+    if(strict || !successor || successor.confirmedAt!==null || successor.consumedAt!==null) return this.revokeRows(device.id,now,Number(row.issuedAt));
     if(Number(successor.expiresAt)<=now) throw new WorkspaceDeviceAuthError();
     return this.grant(this.device(device),device.familyExpiresAt,next,Number(successor.expiresAt),now);
   }
@@ -223,16 +224,20 @@ export class WorkspaceDeviceStore {
     if(!row) return undefined;
     this.revoke(String(row.deviceId)); return String(row.deviceId);
   }
-  /** Inside a transaction. With cascade, links issued from this one end too. Returns every device ended. */
-  private revokeRows(id: string, now: number, cascade = false): string[] {
-    const ended: string[]=[],pending=[id];
+  /**
+   * Inside a transaction. `issuedSince` also ends the links issued from this one from that moment on,
+   * directly or through another link, live or not: a replayed credential may have made them. A link
+   * made before the credential existed cannot come from it and stays. Returns every device ended.
+   */
+  private revokeRows(id: string, now: number, issuedSince?: number): string[] {
+    const ended: string[]=[],seen=new Set<string>(),pending=[id];
     while(pending.length) {
-      const current=pending.pop()!; if(ended.includes(current)) continue; ended.push(current);
-      this.db.prepare('UPDATE devices SET revokedAt=? WHERE id=? AND revokedAt IS NULL').run(now,current);
+      const current=pending.pop()!; if(seen.has(current)) continue; seen.add(current);
+      if(this.db.prepare('UPDATE devices SET revokedAt=? WHERE id=? AND revokedAt IS NULL').run(now,current).changes) ended.push(current);
       this.db.prepare('DELETE FROM enrollments WHERE issuer=?').run(current);
       this.db.prepare('DELETE FROM access_tokens WHERE deviceId=?').run(current);
       this.db.prepare('DELETE FROM refresh_tokens WHERE deviceId=?').run(current);
-      if(cascade) for(const child of this.db.prepare('SELECT id FROM devices WHERE issuer=? AND revokedAt IS NULL').all(current)) pending.push(String(child.id));
+      if(issuedSince!==undefined) for(const child of this.db.prepare('SELECT id FROM devices WHERE issuer=? AND createdAt>=?').all(current,issuedSince)) pending.push(String(child.id));
     }
     return ended;
   }
