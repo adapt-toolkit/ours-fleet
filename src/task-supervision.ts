@@ -70,10 +70,15 @@ export function taskOwnership(name: string, env: NodeJS.ProcessEnv) {
     let cwd = task.workspace.path;
     if (task.assistant_team?.request.kind === 'custom') {
       const key = owner.layout?.participant;
-      if (!key || !/^[a-zA-Z][a-zA-Z0-9_-]*$/.test(key) || !task.assistant_team.seats.some(s => s.key === key))
-        throw Error('TASK_WORKSPACE_MISMATCH');
-      cwd = join(cwd, 'work', key);
-      assertSafeAncestors(cwd);
+      if (!key || !/^[a-zA-Z][a-zA-Z0-9_-]*$/.test(key)) throw Error('TASK_WORKSPACE_MISMATCH');
+      if (task.assistant_team.seats.some(s => s.key === key)) {
+        cwd = join(cwd, 'work', key);
+        assertSafeAncestors(cwd);
+      } else {
+        // An agent added later has no seat in the original plan and works in the mission folder itself.
+        const run = JSON.parse(readProof(join(stateRoot(), 'layouts', `task-${owner.taskId}.json`)));
+        if (!Object.hasOwn(run.additional_members ?? {}, key)) throw Error('TASK_WORKSPACE_MISMATCH');
+      }
     }
     if (role.cwd !== cwd) throw Error('TASK_WORKSPACE_MISMATCH');
     assertWorkspacePresent(task.workspace, 'task', task.task_id);
@@ -89,7 +94,7 @@ export function taskOwnership(name: string, env: NodeJS.ProcessEnv) {
     const member = state.participants[participant];
     if (!member?.owned || member.instance?.remote || (member.instance?.agent && member.instance.agent !== name)
         || (member.instance && member.instance.temporary !== true)) throw Error('TASK_LAYOUT_PARTICIPANT_MISMATCH');
-    if (task.deletion || task.terminal_intent || state.closed || state.closing || member.retired
+    if (task.deletion || task.terminal_intent || state.closed || state.closing || member.retired || member.removed
         || !['provisioning', 'active', 'review'].includes(task.state)) return false;
     const retained = member.instance ? retainedRuntime(role, owner.creationActionId, member.instance.cid,
       env, member.instance.launch, member.instance.session) : undefined;

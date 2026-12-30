@@ -12,7 +12,7 @@ import type { FleetConfig, ResolvedRole } from '../config.js';
 import { stateRoot } from '../paths.js';
 import { allocateTaskMemberNames, getTask, TaskStateError } from './task-state.js';
 import { getRoomRecord } from './room-state.js';
-import { MemberAdditionRejected, memberProblems, type MemberProblem } from '../application/member-choice.js';
+import { assertSelection, MemberAdditionRejected, memberProblems, type MemberProblem } from '../application/member-choice.js';
 import { MemberPermissionError, prepareExecutionPlan } from './member-overrides.js';
 import { sealTemplateSnapshot } from './templates.js';
 import { assertMemberNameAvailable, provisionMembers } from './provision.js';
@@ -32,28 +32,23 @@ function refuse(problem: MemberProblem): never {
 
 /** A one-off harness/model/effort for this member only; no Brain is saved. Omitted model/effort keep the harness default. */
 export interface ManualBrain { harness: string; session?: string; model?: string; effort?: string }
-/** `brain` omitted: the member uses its Agent Template's own Brain, unchanged. */
-export interface AddMemberRequest { previewHash?: string; configurationRevision?: string; requestId: string; slot: string; role: string; brain?: string | { inline: ManualBrain }; agentTemplate: string }
-const MANUAL_KEYS = ['harness', 'session', 'model', 'effort'];
-const text = (v: unknown, max = 128): v is string => typeof v === 'string' && v.length > 0 && v.length <= max;
-/** No Brain, a saved Brain name, or exactly one manual harness/model/effort. */
-export function validMemberBrain(brain: unknown): brain is AddMemberRequest['brain'] {
-  if (brain === undefined || text(brain)) return true;
-  const inline = (brain as { inline?: unknown } | null)?.inline as Record<string, unknown> | undefined;
-  return Boolean(brain) && typeof brain === 'object' && Object.keys(brain as object).join() === 'inline'
-    && Boolean(inline) && typeof inline === 'object' && !Array.isArray(inline)
-    && Object.keys(inline!).every(key => MANUAL_KEYS.includes(key)) && text(inline!.harness)
-    && ['session', 'model', 'effort'].every(key => inline![key] === undefined || text(inline![key]));
-}
+/**
+ * `brain` omitted: the member uses its Agent Template's own Brain, unchanged.
+ * `replaces`: a participant to remove, only after the new one has joined.
+ */
+export interface AddMemberRequest { previewHash?: string; configurationRevision?: string; requestId: string; slot: string; role: string; brain?: string | { ref: string } | { inline: ManualBrain }; agentTemplate: string; replaces?: string }
+const savedBrain = (brain: AddMemberRequest['brain']) =>
+  typeof brain === 'string' ? brain : brain && 'ref' in brain ? brain.ref : undefined;
 /** The member override: a saved Brain by name, or the manual triple as this member's own inline Brain. */
 function brainOverride(brain: AddMemberRequest['brain']) {
   if (brain === undefined) return {};
-  if (typeof brain === 'string') return { brain };
+  const saved = savedBrain(brain);
+  if (saved !== undefined || !(typeof brain === 'object' && 'inline' in brain)) return { brain: saved };
   const { harness, session, model, effort } = brain.inline;
   return { overrides: { brain: { inline: { harness, session: session ?? 'acp',
     ...(model !== undefined ? { model } : {}), ...(effort !== undefined ? { effort } : {}) } } } };
 }
-interface Receipt { reason?: MemberNotStarted['reason']; interruptedBeforeLaunch?:true; retryable?:true; target?:string; requestId:string; taskId:string; roleId:string; hash:string; state:'running'|'succeeded'|'attention'|'failed'; error?:string }
+interface Receipt { replaces?: string; reason?: MemberNotStarted['reason'] | 'previous_not_removed'; interruptedBeforeLaunch?:true; retryable?:true; target?:string; requestId:string; taskId:string; roleId:string; hash:string; state:'running'|'succeeded'|'attention'|'failed'; error?:string }
 const running = new Set<string>();
 function pathFor(taskId:string, requestId:string) {
   if (!/^[a-z0-9]{10,40}$/.test(taskId) || !/^[a-zA-Z0-9_-]{8,80}$/.test(requestId)) throw new TaskStateError('Invalid task or request ID');
@@ -86,7 +81,8 @@ export function memberAddition(taskId:string,requestId:string, layouts?: TaskLay
     throw new TaskStateError('Request ID was already used with different settings');
   return receipt.state==='running'&&!running.has(path) ? {...view,state:'attention',error:'The server stopped observing this launch. Inspect the existing agent before any recovery.'} : view;
 }
-type Selection = Omit<AddMemberRequest, 'requestId' | 'previewHash'>;
+export const hasMemberAddition = (taskId: string, requestId: string) => existsSync(pathFor(taskId, requestId));
+type Selection = Omit<AddMemberRequest, 'requestId' | 'previewHash' | 'replaces'>;
 export interface MemberPreview {
   harness: string;
   session: string;
@@ -96,21 +92,10 @@ export interface MemberPreview {
   previewHash: string;
 }
 
-function validSelection(r: Selection): boolean {
-  return (
-    !!r &&
-    typeof r.slot === 'string' &&
-    /^[A-Za-z][A-Za-z0-9_-]{0,31}$/.test(r.slot) &&
-    [r.role, r.agentTemplate].every((v) => text(v)) &&
-    validMemberBrain(r.brain)
-  );
-}
-
 // Project only model choices. The resolved role (including env, instructions
 // and private launch options) never becomes part of the preview response.
 export function planMember(taskId: string, r: Selection, cfg: FleetConfig, layouts?: TaskLayouts) {
-  if (!validSelection(r))
-    throw new MemberAdditionRejected('Check the member name, Role, Agent Template and Brain.');
+  assertSelection(r);
   const task = getTask(taskId);
   // Only for a preview or a request proven to have no receipt. An existing
   // receipt whose room disappeared must still fail closed as an unknown outcome.
@@ -125,7 +110,8 @@ export function planMember(taskId: string, r: Selection, cfg: FleetConfig, layou
   }
   if (!Object.hasOwn(cfg.agentTemplates ?? {}, r.agentTemplate)) refuse('template_unavailable');
   if (!Object.hasOwn(cfg.rolePresets ?? {}, r.role)) refuse('role_unavailable');
-  if (typeof r.brain === 'string' && !Object.hasOwn(cfg.brainPresets ?? {}, r.brain))
+  const brain = savedBrain(r.brain);
+  if (brain !== undefined && !Object.hasOwn(cfg.brainPresets ?? {}, brain))
     refuse('brain_unavailable');
   const room = !task.layout && task.room_id ? getRoomRecord(task.room_id) : undefined;
   const layout = supportsMissionAdditions(task);
@@ -266,20 +252,21 @@ export async function requestMemberAddition(input: {
   layouts?: TaskLayouts;
   guard?: () => void;
   prepare: (request: AddMemberRequest) => Promise<MemberInputs>;
+  /** Verifies the participant to replace now and removes it when called. */
+  replace?: (member: string) => { roleId: string; remove(): Promise<boolean> };
 }) {
   const { request: r, taskId } = input;
   requireManualLaunch();
-  if (!validSelection(r))
-    // No receipt lookup has happened yet: this request ID may already be accepted.
-    throw new TaskStateError(
-      'Slot, Role and Agent Template are required; Brain must be a saved Brain or a harness, model and effort',
-    );
-  const path = pathFor(taskId, r.requestId);
+  const path = pathFor(taskId, r?.requestId);
   const hash = createHash('sha256').update(canonicalJson(r)).digest('hex');
   mkdirSync(join(stateRoot(), 'member-additions', taskId), { recursive: true, mode: 0o700 });
   return withFileLock(path + '.lock', async () => {
     input.guard?.();
     if (existsSync(path)) return memberAddition(taskId, r.requestId, input.layouts, hash);
+    if (existsSync(join(stateRoot(), 'member-removals', taskId, r.requestId + '.json')))
+      throw new TaskStateError('Request ID was already used for a different operation');
+    // Only now is this ID known to be unused, so a refusal is proof that nothing launched.
+    assertSelection(r);
     // Never re-run an admission check, rebuild the Cowork client or read a
     // possibly edited manifest to discover an already accepted receipt.
     const { cfg, cowork, approve } = await input.prepare(r);
@@ -333,21 +320,22 @@ export async function requestMemberAddition(input: {
     const task = getTask(taskId);
     const room = task.room_id && getRoomRecord(task.room_id);
     if (task.layout && supportsMissionAdditions(task) && input.layouts) {
-      if (!validLayoutKey(r.slot)) throw new MemberAdditionRejected('Invalid member name');
+      if (!validLayoutKey(r.slot))
+        throw new MemberAdditionRejected('Invalid member name', 'invalid_request', undefined, 'slot');
       const view = input.layouts.view(task);
+      if (view?.uncertain) refuse('mission_unsettled');
       if (
         !['active', 'review'].includes(task.state) ||
         task.terminal_intent ||
         task.deletion?.status === 'pending' ||
         view?.rooms.find((room) => room.key === missionRoomKey(task))?.state !== 'active' ||
-        view.uncertain ||
         view.closing
       )
-        throw new MemberAdditionRejected('Adding an agent requires an active task room');
-      if (view.participants.some((p) => p.key === r.slot))
-        throw new MemberAdditionRejected('This member slot already exists');
-      if (r.slot === (cfg.rooms?.owner.role ?? 'Owner'))
-        throw new MemberAdditionRejected('A member cannot use the Owner role');
+        refuse('room_unavailable');
+      if (view.participants.some((p) => p.key === r.slot)) refuse('slot_taken');
+      if (r.slot === (cfg.rooms?.owner.role ?? 'Owner')) refuse('owner_role_reserved');
+      const previous = r.replaces === undefined ? undefined : input.replace?.(r.replaces);
+      if (r.replaces !== undefined && !previous) refuse('member_not_found');
       const definition = Object.values(plan.launchDefinitions)[0];
       const receipt: Receipt = {
         taskId,
@@ -360,6 +348,7 @@ export async function requestMemberAddition(input: {
         ]),
         hash,
         state: 'running',
+        ...(previous ? { replaces: previous.roleId } : {}),
       };
       const finish = publishRunning(path, receipt);
       void input.layouts
@@ -371,8 +360,13 @@ export async function requestMemberAddition(input: {
           definition,
           review: review(receipt),
         })
-        .then(() => {
-          receipt.state = 'succeeded';
+        .then(async () => {
+          // The new agent has joined. Failing to remove the old one never undoes that.
+          if (previous && !(await previous.remove().catch(() => false))) {
+            receipt.state = 'attention';
+            receipt.reason = 'previous_not_removed';
+            receipt.error = `The new agent joined, but ${previous.roleId} was not removed. Remove it separately.`;
+          } else receipt.state = 'succeeded';
         })
         .catch((error) => failed(receipt, error))
         .finally(finish)
@@ -388,6 +382,7 @@ export async function requestMemberAddition(input: {
       room.room_identity_cid !== task.room_identity_cid
     )
       throw new MemberAdditionRejected('Adding an agent requires an active task room');
+    if (r.replaces !== undefined) refuse('legacy_mission');
     // Keyed tasks take the next durable role ordinal; unkeyed tasks keep the legacy one-per-slot name.
     const allocationKey = `add:${r.requestId}`;
     const roleId =

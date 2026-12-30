@@ -271,7 +271,7 @@ const missions: TestCase[] = [
     { layout: 'team', expectedLayout: null },
   ],
   ['task.rooms', 'taskRooms.taskLayout', [taskId], {}, { rooms: [], participants: [] }],
-  ['member.get', 'taskRooms.memberAddition', [taskId, 'member'], { requestId: 'member' },
+  ['member.get', 'taskRooms.memberRequest', [taskId, 'member'], { requestId: 'member' },
     {state:'succeeded', taskId, requestId:'member', roleId:'Reviewer'}],
   ['task.get', 'taskRooms.getTask', [taskId], {}, { task }],
   ['tasks', 'taskRooms.listTasks', [{ list: 'Backlog' }], { list: 'Backlog' }, [task]],

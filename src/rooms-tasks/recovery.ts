@@ -65,8 +65,8 @@ export async function recoverTaskMembers(input: {
         const state = JSON.parse(readFileSync(path, 'utf8'));
         if (state.closed || state.closing || state.uncertain) throw Error('Layout requires reconciliation before recovery');
         const result: MemberRecovery[] = [];
-        for (const member of Object.values(state.participants) as Array<{ owned: boolean; retired?: boolean; instance?: { agent?: string; remote?: unknown } }>) {
-          if (!member.owned || member.retired) continue;
+        for (const member of Object.values(state.participants) as Array<{ owned: boolean; retired?: boolean; removed?: object; instance?: { agent?: string; remote?: unknown } }>) {
+          if (!member.owned || member.retired || member.removed) continue;
           if (!member.instance?.agent || member.instance.remote) throw Error('Layout owned instance evidence missing');
           result.push(await recover(member.instance.agent));
         }

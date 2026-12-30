@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import { SessionCatalog } from './session-catalog.js';
 import { reviewPrimaryRoom, taskReviewTarget, type RoomReviewRequest, type PrimaryRoomReview } from '../rooms-tasks/primary-room-review.js';
 import { requireManualLaunch } from './team-authority.js';
@@ -5,12 +6,14 @@ import { admitRoomOwner } from '../rooms-tasks/owner-admission.js';
 import { canonicalAddress } from '../ours-address.js';
 import { FleetConfigService } from '../web/fleet-config-service.js';
 import type { AddMemberRequest, MemberPreview } from '../rooms-tasks/add-member.js';
+import { removalProblems, type MemberRemovalView, type RemoveMemberRequest } from '../rooms-tasks/remove-member.js';
 import { TaskLayouts, assertLayoutOpenable, writeTaskBrief } from './task-layouts.js';
 import { templateLayout, supportsMissionAdditions, templateMission, templateSource } from '../rooms-tasks/template-layout.js';
 import { layoutDefinitionHash } from '../rooms-tasks/layout-config.js';
 import { EMPTY_TASK_LAYOUT, EMPTY_TASK_ROOM } from '../rooms-tasks/empty-layout.js';
-import { SessionMissionService, type SessionMissionDeps } from './session-missions.js';
+import { associationReceipt, readAssociation, SessionMissionService, type AssociationReceiptView, type SessionMissionDeps } from './session-missions.js';
 import { FleetError } from './errors.js';
+import { memberProblem } from './member-choice.js';
 import { readFileSync } from 'node:fs';
 import { taskLiveReadiness, type LiveReadinessDeps, type TaskReadinessIssue } from '../rooms-tasks/live-readiness.js';
 
@@ -184,6 +187,12 @@ export interface TaskRoomServiceDeps {
   processesUsing?: WorkspaceRemovalDeps['processesUsing'];
 }
 
+function detachedView({ requestId, taskId, roleId, state }: AssociationReceiptView): MemberRemovalView {
+  const reason = 'not_detached';
+  return { operation: 'remove', requestId, taskId, roleId, state,
+    ...(state === 'succeeded' ? { outcome: 'detached' } : state === 'failed' ? { reason, error: removalProblems[reason] } : {}) };
+}
+
 /** Exact extraction of the previously CLI-owned task create/start behavior. */
 export class TaskRoomApplicationService {
   constructor(
@@ -252,7 +261,16 @@ export class TaskRoomApplicationService {
     guard?.();
     const { requestMemberAddition, MemberAdditionRejected } =
       await import('../rooms-tasks/add-member.js');
+    const { removableMember, requestMemberRemoval } = await import('../rooms-tasks/remove-member.js');
     return requestMemberAddition({
+      replace: (member) => {
+        const { roleId, key } = removableMember(taskId, member, this.layouts());
+        // Derived, so the removal keeps one receipt however often the addition is read.
+        const requestId = createHash('sha256').update('replaces:' + request.requestId).digest('hex');
+        return { roleId, remove: async () => (await requestMemberRemoval({
+          taskId, request: { requestId, member: key }, layouts: this.layouts(), waitMs: 120_000,
+        })).state === 'succeeded' };
+      },
       taskId,
       request: structuredClone(request),
       configPath: this.configurationPath,
@@ -273,7 +291,15 @@ export class TaskRoomApplicationService {
         assertReviewed();
         // The shared receipt lookup runs before this admission. Never probe a
         // new account to replay an old command, or override a saved Brain.
-        if (member.brain && typeof member.brain === 'object') await catalog.inline(member.brain.inline);
+        if (member.brain && typeof member.brain === 'object' && 'inline' in member.brain) {
+          try { await catalog.inline(member.brain.inline); }
+          catch (error) {
+            // Nothing is recorded or launched yet, so an unsupported choice can be corrected.
+            if (error instanceof FleetError && error.code === 'invalid_request')
+              throw new MemberAdditionRejected(error.message, 'invalid_request', 'brain_unsupported', 'brain.inline');
+            throw error;
+          }
+        }
         guard?.();
         const cfg = (this.deps.loadConfiguration ?? loadConfig)(this.configurationPath);
         assertReviewed();
@@ -303,6 +329,47 @@ export class TaskRoomApplicationService {
         };
       },
     });
+  }
+  /**
+   * One removal for every participant. An agent the mission created is stopped and retired;
+   * an attached session or permanent agent only leaves the mission and keeps running.
+   */
+  async removeMember(
+    taskId: string,
+    request: RemoveMemberRequest,
+    lookup: SessionMissionDeps['lookup'],
+    guard?: () => void,
+  ): Promise<MemberRemovalView> {
+    guard?.();
+    const { requestMemberRemoval } = await import('../rooms-tasks/remove-member.js');
+    const { hasMemberAddition } = await import('../rooms-tasks/add-member.js');
+    const { member, requestId } = request ?? {};
+    const attached = typeof member === 'string' && readAssociation(member)?.taskId === taskId;
+    // A finished detach has no link any more, but repeating its request returns the same answer.
+    const prior = typeof requestId === 'string' ? associationReceipt(requestId) : undefined;
+    if (attached || (prior?.operation === 'detach' && prior.taskId === taskId && prior.roleId === member)) {
+      if (!prior) {
+        if (this.layouts().view(readTask(taskId))?.participants.some(p => p.key === member || p.agent === member))
+          throw memberProblem('member_ambiguous');
+        if (hasMemberAddition(taskId, requestId))
+          throw new FleetError('idempotency_conflict', 'Request ID was already used for a different operation');
+      }
+      return detachedView(await this.sessionMissions(lookup, guard).detach({ requestId, roleId: member, taskId }));
+    }
+    return requestMemberRemoval({ taskId, request, layouts: this.layouts(), guard });
+  }
+
+  /** The addition or removal recorded under this request ID, or undefined when there is none. */
+  async memberRequest(taskId: string, requestId: string) {
+    if (!/^[A-Za-z0-9_-]{8,80}$/.test(requestId)) return;
+    const { memberAddition, hasMemberAddition } = await import('../rooms-tasks/add-member.js');
+    if (hasMemberAddition(taskId, requestId))
+      return { operation: 'add' as const, ...memberAddition(taskId, requestId, this.layouts()) };
+    const { memberRemoval } = await import('../rooms-tasks/remove-member.js');
+    const removal = memberRemoval(taskId, requestId);
+    if (removal) return removal;
+    const link = associationReceipt(requestId);
+    return link?.taskId === taskId && link.operation === 'detach' ? detachedView(link) : undefined;
   }
   async memberAddition(taskId:string,requestId:string) { const {memberAddition}=await import('../rooms-tasks/add-member.js');return memberAddition(taskId,requestId,this.layouts()); }
 
@@ -691,7 +758,7 @@ export class TaskRoomApplicationService {
       const ready = ['active', 'review', 'done'].includes(task.state);
       const blocker = task.outcome?.summary ?? task.blocked?.reason;
       const view = this.layouts().view(task);
-      const members = view?.participants ?? [];
+      const members = view?.participants.filter(m => !m.removed) ?? [];
       const planned = task.execution_plan?.snapshot.members.reduce((n, m) => n + m.count, 0) ?? 0;
       return {
         kind: failed ? 'failed' : ready ? 'ready' : 'in_progress', task, room: undefined,

@@ -58,7 +58,8 @@ The integration registers all 105 App actions. The remaining name, `binding.cont
 | `login.status` | Yes | Bound browser and service double | HTTP messages, two sessions and fake CLI | — |
 | `member.preview` | Yes | Resolved models and fallbacks | Isolated task and fake supervisor | — |
 | `member.add` | Yes | Duplicate IDs, revoked access, stale choices | Isolated task, corrected request and fake supervisor | — |
-| `member.get` | Yes | Handler and service refusal | — | — |
+| `member.get` | Yes | Refused, unknown and foreign request IDs | Isolated task and fake supervisor | — |
+| `member.remove` | Yes | Ambiguous, unknown and removed members, lost replies | Isolated task and fake supervisor | — |
 | `privacy.change` | Yes | Mode service double | Isolated MCP to pause policy | — |
 | `profile.check` | Yes | Service double | — | — |
 | `profile.delete` | Yes | Service double | — | — |

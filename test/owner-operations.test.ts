@@ -300,7 +300,8 @@ it('moves one real mission with its key preserved and keeps progress under Assis
   const add = vi
     .spyOn(api, 'addMember')
     .mockResolvedValue({ roleId: 'Test', state: 'running' } as never);
-  const stored = vi.spyOn(api, 'memberAddition').mockImplementation(async (taskId, requestId) => ({
+  const stored = vi.spyOn(api, 'memberRequest').mockImplementation(async (taskId, requestId) => ({
+    operation: 'add' as const,
     taskId, requestId, roleId: 'Test', state: 'running' as const,
   }));
   const fields = { slot: 'test', role: 'QA', agentTemplate: 'Test', configurationRevision: 'reviewed' };
@@ -312,6 +313,7 @@ it('moves one real mission with its key preserved and keeps progress under Assis
   expect(add.mock.calls[0][1]).toMatchObject(fields);
   for (const action of ['member.add', 'receipt'] as const) {
     stored.mockResolvedValueOnce({
+      operation: 'add',
       taskId: id,
       requestId: String(byId.receipt),
       roleId: 'Test',
@@ -680,7 +682,7 @@ it('accounts for every action in the inventory separately from verification dept
   );
   const rows = Array.from(coverage.matchAll(/^\| `([.\w]+)` \| (Yes|No|Internal) \|/gm));
   expect(rows.filter(m=>m[2]==='Internal').map(m=>m[1])).toEqual(['binding.control']);
-  expect(rows.filter(m=>m[2]==='Yes')).toHaveLength(105);
+  expect(rows.filter(m=>m[2]==='Yes')).toHaveLength(106);
   expect(rows.filter(m=>m[2]==='No')).toHaveLength(0);
   expect(rows.map((m) => m[1]).sort()).toEqual([...names].sort());
   expect(
@@ -734,7 +736,7 @@ it('still finds a member receipt keyed by a named slot before the role inference
   const dir=join(stateRoot(),'assistant-chat','operations');
   mkdirSync(dir,{recursive:true});
   writeFileSync(join(dir,key+'.json'),JSON.stringify({
-    owner:grant.owner,hash:digest({...input,target:'msn-8'}),result,memberAddition:true,
+    owner:grant.owner,hash:digest({...input,target:'msn-8'}),result,member:{taskId:'msn-8'},
   }));
   const start = vi.fn(async () => ({state:'running'}));
   const {lookupStoredOperation}=await import('../src/application/owner-operations.js');
@@ -760,7 +762,8 @@ it.each([false, true])('runs managed MCP work without a chat or message and dedu
   const api = new TaskRoomApplicationService(config);
   const launch = vi.spyOn(api, 'launchTaskLayoutOperation').mockResolvedValue(undefined as never);
   const add = vi.spyOn(api, 'addMember').mockResolvedValue({ roleId: 'Tester', state: 'running' } as never);
-  vi.spyOn(api, 'memberAddition').mockImplementation(async (taskId, requestId) => ({
+  vi.spyOn(api, 'memberRequest').mockImplementation(async (taskId, requestId) => ({
+    operation: 'add' as const,
     taskId, requestId, roleId: 'Tester', state: 'running' as const,
   }));
   const endpoint = await startMcpEndpoint({
@@ -1281,7 +1284,7 @@ it('covers every Owner action without message linkage and checks role, binding a
     templates layouts layout.validate member.get member.preview session.linkStatus
     task.create task.edit task.move task.start task.block task.unblock task.review
     task.finish task.cancel task.delete task.files task.progress task.report task.layout
-    room.open room.close room.cleanup member.add session.attach session.detach`.split(/\s+/);
+    room.open room.close room.cleanup member.add member.remove session.attach session.detach`.split(/\s+/);
   const workspace = `agents agent.removal agent.settings live.settings
     agent.start agent.stop agent.restart agent.fresh agent.cancelFresh
     agent.delete agent.save agent.rename agent.apply live.change session.interrupt session.command
@@ -1298,7 +1301,7 @@ it('covers every Owner action without message linkage and checks role, binding a
   expect(actions.filter(isWorkAction).sort()).toEqual(mission.sort());
   expect(actions.filter(isWorkspaceAction).sort()).toEqual([...mission,...workspace].sort());
   expect(actions.filter(action=>!isWorkspaceAction(action)).sort()).toEqual(personal.sort());
-  expect(new Set(actions).size).toBe(107);
+  expect(new Set(actions).size).toBe(108);
   for (const action of actions) {
     const write = (writes as readonly string[]).includes(action);
     const input={action,target:'Atlas',params:{},...(write?{requestId:action}:{})};

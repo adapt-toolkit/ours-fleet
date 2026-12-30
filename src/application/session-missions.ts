@@ -137,6 +137,13 @@ const write = (path: string, value: unknown) => {
 };
 const message = (error: unknown) => error instanceof Error ? error.message : String(error);
 
+export type AssociationReceiptView = Omit<AssociationReceipt, 'hash'>;
+export function associationReceipt(requestId: string): AssociationReceiptView | undefined {
+  const receipt = REQUEST_ID.test(requestId) ? readJson<AssociationReceipt>(receiptPath(requestId)) : undefined;
+  if (!receipt) return;
+  const { hash: _hash, ...view } = receipt;
+  return view;
+}
 export function readAssociation(roleId: string): SessionAssociation | undefined {
   if (!ROLE_ID.test(roleId)) return undefined;
   const value = readJson<SessionAssociation>(associationPath(roleId));
@@ -197,13 +204,12 @@ export class SessionMissionService {
 
   private now() { return (this.deps.now ?? (() => new Date()))().toISOString(); }
 
-  receipt(requestId: string): Omit<AssociationReceipt, 'hash'> {
+  receipt(requestId: string): AssociationReceiptView {
     if (!REQUEST_ID.test(requestId)) throw new FleetError('invalid_request', 'invalid request ID');
-    const receipt = readJson<AssociationReceipt>(receiptPath(requestId));
+    const receipt = associationReceipt(requestId);
     this.deps.guard?.();
     if (!receipt) throw new FleetError('resource_not_found', 'No such attach or detach request');
-    const { hash: _hash, ...view } = receipt;
-    return view;
+    return receipt;
   }
 
   private async once(requestId: string, operation: AssociationReceipt['operation'], roleId: string, taskId: string,

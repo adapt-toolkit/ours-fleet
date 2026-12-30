@@ -14,7 +14,7 @@ import { getTask } from '../rooms-tasks/task-state.js';
 import { assertWorkspacePresent, assertSafeAncestors } from '../rooms-tasks/workspace.js';
 import { memberAddition } from '../rooms-tasks/add-member.js';
 import { layoutDefinitionHash, validLayoutKey } from '../rooms-tasks/layout-config.js';
-import type { RoomLayoutState } from '../rooms-tasks/layout.js';
+import { currentRoomSpec, type RoomLayoutState } from '../rooms-tasks/layout.js';
 import type { TaskRecord } from '../rooms-tasks/types.js';
 import { CONFLICTING_AUTH_ENV, providerForHarness } from '../subscriptions/launch.js';
 import { byProvider } from '../harness/subscription-profiles.js';
@@ -250,24 +250,22 @@ function inspect(id: string, state: RoomLayoutState, configPath?: string, return
     : additions.length ? { templates } : undefined;
   const compiled = validateLayout(task, configPath, returning);
   const expected = taskScopedDefinition(compiled.source, task);
-  const base = expected.rooms.task;
-  const room = additions.length ? {
-    ...base,
-    members: [...base.members, ...additions.map(([key]) => key)],
-    roles: { ...base.roles, ...Object.fromEntries(additions.map(([key, m]) => [key, m.role])) },
-  } : base;
+  // A removed member keeps its record and history, but no longer has a seat.
+  const removed = Object.entries(state.participants).filter(([, p]) => p.removed);
+  const room = additions.length || removed.length ? currentRoomSpec(state, 'task') : expected.rooms.task;
   if (
     !same(expected, state.definition) ||
     Object.keys(state.rooms).some((k) => k !== 'task' || !same(state.rooms[k].spec, room)) ||
     state.controller !== layoutSupervisorId() ||
     !same(templates, compiled.templates) ||
-    Object.keys(state.participants).length !== room.members.length ||
-    room.members.some((key) => {
+    Object.keys(state.participants).length !== room.members.length + removed.length ||
+    removed.some(([key, p]) => !p.instance || room.members.includes(key)) ||
+    Object.keys(state.participants).some((key) => {
       const p = state.participants[key];
       return (
         !p?.owned ||
         (additions.length > 0 && !p.instance && Object.hasOwn(state.definition.participants, key)) ||
-        p.retired ||
+        (p.retired && !p.removed) ||
         p.instance?.remote ||
         (p.instance &&
           (p.instance.temporary !== true ||

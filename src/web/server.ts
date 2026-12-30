@@ -67,12 +67,12 @@ import type { RoleRemovalService } from '../application/role-removal-service.js'
 import type { SessionRemovalService } from '../application/session-removal.js';
 import { ROLE_NAME_RE } from '../config.js';
 import type { TaskRoomApplicationService } from '../application/task-room-service.js';
-import { scheduleAssociationReconcile } from '../application/session-missions.js';
+import { scheduleAssociationReconcile, sessionLookupFrom } from '../application/session-missions.js';
 import { workingFilesSummary } from '../rooms-tasks/workspace-removal.js';
 import type { RoomLayoutDefinitions } from '../application/room-layout-definitions.js';
 import type { PresetProvenance } from '../application/preset-provenance.js';
 import { TaskListError } from '../rooms-tasks/task-lists.js';
-import { MemberAdditionRejected } from '../application/member-choice.js';
+import { MemberRequestRejected } from '../application/member-choice.js';
 import { acknowledgeTaskProgress, acknowledgeTaskReview, contributionUnread, resolveTaskRef, TaskStateError } from '../rooms-tasks/task-state.js';
 import { CONTRIBUTION_CUTOFF_MAX, CONTRIBUTION_PAGE_MAX, listTaskContributions, readTaskContributions, type ContributionCutoff } from '../rooms-tasks/task-contributions.js';
 import { MissionKeyError } from '../rooms-tasks/mission-keys.js';
@@ -970,6 +970,9 @@ export async function buildWebServer(
     reply.header('Content-Disposition', `attachment; filename*=UTF-8''${encodeURIComponent(artifact.name).replace(/'/g, '%27')}`);
     return reply.type('application/octet-stream').send(bytes);
   });
+  const memberRefused = (reply: import('fastify').FastifyReply, error: MemberRequestRejected) =>
+    reply.code(409).send({ error: { code: 'member_not_accepted', message: error.message,
+      reason: error.details?.reason, field: error.field }, accepted: false });
   app.post('/api/v1/tasks/:id/members/preview', async request => {
     const { guard } = creationAccess(auth.authenticate(request, true));
     return taskApi(() => requireTaskRooms().previewMember(taskRef(request),
@@ -983,10 +986,38 @@ export async function buildWebServer(
       guard();
       reply.code(result.state==='running'?202:200);return result;
     } catch(error) {
-      if(error instanceof MemberAdditionRejected)
-        return reply.code(409).send({error:{code:'member_not_accepted',message:error.message,reason:error.details?.reason},accepted:false});
+      if(error instanceof MemberRequestRejected) return memberRefused(reply,error);
       throw error;
     }
+  });
+  // Stops and retires an agent this mission created. An attached session or
+  // permanent agent only leaves the mission and keeps running.
+  app.delete('/api/v1/tasks/:id/members/:member', async (request, reply) => {
+    const session = auth.authenticate(request, true);
+    const { guard } = creationAccess(session);
+    const { member } = request.params as { member: string };
+    const { requestId } = (request.body ?? {}) as { requestId?: unknown };
+    const taskId = taskRef(request);
+    try {
+      const result = await taskApi(() => requireTaskRooms().removeMember(taskId,
+        { requestId: requestId as string, member }, sessionLookupFrom(() => services.query.list(true)), guard));
+      publishFleetResourceCommit(stateRoot());
+      await audit.record({ requestId: request.id, browser: session.id, action: 'task.member.remove', result: result.state });
+      guard();
+      reply.code(result.state === 'running' ? 202 : 200);
+      return result;
+    } catch (error) {
+      if (error instanceof MemberRequestRejected) return memberRefused(reply, error);
+      throw error;
+    }
+  });
+  app.get('/api/v1/tasks/:id/member-removals/:requestId', async request => {
+    const { guard } = creationAccess(auth.authenticate(request));
+    const { requestId } = request.params as { requestId: string };
+    const receipt = await taskApi(() => requireTaskRooms().memberRequest(taskRef(request), requestId));
+    guard();
+    if (receipt?.operation !== 'remove') throw new FleetError('resource_not_found', 'Member removal not found');
+    return receipt;
   });
   app.get('/api/v1/tasks/:id/member-additions/:requestId', async request => {
     const { guard } = creationAccess(auth.authenticate(request));
