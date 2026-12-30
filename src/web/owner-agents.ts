@@ -7,6 +7,7 @@ import { SESSION_BACKENDS } from '../session/backends.js';
 import { SessionManagement, modelChange } from '../application/session-management.js';
 import { z } from 'zod';
 import { FleetError } from '../application/errors.js';
+import { memberProblem } from '../application/member-choice.js';
 import { OwnerChoiceError, appOwner, isAgentPermission, workspaceAssistant, workScope, type Admission, type Outcome } from '../application/owner-operations.js';
 import { renamePersistentAgent } from '../application/agent-name.js';
 import { SessionCatalog } from '../application/session-catalog.js';
@@ -52,6 +53,12 @@ const invalid = (): never => {
 const forbid = (): never => {
   throw new FleetError('forbidden', 'Operation unavailable for this target');
 };
+
+/** An agent a mission created stops with that mission or through its membership. Say so. */
+async function assertStandalone(s: WebServices, id: string) {
+  const row = (await s.query?.list(true))?.find(({ role }) => role.id === id);
+  if (row?.role.missionOwned) throw memberProblem('mission_member');
+}
 
 export function boundOwner(a: Admission) {
   if (isAgentPermission(a.input)) {
@@ -318,6 +325,7 @@ export async function agentAction(
     case 'agent.stop':
     case 'agent.restart':
     case 'agent.fresh': {
+      if (action === 'agent.stop') await assertStandalone(s, id);
       const operation = (
         {
           'agent.start': 'start',
@@ -338,6 +346,7 @@ export async function agentAction(
     }
     case 'session.hide': {
       if (id.toLowerCase() === 'assistant') forbid();
+      await assertStandalone(s, id);
       const hidden = await s.sessionRemoval!.removeRole(id, key,guard);
       if (!hidden) return fail();
       return { ...done, roleId: id };

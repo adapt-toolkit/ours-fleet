@@ -44,7 +44,8 @@ For direct room creation the chosen composition takes effect in one command. Fle
 | Finish or cancel | `task.finish`, `task.cancel` | finishTask, cancelTask, launchTaskSettlement | A within mission authority | Settlement pending, archived evidence |
 | Delete mission, remove working files only | `task.delete`, `task.files` | requestTaskDeletion, launchTaskDeletionWorker, removeTaskWorkingFiles | A with authority to delete | Exact target, Done only for files, preserve review |
 | Progress and To review | existing task tools and `task.progress`, `task.report` | task progress store, setTaskReviewMarkdown | A | Attribution and expected markdown, no forged Owner |
-| Add mission member, inspect receipt | `member.preview`, `member.add`, `member.get` | previewMember, addMember, memberAddition | A | Conflict, same request starts once |
+| Add or replace mission member, inspect receipt | `member.preview`, `member.add`, `member.get` | previewMember, addMember, memberRequest | A | Conflict, same request starts once |
+| Remove mission member | `member.remove` | removeMember, memberRequest | A | Own agent retired, attached session keeps running |
 | Attach, detach existing session, read receipt | `session.attach`, `session.detach`, `session.linkStatus` | sessionMissions.attach/detach/receipt | A | No relaunch or ownership change |
 | Choose layout, inspect rooms, open, close, retry cleanup | `task.layout`, `task.rooms`, `room.open`, `room.close`, `room.cleanup` | setTaskLayout, taskLayout, launchTaskLayoutOperation, retryTaskLayoutCleanup | A | Revision, pending and duplicate workers |
 | Create list, suggest or set prefix, rename, delete with destination | `list.create`, `list.suggest`, `list.prefix`, `list.rename`, `list.delete` | createTaskList, suggestTaskListPrefix, setTaskListPrefix, renameTaskList, deleteTaskList | A for suggestion and list names, W for global changes | Prefix collision, destination and retained missions |
@@ -89,7 +90,11 @@ Only the actual secret input or use of a client-held credential belongs to the p
 
 Use `fleet_owner` with `member.add` to add a participant to a supported active room or the built-in Empty layout. Provide a unique technical slot, role, agentTemplate and optional brain. Read `choices` for `templateRoles` and `configurationRevision`. An optional `member.preview` shows the proposed selection. Pass its hash to check that selection when adding the participant. Use `session.attach` to associate an existing session without restarting it.
 
-The App and tool accept one seat per operation. Keep the same request ID and slot while inspecting or replaying an addition. A separate seat uses a new ID and slot. The service checks room eligibility, capacity and current configuration. Check `member.get` using the requestId in the receipt before starting another operation after an interruption.
+`brain` is `{"ref":"<saved Brain>"}` or `{"inline":{"harness","session","model","effort"}}`. An invalid field is rejected by name before anything is recorded or started.
+
+Use `member.remove` with `member`, a participant key or agent from `task.rooms`. An agent the mission created leaves the room, stops and is retired. Its record, conversation archive and room history stay. An attached session or permanent agent is only detached. A name that matches two participants is refused. To replace an agent, pass `replaces` to `member.add`: the previous agent is removed only after the new one joins. An attached session cannot be replaced this way: add the new agent, then remove the session. Removal and replacement belong to the Assistant or the agent that created the mission, not to its members. One request ID names one operation: using it again for a different one is refused.
+
+The App and tool accept one seat per operation. Keep the same request ID and slot while inspecting or replaying an addition. A separate seat uses a new ID and slot. The service checks room eligibility, capacity and current configuration. Check `member.get` using the requestId you sent, or its receipt, before starting another operation after an interruption.
 
 ### Installed-package check
 

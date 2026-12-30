@@ -62,7 +62,9 @@ export interface LayoutSupervisor {
   /** Retire the exact instance, or confirm it is already stopped; never stop a replacement. */
   retire(instance: LayoutInstance): Promise<void>;
 }
-type ParticipantState = { instance?: LayoutInstance; owned: boolean; retired?: boolean; participant?: string; room?: string; task_supervised?: boolean };
+/** `removed` is durable intent: the participant no longer counts as a member, even
+ * while its seat or process still has to be cleaned up. `retired` confirms the end. */
+type ParticipantState = { instance?: LayoutInstance; owned: boolean; retired?: boolean; removed?: { at: string }; left_rooms?: boolean; participant?: string; room?: string; task_supervised?: boolean };
 type RoomState = {
   spec: LayoutRoom; native?: CoworkRoomCreateResult; ready: string[];
   state: 'provisioning' | 'active' | 'closed'; owner_ready?: boolean; owner_admitted?: boolean;
@@ -111,6 +113,16 @@ export function validateLayout(def: LayoutDefinition): void {
   }
   for (const key of [...Object.keys(def.rooms), ...Object.keys(def.participants)])
     need(/^[a-zA-Z][a-zA-Z0-9_-]*$/.test(key) && !['constructor', 'prototype', '__proto__'].includes(key), 'invalid layout key');
+}
+
+/** The room's current membership: its pinned source, runtime additions, minus removals. */
+export function currentRoomSpec(s: RoomLayoutState, key: string): LayoutRoom {
+  const spec = s.definition.rooms[key];
+  const additions = Object.entries(s.additional_members ?? {}).filter(([, member]) => member.room === key);
+  const present = (member: string) => !s.participants[instanceKey(s.definition, member, key)]?.removed;
+  const roles = Object.entries({ ...spec.roles, ...Object.fromEntries(additions.map(([name, member]) => [name, member.role])) });
+  return { ...spec, members: [...spec.members, ...additions.map(([name]) => name)].filter(present),
+    roles: Object.fromEntries(roles.filter(([member]) => present(member))) };
 }
 
 class LayoutMembershipError extends Error {}
@@ -233,10 +245,8 @@ export class RoomLayout {
     }
     commit(result); delete s.uncertain; delete s.durableAssignment; this.save(s);
   }
-  private async activateRoom(s: RoomLayoutState, key: string, spec: LayoutRoom, manual?: LayoutAddition, initialReview?: LayoutSeatReview): Promise<void> {
-    const additions = Object.entries(s.additional_members ?? {}).filter(([, member]) => member.room === key);
-    spec = { ...spec, members: [...spec.members, ...additions.map(([name]) => name)],
-      roles: { ...spec.roles, ...Object.fromEntries(additions.map(([name, member]) => [name, member.role])) } };
+  private async activateRoom(s: RoomLayoutState, key: string, manual?: LayoutAddition, initialReview?: LayoutSeatReview): Promise<void> {
+    const spec = currentRoomSpec(s, key);
     if (s.owner) need(this.owner && canonicalJson(s.owner) === canonicalJson(ownerReference(this.owner)), 'room owner configuration changed');
     this.checkOwnerRoles(s.definition);
     need(s.rooms[key]?.state !== 'closed', 'room closed');
@@ -322,7 +332,7 @@ export class RoomLayout {
   activate(actor: string, key: string, recoverTeam=false, initialReview?: LayoutSeatReview): Promise<void> {
     return this.operation(actor, async s => {
       need(own(s.definition.rooms, key), 'unknown room');
-      await this.activateRoom(s, key, s.definition.rooms[key], undefined, initialReview);
+      await this.activateRoom(s, key, undefined, initialReview);
     },false,recoverTeam?key:undefined);
   }
   async recoverAddition(
@@ -367,7 +377,7 @@ export class RoomLayout {
       room.spec.members = room.spec.members.filter((member) => member !== slot);
       if (room.spec.roles) delete room.spec.roles[slot];
       need(
-        Object.keys(s.participants).length === room.ready.length &&
+        Object.values(s.participants).filter((p) => !p.removed).length === room.ready.length &&
           room.ready.every(
             (member) => s.participants[member]?.instance && room.spec.members.includes(member),
           ) &&
@@ -409,7 +419,7 @@ export class RoomLayout {
         this.save(s);
       }
       try {
-        await this.activateRoom(s, input.room, s.definition.rooms[input.room], input);
+        await this.activateRoom(s, input.room, input);
       } catch (error) {
         if (error instanceof MemberNotStarted) {
           need(!existing && !s.uncertain && !s.participants[input.key]?.instance &&
@@ -421,10 +431,57 @@ export class RoomLayout {
       }
     });
   }
+  /**
+   * Take a participant out of every open room, then retire the process this run created. A
+   * borrowed instance only leaves the rooms. The intent is saved first and each step accepts
+   * work that is already done, so repeating an interrupted removal finishes it.
+   */
+  removeMember(actor: string, key: string): Promise<void> {
+    return this.operation(actor, async s => {
+      const p = own(s.participants, key) ? s.participants[key] : undefined;
+      need(p, 'unknown participant');
+      if (p.removed && (p.retired || !p.owned) && p.left_rooms) return;
+      need(p.instance, 'participant has not started');
+      const member = p.participant ?? key;
+      const rooms = Object.values(s.rooms).filter(room => room.native && room.state !== 'closed');
+      need(rooms.every(room => room.state === 'active'), 'room setup is not finished');
+      const cid = canonicalAddress(p.instance.cid);
+      if (!p.removed) {
+        p.removed = { at: new Date().toISOString() };
+        for (const [name, room] of Object.entries(s.rooms)) {
+          room.ready = room.ready.filter(item => item !== member || instanceKey(s.definition, item, name) !== key);
+          room.spec = currentRoomSpec(s, name);
+        }
+        this.save(s);
+      }
+      if (!p.left_rooms) {
+        for (const room of rooms) await this.vacateSeat(room, cid);
+        p.left_rooms = true; this.save(s);
+      }
+      if (p.owned) {
+        await this.supervisor.retire(p.instance);
+        p.retired = true; this.save(s);
+      }
+    });
+  }
+  /** The room's own roster decides: a lost reply after a completed removal is a success. */
+  private async vacateSeat(room: RoomState, cid: string): Promise<void> {
+    const { room_id, identity_cid } = room.native!;
+    const native = await this.cowork.getRoom(room_id);
+    need(native?.identity_cid === identity_cid, 'native room missing or changed');
+    need(this.cowork.removeParticipant, 'this Cowork connection cannot remove a room seat');
+    let failure: unknown;
+    try { await this.cowork.removeParticipant(room_id, cid); }
+    catch (error) { failure = error; }
+    const seats = await this.cowork.getSeats(room_id);
+    if (seats.some(seat => canonicalAddress(seat.identity_cid) === cid && seat.seat_state !== 'removed'))
+      throw failure ?? Error('the room still lists this participant');
+  }
   /** Observation only. Never activate a declared room or reconcile an unknown effect here. */
   async readiness(): Promise<import('./live-readiness.js').TaskReadinessIssue | undefined> {
     const s = this.snapshot();
-    if (s.uncertain || s.closing) return { state: 'unknown', reason: 'layout_transition' };
+    if (s.uncertain || s.closing || Object.values(s.participants).some(p => p.removed && !(p.left_rooms && (p.retired || !p.owned))))
+      return { state: 'unknown', reason: 'layout_transition' };
     const active = Object.entries(s.rooms).filter(([, room]) => room.state === 'active');
     if (!active.length || s.closed) return { state: 'degraded', reason: 'layout_no_active_room' };
     const checked = new Set<string>();

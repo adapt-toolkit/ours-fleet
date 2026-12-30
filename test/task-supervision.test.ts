@@ -327,6 +327,29 @@ it.each(['legacy','allocated'])('uses explicit %s layout ownership and excludes 
   expect(resume).not.toHaveBeenCalled(); expect(liveness).not.toHaveBeenCalled();
 });
 
+it('lets an agent added to a custom team run in the mission folder, until it is removed', async () => {
+  const task = createTask({ title: 'Custom team', origin: { type: 'cli' }, layout: { name: 'assistant-custom', definition_hash: 'hash' } });
+  const { updateTaskContribution } = await import('../src/rooms-tasks/task-state.js');
+  updateTaskContribution(task.task_id, t => {
+    t.assistant_team = { request: { kind: 'custom', seats: [] }, seats: [{ key: 'lead' }] } as never;
+    return { value: undefined, changed: true };
+  });
+  const runId = task.layout!.run_id, key = 'reviewer', action = `${runId}:${key}`;
+  const name = allocateLayoutMemberName(runId, key, [{ label: 'Critic', source: 'role_override' }]);
+  const dir = agentDir(name, true); mkdirSync(dir, { recursive: true });
+  writeFileSync(join(dir, 'role.yaml'), stringify({ name, identity: name, cwd: task.workspace!.path }));
+  writeFileSync(join(dir, 'creation.json'), JSON.stringify({ role: name, creationActionId: action }));
+  prepareTempSupervisor(dir, name, { taskId: task.task_id, layout: { runId, participant: key }, creationActionId: action });
+  mkdirSync(join(stateRoot(), 'layouts'), { recursive: true });
+  const save = (run: object) => writeFileSync(join(stateRoot(), 'layouts', runId + '.json'), JSON.stringify(run));
+  save({ participants: { [key]: { owned: true } }, additional_members: { [key]: { room: 'task' } } });
+  expect(taskSupervisorMayRun(name)).toBe(true);
+  save({ participants: { [key]: { owned: true, removed: { at: 'now' } } }, additional_members: { [key]: { room: 'task' } } });
+  expect(taskSupervisorMayRun(name)).toBe(false);
+  save({ participants: { [key]: { owned: true } } }); // neither planned nor added
+  expect(() => taskSupervisorMayRun(name)).toThrow('TASK_WORKSPACE_MISMATCH');
+});
+
 it('removes the exact retained service after losing live task member state', async () => {
   const f = fixture(), exec = vi.fn(async () => ({ code: 0, stdout: 'active', stderr: '' }));
   await makeTempSupervisorLauncher({ platform: 'linux', supervisor: 'systemd', exec })(

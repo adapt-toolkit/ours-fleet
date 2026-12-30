@@ -20,7 +20,7 @@ import { stateRoot } from '../paths.js';
 import { launchFleetWorker } from '../rooms-tasks/external-worker.js';
 import { layoutSupervisorId } from '../rooms-tasks/layout-control.js';
 import { layoutRunPath, RoomLayoutService } from '../rooms-tasks/layout-service.js';
-import type { RoomLayoutState } from '../rooms-tasks/layout.js';
+import { currentRoomSpec, type RoomLayoutState } from '../rooms-tasks/layout.js';
 import { FleetError } from './errors.js';
 import type { TaskLayoutLink, TaskRecord } from '../rooms-tasks/types.js';
 import { allocateLayoutMemberName, ownedLayoutRetirementSeats } from '../rooms-tasks/layout-member-retirement.js';
@@ -47,7 +47,9 @@ export interface TaskLayoutView {
   closed: boolean; closing: boolean; uncertain?: string;
   rooms: TaskLayoutRoomView[];
   owner_attached?: boolean; anonymous?: boolean;
-  participants: Array<{ key: string; participant?: string; room?: string; agent_template?: string; owned: boolean; retired: boolean; agent?: string; cid?: string }>;
+  participants: Array<{ key: string; participant?: string; room?: string; agent_template?: string; owned: boolean; retired: boolean;
+    /** Taken off the mission; `removing` while its seat or process still needs cleanup. */
+    removed?: true; removing?: true; agent?: string; cid?: string }>;
   operation?: TaskLayoutOperationRecord;
 }
 
@@ -248,6 +250,21 @@ export class TaskLayouts {
     });
   }
 
+  /** Repeatable: an interrupted removal continues from its saved step. */
+  async removeMember(task: TaskRecord, key: string): Promise<void> {
+    await this.recoverAddition(task);
+    const link = task.layout!;
+    await this.withTaskLock(link.run_id, async () => {
+      const current = readTask(task.task_id);
+      assertLayoutOpenable(current);
+      this.verifyProvenance(current);
+      if (!supportsMissionAdditions(current) || current.layout?.run_id !== link.run_id)
+        throw new FleetError('conflict', 'Mission membership changed.');
+      // Leaving needs no owner invitation or launch account, so neither can block it.
+      await this.service().open(link.run_id, true).removeMember(layoutSupervisorId(), key);
+    });
+  }
+
   private verifyProvenance(task: TaskRecord): void {
     const link = task.layout!, path = this.provenancePath(link.run_id);
     let provenance: RunProvenance | undefined;
@@ -318,11 +335,10 @@ export class TaskLayouts {
       ...(state.uncertain ? { uncertain: state.uncertain } : {}),
       rooms: Object.entries(state.definition.rooms).map(([key, spec]) => {
         const room = state.rooms[key];
-        const additions = Object.entries(state.additional_members ?? {}).filter(([, member]) => member.room === key);
-        const roles = { ...spec.roles, ...Object.fromEntries(additions.map(([name, member]) => [name, member.role])) };
+        const { members, roles } = currentRoomSpec(state, key);
         return {
-          key, goal: spec.goal, members: [...spec.members, ...additions.map(([name]) => name)],
-          ...(Object.keys(roles).length ? { roles } : {}),
+          key, goal: spec.goal, members,
+          ...(roles && Object.keys(roles).length ? { roles } : {}),
           state: room?.state ?? 'declared', ready: [...(room?.ready ?? [])],
           ...(room?.native ? { room_id: room.native.room_id, identity_cid: room.native.identity_cid } : {}),
         };
@@ -330,6 +346,7 @@ export class TaskLayouts {
       participants: Object.entries(state.participants).map(([key, p]) => ({
         key, ...(p.participant ? { participant: p.participant, room: p.room } : {}),
         agent_template: state.definition.participants[p.participant ?? key]?.agent_template ?? state.additional_members?.[key]?.template, owned: p.owned, retired: Boolean(p.retired),
+        ...(p.removed ? { removed: true as const, ...(p.left_rooms && (p.retired || !p.owned) ? {} : { removing: true as const }) } : {}),
         ...(p.instance?.agent ? { agent: p.instance.agent } : {}), ...(p.instance?.cid ? { cid: p.instance.cid } : {}),
       })),
     };

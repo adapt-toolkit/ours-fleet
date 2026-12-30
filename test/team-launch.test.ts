@@ -120,6 +120,17 @@ it.each([
   await expect(guard()(state, 'spawn:developer')).rejects.toThrow();
   expect(probe).not.toHaveBeenCalled();
 });
+it('accepts a member removed on purpose but no other change to the roster', async () => {
+  // Members are recorded with their launched instance; only then can they be removed.
+  const { allocateLayoutMemberName } = await import('../src/rooms-tasks/layout-member-retirement.js');
+  const agent = allocateLayoutMemberName('task-' + taskId, 'critic', [{ label: 'Critic', source: 'template_ref' }]);
+  state.participants.critic = { owned: true, retired: true, removed: { at: 'now' }, left_rooms: true,
+    instance: { supervisor: state.controller, agent, temporary: true, launch: 'l', cid: 'c', session: 's' } };
+  await guard()(state, 'spawn:developer');
+  expect(probe).toHaveBeenCalledOnce();
+  state.participants.critic.instance = undefined;
+  await expect(guard()(state, 'spawn:developer')).rejects.toThrow();
+});
 it('rechecks cancellation while the account probe is pending', async () => {
   probe.mockImplementationOnce(async () => {
     beginTaskDeletionIntent(taskId, { kind: 'local_control', surface: 'cli' });

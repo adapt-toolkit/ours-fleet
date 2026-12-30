@@ -7,6 +7,7 @@ import { stateRoot } from '../paths.js';
 import { canonicalAddress, samePrincipal } from '../ours-address.js';
 import type { CoworkAdapter } from '../rooms-tasks/cowork-adapter.js';
 import type { TaskRecord } from '../rooms-tasks/types.js';
+import { memberReceiptPath, reserveMemberRequest } from '../rooms-tasks/member-requests.js';
 import { FleetError } from './errors.js';
 import type { RoleRecord } from './types.js';
 
@@ -111,7 +112,7 @@ export interface SessionMissionDeps {
 }
 
 const ROLE_ID = /^[A-Za-z0-9][A-Za-z0-9._@-]{0,200}$/;
-const REQUEST_ID = /^[A-Za-z0-9_-]{8,80}$/;
+export const REQUEST_ID = /^[A-Za-z0-9_-]{8,80}$/;
 const ACTIVE_STATES = new Set(['active', 'review']);
 /** Seats for attached sessions use one room role, so they never collide with a template member's role. */
 export const SESSION_ROOM_ROLE = 'session';
@@ -119,7 +120,7 @@ export const SESSION_ROOM_ROLE = 'session';
 const root = () => join(stateRoot(), 'session-associations');
 const keyOf = (roleId: string) => createHash('sha256').update(`role:${roleId}`).digest('hex');
 const associationPath = (roleId: string) => join(root(), 'links', `${keyOf(roleId)}.json`);
-const receiptPath = (requestId: string) => join(root(), 'receipts', `${requestId}.json`);
+const receiptPath = (requestId: string) => memberReceiptPath('association', '', requestId);
 const historyPath = (roleId: string) => join(root(), 'history', `${keyOf(roleId)}.json`);
 const nativeKey = (harness: string, nativeId: string) => createHash('sha256').update(`native:${harness}:${nativeId}`).digest('hex');
 const nativeHistoryPath = (harness: string, nativeId: string) => join(root(), 'history', `${nativeKey(harness, nativeId)}.json`);
@@ -138,6 +139,13 @@ const write = (path: string, value: unknown) => {
 };
 const message = (error: unknown) => error instanceof Error ? error.message : String(error);
 
+export type AssociationReceiptView = Omit<AssociationReceipt, 'hash'>;
+export function associationReceipt(requestId: string): AssociationReceiptView | undefined {
+  const receipt = REQUEST_ID.test(requestId) ? readJson<AssociationReceipt>(receiptPath(requestId)) : undefined;
+  if (!receipt) return;
+  const { hash: _hash, ...view } = receipt;
+  return view;
+}
 export function readAssociation(roleId: string): SessionAssociation | undefined {
   if (!ROLE_ID.test(roleId)) return undefined;
   const value = readJson<SessionAssociation>(associationPath(roleId));
@@ -198,13 +206,12 @@ export class SessionMissionService {
 
   private now() { return (this.deps.now ?? (() => new Date()))().toISOString(); }
 
-  receipt(requestId: string): Omit<AssociationReceipt, 'hash'> {
+  receipt(requestId: string): AssociationReceiptView {
     if (!REQUEST_ID.test(requestId)) throw new FleetError('invalid_request', 'invalid request ID');
-    const receipt = readJson<AssociationReceipt>(receiptPath(requestId));
+    const receipt = associationReceipt(requestId);
     this.deps.guard?.();
     if (!receipt) throw new FleetError('resource_not_found', 'No such attach or detach request');
-    const { hash: _hash, ...view } = receipt;
-    return view;
+    return receipt;
   }
 
   private async once(requestId: string, operation: AssociationReceipt['operation'], roleId: string, taskId: string,
@@ -223,7 +230,7 @@ export class SessionMissionService {
         return view;
       }
       let receipt: AssociationReceipt = { requestId, operation, roleId, taskId, state: 'running', hash, updatedAt: this.now() };
-      write(path, receipt);
+      await reserveMemberRequest('association', taskId, requestId, () => write(path, receipt));
       const record = (update: Partial<AssociationReceipt>) => {
         receipt = { ...receipt, ...update, updatedAt: this.now() };
         write(path, receipt);

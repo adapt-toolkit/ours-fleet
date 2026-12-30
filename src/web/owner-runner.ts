@@ -33,6 +33,7 @@ import { redeem } from './owner-bridge.js';
 
 // The generic journal is not proof of access to the member's original room.
 // A revoked or replaced binding must not disclose its stored role or retry it.
+// The member's own receipt, not the journal, says how far the request got.
 async function memberOutcome(s: WebServices, a: Admission, result: Outcome): Promise<Outcome> {
   const unknown = { state: 'uncertain', code: 'unconfirmed' };
   if (!boundOwner(a)) return unknown;
@@ -40,8 +41,8 @@ async function memberOutcome(s: WebServices, a: Admission, result: Outcome): Pro
   if (!s.taskRooms || typeof result.taskId !== 'string' || typeof result.requestId !== 'string'
       || result.requestId !== result.receipt) return unknown;
   try {
-    const member = await s.taskRooms.memberAddition(result.taskId, result.requestId);
-    if (!boundOwner(a) || member.roleId !== result.roleId || member.taskId !== result.taskId ||
+    const member = await s.taskRooms.memberRequest(result.taskId, result.requestId);
+    if (!boundOwner(a) || !member || member.roleId !== result.roleId || member.taskId !== result.taskId ||
         member.requestId !== result.requestId) return unknown;
     const status = memberStatus(member);
     return status.state === 'uncertain' ? unknown : { receipt: result.receipt, ...status };
@@ -61,7 +62,7 @@ export async function executeOwner(s: WebServices, a: Admission, auth?: WebAuth)
   }
   if (action === 'receipt') {
     const stored = lookupStoredOperation(target, a);
-    if (stored?.memberAddition) return memberOutcome(s, a, stored.result);
+    if (stored?.member) return memberOutcome(s, a, stored.result);
     const previous = stored?.result;
     if (!previous) return { state: 'unknown' };
     if (!previous.application && typeof previous.actionId === 'string') {
@@ -126,7 +127,7 @@ export async function executeOwner(s: WebServices, a: Admission, auth?: WebAuth)
   if (s.configuration) publishFleetResourceCommit(s.configuration.path);
   // The receipt outlives this chat binding. Expose no revision or receipt
   // to a revoked chat, and never turn a dispatched action into a refusal.
-  if (action === 'member.add') return memberOutcome(s, a, result);
+  if (action === 'member.add' || action === 'member.remove') return memberOutcome(s, a, result);
   if (result.activeDeviceIds && !boundOwner(a)) return {state:'rejected',code:'forbidden'};
   if ((!a.actor || isAgentPermission(a.input) || ['agent.create', 'live.change', 'session.command', 'session.native'].includes(action)) &&
       result.state !== 'rejected' && !boundOwner(a))
