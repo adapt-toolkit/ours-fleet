@@ -728,3 +728,26 @@ it('gives untouched revision-17 charters the once-per-event reporting rules and 
   expect(existsSync(deleted)).toBe(false);
   for (const [path] of files) expect(readFileSync(join(root, path), 'utf8'), path).toBe(path === 'roles/Critic.yaml' ? custom : current.get(path));
 });
+
+it('gives untouched revision-18 defaults the Progress rules and preserves an edited one', () => {
+  const config = join(dir, 'silent-progress-upgrade.yaml');
+  bootstrapPresets(config);
+  const root = splitRootFor(config);
+  const files = [
+    ...['Coordinator', 'Critic', 'Developer', 'Engineer', 'LocalCoordinator'].map(name => [`roles/${name}.yaml`, name]),
+    ['agent_templates/LocalCoordinator.yaml', 'LocalCoordinator-template'],
+    ...['single', 'pair', 'engineering', 'team'].flatMap(name => [[`room_layouts/${name}.yaml`, `${name}-room-layout`], [`room_templates/${name}.yaml`, `${name}-room-template`]]),
+  ] as [string, string][];
+  const read = (path: string) => readFileSync(join(root, path), 'utf8');
+  const current = new Map(files.map(([path]) => [path, read(path)]));
+  for (const [path, text] of current)
+    expect(text.replace(/\s+/g, ' '), path).toMatch(/never the Owner's commands, corrections (or|and) clarifications|Owner's commands, corrections and clarifications to the team by direct message/);
+  for (const [path, fixture] of files) writeFileSync(join(root, path), readFileSync(new URL(`./fixtures/presets/${fixture}.revision-18.yaml`, import.meta.url)));
+  const edited = 'roles/Engineer.yaml';
+  const custom = read(edited).replace('stable `request_key`', 'stable `request_key` of mine');
+  writeFileSync(join(root, edited), custom);
+  const result = migratePackagedRoleDefaults(config, { write: true });
+  expect(result.customized).toContain(join(root, edited));
+  expect(result.removals).toEqual([]);
+  for (const [path] of files) expect(read(path), path).toBe(path === edited ? custom : current.get(path));
+});

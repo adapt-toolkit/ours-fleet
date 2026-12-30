@@ -67,7 +67,7 @@ function ownerAttentionGuidance(role: ResolvedRole): string[] {
     '- `secret` for credentials: supply secret_path for a new file in an existing directory on this host. Only the',
     '  file receipt reaches you. Configure the tool using that file. Never read or echo its contents into the session.',
     '- `alert` when only the Owner can unblock the work or must look at a failure.',
-    '- `update` for a finished result the Owner wants to know about, not for progress.',
+    '- `update` for a finished result the Owner wants to know about, not for a milestone already in Progress.',
     'Answer the Owner in the same session or chat they wrote in. Keep room messages, peer DMs and mission records',
     'internal. If the status tools are unavailable, say so and ask in your normal channel.',
   ];
@@ -144,9 +144,10 @@ function taskReviewGuidance(taskId: string | undefined): string[] {
     'its writer clears it: read `revision` with `fleet_task_review_show`, then call',
     '`fleet_task_review_clear` with `expected_revision` (or',
     `\`ours-fleet task review-package ${taskId} --clear --expected-revision <n>\`); a conflict means newer content.`,
-    'The task **Progress** log (`fleet_task_progress_list`) is the mission\'s record of significant verified facts,',
-    'at most 400 characters each. The Owner reads it on the mission; it notifies nobody and is not a way to reach',
-    'them. Append to it only when your role instructions make you its writer; otherwise post such facts in the room.',
+    'The task **Progress** log (`fleet_task_progress_list`) holds significant verified milestones from the agents\' side,',
+    'at most 400 characters each, never the Owner\'s commands, corrections or clarifications. Each entry is shown to the',
+    'Owner as a status, so nothing else may repeat it; it is not a way to ask them. Append to it only when your role',
+    'instructions make you its writer; otherwise post such facts in the room.',
   ];
 }
 

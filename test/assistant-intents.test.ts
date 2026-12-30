@@ -266,10 +266,10 @@ it('records a post-start clarification once and leaves the approved team and tas
   await expect(invoke({ ...request, text: 'Changed.' })).rejects.toThrow();
   const task = getTask(taskId);
   expect(task.progress?.map((p) => p.text)).toEqual(['Include mobile.']);
-  // The Owner's own clarification is recorded on the mission only: no Feed card, no notification.
-  expect(listFeed({ kind: 'global' }).items).toEqual([]);
-  expect(listTaskContributions().unread_total).toBe(0);
-  expect(JSON.stringify(task.notification_events ?? [])).not.toContain('Include mobile.');
+  // Like every Progress entry, it is one Feed card, one unread item and one notification, also after the replay.
+  expect(listFeed({ kind: 'global' }).items.map((item) => [item.kind, item.title])).toEqual([['progress', 'Include mobile.']]);
+  expect(listTaskContributions().unread_total).toBe(1);
+  expect(task.notification_events?.filter((event) => event.body === 'Include mobile.')).toHaveLength(1);
   expect(task.brief).toBe(draft.brief);
   expect(task.assistant_team).toEqual(started.assistant_team);
   expect(start).not.toHaveBeenCalled();

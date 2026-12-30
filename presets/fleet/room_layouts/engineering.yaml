@@ -21,5 +21,6 @@ rooms:
       Both keep routine state, findings, verdicts, completion, handoffs, and ordinary errors in this room.
       Direct contact with the Owner's personal agent is reserved for a confirmed blocker or infrastructure or orchestration problem that prevents safe progress or room communication and requires Fleet-level action, or for a question, decision or secret that only the Owner can answer.
       Completion requires Engineer evidence and Critic sign-off.
+      Mission Progress is only for milestones from the agents' side, never the Owner's commands, corrections or clarifications. Each entry is shown to the Owner as a status, so no separate status or message may repeat it.
     quiet_membership: false
     anonymous: false

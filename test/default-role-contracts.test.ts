@@ -185,6 +185,14 @@ describe('packaged default role contract', () => {
         expect(local).toMatch(/Never echo the Owner's own words, send timed updates/);
         for (const name of ['Developer', 'Engineer', 'LocalCoordinator', 'Coordinator'])
           expect(persona(name), `${source}:${name}`).not.toMatch(/Owner review required/);
+        // A Progress entry is itself shown to the Owner, and never holds the Owner's own input.
+        for (const name of ['Developer', 'Engineer', 'LocalCoordinator', 'Coordinator']) {
+          expect(persona(name), `${source}:${name}`).toMatch(/Progress entry is already shown to the Owner as a status|Each entry is shown to the Owner as a status/);
+          expect(persona(name), `${source}:${name}`).toMatch(/only for milestones from the agents' side/);
+          expect(persona(name), `${source}:${name}`).toMatch(/Owner's commands, corrections (or|and) clarifications/);
+          expect(persona(name), `${source}:${name}`).not.toMatch(/notifies nobody|record a clarification/);
+        }
+        expect(persona('Coordinator')).toMatch(/clarifications to the team by direct message/);
         for (const name of ['Developer', 'Engineer'])
           expect(persona(name), `${source}:${name}`).toMatch(/you do not speak to the Owner for the mission.*Publish no status yourself unless/);
         expect(persona('Critic')).toMatch(/You do not speak to the Owner for the mission: publish no status unless/);

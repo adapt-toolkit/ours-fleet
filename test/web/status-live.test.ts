@@ -6,7 +6,7 @@ import { buildWebServer } from '../../src/web/server.js';
 import { RoleRepository } from '../../src/application/role-repository.js';
 import { FleetQueryService } from '../../src/application/fleet-query-service.js';
 import { createTask, listTasks } from '../../src/rooms-tasks/task-state.js';
-import { appendTaskProgress, setTaskReviewMarkdown } from '../../src/rooms-tasks/task-review.js';
+import { appendTaskProgress } from '../../src/rooms-tasks/task-review.js';
 import { publishStatus, recordAnswer, setAnswerDelivery } from '../../src/statuses/status-store.js';
 import { writeV2Fixture } from '../v2-fixture.js';
 
@@ -49,7 +49,7 @@ async function live() {
   return { task, until, feeds, register };
 }
 
-it('a statuses view follows its scope live: publications, answers and To review re-project it; Progress never enters it', async () => {
+it('a statuses view follows its scope live: publications, answers and mission Progress re-project it', async () => {
   const { task, until, feeds, register } = await live();
   for (const bad of [{ scope: 'agent' }, { scope: 'mission' }, { scope: 'global', entityId: task.task_id }, { scope: 'team', entityId: 'x' }])
     expect((await register({ viewId: 'bad', resource: 'statuses', ...bad })).status, JSON.stringify(bad)).toBeGreaterThanOrEqual(400);
@@ -65,9 +65,7 @@ it('a statuses view follows its scope live: publications, answers and To review 
   recordAnswer(q.status_id, { expectedRevision: 1, submissionId: 'sub-0001', text: 'yes' });
   await until(() => feeds().some(feed => feed.items.find((item: any) => item.status_id === q.status_id)?.answer_delivery?.state === 'pending'));
   appendTaskProgress(task.task_id, { text: 'Milestone', author: { kind: 'agent', role: 'dev-1', identity_cid: DEV, surface: 'mcp' } });
-  setTaskReviewMarkdown(task.task_id, { markdown: 'Ready', expectedMarkdown: '', author: { kind: 'agent', role: 'dev-1', identity_cid: DEV, surface: 'mcp' } });
-  await until(() => feeds().some(feed => feed.items.some((item: any) => item.kind === 'review')));
-  expect(feeds().some(feed => feed.items.some((item: any) => item.kind === 'progress'))).toBe(false);
+  await until(() => feeds().some(feed => feed.items.some((item: any) => item.kind === 'progress')));
   // The mission scope never shows the author's statuses outside the mission.
   expect(feeds().every(feed => feed.items.every((item: any) => item.title !== 'Elsewhere'))).toBe(true);
 }, 30_000);

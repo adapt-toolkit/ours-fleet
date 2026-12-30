@@ -193,7 +193,7 @@ export function registerStatusAnswerRoutes(app: FastifyInstance, services: WebSe
     if (typeof body !== 'object' || Object.keys(body).some(key => key !== 'revision')) throw new FleetError('invalid_request', 'expected { revision }');
     try {
       if (request.params.statusId.startsWith('welcome:')) return seeWelcome(request.params.statusId, body.revision as number);
-      const projected = /^review:/.test(request.params.statusId);
+      const projected = /^(progress|review):/.test(request.params.statusId);
       if (projected) return markFeedItemSeen(request.params.statusId, body.revision as number);
       const result = markStatusSeen(request.params.statusId, body.revision as number);
       return { status: publicStatus(result.status), changed: result.changed };

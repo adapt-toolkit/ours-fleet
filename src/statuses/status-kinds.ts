@@ -16,6 +16,7 @@ export const STATUS_KINDS: Readonly<Record<string, StatusKindSpec>> = Object.fre
   secret: { publishable: true, answerable: true, push: '<Agent> requests a secret: <title>' },
   question: { publishable: true, answerable: true, push: '<Agent> asks: <title>' },
   alert: { publishable: true, answerable: false, push: '<Agent> needs attention: <title>' },
+  progress: { publishable: false, answerable: false, push: '<Agent> · <Mission> progress: <title>' },
   review: { publishable: false, answerable: false, push: '<Mission> ready for review: <title>' },
   permission: { publishable: false, answerable: true, push: '<Agent> needs permission: <title>' },
 });

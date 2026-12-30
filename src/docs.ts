@@ -506,8 +506,10 @@ agent identity gives no extra permission to publish, deploy or change accounts.
    operation with the same requestId and payload after a lost response.
 2. Edit a backlog brief with its expected version. Start and continue preserve
    App edits and return the updated version. Pass expectedBrief on continue
-   only if a specific saved description matters. Use clarify after startup: it
-   records a Progress entry and notifies nobody, so tell the room as well.
+   only if a specific saved description matters. Send the Owner's later
+   input to the team by direct message, in the mission's room or to the member
+   it concerns. Clarify adds a Progress entry, which the Owner is shown as a
+   status: never record the Owner's own input with it.
 3. Use start with single, pair, team or custom. A custom team can consist of
    one researcher or coordinator. Count all seats against tasks.team_limit,
    which defaults to four. An in_progress result means the launch is queued.
@@ -866,8 +868,10 @@ ours-fleet task review-package TASK --clear --expected-revision N [--markdown-fi
 \`\`\`
 
 A Progress entry is one significant verified fact in at most 400 Unicode code
-points; longer text is refused, never cut. Progress is read on the mission: it
-makes no Feed card and no notification, so it never replaces asking the Owner.
+points; longer text is refused, never cut. Each entry is
+shown to the Owner as a status in the Feed, with a notification, so no status or
+message may repeat it. Progress is only for milestones from the agents' side, never
+the Owner's commands, corrections or clarifications.
 The LocalCoordinator is the only Progress writer when the room has one; otherwise
 the Developer writes it. To review holds one current request for human review or
 decision (final acceptance, or one Owner decision that needs files or long
@@ -888,9 +892,9 @@ charters and the tool descriptions follow the same rules:
 
 ${OWNER_ATTENTION_RULES.join('\n')}
 
-Fleet enforces what it can: Progress entries and clarifications make no Feed card
-or notification; a To review request notifies once while it waits; and an
-identical update or alert still waiting unseen is not published again.
+Fleet shows each new Progress entry in the Feed and notifies once. It also enforces
+what it can: a To review request notifies once while it waits, and an identical
+update or alert still waiting unseen is not published again.
 
 ### ours app help
 

@@ -161,12 +161,15 @@ export function lastMissionForNative(harness: 'claude' | 'codex', nativeId: stri
   if (!NATIVE_ID.test(nativeId)) return undefined;
   return readJson<{ taskId?: string }>(nativeHistoryPath(harness, nativeId))?.taskId;
 }
-export function listAssociations(): SessionAssociation[] {
+/** `skipUnreadable` leaves out a damaged link instead of failing: for views, which one bad file must not hide. */
+export function listAssociations(options: { skipUnreadable?: boolean } = {}): SessionAssociation[] {
   let files: string[] = [];
   try { files = readdirSync(join(root(), 'links')).filter(file => file.endsWith('.json')); }
   catch { return []; }
   return files.flatMap(file => {
-    const value = readJson<SessionAssociation>(join(root(), 'links', file));
+    let value: SessionAssociation | undefined;
+    try { value = readJson<SessionAssociation>(join(root(), 'links', file)); }
+    catch (error) { if (options.skipUnreadable) return []; throw error; }
     return value?.version === 1 ? [value] : [];
   });
 }

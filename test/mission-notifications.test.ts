@@ -114,7 +114,7 @@ it('removing everything is a new review revision that asks nothing; a pristine t
   expect(contributionUnread(getTask(task.task_id)).review).toBe(false);
 });
 
-it('Progress never pushes; a waiting To review request pushes once, and again only after the Owner opened it', () => {
+it('each Progress entry pushes once; a waiting To review request pushes once, and again only after the Owner opened it', () => {
   const task = create();
   const before = events(task.task_id).length;
   const entry = appendTaskProgress(task.task_id, { text: 'milestone **one**', author, requestKey: 'k1' }).entry;
@@ -122,7 +122,9 @@ it('Progress never pushes; a waiting To review request pushes once, and again on
   setTaskReviewMarkdown(task.task_id, { markdown: 'r', expectedMarkdown: '', author });
   setTaskReviewMarkdown(task.task_id, { markdown: 'r', expectedMarkdown: '', author });
   const added = events(task.task_id).slice(before);
-  expect(added.map(e => e.eventId)).toEqual([`task:${task.task_id}:review:1`]);
+  const progress = `task:${task.task_id}:progress:${entry.id}`;
+  expect(added.map(e => e.eventId)).toEqual([progress, `task:${task.task_id}:review:1`]);
+  expect(added[0].body).toBe('milestone **one**');
   expect(added.every(e => e.delivery === 'push-only' && e.target.kind === 'task')).toBe(true);
   // Edits of a request the Owner has not opened yet are the same news.
   setTaskReviewMarkdown(task.task_id, { markdown: 'r with the verdict', expectedMarkdown: 'r', author });
@@ -131,5 +133,5 @@ it('Progress never pushes; a waiting To review request pushes once, and again on
   acknowledgeTaskReview(task.task_id, 2);
   expect(events(task.task_id).slice(before)).toEqual(added);
   setTaskReviewMarkdown(task.task_id, { markdown: 'next request', expectedMarkdown: 'r with the verdict', author });
-  expect(events(task.task_id).slice(before).map(e => e.eventId)).toEqual([`task:${task.task_id}:review:1`, `task:${task.task_id}:review:3`]);
+  expect(events(task.task_id).slice(before).map(e => e.eventId)).toEqual([progress, `task:${task.task_id}:review:1`, `task:${task.task_id}:review:3`]);
 });
