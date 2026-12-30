@@ -90,8 +90,8 @@ export function createTeamReadiness(
       teamSelection(
         configuration,
         purpose,
-        seat ? seat.selection : brains?.[purpose],
-        seat?.selection === undefined ? seat?.version : undefined,
+        seat ? undefined : brains?.[purpose],
+        undefined,
         discovery,
         seat?.retained,
       ),

@@ -62,11 +62,7 @@ export function registerIntentTool(
   bind: () => ChatBinding | undefined,
   admit: () => Promise<() => void>,
   inputs: (id: string, team: unknown, brains?: TeamBrains) => Promise<TeamInput> | TeamInput,
-  start: (
-    taskId: string,
-    assertCurrent: () => void,
-    expectedAssistantSeal: string,
-  ) => Promise<string>,
+  start: (taskId: string, assertCurrent: () => void) => Promise<string>,
   managed?: () => ManagedRuntime | undefined,
 ) {
   server.registerTool(
@@ -97,12 +93,12 @@ export function registerIntentTool(
                 intents.assertTarget(id, r.taskId);
                 const selected = await inputs(r.taskId, r.team, r.brains);
                 check();
-                const { seal, ...plan } = await intents.continuePlan(
+                const plan = await intents.continuePlan(
                   id, r.taskId, r.version, r.team, selected,
                   r.action === 'continue' ? r.expectedBrief : undefined,
                 );
                 check();
-                const status = await start(plan.taskId, check, seal);
+                const status = await start(plan.taskId, check);
                 return { ...plan, status };
               }
             }
@@ -112,7 +108,7 @@ export function registerIntentTool(
       } catch (e) {
         const message = e instanceof Error ? e.message : '';
         const reason =
-          /^(?:forbidden|intent_(?:conflict|stale_version|manual_change|grant_changed|team_locked)|team_(?:plan|launch)_[a-z_:]{1,60})$/.test(
+          /^(?:forbidden|intent_(?:conflict|stale_version|manual_change|team_locked)|team_(?:plan|launch)_[a-z_:]{1,60})$/.test(
             message,
           )
             ? message

@@ -1,10 +1,5 @@
 import { subscriptionAccountRef } from './team-account.js';
-import {
-  fingerprint,
-  type RetainedModel,
-  type TeamPurpose,
-  type TeamBrain,
-} from './team-models.js';
+import { type RetainedModel, type TeamPurpose } from './team-models.js';
 import { validateBrainChoice, type HarnessCapabilitiesReport } from './harness-capabilities.js';
 import type { SubscriptionService } from '../subscriptions/service.js';
 import type { SubscriptionProvider } from '../subscriptions/store.js';
@@ -34,9 +29,6 @@ export interface ReadinessDeps {
 }
 interface Seat {
   retained?: RetainedModel;
-  selection?: TeamBrain | null;
-  grant?: string;
-  version: string;
   permitted(): boolean;
   space(): boolean;
 }
@@ -126,7 +118,6 @@ export class TeamReadiness {
         )
           return { ...basic, reason: 'model' };
         const provider = profiles[c.harness].provider;
-        if (seat && seat.version !== c.version) return { ...basic, reason: 'changed' };
         const ttl = 60000;
         const key = JSON.stringify([!!seat, identity(before)]);
         const details = {
@@ -200,13 +191,6 @@ export class TeamReadiness {
         if (
           before.accountRef !== undefined &&
           (!before.accountRef || account.accountRef !== before.accountRef)
-        )
-          return fail('account_changed');
-        if (
-          seat?.grant &&
-          (!account.accountRef ||
-            fingerprint({ brain: c.brain, accountRef: account.accountRef, version: c.version }) !==
-              seat.grant)
         )
           return fail('account_changed');
         if (account.exhausted) return fail('quota');

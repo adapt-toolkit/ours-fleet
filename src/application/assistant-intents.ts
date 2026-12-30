@@ -1,6 +1,6 @@
 import { agentActor } from './agent-actor.js';
 import type { TaskRecord } from '../rooms-tasks/types.js';
-import { compileTeam, type TeamInput } from './team-plan.js';
+import { compileTeam, sameTeam, type TeamInput } from './team-plan.js';
 import { layoutDefinitionHash } from '../rooms-tasks/layout-config.js';
 import { appendTaskProgress } from '../rooms-tasks/task-review.js';
 import { existsSync, readFileSync } from 'node:fs';
@@ -41,7 +41,6 @@ interface Journal {
       kind: 'clarify' | 'continue';
       taskId: string;
       text?: string;
-      seal?: string;
       adoptedFrom?: number;
     }
   >;
@@ -304,7 +303,6 @@ export class AssistantIntents {
           definition_hash: layoutDefinitionHash(source),
           run_id: 'task-' + taskId,
         };
-        if (prior && prior.seal !== plan.seal) return fail('grant_changed');
         if (resume && !prior) {
           if (adopt) {
             slot.current = task.brief ?? '';
@@ -313,23 +311,19 @@ export class AssistantIntents {
           (j.followups ??= {})[id] = {
             kind: 'continue',
             taskId,
-            seal: plan.seal,
             ...(adopt ? { adoptedFrom: expected } : {}),
           };
           save();
         }
         const value = {
           taskId,
-          seal: plan.seal,
           version: slot.version,
           seats: plan.seats.map((s) => s.key),
         };
         if (task.assistant_team) {
-          if (task.assistant_team.seal === plan.seal) {
-            if (task.layout?.definition_hash !== link.definition_hash) return fail('manual_change');
-            return { value, changed: false };
-          }
-          if (!discard) return fail('grant_changed');
+          // The same request keeps the saved team and its layout run as they are.
+          if (sameTeam(task.assistant_team, plan)) return { value, changed: false };
+          if (!discard) return fail('manual_change');
           discard(task);
         } else if (task.layout || task.state !== 'backlog') return fail('manual_change');
         delete task.assistant_telegram_route;

@@ -3,8 +3,7 @@ import { it, expect } from 'vitest';
 import {
   teamLayout,
   compileTeam,
-  verifyTeam,
-  verifyReturningSeat,
+  sameTeam,
   type TeamInput,
 } from '../src/application/team-plan.js';
 import type { FleetConfig } from '../src/config.js';
@@ -71,26 +70,32 @@ function fixture() {
   const input: TeamInput = {
     cfg,
     limit: 4,
-    choice: () => ({ brain: 'mine', version: 'v1', accountRef: 'secret-account' }),
+    choice: () => ({ brain: 'mine', version: 'v1' }),
   };
   return input;
 }
 const task = { task_id: 'abc', idempotency_key: 'assistant-' + '0'.repeat(64) };
-it('uses only explicitly chosen brain, seals origin, role, choices and defaults, stores no settings', () => {
+it('uses only explicitly chosen brain and records choices without settings', () => {
   const input = fixture();
   const { plan, templates } = compileTeam(task, { kind: 'single' }, input);
   expect(templates.Developer.brain).toEqual({ inline: input.cfg.brainPresets!.mine });
-  expect(JSON.stringify(plan)).not.toMatch(/secret-account|mission|mine/);
-  expect(verifyTeam(task, plan, input).plan).toEqual(plan);
-  expect(() => verifyTeam({ ...task, task_id: 'def' }, plan, input)).toThrow();
-  expect(() =>
-    verifyTeam(task, plan, {
-      ...input,
-      choice: () => ({ brain: 'mine', version: 'v2', accountRef: 'other' }),
-    }),
-  ).toThrow();
-  input.cfg.agentTemplates!.Developer.permissions = { approval: 'allow' };
-  expect(() => verifyTeam(task, plan, input)).toThrow();
+  expect(plan).toEqual({
+    request: { kind: 'single' },
+    seats: [{ key: 'developer', purpose: 'development', version: 'v1' }],
+  });
+});
+it('compares requested seats and choices, not recorded versions or older fields', () => {
+  const { plan } = compileTeam(task, { kind: 'single' }, fixture());
+  const older = {
+    ...plan,
+    seats: plan.seats.map((s) => ({ ...s, version: 'other', grant: 'old' })),
+    seal: 'old',
+  };
+  expect(sameTeam(older, plan)).toBe(true);
+  const chosen = { ...plan, seats: plan.seats.map((s) => ({ ...s, selection: 'mine' })) };
+  expect(sameTeam(chosen, plan)).toBe(false);
+  const two = { kind: 'custom', seats: seats.slice(0, 2) };
+  expect(sameTeam(compileTeam(task, two, fixture()).plan, plan)).toBe(false);
 });
 it.each([
   { env: { X: 'x' } },
@@ -108,14 +113,6 @@ it('persists a positive integer task cap from the Fleet manifest', () => {
   expect(validateTasksConfig({ team_limit: 5 }, 'fixture').team_limit).toBe(5);
   for (const team_limit of [0, 1.5, -1, '4', null])
     expect(() => validateTasksConfig({ team_limit }, 'fixture')).toThrow();
-});
-
-it('retains the original team during recovery when unrelated defaults change', () => {
-  const input = fixture();
-  const { plan, templates } = compileTeam(task, { kind: 'single' }, input);
-  input.cfg.defaults = { worklog: { max_bytes: 2048 } };
-  expect(verifyTeam(task, plan, input).plan.seal).toBe(plan.seal);
-  expect(verifyReturningSeat(task, plan, input, 'developer', templates).plan.seal).toBe(plan.seal);
 });
 
 it('accepts a single researcher and workspace defaults without imposing a coordinator or critic', () => {

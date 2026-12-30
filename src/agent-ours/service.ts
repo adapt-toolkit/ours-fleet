@@ -365,12 +365,12 @@ export async function prepareManagedAgent(
         try { agentActor(bound); return bound; } catch { return; }
       },
       teamInputs: async (id,team,brains) => (await import('../application/team-launch.js')).taskTeamInputs(configPath,id,team,brains),
-      teamStart: async (taskId, assertCurrent, expectedAssistantSeal) => {
+      teamStart: async (taskId, assertCurrent) => {
         await (await import('../application/team-launch.js')).preflightTeam(taskId, configPath);
         const { TaskRoomApplicationService } = await import('../application/task-room-service.js');
         assertCurrent();
         const result = await new TaskRoomApplicationService(configPath).ensureTaskWork({
-          actor: agentActor(personalRuntime()), taskId, deferLayoutStart: true, expectedAssistantSeal,
+          actor: agentActor(personalRuntime()), taskId, deferLayoutStart: true,
         });
         return result.status;
       },

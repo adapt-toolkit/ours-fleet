@@ -1,4 +1,3 @@
-import { createHash } from 'node:crypto';
 import { canonicalJson } from '../canonical-json.js';
 import {
   validateEffectiveAgentTemplate,
@@ -7,7 +6,7 @@ import {
 } from '../config.js';
 import { validLayoutKey, validateRoomLayout } from '../rooms-tasks/layout-config.js';
 import type { TaskRecord } from '../rooms-tasks/types.js';
-import { roles, type RetainedModel, type TeamPurpose, type TeamBrain } from './team-models.js';
+import { roles, type TeamPurpose, type TeamBrain } from './team-models.js';
 interface Seat {
   key: string;
   purpose: TeamPurpose;
@@ -18,31 +17,24 @@ type Request = { kind: 'single' | 'pair' | 'team' } | { kind: 'custom'; seats: S
 export interface TeamInput {
   cfg: FleetConfig;
   limit: number;
-  choice(
-    purpose: TeamPurpose,
-    retained?: RetainedModel,
-  ): {
+  choice(purpose: TeamPurpose): {
     version: string;
     brain: string;
-    accountRef?: string | null;
     value?: Record<string, unknown>;
     selection?: TeamBrain | null;
-    pinnedGrant?: string;
   };
 }
-type Origin = Pick<TaskRecord, 'task_id' | 'idempotency_key'>;
+type Origin = Pick<TaskRecord, 'idempotency_key'>;
+/** The approved team. Records written by older versions carry more fields; they are ignored. */
 export interface TeamPlan {
   request: Request;
   seats: Array<{
     key: string;
     purpose: TeamPurpose;
+    /** Finds the chosen preset for a seat saved without a selection. Never a reason to refuse. */
     version: string;
-    grant: string;
-    sourceBrain?: string;
     selection?: TeamBrain | null;
   }>;
-  defaultsHash: string;
-  seal: string;
 }
 const fail = (reason = 'invalid'): never => {
   throw Error('team_plan_' + reason);
@@ -54,7 +46,6 @@ const fields = (x: unknown, keys: string[]): x is Record<string, unknown> =>
   Object.keys(x).every((k) => keys.includes(k));
 const key = (x: unknown): x is string =>
   typeof x === 'string' && validLayoutKey(x) && x.length <= 48;
-const hash = (x: unknown) => createHash('sha256').update(canonicalJson(x)).digest('hex');
 function customSeats(items: unknown, limit: number): Seat[] {
   if (!Array.isArray(items) || !items.length || items.length > limit) return fail('capacity');
   const seats: Seat[] = [];
@@ -159,18 +150,6 @@ export function teamLayout(raw: unknown, limit = 4) {
   });
   return { seats, source, request };
 }
-function pinChoice({
-  brain,
-  version,
-  accountRef,
-  selection,
-  pinnedGrant,
-}: ReturnType<TeamInput['choice']>) {
-  return {
-    grant: pinnedGrant ?? hash({ brain, accountRef, version }),
-    ...(selection !== undefined ? { selection, sourceBrain: brain } : {}),
-  };
-}
 export function compileTeam(task: Origin, raw: unknown, { cfg, limit, choice }: TeamInput) {
   if (!/^assistant-[a-f0-9]{64}$/.test(task.idempotency_key ?? '')) return fail('origin');
   const { request, source, seats } = teamLayout(raw, limit);
@@ -191,94 +170,28 @@ export function compileTeam(task: Origin, raw: unknown, { cfg, limit, choice }: 
     ])) return fail('permissions');
     const grant = choice(purpose);
     const brain = grant.value ?? cfg.brainPresets?.[grant.brain];
-    if (!grant.version || (!grant.accountRef && !grant.pinnedGrant) || !brain)
-      return fail(purpose);
+    if (!grant.version || !brain) return fail(purpose);
     versions.set(purpose, grant);
     templates[name] = validateEffectiveAgentTemplate(
       { ...template, brain: { inline: brain } },
       name,
     );
   }
-  const pinned = seats.map(({ key, purpose }) => ({
-    key,
-    purpose,
-    version: versions.get(purpose)!.version,
-    ...pinChoice(versions.get(purpose)!),
-  }));
-  // Retain the old seal shape without pinning unrelated workspace settings.
-  const defaultsHash = hash({});
   const plan: TeamPlan = {
     request,
-    seats: pinned,
-    defaultsHash,
-    seal: sealTeam(task, request, pinned, templates, source, defaultsHash),
+    seats: seats.map(({ key, purpose }) => {
+      const { version, selection } = versions.get(purpose)!;
+      return { key, purpose, version, ...(selection !== undefined ? { selection } : {}) };
+    }),
   };
   return { plan, source, templates };
 }
-function sealTeam(
-  task: Origin,
-  request: Request,
-  seats: TeamPlan['seats'],
-  templates: Record<string, AgentTemplateDefinition>,
-  source: ReturnType<typeof teamLayout>['source'],
-  defaultsHash: string,
-) {
-  return hash({
-    id: task.task_id,
-    origin: task.idempotency_key,
-    request,
-    seats,
-    templates,
-    source,
-    defaultsHash,
-  });
-}
-export function pinnedTeam(
-  task: Origin,
-  plan: TeamPlan,
-  snapshot: Record<string, AgentTemplateDefinition>,
-) {
-  const { source } = teamLayout(plan.request, plan.seats.length);
-  const templates = structuredClone(snapshot);
-  for (const template of Object.values(templates)) delete template.cwd;
-  // The returning role's effective runtime fields are rechecked against its
-  // retained launch. Other changes to current defaults only govern new seats.
-  if (sealTeam(task, plan.request, plan.seats, templates, source, plan.defaultsHash) !== plan.seal)
-    return fail('changed');
-  return { source, templates, plan };
-}
 
-/** Reuse the exact saved definitions. Only the returning member needs a live grant.
- * Account identity is checked live against the digest sealed in the plan. */
-export function verifyReturningSeat(
-  task: Origin,
-  plan: TeamPlan,
-  input: TeamInput,
-  key: string,
-  snapshot: Record<string, AgentTemplateDefinition>,
-) {
-  const seat = plan.seats.find((s) => s.key === key);
-  if (!seat) return fail('seat');
-  const { source, templates } = pinnedTeam(task, plan, snapshot);
-  const brain = templates[roles[seat.purpose]]?.brain;
-  if (!brain || !('inline' in brain)) return fail('changed');
-  const retained = { sourceBrain: seat.sourceBrain, value: brain.inline, version: seat.version };
-  const grant = input.choice(seat.purpose, retained);
-  if (
-    (!grant.accountRef && !grant.pinnedGrant) ||
-    grant.version !== seat.version ||
-    pinChoice(grant).grant !== seat.grant
-  )
-    throw Error('team_launch_' + seat.purpose + ':changed');
-  return { plan, source, templates, retained };
-}
-export function verifyTeam(task: Origin, plan: TeamPlan, input: TeamInput) {
-  const compiled = compileTeam(task, plan.request, input);
-  if (compiled.plan.defaultsHash !== plan.defaultsHash) {
-    compiled.plan.defaultsHash = plan.defaultsHash;
-    compiled.plan.seal = sealTeam(task, compiled.plan.request, compiled.plan.seats,
-      compiled.templates, compiled.source, plan.defaultsHash);
-  }
-  if (canonicalJson(compiled.plan) !== canonicalJson(plan)) return fail('changed');
-  return compiled;
+/** Whether two plans ask for the same seats and model choices. Recorded versions are not compared. */
+export function sameTeam(a: TeamPlan, b: TeamPlan): boolean {
+  const asked = ({ request, seats }: TeamPlan) => canonicalJson({
+    request,
+    seats: seats.map(({ key, purpose, selection }) => ({ key, purpose, selection: selection ?? null })),
+  });
+  return asked(a) === asked(b);
 }

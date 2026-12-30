@@ -148,9 +148,9 @@ const teamInput: TeamInput = {
     brainPresets: { mine: { model: 'gpt-5.4', harness: 'codex', session: 'acp' } },
   } as unknown as TeamInput['cfg'],
   limit: 4,
-  choice: () => ({ brain: 'mine', version: 'v1', accountRef: 'secret-account' }),
+  choice: () => ({ brain: 'mine', version: 'v1' }),
 };
-it('binds a sealed plan to the task and version independently of the creating request', async () => {
+it('binds an approved plan to the task and version independently of the creating request', async () => {
   const id = message();
   const [{ taskId }] = await intents.create(id, [draft]);
   const plan = { kind: 'single' };
@@ -162,7 +162,6 @@ it('binds a sealed plan to the task and version independently of the creating re
   expect(() => updateTaskLayout(taskId, null, { name: 'fake', definition_hash: 'fake' })).toThrow();
   const result = attach(message());
   expect(attach()).toEqual(result);
-  expect(JSON.stringify(result)).not.toContain('secret-account');
   const saved = getTask(taskId);
   expect(saved.layout?.run_id).toBe('task-' + taskId);
   expect(saved.assistant_team?.seats.map((x) => x.key)).toEqual(['developer']);
@@ -171,7 +170,7 @@ it('binds a sealed plan to the task and version independently of the creating re
   expect(() => intents.plan(id, taskId, 1, { kind: 'pair' }, teamInput)).toThrow();
   expect(startTask(taskId).state).toBe('provisioning');
 });
-it('refuses to seal an obsolete brief after a concurrent owner edit', async () => {
+it('refuses to plan an obsolete brief after a concurrent owner edit', async () => {
   const id = message();
   const [{ taskId }] = await intents.create(id, [draft]);
   updateTaskBrief(taskId, 'Manual', draft.brief);
@@ -254,7 +253,7 @@ it('uses request IDs independently of chat or Telegram audit context', async () 
   expect(start).toHaveBeenCalledTimes(1);
   expect(listTasks()).toHaveLength(1);
 });
-it('records a post-start clarification once and leaves the sealed team and task brief intact', async () => {
+it('records a post-start clarification once and leaves the approved team and task brief intact', async () => {
   const id = message();
   const [{ taskId }] = await intents.create(id, [draft]);
   intents.plan(id, taskId, 1, { kind: 'single' }, teamInput);
@@ -282,33 +281,29 @@ it('does not persist Telegram routing on a work request', async () => {
   expect(getTask(row.taskId).assistant_telegram_route).toBeUndefined();
 });
 
-it.each(['account', 'brain'])(
-  'protects a sealed %s choice from mutation under the same operation',
-  async (change) => {
-    const id = message();
-    const [{ taskId }] = await intents.create(id, [draft]);
-    const plan = { kind: 'single' };
-    const current = teamInput.choice('development');
-    const next = {
-      ...teamInput,
-      choice: () => ({
-        ...current,
-        ...(change === 'account' ? { accountRef: 'changed' } : { version: 'v2' }),
-      }),
-    };
-    intents.plan(id, taskId, 1, plan, teamInput);
-    const old = getTask(taskId).assistant_team!.seal;
-    expect(() => intents.plan(id, taskId, 1, plan, next)).toThrow('intent_grant_changed');
-    const followup = message();
-    await intents.continuePlan(followup, taskId, 1, plan, next);
-    await intents.continuePlan(followup, taskId, 1, plan, next);
-    expect(getTask(taskId).assistant_team!.seal).not.toBe(old);
-    await expect(intents.continuePlan(followup, taskId, 1, plan, teamInput)).rejects.toThrow(
-      'intent_grant_changed',
-    );
-    expect(listTasks()).toHaveLength(1);
-  },
-);
+it('keeps the saved team for the same request and replaces it only for another choice', async () => {
+  const id = message();
+  const [{ taskId }] = await intents.create(id, [draft]);
+  const plan = { kind: 'single' };
+  const current = teamInput.choice('development');
+  intents.plan(id, taskId, 1, plan, teamInput);
+  const saved = getTask(taskId);
+  // An upgrade or a setting edit changes what the same request compiles to.
+  const upgraded = { ...teamInput, choice: () => ({ ...current, version: 'v2' }) };
+  expect(intents.plan(id, taskId, 1, plan, upgraded)).toEqual({
+    taskId, version: 1, seats: ['developer'],
+  });
+  expect(getTask(taskId).assistant_team).toEqual(saved.assistant_team);
+  const followup = message();
+  await intents.continuePlan(followup, taskId, 1, plan, upgraded);
+  await intents.continuePlan(followup, taskId, 1, plan, teamInput);
+  expect(getTask(taskId).assistant_team).toEqual(saved.assistant_team);
+  const other = { ...teamInput, choice: () => ({ ...current, selection: 'mine' }) };
+  expect(() => intents.plan(id, taskId, 1, plan, other)).toThrow('intent_manual_change');
+  await intents.continuePlan(message(), taskId, 1, plan, other);
+  expect(getTask(taskId).assistant_team!.seats[0].selection).toBe('mine');
+  expect(listTasks()).toHaveLength(1);
+});
 
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js';

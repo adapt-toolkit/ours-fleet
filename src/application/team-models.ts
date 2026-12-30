@@ -18,9 +18,8 @@ export const roles = {
   coordination: 'LocalCoordinator',
   research: 'Researcher',
 } as const;
+/** The model definition saved with a mission's layout run. */
 export type RetainedModel = {
-  sourceBrain?: string;
-  version: string;
   value: Record<string, unknown>;
 };
 type Config = {
@@ -45,7 +44,7 @@ export function resolveTeamModel(
     if (!supportsProfileSession(value.harness, value.session)) return;
     const provider = profiles[value.harness].provider;
     if (value.model_chain != null) {
-      // Seal the whole ordered chain, including the primary when only the chain was specified.
+      // Keep the whole ordered chain, including the primary when only the chain was specified.
       const chain = resolveModelChain(
         (value.model ?? undefined) as string | undefined, value.model_chain as string[],
       )!;
@@ -62,24 +61,16 @@ export function resolveTeamModel(
   }
   const named = (name: string) =>
     Object.hasOwn(brains, name) ? resolve(name, brains[name]) : undefined;
-  if (retained) {
-    // The sealed layout keeps the exact model definition. Resolve only the
-    // profile against live state. Pre-update plans kept a digest without a name.
-    const names = retained.sourceBrain ? [retained.sourceBrain] : Object.keys(brains);
-    for (const name of names) {
-      const match = resolve(name, retained.value);
-      if (match?.version === retained.version) return match;
-    }
-    return;
-  }
-  // Pre-update plans retained a preset version instead of a selection. Match exactly.
+  // The layout run keeps the exact model definition. Only the profile is live.
+  if (retained) return resolve('@saved:' + purpose, retained.value);
+  // Pre-update plans retained a preset version instead of a selection. Use the matching
+  // preset, otherwise the currently configured one.
   if (discovery) return resolve('@discovery', { harness: discovery, session: 'acp', model: null });
   if (legacyVersion !== undefined) {
     for (const name of Object.keys(brains)) {
       const candidate = named(name);
       if (candidate?.version === legacyVersion) return candidate;
     }
-    return;
   }
   if (selected != null) {
     if (!selection.safeParse(selected).success) return;

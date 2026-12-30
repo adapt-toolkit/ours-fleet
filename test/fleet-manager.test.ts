@@ -199,6 +199,39 @@ describe('Fleet parent lifecycle', () => {
       expect(readRestartLedger(member.dir)).toMatchObject({ circuit: 'closed', consecutiveImmediateFailures: 1 });
     } finally { stop = true; await parent; }
   });
+  it('relaunches a mission member held down by the removed team plan check, and no other hold', async () => {
+    const held = async (name: string, lastReason: string) => {
+      const member = await task(name);
+      writeRestartLedger(member.dir, { ...readRestartLedger(member.dir), consecutiveImmediateFailures: 5,
+        circuit: 'open', openedAt: new Date().toISOString(), lastReason });
+      return member;
+    };
+    const released = await Promise.all([
+      held('Sealed', 'team_plan_changed after 0.0s'),
+      held('Returning', 'team_launch_development:changed after 0.3s'),
+      held('Account', 'team_launch_critic:account_changed after 1.2s'),
+    ]);
+    const kept = await Promise.all([
+      held('SignIn', 'team_launch_development:sign_in after 0.4s'),
+      held('Crash', 'exit status 1 after 2.0s'),
+    ]);
+    const launched: string[] = [];
+    let stop = false;
+    const running = runFleetManager('/synthetic/fleet', {
+      shouldStop: () => stop, log: () => {},
+      spawnChild: (member, generation) => { launched.push(member.name); return worker(member, generation); },
+    });
+    try {
+      await until(() => launched.length === released.length);
+      await pause(600);
+      expect(launched.sort()).toEqual(['Account', 'Returning', 'Sealed']);
+      for (const member of released) expect(readRestartLedger(member.dir).circuit).not.toBe('open');
+      for (const member of kept) expect(readRestartLedger(member.dir).circuit).toBe('open');
+    } finally {
+      stop = true;
+      await running;
+    }
+  });
   it('honors the existing runner circuit across parent restart and operator reset', async () => {
     const member = await permanent();
     writeRestartLedger(member.dir, { ...readRestartLedger(member.dir), circuit: 'open', consecutiveImmediateFailures: 5, lastReason: 'fixture failure' });

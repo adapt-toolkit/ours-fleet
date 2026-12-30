@@ -9,7 +9,7 @@ import { AssistantProducer } from '../notifications/assistant-producer.js';
 import { StatusNotificationProducer } from '../notifications/status-producer.js';
 import { acquireOwnerBinderLease } from '../owner-channel/binder.js';
 import { stateRoot } from '../paths.js';
-import { readRestartLedger, writeRestartLedger, backoffFor, RESTART_FAIL_THRESHOLD } from '../runner.js';
+import { readRestartLedger, writeRestartLedger, releaseRemovedCheckHold, backoffFor, RESTART_FAIL_THRESHOLD } from '../runner.js';
 import { realExec, type Exec } from '../exec.js';
 import { listMemberKeys, managedMemberEnvironment, memberPath, memberProcess, readMember, withMemberLock, writeMember, type FleetMember } from './catalog.js';
 
@@ -77,7 +77,10 @@ export async function runFleetManager(entrypoint: string, deps: ManagerDeps = {}
         }
         return;
       }
-      if (live.state !== 'stopped' || owned || (member.retryAt ?? 0) > Date.now() || readRestartLedger(member.dir).circuit === 'open') return;
+      if (live.state !== 'stopped' || owned || (member.retryAt ?? 0) > Date.now()) return;
+      if (member.kind === 'task' && releaseRemovedCheckHold(member.dir))
+        log(`[fleet] released ${key}: it was held down by a team plan check that no longer exists`);
+      if (readRestartLedger(member.dir).circuit === 'open') return;
       const generation = randomUUID();
       writeMember({ ...member, generation, pid: undefined });
       let child: ChildProcess;

@@ -433,7 +433,7 @@ export class TaskRoomApplicationService {
           throw new FleetError('conflict', 'The saved mission plan changed.');
       } else if (!this.layouts().runExists(task.layout!) && this.layouts().resolve(task.layout!.name, true).definition_hash !== task.layout!.definition_hash)
         throw new FleetError('conflict', `room layout ${task.layout!.name} changed after it was chosen for this task; choose it again on the task page to use the edited version`);
-      task = transitionTask(task.task_id, task.assistant_team?.seal);
+      task = transitionTask(task.task_id);
       if (task.state === 'active' || task.state === 'review') return { task, status: 'already_active' };
     }
     try {
@@ -1340,16 +1340,12 @@ export class TaskRoomApplicationService {
   }
 
   async ensureTaskWork(input: {
-    expectedAssistantSeal?: string;
     memberReview?: RoomReviewRequest;
     actor: TaskRoomActor; taskId: string; template?: string; members?: MemberOverrides; anonymous?: boolean; deferLayoutStart?: boolean;
   }): Promise<{ task: TaskRecord; status: 'ready' | 'already_active' | 'in_progress' }> {
     requireManualLaunch();
     const cfg = (this.deps.loadConfiguration ?? loadConfig)(this.configurationPath);
     let task = readTask(input.taskId);
-    if (input.expectedAssistantSeal !== undefined &&
-        (!task.assistant_intent || task.assistant_team?.seal !== input.expectedAssistantSeal))
-      throw Error('intent_manual_change');
     const manual = !!task.assistant_intent && input.actor.kind !== 'internal_worker' && task.state === 'backlog' && !task.layout;
     if (task.assistant_intent && !task.layout && !manual) throw new FleetError('conflict', 'This mission requires an approved team.');
     if (templateMission(task)) {
