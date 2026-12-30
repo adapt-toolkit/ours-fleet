@@ -976,11 +976,10 @@ export class AcpSession implements AgentSession {
     if (this.closing || !this.sessionId || !this.isAlive())
       throw new SessionControlError('offline', this.lastError ?? 'ACP session is offline');
     const audience = audienceOf(options.origin, options.ownerDelivery?.senderDigest);
-    if (options.afterTool) {
-      if (!this.options.persistent || !this.steeringSupported) options = { ...options, afterTool: false };
-      // A message that cannot share the running turn's output keeps its configured policy.
-      else if (!this.activeTurn || this.human.canJoin(audience)) options = { ...options, interrupt: false, steer: false };
-    }
+    // Never cancels and never steers past the join rules: a message that cannot join waits for its own turn.
+    if (options.afterTool)
+      options = !this.options.persistent || !this.steeringSupported
+        ? { ...options, afterTool: false } : { ...options, interrupt: false, steer: false };
     const restored = ownerRecovery(this.conversation, this.sessionGeneration, text, options);
     if (restored) options = { ...options, interrupt: false, steer: false };
     const delivery = options.interrupt

@@ -1,4 +1,4 @@
-import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -29,11 +29,15 @@ const until = async (ready: () => boolean) => {
 const settle = () => new Promise(resolve => setTimeout(resolve, 60));
 const permissions = { approval: 'allow', filesystem: 'workspace', unattended: 'deny' } as const;
 const wake: PromptOrigin = { kind: 'fleet-monitor' };
+const IDENTITY = `${'a'.repeat(32)}@${'B'.repeat(64)}`;
+const PERSONAL_KEY = 'assistant:ap1_' + 'a'.repeat(32);
 
 /** A session whose "toolwait" turn holds one tool open until `finishTool()`. */
 async function acp(env: Record<string, string> = {}, options: { stateDir?: string; timeoutMs?: number; steeringKeepsTool?: boolean; temporary?: boolean } = {}) {
   const stateDir = options.stateDir ?? mkdtempSync(join(tmpdir(), 'ours-human-after-tool-'));
   if (!dirs.includes(stateDir)) dirs.push(stateDir);
+  mkdirSync(join(stateDir, '.ours-bridge'), { recursive: true });
+  writeFileSync(join(stateDir, '.ours-bridge', 'descriptor.json'), JSON.stringify({ cid: IDENTITY }));
   const tool = join(stateDir, 'tool-open'), log = join(stateDir, 'requests.jsonl');
   const session = await AcpSession.start({
     name: 'A', argv: [process.execPath, fixture], cwd: stateDir, stateDir, mode: 'fresh', permissions, log: () => {},
@@ -70,7 +74,8 @@ const browser = (session: AgentSession, commandId: string, text: string, extra: 
 describe('a person\'s message joins the running turn after the current tool call (ACP)', () => {
   const routes: Record<string, (session: AcpSession) => Promise<{ promptId: string }>> = {
     'paired browser console': session => browser(session, 'c1', 'hello'),
-    'App personal chat': session => browser(session, 'assistant:ap1_' + 'a'.repeat(32), 'hello', { actorBrowserSession: 'personal-chat' }),
+    'App personal chat': session => browser(session, PERSONAL_KEY, 'hello', {
+      actorBrowserSession: 'personal-chat', expectedIdentityCid: IDENTITY }),
     'Feed reply': session => browser(session, 'c1', 'hello', { feedReply: { statusId: 'st_1' } }),
     'local console': session => session.submitLocalPrompt!({ commandId: 'l1', text: 'hello', source: 'local_console',
       expectedSessionGeneration: session.conversationSnapshot().sessionGeneration }),
@@ -85,6 +90,8 @@ describe('a person\'s message joins the running turn after the current tool call
     // The open tool is not disturbed.
     expect(r.steers()).toHaveLength(0);
     expect(r.session.conversationSnapshot().pendingPrompts!.map(item => item.promptId)).toEqual([promptId]);
+    const personal = route === 'App personal chat';
+    if (personal) expect(r.session.personalProgress(PERSONAL_KEY)).toMatchObject({ promptId, delivery: 'accepted' });
 
     r.finishTool();
     await until(() => r.steers().length === 1);
@@ -92,6 +99,7 @@ describe('a person\'s message joins the running turn after the current tool call
     expect(texts(r.steers()[0])).toEqual(['hello']);
     expect(r.steers()[0]._meta).toEqual({ steering: { idleBehavior: 'promptRequired' } });
     expect((await turn.completion).outcome).toBe('completed');
+    if (personal) expect(r.session.personalProgress(PERSONAL_KEY)).toEqual({ promptId, delivery: 'completed', turnId: turn.promptId });
     // One turn, nothing cancelled, nothing sent twice.
     expect(r.prompts()).toHaveLength(1);
     expect(r.cancels()).toHaveLength(0);
@@ -358,10 +366,11 @@ describe('a person\'s message joins the running turn after the current tool call
     r.finishTool();
     await settle();
     expect(r.steers()).toHaveLength(0);
-    const personal = await r.session.queuePrompt('personal', { afterTool: true,
-      origin: { kind: 'owner-admin-console', commandId: 'p', personalApp: true } });
-    expect((await personal.completion).succeeded).toBe(true);
+    const personal = await browser(r.session, PERSONAL_KEY, 'personal', {
+      actorBrowserSession: 'personal-chat', expectedIdentityCid: IDENTITY });
     await reminder.completion;
+    expect(r.session.personalProgress(PERSONAL_KEY))
+      .toEqual({ promptId: personal.promptId, delivery: 'completed', turnId: reminder.promptId });
     await owner.completion;
     await until(() => r.events(console_.promptId).some(event => event.kind === 'turn.completed'));
     expect(r.steers().map(texts)[0]).toEqual(['personal']);
@@ -384,6 +393,54 @@ describe('a person\'s message joins the running turn after the current tool call
       expect([r.steers().length, r.prompts().length, r.cancels().length]).toEqual([1, 1, 0]);
     }
   });
+
+  const policies = { interrupt: { interrupt: true, interruptSource: 'owner' as const }, startup: { interrupt: false, steer: true } };
+  const blocked: Record<string, () => Promise<{ r: Awaited<ReturnType<typeof acp>>; other: string; end(): Promise<unknown> }>> = {
+    'an App turn': async () => {
+      const r = await acp();
+      await r.busy('toolwait 1', { kind: 'owner-admin-console', commandId: 'app' });
+      return { r, other: 'more from the App', end: () => browser(r.session, 'c2', 'more from the App') };
+    },
+    'a startup turn another sender joined': async () => {
+      const r = await acp({}, { steeringKeepsTool: true });
+      await r.busy('toolwait 1', { kind: 'startup' });
+      await messenger(r.session, 'A', 'from A');
+      await until(() => r.steers().length === 1);
+      return { r, other: 'from A', end: async () => {} };
+    },
+    'a reminder turn': async () => {
+      const r = await acp();
+      await r.busy('toolwait 1', { kind: 'self-reminder', eventId: 'e', reminderId: 'm', revision: 1 });
+      return { r, other: 'personal', end: () => browser(r.session, PERSONAL_KEY, 'personal', {
+        actorBrowserSession: 'personal-chat', expectedIdentityCid: IDENTITY }) };
+    },
+    'a turn that refused three times': async () => {
+      const r = await acp({ ACP_FIXTURE_STEERING_ANSWERS: 'refuse,refuse,refuse' });
+      await r.busy();
+      const first = await messenger(r.session, 'A', 'earlier');
+      r.finishTool();
+      await until(() => r.steers().length === 3);
+      await until(() => r.session.conversationSnapshot().pendingPrompts!.some(item => item.promptId === first.promptId));
+      return { r, other: 'earlier', end: () => r.session.interrupt() };
+    },
+  };
+  for (const [turn, prepare] of Object.entries(blocked)) for (const [name, policy] of Object.entries(policies))
+    it(`waits, without cancelling or steering, for ${turn} (${name} policy)`, async () => {
+      const { r, other, end } = await prepare();
+      const steers = r.steers().length;
+      const queued = await messenger(r.session, 'B', 'from B', policy);
+      expect(queued.delivery).toBe('queued');
+      await settle();
+      expect([r.steers().length, r.cancels().length]).toEqual([steers, 0]);
+      await end();
+      r.finishTool();
+      const result = await queued.completion;
+      expect(result.succeeded).toBe(true);
+      expect(result.output).toContain('from B');
+      expect(result.output).not.toMatch(new RegExp(`toolwait|${other}`));
+      expect(r.steers().flatMap(texts)).not.toContain('from B');
+      expect(r.prompts().filter(request => texts(request).includes('from B'))).toHaveLength(1);
+    });
 
   it('leaves temporary agents on their configured policy', async () => {
     const r = await acp({}, { temporary: true });
@@ -474,6 +531,48 @@ describe('a person\'s message joins the running turn after the current tool call
     expect(own.map(event => [event.kind, event.turnId])).toEqual([
       ['prompt.admitted', promptId], ['prompt.started', turn.promptId], ['turn.completed', turn.promptId]]);
     expect([of('turn/start').length, of('turn/interrupt').length, session.conversationSnapshot().queueDepth]).toEqual([1, 0, 0]);
+  });
+
+  for (const [name, policy] of Object.entries({ interrupt: { interrupt: true }, startup: { interrupt: false, steer: true } }))
+    it(`never cancels or steers a turn a Messenger message cannot join (${name} policy)`, async () => {
+      const { session, server, turn, of } = await codex();
+      const send = (sender: string) => session.queuePrompt(`from ${sender}`, { afterTool: true, ...policy,
+        origin: { kind: 'owner', requestId: sender }, ownerDelivery: { senderDigest: sender, verify() {} } });
+      const a = await send('A');
+      await until(() => of('turn/steer').length === 1);
+      const b = await send('B');
+      expect(b.delivery).toBe('queued');
+      await settle();
+      expect([of('turn/steer').length, of('turn/interrupt').length]).toEqual([1, 0]);
+      server.finishHeld();
+      await Promise.all([turn.completion, a.completion, b.completion]);
+      expect(of('turn/start').map(call => (call.params.input as Array<{ text: string }>).map(item => item.text)))
+        .toEqual([['work'], ['from B']]);
+    });
+
+  it('waits for the native turn to exist instead of cancelling it', async () => {
+    const { session, server, of } = await codex();
+    server.finishHeld();
+    const request = server.request.bind(server);
+    let open!: () => void;
+    const gate = new Promise<void>(resolve => { open = resolve; });
+    server.request = async (method: string, params: Record<string, unknown> = {}) => {
+      if (method === 'turn/start') await gate;
+      return request(method, params) as never;
+    };
+    await until(() => session.snapshot().readiness === 'idle');
+    const starting = await session.queuePrompt('work', { origin: wake });
+    await until(() => session.snapshot().readiness === 'running');
+    const queued = await session.queuePrompt('hello', { afterTool: true, interrupt: true,
+      origin: { kind: 'owner', requestId: 'A' }, ownerDelivery: { senderDigest: 'A', verify() {} } });
+    await settle();
+    expect([of('turn/steer').length, of('turn/interrupt').length]).toEqual([0, 0]);
+    open();
+    await until(() => of('turn/steer').length === 1);
+    server.finishHeld();
+    expect((await starting.completion).outcome).toBe('completed');
+    expect((await queued.completion).succeeded).toBe(true);
+    expect(of('turn/interrupt')).toHaveLength(0);
   });
 
   it('leaves a temporary agent\'s message for the end of the turn', async () => {

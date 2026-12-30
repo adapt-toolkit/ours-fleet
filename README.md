@@ -1140,7 +1140,7 @@ These keep their own rules:
 - A Messenger reply is the whole output of its turn, so a Messenger message never
   shares a turn with another sender, an App or console conversation, or a reminder.
   It waits for that turn to end, and App and console messages wait for a Messenger
-  turn. With `owner_channel.interrupt: true` it cancels that turn instead.
+  turn. `owner_channel.interrupt` does not change this: only `/interrupt` cancels.
 - A self-reminder turn is private. Personal chat, which answers through its own tool,
   joins it; console, Feed and Messenger messages wait for it to end.
 - Temporary agents deliver at the end of the turn, or as `owner_channel.interrupt` says.
