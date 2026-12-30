@@ -9,7 +9,7 @@ import {
   type MemberPreview,
 } from '../rooms-tasks/add-member.js';
 import { removalProblems } from '../rooms-tasks/remove-member.js';
-import { MemberRequestRejected } from '../application/member-choice.js';
+import { memberProblems, MemberRequestRejected } from '../application/member-choice.js';
 import { findStoredOperation, type Admission, type Outcome } from '../application/owner-operations.js';
 import { listAssociations, sessionLookupFrom } from '../application/session-missions.js';
 import type { WebServices } from './server.js';
@@ -312,6 +312,9 @@ export async function missionAction(
     case 'member.preview':
     case 'member.add': {
       assertMemberFields(action, p);
+      // Replacing removes someone, so it needs the same authority as member.remove. Checked before anything starts.
+      if (p.replaces !== undefined && !owns(api.getTask(taskId).task))
+        throw new FleetError('forbidden', memberProblems.replace_not_allowed, { details: { reason: 'replace_not_allowed' } });
       // The member request validates its own fields and names the first invalid one.
       const trimmed = (value: unknown) => (typeof value === 'string' ? value.trim() : value) as string;
       const request: AddMemberRequest = {

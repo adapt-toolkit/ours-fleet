@@ -6,6 +6,7 @@ import { stateRoot } from '../paths.js';
 import { canonicalAddress, samePrincipal } from '../ours-address.js';
 import type { CoworkAdapter } from '../rooms-tasks/cowork-adapter.js';
 import type { TaskRecord } from '../rooms-tasks/types.js';
+import { memberReceiptPath, reserveMemberRequest } from '../rooms-tasks/member-requests.js';
 import { FleetError } from './errors.js';
 import type { RoleRecord } from './types.js';
 
@@ -110,7 +111,7 @@ export interface SessionMissionDeps {
 }
 
 const ROLE_ID = /^[A-Za-z0-9][A-Za-z0-9._@-]{0,200}$/;
-const REQUEST_ID = /^[A-Za-z0-9_-]{8,80}$/;
+export const REQUEST_ID = /^[A-Za-z0-9_-]{8,80}$/;
 const ACTIVE_STATES = new Set(['active', 'review']);
 /** Seats for attached sessions use one room role, so they never collide with a template member's role. */
 export const SESSION_ROOM_ROLE = 'session';
@@ -118,7 +119,7 @@ export const SESSION_ROOM_ROLE = 'session';
 const root = () => join(stateRoot(), 'session-associations');
 const keyOf = (roleId: string) => createHash('sha256').update(`role:${roleId}`).digest('hex');
 const associationPath = (roleId: string) => join(root(), 'links', `${keyOf(roleId)}.json`);
-const receiptPath = (requestId: string) => join(root(), 'receipts', `${requestId}.json`);
+const receiptPath = (requestId: string) => memberReceiptPath('association', '', requestId);
 const historyPath = (roleId: string) => join(root(), 'history', `${keyOf(roleId)}.json`);
 const nativeKey = (harness: string, nativeId: string) => createHash('sha256').update(`native:${harness}:${nativeId}`).digest('hex');
 const nativeHistoryPath = (harness: string, nativeId: string) => join(root(), 'history', `${nativeKey(harness, nativeId)}.json`);
@@ -228,7 +229,7 @@ export class SessionMissionService {
         return view;
       }
       let receipt: AssociationReceipt = { requestId, operation, roleId, taskId, state: 'running', hash, updatedAt: this.now() };
-      write(path, receipt);
+      await reserveMemberRequest('association', taskId, requestId, () => write(path, receipt));
       const record = (update: Partial<AssociationReceipt>) => {
         receipt = { ...receipt, ...update, updatedAt: this.now() };
         write(path, receipt);

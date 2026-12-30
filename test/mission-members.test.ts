@@ -39,6 +39,27 @@ async function mission() {
   return { id, key, invoke, add, settled, room, run: () => JSON.parse(readFileSync(layoutRunPath('task-' + id), 'utf8')) };
 }
 
+/** A mission with the permanent agent Researcher attached to its room. */
+async function attachedMission() {
+  const cid = `${agentId('Researcher')}@${principal}`, roomCid = `${agentId('room')}@${principal}`;
+  vi.mocked(f.cowork.createRoom).mockImplementationOnce(async () => {
+    f.rooms.set('room-p', { cid: roomCid, seats: [], state: 'active' });
+    return { room_id: 'room-p', identity_cid: roomCid, identity_name: 'room-p' };
+  });
+  Object.assign(f.cowork, { admitLocal: vi.fn(async (id: string, o: { identity: string; role: string }) => {
+    f.rooms.get(id)!.seats.push({ identity_cid: o.identity, role: o.role, seat_state: 'active' });
+    return { seat_cid: o.identity, seat_state: 'active' };
+  }) });
+  const m = await mission();
+  const app = new TaskRoomApplicationService(f.config, { taskLayouts: f.layouts, cowork: () => f.cowork });
+  const lookup = async () => ({ roleId: 'Researcher', name: 'Researcher', cid });
+  expect(await app.sessionMissions(lookup).attach({ requestId: 'attach-researcher', roleId: 'Researcher', taskId: m.id }))
+    .toMatchObject({ state: 'succeeded' });
+  const invoke = await memberTickets(app, { query: { list: async () => [{ role: { id: 'Researcher' }, status: { identityCid: cid } }] } });
+  expect(await invoke(m.key, 'task.rooms', {})).toMatchObject({ attached: [{ agent: 'Researcher', state: 'attached' }] });
+  return { m, app, lookup, invoke, cid };
+}
+
 describe('fleet_owner requests that cannot be accepted', () => {
   it('rejects a flat brain by name, proves nothing started, and lets a corrected request through', async () => {
     const m = await mission();
@@ -183,22 +204,7 @@ describe('member.remove', () => {
   });
 
   it('detaches an attached permanent agent without stopping it', async () => {
-    const cid = `${agentId('Researcher')}@${principal}`, roomCid = `${agentId('room')}@${principal}`;
-    vi.mocked(f.cowork.createRoom).mockImplementationOnce(async () => {
-      f.rooms.set('room-p', { cid: roomCid, seats: [], state: 'active' });
-      return { room_id: 'room-p', identity_cid: roomCid, identity_name: 'room-p' };
-    });
-    Object.assign(f.cowork, { admitLocal: vi.fn(async (id: string, o: { identity: string; role: string }) => {
-      f.rooms.get(id)!.seats.push({ identity_cid: o.identity, role: o.role, seat_state: 'active' });
-      return { seat_cid: o.identity, seat_state: 'active' };
-    }) });
-    const m = await mission();
-    const app = new TaskRoomApplicationService(f.config, { taskLayouts: f.layouts, cowork: () => f.cowork });
-    const lookup = async () => ({ roleId: 'Researcher', name: 'Researcher', cid });
-    expect(await app.sessionMissions(lookup).attach({ requestId: 'attach-researcher', roleId: 'Researcher', taskId: m.id }))
-      .toMatchObject({ state: 'succeeded' });
-    const invoke = await memberTickets(app, { query: { list: async () => [{ role: { id: 'Researcher' }, status: { identityCid: cid } }] } });
-    expect(await invoke(m.key, 'task.rooms', {})).toMatchObject({ attached: [{ agent: 'Researcher', state: 'attached' }] });
+    const { m, app, lookup, invoke, cid } = await attachedMission();
     vi.mocked(f.cowork.removeParticipant!).mockRejectedValueOnce(Error('/private/path diagnostic'));
     const failed = await invoke(m.key, 'member.remove', { member: 'Researcher' }, 'remove-researcher-0');
     expect(failed).toMatchObject({ state: 'failed', reason: 'not_detached' });
@@ -215,6 +221,44 @@ describe('member.remove', () => {
     expect(await app.removeMember(m.id, direct, lookup)).toEqual(left);
     expect(f.supervisor.retire).not.toHaveBeenCalled();
     expect(m.room().seats.find(seat => seat.identity_cid === cid)!.seat_state).toBe('removed');
+  });
+
+  it('gives one request ID to one operation, whichever way it was first used', async () => {
+    const { m, app, lookup, cid } = await attachedMission();
+    await m.add('add-critic-1');
+    const sessions = app.sessionMissions(lookup);
+    const used = { code: 'idempotency_conflict' };
+    // A finished detach, then the same ID for a mission agent.
+    const detach = { requestId: 'one-detach-id', member: 'Researcher' };
+    const left = await app.removeMember(m.id, detach, lookup);
+    expect(left).toMatchObject({ state: 'succeeded', outcome: 'detached' });
+    await expect(app.removeMember(m.id, { ...detach, member: 'critic' }, lookup)).rejects.toMatchObject(used);
+    await expect(app.addMember(m.id, { ...critic, slot: 'late', requestId: detach.requestId })).rejects.toMatchObject(used);
+    expect(await app.memberRequest(m.id, detach.requestId)).toEqual(left);
+    expect(f.running.size).toBe(1);
+    // A finished removal, then the same ID for a session.
+    const removal = { requestId: 'one-removal-id', member: 'critic' };
+    const gone = await app.removeMember(m.id, removal, lookup);
+    expect(gone).toMatchObject({ state: 'succeeded', outcome: 'retired' });
+    await expect(sessions.attach({ requestId: removal.requestId, roleId: 'Researcher', taskId: m.id })).rejects.toMatchObject(used);
+    expect(m.room().seats.find(seat => seat.identity_cid === cid)!.seat_state).toBe('removed');
+    expect(await app.removeMember(m.id, removal, lookup)).toEqual(gone);
+  });
+
+  it('lets only one of two concurrent operations claim a request ID', async () => {
+    const { m, app, lookup } = await attachedMission();
+    await m.add('add-critic-1');
+    const requestId = 'claimed-together';
+    const results = await Promise.allSettled([
+      app.removeMember(m.id, { requestId, member: 'critic' }, lookup),
+      app.removeMember(m.id, { requestId, member: 'Researcher' }, lookup),
+      app.addMember(m.id, { ...critic, slot: 'late', requestId }),
+    ]);
+    expect(results.filter(r => r.status === 'fulfilled')).toHaveLength(1);
+    for (const r of results) if (r.status === 'rejected') expect(r.reason).toMatchObject({ code: 'idempotency_conflict' });
+    const stores = ['member-additions/' + m.id, 'member-removals/' + m.id, 'session-associations/receipts'];
+    expect(stores.filter(dir => existsSync(join(stateRoot(), dir, requestId + '.json')))).toHaveLength(1);
+    await expect.poll(async () => (await app.memberRequest(m.id, requestId))?.state).toBe('succeeded');
   });
 
   it('points agent.stop and session.hide on a mission agent to member.remove', async () => {
@@ -239,6 +283,33 @@ describe('member.add with replaces', () => {
     expect(next).toMatchObject({ state: 'succeeded', replaces: first.roleId });
     expect(f.app.taskLayout(m.id).rooms[0].members).toEqual(['critic-2']);
     expect([...f.running.values()].map(i => i.agent)).toEqual([next.roleId]);
+  });
+
+  it('refuses an attached session, or a name it shares with a mission agent, before launch', async () => {
+    const { m, app } = await attachedMission();
+    const swap = (requestId: string, replaces: string) => m.add(requestId, { ...critic, slot: requestId, replaces });
+    expect(await swap('swap-attached', 'Researcher')).toMatchObject({ state: 'rejected', reason: 'member_attached' });
+    const first = await m.add('add-namesake', { ...critic, slot: 'Researcher' });
+    expect(first.state).toBe('succeeded');
+    expect(await swap('swap-shared', 'Researcher')).toMatchObject({ state: 'rejected', reason: 'member_ambiguous' });
+    expect([...f.running.values()].map(i => i.agent)).toEqual([first.roleId]);
+    expect(f.supervisor.retire).not.toHaveBeenCalled();
+    // The agent's own name is exact, although its slot is not.
+    expect(await swap('swap-exact', String(first.roleId))).toMatchObject({ state: 'succeeded', replaces: first.roleId });
+    expect(app.taskLayout(m.id).rooms[0].members).toEqual(['swap-exact']);
+  });
+
+  it('needs the authority to remove: an assigned member can add, but not replace or remove', async () => {
+    const m = await mission();
+    const first = await m.add('add-critic-1');
+    const member = await memberTickets(f.app, {}, { role: 'MSN-1-Developer', taskId: m.id });
+    const denied = await member(m.key, 'member.add', { ...critic, slot: 'swap', replaces: 'critic' }, 'member-swap');
+    expect(denied).toMatchObject({ state: 'rejected', code: 'forbidden', reason: 'replace_not_allowed' });
+    expect(denied.message).toContain('without replaces');
+    expect(await member(m.key, 'member.remove', { member: 'critic' }, 'member-remove')).toMatchObject({ state: 'rejected', code: 'forbidden' });
+    expect([...f.running.values()].map(i => i.agent)).toEqual([first.roleId]);
+    expect(['running', 'succeeded']).toContain((await member(m.key, 'member.add', { ...critic, slot: 'helper' }, 'member-helper')).state);
+    await expect.poll(() => f.app.taskLayout(m.id).rooms[0].members).toEqual(['critic', 'helper']);
   });
 
   it('keeps the previous agent when the new one cannot start, and says when only the removal failed', async () => {

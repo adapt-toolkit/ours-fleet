@@ -11,7 +11,7 @@ import { TaskLayouts, assertLayoutOpenable, writeTaskBrief } from './task-layout
 import { templateLayout, supportsMissionAdditions, templateMission, templateSource } from '../rooms-tasks/template-layout.js';
 import { layoutDefinitionHash } from '../rooms-tasks/layout-config.js';
 import { EMPTY_TASK_LAYOUT, EMPTY_TASK_ROOM } from '../rooms-tasks/empty-layout.js';
-import { associationReceipt, readAssociation, SessionMissionService, type AssociationReceiptView, type SessionMissionDeps } from './session-missions.js';
+import { associationReceipt, readAssociation, REQUEST_ID, SessionMissionService, type AssociationReceiptView, type SessionMissionDeps } from './session-missions.js';
 import { FleetError } from './errors.js';
 import { memberProblem } from './member-choice.js';
 import { readFileSync } from 'node:fs';
@@ -264,11 +264,11 @@ export class TaskRoomApplicationService {
     const { removableMember, requestMemberRemoval } = await import('../rooms-tasks/remove-member.js');
     return requestMemberAddition({
       replace: (member) => {
-        const { roleId, key } = removableMember(taskId, member, this.layouts());
+        const { roleId } = removableMember(taskId, member, this.layouts());
         // Derived, so the removal keeps one receipt however often the addition is read.
         const requestId = createHash('sha256').update('replaces:' + request.requestId).digest('hex');
         return { roleId, remove: async () => (await requestMemberRemoval({
-          taskId, request: { requestId, member: key }, layouts: this.layouts(), waitMs: 120_000,
+          taskId, request: { requestId, member }, layouts: this.layouts(), waitMs: 120_000,
         })).state === 'succeeded' };
       },
       taskId,
@@ -341,19 +341,16 @@ export class TaskRoomApplicationService {
     guard?: () => void,
   ): Promise<MemberRemovalView> {
     guard?.();
-    const { requestMemberRemoval } = await import('../rooms-tasks/remove-member.js');
-    const { hasMemberAddition } = await import('../rooms-tasks/add-member.js');
+    const { memberRemoval, requestMemberRemoval } = await import('../rooms-tasks/remove-member.js');
     const { member, requestId } = request ?? {};
-    const attached = typeof member === 'string' && readAssociation(member)?.taskId === taskId;
+    // A repeated removal is answered from its own receipt, whatever is attached by now.
+    const repeated = typeof requestId === 'string' && REQUEST_ID.test(requestId) && !!memberRemoval(taskId, requestId);
+    const attached = !repeated && typeof member === 'string' && readAssociation(member)?.taskId === taskId;
     // A finished detach has no link any more, but repeating its request returns the same answer.
     const prior = typeof requestId === 'string' ? associationReceipt(requestId) : undefined;
     if (attached || (prior?.operation === 'detach' && prior.taskId === taskId && prior.roleId === member)) {
-      if (!prior) {
-        if (this.layouts().view(readTask(taskId))?.participants.some(p => p.key === member || p.agent === member))
-          throw memberProblem('member_ambiguous');
-        if (hasMemberAddition(taskId, requestId))
-          throw new FleetError('idempotency_conflict', 'Request ID was already used for a different operation');
-      }
+      if (!prior && this.layouts().view(readTask(taskId))?.participants.some(p => p.key === member || p.agent === member))
+        throw memberProblem('member_ambiguous');
       return detachedView(await this.sessionMissions(lookup, guard).detach({ requestId, roleId: member, taskId }));
     }
     return requestMemberRemoval({ taskId, request, layouts: this.layouts(), guard });
@@ -361,7 +358,7 @@ export class TaskRoomApplicationService {
 
   /** The addition or removal recorded under this request ID, or undefined when there is none. */
   async memberRequest(taskId: string, requestId: string) {
-    if (!/^[A-Za-z0-9_-]{8,80}$/.test(requestId)) return;
+    if (!REQUEST_ID.test(requestId)) return;
     const { memberAddition, hasMemberAddition } = await import('../rooms-tasks/add-member.js');
     if (hasMemberAddition(taskId, requestId))
       return { operation: 'add' as const, ...memberAddition(taskId, requestId, this.layouts()) };

@@ -80,19 +80,22 @@ export async function missionFixture(root: string, withTemplate = false) {
 }
 
 export type MemberAction = 'member.preview'|'member.add'|'member.remove'|'member.get'|'task.rooms'|'agent.stop'|'session.hide';
-export async function memberTickets(app:TaskRoomApplicationService, services:Record<string,unknown> = {}) {
+/** `member` speaks as an agent working on that mission, which it did not create. */
+export async function memberTickets(app:TaskRoomApplicationService, services:Record<string,unknown> = {}, member?:{role:string;taskId:string}) {
   const { activateChat } = await import('../src/assistant-chat/binding.js');
   const { executeOwner } = await import('../src/web/owner-runner.js');
   const { OwnerTickets } = await import('../src/application/owner-operations.js');
   const { agentDir } = await import('../src/paths.js');
   vi.stubEnv('OURS_FLEET_ASSISTANT_CHAT', '1');
+  const role = member?.role ?? 'Assistant', dir = agentDir(role, !!member);
+  const cid = agentId(role) + '@' + 'a'.repeat(64);
   const runtime = {
-    role:'Assistant',dir:agentDir('Assistant'),cid:agentId('Assistant') + '@' + 'a'.repeat(64),
-    generation:2,capability:'test',task:false,
+    role,dir,cid,generation:2,capability:'test',task:!!member,
+    ...(member ? {assignment:{taskId:member.taskId,role,identityCid:cid,taskOwned:true}} : {}),
   };
   mkdirSync(join(runtime.dir,'.ours-bridge'),{recursive:true});
   writeFileSync(join(runtime.dir,'.ours-bridge','descriptor.json'),JSON.stringify(runtime));
-  activateChat(runtime);
+  if (!member) activateChat(runtime);
   const tickets = new OwnerTickets();
   return (target:string, action:MemberAction, params:Record<string,unknown>, requestId?:string) =>
     executeOwner({taskRooms:app,...services} as never, tickets.take(tickets.offerWork(runtime,{action,target,params,requestId}))!);

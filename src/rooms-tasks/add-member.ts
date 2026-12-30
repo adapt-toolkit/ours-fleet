@@ -5,7 +5,7 @@ import { publishFleetResourceCommit } from '../application/resource-observer.js'
 import { createHash } from 'node:crypto';
 import { existsSync, mkdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { replaceFileAtomically, withFileLock } from '../atomic-file.js';
+import { replaceFileAtomically } from '../atomic-file.js';
 import { canonicalJson } from '../canonical-json.js';
 import { pinSelection } from '../application/session-catalog.js';
 import type { FleetConfig, ResolvedRole } from '../config.js';
@@ -24,6 +24,7 @@ import { privateRuntimeRoot } from '../agent-ours/service.js';
 import { tempArchiveForCreationAction } from '../temp-lifecycle.js';
 import { allocateLayoutMemberName, layoutOwnedMemberName } from './layout-member-retirement.js';
 import { validLayoutKey } from './layout-config.js';
+import { memberReceiptPath, reserveMemberRequest } from './member-requests.js';
 
 export { MemberAdditionRejected };
 function refuse(problem: MemberProblem): never {
@@ -52,7 +53,7 @@ interface Receipt { replaces?: string; reason?: MemberNotStarted['reason'] | 'pr
 const running = new Set<string>();
 function pathFor(taskId:string, requestId:string) {
   if (!/^[a-z0-9]{10,40}$/.test(taskId) || !/^[a-zA-Z0-9_-]{8,80}$/.test(requestId)) throw new TaskStateError('Invalid task or request ID');
-  return join(stateRoot(),'member-additions',taskId,requestId+'.json');
+  return memberReceiptPath('addition',taskId,requestId);
 }
 // The receipt belongs to the task's specific room incarnation. Older records
 // still carry task and request IDs, but cannot authorize a new launch.
@@ -260,11 +261,9 @@ export async function requestMemberAddition(input: {
   const path = pathFor(taskId, r?.requestId);
   const hash = createHash('sha256').update(canonicalJson(r)).digest('hex');
   mkdirSync(join(stateRoot(), 'member-additions', taskId), { recursive: true, mode: 0o700 });
-  return withFileLock(path + '.lock', async () => {
+  return reserveMemberRequest('addition', taskId, r.requestId, async () => {
     input.guard?.();
     if (existsSync(path)) return memberAddition(taskId, r.requestId, input.layouts, hash);
-    if (existsSync(join(stateRoot(), 'member-removals', taskId, r.requestId + '.json')))
-      throw new TaskStateError('Request ID was already used for a different operation');
     // Only now is this ID known to be unused, so a refusal is proof that nothing launched.
     assertSelection(r);
     // Never re-run an admission check, rebuild the Cowork client or read a
