@@ -7,14 +7,16 @@ before this feature, or that never use it, have neither and behave as before.
   entries, each with a stable ID, the time it was recorded and its author. The
   browser response also includes `unread` per entry from the same task snapshot,
   based on persisted entry-ID acknowledgments. Legacy records without read state
-  report all existing entries as read; retry keys remain private. The Owner
-  reads it on the mission. It makes no Feed card, notification or unread total,
-  so it never replaces asking the Owner. It is for significant verified facts:
-  delivered behavior, a
+  report all existing entries as read; retry keys remain private. Each
+  new entry is shown to the Owner as a status: a Feed card, one notification
+  (or a Telegram message, when statuses go there) and one unread item until
+  viewed. No status or message may repeat it, and it never replaces asking the
+  Owner. It is only for milestones from the agents' side: delivered behavior, a
   concrete root cause, a measured improvement with a valid comparison, a PR or
-  publication milestone, an important blocker or a significant
-  change of scope that no clarification already records. It is not for room chat, routine status, handoffs or internal
-  review rounds. Never repeat the Owner's own request in it. Each entry holds one fact in at most 400 characters (see
+  publication milestone or an important blocker. The Owner's commands,
+  corrections and clarifications are never recorded in it; they reach the team
+  by direct message, in the mission's room or to the member they concern. It is not for room chat, routine status, handoffs or internal
+  review rounds. Each entry holds one fact in at most 400 characters (see
   [Limits](#limits-retries-and-concurrency)), leads with the result, names the actor and uses the task's language. Entries cannot
   be edited or removed.
 - **To review** holds one *current* request for human review or decision: the
@@ -37,7 +39,8 @@ before this feature, or that never use it, have neither and behave as before.
 | "After a lot of investigation we think the cache might be the cause." | "Developer found the root cause: the cache key omits the workspace ID." |
 | "Critic reviewed PR #42 and asked for two changes, then approved." | "Critic approved PR #42 after the review rounds." (only the outcome) |
 | A 900-character summary of three results | Three entries, one result each. |
-| "Owner clarified that the button must stay as it is." | Nothing: the Owner already knows. |
+| "Owner clarified that the button must stay as it is." | Nothing in Progress: send it to the team by direct message. |
+| An `update` status that repeats a Progress entry | Nothing: the entry is already shown as a status. |
 | "Owner review required: choose the deployment option in To review." | Nothing: ask with a `question` status, or in To review. |
 
 ### To review lifecycle
@@ -83,7 +86,7 @@ The packaged default roles divide the work so milestones are not duplicated:
 | LocalCoordinator | The only writer when present: extracts Owner-relevant facts from room discussion during turns it already takes. Its 15-minute continuity pass never writes Progress. | Makes sure members prepare the package before a Review handoff; hands it to the Assistant. Directs the Owner to an interim decision request and clears it after the answer. |
 | Developer, Engineer | Writer only in a room without a LocalCoordinator; otherwise posts such facts in the room. | Prepare and keep the package current before reporting completion or asking for Review; clear a request they wrote once the Owner answered. |
 | Critic | Never; posts findings in the room. | Check that the package matches what was verified; withhold sign-off while it is missing, stale or misleading. Review rounds stay in the room. |
-| Coordinator (Assistant) | Not by default. Recording a clarification (`fleet_assistant_task` `clarify`) adds an entry and notifies nobody. | Before `task review`, check that the package is one current acceptance request and attaches the original description; if not, ask the room to complete it instead of writing it. Then replace the description with only the PR links (or deliverable links when there are no PRs). Finish only when the Owner accepts or asks. |
+| Coordinator (Assistant) | Not by default. Passes the Owner's commands, corrections and clarifications to the team by direct message and never records them here. `fleet_assistant_task` `clarify` adds an entry like any other. | Before `task review`, check that the package is one current acceptance request and attaches the original description; if not, ask the room to complete it instead of writing it. Then replace the description with only the PR links (or deliverable links when there are no PRs). Finish only when the Owner accepts or asks. |
 
 This is default instruction policy, not an access rule: any agent bound to the
 task, and the local operator, can use the surfaces below. Preparing a package
@@ -101,7 +104,7 @@ the Coordinator replaces the description only once the package has it.
 
 ## Updating an existing installation
 
-Fresh installations get the current instructions (preset revision 18). They reach
+Fresh installations get the current instructions (preset revision 19). They reach
 an existing installation in three parts:
 
 1. **Fleet itself** (Feed, notifications, duplicate handling, tool descriptions and
@@ -120,8 +123,8 @@ an existing installation in three parts:
    `ours-fleet force-restart <Agent>` for a fresh conversation. Members of a running
    mission keep the role text saved with that mission; new missions use the new one.
 
-Progress cards already waiting in the Feed disappear with the update. The entries
-stay on their missions.
+Progress entries written while Progress was kept out of the Feed appear there with
+the update if they were not viewed on their mission.
 
 ## Agent tools
 
@@ -179,8 +182,8 @@ workspace-device bearer. `GET /api/v1/meta` reports API minor version 1.
 | `GET /tasks/:id/review` | `{review: {revision, markdown, updated_at, updated_by, artifacts: [{id, name, mime, size, sha256, added_at, added_by}]}}` or `{review: null}`. |
 | `PUT /tasks/:id/review` | `{markdown, expectedMarkdown}`; 409 when the Markdown changed meanwhile. |
 | `GET /tasks/:id/review/artifacts/:artifactId` | The retained bytes as `application/octet-stream` attachment with `Content-Security-Policy: default-src 'none'; sandbox`, `nosniff` and `no-store`. Another task's artifact ID is 404. |
-| `GET /contributions?limit=1-100&before=&unread=true` | Every task's current To review revision for the notification list (Progress is not listed), newest first: `{items: [{id, kind, task_id, mission_key?, task_title, task_state, at, excerpt, unread, revision}], next_cursor, unread_total, unavailable}`. The cursor is a position, valid after its item is read or deleted. Tasks pending deletion are left out; `unavailable` counts unreadable task records. The first page also has `cutoff: [{task_id, review}]` for every task with an unread package, each captured from that task's own read (per task, not one instant across tasks). |
-| `POST /contributions/read` | `{cutoff}` with at most 200 distinct tasks from a first page: reads each task's review revision `review`, never a later one, one task change each. `{results: [{task_id, status}]}` in request order, `status` `read` (with `read`: items that were unread and are read now), `changed` (the task no longer matches its cutoff; nothing written), `gone`, `deleting` or `failed`. |
+| `GET /contributions?limit=1-100&before=&unread=true` | Every task's Progress entries and current To review revision for the notification list, newest first: `{items: [{id, kind, task_id, mission_key?, task_title, task_state, at, excerpt, unread, entry_id? \| revision?}], next_cursor, unread_total, unavailable}`. The cursor is a position, valid after its item is read or deleted. Tasks pending deletion are left out; `unavailable` counts unreadable task records. The first page also has `cutoff: [{task_id, progress, progress_last, review}]` for every task with unread items, each captured from that task's own read (per task, not one instant across tasks). |
+| `POST /contributions/read` | `{cutoff}` with at most 200 distinct tasks from a first page: reads each task's first `progress` entries and review revision `review`, never later ones, one task change each. `{results: [{task_id, status}]}` in request order, `status` `read` (with `read`: items that were unread and are read now), `changed` (the task no longer matches its cutoff; nothing written), `gone`, `deleting` or `failed`. |
 
 The HTTP API has no upload route: the browser never submits a file path.
 

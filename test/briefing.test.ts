@@ -55,7 +55,7 @@ describe('generateBriefing', () => {
       expect(text).not.toContain('choosing a room template');
       for (const rule of OWNER_ATTENTION_RULES) expect(text.split(rule), rule).toHaveLength(2);
       expect(text).toMatch(/Keep room messages, peer DMs and mission records\ninternal/);
-      expect(text).toContain('`update` for a finished result the Owner wants to know about, not for progress');
+      expect(text).toContain('`update` for a finished result the Owner wants to know about, not for a milestone already in Progress');
     }
     // An unmanaged session has no status tools, so it is not told to use them.
     expect(generateBriefing(base, vocab, opts)).not.toContain('fleet_status_publish');
@@ -73,7 +73,10 @@ describe('generateBriefing', () => {
     expect(task).toMatch(/grants no lifecycle authority/);
     expect(task.replace(/\s+/g, ' ')).toMatch(/task description is replaced with only the clickable PR links, one per line \(a task without PRs links its actual deliverables instead; never invent a PR\): first save the current description \(the original requirements\) to a task-workspace file and attach it to the package, keep fuller evidence in task files, and never add status logs/);
     expect(task).toMatch(/hand the complete package to your authorized coordinator/);
-    expect(task).toMatch(/only when your role instructions make you its writer/);
+    expect(task.replace(/\s+/g, ' ')).toMatch(/only when your role instructions make you its writer/);
+    // The Owner sees each entry as a status, and never finds their own input in it.
+    expect(task.replace(/\s+/g, ' ')).toMatch(/never the Owner's commands, corrections or clarifications\. Each entry is shown to the Owner as a status, so nothing else may repeat it/);
+    expect(task).not.toMatch(/notifies nobody/);
     expect(task).toContain('`ours-fleet task review-package 0mvggdtxfab05d11b --clear --expected-revision <n>`');
     expect(task.replace(/\s+/g, ' ')).toMatch(/one current request for human review or decision.*not agent review or an evidence archive/);
     expect(task).not.toContain('fleet_task_progress_append');

@@ -156,7 +156,7 @@ export const groups = {
     'task.cancel': 'Use the mission key or ID. Check task.get for pending settlement.',
     'task.delete': 'Target the mission. Deletes the mission and files.',
     'task.files': 'Target a Done mission to remove its working directory.',
-    'task.progress': 'One milestone in text.',
+    'task.progress': 'One milestone from the agents\' side in text, never the Owner\'s input. The Owner is shown it as a status, so do not repeat it.',
     'task.report': 'Use markdown and expectedMarkdown.',
     'member.preview':
       'Optional inspection of a participant choice. Target the mission. Use slot, role, agentTemplate and optional brain in the member.add shape. The choices action lists templateRoles and configurationRevision. Apply established preferences. Ask only about a new decision.',

@@ -6,15 +6,19 @@ import { canonicalAddress } from '../ours-address.js';
  * - global: every status;
  * - agent: the statuses of one author identity CID;
  * - mission: every status whose mission (taken from the author's task binding) is the task, of every kind,
- *   including questions; the mission's To Review package is added by the task projection. Progress entries are
- *   never feed items: they are read on the mission itself.
+ *   including questions; mission Progress and To Review are added by the task projection.
  *
  * Items are summaries; the full status is read by ID. The listing reports where the feed opens: the oldest unseen
  * status, else the newest (caught up).
  */
 import { createHash } from 'node:crypto';
+import { readFileSync } from 'node:fs';
 
-import { acknowledgeTaskReview, getTask, TaskStateError } from '../rooms-tasks/task-state.js';
+import { acknowledgeTaskProgress, acknowledgeTaskReview, getTask, TaskStateError } from '../rooms-tasks/task-state.js';
+import { listAssociations } from '../application/session-missions.js';
+import type { RoomLayoutState } from '../rooms-tasks/layout.js';
+import { layoutRunPath } from '../rooms-tasks/layout-service.js';
+import { TASK_TERMINAL_STATES } from '../rooms-tasks/types.js';
 import { allTaskContributions, taskContribution, type ContributionItem } from '../rooms-tasks/task-contributions.js';
 import { canonicalCid, listAllStatuses, listAuthorStatuses, markStatusSeen, statusAwaitsOwner, statusSeen, StatusError, type StatusRecord } from './status-store.js';
 
@@ -30,10 +34,10 @@ export interface FeedItem {
   revision: number;
   state: StatusRecord['state'] | 'cleared';
   /**
-   * The current To Review package, referred to, never copied: its full content and documents are read from the
-   * existing task routes, and its seen state is the task's read marker.
+   * A Progress entry or the current To Review package, referred to, never copied: its full content and documents
+   * are read from the existing task routes, and its seen state is the task's read marker.
    */
-  projected?: { task_title: string; mission_key?: string };
+  projected?: { task_title: string; mission_key?: string; entry_id?: string };
   answered: boolean;
   /** A harness permission request: native identity, the harness's options and, once ended, its resolution. */
   permission?: StatusRecord['permission'];
@@ -77,37 +81,66 @@ function inScope(scope: FeedScope): (item: FeedItem) => boolean {
   return item => item.task_id === scope.taskId
     || (item.task_id === undefined && !item.projected && !!item.author?.identity_cid && members.has(item.author.identity_cid));
 }
+/**
+ * The identities in a mission now. A single-room mission records its members on the task; a layout mission has them in
+ * its layout run. Attached sessions are in neither: each has its own link. Once a mission has ended, its permanent
+ * agents and sessions work elsewhere, so what they publish then is not its news.
+ */
 function missionMembers(taskId: string): Set<string> {
-  try { return new Set((getTask(taskId).member_roles ?? []).flatMap(member => member.identity_cid ? [canonicalAddress(member.identity_cid)] : [])); }
+  let task: ReturnType<typeof getTask>;
+  try { task = getTask(taskId); }
   catch { return new Set(); }
+  const cids = (task.member_roles ?? []).map(member => member.identity_cid);
+  if (!TASK_TERMINAL_STATES.includes(task.state))
+    cids.push(...layoutMembers(task.layout?.run_id), ...listAssociations()
+      .filter(link => link.taskId === taskId && (link.state === 'attached' || link.state === 'leaving')).map(link => link.cid));
+  return new Set(cids.filter(Boolean).map(canonicalAddress));
+}
+function layoutMembers(runId: string | undefined): string[] {
+  if (!runId) return [];
+  // Not opened yet, or unreadable: the mission's own statuses are still listed.
+  try {
+    const run = JSON.parse(readFileSync(layoutRunPath(runId), 'utf8')) as RoomLayoutState;
+    return Object.values(run.participants).flatMap(member => member.instance?.cid && !member.removed ? [member.instance.cid] : []);
+  } catch { return []; }
 }
 
-/** A mission's To Review package as a projected status; its ID and revision follow the task record. */
+/** A mission Progress entry or To Review package as a projected status; its ID and revision follow the task record. */
 export function projectedItem(item: ContributionItem): FeedItem {
+  const review = item.kind === 'review';
   return {
-    source: 'fleet', status_id: `review:${item.task_id}`, kind: item.kind,
+    source: 'fleet', status_id: review ? `review:${item.task_id}` : `progress:${item.task_id}:${item.entry_id}`, kind: item.kind,
     title: item.excerpt, ...(item.author ? { author: item.author } : {}), task_id: item.task_id,
-    revision: item.revision, state: item.review_cleared ? 'cleared' : 'active',
+    revision: review ? item.revision! : 1, state: item.review_cleared ? 'cleared' : 'active',
     answered: false, awaits_owner: false, seen: !item.unread, created_at: item.at, updated_at: item.at,
-    projected: { task_title: item.task_title, ...(item.mission_key ? { mission_key: item.mission_key } : {}) },
+    projected: { task_title: item.task_title, ...(item.mission_key ? { mission_key: item.mission_key } : {}), ...(review ? {} : { entry_id: item.entry_id }) },
   };
 }
 
-const PROJECTED = /^review:([0-9a-z]{9}[0-9a-f]{8})$/;
+const PROJECTED = /^(progress|review):([0-9a-z]{9}[0-9a-f]{8})(?::(.+))?$/;
+/**
+ * Mark a feed item seen at `revision`. Native statuses keep their own seen revision; Progress and To Review use the
+ * existing task read markers, so the task page and the Notifications screen see the same state.
+ */
 export function exactProjectedItem(statusId: string): ContributionItem | undefined {
   const match = PROJECTED.exec(statusId);
-  return match ? taskContribution(match[1]!) : undefined;
+  if (!match) return undefined;
+  const [, kind, taskId, entryId] = match;
+  if ((kind === 'progress') !== (entryId !== undefined)) return undefined;
+  return taskContribution(taskId!, kind as ContributionItem['kind'], entryId);
 }
 
-/**
- * Mark a feed item seen at `revision`. Native statuses keep their own seen revision; To Review uses the existing
- * task read marker, so the task page and the Notifications screen see the same state.
- */
 export function markFeedItemSeen(statusId: string, revision: number): { seen: boolean } {
   const projected = PROJECTED.exec(statusId);
   if (!projected) return { seen: markStatusSeen(statusId, revision).seen };
-  try { acknowledgeTaskReview(projected[1]!, revision); }
-  catch (error) {
+  const [, kind, taskId, entryId] = projected;
+  if ((kind === 'progress') !== (entryId !== undefined)) throw new StatusError('not_found', `status ${statusId} not found`);
+  try {
+    if (kind === 'progress') {
+      if (revision !== 1) throw new StatusError('invalid_request', 'a Progress entry has revision 1');
+      acknowledgeTaskProgress(taskId!, [entryId!]);
+    } else acknowledgeTaskReview(taskId!, revision);
+  } catch (error) {
     if (error instanceof TaskStateError) throw new StatusError(/not found/.test(error.message) ? 'not_found' : 'conflict', error.message);
     throw error;
   }
@@ -156,7 +189,7 @@ export function listFeed(scope: FeedScope, options: { after?: string; limit?: nu
    * count news per agent. Projected mission items (the missions' own counts) and the product's cards are not in it.
    */
   unseen_from: { identity_cid: string; kind: string; count: number }[];
-  /** Task records that could not be read: their To Review items are missing, so the feed is incomplete. */
+  /** Task records that could not be read: their Progress / To Review items are missing, so the feed is incomplete. */
   unavailable_tasks: number;
   /**
    * Changes whenever any item in the scope changes, on this page or not. A live view of the first page therefore still

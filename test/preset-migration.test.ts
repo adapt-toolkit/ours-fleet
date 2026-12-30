@@ -728,3 +728,18 @@ it('gives untouched revision-17 charters the once-per-event reporting rules and 
   expect(existsSync(deleted)).toBe(false);
   for (const [path] of files) expect(readFileSync(join(root, path), 'utf8'), path).toBe(path === 'roles/Critic.yaml' ? custom : current.get(path));
 });
+
+it('gives untouched revision-18 charters the Progress rules and preserves an edited one', () => {
+  const config = join(dir, 'silent-progress-upgrade.yaml');
+  bootstrapPresets(config);
+  const root = splitRootFor(config);
+  const names = ['Coordinator', 'Developer', 'Engineer', 'LocalCoordinator'];
+  const path = (name: string) => join(root, `roles/${name}.yaml`);
+  const current = new Map(names.map(name => [name, readFileSync(path(name), 'utf8')]));
+  for (const name of names) writeFileSync(path(name), readFileSync(new URL(`./fixtures/presets/${name}.revision-18.yaml`, import.meta.url)));
+  const custom = readFileSync(path('Engineer'), 'utf8').replace('stable `request_key`', 'stable `request_key` of mine');
+  writeFileSync(path('Engineer'), custom);
+  const result = migratePackagedRoleDefaults(config, { write: true });
+  expect(result.customized).toContain(path('Engineer'));
+  for (const name of names) expect(readFileSync(path(name), 'utf8'), name).toBe(name === 'Engineer' ? custom : current.get(name));
+});

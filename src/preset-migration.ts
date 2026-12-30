@@ -238,6 +238,15 @@ const TIMED_UPDATES_FINGERPRINTS: Readonly<Record<string, readonly string[]>> = 
   ],
 });
 
+// The packaged revision-18 charters, which said a Progress entry notifies nobody and let the Owner's input be
+// recorded there. Untouched copies adopt the current text; edited ones stay.
+const SILENT_PROGRESS_FINGERPRINTS: Readonly<Record<string, readonly string[]>> = Object.freeze({
+  'roles/Coordinator.yaml': ['960d119a1b4602e1ddb8e81c52da9aa9ea774578d4e7d687ebf5925a6a0918de'],
+  'roles/Developer.yaml': ['d78ff86c22d1a48b67475d8f8c8d511db981920abf27a26cd7f45243220e9b31'],
+  'roles/Engineer.yaml': ['bb90d38f4af35fee3e007b72d62ecd2e088febf9c890059385679ece4bad2d5e'],
+  'roles/LocalCoordinator.yaml': ['2e34489a33c0eb064239a4c2d7c8a2d6ab2b47d275e2987dc63a9dc48d4223c2'],
+});
+
 const CURRENT_ROLE_DEFAULTS = new Set([
   'roles/Coordinator.yaml', 'roles/LocalCoordinator.yaml', 'roles/Developer.yaml', 'roles/Critic.yaml',
   'roles/Engineer.yaml',
@@ -420,6 +429,7 @@ export function migratePackagedRoleDefaults(
       ...Object.keys(REPEATED_INTRO_ROLE),
       ...Object.keys(TEMPLATE_QUESTION_ROLE),
       ...Object.keys(TIMED_UPDATES_FINGERPRINTS),
+      ...Object.keys(SILENT_PROGRESS_FINGERPRINTS),
       ...Object.keys(ASSISTANT_NAMING_ROLE_DEFAULTS),
     ]);
     for (const relative of known) {
@@ -445,6 +455,7 @@ export function migratePackagedRoleDefaults(
         ...(REPEATED_INTRO_ROLE[relative] ?? []),
         ...(TEMPLATE_QUESTION_ROLE[relative] ?? []),
         ...(TIMED_UPDATES_FINGERPRINTS[relative] ?? []),
+        ...(SILENT_PROGRESS_FINGERPRINTS[relative] ?? []),
         ...(ASSISTANT_NAMING_ROLE_DEFAULTS[relative] ?? []),
       ].some(expected => expected !== undefined && actual.includes(expected));
       if (recognized)

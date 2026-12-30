@@ -178,13 +178,20 @@ function writeTask(record: TaskRecord | StoredTaskRecord, options: { durable?: b
     if (previous && contributionsChanged(previous, record)) {
       const channel = statusChannel();
       if (channel) {
+        const queue = (kind: 'progress' | 'review', text: string, author: { kind: string; role?: string }) => {
+          const label = author.role || 'Operator';
+          const body = label + ' · ' + taskLabel(record) + ' · ' + kind + '\n' + text;
+          telegram.push(() => void sendTelegram(channel, message(channel, body, 'Open Ours App', '/tasks/' + record.task_id + '/' + kind)));
+        };
+        for (const entry of record.progress ?? []) {
+          if (previous.progress?.some(old => old.id === entry.id)) continue;
+          entry.telegram_only = true;
+          queue('progress', entry.text, entry.author);
+        }
         if (record.review && reviewRevision(record.review) > reviewRevision(previous.review)) {
           record.review.telegram_only = true;
-          if (reviewNews(previous, record)) {
-            const body = (record.review.updated_by.kind === 'agent' ? record.review.updated_by.role : 'Operator') + ' · ' + taskLabel(record) + ' · review\n'
-              + (record.review.markdown.trim() ? record.review.markdown : 'Files to review');
-            telegram.push(() => void sendTelegram(channel, message(channel, body, 'Open Ours App', '/tasks/' + record.task_id + '/review')));
-          }
+          if (reviewNews(previous, record))
+            queue('review', record.review.markdown.trim() ? record.review.markdown : 'Files to review', record.review.updated_by);
         }
       } else {
         if (record.review && reviewRevision(record.review) > reviewRevision(previous.review)) delete record.review.telegram_only;
@@ -240,12 +247,17 @@ function reviewNews(previous: StoredTaskRecord, record: TaskRecord | StoredTaskR
 }
 
 /**
- * A new To review request pushes once. While the Owner has not opened the request, later edits only update what they
- * will see there. Progress never notifies: it is the mission's own log, read on the mission.
+ * Each new Progress entry pushes once. A new To review request pushes once; while the Owner has not opened the
+ * request, later edits only update what they will see there. Reads and replays produce nothing.
  */
 function contributionEvents(previous: StoredTaskRecord | undefined, record: TaskRecord | StoredTaskRecord): TaskNotificationEvent[] {
   if (!previous) return [];
   const id = record.task_id, events: TaskNotificationEvent[] = [];
+  for (const entry of record.progress ?? []) {
+    if ((previous.progress ?? []).some(old => old.id === entry.id)) continue;
+    events.push({ eventId: `task:${id}:progress:${entry.id}`, taskId: id, title: `Progress: ${taskLabel(record)}`.slice(0, 160),
+      body: (entry.text.trim() || 'New progress entry').slice(0, 512), target: { kind: 'task', taskId: id }, delivery: 'push-only' });
+  }
   const revision = reviewRevision(record.review);
   if (revision > reviewRevision(previous.review) && reviewNews(previous, record) && !contributionUnread(previous).review)
     events.push({ eventId: `task:${id}:review:${revision}`, taskId: id, title: `To review updated: ${taskLabel(record)}`.slice(0, 160),
@@ -300,23 +312,40 @@ export function acknowledgeTaskReview(id: string, revision: number): { progress:
 }
 
 /**
- * Bulk read up to a captured cutoff: To review up to exactly `review`, never a newer revision. Returns how many
- * items that were unread are read now, or `changed` (nothing written) for a review revision the task never had;
- * refuses a task pending deletion.
+ * Bulk read up to a captured cutoff: the first `progress` entries (Progress is append-only, so an
+ * entry appended after the capture has a higher index) and To review up to exactly `review`, never
+ * a newer revision. Both are written in one task change. Returns how many items that were unread
+ * are read now, or `changed` (nothing written) when the task no longer matches the cutoff, including a
+ * review revision the task never had; refuses a task pending deletion.
  */
-export function acknowledgeTaskReviewThrough(id: string, review: number): number | 'changed' {
+export function acknowledgeTaskContributionsThrough(
+  id: string, cutoff: { progress: number; progressLast: string | null; review: number },
+): number | 'changed' {
   assertCanonicalTaskId(id);
   return withTaskLock(id, () => {
     const task = readTask(id);
     assertNoPendingDeletion(task);
-    if (!Number.isSafeInteger(review) || review < 0 || review > reviewRevision(task.review)) return 'changed';
+    const { progress, progressLast, review } = cutoff;
+    // The cutoff names its last entry: a different entry at that position reads nothing.
+    const entries = task.progress ?? [];
+    if (!Number.isSafeInteger(progress) || progress < 0 || progress > entries.length
+      || (progress > 0 ? entries[progress - 1].id : null) !== progressLast
+      || !Number.isSafeInteger(review) || review < 0 || review > reviewRevision(task.review)) return 'changed';
     const reads = task.contribution_reads;
-    if (!reads || review <= reads.review_revision) return 0;
-    const unread = contributionUnread(task).review;
-    task.contribution_reads = { ...reads, review_revision: review };
+    if (!reads) return 0;
+    const seen = new Set(reads.progress_read);
+    const added = entries.slice(0, progress).map(entry => entry.id).filter(entryId => !seen.has(entryId));
+    const reviewRead = review > reads.review_revision;
+    const reviewUnread = contributionUnread(task).review;
+    if (!added.length && !reviewRead) return 0;
+    task.contribution_reads = {
+      progress_read: [...reads.progress_read, ...added],
+      review_revision: reviewRead ? review : reads.review_revision,
+    };
     writeTask(task);
-    // An older revision moves the marker but leaves the current package unread: it is not counted.
-    return unread && review === reviewRevision(task.review) ? 1 : 0;
+    // An older revision moves the marker but leaves the current package unread, and a cleared package never was
+    // unread: neither is counted.
+    return added.length + (reviewUnread && review === reviewRevision(task.review) ? 1 : 0);
   });
 }
 
