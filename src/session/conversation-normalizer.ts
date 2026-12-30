@@ -451,7 +451,7 @@ export function normalizeSessionUpdate(
     if (id && options.privateCalls && options.privateCalls.size < 4096) options.privateCalls.add(id);
     const toolCallId = options.redactToolCallId ?? asString(raw.toolCallId) ?? '';
     return { kind: 'tool.upsert', toolCallId, payload: {
-      toolCallId, snapshot: sessionUpdate === 'tool_call', title: 'Assistant action', status: asString(raw.status),
+      toolCallId, snapshot: sessionUpdate === 'tool_call', title: 'Agent action', status: asString(raw.status),
     } };
   }
   const adapterMeta = redact ? undefined : quarantineMeta(raw._meta);

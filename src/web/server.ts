@@ -1,3 +1,4 @@
+import { ownAgentName } from '../application/agent-display-name.js';
 import { missionRoomKey, supportsMissionAdditions } from '../rooms-tasks/template-layout.js';
 import { SessionManagement } from '../application/session-management.js';
 import {registerModelSettings} from './model-settings.js';
@@ -408,13 +409,14 @@ export async function buildWebServer(
       // Recoverable enrollment: this account is fresh before setup runs, so an interrupted setup never reads as existing.
       assertCurrent();
       const assistantName=chosen()?.name;
+      if(!assistantName)throw new FleetError('invalid_request','Choose a name for your agent first.');
       // Checked again right before the configuration is written, which nothing can interrupt.
       const unchanged=()=>{
         assertCurrent();
         if(chosen()?.name!==assistantName)throw new FleetError('stale_state','The name changed in another tab or on another device. Check it and start again.');
       };
       beginOnboardingSetup();
-      try{await setup({...answers,...(assistantPermissions ? {assistantPermissions} : {}),...(assistantName ? {assistantName} : {})},unchanged);}
+      try{await setup({...answers,...(assistantPermissions ? {assistantPermissions} : {}),assistantName},unchanged);}
       catch(error){
         if(error instanceof FleetError)throw error;
         if(error instanceof Error && error.cause instanceof FleetError)throw error.cause;
@@ -435,7 +437,7 @@ export async function buildWebServer(
       if (assistantPermissions) {
         const actual = published.agents.Assistant.permissions as InitAnswers['assistantPermissions'];
         if (actual?.approval !== assistantPermissions.approval || actual?.filesystem !== assistantPermissions.filesystem)
-          throw new FleetError('conflict','Review the existing Assistant permissions before starting');
+          throw new FleetError('conflict','Review the existing permissions of your agent before starting');
       }
       // The App can opt into Feed updates. Older clients still own their tour.
       if ((request.body as { welcomeFeed?: boolean }).welcomeFeed === true) {
@@ -490,7 +492,7 @@ export async function buildWebServer(
     try {
       receipt = await service.submitBound({
         commandId: transition.commandId, text: transition.text, source: 'owner_admin_console', actorBrowserSession: 'onboarding-tour',
-      }, () => { throw new FleetError('capability_unavailable', 'Your Assistant can’t take tour messages right now.'); });
+      }, () => { throw new FleetError('capability_unavailable', `${ownAgentName('Your agent')} can’t take tour messages right now.`); });
     } catch (error) {
       if(error!==moved)throw error;
       const row = readOnboardingTour(workspace);

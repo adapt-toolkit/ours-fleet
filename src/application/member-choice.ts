@@ -20,7 +20,7 @@ export const memberProblems = {
   member_not_found: 'This mission has no such participant. Use a key or agent listed by task.rooms.',
   member_ambiguous: 'This name matches more than one participant. Use the other name of the one you mean: its key or its agent from task.rooms.',
   member_attached: 'This is an attached session, not an agent the mission created. Add the new agent without replaces, then use member.remove to detach the session.',
-  replace_not_allowed: 'Only the Assistant or the agent that created the mission can remove a participant. Add the agent without replaces.',
+  replace_not_allowed: "Only the Owner's personal agent or the agent that created the mission can remove a participant. Add the agent without replaces.",
   member_already_removed: 'This agent was already removed from the mission.',
   member_not_started: 'This participant has no confirmed agent yet. Check its addition receipt first.',
   mission_member: 'This agent belongs to a mission. Target the mission with member.remove to stop and remove it.',

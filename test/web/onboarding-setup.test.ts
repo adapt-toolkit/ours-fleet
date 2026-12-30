@@ -1,3 +1,6 @@
+import { openChat } from '../../src/assistant-chat/store.js';
+import { answerSetup, openFirstSetup } from '../../src/assistant-chat/setup.js';
+import { stateRoot } from '../../src/paths.js';
 import { chatPreference } from '../../src/assistant-chat/mode.js';
 import { welcomeFeed } from '../../src/statuses/welcome-feed.js';
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
@@ -24,6 +27,13 @@ const boundary = { origin: 'http://127.0.0.1:49271', host: '127.0.0.1:49271' };
 const headers = { host: '127.0.0.1:49271', origin: 'http://127.0.0.1:49271' };
 const sol = { harness: 'codex', model: 'gpt-6.1-sol', effort: 'medium' };
 
+/** The one answer setup cannot do without: what the person calls their agent. */
+function nameAgent(name: string) {
+  const chat = openChat(stateRoot());
+  try { answerSetup(chat, openFirstSetup(chat), { action: 'name', key: 'name', name }); }
+  finally { chat.close(); }
+}
+
 let root: string;
 let previousHome: string | undefined;
 let previousUserHome: string | undefined;
@@ -31,6 +41,7 @@ beforeEach(() => {
   root = mkdtempSync(join(tmpdir(), 'ours-fleet-onboarding-'));
   previousHome = process.env.OURS_FLEET_HOME; process.env.OURS_FLEET_HOME = root;
   previousUserHome = process.env.HOME; process.env.HOME = root;
+  nameAgent('Max');
 });
 afterEach(() => {
   if (previousHome === undefined) delete process.env.OURS_FLEET_HOME; else process.env.OURS_FLEET_HOME = previousHome;

@@ -28,7 +28,7 @@ const file = () => join(stateRoot(), 'assistant-chat-mode.json');
 function settingsPath() {
   const settings = join(home, 'settings.json');
   const model = { harness: 'codex', session: 'acp', model: 'gpt-5.6-sol', efforts: ['low','medium','high','xhigh','max','ultra'] };
-  writeFileSync(settings, JSON.stringify({ subscriptions: ['codex'], assignmentStrategy: 'one-model', reasoning: 'balanced',
+  writeFileSync(settings, JSON.stringify({ assistantName: 'Max', subscriptions: ['codex'], assignmentStrategy: 'one-model', reasoning: 'balanced',
     models: { development: model, review: model, coordination: model } }));
   return settings;
 }

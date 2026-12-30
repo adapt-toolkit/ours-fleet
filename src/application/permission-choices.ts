@@ -40,6 +40,6 @@ export function setupPermissions(value: unknown, harness: string): CommonPermiss
     if (approval && filesystem && choices.some(c => c.approval === approval && c.filesystem === filesystem))
       return { approval, filesystem };
   }
-  throw new Error('Choose a supported Assistant permission policy for this harness. Options: ' +
+  throw new Error('Choose a supported agent permission policy for this harness. Options: ' +
     choices.map(c => c.label).join(', '));
 }

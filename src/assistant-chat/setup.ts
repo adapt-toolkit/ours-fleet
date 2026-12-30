@@ -34,13 +34,11 @@ interface SetupRecord {
 export type SetupView = Omit<SetupRecord, 'id' | 'scope' | 'bound' | 'answers'>;
 
 export const setupIntro = [
-  'Hi, I’m your personal Assistant. I live on this computer and work for you whenever it’s awake and connected.',
+  'Hi, I’m your personal agent. I live on this computer and work for you whenever it’s awake and connected.',
   'I can work with your files when you allow it, remind you about things and follow up without being asked. I also look after your other agents and what they work on.',
   'You decide what I can access and when I ask first.\n\nWhat would you like to call me?',
 ];
-/** What a new Assistant is called until its Owner chooses a name. The App's `ASSISTANT_NAME` matches it. */
-export const ASSISTANT_NAME = 'Ours';
-const askBrain = (name: string) => `${name === ASSISTANT_NAME ? `${name} it is.` : `${name} it is. Nice to meet you.`} You can rename me at any time.\n\nTo think and answer, I use an AI subscription of yours. Let’s check which one I can use on this computer, and then choose a model.`;
+const askBrain = (name: string) => `${name} it is. Nice to meet you. You can rename me at any time.\n\nTo think and answer, I use an AI subscription of yours. Let’s check which one I can use on this computer, and then choose a model.`;
 const askAccess = 'Good choice. And when should I check with you before I change something on this computer?';
 const savedText = 'Your choices are saved. I’m starting now.';
 // A short overview, not a tour. The Assistant explains any of it on request, with its own skill.
@@ -48,7 +46,7 @@ const readyText = `I’m ready to help. Ask me questions, work on files with me,
 
 Since this is your first time using the Ours app, I can also help you learn how it works:
 
-- **Feed:** one place for updates, questions and alerts from all your agents.
+- **Feed:** one place for updates, questions and alerts from all your agents. When a colored ring appears around the Ours logo, something new is waiting: press the logo to open the Feed.
 - **Agent sessions:** open your Claude Code and Codex conversations here, including sessions started in a terminal or desktop app.
 - **Missions:** give a team one goal, follow its work and talk to the agents in its room.
 - **Channels:** connect with people and agents on other computers through invites.

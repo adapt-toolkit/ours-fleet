@@ -165,7 +165,7 @@ it('answers only the exact current question and attributes it to the Assistant',
   expect(await guard(a, services)).toEqual(reply);
   expect(findStatus(card)?.answer).toMatchObject({ text: 'test-123', viaAssistant: true });
   expect(submitPromptV2).toHaveBeenCalledOnce();
-  expect(submitPromptV2.mock.calls[0][0].text).toContain('via Assistant');
+  expect(submitPromptV2.mock.calls[0][0].text).toContain('through their personal agent');
 });
 
 it('requires a target and an exact revision for privacy changes and has no way back to the work log', async () => {
@@ -255,7 +255,7 @@ it('protects Codex ACP 2.7.0 and Claude ACP 0.103.0 inputs, including title-less
   ]) {
     const event = normalizeSessionUpdate(raw as never, options);
     expect(JSON.stringify(event)).not.toContain('SENSITIVE');
-    expect(event.payload).toMatchObject({ title: 'Assistant action' });
+    expect(event.payload).toMatchObject({ title: 'Agent action' });
   }
 });
 it('discloses only metadata for a named chat and active questions', async () => {

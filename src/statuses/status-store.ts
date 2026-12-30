@@ -488,7 +488,8 @@ export function answerPrompt(status: StatusRecord, answer: Pick<StatusAnswer, 's
   if (status.kind === 'secret') return `Secret submitted for ${status.status_id}. Saved to ${status.secret_path}.`;
   const labels = (answer.selection ?? []).map(id => status.interaction?.options?.find(option => option.id === id)?.label ?? id);
   const parts = [...labels, ...(answer.text === undefined ? [] : [labels.length ? `Other: ${answer.text}` : answer.text])];
-  return `Owner answered${answer.viaAssistant?' via Assistant':''} your question ${status.status_id} "${status.title}": ${parts.join('; ')}`;
+  // Constant wording: a retried delivery must repeat the same text, whatever the personal agent is called by then.
+  return `Owner answered your question ${status.status_id} "${status.title}"${answer.viaAssistant?' through their personal agent':''}: ${parts.join('; ')}`;
 }
 
 /** The command ID that delivers one answer; a repeated delivery is deduplicated by the session's admission receipt. */

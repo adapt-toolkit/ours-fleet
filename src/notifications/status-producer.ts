@@ -20,9 +20,9 @@ const clip = (text: string, max: number) => {
 
 /** Push text from the kind's template: the agent's name and the status title; the body's first line as a preview. */
 export function statusPush(status: StatusRecord): { title: string; body: string } {
-  if(status.kind==='permission' && notificationBinding(status.author.role,true)?.cid===status.author.identity_cid)
-    return {title:status.author.role,body:'Permission requested'};
   const agent = status.author.display_name ?? status.author.role;
+  if(status.kind==='permission' && notificationBinding(status.author.role,true)?.cid===status.author.identity_cid)
+    return {title:agent,body:'Permission requested'};
   const template = statusKind(status.kind)?.push ?? '<Agent>: <title>';
   const title = clip(template.replace('<Agent>', agent).replace('<title>', status.title).replace('<Mission>', status.task_id ?? ''), PUSH_TITLE_MAX);
   const line = status.body.split('\n').map(text => text.replace(/^\s*(?:#{1,6}\s|>\s?|[-*+]\s|\d+\.\s)*/, '').trim()).find(Boolean);

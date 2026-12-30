@@ -20,7 +20,7 @@ afterEach(()=>{vi.unstubAllEnvs();rmSync(home,{recursive:true,force:true})});
 function enable(){activateChat(runtime);return verifiedChatBinding(runtime)!}
 import { drainChatPush } from '../src/notifications/assistant-producer.js';
 import { statusRequest } from '../src/notifications/status-producer.js';
-import { publishStatus, editLinked } from '../src/statuses/status-store.js';
+import { publishStatus, editLinked, recordPermissionRequest, type StatusRecord } from '../src/statuses/status-store.js';
 const config={origin:'https://example.invalid',token:'a'.repeat(40)};
 it('retains the exact committed event across lost ACK, retry, and reopen without a second event',async()=>{
  const b=enable();let s=openChat(stateRoot());
@@ -78,6 +78,16 @@ it('does not forward old messages to a replacement credential',async()=>{
   await drainChatPush(s,{...config,token:'b'.repeat(40)},different);
   expect(different).not.toHaveBeenCalled();
  }finally{s.close()}
+});
+it('titles questions, updates and permission requests with the name of the agent, never its role ID',()=>{
+ runtime.name='Max';
+ const b=enable(),author={role:'Assistant',displayName:'Max',identityCid:cid,personal:b};
+ const send=(status:StatusRecord)=>statusRequest(status,status.notification_events![0]).body;
+ const update=publishStatus(author,{kind:'update',title:'Private',body:'private',request_key:'u'}).status;
+ const question=publishStatus(author,{kind:'question',title:'Private',body:'private',request_key:'q',interaction:{mode:'text'}}).status;
+ const permission=recordPermissionRequest(author,{sessionGeneration:'g1',permissionId:'p1',title:'rm private',options:[],requestedAt:new Date().toISOString()});
+ expect([update,question,permission].map(status=>send(status).title)).toEqual(['Max','Max','Max']);
+ expect(send(permission).body).toBe('Permission requested');
 });
 it('has only one status event even when changed before confirmation',()=>{
  const b=enable(),author={role:'Assistant',identityCid:cid,personal:b};

@@ -37,7 +37,7 @@ const run = (args: string[]) =>
 const validInitSettings = () => {
   const selected = { harness: 'codex', session: 'acp', model: 'gpt-5.6-sol',
     efforts: ['low', 'medium', 'high', 'xhigh', 'max', 'ultra'] };
-  return { subscriptions: ['codex'], assignmentStrategy: 'one-model', reasoning: 'balanced',
+  return { assistantName: 'Max', subscriptions: ['codex'], assignmentStrategy: 'one-model', reasoning: 'balanced',
     models: { development: selected, review: selected, coordination: selected } };
 };
 

@@ -42,7 +42,7 @@ beforeEach(async () => {
   await publishSetup(
     config,
     generateSetup({
-      subscriptions: ['codex'],
+      assistantName: 'Max', subscriptions: ['codex'],
       assignmentStrategy: 'one-model',
       models: { development: chosen, review: chosen, coordination: chosen },
     }),

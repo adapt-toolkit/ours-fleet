@@ -163,7 +163,7 @@ export function updateOnboardingTour(change: { checkpoint?: unknown; language?: 
     if (!(owner === null || (typeof owner === 'string' && ACTION_ID.test(owner))))
       throw new FleetError('invalid_request', 'Name the brain change this replaces');
     if (state !== 'restart' && (row.brainApply?.actionId ?? null) !== owner)
-      throw new FleetError('stale_state', 'Your Assistant’s brain was changed on another device.');
+      throw new FleetError('stale_state', 'The brain of your agent was changed on another device.');
   }
   if (state === 'restart')
     return write({ ...row, state: 'active', checkpoint: 'none', reason: undefined, transition: undefined, underway: undefined, brainApply: undefined, updatedAt: now.toISOString() });

@@ -1,3 +1,4 @@
+import { ownAgentName } from '../application/agent-display-name.js';
 import { createHash } from 'node:crypto';
 import { existsSync, mkdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
@@ -8,9 +9,9 @@ import { StatusError } from './status-store.js';
 
 // Workspace updates have no agent identity, conversation, push event or reply target.
 // Each receipt is independent so two linked devices can advance concurrently.
-const messages = [
+const messages = () => [
   ['Welcome to your Ours Feed', 'Your agents post updates here. You can answer questions and review permission requests without opening each chat.\n\nA colored ring around the Ours logo means there’s more to see. Select the logo to catch up.'],
-  ['Stay in the loop', 'With push notifications enabled, important updates reach you even when Ours is closed.\n\nNeed help? Ask your Assistant “What can I do in this workspace?”'],
+  ['Stay in the loop', 'With push notifications enabled, important updates reach you even when Ours is closed.\n\nNeed help? Ask ' + ownAgentName() + ' “What can I do in this workspace?”'],
 ] as const;
 function location() {
   const key = createHash('sha256').update(tourWorkspace()).digest('hex');
@@ -27,10 +28,11 @@ export function welcomeFeed() {
   let at: string;
   try { at = JSON.parse(readFileSync(path, 'utf8')); } catch { return []; }
   if (typeof at !== 'string' || !Number.isFinite(Date.parse(at))) return [];
-  return messages.map(([title, body], index) => {
+  return messages().map(([title, body], index) => {
     const status_id = 'welcome:' + key + ':' + index;
     return {
       status_id, source: 'fleet' as const, kind: 'update', title, body, attachments: [],
+      // The product itself, not an agent.
       author: { role: 'Ours', display_name: 'Ours' }, revision: 1, state: 'active' as const,
       seen: existsSync(path + '.' + index), awaits_owner: false, answered: false,
       created_at: at, updated_at: at,

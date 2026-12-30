@@ -1,3 +1,4 @@
+import { ownAgentName } from './agent-display-name.js';
 import { createHash } from 'node:crypto';
 import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
@@ -369,7 +370,7 @@ export class SessionMissionService {
             // Explain which old link to remove without presenting it as its own.
             if (!sameSession(current, session))
               throw new FleetError('conflict',
-                `A previous session named ${session.name} still has a mission link. Ask Assistant to detach ${input.roleId} from ${linked.key ?? previousId}.`,
+                `A previous session named ${session.name} still has a mission link. Ask ${ownAgentName()} to detach ${input.roleId} from ${linked.key ?? previousId}.`,
                 { details: { taskId: previousId } });
             if (previousId !== input.taskId)
               throw new FleetError('conflict', `${session.name} is already in ${linked.key ?? linked.title}.`, { details: { taskId: linked.task_id } });

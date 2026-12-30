@@ -1,3 +1,4 @@
+import { ownAgentName } from '../application/agent-display-name.js';
 import { mkdirSync, readFileSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
 import { atomicPrivateWrite } from '../agent-ours/state.js';
@@ -52,7 +53,7 @@ export async function sendTelegram(channel: StatusChannel, text: string) {
     });
     if (!response.ok || !(await response.json() as { ok?: boolean }).ok) throw Error();
   } catch {
-    const message = `A Fleet status could not be delivered at ${new Date().toISOString()}. Check the Telegram connector and reconnect Assistant if needed.`;
+    const message = `A Fleet status could not be delivered at ${new Date().toISOString()}. Check the Telegram connector and reconnect ${ownAgentName()} if needed.`;
     console.warn(message);
     try { if (statusChannel()?.since === channel.since) atomicPrivateWrite(errorPath(), { message }); }
     catch { console.warn('Could not save Telegram delivery error.'); }

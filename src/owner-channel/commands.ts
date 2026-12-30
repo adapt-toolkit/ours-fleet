@@ -1,3 +1,4 @@
+import { ownAgentName, shownAgentName } from '../application/agent-display-name.js';
 import type { TaskReadinessIssue } from '../rooms-tasks/live-readiness.js';
 import { execFile, spawn } from 'node:child_process';
 
@@ -181,7 +182,7 @@ function ownerTaskFailure(error: unknown): {
 } {
   if (error instanceof TaskRoomApplicationError && error.code === 'task_not_ready') return {
     kind: 'state', detail: error.message,
-    action: 'Ask the Assistant to inspect room and member status and choose supported recovery.',
+    action: `Ask ${ownAgentName()} to inspect room and member status and choose supported recovery.`,
   };
   if (error instanceof TaskListError) return {
     kind: error.code === 'list_not_found' ? 'not_found'
@@ -312,7 +313,7 @@ export const ownerCommands: OwnerCommand[] = [
   {
     name: 'status', summary: "report the agent's session state",
     execute: noArgs('/status', async ctx =>
-      ctx.reply(ownerNotices.status(ctx.role, ctx.snapshot()))),
+      ctx.reply(ownerNotices.status(shownAgentName(ctx.role, 'Your agent'), ctx.snapshot()))),
   },
   {
     name: 'comments', usage: '/comments [status|on|off]',
@@ -333,10 +334,10 @@ export const ownerCommands: OwnerCommand[] = [
       // Only a cancellation that never reached the session is a failure. A
       // forced recovery stopped the turn: say so, and say it plainly.
       try { outcome = await ctx.interrupt(); }
-      catch { return ctx.reply(ownerNotices.interruptFailed(ctx.role)); }
+      catch { return ctx.reply(ownerNotices.interruptFailed(shownAgentName(ctx.role))); }
       await ctx.reply(outcome?.state === 'forced'
-        ? ownerNotices.interruptForced(ctx.role)
-        : ownerNotices.interrupted(ctx.role));
+        ? ownerNotices.interruptForced(shownAgentName(ctx.role))
+        : ownerNotices.interrupted(shownAgentName(ctx.role)));
     }),
   },
   {
@@ -380,8 +381,8 @@ export const ownerCommands: OwnerCommand[] = [
         ...(event.stopReason !== undefined ? [`(${strip(event.stopReason, 40)})`] : []),
       ].join(' '));
       await ctx.reply(lines.length
-        ? tail(`📊 Recent activity for ${ctx.role}:\n${lines.join('\n')}`, REPLY_MAX_CHARS)
-        : `📊 No recent session activity recorded for ${ctx.role}.`);
+        ? tail(`📊 Recent activity for ${shownAgentName(ctx.role)}:\n${lines.join('\n')}`, REPLY_MAX_CHARS)
+        : `📊 No recent session activity recorded for ${shownAgentName(ctx.role)}.`);
     }),
   },
   {
@@ -389,8 +390,8 @@ export const ownerCommands: OwnerCommand[] = [
     execute: noArgs('/worklog', async ctx => {
       const worklog = await ctx.readWorklogTail(REPLY_MAX_CHARS);
       await ctx.reply(worklog
-        ? `📊 Worklog tail for ${ctx.role}:\n${worklog}`
-        : `ℹ️ No worklog found for ${ctx.role}.`);
+        ? `📊 Worklog tail for ${shownAgentName(ctx.role)}:\n${worklog}`
+        : `ℹ️ No worklog found for ${shownAgentName(ctx.role)}.`);
     }),
   },
   {

@@ -202,20 +202,20 @@ program.hook('preAction', (_program, action) => {
 const collect = (value: string, previous: string[]) => [...previous, value];
 
 program.command('assistant-chat <mode>')
-  .description('personal Assistant conversation: on, pause or status')
+  .description('personal agent conversation: on, pause or status')
   .action(async (mode: string) => {
     try {
       if (verifiedFleetCaller()) {
         const result = await new SupervisorOursTools().assistantChat(mode,randomUUID());
         const summary = result.application ?? (result.restartRequired ? 'needs_recovery' : result.mode);
-        console.log('Assistant chat setting: '+(result.selected??result.code??'unknown')+' ('+(summary??result.state)+').');
-        if (result.state!=='succeeded') throw Error('Check the current Assistant session before retrying.');
+        console.log('Personal chat setting: '+(result.selected??result.code??'unknown')+' ('+(summary??result.state)+').');
+        if (result.state!=='succeeded') throw Error('Check the current session of your personal agent before retrying.');
         return;
       }
       const { chatPreference, setChatPreference } = await import('./assistant-chat/mode.js');
       if (mode !== 'status') setChatPreference(mode);
       const preference = chatPreference();
-      console.log(`Assistant chat setting: ${preference.mode} (source: ${preference.source}).`);
+      console.log(`Personal chat setting: ${preference.mode} (source: ${preference.source}).`);
       if (preference.source === 'invalid') console.warn('Cannot read the saved preference. Personal delivery is paused.');
       if (mode === 'on')
         console.log('After current work finishes, run ours-fleet restart Assistant and reload the App.');
@@ -1529,7 +1529,7 @@ cOpt(program.command('migrate-role-defaults')
       for (const path of result.replacements) console.log(`Replace ${path}`);
       for (const path of result.additions) console.log(`Add ${path}`);
       for (const path of result.customized) console.log(`Preserve customized ${path}`);
-      for (const path of result.conflicts) console.log(`Customized Coordinator kept at ${path}. Review Assistant team instructions before relying on automatic launch.`);
+      for (const path of result.conflicts) console.log(`Customized Coordinator kept at ${path}. Review its team instructions before relying on automatic launch.`);
       const notice = teamUpgradeNotice();
       if (notice) console.log(notice);
       console.log(`Staging path: ${result.stagingPath}`);
