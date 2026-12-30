@@ -237,6 +237,12 @@ export interface SubmitPromptOptions {
   origin?: PromptOrigin;
   /** Inject into active work when the selected backend supports steering. */
   steer?: boolean;
+  /**
+   * A person wrote this. In a persistent agent whose harness can steer, it joins
+   * a running turn right after the current tool call, and `interrupt`/`steer` do
+   * not apply. Elsewhere those options decide. Generated prompts leave it unset.
+   */
+  afterTool?: boolean;
   /** Authenticated owner wire. Only the channel can rehydrate an unstarted external body. */
   ownerDelivery?: { senderDigest: string; verify(): void };
   /** Audit-grade actor detail persisted with the conversation admission record. */

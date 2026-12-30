@@ -48,7 +48,7 @@ export class ClaudeCodeAgentSessionAdapter implements AgentSessionAdapter {
     return this.transport({
       name: role.name, harness: role.harness, localCommands: launch.localCommands,
       argv: launch.argv, cwd: options.cwd, env: launch.env,
-      stateDir: options.stateDir, mode: options.mode, requireResume: options.requireResume, evidence: options.evidence, deferRecoveredPrompts: options.deferRecoveredPrompts, permissions: options.permissions,
+      stateDir: options.stateDir, mode: options.mode, requireResume: options.requireResume, evidence: options.evidence, deferRecoveredPrompts: options.deferRecoveredPrompts, persistent: options.persistent, permissions: options.permissions,
       modeId: this.strategy.permissionModeId(role),
       permissionHint: this.strategy.permissionHint(role),
       activePermissionEffect: acpAdapterState(launch.adapterState).activePermissionEffect,

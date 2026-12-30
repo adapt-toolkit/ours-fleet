@@ -327,6 +327,15 @@ export class ConversationEventStore {
     }
   }
 
+  /**
+   * The harness answered that a started prompt never entered the turn, so it
+   * may be started again by this process. The durable claim stays: after a
+   * restart the prompt reads as started, which is never replayed.
+   */
+  withdrawStart(promptId: string): void {
+    this.inputClaims.delete(this.claimKey('start', promptId));
+  }
+
   canAdmit(commandId: string, generation: string) {
     // A live write failure invalidates replay coverage, but this writer still
     // knows every attempted ID. A new ID must pass the usual durable append.

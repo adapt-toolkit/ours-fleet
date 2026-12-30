@@ -46,6 +46,7 @@ function fakeSession(agent: FakeAgent, overrides: Record<string, unknown> = {}):
   });
   const owner = session as unknown as { captureObservation(): Omit<ConversationObservationState, 'stateRevision'> };
   Object.assign(session, { observation: new ConversationObservation(() => owner.captureObservation()) });
+  Object.assign(session, { human: (session as unknown as { humanDelivery(): unknown }).humanDelivery() });
   return session;
 }
 

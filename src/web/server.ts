@@ -1,6 +1,7 @@
 import { ownAgentName } from '../application/agent-display-name.js';
 import { missionRoomKey, supportsMissionAdditions } from '../rooms-tasks/template-layout.js';
 import { SessionManagement } from '../application/session-management.js';
+import { ONBOARDING_TOUR_ACTOR } from '../session/conversation-input.js';
 import {registerModelSettings} from './model-settings.js';
 import { registerAgentPrivacy, livePersonalScope, withChatModes } from './agent-chat-privacy.js';
 import { gzip } from 'node:zlib';
@@ -467,7 +468,7 @@ export async function buildWebServer(
         const authority=sessionAuthority(auth,session);
         const text = 'End the tour.';
         const service=new SessionManagement(services,'Assistant',authority.guard);
-        const receipt = await service.submitBound({ commandId: `tour-end-${randomBytes(12).toString('hex')}`, text, source: 'owner_admin_console', actorBrowserSession: 'onboarding-tour' });
+        const receipt = await service.submitBound({ commandId: `tour-end-${randomBytes(12).toString('hex')}`, text, source: 'owner_admin_console', actorBrowserSession: ONBOARDING_TOUR_ACTOR });
         await audit.record({ requestId: request.id, browser: session.id, roleId: 'Assistant', action: 'session.submit_prompt', result: receipt.state,
           bytes: Buffer.byteLength(text), digest: createHmac('sha256', digestKey).update(text).digest('hex').slice(0, 24) });
       } catch { /* the tour is ended either way */ }
@@ -491,7 +492,7 @@ export async function buildWebServer(
     let receipt;
     try {
       receipt = await service.submitBound({
-        commandId: transition.commandId, text: transition.text, source: 'owner_admin_console', actorBrowserSession: 'onboarding-tour',
+        commandId: transition.commandId, text: transition.text, source: 'owner_admin_console', actorBrowserSession: ONBOARDING_TOUR_ACTOR,
       }, () => { throw new FleetError('capability_unavailable', `${ownAgentName('Your agent')} can’t take tour messages right now.`); });
     } catch (error) {
       if(error!==moved)throw error;

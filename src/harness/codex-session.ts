@@ -70,7 +70,7 @@ export class CodexAgentSessionAdapter implements AgentSessionAdapter {
     } : original;
     if (role.session === 'codex-app-server') return this.nativeTransport({
       name: role.name, argv: launch.argv, cwd: options.cwd, env: launch.env,
-      stateDir: options.stateDir, mode: options.mode, requireResume: options.requireResume, evidence: options.evidence, deferRecoveredPrompts: options.deferRecoveredPrompts, permissions: options.permissions,
+      stateDir: options.stateDir, mode: options.mode, requireResume: options.requireResume, evidence: options.evidence, deferRecoveredPrompts: options.deferRecoveredPrompts, persistent: options.persistent, permissions: options.permissions,
       permissionMode: options.permissionMode,
       model: role.model, effort: role.effort ?? (typeof original.model_reasoning_effort === 'string'
         ? original.model_reasoning_effort : undefined),
@@ -83,7 +83,7 @@ export class CodexAgentSessionAdapter implements AgentSessionAdapter {
     return this.transport({
       name: role.name, harness: role.harness, localCommands: launch.localCommands,
       argv: launch.argv, cwd: options.cwd, env: launch.env,
-      stateDir: options.stateDir, mode: options.mode, requireResume: options.requireResume, evidence: options.evidence, deferRecoveredPrompts: options.deferRecoveredPrompts, permissions: options.permissions,
+      stateDir: options.stateDir, mode: options.mode, requireResume: options.requireResume, evidence: options.evidence, deferRecoveredPrompts: options.deferRecoveredPrompts, persistent: options.persistent, permissions: options.permissions,
       modeId: this.strategy.permissionModeId(role),
       activePermissionEffect: acpAdapterState(launch.adapterState).activePermissionEffect,
       confirmPermissionMode: mode => this.strategy.observedMode(role, mode),
@@ -96,6 +96,7 @@ export class CodexAgentSessionAdapter implements AgentSessionAdapter {
       permissionMode: options.permissionMode,
       permissionMetadataSource: acpAdapterState(launch.adapterState).permissionMetadataSource,
       scrubObsoleteOursAutostart: true,
+      steeringKeepsTool: true,
       ...(role.monitor?.mode === 'fleet' && role.monitor.stall_recovery ? {
         stallRecovery: { timeoutMs: role.monitor.stall_timeout_ms },
       } : {}),

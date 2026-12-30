@@ -1498,10 +1498,11 @@ export class OwnerChannel implements OwnerChannelHandle {
         if (this.stopping || !this.isEffectiveOwner(sender)) throw new Error('Owner authorization changed.');
       },
     };
-    if (this.options.startupPending?.()) return { ownerDelivery, interrupt: false, steer: true };
+    if (this.options.startupPending?.()) return { ownerDelivery, interrupt: false, steer: true, afterTool: true };
     return {
       ownerDelivery,
       interrupt: this.options.config.interrupt,
+      afterTool: true,
       ...(this.options.config.interrupt ? { interruptSource: 'owner' as const } : {}),
     };
   }

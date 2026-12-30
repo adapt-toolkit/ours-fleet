@@ -26,7 +26,11 @@ import type {
 } from './conversation-types.js';
 import { SessionEvents } from './events.js';
 import {
-  feedReplyFields, memberAuthority, memberBindings, personalRoute, pendingInventory, takeBatch, type PendingPrompt,
+  HumanDelivery, outputFeedFields, recordJoinedOutput,
+  type JoinOutcome, type JoinableTurn,
+} from './human-delivery.js';
+import {
+  audienceOf, feedReplyFields, memberAuthority, memberBindings, personalRoute, pendingInventory, takeBatch, type PendingPrompt,
   refuseAtRelease, RELEASE_GUARD_REFUSED,
 } from './prompt-batch.js';
 import { CodexAppServerTransport } from './codex-app-server-transport.js';
@@ -67,6 +71,8 @@ export interface CodexAppServerSessionOptions {
   evidence?: import('../session/types.js').LaunchEvidence;
   /** Hold recovered never-started prompts until activateRecoveredPrompts(). */
   deferRecoveredPrompts?: boolean;
+  /** Enables after_tool delivery of people's messages; temporary agents keep the configured policy. */
+  persistent?: boolean;
   permissions: CommonPermissions;
   permissionMode: NonNullable<SessionSnapshot['permissionMode']>;
   model?: string | null;
@@ -92,8 +98,12 @@ interface PendingPermission {
   requestedPermissions?: JsonObject;
 }
 
-interface ActiveTurn {
+interface ActiveTurn extends JoinableTurn {
   promptId: string;
+  /** How many of `promptIds` started the turn; the rest joined it later. */
+  memberCount: number;
+  /** The turn is a native context compaction, which takes no messages. */
+  compaction: boolean;
   /** Every admitted prompt this turn carries; `promptId` is the first. */
   promptIds: string[];
   /** Whether any member came from the paired console. */
@@ -289,6 +299,8 @@ export class CodexAppServerSession implements AgentSession {
   /** Admitted prompt → the turn that carries it, while that turn is open. */
   private readonly sharedTurns = new Map<string, string>();
   private readonly ownerSteers = new OwnerSteers();
+  private admitted = 0;
+  private readonly human = this.humanDelivery();
   private activeTurn?: ActiveTurn;
   private interruptForceKill?: ReturnType<typeof setTimeout>;
   private terminalReconcile?: ReturnType<typeof setTimeout>;
@@ -388,6 +400,11 @@ export class CodexAppServerSession implements AgentSession {
     if (this.closing || !this.threadId || !this.transport.isAlive())
       throw new SessionControlError('offline', this.lastError ?? 'Codex app-server session is offline');
 
+    const audience = audienceOf(options.origin, options.ownerDelivery?.senderDigest);
+    // Never cancels and never steers past the join rules: a message that cannot join waits for its own turn.
+    if (options.afterTool)
+      options = !this.options.persistent
+        ? { ...options, afterTool: false } : { ...options, interrupt: false, steer: false };
     const restored = ownerRecovery(this.conversation, this.sessionGeneration, text, options);
     if (restored) options = { ...options, interrupt: false, steer: false };
     let delivery: PromptDelivery | undefined;
@@ -418,8 +435,11 @@ export class CodexAppServerSession implements AgentSession {
     const run = this.observation.checkpoint(() => {
       if (!restored) this.admit(promptId, text, queuedBehind, options);
       this.queueDepth++;
-      return this.enqueue(promptId, text, options.origin, options.releaseGuard, options.ownerDelivery?.verify);
+      return this.enqueue(promptId, text, options.origin, options.releaseGuard, options.ownerDelivery?.verify, options.afterTool, audience);
     });
+    const joining = Boolean(options.afterTool && this.human.canJoin(audience)
+      && this.pendingPrompts.some(entry => entry.promptId === promptId && !entry.command));
+    if (options.afterTool) this.human.poke();
     const completion = run.then(result => {
       this.queueDepth = Math.max(0, this.queueDepth - 1);
       this.observation.publish();
@@ -431,7 +451,7 @@ export class CodexAppServerSession implements AgentSession {
     });
     return {
       promptId, queuedBehind, completion, origin: options.origin,
-      delivery: delivery ?? (queuedBehind ? 'queued' : 'started'),
+      delivery: delivery ?? (joining ? 'deferred' : queuedBehind ? 'queued' : 'started'),
     };
   }
 
@@ -443,19 +463,24 @@ export class CodexAppServerSession implements AgentSession {
   /** Each prompt keeps its own step in the chain; the step it reaches releases a whole snapshot. */
   private enqueue(
     promptId: string, text: string, origin: PromptOrigin | undefined, releaseGuard?: () => boolean, verifyInput?: () => void,
+    afterTool?: boolean, audience = audienceOf(origin),
   ): Promise<TurnResult> {
     verifyInput ??= recipientGuard(this.options.stateDir, origin);
     const entry: PendingPrompt = {
       promptId, text, origin, ...conversationSource(origin), admittedAt: new Date().toISOString(),
+      order: this.admitted++,
+      ...(afterTool ? { afterTool } : {}),
+      ...(audience ? { audience } : {}),
       // The one text the native session runs as an operation instead of a turn.
       command: text.trim() === '/compact',
       ...(releaseGuard ? { releaseGuard } : {}),
       ...(verifyInput ? { verifyInput } : {}),
     };
     this.pendingPrompts.push(entry);
-    const run = this.promptTail.then(() => this.release(entry));
-    this.promptTail = run.then(() => undefined, () => undefined);
-    return run;
+    const step = this.promptTail.then(() => this.release(entry));
+    this.promptTail = step.then(() => undefined, () => undefined);
+    // A joined message is answered when its turn ends, not after prompts queued before it.
+    return new Promise((resolve, reject) => { entry.finish = resolve; step.then(resolve, reject); });
   }
 
   /**
@@ -465,6 +490,7 @@ export class CodexAppServerSession implements AgentSession {
    * prompt was already taken reports that turn's result.
    */
   private release(entry: PendingPrompt): Promise<TurnResult> {
+    if (entry.joining) return entry.joining.then(result => result ?? this.release(entry));
     if (entry.released) return entry.released;
     const refused = refuseAtRelease(
       this.pendingPrompts, entry, Boolean(this.threadId && this.transport.isAlive()));
@@ -812,7 +838,7 @@ export class CodexAppServerSession implements AgentSession {
     let settle!: (result: TurnResult) => void;
     const settled = new Promise<TurnResult>(resolveResult => { settle = resolveResult; });
     const active: ActiveTurn = {
-      promptId, origin, output: '', settled, settle,
+      promptId, origin, output: '', settled, settle, memberCount: members.length, audiences: members.flatMap(member => member.audience ?? []), compaction: text.trim() === '/compact',
       promptIds: TurnMessages.promptIds(members),
       console: members.some(member => member.origin?.kind === 'owner-admin-console'),
     };
@@ -850,6 +876,7 @@ export class CodexAppServerSession implements AgentSession {
       });
       const turn = isObject(response.turn) ? response.turn : undefined;
       active.nativeTurnId ??= string(turn?.id);
+      this.human.poke();
       if (!active.nativeTurnId) throw new Error('Codex app-server did not return a turn id');
       this.scheduleTerminalReconciliation();
       return await settled;
@@ -876,6 +903,47 @@ export class CodexAppServerSession implements AgentSession {
       return turnResult(true, 'inconclusive', 'injected');
     } catch (error) {
       return turnResult(false, 'failed', error instanceof Error ? error.message : String(error));
+    }
+  }
+
+  private joinableTurn(): ActiveTurn | undefined {
+    const turn = this.activeTurn;
+    return turn?.nativeTurnId && !turn.compaction && !this.closing && this.threadId && this.transport.isAlive() ? turn : undefined;
+  }
+
+  private humanDelivery(): HumanDelivery<ActiveTurn> {
+    const session = this;
+    return new HumanDelivery({
+      pending: this.pendingPrompts, sharedTurns: this.sharedTurns,
+      get store() { return session.conversation; },
+      ids: () => ({ sessionGeneration: this.sessionGeneration }),
+      turnId: turn => turn.promptId,
+      joinable: () => this.joinableTurn(),
+      // turn/steer never disturbs a running tool: Codex itself reads the input right after it.
+      atBoundary: () => true,
+      boundaryTimeoutMs: 0,
+      join: (turn, members) => this.joinTurn(turn, members),
+      changed: () => this.observation.publish(),
+      log: line => this.options.log(`[${this.options.name}] ${line}`),
+    });
+  }
+
+  private async joinTurn(turn: ActiveTurn, members: PendingPrompt[]): Promise<JoinOutcome> {
+    const context = nativeBatchAdditionalContext(members);
+    // Throws before anything is sent, so the message is certainly not in the turn.
+    try { this.options.evidence?.beforePrompt(this.threadId!); }
+    catch (error) { return { state: 'refused', reason: error instanceof Error ? error.message : String(error) }; }
+    try {
+      await this.transport.request('turn/steer', {
+        threadId: this.threadId, expectedTurnId: turn.nativeTurnId,
+        input: members.map(member => ({ type: 'text', text: member.text, text_elements: [] })),
+        ...(context ? { additionalContext: context } : {}),
+      });
+      return { state: 'joined' };
+    } catch (error) {
+      // A control error means no answer arrived; anything else is the server's refusal.
+      return { state: error instanceof SessionControlError ? 'uncertain' : 'refused',
+        reason: error instanceof Error ? error.message : String(error) };
     }
   }
 
@@ -1008,6 +1076,7 @@ export class CodexAppServerSession implements AgentSession {
     const tool = toolItem(item);
     if (!tool) return;
     this.activeTools.delete(id);
+    this.human.toolFinished();
     const scheduled = this.activeTurn?.origin?.kind === 'self-reminder';
     this.events.emit('tool_update', {
       turnId: this.activeTurn?.promptId, origin: this.activeTurn?.origin,
@@ -1031,7 +1100,10 @@ export class CodexAppServerSession implements AgentSession {
   ): void {
     this.itemText.set(id, (this.itemText.get(id) ?? '') + delta);
     const scheduled = this.activeTurn?.origin?.kind === 'self-reminder';
-    if (this.activeTurn && phase !== 'commentary') this.activeTurn.output += delta;
+    if (this.activeTurn && phase !== 'commentary') {
+      this.activeTurn.output += delta;
+      recordJoinedOutput(this.activeTurn, delta);
+    }
     this.events.emit('agent_text', {
       turnId: this.activeTurn?.promptId, origin: this.activeTurn?.origin,
       text: scheduled ? SCHEDULED_REDACTION : delta,
@@ -1042,7 +1114,7 @@ export class CodexAppServerSession implements AgentSession {
       sourceSessionId: this.threadId,
       promptId: this.activeTurn?.promptId, turnId: this.activeTurn?.promptId,
       messageId: id, source: 'agent',
-      ...feedReplyFields(this.activeTurn?.origin),
+      ...outputFeedFields(this.activeTurn),
       payload: {
         role: 'assistant', content: textBlock(delta,
           scheduled ? SCHEDULED_REDACTION : undefined),
@@ -1125,13 +1197,15 @@ export class CodexAppServerSession implements AgentSession {
       ...(active.cancellationSource ? { cancellationSource: active.cancellationSource } : {}),
     };
     // Every member closes with the shared outcome, so none is left waiting.
-    for (const member of active.promptIds) this.conversation.appendSafe({
+    // Messages that joined later follow them in the list and close under their own origin.
+    for (const member of active.promptIds.slice(0, active.memberCount)) this.conversation.appendSafe({
       kind: 'turn.completed', sessionGeneration: this.sessionGeneration,
       promptId: member, turnId: active.promptId,
       ...feedReplyFields(active.origin),
       payload,
     });
     this.ownerSteers.complete(active.promptId, payload);
+    this.human.finish(active, payload);
     this.observation.publish();
     active.settle(result);
   }

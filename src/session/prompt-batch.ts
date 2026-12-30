@@ -24,6 +24,16 @@ export interface PendingPrompt {
   /** Last-moment validity check for an isolated prompt; see `refuseAtRelease`. */
   releaseGuard?: () => boolean;
   verifyInput?: () => void;
+  /** Admission order, so a message given back by a running turn regains its exact place. */
+  order: number;
+  /** A person's message: it joins a running turn at the next tool boundary (see HumanDelivery). */
+  afterTool?: boolean;
+  /** Whose conversation the answer belongs to; see `audienceOf`. */
+  audience?: string;
+  /** Set while a running turn holds this prompt; resolves without a result if it was given back. */
+  joining?: Promise<TurnResult | undefined>;
+  /** Reports the result of a joined turn without waiting for this prompt's own queue step. */
+  finish?: (result: TurnResult) => void;
 }
 
 /**
@@ -68,12 +78,40 @@ export function feedReplyFields(origin?: PromptOrigin) {
 }
 
 /**
+ * Where a prompt's answer goes. One turn has one output, which no harness
+ * divides by question, so a turn only takes in messages that may share it.
+ * Undefined: a wake or startup turn, whose output is owed to nobody.
+ */
+export function audienceOf(origin: PromptOrigin | undefined, sender?: string): string | undefined {
+  switch (origin?.kind) {
+    // The whole output is sent to this one external recipient.
+    case 'owner': return `messenger:${sender ?? origin.requestId}`;
+    // Answered through a tool; the output itself stays private.
+    case 'owner-admin-console': return origin.personalApp ? 'personal' : 'app';
+    // The output is withheld from the conversation.
+    case 'self-reminder': return 'reminder';
+    case 'startup': case 'stall-watchdog': case 'fleet-monitor': return undefined;
+    default: return 'app';
+  }
+}
+
+export function canShare(a: string, b: string): boolean {
+  if (a === b) return true;
+  if (a.startsWith('messenger:') || b.startsWith('messenger:')) return false;
+  return !((a === 'reminder' && b === 'app') || (a === 'app' && b === 'reminder'));
+}
+
+/**
  * Detach the turn's messages in admission order. A Feed reply owns its
  * turn so its outputs cannot overlap with a direct chat admission.
  * A prompt admitted after this synchronous release belongs to the next turn.
  */
 export function takeBatch(pending: PendingPrompt[], head: PendingPrompt): PendingPrompt[] {
   const members: PendingPrompt[] = [];
+  // A person's message that could not join a turn for the sake of its output
+  // must not end up sharing one here; the wakes around it are not held back.
+  const isolated = (prompt: PendingPrompt) => members.some(member => (prompt.afterTool || member.afterTool)
+    && prompt.audience && member.audience && !canShare(prompt.audience, member.audience));
   if (promptClass(head) !== 'message' || feedReplyFields(head.origin).feedReply) members.push(head);
   else {
     for (const prompt of pending) {
@@ -85,7 +123,7 @@ export function takeBatch(pending: PendingPrompt[], head: PendingPrompt): Pendin
       if (prompt !== head && prompt.verifyInput) {
         try { prompt.verifyInput(); } catch { break; }
       }
-      if (kind === 'message') members.push(prompt);
+      if (kind === 'message' && !isolated(prompt)) members.push(prompt);
     }
     if (!members.includes(head)) members.unshift(head);
   }

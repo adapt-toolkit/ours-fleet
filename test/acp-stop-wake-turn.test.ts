@@ -6,6 +6,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import { AcpSession } from '../src/session/acp.js';
 import { ACP_CANCEL_DEADLINE_EXCEEDED } from '../src/session/types.js';
+import { ASSISTANT_REQUEST_ACTOR } from '../src/session/conversation-input.js';
 import { RoleTurnArbiter } from '../src/session/arbiter.js';
 import { RoleControlServer, controlRequest } from '../src/session/control.js';
 import type { ConversationObservationState } from '../src/session/conversation-types.js';
@@ -150,7 +151,7 @@ describe('Stop on a mail wake turn', () => {
     await r.wake('[fleet-monitor] new mail block 60000');
     await until(() => r.latest().readiness === 'running');
     const next = await r.request({
-      command: 'submit_prompt_v2', commandId: 'queued', text: 'block 300', actor: 'browser', source: 'owner_admin_console',
+      command: 'submit_prompt_v2', commandId: 'queued', text: 'block 300', actor: ASSISTANT_REQUEST_ACTOR, source: 'owner_admin_console',
     });
     const nextId = (next.result as { promptId: string }).promptId;
     expect(r.latest().queueDepth).toBe(2);

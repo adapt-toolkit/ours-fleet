@@ -1383,6 +1383,11 @@ immediate. The policy is content-blind because the supervisor cannot inspect
 encrypted message bodies. Message bodies are released only when the role calls
 the ours \`get_messages\` tool.
 
+Messages from people to a persistent agent (App chat and console, Feed replies, \`attach\`/\`send\`,
+\`owner_channel\`) do not depend on \`monitor.interrupt\`: they join the running
+turn right after its current tool call, without cancelling it. Slash commands and
+adapters without steering wait for the turn to end.
+
 The default is \`false\`. For a temporary role whose mission intentionally arrives
 after its readiness announcement, set \`mode: fleet\` and \`interrupt: true\`
 explicitly. The readiness announcement does not change the transport: the

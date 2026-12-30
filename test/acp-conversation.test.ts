@@ -193,7 +193,10 @@ describe('AcpSession conversation ledger', () => {
 
   it('interrupt cancels only the active turn; the queued prompt still runs', async () => {
     const { session } = await start();
-    const active = await session.queuePrompt('block 60000');
+    // "late" holds a tool open until it is cancelled, so the message is still waiting for it.
+    const active = await session.queuePrompt('late work');
+    for (let i = 0; i < 300 && !session.snapshot().activity!.activeToolCalls; i++)
+      await new Promise(resolve => setTimeout(resolve, 10));
     await session.submitPromptBrowser({
       commandId: 'cmd-q', text: 'queued survivor',
       source: 'owner_admin_console', actorBrowserSession: 'digest',

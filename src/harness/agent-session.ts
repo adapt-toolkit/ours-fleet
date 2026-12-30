@@ -37,6 +37,8 @@ export interface AgentSessionStartOptions {
   evidence?: import('../session/types.js').LaunchEvidence;
   /** Hold recovered never-started prompts until AgentSession.activateRecoveredPrompts(). */
   deferRecoveredPrompts?: boolean;
+  /** Not a temporary mission agent: people's messages join its running turn after the current tool call. */
+  persistent?: boolean;
   permissions: CommonPermissions;
   permissionMode: { fleetMode: FleetPermissionMode; nativeMode: string };
   log(line: string): void;
