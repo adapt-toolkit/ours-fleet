@@ -82,7 +82,9 @@ it('rebuilds the status projection without republishing, using the original sequ
    s.db.prepare('DELETE FROM entries WHERE id=?').run(row.id);
    indexCard(q);indexCard(q);
    expect(s.page(a.personal.scope,{}).items.at(-1)?.seq).toBe(row.seq);
-   expect(()=>publishStatus(a,{...item,request_key:'different',attachments})).toThrow(/file/);
+   const again=()=>publishStatus(a,{...item,request_key:'different',attachments});
+   if(item===question)expect(again).toThrow(/file/);
+   else expect(again()).toMatchObject({duplicate:true,status:{status_id:q.status_id}});
   }
   expect(s.pending(a.personal.scope,'push')).toHaveLength(0);
   expect(s.page(a.personal.scope,{}).items).toHaveLength(2);

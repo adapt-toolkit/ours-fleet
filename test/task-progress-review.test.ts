@@ -563,6 +563,24 @@ describe('review clear', () => {
     expect(getTaskReview(t.task_id)).toMatchObject({ revision: revision + 2, markdown: 'Final acceptance', artifacts: [] });
   });
 
+  it('keeps a read package read while files change around the same text; new text makes it new again', async () => {
+    const t = task(), ws = t.workspace!.path;
+    writeFileSync(join(ws, 'a.md'), 'a');
+    const unread = () => taskContributionSummary(getTask(t.task_id)).review_unread;
+    setTaskReviewMarkdown(t.task_id, { markdown: 'Review this', expectedMarkdown: '', author: developer });
+    // Unread stays unread when a file arrives.
+    const first = await attachFile(t.task_id, join(ws, 'a.md'));
+    expect(unread()).toBe(true);
+    acknowledgeTaskReview(t.task_id, revisionOf(t.task_id));
+    detachTaskReviewArtifact(t.task_id, first.artifact.id, { author: developer });
+    expect(unread()).toBe(false);
+    await attachFile(t.task_id, join(ws, 'a.md'));
+    expect(unread()).toBe(false);
+    expect(revisionOf(t.task_id)).toBe(4);
+    setTaskReviewMarkdown(t.task_id, { markdown: 'Review this and the new file', expectedMarkdown: 'Review this', author: developer });
+    expect(unread()).toBe(true);
+  });
+
   it('refuses a stale revision after any change, including an edit back to the same Markdown, and changes nothing', async () => {
     const t = task(), ws = t.workspace!.path;
     writeFileSync(join(ws, 'a.md'), 'a');

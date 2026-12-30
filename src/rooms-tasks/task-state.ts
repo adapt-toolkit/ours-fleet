@@ -195,6 +195,11 @@ function writeTask(record: TaskRecord | StoredTaskRecord, options: { durable?: b
   if (previous && !previous.contribution_reads && contributionsChanged(previous, record))
     // First post-upgrade change: everything that existed before it counts as read, under this same lock.
     persisted.contribution_reads = { progress_read: (previous.progress ?? []).map(entry => entry.id), review_revision: reviewRevision(previous.review) };
+  const reads = persisted.contribution_reads as TaskRecord['contribution_reads'];
+  // Bookkeeping of a request the Owner already read leaves it read.
+  if (previous && reads && reviewRevision(record.review) > reviewRevision(previous.review)
+    && reads.review_revision >= reviewRevision(previous.review) && !reviewNews(previous, record))
+    persisted.contribution_reads = { ...reads, review_revision: reviewRevision(record.review) };
   if (pending.length) persisted.notification_events = pending;
   else delete persisted.notification_events;
   replaceFileAtomically(taskPath(record.task_id), JSON.stringify(persisted, null, 2) + '\n', 0o600, {},
@@ -226,7 +231,7 @@ const reviewEmpty = (review: StoredTaskRecord['review']) => !review || (!review.
 /**
  * Whether a new To review revision is news for the Owner. A request is announced when its text changes, or when
  * files arrive in an empty package. Attaching or removing files around the same text, and clearing a request the
- * Owner already answered, are bookkeeping of the same request.
+ * Owner already answered, are bookkeeping of the same request: they neither notify nor make a read package unread.
  */
 function reviewNews(previous: StoredTaskRecord, record: TaskRecord | StoredTaskRecord): boolean {
   if (reviewEmpty(record.review)) return false;

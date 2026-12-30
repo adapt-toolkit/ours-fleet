@@ -12,8 +12,8 @@ before this feature, or that never use it, have neither and behave as before.
   so it never replaces asking the Owner. It is for significant verified facts:
   delivered behavior, a
   concrete root cause, a measured improvement with a valid comparison, a PR or
-  publication milestone, an important blocker, a changed scope or an Owner
-  decision that was made. It is not for room chat, routine status, handoffs or internal
+  publication milestone, an important blocker or a significant
+  change of scope that no clarification already records. It is not for room chat, routine status, handoffs or internal
   review rounds. Never repeat the Owner's own request in it. Each entry holds one fact in at most 400 characters (see
   [Limits](#limits-retries-and-concurrency)), leads with the result, names the actor and uses the task's language. Entries cannot
   be edited or removed.
@@ -48,8 +48,7 @@ before this feature, or that never use it, have neither and behave as before.
    lifecycle; an interim decision never marks unfinished work done.
 2. **Answer.** Opening To review marks it read but does not resolve it. The
    Owner's answer in the room does.
-3. **Clear.** The agent that owns the request records the decision in Progress or
-   the room, reads the package `revision` with `fleet_task_review_show`, and
+3. **Clear.** The agent that owns the request reads the package `revision` with `fleet_task_review_show`, and
    calls `fleet_task_review_clear` with that `expected_revision` (CLI:
    `ours-fleet task review-package TASK --clear --expected-revision N`). The next
    request replaces the cleared one, in the same change when `markdown` (CLI:
@@ -65,7 +64,9 @@ A cleared package asks nothing: it does not count as unread and does not notify.
 
 A request notifies when its text changes, or when files arrive in an empty
 package. While the Owner has not opened it, further edits only change what they
-will see. Attaching or removing files around the same text never notifies again.
+will see. Attaching or removing files around the same text never notifies again, and
+a package they already read stays read; only new text makes it new. When added
+files change what the Owner has to review, say so in the text.
 With statuses delivered to Telegram there is no read state, so each text change
 sends one message.
 

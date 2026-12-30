@@ -1,6 +1,9 @@
 import { agentId } from './fixtures/agent-id.mjs';
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, writeFileSync } from 'node:fs';
-import { join } from 'node:path';
+import { execFile } from 'node:child_process';
+import { join, resolve } from 'node:path';
+import { pathToFileURL } from 'node:url';
+import { promisify } from 'node:util';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 
 import { STATUS_KINDS, statusKind } from '../src/statuses/status-kinds.js';
@@ -153,7 +156,37 @@ describe('the same news waiting for the Owner', () => {
     expect(publishStatus(other, update({ title: 'Something else' })).duplicate).toBeUndefined();
     expect(publishStatus(other, update({ kind: 'alert' })).duplicate).toBeUndefined();
     expect(publishStatus({ ...other, taskId: 'task_T2' }, update()).duplicate).toBeUndefined();
+    // Also for the same author: a blocker in another mission, or outside any, is never lost.
+    expect(publishStatus({ ...missionAgent, taskId: 'task_T3' }, update()).duplicate).toBeUndefined();
+    expect(publishStatus({ ...missionAgent, taskId: undefined }, update()).duplicate).toBeUndefined();
   });
+
+  it('keeps the outcome of a held-back request_key after the first status is seen or closed', () => {
+    const first = publishStatus(missionAgent, update({ request_key: 'a' })).status;
+    const held = () => publishStatus(other, update({ request_key: 'c' }));
+    expect(held()).toMatchObject({ duplicate: true, status: { status_id: first.status_id } });
+    markStatusSeen(first.status_id, 1);
+    expect(held()).toMatchObject({ duplicate: true, replayed: true, status: { status_id: first.status_id } });
+    closeStatus(missionAgent, first.status_id, 'outdated');
+    expect(held()).toMatchObject({ duplicate: true, status: { status_id: first.status_id, state: 'closed' } });
+    for (const changed of [update({ title: 'Other', request_key: 'c' }), question({ request_key: 'c' })])
+      expect(code(() => publishStatus(other, changed))[0]).toBe('idempotency_conflict');
+    expect(listAllStatuses()).toHaveLength(1);
+    // Deleting the mission removes the record too: the key is free again.
+    deleteTaskStatuses('task_T1');
+    expect(held().duplicate).toBeUndefined();
+  });
+
+  it('is published once when agents of one mission publish it at the same moment', async () => {
+    const script = join(process.env.OURS_FLEET_HOME!, 'publish.mjs'), start = Date.now() + 1500;
+    writeFileSync(script, `import { publishStatus } from ${JSON.stringify(pathToFileURL(resolve('dist/statuses/status-store.js')).href)};
+const [cid, at] = process.argv.slice(2);
+while (Date.now() < Number(at));
+publishStatus({ identityCid: cid, role: 'dev', taskId: 'task_T1' }, { kind: 'alert', title: 'Blocked', body: '' });`);
+    const authors = Array.from({ length: 4 }, (_, index) => agentId(`racer-${index}`) + '@' + 'c'.repeat(64));
+    await Promise.all(authors.map(cid => promisify(execFile)(process.execPath, [script, cid, String(start)])));
+    expect(listAllStatuses()).toHaveLength(1);
+  }, 30_000);
 
   it('is published again once the Owner saw or the author closed it; questions are never merged', () => {
     const first = publishStatus(standalone, update()).status;
