@@ -848,7 +848,7 @@ export async function runOnce(
       managedOurs: managedHarness.ours,
       role, prep,
       launch: { ...launch, argv: wrappedArgv, env: managedHarness.env },
-      cwd: runCwd, stateDir: dir, mode, requireResume, evidence, deferRecoveredPrompts: true, permissions: perms,
+      cwd: runCwd, stateDir: dir, mode, requireResume, evidence, deferRecoveredPrompts: true, persistent: !temp, permissions: perms,
       permissionMode: effectivePermissionMode(role), log: deps.log,
     }));
     if (!temp) bindAssistantSession(dir, role, 'ready', evidence?.replacement);

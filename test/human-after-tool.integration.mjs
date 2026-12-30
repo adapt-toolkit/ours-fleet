@@ -109,7 +109,7 @@ if (harness === 'claude') {
 }
 const options = { name: 'A', harness: harness === 'claude' ? 'claude-code' : 'codex', argv, cwd, env, stateDir, mode: 'fresh',
   ...(harness === 'claude' ? { modeId: 'default' } : {}),
-  inheritEnvironment: false, steeringKeepsTool: harness !== 'claude', permissions: { approval: 'allow', filesystem: 'workspace', unattended: 'deny' },
+  inheritEnvironment: false, persistent: true, steeringKeepsTool: harness !== 'claude', permissions: { approval: 'allow', filesystem: 'workspace', unattended: 'deny' },
   log: line => { if (/human message|error|exited/i.test(line)) note('log', { line: line.slice(0, 300) }); } };
 const watchdog = setTimeout(() => { console.error('timeout', JSON.stringify(seen, null, 1)); process.exit(1); }, 50_000);
 let session;

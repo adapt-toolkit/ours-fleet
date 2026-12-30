@@ -544,7 +544,8 @@ Additional operational field inventory (schematic, not one YAML document):
       identity: "Name Owner Channel"     # dedicated identity; fleet creates it with safe local defaults
       owners: [owner-contact-cid]        # authenticated ours contact IDs, never display names
       agent: <agent ID>@<principal CID> # exact agent address allowed to relay messages/files outward
-      interrupt: false                  # false delivers right after the current tool call; true cancels current work first
+      interrupt: false                  # persistent agents on Claude Code and Codex deliver right after the current
+                                        #   tool call either way; elsewhere false queues, true cancels first
       comments: true                    # relay live "🟡 Live update:" structured commentary (default true);
                                         #   restart baseline for /comments on|off
       attachments:                      # secure inbound documents, images, and voice
@@ -1122,7 +1123,7 @@ their boots ~4 s apart instead of firing all seven at once.
 
 ### Messages from people
 
-A message a person writes to a running agent reaches it right after its current
+A message a person writes to a running persistent agent reaches it right after its current
 tool call, not at the end of the turn. This covers the App's personal chat and
 agent console, Feed replies and answers, the local console (`attach`, `send`) and
 the messenger `owner_channel`. Nothing is cancelled: the message joins the running
@@ -1136,7 +1137,13 @@ These keep their own rules:
 - Slash commands (`/compact`, a skill) are whole turns and wait for the current one;
   messages sent after a waiting command stay behind it.
 - Live voice needs an idle agent and is refused while it works.
-- `owner_channel.interrupt: true` still cancels the current work first.
+- A Messenger reply is the whole output of its turn, so a Messenger message never
+  shares a turn with another sender, an App or console conversation, or a reminder.
+  It waits for that turn to end, and App and console messages wait for a Messenger
+  turn. With `owner_channel.interrupt: true` it cancels that turn instead.
+- A self-reminder turn is private. Personal chat, which answers through its own tool,
+  joins it; console, Feed and Messenger messages wait for it to end.
+- Temporary agents deliver at the end of the turn, or as `owner_channel.interrupt` says.
 - Text Fleet or an agent generates (tour steps, an agent acting on a request) waits
   for the turn to end, and wakes and reminders follow the settings below.
 - Mail sent to the agent's own ours address, also by a person, arrives as a monitor
@@ -1145,8 +1152,11 @@ These keep their own rules:
 - Hermes has no steering, so messages wait for the turn to end.
 
 If the harness refuses the message, Fleet tries again after the next tool call (three
-attempts per turn), then delivers it when the turn ends; the agent log says so.
-Stopping the turn also stops the messages that joined it.
+attempts per turn), then delivers it when the turn ends; the agent log says so. If the
+agent restarts after a refusal and before that, the message is reported as unknown and
+is not sent again. Stopping the turn also stops the messages that joined it.
+Once an App message has joined, the turn counts as an owner console turn, so new mail
+waits for it to end.
 
 ### Mail monitor
 

@@ -26,11 +26,11 @@ import type {
 } from './conversation-types.js';
 import { SessionEvents } from './events.js';
 import {
-  HumanDelivery, carriesHumanMessage, outputFeedFields, recordJoinedOutput,
+  HumanDelivery, outputFeedFields, recordJoinedOutput,
   type JoinOutcome, type JoinableTurn,
 } from './human-delivery.js';
 import {
-  feedReplyFields, memberAuthority, memberBindings, personalRoute, pendingInventory, takeBatch, type PendingPrompt,
+  audienceOf, feedReplyFields, memberAuthority, memberBindings, personalRoute, pendingInventory, takeBatch, type PendingPrompt,
   refuseAtRelease, RELEASE_GUARD_REFUSED,
 } from './prompt-batch.js';
 import { CodexAppServerTransport } from './codex-app-server-transport.js';
@@ -71,6 +71,8 @@ export interface CodexAppServerSessionOptions {
   evidence?: import('../session/types.js').LaunchEvidence;
   /** Hold recovered never-started prompts until activateRecoveredPrompts(). */
   deferRecoveredPrompts?: boolean;
+  /** Enables after_tool delivery of people's messages; temporary agents keep the configured policy. */
+  persistent?: boolean;
   permissions: CommonPermissions;
   permissionMode: NonNullable<SessionSnapshot['permissionMode']>;
   model?: string | null;
@@ -380,7 +382,6 @@ export class CodexAppServerSession implements AgentSession {
       ...this.messages.snapshot(this.activeTurn?.promptIds),
       ...(this.activeTurn?.origin ? { activePromptSource: this.activeTurn.console
         ? 'owner-admin-console' as const : this.activeTurn.origin.kind } : {}),
-      ...(carriesHumanMessage(this.activeTurn) ? { carriesHumanMessage: true as const } : {}),
       lastError: this.lastError,
       pendingPermissionId: this.pendingPermissions.keys().next().value as string | undefined,
       runtimeModel: this.runtimeModel,
@@ -399,6 +400,12 @@ export class CodexAppServerSession implements AgentSession {
     if (this.closing || !this.threadId || !this.transport.isAlive())
       throw new SessionControlError('offline', this.lastError ?? 'Codex app-server session is offline');
 
+    const audience = audienceOf(options.origin, options.ownerDelivery?.senderDigest);
+    if (options.afterTool) {
+      if (!this.options.persistent) options = { ...options, afterTool: false };
+      // A message that cannot share the running turn's output keeps its configured policy.
+      else if (!this.activeTurn || this.human.canJoin(audience)) options = { ...options, interrupt: false, steer: false };
+    }
     const restored = ownerRecovery(this.conversation, this.sessionGeneration, text, options);
     if (restored) options = { ...options, interrupt: false, steer: false };
     let delivery: PromptDelivery | undefined;
@@ -429,9 +436,9 @@ export class CodexAppServerSession implements AgentSession {
     const run = this.observation.checkpoint(() => {
       if (!restored) this.admit(promptId, text, queuedBehind, options);
       this.queueDepth++;
-      return this.enqueue(promptId, text, options.origin, options.releaseGuard, options.ownerDelivery?.verify, options.afterTool);
+      return this.enqueue(promptId, text, options.origin, options.releaseGuard, options.ownerDelivery?.verify, options.afterTool, audience);
     });
-    const joining = Boolean(options.afterTool && this.joinableTurn()
+    const joining = Boolean(options.afterTool && this.human.canJoin(audience)
       && this.pendingPrompts.some(entry => entry.promptId === promptId && !entry.command));
     if (options.afterTool) this.human.poke();
     const completion = run.then(result => {
@@ -457,13 +464,14 @@ export class CodexAppServerSession implements AgentSession {
   /** Each prompt keeps its own step in the chain; the step it reaches releases a whole snapshot. */
   private enqueue(
     promptId: string, text: string, origin: PromptOrigin | undefined, releaseGuard?: () => boolean, verifyInput?: () => void,
-    afterTool?: boolean,
+    afterTool?: boolean, audience = audienceOf(origin),
   ): Promise<TurnResult> {
     verifyInput ??= recipientGuard(this.options.stateDir, origin);
     const entry: PendingPrompt = {
       promptId, text, origin, ...conversationSource(origin), admittedAt: new Date().toISOString(),
       order: this.admitted++,
       ...(afterTool ? { afterTool } : {}),
+      ...(audience ? { audience } : {}),
       // The one text the native session runs as an operation instead of a turn.
       command: text.trim() === '/compact',
       ...(releaseGuard ? { releaseGuard } : {}),
@@ -831,7 +839,7 @@ export class CodexAppServerSession implements AgentSession {
     let settle!: (result: TurnResult) => void;
     const settled = new Promise<TurnResult>(resolveResult => { settle = resolveResult; });
     const active: ActiveTurn = {
-      promptId, origin, output: '', settled, settle, memberCount: members.length, compaction: text.trim() === '/compact',
+      promptId, origin, output: '', settled, settle, memberCount: members.length, audiences: members.flatMap(member => member.audience ?? []), compaction: text.trim() === '/compact',
       promptIds: TurnMessages.promptIds(members),
       console: members.some(member => member.origin?.kind === 'owner-admin-console'),
     };
@@ -1093,15 +1101,13 @@ export class CodexAppServerSession implements AgentSession {
   ): void {
     this.itemText.set(id, (this.itemText.get(id) ?? '') + delta);
     const scheduled = this.activeTurn?.origin?.kind === 'self-reminder';
-    // A person's answer in a reminder turn is theirs to read.
-    const privateText = scheduled && !carriesHumanMessage(this.activeTurn);
     if (this.activeTurn && phase !== 'commentary') {
       this.activeTurn.output += delta;
       recordJoinedOutput(this.activeTurn, delta);
     }
     this.events.emit('agent_text', {
       turnId: this.activeTurn?.promptId, origin: this.activeTurn?.origin,
-      text: privateText ? SCHEDULED_REDACTION : delta,
+      text: scheduled ? SCHEDULED_REDACTION : delta,
       messageId: id, ...(phase ? { messagePhase: phase } : {}),
     });
     this.conversation.appendSafe({
@@ -1112,7 +1118,7 @@ export class CodexAppServerSession implements AgentSession {
       ...outputFeedFields(this.activeTurn),
       payload: {
         role: 'assistant', content: textBlock(delta,
-          privateText ? SCHEDULED_REDACTION : undefined),
+          scheduled ? SCHEDULED_REDACTION : undefined),
       },
     });
   }

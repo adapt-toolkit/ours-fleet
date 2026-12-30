@@ -8,6 +8,7 @@ import { AcpSession } from '../src/session/acp.js';
 import { RoleTurnArbiter } from '../src/session/arbiter.js';
 import { CodexAppServerSession } from '../src/session/codex-app-server.js';
 import { ASSISTANT_REQUEST_ACTOR, ONBOARDING_TOUR_ACTOR } from '../src/session/conversation-input.js';
+import { ConversationEventStore } from '../src/session/conversation-store.js';
 import type { ConversationEventV1 } from '../src/session/conversation-types.js';
 import { SessionControlError, type AgentSession, type PromptOrigin } from '../src/session/types.js';
 import { FakeAppServer } from './fixtures/codex-app-server.js';
@@ -30,12 +31,13 @@ const permissions = { approval: 'allow', filesystem: 'workspace', unattended: 'd
 const wake: PromptOrigin = { kind: 'fleet-monitor' };
 
 /** A session whose "toolwait" turn holds one tool open until `finishTool()`. */
-async function acp(env: Record<string, string> = {}, options: { stateDir?: string; timeoutMs?: number; steeringKeepsTool?: boolean } = {}) {
+async function acp(env: Record<string, string> = {}, options: { stateDir?: string; timeoutMs?: number; steeringKeepsTool?: boolean; temporary?: boolean } = {}) {
   const stateDir = options.stateDir ?? mkdtempSync(join(tmpdir(), 'ours-human-after-tool-'));
   if (!dirs.includes(stateDir)) dirs.push(stateDir);
   const tool = join(stateDir, 'tool-open'), log = join(stateDir, 'requests.jsonl');
   const session = await AcpSession.start({
     name: 'A', argv: [process.execPath, fixture], cwd: stateDir, stateDir, mode: 'fresh', permissions, log: () => {},
+    persistent: !options.temporary,
     env: { ACP_FIXTURE_TOOLWAIT_HOLD_FILE: tool, ACP_FIXTURE_REQUEST_JSON_LOG: log, ...env },
     ...(options.steeringKeepsTool ? { steeringKeepsTool: true } : {}),
     ...(options.timeoutMs === undefined ? {} : { afterToolBoundaryTimeoutMs: options.timeoutMs }),
@@ -106,16 +108,15 @@ describe('a person\'s message joins the running turn after the current tool call
     const turn = await r.busy('toolwait 1', { kind: 'owner-admin-console', commandId: 'c0' });
     const ids = r.session.personalPromptIds();
     const console_ = await browser(r.session, 'c1', 'from the console');
-    const owner = await r.session.queuePrompt('from the messenger', { afterTool: true, origin: { kind: 'owner', requestId: 'r1' } });
-    expect(owner.delivery).toBe('deferred');
+    const local = await r.session.queuePrompt('from the terminal', { afterTool: true, origin: { kind: 'local-console', commandId: 'l' } });
+    expect(local.delivery).toBe('deferred');
     r.finishTool();
     await until(() => r.steers().length === 1);
-    expect(texts(r.steers()[0])).toEqual(['from the console', 'from the messenger']);
-    expect(sources(r.steers()[0])).toEqual([null, 'owner_admin_console', 'owner_channel']);
+    expect(texts(r.steers()[0])).toEqual(['from the console', 'from the terminal']);
+    expect(sources(r.steers()[0])).toEqual([null, 'owner_admin_console', 'local_console']);
     // Tools recognise their own turn by this exact array, so it was extended in place.
-    expect(ids).toEqual([turn.promptId, console_.promptId, owner.promptId]);
+    expect(ids).toEqual([turn.promptId, console_.promptId, local.promptId]);
     // The answer holds what followed the message, not what the turn said before it.
-    expect(await owner.completion).toMatchObject({ succeeded: true, output: 'steer:from the console' });
     expect((await turn.completion).output).toContain('echo:toolwait 1');
   });
 
@@ -125,7 +126,10 @@ describe('a person\'s message joins the running turn after the current tool call
     const mail = await r.session.queuePrompt('late mail', { origin: wake });
     const owner = await r.session.queuePrompt('hi', { afterTool: true, origin: { kind: 'owner', requestId: 'r1' } });
     r.finishTool();
-    expect(await owner.completion).toMatchObject({ succeeded: true });
+    // The reply holds what followed the message, not what the turn said before it.
+    const result = await owner.completion;
+    expect(result.succeeded).toBe(true);
+    expect(result.output).not.toContain('echo:');
     // The wake's own turn ("late" runs until cancelled) is still going.
     await until(() => r.prompts().length === 2);
     await r.session.interrupt();
@@ -266,48 +270,186 @@ describe('a person\'s message joins the running turn after the current tool call
     expect(r.prompts()).toHaveLength(1);
   });
 
-  it('protects a joined message from an interrupting wake but still lets mail in', async () => {
-    const r = await acp();
-    const arbiter = new RoleTurnArbiter(r.session);
-    await r.session.queuePrompt('late work', { origin: wake });
-    await until(() => r.session.snapshot().activity!.activeToolCalls === 1);
-    // The tool stays open, so the message joins on the bound.
-    (r.session as unknown as { options: { afterToolBoundaryTimeoutMs: number } }).options.afterToolBoundaryTimeoutMs = 20;
-    await browser(r.session, 'c1', 'question');
-    await until(() => r.session.snapshot().carriesHumanMessage === true && r.steers().length === 1);
-    expect(r.session.snapshot().activePromptSource).toBe('fleet-monitor');
-    expect(await arbiter.submitPrompt('mail', { origin: wake, interrupt: true, steer: true }))
-      .toMatchObject({ detail: 'injected' });
-    expect(r.cancels()).toHaveLength(0);
-    await r.session.interrupt();
+  it('applies the existing wake policy to a turn a console message has joined, and only then', async () => {
+    const joinOpenTool = async (origin: PromptOrigin, answers = '') => {
+      const r = await acp({ ACP_FIXTURE_STEERING_ANSWERS: answers }, { timeoutMs: 20 });
+      const arbiter = new RoleTurnArbiter(r.session);
+      const turn = await r.session.queuePrompt('late work', { origin: wake });
+      await until(() => r.session.snapshot().activity!.activeToolCalls === 1);
+      await r.session.queuePrompt('question', { afterTool: true, origin });
+      await until(() => r.steers().length === 1);
+      await settle();
+      void arbiter.queuePrompt('mail', { origin: wake, interrupt: true, interruptSource: 'fleet-monitor', steer: false });
+      await settle();
+      return { ...r, turn };
+    };
+    const console_ = await joinOpenTool({ kind: 'owner-admin-console', commandId: 'c' });
+    expect(console_.session.snapshot().activePromptSource).toBe('owner-admin-console');
+    expect(console_.cancels()).toHaveLength(0);
+    await console_.session.interrupt();
+    // A Messenger request never had that protection; a refused message grants none.
+    for (const r of [await joinOpenTool({ kind: 'owner', requestId: 'r' }),
+      await joinOpenTool({ kind: 'owner-admin-console', commandId: 'c' }, 'refuse,refuse,refuse')]) {
+      expect(r.cancels()).toHaveLength(1);
+      expect(await r.turn.completion).toMatchObject({ outcome: 'cancelled', cancellationSource: 'fleet-monitor' });
+    }
   });
 
-  it('shows the answer given inside a private reminder turn and keeps direct answers out of a Feed turn', async () => {
+  it('keeps direct answers out of a Feed turn', async () => {
     const r = await acp();
-    await r.busy('toolwait 1', { kind: 'self-reminder', eventId: 'e', reminderId: 'm', revision: 1 });
-    await browser(r.session, 'c1', 'visible question');
-    r.finishTool();
-    await until(() => r.session.conversationSnapshot().readiness === 'idle');
-    const chunks = r.events().filter(event => event.kind === 'message.chunk').map(event => (event.payload as any).content);
-    expect(chunks[0]).toMatchObject({ redacted: true });
-    expect(chunks.at(-1)).toMatchObject({ text: 'steer:visible question' });
-
     const feed = await r.busy('toolwait 1', { kind: 'owner-admin-console', commandId: 'f', feedReply: { statusId: 'st_1' } });
     await browser(r.session, 'c2', 'direct question');
     r.finishTool();
     await feed.completion;
+    // The fixture speaks before it confirms the hand-over, so that text is still the Feed's.
     expect(r.events(feed.promptId).filter(event => event.kind === 'message.chunk').map(event => event.feedReply))
-      .toEqual([{ statusId: 'st_1' }, undefined]);
+      .toEqual([{ statusId: 'st_1' }, { statusId: 'st_1' }]);
+    const again = await r.busy('toolwait 1', { kind: 'owner-admin-console', commandId: 'f2', feedReply: { statusId: 'st_1' } });
+    await browser(r.session, 'c3', 'speak later');
+    r.finishTool();
+    await again.completion;
+    expect(r.events(again.promptId).filter(event => event.kind === 'message.chunk').at(-1)).toMatchObject({
+      payload: { content: { text: 'after' } } });
+    expect(r.events(again.promptId).filter(event => event.kind === 'message.chunk').at(-1)!.feedReply).toBeUndefined();
+  });
+
+  const messenger = (session: AcpSession, sender: string, text: string, policy: object = {}) => session.queuePrompt(text, {
+    afterTool: true, origin: { kind: 'owner', requestId: text }, ownerDelivery: { senderDigest: sender, verify() {} }, ...policy });
+
+  it('never lets a Messenger reply carry another conversation, joined or queued', async () => {
+    const r = await acp();
+    const turn = await r.busy();
+    const a1 = await messenger(r.session, 'A', 'a1');
+    const b = await messenger(r.session, 'B', 'b');
+    const app = await browser(r.session, 'c1', 'app');
+    const a2 = await messenger(r.session, 'A', 'a2');
+    const mail = await r.session.queuePrompt('mail', { origin: wake });
+    r.finishTool();
+    await turn.completion;
+    await until(() => r.events(app.promptId).some(event => event.kind === 'turn.completed'));
+    await Promise.all([a1, a2, b, mail].map(queued => queued.completion));
+    expect(r.steers().map(texts)[0]).toEqual(['a1', 'a2']);
+    // Everything else ran in turns no two conversations share; mail kept its first boundary.
+    const turns = [...r.steers().slice(1), ...r.prompts().slice(1)].map(texts);
+    expect(turns.flat().sort()).toEqual(['app', 'b', 'mail']);
+    expect(turns.some(members => members.includes('b') && members.includes('app'))).toBe(false);
+    expect((await b.completion).output).not.toMatch(/app|a1|a2/);
+    expect((await a1.completion).output).not.toMatch(/app|echo:b/);
+  });
+
+  it('keeps refused messages of different conversations in separate turns', async () => {
+    const r = await acp({ ACP_FIXTURE_STEERING_ANSWERS: 'refuse,refuse,refuse' });
+    await r.busy();
+    const a = await messenger(r.session, 'A', 'a');
+    const b = await messenger(r.session, 'B', 'b');
+    r.finishTool();
+    await until(() => r.steers().length === 3);
+    await until(() => r.session.conversationSnapshot().pendingPromptCount === 2);
+    await r.session.interrupt();
+    expect((await a.completion).output).toBe('echo:a');
+    expect((await b.completion).output).toBe('echo:b');
+  });
+
+  it('keeps a reminder turn private: only personal chat, which answers through its tool, joins it', async () => {
+    const r = await acp();
+    const reminder = await r.busy('toolwait 1', { kind: 'self-reminder', eventId: 'e', reminderId: 'm', revision: 1 });
+    const console_ = await browser(r.session, 'c1', 'console');
+    const owner = await messenger(r.session, 'A', 'messenger');
+    r.finishTool();
+    await settle();
+    expect(r.steers()).toHaveLength(0);
+    const personal = await r.session.queuePrompt('personal', { afterTool: true,
+      origin: { kind: 'owner-admin-console', commandId: 'p', personalApp: true } });
+    expect((await personal.completion).succeeded).toBe(true);
+    await reminder.completion;
+    await owner.completion;
+    await until(() => r.events(console_.promptId).some(event => event.kind === 'turn.completed'));
+    expect(r.steers().map(texts)[0]).toEqual(['personal']);
+    const chunks = r.events(reminder.promptId).filter(event => event.kind === 'message.chunk');
+    expect(chunks.every(event => (event.payload as any).content.redacted === true)).toBe(true);
+    expect((await owner.completion).output).not.toContain('toolwait');
+  });
+
+  it('uses after_tool for Messenger whatever interrupt or startup policy is configured', async () => {
+    for (const policy of [{ interrupt: true, interruptSource: 'owner' as const }, { interrupt: false, steer: true }, { interrupt: false }]) {
+      const r = await acp();
+      const turn = await r.busy('toolwait 1', { kind: 'startup' });
+      const queued = await messenger(r.session, 'A', 'hello', policy);
+      expect(queued.delivery).toBe('deferred');
+      await settle();
+      expect([r.steers().length, r.cancels().length]).toEqual([0, 0]);
+      r.finishTool();
+      expect((await queued.completion).succeeded).toBe(true);
+      expect((await turn.completion).outcome).toBe('completed');
+      expect([r.steers().length, r.prompts().length, r.cancels().length]).toEqual([1, 1, 0]);
+    }
+  });
+
+  it('leaves temporary agents on their configured policy', async () => {
+    const r = await acp({}, { temporary: true });
+    const turn = await r.busy('toolwait 1', { kind: 'startup' });
+    await browser(r.session, 'c1', 'waits');
+    r.finishTool();
+    await settle();
+    expect(r.steers()).toHaveLength(0);
+    const interrupting = await messenger(r.session, 'A', 'cancels', { interrupt: true, interruptSource: 'owner' });
+    expect(interrupting.delivery).toBe('interrupted');
+    expect((await turn.completion).outcome).toBe('cancelled');
+    expect(r.steers()).toHaveLength(0);
+  });
+
+  it('waits for a tool that is the turn\'s very first update', async () => {
+    const r = await acp({ ACP_FIXTURE_SILENT_TOOLWAIT: '1' });
+    writeFileSync(join(r.stateDir, 'tool-open'), '');
+    const turn = await r.session.queuePrompt('toolwait 1', { origin: wake });
+    await browser(r.session, 'c1', 'early');
+    await until(() => r.session.snapshot().activity!.activeToolCalls === 1);
+    await settle();
+    expect(r.steers()).toHaveLength(0);
+    r.finishTool();
+    await turn.completion;
+    expect(r.steers()).toHaveLength(1);
+  });
+
+  it('does not hold the queue when the harness never answers a hand-over', async () => {
+    const r = await acp({ ACP_FIXTURE_STEERING_ANSWERS: 'hang' });
+    const turn = await r.session.queuePrompt('block 300', { origin: wake });
+    const lost = await browser(r.session, 'c1', 'unanswered');
+    await until(() => r.steers().length === 1);
+    const next = await r.session.queuePrompt('next', { origin: wake });
+    await turn.completion;
+    expect((await next.completion).outcome).toBe('completed');
+    expect(r.events(lost.promptId).map(event => [event.kind, (event.payload as any).outcome])).toEqual([
+      ['prompt.admitted', undefined], ['prompt.started', undefined], ['turn.completed', 'inconclusive']]);
+    expect(r.prompts().map(texts)).toEqual([['block 300'], ['next']]);
+  });
+
+  it('lets this process start a refused message again, but never replays it after a restart', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'ours-human-ledger-'));
+    dirs.push(dir);
+    const ids = { sessionGeneration: 'g1', promptId: 'p1', source: 'owner_admin_console' as const };
+    const store = new ConversationEventStore(dir, { roleId: 'A' });
+    store.append({ kind: 'prompt.admitted', ...ids, commandId: 'c1', payload: { queuedBehind: 1, text: { type: 'text', text: 'hi', bytes: 2 } } });
+    store.append({ kind: 'prompt.started', ...ids, turnId: 't1', payload: {} });
+    store.withdrawStart('p1');
+    store.append({ kind: 'prompt.started', ...ids, turnId: 'p1', payload: {} });
+    expect(() => store.append({ kind: 'prompt.started', ...ids, turnId: 'p1', payload: {} })).toThrow(/already reserved/);
+    store.withdrawStart('p1');
+    store.close();
+    const reopened = new ConversationEventStore(dir, { roleId: 'A' });
+    const [open] = reopened.openPrompts();
+    expect([open!.promptId, reopened.canRestore(open!)]).toEqual(['p1', false]);
+    reopened.close();
   });
 });
 
 describe('a person\'s message joins the running turn after the current tool call (Codex app-server)', () => {
-  async function codex() {
+  async function codex(temporary = false) {
     const stateDir = mkdtempSync(join(tmpdir(), 'ours-human-codex-'));
     dirs.push(stateDir);
     let server!: FakeAppServer;
     const session = await CodexAppServerSession.start({
-      name: 'C', argv: ['codex'], cwd: stateDir, stateDir, env: {}, mode: 'fresh', permissions, log: () => {},
+      name: 'C', argv: ['codex'], cwd: stateDir, stateDir, env: {}, mode: 'fresh', permissions, log: () => {}, persistent: !temporary,
     } as never, async options => (server = new FakeAppServer(options)));
     sessions.push(session);
     server.holdMatching = text => text === 'work' || text === '/compact';
@@ -332,6 +474,16 @@ describe('a person\'s message joins the running turn after the current tool call
     expect(own.map(event => [event.kind, event.turnId])).toEqual([
       ['prompt.admitted', promptId], ['prompt.started', turn.promptId], ['turn.completed', turn.promptId]]);
     expect([of('turn/start').length, of('turn/interrupt').length, session.conversationSnapshot().queueDepth]).toEqual([1, 0, 0]);
+  });
+
+  it('leaves a temporary agent\'s message for the end of the turn', async () => {
+    const { session, server, turn, of } = await codex(true);
+    await browser(session, 'c1', 'hello');
+    await settle();
+    expect(of('turn/steer')).toHaveLength(0);
+    server.finishHeld();
+    await turn.completion;
+    await until(() => of('turn/start').length === 2);
   });
 
   it('closes an unconfirmed hand-over once and never sends it again', async () => {

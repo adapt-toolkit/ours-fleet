@@ -825,11 +825,11 @@ describe('OwnerChannel', () => {
       msg_id: 14, wire_id: 'startup-owner', from: { id: OWNER_CID }, text: 'Please continue',
     }], undefined, { interrupt: true, startupPending: () => pending });
     await channel.drain();
-    expect(queuePrompt.mock.calls[0][1]).toMatchObject({ interrupt: false, steer: true });
+    expect(queuePrompt.mock.calls[0][1]).toMatchObject({ interrupt: false, steer: true, afterTool: true });
     pending = false;
     client.batches.push([{ msg_id: 15, wire_id: 'ready-owner', from: { id: OWNER_CID }, text: 'Now prioritize this' }], []);
     await channel.drain();
-    expect(queuePrompt.mock.calls[1][1]).toMatchObject({ interrupt: true, interruptSource: 'owner' });
+    expect(queuePrompt.mock.calls[1][1]).toMatchObject({ interrupt: true, interruptSource: 'owner', afterTool: true });
   });
 
   it('does not elevate a peer message merely because it reached the channel', async () => {

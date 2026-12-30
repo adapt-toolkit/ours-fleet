@@ -1,7 +1,7 @@
 import type { ConversationEventStore } from './conversation-store.js';
 import type { FeedReplyOrigin, TurnCompletedPayload } from './conversation-types.js';
 import { TurnMessages } from './message-activity.js';
-import { feedReplyFields, promptClass, type PendingPrompt } from './prompt-batch.js';
+import { canShare, feedReplyFields, promptClass, type PendingPrompt } from './prompt-batch.js';
 import { turnResult, type PromptOrigin, type TurnCancellationSource, type TurnResult } from './types.js';
 
 /** A person's message that entered a turn already running. */
@@ -19,6 +19,10 @@ export interface JoinableTurn {
   origin?: PromptOrigin;
   cancellationSource?: TurnCancellationSource;
   joined?: JoinedPrompt[];
+  /** Whose conversations the turn's output belongs to; see `audienceOf`. */
+  audiences: string[];
+  /** Whether any member came from the paired console; inbox traffic must not cut such a turn short. */
+  console: boolean;
   /** Set once the turn is over; a hand-over still unanswered then settles from it. */
   ended?: TurnCompletedPayload;
   refusals?: number;
@@ -41,6 +45,8 @@ export interface HumanDeliveryPort<T extends JoinableTurn> {
   /** Handing over now cannot disturb a tool call or an open permission. */
   atBoundary(turn: T): boolean;
   boundaryTimeoutMs: number;
+  /** Test seam; production uses ANSWER_TIMEOUT_MS. */
+  answerTimeoutMs?: number;
   join(turn: T, members: PendingPrompt[]): Promise<JoinOutcome>;
   changed(): void;
   log(line: string): void;
@@ -48,13 +54,17 @@ export interface HumanDeliveryPort<T extends JoinableTurn> {
 
 /** One refusal must not become a retry loop: each retry waits for another finished tool call. */
 const MAX_REFUSALS = 3;
+/** Steering answers in milliseconds. Without an answer the message is settled as uncertain, so it cannot hold the queue. */
+const ANSWER_TIMEOUT_MS = 30_000;
+/** An answer can cross the end of its turn on the wire. */
+const ANSWER_AFTER_TURN_MS = 1_000;
 
 /**
  * `after_tool` delivery for people. A person's message is admitted to the
- * ordinary queue first, so nothing is lost if it cannot join; while a turn is
- * running it is handed to that turn so the agent reads it right after its
- * current tool call, using the harness's own steering, and no turn is cancelled. Wakes, reminders and
- * commands keep their own delivery and never pass through here.
+ * ordinary queue first, which delivers it if it cannot join. While a turn is
+ * running it is handed to that turn, so the agent reads it right after its
+ * current tool call. This uses the harness's own steering and cancels nothing.
+ * Wakes, reminders and commands never pass through here.
  */
 export class HumanDelivery<T extends JoinableTurn> {
   private running = false;
@@ -79,11 +89,16 @@ export class HumanDelivery<T extends JoinableTurn> {
     try {
       for (;;) {
         const turn = this.current();
-        if (!turn || !this.waiting().length) return;
+        if (!turn || !this.waiting(turn).length) return;
         const startedAt = Date.now();
-        await this.until(() => this.current() !== turn || this.port.atBoundary(turn), this.port.boundaryTimeoutMs);
+        // Look again after every wake: a tool may have opened before this continuation ran.
+        while (this.current() === turn && !this.port.atBoundary(turn)) {
+          const remaining = startedAt + this.port.boundaryTimeoutMs - Date.now();
+          if (remaining <= 0) break;
+          await this.until(() => this.current() !== turn || this.port.atBoundary(turn), remaining);
+        }
         if (this.current() !== turn) continue;
-        const members = this.waiting();
+        const members = this.waiting(turn);
         if (!members.length) return;
         const boundary = this.port.atBoundary(turn) ? 'safe boundary' : 'timeout';
         const finished = this.toolsFinished;
@@ -104,14 +119,31 @@ export class HumanDelivery<T extends JoinableTurn> {
     return turn && !turn.ended && !turn.cancellationSource && (turn.refusals ?? 0) < MAX_REFUSALS ? turn : undefined;
   }
 
-  /** People's waiting messages, in order. A waiting command is a boundary they never overtake. */
-  private waiting(): PendingPrompt[] {
+  private audiences(turn: T): string[] {
+    return [...turn.audiences, ...(turn.joined ?? []).flatMap(({ entry }) => entry.audience ?? [])];
+  }
+
+  /** Whether the running turn can take this message in, now or at its next boundary. */
+  canJoin(audience: string | undefined): boolean {
+    const turn = this.current();
+    return Boolean(turn && this.audiences(turn).every(other => !audience || canShare(audience, other)));
+  }
+
+  /**
+   * People's waiting messages, in order, that may share this turn's output. The
+   * rest wait for a turn of their own. A waiting command is a boundary none overtake.
+   */
+  private waiting(turn: T): PendingPrompt[] {
     const members: PendingPrompt[] = [];
+    const audiences = this.audiences(turn);
     for (const prompt of this.port.pending) {
       if (promptClass(prompt) === 'command') break;
       if (!prompt.afterTool || prompt.releaseGuard) continue;
       // Revoked while waiting: left for the queue, which refuses it with its own record.
       try { prompt.verifyInput?.(); } catch { continue; }
+      const { audience } = prompt;
+      if (audience && !audiences.every(other => canShare(audience, other))) continue;
+      if (audience) audiences.push(audience);
       members.push(prompt);
     }
     return members;
@@ -162,16 +194,29 @@ export class HumanDelivery<T extends JoinableTurn> {
     port.changed();
 
     let outcome: JoinOutcome;
-    try { outcome = await port.join(turn, members); }
+    try { outcome = await Promise.race([port.join(turn, members), this.unanswered(turn)]); }
     catch (error) { outcome = { state: 'uncertain', reason: (error as Error)?.message ?? String(error) }; }
     if (outcome.state === 'refused') this.giveBack(turn, joined);
     else for (const item of joined) {
+      if (outcome.state === 'uncertain') {
+        // It may still be in the turn, so its audience keeps counting.
+        if (item.entry.audience) turn.audiences.push(item.entry.audience);
+        this.close(turn, item, { outcome: 'inconclusive', stopReason: 'delivery_unconfirmed' });
+        continue;
+      }
       item.accepted = true;
-      if (outcome.state === 'uncertain') this.close(turn, item, { outcome: 'inconclusive', stopReason: 'delivery_unconfirmed' });
-      else if (turn.ended) this.close(turn, item, turn.ended);
+      if (item.entry.origin?.kind === 'owner-admin-console') turn.console = true;
+      if (turn.ended) this.close(turn, item, turn.ended);
     }
     port.changed();
     return outcome;
+  }
+
+  private async unanswered(turn: T): Promise<JoinOutcome> {
+    const timeout = this.port.answerTimeoutMs ?? ANSWER_TIMEOUT_MS;
+    await this.until(() => turn.ended !== undefined, timeout);
+    if (turn.ended) await this.until(() => false, Math.min(ANSWER_AFTER_TURN_MS, timeout));
+    return { state: 'uncertain', reason: 'no answer' };
   }
 
   /** Back to the same place in the queue: it is delivered like any waiting message. */
@@ -214,13 +259,14 @@ export class HumanDelivery<T extends JoinableTurn> {
   }
 }
 
-/** Collect the agent's text for each message it may be answering. */
+/** Collect the agent's text for each message known to be in the turn. */
 export function recordJoinedOutput(turn: JoinableTurn | undefined, text: string): void {
-  for (const item of turn?.joined ?? []) item.output += text;
+  for (const item of turn?.joined ?? []) if (item.accepted) item.output += text;
 }
 
-/** A person is waiting for an answer inside this turn. */
-export const carriesHumanMessage = (turn: JoinableTurn | undefined): boolean => Boolean(turn?.joined?.length);
+/** The harness confirmed that this turn took in a person's message. */
+export const answersJoinedMessage = (turn: JoinableTurn | undefined): boolean =>
+  Boolean(turn?.joined?.some(item => item.accepted));
 
 /**
  * Output is a quiet Feed reply only while nothing else is being answered: an
@@ -228,6 +274,6 @@ export const carriesHumanMessage = (turn: JoinableTurn | undefined): boolean => 
  */
 export function outputFeedFields(turn: JoinableTurn | undefined): { feedReply?: FeedReplyOrigin } {
   const own = feedReplyFields(turn?.origin);
-  return own.feedReply && turn!.joined?.some(({ entry }) =>
+  return own.feedReply && turn!.joined?.some(({ entry, accepted }) => accepted &&
     feedReplyFields(entry.origin).feedReply?.statusId !== own.feedReply!.statusId) ? {} : own;
 }

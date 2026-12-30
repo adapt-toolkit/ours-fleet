@@ -238,8 +238,9 @@ export interface SubmitPromptOptions {
   /** Inject into active work when the selected backend supports steering. */
   steer?: boolean;
   /**
-   * A person wrote this. While a turn is running it joins that turn at the next
-   * tool boundary instead of waiting for the turn to end. Generated prompts leave it unset.
+   * A person wrote this. In a persistent agent whose harness can steer, it joins
+   * a running turn right after the current tool call, and `interrupt`/`steer` do
+   * not apply. Elsewhere those options decide. Generated prompts leave it unset.
    */
   afterTool?: boolean;
   /** Authenticated owner wire. Only the channel can rehydrate an unstarted external body. */
@@ -267,8 +268,6 @@ export interface SessionSnapshot {
   /** Typed source of the active prompt; excludes prompt bodies and command IDs. */
   activePromptSource?: PromptOrigin['kind'];
   messageSource?: import('./message-activity.js').MessageSource;
-  /** The active turn took in a person's message, so inbox traffic must not cancel it. */
-  carriesHumanMessage?: true;
   sessionId?: string;
   lastError?: string;
   pendingPermissionId?: string;

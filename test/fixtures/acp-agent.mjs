@@ -411,7 +411,7 @@ createInterface({ input: process.stdin }).on('line', line => {
           content: { type: 'text', text: 'Implementation is ready.' },
           _meta: { codex: { phase: 'final_answer' } },
         });
-      } else {
+      } else if (!(process.env.ACP_FIXTURE_SILENT_TOOLWAIT === '1' && text.startsWith('toolwait'))) {
         update({
           sessionUpdate: 'agent_message_chunk',
           content: { type: 'text', text: `echo:${text}` },
@@ -560,11 +560,13 @@ createInterface({ input: process.stdin }).on('line', line => {
         id: message.id,
         result: { outcome: startedNewTurn ? 'startedNewTurn' : 'injected' },
       });
+      // Text written once the client knows the message is in the turn.
+      if (text === 'speak later') setTimeout(() => update({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'after' } }), 60);
       if (toolwaitOpen) steeredDuringTool = true;
       if (pendingToolwaitAnswer) {
         const answer = pendingToolwaitAnswer;
         pendingToolwaitAnswer = null;
-        setTimeout(() => answer(), 5);
+        setTimeout(() => answer(), text === 'speak later' ? 120 : 5);
       }
       break;
     }
